@@ -144,7 +144,7 @@ export const SpendNow = z.object({
   task: z.object({ cap: z.number(), tasks: z.array(z.object({ task: TaskRef, spent: z.number() })) }),
 });
 export type SpendNow = z.infer<typeof SpendNow>;
-export const ScheduledRow = z.object({ id: Id, agent: FaceRef, title: z.string(), cron: z.string(), tz: z.string(), nextRunAt: At.nullable(), lastRunAt: At.nullable(), /** How the latest run ended (`why` is the error text, shown as data); null before any run. */ last: z.object({ run: Id, state: z.string(), why: z.object({ text: z.string(), untrusted: z.boolean() }).nullable() }).nullable(), paused: z.boolean(), task: Id.nullable(), revs: z.object({ paused: z.number(), cron: z.number(), tz: z.number() }) });
+export const ScheduledRow = z.object({ id: Id, agent: FaceRef, title: z.string(), cron: z.string(), tz: z.string(), nextRunAt: At.nullable(), lastRunAt: At.nullable(), /** How the latest run ended (`why` is the error text, shown as data); null before any run. */ last: z.object({ run: Id, state: z.string(), why: z.object({ text: z.string(), untrusted: z.boolean() }).nullable() }).nullable(), paused: z.boolean(), /** The connections it needs that are not connected: while any is, each due slot passes quietly. */ waiting: z.array(z.string()), task: Id.nullable(), revs: z.object({ paused: z.number(), cron: z.number(), tz: z.number() }) });
 export type ScheduledRow = z.infer<typeof ScheduledRow>;
 export const Board = z.object({
   buckets: z.record(Bucket, z.array(Card)),
@@ -494,7 +494,7 @@ export type Teammates = z.infer<typeof Teammates>;
 /** Setting a teammate up resumed this many paused routines (its own and its staff's in its module). */
 export const TeammateStarted = z.object({ resumed: z.number() });
 /** The agent's live memory, newest first; `updated`: its last change (a note or a forget). */
-export const AgentMemory = z.object({ facts: z.array(z.object({ date: z.string(), src: z.string(), fact: z.string() })), updated: At.nullable() });
+export const AgentMemory = z.object({ facts: z.array(z.object({ date: z.string(), src: z.string(), fact: z.string(), ends: z.string() })), updated: At.nullable() });
 export type AgentMemory = z.infer<typeof AgentMemory>;
 /** One agent's last 7 owner days against the 7 before. `cost.billed`: no charge in the week was an estimate or cut off. */
 export const Scorecard = z.object({
@@ -510,7 +510,7 @@ export type Scorecard = z.infer<typeof Scorecard>;
 export const AgentStop = z.object({ base: z.number().int().min(0) });
 /** The pause's settings revision (Undo resumes) and how many running attempts were stopped. */
 export const AgentStopped = z.object({ revision: z.string(), stopped: z.number() });
-const ContentsRoutine = z.object({ id: Id, key: z.string(), title: z.string(), agent: FaceRef.nullable(), cron: z.string().nullable(), tz: z.string().nullable(), paused: z.boolean(), nextRunAt: At.nullable(), revs: z.object({ paused: z.number(), cron: z.number(), tz: z.number() }) });
+const ContentsRoutine = z.object({ id: Id, key: z.string(), title: z.string(), agent: FaceRef.nullable(), cron: z.string().nullable(), tz: z.string().nullable(), paused: z.boolean(), nextRunAt: At.nullable(), /** The connections it needs that are not connected. */ waiting: z.array(z.string()), revs: z.object({ paused: z.number(), cron: z.number(), tz: z.number() }) });
 /** A module page's Contents: its connections, routines and README (null when the module isn't loaded or has none). */
 export const ModuleContents = z.object({
   connections: z.array(z.object({ name: z.string(), status: z.enum(["connected", "needs_connect", "problem", "disabled"]), problem: z.string().nullable() })),

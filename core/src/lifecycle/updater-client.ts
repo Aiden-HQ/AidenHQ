@@ -9,7 +9,7 @@ import type { FleetHost } from "../runtime/index.ts";
 import { reviewUpdate, type OwnerNotice, type RefusedUpdate, type Refusals, type UpdateReviewer } from "./review.ts";
 
 const Available = z.object({ release: z.string(), kernel: z.string(), manifest_sha256: z.string(), upgrade: z.enum(["auto", "manual"]), notes: z.array(z.string()), manifest: z.record(z.string(), z.unknown()) });
-const Alert = z.object({ id: z.string(), text: z.string(), at: z.string() });
+const Alert = z.object({ id: z.string(), text: z.string(), at: z.string(), kind: z.enum(["alert", "info"]).default("alert") });
 const UpdaterStatus = z.object({
   running: z.string().nullable(),
   running_kernel: z.string().nullable(),
@@ -48,6 +48,20 @@ export function deployPort(client: Pick<FullClient, "state">): DeployPort {
   };
 }
 
+/** The updater could not check for updates because GitHub's API budget is spent: not a failure of the update line, retried at `retryAt` (epoch ms). */
+export class CheckDeferred extends Error {
+  retryAt: number;
+  constructor(message: string, retryAt: number) {
+    super(message);
+    this.retryAt = retryAt;
+  }
+}
+
+const deferred = (body: unknown): never => {
+  const b = z.object({ why: z.string(), retry_at: z.number() }).safeParse(body);
+  throw new CheckDeferred(b.success ? b.data.why : "GitHub's rate limit is used up", b.success ? b.data.retry_at : Date.now() + 600_000);
+};
+
 /** The client over the socket; `fetcher` is Bun's `fetch` with the socket path (tests pass a handler instead). */
 export function updaterClient(call: (method: string, path: string, body?: unknown) => Promise<{ status: number; body: unknown }>): FullClient {
   const must = async (method: string, path: string, body?: unknown) => {
@@ -74,10 +88,13 @@ export function updaterClient(call: (method: string, path: string, body?: unknow
       return { revision, state: "failed", detail: `the updater refused the settings (${r.status})` };
     },
     async check() {
-      return UpdaterStatus.parse((await must("POST", "/check")).body);
+      const r = await must("POST", "/check");
+      if (r.status === 429) deferred(r.body);
+      return UpdaterStatus.parse(r.body);
     },
     async update(o) {
       const r = await must("POST", "/update", o);
+      if (r.status === 429) deferred(r.body);
       const b = z.object({ started: z.string() }).safeParse(r.body);
       if (b.success) return b.data;
       const why = z.object({ why: z.string().optional(), error: z.string() }).safeParse(r.body);
@@ -123,6 +140,8 @@ type UpdateLoopDeps = {
   host: { alert(id: string, text: string, core: boolean): Promise<boolean> };
   /** A release that is running, settled and healthy, told to the fleet as the `deploy.settled` event (once per release: a repeat is a no-op). */
   deployed(e: Deployed): Promise<void>;
+  /** The kernel's own check of a healthy release in its first day (problems.ts): it runs beside the loop, never in its way. */
+  problems?: { run(release: string, product: string): Promise<void> };
   refusals: Refusals;
   autoUpdate(): boolean;
   timezone(): string;
@@ -138,6 +157,16 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
   const refused = new Set<string>();
   let lastCheck = Number.NEGATIVE_INFINITY;
   const link = (running: string | null, kernel: string) => (running ? `https://github.com/${PRODUCT_REPO}/compare/${running}...${kernel}` : `https://github.com/${PRODUCT_REPO}/commit/${kernel}`);
+  // A spent GitHub budget is tried again when it resets, not an hour from now: the next hourly check falls due at the reset.
+  const defer = (e: unknown): never => {
+    if (e instanceof CheckDeferred) lastCheck = e.retryAt - HOUR_MS;
+    throw e;
+  };
+  // Update now and Retry tell the owner when to try again instead of failing.
+  const told = (e: unknown): string => {
+    if (e instanceof CheckDeferred) return `${e.message}`;
+    throw e;
+  };
   // A refusal the running release already superseded is not offered again: retrying it would only be refused as a downgrade.
   const current = (r: RefusedUpdate | undefined, s: UpdaterStatus) => (r && s.running && compareCore(r.release, s.running) <= 0 ? undefined : r);
 
@@ -147,7 +176,7 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
       // A core service the owner hears of at once; any stopped service is also the operator's task, and one nobody files (no monitoring module) is the owner's too.
       const service = /^service:(core|module):/.exec(a.id);
       const filed = service ? await d.host.alert(a.id, a.text, service[1] === "core") : false;
-      if (service?.[1] === "core" || !filed) await d.owner.once(`updater:${a.id}`, a.text);
+      if (service?.[1] === "core" || !filed) await d.owner.once(`updater:${a.id}`, a.text, a.kind);
       await d.client.ack([a.id]);
     }
   }
@@ -194,12 +223,16 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
       let s = await d.client.state();
       await alerts(s);
       // The same test `deployPort` calls healthy; a failed or still-starting update says nothing.
-      if (s.phase === "good" && s.settled && s.running && s.running_kernel) await d.deployed({ release: s.running, product: s.running_kernel, previous: s.previous, at: d.now(), repo: PRODUCT_REPO });
+      if (s.phase === "good" && s.settled && s.running && s.running_kernel) {
+        await d.deployed({ release: s.running, product: s.running_kernel, previous: s.previous, at: d.now(), repo: PRODUCT_REPO });
+        void d.problems?.run(s.running, s.running_kernel);
+      }
       const t = d.now().getTime();
       if (t - lastCheck >= HOUR_MS) {
         lastCheck = t;
-        s = await d.client.check();
-        await consider(s, false);
+        // A spent GitHub budget is tried again when it resets, not an hour from now.
+        s = await d.client.check().catch(defer);
+        await consider(s, false).catch(defer);
       }
     },
     /**
@@ -211,8 +244,7 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
     async updateNow(): Promise<string> {
       lastCheck = d.now().getTime();
       const refusedUpdate = await d.refusals.latest();
-      const s = await d.client.check();
-      return consider(s, true, current(refusedUpdate, s));
+      return d.client.check().then((s) => consider(s, true, current(refusedUpdate, s))).catch(defer).catch(told);
     },
     /**
      * Retry a refused update: re-run that exact release and manifest through the review as the owner's own request, whatever
@@ -226,7 +258,7 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
       if (manifestSha256 && r.manifestSha256 !== manifestSha256) return "that refused update is no longer the newest; reload Settings › Updates and retry it again";
       const s = await d.client.state();
       if (!current(r, s)) return "nothing was refused";
-      return consider(s, true, r);
+      return consider(s, true, r).catch(defer).catch(told);
     },
   };
 }

@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { AgentId, SandboxId, WorkspaceId, type TaskId } from "../../src/kinds/index.ts";
-import { RunState } from "../../src/loop/index.ts";
+import { REPEAT_MAX, RunState } from "../../src/loop/index.ts";
 import { itemOwner } from "../../src/work/index.ts";
 import type { AgentCalls } from "../../src/sandbox/index.ts";
 import { loopWorld, type LoopWorld } from "../loop-world.ts";
@@ -67,6 +67,11 @@ test("a box's calls run the loop's tools as the attempt, detach writes, and keep
   const bad = await ac.call(caller(), "gh__pr_read", { q: 5 });
   expect(bad.isError).toBe(true);
   expect(bad.text).toStartWith("error: schema:");
+  // A call whose arguments an upstream dropped (`{}`) names the missing field instead of running with none.
+  const empty = await ac.call(caller(), "gh__pr_read", {});
+  expect(empty.isError).toBe(true);
+  expect(empty.text).toStartWith("error: schema:");
+  expect(empty.text).toContain("q");
   const asked = await ac.call(caller(), "core__ask", { question: "Which venue?", questions: [{ question: "Which venue?", options: ["Hilltop", "Lakeside"] }] });
   expect(asked.isError).toBe(false);
   expect(asked.text).toContain("end your turn");
@@ -84,7 +89,7 @@ test("a box's calls run the loop's tools as the attempt, detach writes, and keep
   expect(closed.text).toContain("closes as done");
   // The question asked above is armed: its answer wakes the task.
   // What it read and that it changed something are kept too, for a scheduled run's close note.
-  expect(await state()).toEqual({ close: "done", closeNote: "All done.", worked: true, armed: true, created: 0, advice: 0, reads: ["gh.pr_read"], wrote: true });
+  expect(await state()).toMatchObject({ close: "done", closeNote: "All done.", worked: true, armed: true, created: 0, advice: 0, reads: ["gh.pr_read"], wrote: true });
   // The advisor cap counts the whole run, across its calls: a run that used its five is refused the sixth.
   await l.q("update core.sandboxes set run_state = jsonb_set(coalesce(run_state, '{}'::jsonb), '{advice}', '5') where id = $1", [SBX]);
   const advice = await ac.call(caller(), "core__advisor_ask", { question: "Which way?", context: "x".repeat(400) });
@@ -92,7 +97,31 @@ test("a box's calls run the loop's tools as the attempt, detach writes, and keep
   await l.q("update core.sandboxes set run_state = jsonb_set(coalesce(run_state, '{}'::jsonb), '{advice}', '0') where id = $1", [SBX]);
   // The latest close stands whole: a later one with no note drops the earlier note.
   await ac.call(caller(), "core__task_close", { status: "cancelled" });
-  expect(await state()).toEqual({ close: "cancelled", worked: true, armed: true, created: 0, advice: 0, reads: ["gh.pr_read"], wrote: true });
+  expect(await state()).toMatchObject({ close: "cancelled", worked: true, armed: true, created: 0, advice: 0, reads: ["gh.pr_read"], wrote: true });
+}, 30_000);
+
+test("the same call answered the same way four times in a row is not run a fifth time and marks the run looped; failing calls are counted", async () => {
+  w = await loopWorld({ manualBoxes: true });
+  const l = w;
+  const { ac, caller, state, task, onBox } = await waiting(l);
+  await onBox();
+  // Arguments dropped upstream: every call reached its tool as the same `{}` and got the same answer.
+  for (let i = 1; i < REPEAT_MAX; i++) expect((await ac.call(caller(), "core__task_get", {})).isError).toBe(false);
+  const fifth = await ac.call(caller(), "core__task_get", {});
+  expect(fifth.isError).toBe(true);
+  expect(fifth.text).toStartWith("error: repeated_call:");
+  expect(await state()).toMatchObject({ calls: REPEAT_MAX, failing: 1, looped: `the same tool call got the same answer ${REPEAT_MAX - 1} times in a row and was made again` });
+  // Not run again: a write repeated past the limit is not made a fifth time.
+  let sent = 0;
+  for (let i = 0; i < REPEAT_MAX; i++) if (!(await ac.call(caller(), "core__task_comment", { body: "same words" })).isError) sent++;
+  expect(sent).toBe(REPEAT_MAX - 1);
+  expect((await l.comments(task as TaskId)).filter((c) => c.body === "same words")).toHaveLength(REPEAT_MAX - 1);
+  // Another call answers as usual and ends the streak of failures; failing calls in a row are counted for the finish.
+  expect((await ac.call(caller(), "gh__pr_read", { q: "x" })).isError).toBe(false);
+  expect((await state()).failing).toBe(0);
+  await ac.call(caller(), "gh__pr_read", {});
+  await ac.call(caller(), "gh__nope", {});
+  expect(await state()).toMatchObject({ calls: 2 * REPEAT_MAX + 3, failing: 2 });
 }, 30_000);
 
 test("a retried MCP request replays its first answer, not the handler against newer state", async () => {
@@ -183,4 +212,26 @@ test("an input that joins the item while the box runs lowers what its calls may 
   const r = await ac.call(caller(), "gh__pr_comment", { q: "hi" });
   expect(sent).toEqual([]);
   expect(r.text).toContain("needs_owner_authority");
+}, 30_000);
+
+test("a raw call with a run's token reaches only the tools its attempt holds: an ungranted tool is unknown, and a recipe scope still binds a listed one", async () => {
+  const sent: string[] = [];
+  w = await loopWorld({ manualBoxes: true, executor: { execute: async (x) => (sent.push(x.tool), { outcome: "delivered", result: "ok" }) } });
+  const l = w;
+  const { ac, caller, task, onBox } = await waiting(l);
+  await onBox();
+  // Another agent's tool, in the catalog but never granted to this one.
+  const other = await l.agent("other");
+  await l.tool(other, "gh", "admin_delete", { access: "write", fenced: false });
+  const none = await ac.call(caller(), "gh__admin_delete", {});
+  expect(none.isError).toBe(true);
+  expect(none.text).toContain("unknown_tool");
+  expect((await ac.tools(caller()))?.map((t) => t.name)).not.toContain("gh__admin_delete");
+  expect(sent).toEqual([]);
+
+  // The task's recipe scope narrows after the context was written: a call to a tool it still lists is refused at the call.
+  await l.q("update core.tasks set tools = array['gh.pr_read'] where id = $1", [task]);
+  const scoped = await ac.call(caller(), "gh__pr_comment", { q: "hi" });
+  expect(scoped.isError).toBe(true);
+  expect(sent).toEqual([]);
 }, 30_000);

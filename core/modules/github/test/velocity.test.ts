@@ -145,7 +145,7 @@ test("the rate reserve is read after the page's requests, so a low allowance pau
   const low: (h: Http) => Http = (h) => async (req) => ({ ...(await h(req)), headers: { "x-ratelimit-limit": "5000", "x-ratelimit-remaining": "100", "x-ratelimit-reset": String(Math.floor(T / 1000) + 90) } });
   const s = setup({ wrap: low });
   const p = await s.fetch({ since: YEAR, until: iso(T) }, "history");
-  expect(p.retryAfterMs).toBe(90_000);
+  expect(p.yieldMs).toBe(90_000);
 });
 
 test("org: a search that answers incomplete results is read again, and its cursor does not move", async () => {
@@ -158,7 +158,7 @@ test("org: a search that answers incomplete results is read again, and its curso
   const res: FetchResult = await source.fetch("org:o", from, "history", {});
   if (!("page" in res)) throw new Error("no page");
   expect(res.page).toMatchObject({ items: [], done: false, next: { page: `s|${YEAR}|3` } });
-  expect(res.page.retryAfterMs).toBeGreaterThan(0);
+  expect(res.page.yieldMs).toBeGreaterThan(0);
   incomplete = false;
   const again: FetchResult = await source.fetch("org:o", from, "history", {});
   if (!("page" in again)) throw new Error("no page");

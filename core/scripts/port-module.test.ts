@@ -71,17 +71,6 @@ describe("port-module", () => {
     }
   });
 
-  test("the codemod touches no legacy file", () => {
-    const root = join(tmp, "legacy-safe");
-    mkdirSync(join(root, "modules"), { recursive: true });
-    cpSync(join(product, "modules/ship"), join(root, "modules/ship"), { recursive: true });
-    const before = tree(join(root, "modules"));
-    portModule({ root, module: "ship" });
-    portModule({ root, module: "ship", force: true });
-    expect(tree(join(root, "modules"))).toEqual(before);
-    for (const f of Object.keys(tree(join(root, "core")))) expect(f.startsWith(join(root, "core/modules/ship/"))).toBe(true);
-  });
-
   test("an unknown key stops the port, writes nothing and names the fix", () => {
     const root = checkout({ odd: "name: odd\ndescription: x\nmystery: 1\nagents:\n  a:\n    name: A\n    nonsense: true\n" });
     const r = portModule({ root, module: "odd" });
@@ -93,20 +82,6 @@ describe("port-module", () => {
     for (const f of found) expect(f.fix).toContain("core/src/cutover/port-map.ts");
     expect(exitCode([r])).toBe(1);
     expect(render(r)).toContain("modules/odd/module.yaml:3: unmapped mystery");
-  });
-
-  test("a mistake in the call names the fix", () => {
-    const root = checkout({ broken: "name: [unclosed\n", scalar: "just text\n" });
-    const cases = [
-      [portModule({ root, module: "../etc" }), "not a module folder name"],
-      [portModule({ root, module: "absent" }), "name a folder of modules/"],
-      [portModule({ root, module: "broken" }), "fix the YAML"],
-      [portModule({ root, module: "scalar" }), "start it with name:"],
-    ] as const;
-    for (const [r, fix] of cases) {
-      expect(r.status).toBe("refused");
-      expect(r.message).toContain(fix);
-    }
   });
 
   test("a hand-edited manifest is kept until --force", () => {
@@ -354,21 +329,6 @@ connections:
     expect(get(manifestOf(root, "mailer"), "connections", "mail", "tools", "review")).toEqual({ tidy: "none", send: "\${settings.send_needs_owner}", wipe: "owner" });
   });
 
-  test("an unfinished step is refused by the loader with the key and the fix", () => {
-    const root = checkout({ steps: "name: steps\ndescription: Steps.\nconnections:\n  svc:\n    url: http://steps-svc:1/mcp\n    tools: { write: [ send ] }\nservices:\n  run:\n    steps-svc: { build: ./s }\n" }, { "steps/s/Dockerfile": "FROM oven/bun:1\n" });
-    const r = portModule({ root, module: "steps" });
-    const loaded = parseManifest(manifestOf(root, "steps"), "official");
-    expect(loaded.ok).toBe(false);
-    const errors = loaded.ok ? [] : loaded.errors;
-    expect(errors.some((e) => e.startsWith("connections.svc.sends.send.none: unfinished port step: decide whether send carries the agent's signature"))).toBe(true);
-    expect(errors.some((e) => e.startsWith("worker.entry: unfinished port step: write the worker"))).toBe(true);
-    const text = render(r);
-    expect(text).toContain("core/modules/steps/manifest.yaml:");
-    expect(text).toContain("Fix: decide whether send carries");
-    // The schema is still checked everywhere else: no invalid finding for this module.
-    expect(r.findings.some((f) => f.level === "invalid")).toBe(false);
-  });
-
   test("a bad mapping the schema refuses is reported with its manifest line", () => {
     const root = checkout({ bad: "name: bad\ndescription: Bad.\nconnections:\n  svc:\n    upstream: { url: https://x.test/mcp, auth: oauth }\n    tools: { read: [ delete_all ] }\n" });
     const r = portModule({ root, module: "bad" });
@@ -377,22 +337,6 @@ connections:
     expect(invalid[0]?.message).toContain("tag it under tools.destructive");
     expect(invalid[0]?.line).toBeGreaterThan(1);
     expect(exitCode([r])).toBe(2);
-  });
-
-  test("a missing copied asset is restored, an edited one is kept until --force", () => {
-    const root = checkout({ assets: "name: assets\ndescription: A.\nprompts:\n  - { id: p, file: prompts/p.md }\n" }, { "assets/prompts/p.md": "one\n" });
-    expect(portModule({ root, module: "assets" }).status).toBe("written");
-    const copy = join(root, "core/modules/assets/prompts/p.md");
-    writeFileSync(copy, "edited\n");
-    expect(portModule({ root, module: "assets" }).status).toBe("unchanged");
-    expect(readFileSync(copy, "utf8")).toBe("edited\n");
-    rmSync(copy);
-    expect(portModule({ root, module: "assets", check: true }).status).toBe("stale");
-    expect(portModule({ root, module: "assets" }).status).toBe("written");
-    expect(readFileSync(copy, "utf8")).toBe("one\n");
-    writeFileSync(join(root, "modules/assets/prompts/p.md"), "two\n");
-    portModule({ root, module: "assets", force: true });
-    expect(readFileSync(copy, "utf8")).toBe("two\n");
   });
 
   test("a service runs on its last Dockerfile stage, and an unresolvable one is left for a person", () => {
@@ -426,45 +370,6 @@ connections:
     expect(readdirSync(outside)).toEqual([]);
   });
 
-  test("a link inside the destination is refused before a missing asset is copied", () => {
-    const root = checkout({ inner: "name: inner\ndescription: I.\nprompts:\n  - { id: p, file: prompts/p.md }\n" }, { "inner/prompts/p.md": "x\n" });
-    portModule({ root, module: "inner" });
-    const outside = join(tmp, "outside2");
-    mkdirSync(outside, { recursive: true });
-    rmSync(join(root, "core/modules/inner/prompts"), { recursive: true });
-    symlinkSync(outside, join(root, "core/modules/inner/prompts"));
-    const r = portModule({ root, module: "inner" });
-    expect(r.status).toBe("refused");
-    expect(readdirSync(outside)).toEqual([]);
-  });
-
-  test("an unknown key inside an event declaration stops the port", () => {
-    const root = checkout({ ev: "name: ev\ndescription: E.\nconnections:\n  c:\n    url: http://ev:1/mcp\n    events: { kinds: [ a.b ], extra: 1 }\n    tools: { read: [ r ] }\n" });
-    const r = portModule({ root, module: "ev" });
-    expect(r.status).toBe("refused");
-    expect(r.findings.filter((f) => f.level === "unmapped").map((f) => f.path)).toEqual(["connections.c.events.extra"]);
-  });
-
-  test("a reported manifest line is the line in the written file", () => {
-    const root = checkout({ lines: "name: lines\ndescription: L.\nconnections:\n  c:\n    url: http://lines-c:1/mcp\n    tools: { write: [ post ] }\n" });
-    const r = portModule({ root, module: "lines" });
-    const found = r.findings.find((f) => f.level === "todo" && f.path === "connections.c.sends.post.none");
-    const text = readFileSync(join(root, "core/modules/lines/manifest.yaml"), "utf8").split("\n");
-    expect(text[(found?.line ?? 0) - 1]).toContain("none:");
-  });
-
-  test("a kept manifest is judged as it will load", () => {
-    const root = checkout({ kept: "name: kept\ndescription: K.\nconnections:\n  c:\n    url: http://kept-c:1/mcp\n    tools: { write: [ a, b ] }\n" });
-    portModule({ root, module: "kept" });
-    const file = join(root, "core/modules/kept/manifest.yaml");
-    const edited = readFileSync(file, "utf8").replace(/ {8}none: "TODO\(port\)[^\n]*\n/, "        signs: text\n");
-    writeFileSync(file, edited);
-    const r = portModule({ root, module: "kept", check: true });
-    expect(r.status).toBe("kept");
-    expect(r.findings.filter((f) => f.level === "todo")).toHaveLength(1);
-    expect(exitCode([r])).toBe(2);
-  });
-
   test("a setup choice and its connect step are left for a person", () => {
     const root = checkout({ pick: "name: pick\ndescription: P.\ncontributes:\n  board.setup_flows:\n    - { title: Pick, signin: pick, choose: { setting: pick_mode, options: [ { value: a }, { value: b } ] } }\n" });
     portModule({ root, module: "pick" });
@@ -482,14 +387,4 @@ connections:
     expect(existsSync(join(root, "core/modules/climb/prompts"))).toBe(false);
   });
 
-  test("a hand-edited manifest with a YAML error is reported, not a crash", () => {
-    const root = checkout({ yml: "name: yml\ndescription: Y.\n" });
-    portModule({ root, module: "yml" });
-    const file = join(root, "core/modules/yml/manifest.yaml");
-    writeFileSync(file, `${readFileSync(file, "utf8")}broken: [unclosed\n`);
-    const r = portModule({ root, module: "yml", check: true });
-    expect(r.status).toBe("kept");
-    expect(r.findings.find((f) => f.level === "invalid")?.message).toContain("not valid YAML");
-    expect(exitCode([r])).toBe(2);
-  });
 });

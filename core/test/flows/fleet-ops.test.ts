@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { append } from "../../src/events/index.ts";
 import { AttemptId, TaskId, UserId, type AgentId } from "../../src/kinds/index.ts";
-import { agentReview, close, createTask, fleetStatus, syncModuleSubscriptions, type Delivered } from "../../src/work/index.ts";
+import { agentReview, close, connectionGrants, createTask, fleetStatus, syncModuleSubscriptions, type Delivered } from "../../src/work/index.ts";
 import { isLocalCore } from "../../src/loop/index.ts";
 import { external, world, type World } from "../fixture.ts";
 import { settingsWorld } from "../settings-fixture.ts";
@@ -125,18 +125,76 @@ test("an agent's question on a routine's task is answered by the settler from th
   expect((await l.events("notice.owner")).length).toBe(0);
 }, 30_000);
 
-test("the settler's own question and its manager's go to the owner", async () => {
+// Today's pages (2026-12-09): a reboot the standing rule allows, a cap raise for phantom spend and a label no agent could put
+// were asked of the owner because the Steward judged them "the owner's". Only a typed owner call, checked here, reaches them.
+test("a question that is no owner call never reaches the owner: the manager's goes to the settler, the settler's own is refused", async () => {
   l = await loopWorld();
   const chief = await l.agent("chief");
   const steward = await l.agent("steward", true);
   await l.q("update core.agents set reports_to = $2 where id = $1", [steward, chief]);
-  for (const agent of [steward, chief]) {
-    l.replyAs(agent, { events: calls(call("q1", "core__ask", { question: "Pay for more seats?" })) });
-    const t = await fromSchedule(l, agent, "a routine run");
-    const waiting = await until("the task waits for the owner", async () => (await l?.q("select waiting_on from core.tasks where id = $1 and status = 'waiting_owner'", [t]))?.[0]);
-    expect(waiting.waiting_on.requester).toEqual({ kind: "owner" });
-  }
-  expect((await l.q("select 1 from core.tasks where title like 'Answer a question%'")).length).toBe(0);
+  l.replyAs(steward, { events: calls(call("q1", "core__ask", { question: "Install kernel 7.0.0-48 and reboot?" })) }, { events: answer("Decided myself.") });
+  const own = await fromSchedule(l, steward, "Fleet Ops: check");
+  await l.settled(own);
+  expect(texts(l, steward)[0]).toContain("not_owner_only");
+  // The chief of staff's question on a task the Steward filed goes back to the Steward, which decides it.
+  await l.q("update core.tasks set status = 'open' where id = $1", [own]);
+  l.replyAs(chief, { events: calls(call("c1", "core__ask", { question: "Raise task_usd for #23380?" })) });
+  const filed = await l.tx((t) => createTask(t, { title: "Decide for the owner: #1 raise task_usd", assignee: { agent: chief }, parent: own, by: { kind: "agent", agent: steward, attempt: AttemptId.parse(randomUUID()) }, authority: "owner" }));
+  l.replyAs(steward, { events: answer("Answered.") });
+  await until("the question reaches the Steward", async () => (await l?.q("select 1 from core.inputs where task_id = $1 and body->>'kind' = 'child.needs'", [own]))?.length === 1);
+  expect((await l.q("select waiting_on from core.tasks where id = $1", [filed]))[0].waiting_on.requester).toMatchObject({ kind: "agent", agent: steward });
+  expect((await l.events("notice.owner")).length).toBe(0);
+}, 30_000);
+
+test("an owner call reaches the owner only while live state backs it", async () => {
+  l = await loopWorld();
+  const steward = await l.agent("steward", true);
+  await l.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'conn', 'official', 'd', 'loaded')", [l.ws]);
+  await l.q(
+    "insert into core.connections (workspace_id, name, module, transport, status, lines) values ($1, 'slack', 'conn', '{}', 'needs_connect', null), ($1, 'github', 'conn', '{}', 'connected', $2)",
+    [l.ws, JSON.stringify([{ key: "sso:agglayer", label: "agglayer", value: "needs SSO", state: "warn" }])],
+  );
+  // pr_open on velocity failed two hours ago, and a release settled since.
+  const write = randomUUID();
+  await l.q(
+    `insert into core.writes (workspace_id, id, origin, connection, tool, args, digest, effect_key, authority, state, updated_at)
+     values ($1, $2, '{"kind":"system","run":"t"}', 'github', 'pr_open', '{"repo":"o/velocity"}', 'd', $3, 'external', 'unknown', now() - interval '2 hours')`,
+    [l.ws, write, `test:${write}`],
+  );
+  await l.tx((t) => append(t.tx, t.ws, { source: "core", sourceId: "deploy.settled:r9", kind: "deploy.settled", actor: { kind: "system" }, body: { release: "r9", at: new Date().toISOString() } }));
+  const alert = (id: string, text: string, owner?: unknown) => call(id, "core__notify", { kind: "alert", text, ...(owner ? { owner } : {}) });
+  l.replyAs(
+    steward,
+    {
+      events: calls(
+        alert("n1", "Velocity's PR is parked on a GitHub App permission."),
+        alert("n2", "Velocity's PR needs the App's permission.", { class: "access", connection: "github" }),
+        alert("n3", "pr_open is refused on velocity.", { class: "access", connection: "github", write }),
+        alert("n4", "Slack lost its credential: reconnect it.", { class: "access", connection: "slack" }),
+        alert("n5", "agglayer needs SSO authorized.", { class: "access", connection: "github", need: "sso:agglayer" }),
+        call("n6", "core__ask", { question: "Raise task_usd so #1 can publish?", owner: { class: "limit", setting: "task_usd", task: 1 } }),
+        // One-tap answers ask something, whatever the kind says.
+        call("n7", "core__notify", { kind: "info", text: "Add the legacy label to #3668?", actions: ["Add it", "Leave it"] }),
+      ),
+    },
+    { events: answer("Done.") },
+  );
+  const run = await fromSchedule(l, steward, "Fleet Ops: check");
+  await l.settled(run);
+  const said = texts(l, steward);
+  expect(said[0]).toContain("not_owner_only");
+  expect(said[1]).toContain("reports nothing the owner must fix");
+  expect(said[2]).toContain("release r9 settled after that failure");
+  expect(said[3]).toContain("queued for the owner");
+  expect(said[4]).toContain("queued for the owner");
+  // Task #1 (this run's own) has spent nothing: its cap is not what holds it.
+  expect(said[5]).toContain("not at the cap");
+  expect(said[6]).toContain("not_owner_only");
+  const told = (await l.events("notice.owner")).map((e) => z.object({ text: z.string(), subject: z.string().optional() }).parse(e.body));
+  expect(told).toEqual([
+    { text: "Slack lost its credential: reconnect it.", subject: "connection:slack" },
+    { text: "agglayer needs SSO authorized.", subject: "connection:github:sso:agglayer" },
+  ]);
 }, 30_000);
 
 test("work the Steward files for the chief of staff that a decision settles goes back to the Steward and reaches the owner nowhere", async () => {
@@ -168,11 +226,11 @@ test("work the Steward files for the chief of staff that a decision settles goes
 async function alertWorld(settler: boolean) {
   let effects: (e: Delivered) => unknown[] = () => [];
   const vendor = fakeVendor({ cursor: "time", overlapMs: 0, pageSize: 10, now: () => new Date() });
-  w = await world({ sources: { loaded: [], calls: vendor.calls, vault: memVault() }, consumer: { subscribers: { handle: async (_m, _h, events) => events.flatMap((e) => effects(e)) }, callsOf: () => ({ tools: {} }) } });
+  w = await world({ sources: { loaded: [], calls: vendor.calls, vault: memVault() }, consumer: { subscribers: { handle: async (_m, _h, events) => events.flatMap((e) => effects(e)) }, callsOf: () => ({ tools: {} }), trusted: () => true } });
   const aiden = await w.agent("chief-of-staff");
   const steward = settler ? await w.agent("fleet-steward", true) : undefined;
   await w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "monitoring", [{ handler: "on_alert", filter: { connection: "monitoring", resource: "*", kind: ["monitoring.alert"] } }]));
-  effects = (e) => [{ kind: "create_task", position: e.position, agent: "chief-of-staff", prefer: "fleet_ops", title: "Alert (warning): disk filling", body: "Disk is 91% full." }];
+  effects = (e) => [{ kind: "create_task", position: e.position, agent: "chief-of-staff", prefer: "fleet_ops", title: "Alert (warning): disk filling", body: "Disk is 91% full." }, { kind: "notify", position: e.position, notice: { kind: "alert", text: "Critical: host down" } }];
   await w.tx((x) => append(x.tx, x.ws, { source: "monitoring", sourceId: "a1", kind: "monitoring.alert", actor: { kind: "connector", connection: "monitoring", externalId: "", attestedOwner: false }, body: { resource: "DiskFull", connection: "monitoring" } }));
   return { aiden, steward };
 }
@@ -188,6 +246,14 @@ const alertTask = async () => {
 test("an alert files a task for the Fleet Steward", async () => {
   const { steward } = await alertWorld(true);
   expect((await alertTask()).assignee_agent_id).toBe(steward);
+}, 30_000);
+
+test("a module's notify effect tells the owner once per event, with no agent of its own", async () => {
+  await alertWorld(true);
+  await alertTask();
+  const said = async () => (await w?.q("select body->>'text' as text from events.log where kind = 'notice.owner' and source = 'monitoring'")) ?? [];
+  for (let i = 0; i < 5; i++) await w?.core.pass();
+  expect((await said()).map((n) => n.text)).toEqual(["Critical: host down"]);
 }, 30_000);
 
 test("with the Fleet Steward off, the alert goes to Aiden", async () => {
@@ -253,7 +319,7 @@ test("fleet_status names a routine whose schedule stopped, a paused routine, an 
   const later = await w.tx((x) => fleetStatus(x.tx, x.ws, new Date(Date.now() + 2 * 60 * 60_000)));
   expect(later.failing_sources.items.find((f) => f.scope === "limited")).toMatchObject({ account: "a1", state: "live", fails: 0, last_error: "rate limited" });
   expect(s.missed_routines.items.map((r) => r.routine)).toEqual(["m.late"]);
-  expect(s.paused_routines).toEqual({ items: [{ routine: "m.held", agent: "b", schedule: expect.any(String), paused_rev: 0 }], more: false });
+  expect(s.paused_routines).toEqual({ items: [{ routine: "m.held", agent: "b", schedule: expect.any(String), paused_rev: 0, paused_by: "default" }], more: false });
   expect(s.failing_agents).toEqual({ items: [{ name: "b", last_why: expect.stringContaining("the vendor refused the key") }], more: false });
   // The review read of one agent: its definition, its runs and its memory.
   const review = await w.tx((x) => agentReview(x.tx, x.ws, "b", { memory: async () => "- (2026-12-07, src: #1) a fact" }));
@@ -261,6 +327,29 @@ test("fleet_status names a routine whose schedule stopped, a paused routine, an 
   expect(review?.runs.map((r) => r.state)).toEqual(["failed", "failed", "failed"]);
   expect(await w.tx((x) => agentReview(x.tx, x.ws, "nobody", { memory: async () => "" }))).toBeUndefined();
 }, 60_000);
+
+test("fleet_status names an agent that cannot run while work waits for it, and why: its module refused, or the agent off", async () => {
+  w = await world();
+  const refused = await w.agent("aiden", false, "chief-of-staff");
+  const off = await w.agent("helper");
+  const idle = await w.agent("idle");
+  const quiet = await w.agent("quiet", false, "chief-of-staff");
+  await w.q("insert into core.modules (workspace_id, name, tier, digest, state, why) values ($1, 'chief-of-staff', 'official', 'd', 'refused', 'its manifest names a tool no module serves')", [w.ws]);
+  await w.q("update core.agents set enabled = false where id = any($1)", [[refused, off, idle, quiet]]);
+  await w.task(refused);
+  await w.task(off);
+  await w.task(off);
+  // A disabled agent with nothing waiting (`idle`) is not named; one whose module is refused always is.
+  const named = await w.tx((x) => fleetStatus(x.tx, x.ws, new Date()));
+  expect(named.failing_agents).toEqual({
+    items: [
+      { name: "aiden", last_why: "cannot run: its module chief-of-staff was refused at load: its manifest names a tool no module serves (1 task waiting)" },
+      { name: "helper", last_why: "cannot run: the agent is disabled (2 tasks waiting)" },
+      { name: "quiet", last_why: "cannot run: its module chief-of-staff was refused at load: its manifest names a tool no module serves" },
+    ],
+    more: false,
+  });
+});
 
 test("fleet_status names a scope whose last two finished passes read fewer records than the source held, with its latest pass and the writer's words", async () => {
   w = await world();
@@ -623,7 +712,7 @@ test("the settler pauses a failing routine with change_settings from what fleet_
     expect(results).toEqual([expect.objectContaining({ kind: "ok" })]);
     expect((await sw.q("select paused from core.schedules where key = 'm.flaky'"))[0].paused).toBe(true);
     const after = await sw.tx((x) => fleetStatus(x.tx, x.ws, new Date()));
-    expect(after.paused_routines.items).toEqual([{ routine: "m.flaky", agent: "steward", schedule: r, paused_rev: 1 }]);
+    expect(after.paused_routines.items).toEqual([{ routine: "m.flaky", agent: "steward", schedule: r, paused_rev: 1, paused_by: expect.stringContaining("agent steward via agent") }]);
     expect(s.paused_routines.items).toEqual([]);
   } finally {
     await sw.close();
@@ -731,4 +820,27 @@ test("the settler hands an owner-held task to an agent with its comment; to and 
   const first = await l.tx((x) => fleetStatus(x.tx, x.ws, new Date()));
   expect(first.owner_stale.items.map((t) => t.number)).toEqual([no]);
   expect(nh).toBeLessThan(no);
+}, 60_000);
+
+test("fleet_status lists an enabled vendor-MCP connection no agent holds, and connectionGrants answers who can use a connection from the grant table", async () => {
+  w = await world();
+  const eng = await w.agent("engineer");
+  const mod = (n: string) => w!.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, $2, 'official', 'd', 'loaded') on conflict do nothing", [w!.ws, n]);
+  await mod("clickhouse");
+  await mod("grafana");
+  await mod("intake");
+  const conn = (n: string, m: string, kind: string) => w!.q("insert into core.connections (workspace_id, name, module, transport, status) values ($1, $2, $3, $4, 'connected')", [w!.ws, n, m, JSON.stringify({ kind })]);
+  await conn("clickhouse", "clickhouse", "mcp");
+  await conn("grafana", "grafana", "mcp");
+  // A worker connection is the module's own: no agent needs to hold it.
+  await conn("intake", "intake", "worker");
+  await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'grafana', 'query_prometheus')", [w.ws, eng]);
+  const s = await w.tx((x) => fleetStatus(x.tx, x.ws, new Date()));
+  expect(s.ungranted_connections.items).toEqual([{ connection: "clickhouse", module: "clickhouse", status: "connected" }]);
+  // Once an agent holds a tool of it, it leaves the list and the grant table names the holder.
+  await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'clickhouse', 'run_select_query')", [w.ws, eng]);
+  expect((await w.tx((x) => fleetStatus(x.tx, x.ws, new Date()))).ungranted_connections.items).toEqual([]);
+  expect(await w.tx((x) => connectionGrants(x.tx, x.ws, "clickhouse"))).toEqual({ connection: "clickhouse", module: "clickhouse", status: "connected", agents: [{ key: "engineer", name: expect.any(String), enabled: true, tools: ["run_select_query"] }] });
+  expect(await w.tx((x) => connectionGrants(x.tx, x.ws, "intake"))).toMatchObject({ agents: [], note: expect.stringContaining("no agent holds") });
+  expect(await w.tx((x) => connectionGrants(x.tx, x.ws, "nope"))).toEqual({ unknown: ["clickhouse", "grafana", "intake"] });
 }, 60_000);

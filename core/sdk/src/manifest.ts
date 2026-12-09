@@ -170,6 +170,9 @@ const Send = z
     // never stored.
     keep: z.array(text).min(1).optional(),
     recheck: z.literal(true).optional(),
+    // The agent that made the write can read its effect back from the target (an app's own API), so a write whose delivery is
+    // unknown returns to that agent to reconcile, and is never held for the owner.
+    readback: z.literal(true).optional(),
   })
   .superRefine((s, ctx) => {
     const set = (["signs", "none", "refuse"] as const).filter((k) => s[k] !== undefined);
@@ -234,7 +237,7 @@ const Connection = z
     health: z.strictObject({ tool: text, args: z.record(z.string(), z.unknown()).optional() }).optional(),
     // The install's code-host App as this connection's account `app` (docs/design/github-identity.md): a request whose path
     // under the base names a `target` (its one capture group, whole match) and a `routes` entry (the first whose `path`
-    // matches whole) goes as the App, with that permission or every one of a list (read for GET and HEAD, else write), where it is installed on
+    // matches whole, and whose `methods`, when named, include the request's) goes as the App, with that permission or every one of a list (read for GET and HEAD, else write), where it is installed on
     // the target and has accepted it. Product-only. `identity`: which of the install's Apps signs (the code host's own, or the
     // second one `checker`, whose key only an `only` connection reaches); `only`: the connection is the App's alone, so a read
     // or write the App can't send is refused, never sent as the owner.
@@ -243,7 +246,7 @@ const Connection = z
         identity: z.enum(["install", "checker"]).optional(),
         only: z.literal(true).optional(),
         target: Regex,
-        routes: z.array(z.strictObject({ path: Regex, permission: z.union([AppPermission, z.array(AppPermission).min(1).max(5)]) })).min(1),
+        routes: z.array(z.strictObject({ path: Regex, methods: z.array(z.enum(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"])).min(1).optional(), permission: z.union([AppPermission, z.array(AppPermission).min(1).max(5)]) })).min(1),
       })
       .optional(),
     tools: Tools,
@@ -261,6 +264,8 @@ const Connection = z
     delivered: Regex.optional(),
     // Vendor rejections documented to change nothing (with the vendor's doc link): only these, a 401 or 403, or a
     // JSON-RPC parameter error make a write that reached the vendor `failed`; any other error after sending is `unknown`.
+    // On a `worker` connection an `error` pattern names the module's own `{ ok: false }` answers that changed nothing
+    // (matched on its `error`, `detail` or `why`): such a write is `failed` in those words, never `delivered`.
     no_effect: z
       .array(
         z
@@ -491,6 +496,17 @@ const Agent = z.strictObject({
 });
 export type AgentDecl = z.infer<typeof Agent>;
 
+/**
+ * A scheduled slot's pre-check, made in code before any model run. `open_work`: the agent has an open task of its own. Otherwise
+ * a read tool (`<connection>.<tool>`, no arguments) the routine's agent holds: the slot files a run only unless the tool answers
+ * with every listed key present and empty (an empty list, 0 or false). A refusal, an error or any other answer files the run.
+ */
+export const OnlyIf = z.union([
+  z.literal("open_work"),
+  z.strictObject({ tool: z.string().regex(/^[a-z0-9][a-z0-9_-]*\.[a-z0-9_]+$/, "name the check as <connection>.<tool>"), nonempty: z.array(z.string().min(1)).min(1) }),
+]);
+export type OnlyIf = z.infer<typeof OnlyIf>;
+
 const SettingsRef = z.string().regex(/^\$\{settings\.timezone\}$/, "a routine's timezone is an IANA name or ${settings.timezone}");
 const Routine = z.strictObject({
   title: text,
@@ -509,6 +525,9 @@ const Routine = z.strictObject({
   // `skip_if_active` and `coalesce_if_active`: a scheduled slot files nothing while an earlier run of the routine is still
   // running (every slot carries the same task, so coalescing it into the open run is skipping it); `always_enqueue` files it.
   concurrency: z.enum(["skip_if_active", "coalesce_if_active", "always_enqueue"]).optional(),
+  // A slot files a run only while its pre-check finds something to do (`OnlyIf`); otherwise the slot passes with one
+  // `schedule.skipped` event saying so, so a routine that has nothing to do costs no model run.
+  only_if: OnlyIf.optional(),
   // Keys a later phase owns: live vs scheduled wake, its run/not-run selector and legacy webhook.
   // Accepted typed-loose (the `Later` pattern) so every module ports; each owner replaces its entry with a strict schema.
   wake: z.string().optional(),
@@ -677,6 +696,8 @@ export const PageEntry = z.strictObject({
   secret_maps: z.array(z.strictObject({ secret: text, keys_from: text, fields: z.array(SecretField) })).optional(),
 });
 export type PageEntry = z.infer<typeof PageEntry>;
+/** The `apps` page is the Board's own native view on the apps platform's tools: no module serves a frame for it. */
+export const NATIVE_APPS_PAGE = "apps";
 export const PAGE_ID = /^[a-z][a-z0-9-]{0,30}$/;
 const Pages = z.record(z.string().regex(PAGE_ID, "a page id: lowercase letters, digits and -, starting with a letter"), PageEntry);
 

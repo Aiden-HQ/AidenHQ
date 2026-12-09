@@ -72,13 +72,13 @@ test("a bulk walk stops at half the budget while Ship's decision still reads", a
   };
   // The first walk reads its page, then pauses its scope to the reset.
   const first = await fetch("velocity:acme/api");
-  expect(first.retryAfterMs).toBe(RESET_S * 1000 - NOW);
+  expect(first.yieldMs).toBe(RESET_S * 1000 - NOW);
   const read = gh.log.length;
   expect(read).toBeGreaterThan(0);
   // Another repo's walk sends nothing: an empty page at the same place, waiting to the reset (no failed pass), marked unread
   // so a scope waiting on an authorization is not taken as recovered by it.
   const second = await fetch("velocity:acme/web");
-  expect(second).toEqual({ items: [], next: { kind: "time", high: "2026-12-07T10:00:00Z" }, done: false, retryAfterMs: RESET_S * 1000 - NOW, unread: true });
+  expect(second).toEqual({ items: [], next: { kind: "time", high: "2026-12-07T10:00:00Z" }, done: false, yieldMs: RESET_S * 1000 - NOW, unread: true });
   expect(gh.log.length).toBe(read);
   // Ship's decision on the same owner budget is sent and answered.
   const { sent, ctx } = toolCtx(async () => ({ status: 200, headers: budget(2399), body: JSON.stringify(MERGE_STATE) }), Date.now() + 50_000);
@@ -110,4 +110,22 @@ test("an exhausted GraphQL or search budget holds that resource only: the owner'
   rates.note("/user", false, { headers: { ...budget(0), "x-ratelimit-resource": "core" } });
   expect(String(await gh.get("/user").catch((e: unknown) => e))).toMatch(/rate_limited/);
   expect(sent).toHaveLength(1);
+});
+
+test("a GraphQL RATE_LIMITED inside a 200 answer pauses the account to the reset GitHub named, not to the scheduler's minimum", async () => {
+  const rates = new Rates();
+  const gh = fakeGithub();
+  gh.gql("pr_window", () => ({ errors: [{ type: "RATE_LIMITED", message: "API rate limit exceeded" }] }));
+  const http = async (req: HttpRequest) => ({ ...(await gh.http(req)), headers: budget(0) });
+  const source = githubSource({ http, now: () => NOW, config: config(), rates });
+  const r = await source.fetch("velocity:acme/api", { since: "2025-12-07T10:00:00Z", until: "2026-12-07T10:00:00Z" }, "history", {});
+  expect(r).toMatchObject({ rateLimited: { retryAfterMs: RESET_S * 1000 - NOW } });
+});
+
+test("a GraphQL RATE_LIMITED that carries Retry-After waits that long, not for the unrelated primary window", async () => {
+  const gh = fakeGithub();
+  gh.gql("pr_window", () => ({ errors: [{ type: "RATE_LIMITED", message: "secondary" }] }));
+  const http = async (req: HttpRequest) => ({ ...(await gh.http(req)), headers: { ...budget(4000), "retry-after": "30" } });
+  const source = githubSource({ http, now: () => NOW, config: config(), rates: new Rates() });
+  expect(await source.fetch("velocity:acme/api", { since: "2025-12-07T10:00:00Z", until: "2026-12-07T10:00:00Z" }, "history", {})).toMatchObject({ rateLimited: { retryAfterMs: 30_000 } });
 });

@@ -20,6 +20,17 @@ test("each pull request write asks the App for the permissions GitHub requires o
   expect(need("PUT", "/repos/acme/api/pulls/7/merge-async/abc")).toEqual({ pull_requests: "write" });
   expect(need("PUT", "/repos/acme/api/pulls/7/update-branch")).toEqual({ contents: "write", pull_requests: "write" });
   expect(need("PATCH", "/repos/acme/api/pulls/7")).toEqual({ pull_requests: "write" });
+  expect(need("POST", "/repos/acme/api/pulls")).toEqual({ pull_requests: "write", contents: "write" });
+  // Reading the list asks only pull_requests: an App without contents still covers it.
+  expect(need("GET", "/repos/acme/api/pulls")).toEqual({ pull_requests: "read" });
+  expect(need("HEAD", "/repos/acme/api/pulls")).toEqual({ pull_requests: "read" });
+});
+
+test("a comment write asks pull_requests too: GitHub refuses an issues-only token on a pull request's conversation", () => {
+  expect(need("POST", "/repos/acme/api/issues/7/comments")).toEqual({ issues: "write", pull_requests: "write" });
+  expect(need("PATCH", "/repos/acme/api/issues/comments/99")).toEqual({ issues: "write", pull_requests: "write" });
+  expect(need("GET", "/repos/acme/api/issues/7/comments")).toEqual({ issues: "read" });
+  expect(need("POST", "/repos/acme/api/issues/7/labels")).toEqual({ issues: "write" });
 });
 
 test("pr_merge's verifier reaches the async merge API only for a stack ask, at the head, with the queue action and nothing else", () => {

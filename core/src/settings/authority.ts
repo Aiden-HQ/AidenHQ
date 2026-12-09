@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { Authority, refuse, type Actor, type AgentId, type AttemptRef, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
+import { Actor, Authority, refuse, type AgentId, type AttemptRef, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
 import { holds, lowest } from "../policy/index.ts";
 import type { Tx } from "../store/index.ts";
 import type { ReviewHook } from "../writes/index.ts";
@@ -87,6 +87,34 @@ export async function ownerSave(tx: Tx, ws: WorkspaceId, user: UserId, changes: 
 }
 
 /**
+ * An agent never undoes the owner's own settings change: a subject whose newest revision is a person's (the owner's account,
+ * or their attested channel) changes only on the owner's own words (`quote`, when the path can carry one) that name each such subject: `named` says whether the quote does. Read under the same
+ * locks at prepare and execute; every write path an agent reaches (`change_settings`, a module's writer tool) applies it.
+ */
+export async function ownerSet(tx: Tx, ws: WorkspaceId, effective: { key: string }[], named?: (key: string) => Promise<boolean>): Promise<Refusal | undefined> {
+  const theirs: { key: string; via: string; at: Date }[] = [];
+  for (const e of effective) {
+    const { rows } = await tx.query(
+      "select r.by, r.via, r.at from core.revision_changes c join core.revisions r on r.workspace_id = c.workspace_id and r.id = c.revision_id where c.workspace_id = $1 and c.subject_key = $2 order by c.rev desc limit 1",
+      [ws, e.key],
+    );
+    const last = z.object({ by: Actor, via: z.string(), at: z.date() }).safeParse(rows[0]);
+    if (!last.success || !(last.data.by.kind === "user" || (last.data.by.kind === "connector" && last.data.by.attestedOwner))) continue;
+    theirs.push({ key: e.key, via: last.data.via, at: last.data.at });
+  }
+  // The owner's words lift the guard only for the subjects they name: each owner-set subject in the change must be named.
+  const [first] = theirs;
+  if (!first) return undefined;
+  if (named !== undefined) {
+    let all = true;
+    for (const t of theirs) all = all && (await named(t.key));
+    if (all) return undefined;
+  }
+  const many = theirs.length > 1;
+  return refuse("owner_set", `${theirs.map((t) => t.key).join(", ")} ${many ? "were" : "was"} set by the owner (via ${first.via}, ${first.at.toISOString()}): ask the owner instead of changing ${many ? "them" : "it"}${named ? "; only their own words asking for the change and naming each such subject (`quote`, copied exactly from their message this run answers) let you" : ""}`);
+}
+
+/**
  * A module's own writer tool saving its keys (`settings.save`): only inside a live invoke of that tool by an agent that
  * holds the tool's grant now, and only for keys whose `writers` name that tool. A page or setup invoke has no attempt.
  */
@@ -106,6 +134,13 @@ export async function moduleSave(tx: Tx, ws: WorkspaceId, invoke: { module: stri
   // The attempt's stored authority may have fallen since the invoke began; the lower one is recorded.
   const stored = await tx.query("select authority from core.attempts where workspace_id = $1 and id = $2", [ws, ref.attempt]);
   const authority = lowest([ref.authority, Authority.parse(stored.rows[0]?.authority)]);
+  // A writer tool takes no quote, so a run on the owner's own authority (the owner started its task) is their word for the change;
+  // any other run leaves what the owner set to them. Read under the subjects' locks, as the base check in `save` is.
+  if (authority !== "owner") {
+    await lockSubjects(tx, ws, changes.map((c) => c.subject));
+    const theirs = await ownerSet(tx, ws, changes.map((c) => ({ key: subjectKey(c.subject) })));
+    if (theirs) return theirs;
+  }
   const by: Actor = { kind: "agent", agent: ref.agent, attempt: ref.attempt };
   return save(tx, ws, { changes, by, authority, via: "module" }, ctx);
 }

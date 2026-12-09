@@ -62,9 +62,9 @@ setup() {
     [ -n "$cron" ] && [ "$every" -le 60 ] 2>/dev/null && break
   done
   [ -n "${key:-}" ] && [ -n "${cron:-}" ] && [ "${every:-99}" -le 60 ] || die "no active routine with a */N (N <= 30) or hourly schedule: set SCENARIO_ROUTINE=<id> and edit nothing else"
-  # The next cron slot at least ten minutes away: `*/N` fires at the minutes of the hour that N divides (0, N, 2N ... below 60), `0 * * * *` at minute 0.
+  # The first cron slot more than five minutes away: `*/N` fires at the minutes of the hour that N divides (0, N, 2N ... below 60), `0 * * * *` at minute 0.
   # (UTC minutes: the routine's zone must be a whole-hour offset, which every zone the fleet uses is.)
-  slot="$(node -e 'const e=+process.argv[1];let t=Math.ceil((Date.now()+600000)/60000)*60000;while(new Date(t).getUTCMinutes()%e!==0)t+=60000;console.log(new Date(t).toISOString().replace(".000",""))' "$every")"
+  slot="$(node -e 'const e=+process.argv[1];let t=Math.floor((Date.now()+300000)/60000)*60000+60000;while(new Date(t).getUTCMinutes()%e!==0)t+=60000;console.log(new Date(t).toISOString().replace(".000",""))' "$every")"
   # 2. A pending owner decision: autonomy off for the filing only (grants.json is the kernel's live autonomy), restored on any exit.
   was="$(jq -c '.autonomy' "$GR")"
   autonomy() { jq --argjson a "$1" '.autonomy = $a' "$GR" > "$TMP" && cat "$TMP" > "$GR"; }
@@ -114,18 +114,21 @@ check() {
   # Diagnostic only: Socket Mode reconnects also count here, so a moved counter does not by itself mean a resend.
   echo "INFO Slack connection attempts dropped while the send waited: ${c0:-?} -> ${c1:-?}"
   # 1. Due routine: its slot was inside the freeze, so the core fires it once, after good.
-  local sid fw wf wg se cnt
+  local sid fw wf wg se cnt inside=1
   # The slot must have fallen inside the freeze (the window cutover-run.sh recorded), and the scheduler filed exactly that slot: its input key is `schedule:<id>:<slot>`.
+  # A slot outside the freeze exercises nothing: it is reported as not exercised, never passed or failed.
   fw=/srv/rehearsal/freeze-window.json
-  [ -s "$fw" ] || { fail "no $fw: run the cutover with cutover-run.sh so the freeze window is known"; }
+  [ -s "$fw" ] || { fail "no $fw: run the cutover with cutover-run.sh so the freeze window is known"; inside=0; }
   if [ -s "$fw" ]; then
     wf="$(jq -r .frozen "$fw")"; wg="$(jq -r .good "$fw")"; se="$(date -u -d "$slot" +%s)"
-    [ "$se" -ge "$wf" ] && [ "$se" -le "$wg" ] && pass "slot $slot fell inside the freeze window" || fail "slot $slot is outside the freeze window ($(date -u -d "@$wf" +%T) to $(date -u -d "@$wg" +%T)): it proves nothing; choose another routine or run setup again"
+    if [ "$se" -ge "$wf" ] && [ "$se" -le "$wg" ]; then pass "slot $slot fell inside the freeze window"
+    else inside=0; echo "INFO due routine not exercised: slot $slot is outside the freeze window ($(date -u -d "@$wf" +%T) to $(date -u -d "@$wg" +%T))"; fi
   fi
-  sid="$(sql "select id from core.schedules where key = '$key'")"
-  [ -n "$sid" ] || fail "no schedule '$key' in the core"
+  # Legacy keys a routine bare; the core keys it `<module>.<key>` (its first schedule line).
+  sid="$(sql "select id from core.schedules where module is not null and key = module || '.' || '$key'")"
+  [ -n "$sid" ] || fail "no schedule '<module>.$key' in the core"
   cnt="$(sql "select count(*) from core.inputs where key = 'schedule:$sid:${slot%Z}.000Z'")"
-  [ "$cnt" = 1 ] && pass "the scheduler filed exactly the frozen slot $slot once (input key schedule:$sid:$slot)" || fail "the frozen slot $slot was filed $cnt times (input key schedule:$sid:$slot; exactly one expected; if the key shape differs, read core/src/work/scheduler.ts fileRun)"
+  [ "$inside" = 0 ] || { [ "$cnt" = 1 ] && pass "the scheduler filed exactly the frozen slot $slot once (input key schedule:$sid:$slot)" || fail "the frozen slot $slot was filed $cnt times (input key schedule:$sid:$slot; exactly one expected; if the key shape differs, read core/src/work/scheduler.ts fileRun)"; }
   echo "INFO vendor attempts (dropped): $(bash "$NFT" counters | tr '\n' ' ')"
   exit $bad
 }

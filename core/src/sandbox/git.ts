@@ -67,8 +67,9 @@ export type GitCache = {
   // The merge base of two commits (each fetched by its sha if missing), or null when they share nothing.
   commonBase(repo: string, a: string, b: string): Promise<string | null>;
   // What `head` changes against each of `from` (commits; null: the empty tree): the paths, and the unified diff with
-  // every file's content (a binary one as a base85 patch), cut past `max` characters and never buffered past that. A failed diff throws.
-  publishes(repo: string, head: string, from: (string | null)[], max: number): Promise<{ files: string[]; diff: string; cut: boolean }>;
+  // every file's content (a binary one as a base85 patch), cut past `max` characters and never buffered past that. `only`: just
+  // these paths. A failed diff throws.
+  publishes(repo: string, head: string, from: (string | null)[], max: number, only?: string[]): Promise<{ files: string[]; diff: string; cut: boolean }>;
   // What `head` changes against `from` (null: the empty tree) in these paths only, as text (a binary file's bytes included, NUL
   // dropped), cut past `max` characters. A failed diff throws.
   diffOf(repo: string, head: string, from: string | null, paths: string[], max: number): Promise<{ diff: string; cut: boolean }>;
@@ -441,19 +442,20 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
       const mb = (await git(repo, ["merge-base", head, `refs/heads/${onto}`])).out.toString("utf8").trim();
       return SHA.test(mb) ? mb : null;
     },
-    async publishes(repo, head, from, max) {
+    async publishes(repo, head, from, max, only) {
       if (!SHA.test(head) || from.some((f) => f !== null && !SHA.test(f))) throw new Error("not a commit");
+      const spec = only ? ["--", ...only.map((p) => `:(literal)${p}`)] : [];
       const files = new Set<string>();
       let diff = "";
       let cut = false;
       for (const f of from) {
         // No renames: a file moved counts at both paths.
-        for (const p of (await ok(repo, ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", f ?? EMPTY_TREE, head])).split("\0")) if (p) files.add(p);
+        for (const p of (await ok(repo, ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--name-only", "-z", f ?? EMPTY_TREE, head, ...spec])).split("\0")) if (p) files.add(p);
         if (cut) continue;
         const room = max - diff.length;
         // `--binary`: a binary file travels whole as a base85 patch, so the diff stays lossless and NUL-free (it is stored
         // in the write's jsonb args).
-        const d = await capped(repo, ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", "--binary", f ?? EMPTY_TREE, head], room);
+        const d = await capped(repo, ["diff", "--no-ext-diff", "--no-textconv", "--no-renames", "--no-color", "--binary", f ?? EMPTY_TREE, head, ...spec], room);
         diff += d.text;
         cut = d.cut;
       }

@@ -56,7 +56,7 @@ function walkClean(dir: string) {
 
 const PROGRESS_BYTES = 256 * 1024;
 const LINE_MAX = 16 * 1024;
-const AppRequestBody = z.object({ gen: z.number().int().positive(), request: AppRequest }).strict();
+const AppRequestBody = z.object({ gen: z.number().int().positive(), request: AppRequest, timeoutMs: z.number().int().positive().max(10 * 60_000).default(APP_REQUEST_TIMEOUT_MS) }).strict();
 const AppExec = z.object({ gen: z.number().int().positive(), script: z.string().regex(/^[a-z0-9][a-z0-9:_-]{0,63}$/), timeoutMs: z.number().int().min(1000).max(600_000) }).strict();
 const TermJson = z.object({ username: z.string().min(1), credential: z.string().min(1) });
 const CKPT_FILES = ["state.bundle", "harness.tar", "manifest.json"];
@@ -135,6 +135,39 @@ export async function sweepJobs(state: string, list: Box[], now: number): Promis
   }
   // A canary's network outlives nothing: once its job's container is gone, so is it.
   await sweepCanaryNetworks(new Set(list.filter((b) => b.kind === "job").map((b) => b.id)), now);
+}
+
+// The app request's fetch, bounded only by the caller's remaining budget (`timeoutMs`); `gone` ends it when the caller stops.
+export async function readAppResponse(url: URL, r: AppRequest, timeoutMs: number, gone: AbortSignal): Promise<AppResponse> {
+  if (gone.aborted) throw new Problem(409, "caller_gone", "the caller stopped waiting");
+  const res = await fetch(url, { method: r.method, headers: r.headers, ...(r.body !== undefined ? { body: r.body } : {}), redirect: "manual", signal: AbortSignal.any([AbortSignal.timeout(Math.max(1, Math.floor(timeoutMs))), gone]) }).catch((e: unknown) => {
+    if (gone.aborted) throw new Problem(409, "caller_gone", "the caller stopped waiting");
+    throw new Problem(502, "app_unreachable", `the app didn't answer: ${e instanceof Error ? e.message : String(e)}`);
+  });
+  const headers: Record<string, string | string[]> = {};
+  res.headers.forEach((v, k) => (headers[k] = k === "set-cookie" ? res.headers.getSetCookie() : v));
+  const reader = res.body?.getReader();
+  const dec = new TextDecoder();
+  let text = "";
+  let cut = false;
+  let interrupted = false;
+  // The status stands even when the body breaks off: what arrived is returned, marked cut.
+  try {
+    while (reader) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      text += dec.decode(value, { stream: true });
+      if (text.length >= APP_BODY_CAP) {
+        await reader.cancel();
+        text = text.slice(0, APP_BODY_CAP);
+        cut = true;
+        break;
+      }
+    }
+  } catch {
+    interrupted = true;
+  }
+  return { status: res.status, headers, body: text, ...(cut ? { cut: true as const } : {}), ...(interrupted ? { interrupted: true as const } : {}) };
 }
 
 export function controlServer(cfg: Config, runtime: string) {
@@ -766,40 +799,17 @@ export function controlServer(cfg: Config, runtime: string) {
 
   // The kernel's request to an app (AppPort.request): sent from the host, which reaches every app network, to the address
   // inspected now, so it can't land elsewhere if the app's IP changed hands. Redirects are not followed; the body is capped.
-  async function appRequest(id: string, gen: number, r: AppRequest): Promise<AppResponse> {
+  async function appRequest(id: string, gen: number, r: AppRequest, deadlineAt: number, gone: AbortSignal): Promise<AppResponse> {
     const run = latest(await boxes(id));
     const at = run?.kind === "app" && run.gen === gen ? await appAddress(run) : undefined;
     if (!at) throw new Problem(409, "not_running", `app run ${id} is not running generation ${gen}`);
     const base = `http://${at.address}`;
     const url = new URL(base + r.path);
     if (url.origin !== base) throw new Problem(400, "bad_path", "the path leaves the app's origin");
-    const res = await fetch(url, { method: r.method, headers: r.headers, ...(r.body !== undefined ? { body: r.body } : {}), redirect: "manual", signal: AbortSignal.timeout(APP_REQUEST_TIMEOUT_MS) }).catch((e: unknown) => {
-      throw new Problem(502, "app_unreachable", `the app didn't answer: ${e instanceof Error ? e.message : String(e)}`);
-    });
-    const headers: Record<string, string | string[]> = {};
-    res.headers.forEach((v, k) => (headers[k] = k === "set-cookie" ? res.headers.getSetCookie() : v));
-    const reader = res.body?.getReader();
-    const dec = new TextDecoder();
-    let text = "";
-    let cut = false;
-    let interrupted = false;
-    // The status stands even when the body breaks off: what arrived is returned, marked cut.
-    try {
-      while (reader) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        text += dec.decode(value, { stream: true });
-        if (text.length >= APP_BODY_CAP) {
-          await reader.cancel();
-          text = text.slice(0, APP_BODY_CAP);
-          cut = true;
-          break;
-        }
-      }
-    } catch {
-      interrupted = true;
-    }
-    return { status: res.status, headers, body: text, ...(cut ? { cut: true as const } : {}), ...(interrupted ? { interrupted: true as const } : {}) };
+    // Checked last, right before the send: a request whose budget a lifecycle step used up, or whose caller left, is never sent.
+    const left = deadlineAt - Date.now();
+    if (left <= 0) throw new Problem(408, "budget_spent", "the call's time ran out before the app was reached");
+    return readAppResponse(url, r, left, gone);
   }
 
   // The upload is staged under names of its own and published atomically under the run's lock.
@@ -1022,8 +1032,17 @@ export function controlServer(cfg: Config, runtime: string) {
     }
     if (m === "POST" && sub === "request") {
       const a = AppRequestBody.parse(JSON.parse((await body(req, APP_REQUEST_MAX)).toString("utf8")));
-      // A caller that gave up while the request waited for a lifecycle step never has it sent.
-      return json(res, 200, await shared(id, () => (req.socket.destroyed ? Promise.reject(new Problem(409, "caller_gone", "the caller stopped waiting")) : appRequest(id, a.gen, a.request))));
+      const deadlineAt = Date.now() + a.timeoutMs;
+      // A caller that gave up never has the request sent, and one that gives up mid-flight ends the fetch: a long budget never holds the
+      // app's lifecycle lock for nobody.
+      const gone = new AbortController();
+      const stop = () => gone.abort();
+      req.socket.once("close", stop);
+      try {
+        return json(res, 200, await shared(id, () => (req.socket.destroyed ? Promise.reject(new Problem(409, "caller_gone", "the caller stopped waiting")) : appRequest(id, a.gen, a.request, deadlineAt, gone.signal))));
+      } finally {
+        req.socket.off("close", stop);
+      }
     }
     if (m !== "GET" || !sub) throw new Problem(404, "not_found");
     const b = latest(await boxes(id));

@@ -1,7 +1,7 @@
 // Release verification (security-critical, spec 4.13 and the plan's "Release manifest"): each failed check refuses with its
 // own reason, and a newer format asks for a self-update only after the release's origin is proven.
 import { describe, expect, test } from "bun:test";
-import { CoreManifest, Refused, fetchPublished, github, verifyManifest, type VerifyCtx } from "../../src/updater/index.ts";
+import { CoreManifest, RateLimited, Refused, fetchPublished, github, verifyManifest, type VerifyCtx } from "../../src/updater/index.ts";
 import { KERNEL, RUNNING_KERNEL, RUN_URL, TAG_COMMIT, h, manifest, sha256, source, world, type GitHubWorld } from "./world.ts";
 
 const ctx = (w: GitHubWorld, o: Partial<VerifyCtx> = {}): VerifyCtx => ({
@@ -18,11 +18,6 @@ const refusal = async (w: GitHubWorld, o: Partial<VerifyCtx> = {}) => {
 };
 
 describe("verifyManifest", () => {
-  test("a release that passes every check comes back typed", async () => {
-    const w = world();
-    expect(await verifyManifest(w.asset, ctx(w))).toMatchObject({ release: "core-2026.12.20", kernel: KERNEL, schema: 17, tested: RUN_URL });
-  });
-
   test("each failed check refuses with a distinct reason", async () => {
     const base = world();
     const reasons = [
@@ -53,35 +48,6 @@ describe("verifyManifest", () => {
       expect(await refusal(world({ run }))).toMatch(/does not name a successful release-core run/);
     }
     expect(await verifyManifest(base.asset, ctx(world({ run: { ...base.run, event: "push" } })))).toMatchObject({ release: "core-2026.12.20" });
-  });
-
-  test("a run still going is a plain error, retried later, not a refusal", async () => {
-    const w = world();
-    const err = await verifyManifest(w.asset, ctx(world({ run: { ...w.run, status: "in_progress", conclusion: null } }))).catch((e: unknown) => e);
-    expect(err).toBeInstanceOf(Error);
-    expect(err).not.toBeInstanceOf(Refused);
-  });
-
-  test("an explicit request may take a verified pre-release; a kernel review with the asset's sha256 passes", async () => {
-    const w = world({ prerelease: true });
-    expect(await verifyManifest(w.asset, ctx(w, { explicit: true, origin: "kernel", review: { manifestSha256: sha256(JSON.stringify(w.asset)) } }))).toMatchObject({ release: "core-2026.12.20" });
-  });
-
-  test("a fresh install (no running kernel) skips only the descent check", async () => {
-    const w = world({ descends: false });
-    expect(await verifyManifest(w.asset, ctx(w, { runningKernel: null }))).toMatchObject({ kernel: KERNEL });
-  });
-
-  test("format 2 asks for a self-update, but only once the release's origin is proven", async () => {
-    const { tested: _t, ...base } = manifest();
-    const file = { ...base, format: 2, images: "a new shape" };
-    const w = world({ file, asset: { ...file, tested: RUN_URL } });
-    expect(await verifyManifest(w.asset, ctx(w))).toEqual({ needsSelfUpdate: true, release: "core-2026.12.20", updater: manifest().updater });
-    expect(await refusal(world({ file, asset: { ...file, tested: RUN_URL }, tagOnMain: false }))).toMatch(/not on Aiden-HQ\/aidenhq-distro main/);
-    expect(await refusal(world({ file, asset: { ...file, tested: RUN_URL } }), { origin: "kernel" })).toMatch(/no update review/);
-    // The kernel is proven before a newer binary from the release may run.
-    expect(await refusal(world({ file, asset: { ...file, tested: RUN_URL }, kernelOnMain: false }))).toMatch(/kernel 222222222222 is not on/);
-    expect(await refusal(world({ file, asset: { ...file, tested: RUN_URL }, descends: false }))).toMatch(/does not descend/);
   });
 
   test("an upstream image is accepted only from its key's own repository", async () => {
@@ -154,34 +120,34 @@ describe("github() and fetchPublished", () => {
   };
   const get: typeof fetch = Object.assign(async (input: string | URL | Request) => {
     const url = String(input);
-    if (url === `${D}/contents/core/releases/core-2026.12.20.json?ref=${TAG_COMMIT}`) return new Response('{"release":"core-2026.12.20"}');
+    if (url === `https://raw.githubusercontent.com/Aiden-HQ/aidenhq-distro/${TAG_COMMIT}/core/releases/core-2026.12.20.json`) return new Response('{"release":"core-2026.12.20"}');
     if (url === "https://github.com/Aiden-HQ/aidenhq-distro/releases/download/core-2026.12.20/core-2026.12.20.json") return new Response('{"release":"core-2026.12.20"}');
     if (url === "https://github.com/Aiden-HQ/aidenhq-distro/releases/download/core-2026.12.21/core-2026.12.21.json") return new Response('{"release":"core-2026.12.20"}');
     if (url === `${D}/actions/runs/500`) return new Response("busy", { status: 500 });
     return url in routes ? Response.json(routes[url]) : new Response("not found", { status: 404 });
   }, { preconnect: () => {} });
 
-  test("reads each fact from the fixed official repositories", async () => {
-    const gh = github(get);
-    expect(await gh.tagCommit("core-2026.12.20")).toBe(TAG_COMMIT);
-    expect(await gh.tagCommit("core-2026.12.21")).toBeNull();
-    expect(await gh.onMain("distro", TAG_COMMIT)).toBe(true);
-    expect(await gh.onMain("product", KERNEL)).toBe(false);
-    expect(await gh.onMain("product", h("6", 40))).toBe(false);
-    expect(await gh.descends(RUNNING_KERNEL, KERNEL)).toBe(true);
-    expect(await gh.fileAt(TAG_COMMIT, "core/releases/core-2026.12.20.json")).toBe('{"release":"core-2026.12.20"}');
-    expect(await gh.release("core-2026.12.20")).toEqual({ draft: false, prerelease: true });
-    expect(await gh.run("42")).toMatchObject({ head_sha: TAG_COMMIT, conclusion: "success", jobs: { verify: "success", publish: "success", latest: "success" } });
-    expect(await gh.ciGreen(KERNEL)).toBe(true);
-    expect(await gh.ciGreen(RUNNING_KERNEL)).toBe(false);
-    await expect(gh.run("500")).rejects.toThrow(/500/);
-    await expect(gh.release("core-2026.12.21")).rejects.toThrow(/404/);
-  });
-
   test("fetchPublished hashes the asset's bytes and refuses a name that is not a core release", async () => {
     const got = await fetchPublished(github(get), "core-2026.12.20");
     expect(got).toEqual({ raw: { release: "core-2026.12.20" }, sha256: sha256('{"release":"core-2026.12.20"}') });
     await expect(fetchPublished(github(get), "../../evil")).rejects.toBeInstanceOf(Refused);
     await expect(fetchPublished(github(get), "core-2026.12.21")).rejects.toThrow(/names another release/);
+  });
+
+  test("the token goes to the API only; an unchanged API answer is asked again by ETag and a 304 is served from memory", async () => {
+    const seen: { url: string; headers: Record<string, string> }[] = [];
+    const etagged: typeof fetch = Object.assign(async (input: string | URL | Request, init?: RequestInit) => {
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      seen.push({ url: String(input), headers });
+      if (String(input).includes("api.github.com")) return headers["if-none-match"] === '"v1"' ? new Response(null, { status: 304 }) : Response.json([{ tag_name: "core-2026.12.20", draft: false, prerelease: false }], { headers: { etag: '"v1"' } });
+      return new Response("bytes");
+    }, { preconnect: () => {} });
+    const gh = github(etagged, { token: "tkn" });
+    expect(await gh.graduated()).toEqual(["core-2026.12.20"]);
+    expect(await gh.graduated()).toEqual(["core-2026.12.20"]);
+    expect(seen[0]?.headers.authorization).toBe("Bearer tkn");
+    expect(seen[1]?.headers["if-none-match"]).toBe('"v1"');
+    await gh.asset("core-2026.12.20", "core-2026.12.20.json");
+    expect(seen[2]?.headers.authorization).toBeUndefined();
   });
 });

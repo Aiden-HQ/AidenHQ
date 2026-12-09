@@ -2,6 +2,7 @@ import { CLAIM_STALE_S, close, raise } from "./incidents.ts";
 import { failedTry, isAuto, stillAuto } from "./reconcile.ts";
 import type { HostApi } from "@aidenhq/core-sdk";
 import { LIVE_KEPT_MS } from "./builds.ts";
+import { neverDeployed, pendingFirstDeploy } from "./first-deploy.ts";
 import { summary } from "./checks.ts";
 import { checkApp, NoRenderer } from "./render.ts";
 
@@ -119,11 +120,18 @@ export async function list(ctx: HostApi): Promise<unknown> {
       const name = String(a.name);
       const build = builds.get(name);
       builds.delete(name);
+      // Its module isn't loaded right now: nothing of it can be read, and that says nothing of the app.
+      if (typeof a.unavailable === "string") return { ...a, status: null, last: null, ...(build ? { build } : {}) };
       const open = (await ctx.db.query("select kind, detail, opened_at::text as at from incidents where app = $1 and closed_at is null", [name])).rows[0];
-      return { ...a, status: await status(ctx, name), last: (await history(ctx, name))[0] ?? null, ...(open ? { incident: { kind: String(open.kind), detail: String(open.detail), at: String(open.at) } } : {}), ...(build ? { build } : {}) };
+      const last = (await history(ctx, name))[0] ?? null;
+      return { ...a, status: await status(ctx, name), last, ...(last === null ? { pending_first_deploy: true } : {}), ...(open ? { incident: { kind: String(open.kind), detail: String(open.detail), at: String(open.at) } } : {}), ...(build ? { build } : {}) };
     }),
   );
-  return [...listed, ...[...builds.values()].map((build) => ({ name: isMap(build) ? build.name : "", status: null, last: null, build_only: true, build }))];
+  const out = await ctx.host("apps.hidden", {});
+  const hidden = isMap(out) ? num(out.count) : 0;
+  // Named, never dropped: apps this caller doesn't act on aren't listed, and an empty answer must not read as "no apps".
+  const note = hidden > 0 ? [{ not_listed: hidden, why: `${hidden} more app${hidden === 1 ? " exists" : "s exist"} that you can't read here: this list holds the apps you own (the apps platform's own agents see every app); the board's Apps page shows them all` }] : [];
+  return [...listed, ...[...builds.values()].map((build) => ({ name: isMap(build) ? build.name : "", status: null, last: null, build_only: true, build })), ...note];
 }
 
 export async function show(input: unknown, ctx: HostApi): Promise<unknown> {
@@ -137,7 +145,8 @@ export async function show(input: unknown, ctx: HostApi): Promise<unknown> {
   if (now && isMap(raw) && Array.isArray(raw.services)) Object.assign(now, { services: raw.services });
   const live = await ctx.host("apps.previews", {});
   const previews = (isMap(live) && Array.isArray(live.previews) ? live.previews : []).flatMap((p) => (isMap(p) && p.app === name ? [{ pr: p.pr, sha: p.sha, state: p.state, ...(p.url ? { url: p.url } : {}), ...(p.reason ? { reason: p.reason } : {}) }] : []));
-  return { name, status: now, deploys: await history(ctx, name), ...(previews.length ? { previews } : {}) };
+  const deploys = await history(ctx, name);
+  return { name, status: now, deploys, ...(deploys.length === 0 ? { pending_first_deploy: true } : {}), ...(previews.length ? { previews } : {}) };
 }
 
 // One service's newest lines, or every service's (legacy app_logs: `service`, `tail` 1-1000).
@@ -448,7 +457,7 @@ export async function restart(input: unknown, ctx: HostApi): Promise<unknown> {
   const shorter = shorterGrace(input);
   return exclusive(ctx, name, async (endsAt) => {
     const current = await healthy(ctx, name);
-    if (!current) return { ok: false, app: name, detail: `app ${name} has no healthy generation to restart: deploy it` };
+    if (!current) return { ok: false, app: name, detail: (await neverDeployed(ctx, name)) ? `app ${name} ${await pendingFirstDeploy(ctx, name)}` : `app ${name} has no healthy generation to restart: deploy it` };
     const r = await run(ctx, name, { image: current.image, sha: current.sha, kind: "restart", checks: "none", shorter, endsAt, reserveS: RESERVE_S, run: current.run });
     if (!r.healthy) return recover(ctx, name, r, { shorter, endsAt });
     await close(ctx, name);

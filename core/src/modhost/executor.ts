@@ -4,7 +4,7 @@ import { z } from "zod";
 import { AgentId, AttemptId, type AttemptRef, Authority, errText, isMap, TaskId, type WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import type { Executor } from "../writes/index.ts";
-import { appOf, planNeed, type AppMints } from "./app-account.ts";
+import { appOf, LACKED, lacks, planNeed, type AppMints } from "./app-account.ts";
 import type { CredentialStore } from "./credentials.ts";
 import { TOKEN_SLOT, type Credentials } from "./host-api.ts";
 import type { Mcp, McpOutcome } from "./mcp.ts";
@@ -87,6 +87,23 @@ function encodeBody(req: PlanRequest, headers: Record<string, string>, fill: (v:
 }
 
 const failed = (error: string): Outcome => ({ outcome: "failed", error });
+
+/** A 4xx answer to a write's first request is a definite refusal: the vendor read the request and declined it. Not 408 (the
+ *  request may still be in flight), 409 (a conflict with work that may be landing) or 429 (retry later). */
+const definiteRefusal = (status: number): boolean => status >= 400 && status < 500 && status !== 408 && status !== 409 && status !== 429;
+
+// A module's write tool answers `{ ok: false, ... }` when it did not do what was asked. Its words (`error`, `detail` or `why`)
+// matching a refusal its connection documents as changing nothing (`no_effect`: an app busy with another deploy, a path its API
+// does not grant) make the write `failed`, in those words; any other `ok: false` may have acted (a run still going) and stays
+// as answered.
+function refusedAnswer(c: Connection | undefined, v: unknown): string | undefined {
+  if (!c || !isMap(v) || v.ok !== false) return undefined;
+  const words = [v.error, v.detail, v.why].find((x): x is string => typeof x === "string" && x.trim() !== "");
+  if (words === undefined || !(c.no_effect ?? []).some((n) => n.status === undefined && n.error !== undefined && new RegExp(n.error).test(words))) return undefined;
+  const rest = Object.fromEntries(Object.entries(v).filter(([k]) => !["ok", "error", "detail", "why"].includes(k)));
+  // Cut on a whole character: the write's outcome is JSON, which refuses half a surrogate pair.
+  return Object.keys(rest).length ? `${words} ${Array.from(JSON.stringify(rest)).slice(0, 1_000).join("")}` : words;
+}
 const ToolAnswer = z.object({ content: z.array(z.unknown()) }).loose();
 
 // The checks every transport runs before sending: the row hashes to its digest, and a signing tool's field ends with
@@ -122,7 +139,7 @@ function classifyMcp(c: Connection, r: McpOutcome): Outcome {
     case "rpc_error":
       return r.code === -32602 || r.code === -32601 || noEffect(c, { error: r.message }) ? failed(`the vendor refused the write (${r.code}): ${r.message}`) : { outcome: "unknown", why: `the vendor answered ${r.code}: ${r.message}` };
     case "http":
-      return r.status === 401 || r.status === 403 || noEffect(c, { status: r.status, error: r.body }) ? failed(`the vendor refused the write: ${r.status}`) : { outcome: "unknown", why: `the vendor answered ${r.status}` };
+      return definiteRefusal(r.status) || noEffect(c, { status: r.status, error: r.body }) ? failed(`the vendor refused the write: ${r.status}`) : { outcome: "unknown", why: `the vendor answered ${r.status}` };
     case "too_big":
       return { outcome: "unknown", why: `the vendor's answer ran past ${r.bytes} bytes before it could be read` };
     case "session_ended":
@@ -225,15 +242,15 @@ export function createExecutor(d: Deps): Executor {
     if (!("ok" in out) && out.error !== "no_handler") console.error(`executor: ${r.connection}.${r.tool}'s hook:answered failed: ${out.why}`);
   }
 
-  async function worker(r: Row, m: LoadedModule): Promise<Outcome> {
+  async function worker(r: Row, m: LoadedModule, c: Connection): Promise<Outcome> {
     const done = await receipt(r.effect_key);
-    if (done) return { outcome: "delivered", result: capped(done.result, r) };
+    if (done) return workerOutcome(done.result, r, c);
     const out = await d.workers.invoke(m.name, `tool:${r.connection}.${r.tool}`, r.args, d.timeoutOf(r.connection), {
       ...callOpts(r, m),
       execute: { effectKey: r.effect_key },
     });
     if (!("ok" in out)) {
-      // Refused before its handler started; anything after that (a throw, a timeout, a restart) may have acted.
+      // Refused before anything was sent (no handler, or the module threw the SDK's `Refused`); any other throw, a timeout or a restart may have acted.
       return out.error === "refused" || out.error === "no_handler" ? failed(out.why) : { outcome: "unknown", why: out.why };
     }
     const { rows } = await d.store.pool.query(
@@ -241,7 +258,13 @@ export function createExecutor(d: Deps): Executor {
        on conflict (workspace_id, effect_key) do update set effect_key = excluded.effect_key returning result`,
       [d.ws, r.effect_key, JSON.stringify(out.value ?? null)],
     );
-    return { outcome: "delivered", result: capped(rows[0]?.result ?? null, r) };
+    return workerOutcome(rows[0]?.result ?? null, r, c);
+  }
+
+  // A worker's recorded answer as the write's outcome: its refusal failed, anything else delivered.
+  function workerOutcome(result: unknown, r: Pick<Row, "connection" | "tool">, c: Connection): Outcome {
+    const refused = refusedAnswer(c, result);
+    return refused === undefined ? { outcome: "delivered", result: capped(result, r) } : failed(refused);
   }
 
   // A push for a stored subscription: only its own endpoint and keys, from the kernel's rows, and VAPID alone, never the
@@ -445,7 +468,12 @@ export function createExecutor(d: Deps): Executor {
         const shown = redact(text).slice(0, 300);
         // A refused App reads its installation again before the next filing chooses who sends.
         if (app && (res.status === 401 || res.status === 403)) d.mints?.[app.identity]?.forget(app.target);
-        if (i === 0 && (res.status === 401 || res.status === 403 || noEffect(c, { status: res.status, error: text }))) return failed(`the vendor refused the write: ${res.status} ${shown}`);
+        // A token short of a permission is told once per target (the next such write is refused when filed), in words that name what is missing.
+        if (app && i === 0 && LACKED.test(`${res.status} ${text}`)) {
+          d.mints?.[app.identity]?.refused?.(app.target, app.permissions);
+          return failed(`the vendor refused the write: ${res.status} ${shown} (${lacks(app)})`);
+        }
+        if (i === 0 && (definiteRefusal(res.status) || noEffect(c, { status: res.status, error: text }))) return failed(`the vendor refused the write: ${res.status} ${shown}`);
         return { outcome: "unknown", why: `the vendor answered ${res.status} to request ${i}: ${shown}`, sent };
       }
       // A refusal some vendors send with a success status: only a `no_effect` that names that status and its body's pattern.
@@ -529,7 +557,7 @@ export function createExecutor(d: Deps): Executor {
           return out.outcome === "delivered" ? { outcome: "delivered", result: capped(out.result, r) } : out;
         }
         case "worker":
-          return worker(r, o.m);
+          return worker(r, o.m, o.c);
         case "adapter":
           return d.adapter ? d.adapter.execute(call) : failed(`${r.connection} is an adapter connection, and no adapter client is wired in this build`);
         case "http": {
@@ -545,7 +573,7 @@ export function createExecutor(d: Deps): Executor {
             // A lost answer the module can prove delivered (its own mark at the vendor) is delivered now. Anything else
             // stays unknown: a request just sent may still be landing, so "not there yet" proves nothing.
             const proof = await proven(r.effect_key, m).catch(() => "unknown" as const);
-            if (typeof proof === "object") return { outcome: "delivered", result: proof.result };
+            if (typeof proof === "object" && proof.state === "delivered") return { outcome: "delivered", result: proof.result };
           }
           if (out.outcome === "delivered" && m) await delivered(r, m, out.result);
           return out;
@@ -561,7 +589,10 @@ export function createExecutor(d: Deps): Executor {
       if (w.ws !== d.ws) return "unknown";
       // A receipt proves a module's own write whatever has become of the module since.
       const done = await receipt(w.effectKey);
-      if (done) return { state: "delivered" as const, result: capped(done.result, { connection: w.connection, tool: "result" }) };
+      if (done) {
+        const refused = refusedAnswer(owner(w.connection)?.c, done.result);
+        return refused === undefined ? { state: "delivered" as const, result: capped(done.result, { connection: w.connection, tool: "result" }) } : { state: "failed" as const, error: refused };
+      }
       const o = owner(w.connection);
       if (o?.c.transport.kind === "adapter" && d.adapter?.status) return d.adapter.status(w);
       if (o?.c.transport.kind === "http" && o.m.bundle) return proven(w.effectKey, o.m);

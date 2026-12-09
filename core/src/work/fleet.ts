@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { Tx } from "../store/index.ts";
+import { setBySql, type Tx } from "../store/index.ts";
 import { detectorLists, type DetectorLists } from "./fleet-detector.ts";
 
 // The fleet read the settler (the agent of the module providing `fleet_ops`) works from: what the core's leases, journal and
@@ -40,8 +40,11 @@ const Owner = z.object({ number: z.coerce.number(), title: z.string(), since: z.
 const Failing = z.object({ name: z.string(), last_why: z.string().nullable() });
 // A routine with what a pause or resume through `change_settings` / `change_authority` names: its schedule's id and the
 // revision of its `paused` field.
-const Routine = z.object({ routine: z.string(), agent: z.string(), schedule: z.string(), paused_rev: z.coerce.number() });
+// `paused_by`: who made its current `paused` value and when, so an owner's own resume reads as theirs.
+const Routine = z.object({ routine: z.string(), agent: z.string(), schedule: z.string(), paused_rev: z.coerce.number(), paused_by: z.string() });
 const Missed = Routine.extend({ next_at: z.date() });
+// A routine that is not paused yet files nothing: its agent is disabled, or a connection it needs is not connected (`why`).
+const Held = Routine.extend({ why: z.string() });
 const FailingRoutine = Routine.extend({ last_why: z.string().nullable() });
 // A connected source that keeps failing, lost its place (`needs_resync`) or waits on the owner to authorize it
 // (`needs_authorization`): what the runner's own cursor repair or authorization backoff left.
@@ -90,6 +93,9 @@ const Silent = z.object({
   applied_at: z.date().nullable(),
 });
 
+// An enabled module's connection to a vendor's own MCP server that no agent holds a tool of: connected (or not) but nobody can use it.
+const Ungranted = z.object({ connection: z.string(), module: z.string(), status: z.string() });
+
 type List<T> = { items: T[]; more: boolean };
 type FleetStatus = {
   stuck: List<z.infer<typeof Task>>;
@@ -100,10 +106,12 @@ type FleetStatus = {
   failing_routines: List<z.infer<typeof FailingRoutine>>;
   missed_routines: List<z.infer<typeof Missed>>;
   paused_routines: List<z.infer<typeof Routine>>;
+  held_routines: List<z.infer<typeof Held>>;
   failing_sources: List<z.infer<typeof Source>>;
   incomplete_sources: List<z.infer<typeof Incomplete>>;
   all_sources_silent: List<z.infer<typeof Silent>>;
   degraded_modules: List<z.infer<typeof Degraded>>;
+  ungranted_connections: List<z.infer<typeof Ungranted>>;
 } & DetectorLists;
 
 async function list<T>(tx: Tx, schema: z.ZodType<T>, sql: string, params: unknown[]): Promise<List<T>> {
@@ -112,7 +120,8 @@ async function list<T>(tx: Tx, schema: z.ZodType<T>, sql: string, params: unknow
 }
 
 const ROUTINE_COLS = `s.key as routine, a.key as agent, s.id::text as schedule,
-  coalesce((select r.rev from core.subject_revs r where r.workspace_id = s.workspace_id and r.subject_key = 'schedule:' || lower(s.id::text) || ':paused'), 0) as paused_rev`;
+  coalesce((select r.rev from core.subject_revs r where r.workspace_id = s.workspace_id and r.subject_key = 'schedule:' || lower(s.id::text) || ':paused'), 0) as paused_rev,
+  ${setBySql("s.workspace_id", "'schedule:' || lower(s.id::text) || ':paused'")} as paused_by`;
 
 export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0): Promise<FleetStatus> {
   const before = (ms: number) => new Date(now.getTime() - ms);
@@ -161,13 +170,24 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
        order by t.number`,
       [ws, before(OWNER_STALE_MS), ownerAfter, now],
     ),
-    // Ended runs only: a superseded or refused run is the core's own doing, never the agent's failure.
+    // An enabled agent whose last runs all failed (ended runs only: a superseded or refused run is the core's own doing), and an
+    // agent that cannot run at all (off, with work waiting for it, or its module refused at load), with why.
     failing_agents: await list(
       tx,
       Failing,
-      `select a.key as name, left((array_agg(x.why order by x.ended_at desc))[1], 300) as last_why from core.agents a
-       join lateral (select state, why, ended_at from core.attempts x where x.workspace_id = a.workspace_id and x.agent_id = a.id and x.state in ('done', 'failed') order by x.ended_at desc limit ${FAILS}) x on true
-       where a.workspace_id = $1 and a.enabled group by a.key having count(*) = ${FAILS} and bool_and(x.state = 'failed') order by a.key`,
+      `select name, last_why from (
+         select a.key as name, left((array_agg(x.why order by x.ended_at desc))[1], 300) as last_why from core.agents a
+         join lateral (select state, why, ended_at from core.attempts x where x.workspace_id = a.workspace_id and x.agent_id = a.id and x.state in ('done', 'failed') order by x.ended_at desc limit ${FAILS}) x on true
+         where a.workspace_id = $1 and a.enabled group by a.key having count(*) = ${FAILS} and bool_and(x.state = 'failed')
+         union all
+         select a.key, left('cannot run: ' || case when m.state = 'refused' then 'its module ' || m.name || ' was refused at load: ' || coalesce(m.why, 'no reason recorded')
+                                                   when m.name is not null and not m.enabled then 'its module ' || m.name || ' is turned off' else 'the agent is disabled' end
+                            || case when w.n > 0 then ' (' || w.n || ' task' || case when w.n = 1 then '' else 's' end || ' waiting)' else '' end, 300)
+         from core.agents a left join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module
+         cross join lateral (select count(*) as n from core.pending p join core.tasks t on t.workspace_id = p.workspace_id and t.id = p.task_id
+                             where p.workspace_id = a.workspace_id and p.agent_id = a.id and p.revision > p.acked and p.live_run is null and t.status not in ('done', 'cancelled')) w
+         where a.workspace_id = $1 and not a.enabled and (w.n > 0 or (m.state = 'refused' and m.enabled))
+       ) f order by name`,
       [ws],
     ),
     failing_routines: await list(
@@ -191,6 +211,16 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
       Routine,
       `select ${ROUTINE_COLS} from core.schedules s join core.agents a on a.workspace_id = s.workspace_id and a.id = s.agent_id
        where s.workspace_id = $1 and s.key is not null and s.paused order by s.key`,
+      [ws],
+    ),
+    held_routines: await list(
+      tx,
+      Held,
+      `select ${ROUTINE_COLS}, case when not a.enabled then 'its agent ' || a.key || ' is disabled' else 'needs ' || u.names || ' connected' end as why
+       from core.schedules s join core.agents a on a.workspace_id = s.workspace_id and a.id = s.agent_id
+       cross join lateral (select string_agg(n, ', ' order by n) as names from unnest(s.needs) n
+                           where not exists (select 1 from core.connections c where c.workspace_id = s.workspace_id and c.name = n and c.status = 'connected')) u
+       where s.workspace_id = $1 and s.key is not null and not s.paused and (not a.enabled or u.names is not null) order by s.key`,
       [ws],
     ),
     failing_sources: await list(
@@ -318,11 +348,36 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
     )
       : { items: [], more: false },
     degraded_modules: await list(tx, Degraded, "select h.module, left(h.detail, 300) as detail, h.since from core.module_health h join core.modules m on m.workspace_id = h.workspace_id and m.name = h.module and m.state = 'loaded' and m.enabled where h.workspace_id = $1 order by h.since", [ws]),
+    ungranted_connections: await list(
+      tx,
+      Ungranted,
+      `select c.name as connection, c.module, c.status from core.connections c join core.modules m on m.workspace_id = c.workspace_id and m.name = c.module and m.state = 'loaded' and m.enabled
+       where c.workspace_id = $1 and c.status <> 'disabled' and c.transport->>'kind' = 'mcp' and not exists (select 1 from core.grants g join core.agents a on a.workspace_id = g.workspace_id and a.id = g.agent_id and a.enabled where g.workspace_id = c.workspace_id and g.connection = c.name)
+       order by c.name`,
+      [ws],
+    ),
     ...(await detectorLists(tx, ws, now)),
   };
 }
 
-const Profile = z.object({ id: z.string(), key: z.string(), name: z.string(), enabled: z.boolean(), handbook: z.string(), skills: z.array(z.string()), description: z.string() });
+/** Who can use connection `connection`, read from the grant table: each agent holding any of its tools, with the tools. */
+export async function connectionGrants(tx: Tx, ws: string, connection: string) {
+  const c = (await tx.query("select name, module, status from core.connections where workspace_id = $1 and name = $2", [ws, connection])).rows[0];
+  if (!c) {
+    const names = (await tx.query("select name from core.connections where workspace_id = $1 order by name", [ws])).rows.map((r) => String(r.name));
+    return { unknown: names };
+  }
+  const { rows } = await tx.query(
+    `select a.key, a.name, a.enabled, array_agg(g.tool order by g.tool) as tools from core.grants g join core.agents a on a.workspace_id = g.workspace_id and a.id = g.agent_id
+     where g.workspace_id = $1 and g.connection = $2 group by a.key, a.name, a.enabled order by a.key`,
+    [ws, connection],
+  );
+  const agents = rows.map((r) => z.object({ key: z.string(), name: z.string(), enabled: z.boolean(), tools: z.array(z.string()) }).parse(r));
+  const conn = z.object({ name: z.string(), module: z.string(), status: z.string() }).parse(c);
+  return { connection: conn.name, module: conn.module, status: conn.status, agents, ...(agents.length ? {} : { note: "no agent holds any tool of this connection" }) };
+}
+
+const Profile = z.object({ id: z.string(), key: z.string(), name: z.string(), enabled: z.boolean(), enabled_by: z.string(), handbook: z.string(), skills: z.array(z.string()), description: z.string() });
 const Run = z.object({ number: z.coerce.number(), state: z.string(), why: z.string().nullable(), ended_at: z.date().nullable() });
 /** The review read stays inside one tool reply: the handbook comes a page at a time from `from`, and says where the next starts. */
 const HANDBOOK_PAGE = 6_000;
@@ -339,7 +394,7 @@ const page = (s: string, from: number) => {
  * pages the handbook (its first page by default); the memory comes whole (it is kept under its own limit). */
 export async function agentReview(tx: Tx, ws: string, key: string, o: { memory: (agent: string) => Promise<string>; from?: number; now?: Date }) {
   const from = o.from ?? 0;
-  const row = (await tx.query("select id, key, name, enabled, handbook, skills, description from core.agents where workspace_id = $1 and key = $2", [ws, key])).rows[0];
+  const row = (await tx.query(`select a.id, a.key, a.name, a.enabled, ${setBySql("a.workspace_id", "'agent:' || a.id::text || ':enabled'")} as enabled_by, a.handbook, a.skills, a.description from core.agents a where a.workspace_id = $1 and a.key = $2`, [ws, key])).rows[0];
   if (!row) return undefined;
   const a = Profile.parse(row);
   const grants = (await tx.query("select connection || '.' || tool as t from core.grants where workspace_id = $1 and agent_id = $2 order by 1", [ws, a.id])).rows.map((r) => String(r.t));
@@ -356,6 +411,7 @@ export async function agentReview(tx: Tx, ws: string, key: string, o: { memory: 
     key: a.key,
     name: a.name,
     enabled: a.enabled,
+    enabled_by: a.enabled_by,
     description: a.description,
     handbook: page(a.handbook, from),
     handbook_chars: a.handbook.length,
@@ -450,24 +506,24 @@ export async function fleetCosts(tx: Tx, ws: string, now: Date, days: number) {
 }
 
 // Each routine with what a change through change_settings / change_authority names: its schedule and each field's revision.
-const CatalogRoutine = z.object({ routine: z.string(), title: z.string(), schedule: z.string(), cron: z.string().nullable(), tz: z.string().nullable(), paused: z.boolean(), revs: z.record(z.string(), z.coerce.number()) });
-const CatalogAgent = z.object({ id: z.string(), key: z.string(), name: z.string(), description: z.string(), module: z.string().nullable(), reports_to: z.string().nullable(), enabled: z.boolean(), routines: z.array(CatalogRoutine) });
-const CatalogModule = z.object({ name: z.string(), tier: z.string(), state: z.string(), enabled: z.boolean() });
+const CatalogRoutine = z.object({ routine: z.string(), title: z.string(), schedule: z.string(), cron: z.string().nullable(), tz: z.string().nullable(), paused: z.boolean(), paused_by: z.string(), revs: z.record(z.string(), z.coerce.number()) });
+const CatalogAgent = z.object({ id: z.string(), key: z.string(), name: z.string(), description: z.string(), module: z.string().nullable(), reports_to: z.string().nullable(), enabled: z.boolean(), enabled_by: z.string(), routines: z.array(CatalogRoutine) });
+const CatalogModule = z.object({ name: z.string(), tier: z.string(), state: z.string(), enabled: z.boolean(), enabled_by: z.string() });
 const CatalogApp = z.object({ name: z.string(), module: z.string(), owner: z.string(), enabled: z.boolean() });
 const CatalogConnection = z.object({ name: z.string(), module: z.string(), status: z.string() });
 export const CATALOG_SECTIONS = ["agents", "modules", "apps", "connections"] as const;
 /** What the fleet can do and who owns what: its agents (with their routines), modules, apps and connections. */
 export async function fleetCatalog(tx: Tx, ws: string) {
   const agents = await tx.query(
-    `select a.id, a.key, a.name, a.description, a.module, r.key as reports_to, a.enabled,
-            coalesce((select json_agg(json_build_object('routine', s.key, 'title', s.task_template->>'title', 'schedule', s.id, 'cron', s.cron, 'tz', s.tz, 'paused', s.paused,
+    `select a.id, a.key, a.name, a.description, a.module, r.key as reports_to, a.enabled, ${setBySql("a.workspace_id", "'agent:' || a.id::text || ':enabled'")} as enabled_by,
+            coalesce((select json_agg(json_build_object('routine', s.key, 'title', s.task_template->>'title', 'schedule', s.id, 'cron', s.cron, 'tz', s.tz, 'paused', s.paused, 'paused_by', ${setBySql("s.workspace_id", "'schedule:' || lower(s.id::text) || ':paused'")},
               'revs', (select coalesce(json_object_agg(f, coalesce((select r.rev from core.subject_revs r where r.workspace_id = s.workspace_id and r.subject_key = 'schedule:' || lower(s.id::text) || ':' || f), 0)), '{}')
                        from unnest(array['cron', 'tz', 'paused']) f)) order by s.key)
               from core.schedules s where s.workspace_id = a.workspace_id and s.agent_id = a.id and s.key is not null), '[]') as routines
      from core.agents a left join core.agents r on r.workspace_id = a.workspace_id and r.id = a.reports_to where a.workspace_id = $1 order by a.key`,
     [ws],
   );
-  const modules = await tx.query("select name, tier, state, enabled from core.modules where workspace_id = $1 order by name", [ws]);
+  const modules = await tx.query(`select m.name, m.tier, m.state, m.enabled, ${setBySql("m.workspace_id", "'module:' || m.name")} as enabled_by from core.modules m where m.workspace_id = $1 order by m.name`, [ws]);
   const apps = await tx.query("select name, module, owner, enabled from core.apps where workspace_id = $1 order by name", [ws]);
   const connections = await tx.query("select name, module, status from core.connections where workspace_id = $1 order by name", [ws]);
   return {

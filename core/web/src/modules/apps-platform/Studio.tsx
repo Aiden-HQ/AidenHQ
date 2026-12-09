@@ -341,7 +341,7 @@ function LivePane({ app, url, who, access, toast, details, setDetails }: { app?:
       <div className="studio-body">
         {app?.incident && (
           <Banner tone="danger">
-            <b>Not running</b> since {agoLabel(app.incident.opened_at)}: {app.incident.detail}
+            <b>Not running</b> since {agoLabel(app.incident.at)}: {app.incident.detail}
           </Banner>
         )}
         {note && <Banner tone="warn">{note}</Banner>}

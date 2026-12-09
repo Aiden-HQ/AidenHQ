@@ -55,6 +55,8 @@ export type Signin = {
   // What Connect may ask for this connection: `readOnly`, the organisation's read-only shared app is its client in place (no optional scope group is asked), and
   // `granted`, per account, the optional groups its grant already holds (the picker starts from the account being connected), for the grants that record their scopes.
   access(connection: string): Promise<{ readOnly: boolean; granted?: Record<string, string[]>; defaultAccount?: string; /** The saved accounts: what the tile lists when no module reported its own. */ accounts?: string[] }>;
+  /** Asks each adapter connection still `needs_connect` whether its adapter is signed in already (a carried session): those that are read connected. Returns them. */
+  attestAdapters(): Promise<string[]>;
   stop(): void;
 };
 
@@ -408,13 +410,39 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       const c = m?.manifest.connections?.[connection];
       if (!c) return { ok: false, problem: `no loaded module serves ${connection}`, fix: "install or enable the module that provides it" };
       const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : "none";
-      // A pairing is the adapter's to prove: without its health read nothing here can say it is paired.
-      const pairs = c.transport.kind === "adapter";
-      if (pairs && !c.health) return { ok: false, problem: `${connection}'s pairing can't be verified until its adapter attests it`, fix: "pair it from its setup page" };
+      // A pairing is the adapter's to prove, and it proves it by its own pairing status (never through the gated health read: a
+      // carried session starts `needs_connect`, which that read refuses, so it could never be proven). Signed in means connected.
+      if (c.transport.kind === "adapter") {
+        const a = adapterPair(connection);
+        if ("kind" in a) return { ok: false, problem: `${connection}'s pairing can't be verified until its adapter attests it`, fix: "pair it from its setup page" };
+        const r = await a.pair.status(connection);
+        if ("state" in r && r.state === "linked" && r.account) {
+          const account = r.account;
+          await d.store.tx((tx) => reportStatus(tx, d.ws, connection, { status: "connected", account }));
+          // Attested: the connection's own health read is no longer refused, and still has to pass.
+          if (c.health) {
+            const h = await d.probe(connection, c.health.tool, c.health.args ?? {});
+            if (h.kind === "failed" || h.kind === "refused") {
+              const problem = `${c.health.tool} failed: ${(h.kind === "failed" ? h.error : h.why).slice(0, 300)}`;
+              await setProblem(connection, problem);
+              return { ok: false, problem, fix: "pair it from its setup page" };
+            }
+          }
+          return { ok: true };
+        }
+        const problem = "state" in r && r.state === "failed" && r.why ? `${connection}'s adapter is not signed in: ${r.why}` : `${connection}'s pairing can't be verified until its adapter attests it`;
+        // A link that held and can't be proven now reads as not working; one never made is not a failure.
+        await d.store.tx(async (tx) => {
+          const held = await tx.query("select 1 from core.connections where workspace_id = $1 and name = $2 and status = 'connected' for update", [d.ws, connection]);
+          if (held.rowCount) await reportStatus(tx, d.ws, connection, { status: "problem", problem });
+        });
+        return { ok: false, problem, fix: "pair it from its setup page" };
+      }
       if (auth !== "none") {
         let cred;
         try {
-          cred = await d.creds.get(connection);
+          // A secret map has no default entry to ask for: its connection is signed in while the map holds an entry.
+          cred = typeof auth === "object" && "secret_map" in auth ? (await d.creds.accounts(connection))[0] : await d.creds.get(connection);
         } catch (err) {
           // An outage is not a sign-out: say so, and never mark it `needs_connect` (the grant is fine).
           if (err instanceof SignInUnavailable) return { ok: false, problem: err.message, fix: "try again when the vendor is back; no need to reconnect", outage: true };
@@ -427,16 +455,6 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       }
       if (c.health) {
         const r = await d.probe(connection, c.health.tool, c.health.args ?? {});
-        // A transport the kernel's client doesn't read yet (Task 7) can't be probed: the stored credential stands.
-        if (pairs && r.kind !== "ok") {
-          const problem = `${connection}'s pairing can't be verified until its adapter attests it`;
-          // A link that held and can't be proven now reads as not working; one never made is not a failure.
-          await d.store.tx(async (tx) => {
-            const held = await tx.query("select 1 from core.connections where workspace_id = $1 and name = $2 and status = 'connected' for update", [d.ws, connection]);
-            if (held.rowCount) await reportStatus(tx, d.ws, connection, { status: "problem", problem });
-          });
-          return { ok: false, problem, fix: "pair it from its setup page" };
-        }
         if (r.kind === "failed" || (r.kind === "refused" && r.code !== "not_wired")) {
           const problem = `${c.health.tool} failed: ${(r.kind === "failed" ? r.error : r.why).slice(0, 300)}`;
           await setProblem(connection, problem);
@@ -534,6 +552,31 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       const defaultAccount = accounts.find((a) => a.isDefault)?.account;
       return { readOnly, ...(Object.keys(granted).length ? { granted } : {}), ...(defaultAccount ? { defaultAccount } : {}), ...(accounts.length ? { accounts: accounts.map((a) => a.account) } : {}) };
     },
+    async attestAdapters() {
+      const adapters = [...d.registry.modules.values()].flatMap((m) => Object.entries(m.manifest.connections ?? {}).filter(([, c]) => c.transport.kind === "adapter").map(([name]) => name));
+      if (!adapters.length) return [];
+      // Only rows that read signed out: a slow resume can never demote a connected one, and a disconnect (which signs the adapter out first) stays disconnected.
+      const { rows } = await d.store.pool.query("select name from core.connections where workspace_id = $1 and name = any($2) and status = 'needs_connect' order by name", [d.ws, adapters]);
+      const attested: string[] = [];
+      for (const r of rows) {
+        const name = z.string().parse(r.name);
+        const a = adapterPair(name);
+        if ("kind" in a) continue;
+        // Only a positive answer is applied, and only to a row still signed out when it lands: a pairing finished or a disconnect made meanwhile is never overwritten by this sweep.
+        const seen = await a.pair.status(name).catch(() => undefined);
+        if (!seen || !("state" in seen) || seen.state !== "linked" || !seen.account) continue;
+        const account = seen.account;
+        const done = await d.store.tx(async (tx) => {
+          const cur = await tx.query("select 1 from core.connections where workspace_id = $1 and name = $2 and status = 'needs_connect' for update", [d.ws, name]);
+          if (!cur.rowCount) return false;
+          await reportStatus(tx, d.ws, name, { status: "connected", account });
+          return true;
+        });
+        if (done) attested.push(name);
+      }
+      return attested;
+    },
+
     stop() {
       for (const r of devices.values()) r.cancel();
       devices.clear();

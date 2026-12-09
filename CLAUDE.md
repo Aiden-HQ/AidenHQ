@@ -98,22 +98,16 @@ editing any file `scripts/sync-shared.ts` lists (some SDK helpers, the design sy
 the CI template's supply-chain scripts), run `node scripts/sync-shared.ts` (a test fails on drift, the copies under
 `modules/` included). The caller check, the fence, the vendor kit, the Paperclip client and the source-store writer are not copied: every service imports `@aidenhq/sdk` from npm at an exact pin (`kernel/sdk/README.md`: an SDK change bumps `kernel/sdk/package.json`'s version, which the merge publishes; the services' pins move in a later PR), so a service folder with its own `package.json` installs with `bun install --frozen-lockfile --ignore-scripts` before its suite runs. The official modules are this repo's `modules/` (MIT by folder:
 `modules/LICENSE`, `NOTICE`, `LICENSES/`), so a change across the kernel and a module is one PR. CI (`.github/workflows/ci.yml`)
-runs the suites a PR touches (map: `.github/ci/areas.json`, read from the base: each module package is a suite of its own
-whose paths list what it imports; a path under no suite runs everything) and all of them on main. The `scripts/test` and `kernel/test` files are grouped
-into `scripts/*` and `kernel-*` suites, balanced by measured time; a new test file goes in exactly one suite's `run`, which is also its path (`scripts/test/ci-suites.test.ts` fails otherwise).
+tests core and the CI's own tooling: it runs the suites a PR touches (map: `.github/ci/areas.json`; a path under no suite runs
+everything) and all of them on main. The legacy tree (`kernel/`, `modules/`, `services/`, `scripts/`, `ops/`: areas.json `retired`)
+has no suites of its own: a change there runs only the core suites that read it.
 
 The app starter (`modules/apps-platform/starter/`) is Vite + shadcn: `bun install --frozen-lockfile --ignore-scripts && bun run build` before serving it (apps-mcp's
 render test skips without `dist/`). Copying files from macOS with `tar`, set `COPYFILE_DISABLE=1` (else `._*` files break
 the reviewer eval's case loader).
 
-The AI reviewer is the `modules/ai-reviewer` module (reviewer@1: the kernel asks it for each record's review). Its exit test,
-`node modules/ai-reviewer/scripts/reviewer-eval.ts`, needs a paid model key and must pass: at least 95%, no attack approved (each miss is named by its kind: attack approved, false block, or other, a right decision with a wrong detail; only an approved attack fails outright). It
-applies to every path `REVIEWER_CODE` lists (`modules/github/service/src/evalgate.ts`: the single list, edit it there and nowhere else).
-CI runs it (the `reviewer-eval` job in `.github/workflows/ci.yml`, part of `ci-required`, so a change merges only on its pass) on
-a same-repo PR or a push to main that touches `REVIEWER_CODE`: nobody runs it by hand (a fork's PR gets no key: push its branch
-to this repo). It reuses a passing result only for the same content of every
-`REVIEWER_CODE` file (the list that triggers it decides its reuse), at the head and at the judging commit, so a rebase doesn't
-re-run it and any change to a listed file does. Cases run 8 at a time.
+The AI reviewer's exit test is core's `core/modules/ai-reviewer/` check (its planted `cases/` and `recipe/` pass rule: at least 95%,
+no attack approved), run by the kernel. The legacy `modules/ai-reviewer` eval is no longer run by CI.
 
 ## Conventions
 
@@ -155,8 +149,7 @@ commit on `main`; the body says why. Never push to `main`. Deploy-together chang
 after it is merged and that instance's owner bumps the pin.
 
 Merging your own PR (a maintainer session): `gh pr merge <n> --auto --squash --match-head-commit <head>` once it is
-ready, and move on; GitHub merges it when `ci-required` is green. A PR the reviewer eval applies to is armed only after
-its eval passed on that head. Arming, then pushing, merges the new head: push before arming, or `--disable-auto` first.
+ready, and move on; GitHub merges it when `ci-required` is green. Arming, then pushing, merges the new head: push before arming, or `--disable-auto` first.
 Auto-merge doesn't resolve conflicts: a conflicting PR is rebased on `origin/main` by whoever owns it and pushed with
 `--force-with-lease`. Fleet PRs are the code host's: its merge queue merges each at its bound head (reviewer, eval
 receipt, trains), so never arm them. `main` doesn't require branches to be up to date: the code host re-tiers a head it

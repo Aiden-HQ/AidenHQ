@@ -34,8 +34,10 @@ export type TaskWaits = {
   detach(
     tx: Tx,
     ws: WorkspaceId,
-    o: { parent: TaskId; agent: AgentId; by: Actor; authority: Authority; title: string; wait: DetachedWait; effectKey: string; item: string },
+    o: { parent: TaskId; agent: AgentId; by: Actor; authority: Authority; title: string; body?: string; wait: DetachedWait; effectKey: string; item: string },
   ): Promise<{ task: TaskId; number: number }>;
+  // Reports a delivery outcome on a task whose write had no live run to resume (an imported write the owner resolved).
+  report(tx: Tx, ws: WorkspaceId, task: TaskId, o: { body: string; by: Actor; key: string }): Promise<void>;
 };
 // `ref` is the current, fenced attempt running the review step, not the write row's original attempt.
 export type ReviewHook = (r: { write: WriteRecord; authority: Authority; inputs: Input[]; ref: AttemptRef }) => Promise<{ decision: "approve" | "escalate" | "reject"; reason: string }>;
@@ -48,7 +50,8 @@ export type Executor = {
   >;
   // A proved delivery may carry the vendor's recorded result (a module write's receipt), so a write recovered after a
   // restart answers with it. The workspace goes with it, so an executor serving several workspaces proves only its own.
-  status?(w: { ws: WorkspaceId; connection: string; effectKey: string }): Promise<"delivered" | "failed" | "unknown" | { state: "delivered"; result: unknown }>;
+  // A proved failure may carry its words (a module write's recorded refusal).
+  status?(w: { ws: WorkspaceId; connection: string; effectKey: string }): Promise<"delivered" | "failed" | "unknown" | { state: "delivered"; result: unknown } | { state: "failed"; error: string }>;
 };
 // The module host's side of a tool call. `ref` is absent for a write with no attempt (system, owner, module); `ws` is
 // always the write's workspace.

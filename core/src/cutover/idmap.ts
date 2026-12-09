@@ -43,9 +43,10 @@ export async function upsertMapped(tx: Tx, ws: WorkspaceId, kind: string, legacy
 }
 
 /** Lists one legacy item in the import report (a drop, a gap, a reassignment), once per kind and ref. */
+/** One report row per item; a changed reason is a new finding, dated now. */
 export async function listed(tx: Tx, ws: WorkspaceId, stage: "pre" | "final" | "tail", item: { kind: string; ref: string; why: string }): Promise<void> {
   await tx.query(
-    "insert into cutover.report (workspace_id, kind, ref, why, stage) values ($1, $2, $3, $4, $5) on conflict (workspace_id, kind, ref) do update set why = excluded.why",
+    "insert into cutover.report (workspace_id, kind, ref, why, stage) values ($1, $2, $3, $4, $5) on conflict (workspace_id, kind, ref) do update set why = excluded.why, at = case when report.why = excluded.why then report.at else excluded.at end",
     [ws, item.kind, item.ref, item.why, stage],
   );
 }

@@ -1,7 +1,7 @@
 import { parseManifest, toolsOf, type Connection, type Manifest, type Tier } from "@aidenhq/core-sdk";
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { createHash, randomUUID } from "node:crypto";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { join, relative } from "node:path";
 import { Kind, OperationTypeNode, parse, type DefinitionNode } from "graphql";
 import { z } from "zod";
@@ -11,11 +11,12 @@ import { buildModule } from "./bundle.ts";
 import type { LoadedModule } from "./module.ts";
 
 export type { LoadedModule } from "./module.ts";
-import { retractApps, writeApps } from "./apps.ts";
+import { writeApps } from "./apps.ts";
 import { loadDeclarations, Refused as DeclRefused, refreshRecipes, retractDeclarations, seedGrants, type DeclOpts } from "./declarations.ts";
 import { GIB, type Sandbox } from "./sandbox.ts";
 import { reportModuleStatus, reportStatus } from "./status.ts";
 import { errText } from "../kinds/index.ts";
+import { dropParked, parkSubscriptions } from "../work/index.ts";
 
 export type Registry = {
   ws: WorkspaceId;
@@ -26,7 +27,7 @@ export type Registry = {
   ownerOf(connection: string): LoadedModule | undefined;
 };
 /** A module folder fetched at its pinned source (fetch.ts `pinnedRoots`), its manifest naming `name`; or why its source can't be had. */
-export type PinnedDir = { name: string; tier: "local" | "third-party" } & ({ dir: string } | { refused: string });
+export type PinnedDir = { name: string; tier: "local" | "third-party" } & ({ dir: string } | { refused: string; /** The source could not be reached or identified yet (a fetch failed, a setting is not loaded): the host tries the pin again, unlike a refusal about what the pin names. */ retry?: true });
 export type ModuleDirs = { official: string; local?: string; thirdParty?: string[]; pinned?: PinnedDir[] };
 export type Bundles = { lib: string; out: string; sdk: string; builder: string };
 type Refused = { refused: string };
@@ -113,7 +114,8 @@ export function codeRefused(tier: Tier, sandbox: Sandbox | { unavailable: string
 async function bundleOf(m: { name: string; tier: Tier; dir: string; digest: string; entry: string }, b: Bundles, sandbox: Sandbox | { unavailable: string }): Promise<string | Refused> {
   const refused = codeRefused(m.tier, sandbox);
   if (refused || "unavailable" in sandbox) return { refused: refused ?? "sandbox unavailable" };
-  const key = createHash("sha256").update(m.digest).update(readFileSync(b.sdk)).update(readFileSync(b.builder)).digest("hex").slice(0, 24);
+  // The build policy is part of the key: a bundle built in the kernel never answers for one that must be built in the sandbox.
+  const key = createHash("sha256").update(m.tier === "third-party" ? "sandboxed" : "kernel").update(m.digest).update(readFileSync(b.sdk)).update(readFileSync(b.builder)).digest("hex").slice(0, 24);
   const out = join(b.out, `${m.name}-${key}.js`);
   if (existsSync(out)) return out;
   mkdirSync(b.out, { recursive: true });
@@ -136,7 +138,11 @@ async function bundleOf(m: { name: string; tier: Tier; dir: string; digest: stri
     // The build's output is taken only as a plain file, never through a link it may have left.
     const built = join(stage, "bundle.js");
     if (!existsSync(built) || !lstatSync(built).isFile()) return { refused: "build failed: it produced no plain bundle file" };
-    copyFileSync(built, out);
+    // Copied to a kernel-owned name (never inside the stage the build could write) and renamed into place, so a host sharing
+    // this folder never reads a half-written bundle.
+    const tmp = join(b.out, `.tmp-${randomUUID()}.js`);
+    copyFileSync(built, tmp);
+    renameSync(tmp, out);
     return out;
   } finally {
     rmSync(stage, { recursive: true, force: true });
@@ -297,14 +303,16 @@ async function upsertModule(tx: Tx, ws: WorkspaceId, name: string, r: { tier: Ti
 
 // A refused module keeps its row with the reason; its connections show the problem (an owner's `disabled` stays) and
 // its tools are retracted, so nothing still recorded reaches a module that no longer runs. A good revision writes them
-// again. The others load on.
+// again. The others load on. Its apps stay enabled rows: every app path also requires the module loaded, so a refused module's
+// apps read as unavailable (app_list names them), while only the module leaving or a revision dropping an app disables it.
 export async function refuseModule(store: Store, ws: WorkspaceId, name: string, tier: Tier, why: string, digest = "") {
   await store.tx(async (tx) => {
     await upsertModule(tx, ws, name, { tier, digest, why, later: {}, services: {} });
     await reportModuleStatus(tx, ws, name, { status: "problem", problem: `module refused: ${why}` });
     await tx.query("delete from core.tools t using core.connections c where c.workspace_id = $1 and c.module = $2 and t.workspace_id = c.workspace_id and t.connection = c.name", [ws, name]);
+    // Its subscriptions go with its declarations; where they stood is kept, so what was logged meanwhile is delivered when it loads.
+    await parkSubscriptions(tx, ws, name);
     await retractDeclarations(tx, ws, name);
-    await retractApps(tx, ws, name);
   });
 }
 
@@ -457,6 +465,7 @@ export async function settleDeclarations(store: Store, ws: WorkspaceId, modules:
 export async function retractModule(tx: Tx, ws: WorkspaceId, name: string): Promise<void> {
   await tx.query("delete from core.tools t using core.connections c where c.workspace_id = $1 and c.module = $2 and t.workspace_id = c.workspace_id and t.connection = c.name", [ws, name]);
   await retractDeclarations(tx, ws, name);
+  await dropParked(tx, ws, name);
 }
 
 export async function loadModules(store: Store, ws: WorkspaceId, dirs: ModuleDirs, o: LoadOpts): Promise<Registry> {

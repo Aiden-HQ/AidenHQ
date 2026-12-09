@@ -3,7 +3,7 @@ import type { WorkspaceId } from "../kinds/index.ts";
 import type { ModuleHost } from "../modhost/index.ts";
 import { reactions, reactTarget, type LoadedSource } from "../sources/index.ts";
 import type { Store } from "../store/index.ts";
-import { Selector, syncModuleSubscriptions, type ConsumerPorts } from "../work/index.ts";
+import { dropParked, HandlerRetry, Selector, syncModuleSubscriptions, type ConsumerPorts } from "../work/index.ts";
 import { tapFromChannel, type TapDeps } from "../notify/index.ts";
 import type { Writes } from "../writes/index.ts";
 
@@ -68,9 +68,11 @@ export function consumerPorts(o: { host?: ModuleHost; writes: () => Writes | und
       async handle(module, handler, events, deadlineMs) {
         const r = await host.workers.invoke(module, `subscriber:${module}.${handler}`, { events }, deadlineMs);
         if ("ok" in r) return r.value;
+        if (r.retryAt !== undefined) throw new HandlerRetry(`${r.error}: ${r.why}`, r.retryAt);
         throw new Error(`${r.error}: ${r.why}`);
       },
     },
+    trusted: (module) => (host.registry.modules.get(module)?.tier ?? "third-party") !== "third-party",
     callsOf(module) {
       const calls = host.registry.modules.get(module)?.manifest.calls;
       if (!calls) return undefined;
@@ -101,7 +103,11 @@ export async function syncSubscribers(store: Store, ws: WorkspaceId, host: Modul
       console.error(`runtime: module ${m.name}'s subscribes block does not parse (or names one handler twice); its subscriptions are left as they were`);
       continue;
     }
-    await store.tx((tx) => syncModuleSubscriptions(tx, ws, m.name, valid));
+    await store.tx(async (tx) => {
+      await syncModuleSubscriptions(tx, ws, m.name, valid);
+      // Loaded, its routines and handlers made again from where they stood: nothing parked is owed any more.
+      await dropParked(tx, ws, m.name);
+    });
   }
 }
 

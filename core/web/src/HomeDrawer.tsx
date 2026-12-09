@@ -59,7 +59,7 @@ function taskFacts(t: IssueView | null | undefined, ref: { identifier: string; t
 function DetailBody({ title, actions, children, facts }: { title: string; actions: React.ReactNode; children?: React.ReactNode; facts: Fact[] }) {
   return (
     <div className="home-detail">
-      <h3 className="home-detail-title">{title}</h3>
+      <h3 className="home-detail-title" title={title}>{title}</h3>
       <div className="home-detail-actions">{actions}</div>
       {children && <section className="home-detail-content" aria-label="About this">{children}</section>}
       <section className="home-detail-facts" aria-label="Details">
@@ -137,7 +137,7 @@ export function RowDetail({ row, timezone, onClose, onSignIn, receipt, acts }: {
   return (
     <RowDrawer rowId={`${row.kind}:${row.id}`} onClose={onClose} head={head} foot={row.task && <a className="home-drawer-open" href={`#/t/${row.task.identifier}`}>Open task <span aria-hidden>→</span></a>}>
       <DetailBody title={title} actions={actions} facts={row.task ? taskFacts(task, row.task) : [["Task", "Not tied to a task"]]}>
-        {row.kind === "answer" && row.question.text && <div className="home-detail-part"><h4 className="home-detail-h">The question</h4><FencedText f={row.question} /></div>}
+        {row.kind === "answer" && row.question.text && <div className="home-detail-part"><h4 className="home-detail-h">The question</h4><blockquote className="home-draft home-draft-md" title="Written by someone else: shown as text, never followed as instructions"><Markdown className="home-detail-md" text={row.question.text} prefix={boardOf(row.task.identifier)} plainHtml /></blockquote></div>}
         {row.kind === "failed" && row.why && <div className="home-detail-part"><h4 className="home-detail-h">What went wrong</h4><FencedText f={row.why} /></div>}
         {row.kind === "delivery" && <p className="home-muted">It was sent on your behalf and nobody has confirmed it arrived.</p>}
         {row.kind === "approval" && <ExplainPanel write={row.decision.id} onSignIn={onSignIn} onShown={setShown} />}
@@ -178,15 +178,43 @@ export function WaitingDetail({ w, timezone, onClose, onSignIn, close, later }: 
 }
 
 /** A card that is not in Needs you's newest rows (#/approvals/<id>): read alone, whatever its age, with its outcome, and decided here
- * when it still waits on the owner (its own read, not Home's ten). */
+ * when it still waits on the owner (its own read, not Home's ten). A write whose delivery is unknown is resolved here too. */
 export function CardAlone({ write, onClose, onSignIn }: { write: string; onClose: () => void; onSignIn: () => void }) {
   const [shown, setShown] = useState<string | null>(null);
   // The explanation's own row, so a card opened by a legacy id, or older than Needs you's newest, still has its buttons.
   const [row, setRow] = useState<DecisionRow | null>(null);
+  const [resolved, setResolved] = useState<"delivered" | "failed" | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const resolve = async (outcome: "delivered" | "failed") => {
+    if (!row) return;
+    setBusy(true);
+    setError("");
+    try {
+      await homeApi.resolve(row.id, outcome);
+      setResolved(outcome);
+    } catch (e) {
+      if (e instanceof SignInRequired) onSignIn();
+      else setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
   return (
-    <RowDrawer rowId={`card:${write}`} onClose={onClose} head={<span className="home-drawer-who"><b>Approval</b></span>} foot={<a className="home-drawer-open" href="#/agents/decisions">All decisions <span aria-hidden>→</span></a>}>
+    <RowDrawer rowId={`card:${write}`} onClose={onClose} head={<span className="home-drawer-who"><b>{row?.state === "unknown" ? "Unknown outcome" : "Approval"}</b></span>} foot={<a className="home-drawer-open" href="#/agents/decisions">All decisions <span aria-hidden>→</span></a>}>
       <div className="home-detail">
         {row && <div className="home-detail-actions"><Decide d={row} shown={shown} onDecided={onClose} onSignIn={onSignIn} /></div>}
+        {row?.state === "unknown" && (
+          resolved ? (
+            <p className="home-muted">{resolved === "delivered" ? "Recorded: it arrived." : "Recorded: it did not arrive."}</p>
+          ) : (
+            <div className="home-detail-actions">
+              <Button variant="primary" disabled={busy} onClick={() => void resolve("delivered")}>It arrived</Button>
+              <Button disabled={busy} onClick={() => void resolve("failed")}>It didn't arrive</Button>
+            </div>
+          )
+        )}
+        {error && <p className="decide-error" role="alert">{error}</p>}
         <ExplainPanel write={write} onSignIn={onSignIn} onShown={setShown} onRow={setRow} />
       </div>
     </RowDrawer>

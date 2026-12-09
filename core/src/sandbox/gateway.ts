@@ -1,6 +1,6 @@
 import { createParser } from "eventsource-parser";
 import { z } from "zod";
-import { GENERATION, OPENROUTER, OPENROUTER_WEB_SEARCH_TOKENS, OPENROUTER_WEB_SEARCH_USD, servedBy, ZDR_ROUTING, type CatalogModel, type Classified, type Provider } from "../models/index.ts";
+import { GENERATION, refusalStatus, refusedInBand, OPENROUTER, OPENROUTER_WEB_SEARCH_TOKENS, OPENROUTER_WEB_SEARCH_USD, servedBy, ZDR_ROUTING, type CatalogModel, type Classified, type Provider } from "../models/index.ts";
 import { chargeChild, releaseChild, settleChild, stampChild, type LimitsOf, type SpendRef, type TrueUp } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
 import { isMap } from "../kinds/index.ts";
@@ -66,13 +66,27 @@ const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >=
 // What one answer billed, read as it passes: the generation id from its envelope, the usage from its final event (or
 // the whole JSON body), across the Responses, Chat and Messages shapes.
 type Usage = { input: number; cached: number; output: number; cost?: number };
+// What the box's token reads as in a model's input: every string of the decoded body is masked, however its JSON spelt it.
+const TOKEN_MASK = "[this computer's AidenHQ token]";
+const masked = (v: unknown, token: string): unknown =>
+  typeof v === "string" ? v.replaceAll(token, TOKEN_MASK) : Array.isArray(v) ? v.map((x) => masked(x, token)) : isMap(v) ? Object.fromEntries(Object.entries(v).map(([k, x]) => [masked(k, token), masked(x, token)])) : v;
+// An event carrying output, in the Responses, Chat and Messages shapes.
+const OUTPUT = /"(delta|item|content_block)"\s*:/;
+// Whether an event carries output: an item, a content block, or a delta with something in it (a chat chunk's role alone, an empty text, are none).
+const blank = (v: unknown): boolean => v === null || v === "" || (Array.isArray(v) && v.every(blank)) || (isMap(v) && Object.entries(v).every(([k, x]) => k === "role" || blank(x)));
+const emitted = (j: Record<string, unknown>): boolean =>
+  j["item"] !== undefined || j["content_block"] !== undefined || (j["delta"] !== undefined && !blank(j["delta"])) || (Array.isArray(j["choices"]) && j["choices"].some((c) => isMap(c) && !blank(c["delta"])));
 // `onFailed`: a stream's failure event (`error`, `response.failed`), which a 200 may carry for a plan limit.
 function usageTap(sse: boolean, onGeneration: (id: string) => Promise<void>, onFailed?: (data: string) => Promise<void>) {
   let gen: string | undefined;
   let usage: Usage | undefined;
   let anthropic: Record<string, unknown> | undefined;
   let body = "";
-  let ended: Promise<{ gen: string | undefined; usage: Usage | undefined }> | undefined;
+  // Output came (a delta, an item, a content block); the vendor refused the call in its stream before any did.
+  let produced = false;
+  let refused = false;
+  const unbilled = () => refused && !produced;
+  let ended: Promise<{ gen: string | undefined; usage: Usage | undefined; unbilled: boolean }> | undefined;
   const pending: string[] = [];
   const parser = createParser({ onEvent: (e) => void pending.push(e.data) });
   const dec = new TextDecoder();
@@ -89,15 +103,29 @@ function usageTap(sse: boolean, onGeneration: (id: string) => Promise<void>, onF
   };
   // `whole`: the answer's whole JSON body (a call without `stream`), whose usage is top-level whatever its shape.
   const take = async (data: string, whole = false) => {
-    if (onFailed && !whole && (data.includes('"response.failed"') || data.includes('"type":"error"') || data.includes('"type": "error"'))) await onFailed(data);
-    if (!data.includes('"id"') && !data.includes('"usage"')) return;
+    const failure = !whole && data.includes('"error"');
+    const mayOutput = !whole && OUTPUT.test(data);
+    if (!failure && !mayOutput && !data.includes('"id"') && !data.includes('"usage"')) return;
     let j: unknown;
     try {
       j = JSON.parse(data);
     } catch {
+      // Not read: taken as output, so a hold is never released on a guess.
+      if (mayOutput) produced = true;
       return;
     }
-    if (!isMap(j)) return;
+    if (!isMap(j)) {
+      if (mayOutput) produced = true;
+      return;
+    }
+    // An error event is typed (`error`, `response.failed`), or a chat-shaped chunk whose top-level `error` ends it (OpenRouter's mid-stream failure).
+    const errored = failure && (j["type"] === "error" || j["type"] === "response.failed" || (j["type"] === undefined && isMap(j["error"])));
+    // A failure event is not output, whatever else it carries; a role-only or empty delta is none either.
+    if (mayOutput && !errored && emitted(j)) produced = true;
+    if (errored) {
+      refused ||= !produced && refusedInBand(data);
+      if (onFailed) await onFailed(data);
+    }
     const inner = isMap(j["response"]) ? j["response"] : isMap(j["message"]) ? j["message"] : undefined;
     for (const id of [j["id"], inner?.["id"]]) {
       if (!gen && typeof id === "string" && GENERATION.test(id)) {
@@ -122,18 +150,26 @@ function usageTap(sse: boolean, onGeneration: (id: string) => Promise<void>, onF
       parser.feed(text);
       while (pending.length) await take(pending.shift() ?? "");
     },
-    // A stream's final usage has arrived (the answer's billing is known before its last event goes on).
-    reported: () => usage !== undefined,
-    end(): Promise<{ gen: string | undefined; usage: Usage | undefined }> {
+    // A stream's final usage has arrived, or the vendor refused it (the answer's billing is known before its last event goes on).
+    reported: () => usage !== undefined || unbilled(),
+    end(): Promise<{ gen: string | undefined; usage: Usage | undefined; unbilled: boolean }> {
       return (ended ??= (async () => {
         if (!sse) await take(body + dec.decode(), true);
-        return { gen, usage };
+        return { gen, usage, unbilled: unbilled() };
       })());
     },
   };
 }
 
 const Body = z.looseObject({ model: z.string().min(1).max(200) });
+
+// OpenRouter's deferred-tool protocol, asking it to defer none of a request's tools (none, below its threshold).
+const NO_DEFERRAL = { profile: "universal", protocol: "v1", search: { type: "bm25", max_results: 5 }, validation: "runtime", min_deferred_tools: 100 } as const;
+// An account the protocol is not open to refuses it outright; such an account gets no managed search either, so it is not sent again.
+let deferralRefused = false;
+const DEFERRAL_REFUSED = /deferred-tool protocol is unavailable/i;
+// The functions a request offers, a namespace's members counted one by one.
+const functionCount = (tools: unknown): number => (Array.isArray(tools) ? tools.reduce<number>((n, t) => n + (isMap(t) && t["type"] === "namespace" && Array.isArray(t["tools"]) ? t["tools"].length : 1), 0) : 0);
 
 const positive = (v: unknown) => (typeof v === "number" && Number.isInteger(v) && v > 0 ? v : undefined);
 
@@ -167,6 +203,10 @@ function prepare(route: ModelRoute, raw: string, parsed: Record<string, unknown>
   const out = provider === "chatgpt" ? p.output : Math.min(positive(given) ?? p.output, p.output);
   body[field] = out;
   if (route === "responses") body["store"] = false;
+  // OpenRouter's managed tool search, now and then, stands a large tool list behind its own `tool_search`/`tool_exec` pair, and
+  // some upstreams answer `tool_exec` with the arguments gone, so every call of a run reaches its tool as `{}`. Its protocol
+  // defers nothing below a count, and the most it takes is 100: a request under it asks for every tool as it is.
+  if (route === "responses" && provider === "openrouter" && !deferralRefused && functionCount(body["tools"]) > 0 && functionCount(body["tools"]) < NO_DEFERRAL.min_deferred_tools) body["deferred_tools"] = NO_DEFERRAL;
   // The plan's own search is the plan's; OpenRouter's is billed per search beside the tokens.
   const searchUsd = searches && provider === "openrouter" ? OPENROUTER_WEB_SEARCH_USD + (OPENROUTER_WEB_SEARCH_TOKENS * p.in) / 1e6 : 0;
   return { body, usd: (Math.ceil(Buffer.byteLength(raw) / 3) * p.in + out * p.out) / 1e6 + searchUsd };
@@ -180,14 +220,17 @@ function prepare(route: ModelRoute, raw: string, parsed: Record<string, unknown>
 export type Pause = { kind: "quota" | "auth"; resetAt?: string; message: string };
 // `affinity`: one stable name for the caller (its agent, a check's module): OpenRouter keeps it on one upstream host, whose
 // prompt cache then serves its next run (legacy's `x-session-id`).
-export async function forwardModel(call: { env: SpendRef; models: readonly string[] | null; route: ModelRoute; req: Request; web?: boolean; provider?: BoxProvider; affinity?: string; paused?(p: Pause): Promise<void> }, d: GatewayDeps): Promise<Response> {
+// `token`: the box's own credential, which reaches the box's shell (its `aidenhq` and `gh` commands call the kernel with it):
+// wherever it shows up in what the model is sent (a command that printed the environment, a file read), it goes up masked,
+// so the model never holds it to repeat, store or work around its tools with.
+export async function forwardModel(call: { env: SpendRef; models: readonly string[] | null; route: ModelRoute; req: Request; token: string; web?: boolean; provider?: BoxProvider; affinity?: string; paused?(p: Pause): Promise<void> }, d: GatewayDeps): Promise<Response> {
   const { env, models, route, req } = call;
   let provider = call.provider ?? "openrouter";
   if (provider !== "openrouter" && route !== "responses") return error(400, "unsupported", `the ${provider} provider serves the Responses API only`);
   const raw = await req.text();
   let parsed: unknown;
   try {
-    parsed = JSON.parse(raw);
+    parsed = call.token ? masked(JSON.parse(raw), call.token) : JSON.parse(raw);
   } catch {
     return error(400, "bad_request", "the body is not JSON");
   }
@@ -210,7 +253,12 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
   const key = provider === "openrouter" ? d.openrouterKey() : undefined;
   const plan = provider === "chatgpt" ? d.chatgpt : provider === "claude" ? d.claude : undefined;
   const avoidKey = `${env.ws}:${env.id}`;
-  const first = await attempt(AVOIDED.get(avoidKey) ?? []);
+  let first = await attempt(AVOIDED.get(avoidKey) ?? []);
+  if (first.res.status === 403 && body["deferred_tools"] !== undefined && DEFERRAL_REFUSED.test(await first.res.clone().text())) {
+    deferralRefused = true;
+    delete body["deferred_tools"];
+    first = await attempt(AVOIDED.get(avoidKey) ?? []);
+  }
   // Only OpenRouter picks among upstreams, and only a Responses answer (what an agent's harness speaks) is judged.
   const needs = provider === "openrouter" && route === "responses" ? needsArguments(body["tools"]) : new Set<string>();
   if (!needs.size || !first.res.ok || !first.res.body) return first.res;
@@ -312,8 +360,9 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
       const tap = usageTap(false, stamp);
       await tap.feed(new TextEncoder().encode(text));
       await tap.end();
-      // Only a whole refusal naming no generation proves nothing ran; a body cut off keeps the hold for the reconciler.
-      if (!generation && whole && res.status >= 400) await releaseChild(d.store, c);
+      // Only a whole error answer naming no generation, or a whole refusal (a 4xx other than a timeout) whatever it named,
+      // proves nothing ran; a body cut off keeps the hold for the reconciler.
+      if (whole && res.status >= 400 && (!generation || refusalStatus(res.status))) await releaseChild(d.store, c);
       const why = res.ok ? undefined : await pausedBy(res.status, text);
       if (why) return { res: error(400, why.kind === "quota" ? "provider_paused" : "provider_signed_out", `model calls are paused: ${why.message}`), generation: none };
       return { res: new Response(text, { status: res.ok ? 502 : res.status, headers: { "content-type": res.headers.get("content-type") ?? "application/json" } }), generation: none };
@@ -324,13 +373,16 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
     // A failure inside the stream (a 200) pauses the run as a refusal does; the event itself goes on, ending the turn.
     const tap = usageTap(streamed, stamp, async (data) => void (await pausedBy(200, data)));
     const finish = async () => {
-      const { usage } = await tap.end();
+      const { usage, unbilled } = await tap.end();
       if (usage) {
         const p = d.price(model, provider);
         const cost = usage.cost ?? (typeof p === "string" ? undefined : (usage.input * p.in + usage.cached * p.cachedIn + usage.output * p.out) / 1e6);
         await settleChild(d.store, c, { ...(cost === undefined ? {} : { costUsd: cost }), ...(generation ? { generationId: generation } : {}), tokens: { input: usage.input, cached: usage.cached, output: usage.output } });
         return;
       }
+      // The vendor refusing in the stream before any output (an upstream's rate limit) ran nothing: it cost nothing, though a
+      // generation id was already named.
+      if (unbilled) return void (await releaseChild(d.store, c));
       // Cut off before its usage: OpenRouter's record of the generation says what it cost; without one the reconciler
       // trues it up when the envelope closes.
       const cost = generation && d.trueUp ? await d.trueUp(generation).catch(() => undefined) : undefined;

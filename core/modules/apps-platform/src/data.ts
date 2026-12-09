@@ -4,19 +4,21 @@ import { decideIdentity } from "./people.ts";
 import { appApi, appQuery } from "./query.ts";
 import { appRequests, appRoles, appRoleSet, requestDrop, requestMine, requestNew, requestFromOwner, requestOne, requestReply } from "./requests.ts";
 import { runRequest, runResult } from "./run.ts";
+import { Refused } from "./util.ts";
 import { sourceAck, sourceNew, sourceSample, warehouseQuery } from "./warehouse.ts";
 
 // The apps connection's data tools (E2c): an app's own API, the warehouse, in-app requests and people roles, one-off scripts and
 // the Studio's build records. `dataTools` are the handlers; `dataDeclared` is what the agents' model sees of each.
 
 type Handler = (input: unknown, ctx: HostApi) => unknown;
-// A write that refuses before it changes anything answers `{ ok: false, error }`: a thrown error is an unknown outcome (the
-// write may have run), and nothing here ran. (A transaction that fails rolls back whole.)
+// A write that refuses before it changes anything (a `Refused`) answers `{ ok: false, error }`; any other thrown error is an
+// unknown outcome (the write may have run), left to the executor.
 const answering = (f: Handler): Handler => async (input, ctx) => {
   try {
     return await f(input, ctx);
   } catch (e) {
-    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    if (e instanceof Refused) return { ok: false, error: `refused: ${e.message}` };
+    throw e;
   }
 };
 export const dataTools: Record<string, Handler> = {
@@ -53,7 +55,7 @@ const screenshot = { type: "boolean", description: "also return a PNG of the fir
 
 export const dataDeclared: Record<string, { description: string; input_schema: unknown }> = {
   app_list: {
-    description: "List the apps you can read (owner, url, status, last deploy and any open incident) and the builds in progress or finished in the last 7 days (kind app or teammate, stage, plan, designs, pr).",
+    description: "List the apps you can read (owner, url, status, last deploy and any open incident) and the builds in progress or finished in the last 7 days (kind app or teammate, stage, plan, designs, pr). You read the apps you own (the apps platform's own agents read every app): a final `not_listed` entry counts the other apps that exist and says why they are not shown, so an empty list never means there are no apps.",
     input_schema: objectSchema({}),
   },
   app_status: {

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { AppRequestRefused, type AppPort, type AppSpec, type AppStatus } from "../../launcher/protocol.ts";
 import { type Actor } from "../../src/kinds/index.ts";
 import { comment, createTask } from "../../src/work/index.ts";
-import { GATE_HEADER, appTokenSecret, gateSecret, identityKeys } from "../../src/modhost/index.ts";
+import { GATE_HEADER, appTokenSecret, gateSecret, identityKeys, refuseModule } from "../../src/modhost/index.ts";
 import type { AppImages } from "../../src/runtime/index.ts";
 import { external } from "../fixture.ts";
 import { fixtures, hostWorld, type HostWorld } from "../modhost-world.ts";
@@ -43,13 +43,14 @@ afterEach(async () => {
   h = undefined;
 }, 30_000);
 
-async function dataWorld(o: { run?: boolean; runWaitMs?: number; hold?: Promise<void> } = {}) {
+async function dataWorld(o: { run?: boolean; runWaitMs?: number; hold?: Promise<void>; answerAfterMs?: number } = {}) {
   const official = mkdtempSync(join(tmpdir(), "ahq-apps-data-"));
   cpSync(OFFICIAL, official, { recursive: true });
   cpSync(join(MODULES, "apps-platform"), join(official, "apps-platform"), { recursive: true });
   const sent: Sent[] = [];
   const answer = { status: 200, headers: { "content-type": "application/json", "set-cookie": "sid=secret", "x-app": "1" } as Record<string, string | string[]>, body: JSON.stringify({ items: [{ id: 1 }] }) };
   const ran: { name: string; gen: number; script: string; timeoutMs: number }[] = [];
+  const budgets: number[] = [];
   const status: AppStatus = { gen: 3, state: "running", healthy: true, restarts: 0, exitCode: null, oom: false, address: "10.232.0.5:8090", startedAt: new Date().toISOString() };
   const port: AppPort = {
     start: async (_n: string, gen: number, _s: AppSpec) => ({ ...status, gen }),
@@ -57,9 +58,15 @@ async function dataWorld(o: { run?: boolean; runWaitMs?: number; hold?: Promise<
     status: async () => status,
     logs: async () => "",
     // The launcher sends to the address it inspects; the routed address stands in for it here.
-    request: async (_n, gen, r) => {
+    request: async (_n, gen, r, at) => {
       if (r.path.startsWith("/api/agent/gone")) throw new AppRequestRefused("app run app-tracker is not running generation 3");
       sent.push({ url: `http://10.232.0.5:8080${r.path}`, method: r.method, headers: r.headers, ...(r.body !== undefined ? { body: r.body } : {}), gen });
+      if (at?.timeoutMs !== undefined) budgets.push(at.timeoutMs);
+      // The app commits the write and answers late; the launcher aborts it once the caller's own budget runs out.
+      if (o.answerAfterMs !== undefined) {
+        if ((at?.timeoutMs ?? 0) <= o.answerAfterMs) throw new Error("this operation was aborted");
+        await new Promise((r) => setTimeout(r, o.answerAfterMs));
+      }
       return { ...answer };
     },
     ...(o.run === false ? {} : { run: async (name, gen, script, timeoutMs) => { ran.push({ name, gen, script, timeoutMs }); if (script === "slow") await o.hold; return { exitCode: 0, timedOut: false, output: `ran ${script}` }; } }),
@@ -87,6 +94,8 @@ async function dataWorld(o: { run?: boolean; runWaitMs?: number; hold?: Promise<
   };
   const write = async (tool: string, args: Record<string, unknown>, by = as("tracker-bot")) => {
     const r = await w.core.writes.moduleWrite(w.ws, { ...by, authority: "external", key: `t${n++}`, connection: "apps", tool, args });
+    // A refusal the module documents as changing nothing is a failed write, in the module's words.
+    if (r.kind === "failed") return { ok: false, error: r.error };
     if (r.kind !== "ok") throw new Error(`${tool}: ${r.kind === "refused" ? `${r.code}: ${r.why}` : JSON.stringify(r)}`);
     return r.result;
   };
@@ -107,7 +116,7 @@ async function dataWorld(o: { run?: boolean; runWaitMs?: number; hold?: Promise<
   const share = (host = "tracker.team.example.com", defaultRole = "member") => w.q("insert into core.app_access (workspace_id, app, host, default_role) values ($1, 'tracker', $2, $3) on conflict (workspace_id, app) do update set host = excluded.host", [w.ws, host, defaultRole]);
   const agentId = async (key: string) => String((await w.q("select id from core.agents where workspace_id = $1 and key = $2", [w.ws, key]))[0]?.id);
   const mod = (sql: string, params: unknown[] = []) => w.db.owner.pool.query(sql.replaceAll("<m>", '"mod_apps-platform"'), params).then((r) => r.rows);
-  return { ...w, sent, answer, ran, port, as, read, write, direct, fails, gate, share, agentId, mod, status };
+  return { ...w, sent, answer, ran, budgets, port, as, read, write, direct, fails, gate, share, agentId, mod, status };
 }
 type DataWorld = Awaited<ReturnType<typeof dataWorld>>;
 
@@ -173,6 +182,54 @@ test("app_query reads api.reads for any granted agent; app_api only for declared
   expect(claims(a.sent.at(-1) ?? first)).toMatchObject({ role: "member", path: "/api/public/vote" });
   // An app that is not declared, or is switched off, is no app.
   expect(await a.write("app_api", { name: "nope", method: "GET", path: "/x" })).toMatchObject({ ok: false, error: expect.stringContaining("no enabled app nope") });
+}, 120_000);
+
+test("an app_api call forwards a budget past 30 s and records the answer delivered, with no owner confirmation", async () => {
+  const a = await dataWorld({ answerAfterMs: 40 });
+  h = a;
+  const agent = String((await a.q("select id from core.agents where workspace_id = $1 and key = 'tracker-bot'", [a.ws]))[0]?.id);
+  const results: unknown[] = [];
+  a.bodies.set(agent, async (at) => {
+    results.push(await at.tool("score", { connection: "apps", tool: "app_api", args: { name: "tracker", method: "POST", path: "/api/agent/items", body: { t: 1 } }, detachDelivery: true }));
+    return {};
+  });
+  const task = await a.task(agent as never);
+  await a.settled(task);
+  expect(results).toEqual([{ kind: "ok", result: expect.objectContaining({ status: 200 }) }]);
+  // The app_api call hands the launcher its own remaining budget, so the late answer is read instead of aborted at a fixed cap.
+  expect(a.budgets.at(-1)).toBeGreaterThan(30_000);
+  expect(await a.q("select state, wait_task from core.writes where workspace_id = $1 and connection = 'apps' and tool = 'app_api'", [a.ws])).toEqual([{ state: "delivered", wait_task: null }]);
+  expect(await a.q("select 1 from core.tasks where workspace_id = $1 and title = 'Confirm whether apps.app_api was delivered'", [a.ws])).toEqual([]);
+}, 120_000);
+
+test("an app no deploy has landed on, or whose module isn't loaded, reads as unknown, never as a confirmed outage", async () => {
+  const a = await dataWorld();
+  h = a;
+  const maint = a.as("app-maintainer", "apps-platform");
+  // After a cutover the app has no generation on this core yet (and nothing routed): pending its first deploy, not stopped.
+  await a.q("update core.apps set address = null, gen = null where workspace_id = $1 and name = 'tracker'", [a.ws]);
+  await a.mod("delete from <m>.deploys where app = 'tracker'");
+  expect(await a.write("app_api", { name: "tracker", method: "GET", path: "/api/agent/items" })).toMatchObject({ ok: false, error: expect.stringContaining("has no generation on this core yet") });
+  expect(await a.read("app_status", { name: "tracker" }, maint)).toMatchObject({ deploys: [], pending_first_deploy: true });
+  expect(JSON.stringify(await a.read("app_list", {}, maint))).toContain('"pending_first_deploy":true');
+  expect(await a.read("app_check", { name: "tracker" }, maint)).toMatchObject({ ok: false, pending_first_deploy: true, checks: [{ findings: [{ hard: false }] }] });
+  expect(await a.write("app_restart", { name: "tracker" }, maint)).toMatchObject({ ok: false, detail: expect.stringContaining("has no generation on this core yet") });
+  // An app the reconciler never deploys (no repository to build from) is told to deploy it, not to wait.
+  await a.q("update core.apps set decl = decl - 'repo' - 'own_repo' where workspace_id = $1 and name = 'tracker'", [a.ws]);
+  expect(await a.write("app_restart", { name: "tracker" }, maint)).toMatchObject({ ok: false, detail: expect.stringContaining("does not deploy itself") });
+  expect(await a.write("app_api", { name: "tracker", method: "GET", path: "/api/agent/items" })).toMatchObject({ ok: false, error: expect.stringContaining("does not deploy itself") });
+  // A first deploy that was attempted and failed is not "pending": waiting would not change it.
+  await a.mod("insert into <m>.deploys (app, gen, image, kind, state, detail) values ('tracker', 1, 'img', 'deploy', 'failed', 'health check failed')");
+  expect(await a.write("app_api", { name: "tracker", method: "GET", path: "/api/agent/items" })).toMatchObject({ ok: false, error: expect.stringContaining("its first deploy did not get running") });
+  expect(await a.read("app_query", { name: "tracker", path: "/api/read/items" }, maint).then(String, (e: unknown) => String(e))).toContain("its first deploy did not get running");
+  await a.mod("delete from <m>.deploys where app = 'tracker'");
+  // A module that isn't loaded right now (restarting, refused) leaves its app unavailable and still listed, not "no enabled app".
+  await a.q("update core.modules set state = 'refused', why = 'reload failed' where workspace_id = $1 and name = 'tracker'", [a.ws]);
+  expect(await a.write("app_api", { name: "tracker", method: "GET", path: "/api/agent/items" })).toMatchObject({ ok: false, error: expect.stringContaining("module tracker isn't loaded") });
+  // A real refusal keeps the app's row: its module's agents and tools are retracted, but the app is named unavailable, not dropped.
+  await refuseModule(a.core.store, a.ws, "tracker", "local", "reload failed");
+  expect(await a.q("select enabled from core.apps where workspace_id = $1 and name = 'tracker'", [a.ws])).toEqual([{ enabled: true }]);
+  expect(await a.read("app_list", {}, maint)).toEqual(expect.arrayContaining([expect.objectContaining({ name: "tracker", unavailable: expect.stringContaining("isn't loaded") })]));
 }, 120_000);
 
 test("an app reaches no apps tool through its calls: the apps connection opens none to apps", async () => {
@@ -565,6 +622,7 @@ test("the owner's Claude reads the sources it builds on, and reports its build a
   let n = 0;
   const upd = async (args: Record<string, unknown>) => {
     const r = await a.core.writes.ownerWrite(a.ws, { user: a.ownerId, key: `b${n++}`, connection: "apps", tool: "app_build_update", args });
+    if (r.kind === "failed") return { ok: false, error: r.error };
     if (r.kind !== "ok") throw new Error(`app_build_update: ${JSON.stringify(r)}`);
     return r.result as Record<string, unknown>;
   };

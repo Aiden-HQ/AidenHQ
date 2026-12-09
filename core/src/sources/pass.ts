@@ -215,14 +215,17 @@ async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: L
   const pauseAccount = (retryAfterMs: number | undefined) => {
     const until = new Date(deps.now().getTime() + Math.max(retryAfterMs ?? 0, RATE_LIMIT_MIN_MS));
     return deps.store.tx((tx) =>
+      // The rows are locked in scope order: two scopes meeting the same limit at once must not wait on each other's rows.
       tx.query(
-        `update core.source_scopes set next_at = $4 where workspace_id = $1 and source = $2 and account = $3 and state in ('starting', 'history', 'live') and next_at < $4`,
+        `update core.source_scopes s set next_at = $4 from (
+           select scope from core.source_scopes where workspace_id = $1 and source = $2 and account = $3 and state in ('starting', 'history', 'live') and next_at < $4 order by scope for update
+         ) t where s.workspace_id = $1 and s.source = $2 and s.account = $3 and s.scope = t.scope`,
         [ws, key.source, key.account, until],
       ),
     );
   };
-  const limited = async (retryAfterMs: number | undefined) => {
-    await apply({ kind: "failed", run: ctx.runId, error: "rate limited", rateLimited: true, ...(retryAfterMs === undefined ? {} : { retryAfterMs }) });
+  const limited = async (retryAfterMs: number | undefined, why?: string) => {
+    await apply({ kind: "failed", run: ctx.runId, error: why ? `rate limited: ${why}` : "rate limited", rateLimited: true, ...(retryAfterMs === undefined ? {} : { retryAfterMs }) });
     await pauseAccount(retryAfterMs);
     return stop;
   };
@@ -268,7 +271,7 @@ async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: L
     const res = FetchResult.safeParse(raw);
     if (!res.success) return fail(`fetch answered something that is not a page: ${res.error.issues[0]?.message ?? "invalid"}`);
     const r = res.data;
-    if ("rateLimited" in r) return limited(r.rateLimited.retryAfterMs);
+    if ("rateLimited" in r) return limited(r.rateLimited.retryAfterMs, r.rateLimited.why);
     if ("needsAuthorization" in r) return needsAuth(r.needsAuthorization, walk);
     if ("cursorInvalid" in r) return repair(deps, ctx, ws, src, key, s, walk, deadline());
     const page = r.page;
@@ -310,10 +313,12 @@ async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: L
       rows += out.rows;
       if (last) break;
     }
-    // A vendor that asks for a pause on a good page paces the whole account, not only this scope.
+    // A vendor that asks for a pause on a good page paces the whole account; a module that only holds its own scope back
+    // (`yieldMs`) leaves the account's other scopes to read.
     if (page.retryAfterMs) await pauseAccount(page.retryAfterMs);
+    const delay = page.retryAfterMs ?? page.yieldMs;
     const measured = page.measured ? { ...(page.measured.total === undefined ? {} : { total: page.measured.total }), ...(page.measured.fetched === undefined ? {} : { fetched: page.measured.fetched }) } : undefined;
-    return { walk, done: page.done, stop: false, rows, ...(page.retryAfterMs === undefined ? {} : { delayMs: page.retryAfterMs }), ...(measured ? { measured } : {}) };
+    return { walk, done: page.done, stop: false, rows, ...(delay === undefined ? {} : { delayMs: delay }), ...(measured ? { measured } : {}) };
   } catch (err) {
     if (isEngineControl(err)) throw err;
     return fail(errText(err).slice(0, 500));
@@ -419,8 +424,9 @@ export async function reconcileScopes(deps: SourcesDeps, ws: WorkspaceId, source
   }
   const declared = o.disconnect ? [] : z.array(ScopeDecl).parse(await deps.calls.scopes(src, account, CALL_MS));
   return deps.store.tx(async (tx) => {
-    // Rechecked under the account lock, so a listing that was in flight never undoes a disconnect.
-    const acct = await tx.query("select disconnected_at from core.source_accounts where workspace_id = $1 and source = $2 and account = $3 for update", [ws, source, account]);
+    // Rechecked under the account lock, so a listing that was in flight never undoes a disconnect. `no key update`, since a
+    // pass's scope write key-share locks the account (foreign key) while it holds the scope: `for update` deadlocked with it.
+    const acct = await tx.query("select disconnected_at from core.source_accounts where workspace_id = $1 and source = $2 and account = $3 for no key update", [ws, source, account]);
     if (!acct.rowCount) return refuse("unknown_account", `no account ${account} for source ${source}`);
     if (!o.disconnect && acct.rows[0]?.disconnected_at != null) return refuse("disconnected", "the account was disconnected");
     // A disconnect commits with its scopes' retirement: one that fails leaves the account connected, so the sync's retry finds it again.

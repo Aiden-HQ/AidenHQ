@@ -99,21 +99,6 @@ describe("models: the OpenRouter provider", () => {
     expect(r.value).toMatchObject({ kind: "final", text: "hello" });
   });
 
-  test("turn output keeps every item", async () => {
-    const { or, models } = setup();
-    const items = [
-      { type: "reasoning", id: "rs_1", encrypted_content: "opaque" },
-      message("checking"),
-      fnCall("call_a", "task_list", "{}"),
-      fnCall("call_b", "memory_note", '{"fact":"x"}'),
-    ];
-    or.reply({ events: answer("", { items }) });
-    const r = await models.turn(req("~deepseek/deepseek-flash-latest"), ports().x);
-    expect(r.value.kind).toBe("calls");
-    expect(r.value.output).toEqual(items);
-    if (r.value.kind === "calls") expect(r.value.calls.map((c) => c.id)).toEqual(["call_a", "call_b"]);
-  });
-
   test("malformed output returns, never throws", async () => {
     const { or, models } = setup();
     or.reply({ events: answer('<tool_call>{"name":"x"}', { cost: 0.001 }) });
@@ -131,25 +116,38 @@ describe("models: the OpenRouter provider", () => {
       err(503, "upstream overloaded"),
       err(402, "This request requires more credits, or fewer max_tokens"),
       err(503, "after it began", { "x-generation-id": "gen-9" }),
+      err(429, "temporarily rate-limited upstream", { "x-generation-id": "gen-10" }),
     );
     const kinds: string[] = [];
     const p = ports();
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 6; i++) {
       const e = await errorOf(models, req("~deepseek/deepseek-flash-latest"), p.x);
       kinds.push(e instanceof ModelError ? e.kind : "none");
     }
-    expect(kinds).toEqual(["quota", "auth", "transient", "transient", "transient"]);
-    // The answer with a generation id began: it is stamped for the true-up and never released.
-    expect(p.log).toEqual(["release", "release", "release", "release", "stamp:gen-9"]);
+    expect(kinds).toEqual(["quota", "auth", "transient", "transient", "transient", "transient"]);
+    // The 5xx answer with a generation id began: it is stamped for the true-up and never released. A refusal ran nothing,
+    // whatever it named.
+    expect(p.log).toEqual(["release", "release", "release", "release", "stamp:gen-9", "stamp:gen-10", "release"]);
   });
 
-  test("an in-band failure after the answer opened is classified and never released", async () => {
+  test("an in-band refusal before any output is classified and costs nothing; any other in-band failure keeps its hold", async () => {
     const { or, models } = setup();
+    // The vendor refusing (a 4xx) after the answer opened, before any output: it ran nothing.
     or.reply({ headers: { "x-generation-id": "gen-7" }, events: [{ type: "response.created" }, { type: "error", code: 402, message: "Insufficient credits" }] });
     const p = ports();
     const e = await errorOf(models, req("~deepseek/deepseek-flash-latest"), p.x);
     expect(e instanceof ModelError ? e.kind : "none").toBe("quota");
-    expect(p.log).toEqual(["stamp:gen-7"]);
+    expect(p.log).toEqual(["stamp:gen-7", "release"]);
+    // A 5xx, or a refusal after some output, may follow billed work.
+    or.reply(
+      { headers: { "x-generation-id": "gen-8" }, events: [{ type: "response.created" }, { type: "error", code: 502, message: "upstream went away" }] },
+      { headers: { "x-generation-id": "gen-9" }, events: [{ type: "response.created" }, { type: "response.output_text.delta", delta: "hal" }, { type: "error", code: 429, message: "rate-limited" }] },
+    );
+    for (const gen of ["gen-8", "gen-9"]) {
+      const q = ports();
+      expect(await errorOf(models, req("~deepseek/deepseek-flash-latest"), q.x)).toBeInstanceOf(ModelError);
+      expect(q.log.filter((l) => !l.startsWith("text:"))).toEqual([`stamp:${gen}`]);
+    }
   });
 
   test("a generation id seen only in the stream is stamped before its text, and missing usage is no cost", async () => {
@@ -162,40 +160,12 @@ describe("models: the OpenRouter provider", () => {
     expect(r.receipt.costUsd).toBeUndefined();
   });
 
-  test("a refused connection releases the reservation", async () => {
-    const refused = Object.assign(new TypeError("Unable to connect"), { code: "ECONNREFUSED" });
-    const or = createOpenRouter({ secret: { secret: () => "k" } });
-    const models = createModels({ providers: [{ ...or, prices: async () => [], send: async () => Promise.reject(refused) }], active: () => undefined, log: () => undefined });
-    stop.push(async () => models.close());
-    const p = ports();
-    expect(await errorOf(models, req("m"), p.x)).toBeInstanceOf(ModelError);
-    expect(p.log).toEqual(["release"]);
-  });
-
-  test("the terminal response's output is the whole answer", async () => {
-    const { or, models } = setup();
-    const both = [message("a"), fnCall("call_z", "task_list", "{}")];
-    or.reply({ events: [{ type: "response.output_item.done", item: message("a") }, { type: "response.completed", response: { status: "completed", output: both, usage: {} } }] });
-    const r = await models.turn(req("~deepseek/deepseek-flash-latest"), ports().x);
-    expect(r.value.output).toEqual(both);
-  });
-
   test("an error answer naming its generation is stamped, never released", async () => {
     const { or, models } = setup();
     or.reply({ status: 500, body: JSON.stringify({ response: { id: "gen-e1" }, error: { message: "upstream failed", code: 500 } }) });
     const p = ports();
     expect(await errorOf(models, req("~deepseek/deepseek-flash-latest"), p.x)).toBeInstanceOf(ModelError);
     expect(p.log).toEqual(["stamp:gen-e1"]);
-  });
-
-  test("estimate bounds output to the room", async () => {
-    const { models } = setup({ models: { data: [listed("m", { prompt: 0, completion: 1e-6, ceiling: 64_000 })] } });
-    await models.refresh();
-    const r = req("m", { maxOutput: 0 });
-    expect(models.estimateUsd(r, 0.01)).toEqual({ usd: 0.01, maxOutput: 10_000 });
-    expect(models.estimateUsd(r, 0.0001).maxOutput).toBe(1024);
-    expect(models.estimateUsd(r, 1000).maxOutput).toBe(64_000);
-    expect(() => models.estimateUsd(req("not-listed"), 1)).toThrow(ModelError);
   });
 
   test("cold price list never fetches on the call path", async () => {

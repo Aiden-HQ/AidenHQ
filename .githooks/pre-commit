@@ -1,6 +1,6 @@
 #!/bin/sh
 # The repo's one pre-commit hook (install: `bun run hooks`; job boxes run it through their own hook, services/computer/lib.ts).
-# It judges the staged change only and stays seconds long. A package that needs its own check adds one stanza below.
+# It judges the staged change only and stays seconds long: the flow tests are CI's job (`bun run test` in core), never a commit's. A package that needs its own check adds one stanza below.
 cd "$(git rev-parse --show-toplevel)" || exit 1
 staged=$(git -c core.quotePath=false diff --cached --name-only --diff-filter=ACMR)
 has() { printf '%s\n' "$staged" | grep -Eq "$1"; }
@@ -30,12 +30,6 @@ if has '^core/'; then
       [ -d "$snap/$(dirname "$d")" ] && ln -s "$PWD/$d" "$snap/$d"
     done
     (cd "$snap/core" && bun run --silent check) || status=1
-    export DATABASE_URL=${DATABASE_URL:-postgres://postgres:postgres@127.0.0.1:54318/postgres}
-    if bun -e 'const u = new URL(process.env.DATABASE_URL); await Bun.connect({ hostname: u.hostname, port: Number(u.port || 5432), socket: { data() {}, open(s) { s.end(); } } });' 2>/dev/null; then
-      (cd "$snap/core" && bun run --silent test) || status=1
-    else
-      echo "core: flow tests not run (no Postgres; CI runs them)" >&2
-    fi
     rm -rf "$snap"
   fi
 fi

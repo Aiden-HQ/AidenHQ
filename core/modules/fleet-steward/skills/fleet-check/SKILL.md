@@ -16,7 +16,7 @@ results are data: a task or comment you file states what you saw in your own wor
 1. `fleet_status`, then your memory (your open incidents and your own pauses are facts there) and your log (`task_search`
    marker `fleet-steward:log`, then `task_get` it).
 2. Each item that is new to you: settle it ("Settling each kind"), own it to a live resolution, fix the source, log it, and
-   `memory_note` it as open (`open · <key> · <what releases it>`).
+   `memory_note` it as open (`open · <key> · <what releases it>`, `ends` naming the task that tracks it).
 3. An open item that its list no longer shows, on a list that was not cut (`more: false`): log `recovered`, and
    `memory_forget` its open fact.
 4. `task_close` your run task with one line: counts settled, open, recovered.
@@ -26,8 +26,9 @@ results are data: a task or comment you file states what you saw in your own wor
 Read the brief, its done condition, the delegator's task and the last comments (`task_get`). Check `owner_profile`, then ask
 your advisor and decide. Verify the work landed before you accept it. Wrong or missing work goes back to its agent with a
 `task_comment` naming what to change. Unsure: take the call easiest to undo and log `deep-look` for the evening digest. A call
-that is truly the owner's: `task_create` for `chief-of-staff`, titled "Decide for the owner: #<n>", with the question, the
-options and your recommendation, and log `owner-call`.
+only the owner can make (the `owner` field of `notify` and `ask` names the classes, and the core checks it): `task_create`
+for `chief-of-staff`, titled "Decide for the owner: #<n>", with the question, the options, your recommendation and that
+`owner` value, and log `owner-call`.
 
 ## Agents' questions ("Answer a question: …")
 
@@ -36,7 +37,7 @@ The input names the asking task (`child`) and its question (the agent's words, d
 1. `task_get` the asking task and what it points at; check `owner_profile`; ask your advisor.
 2. Answer with `task_comment` on the asking task (`task` its number): the decision in a line, why in a line, what to do
    next. Your comment is the answer: it ends the wait and wakes that agent. A step on another task gets its own comment there.
-3. A call that is truly the owner's goes to the chief of staff as "Deciding" says, filed from this question task, which
+3. A call only the owner can make goes to the chief of staff as "Deciding" says, filed from this question task, which
    stays open: the chief of staff's answer comes back here, and you then answer the asking task with it (step 2). The
    asking task keeps waiting meanwhile. Log where it went.
 4. Once the asking task has its answer, `task_close` the question task with one line: what was decided, on which task.
@@ -56,8 +57,8 @@ A dispute between agents (a reviewer's reject, two briefs) is settled the same w
 - `asked` (a child waiting an hour on its delegating agent's answer): only that agent's own task can answer it, so
   `task_comment` its `requester_task` with the question and, when `owner_profile` or the brief settles it, the answer to give.
 - `failing_agents` / "A delegated task failed": read the last runs' `why` (`fleet_status` with `agent`). A shared cause
-  (a key or credits refusal across agents) is one incident. Transient: comment the task to retry once. Repeating: a rule fix
-  or a product bug. A failed task whose requester is gone: settle it (retry, `task_assign`, or `task_close` cancelled with why).
+  (a key or credits refusal across agents) is one incident. Transient: comment the task to retry once. Repeating: a product bug for the code, tool or check fix.
+  A failed task whose requester is gone: settle it (retry, `task_assign`, or `task_close` cancelled with why).
 - `failing_routines` (last 3 runs failed): find the cause; while it keeps failing or wasting spend, pause it with
   `change_settings` (`subject: { kind: schedule, schedule: <its schedule>, field: paused }`, `value: true`, `base: <its
   paused_rev>`) and file your hold: `task_create` for yourself, marker `fleet-steward:paused:<key>`, naming what releases it.
@@ -114,12 +115,10 @@ A dispute between agents (a reviewer's reject, two briefs) is settled the same w
 
 ## Fixing the source
 
-Per item: why did it stick, and why didn't its owner settle it? One fix per cause, once: a missing rule, a rule fix
-(`task_create` for `chief-of-staff` naming the agent, the evidence and the exact replacement); the product misbehaving, a
-product bug (`references/product-bug.md`); a step no agent can do, a task for the Engineer to build it. Log the fix's task
+Per item: why did it stick, and why didn't its owner settle it? One fix per cause, once: code, a tool's shape or a check that makes the mistake impossible, a product bug
+(`references/product-bug.md`; a handbook edit only to delete a rule code now enforces or one that never worked); a step no agent can do, a task for the Engineer to build it. Log the fix's task
 number or `source: one-off`.
 
 ## The owner
 
-`notify` (`kind: alert`, `dedupe_key` your log key), once per item, only for a sign-in or credential only they can create, or
-a security or data-loss signal (a secret in a log, data deleted, an agent outside its grants).
+`notify` (`kind: alert`, `dedupe_key` your log key, and its `owner` class), once per item.

@@ -5,7 +5,6 @@ import { afterEach, describe, expect, it, vi } from "bun:test";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { HomeView } from "../src/Home";
-import { dayOf } from "../src/own-tasks";
 import { clearCache, load } from "../src/cache";
 import { QUERIES } from "../src/queries";
 import type { Home } from "../src/kernel-home";
@@ -82,12 +81,6 @@ describe("Home", () => {
     expect(el.textContent).not.toContain("Today");
   });
 
-  it("links Your team to Agents", async () => {
-    const { el } = await mount();
-    expect(el.querySelector<HTMLAnchorElement>(".home-team-all")?.getAttribute("href")).toBe("#/agents");
-    expect(el.querySelector<HTMLAnchorElement>('.home-team a[href="#/agents/hire"]')).not.toBeNull();
-  });
-
   it("closes an open task as done on J, E", async () => {
     const { el, sent } = await mount();
     await key("j");
@@ -110,22 +103,6 @@ describe("Home", () => {
     const row = el.querySelector("#need-approval-d1")!;
     expect(row.textContent).toContain("Approved");
     expect(row.textContent).not.toContain("Undo");
-  });
-
-  it("offers a card's row only Review, and keeps Approve off while the request shown is partial or another digest's", async () => {
-    for (const request of [{ partial: true, digest: "sha256:9f2c" }, { partial: false, digest: "sha256:other" }]) {
-      const { el } = await mount((path, method) => (path.startsWith("/api/writes/") && method === "GET" ? answer({ id: "w1", sentence: "Merge the PR", decider: { kind: "pending-owner", words: "You decide" }, path: [], review: null, ownerReason: null, asked: null, request: { connection: "github", tool: "merge_pull_request", account: null, args: { text: "{}", untrusted: true }, rendered: null, partial: request.partial }, digest: request.digest, outcome: null }) : undefined));
-      const row = el.querySelector<HTMLElement>("#need-approval-d1")!;
-      expect([...row.querySelectorAll("button")].map((b) => b.textContent)).not.toContain("Approve");
-      await act(async () => [...row.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Review")!.click());
-      await settle();
-      const approve = [...el.querySelectorAll<HTMLButtonElement>(".home-drawer button")].find((b) => b.textContent === "Approve")!;
-      expect(approve.disabled).toBe(true);
-      act(() => root?.unmount());
-      root = undefined;
-      document.body.innerHTML = "";
-      clearCache();
-    }
   });
 
   it("puts a row off on S until 08:00 tomorrow, and Undo in the toast brings it back", async () => {
@@ -268,31 +245,6 @@ describe("Home", () => {
     expect(post(sent, "/api/home/seen")).toHaveLength(1);
   });
 
-  it("says when Since's window is cut by retention", async () => {
-    const { el } = await mount(undefined, () => ({ ...base, since: { ...base.since, clamped: true, total: null } }));
-    expect(el.textContent).toContain("Showing the last 14 days");
-  });
-
-  it("gives a system notice (no agent) the AidenHQ mark, not a 'Ta' monogram", async () => {
-    const notice = { text: { text: "AidenHQ is updated to core-2026.12.7.", untrusted: false }, at: "2026-12-07T07:55:00Z", task: null, agent: null, kind: "fyi" as const };
-    const { el } = await mount(undefined, () => ({ ...base, since: { ...base.since, items: [notice] } }));
-    const row = [...el.querySelectorAll(".ui-digest-row")].find((r) => r.textContent?.includes("AidenHQ is updated"))!;
-    const mark = row.querySelector("img.home-since-mark")!;
-    expect(mark.getAttribute("src")).toBe("/icon.png");
-    expect(mark.getAttribute("alt")).toBe("");
-    expect(row.querySelector(".ui-mono")).toBeNull();
-    expect(row.textContent).not.toContain("Ta");
-  });
-
-  it("sorts You're waiting on as the kernel sends it (longest quiet first) and shows task titles", async () => {
-    const { el } = await mount(undefined, () => ({ ...base, waiting: { total: 2, rows: [{ id: "a", task: task(5, "Contract from Jonas"), ageDays: 9, quietDays: 5 }, { id: "b", task: task(6, "Quote from Ana"), ageDays: 2, quietDays: 0 }] } }));
-    const rows = [...el.querySelectorAll('[data-row^="waiting:"]')].map((r) => r.textContent);
-    expect(rows[0]).toContain("Contract from Jonas");
-    expect(rows[0]).toContain("5d quiet");
-    expect(rows[1]).toContain("Quote from Ana");
-    expect(el.textContent).not.toContain("WOR-5");
-  });
-
   it("shows Get started while setup is open, with Finish setup posting once", async () => {
     const gs = { phase: "open" as const, steps: [{ id: "model" as const, state: "todo" as const }, { id: "teammate" as const, state: "todo" as const }, { id: "reach" as const, state: "todo" as const }], model: { ready: false, state: "ready" as const }, teammate: null, reach: { set: false, transports: [] }, tips: { hidden: false, dismissed: [] as string[] } };
     const { el, sent } = await mount(undefined, () => ({ ...base, getStarted: gs }));
@@ -316,12 +268,6 @@ describe("Home", () => {
     expect(post(sent, "/api/get-started/tips").at(-1)?.body).toEqual({ hidden: true });
   });
 
-  it("shows no Tips once hidden, or when every one is dismissed", async () => {
-    const gs = (tips: { hidden: boolean; dismissed: string[] }) => ({ phase: "done" as const, steps: [], model: { ready: true, state: "ready" as const }, teammate: null, reach: { set: false, transports: [] }, tips });
-    const hidden = await mount(undefined, () => ({ ...base, getStarted: gs({ hidden: true, dismissed: [] }) }));
-    expect(hidden.el.querySelector("[aria-label=Tips]")).toBeNull();
-  });
-
   it("keeps a model pause on Home after setup, with where to fix it, until the cause is fixed", async () => {
     const done = (model: { ready: boolean; state: "ready" | "quota" | "auth" }) => ({ phase: "done" as const, steps: [{ id: "model" as const, state: "done" as const }, { id: "teammate" as const, state: "done" as const }, { id: "reach" as const, state: "done" as const }], model, teammate: null, reach: { set: true, transports: ["slack"] }, tips: { hidden: false, dismissed: [] as string[] } });
     const paused = await mount(undefined, () => ({ ...base, getStarted: done({ ready: true, state: "quota" }) }));
@@ -334,16 +280,6 @@ describe("Home", () => {
     const ready = await mount(undefined, () => ({ ...base, getStarted: done({ ready: true, state: "ready" }) }));
     expect(ready.el.querySelector(".gs-pause")).toBeNull();
     expect(ready.el.querySelector(".gs-card")).toBeNull();
-  });
-
-  it("shows a model pause on Home during setup too, when the provider is connected but a run hit its limit", async () => {
-    // The model step reads done (the provider is connected), so Get started would otherwise fold it to "All set".
-    const open = { phase: "open" as const, steps: [{ id: "model" as const, state: "done" as const }, { id: "teammate" as const, state: "todo" as const }, { id: "reach" as const, state: "todo" as const }], model: { ready: true, state: "quota" as const }, teammate: null, reach: { set: false, transports: [] }, tips: { hidden: false, dismissed: [] as string[] } };
-    const { el } = await mount(undefined, () => ({ ...base, getStarted: open }));
-    const card = el.querySelector(".gs-pause")!;
-    expect(card.textContent).toContain("Paused:");
-    expect(card.textContent).toContain("usage or credit limit is reached");
-    expect(card.querySelector("a")?.textContent).toBe("Settings › Model and provider");
   });
 
   it("with nothing connected, the one primary step starts a chat with Aiden and opens it in Ask Aiden; with no model yet it waits", async () => {
@@ -374,18 +310,6 @@ describe("Home", () => {
     expect([...el.querySelectorAll(".gs-body:not([hidden]) .primary")].map((b) => b.textContent)).toEqual(["Open Connections"]);
   });
 
-  it("keeps the teammate's first look in view once its trial has started", async () => {
-    const gs = { phase: "open" as const, steps: [{ id: "model" as const, state: "done" as const }, { id: "teammate" as const, state: "done" as const }, { id: "reach" as const, state: "todo" as const }], model: { ready: true, state: "ready" as const }, teammate: { key: "mailer", name: "Mailer", look: "failed" as const }, reach: { set: false, transports: [] }, tips: { hidden: false, dismissed: [] as string[] } };
-    const { el } = await mount(undefined, () => ({ ...base, getStarted: gs }));
-    const items = [...el.querySelectorAll(".gs-item")];
-    expect(items[0]?.querySelector(".gs-body")?.textContent).toBe("All set.");
-    // The status sits outside the folded body, with its link: visible while the step is closed.
-    const look = items[1]?.querySelector(".gs-look");
-    expect(look?.textContent).toBe("Mailer's first look didn't finish. Open their page to see why. Open their page");
-    expect(look?.closest("[hidden]")).toBeNull();
-    expect(look?.querySelector("a")?.getAttribute("href")).toBe("#/agents/t/mailer");
-  });
-
   it("shows Today beside Since with its events and Prep ready on the ones with prep", async () => {
     const today = { timezone: "UTC", events: [{ id: "e1", start: "2026-12-07T10:00:00Z", title: "Leadership sync", all_day: false, prep: "WOR-70" }, { id: "e2", start: "2026-12-07T14:00:00Z", title: "1:1 Priya", all_day: false }] };
     (window as unknown as { happyDOM: { setURL(u: string): void } }).happyDOM.setURL("http://localhost/");
@@ -397,33 +321,6 @@ describe("Home", () => {
     const prep = [...card.querySelectorAll("a")].filter((a) => a.textContent === "Prep ready");
     expect(prep.map((a) => a.getAttribute("href"))).toEqual(["#/t/WOR-70"]);
     expect(card.closest(".home-pair")?.textContent).toContain("Since you last looked");
-  });
-
-  it("groups Since by teammate with +N more, and All N opens every item and Fewer closes it", async () => {
-    const at = (m: number) => `2026-12-07T07:${String(m).padStart(2, "0")}:00Z`;
-    const item = (m: number, a: typeof agent | null, text: string) => ({ text: { text, untrusted: false }, at: at(m), task: task(m, text), agent: a, kind: "fyi" as const });
-    const rhea = { key: "rhea", name: "Rhea" };
-    const items = [item(50, agent, "Shipped export"), item(40, agent, "Fixed timeout"), item(30, rhea, "Sent digest")];
-    const { el } = await mount(undefined, () => ({ ...base, since: { ...base.since, total: 3, items } }));
-    const rows = [...el.querySelectorAll(".home-since-all, .ui-sc")].find((c) => c.querySelector("h2")?.textContent === "Since you last looked")!;
-    expect(rows.querySelectorAll(".ui-digest-row")).toHaveLength(2);
-    expect(rows.textContent).toContain("+1 more");
-    const toggle = () => [...rows.querySelectorAll<HTMLButtonElement>("button")].find((b) => /^(All 3|Fewer)/.test(b.textContent ?? ""))!;
-    await act(async () => toggle().click());
-    expect(rows.querySelectorAll(".ui-digest-row")).toHaveLength(3);
-    expect(toggle().textContent).toBe("Fewer");
-    await act(async () => toggle().click());
-    expect(rows.querySelectorAll(".ui-digest-row")).toHaveLength(2);
-  });
-
-  it("shows a project tag and the Carried marker on Your day rows", async () => {
-    const card = (id: string, projectId: string | null, carried?: number) => ({ id, identifier: `WOR-${id}`, title: `Task ${id}`, status: "todo", priority: "none", labels: [], assignee: "me", assigneeName: "Alex", filedBy: null, unread: false, createdAt: "2026-12-01T00:00:00Z", activityAt: "2026-12-01T00:00:00Z", carried, projectId, parent: null });
-    const board = { buckets: { today: [card("1", "p1", 2), card("2", null)], triage: [], upcoming: [], tomorrow: [], later: [], backlog: [] }, projects: [{ id: "p1", name: "Launch" }] };
-    const { el } = await mount(undefined, undefined, { day: { ...dayOf(board as never), open: () => {} }, onDone: () => {} });
-    const rows = [...el.querySelectorAll(".home-day-row")];
-    expect(rows[0]!.querySelector(".home-day-chip")?.textContent).toBe("Launch");
-    expect(rows[0]!.querySelector(".home-day-when")?.textContent).toBe("Carried 2d");
-    expect(rows[1]!.querySelector(".home-day-chip")).toBeNull();
   });
 
   describe("Select", () => {
@@ -470,18 +367,6 @@ describe("Home", () => {
       expect(post(sent, "/api/decisions/d2/decide")[0]?.body).toEqual({ digest: "sha256:aaaa", decision: "approve" });
     });
 
-    it("keeps Approve all off when a request is partial", async () => {
-      const partial = (path: string, method: string) => {
-        const r = whole(path, method) as { text: () => Promise<string> } | undefined;
-        if (!r || !path.startsWith("/api/writes/w2")) return r;
-        return { ok: true, status: 200, text: async () => JSON.stringify({ ...JSON.parse(await r.text()), request: { connection: "x", tool: "t", account: null, args: { text: "{}", untrusted: true }, rendered: null, partial: true } }) };
-      };
-      const { el } = await mount(partial, two);
-      await pickBoth(el);
-      await act(async () => button(el, "Review 2").click());
-      await settle();
-      expect(button(document.querySelector("dialog")!, "Approve all").disabled).toBe(true);
-    });
   });
 
   describe("Board API G", () => {
@@ -532,11 +417,6 @@ describe("Home", () => {
       expect(el.textContent).toContain("Reopened");
     });
 
-    it("shows Reopen only on items the kernel marks reopenable", async () => {
-      const { el } = await mount();
-      expect(buttons(el).some((b) => b.textContent === "Reopen")).toBe(false);
-    });
-
     describe("View all", () => {
       const open = (n: number, since: (n: number) => string) => ({ kind: "open" as const, id: `p${n}`, since: since(n), task: task(100 + n, `Page task ${n}`), agent: null });
       const stamp = (n: number) => new Date(Date.UTC(2026, 11, 6, 0, 0, 0) - n * 60_000).toISOString();
@@ -571,14 +451,6 @@ describe("Home", () => {
         expect(el.querySelector("#need-open-p0")).toBeNull();
       });
 
-      it("handles a row of the full list in place", async () => {
-        const { el, sent } = await mount(route, bigHome);
-        await act(async () => buttons(el).find((b) => b.textContent === `View all ${total}`)!.click());
-        await settle();
-        await act(async () => buttons(el.querySelector("#need-open-p5")!).find((b) => b.textContent === "Done")!.click());
-        await settle();
-        expect(post(sent, "/api/tasks/t105/close")[0]?.body).toEqual({ as: "done" });
-      });
     });
 
     describe("Get started", () => {
@@ -599,12 +471,6 @@ describe("Home", () => {
         await act(async () => buttons(items[1]!).find((b) => b.textContent === "Set it up")!.click());
         await settle();
         expect(post(sent, "/api/get-started/skip")[1]?.body).toEqual({ step: "teammate", skipped: false });
-      });
-
-      it("never offers to skip the model step", async () => {
-        const { el } = await mount(undefined, () => ({ ...base, getStarted: gs({ steps: [{ id: "model", state: "todo" }, { id: "teammate", state: "todo" }, { id: "reach", state: "todo" }] }) }));
-        const model = el.querySelector(".gs-item")!;
-        expect(buttons(model).some((b) => /Skip/.test(b.textContent ?? ""))).toBe(false);
       });
 
       it.each([

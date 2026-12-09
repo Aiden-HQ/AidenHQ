@@ -22,7 +22,8 @@ import { tooShort } from "./redact.ts";
 import { loadSkills, type SkillIndex } from "../loop/index.ts";
 import { pointEntries, rezoneRoutines, type Seed } from "./declarations.ts";
 import { codeRefused, KERNEL_DIGEST, loadModules, lockDeclarations, publishOrder, readNamed, refuseModule, publishModule, retractModule, seedKernelModule, settleDeclarations, type LoadedModule, type ModuleDirs, type PinnedDir, type Registry, type SettingsView } from "./registry.ts";
-import { fetchLocal, marketplacesOf, pinnedRoots, savedMarketplaces, type FetchOpts, type Instance, type Marketplace } from "./fetch.ts";
+import { dropParked } from "../work/index.ts";
+import { fetchLocal, marketplacesOf, pinnedRoots, savedMarketplaces, type FetchOpts, type InstanceAt, type Marketplace } from "./fetch.ts";
 import type { AdapterPairing } from "./adapter-client.ts";
 import { detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
 import { defaultServiceUrl, ownServiceUrl, serviceFns } from "./services.ts";
@@ -63,7 +64,7 @@ export { readOrganisations } from "./organisations.ts";
 export { ceilingOf, readRoutineEvent, readSkillTools, syncTeams, type Seed, type Subject } from "./declarations.ts";
 export { type LoadedModule, type ModuleDirs, type Registry, type SettingsView } from "./registry.ts";
 export { resolveRoute, signinOrigin, SIGNIN_LOOPBACK, type Redirect, type Route, type RouteInput } from "./route.ts";
-export { KERNEL_DIGEST, loadModules, notReadOnly, seedKernelModule } from "./registry.ts";
+export { KERNEL_DIGEST, loadModules, notReadOnly, refuseModule, seedKernelModule } from "./registry.ts";
 export { browse, fetchListed, fetchLocal, fetchThirdParty, libraryListings, listedAt, placeLocal, marketplacesOf, pinnedRoots, resolveRef, savedMarketplaces, SHA, sourceOf, type FetchOpts, type Instance, type Listing, type Marketplace, type Run, type Where } from "./fetch.ts";
 export { bwrapSandbox, detectSandbox, isolatedRunner, type IsolatedRun, type Sandbox } from "./sandbox.ts";
 export { catalogue, suggestions, type Facts, type Suggestion } from "./suggest.ts";
@@ -82,6 +83,9 @@ export type ModuleHostOpts = {
   ws: WorkspaceId;
   dirs: ModuleDirs;
   runDir: string;
+  // Where module bundles are cached (default `<runDir>/bundles`). Each bundle is keyed by its content and written by rename, so
+  // several hosts may share one folder (the tests do: a module is bundled once per run, not once per world).
+  bundleDir?: string;
   vault: Vault;
   // Defaults: the platform's sandbox, the kernel's credential store, the public-internet net policy.
   sandbox?: Sandbox | { unavailable: string };
@@ -101,7 +105,7 @@ export type ModuleHostOpts = {
   instance?: { agentRules: Record<string, string> };
   // Where pinned modules are fetched to (`data/modules`) and how: each enabled module with a saved source loads from its
   // pin, or is refused, never from an unpinned folder of the same name. Absent, saved pins are not resolved here.
-  pins?: { root: string; fetch: FetchOpts; instance?: Instance };
+  pins?: { root: string; fetch: FetchOpts; instance?: InstanceAt };
   now?(): Date;
   // Where the kernel reaches a module's own service; default its container on the module's network (phase 7 joins it).
   serviceUrl?(module: string, service: string, port: number): string;
@@ -318,7 +322,15 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       return [];
     }
   };
-  const pinnedNow = async (): Promise<PinnedDir[]> =>
+  // The modules whose pin could not be fetched on the last read: a pass tries them again (a refusal about what the pin names is final).
+  const unfetched = new Set<string>();
+  const pinnedNow = async (): Promise<PinnedDir[]> => {
+    const got = await pinnedNowRead();
+    unfetched.clear();
+    for (const p of got) if ("refused" in p && p.retry) unfetched.add(p.name);
+    return got;
+  };
+  const pinnedNowRead = async (): Promise<PinnedDir[]> =>
     o.pins
       ? await pinnedRoots(store, o.ws, { ...o.pins, marketplaces: await marketplaces() })
       : (await store.pool.query("select name, tier from core.modules where workspace_id = $1 and enabled and source is not null order by name", [o.ws])).rows.map((r) => ({
@@ -329,7 +341,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   let shipped: Facts[] | undefined;
   // Where modules are read from now: the folders, with every enabled module's saved pin ahead of them.
   const dirsNow = async (): Promise<ModuleDirs> => ({ ...o.dirs, pinned: [...(await pinnedNow()), ...(o.dirs.pinned ?? [])] });
-  const bundles = { lib, out: join(o.runDir, "bundles"), sdk, builder: new URL("./bundle.ts", import.meta.url).pathname };
+  const bundles = { lib, out: o.bundleDir ?? join(o.runDir, "bundles"), sdk, builder: new URL("./bundle.ts", import.meta.url).pathname };
   // Where the event log stood before the load: a module revision from here on is applied live (`converge`).
   const headBefore = z.coerce.bigint().parse((await store.pool.query("select coalesce((select position from events.heads where workspace_id = $1), 0) as p", [o.ws])).rows[0]?.p);
   // The owner's connections' module name is the kernel's: no folder may take it. A module recorded under that name
@@ -434,7 +446,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   let cursor = headBefore;
   // A list setting some module's grants follow changed and its reseed has not succeeded yet.
   let regrant = false;
-  const retry = new Set<string>();
+  // A pin the load could not fetch (the network, or a setting the kernel had not read yet) is tried again by the first pass.
+  const retry = new Set<string>(unfetched);
   let converging: Promise<unknown> = Promise.resolve();
   const converge = () => {
     const run = converging.then(async () => {
@@ -474,7 +487,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
             if (live) {
               await unpublish(live);
               changed.push(name);
-            }
+            } else await store.tx((tx) => dropParked(tx, o.ws, name));
             continue;
           }
           const found = await readNamed(store, o.ws, await dirsNow(), name, { bundles, sandbox });
@@ -484,7 +497,10 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
             if (found.module.digest !== live?.digest) starting.push(found.module);
             else if (unfinished.has(name)) finishing.push(name);
           }
-          else await refused(name, found?.tier ?? row.data.tier, found?.why ?? "no module folder or pinned source holds it", found?.digest);
+          else {
+            await refused(name, found?.tier ?? row.data.tier, found?.why ?? "no module folder or pinned source holds it", found?.digest);
+            if (unfetched.has(name)) retry.add(name);
+          }
         } catch (err) {
           retry.add(name);
           console.error(`modhost: module ${name} did not converge on its row; it is tried again`, err);
@@ -569,6 +585,9 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       return toolHost.readFor(undefined, { ...c, account: call.bound.account, uncapped: true }, call);
     }
     if (localComputeRead(registry, call, c)) return toolHost.readFor(undefined, { ...c, account: "default", uncapped: true, ownTimeout: true }, call);
+    // A tool the kernel called for an agent outside an attempt (a routine's pre-check) reads on as that agent, through its grants; an
+    // app's or the owner's call never does.
+    if (call.by && call.by.agent !== OWNER_CALL && !call.by.app) return readAs(call.by, c, "external", call);
     const as = call.module.manifest.calls?.as;
     if (typeof as !== "string") return { kind: "refused", code: "no_identity", why: `module ${call.module.name} declares no calls.as agent for calls outside an attempt` };
     return readAs({ module: call.module.name, agent: as }, c, "external", call);

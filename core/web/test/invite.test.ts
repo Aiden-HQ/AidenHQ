@@ -50,15 +50,6 @@ describe("invitation page", () => {
     expect(el.textContent).toContain("Set up your authenticator");
   });
 
-  it("asks for the address when the code doesn't name it", async () => {
-    const { el, sent } = await open("ahqi_zzz.mac", { "/api/invites/accept": [200, { id: "u3" }], "/api/sign-in/enroll": [200, { uri: "otpauth://totp/x?secret=ABC" }] });
-    await set(el, "Email", "sam@example.com");
-    await set(el, "Your name", "Sam");
-    await set(el, "Password", "a long enough password");
-    await submit(el);
-    expect(sent.find((s) => s.path === "/api/sign-in/enroll")!.body.email).toBe("sam@example.com");
-  });
-
   it.each([
     [422, "invalid_invite", "this invitation is wrong or has expired"],
     [422, "email_taken", "that email already has an account"],

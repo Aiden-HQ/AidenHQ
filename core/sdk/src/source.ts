@@ -131,7 +131,11 @@ export const Page = z.strictObject({
   items: z.array(z.unknown()),
   next: Cursor.optional(),
   done: z.boolean(),
+  // The vendor asked for a pause on a good page (a limit it paces by): the whole account waits it.
   retryAfterMs: z.number().int().min(0).optional(),
+  // The module holds this scope back (a budget it keeps for live reads, a search to read again): nothing was refused, so only
+  // this scope waits.
+  yieldMs: z.number().int().min(0).optional(),
   // Nothing was read from the vendor (the module held its own read back): the page only waits, so it proves nothing about
   // the vendor, such as an authorization the scope is waiting on.
   unread: z.literal(true).optional(),
@@ -163,10 +167,10 @@ export type AuthNeed = z.infer<typeof AuthNeed>;
 export const FetchResult = z.union([
   z.strictObject({ page: Page }),
   z.strictObject({ cursorInvalid: z.literal(true) }),
-  z.strictObject({ rateLimited: z.strictObject({ retryAfterMs: z.number().int().min(0).optional() }) }),
+  z.strictObject({ rateLimited: z.strictObject({ retryAfterMs: z.number().int().min(0).optional(), /** Who spent the budget, in the vendor's words and the module's: shown as the scope's error. */ why: z.string().max(500).optional() }) }),
   z.strictObject({ needsAuthorization: AuthNeed }),
 ]);
-export type FetchResult = { page: Page } | { cursorInvalid: true } | { rateLimited: { retryAfterMs?: number } } | { needsAuthorization: AuthNeed };
+export type FetchResult = { page: Page } | { cursorInvalid: true } | { rateLimited: { retryAfterMs?: number; why?: string } } | { needsAuthorization: AuthNeed };
 
 export const StartResult = z.union([Cursor, WindowExpired]);
 export type StartResult = Cursor | WindowExpired;

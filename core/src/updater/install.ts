@@ -12,6 +12,7 @@ import { closeSync, openSync, writeSync } from "node:fs";
 import { errText } from "../kinds/index.ts";
 
 export type Mode = Exposure["mode"];
+/** `exposure` is `auto` when unset (the installer script passes it that way): a rerun keeps the stored mode, a first install picks the default. */
 export type InstallFlags = { exposure: "auto" | Mode; domain?: string; oneClick: boolean; setupTokenHash?: string; dryRun: boolean; ownerEmail?: string; ownerName?: string; uninstall: boolean; release?: string };
 
 export type InstallDeps = {
@@ -216,7 +217,10 @@ async function installSteps(d: InstallDeps, f: InstallFlags, track: Track): Prom
 
   track.enter(3);
   const current = d.exposure.read();
-  const mode = f.exposure === "auto" ? chooseDefault(await d.exposure.facts()) : f.exposure;
+  // Unset (`auto`) picks the default only for an install that never finished; a rerun keeps the stored mode (a board someone put on
+  // local never opens to the internet unasked). Only an explicit mode switches it.
+  const first = before === null || !settled(before);
+  const mode = f.exposure !== "auto" ? f.exposure : first ? chooseDefault(await d.exposure.facts()) : current.mode;
   let live = current;
   let failed: string | undefined;
   if (mode !== current.mode || f.domain !== undefined) {

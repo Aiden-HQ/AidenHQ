@@ -1,13 +1,11 @@
 # Tests and typechecks for every package, on pull requests and pushes to main. The test jobs run their suites side by side,
 # one per CPU (.github/ci/run-suites.sh), each with a timeout from its measured time (`secs` in .github/ci/areas.json), in
-# at most 7 packages and 5 modules shards (.github/ci/select.ts). Nothing is ever re-run: a flaky test is removed (owner, 2026-11-20). Offline: no
-# secrets are used, except the reviewer eval's model key (the `reviewer-eval` job, in its one step). A pull request runs the
+# at most 7 shards (.github/ci/select.ts). Nothing is ever re-run: a flaky test is removed (owner, 2026-11-20). Offline: no
+# secrets are used. The retired legacy tree (kernel/, modules/, services/) has no suites here: areas.json `retired`. A pull request runs the
 # suites its change touches (the map is read from the tested tree: agents are trusted), and so does a push to main (the diff
 # of what it replaced) and a merge train (the diff from main); a diff that can't be computed runs every suite. The slow
-# end-to-end ones (areas.json `main: true`: the SDK twin) run only on pushes to main.
+# end-to-end ones (areas.json `main: true`) run only on pushes to main.
 # Every job runs on GitHub-hosted runners (the organization's Team plan runs 60 at once).
-# The AI reviewer's exit test (modules/ai-reviewer/scripts/reviewer-eval.ts) runs here, in the `reviewer-eval` job, on a
-# same-repo PR or a push to main that touches REVIEWER_CODE (modules/github/service/src/evalgate.ts); nobody runs it by hand.
 name: ci
 
 on:
@@ -33,9 +31,8 @@ concurrency:
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 jobs:
-  # The suites this change needs tested (checks' `suites` step plans them): one job per shard, the packages shards, the official
-  # modules' shards and board's own job, each running its suites side by side (.github/ci/run-suites.sh). A job's name is its
-  # matrix `label` (`packages (1)`, `modules (2)`, `board`).
+  # The suites this change needs tested (checks' `suites` step plans them): one job per shard, each running its suites side by
+  # side (.github/ci/run-suites.sh). A job's name is its matrix `label` (`packages (1)`).
   suites:
     name: ${{ matrix.label }}
     needs: checks
@@ -63,57 +60,24 @@ jobs:
         uses: ./.github/actions/bun
         with:
           cache: ${{ matrix.name }}
-      # The chart tests (scripts/test/chart-metrics.test.ts) render the chart with Helm and fail in CI without it: a pinned release, checked by hash.
-      - name: Helm
-        if: contains(toJSON(matrix.entries), 'scripts/chart-metrics')
-        run: |
-          curl -fsSL -o "$RUNNER_TEMP/helm.tgz" https://get.helm.sh/helm-v3.17.3-linux-amd64.tar.gz
-          echo "ee88b3c851ae6466a3de507f7be73fe94d54cbf2987cbaa3d1a3832ea331f2cd  $RUNNER_TEMP/helm.tgz" | sha256sum -c -
-          tar -xzf "$RUNNER_TEMP/helm.tgz" -C "$RUNNER_TEMP" linux-amd64/helm
-          echo "$RUNNER_TEMP/linux-amd64" >> "$GITHUB_PATH"
       # The Go build and module caches (the WhatsApp bridge's `go test` compiles a pure-Go SQLite: ~60 s cold), saved by pushes to main
       # only, like the Bun cache; a shard without that suite skips both steps.
       - id: go
-        if: contains(toJSON(matrix.entries), '/whatsapp-live/wa') || contains(toJSON(matrix.entries), '/whatsapp/adapter/wa')
+        if: contains(toJSON(matrix.entries), '/whatsapp/adapter/wa')
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cache/go-build
             ~/go/pkg/mod
-          key: go-${{ runner.os }}-${{ hashFiles('modules/whatsapp/connections/whatsapp-live/wa/go.sum', 'modules/whatsapp/connections/whatsapp-live/wa/go.mod', 'core/modules/whatsapp/adapter/wa/go.sum', 'core/modules/whatsapp/adapter/wa/go.mod') }}
+          key: go-${{ runner.os }}-${{ hashFiles('core/modules/whatsapp/adapter/wa/go.sum', 'core/modules/whatsapp/adapter/wa/go.mod') }}
       - name: Git identity (the tests make commits)
         run: git config --global user.name ci && git config --global user.email ci@example.com
-      # kernel/contract.lock.json against the PR's base lock (scripts/lean/contract-lock.ts): a stable entry is never
-      # removed or reshaped. The compiler suite checks the lock against the code.
-      # The base checkout and the checker are separate steps: only the fetch holds the token, and its step has ended before
-      # any PR code (the checker, which reads `contract-lock.ts` from this checkout) runs. `env -u` would not be enough: a
-      # child can still read its parent's environment through `/proc`.
-      - name: Fetch the PR's base for the contract lock
-        if: github.event_name == 'pull_request' && matrix.contract
-        env:
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          # The checkout keeps no credentials: pass the read-only token for this one fetch.
-          git -c "http.extraheader=Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" fetch --no-tags --depth=1 origin "$PR_BASE"
-      - name: Contract lock
-        if: github.event_name == 'pull_request' && matrix.contract
-        env:
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
-        run: |
-          # the checker imports the kernel's sources, so it needs the kernel's packages too
-          (cd scripts && bun install --frozen-lockfile --ignore-scripts) & s=$!
-          (cd kernel && bun install --frozen-lockfile --ignore-scripts) & k=$!
-          wait $s && wait $k || exit 1
-          node --disable-warning=ExperimentalWarning scripts/lean/contract-lock.ts --check --base "$PR_BASE"
       - name: Test
         # Runs PR code (the installs and the suites). This workflow passes no token or secret to this step: no `${{ secrets.* }}`,
-        # no `GITHUB_TOKEN`, no `token:` input. The job's `permissions` are `contents: read`, so it cannot write a check; the
-        # read-only token the fetch step above uses is passed to that step alone, and it ends before any PR code runs.
+        # no `GITHUB_TOKEN`, no `token:` input. The job's `permissions` are `contents: read`, so it cannot write a check.
         env:
           ENTRIES: ${{ toJSON(matrix.entries) }}
           TESTED_SHA: ${{ github.sha }}
-          KIND: ${{ matrix.kind }}
         run: bash .github/ci/run-suites.sh
       # The Bun install cache, saved by pushes to main only (.github/actions/bun): pull requests read it.
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.bun.outputs.cache-hit != 'true'
@@ -127,7 +91,7 @@ jobs:
           path: |
             ~/.cache/go-build
             ~/go/pkg/mod
-          key: go-${{ runner.os }}-${{ hashFiles('modules/whatsapp/connections/whatsapp-live/wa/go.sum', 'modules/whatsapp/connections/whatsapp-live/wa/go.mod', 'core/modules/whatsapp/adapter/wa/go.sum', 'core/modules/whatsapp/adapter/wa/go.mod') }}
+          key: go-${{ runner.os }}-${{ hashFiles('core/modules/whatsapp/adapter/wa/go.sum', 'core/modules/whatsapp/adapter/wa/go.mod') }}
 
   # core's flow tests on real Postgres 18 (core/compose.dev.yaml, the one image pin), only when the plan selected the `core`
   # suite. Runs PR code with no token or secret, like `suites`. Two tiers. A pull request (and a merge train) runs the fast tier:
@@ -334,8 +298,6 @@ jobs:
       suites: ${{ steps.tests.outputs.suites }}
       slow: ${{ steps.tests.outputs.slow }}
       slowtimeout: ${{ steps.tests.outputs.slowtimeout }}
-      eval: ${{ steps.eval.outputs.eval }}
-      eval_key: ${{ steps.eval.outputs.eval_key }}
     env:
       PR_BASE: ${{ github.event.pull_request.base.sha }}
       PUSH_BEFORE: ${{ github.event.before }}
@@ -391,36 +353,6 @@ jobs:
             | if length == 0 then 10 else ((add + max + 59999) / 60000 | floor) + 12 end')
           echo "slowtimeout=$minutes" >> "$GITHUB_OUTPUT"
 
-      # Whether the change touches the AI reviewer's code (REVIEWER_CODE in evalgate.ts, the one list), read from the PR's
-      # base (main for a merge train) so a PR can't take itself off it; a push to main reads its own.
-      - id: eval
-        run: |
-          [ "$GITHUB_EVENT_NAME" = pull_request ] && PR_BASE=$(git rev-parse HEAD^1) # the payload's base.sha goes stale as main moves; the merge commit's first parent is main now
-          case "$GITHUB_REF" in refs/heads/merge-train/*) PUSH_BEFORE=$(git rev-parse origin/main) ;; esac
-          base="${PR_BASE:-$PUSH_BEFORE}"
-          if [ -z "$base" ] || [ "$base" = 0000000000000000000000000000000000000000 ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
-            base=$(git hash-object -t tree /dev/null) # no base to diff: the empty tree, so everything counts as changed
-          fi
-          src="$PR_BASE"
-          case "$GITHUB_REF" in refs/heads/merge-train/*) src=$(git rev-parse origin/main) ;; refs/heads/main) src="" ;; esac
-          gate="$RUNNER_TEMP/evalgate.ts"
-          # a base without it takes main's, never the head's
-          if [ -z "$src" ]; then cp modules/github/service/src/evalgate.ts "$gate"
-          elif ! git show "$src:modules/github/service/src/evalgate.ts" > "$gate" 2>/dev/null; then git show "origin/main:modules/github/service/src/evalgate.ts" > "$gate" || exit 1; fi
-          # The eval's cache key (the reviewer-eval job): every file of the one list (REVIEWER_CODE) by object id, at the head
-          # (the reviewer judged) and at the judging commit (the harness and cases the job takes from it), as evalgate.ts's reviewerAt.
-          # NUL-separated and unquoted, so a path with an odd character can't drop out of either.
-          git -c core.quotePath=false diff --no-renames --name-only -z "$base" "$HEAD_SHA" > "$RUNNER_TEMP/changed"
-          git -c core.quotePath=false ls-tree -r -z --full-tree "$HEAD_SHA" > "$RUNNER_TEMP/head.tree"
-          git -c core.quotePath=false ls-tree -r -z --full-tree "${src:-$HEAD_SHA}" > "$RUNNER_TEMP/judge.tree"
-          node --input-type=module -e '
-            const { readFileSync, appendFileSync } = await import("node:fs"), { createHash } = await import("node:crypto");
-            const { touchesReviewer } = await import(process.argv[1]), t = process.env.RUNNER_TEMP;
-            const hit = touchesReviewer(readFileSync(`${t}/changed`, "utf8").split("\0").filter(Boolean));
-            // an entry it cannot parse counts (fail closed)
-            const key = (f) => createHash("sha256").update(readFileSync(`${t}/${f}`, "utf8").split("\0").filter((e) => { const tab = e.indexOf("\t"); return tab < 0 ? e.trim() !== "" : touchesReviewer([e.slice(tab + 1)]); }).join("\0")).digest("hex").slice(0, 32);
-            console.log(`Touches the AI reviewer: ${hit}`);
-            appendFileSync(process.env.GITHUB_OUTPUT, `eval=${hit}\neval_key=${key("head.tree")}-${key("judge.tree")}\n`);' "$gate"
       - id: find
         run: bash .github/ci/find-images.sh
 
@@ -466,13 +398,13 @@ jobs:
           fi
           git show "${base}:.gitleaks.toml" > "$RUNNER_TEMP/gl.toml" 2>/dev/null || printf '[extend]\nuseDefault = true\n' > "$RUNNER_TEMP/gl.toml"
           "$RUNNER_TEMP/gitleaks" git --redact --exit-code 1 --config "$RUNNER_TEMP/gl.toml" --log-opts "${base}..${HEAD_SHA}" .
-      # The monitoring rules (legacy's and the core's), checked with the image core/modules/monitoring/prometheus/Dockerfile pins. The checker comes from the
+      # The monitoring rules (core's), checked with the image core/modules/monitoring/prometheus/Dockerfile pins. The checker comes from the
       # commit the change is based on -- the PR's base, main for a merge train, or main's own tree on a push to main -- never
-      # the head, like the suite map and the eval gate below: this step runs code from the image, so a PR able to choose the
+      # the head, like the suite map: this step runs code from the image, so a PR able to choose the
       # image could point it at a promtool that exits 0 and skip the rules. Only the rules under test come from the head; a
       # change to the Dockerfile still runs on main's push with its own image. `test rules` also runs `check rules`
       # internally; both are run so a malformed rule file fails with promtool's own message before a test does. A pull request
-      # that leaves modules/monitoring/prometheus and its core copy alone skips all three steps (a push to main or a merge train always checks them).
+      # that leaves core/modules/monitoring/prometheus alone skips all three steps (a push to main or a merge train always checks them).
       # Folded into `policy` (no PR code runs here, the history is already checked out): one runner start fewer.
       - name: promtool image
         id: promtool
@@ -481,7 +413,7 @@ jobs:
           # a merge train is a push of main plus the PRs: its base is main, never an earlier train commit
           [ "$GITHUB_EVENT_NAME" = pull_request ] && PR_BASE=$(git rev-parse HEAD^1)
           case "$GITHUB_REF" in refs/heads/merge-train/*) PR_BASE=$(git rev-parse origin/main) ;; refs/heads/main) PR_BASE= ;; esac
-          if [ "$GITHUB_EVENT_NAME" = pull_request ] && git diff --quiet "$PR_BASE" HEAD -- modules/monitoring/prometheus core/modules/monitoring/prometheus; then
+          if [ "$GITHUB_EVENT_NAME" = pull_request ] && git diff --quiet "$PR_BASE" HEAD -- core/modules/monitoring/prometheus; then
             echo "the monitoring rules are unchanged: promtool skipped"
             exit 0
           fi
@@ -502,12 +434,12 @@ jobs:
         if: ${{ !cancelled() && steps.promtool.outputs.image != '' }}
         env:
           IMAGE: ${{ steps.promtool.outputs.image }}
-        run: docker run --rm --entrypoint /bin/promtool -v "$PWD/modules/monitoring/prometheus:/rules:ro" -w /rules "$IMAGE" check rules rules.yml && docker run --rm --entrypoint /bin/promtool -v "$PWD/core/modules/monitoring/prometheus:/rules:ro" -w /rules "$IMAGE" check rules rules.yml
+        run: docker run --rm --entrypoint /bin/promtool -v "$PWD/core/modules/monitoring/prometheus:/rules:ro" -w /rules "$IMAGE" check rules rules.yml
       - name: promtool test rules
         if: ${{ !cancelled() && steps.promtool.outputs.image != '' }}
         env:
           IMAGE: ${{ steps.promtool.outputs.image }}
-        run: docker run --rm --entrypoint /bin/promtool -v "$PWD/modules/monitoring/prometheus:/rules:ro" -w /rules "$IMAGE" test rules rules.test.yml && docker run --rm --entrypoint /bin/promtool -v "$PWD/core/modules/monitoring/prometheus:/rules:ro" -w /rules "$IMAGE" test rules rules.test.yml
+        run: docker run --rm --entrypoint /bin/promtool -v "$PWD/core/modules/monitoring/prometheus:/rules:ro" -w /rules "$IMAGE" test rules rules.test.yml
       # The steps below run `.github/ci/base.sh` and the SDK check from the tested tree, so they come after the ones that need a clean
       # checkout (the secret scan and promtool).
       # Both checks have no dependencies: nothing is installed before the lockfiles are vetted.
@@ -624,82 +556,18 @@ jobs:
             "${service_args[@]}" \
             --local aidenhq/service-base=services/service-base/Dockerfile -- $DOCKERFILES
 
-  # The AI reviewer's exit test, for a change to its code (checks' `eval` step). Only a push to main or a same-repo PR: a
-  # fork's run never gets the key. The key is in the eval step's env alone, in a job of its own on a fresh hosted runner,
-  # and the checkout keeps no credentials. It is judged as the kernel's check job judges it (module.yaml `judged:`): the
-  # harness (the eval script, its case padding and the pass rule: `judged.files`) and every existing case with its
-  # expectations come from the PR's base (main for a merge train), the reviewer's code, policy and added cases from the
-  # head, so a PR can't loosen its own test; a push to main runs its own tree. A passing run is cached by checks'
-  # `eval_key`: every REVIEWER_CODE file at the head and at the judging commit, the one list that also triggers the eval, so
-  # a change to any of them (the tiers too) runs it again. The script's receipt restored for that key prints "already
-  # covered" and spends nothing. GitHub scopes a cache entry to the ref that wrote it (a PR's is read by
-  # that PR only, main's by every run), so a PR can skip only its own re-runs, never main's or another PR's.
-  reviewer-eval:
-    needs: checks
-    if: needs.checks.outputs.eval == 'true' && (github.event_name == 'push' && github.ref == 'refs/heads/main' || github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository)
-    runs-on: ubuntu-latest
-    timeout-minutes: 30
-    env:
-      PR_BASE: ${{ github.event.pull_request.base.sha }}
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          fetch-depth: 0
-          persist-credentials: false
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24.x
-      - name: The harness and existing cases from the base
-        run: |
-          [ "$GITHUB_EVENT_NAME" = pull_request ] && PR_BASE=$(git rev-parse HEAD^1) # the payload's base.sha goes stale as main moves; the merge commit's first parent is main now
-          src="$PR_BASE"
-          case "$GITHUB_REF" in refs/heads/merge-train/*) src=$(git rev-parse origin/main) ;; refs/heads/main) src="" ;; esac
-          [ -n "$src" ] || { echo "a push to main: its own harness"; exit 0; }
-          m=modules/ai-reviewer
-          files=$(git show "$src:$m/module.yaml" | node -e '
-            const y = require("fs").readFileSync(0, "utf8"), f = /\bjudged:[\s\S]*?\bfiles:\s*\[([^\]]*)\]/.exec(y);
-            if (!f) process.exit(1);
-            console.log(f[1].split(",").map((x) => x.trim()).filter(Boolean).join("\n"));') \
-            || { echo "::error::the base's modules/ai-reviewer/module.yaml names no judged files"; exit 1; }
-          while IFS= read -r f; do
-            case "$f" in ""|/*|*..*) echo "::error::bad judged file: $f"; exit 1 ;; esac
-            git show "$src:$m/$f" > "$m/$f" && echo "from the base: $m/$f"
-          done <<< "$files"
-          git ls-tree --name-only "$src" -- "$m/test/reviewer-cases/" | while IFS= read -r c; do git show "$src:$c" > "$c"; done
-          echo "existing cases from the base: $(git ls-tree --name-only "$src" -- "$m/test/reviewer-cases/" | wc -l)"
-      # Cache scope is the branch, not the job: a test step in this PR holds the same runtime token and can save a receipt under
-      # this key on this branch, which a receipt-reusing eval would read as "already covered" and skip. So the eval below never
-      # reuses one (`--force`): it always runs here, whatever the cache holds. The cache is kept as the record of the last run.
-      - id: receipt
-        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .eval-state
-          key: reviewer-eval-${{ needs.checks.outputs.eval_key }}
-      - name: Reviewer eval
-        working-directory: modules/ai-reviewer
-        env:
-          OPENROUTER_API_KEY: ${{ secrets.GRADUATE_OPENROUTER_KEY }}
-          XDG_STATE_HOME: ${{ github.workspace }}/.eval-state
-        run: node --disable-warning=ExperimentalWarning scripts/reviewer-eval.ts --force
-      # Only a script that records receipts leaves one (an older base's doesn't).
-      - if: steps.receipt.outputs.cache-hit != 'true' && hashFiles('.eval-state/**') != ''
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: .eval-state
-          key: reviewer-eval-${{ needs.checks.outputs.eval_key }}
-
-  # The one result a merge waits for: every job above passed (suites and reviewer-eval may be skipped:
+  # The one result a merge waits for: every job above passed (suites may be skipped:
   # the change doesn't touch them). image-scan fails only when it couldn't scan (its findings exit 0). Jobs that
   # need another appear only once it finishes, so without this a PR can look all green for a moment before its tests
   # exist; the code host treats this check as required once the base branch has it (modules/github/service/src/merge-gate.ts withGate).
   ci-required:
     # The nightly run posts `nightly-required`, never `ci-required`: the release judge trusts the newest `ci-required` on a sha,
-    # and the nightly skips checks a push runs (reviewer-eval) and has no push range for the secret scan.
+    # and the nightly has no push range for the secret scan.
     name: ${{ github.event_name == 'schedule' && 'nightly-required' || 'ci-required' }}
     # No check from a run that judged nothing: a cancelled run's jobs are `cancelled`, not failed, and its aggregate would turn
     # that into a red check on the head. A run with a failed job is not cancelled and still posts `failure`.
     if: ${{ !cancelled() }}
-    needs: [checks, policy, suites, core-pg, core-sandbox, core-image, reviewer-eval, image-scan]
+    needs: [checks, policy, suites, core-pg, core-sandbox, core-image, image-scan]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -728,14 +596,7 @@ jobs:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
-          echo "$RESULTS" | jq -e '(.checks.result == "success") and (.policy.result == "success") and ([.suites, .["core-pg"], .["core-sandbox"], .["core-image"], .["reviewer-eval"], .["image-scan"]] | all(.result | IN("success", "skipped")))' >/dev/null
-      # A fork's PR gets no eval key, so its reviewer-eval is skipped: one that changes the reviewer's code fails here until
-      # the maintainer pushes its branch to this repo, where the eval runs.
-      - if: needs.checks.outputs.eval == 'true' && github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name != github.repository
-        run: |
-          echo "::error::this fork PR changes the AI reviewer's code (REVIEWER_CODE): push its branch to this repo so reviewer-eval runs"
-          exit 1
-
+          echo "$RESULTS" | jq -e '(.checks.result == "success") and (.policy.result == "success") and ([.suites, .["core-pg"], .["core-sandbox"], .["core-image"], .["image-scan"]] | all(.result | IN("success", "skipped")))' >/dev/null
   # A red nightly (or any red full run of main) is loud: one open issue labelled nightly-ci collects the failures.
   nightly-alert:
     if: ${{ always() && github.event_name == 'schedule' && needs.ci-required.result == 'failure' }}

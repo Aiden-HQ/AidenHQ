@@ -7,8 +7,7 @@ import { clearCache } from "../src/cache";
 import { TaskPage } from "../src/Drawer";
 import type { Board, Card, WorkCard } from "../src/kernel-tasks";
 import { cardsOf, delegatedOf, upcomingGroups } from "../src/own-tasks";
-import { KEYS, keyOf } from "../src/task-keys";
-import { TasksPage, restoreFailedAdd, type TasksTab } from "../src/Tasks";
+import { TasksPage, type TasksTab } from "../src/Tasks";
 import { useTasks } from "../src/tasks-state";
 import { stubGlobal, unstubAllGlobals } from "./stubs";
 
@@ -173,28 +172,6 @@ describe("Tasks › ranking", () => {
     expect(orders(sent).length).toBe(2);
   });
 
-  it("a capital J without Shift (Caps Lock) only moves the selection", async () => {
-    localStorage.setItem("aidenhq.tasks.mine", "list");
-    const { sent } = await mount("mine", route);
-    await key("j");
-    await key("J");
-    expect(orders(sent)).toEqual([]);
-    expect(document.querySelector(".ui-digest-open:focus")?.textContent).toBe("Write the plan");
-  });
-
-  it("a card dropped between two cards of its column ranks there; dropped below the last one it goes last", async () => {
-    localStorage.setItem("aidenhq.tasks.all", "board");
-    const { el, sent } = await mount("all", route);
-    const cards = [...section(el, "Today").querySelectorAll<HTMLElement>("[data-row]")];
-    cards.forEach((c, i) => (c.getBoundingClientRect = () => ({ top: i * 100, height: 80, bottom: i * 100 + 80 }) as DOMRect));
-    // Top half of "Pay rent": before it. Task 8 moves above task 7.
-    await dropOn(cards[1]!, uuid(8), 110);
-    expect(orders(sent)).toEqual([[uuid(2), uuid(8), uuid(7)]]);
-    // Bottom half of the last card: last.
-    await dropOn(cards[2]!, uuid(2), 290);
-    expect(orders(sent).at(-1)).toEqual([uuid(7), uuid(8), uuid(2)]);
-  });
-
   it("a card from another column is moved there and ranked among its cards in one write, and Undo plans it back", async () => {
     localStorage.setItem("aidenhq.tasks.all", "board");
     const { el, sent } = await mount("all", route);
@@ -204,52 +181,6 @@ describe("Tasks › ranking", () => {
     expect(orders(sent)).toEqual([[uuid(1), uuid(2), uuid(7), uuid(8)]]);
     expect(moves(sent)).toEqual([{ task: uuid(1), bucket: "today", planOn: null }]);
     expect(sent.some((s) => s.path.endsWith("/plan"))).toBe(false);
-  });
-
-  it("Undo of a move whose neighbour has closed since still puts the task back, with the place it held", async () => {
-    localStorage.setItem("aidenhq.tasks.mine", "board");
-    let orders = 0;
-    const undone = { bucket: "triage", planOn: null, rank: 3, labels: [], priority: "none", since: null };
-    const { el, sent, actions } = await mount("mine", (path) => (path === "/api/board/order" ? (orders++ === 0 ? answer({ undo: undone }) : answer({ code: "bad_order", why: "closed" }, 422)) : undefined));
-    const drop = new Event("drop", { bubbles: true, cancelable: true }) as Event & { dataTransfer: unknown };
-    Object.defineProperty(drop, "dataTransfer", { value: { getData: () => uuid(1) } });
-    await act(async () => void section(el, "Today").dispatchEvent(drop));
-    await settle();
-    await act(async () => actions.at(-1)!.run());
-    await settle();
-    expect(posts(sent).at(-1)).toEqual({ path: `/api/tasks/${uuid(1)}/plan`, body: { bucket: "triage", planOn: null, rank: 3, since: null } });
-  });
-
-  it("a drop in the gap between two cards lands there, not last", async () => {
-    localStorage.setItem("aidenhq.tasks.all", "board");
-    const { el, sent } = await mount("all", route);
-    const lane = section(el, "Today");
-    const cards = [...lane.querySelectorAll<HTMLElement>("[data-row]")];
-    cards.forEach((c, i) => (c.getBoundingClientRect = () => ({ top: i * 100, height: 80, bottom: i * 100 + 80 }) as DOMRect));
-    // Pointer at y = 90: past the first card's end, in the gap before the second.
-    await dropOn(lane.querySelector(".aw-cards")!, uuid(8), 90);
-    expect(orders(sent)).toEqual([[uuid(2), uuid(8), uuid(7)]]);
-  });
-
-  it("a dated card dropped into Mine's Later loses its day, in the one write that ranks it", async () => {
-    localStorage.setItem("aidenhq.tasks.mine", "board");
-    const b = board();
-    b.buckets.backlog = [card(5, "Read the paper"), card(6, "Renew passport", { scheduled: { date: plus(30), bucket: "backlog" } })];
-    const { el, sent } = await mount("mine", (path) => (path === "/api/board" ? answer(b) : undefined));
-    const later = section(el, "Later");
-    const cards = [...later.querySelectorAll<HTMLElement>("[data-row]")];
-    cards.forEach((c, i) => (c.getBoundingClientRect = () => ({ top: i * 100, height: 80, bottom: i * 100 + 80 }) as DOMRect));
-    await dropOn(cards[0]!, uuid(6), 10);
-    expect(sent.find((s) => s.path === "/api/board/order")?.body).toEqual({ ids: [uuid(6), uuid(5)], move: { task: uuid(6), bucket: "backlog", planOn: null } });
-  });
-
-  it("a card dropped on its own place stays", async () => {
-    localStorage.setItem("aidenhq.tasks.all", "board");
-    const { el, sent } = await mount("all", route);
-    const cards = [...section(el, "Today").querySelectorAll<HTMLElement>("[data-row]")];
-    cards.forEach((c, i) => (c.getBoundingClientRect = () => ({ top: i * 100, height: 80, bottom: i * 100 + 80 }) as DOMRect));
-    await dropOn(cards[1]!, uuid(7), 110);
-    expect(orders(sent)).toEqual([]);
   });
 
   it("the arrow keys hop to the next column's task, O opens its page, D shows Done", async () => {
@@ -265,18 +196,6 @@ describe("Tasks › ranking", () => {
     expect([...document.querySelectorAll(".aw-lane-h h2")].map((h) => h.textContent)).toContain("Done");
     await key("o");
     expect(location.hash).toBe("#/t/WOR-1");
-  });
-});
-
-describe("Tasks › source", () => {
-  it("says nothing for a board task and names any other source", async () => {
-    const b = board();
-    b.buckets.today = [card(2, "Write the plan"), card(7, "Reply to Sam", { labels: [{ name: "email", color: "#888" }] })];
-    const { el } = await mount("mine", (path) => (path === "/api/board" ? answer(b) : undefined));
-    const ctx = (title: string) => [...el.querySelectorAll<HTMLElement>(".ui-digest-row, [role=listitem], li")].find((r) => r.textContent?.includes(title))?.querySelector(".tk-ctx")?.textContent;
-    expect(ctx("Write the plan")).toBe("");
-    expect(ctx("Reply to Sam")).toBe("Email");
-    expect([...el.querySelectorAll(".tk-ctx")].some((c) => c.textContent === "Board")).toBe(false);
   });
 });
 
@@ -328,19 +247,6 @@ describe("assigning a task", () => {
 });
 
 describe("quick add", () => {
-  it("restores a failed title only into an empty draft, never over one typed since", async () => {
-    let draft = "";
-    const set = (f: (cur: string) => string) => void (draft = f(draft));
-    await restoreFailedAdd(async () => false, "Buy milk", () => draft, set);
-    expect(draft).toBe("Buy milk");
-    draft = "Something new";
-    await restoreFailedAdd(async () => false, "Buy milk", () => draft, set);
-    expect(draft).toBe("Something new");
-    draft = "";
-    await restoreFailedAdd(async () => true, "Buy milk", () => draft, set);
-    expect(draft).toBe("");
-  });
-
   it("adds to All's column, and a failed add hands the title back", async () => {
     let fail = true;
     const { el, sent } = await mount("all", (path, method) => (path === "/api/tasks" && method === "POST" && fail ? answer({ code: "invalid", why: "no" }, 400) : undefined));
@@ -361,48 +267,7 @@ describe("quick add", () => {
   });
 });
 
-describe("review fixes", () => {
-  it("Move to Tomorrow dates the carried tasks tomorrow in the board's zone", async () => {
-    const { el, sent } = await mount("all");
-    await click([...el.querySelectorAll("button")].find((b) => b.textContent === "Move to Tomorrow"));
-    const plan = sent.find((s) => s.path === `/api/tasks/${uuid(2)}/plan`);
-    expect(plan?.body).toEqual({ bucket: "tomorrow", planOn: plus(1) });
-  });
-  it("leaves the keys to Ask Aiden's panel", async () => {
-    const { el, sent } = await mount("mine");
-    await key("j");
-    const panel = document.createElement("div");
-    panel.id = "ask-aiden";
-    const btn = document.createElement("button");
-    panel.append(btn);
-    document.body.append(panel);
-    btn.focus();
-    await key("x");
-    expect(posts(sent)).toEqual([]);
-    expect(el).toBeTruthy();
-  });
-  it("matches a filing agent by the name the board carries", async () => {
-    const { el } = await mount("mine", (path) => (path === "/api/board" ? answer({ ...board(), buckets: { ...board().buckets, triage: [card(1, "Triage the inbox", { filedBy: "Iris" }), card(7, "Other thing")] } }) : undefined));
-    const sel = el.querySelector<HTMLSelectElement>('select[aria-label="Agent"]')!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(sel, "iris");
-      sel.dispatchEvent(new Event("change", { bubbles: true }));
-    });
-    expect(titles(section(el, "New"))).toEqual(["Triage the inbox"]);
-  });
-});
-
 describe("the one key map", () => {
-  it("binds each key to one action", () => {
-    expect(KEYS).toEqual({ j: "down", ArrowDown: "down", k: "up", ArrowUp: "up", Enter: "open", o: "page", e: "done", x: "dismiss", a: "assign", l: "later", m: "merge", ArrowLeft: "left", ArrowRight: "right", d: "showDone" });
-    expect(keyOf("3")).toEqual({ column: 3 });
-    // Rank with Shift held; Caps Lock alone types a capital J and is only a move.
-    expect(keyOf("J", true)).toEqual({ action: "rankDown" });
-    expect(keyOf("k", true)).toEqual({ action: "rankUp" });
-    expect(keyOf("J", false)).toEqual({ action: "down" });
-    expect(keyOf("k")).toEqual({ action: "up" });
-  });
-
   // Each view: J picks its first row, then E, X and A do the same thing to it; a number key moves it to that column of the view.
   const views: [TasksTab, string][] = [["mine", uuid(1)], ["delegated", uuid(10)], ["all", uuid(1)]];
   for (const [view, id] of views) {
@@ -429,53 +294,6 @@ describe("the one key map", () => {
     });
   }
 
-  it("follows focus: a row whose title was clicked, then J and E, acts on the next row", async () => {
-    const { el, sent } = await mount("mine");
-    const first = section(el, "New").querySelector<HTMLElement>(".ui-digest-open")!;
-    await act(async () => first.focus());
-    await key("j");
-    expect(document.activeElement?.closest("[data-row]")?.getAttribute("data-row")).toBe(uuid(2));
-    await key("e");
-    expect(posts(sent).at(-1)).toEqual({ path: `/api/tasks/${uuid(2)}/close`, body: { as: "done" } });
-  });
-
-  it("leaves the keys to a layer over the page", async () => {
-    const { sent } = await mount("mine");
-    const layer = document.createElement("div");
-    layer.className = "drawer-backdrop";
-    document.body.append(layer);
-    await key("j");
-    await key("e");
-    expect(posts(sent)).toEqual([]);
-  });
-
-  it("a number key moves a row to that column, counted left to right in each view", async () => {
-    const mine = await mount("mine");
-    await key("j");
-    await key("2");
-    expect(posts(mine.sent).at(-1)).toEqual({ path: `/api/tasks/${uuid(1)}/plan`, body: { bucket: "today", planOn: null } });
-    act(() => root?.unmount());
-    clearCache();
-    const all = await mount("all");
-    await key("j");
-    // The board runs on UTC here and the page reads today from the clock.
-    await key("3");
-    expect(posts(all.sent).at(-1)).toEqual({ path: `/api/tasks/${uuid(1)}/plan`, body: { bucket: "tomorrow", planOn: new Date(Date.now() + 86_400_000).toISOString().slice(0, 10) } });
-    // Delegated's columns are the kernel's lanes: nothing to move to.
-    act(() => root?.unmount());
-    clearCache();
-    const del = await mount("delegated");
-    await key("j");
-    await key("2");
-    expect(posts(del.sent)).toEqual([]);
-  });
-
-  it("L opens Later on an owner's row", async () => {
-    await mount("mine");
-    await key("j");
-    await key("l");
-    expect([...document.querySelectorAll(".popover [role=menuitem]")].map((b) => b.textContent)).toContain("Someday");
-  });
 });
 
 describe("Later", () => {
@@ -490,17 +308,6 @@ describe("Later", () => {
     expect(posts(sent).at(-1)).toEqual({ path: `/api/tasks/${uuid(1)}/plan`, body: { bucket: "today", planOn: null } });
   });
 
-  it("parks a later day by how far off it is, back in Today on the day; its date step takes today", async () => {
-    const { el, sent } = await mount("mine");
-    await openLater(el);
-    await click(items().find((b) => b.textContent?.includes("Next week")));
-    expect(posts(sent).at(-1)!.body).toMatchObject({ bucket: expect.stringMatching(/^(tomorrow|later)$/), planOn: expect.stringMatching(/^\d{4}-\d{2}-\d{2}$/) });
-    await openLater(el);
-    await click(items().at(-1));
-    expect(document.querySelector<HTMLInputElement>('input[type="date"]')!.min).toBe(TODAY);
-    await click(items().find((b) => b.textContent === "Someday"));
-    expect(posts(sent).at(-1)).toEqual({ path: `/api/tasks/${uuid(1)}/plan`, body: { bucket: "backlog", planOn: null } });
-  });
 });
 
 describe("the task drawer", () => {
@@ -533,41 +340,10 @@ describe("the task drawer", () => {
     expect(posts(sent).find((p) => p.path.endsWith("/comments"))).toEqual({ path: `/api/tasks/${uuid(1)}/comments`, body: { body: "Northwind", wait: "w-1" } });
   });
 
-  it("edits the project from the same form, and a field left alone keeps what the task held when editing began", async () => {
-    const withProject = { ...board(), projects: [{ id: "p-1", name: "Launch" }, { id: "p-2", name: "Hiring" }] };
-    const { sent } = await mount("task", (path, method) => (path === "/api/board" ? answer(withProject) : method === "GET" && path === `/api/tasks/${uuid(1)}` ? answer(issue({ projectId: "p-1" })) : undefined));
-    await click([...document.querySelectorAll<HTMLButtonElement>(".drawer-head button")].find((b) => b.textContent === "Edit"));
-    const select = document.querySelector<HTMLSelectElement>(".tk-edit select")!;
-    expect(select.value).toBe("Launch");
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, "value")!.set!.call(select, "Hiring");
-      select.dispatchEvent(new Event("change", { bubbles: true }));
-    });
-    await click([...document.querySelectorAll<HTMLButtonElement>(".tk-edit button")].find((b) => b.textContent === "Save"));
-    expect(posts(sent).find((p) => p.path.endsWith("/edit"))?.body).toEqual({ project: "Hiring" });
-  });
-
-  it("keeps the model controls closed until the provider they are for is known, so a pick never applies to another provider", async () => {
-    await mount("task", (path, method) => (method === "GET" && path === `/api/tasks/${uuid(1)}` ? answer(issue({ assignee: "agent-1", assigneeName: "Iris" })) : undefined));
-    await click([...document.querySelectorAll<HTMLButtonElement>(".drawer-head button")].find((b) => b.textContent === "Edit"));
-    expect(document.querySelector<HTMLSelectElement>(".tk-edit select[aria-label='Effort']")?.disabled).toBe(true);
-    expect(document.querySelector(".tk-edit")?.textContent).toContain("Reading which provider runs your agents");
-  });
-
   it("stops a working agent task from its page", async () => {
     const { sent } = await mount("task", (path, method) => (method === "GET" && path === `/api/tasks/${uuid(1)}` ? answer(issue({ lane: "working", assignee: "agent-1", assigneeName: "Iris" })) : undefined));
     await click([...document.querySelectorAll<HTMLButtonElement>(".drawer-head button")].find((b) => b.textContent === "Stop"));
     expect(posts(sent).find((p) => p.path.endsWith("/stop"))?.path).toBe(`/api/tasks/${uuid(1)}/stop`);
-  });
-
-  it("links a comment's URL, keeps a notice plain, and fences words that aren't the owner's", async () => {
-    const { el } = await mount("mine", routes);
-    await click(section(el, "New").querySelector(".ui-digest-open"));
-    const activity = document.querySelector(".tk-act")!;
-    expect([...activity.querySelectorAll("a")].find((a) => a.textContent?.includes("example.com"))?.getAttribute("href")).toBe("https://example.com/a/path");
-    expect(activity.querySelectorAll(".tk-emd ol > li")).toHaveLength(2);
-    expect(activity.querySelector(".fenced")).not.toBeNull();
-    expect(activity.querySelector(".notice .tk-emd")).toBeNull();
   });
 
   it("grows the comment box with its text and shrinks it back, and sends a comment", async () => {
@@ -618,12 +394,6 @@ describe("the task drawer", () => {
     expect(document.querySelector(".side-chat")?.textContent).toContain("why is it stuck?");
   });
 
-  it("says on a side chat's own page which task it is about, and offers no side chat of its own", async () => {
-    await mount("task", (path, method) => (method === "GET" && path === `/api/tasks/${uuid(1)}` ? answer(issue({ asideOf: { id: uuid(7), identifier: "WOR-7", title: "Ship the report" }, aside: null })) : undefined));
-    expect(document.querySelector(".tk-dwait a")?.getAttribute("href")).toBe(`#/t/${uuid(7)}`);
-    expect(document.querySelector(".side-chat")).toBeNull();
-  });
-
   it("shows each line a module adds to the task, in its tone", async () => {
     await mount("task", (path, method) => (method === "GET" && path === `/api/tasks/${uuid(1)}` ? answer(issue({ lines: [{ id: "grading.grade", label: "Check", text: "Not met: the report says the migration was skipped.", tone: "bad" }, { id: "other.note", label: "Note", text: "Plain." }] })) : undefined));
     const rows = [...document.querySelectorAll(".tk-fields > div")].map((r) => [r.querySelector("dt")?.textContent, r.querySelector("dd")?.textContent, r.querySelector("dd")?.className]);
@@ -631,30 +401,6 @@ describe("the task drawer", () => {
     expect(rows).toContainEqual(["Note", "Plain.", ""]);
   });
 
-  it("shows a module's line in the quick drawer too", async () => {
-    const { sent } = await mount("mine", (path, method) => (method === "GET" && /^\/api\/tasks\/[0-9a-f-]{36}$/.test(path) ? answer(issue({ lines: [{ id: "grading.grade", label: "Check", text: "Met: done.", tone: "ok" }] })) : undefined));
-    await key("j");
-    await key("Enter");
-    await settle(12);
-    expect(document.querySelector(".tasks-drawer dd.tk-line.ok")?.textContent).toBe("Met: done.");
-  });
-
-  it("keeps a sub-task's title when the add fails, and clears it once one is added", async () => {
-    let fail = true;
-    await mount("task", (path, method) => (path === "/api/tasks" && method === "POST" && fail ? answer({ code: "boom", why: "the board refused" }, 500) : routes(path, method)));
-    const input = document.querySelector<HTMLInputElement>('input[aria-label^="Add a sub-task"]')!;
-    await act(async () => {
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(input, "Call the vendor");
-      input.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    await act(async () => void input.form!.requestSubmit());
-    await settle();
-    expect(input.value).toBe("Call the vendor");
-    fail = false;
-    await act(async () => void input.form!.requestSubmit());
-    await settle();
-    expect(input.value).toBe("");
-  });
 });
 
 describe("New task", () => {

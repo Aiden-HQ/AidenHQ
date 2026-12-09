@@ -1,5 +1,6 @@
 import { defineModule, objectSchema } from "@aidenhq/core-sdk";
 import legacyImport from "./legacy-import.ts";
+import page from "./page.html" with { type: "text" };
 import { handle } from "./subscriber.ts";
 import { BATCH_ITEMS, DAY0_MAX, intakeTools, OUTCOMES } from "./tools.ts";
 
@@ -13,11 +14,15 @@ const DECLARED = {
       input_schema: objectSchema({ after: { type: "string", description: "the previous page's `next`" } }),
     },
     intake_rules: { description: "Intake's queue (pending, the oldest waiting, today's counts) and its rules (owner, module, learned, builtin) with how often each matched.", input_schema: objectSchema({}) },
+    intake_decisions_recent: {
+      description: "Your recent decisions, newest first: what you decided on each item (`by: agent`, with its source, sender, link and a clip of its text) and what Intake's rules set aside in code (`by: code`). Answer \"what did you last handle\" from this, never from a warehouse guess. `n` (default 20, at most 50), `since` and `before` (ISO times); a reply that names `more_before` was cut for size: ask again with `before` set to it.",
+      input_schema: objectSchema({ n: { type: "integer", minimum: 1, maximum: 50 }, since: { type: "string", description: "only decisions after this ISO time" }, before: { type: "string", description: "only decisions before this ISO time" } }),
+    },
     intake_decide: {
       description:
-        "Record your outcome for each item: `nothing`, `owner` (you filed an owner task: pass its id as `task`), `agent` (you filed a task for `agent`: pass `task`), `alert` (you notified the owner), `note` (it belongs to `task`) or `closed` (you closed the task a code-decided close names). Until you decide an item it stays waiting. The answer's `close` lists tasks you filed for asks answered meanwhile: close each. Its `propose` lists learned rules your decisions now support: propose each with intake_rule_learn.",
+        "Record your outcome for each item: `nothing`, `owner` (you filed an owner task: pass its id as `task`), `agent` (you filed a task for `agent`: pass `task`), `alert` (no task: give `text`, one line saying what, who and what is needed; Intake sends the alert, one per conversation an hour, and a later message that changes the ask is `alert` again with `changed: true`), `note` (it belongs to `task`) or `closed` (you closed the task a code-decided close names). Until you decide an item it stays waiting. The answer's `close` lists tasks you filed for asks answered meanwhile: close each. Its `quiet` lists alerts held back as repeats; its `refused` lists alerts the owner's notice limit refused (their items stay waiting). Its `propose` lists learned rules your decisions now support: propose each with intake_rule_learn.",
       input_schema: objectSchema(
-        { decisions: { type: "array", minItems: 1, maxItems: BATCH_ITEMS, items: objectSchema({ item: { type: "string" }, outcome: { enum: [...OUTCOMES] }, agent: { type: "string" }, task: { type: "integer", description: "the task's number" } }, ["item", "outcome"]) } },
+        { decisions: { type: "array", minItems: 1, maxItems: BATCH_ITEMS, items: objectSchema({ item: { type: "string" }, outcome: { enum: [...OUTCOMES] }, agent: { type: "string" }, task: { type: "integer", description: "the task's number" }, text: { type: "string", description: "an alert's one line: what, who, what is needed" }, changed: { type: "boolean", description: "an alert again in the same conversation: the ask changed" } }, ["item", "outcome"]) } },
         ["decisions"],
       ),
     },
@@ -53,6 +58,11 @@ export default defineModule({
   hooks: { tools: () => DECLARED },
   ops: {
     legacy_import: legacyImport,
+    // `page:intake`, the Intake page as an MCP Apps resource (the frame inlines the shared page kit at its markers).
+    page: (rest) => {
+      if (rest !== "intake") throw new Error(`intake has no page ${rest}`);
+      return { contents: [{ uri: "ui://intake/page", mimeType: "text/html;profile=mcp-app", text: page }] };
+    },
     // `subscriber:intake.<handler>`, the handler each `subscribes` entry names.
     subscriber: (rest, input, ctx) => handle(rest.startsWith("intake.") ? rest.slice("intake.".length) : rest, input, ctx),
   },

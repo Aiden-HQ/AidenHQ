@@ -10,9 +10,26 @@ const VERDICT_DAYS = 30;
 // Every column whose change makes a finding news. The three exploitation columns are the same kind of change (a KEV listing), but the score is not.
 const MATERIAL = ["severity", "cvss", "fixed_version", "fix_state", "title", "description", "url", "kev", "kev_added", "purl", "pkg_type", "target_kind"] as const;
 
+// The module's database answers at most 10,000 rows to one statement, so a table is read a page at a time, by key.
+const PAGE = 2_000;
+async function* grypeRows(q: Query, columns: string, where: string, params: unknown[] = []): AsyncGenerator<Record<string, unknown>> {
+  const n = params.length;
+  let after: unknown[] | undefined;
+  for (;;) {
+    const keyed = after ? ` and (target, package, version, vuln_id) > ($${n + 1}, $${n + 2}, $${n + 3}, $${n + 4})` : "";
+    const { rows } = await q(`select ${columns} from findings where tool = 'grype' and ${where}${keyed} order by target, package, version, vuln_id limit ${PAGE}`, after ? [...params, ...after] : params);
+    for (const r of rows) yield r;
+    const last = rows[rows.length - 1];
+    if (!last || rows.length < PAGE) return;
+    after = [last.target, last.package, last.version, last.vuln_id];
+  }
+}
+
 async function knownRows(q: Query): Promise<Known[]> {
-  const { rows } = await q("select target, package, version, vuln_id, present, out_of_scope_reason is not null as out_of_scope from findings where tool = 'grype' and (present or out_of_scope_reason is not null)");
-  return rows.map((r) => ({ target: String(r.target), package: String(r.package), version: String(r.version), vuln_id: String(r.vuln_id), present: r.present === true, outOfScope: r.out_of_scope === true }));
+  const known: Known[] = [];
+  for await (const r of grypeRows(q, "target, package, version, vuln_id, present, out_of_scope_reason is not null as out_of_scope", "(present or out_of_scope_reason is not null)"))
+    known.push({ target: String(r.target), package: String(r.package), version: String(r.version), vuln_id: String(r.vuln_id), present: r.present === true, outOfScope: r.out_of_scope === true });
+  return known;
 }
 
 // A date column reaches the worker as an ISO timestamp, and a Date object in tests: both compare as the calendar day.
@@ -54,18 +71,21 @@ export async function upsertFinding(q: Query, f: Finding, o: { tool: string; cur
 
 async function syncTarget(q: Query, t: { target: string; findings: Finding[]; fresh: boolean }, now: Date): Promise<number> {
   let written = 0;
-  const existing = new Map((await q("select * from findings where target = $1 and tool = 'grype'", [t.target])).rows.map((r) => [keyOf({ package: String(r.package), version: String(r.version), vuln_id: String(r.vuln_id) }), r]));
-  const seen = new Set<string>();
-  for (const f of t.findings) {
-    seen.add(keyOf(f));
-    written += await upsertFinding(q, f, { tool: "grype", cur: existing.get(keyOf(f)), now });
-  }
-  for (const [k, r] of existing) {
+  const reported = new Map(t.findings.map((f) => [keyOf(f), f]));
+  // The held rows are read a page at a time (keys never change while paging): each is updated or settled, and what is left of the report is new.
+  for await (const r of grypeRows(q, "*", "target = $1", [t.target])) {
+    const f = reported.get(keyOf({ package: String(r.package), version: String(r.version), vuln_id: String(r.vuln_id) }));
+    if (f) {
+      reported.delete(keyOf(f));
+      written += await upsertFinding(q, f, { tool: "grype", cur: r, now });
+      continue;
+    }
     // A stale inventory settles only present rows: a row settled out of scope is revived only by a fresh clean scan.
-    if (seen.has(k) || (r.present !== true && (!t.fresh || r.out_of_scope_reason === null))) continue;
+    if (r.present !== true && (!t.fresh || r.out_of_scope_reason === null)) continue;
     await q("update findings set present=false, resolved_at=$5, resolved_reason=null, out_of_scope_reason=null, seq=nextval('seq'), changed_at=now() where target=$1 and package=$2 and version=$3 and vuln_id=$4", [r.target, r.package, r.version, r.vuln_id, now]);
     written++;
   }
+  for (const f of reported.values()) written += await upsertFinding(q, f, { tool: "grype", cur: undefined, now });
   return written;
 }
 

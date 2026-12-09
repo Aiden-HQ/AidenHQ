@@ -9,8 +9,8 @@
 import { execFileSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
 
-export interface Suite { name: string; dir?: string; paths: string[]; ignore?: string[]; noClaim?: boolean; main?: boolean; secs?: number; run?: string; job?: string }
-export interface AreaMap { markdown: string[]; everything: string[]; suites: Suite[] }
+export interface Suite { name: string; dir?: string; paths: string[]; ignore?: string[]; noClaim?: boolean; main?: boolean; secs?: number; run?: string }
+export interface AreaMap { markdown: string[]; everything: string[]; retired?: string[]; suites: Suite[] }
 export interface Selection { all: boolean; why?: string; names: string[] }
 
 const under = (f: string, p: string) => f === p || f.startsWith(`${p}/`);
@@ -27,7 +27,8 @@ export function suitesFor(map: AreaMap, files: string[]): Selection {
   const code = files.filter((f) => counted(map, f));
   const ci = code.find((f) => map.everything.some((p) => under(f, p)));
   if (ci) return every(`${ci} changes CI or shared code`);
-  const known = map.suites.filter((s) => !s.noClaim).flatMap(paths).concat(map.markdown);
+  // The retired legacy tree (`retired`) is no stray: it runs only the suites whose paths name it.
+  const known = map.suites.filter((s) => !s.noClaim).flatMap(paths).concat(map.markdown, map.retired ?? []);
   const stray = code.find((f) => !known.some((p) => under(f, p)));
   if (stray) return every(`${stray} is under no suite`);
   const owned = (s: Suite, f: string) => testFiles(s).length > 0 && !testFiles(s).includes(f) && map.suites.some((o) => testFiles(o).includes(f));
@@ -45,7 +46,7 @@ export function suitesFor(map: AreaMap, files: string[]): Selection {
  * than the target sets the goal (a tenth over it): no split makes a shard faster than its longest suite.
  */
 // A full run (a push to main, a change to CI or shared code) spreads over more runners, since seconds matter more than runner
-// starts (owner, 2026-11-28); a change that touches little still gets one or two. Packages at most 7, modules at most 5.
+// starts (owner, 2026-11-28); a change that touches little still gets one or two, at most 7.
 const TARGET = 16;
 type Test = { name: string; dir: string; run?: string; secs: number };
 export function shard(tests: Test[], max: number) {
@@ -65,19 +66,9 @@ export function shard(tests: Test[], max: number) {
   return shards;
 }
 
-/**
- * The `suites` job's matrix: the packages shards and the modules shards (planned separately: the official modules' suites are
- * light and always hosted) and board's own job. `label` is the check name, `contract` the one job that checks the contract lock.
- */
-export function plan(tests: (Test & { job?: string })[]) {
-  const pk = shard(tests.filter((t) => t.job == null), 7), md = shard(tests.filter((t) => t.job === "modules"), 5);
-  const board = tests.filter((t) => t.job === "board");
-  const shards = [
-    ...pk.map((s) => ({ name: `packages-${s.shard}`, label: `packages (${s.shard})`, kind: "packages", contract: s.shard === 1, entries: s.entries })),
-    ...md.map((s) => ({ name: `modules-${s.shard}`, label: `modules (${s.shard})`, kind: "modules", contract: false, entries: s.entries })),
-    ...(board.length ? [{ name: "board", label: "board", kind: "board", contract: false, entries: board.map(({ name, dir, run, secs }) => ({ name, dir, run, secs })) }] : []),
-  ];
-  return { shards };
+/** The `suites` job's matrix: the shards of the selected suites, each named for its check (`packages (k)`). */
+export function plan(tests: Test[]) {
+  return { shards: shard(tests, 7).map((s) => ({ name: `packages-${s.shard}`, label: `packages (${s.shard})`, entries: s.entries })) };
 }
 
 /**
@@ -98,6 +89,12 @@ const slowModule = (f: string) => /^modules\/([^/]+)\//.exec(f)?.[1];
 // A module whose flow tests are not named for it: apps-platform's are test/flows/apps*.test.ts, so a change under
 // core/modules/apps-platform/ must add those or the module's page tools (app_view, app_check) never run before merge.
 const FLOW_ALIASES: Record<string, string[]> = { "apps-platform": ["apps"] };
+// Slow files that guard an upgrade across every module, so a change to any of their inputs runs them: the real modules' load,
+// the upgrade matrix (test/upgrade-matrix.ts) and the check that reports an upgrade's problems.
+const UPGRADE_GUARDS = ["test/flows/real-modules-load.test.ts", "test/flows/upgrade-matrix.test.ts", "test/flows/upgrade-problems.test.ts"];
+// Its inputs: the modules, the import, loader, settings and lifecycle code, and the matrix itself (the retired root modules/ tree
+// it reads legacy's declarations from does not change).
+const upgradeTouched = (f: string) => /^core\/(modules\/|src\/cutover\/|src\/modhost\/|src\/settings\/|src\/lifecycle\/|test\/upgrade-matrix\.ts)/.test(f);
 export function slowFor(timings: Record<string, number>, files: string[] | null, roots: string[]): string[] {
   const slow = Object.entries(timings).filter(([f, ms]) => ms > SLOW_MS && roots.some((r) => under(f, r))).map(([f]) => f);
   if (files === null) return slow.sort();
@@ -107,7 +104,8 @@ export function slowFor(timings: Record<string, number>, files: string[] | null,
     const flow = flowOf(f);
     return flow !== undefined && [...touched].some((m) => [m, ...(FLOW_ALIASES[m] ?? [])].some((n) => flow === n || flow.startsWith(`${n}-`)));
   };
-  return slow.filter((f) => files.includes(`core/${f}`) || touched.has(slowModule(f) ?? "") || flowOfTouchedModule(f)).sort();
+  const guards = files.some(upgradeTouched);
+  return slow.filter((f) => files.includes(`core/${f}`) || touched.has(slowModule(f) ?? "") || flowOfTouchedModule(f) || (guards && UPGRADE_GUARDS.includes(f))).sort();
 }
 
 const git = (...args: string[]) => execFileSync("git", args, { encoding: "utf8", maxBuffer: 64 << 20 }).trim();
@@ -128,7 +126,7 @@ function main() {
   // A slow suite (`main: true`) runs only on a push to main (MAIN) that touches its paths: a flake there never holds a PR or a merge train.
   const tests = map.suites
     .filter((s: Suite) => names.includes(s.name) && (!s.main || env.MAIN))
-    .map((s: Suite) => ({ name: s.name, dir: s.dir ?? s.name, run: s.run, secs: s.secs ?? 5, ...(s.job ? { job: s.job } : {}) }));
+    .map((s: Suite) => ({ name: s.name, dir: s.dir ?? s.name, run: s.run, secs: s.secs ?? 5 }));
   process.stdout.write(`${JSON.stringify({ tests, ...plan(tests) })}\n`);
 }
 

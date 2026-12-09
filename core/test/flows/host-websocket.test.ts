@@ -31,14 +31,19 @@ beforeAll(() => {
     },
   });
 });
-afterAll(() => vendor.stop(true));
 const net = () => netPolicy({ allow: [`127.0.0.1:${vendor.port}`], lookup: async () => [{ address: "127.0.0.1", family: 4 }], allowHttp: true });
 const at = (path: string, scheme = "ws") => `${scheme}://vendor.test:${vendor.port}${path}`;
 
-let h: HostWorld | undefined;
-afterEach(async () => {
+// One world for the file (the two that need another policy open their own).
+let h: HostWorld;
+beforeAll(async () => {
+  h = await hostWorld({ net: net(), credentials: { "probe-vendor/a": { authorization: "Bearer vendor-secret" } } });
+}, 60_000);
+afterAll(async () => {
   await h?.close();
-  h = undefined;
+  vendor.stop(true);
+});
+afterEach(() => {
   received.length = 0;
   upgrades.length = 0;
 });
@@ -53,14 +58,12 @@ const out = (r: Awaited<ReturnType<typeof listen>>) => {
 const open = (path: string, extra: Record<string, unknown> = {}) => ({ stream: { kind: "websocket", url: at(path), ...extra } });
 
 test("frames flow both ways on a credential-free socket", async () => {
-  h = await hostWorld({ net: net() });
   const r = out(await listen(h, [open("/live"), { frames: 1 }, { send: { envelope_id: "e1" } }, { send: "plain text" }, { frames: 2 }]));
   expect(r.map((x) => x.frames)).toEqual([['{"hello":"/live"}'], ['{"echo":"{\\"envelope_id\\":\\"e1\\"}"}', '{"echo":"plain text"}']]);
   expect(received).toEqual(['{"envelope_id":"e1"}', "plain text"]);
 }, 30_000);
 
 test("a server close is told to the worker, which opens again", async () => {
-  h = await hostWorld({ net: net() });
   const r = out(await listen(h, [open("/once"), { frames: 1 }, { send: "a" }, { frames: 2 }, open("/once"), { frames: 1 }]));
   const frames = r.filter((x) => "frames" in x).map((x) => x.frames);
   expect(frames[1]).toEqual(['{"echo":"a"}', { closed: expect.stringContaining("4000: bye") }]);
@@ -69,7 +72,6 @@ test("a server close is told to the worker, which opens again", async () => {
 }, 30_000);
 
 test("an open that fails or is refused is loud, and policy decides the host", async () => {
-  h = await hostWorld({ net: net() });
   const r = out(await listen(h, [open("/refuse"), { stream: { kind: "websocket", url: `ws://elsewhere.test:${vendor.port}/live` } }, { send: "x" }]));
   expect(r[0]).toEqual({ error: expect.stringContaining("the websocket did not open: the server answered 403") });
   expect(r[1]).toEqual({ error: expect.stringContaining("is not a declared host") });
@@ -86,7 +88,6 @@ test("an open that fails or is refused is loud, and policy decides the host", as
 }, 30_000);
 
 test("a socket holds only on a renewable call and only one at a time", async () => {
-  h = await hostWorld({ net: net() });
   const plain = await h.host.workers.invoke("probe", "tool:probe.run", { steps: [open("/live")] }, 5_000);
   expect(plain).toEqual({ ok: true, value: [{ error: "only a renewable call may open a stream" }] });
   // The refused second open leaves the first socket's handler in place: its frames still arrive.
@@ -95,7 +96,6 @@ test("a socket holds only on a renewable call and only one at a time", async () 
 }, 30_000);
 
 test("a credentialed socket only receives, and a failed construction frees the call to retry", async () => {
-  h = await hostWorld({ net: net(), credentials: { "probe-vendor/a": { authorization: "Bearer vendor-secret" } } });
   const r = out(await listen(h, [open("/live", { credential: true }), { frames: 1 }, { send: "mutate" }]));
   expect(r[1]).toEqual({ error: expect.stringContaining("takes no frames back") });
   expect(received).toEqual([]);
@@ -115,16 +115,19 @@ test("a peer that goes silent without closing is dropped, and the worker is told
   if (typeof bound !== "object" || bound === null) throw new Error("the test server did not bind");
   const port = bound.port;
   try {
-    h = await hostWorld({ net: netPolicy({ allow: [`127.0.0.1:${port}`], lookup: async () => [{ address: "127.0.0.1", family: 4 }], allowHttp: true, heartbeatMs: 150 }) });
-    const r = out(await listen(h, [{ stream: { kind: "websocket", url: `ws://vendor.test:${port}/quiet` } }, { frames: 1 }]));
-    expect(r[0]).toEqual({ frames: [{ closed: expect.stringContaining("closed with code") }] });
+    const silent = await hostWorld({ net: netPolicy({ allow: [`127.0.0.1:${port}`], lookup: async () => [{ address: "127.0.0.1", family: 4 }], allowHttp: true, heartbeatMs: 150 }) });
+    try {
+      const r = out(await listen(silent, [{ stream: { kind: "websocket", url: `ws://vendor.test:${port}/quiet` } }, { frames: 1 }]));
+      expect(r[0]).toEqual({ frames: [{ closed: expect.stringContaining("closed with code") }] });
+    } finally {
+      await silent.close();
+    }
   } finally {
     quiet.close();
   }
 }, 30_000);
 
 test("one call holds several named streams, each with its own frames and its own acks", async () => {
-  h = await hostWorld({ net: net() });
   const r = out(await listen(h, [open("/a", { name: "one" }), open("/b", { name: "two" }), { frames: 2 }, { send: "to-one", name: "one" }, { send: "to-two", name: "two" }, { frames: 2 }, open("/c", { name: "one" }), { send: "x", name: "three" }, { send: "unnamed" }]));
   const hello = r[0]?.frames as { stream: string; frame: string }[];
   expect(hello.map((f) => [f.stream, f.frame]).sort()).toEqual([["one", '{"hello":"/a"}'], ["two", '{"hello":"/b"}']]);
@@ -137,7 +140,6 @@ test("one call holds several named streams, each with its own frames and its own
 }, 30_000);
 
 test("a secret map sends one entry's field (cut out of what the vendor echoes), and only a request that names both", async () => {
-  h = await hostWorld({ net: net() });
   h.vault.put("secrets/probe/app_keys", JSON.stringify({ ada: { app_token: "xapp-ada", bot_token: "xoxb-ada" }, bo: { app_token: "xapp-bo" } }));
   const fetchAs = (extra: Record<string, unknown>) => ({ fn: "http.fetch", args: { url: `http://vendor.test:${vendor.port}/who`, secret: "app_keys", ...extra } });
   const r = out(await listen(h, [fetchAs({ secret_key: "ada", secret_field: "bot_token" }), fetchAs({}), fetchAs({ secret_key: "ada", secret_field: "nope" }), fetchAs({ secret_key: "bo", secret_field: "bot_token" }), fetchAs({ secret_key: "ghost", secret_field: "app_token" }), fetchAs({ secret_key: "constructor", secret_field: "app_token" })]));
@@ -151,9 +153,8 @@ test("a secret map sends one entry's field (cut out of what the vendor echoes), 
 }, 30_000);
 
 test("a secret's fingerprint says whether it changed, never what it is", async () => {
-  h = await hostWorld({ net: net() });
   const fp = (args: Record<string, unknown>) => ({ fn: "secret.fingerprint", args: { name: "app_keys", ...args } });
-  const read = async () => out(await listen(h as HostWorld, [fp({ key: "ada" }), fp({ key: "nobody" }), fp({}), { fn: "secret.fingerprint", args: { name: "hook_key", key: "ada" } }]));
+  const read = async () => out(await listen(h, [fp({ key: "ada" }), fp({ key: "nobody" }), fp({}), { fn: "secret.fingerprint", args: { name: "hook_key", key: "ada" } }]));
   h.vault.put("secrets/probe/app_keys", JSON.stringify({ ada: { app_token: "xapp-ada", bot_token: "xoxb-ada" } }));
   const [first, none, nokey, plainKey] = await read();
   const was = (first as { ok: { fingerprint: string } }).ok.fingerprint;
