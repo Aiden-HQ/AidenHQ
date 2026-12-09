@@ -193,10 +193,11 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
   const first = from.page === undefined;
   // The live and history walks of a scope share its module state across passes (a pass reads the live walk first, then resumes a
   // paused history walk), so each walk keeps its own keys: a live page must never overwrite what a paused history walk is waiting on.
-  // `type` is the scope's, not a walk's. A history walk paused before this split holds its keys unprefixed: it reads them once.
+  // `type` is the scope's, not a walk's. A walk paused before this split holds its keys unprefixed: the page that resumes it
+  // reads them, and ends by deleting them.
   const walk = from.until === undefined ? "live" : "history";
   const key = (k: string) => `${walk}.${k}`;
-  const held = (k: string) => strings(state[key(k)] ?? (walk === "history" ? state[k] : undefined));
+  const held = (k: string) => strings(state[key(k)] ?? (first ? undefined : state[k]));
   const now = env.now();
   const since = Date.parse(from.since);
   const oldest = tsAt(week ? now - WEEK_DAYS * DAY : since);
@@ -269,7 +270,7 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
       items.push({ at: tsDate(ts) ?? iso(now), table: "message", row: tombstone(team, channel, ts, type), tombstone: true });
     }
   }
-  return { items, done: true as const, cursor: undefined, state: { del: KEYS.flatMap((k) => (walk === "history" ? [key(k), k] : [key(k)])) }, newest, retryAfterMs: undefined };
+  return { items, done: true as const, cursor: undefined, state: { del: KEYS.flatMap((k) => (first ? [key(k)] : [key(k), k])) }, newest, retryAfterMs: undefined };
 }
 
 // The workspace's people, then its conversations (names and types), then the names of channels we hold messages of but

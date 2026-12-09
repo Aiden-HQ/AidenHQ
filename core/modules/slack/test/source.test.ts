@@ -540,10 +540,15 @@ test("a live page between a history walk's pause and its resume leaves the walk'
   const held = paused.page.state?.set ?? {};
   expect(held["history.after"]).toEqual(["D1p2"]);
   // The next pass's live walk runs first and finishes, clearing its own keys.
-  const live = await fetchScope(limit, "D1", from("D1"), held);
-  if (!("page" in live)) throw new Error("no page");
-  const del = live.page.state?.del ?? [];
-  const state = { ...Object.fromEntries(Object.entries(held).filter(([k]) => !del.includes(k))), ...live.page.state?.set };
+  let state: Record<string, unknown> = held;
+  for (let page: string | undefined, done = false; !done; ) {
+    const live = await fetchScope(limit, "D1", from("D1", page), state);
+    if (!("page" in live)) throw new Error("no page");
+    state = { ...Object.fromEntries(Object.entries(state).filter(([k]) => !(live.page.state?.del ?? []).includes(k))), ...live.page.state?.set };
+    done = live.page.done;
+    page = live.page.next?.page;
+  }
+  expect(Object.keys(state).filter((k) => k.startsWith("live."))).toEqual([]);
   expect(state["history.after"]).toEqual(["D1p2"]);
   expect(state["history.pending"]).toEqual(held["history.pending"]);
   // The history walk resumes where it paused: the threads it had left, then the page Slack named.
@@ -552,12 +557,17 @@ test("a live page between a history walk's pause and its resume leaves the walk'
   expect(again.page.next?.page).toBe("D1p2");
 });
 
-test("a history walk paused before the live and history keys were split resumes from its unprefixed state", async () => {
+test("a walk paused before the live and history keys were split resumes from its unprefixed state, then clears it", async () => {
   const env = homeEnv(tapeEnv());
-  const until = ISO(NOW - 1000);
-  const again = await fetchScope(env, "D1", { ...from("D1", "threads"), until }, { pending: [], after: ["D1p2"], newest: ["1701000100"], readFrom: [tsAt(NOW)] });
-  if (!("page" in again)) throw new Error("no page");
-  expect(again.page.next?.page).toBe("D1p2");
+  const legacy = { pending: [], after: ["D1p2"], newest: ["1701000100"], readFrom: [tsAt(NOW)] };
+  for (const until of [undefined, ISO(NOW - 1000)]) {
+    const again = await fetchScope(env, "D1", { ...from("D1", "threads"), ...(until ? { until } : {}) }, legacy);
+    if (!("page" in again)) throw new Error("no page");
+    expect(again.page.next?.page).toBe("D1p2");
+    const last = await fetchScope(env, "D1", { ...from("D1", "D1p2"), ...(until ? { until } : {}) }, legacy);
+    if (!("page" in last)) throw new Error("no page");
+    expect(last.page.state?.del).toContain("after");
+  }
 });
 
 test("conversations the live feed stored but the owner is not in are scopes too, so a disconnect purges them", async () => {
