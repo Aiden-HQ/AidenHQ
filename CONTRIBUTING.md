@@ -72,11 +72,9 @@ No live instance and no paid keys are needed. Use Node 24 (the product's runtime
   Docker build. Run it for every board change.
 - **Shared code.** After editing a file `scripts/sync-shared.ts` lists (the SDK files under `kernel/sdk/src/` that are not imported from npm, `services/shared/review-files.ts`, the design system's theme in the app starter), run
   `node scripts/sync-shared.ts`; the `scripts` tests fail if the copies drift (`ci-local.ts` syncs for you).
-- **The reviewer eval.** `node modules/ai-reviewer/scripts/reviewer-eval.ts` runs the AI reviewer against every planted
-  case in `modules/ai-reviewer/test/reviewer-cases/` and must pass. It needs a paid model key, so CI runs it (the
-  `reviewer-eval` job) only for a same-repo PR or a push to main that touches a path in `REVIEWER_CODE`
-  (`modules/github/service/src/evalgate.ts`); for a fork's PR the maintainer pushes its branch here so it runs. A reviewer
-  false reject you hit becomes a new planted case.
+- **The reviewer eval.** Core's AI reviewer is judged by its exit-test check (`core/modules/ai-reviewer/`: the planted
+  cases in `cases/`, the pass rule in `recipe/`), run by the kernel, not by CI. A reviewer false reject you hit becomes a new
+  planted case.
 
 ## What a good change looks like
 

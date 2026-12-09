@@ -8,13 +8,14 @@ import type { Settings } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
 import type { WorkDeps } from "../work/index.ts";
 import type { Writes } from "../writes/index.ts";
-import { connectionDir } from "../modhost/index.ts";
+import { connectionDir, reportStatus } from "../modhost/index.ts";
 import { connectionsFor, legacyRelease } from "./check.ts";
 import { readConnections } from "./connections.ts";
 import { AppHost, appsPlan, legacyApps, loadedApps, type AppPlan } from "./apps.ts";
-import { carriedStates, type CarriedState } from "./credentials.ts";
+import { carriedStates, legacySignedOut, type CarriedState } from "./credentials.ts";
 import { checkRelease } from "./decide.ts";
 import { importLegacy } from "./import.ts";
+import { postReport } from "./finish.ts";
 import { CI_RUNNERS } from "./settings.ts";
 import { LEGACY_RELEASE } from "./map.ts";
 import { ArchiveOut } from "./archive.ts";
@@ -78,6 +79,8 @@ export type ControlDeps = {
   /** A loaded module's connection's live check; `serves` tells it apart from the kernel's own rows (the model providers). */
   /** `ownService`: the connection's address is its module's own service (self-hosted Primer), which starts once the new core is open. */
   signin: { check(connection: string): Promise<{ ok: true } | { ok: false; problem: string; fix: string }>; serves(connection: string): boolean; ownService(connection: string): boolean };
+  /** The model providers' own check (the Connections door's Test): it records the provider's status, as a key saved on that door does. */
+  providers?: { ids: readonly string[]; test(id: string): Promise<{ ok: true } | { ok: false; problem: string }> };
   now(): Date;
 };
 
@@ -135,10 +138,36 @@ export async function credentialsCheck(d: Pick<ControlDeps, "ws" | "store" | "va
 
 const OWN_WAIT_MS = 5 * 60_000;
 /** Every connection's live sign-in check; each failure is marked by the check itself and named to the owner in one notice. */
-export async function signinCheck(d: Pick<ControlDeps, "ws" | "store" | "signin">, o: { ownWaitMs?: number; pollMs?: number } = {}): Promise<{ connection: string; problem: string }[]> {
-  const { rows } = await d.store.pool.query("select name from core.connections where workspace_id = $1 order by name", [d.ws]);
+export async function signinCheck(d: Pick<ControlDeps, "ws" | "store" | "signin" | "providers" | "settings">, o: { ownWaitMs?: number; pollMs?: number } = {}): Promise<{ connection: string; problem: string }[]> {
+  // Only a connection that is connected or holds a sign-in is checked: one this install never connected (a connection new in the
+  // core, or one legacy never had) has nothing to verify and nothing to tell the owner.
+  const { rows } = await d.store.pool.query(
+    `select c.name from core.connections c where c.workspace_id = $1
+       and (c.status = 'connected' or exists (select 1 from core.connection_accounts a where a.workspace_id = c.workspace_id and a.connection = c.name))
+     order by c.name`,
+    [d.ws],
+  );
   const failed: { connection: string; problem: string }[] = [];
+  // A connection whose main account legacy itself had signed out is not asked again: it needs connecting, as the report says.
+  const signedOut = await legacySignedOut(d.store.pool, d.ws);
+  const mains = new Set((await d.store.pool.query("select connection, account from core.connection_accounts where workspace_id = $1 and is_default", [d.ws])).rows.map((r) => `${String(r.connection)}/${String(r.account)}`));
   for (const name of rows.map((r) => String(r.name)).filter((n) => d.signin.serves(n))) {
+    const out = [...signedOut].find((ref) => ref.startsWith(`${name}/`) && mains.has(ref));
+    if (out) {
+      const problem = "legacy itself had it signed out: connect it again";
+      // Asked again as the status is written: the owner may have connected it again while earlier checks ran.
+      const still = await d.store.tx(async (tx) => {
+        // The connection row first, as a sign-in's save takes it: a reconnect either committed before this read or waits for the write.
+        await tx.query("select 1 from core.connections where workspace_id = $1 and name = $2 for update", [d.ws, name]);
+        if (!(await legacySignedOut(tx, d.ws)).has(out)) return false;
+        await reportStatus(tx, d.ws, name, { status: "needs_connect", problem });
+        return true;
+      });
+      if (still) {
+        failed.push({ connection: name, problem });
+        continue;
+      }
+    }
     let r = await d.signin.check(name);
     // A connection to its module's own service is checked once that service has started (the updater places it after open): it is
     // asked again until it answers or the wait ends, and only then named.
@@ -147,6 +176,21 @@ export async function signinCheck(d: Pick<ControlDeps, "ws" | "store" | "signin"
       r = await d.signin.check(name);
     }
     if (!r.ok) failed.push({ connection: name, problem: r.problem });
+  }
+  // The model providers are the kernel's own rows: a carried key or sign-in is connected only once its check passes, as a key
+  // pasted on the Connections door is. Only the provider that runs the agents is named when it fails.
+  if (d.providers) {
+    const active = z.string().catch("openrouter").parse((await d.settings.read(d.ws, [{ kind: "setting", key: "model_provider" }]))[0]?.value);
+    // A provider already connected (a key the owner saved since open) is not checked again: its own save checked it.
+    const connected = new Set((await d.store.pool.query("select name from core.connections where workspace_id = $1 and status = 'connected'", [d.ws])).rows.map((r) => String(r.name)));
+    for (const id of d.providers.ids) {
+      if (connected.has(id)) continue;
+      const r = await d.providers.test(id);
+      if (r.ok || id !== active) continue;
+      // A key the owner saved while this check ran is that save's to report: the carried key's failure is no longer theirs.
+      const now = await d.store.pool.query("select 1 from core.connections where workspace_id = $1 and name = $2 and status = 'connected'", [d.ws, id]);
+      if (!now.rowCount) failed.push({ connection: id, problem: r.problem });
+    }
   }
   if (failed.length)
     await d.store.tx((tx) =>
@@ -186,6 +230,8 @@ export function serveCutover(path: string, d: ControlDeps): { stop(): void } {
           return json(200, { ok: true, report: await serial(() => runStage(d, r)) });
         }
         if (url.pathname === "/signin-check") return json(200, { ok: true, failed: await serial(() => signinCheck(d)) });
+        // The report ends the move (it closes the gate agents wait on, which wakes them): only the kernel's own engine may do that.
+        if (url.pathname === "/report") return json(200, { ok: true, text: await serial(() => postReport(d.store, d.work)) });
         if (url.pathname === "/credentials") return json(200, { ok: true, carried: await serial(() => credentialsCheck(d)) });
         if (url.pathname === "/apps") {
           const r = AppsRequest.parse(await req.json());
@@ -203,7 +249,7 @@ export function serveCutover(path: string, d: ControlDeps): { stop(): void } {
 }
 
 /** The CLI's side: one control request to the held kernel, waiting as long as the stage takes. */
-export async function askKernel(path: string, control: "/import" | "/signin-check" | "/credentials" | "/apps", body: unknown): Promise<unknown> {
+export async function askKernel(path: string, control: "/import" | "/signin-check" | "/credentials" | "/apps" | "/report", body: unknown): Promise<unknown> {
   // as: Bun's own fetch options (a Unix socket, no timeout), which the DOM type does not name.
   const res = await fetch(`http://kernel${control}`, { method: "POST", body: JSON.stringify(body), headers: { "content-type": "application/json" }, unix: path, timeout: false } as RequestInit);
   const out = z.object({ ok: z.boolean().optional(), error: z.string().optional() }).loose().parse(await res.json());

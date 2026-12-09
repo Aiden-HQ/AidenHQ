@@ -1,7 +1,7 @@
 // Release verification (security-critical, spec 4.13 and the plan's "Release manifest"): each failed check refuses with its
 // own reason, and a newer format asks for a self-update only after the release's origin is proven.
 import { describe, expect, test } from "bun:test";
-import { CoreManifest, Refused, fetchPublished, github, verifyManifest, type VerifyCtx } from "../../src/updater/index.ts";
+import { CoreManifest, RateLimited, Refused, fetchPublished, github, verifyManifest, type VerifyCtx } from "../../src/updater/index.ts";
 import { KERNEL, RUNNING_KERNEL, RUN_URL, TAG_COMMIT, h, manifest, sha256, source, world, type GitHubWorld } from "./world.ts";
 
 const ctx = (w: GitHubWorld, o: Partial<VerifyCtx> = {}): VerifyCtx => ({
@@ -154,7 +154,7 @@ describe("github() and fetchPublished", () => {
   };
   const get: typeof fetch = Object.assign(async (input: string | URL | Request) => {
     const url = String(input);
-    if (url === `${D}/contents/core/releases/core-2026.12.20.json?ref=${TAG_COMMIT}`) return new Response('{"release":"core-2026.12.20"}');
+    if (url === `https://raw.githubusercontent.com/Aiden-HQ/aidenhq-distro/${TAG_COMMIT}/core/releases/core-2026.12.20.json`) return new Response('{"release":"core-2026.12.20"}');
     if (url === "https://github.com/Aiden-HQ/aidenhq-distro/releases/download/core-2026.12.20/core-2026.12.20.json") return new Response('{"release":"core-2026.12.20"}');
     if (url === "https://github.com/Aiden-HQ/aidenhq-distro/releases/download/core-2026.12.21/core-2026.12.21.json") return new Response('{"release":"core-2026.12.20"}');
     if (url === `${D}/actions/runs/500`) return new Response("busy", { status: 500 });
@@ -183,5 +183,55 @@ describe("github() and fetchPublished", () => {
     expect(got).toEqual({ raw: { release: "core-2026.12.20" }, sha256: sha256('{"release":"core-2026.12.20"}') });
     await expect(fetchPublished(github(get), "../../evil")).rejects.toBeInstanceOf(Refused);
     await expect(fetchPublished(github(get), "core-2026.12.21")).rejects.toThrow(/names another release/);
+  });
+
+  test("a release whose asset is not there yet is refused as not published yet, with when to retry", async () => {
+    const e = await github(get).asset("core-2026.12.30", "core-2026.12.30.json").catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(Refused);
+    expect((e as Error).message).toBe("release not published yet: core-2026.12.30 has no asset core-2026.12.30.json (its publishing may still be running): try again shortly");
+  });
+
+  test("an API refusal with no calls left names the reset time, and is not a verdict on the release", async () => {
+    const reset = Math.floor(Date.now() / 1000) + 25 * 60;
+    const spent: typeof fetch = Object.assign(async () => new Response("rate limited", { status: 403, headers: { "x-ratelimit-remaining": "0", "x-ratelimit-limit": "60", "x-ratelimit-reset": String(reset) } }), { preconnect: () => {} });
+    let sent = 0;
+    const counted: typeof fetch = Object.assign(async (...a: Parameters<typeof fetch>) => (sent++, spent(...a)), { preconnect: () => {} });
+    const gh = github(counted);
+    const e = await gh.graduated().catch((x: unknown) => x);
+    // Refused once, it is not asked again before the reset.
+    expect(await gh.release("core-2026.12.20").catch((x: unknown) => x)).toBe(e);
+    expect(sent).toBe(1);
+    expect(e).toBeInstanceOf(RateLimited);
+    expect(e).not.toBeInstanceOf(Refused);
+    expect((e as RateLimited).resetAt).toBe(reset * 1000);
+    expect((e as Error).message).toContain(new Date(reset * 1000).toISOString());
+    expect((e as Error).message).not.toBe("GET https://api.github.com/x: 403");
+    const wait: typeof fetch = Object.assign(async () => new Response("slow down", { status: 429, headers: { "retry-after": "120" } }), { preconnect: () => {} });
+    expect(((await github(wait).graduated().catch((x: unknown) => x)) as RateLimited).resetAt).toBeGreaterThan(Date.now() + 100_000);
+    // A secondary limit sends no quota headers: a 429 or a rate-limit message still waits.
+    const secondary: typeof fetch = Object.assign(async () => new Response("You have exceeded a secondary rate limit.", { status: 403 }), { preconnect: () => {} });
+    expect(await github(secondary).graduated().catch((x: unknown) => x)).toBeInstanceOf(RateLimited);
+    const bare: typeof fetch = Object.assign(async () => new Response("", { status: 429 }), { preconnect: () => {} });
+    expect(await github(bare).graduated().catch((x: unknown) => x)).toBeInstanceOf(RateLimited);
+    // A 403 that is not a spent budget stays a plain error.
+    const denied: typeof fetch = Object.assign(async () => new Response("no", { status: 403, headers: { "x-ratelimit-remaining": "40" } }), { preconnect: () => {} });
+    expect(await github(denied).graduated().catch((x: unknown) => x)).not.toBeInstanceOf(RateLimited);
+  });
+
+  test("the token goes to the API only; an unchanged API answer is asked again by ETag and a 304 is served from memory", async () => {
+    const seen: { url: string; headers: Record<string, string> }[] = [];
+    const etagged: typeof fetch = Object.assign(async (input: string | URL | Request, init?: RequestInit) => {
+      const headers = (init?.headers ?? {}) as Record<string, string>;
+      seen.push({ url: String(input), headers });
+      if (String(input).includes("api.github.com")) return headers["if-none-match"] === '"v1"' ? new Response(null, { status: 304 }) : Response.json([{ tag_name: "core-2026.12.20", draft: false, prerelease: false }], { headers: { etag: '"v1"' } });
+      return new Response("bytes");
+    }, { preconnect: () => {} });
+    const gh = github(etagged, { token: "tkn" });
+    expect(await gh.graduated()).toEqual(["core-2026.12.20"]);
+    expect(await gh.graduated()).toEqual(["core-2026.12.20"]);
+    expect(seen[0]?.headers.authorization).toBe("Bearer tkn");
+    expect(seen[1]?.headers["if-none-match"]).toBe('"v1"');
+    await gh.asset("core-2026.12.20", "core-2026.12.20.json");
+    expect(seen[2]?.headers.authorization).toBeUndefined();
   });
 });

@@ -19,7 +19,8 @@ RUN apt-get update && { apt-get install -y --no-install-recommends libc6=2.43-8 
     done \
  && rm -rf /var/lib/apt/lists/*
 # Every system package in one layer. Floors (naming an installed package upgrades it): openssl 3.6.5-2, krb5 1.22.3-1, ffmpeg 7:9.1.
-# Postgres 18 server binaries (spike S2, assumed) let a repo's computer.yaml start its own database. bubblewrap (the module host's
+# Postgres 18 server binaries (spike S2, assumed) let a repo's computer.yaml start its own database; pgvector for the same major,
+# because the product's own migrations create the `vector` extension (a box that must build it by hand is minutes lost per run). bubblewrap (the module host's
 # sandbox) and libnss-wrapper (a name for the launcher's uid, which has no passwd entry) are exact, with tmux and ttyd.
 # apt-source: debian sid
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -31,7 +32,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       libdrm2 libxkbcommon0 libatspi2.0-0t64 libcups2t64 libxshmfence1 libgbm1 fonts-liberation fonts-noto-color-emoji \
       fonts-noto-cjk fonts-freefont-ttf \
       git jq ripgrep ffmpeg python3 python3-venv procps less file binutils sqlite3 \
-      yq postgresql-client postgresql-18 fd-find tree zip xz-utils \
+      yq postgresql-client postgresql-18 postgresql-18-pgvector fd-find tree zip xz-utils \
       python3-yaml python3-pil xxd shellcheck imagemagick \
       build-essential pkg-config libssl-dev python3-pip python3-dev golang-go make gnupg openssh-client \
       bubblewrap=0.13.1-1 libnss-wrapper=1.1.16-5+b2 tmux=3.8-1 ttyd=1.7.7-8 \
@@ -42,7 +43,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       v="$(dpkg-query -W -f='${Version}' "$p")" && dpkg --compare-versions "${v:-0}" ge 1.22.3-1 || { echo "krb5: $p is ${v:-not installed}, need >= 1.22.3-1" >&2; exit 1; }; \
     done \
  && fv="$(dpkg-query -W -f='${Version}' ffmpeg)" && { dpkg --compare-versions "${fv:-0}" ge 7:9.1 || { echo "ffmpeg: ${fv:-not installed}, need >= 7:9.1" >&2; exit 1; }; } \
- && bwrap --version | grep -q 0.13.1 && tmux -V | grep -q 3.8 && ttyd --version | grep -q 1.7.7 && /usr/lib/postgresql/18/bin/postgres --version | grep -q ' 18\.' \
+ && bwrap --version | grep -q 0.13.1 && tmux -V | grep -q 3.8 && ttyd --version | grep -q 1.7.7 && /usr/lib/postgresql/18/bin/postgres --version | grep -q ' 18\.' && test -f /usr/share/postgresql/18/extension/vector.control \
+ && pv="$(dpkg-query -W -f='${Version}' postgresql-18-pgvector)" && { dpkg --compare-versions "$pv" ge 0.8.7-1 || { echo "pgvector: $pv, need >= 0.8.7-1" >&2; exit 1; }; } \
  && rm -rf /var/lib/apt/lists/*
 ENV PATH=/usr/lib/postgresql/18/bin:$PATH
 COPY --from=node /usr/local /usr/local
@@ -194,11 +196,18 @@ WORKDIR /workspace
 # ui-review: the UI review engine (core/image/ui-review; its job tools are the design module's box ops).
 COPY core/image/ui-review/package.json core/image/ui-review/bun.lock core/image/ui-review/bunfig.toml /opt/aidenhq/ui-review/
 RUN cd /opt/aidenhq/ui-review && bun install --frozen-lockfile --ignore-scripts && bun pm cache rm
+# The app starter's dependencies (core/modules/apps-platform/starter, shadcn/ui on Vite + React), so a mockup or a review's
+# `cp -r /opt/aidenhq/app-starter ...` carries node_modules and builds at once. Its Playwright Test drives the image's pinned Chrome.
+COPY core/modules/apps-platform/starter/package.json core/modules/apps-platform/starter/bun.lock core/modules/apps-platform/starter/bunfig.toml /opt/aidenhq/app-starter/
+RUN cd /opt/aidenhq/app-starter && bun install --frozen-lockfile --ignore-scripts && bun pm cache rm
 # The runner's one dependency, zod: /opt/aidenhq mirrors core/ (image/runner, launcher/protocol.ts), so the runner's imports resolve unchanged.
 COPY core/image/runtime/package.json core/image/runtime/bun.lock core/image/runtime/bunfig.toml /opt/aidenhq/
 RUN cd /opt/aidenhq && bun install --frozen-lockfile --ignore-scripts && bun pm cache rm
 # ---- The files that change often ----
 COPY core/image/ui-review /opt/aidenhq/ui-review
+# The design system as the review reference, and the app starter's sources to scaffold apps and mockups from and to serve /catalog.
+COPY core/modules/apps-platform/design-system /opt/aidenhq/design-system
+COPY core/modules/apps-platform/starter /opt/aidenhq/app-starter
 COPY --chmod=755 core/image/bin/sleep core/image/bin/aidenhq-browse /opt/aidenhq/bin/
 COPY --chmod=755 core/image/bin/gh /usr/local/bin/gh
 # An agent run publishes a branch with it (bin/aidenhq: the bundle to the kernel, then its code.publish).
@@ -231,7 +240,8 @@ RUN export PATH="/opt/aidenhq/bin:$PATH" && for c in git jq yq rg fdfind psql sq
       command -v "$c" >/dev/null || { echo "$c isn't installed" >&2; exit 1; }; \
     done \
  && node -e 'require("/opt/aidenhq/ui-review/node_modules/playwright-core").chromium.launch({ executablePath: process.env.AGENT_BROWSER_EXECUTABLE_PATH }).then((b) => b.close())' \
- && ui-review --help >/dev/null
+ && ui-review --help >/dev/null \
+ && test -f /opt/aidenhq/design-system/guidelines.md && test -f /opt/aidenhq/app-starter/README.md && test -d /opt/aidenhq/app-starter/node_modules
 RUN rm -rf /tmp/* /root/.cache
 # The launcher passes no command: the runner is the default.
 CMD ["aidenhq-session"]

@@ -295,17 +295,23 @@ async function finish(d: CutoverDeps, s: CutoverState) {
   await d.core.exposure().catch((e: unknown) => d.alerts.alert(said(s, "exposure"), `AidenHQ runs on ${s.to.release}, but your board's address could not be carried over (${why(e)}): it is on local for now.`));
   const route = await d.core.verifyRoute().catch((e: unknown) => ({ ok: false as const, hop: why(e) }));
   if (!route.ok) await d.alerts.alert(said(s, "route"), `AidenHQ runs on ${s.to.release}, but its route failed (${route.hop}): run the installer again to repair access.`);
-  // Each connection's live sign-in check: a failure marks it needs_connect and is told once by the kernel.
-  await d.core.kernel(["signin-check"], s.to).catch((e: unknown) => d.alerts.alert(said(s, "signin"), `A connection could not be checked after the cutover: ${why(e)}`));
-  // Legacy's Grafana database is not carried: the Viewer token agents read metrics with is made again, so nothing is left for the owner.
-  await d.core.mintGrafanaToken().then((line) => d.say?.(`cutover: ${line}`), (e: unknown) => d.alerts.alert(said(s, "grafana"), `Grafana's Viewer token could not be made after the cutover (${why(e)}): agents cannot read metrics until it is.`));
   await d.core.kernel(["import", "--report", "--post"], s.to);
 }
 
+/**
+ * The best-effort checks that need the release's own services, run once the caller has released the updater lock: the kernel's host
+ * apply (which places module services such as monitoring and primer-server) waits on that lock, so a check run under it looks at
+ * services that are not there yet and holds the placement back for as long as it waits.
+ */
+export async function afterGood(d: Pick<CutoverDeps, "core" | "alerts" | "say">, s: CutoverState) {
+  // Each connection's live sign-in check: a failure marks it needs_connect and is told once by the kernel.
+  await d.core.kernel(["signin-check"], s.to).catch((e: unknown) => d.alerts.alert(said(s, "signin"), `A connection could not be checked after the cutover: ${why(e)}`));
+}
+
 function tell(d: CutoverDeps, s: CutoverState) {
-  if (s.phase === "good") return d.alerts.alert(said(s, "good"), `AidenHQ moved to the new core (${s.to.release}). Sign in once with your password and authenticator.`);
-  if (s.phase === "rolled_back") return d.alerts.alert(said(s, "rolled_back"), `The cutover stopped and legacy runs again as before (${s.why ?? "no reason recorded"}).`);
-  if (s.phase === "failed") return d.alerts.alert(said(s, "failed"), `The cutover did not start: ${s.why ?? "no reason recorded"}. Nothing changed.`);
+  if (s.phase === "good") return d.alerts.alert(said(s, "good"), `AidenHQ moved to the new core (${s.to.release}). Sign in once with your password and authenticator.`, "info");
+  if (s.phase === "rolled_back") return d.alerts.alert(said(s, "rolled_back"), `The cutover stopped and legacy runs again as before (${s.why ?? "no reason recorded"}).`, "info");
+  if (s.phase === "failed") return d.alerts.alert(said(s, "failed"), `The cutover did not start: ${s.why ?? "no reason recorded"}. Nothing changed.`, "info");
   if (s.phase === "failed_forward") return d.alerts.alert(said(s, "failed_forward"), `The new core (${s.to.release}) did not become ready after the cutover (${s.why}). It stays: the fix goes forward.`);
   if (s.phase === "failed_hard") return d.alerts.alert(said(s, "failed_hard"), `The cutover failed and legacy could not be restarted (${s.why}). Follow the runbook: reset the warehouse's read-only default first.`);
   return Promise.resolve();
@@ -386,7 +392,7 @@ export async function cutoverDryRun(d: FactsDeps & { core: Pick<CoreSide, "appsP
     for (const c of await d.core.connectionsPlan(release, facts)) d.say(`dry run: connection ${c.line}`);
     // Legacy's CI runners as the import sets `ci_runners`: each org, its count and the runner group it registers in.
     for (const line of ciRunnerLines(f.legacyUnits, f.ci)) d.say(`dry run: ${line}`);
-    if (facts.files.includes("grafana_admin_password")) d.say("dry run: grafana: legacy's database is not carried; once the release has placed monitoring's Grafana, a Viewer service-account token is minted through its API with the admin password (carried) and stored in the vault (grafana_service_account_token)");
+    if (facts.files.includes("grafana_admin_password")) d.say("dry run: grafana: legacy's database is not carried; once the release has placed monitoring's Grafana, the updater makes a Viewer service-account token through its API with the admin password (carried) as soon as Grafana is up, and stores it in the vault (grafana_service_account_token)");
   } catch (e) {
     // The cutover reads the same plan, so a dry run that cannot is a failed one.
     const p = `the apps and connections could not be read: ${why(e)}`;
@@ -471,6 +477,9 @@ export async function cutoverCli(o: { root: string; release: string; owner?: str
       const v = await verified();
       return cutover(deps, root, { release: v.manifest, manifestSha256: v.sha256, ...(o.owner ? { owner: o.owner } : {}), connections, rollback: false });
     });
+    // The lock is free now: the host apply places the release's module services, and only then are they checked. Both checks are
+    // idempotent, so running the verb again after an interruption repeats them (a settled `good` returns at once and comes here).
+    if (!o.rollback && end.phase === "good") await afterGood({ core, alerts: w.store, say }, end);
     say(`cutover: ${end.phase}${end.why ? ` (${end.why})` : ""}`);
     return end.phase === "good" || (end.phase === "rolled_back" && o.rollback) ? 0 : 1;
   } catch (e) {

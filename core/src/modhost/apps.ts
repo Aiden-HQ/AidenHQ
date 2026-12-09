@@ -56,7 +56,7 @@ export async function writeApps(tx: Tx, ws: WorkspaceId, m: Declaring): Promise<
 }
 
 /** Disables the module's apps (all, or every one not in `keep`) and drops their credentials. */
-export async function retractApps(tx: Tx, ws: WorkspaceId, module: string, keep: string[] = []): Promise<void> {
+async function retractApps(tx: Tx, ws: WorkspaceId, module: string, keep: string[] = []): Promise<void> {
   const { rows } = await tx.query("update core.apps set enabled = false, updated_at = now() where workspace_id = $1 and module = $2 and enabled and not (name = any($3)) returning name", [ws, module, keep]);
   if (rows.length) await tx.query("delete from core.app_tokens where workspace_id = $1 and app = any($2)", [ws, rows.map((r) => String(r.name))]);
 }

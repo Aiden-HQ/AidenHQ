@@ -10,11 +10,11 @@ connections:
     # A cold model load plus a long note can take minutes, as the legacy client allowed.
     timeout_s: 180
     tools: { read: [transcribe] }
-# Whisper (whisper-asr-webservice on faster-whisper), built from modules/voice/whisper on patched bases and published by
-# the release. Reached only by this module's worker; the model downloads once into its volume.
+# Whisper (whisper-asr-webservice on faster-whisper), built from core/modules/voice/whisper on patched bases by the
+# release (release-core.yml `voice-whisper`), which pins the digest it built. Reached only by this module's worker; the model downloads once into its volume.
 services:
   whisper:
-    image: ghcr.io/aiden-hq/voice-whisper@sha256:e253970e72f9c5c270fb88163c1b48b4eb7de971d50737dfe05f28642692bd85
+    image: ghcr.io/aiden-hq/voice-whisper@sha256:1574afe43452601204aab64954bcb5957da09b7e523e4093f0916bba0c6012a9
     port: 9000
     # Placed only while the Telegram bot is connected (the one voice channel): an install with none keeps its ~1 GB.
     when: { connected_telegram_bot: "true" }

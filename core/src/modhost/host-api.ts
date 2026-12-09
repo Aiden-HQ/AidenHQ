@@ -302,6 +302,22 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
     return null;
   });
 
+  // The App a connection writes as, for module code to recognise its own bot's label events: the id and bot login, one
+  // cached read. No App set up answers null; a failed read throws, so a caller never treats an unreadable identity as trust.
+  add(
+    "app.identity",
+    z.strictObject({}),
+    (m) => m.tier !== "third-party" && Object.values(m.manifest.connections ?? {}).some((c) => c.app !== undefined),
+    async (call) => {
+      const bound = call.bound ?? refuse("app.identity reads the App a call is bound to, and this call has none");
+      const conn = call.module.manifest.connections?.[bound.connection];
+      const app = conn?.app;
+      if (!app) return refuse(`${bound.connection} declares no App`);
+      const mint = d.mints?.[app.identity ?? "install"];
+      return mint?.identity ? ((await mint.identity()) ?? null) : null;
+    },
+  );
+
   add(
     "events.append",
     z.strictObject({ kind: z.string().min(1), sourceId: z.string().min(1).max(512), body: z.unknown(), externalId: z.string().max(512).optional(), attestedOwner: z.boolean().optional(), connection: z.string().optional() }),
@@ -585,7 +601,7 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
   add("notify", AgentNotice.extend({ kind: AgentNotice.shape.kind.default("info"), key: z.string().min(1).max(200) }), () => true, async (call, a) => {
     // A source run tells the owner too (an adapter's session ended), once the kernel has bound it to a connection; any other call without an attempt has no task to tell it on.
     if (!call.ref && !(opParts(call.op)?.ns === "source" && call.bound)) refuse("notify runs only as an attempt or a bound source run: this call is neither");
-    await d.notify(call.ref, { key: a.key, notice: { kind: a.kind, text: a.text }, module: call.module.name });
+    await d.notify(call.ref, { key: a.key, notice: { kind: a.kind, text: a.text, ...(a.dedupe_key ? { dedupe_key: a.dedupe_key } : {}) }, module: call.module.name });
     return null;
   });
 

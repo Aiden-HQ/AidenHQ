@@ -6,12 +6,13 @@ import { conversationKey } from "../conversation/index.ts";
 import { append, lockHead, recordNotice } from "../events/index.ts";
 import { Actor as ActorSchema, AgentId, Authority, refuse, TaskId, UserId, WorkspaceId, WriteId, type Actor, type AttemptRef, type Input, type Refusal } from "../kinds/index.ts";
 import { authorityOf, isOwnerPrincipal, scopeOf } from "../policy/index.ts";
-import { maskSecrets } from "../text/index.ts";
+import { maskSecrets, taskTitle } from "../text/index.ts";
 import type { Tx } from "../store/index.ts";
 import type { TaskWaits } from "../writes/index.ts";
 import { routeTo } from "./teams.ts";
 import { pendingStep, taskStep, type Assignee, type Filer, type PendingEvent, type PendingState, type Requester, type TaskEffect, type TaskEvent, type TaskState, type WaitOn } from "./decide.ts";
 import { requesterOf } from "./requester.ts";
+import { issueRefs, type OnlyIf } from "@aidenhq/core-sdk";
 
 export const ATTEMPT_CONTRACT = 1;
 export type WorkDeps = {
@@ -22,6 +23,9 @@ export type WorkDeps = {
   failedReply?(tx: Tx, ref: AttemptRef): Promise<string | undefined>;
   // A task's page on the Board (its number), for a notice that points there; absent, notices say "on the Board".
   taskLink?(number: number): string;
+  // A scheduled slot's pre-check (`only_if: { tool, nonempty }`), made as the routine's agent: whether the routine has anything to do.
+  // False only when the tool answered, and every key it names is empty; any failure files the run. Absent, every slot files.
+  due?(agent: AgentId, check: Exclude<OnlyIf, "open_work">): Promise<boolean>;
 };
 export type W = WorkDeps & { tx: Tx; ws: WorkspaceId };
 export const AttemptInput = z.object({ ws: WorkspaceId, agent: AgentId, task: TaskId, item: z.string() });
@@ -40,6 +44,7 @@ const PendingRow = z.object({
   to_rev: big.nullish().transform((v) => v ?? null),
   origin_key: z.string().nullish().transform((v) => v ?? null),
   at_cap: z.boolean(),
+  agent_off: z.boolean(),
 });
 export const RequesterRow = z.discriminatedUnion("kind", [z.object({ kind: z.literal("agent"), agent: AgentId, task: TaskId }), z.object({ kind: z.literal("owner") })]);
 const WaitOnRow = z.discriminatedUnion("kind", [
@@ -110,12 +115,13 @@ async function loadPending(w: W, agent: AgentId, task: TaskId): Promise<PendingS
   const cap = await w.tx.query(
     `select (select count(*) from core.pending p join core.engine_runs r on r.run = p.live_run
              where p.workspace_id = $1 and p.agent_id = $2 and p.task_id <> $3 and r.holds_slot)
-            >= (select max_parallel from core.agents where workspace_id = $1 and id = $2) as at_cap`,
+            >= (select max_parallel from core.agents where workspace_id = $1 and id = $2) as at_cap,
+           not coalesce((select enabled from core.agents where workspace_id = $1 and id = $2), false) as agent_off`,
     [w.ws, agent, task],
   );
   const r = PendingRow.parse({ ...locked.rows[0], ...held.rows[0], ...cap.rows[0] });
   const item = r.item && r.from_rev !== null && r.to_rev !== null && r.origin_key ? { id: r.item, fromRev: r.from_rev, toRev: r.to_rev, originKey: r.origin_key } : null;
-  return { agent, task, revision: r.revision, acked: r.acked, dueAt: r.due_at, liveRun: r.live_run, item, seq: r.seq, fails: r.fails, failedRev: r.failed_rev, atCap: r.at_cap };
+  return { agent, task, revision: r.revision, acked: r.acked, dueAt: r.due_at, liveRun: r.live_run, item, seq: r.seq, fails: r.fails, failedRev: r.failed_rev, atCap: r.at_cap, agentOff: r.agent_off };
 }
 
 // Applies one pending-work row (P1-P6) under the row lock; a spawn joins this transaction.
@@ -167,8 +173,10 @@ export async function applyPending(w: W, row: { agent: AgentId; task: TaskId }, 
 // `hold`: the input is owed but no attempt spawns until the caller applies `due` (a batch decides its spawn once).
 export async function enqueue(w: W, b: { agent: AgentId; task: TaskId; due?: Date; key?: string; input: Input; comment?: string; tools?: string[]; hold?: boolean }): Promise<{ revision: bigint; spawn?: string }> {
   const p = await loadPending(w, b.agent, b.task);
-  // Work a scoped run starts (a comment, `child.done`, a question, an assignment) wakes its reader inside the same scope.
-  const actorScope = await scopeOfActor(w, b.input.sender);
+  // Work a scoped run starts (a comment, `child.done`, a question, an assignment) wakes its reader inside the same scope. A
+  // subscription's delivery (an event, a module subscriber's input) is news its reader asked for, not work the event's actor
+  // started: only the subscription's own tools scope it.
+  const actorScope = delivered(b.input.body) ? null : await scopeOfActor(w, b.input.sender);
   const given = b.tools;
   const tools = given && actorScope ? given.filter((t) => actorScope.includes(t)) : (given ?? actorScope);
   const ins = await w.tx.query(
@@ -360,7 +368,7 @@ async function applyTaskEffect(w: W, task: TaskId, fx: TaskEffect, actor?: Actor
         [w.ws, task],
       );
       const row = z.object({ number: z.coerce.number(), agent: z.string().nullable(), markers: z.array(z.string()) }).parse(rows[0]);
-      const body = end ? { number: row.number } : { number: row.number, to: row.agent ?? "owner", markers: row.markers };
+      const body = end ? { number: row.number, data: await endFacts(w, task) } : { number: row.number, to: row.agent ?? "owner", markers: row.markers };
       await emit(w, fx.event, { task, ...(actor ? { actor } : {}), body });
       return;
     }
@@ -372,6 +380,28 @@ async function applyTaskEffect(w: W, task: TaskId, fx: TaskEffect, actor?: Actor
 }
 
 const isWaitName = (w: string): w is `${string}:${string}` => w.includes(":");
+
+const EndFacts = z.object({ holds_write: z.boolean(), reported: z.boolean(), last_run: z.string(), last_why: z.string().nullable() });
+/**
+ * What a task's end says of how it went, as facts a subscriber's selector can match (`data`): whether it is a self-task holding
+ * a write (a delivery or a decision, not work), whether its agent left any comment on it, and how that agent's latest run on it
+ * ended (`none` when it never ran), with why when it failed.
+ */
+async function endFacts(w: W, task: TaskId): Promise<z.infer<typeof EndFacts>> {
+  const { rows } = await w.tx.query(
+    `select exists (select 1 from core.writes x where x.workspace_id = t.workspace_id and x.wait_task = t.id) as holds_write,
+       exists (select 1 from core.comments c where c.workspace_id = t.workspace_id and c.task_id = t.id and c.author->>'kind' = 'agent' and c.author->>'agent' = t.assignee_agent_id::text) as reported,
+       coalesce(r.state, 'none') as last_run, r.why as last_why
+     from core.tasks t
+     left join lateral (select a.state, a.why from core.attempts a where a.workspace_id = t.workspace_id and a.task_id = t.id and a.agent_id = t.assignee_agent_id
+                        order by a.started_at desc, a.id desc limit 1) r on true
+     where t.workspace_id = $1 and t.id = $2`,
+    [w.ws, task],
+  );
+  const f = EndFacts.parse(rows[0]);
+  // Cut on a whole character: the event's JSON refuses half a surrogate pair.
+  return { ...f, last_why: f.last_why === null ? null : Array.from(f.last_why).slice(0, 500).join("") };
+}
 
 // A7: whether or not the run has started, it is cancelled with its open decisions and parked writes.
 async function supersede(w: W, run: string, why = "reassigned or closed") {
@@ -445,6 +475,11 @@ export async function correct(w: W, task: TaskId, b0: { text: string; reply?: st
 export type NewTask = { title: string; body?: string; assignee: Assignee; parent?: TaskId; project?: string; due?: Date; markers?: string[]; tools?: string[]; needsRequest?: boolean };
 
 // The recipe scope of the run an agent acts in: work it starts (a task, a comment's input) is narrowed the same way.
+const delivered = (body: unknown): boolean => {
+  const kind = z.object({ kind: z.string() }).safeParse(body).data?.kind;
+  return kind === "event" || kind === "subscriber";
+};
+
 async function scopeOfActor(w: W, by: Actor): Promise<string[] | null> {
   if (by.kind !== "agent") return null;
   const { rows } = await w.tx.query("select work_item from core.attempts where workspace_id = $1 and id = $2", [w.ws, by.attempt]);
@@ -566,6 +601,8 @@ export async function createTask(
   // The owner's own typed words are masked; an agent's or a schedule's task text is not the owner's.
   const owned = b.authority === "owner" && (b.by.kind === "user" || b.by.kind === "connector");
   if (owned) b = { ...b, title: maskSecrets(b.title), ...(b.body === undefined ? {} : { body: maskSecrets(b.body) }) };
+  const t = taskTitle(b.title, b.body);
+  b = { ...b, title: t.title, ...(t.body === undefined ? {} : { body: t.body }) };
   const routed = b.route && "agent" in b.assignee && !(b.by.kind === "agent" && b.by.agent === b.assignee.agent) ? await routeTo(w.tx, w.ws, b.assignee.agent, { title: b.title, body: b.body ?? "", parent: b.parent ?? null }) : undefined;
   const assignee: Assignee = routed ? { agent: routed.agent } : b.assignee;
   await w.tx.query("select pg_advisory_xact_lock(hashtext('core.tasks.number:' || $1))", [w.ws]);
@@ -622,9 +659,11 @@ export async function createTask(
      on conflict do nothing`,
     [w.ws, id, b.by.kind === "agent" ? b.by.attempt : null, b.parent ?? null],
   );
-  for (const m of new Set(b.markers ?? [])) await w.tx.query("insert into core.task_markers (workspace_id, marker, task_id) values ($1, $2, $3) on conflict do nothing", [w.ws, m, id]);
+  // A task that names a GitHub issue tracks it: `issue:<owner/name>#<n>` lets a module find every task on that issue.
+  const markers = [...new Set([...(b.markers ?? []), ...issueRefs(`${b.title}\n${b.body ?? ""}`).map((r) => `issue:${r}`)])];
+  for (const m of markers) await w.tx.query("insert into core.task_markers (workspace_id, marker, task_id) values ($1, $2, $3) on conflict do nothing", [w.ws, m, id]);
   // The number people see and the markers a source conversation finds the task by, for subscribers that map them.
-  await emit(w, "task.created", { actor: b.by, task: id, body: { number: z.coerce.number().parse(rows[0]?.number), markers: [...new Set(b.markers ?? [])] } });
+  await emit(w, "task.created", { actor: b.by, task: id, body: { number: z.coerce.number().parse(rows[0]?.number), markers } });
   if (routed?.decision) await notice(w, id, { body: routed.decision, by: b.by, effectKey: `routed:${id}` });
   if ((routed?.placed || routed?.blocked) && "agent" in assignee) await w.tx.query("insert into core.team_routes (workspace_id, task_id, member, blocked) values ($1, $2, $3, $4)", [w.ws, id, assignee.agent, routed.blocked === true]);
   // No member can take it: it stays on the address, quiet, and whoever asked is told (legacy parked it blocked).
@@ -740,12 +779,14 @@ export async function wake(w: W, o: { agent: AgentId; task: TaskId; due: Date; n
   const same = await w.tx.query("select 1 from core.wakes where workspace_id = $1 and task_id = $2 and agent_id = $3 and (key = $4 or date_trunc('minute', due_at) = date_trunc('minute', $5::timestamptz))", [w.ws, o.task, o.agent, o.key, o.due]);
   if (same.rowCount) return false;
   const tools = await scopeOfActor(w, o.sender);
-  await w.tx.query(
+  const ins = await w.tx.query(
     `insert into core.wakes (workspace_id, key, agent_id, task_id, due_at, sender, authority, note, tools, chat, kind)
      values ($1, $2, $3, $4, $5, $6, $7, $8, $9, exists (select 1 from core.agents where workspace_id = $1 and id = $3 and chat_task = $4), $10)
      on conflict (workspace_id, key) do nothing`,
     [w.ws, o.key, o.agent, o.task, o.due, JSON.stringify(o.sender), o.authority, o.note, tools, o.kind ?? "reminder"],
   );
+  // A wake's life is in the log (set, fired, dropped), so an audit sees whether one was armed and what became of it.
+  if (ins.rowCount) await emit(w, "wake.set", { actor: o.sender, task: o.task, body: { key: o.key, agent: o.agent, due: o.due.toISOString(), kind: o.kind ?? "reminder" } });
   return true;
 }
 
@@ -768,7 +809,13 @@ export async function fireWake(w: W, key: string, now: Date): Promise<void> {
     // The task lock first (the order every task transition takes), so a close or reassignment can't slip in between.
     const open = await w.tx.query("select assignee_agent_id, status from core.tasks where workspace_id = $1 and id = $2 for no key update", [w.ws, task]);
     const t = open.rows[0];
-    if (!t || t.assignee_agent_id !== r.agent_id || t.status === "done" || t.status === "cancelled") continue;
+    const gone = !t ? "task_gone" : t.assignee_agent_id !== r.agent_id ? "reassigned" : t.status === "done" || t.status === "cancelled" ? "task_closed" : undefined;
+    const said = { key: r.key, agent: r.agent_id, kind: r.kind };
+    if (gone) {
+      await emit(w, "wake.dropped", { task, body: { ...said, why: gone } });
+      continue;
+    }
+    await emit(w, "wake.fired", { task, body: said });
     const sender = ActorSchema.parse(r.sender);
     // The wake keeps the scope it was set with; `null` narrows nothing, so it is left out and the sender's scope applies.
     await enqueue(w, { agent: r.agent_id, task, key: `wake:${r.key}`, ...(r.tools ? { tools: r.tools } : {}), input: { sender, authority: r.authority, body: r.kind === "retry" ? { kind: "retry" } : { kind: "reminder", note: r.note } } });
@@ -949,7 +996,7 @@ export function taskWaits(deps: WorkDeps): TaskWaits {
     // A self-task under `parent`, already waiting on the owner for a write made elsewhere; once per effect key.
     async detach(tx, ws, o) {
       const w = at(tx, ws);
-      const id = await createTask(w, { title: o.title, assignee: { agent: o.agent }, parent: o.parent, by: o.by, authority: o.authority, effect: { key: o.effectKey, item: o.item }, waiting: o.wait });
+      const id = await createTask(w, { title: o.title, ...(o.body === undefined ? {} : { body: o.body }), assignee: { agent: o.agent }, parent: o.parent, by: o.by, authority: o.authority, effect: { key: o.effectKey, item: o.item }, waiting: o.wait });
       const { rows } = await tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [ws, id]);
       return { task: id, number: z.coerce.number().parse(rows[0]?.number) };
     },
@@ -1119,9 +1166,11 @@ export async function tellRequester(
   w: W,
   task: TaskId,
   // `notice`: what the owner reads when the notice reaches them (the `notice.owner` body's kind and text).
-  o: { key: string; item: string; title: string; body: Record<string, unknown>; notice: { kind: "decision" | "alert"; text: string }; by: Actor; authority: Authority; noticeDirectOwner: boolean },
+  // `ownerNever`: the owner is never noticed, even as the last-resort requester (a refusal is no page).
+  // `ownerCall`: a question's (questionRoute): false sends one that is no owner call to the settler, never the owner.
+  o: { key: string; item: string; title: string; body: Record<string, unknown>; notice: { kind: "decision" | "alert"; text: string; subject?: string }; by: Actor; authority: Authority; noticeDirectOwner: boolean; ownerNever?: boolean; ownerCall?: boolean },
 ): Promise<Requester> {
-  const r = await requesterOf(w, task, { told: true });
+  const r = await requesterOf(w, task, { told: true, ...(o.ownerCall === undefined ? {} : { ownerCall: o.ownerCall }) });
   const input = { sender: o.by, authority: o.authority, body: o.body };
   switch (r.kind) {
     case "agent":
@@ -1141,7 +1190,7 @@ export async function tellRequester(
       return { kind: "agent", agent: r.agent, task: settle };
     }
     case "owner":
-      if (o.noticeDirectOwner || r.fallthrough) await recordNotice(w.tx, w.ws, { source: "core", key: `requester:${o.key}`, actor: o.by, task, notice: o.notice });
+      if (!o.ownerNever && (o.noticeDirectOwner || r.fallthrough)) await recordNotice(w.tx, w.ws, { source: "core", key: `requester:${o.key}`, actor: o.by, task, notice: o.notice });
       return { kind: "owner" };
     default: {
       const never: never = r;

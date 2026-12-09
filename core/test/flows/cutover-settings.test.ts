@@ -1,11 +1,11 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 import { fileVault } from "../../src/modhost/index.ts";
 import { computersOpts, repoSettings } from "../../src/runtime/index.ts";
-import { importLegacy, type ImportReport } from "../../src/cutover/index.ts";
+import { importLegacy, legacyOffered, newInCore, stageCopy, verifyImport, type ImportReport } from "../../src/cutover/index.ts";
 import { AgentId, TaskId, type AgentId as AgentIdT } from "../../src/kinds/index.ts";
 import { reserveKeyed } from "../../src/policy/index.ts";
 import { pendingStep, startScheduler, type PendingState } from "../../src/work/index.ts";
@@ -66,7 +66,7 @@ test("settings import only differences", async () => {
   expect(await x.w.q("select via from core.revisions order by seq")).toEqual([{ via: "import" }, { via: "import" }]);
   expect((await x.w.q("select enabled from core.modules where name = 'kit'"))[0].enabled).toBe(true);
   expect((await x.w.q("select enabled from core.modules where name = 'off'"))[0].enabled).toBe(false);
-  expect(report.listed.map((l) => `${l.kind}:${l.ref}`)).toEqual(expect.arrayContaining(["module:gone", "setting:mystery", "setting:exposure"]));
+  expect(report.listed.map((l) => `${l.kind}:${l.ref}`)).toEqual(expect.arrayContaining(["module:gone", "setting:mystery", "host_setting:exposure"]));
   // A second run changes nothing.
   await x.run();
   expect((await x.w.q("select 1 from core.revisions")).length).toBe(2);
@@ -201,6 +201,44 @@ test("imported grants never widen: a tool beyond the manifest is listed, not car
   expect(await x.w.q("select 1 from core.grants g join core.agents a on a.id = g.agent_id where a.key = 'orphan'")).toEqual([]);
 });
 
+test("an agent's legacy overrides carry as its own fields, and what the core has no place for is listed", async () => {
+  const x = await open({
+    instance: "overrides:\n  all:\n    skills: { add: [kit.style] }\n  agents:\n    steward:\n      max_parallel: 6\n      timeout_sec: 3600\n      heartbeat: 6\n      skills: { add: [library.owner-taste], remove: [kit.style] }\n    reviewer:\n      max_parallel: 40\n      reasoning_effort: low\n      computer: true\n",
+  });
+  const steward = await x.w.agent("steward");
+  const reviewer = await x.w.agent("reviewer");
+  await x.w.q("update core.agents set model = 'openrouter/~vendor/model-a', effort = 'high' where id = $1", [reviewer]);
+  const checkIn = (await x.w.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at, key, module) values ($1, $2, '{}', '7 */4 * * *', 'UTC', now(), 'kit.steward-check-in', 'kit') returning id", [x.w.ws, steward]))[0].id;
+  const imp = () => importLegacy(x.w.core.store, x.w.db.owner, { root: x.root, pcSchema: "cutover_pc", warehouseUrl: x.w.db.url }, "final", { now: () => new Date(), settings: x.w.s, only: ["agent_overrides"] });
+  const report = await imp();
+  expect((await x.w.q("select max_parallel from core.agents where id = $1", [steward]))[0].max_parallel).toBe(6);
+  expect((await x.w.q("select models from core.agents where id = $1", [reviewer]))[0].models).toEqual({ openrouter: { model: "~vendor/model-a", effort: "low" } });
+  expect((await x.w.q("select cron, paused from core.schedules where id = $1", [checkIn]))[0]).toEqual({ cron: "42 */6 * * *", paused: false });
+  const refs = report.listed.filter((l) => l.ref.startsWith("overrides.agents.")).map((l) => l.ref).sort();
+  // A value the core refuses (max_parallel above 10), a retired field and a skill not in effect are each listed, never dropped quietly.
+  expect(refs).toEqual(["overrides.agents.reviewer.computer", "overrides.agents.reviewer.max_parallel", "overrides.agents.steward.skills", "overrides.agents.steward.timeout_sec"]);
+  expect(await x.w.q("select value from core.settings where key = 'agent_skills_all'")).toEqual([{ value: ["kit.style"] }]);
+  // A skill every agent gets, removed from one, still reaches it: listed with the add the core has no override for.
+  expect(report.listed.find((l) => l.ref === "overrides.agents.steward.skills")?.why).toContain("library.owner-taste, kit.style");
+  expect(report.counts["agent_overrides"]).toEqual({ legacy: 8, imported: 4, dropped: { not_carried: 4 } });
+  // Again: nothing new is saved.
+  const revs = (await x.w.q("select count(*)::int as n from core.revisions"))[0].n;
+  await imp();
+  expect((await x.w.q("select count(*)::int as n from core.revisions"))[0].n).toBe(revs);
+});
+
+test("a migrated install is onboarded: Home shows it no Get started and no first teammate", async () => {
+  const x = await open();
+  const imp = () => importLegacy(x.w.core.store, x.w.db.owner, { root: x.root, pcSchema: "cutover_pc", warehouseUrl: x.w.db.url }, "final", { now: () => new Date(), settings: x.w.s, only: ["onboarded"] });
+  expect((await x.w.q("select onboarded_at from core.workspaces"))[0].onboarded_at).toBeNull();
+  await imp();
+  const [first] = await x.w.q("select onboarded_at from core.workspaces");
+  expect(first.onboarded_at).toBeInstanceOf(Date);
+  // Running again keeps the first mark.
+  await imp();
+  expect((await x.w.q("select onboarded_at from core.workspaces"))[0].onboarded_at).toEqual(first.onboarded_at);
+});
+
 test("a legacy module's own default grant is not carried as the owner's: the manifest's tools reach the agent", async () => {
   const x = await open();
   await x.w.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'scouting', 'official', '', 'loaded')", [x.w.ws]);
@@ -215,6 +253,73 @@ test("a legacy module's own default grant is not carried as the owner's: the man
   expect((await x.w.q("select 1 from core.revisions")).length).toBe(0);
 });
 
+test("an owner's old list narrows only what legacy offered: a tool new in the core stays granted, through the staged copy, and verification accepts it", async () => {
+  const x = await open({ instance: "overrides:\n  agents:\n    scout:\n      connections:\n        conn?: [read1]\n" });
+  await x.w.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'scouting', 'official', '', 'loaded')", [x.w.ws]);
+  const a: AgentIdT = await x.w.agent("scout", false, "scouting");
+  await x.w.tool("conn", "read1", "read");
+  await x.w.tool("conn", "write1", "write");
+  await x.w.tool("conn", "learn1", "destructive");
+  await x.w.grantTools(a, "conn", ["read1", "write1", "learn1"]);
+  // Legacy's own module offered read1 and write1; learn1 did not exist, so the owner's list could not have left it out.
+  write(join(x.root, "modules/scouting/module.yaml"), "name: scouting\nconnections:\n  conn:\n    tools:\n      read: [ read1 ]\n      write: [ write1 ]\n");
+  write(join(x.root, "config/grants/grants.json"), JSON.stringify({ agents: { [randomUUID()]: { key: "scout", tools: { conn: ["read1"] } } }, routine_keys: {} }));
+  // The import reads the staged copy, as the cutover does: the module definitions travel in it.
+  const staged = mkdtempSync(join(tmpdir(), "legacy-staged-"));
+  await stageCopy({ from: x.root, to: staged, now: new Date() });
+  expect(readFileSync(join(staged, "modules/scouting/module.yaml"), "utf8")).toContain("write: [ write1 ]");
+  const r = await importLegacy(x.w.core.store, x.w.db.owner, { root: staged, pcSchema: "cutover_pc", warehouseUrl: x.w.db.url }, "final", { now: () => new Date(), settings: x.w.s, only: ["grants"] });
+  expect(r.listed.map((l) => l.ref)).not.toContain("scout:conn.learn1");
+  const granted = async () => (await x.w.q("select tool from core.grants where agent_id = $1 order by tool", [a])).map((g) => g.tool);
+  expect(await granted()).toEqual(["learn1", "read1"]);
+  // The verification, which refuses an effective grant wider than the legacy one, accepts the new tool and still refuses an old one the owner left out.
+  const wider = async () => (await verifyImport(x.w.db.owner, { root: staged, pcSchema: "cutover_pc", warehouseUrl: x.w.db.url })).checks.map((c) => c.detail).join(" ");
+  expect(await wider()).not.toContain("wider than its legacy grants");
+  await x.w.grantTools(a, "conn", ["read1", "write1", "learn1"]);
+  expect(await wider()).toContain("grant scout conn.write1: wider than its legacy grants");
+  // A tool the owner's list left out that legacy did offer stays revoked, and one a legacy tool was renamed into is not new.
+  expect(newInCore(legacyOffered(staged), "conn", "write1")).toBe(false);
+  expect(newInCore(legacyOffered(staged), "conn", "learn1")).toBe(true);
+  expect(newInCore(legacyOffered(staged), "other", "anything")).toBe(false);
+});
+
+test("each schedule line stands where its own legacy trigger stood; a trigger that never fired starts as a new line", async () => {
+  const x = await open();
+  const a = await x.w.agent("cron");
+  const far = new Date("3000-01-01T00:00:00Z");
+  const line = async (key: string, cron: string) =>
+    (await x.w.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at, key, module, paused) values ($1, $2, '{}', $3, 'UTC', $4, $5, 'kit', true) returning id", [x.w.ws, a, cron, far, key]))[0].id as string;
+  const weekly = await line("kit.digest", "0 9 * * 5");
+  const daily = await line("kit.digest#2", "0 9 * * *");
+  const r = randomUUID();
+  const friday = new Date("2026-12-04T09:00:00Z");
+  await x.w.db.owner.tx(async (tx) => {
+    await tx.query("insert into cutover_pc.routines (id, status) values ($1, 'paused')", [r]);
+    await tx.query("insert into cutover_pc.routine_triggers (id, routine_id, kind, enabled, cron_expression, last_fired_at) values ($1, $2, 'schedule', true, '0 9 * * 5', $3), ($4, $2, 'schedule', true, '0 9 * * *', null)", [randomUUID(), r, friday, randomUUID()]);
+  });
+  write(join(x.root, "config/grants/grants.json"), JSON.stringify({ agents: {}, routine_keys: { [r]: "digest" } }));
+  await x.run();
+  const at = async (id: string) => (await x.w.q("select last_slot from core.schedules where id = $1", [id]))[0].last_slot;
+  expect(await at(weekly)).toEqual(friday);
+  expect(await at(daily)).toBeNull();
+});
+
+test("a tool the manifests moved to another connection: the owner's revoke carries, and the connection's other tools stay", async () => {
+  const x = await open({ instance: "overrides:\n  agents:\n    scout:\n      connections:\n        fleet_steward?: [fleet_check]\n" });
+  await x.w.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'scouting', 'official', '', 'loaded')", [x.w.ws]);
+  const a: AgentIdT = await x.w.agent("scout", false, "scouting");
+  await x.w.tool("core", "fleet_operate", "write");
+  await x.w.tool("core", "other", "read");
+  await x.w.tool("fleet_steward", "fleet_check", "read");
+  await x.w.grantTools(a, "core", ["fleet_operate", "other"]);
+  const granted = async () => (await x.w.q("select tool from core.grants where agent_id = $1 and connection = 'core' order by tool", [a])).map((r) => r.tool);
+  const put = (tools: string[]) => write(join(x.root, "config/grants/grants.json"), JSON.stringify({ agents: { [randomUUID()]: { key: "scout", tools: { fleet_steward: tools } } }, routine_keys: {} }));
+  // The owner kept fleet_check and revoked fleet_operate: the revoke is carried; core.other was never legacy's to narrow.
+  put(["fleet_check"]);
+  await x.run();
+  expect(await granted()).toEqual(["other"]);
+});
+
 test("slots across the freeze fire exactly once", async () => {
   const x = await open();
   const a = await x.w.agent("cron");
@@ -225,8 +330,10 @@ test("slots across the freeze fire exactly once", async () => {
   const far = new Date("3000-01-01T00:00:00Z");
   const sched = async (key: string) =>
     (await x.w.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at, key, module) values ($1, $2, $3, '*/30 * * * *', 'UTC', $4, $5, 'kit') returning id", [x.w.ws, a, JSON.stringify({ title: key }), far, key]))[0].id as string;
-  const brief = await sched("brief");
-  const slow = await sched("slow");
+  // Legacy keys a routine bare; the core keys it `<module>.<key>`, and a second schedule line `<module>.<key>#2`.
+  const brief = await sched("kit.brief");
+  const slow = await sched("kit.slow");
+  const slow2 = await sched("kit.slow#2");
   // Legacy's `heartbeat-<agent>` routine is the agent's `<module>.<agent>-check-in` now: its pause carries there.
   const checkIn = await sched("kit.cron-check-in");
   const [rBrief, rSlow, rBeat] = [randomUUID(), randomUUID(), randomUUID()];
@@ -237,16 +344,17 @@ test("slots across the freeze fire exactly once", async () => {
   write(join(x.root, "config/grants/grants.json"), JSON.stringify({ agents: {}, routine_keys: { [rBrief]: "brief", [rSlow]: "slow", [rBeat]: "heartbeat-cron" } }));
   await x.run();
   expect((await x.w.q("select paused from core.schedules where id = $1", [slow]))[0].paused).toBe(true);
+  expect((await x.w.q("select paused from core.schedules where id = $1", [slow2]))[0].paused).toBe(true);
   expect((await x.w.q("select paused from core.schedules where id = $1", [checkIn]))[0].paused).toBe(true);
   expect((await x.w.q("select paused from core.schedules where id = $1", [brief]))[0].paused).toBe(false);
-  await until("the owed slot files", async () => (await x.w.q("select 1 from core.tasks where title = 'brief'")).length === 1);
+  await until("the owed slot files", async () => (await x.w.q("select 1 from core.tasks where title = 'kit.brief'")).length === 1);
   await Bun.sleep(2500);
   const keys = (await x.w.q("select key from core.inputs where key like $1 order by key", [`schedule:${brief}:%`])).map((r) => r.key);
   // The owed slot once, plus any slot the clock reached since (a run that crosses a half-hour boundary files that one live).
   const slots: string[] = [];
   for (let t = boundary; t <= Date.now(); t += half) slots.push(`schedule:${brief}:${new Date(t).toISOString()}`);
   expect(keys).toEqual(slots);
-  expect((await x.w.q("select 1 from core.tasks where title = 'slow'")).length).toBe(0);
+  expect((await x.w.q("select 1 from core.tasks where title like 'kit.slow%'")).length).toBe(0);
 });
 
 test("spend limits carry over", async () => {
@@ -308,6 +416,42 @@ test("work.abandoned carries the dropped range", () => {
   };
   const { effects } = pendingStep(p, { kind: "enqueue", due: new Date(0), now: new Date(1) });
   expect(effects).toContainEqual({ kind: "event", event: "work.abandoned", body: { item: "work:1", from_rev: 1, to_rev: 4 } });
+});
+
+test("a legacy list is carried as the one text its setting declares, and the reverse", async () => {
+  const x = await open({
+    modulesFacts: [moduleFacts("kit", { settings: { kit_text: { title: "Text", type: "string", default: "" }, kit_list: { title: "List", type: "array", default: [] } } })],
+    modules: [{ name: "kit", enabled: true }],
+    instance: "settings:\n  kit_text: [AGR, TRM, 'PT']\n  kit_list: 'a, b ,c'\n",
+  });
+  const report = await x.run();
+  expect(await x.w.value("kit_text")).toBe("AGR,TRM,PT");
+  expect(await x.w.value("kit_list")).toEqual(["a", "b", "c"]);
+  expect(report.listed.map((l) => l.ref)).not.toContain("kit_text");
+});
+
+test("a routine's legacy state carries both ways, with the times the instance set", async () => {
+  const x = await open({ instance: "overrides:\n  routines:\n    sweep:\n      schedules:\n        - { schedule: '0 6 * * *', timezone: UTC, label: daily }\n    odd:\n      schedules:\n        - { schedule: 'twice a fortnight' }\n    quiet:\n      schedules: []\n    zoned:\n      schedules:\n        - { schedule: '0 7 * * *', timezone: Mars/Olympus }\n" });
+  const a = await x.w.agent("cron");
+  const far = new Date("3000-01-01T00:00:00Z");
+  const sched = async (key: string, cron: string, paused: boolean) =>
+    (await x.w.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at, key, module, paused) values ($1, $2, $3, $4, 'Asia/Dubai', $5, $6, 'kit', $7) returning id", [x.w.ws, a, JSON.stringify({ title: key }), cron, far, key, paused]))[0].id as string;
+  // The manifest ships the sweep paused and at the times legacy's instance had replaced; legacy ran both routines.
+  const sweep = await sched("sweep", "0 9-19/2 * * 1-5", true);
+  const odd = await sched("odd", "0 9 * * *", true);
+  const quiet = await sched("quiet", "0 9 * * *", false);
+  const zoned = await sched("zoned", "0 9 * * *", false);
+  const [rSweep, rOdd, rQuiet, rZoned] = [randomUUID(), randomUUID(), randomUUID(), randomUUID()];
+  await x.w.db.owner.tx((tx) => tx.query("insert into cutover_pc.routines (id, status) values ($1, 'active'), ($2, 'active'), ($3, 'active'), ($4, 'active')", [rSweep, rOdd, rQuiet, rZoned]));
+  write(join(x.root, "config/grants/grants.json"), JSON.stringify({ agents: {}, routine_keys: { [rSweep]: "sweep", [rOdd]: "odd", [rQuiet]: "quiet", [rZoned]: "zoned" } }));
+  const report = await x.run();
+  expect(await x.w.q("select paused, cron, tz from core.schedules where id = $1", [sweep])).toEqual([{ paused: false, cron: "0 6 * * *", tz: "UTC" }]);
+  // Times that can't be said are listed and leave the manifest's, and the routine still runs.
+  expect(await x.w.q("select paused, cron, tz from core.schedules where id = $1", [odd])).toEqual([{ paused: false, cron: "0 9 * * *", tz: "Asia/Dubai" }]);
+  // The instance removed the routine's timed runs: they stay paused. A zone the clock can't read leaves the times untouched.
+  expect(await x.w.q("select paused, cron from core.schedules where id = $1", [quiet])).toEqual([{ paused: true, cron: "0 9 * * *" }]);
+  expect(await x.w.q("select paused, cron, tz from core.schedules where id = $1", [zoned])).toEqual([{ paused: false, cron: "0 9 * * *", tz: "Asia/Dubai" }]);
+  expect(report.listed.filter((l) => l.kind === "schedule").map((l) => l.ref).sort()).toEqual(["odd", "quiet", "zoned"]);
 });
 
 test("an agent the owner paused in legacy stays off", async () => {
@@ -464,4 +608,34 @@ test("a fresh install holds instance_repo at legacy setup's default, written onc
   const x = await open();
   expect(await x.w.value("instance_repo")).toBe("local/aidenhq-instance");
   expect(await x.w.rev("setting:instance_repo")).toBe(0);
+});
+
+test("legacy's two Intake routines carry as one, paused only if both were; a retired one is listed with its reason", async () => {
+  const x = await open();
+  const a = await x.w.agent("inbox-agent");
+  const far = new Date("3000-01-01T00:00:00Z");
+  const work = (await x.w.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at, key, module) values ($1, $2, '{\"title\":\"w\"}', '0 * * * *', 'UTC', $3, 'intake.intake-work', 'intake') returning id", [x.w.ws, a, far]))[0].id as string;
+  const [day0, judgment, routing] = [randomUUID(), randomUUID(), randomUUID()];
+  const run = async (day0Status: string) => {
+    await x.w.db.owner.tx(async (tx) => {
+      await tx.query("delete from cutover_pc.routines");
+      await tx.query("insert into cutover_pc.routines (id, status) values ($1, $2), ($3, 'paused'), ($4, 'active')", [day0, day0Status, judgment, routing]);
+    });
+    write(join(x.root, "config/grants/grants.json"), JSON.stringify({ agents: {}, routine_keys: { [day0]: "inbox-day0", [judgment]: "intake-judgment", [routing]: "routing-review" } }));
+    return x.run();
+  };
+  // One running: the routine runs.
+  const report = await run("active");
+  expect((await x.w.q("select paused from core.schedules where id = $1", [work]))[0].paused).toBe(false);
+  expect(report.listed).toContainEqual({ kind: "schedule", ref: "routing-review", why: "retired: dropped deliberately in the core rebuild" });
+  // Both paused: it stays paused.
+  await run("paused");
+  expect((await x.w.q("select paused from core.schedules where id = $1", [work]))[0].paused).toBe(true);
+});
+
+test("legacy's per-channel approval setting carries into the one every channel obeys, never widening it", async () => {
+  const x = await open({ instance: "settings:\n  whatsapp_decide: standard\n" });
+  const report = await x.run();
+  expect(await x.w.value("push_decide")).toBe("standard");
+  expect(report.listed.map((l) => l.ref)).toContain("whatsapp_decide");
 });

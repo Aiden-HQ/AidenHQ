@@ -1,9 +1,15 @@
-# Upstream postgres 17.12 on a trixie base that predates fixes for zlib1g, libc, krb5 and openssl (CVE-2026-85091, CVE-2026-19499 and others, DSA-6650-1; openssl's nine high CVEs, DSA-6682-1): the installs below pull the trixie-security versions over it.
-# Installs stay unpinned (an apt pin without a release arm is dated against noble, which lists no Debian revision); the krb5 install asserts its version floor so a stale mirror fails the build. CVE-2026-107778 is wont-fix upstream.
+# Upstream postgres 17.12 on a trixie base that predates fixes for zlib1g, libc, krb5 and openssl (CVE-2026-85091, CVE-2026-19499 and others, DSA-6650-1; glibc's CVE-2026-84243 and its other rows, DSA-6693-1; openssl's nine high CVEs, DSA-6682-1): the installs below pull the trixie-security versions over it.
+# Installs stay unpinned (an apt pin without a release arm is dated against noble, which lists no Debian revision); the glibc and krb5 installs assert their version floors so a stale mirror fails the build. CVE-2026-107778 is wont-fix upstream.
 # PostgreSQL stays 17.12 with the upstream entrypoint, locale and uid, so the existing app-warehouse_pgdata volume needs no upgrade.
 FROM postgres:17.12@sha256:97fb53376be3e4fb1a8a61421daa69dcc3bf2fa39bda3259f5245f9a455af1a9
 RUN apt-get update && apt-get install -y --no-install-recommends zlib1g
-RUN apt-get update && apt-get install -y --no-install-recommends libc6 libc-bin libc-l10n locales
+# DSA-6693-1: glibc 2.41-12+deb13u6 in trixie-security fixes CVE-2026-84243 (high) and this image's other glibc rows; the floor fails the build on a stale mirror.
+RUN apt-get update && apt-get install -y --no-install-recommends libc6 libc-bin libc-l10n locales \
+ && for p in libc6 libc-bin libc-l10n locales; do \
+      v="$(dpkg-query -W -f='${Version}' "$p")" && dpkg --compare-versions "${v:-0}" ge 2.41-12+deb13u6 \
+        || { echo "glibc: $p is ${v:-not installed}, need >= 2.41-12+deb13u6" >&2; exit 1; }; \
+    done \
+ && rm -rf /var/lib/apt/lists/*
 # krb5 must reach trixie-security's +deb13u2: the installed version is asserted so a stale mirror fails the build.
 RUN apt-get update && apt-get install -y --no-install-recommends libgssapi-krb5-2 libk5crypto3 libkrb5-3 libkrb5support0 \
  && for p in libgssapi-krb5-2 libk5crypto3 libkrb5-3 libkrb5support0; do \

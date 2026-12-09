@@ -26,18 +26,19 @@
 //                               own manifests and the local modules that port clean, or with --held the held kernel's loaded apps; the host's facts in AIDENHQ_LEGACY_APP_HOST)
 //   import --archive --from <legacy root> --to <dir>   what no official module owns, copied untouched (owner, mode, times) into
 //                               <dir>; run by the cutover verb as root once legacy is stopped; the list as JSON
-//   import --report --post      the import report to the owner channel, once
+//   import --report --post      the import report to the owner channel, once; ends the move (the held kernel closes the gate tasks wait on)
 //   accounts --live             every imported source account live (the cutover's commit point)
 //   signin-check                each connection's live sign-in check, run by the kernel; failures are named to the owner
 //   (the legacy warehouse URL of `import` and `verify` is AIDENHQ_LEGACY_WAREHOUSE_URL, never argv)
 //   launcher                    the sandbox launcher (the compose service `launcher`)
+import { z } from "zod";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Manifest } from "@aidenhq/core-sdk";
 import { loadConfig } from "../src/config/index.ts";
 import { migrationsDir, packagedSchema, probeReady, recordOpen, runKernel, runMigrate, runProvision, runReset, runSetupLink, watchKernel } from "../src/lifecycle/index.ts";
-import { accountsLive, appHostOf, archiveLegacy, appsPlan, askKernel, bundledManifests, connectionHostOf, connectionsPlan, AppsAnswer, legacyApps, manifestApps, planLine, CarriedStates, checkLegacy, controlSocket, ImportRequest, instanceAtHead, instanceDir, localLine, localManifests, modulesDir, portLocalModules, type LocalModule, postReport, readConnections, stageCopy, verifyImport, writeVerifyReport } from "../src/cutover/index.ts";
+import { accountsLive, appHostOf, archiveLegacy, appsPlan, askKernel, bundledManifests, connectionHostOf, connectionsPlan, AppsAnswer, legacyApps, manifestApps, planLine, CarriedStates, checkLegacy, controlSocket, ImportRequest, instanceAtHead, instanceDir, localLine, localManifests, modulesDir, portLocalModules, type LocalModule, readConnections, stageCopy, verifyImport, writeVerifyReport } from "../src/cutover/index.ts";
 import { bwrapSandbox, fileVault } from "../src/modhost/index.ts";
 import { pingParent } from "../src/proc/index.ts";
 import { openStore } from "../src/store/index.ts";
@@ -158,12 +159,8 @@ switch (cmd) {
     const warehouseUrl = process.env.AIDENHQ_LEGACY_WAREHOUSE_URL;
     if (args.includes("--report")) {
       if (!args.includes("--post")) throw new Error(usage);
-      const owner = openStore(loadConfig(process.env), { role: "owner" });
-      try {
-        console.log(await postReport(owner));
-      } finally {
-        await owner.close();
-      }
+      // Through the kernel: closing the move's gate wakes the tasks blocked on it, which only its engine can start.
+      console.log(z.object({ text: z.string() }).parse(await askKernel(controlSocket(process.env), "/report", {})).text);
     } else if (args.includes("--apps")) {
       if (!from) throw new Error(`import --apps needs --from\n${usage}`);
       // `--held`: the held kernel's own apps (the ones the tail writes to); else the release's own manifests (the dry run).

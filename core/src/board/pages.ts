@@ -3,7 +3,7 @@
 // it declares, through the route below; a settings change it proposes is inert until the owner's Save.
 import { readFileSync } from "node:fs";
 import type { InvokeResult, LoadedModule } from "../modhost/index.ts";
-import { PAGE_ID } from "@aidenhq/core-sdk";
+import { NATIVE_APPS_PAGE, PAGE_ID } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { errText, isMap, type Refusal, refuse, type WorkspaceId } from "../kinds/index.ts";
 import { CORE_CONNECTION, moduleScope, type Catalog, type ModuleFacts, type Settings, type SettingsPorts } from "../settings/index.ts";
@@ -24,8 +24,6 @@ const MAP_KEY = /^[a-z0-9][a-z0-9_-]{0,62}$/;
 type SecretMapDecl = { secret: string; keys_from: string; fields: z.infer<typeof SecretMaps>["maps"][number]["fields"] };
 /** One declared page, from its module's validated manifest; `connection` is one of that module's own connections. */
 export type PageDecl = { id: string; title: string; icon: string; order: number; module: string; connection: string; view: string; tools: string[]; settings?: string[]; secret_maps?: SecretMapDecl[] };
-
-const NATIVE_APPS_PAGE = "apps";
 
 /**
  * The pages the given modules declare (the manifest schema already holds each entry to its shape and its module's own

@@ -142,6 +142,18 @@ test("a rerun of the running release only re-verifies; a rerun with another mode
   expect(w.log).toContain("switch public");
 });
 
+test("a rerun with no --exposure keeps the stored mode (local, tailscale, public); a first install picks the default", async () => {
+  for (const stored of [{ mode: "local", lan: false }, { mode: "tailscale", name: "box.tailnet.ts.net", ip: "100.64.0.1" }, { mode: "public", ip: "203.0.113.7" }] as Exposure[]) {
+    const w = world({ exposure: stored });
+    await install(w.deps, { ...FLAGS, exposure: stored.mode as "local" });
+    w.log.length = 0;
+    w.out.length = 0;
+    expect(await install(w.deps, { ...FLAGS, exposure: "auto" })).toBe(0);
+    expect(w.log.filter((l) => l.startsWith("switch "))).toEqual([]);
+    expect(w.out.filter((l) => l.startsWith("AIDENHQ_EXPOSURE="))).toEqual([`AIDENHQ_EXPOSURE=${stored.mode}`]);
+  }
+});
+
 test("--one-click without the setup token's hash refuses before anything starts; a dry run never lets the manifest replace the updater", async () => {
   const w = world();
   expect(await install(w.deps, { ...FLAGS, oneClick: true })).toBe(1);

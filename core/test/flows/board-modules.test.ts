@@ -87,7 +87,7 @@ async function modulesWorld() {
     return registry;
   };
   // What the host does on `module.changed`: fetch every pinned source, then load.
-  const reload = async (instance?: { url: string }) => load({ pinned: await pinnedRoots(w.core.store, w.ws, { root, fetch, marketplaces: [], ...(instance ? { instance } : {}) }) });
+  const reload = async (instance?: { url: string }) => load({ pinned: await pinnedRoots(w.core.store, w.ws, { root, fetch, marketplaces: [], ...(instance ? { instance: () => instance } : {}) }) });
   const pin = async (name: string, value: unknown) => {
     const cur = (await w.core.settings.read(w.ws, [{ kind: "module", module: name }]))[0];
     return w.core.settings.ownerSave(w.ws, w.ownerId, [{ subject: { kind: "module", module: name }, value, base: cur?.rev ?? 0 }], "board");
@@ -183,19 +183,19 @@ test("a pin claims its name before an unpinned folder, and a module turned off k
   writeFileSync(join(local, "kit", "agents", "kit-bot", "AGENTS.md"), "Checkout handbook.");
   await w.load({ local, pinned: [{ name: "kit", tier: "local", dir: pinned.dir }] });
   await w.pin("kit", { on: true, source: { repo: "acme/instance", path: "modules/kit", sha: c1, digest: pinned.digest } });
-  const reg = await w.load({ local, pinned: await pinnedRoots(w.core.store, w.ws, { root: w.root, fetch: w.fetch, marketplaces: [], instance }) });
+  const reg = await w.load({ local, pinned: await pinnedRoots(w.core.store, w.ws, { root: w.root, fetch: w.fetch, marketplaces: [], instance: () => instance }) });
   expect(reg.modules.get("kit")?.dir).toBe(pinned.dir);
   const enabled = async () => (await w.q("select enabled from core.agents where workspace_id = $1 and key = 'kit-bot'", [w.ws]))[0]?.enabled;
   expect(await enabled()).toBe(true);
 
   await w.pin("kit", { on: false, source: { repo: "acme/instance", path: "modules/kit", sha: c1, digest: pinned.digest } });
-  const off = await w.load({ local, pinned: await pinnedRoots(w.core.store, w.ws, { root: w.root, fetch: w.fetch, marketplaces: [], instance }) });
+  const off = await w.load({ local, pinned: await pinnedRoots(w.core.store, w.ws, { root: w.root, fetch: w.fetch, marketplaces: [], instance: () => instance }) });
   expect(off.modules.has("kit")).toBe(false);
   expect(await enabled()).toBe(false);
   expect(await w.tools("kit")).toEqual([]);
   // On again: the pinned revision's agent and tools come back.
   await w.pin("kit", { on: true, source: { repo: "acme/instance", path: "modules/kit", sha: c1, digest: pinned.digest } });
-  await w.load({ local, pinned: await pinnedRoots(w.core.store, w.ws, { root: w.root, fetch: w.fetch, marketplaces: [], instance }) });
+  await w.load({ local, pinned: await pinnedRoots(w.core.store, w.ws, { root: w.root, fetch: w.fetch, marketplaces: [], instance: () => instance }) });
   expect(await enabled()).toBe(true);
   expect(await w.tools("kit")).toEqual(["items"]);
 });

@@ -6,10 +6,12 @@ import { z } from "zod";
 import { applies, offeredCore, PromptApplies } from "../../src/loop/index.ts";
 import { replyFor, validateDecl } from "../../src/sources/index.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
+import { expectOnlyOwed, importCheck } from "../upgrade-matrix.ts";
 
 // The product's real core/modules on a fresh database. A module's optional grant on a connection another module
 // provides must not depend on which of them publishes first, so chief-of-staff loads on the very first start.
-// The tests that read the boot of core/modules share one world; the two that boot another folder open their own.
+// The tests that read the boot of core/modules share one world (a fresh database on the first start, so a module's optional
+// grant on a connection another module provides must not depend on which publishes first); the bundle's own boot is its own.
 
 const real = new URL("../../modules/", import.meta.url).pathname;
 
@@ -18,16 +20,6 @@ afterEach(async () => {
   await own?.close();
   own = undefined;
 });
-
-test("chief-of-staff loads on the first start, after google's tools are published", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "ahq-real-modules-"));
-  cpSync(real, dir, { recursive: true, filter: (p) => !p.includes("node_modules") });
-  own = await hostWorld({ dirs: { official: dir } });
-  const rows = await own.q("select name, state, why from core.modules where name = any($1) order by name", [["aria", "chief-of-staff", "google", "meetings", "tasks"]]);
-  expect(rows.map((r) => `${String(r.name)} ${String(r.state)} ${String(r.why ?? "")}`.trim())).toEqual(["aria loaded", "chief-of-staff loaded", "google loaded", "meetings loaded", "tasks loaded"]);
-  const nora = await own.q("select skills from core.agents where key = 'meetings'");
-  expect(nora[0]?.skills).toContain("tasks.owner-triage");
-}, 120_000);
 
 test("the default bundle boots on its own", async () => {
   const dir = mkdtempSync(join(tmpdir(), "ahq-bundle-"));
@@ -40,6 +32,8 @@ test("the default bundle boots on its own", async () => {
   expect(rows.length).toBe(bundle.length);
   // The Fleet Steward's `provides: [fleet_ops]` makes its agent the one settler.
   expect(await own.q("select key from core.agents where settler and enabled")).toEqual([{ key: "fleet-steward" }]);
+  // The upgrade matrix's whole-bundle part (test/upgrade-matrix.ts): a legacy install of every bundled module moves to it as it ran.
+  expectOnlyOwed(await importCheck(own, bundle));
 }, 120_000);
 
 const notLoaded = async (h: HostWorld, names: string[]) =>
@@ -174,6 +168,8 @@ describe("on the real modules' boot", () => {
     // A check-in is a routine like any other: Aiden's runs every 4 hours.
     const beat = await h.q("select s.cron, a.key from core.schedules s join core.agents a on a.id = s.agent_id where s.key = 'chief-of-staff.chief-of-staff-check-in'");
     expect(beat).toEqual([{ cron: "25 */4 * * *", key: "chief-of-staff" }]);
+    // chief-of-staff's optional grants on google's tools hold on the first start, and the meetings agent carries the tasks skill.
+    expect((await h.q("select skills from core.agents where key = 'meetings'"))[0]?.skills).toContain("tasks.owner-triage");
   }, 120_000);
 
   test("the secret-links prompt reaches an agent that can comment, and no other", async () => {

@@ -7,7 +7,7 @@ import { z } from "zod";
 import type { CoreManifest, UpdaterState } from "./decide.ts";
 import { NIGHT_RETRIES, compareCore, pullOnlyFailure, retryDue, runningOf, settled } from "./decide.ts";
 import { ModuleServiceSpec } from "../kinds/index.ts";
-import { Refused } from "./manifest.ts";
+import { RateLimited, Refused } from "./manifest.ts";
 import { Busy, type Alert, type StateStore } from "./state.ts";
 import { errText } from "../kinds/index.ts";
 
@@ -29,6 +29,8 @@ export const Config = z.strictObject({
   // The local and third-party modules' own containers, each the kernel's closed `ModuleServiceSpec`: no mount, socket, secret or network
   // is named, the updater derives them and checks the spec again.
   module_services: z.array(ModuleServiceSpec).optional(),
+  // Enabled modules the kernel has not loaded: what the updater runs of them stays (see HostConfig.foreign_hold).
+  foreign_hold: z.array(z.string()).optional(),
 });
 export type Config = z.infer<typeof Config>;
 export type ConfigResult = { revision: string; state: "applied" | "failed"; detail?: string };
@@ -229,6 +231,7 @@ export function createApi(d: ApiDeps) {
         return refuse(404, "not_found");
       } catch (e) {
         if (e instanceof Busy) return refuse(409, "busy", { why: e.message });
+        if (e instanceof RateLimited) return refuse(429, "rate_limited", { why: e.message, retry_at: e.resetAt });
         console.error(`updater api: ${req.method} ${pathname} failed`, e);
         return refuse(500, "internal");
       }

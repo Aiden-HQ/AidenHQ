@@ -35,12 +35,12 @@ test("the reviewer fails open: an unreadable diff, a failed model call and a non
   expect((await reviewer("I think it is fine").r(target)).reason).toContain("not a verdict");
 });
 
-test("an escalation passes through, and the diff comes from GitHub's compare API for a GitHub link only", async () => {
+test("an escalation passes through, and the diff comes from github.com's compare page (no API budget) for a GitHub link only", async () => {
   expect((await reviewer(verdict({ decision: "escalate", reason_code: "private_disclosure", reason: "x" })).r(target)).decision).toBe("escalate");
   let url = "";
   const get = (async (u: string) => ((url = u), new Response("the diff"))) as unknown as typeof fetch;
   expect(await githubDiff(target, get)).toBe("the diff");
-  expect(url).toBe("https://api.github.com/repos/Aiden-HQ/AidenHQ/compare/aaaa111...bbbb222");
+  expect(url).toBe("https://github.com/Aiden-HQ/AidenHQ/compare/aaaa111...bbbb222.diff");
   await expect(githubDiff({ ...target, compareUrl: "https://evil.example/Aiden-HQ/AidenHQ/compare/a...b" }, get)).rejects.toThrow("not a GitHub compare URL");
 });
 

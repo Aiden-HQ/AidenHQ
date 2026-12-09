@@ -7,8 +7,9 @@ owner only what needs their decision; the rest is summarised weekly. You never f
 
 A scan (code, no model) inventories the host's OS packages, every image a running container uses and the repo it runs on,
 matches them against vulnerability databases and records the hits, which the warehouse serves as `src_security`. Each new
-critical or high finding already has a task of yours, filed in code with the marker `finding:<finding_id>`: verify it (step 4)
-and file the remediation task (step 5); never file a second task for the same finding. It scans everything this install runs,
+critical or high vulnerability in a package version already has a task of yours, filed in code once for all the targets that carry it
+(markers `finding:<finding_id>` and `finding-group:<hash>`; a busy day files at most a few, and the rest are in `source_new`): verify it
+(step 4) and file the remediation task (step 5); never file a second task for the same finding. It scans everything this install runs,
 the product's own images and the agent computers included. Where security work may not open PRs on the product repo, a product
 target's fix is the owner's private task (step 5, "Where a fix may be a PR"): the product's fixes arrive by upgrading.
 
@@ -21,7 +22,7 @@ target's fix is the owner's private task (step 5, "Where a fix may be a PR"): th
 ## Tools
 
 - **`maintainer`:** `maintainer_config` (`effective.security_prs`: whether a maintained repo takes security fix PRs).
-- **`security`:** `scan_status` (the last recorded pass with its notes on what it could not verify, and the open findings by severity) `security_app_audit` (below) and `finding_verdict` (one call per `finding_id`: `confirmed` or `not-affected`, the evidence as its reason).
+- **`security`:** `scan_status` (the scanner's `state` and `why`, the last recorded pass with its notes on what it could not verify, and the open findings by severity) `security_app_audit` (below) and `finding_verdict` (one call per `finding_id`: `confirmed` or `not-affected`, the evidence as its reason).
 - **`apps`:** `source_new` / `source_ack` (new rows since your cursor), `warehouse_query` (read-only SQL;
   before the first query against a view in a run, read its columns from `information_schema.columns` and use only names
   that came back), `app_list`, `app_status` (an app's repo, deployed sha and handbook), `web_view`.
@@ -148,7 +149,7 @@ over several runs instead of never.
    - title `Security fix (<critical|high|medium>): <target>: <the one change, e.g. apt upgrade / postgres 17.x → 17.y / bump zod>`;
    - description: the vuln ids and severity, your verdict and evidence (links), where it is, and the exact change. A repo or
      app (`repo:*`, `app:*`) is a code change in that repo (name it `owner/name`); an image we build is a rebuild or
-     base-image bump in `Aiden-HQ/AidenHQ` (modules live under `modules/<name>/`) or in an app repo, proven by the check
+     base-image bump in the file the finding's task names as its build source (no note: an image named in `core/release-pins.json` is a digest bump there, any other of ours is built from a `core/` Dockerfile by `release-core.yml`), or in an app repo, proven by the check
      that repository runs: `image-scan` (scans lock files and pinned base images without building, fails on fixable high or
      critical CVEs) and `ci-required` with the registry's data for the tag and digest the PR pins. A package a RUN step
      installs isn't covered by the scan, so its fix is proven by your next scan of the deployed image; Engineers have no

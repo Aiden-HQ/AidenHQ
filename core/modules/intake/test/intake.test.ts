@@ -262,7 +262,7 @@ test("the agent's outcomes: a filed task becomes the conversation's, an answered
   expect(proposed).toMatchObject({ propose: expect.arrayContaining([{ key: "slack|author|U_BOT", action: "drop" }, { key: "slack|resource|C9", action: "drop" }]) });
   expect((await tool(h, "intake_rule_learn", { key: "slack|author|U_BOT", action: "route:owner" })).ok).toMatchObject({ ok: false });
   expect((await tool(h, "intake_rule_learn", { key: "slack|resource|C9", action: "drop" })).ok).toMatchObject({ ok: true });
-  expect((await tool(h, "intake_rules", {})).ok).toMatchObject({ rules: expect.arrayContaining([expect.objectContaining({ origin: "learned", action: "drop" })]) });
+  expect((await tool(h, "intake_rules", {})).ok).toMatchObject({ rules: expect.arrayContaining([expect.objectContaining({ origin: "learned", action: "drop" })]), oldest_items: expect.any(Array), sources: expect.any(Object) });
   // Twenty hand-offs of one sender to a teammate propose a learned route, checked against the directory before it activates.
   for (let i = 0; i < 20; i++) await seedItem(h, `slack:e${i}`, { connection: "slack", resource: "C8", id: `C8:${i}`, kind: "message", author: "U_REPORTER", at: T0 }, `slack:C8:${i}`);
   for (let i = 0; i < 20; i += 10) proposed = (await tool(h, "intake_decide", { decisions: Array.from({ length: 10 }, (_, j) => ({ item: `slack:e${i + j}`, outcome: "agent", agent: "engineer", task: 70 + i + j })) })).ok;
@@ -291,4 +291,82 @@ test("day 0 settles the newest items once and refuses a second take", async () =
   expect(await sql(h, "select 1 from intake.items where id like '%1765009999%'")).toEqual([]);
   expect((await sql(h, "select count(*)::int as n from intake.items where state = 'queued'"))[0]).toEqual({ n: 2 });
   expect(await tool(h, "intake_day0", { connection: "slack", found: 1, items: [item(3)] })).toEqual({ error: expect.stringContaining("already taken") });
+}, 60_000);
+
+test("an alert is keyed by the item's conversation: one an hour, held back unless the ask changed, and files no task", async () => {
+  h = await intakeWorld();
+  const ev = (id: string) => ({ connection: "slack", resource: "C1", id: `C1:${id}`, kind: "message", thread: "1700.1", author: "U1", at: T0 });
+  const run: Ref = { ws: h.ws, agent: randomUUID(), task: randomUUID(), attempt: "run-a", fence: 1, authority: "external" };
+  const alert = (item: string, over: Record<string, unknown> = {}) => tool(h as HostWorld, "intake_decide", { decisions: [{ item, outcome: "alert", text: "Prod is down, Dana needs a call", ...over }] }, run);
+  for (const n of ["a", "b", "c", "d"]) await seedItem(h, `slack:${n}`, ev(n), "slack:C1:1700.1");
+  // An alert gives its text.
+  expect(await alert("slack:a", { text: " " })).toEqual({ error: expect.stringContaining("one-line text") });
+  // An hour-old alert of the conversation holds a later message back, whatever key a model would have made.
+  await sql(h, "insert into intake.alerts (conv, item, at) values ('slack:C1:1700.1', 'slack:first', now() - interval '10 minutes')");
+  expect(await alert("slack:a")).toEqual({ ok: { decided: 1, already: [], unknown: [], close: [], propose: [], quiet: ["slack:a"] } });
+  // One that changes the ask sends again: the send itself needs a live attempt, so here the kernel refuses it. The refusal is
+  // reported, nothing is recorded, and the item stays waiting; the other decisions of the call stand.
+  const mixed = await tool(h, "intake_decide", { decisions: [{ item: "slack:b", outcome: "alert", text: "It spread", changed: true }, { item: "slack:d", outcome: "nothing" }] }, run);
+  expect(mixed).toEqual({ ok: { decided: 1, already: [], unknown: [], close: [], propose: [], refused: [{ item: "slack:b", why: expect.stringContaining("no longer holds its task") }] } });
+  expect(await sql(h, "select state from intake.items where id = 'slack:d'")).toEqual([{ state: "decided" }]);
+  expect(await sql(h, "select item from intake.alerts")).toEqual([{ item: "slack:first" }]);
+  expect(await sql(h, "select state from intake.items where id = 'slack:b'")).toEqual([{ state: "queued" }]);
+  // Past the hour the conversation alerts again.
+  await sql(h, "update intake.alerts set at = now() - interval '61 minutes'");
+  expect((await alert("slack:c")).ok).toMatchObject({ decided: 0, refused: [{ item: "slack:c" }] });
+  // A bot's reply is no answer to an alert (it is to an ask); the owner's own word is.
+  await seedItem(h, "slack:bot", { ...ev("bot"), author: "U_BOT", bot: true, at: "2026-12-06T10:30:00Z" }, "slack:C1:1700.1");
+  expect((await alert("slack:c")).ok).toMatchObject({ decided: 0, refused: [{ item: "slack:c" }] });
+  await seedItem(h, "slack:mine", { ...ev("mine"), data: { from_owner: true }, at: "2026-12-06T10:40:00Z" }, "slack:C1:1700.1");
+  expect((await alert("slack:c")).ok).toMatchObject({ decided: 1 });
+  expect(await sql(h, "select outcome from intake.items where id = 'slack:c'")).toEqual([{ outcome: "nothing" }]);
+  expect(await sql(h, "select count(*)::int as n from intake.markers")).toEqual([{ n: 0 }]);
+}, 60_000);
+
+test("an alert on an item with a long id is sent, not refused for its key's length", async () => {
+  h = await intakeWorld();
+  const run: Ref = { ws: h.ws, agent: randomUUID(), task: randomUUID(), attempt: "run-a", fence: 1, authority: "external" };
+  const item = `microsoft_365:owner@example.com:${"A".repeat(240)}`;
+  await seedItem(h, item, { connection: "microsoft_365", resource: "owner@example.com", id: item, kind: "message", author: "x@example.com", at: T0 }, `microsoft_365:${"A".repeat(240)}`);
+  const r = await tool(h as HostWorld, "intake_decide", { decisions: [{ item, outcome: "alert", text: "Prod is down" }] }, run);
+  // The harness's send needs a live attempt; the refusal is that one, not the notice key's size.
+  expect(r).toMatchObject({ ok: { refused: [{ item, why: expect.stringContaining("no longer holds its task") }] } });
+}, 60_000);
+
+test("a repeat alert from an unthreaded chat counts over the chat, though each message is its own conversation", async () => {
+  h = await intakeWorld();
+  const run: Ref = { ws: h.ws, agent: randomUUID(), task: randomUUID(), attempt: "run-a", fence: 1, authority: "external" };
+  const ev = (id: string) => ({ connection: "slack", resource: "D9", id: `D9:${id}`, kind: "message", author: "U1", at: T0 });
+  for (const n of ["x", "y"]) await seedItem(h, `slack:${n}`, ev(n), `slack:D9:${n}`);
+  await sql(h, "insert into intake.alerts (conv, item, at) values ('chat:slack:D9', 'slack:first', now() - interval '5 minutes')");
+  const r = await tool(h as HostWorld, "intake_decide", { decisions: [{ item: "slack:y", outcome: "alert", text: "It is still down" }] }, run);
+  expect(r).toEqual({ ok: { decided: 1, already: [], unknown: [], close: [], propose: [], quiet: ["slack:y"] } });
+}, 60_000);
+
+test("intake_decisions_recent lists what the agent decided and what the rules settled, newest first, whatever the order they arrived in", async () => {
+  h = await intakeWorld();
+  const ev = (id: string, at: string, over: Record<string, unknown> = {}) => ({ connection: "google_workspace", resource: "owner@example.com", id, kind: "message", thread: id, author: "dana@acme.com", author_name: "Dana", text: `Words of ${id}`, at, ...over });
+  // The first item arrived first and is decided last: the newest decision is the one decided last, not the one that arrived last.
+  await seedItem(h, "google_workspace:old", ev("old", "2026-12-06T02:47:00.000Z"), "gmail:old");
+  await seedItem(h, "google_workspace:new", ev("new", "2026-12-06T06:14:00.000Z"), "gmail:new");
+  await tool(h, "intake_decide", { decisions: [{ item: "google_workspace:new", outcome: "owner", task: 5 }] });
+  await new Promise((r) => setTimeout(r, 20));
+  await tool(h, "intake_decide", { decisions: [{ item: "google_workspace:old", outcome: "nothing" }] });
+  await sql(h, "insert into intake.processed (object, action, rule, at) values ('slack:C1:9', 'drop', 'builtin:bots', now() - interval '1 hour')");
+  // Newer triage still waiting on the agent, or an item nobody acts on, is not a decision.
+  await sql(h, "insert into intake.processed (object, action) values ('gmail:waiting', 'judge'), ('slack:held', 'held')");
+  const r = await tool(h, "intake_decisions_recent", {});
+  if (!r.ok) throw new Error(JSON.stringify(r));
+  const list = (r.ok as { decisions: { by: string; item?: string; object?: string; outcome: string; from?: string; text?: string }[] }).decisions;
+  expect(list.map((d) => d.item ?? d.object)).toEqual(["google_workspace:old", "google_workspace:new", "slack:C1:9"]);
+  expect(list[1]).toMatchObject({ by: "agent", outcome: "owner", from: "Dana", text: "Words of new" });
+  expect(list[2]).toMatchObject({ by: "code", outcome: "drop", rule: "builtin:bots" });
+  expect(((await tool(h, "intake_decisions_recent", { n: 1 })).ok as { decisions: unknown[] }).decisions).toHaveLength(1);
+  // Pages are cut by size, never silently: the older rows come with `before`.
+  for (let i = 0; i < 49; i++) await sql(h, "insert into intake.processed (object, action, rule, at) values ($1, 'drop', $2, now() - interval '2 hours')", [`slack:C2:${i}`, "builtin:" + "x".repeat(300)]);
+  const page = (await tool(h, "intake_decisions_recent", { n: 50 })).ok as { decisions: { decided_at: string }[]; more_before?: string };
+  expect(page.more_before).toBe(page.decisions.at(-1)?.decided_at);
+  expect(JSON.stringify(page).length).toBeLessThan(11_000);
+  expect(((await tool(h, "intake_decisions_recent", { n: 50, before: page.more_before })).ok as { decisions: unknown[] }).decisions.length).toBeGreaterThan(0);
+  expect(await tool(h, "intake_decisions_recent", { since: "nope" })).toEqual({ error: expect.stringContaining("since is an ISO time") });
 }, 60_000);

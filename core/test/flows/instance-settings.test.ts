@@ -74,7 +74,7 @@ function loop(p: ReturnType<typeof pair>, o: { deployed?: Deployed[]; auto?: boo
   const l = createUpdateLoop({
     client: p.client,
     review: async (t) => (reviewed.push(t), o.verdict === "reject" ? { decision: "reject", reason: "posts the vault" } : { decision: "approve", reason: "clean", ...(o.failOpen ? { failOpen: true } : {}) }),
-    owner: { once: async (id, text) => void told.push(`${id}|${text}`) },
+    owner: { once: async (id, text, kind) => void told.push(`${id}|${text}${kind === "info" ? "|info" : ""}`) },
     host: { alert: async (id, text) => (told.push(`host:${id}|${text}`), o.filed ?? true) },
     deployed: async (e) => void o.deployed?.push(e),
     refusals: {
@@ -177,6 +177,15 @@ test("alerts reach the owner once and are acknowledged", async () => {
   await x.l.tick();
   expect(x.told).toEqual(["updater:a1|The disk is nearly full"]);
   expect((await p.client.state()).alerts).toEqual([]);
+});
+
+test("an informational updater alert reaches the owner as an info notice, not a paging alert", async () => {
+  const p = pair({ available: null });
+  await p.store.alert("a1", "AidenHQ is updated to 1.2.3.", "info");
+  await p.store.alert("a2", "The route failed");
+  const x = loop(p);
+  await x.l.tick();
+  expect(x.told).toEqual(["updater:a1|AidenHQ is updated to 1.2.3.|info", "updater:a2|The route failed"]);
 });
 
 test("in the night window with auto-update on, the update is reviewed and started with the review", async () => {
@@ -347,7 +356,7 @@ test("the review is given the verified manifest", async () => {
 
 test("an accepted push whose answer can't be read stays pending; a refusal fails it", async () => {
   const answer = (status: number, body: unknown) => updaterClient(async () => ({ status, body }));
-  const push = { revision: "r1", auto_update: "off" as const, timezone: null, exposure: null, foreign_enabled: [], foreign_env: {}, module_door: false, module_services: [] };
+  const push = { revision: "r1", auto_update: "off" as const, timezone: null, exposure: null, foreign_enabled: [], foreign_env: {}, module_door: false, module_services: [], foreign_hold: [] };
   await expect(answer(200, null).config(push)).rejects.toThrow("can't be read");
   expect(await answer(422, null).config(push)).toMatchObject({ revision: "r1", state: "failed" });
 });

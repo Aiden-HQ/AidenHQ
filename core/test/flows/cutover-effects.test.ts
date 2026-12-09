@@ -1,7 +1,8 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { importObligations, pgDumpSchema, type StepCtx } from "../../src/cutover/index.ts";
+import { githubDoubtFacts, importObligations, openGate, pgDumpSchema, postReport, settleDoubts, type DoubtFacts, type PullFact, type PullState, type StepCtx } from "../../src/cutover/index.ts";
 import type { AgentId, TaskId } from "../../src/kinds/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
+import { block } from "../../src/work/index.ts";
 import type { Executor, ReviewHook, ToolPorts } from "../../src/writes/index.ts";
 import { world, type World } from "../fixture.ts";
 import { buildLegacyMini, type LegacyMini } from "../fixtures/legacy-mini/index.ts";
@@ -34,6 +35,9 @@ async function setup(o: { ports?: ToolPorts; review?: ReviewHook } = {}): Promis
   const ada = await w.agent("ada");
   await w.q("insert into core.tools (workspace_id, connection, tool, access, signs) values ($1, 'chat', 'send', 'write', 'text')", [w.ws]);
   await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'chat', 'send')", [w.ws, ada]);
+  // The core's own bot post: the tool a legacy `slack.post` record stands for.
+  await w.q("insert into core.tools (workspace_id, connection, tool, access, signs) values ($1, 'slack_bot', 'slack_post', 'write', 'text')", [w.ws]);
+  await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'slack_bot', 'slack_post')", [w.ws, ada]);
   const task = await w.task(ada, { title: "legacy task" });
   await w.q("insert into cutover.idmap (workspace_id, kind, legacy_id, new_id) values ($1, 'task', 'pc-task', $2), ($1, 'agent', 'pc-ada', $3)", [w.ws, task, ada]);
   const mini = buildLegacyMini({ stores: [KERNEL, BOARD, LANE, NOTIFY] });
@@ -59,11 +63,11 @@ async function setup(o: { ports?: ToolPorts; review?: ReviewHook } = {}): Promis
 }
 
 const ago = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
-type Rec = { id: string; state: string; kind?: string; args?: unknown; account?: string; requester?: object; decided_by?: string; created?: string; task?: string };
+type Rec = { id: string; state: string; kind?: string; args?: unknown; account?: string; requester?: object; decided_by?: string; created?: string; task?: string; outcome?: string };
 const rec = (s: Setup, r: Rec) =>
   s.mini.insert(KERNEL, "records", {
     id: r.id, kind: r.kind ?? "chat.send", module: "chat", args: JSON.stringify(r.args ?? { text: SIGNED }), targets: JSON.stringify(r.account ? { account: r.account } : {}), executor: "{}", policy: "p", digest: "d", tier: 1, panel: 0, card: "{}",
-    requester: JSON.stringify(r.requester ?? { kind: "run", agent: "pc-ada", key: "ada" }), task: r.task ?? "pc-task", state: r.state, decided_by: r.decided_by ?? null, via: r.state === "approved" ? "board" : null,
+    requester: JSON.stringify(r.requester ?? { kind: "run", agent: "pc-ada", key: "ada" }), task: r.task ?? "pc-task", state: r.state, outcome: r.outcome === undefined ? null : JSON.stringify({ ok: false, text: r.outcome }), decided_by: r.decided_by ?? null, via: r.state === "approved" ? "board" : null,
     created_at: r.created ?? ago(1), updated_at: r.created ?? ago(1),
   });
 const writeOf = async (s: Setup, id: string) => (await s.w.q("select * from core.writes where origin->>'legacy' = $1", [id]))[0];
@@ -184,6 +188,66 @@ describe("cutover effects", () => {
     expect((await writeOf(s, "c2")).state).toBe("awaiting_decision");
   });
 
+  test("a legacy write kind lands on the core tool it stands for, and an owner card stays asked", async () => {
+    const s = await setup();
+    rec(s, { id: "k1", kind: "slack.post", state: "owner", args: { channel: "C0123456", text: SIGNED, agent: "ada" } });
+    // The same call filed as an ordinary connection write names the legacy connection the core moved.
+    rec(s, { id: "k2", kind: "conn.tool", state: "approved", decided_by: "account:owner", args: { connection: "slack_live", tool: "slack_post", arguments: { text: SIGNED } } });
+    await importObligations(s.ctx);
+    expect([(await writeOf(s, "k1")).connection, (await writeOf(s, "k1")).tool, (await writeOf(s, "k1")).state]).toEqual(["slack_bot", "slack_post", "awaiting_decision"]);
+    expect([(await writeOf(s, "k2")).connection, (await writeOf(s, "k2")).tool, (await writeOf(s, "k2")).state]).toEqual(["slack_bot", "slack_post", "intent"]);
+    expect((await writeOf(s, "k2")).origin.request.carried).toBe(true);
+    // The planner's own `agent` field is not the tool's argument.
+    expect((await writeOf(s, "k1")).args).toEqual({ channel: "C0123456", text: SIGNED });
+  });
+
+  test("a fleet operation or Slack note still waiting is asked for again, not resumed", async () => {
+    const s = await setup();
+    rec(s, { id: "f1", kind: "kernel.fleet_op", state: "owner", args: { op: "restart_service", target: "x", reason: "r" } });
+    rec(s, { id: "f2", kind: "slack.memory", state: "review", args: { channel: "C0123456", note: "n", agent: "ada" } });
+    await importObligations(s.ctx);
+    expect(await writeOf(s, "f1")).toBeUndefined();
+    expect(await writeOf(s, "f2")).toBeUndefined();
+    const notices = await s.w.q("select body from events.log where source = 'import' and source_id in ('write:f1', 'write:f2')");
+    expect(JSON.stringify(notices)).toContain("again");
+  });
+
+  test("a send that may have gone out keeps its legacy arguments for the owner to read", async () => {
+    const s = await setup();
+    const args = { action: "send", chat_id: "-100123", text: SIGNED, agent: "ada", chat_title: "Ops" };
+    rec(s, { id: "d1", kind: "telegram.send", state: "claimed", args });
+    await importObligations(s.ctx);
+    const w = await writeOf(s, "d1");
+    expect([w.connection, w.tool, w.state, w.args]).toEqual(["telegram_account", "telegram_send", "unknown", args]);
+  });
+
+  test("a kind left behind is dropped with its reason told to the owner, and a finished one is still history", async () => {
+    const s = await setup();
+    rec(s, { id: "g1", kind: "github.push", state: "owner" });
+    rec(s, { id: "g2", kind: "github.push", state: "done" });
+    await importObligations(s.ctx);
+    expect(await writeOf(s, "g1")).toBeUndefined();
+    const notices = await s.w.q("select body from events.log where source = 'import' and source_id = 'write:g1'");
+    expect(JSON.stringify(notices)).toContain("bound to a legacy workspace");
+    expect((await writeOf(s, "g2")).state).toBe("delivered");
+  });
+
+  test("a send legacy settled as failed with an unknown outcome imports unknown, never failed or resent", async () => {
+    const s = await setup();
+    rec(s, { id: "u1", state: "failed", outcome: "outcome unknown: chat didn't answer in time (it may have run; it is not sent again)" });
+    rec(s, { id: "u2", state: "failed", outcome: "chat refused the message" });
+    await importObligations(s.ctx);
+    expect((await writeOf(s, "u1")).state).toBe("unknown");
+    expect((await writeOf(s, "u2")).state).toBe("failed");
+    // The uncertain one waits on the owner's word about delivery, like a claimed one (Home offers the resolution).
+    const [self] = await s.w.q("select status, waiting_on from core.tasks where id = $1", [(await writeOf(s, "u1")).wait_task]);
+    expect([self.status, self.waiting_on.kind]).toEqual(["waiting_owner", "delivery"]);
+    await s.reopen();
+    await s.w.core.pass();
+    expect(s.calls).toEqual([]);
+    expect((await writeOf(s, "u1")).state).toBe("unknown");
+  });
+
   test("an approval by the reviewer is reviewed again, and an uncertain delivery survives a vanished tool", async () => {
     const s = await setup();
     rec(s, { id: "rv2", state: "approved", decided_by: "reviewer:ai" });
@@ -283,5 +347,149 @@ describe("cutover effects", () => {
       ["waiting:5", "decision", "Ship it?"],
     ]);
     expect((await s.w.q("select legacy_state, disposition from cutover.obligations order by key")).map((r) => [r.legacy_state, r.disposition])).toEqual([["channel_outbox", "imported"], ["digest", "imported"], ["digest", "imported"], ["waiting", "imported"], ["waiting", "imported"], ["waiting", "imported"]]);
+  });
+  test("a wake or reminder more than a week past is history and listed; one within the week still runs", async () => {
+    const s = await setup();
+    const chat = await s.w.task(s.ada, { title: "chat" });
+    await channelChat(s.w.q, s.ada, chat);
+    const days = (n: number) => Date.now() - n * 86_400_000;
+    s.mini.insert(KERNEL, "wakes", { key: "old", task: "pc-task", agent: "pc-ada", cause: "check the deploy", at: days(21), state: "open", job: null, until: days(21) });
+    s.mini.insert(KERNEL, "wakes", { key: "recent", task: "pc-task", agent: "pc-ada", cause: "check again", at: days(2), state: "open", job: null, until: days(2) });
+    s.mini.insert(LANE, "lane_wakes", { agent: "ada", due_at: days(21), note: "day check old", task: null, created_at: 1, fired_at: null, done_at: null });
+    s.mini.insert(LANE, "lane_wakes", { agent: "ada", due_at: days(1), note: "day check recent", task: null, created_at: 1, fired_at: null, done_at: null });
+    // An answer still owed is never expired, however late.
+    s.mini.insert(LANE, "lane_owed", { agent: "ada", kind: "continue", ask: "finish the summary", due_at: days(21), created_at: 1, done_at: null, task: null } as never);
+    await importObligations(s.ctx);
+    await importObligations(s.ctx);
+    expect((await s.w.q("select title from core.tasks where title like 'finish the summary%'")).length).toBe(1);
+    expect((await s.w.q("select key from core.wakes where key like 'import:wake:%' order by key")).map((r) => r.key)).toEqual(["import:wake:recent"]);
+    expect((await s.w.q("select title from core.tasks where title like 'day check%'")).map((r) => r.title)).toEqual(["day check recent"]);
+    const report = await s.w.q("select kind, ref, why from cutover.report where kind in ('wake', 'reminder') order by kind");
+    expect(report.map((r) => r.kind)).toEqual(["reminder", "wake"]);
+    expect(report[1].why).toContain("check the deploy: it was due");
+    expect((await s.w.q("select disposition from cutover.obligations where key = 'import:wake:old' or key like 'import:lane-wake:%'")).map((r) => r.disposition).sort()).toEqual(["history", "history", "imported"]);
+  });
+
+  describe("an import's delivery doubts", () => {
+    // A pull request's history here is its head and the commits named "<head>~" before it (`contains`).
+    const facts = (pulls: Record<string, PullState | PullFact>): DoubtFacts => ({ pull: async (repo, q) => { const f = pulls["number" in q ? `${repo}#${q.number}` : `${repo}:${q.branch}`] ?? "none"; return typeof f === "string" ? { state: f } : f; }, contains: async (_repo, sha, head) => sha === head || head === `${sha}~` });
+    const settle = (s: Setup, f: DoubtFacts) => settleDoubts({ store: s.w.core.store, writes: s.w.core.writes, work: s.ctx.work!, facts: f });
+    const doubt = (s: Setup, id: string, kind: string, args: unknown) => rec(s, { id, state: "unknown", kind, args });
+    const stateOf = async (s: Setup, id: string) => (await writeOf(s, id)).state;
+    const holderOf = async (s: Setup, id: string) => (await s.w.q("select status from core.tasks where id = $1", [(await writeOf(s, id)).wait_task]))[0].status;
+
+    test("a pull request that exists, a merge that happened and a closed task settle by proof; the rest stays the owner's", async () => {
+      const s = await setup();
+      const only = (branch: string) => ({ only: [{ repo: "o/r", branch, sha: "a".repeat(40) }] });
+      doubt(s, "opened", "github.pr", only("made"));
+      doubt(s, "never", "github.pr", only("lost"));
+      doubt(s, "merged", "github.merge", { prs: [{ repo: "o/r", number: 7, head: "b".repeat(40) }] });
+      doubt(s, "open-pr", "github.merge", { prs: [{ repo: "o/r", number: 8, head: "b".repeat(40) }] });
+      doubt(s, "finished", "paperclip_tasks.task_finish", { comment: "done" });
+      doubt(s, "other", "paperclip_tasks.task_comment", { body: "x" });
+      // Merged, but at another head than the one the write was bound to: not this write's effect.
+      doubt(s, "moved", "github.merge", { prs: [{ repo: "o/r", number: 9, head: "b".repeat(40) }] });
+      doubt(s, "other-issue", "paperclip_tasks.task_finish", { issue: "WOR-99999", comment: "done" });
+      // A pull request already on the branch whose head lacks this publish's commit, and a task closed without this finish's summary: no proof.
+      doubt(s, "republished", "github.pr", only("old"));
+      doubt(s, "closed-other", "paperclip_tasks.task_finish", { comment: "a summary that was never posted" });
+      await importObligations(s.ctx);
+      expect(await s.w.q("select 1 from core.tasks where status = 'waiting_owner' and waiting_on->>'kind' = 'delivery'")).toHaveLength(10);
+      await s.w.q("update core.tasks set status = 'done' where id = $1", [s.task]);
+      await s.w.q("insert into core.comments (workspace_id, task_id, author, authority, body) values ($1, $2, '{\"kind\":\"system\"}', 'external', 'done')", [s.w.ws, s.task]);
+      expect(await settle(s, facts({ "o/r:made": { state: "merged", head: `${"a".repeat(40)}~` }, "o/r#7": { state: "merged", head: "b".repeat(40) }, "o/r#8": "open", "o/r#9": { state: "merged", head: "c".repeat(40) }, "o/r:old": { state: "open", head: "d".repeat(40) } }))).toEqual({ settled: 4, kept: 6 });
+      expect(await Promise.all(["opened", "never", "merged", "open-pr", "finished", "other", "other-issue", "moved", "republished", "closed-other"].map((id) => stateOf(s, id)))).toEqual(["delivered", "unknown", "delivered", "failed", "delivered", "unknown", "unknown", "unknown", "unknown", "unknown"]);
+      // The settled doubts' holders are closed, without waking anyone; the unproven ones still wait on the owner (no pull request
+      // proves nothing: the branch push comes first and may have landed).
+      expect(await Promise.all(["opened", "never", "other"].map((id) => holderOf(s, id)))).toEqual(["done", "waiting_owner", "waiting_owner"]);
+      // The system's proof is the write's outcome, never sent again.
+      expect((await writeOf(s, "opened")).outcome).toMatchObject({ resolvedBy: "proof" });
+      expect(s.calls).toEqual([]);
+      expect(await settle(s, facts({}))).toEqual({ settled: 1, kept: 5 });
+    });
+
+    test("a task the write set, commented on or delegated settles by what the imported tasks show", async () => {
+      const s = await setup();
+      const long = "key: WOR-7731 · missed-wake · a failed run left the task in progress with nobody woken";
+      // An imported task keeps its legacy number: `WOR-<n>` is task n, unless the import dropped company WOR.
+      const other = await s.w.task(s.ada, { title: "another legacy task" });
+      await s.w.q("insert into cutover.idmap (workspace_id, kind, legacy_id, new_id) values ($1, 'task', 'pc-other', $2)", [s.w.ws, other]);
+      const n = (await s.w.q("select number from core.tasks where id = $1", [other]))[0].number;
+      await s.w.q("insert into cutover.report (workspace_id, kind, ref, why, stage) values ($1, 'company', 'PER', 'dropped: archived company', 'final')", [s.w.ws]);
+      await s.w.q("update core.tasks set status = 'done' where id = $1", [other]);
+      await s.w.q("insert into core.comments (workspace_id, task_id, author, authority, body) values ($1, $2, '{\"kind\":\"system\"}', 'external', $3)", [s.w.ws, other, `${long}\n\nmore`]);
+      await s.w.task(s.ada, { title: "Fix the wake", parent: s.task });
+      doubt(s, "set", "paperclip_tasks.task_set_status", { issue: `WOR-${n}`, status: "done" });
+      doubt(s, "set-other", "paperclip_tasks.task_set_status", { issue: `WOR-${n}`, status: "in_progress" });
+      doubt(s, "said", "paperclip_tasks.task_comment", { body: long });
+      doubt(s, "said-there", "paperclip_tasks.task_comment", { issue: `WOR-${n}`, body: long });
+      doubt(s, "short", "paperclip_tasks.task_comment", { body: "ok" });
+      doubt(s, "handed", "paperclip_tasks.task_delegate", { agent: "ada", title: "Fix the wake", description: "d" });
+      doubt(s, "nowhere", "paperclip_tasks.task_delegate", { agent: "ada", title: "Never filed", description: "d" });
+      // The same title handed to another agent, and a comment that also reopens: no proof of this write's whole effect.
+      doubt(s, "handed-other", "paperclip_tasks.task_delegate", { agent: "bob", title: "Fix the wake", description: "d" });
+      doubt(s, "reopened", "paperclip_tasks.task_comment", { issue: `WOR-${n}`, body: long, reopen: true });
+      // A delegation that also made its parent wait: the child alone does not prove the wait.
+      doubt(s, "handed-wait", "paperclip_tasks.task_delegate", { agent: "ada", title: "Fix the wake", description: "d", wait: true });
+      doubt(s, "unknown-issue", "paperclip_tasks.task_set_status", { issue: "WOR-99999", status: "done" });
+      // A dropped company's identifier names no task here, whatever its number.
+      doubt(s, "dropped", "paperclip_tasks.task_set_status", { issue: `PER-${n}`, status: "done" });
+      await importObligations(s.ctx);
+      expect(await settle(s, facts({}))).toEqual({ settled: 4, kept: 8 });
+      expect(await Promise.all(["set", "set-other", "said", "said-there", "short", "handed", "nowhere", "unknown-issue", "dropped", "handed-other", "reopened", "handed-wait"].map((id) => stateOf(s, id)))).toEqual(["delivered", "unknown", "delivered", "delivered", "unknown", "delivered", "unknown", "unknown", "unknown", "unknown", "unknown", "unknown"]);
+    });
+
+    test("a vendor that cannot be read leaves the doubt for the next pass, and a pass without a code host asks nothing", async () => {
+      const s = await setup();
+      doubt(s, "p", "github.pr", { only: [{ repo: "o/r", branch: "b", sha: "a".repeat(40) }] });
+      await importObligations(s.ctx);
+      const down: DoubtFacts = { pull: async () => { throw new Error("GitHub said 502"); } };
+      expect(await settle(s, down)).toEqual({ settled: 0, kept: 1 });
+      expect(await settle(s, {})).toEqual({ settled: 0, kept: 1 });
+      expect(await stateOf(s, "p")).toBe("unknown");
+      expect(await settle(s, facts({ "o/r:b": { state: "open", head: "a".repeat(40) } }))).toEqual({ settled: 1, kept: 0 });
+    });
+  });
+
+  test("the move's gate stays open until the report is posted, then frees the tasks blocked on it", async () => {
+    const s = await setup();
+    expect(await openGate(s.ctx)).toMatchObject({ imported: 0 });
+    await openGate(s.ctx);
+    const gates = await s.w.q("select id, status, assignee_user_id from core.tasks where title like 'The move to the new core is finishing'");
+    expect(gates).toHaveLength(1);
+    expect(gates[0]).toMatchObject({ status: "open", assignee_user_id: s.w.ownerId });
+    // An agent finds it by its label (task_list's `label`), to block on it.
+    expect((await s.w.q("select labels from core.tasks where id = $1", [gates[0].id]))[0].labels).toEqual(["cutover"]);
+    const waiting = await s.w.task(s.ada, { title: "waits for the move" });
+    const blocked = await s.w.tx((x) => block({ ...s.ctx.work!, tx: x.tx, ws: x.ws }, waiting, [gates[0].id], { actor: { kind: "agent", agent: s.ada, attempt: "x" as never }, authority: "external" }));
+    expect(blocked).toEqual({ ok: true });
+    expect(await s.w.q("select 1 from core.task_blockers where task_id = $1", [waiting])).toHaveLength(1);
+    await postReport(s.w.db.owner, s.ctx.work);
+    expect((await s.w.q("select status from core.tasks where id = $1", [gates[0].id]))[0].status).toBe("done");
+    expect(await s.w.q("select 1 from core.task_blockers where task_id = $1", [waiting])).toHaveLength(0);
+    expect((await s.w.q("select body->>'kind' k from core.inputs where task_id = $1", [waiting])).map((r) => r.k)).toContain("unblocked");
+  });
+  describe("GitHub as the proof", () => {
+    const answers = (routes: Record<string, [number, unknown]>) =>
+      githubDoubtFacts({ credential: async () => "t", api: "https://gh.test", fetchImpl: (async (url: string) => {
+        const [status, body] = routes[new URL(url).pathname + new URL(url).search] ?? [500, {}];
+        return new Response(JSON.stringify(body), { status });
+      }) as unknown as typeof fetch });
+
+    test("reads a pull request's state, and finds a merged one by its branch after the branch is gone", async () => {
+      const f = answers({
+        "/repos/o/r": [200, {}],
+        "/repos/o/r/pulls/7": [200, { number: 7, state: "closed", merged_at: "2026-11-01T00:00:00Z" }],
+        "/repos/o/r/pulls/8": [404, {}],
+        "/repos/o/r/pulls?state=all&per_page=5&head=o%3Agone": [200, [{ number: 3, state: "closed", merged_at: "x", head: { ref: "gone" } }]],
+        "/repos/o/r/pulls?state=all&per_page=5&head=o%3Anever": [200, []],
+      });
+      expect(await Promise.all([f.pull?.("o/r", { number: 7 }), f.pull?.("o/r", { number: 8 }), f.pull?.("o/r", { branch: "gone" }), f.pull?.("o/r", { branch: "never" })])).toEqual([{ state: "merged" }, { state: "none" }, { state: "merged" }, { state: "none" }]);
+    });
+
+    test("a repository the credential cannot see is an error, never proof that a pull request is missing", async () => {
+      const f = answers({ "/repos/o/priv": [404, {}], "/repos/o/priv/pulls/1": [404, {}] });
+      await expect(f.pull?.("o/priv", { number: 1 })).rejects.toThrow("cannot be read");
+    });
   });
 });

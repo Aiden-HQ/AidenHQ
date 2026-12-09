@@ -6,6 +6,7 @@ import { comment, assign, type AttemptCtx } from "../../src/work/index.ts";
 import { canonicalJson } from "@aidenhq/core-sdk";
 import { createHash } from "node:crypto";
 import { type Decider, type Executor, type ReviewHook, type ToolPorts, type ToolResult } from "../../src/writes/index.ts";
+import { PolicyRefused } from "../../src/policy/index.ts";
 import { world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
 
@@ -20,14 +21,14 @@ function vendor(answer: (args: unknown) => Promise<Answer> = async () => ({ outc
   return { calls, executor };
 }
 
-async function setup(o: { access: "write" | "destructive"; signs?: string; review?: ReviewHook; execute?: Parameters<typeof vendor>[0]; tools?: ToolPorts; detach?: boolean }) {
+async function setup(o: { access: "write" | "destructive"; signs?: string; review?: ReviewHook; execute?: Parameters<typeof vendor>[0]; tools?: ToolPorts; detach?: boolean; readback?: boolean }) {
   const v = vendor(o.execute);
   let reviews = 0;
   const seen: Parameters<ReviewHook>[0][] = [];
   const review: ReviewHook = async (r) => (reviews++, seen.push(r), o.review ? o.review(r) : { decision: "approve", reason: "fine" });
   w = await world({ executor: v.executor, review, systemTools: [{ tool: "summon.react" }], ...(o.tools ? { tools: o.tools } : {}) });
   const agent = await w.agent("mailer");
-  await w.q("insert into core.tools (workspace_id, connection, tool, access, signs) values ($1, 'chat', 'send', $2, $3)", [w.ws, o.access, o.signs ?? null]);
+  await w.q("insert into core.tools (workspace_id, connection, tool, access, signs, sends) values ($1, 'chat', 'send', $2, $3, $4)", [w.ws, o.access, o.signs ?? null, o.readback ? JSON.stringify({ none: "reads back from its target", readback: true }) : null]);
   await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'chat', 'send')", [w.ws, agent]);
   const results: ToolResult[] = [];
   w.bodies.set(agent, async (a: AttemptCtx) => {
@@ -163,6 +164,17 @@ test("an executor's unknown is recorded, never retried", async () => {
   expect(v.calls).toHaveLength(1);
   expect(await w.marks("after-send")).toBe(0);
   expect(await w.events("write.unknown")).toHaveLength(1);
+});
+
+test("an unknown delivery of a tool the agent can read back returns to the agent, never to the owner", async () => {
+  const { v, task, results } = await setup({ access: "write", readback: true, execute: async () => ({ outcome: "unknown", why: "timed out after sending" }) });
+  await until("the dependent step", async () => (await w.marks("after-send")) === 1);
+  expect(results).toEqual([{ kind: "unknown" }]);
+  expect(v.calls).toHaveLength(1);
+  const [row] = await writes(task);
+  expect(row.state).toBe("unknown");
+  expect(row.wait_task).toBeNull();
+  expect(await w.q("select 1 from core.tasks where workspace_id = $1 and status = 'waiting_owner'", [w.ws])).toHaveLength(0);
 });
 
 test("the digest covers the rendered request", async () => {
@@ -415,6 +427,47 @@ test("a decision its run's reassignment cancels moves the write with its decisio
   await w.tx((x) => assign(x, task, { to: { agent: other }, by: w.owner, authority: "owner" }));
   expect(await followed(dec.id)).toBe("cancelled");
   expect(v.calls).toHaveLength(0);
+});
+
+test("a review the task's spend cap refuses leaves the write refused, never in intent", async () => {
+  const { v, task } = await setup({ access: "destructive", review: async () => Promise.reject(new PolicyRefused("task_limit", "Task spend cap reached: $20.00 of $20.00")) });
+  await done(task);
+  const [row] = await writes(task);
+  expect(row.state).toBe("refused");
+  expect(row.outcome).toBe("Task spend cap reached: $20.00 of $20.00");
+  expect(await w.q("select 1 from events.log where kind = 'write.refused' and source_id like $1", [`write.refused:${row.id}%`])).toHaveLength(1);
+  expect(v.calls).toHaveLength(0);
+});
+
+test("a write left in intent after its run ended is refused once it has sat an hour with no decision and no live run", async () => {
+  const { task, agent } = await quiet({ access: "destructive", title: "abandoned" });
+  const ended = await done(task);
+  const put = async (key: string, o: { age?: string; held?: boolean } = {}) => {
+    const [row] = await w.q(
+      `insert into core.writes (workspace_id, attempt_id, task_id, agent_id, wait_task, connection, tool, args, digest, effect_key, authority, updated_at)
+       values ($1, $2, $3, $4, $5, 'chat', 'send', '{}', $6, $6, 'owner', now() - $7::interval) returning id`,
+      [w.ws, ended.id, task, agent, o.held ? task : null, key, o.age ?? "2 hours"],
+    );
+    return String(row.id);
+  };
+  // The hour runs from the end of the run: a just-ended run keeps its writes.
+  const early = await put("early");
+  await w.core.writes.reconcileSends();
+  expect(String((await w.q("select state from core.writes where id = $1", [early]))[0]?.state)).toBe("intent");
+  await w.q("update core.attempts set ended_at = now() - interval '2 hours' where id = $1", [ended.id]);
+  const [old, fresh, held, decided] = [await put("old"), await put("fresh", { age: "10 minutes" }), await put("held", { held: true }), await put("decided")];
+  await w.q("insert into core.decisions (workspace_id, id, task_id, write_id, origin_key, digest, reason, expires_at) values ($1, $2, $3, $4, 'k', 'decided', 'r', now() + interval '1 day')", [w.ws, crypto.randomUUID(), task, decided]);
+  await w.core.writes.reconcileSends();
+  const state = async (id: string) => String((await w.q("select state from core.writes where id = $1", [id]))[0]?.state);
+  expect(await state(early)).toBe("refused");
+  expect([await state(old), await state(fresh), await state(held), await state(decided)]).toEqual(["refused", "intent", "intent", "intent"]);
+  expect(String((await w.q("select outcome from core.writes where id = $1", [old]))[0]?.outcome)).toContain("abandoned");
+  // A run of its item still live keeps it.
+  const live = await put("live");
+  const [item] = await w.q("select work_item from core.attempts where id = $1", [ended.id]);
+  await w.q("update core.pending set live_run = $3, item = $4 where agent_id = $1 and task_id = $2", [agent, task, ended.id, item.work_item]);
+  await w.core.writes.reconcileSends();
+  expect(await state(live)).toBe("intent");
 });
 
 // A running attempt that owns the task's pending row, for driving a tool step by hand.
