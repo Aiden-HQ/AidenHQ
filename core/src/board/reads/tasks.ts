@@ -267,14 +267,15 @@ export async function lineageOf(tx: Tx, i: BoardIn, root: string, c: Ctx): Promi
     await tx.query(
       `with recursive fam as (
          select id, 0 as depth from core.tasks where workspace_id = $1 and id = $2
-         union all select k.id, f.depth + 1 from core.tasks k join fam f on k.workspace_id = $1 and k.parent_id = f.id where f.depth < ${FAMILY_DEPTH}
+         union all select k.id, f.depth + 1 from core.tasks k join fam f on k.workspace_id = $1 and k.parent_id = f.id where f.depth <= ${FAMILY_DEPTH}
        ) select id, depth from fam limit ${FAMILY_MAX + 1}`,
       [i.ws, root],
     )
   ).rows.map((r) => z.object({ id: z.string(), depth: Num }).parse(r));
   if (fam.length < 2) return undefined;
-  const partial = fam.length > FAMILY_MAX || fam.some((f) => f.depth === FAMILY_DEPTH);
-  if (fam.length > FAMILY_MAX) fam.length = FAMILY_MAX;
+  // One level past the cap is read only to know whether the cap left tasks out.
+  const partial = fam.length > FAMILY_MAX || fam.some((f) => f.depth > FAMILY_DEPTH);
+  fam.splice(0, fam.length, ...fam.filter((f) => f.depth <= FAMILY_DEPTH).slice(0, FAMILY_MAX));
   const ids = fam.map((f) => f.id);
   const depth = new Map(fam.map((f) => [f.id, f.depth]));
   const tasks = (await tx.query(`${CARD} where t.workspace_id = $1 and t.id = any($3::uuid[]) order by t.number`, [i.ws, i.user, ids])).rows.map((r) => Row.parse(r));

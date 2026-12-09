@@ -4,6 +4,7 @@ import { useRef, useState } from "react";
 import { Popover } from "./components";
 import { BUCKETS, BUCKET_NAMES, tasksApi, type Board, type IssueView } from "./kernel-tasks";
 import type { TasksState, Toast } from "./tasks-state";
+import { parkOf } from "./own-tasks";
 import { Button, buttonClass } from "./ui";
 import { Icon } from "./ui/icons";
 import { dayDate, todayIn } from "./util";
@@ -39,7 +40,8 @@ export function BringBack({ issue, board, busy, toast, onDone }: { issue: IssueV
   const save = async (planOn: string | null, said: string) => {
     setWorking(true);
     try {
-      await tasksApi.plan(issue.id, { planOn });
+      // A day ahead parks the task in the column that day falls in (as Later does), so it leaves New and Today until then.
+      await tasksApi.plan(issue.id, planOn ? { planOn, bucket: parkOf(today, planOn) } : { planOn: null });
       toast(said);
       setDate("");
       onDone();
