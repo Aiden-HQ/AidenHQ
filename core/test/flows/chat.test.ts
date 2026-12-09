@@ -104,11 +104,13 @@ test("a slow run woken only by the fleet posts no acknowledgement: it owes the o
   await l.tx((x) => comment(x, chat, { body: "GitHub: the pull request merged.", by: { kind: "system" } }));
   await until("the woken run", async () => (await l.q("select 1 from core.attempts where task_id = $1", [chat])).length >= 2 || undefined);
   // Each box of the run it wakes outlives the acknowledgement's delay.
-  for (let n = 0; n < 3 && (await l.q("select 1 from core.attempts where task_id = $1 and state = 'running'", [chat])).length; n++) {
+  const running = async () => (await l.q("select 1 from core.attempts where task_id = $1 and state = 'running'", [chat])).length > 0;
+  for (let n = 0; n < 3 && (await running()); n++) {
     const b = await box(l, chat);
     await Bun.sleep(600);
     await ends(l, b, { exit: "done", final: "Noted.", harnessSession: "t" });
-    await Bun.sleep(300);
+    const latest = async () => String((await l.q("select id from core.sandboxes where task_id = $1 order by created_at desc limit 1", [chat]))[0]?.id);
+    await until("the run ends or takes another turn", async () => !(await running()) || (await latest()) !== b.id || undefined);
   }
   await l.settled(chat, 2);
   expect((await l.comments(chat)).filter((c) => c.body === ACK)).toHaveLength(1);

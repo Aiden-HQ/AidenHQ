@@ -246,9 +246,9 @@ async function withAgentIds(tx: Tx, ws: WorkspaceId, args: z.infer<typeof Change
       continue;
     }
     const named = c.subject.agent;
-    const id = AgentId.safeParse(named).success ? named : z.string().optional().parse((await tx.query("select id::text from core.agents where workspace_id = $1 and key = $2", [ws, named])).rows[0]?.id);
-    if (id === undefined) return refuse("unknown_agent", `no agent ${named.slice(0, 100)}: name an agent by the key team or fleet_catalog lists`);
-    changes.push({ ...c, subject: Subject.parse({ ...c.subject, agent: id }) });
+    const ids = z.array(z.object({ id: z.string() })).parse((await tx.query("select id::text from core.agents where workspace_id = $1 and (key = $2 or id::text = lower($2))", [ws, named])).rows);
+    if (ids.length !== 1) return refuse("unknown_agent", `${ids.length ? "more than one agent answers to" : "no agent"} ${named.slice(0, 100)}: name an agent by the key team or fleet_catalog lists`);
+    changes.push({ ...c, subject: Subject.parse({ ...c.subject, agent: ids[0]?.id }) });
   }
   return { changes, ...(args.quote !== undefined ? { quote: args.quote } : {}) };
 }
