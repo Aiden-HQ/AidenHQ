@@ -193,7 +193,7 @@ describe("Hire: teammates", () => {
     const el = await mount(createElement(Hire, { install: "sales", onSignIn: () => {} }));
     const dialog = document.querySelector("dialog[open]");
     expect(dialog?.textContent).toContain("Cleo · Closes deals");
-    expect(dialog?.textContent).toContain("Also turns on crm");
+    expect(dialog?.textContent).toContain("Needs crm turned on too");
     expect([...dialog!.querySelectorAll("button")].map((b) => b.textContent)).toContain("Add Cleo");
     expect(el.textContent).toContain("Advanced");
   });

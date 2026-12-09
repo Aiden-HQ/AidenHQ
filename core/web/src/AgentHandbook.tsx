@@ -76,12 +76,14 @@ function History({ page, live }: { page: AgentPage; live: ReturnType<typeof useL
   };
   useEffect(() => {
     void Promise.all([settingsApi.revisions(`agent:${agentId.toLowerCase()}:rules`), settingsApi.revisions(`agent:${agentId.toLowerCase()}:handbook`)]).then(
-      ([a, b]) => setRows([...a.revisions, ...b.revisions].sort((x, y) => y.seq - x.seq).slice(0, 20)),
+      ([a, b]) => setRows([...new Map([...a.revisions, ...b.revisions].map((r) => [r.id, r])).values()].sort((x, y) => y.seq - x.seq).slice(0, 20)),
       () => setRows([]),
     );
   }, [agentId, live.receipt]);
+  // Only this agent's two text fields: a batch may also have changed its name or another agent.
+  const mine = new Set([`agent:${agentId.toLowerCase()}:rules`, `agent:${agentId.toLowerCase()}:handbook`]);
   const current = new Map<string, number>();
-  for (const r of rows ?? []) for (const c of r.changes) if (!current.has(c.subject)) current.set(c.subject, r.seq);
+  for (const r of rows ?? []) for (const c of r.changes) if (mine.has(c.subject) && !current.has(c.subject)) current.set(c.subject, r.seq);
   return (
     <Section title="History">
       <Disclosure summary={rows ? `${rows.length} change${rows.length === 1 ? "" : "s"}` : "Loading…"}>
@@ -89,9 +91,9 @@ function History({ page, live }: { page: AgentPage; live: ReturnType<typeof useL
           <ul className="mod-changes">
             {rows.map((r) => (
               <li key={r.id}>
-                <span className="mod-change-what">{r.changes.map((c) => (c.subject.endsWith(":rules") ? "Rules" : "Handbook")).join(", ")} {r.undoes ? "restored" : "changed"}</span>
+                <span className="mod-change-what">{r.changes.filter((c) => mine.has(c.subject)).map((c) => (c.subject.endsWith(":rules") ? "Rules" : "Handbook")).join(", ")} {r.undoes ? "restored" : "changed"}</span>
                 <span className="mod-change-who">{r.by.name}, {ago(r.at)}</span>
-                {r.changes.map((c) => (current.get(c.subject) === r.seq ? null : <Button key={c.subject} size="sm" variant="quiet" disabled={live.busy} title="Put this version back as a new change" onClick={() => void restore(c.subject.endsWith(":rules") ? "rules" : "handbook", c.after)}>Restore this version</Button>))}
+                {r.changes.filter((c) => mine.has(c.subject)).map((c) => (current.get(c.subject) === r.seq ? null : <Button key={c.subject} size="sm" variant="quiet" disabled={live.busy} title="Put this version back as a new change" onClick={() => void restore(c.subject.endsWith(":rules") ? "rules" : "handbook", c.after)}>Restore this version</Button>))}
               </li>
             ))}
           </ul>

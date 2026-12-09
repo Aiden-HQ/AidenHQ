@@ -30,7 +30,6 @@ function ConnectionGrant({ page, c, live }: { page: AgentPage; c: Grants; live: 
     await live.save([{ subject, value: [...picked].sort(), base: c.rev }]);
   };
   const defaults = c.defaults;
-  const atDefault = defaults !== null && defaults.length === held.length && defaults.every((n) => held.includes(n));
   // Reset puts back what its module granted: a `null` value resets the subject to its default.
   const reset = async () => {
     const subject: SettingSubject = { kind: "grant", agent: page.profile.id, connection: c.id };
@@ -51,7 +50,7 @@ function ConnectionGrant({ page, c, live }: { page: AgentPage; c: Grants; live: 
         </ul>
         <div className="agp-grant-actions">
           <a href="#/connections">Connection settings</a>
-          {defaults !== null && <Button variant="quiet" disabled={live.busy || atDefault} title={atDefault ? "Already what its module grants" : "Put back what its module grants"} onClick={() => void reset()}>Reset to default</Button>}
+          {defaults !== null && <Button variant="quiet" disabled={live.busy} title="Put back what its module grants" onClick={() => void reset()}>Reset to default</Button>}
           <Button variant="quiet" disabled={!dirty} onClick={() => setPicked(new Set(held))}>Discard</Button>
           <Button variant="primary" disabled={live.busy || !dirty} onClick={() => void save()}>Save</Button>
         </div>

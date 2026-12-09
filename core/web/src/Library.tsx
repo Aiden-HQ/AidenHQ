@@ -74,9 +74,9 @@ export function LibraryView({ onSignIn, entry }: { onSignIn: () => void; entry?:
         const waiting = (l: Listing) => (tiles ? l.consent.needs.filter((n) => !connected.has(n)) : []);
         const ready = shown.filter((l) => !waiting(l).length);
         const blocked = shown.filter((l) => waiting(l).length);
-        const missing = entry && !target && gone !== entry && q.data ? entry : null;
+        const missing = entry && !listings.some((l) => isEntry(l, entry)) && gone !== entry ? entry : null;
         const card = (l: Listing) => (
-          <Tile key={`${l.marketplace}/${l.name}`} onOpen={() => setOpen(`${l.name}@${l.marketplace}`)} name={l.title} title={l.title} foot={`${market(l.marketplace)} marketplace`} facts={l.consent.needs.length ? <div className="lib-needs">{l.consent.needs.map((n) => <Tag key={n} tone={tiles && !connected.has(n) ? "needs" : "ok"}>{n}{tiles && !connected.has(n) ? ": not connected" : ""}</Tag>)}</div> : undefined} action={<Button size="sm" onClick={() => setOpen(`${l.name}@${l.marketplace}`)}>{waiting(l).length ? `Connect ${waiting(l)[0]} first` : "Install"}</Button>}>
+          <Tile key={`${l.marketplace}/${l.name}`} onOpen={() => setOpen(`${l.name}@${l.marketplace}`)} name={l.title} title={l.title} foot={`${market(l.marketplace)} marketplace`} facts={l.consent.needs.length ? <div className="lib-needs">{l.consent.needs.map((n) => <Tag key={n} tone={tiles && !connected.has(n) ? "needs" : "ok"}>{n}{tiles && !connected.has(n) ? ": not connected" : ""}</Tag>)}</div> : undefined} action={<Button size="sm" onClick={() => setOpen(`${l.name}@${l.marketplace}`)}>Install</Button>}>
             {l.description}
           </Tile>
         );
@@ -94,7 +94,7 @@ export function LibraryView({ onSignIn, entry }: { onSignIn: () => void; entry?:
             {shown.length ? (
               <>
                 {ready.length > 0 && <Section title={blocked.length ? "Ready to use" : "Available to add"} count={ready.length}><TileGrid>{ready.map(card)}</TileGrid></Section>}
-                {blocked.length > 0 && <Section title="Connect first" count={blocked.length}><TileGrid>{blocked.map(card)}</TileGrid></Section>}
+                {blocked.length > 0 && <Section title="Needs a connection" count={blocked.length}><TileGrid>{blocked.map(card)}</TileGrid></Section>}
               </>
             ) : (
               <EmptyState action={needle || kind !== "all" ? <Button onClick={() => (setSearch(""), setKind("all"))}>Clear filters</Button> : <a className="btn" href="#/agents/modules">Back to Modules</a>}>{needle ? <><strong>Nothing matches "{search.trim()}".</strong></> : <><strong>Everything listed is installed.</strong> New listings show here when a marketplace adds one.</>}</EmptyState>
@@ -134,7 +134,7 @@ export function LibraryView({ onSignIn, entry }: { onSignIn: () => void; entry?:
                 <div className="lib-facts">
                     {target.consent.needs.length > 0 && (
                       <p className="mod-none">
-                        Needs {target.consent.needs.join(", ")} connected{waiting(target).length ? <>; {waiting(target).join(", ")} {waiting(target).length > 1 ? "are" : "is"} not yet. <a href="#/connections">Connect {waiting(target).length > 1 ? "them" : "it"} first</a> or after installing.</> : "."}
+                        Needs {target.consent.needs.join(", ")} connected{waiting(target).length ? <>; {waiting(target).join(", ")} {waiting(target).length > 1 ? "are" : "is"} not connected yet. Install it first, then connect {waiting(target).length > 1 ? "them" : "it"} on <a href="#/connections">Connections</a>.</> : "."}
                       </p>
                     )}
                     {target.consent.settings.length > 0 && <p className="mod-none">You set {target.consent.settings.map((x) => x.title).join(", ")} after installing.</p>}

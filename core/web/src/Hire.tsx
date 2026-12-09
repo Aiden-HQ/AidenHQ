@@ -39,11 +39,17 @@ export function Hire({ setup, install, onSignIn }: { setup?: string; install?: s
   // The pane open on one teammate (by ref) or one module (by name); `named` is the hire whose name step is up.
   const [pane, setPane] = useState<{ mate: string } | { module: string } | null>(null);
   const [named, setNamed] = useState<string | null>(null);
+  const [awaiting, setAwaiting] = useState<string | null>(null);
   const [mates, setMates] = useState<TeammateRow[] | null>(null);
   const loadMates = useCallback(() => agentsApi.teammates().then((t) => setMates(t.rows), (e) => (e instanceof SignInRequired ? onSignIn() : setMates([]))), [onSignIn]);
   useEffect(() => void loadMates(), [loadMates]);
   useEvents(["settings", "fleet"], () => (void q.reload(), void loadMates(), void roster.reload()));
   const sw = useModuleSwitch(() => Promise.all([q.reload(), loadMates()]), onSignIn);
+  // The hire's name step: once the teammate just added shows on the team and the roster, the owner may name it before the first chat.
+  useEffect(() => {
+    const row = awaiting ? mates?.find((r) => r.ref === awaiting && r.onTeam) : undefined;
+    if (row && roster.data?.roster.some((a) => a.key === row.key)) (setNamed(row.key), setAwaiting(null));
+  }, [awaiting, mates, roster.data]);
   // `?install=<module>` opens that module's pane once the lists are in (a marketplace entry goes to its Library dialog).
   const opened = useRef("");
   useEffect(() => {
@@ -78,10 +84,9 @@ export function Hire({ setup, install, onSignIn }: { setup?: string; install?: s
   const add = async (m: ModuleRow) => {
     if (await sw.live.save([{ subject: { kind: "module", module: m.name }, value: { on: true, ...(m.source ? { source: m.source } : {}) }, base: m.rev }])) {
       setAdded(m.title);
-      // The hire's name step: once its agent is on the roster, the owner may name it before the first conversation.
-      const fresh = await agentsApi.teammates().then((t) => t.rows.find((r) => r.module === m.name && r.onTeam), () => undefined);
-      void roster.reload();
-      if (fresh && pane && "mate" in pane && fresh.ref === pane.mate) setNamed(fresh.key);
+      // The hire's name step waits for its agent to be on the roster, then asks (see the effect below).
+      const first = (mates ?? []).find((r) => r.module === m.name && !r.onTeam);
+      if (first) setAwaiting(first.ref);
     }
   };
   const building = openBuilds((roster.data?.roster ?? []).map((a) => ({ name: a.key })), hires.data?.builds ?? []).sort((x, y) => Number(!!needsYou(y)) - Number(!!needsYou(x)) || y.updated_at - x.updated_at);
@@ -304,7 +309,7 @@ function HirePane({ pane, mates, mods, tiles, owner, onClose, onAdd }: { pane: {
         </div>
       )}
       {!row && mod && <p>{mod.description}</p>}
-      {mod && mod.requires.length > 0 && <p className="hire-pane-note">Also turns on {mod.requires.join(", ")}.</p>}
+      {mod && mod.requires.length > 0 && <p className="hire-pane-note">Needs {mod.requires.join(", ")} turned on too.</p>}
       {row && row.staff.length > 0 && <p className="hire-pane-note">Behind the scenes: {row.staff.join(", ")}.</p>}
       {needs.length > 0 && (
         <section className="hire-pane-needs" aria-label="What it needs">

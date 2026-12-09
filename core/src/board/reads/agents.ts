@@ -40,6 +40,7 @@ const Roster = z.object({
   last_state: z.string().nullable(),
   last_why: z.string().nullable(),
   module: z.string().nullable(),
+  module_tier: z.string().nullable(),
   title: z.string().nullable(),
   description: z.string().nullable(),
   /** The tasks its running attempts are on (oldest first, three at most) and the one of its latest attempt. */
@@ -49,8 +50,9 @@ const Roster = z.object({
 });
 
 const ROSTER = `select g.id, g.key, g.name, g.model, g.reports_to, g.enabled, g.max_parallel, g.chat_task, g.module, g.title, g.description,
+    (select m.tier from core.modules m where m.workspace_id = g.workspace_id and m.name = g.module) as module_tier,
     (select coalesce(json_agg(json_build_object('id', t.id, 'number', t.number, 'title', t.title) order by r.started_at), '[]'::json)
-       from (select a.task_id, a.started_at from core.attempts a where a.workspace_id = g.workspace_id and a.agent_id = g.id and a.state = 'running' order by a.started_at limit 3) r
+       from (select a.task_id, a.started_at from core.attempts a where a.workspace_id = g.workspace_id and a.agent_id = g.id and a.state = 'running' and a.waiting is null order by a.started_at limit 3) r
        join core.tasks t on t.workspace_id = g.workspace_id and t.id = r.task_id) as now_tasks,
     (select json_build_object('id', t.id, 'number', t.number, 'title', t.title)
        from core.attempts a join core.tasks t on t.workspace_id = a.workspace_id and t.id = a.task_id
@@ -100,7 +102,7 @@ export async function roster(tx: Tx, ws: WorkspaceId, only?: string, reg?: Regis
       lastRunStatus: r.last_state,
       hasChat: r.chat_task !== null,
       module: r.module,
-      own: !r.module || (reg?.modules.get(r.module)?.tier ?? "local") !== "official",
+      own: r.module_tier !== "official",
       title: r.title ?? "",
       description: r.description ?? "",
       now: r.now_tasks.map(taskRef),
