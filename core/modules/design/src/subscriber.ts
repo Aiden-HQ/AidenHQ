@@ -31,7 +31,7 @@ async function passEffects(q: Query, position: string, a: App, o: PassOpts): Pro
   // The app's current ceiling bounds what a queued request asked for.
   const mode = o.mode !== undefined && MODES.indexOf(o.mode) < MODES.indexOf(ceiling(a)) ? o.mode : ceiling(a);
   const trigger = o.trigger;
-  const model = o.model ?? a.models.design ?? "role:advisor";
+  const model = o.model ?? a.models.design ?? "role:vision";
   const target = a.url;
   const r = await claimPass(q, { app: a.name, target, model, depth, mode, trigger, capUsd: a.day_cap_usd });
   if ("running" in r || "capped" in r) return [];

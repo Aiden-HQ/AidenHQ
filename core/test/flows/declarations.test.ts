@@ -552,6 +552,27 @@ test("a module agent's internal flag is written from its declaration and cleared
   }
 }, 60_000);
 
+test("a provider turned on while the host runs resolves a declared routine's optional need", async () => {
+  const x = await world({ local: root({ kit, peer: join(decl, "peer") }) });
+  try {
+    const peerModule = mod(x, "peer");
+    const kitModule = mod(x, "kit");
+    const routine = kitModule.manifest.routines?.["kit-daily"] ?? fail("no routine");
+    // Peer is running without its connection, so the kit's optional need resolves to nothing.
+    expect(await x.host.publish({ ...peerModule, manifest: { ...peerModule.manifest, connections: {} } })).toEqual({ ok: true });
+    expect(await x.host.publish({ ...kitModule, manifest: { ...kitModule.manifest, routines: { "kit-daily": { ...routine, needs: ["peer?"] } } } })).toEqual({ ok: true });
+    expect((await x.q("select needs from core.schedules where key = 'kit.kit-daily'"))[0]?.needs).toEqual([]);
+    // Peer publishes its connection while the host runs: the kit's routine now waits on it.
+    expect(await x.host.publish(peerModule)).toEqual({ ok: true });
+    expect((await x.q("select needs from core.schedules where key = 'kit.kit-daily'"))[0]?.needs).toEqual(["peer"]);
+    // Peer drops it again: the need goes with it.
+    expect(await x.host.publish({ ...peerModule, manifest: { ...peerModule.manifest, connections: {} } })).toEqual({ ok: true });
+    expect((await x.q("select needs from core.schedules where key = 'kit.kit-daily'"))[0]?.needs).toEqual([]);
+  } finally {
+    await x.close();
+  }
+}, 60_000);
+
 test("a saved grant list keeps its owner's decisions and still gets a tool the manifest adds later", async () => {
   h = await world({ local: root({ kit }) });
   const x = h;

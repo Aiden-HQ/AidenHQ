@@ -282,8 +282,9 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
        order by s.source, s.account, s.scope`,
       [ws, before(SOURCE_STALL_MS)],
     ),
-    // Passes read from the ingest log: a gap marker is not a pass, a retirement is a cutoff for its scope's history (a re-added scope starts fresh),
-    // and a scope whose newest pass is retired is in no list. Listed while the shortfall is recent.
+    // Passes read from the ingest log: a gap marker and a pass still running are not passes, a retirement is a cutoff for its
+    // scope's history (a re-added scope starts fresh), and a scope whose newest pass is retired is in no list. Listed while the
+    // shortfall is recent.
     incomplete_sources: await list(
       tx,
       Incomplete,
@@ -298,7 +299,7 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
                    where i.workspace_id = $1 and i.status is null and i.error is null and i.finished is true and i.finished_at > coalesce(s.at, '-infinity')),
        last as (select source, scope, total, fetched from counted where n = 1),
        recent as (select source, scope, count(*) = 2 and bool_and(total is not null and fetched is not null and fetched < total) as shortfall, max(finished_at) as last_short_at from counted where n <= 2 group by source, scope),
-       newest as (select distinct on (source, scope) source, scope, status from src_meta.ingest_run where workspace_id = $1 and status is distinct from 'gap' order by source, scope, finished_at desc)
+       newest as (select distinct on (source, scope) source, scope, status from src_meta.ingest_run where workspace_id = $1 and status is distinct from 'gap' and status is distinct from 'running' order by source, scope, finished_at desc)
        select l.source, l.scope, coalesce(r.shortfall, false) as short, n.total, n.fetched, d.last_finished_at, l.latest_at, l.latest_finished, l.detail, l.latest_error
        from latest l join newest w on w.source = l.source and w.scope = l.scope and w.status is distinct from 'retired'
        left join last n on n.source = l.source and n.scope = l.scope left join done d on d.source = l.source and d.scope = l.scope left join recent r on r.source = l.source and r.scope = l.scope

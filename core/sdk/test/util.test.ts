@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { deliverOnce, isMap, readTool, REPO_NAME, type HostApi } from "../src/index.ts";
+import { deliverEach, deliverOnce, isMap, readTool, REPO_NAME, retryAtOf, type HostApi } from "../src/index.ts";
 
 test("REPO_NAME is owner/name", () => {
   expect(["acme/api", "a-b.c/d_e.f"].every((r) => REPO_NAME.test(r))).toBe(true);
@@ -27,6 +27,34 @@ test("deliverOnce runs the work once per position and replays what it stored", a
   expect(await deliverOnce(query, "7", stored, work)).toEqual([{ n: 1 }]);
   expect(await deliverOnce(query, "8", stored, work)).toEqual([{ n: 2 }]);
   expect(runs).toBe(2);
+});
+
+test("deliverEach hands a batch past its budget back, and the retry replays what it handled and goes on", async () => {
+  const table = new Map<string, unknown>();
+  const query: HostApi["db"]["query"] = async (sql, params = []) => {
+    const position = String(params[0]);
+    if (sql.startsWith("select")) {
+      const effects = table.get(position);
+      return effects === undefined ? { rows: [], rowCount: 0 } : { rows: [{ effects }], rowCount: 1 };
+    }
+    table.set(position, JSON.parse(String(params[1])));
+    return { rows: [], rowCount: 1 };
+  };
+  const ctx = { db: { tx: async <T>(fn: (q: { query: HostApi["db"]["query"] }) => Promise<T>) => fn({ query }) } };
+  const handled: string[] = [];
+  const work = async (e: { position: string }) => (handled.push(e.position), [{ at: e.position }]);
+  const stored = (v: unknown) => (Array.isArray(v) ? v.filter(isMap) : []);
+  const batch = ["1", "2", "3"].map((position) => ({ position }));
+  // A spent budget still handles one fresh event per call, so every call makes progress.
+  for (const want of [["1"], ["1", "2"]]) {
+    const thrown = await deliverEach(ctx, batch, stored, work, 0).then(() => undefined, (e: unknown) => e);
+    expect(retryAtOf(thrown)).toBeNumber();
+    expect(handled).toEqual(want);
+  }
+  expect(await deliverEach(ctx, batch, stored, work, 0)).toEqual([{ at: "1" }, { at: "2" }, { at: "3" }]);
+  expect(handled).toEqual(["1", "2", "3"]);
+  // Within its budget a batch is handled whole in one call.
+  expect(await deliverEach(ctx, [{ position: "4" }, { position: "5" }], stored, work)).toEqual([{ at: "4" }, { at: "5" }]);
 });
 
 test("readTool unwraps a tool's ok answer and throws on anything else", async () => {

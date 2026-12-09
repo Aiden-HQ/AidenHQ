@@ -97,8 +97,10 @@ type CarryDeps = {
   /** The new core's exposure now: the carry runs only while it is still the cutover's local. */
   current: Exposure;
   addresses(): Promise<LegacyAddresses>;
+  /** Legacy's cloudflare domain (`instance.yaml` `settings.domain`), or null. */
+  domain?(): Promise<string | null>;
   /** The Exposure for a mode on this host (wire.ts resolve, which applies a kept record itself). */
-  resolve(mode: string): Promise<Exposure>;
+  resolve(mode: string, domain?: string): Promise<Exposure>;
   kept: { read(): Kept | null; write(k: Kept): void };
   /** The front door (`app_front`) this install runs: its own port is never kept too. */
   front?: Front | null;
@@ -107,17 +109,20 @@ type CarryDeps = {
   switch(previous: Exposure, next: Exposure): Promise<Switch>;
 };
 
-/**
- * Legacy's tailscale or public exposure carried onto the core with the addresses it had. The record is written before any serve rule
- * is touched, so a resume (whose `tailscale serve` is already cleared) keeps exactly what the first run read. Only the rules on ports
- * the core's Caddy now binds are turned off; a rule on any other port (an owner's own, or Grafana's, which the monitoring site adopts)
- * stays. Throws when the route does not verify (the board is then on local and the caller tells the owner); answers the route's
- * notes (an old address that does not redirect), which the caller tells too.
- */
+/** Legacy's exposure carried onto the core with the addresses it had; throws when the route does not verify. */
 export async function carryExposure(d: CarryDeps): Promise<string[]> {
   const mode = d.mode;
   // The guard comes first: a resume after the switch must not touch the new core's routes.
-  if ((mode !== "tailscale" && mode !== "public") || d.current.mode !== "local") return [];
+  if (d.current.mode !== "local") return [];
+  if (mode === "cloudflare") {
+    const domain = (await d.domain?.()) ?? null;
+    if (!domain) throw new Error("legacy's cloudflare exposure has no settings.domain in its instance: the board stays on local");
+    const next = await d.resolve(mode, domain);
+    const r = await d.switch(d.current, next);
+    if (!r.ok) throw new Error(`the board's ${mode} route did not verify (${r.hop}); it stays on local: run the installer with --exposure cloudflare --domain ${domain}`);
+    return [];
+  }
+  if (mode !== "tailscale" && mode !== "public") return [];
   const fresh = await d.resolve(mode);
   const host = fresh.mode === "tailscale" ? fresh.name : fresh.mode === "public" ? fresh.ip : "";
   let k = d.kept.read();

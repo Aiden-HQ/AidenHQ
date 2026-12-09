@@ -54,6 +54,8 @@ export interface LegacyHost {
   mounts(): Promise<LegacyMounts>;
   /** Legacy's exposure mode (`config/exposure`: local, tailscale, public or cloudflare), or null. */
   exposureMode(): Promise<string | null>;
+  /** Legacy's cloudflare domain (`instance.yaml` `settings.domain`), or null. */
+  exposureDomain(): Promise<string | null>;
   /** Legacy's addresses: the board's and the admin listener's origins from its `.env`, and the host's `tailscale serve` rules. */
   addresses(): Promise<LegacyAddresses>;
   /** After the commit point, legacy's `tailscale serve` rules that `pick` names (where the core's Caddy takes over) turned off; others stay. */
@@ -308,6 +310,12 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
   const unitsBy = (rec: LegacyRecord, scope: LegacyUnit["scope"], pick: (u: LegacyUnit) => boolean = () => true) => rec.units.filter((u) => u.scope === scope && pick(u)).map((u) => u.name);
   const envOf = () => (existsSync(join(root, ".env")) ? readFileSync(join(root, ".env"), "utf8") : "");
   const envValue = (key: string) => [...envOf().matchAll(new RegExp(`^\\s*${key}=["']?([^"'\\n]+)["']?\\s*$`, "gm"))].pop()?.[1]?.trim();
+  // The instance checkout's `instance.yaml` settings, as legacy's own compile read them.
+  const instanceSettings = () => {
+    const set = envValue("AIDENHQ_INSTANCE_DIR");
+    const file = set ? join(isAbsolute(set) ? set : join(root, set), "instance.yaml") : null;
+    return z.object({ settings: z.record(z.string(), z.unknown()).nullish() }).loose().catch({}).parse(file && existsSync(file) ? Bun.YAML.parse(readFileSync(file, "utf8")) : {}).settings ?? {};
+  };
   // As the legacy runner resolves it: `state_dir` in config/runner.yaml, `~` against the user's home, its `logs` inside.
   const home = async () => (await ok(["getent", "passwd", await userName()], "reading the legacy user's home")).out.split(":")[5]?.trim() || join("/home", await userName());
   // A `.env` directory setting as legacy's scripts read it: `~` and `$HOME` are the user's home, a relative one is the checkout's.
@@ -492,6 +500,10 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
       const file = join(root, "config", "exposure");
       return existsSync(file) ? readFileSync(file, "utf8").trim() || null : null;
     },
+    async exposureDomain() {
+      const domain = instanceSettings().domain;
+      return typeof domain === "string" && domain.trim() ? domain.trim() : null;
+    },
     async addresses() {
       const status = await run(["tailscale", "serve", "status", "--json"]).catch(() => ({ code: 1, out: "" }));
       return { board: envValue("BOARD_LAN_URL"), admin: envValue("AIDENHQ_ADMIN_URL"), served: status.code === 0 ? servedRules(status.out) : [] };
@@ -617,9 +629,7 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
     },
     async ciFacts() {
       const modules = z.array(z.object({ name: z.string(), enabled: z.boolean() }).loose()).catch([]).parse(readJsonFile(join(root, "config", "modules.json")));
-      const set = envValue("AIDENHQ_INSTANCE_DIR");
-      const file = set ? join(isAbsolute(set) ? set : join(root, set), "instance.yaml") : null;
-      const settings = z.object({ settings: z.record(z.string(), z.unknown()).nullish() }).loose().catch({}).parse(file && existsSync(file) ? Bun.YAML.parse(readFileSync(file, "utf8")) : {}).settings ?? {};
+      const settings = instanceSettings();
       const text = (v: unknown) => (typeof v === "string" ? v.trim() : "");
       return { enabled: modules.some((m) => m.name === "ci" && m.enabled), fleetOrg: text(settings.github_fleet_org) || null, group: text(settings.ci_org_runner_group) };
     },

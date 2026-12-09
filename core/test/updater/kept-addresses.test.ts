@@ -154,7 +154,7 @@ test("a front door already on a kept port leaves that address unapplied and tell
 });
 
 test("the carry is a no-op once the core has its route, or for a mode it does not carry; a route that fails is told", async () => {
-  for (const c of [carry({ current: ts }), carry({ mode: "cloudflare" }), carry({ mode: "local" }), carry({ mode: null })]) {
+  for (const c of [carry({ current: ts }), carry({ mode: "local" }), carry({ mode: null })]) {
     await carryExposure(c.deps);
     expect(c.log).toEqual([]);
   }

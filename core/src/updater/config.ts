@@ -10,7 +10,8 @@ import { z } from "zod";
 import type { Config, ConfigResult } from "./api.ts";
 import { checked, parseFront, publicIPv4Problem, tunnelHosts } from "./caddy.ts";
 import { originOf, withoutFront, type Exposure, type Front } from "./compose.ts";
-import { switchExposure, type exposureStore, type ExposureOps } from "./exposure.ts";
+import { applyExposure, switchExposure, type exposureStore, type ExposureOps } from "./exposure.ts";
+import { TRUSTED_WEB, appOwns } from "./trusted-web.ts";
 import { writeWhole } from "./host.ts";
 import { ModuleServiceSpec, errText } from "../kinds/index.ts";
 
@@ -51,6 +52,13 @@ export function configStore(dir: string) {
 }
 
 const sameExposure = (a: Exposure, b: Exposure) => JSON.stringify(a) === JSON.stringify(b);
+// What a route depends on: in cloudflare the tunnel's own names and rules, never the apps the domain's wildcard already covers.
+const routeOf = (e: Exposure) => (e.mode === "cloudflare" ? { mode: e.mode, domain: e.domain, hosts: e.hosts ?? [] } : e);
+const sameRoute = (a: Exposure, b: Exposure) => JSON.stringify(routeOf(a)) === JSON.stringify(routeOf(b));
+/** The trusted web services a render would publish: in cloudflare an app's own name is never taken by one (`unknown`: the
+ * first render after an upgrade, before the kernel's host list, publishes none). */
+const servedTrusted = (e: Exposure, enabled: string[]) =>
+  e.mode !== "cloudflare" ? "" : e.apps === undefined ? "unknown" : TRUSTED_WEB.filter((t) => enabled.includes(t.module) && !appOwns(t, e.domain, e.apps)).map((t) => t.module).sort().join(",");
 const bool = (v: unknown, fallback: boolean) => (typeof v === "boolean" ? v : typeof v === "string" ? v === "on" || v === "true" : fallback);
 
 type ApplyDeps = {
@@ -58,8 +66,8 @@ type ApplyDeps = {
   exposure: ReturnType<typeof exposureStore>;
   ops: ExposureOps;
   verify(e: Exposure): Promise<{ ok: true; url: string; notes: string[] } | { ok: false; hop: string }>;
-  /** The Exposure for a mode the owner picked (public: this host's public address; tailscale: its tailnet name) with this front door's ports kept free; throws with the reason. */
-  resolve(mode: string, domain: string | undefined, front: Front | null): Promise<Exposure>;
+  /** The Exposure for a mode the owner picked (public: this host's public address; tailscale: its tailnet name), with the addresses a migrated install kept; throws with the reason. */
+  resolve(mode: string, domain: string | undefined): Promise<Exposure>;
   /** Re-renders compose for these foreign-runtime modules and the local and third-party modules' own services, starting or stopping only theirs. */
   foreign(enabled: string[], env: Record<string, Record<string, string>>, services: ModuleServiceSpec[], door: boolean): Promise<void>;
   /** Re-renders compose for this front door (null: none) and recreates Caddy; throws when it doesn't come up. */
@@ -118,20 +126,21 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
       let next: Exposure;
       try {
         const domain = typeof c.domain === "string" && c.domain ? c.domain : undefined;
-        next = mode !== undefined ? await d.resolve(mode, domain, front) : changedFront && previous.mode !== "local" ? await d.resolve(previous.mode, previous.mode === "cloudflare" ? previous.domain : undefined, front) : previous;
+        next = mode !== undefined ? await d.resolve(mode, domain) : changedFront && previous.mode !== "local" ? await d.resolve(previous.mode, previous.mode === "cloudflare" ? previous.domain : undefined) : previous;
       } catch (e) {
         return failed(errText(e));
       }
-      // The tunnel also routes every hostname an app is shared at: a plain list of DNS names (the kernel's own check ran first).
-      // Only the tunnel reads them; stored as the names that need a rule of their own, so a name the domain's wildcard covers is no change.
+      // Every hostname an app is shared at (the kernel's own check ran first): the tunnel routes the ones outside the domain's
+      // wildcard, and the render needs them all so a module's own name never takes an app's.
       if (next.mode === "cloudflare") {
-        const hosts = tunnelHosts(next.domain, c.app_hosts ?? []);
+        const apps = [...new Set(c.app_hosts ?? next.apps ?? [])].sort();
+        const hosts = tunnelHosts(next.domain, apps);
         try {
-          checked({ mode: "cloudflare", domain: next.domain, hosts });
+          checked({ mode: "cloudflare", domain: next.domain, hosts, apps });
         } catch (e) {
           return failed(errText(e));
         }
-        next = { mode: "cloudflare", domain: next.domain, ...(hosts.length ? { hosts } : {}) };
+        next = { mode: "cloudflare", domain: next.domain, ...(hosts.length ? { hosts } : {}), apps };
       }
       if (front && withoutFront(next, front).dropped.length) return failed(`app_front ${front.address}:${front.port} is an address the board publishes (${originOf(next)}): choose another port`);
       const kept = cur.foreign_enabled.filter((n) => hold.has(n) && !c.foreign_enabled.includes(n));
@@ -199,23 +208,40 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
         }
       }
       const routesOnly = previous.mode === "cloudflare" && next.mode === "cloudflare" && previous.domain === next.domain;
-      if (moving && routesOnly) {
+      if (!sameRoute(previous, next) && routesOnly) {
         // Only the app hostnames changed: not an exposure switch, so no route to verify and no other container touched.
+        // A name a module's own service owns (or gives back) is a Caddyfile change, so the whole site is applied instead.
+        const served = servedTrusted(previous, enabled) !== servedTrusted(next, enabled);
+        const restore = served ? () => applyExposure(d.ops, previous) : () => d.routes(previous);
         try {
-          await d.routes(next);
+          if (served) await applyExposure(d.ops, next);
+          else await d.routes(next);
           // A connector that started is not one that serves: the route is verified (as a switch verifies its own) before it is kept.
           const ok = await d.verify(next);
           if (!ok.ok) throw new Error(`${ok.hop} with the new routes`);
           d.exposure.write(next);
         } catch (e) {
-          // The old routes back on disk and in the running tunnel, so a failed update leaves nothing of the new ones.
-          const back = await d.routes(previous).then(() => "", (r: unknown) => `; the old routes did not come back either (${errText(r)})`);
+          // The old routes (and site) back on disk and in the running tunnel, so a failed update leaves nothing of the new ones.
+          const back = await restore().then(() => "", (r: unknown) => `; the old routes did not come back either (${errText(r)})`);
           const after = (await undo()) + back;
           return failed(`the tunnel's routes did not apply: ${errText(e)}${after}`);
         }
-      } else if (moving && !movedFirst) {
-        const why = await switchTo();
-        if (why) return failed(why);
+      } else if (!sameRoute(previous, next)) {
+        if (!movedFirst) {
+          const why = await switchTo();
+          if (why) return failed(why);
+        }
+      } else if (!sameExposure(previous, next)) {
+        // A shared name inside the domain's wildcard changes no route, but is kept so the render never gives it to a module's service.
+        const served = servedTrusted(previous, enabled) !== servedTrusted(next, enabled);
+        try {
+          if (served) await applyExposure(d.ops, next);
+          d.exposure.write(next);
+        } catch (e) {
+          // The old site back on disk and running, and the foreign set and front door with it, so a failed change leaves nothing of the new one.
+          const back = served ? await applyExposure(d.ops, previous).then(() => "", (r: unknown) => `; the old site did not come back either (${errText(r)})`) : "";
+          return failed(`${errText(e)}${(await undo())}${back}`);
+        }
       }
       d.config.write(stored);
       return { revision: c.revision, state: "applied" };

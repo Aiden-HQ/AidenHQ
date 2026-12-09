@@ -474,10 +474,11 @@ export async function cutoverCli(o: { root: string; release: string; owner?: str
           mode: await legacy.exposureMode(),
           current: w.expo.read(),
           addresses: () => legacy.addresses(),
-          resolve: (mode) => install.exposure.resolve(mode, undefined),
+          domain: () => legacy.exposureDomain(),
+          resolve: (mode, domain) => install.exposure.resolve(mode, domain),
           kept: w.kept,
           front: w.cfg.read().front,
-          retire: (ports) => legacy.retireServe(ports),
+          retire: (pick) => legacy.retireServe(pick),
           switch: (previous, next) => install.exposure.switch(previous, next),
         });
         if (notes.length) await w.store.alert("cutover:addresses", `Your board kept its address, but ${notes.join("; ")}.`);
