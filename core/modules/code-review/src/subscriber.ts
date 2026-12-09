@@ -529,11 +529,12 @@ async function onTick(ctx: HostApi, position: string): Promise<CallEffect[]> {
     const prior = (await tx.query("select effects from deliveries where position = $1", [position])).rows[0];
     if (prior) return Array.isArray(prior.effects) ? prior.effects.filter(isCall) : [];
     const mine: CallEffect[] = [];
-    const prs = (await tx.query("select p.repo, p.number, p.head, p.draft, p.fork, exists (select 1 from runs r where r.repo = p.repo and r.number = p.number and r.mandatory and r.kind <> 'oneoff') as asked from prs p where p.open and p.number > 0 and p.tier_head = p.head")).rows;
+    // A bounded sample each minute, so a large fleet stays within one transaction and every PR is reached in turn.
+    const prs = (await tx.query("select repo, number, head, draft, fork from prs where open and number > 0 and tier_head = head order by random() limit 100")).rows;
     for (const r of prs) {
       const entry = entryOf(cfg, text(r.repo));
-      // A draft, and a fork's PR nobody has asked to review yet, get no review by themselves.
-      if (!entry || (r.draft === true && !entry.drafts) || (r.fork === true && entry.forks === "manual" && r.asked !== true)) continue;
+      // A draft, and a fork's PR under `forks: manual` (each review is a member's `aiden review`), get no review by themselves.
+      if (!entry || (r.draft === true && !entry.drafts) || (r.fork === true && entry.forks === "manual")) continue;
       const at = { repo: text(r.repo), number: Number(r.number), head: text(r.head) };
       if (await heal(tx, entry, at)) mine.push(...(await statusCall(tx, entry, at, position)));
     }
