@@ -905,6 +905,34 @@ test("an apply SIGKILLed mid-compose is reverted to the last known good by the n
   assert.deepEqual([w.gens().at(-1).product, w.gens().at(-1).instance, w.gens().at(-1).health], [p2, i2, "good"]);
 });
 
+// The parent's own check of a revert (the kernel restart and health verdict after the child exits) runs after the child's log
+// is closed, so it would only ever reach the failed generation's log. It is teed into the revert's log too, so the path that
+// row records describes the revert rather than just the child's earlier apply of it.
+test("a revert's log carries the parent's own kernel restart and health verdict, not only the child's apply", async () => {
+  const w = world({ deadline: "0" });
+  assert.equal((await w.run()).status, 0);
+  writeFileSync(w.d("ctrl/break"), "");
+  // Every invocation read is a new one, so the child's kernel-code marker never names the running kernel: the parent must
+  // restart it on the last known good's code and take its own health verdict (the case the log path has to cover).
+  writeFileSync(w.d("ctrl/bump-invocations"), "");
+  const p2 = w.commitProduct("2", { BAD_HEALTH: "" });
+  w.commitInstance(p2);
+  const r = await w.run();
+  assert.equal(r.status, 1, r.out);
+  const g = w.gens();
+  assert.deepEqual(g.map((x) => [x.n, x.health]), [[1, "good"], [2, "good"], [3, "failed"], [4, "good"]]);
+  assert.match(g[3].reason ?? "", /was restarted on the reverted generation's code and answered every check/,
+    `the parent's own verdict decides the revert: ${JSON.stringify(g[3])}`);
+  const revertLog = readFileSync(w.d("state/apply-4.log"), "utf8");
+  assert.match(revertLog, /generation 4: re-applying generation 2/, "the child's own apply of the generation is there");
+  // After the child finished, the parent restarted the kernel on the last known good's code and took its own health verdict;
+  // both are the parent's lines, written after the child's closing one.
+  assert.match(revertLog, /health: the kernel answers and every check that passed before passes/, "the parent's health check is in the revert log");
+  // The child's own health line comes first; the parent's identical verdict is the later one, after the child's closing line.
+  assert.ok(revertLog.lastIndexOf("health: the kernel answers") > revertLog.indexOf("generation 4 passed its health check"),
+    "the parent's verdict follows the child's, so the log ends with the revert's own check");
+});
+
 // The dead-apply recovery runs the same revert, and keeps errexit inside it too: a subshell on the left of `||` would skip a
 // ledger write that cannot land and read the interrupted revert as done.
 test("a ledger write that fails during a dead apply's recovery stops its revert instead of being skipped", async () => {

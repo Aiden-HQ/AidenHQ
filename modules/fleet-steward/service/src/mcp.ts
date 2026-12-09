@@ -16,7 +16,7 @@ type Deps = {
   detector: () => unknown;
   due: (agent: string) => Promise<unknown>;
   evidence: (caller: string, key: string) => Promise<unknown>;
-  generations: () => Promise<unknown>;
+  generations: (q?: Record<string, string>) => Promise<unknown>;
   followups: () => Promise<unknown>;
   recheck: () => Promise<unknown>;
   flow: (q: Record<string, string>) => Promise<any>;
@@ -113,9 +113,17 @@ const fleetTools = (d: Deps) => annotated([
   },
   {
     name: "fleet_generation_status",
-    description: "Read-only: this instance's apply generations, newest first: the current product `pin` (the newest generation that got past validation) and the last 20, each with `n`, `at`, `product`, `health` (good, failed, refused, pending), `reason`, `log` (the generation's log path), `log_tail` (the last 100 lines or 8 KiB, whichever is smaller, of a failed generation's log: the row's `log` when it is inside the state directory, else `apply-<n>.log`; null when it is not failed or neither is readable), `revert_of`, `data_versions` (each data module's data-directory format version as that generation compiled it: `0` is the baseline a module that never bumped `data_version` declares, so it means never migrated and is not evidence that the module did not run) and `reclaimed_bytes` (what the apply's end-of-apply Docker reclaim freed, from `docker system df` before/after: a plain byte count, 0 when the read was unreadable, null on older rows that predate the field). Use it to check whether a product pin bump applied and stayed healthy, or rolled back.",
-    inputSchema: { type: "object", properties: { full: { type: "boolean", description: "read it again in full when this run read it before and it has not changed" } }, additionalProperties: false },
-    run: async (a, caller) => { const r = await d.generations(); return unchangedSince((caller as Caller).run, "fleet_generation_status", r, a.full === true) ?? r; },
+    description: "Read-only: this instance's apply generations, newest first: the current product `pin` and a page of the last 20 (each with `n`, `at`, `product`, `health`, `reason`, `log`, `log_tail`, `revert_of`, `data_versions`, `reclaimed_bytes`). A page is cut to fit a tool reply; `more` names the `cursor` for the next. Only the newest failed rows carry `log_tail` (the last 100 lines or 8 KiB, from `log` when it is inside the state dir, else `apply-<n>.log`); `tails` sets how many (default 3). An older failed row has `log_tail: null` and `log_tail_omitted: true`. Use it to see whether a pin bump applied healthily or rolled back.",
+    inputSchema: { type: "object", properties: { cursor: { type: "number", description: "the `next` of the page before, to read on" }, tails: { type: "number", description: "how many of the newest failed rows carry a log tail (0 to 20, default 3)" }, limit: { type: "number", description: "at most this many rows (1 to 20)" }, full: { type: "boolean", description: "read it again in full when this run read it before and it has not changed" } }, additionalProperties: false },
+    run: async (a, caller) => {
+      // as: `a` is the tool's JSON arguments, whose keys the schema above defines; the kernel validates the numbers.
+      const args = a as { cursor?: unknown; tails?: unknown; limit?: unknown; full?: unknown };
+      const q: Record<string, string> = {};
+      for (const k of ["cursor", "tails", "limit"] as const) if (typeof args[k] === "number" || typeof args[k] === "string") q[k] = String(args[k]);
+      const r = await d.generations(q);
+      // as: the verified caller the SDK hands the tool, whose `run` the tool signature's narrower shape does not name
+      return unchangedSince((caller as Caller).run, `fleet_generation_status:${JSON.stringify(q)}`, r, args.full === true) ?? r;
+    },
   },
   {
     name: "routing_evidence",

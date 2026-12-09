@@ -389,14 +389,20 @@ revertTo() {
     ksha="$(kernelInputs | git hash-object --stdin)"
     if ! kernelCurrent "$kcode" "$ksha"; then
       genMark "$rev" pending
-      if ! kernelRestart "$ksha" "$kcode"; then
+      # This check runs in the parent after the child has exited, so its output would reach only the failed generation's log.
+      # It is teed into the revert's own log (apply-<rev>.log, the file the child wrote), so the path that row records ends with
+      # the revert's own restart and health verdict rather than the child's earlier apply of it.
+      local rlog="$GEN_DIR/apply-$rev.log"
+      if ! kernelRestart "$ksha" "$kcode" > >(tee -a "$rlog") 2>&1; then
         echo "apply alert: the kernel could not be restarted on generation $lkg's code; log $log" >&2
         genMark "$rev" failed "the kernel could not be restarted on the reverted generation's code" "$GEN_DIR/apply-$rev.log"
         rrc=1
-      elif health "$base" "$prev_config"; then
+      elif health "$base" "$prev_config" > >(tee -a "$rlog") 2>&1; then
         # The child's failure reason described a kernel that is no longer running: this verdict replaces it.
         rrc=0; rechecked="the kernel was restarted on the reverted generation's code and answered every check"
       else
+        # A failed health check prints its reason through HEALTH_WHY, not stdout, so it is written to the revert log here.
+        echo "health: the reverted generation's kernel failed its health check: $HEALTH_WHY" | tee -a "$rlog"
         genMark "$rev" failed "$HEALTH_WHY" "$GEN_DIR/apply-$rev.log"; rrc=1
       fi
     fi

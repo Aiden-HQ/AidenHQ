@@ -257,12 +257,20 @@ async function json(req: IncomingMessage, max = 1_000_000): Promise<any> {
   try { return JSON.parse(raw || "{}"); } catch { throw fail(400, "bad_request", "the body must be JSON"); }
 }
 
-/** GET /v1/work's reads, by query: ?job=, ?record=, ?task=, ?agent=, ?since=[&to=], ?generations=1, ?pauses=1, ?owner_cards=1[&after=&limit=], ?sessions=1, ?session=<task>, or what runs now (work.ts). */
+/** GET /v1/work's reads, by query: ?job=, ?record=, ?task=, ?agent=, ?since=[&to=], ?generations=1[&cursor=<n>&tails=<n>&limit=<n>], ?pauses=1, ?owner_cards=1[&after=&limit=], ?sessions=1, ?session=<task>, or what runs now (work.ts). */
 function workRead(work: Work, p: URLSearchParams) {
   const [job, task, agent, since, record] = [p.get("job"), p.get("task"), p.get("agent"), p.get("since"), p.get("record")];
   if (p.get("sessions")) return work.sessions();
   if (p.get("session")) return { session: work.sessions(p.get("session")!.slice(0, 64)).sessions[0] ?? null };
-  if (p.get("generations")) return work.generations();
+  if (p.get("generations")) {
+    const num = (key: string, max: number) => {
+      const v = p.get(key);
+      if (v === null) return undefined;
+      if (!/^\d{1,2}$/.test(v) || Number(v) > max) throw fail(400, "bad_request", `${key} is 0 to ${max}`);
+      return Number(v);
+    };
+    return work.generations({ cursor: num("cursor", 20), tails: num("tails", 20), limit: num("limit", 20) });
+  }
   if (p.get("pauses")) return work.pauses();
   if (p.get("owner_cards")) {
     const limit = Number(p.get("limit") ?? 20), after = p.get("after") ?? undefined;

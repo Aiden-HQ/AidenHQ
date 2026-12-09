@@ -24,7 +24,9 @@
 //                            owner's day (midnight in the owner's timezone) from the gateway ledger: { records, usage, spend_components, spend_subjects } (usage and the last two: confirmed spend only; each day's
 //                            five costliest components and subjects; the Fleet Steward's scorecards and spend check; each record says
 //                            whether it is a `judged` rejection: the AI reviewer's, not code's)
-//   GET /v1/work?generations=1  the host's apply generations: the current product pin and the last 20 applies (generations.ts)
+//   GET /v1/work?generations=1[&cursor=<n>&tails=<n>&limit=<n>]  the host's apply generations, newest first: the current product pin
+//                               and a page of the last 20 applies, cut to about 8,000 characters (`more` names the next `cursor`);
+//                               at most `tails` (default 3) failed rows on it carry their bounded log tail (generations.ts)
 //   GET /v1/work?owner_cards=1[&after=<record id>][&limit=<n>]  the cards that reached the owner, newest first (by when they did), a page at
 //                            a time (default 20, at most 100; `next` is the id to pass as `after`): what interrupted the owner, for
 //                            the Fleet Steward's daily interruption pass. The card's sentence and who filed it, never its args.
@@ -267,7 +269,7 @@ export function createWork({ db, records, timezone = () => "UTC", generationsFil
       });
       return { enabled: true, sessions: sessions.sort((a, b) => b.started_at.localeCompare(a.started_at)) };
     },
-    generations: () => fleetGenerations(generationsFile),
+    generations: (page: { cursor?: number; tails?: number; limit?: number } = {}) => fleetGenerations(generationsFile, page),
     pauses: async () => ({ pauses: await pauses() }),
     /**
      * The cards that reached the owner (Tier 2: filed at the owner, or put to them later; never his own settings save, which

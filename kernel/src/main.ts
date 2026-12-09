@@ -70,7 +70,7 @@ import { SETTINGS, UPDATER, openRecords } from "./records.ts";
 import { renameKinds, type Catalog } from "./kind-rename.ts";
 import { createRetention } from "./retention.ts";
 import { backfillLocal, openFacts } from "./facts.ts";
-import { createDeploys } from "./generations.ts";
+import { createDeploys, fleetHistory } from "./generations.ts";
 import { createFlow } from "./flow.ts";
 import { createTaskStateRead } from "./task-state-read.ts";
 import { createIdle } from "./idle.ts";
@@ -839,6 +839,8 @@ const stop = (signal: string) => { log("stopping: jobs left running for the next
 let drain: () => void = () => stop("SIGUSR2");
 for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => stop(sig));
 process.on("SIGUSR2", () => drain());
+// The apply ledger the board reads (a page) and the kernel's own readers (the rollback's last good, the update check) share.
+const generationsFile = path.join(env("AIDENHQ_STATE_DIR", path.join(process.env.HOME ?? "", ".local/state/aidenhq")), "generations.jsonl");
 // The Fleet Steward's operations (fleet-ops.ts): pause/resume, stop a run, restart a module's service, roll back.
 const fleetOps = createFleetOps({
   db: records.db, owner: ownerApi, log,
@@ -848,14 +850,15 @@ const fleetOps = createFleetOps({
   running: (task) => (records.db.prepare("SELECT id FROM jobs WHERE state = 'running' AND (task = ? OR identifier = ?) ORDER BY id").all(task, task) as { id: string }[]).map((r) => r.id),
   stop: (job) => jobs.stopRunning({ job }, "fleet-steward"),
   note: (j, body) => outcomes.post(j, { kind: "notice", body }),
-  generations: () => { const g = work.generations(); return "error" in g ? [] : g.generations; },
+  // Every kept generation, never a tool page: `lastGood` follows an `lkg` chain that a cut page could leave short.
+  generations: () => { const g = fleetHistory(generationsFile); return Array.isArray(g) ? g : []; },
   launch: (unit, args) => applyHost.launch(unit, args),
   // An apply runs or waits: the host's apply lock is taken (a non-blocking flock fails), or an apply unit is queued
   // (ops/aidenhq-apply's transient units, before they reach the lock).
   applying: hostedApply?.applying ?? applyProbe,
   recreate: (services) => (hosted ? hosted.restart(services) : composeRecreate({ dir: env("AIDENHQ_DIR", repo), composeFile: env("COMPOSE_FILE", "") })(services)),
 });
-const work = createWork({ db: records.db, records, dispatched: (agent) => wakes.polls(agent), timezone: () => zone(modulesFile().owner?.timezone), sessionAgents: () => Object.entries(grantsTable().agents ?? {}).filter(([, g]) => String((g as { profile?: unknown }).profile) === "session").map(([id]) => id), pauses: () => fleetOps.pauses(), generationsFile: path.join(env("AIDENHQ_STATE_DIR", path.join(process.env.HOME ?? "", ".local/state/aidenhq")), "generations.jsonl"), capacity: () => Number(computers().max) || 0 });
+const work = createWork({ db: records.db, records, dispatched: (agent) => wakes.polls(agent), timezone: () => zone(modulesFile().owner?.timezone), sessionAgents: () => Object.entries(grantsTable().agents ?? {}).filter(([, g]) => String(g.profile) === "session").map(([id]) => id), pauses: () => fleetOps.pauses(), generationsFile, capacity: () => Number(computers().max) || 0 });
 // Flow: what the kernel kept before the fact log, once per install (kernel_once marks it done; every record and job since
 // writes its own facts), and the host's deploys as they settle (generations.ts).
 records.db.exec("CREATE TABLE IF NOT EXISTS kernel_once (name TEXT PRIMARY KEY, at TEXT NOT NULL)");

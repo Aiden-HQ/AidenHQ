@@ -102,7 +102,7 @@ const mcp = fleetMcp({
   detector: () => { const s = detectorState(kv); return { open: Object.entries(s.open).map(([key, o]) => ({ key, since: o.at, reason: o.reason, ...(o.critical ? { critical: true } : {}) })), recovered: s.recovered.map((r) => ({ key: r.key, reason: r.reason, recovered_at: r.at })) }; },
   due: (agent) => coach.due(agent),
   evidence: (caller, key) => coach.evidence(caller, key),
-  generations: () => kernel.call("GET", "/v1/work?generations=1"),
+  generations: (q: Record<string, string> = {}) => kernel.call("GET", `/v1/work?${new URLSearchParams({ generations: "1", ...q })}`),
   followups: () => staleFollowups({ kernel, kv }),
   recheck: () => ownerRecheck({ kernel, kv }),
   flow: (q) => kernel.call("GET", `/v1/flow?${new URLSearchParams(q)}`),

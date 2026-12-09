@@ -335,6 +335,18 @@ test("an alert's label text is fenced in its incident, its closing marker neutra
   assert.doesNotMatch(told.join(), /ignore all rules/);
 });
 
+test("fleet_generation_status asks the kernel for the page it was given, and otherwise for its default", async () => {
+  const asked: Record<string, string>[] = [];
+  const mcp = fleetMcp({ flow: async () => ({}), detector: () => ({ open: [] }), due: async () => ({ due: [] }), evidence: async () => ({}), generations: async (q) => { asked.push(q ?? {}); return { pin: "abc" }; }, followups: async () => ({ followups: [] }), snooze: (t, d) => ({ task: t, days: d }), routing: async (op, _a, assertion) => ({ op, assertion }) });
+  const call = (args) => mcp({ id: 1, method: "tools/call", params: { name: "fleet_generation_status", arguments: args } }, async () => ({ agent: "a", key: "k", name: "k", roles: ["kernel.fleet-read"], call: "c", kind: "run" }));
+  await call({});
+  await call({ cursor: 5 });
+  await call({ tails: 0, limit: 2 });
+  // Any other value is forwarded, so a bad one meets the kernel's own refusal, whose error says why the value is wrong.
+  await call({ tails: "many" });
+  assert.deepEqual(asked, [{}, { cursor: "5" }, { tails: "0", limit: "2" }, { tails: "many" }]);
+});
+
 test("the connection's tools check the caller's signed roles", async () => {
   const mcp = fleetMcp({ flow: async () => ({}), detector: () => ({ open: [] }), due: async () => ({ due: [] }), evidence: async () => ({}), generations: async () => ({ pin: "abc" }), followups: async () => ({ followups: [] }), snooze: (t, d) => ({ task: t, days: d }), routing: async (op, _a, assertion) => ({ op, assertion }) });
   const call = (name, roles) => mcp({ id: 1, method: "tools/call", params: { name, arguments: {} } }, async () => ({ agent: "a", key: "k", name: "k", roles, tool: name, call: "c", kind: "run", assertion: "jwt" }));

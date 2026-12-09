@@ -32,7 +32,7 @@ import YAML, { Scalar } from "yaml";
 import { pinOwner } from "../sdk/src/pin-owner.ts";
 import { hourWords, NIGHT } from "./clock.ts";
 import { ciRefusal, ciRunsUrl, compareRelease, NAME, resolveRelease } from "../../scripts/compiler/release.ts";
-import { fleetGenerations } from "./generations.ts";
+import { fleetHistory } from "./generations.ts";
 import { OFFICIAL, repoAt, type Fetch, type Where } from "../../scripts/compiler/sources.ts";
 import { appliedProduct, descends, FLOOR_FILE, floorRefusal, goodProduct, parseFloor, type Floor } from "../../scripts/compiler/checkpoint.ts";
 
@@ -133,9 +133,9 @@ function effectiveProduct(instance: Dict): string | undefined {
 /** The release the host runs: the product of the newest `good` generation, else the last known good a newer one names; null when none. `effective` is the product the followed pin runs. */
 function runningRelease(file: string | undefined, pin: { name: string; product: string } | null, effective?: string): RunningRelease | null {
   if (!file) return null;
-  const g = fleetGenerations(file);
+  const g = fleetHistory(file);
   if ("error" in g) return null;
-  const rows = g.generations;
+  const rows = g;
   const good = rows.find((r) => r.health === "good" && r.product);
   const fallback = good ? undefined : rows.find((r) => r.lkg !== null)?.lkg;
   const row = good ?? (fallback != null ? rows.find((r) => r.n === fallback) : undefined);

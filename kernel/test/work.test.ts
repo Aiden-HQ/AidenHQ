@@ -221,6 +221,62 @@ test("a failed generation carries the bounded tail of its log; a missing log is 
   // A good generation has no tail.
   writeFileSync(file, JSON.stringify({ n: 5, product: "ccc", health: "good" }) + "\n");
   assert.equal(fleetGenerations(file).generations[0].log_tail, null);
+  // `tails: 0` is the whole reply without log text; a row that had a readable tail is marked as left out, so a reader knows
+  // its text is still at the log rather than missing.
+  writeFileSync(file, JSON.stringify({ n: 6, product: "ddd", health: "failed" }) + "\n");
+  writeFileSync(join(dir, "apply-6.log"), "one\ntwo\n");
+  const noTails = fleetGenerations(file, { tails: 0 });
+  assert.equal(noTails.generations[0].log_tail, null);
+  assert.equal(noTails.generations[0].log_tail_omitted, true);
+  // The newest three failed rows keep theirs by default; an older failed row is the one left out.
+  writeFileSync(file, [3, 4, 5, 6].map((n) => JSON.stringify({ n, product: "eee", health: "failed" })).join("\n") + "\n");
+  for (const n of [3, 4, 5, 6]) writeFileSync(join(dir, `apply-${n}.log`), `line for ${n}\n`);
+  const bounded = fleetGenerations(file);
+  assert.deepEqual([bounded.tails, bounded.generations.map((x) => [x.n, x.log_tail, x.log_tail_omitted]), bounded.next],
+    [3, [[6, "line for 6", undefined], [5, "line for 5", undefined], [4, "line for 4", undefined], [3, null, true]], undefined]);
+  // 99 is clamped to the 20 rows a reply keeps.
+  assert.equal(fleetGenerations(file, { tails: 99 }).tails, 20);
+});
+
+test("a generations reply is a page within the tool reply budget, and `more` names the cursor that reads on", async () => {
+  const { fleetGenerations, fleetHistory } = await import("../src/generations.ts");
+  const dir = mkdtempSync(join(tmpdir(), "gens-page-"));
+  const file = join(dir, "generations.jsonl");
+  // Twelve failed generations, each with a full 8 KiB log: together far past the ~8,000-character tool budget.
+  for (let n = 1; n <= 12; n++) writeFileSync(join(dir, `apply-${n}.log`), `${"x".repeat(8 * 1024)}\n`);
+  writeFileSync(file, Array.from({ length: 12 }, (_, i) => JSON.stringify({ n: i + 1, product: "aaa", health: "failed" })).join("\n") + "\n");
+  const first = fleetGenerations(file, { tails: 12 });
+  // One row's 8 KiB tail alone fills the page: a page never carries two, so the reply is bounded by that one row (about 8.25
+  // KiB of JSON) rather than the ~160 KiB the 20 rows with tails could have made.
+  assert.equal(first.generations.length, 1, "one full-tail row fills a page");
+  assert.ok(Buffer.byteLength(JSON.stringify(first)) <= 8 * 1024 + 512, "the page is bounded by one row's 8 KiB tail");
+  assert.equal(first.generations[0].n, 12, "newest first");
+  assert.equal(typeof first.next, "number", "a cut page names the cursor for the rest");
+  assert.match(first.more ?? "", new RegExp(`cursor ${first.next}$`));
+  // Reading on from the cursor gets the next page; the pages together cover every generation exactly once.
+  const seen = first.generations.map((g) => g.n);
+  let page = fleetGenerations(file, { tails: 12, cursor: first.next });
+  seen.push(...page.generations.map((g) => g.n));
+  for (let i = 0; i < 20 && page.next !== undefined; i++) {
+    page = fleetGenerations(file, { tails: 12, cursor: page.next });
+    seen.push(...page.generations.map((g) => g.n));
+  }
+  assert.deepEqual(seen, Array.from({ length: 12 }, (_, i) => 12 - i));
+  // Without tails the same rows fit one page, inside the budget; the small rows weigh about 2 KiB together.
+  const light = fleetGenerations(file, { tails: 0 });
+  assert.equal(light.generations.length, 12);
+  assert.equal(light.next, undefined, "every row is on the page");
+  assert.ok(Buffer.byteLength(JSON.stringify(light)) <= 8 * 1024, "the page fits the tool reply budget");
+  // A `limit` cuts a page of exactly that many even when the rows would fit.
+  const limited = fleetGenerations(file, { tails: 0, limit: 2 });
+  assert.deepEqual(limited.generations.map((g) => g.n), [12, 11]);
+  assert.equal(limited.next, 2);
+  // The kernel's own readers (the rollback's last good, the update check) get every kept generation, not a page, so an `lkg`
+  // chain is never cut short; they read no log text.
+  const history = fleetHistory(file);
+  assert.ok(Array.isArray(history));
+  assert.deepEqual(history.map((g) => g.n), Array.from({ length: 12 }, (_, i) => 12 - i));
+  assert.equal(history[0].log_tail, null);
 });
 
 test("an agent's jobs and the records and billed cost since a time are reads of the role", async (t) => {

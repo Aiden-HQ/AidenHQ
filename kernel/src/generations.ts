@@ -10,10 +10,16 @@ import { openFacts } from "./facts.ts";
 import { maxOf } from "./extent.ts";
 
 const GENERATIONS_KEPT = 20;
+/** The most failed generations a reply carries a tail for unless asked otherwise (a page is still bounded by REPLY_BYTES). */
+const TAILS_DEFAULT = 3;
+/** What the page itself may weigh (the tools' reply budget is about 8,000 characters, and the envelope around it shares it). */
+const REPLY_BYTES = 7_000;
 
 export interface Generation {
   n: number | null; at: string | null; product: string | null; health: string | null; reason: string | null; log: string | null;
   log_tail: string | null;
+  /** A failed row older than this reply's `tails` bound: its tail is left out and the path in `log` holds it. */
+  log_tail_omitted?: true;
   revert_of: number | null; lkg: number | null; data_versions: Record<string, number> | null; reclaimed_bytes: number | null;
 }
 
@@ -61,23 +67,73 @@ const one = (r: Record<string, unknown>, dir?: string): Generation => {
   };
 };
 
-/** `pin`: the product commit of the newest generation that got past validation (a refused apply switched nothing). */
-export function fleetGenerations(file: string): { pin: string | null; generations: Generation[] } | { error: string } {
+interface GenerationPage {
+  pin: string | null; generations: Generation[]; tails: number;
+  /** The `cursor` that reads the page after this one; absent at the end. */
+  next?: number;
+  /** The rows still to read, said as the cursor that reads them. */
+  more?: string;
+}
+/**
+ * `pin`: the product commit of the newest generation that got past validation (a refused apply switched nothing).
+ * `generations`: a page, newest first, from `cursor`, cut before the reply would pass REPLY_BYTES (one row is always shown).
+ * `tails`: how many of the newest failed generations on the page carry a `log_tail` (0 to GENERATIONS_KEPT, default
+ * TAILS_DEFAULT); an older one reads `log_tail: null` and `log_tail_omitted`, its text still at `log`.
+ */
+export function fleetGenerations(file: string, page: { cursor?: number; tails?: number; limit?: number } = {}): GenerationPage | { error: string } {
+  const read = ledger(file);
+  if ("error" in read) return read;
+  const { rows, dir } = read;
+  const pin = rows.slice().reverse().find((r) => str(r.health) !== "refused")?.product;
+  const newest = rows.slice(-GENERATIONS_KEPT).reverse();
+  const clamp = (v: number | undefined, lo: number, hi: number, or: number) => (v === undefined || !Number.isInteger(v) ? or : Math.min(Math.max(v, lo), hi));
+  const tails = clamp(page.tails, 0, GENERATIONS_KEPT, TAILS_DEFAULT), limit = clamp(page.limit, 1, GENERATIONS_KEPT, GENERATIONS_KEPT);
+  const from = clamp(page.cursor, 0, newest.length, 0);
+  const generations: Generation[] = [];
+  let tailsLeft = tails, size = 0, at = from;
+  for (; at < newest.length && generations.length < limit; at++) {
+    const row = one(newest[at]!, dir);
+    // A failed row past the tail bound keeps its path, not its text: the reply says the omission was this page, not the file.
+    const g: Generation = row.health === "failed" && row.log_tail !== null && tailsLeft <= 0
+      ? { ...row, log_tail: null, log_tail_omitted: true }
+      : row;
+    const weight = JSON.stringify(g).length;
+    // Rows are cut where the next one would pass the reply budget; the first row is always shown, so every page can be read.
+    if (generations.length > 0 && size + weight > REPLY_BYTES) break;
+    if (g.log_tail !== null) tailsLeft--;
+    generations.push(g); size += weight;
+  }
+  const next = at < newest.length ? at : undefined;
+  return { pin: str(pin), generations, tails, ...(next === undefined ? {} : { next, more: `${newest.length - at} more: call again with cursor ${next}` }) };
+}
+
+/**
+ * Every kept generation, newest first, with no log tails. The kernel's own readers (the rollback's last good, the update check)
+ * need the whole kept history, so they never see a tool page; nothing here is a reply, so no budget cuts it.
+ */
+export function fleetHistory(file: string): Generation[] | { error: string } {
+  const read = ledger(file);
+  if ("error" in read) return read;
+  return read.rows.slice(-GENERATIONS_KEPT).reverse().map((r) => one(r));
+}
+
+/** The ledger's rows (as written) and the directory a failed generation's log sits in. */
+function ledger(file: string): { rows: Record<string, unknown>[]; dir: string } | { error: string } {
   let text: string;
   try {
     text = readFileSync(file, "utf8");
   } catch (err) {
+    // as: a Node filesystem error carries its `code`; anything else is shown as it is
     return { error: `cannot read ${file}: ${(err as NodeJS.ErrnoException).code ?? String(err)}` };
   }
   let rows: Record<string, unknown>[];
   try {
+    // as: each ledger line is one JSON object the apply script wrote
     rows = text.split("\n").filter((l) => l.trim()).map((l) => JSON.parse(l) as Record<string, unknown>);
   } catch (err) {
     return { error: `${file} is not JSON lines: ${String(err).slice(0, 200)}` };
   }
-  const dir = dirname(file);
-  const pin = rows.slice().reverse().find((r) => str(r.health) !== "refused")?.product;
-  return { pin: str(pin), generations: rows.slice(-GENERATIONS_KEPT).reverse().map((r) => one(r, dir)) };
+  return { rows, dir: dirname(file) };
 }
 
 /** The product checkout's GitHub repo (owner/name, lowercase) from its origin, or undefined. */
