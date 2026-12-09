@@ -8,7 +8,7 @@
 // test/image-source.test.ts keeps the table whole against core/release-pins.json.
 import { imageRepository } from "./settle.ts";
 
-export type ImageFix =
+type ImageFix =
   | { kind: "built"; image: string; dockerfile: string; change: string }
   | { kind: "pinned"; image: string; pin: string; source?: string; change: string }
   | { kind: "retired"; why: string }
