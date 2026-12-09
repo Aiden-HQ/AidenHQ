@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { append, fileDeploySettled, recordNotice } from "../../src/events/index.ts";
+import { append, fileDeploySettled, pagedSince, recordNotice } from "../../src/events/index.ts";
 import { ownerNotice, upgradeProblems } from "../../src/lifecycle/index.ts";
 import { credentialStore, fileVault, netPolicy, type Registry } from "../../src/modhost/index.ts";
 import { oauthServer } from "../fakes/oauth-server.ts";
@@ -170,8 +170,11 @@ test("a sign-in lost after an update pages the owner once, as its lender, unless
   // The owner disconnects docs themselves: their own word, not the update's loss.
   await creds.remove("docs", "default");
   expect(await status()).toEqual({ chat: "needs_connect", chat_user: "needs_connect", docs: "needs_connect", mail: "needs_connect", mail_user: "needs_connect" });
-  // An agent already paged the owner about mail, naming the connection that borrows its sign-in.
-  await w.core.store.tx((tx) => recordNotice(tx, w.ws, { source: "test", key: "mail-page", actor: { kind: "system" }, notice: { kind: "alert", text: "Mail needs connecting again.", subject: "connection:mail_user" } }));
+  // An agent already paged the owner about mail, and the channel delivered it: one page for the sign-in its user connection borrows.
+  await owner(
+    "insert into core.notices (workspace_id, source, kind, text, dedupe_key, state, subject, channels) values ($1, 'test:mail-page', 'alert', 'Mail needs connecting again.', 'mail-page', 'delivered', 'connection:mail_user', '{}')",
+    [w.ws],
+  );
   let now = new Date(Date.now() + 31 * MIN);
   const check = upgradeProblems({ store: w.core.store, ws: w.ws, owner: ownerNotice(w.core.store, w.ws, "info"), decl: () => undefined, repo: () => "Aiden-HQ/AidenHQ", now: () => now });
   const alerts = async () => (await w.q("select body from events.log where kind = 'notice.owner' and source = 'core' and body->>'kind' = 'alert'")).map((r) => r.body);
@@ -186,3 +189,23 @@ test("a sign-in lost after an update pages the owner once, as its lender, unless
   await check.run(RELEASE, PRODUCT);
   expect(await alerts()).toHaveLength(1);
 }, 60_000);
+
+// The delivery ledger is what makes a page a page: a notice only recorded (no ledger row yet), or one whose send ended
+// `unknown` and was never retried, may never have reached the owner, so it must not suppress the reconnect alert.
+test("only a page the delivery ledger holds suppresses the next page", async () => {
+  const w = await world();
+  close = w.close;
+  const at = new Date(Date.now() - MIN);
+  const subjects = ["connection:slack"];
+  // Recorded, but not yet taken in by `notify`: no ledger row, so nothing reached the owner.
+  await w.core.store.tx((tx) => recordNotice(tx, w.ws, { source: "test", key: "page", actor: { kind: "system" }, notice: { kind: "alert", text: "Slack needs connecting again.", subject: "connection:slack" } }));
+  expect(await pagedSince(w.core.store.pool, w.ws, subjects, at)).toBeUndefined();
+  // Queued (on its way) and delivered both count.
+  await w.q("insert into core.notices (workspace_id, source, kind, text, dedupe_key, state, subject, channels) values ($1, 'test:page', 'alert', 'Slack needs connecting again.', 'k', 'queued', 'connection:slack', '{}')", [w.ws]);
+  expect(await pagedSince(w.core.store.pool, w.ws, subjects, at)).toBeInstanceOf(Date);
+  await w.q("update core.notices set state = 'delivered' where workspace_id = $1 and source = 'test:page'", [w.ws]);
+  expect(await pagedSince(w.core.store.pool, w.ws, subjects, at)).toBeInstanceOf(Date);
+  // A send whose outcome is unknown may never have arrived, and `notify` stops trying: not a page.
+  await w.q("update core.notices set state = 'unknown' where workspace_id = $1 and source = 'test:page'", [w.ws]);
+  expect(await pagedSince(w.core.store.pool, w.ws, subjects, at)).toBeUndefined();
+}, 30_000);

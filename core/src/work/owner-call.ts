@@ -23,8 +23,15 @@ export const OwnerCall = z.discriminatedUnion("class", [
 ]);
 export type OwnerCall = z.infer<typeof OwnerCall>;
 
-/** What a notice from an owner call is about: the connection and its need, so the digest leaves out what an alert already said. */
-export const subjectOf = (call: OwnerCall | undefined): string | undefined => (call?.class === "access" ? needSubject(call.connection, call.need) : undefined);
+/**
+ * What a notice from an owner call is about: the connection and its need, so the digest leaves out what an alert already said.
+ * A write-permission page names its write, not the sign-in: it asks for a different fix, so it must not stand in for a lost
+ * sign-in's reconnect page.
+ */
+export const subjectOf = (call: OwnerCall | undefined): string | undefined => {
+  if (call?.class !== "access") return undefined;
+  return call.write ? `connection:${call.connection}:write:${call.write}` : needSubject(call.connection, call.need);
+};
 /** The subject of a connection's need notice (or of the connection as a whole). */
 export const needSubject = (connection: string, need?: string): string => `connection:${connection}${need ? `:${need}` : ""}`;
 

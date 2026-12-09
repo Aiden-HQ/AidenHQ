@@ -63,11 +63,15 @@ export async function recordNotice(tx: Tx, ws: WorkspaceId, n: { source: string;
   return { id, notice: OwnerNotice.parse(rows[0]?.body) };
 }
 
-/** When the owner was last paged (an alert or a decision) about any of `subjects` after `since`, from any producer; undefined if not. */
+/**
+ * When the owner was last paged (an alert or a decision) about any of `subjects` after `since`, from any producer; undefined if
+ * not. A page is a notice the delivery ledger holds queued (on its way) or delivered: one whose send is `unknown` may never
+ * have arrived, and `notify` stops trying it, so it is not a page.
+ */
 export async function pagedSince(db: Pick<Tx, "query">, ws: WorkspaceId, subjects: string[], since: Date): Promise<Date | undefined> {
   const { rows } = await db.query(
-    "select max(at) as at from events.log where workspace_id = $1 and at > $2 and kind = $3 and body->>'subject' = any($4) and body->>'kind' in ('alert', 'decision')",
-    [ws, since, NOTICE_EVENT, subjects],
+    "select max(created_at) as at from core.notices where workspace_id = $1 and created_at > $2 and kind in ('alert', 'decision') and subject = any($3) and state in ('queued', 'delivered')",
+    [ws, since, subjects],
   );
   const at = rows[0]?.at;
   return at instanceof Date ? at : undefined;
