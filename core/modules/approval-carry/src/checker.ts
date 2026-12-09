@@ -33,3 +33,4 @@ export const compare = async (ctx: HostApi, repo: string, base: string, head: st
 /** The check run a verdict owes: a null conclusion is in progress. The summary is clipped to what GitHub keeps. */
 export const checkRun = (position: string, mode: "observe" | "enforce", repo: string, sha: string, v: { conclusion: string | null; title: string; summary: string }): CallEffect =>
   call(position, "checker_check_run", { repo, sha, name: mode === "observe" ? OBSERVE : CONTEXT, conclusion: v.conclusion, title: v.title.slice(0, 250), summary: v.summary.slice(0, 60_000) });
+// probe
