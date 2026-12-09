@@ -144,8 +144,7 @@ async function importRecord(ctx: StepCtx, r: LegacyRecord, counts: Counts): Prom
     });
     return void counts.imported++;
   }
-  // A record that may have been sent has no sendable request and no self-task: its write row records the unknown outcome.
-  // A settlement pass proves what it can before the owner sees the rest. Nothing here sends it again.
+  // A record that may have been sent has no sendable request and no self-task: its write row records the unknown outcome, which the settlement pass proves where it can before the owner sees the rest, and nothing here sends it again.
   if (delivery) {
     const id = WriteId.parse(randomUUID());
     // A retry after the write committed gets the same row back; the settlement item's link must name it.

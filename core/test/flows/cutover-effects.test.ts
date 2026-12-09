@@ -526,6 +526,19 @@ describe("cutover effects", () => {
       expect(await itemsOf(s)).toEqual([]);
     });
 
+    test("an item whose end marker the owner deleted keeps one generated list", async () => {
+      const s = await setup();
+      doubt(s, "one", "chat.send", { text: SIGNED });
+      await importObligations(s.ctx);
+      expect(await settle(s, {})).toEqual({ settled: 0, kept: 1 });
+      const [first] = await itemsOf(s);
+      await s.w.q("update core.tasks set body = replace(body, '<!-- import:uncertain:end -->', '') where id = $1", [first.id]);
+      await settle(s, {});
+      const body = (await itemsOf(s))[0]?.body ?? "";
+      expect(body.match(/import:uncertain:begin/g) ?? []).toHaveLength(1);
+      expect(body.match(/legacy record one/g) ?? []).toHaveLength(1);
+    });
+
     test("a closed item followed by a new unproven write files a fresh one", async () => {
       const s = await setup();
       doubt(s, "first", "chat.send", { text: SIGNED });

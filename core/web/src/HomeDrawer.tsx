@@ -201,7 +201,7 @@ export function CardAlone({ write, onClose, onSignIn }: { write: string; onClose
     }
   };
   return (
-    <RowDrawer rowId={`card:${write}`} onClose={onClose} head={<span className="home-drawer-who"><b>{row?.state === "unknown" && !resolved ? "Unknown outcome" : "Approval"}</b></span>} foot={<a className="home-drawer-open" href="#/agents/decisions">All decisions <span aria-hidden>→</span></a>}>
+    <RowDrawer rowId={`card:${write}`} onClose={onClose} head={<span className="home-drawer-who"><b>{row?.state !== "unknown" ? "Approval" : resolved ? "Delivery" : "Unknown outcome"}</b></span>} foot={<a className="home-drawer-open" href="#/agents/decisions">All decisions <span aria-hidden>→</span></a>}>
       <div className="home-detail">
         {row && <div className="home-detail-actions"><Decide d={row} shown={shown} onDecided={onClose} onSignIn={onSignIn} /></div>}
         {row?.state === "unknown" && (

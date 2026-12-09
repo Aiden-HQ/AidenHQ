@@ -149,19 +149,20 @@ const uncertainBody = (rows: z.infer<typeof Remaining>[]): string => {
   return [BEGIN,
     `${rows.length} write${rows.length === 1 ? "" : "s"} made before the move to the new core may or may not have reached ${rows.length === 1 ? "its vendor" : "their vendors"}. None of them was sent again, and none will be.`,
     "",
-    "Each is recorded as unknown. Open its card to see the exact stored request (whatever its place in Agents › Decisions) and record whether it arrived. Nothing is re-sent automatically: if one did not arrive, ask for it again on its task. Close this task once every write has been checked.",
+    "Each is recorded as unknown. Open its card to see the exact stored request (whatever its place in Agents › Decisions) and record whether it arrived. Nothing is re-sent automatically: if one did not arrive, ask for it again on its task. This item closes when every write has an outcome; closed before then, it returns while any is still unknown.",
     "",
     ...lines,
     END,
   ].join("\n");
 };
 
-/** Replace only the generated list, keeping notes the owner wrote outside it. */
+/** Replace only the generated list, keeping notes the owner wrote outside it; a deleted end marker still leaves one list. */
 const refreshedBody = (current: string, rows: z.infer<typeof Remaining>[]): string => {
   const body = uncertainBody(rows);
   const begin = current.indexOf(BEGIN);
+  if (begin < 0) return `${current}\n\n${body}`;
   const end = current.indexOf(END);
-  return begin >= 0 && end > begin ? `${current.slice(0, begin)}${body}${current.slice(end + END.length)}` : `${current}\n\n${body}`;
+  return `${current.slice(0, begin)}${body}${end > begin ? current.slice(end + END.length) : ""}`;
 };
 
 type Query = (sql: string, args: unknown[]) => Promise<{ rows: unknown[] }>;
