@@ -35,7 +35,7 @@ text (`[R:design.rules-once]`). `bun run lint` fails on an unknown id, a duplica
     workflow or CSS: run a script against a stub, or leave it untested.
   - Skip tests of test machinery (CI-config evaluators, file-to-suite maps), except a check that proves a gate bites.
   - A fix adds at most the test that fails without it, edited into the flow file that owns the behaviour.
-  - Fix a flaky test's root cause, or delete it with the reason in the commit; deleting tests is welcome.
+  - A flaky test follows [R:code.test-determinism]; deleting tests is welcome.
 - **[R:code.test-determinism]** A test waits on a condition, never on wall time: an injected clock or fake timers, no real
   sleep. Move the clock, then kick the loops once and wait for the state (`core/test/until.ts`); a background loop's backstop
   timer never decides a test. A test that passes only on a fast machine is a flaky test.
