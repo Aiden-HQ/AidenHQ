@@ -7,8 +7,9 @@ import type { AppsHost, AppsPart } from "../apps/index.ts";
 import type { CutoverPart } from "../cutover/index.ts";
 import { startHttp, type Http } from "../http/index.ts";
 import { createIdentity, type Identity } from "../identity/index.ts";
-import { installLocalTools, installWebTools, resultText, type HostPorts } from "../loop/index.ts";
-import { refuse, taskIdentifier, WorkspaceId, type Actor, type AgentId, type AttemptRef, type Refusal, type SandboxId, type TaskId } from "../kinds/index.ts";
+import type { HostPorts } from "../loop/index.ts";
+import { installLocalTools, installWebTools } from "../tool-rows/index.ts";
+import { CODE, refuse, taskIdentifier, WorkspaceId, type Actor, type AgentId, type AttemptRef, type Refusal, type SandboxId, type TaskId } from "../kinds/index.ts";
 import { appSources, appUrl, appUrls, asText, createGate, gateSecret, identityKeys, markSignedOut, mountAppCalls, mountSignin, startModuleHost, type GateDeps, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
 import { createNotices, type Channel, type Notices } from "../notify/index.ts";
 import { authorize, authorizeAgent, billedCall, modelStep, reconcileSpend, reserveKeyed, settleEstimates, settleKeyed, type BilledOpts, type GenerationLookup, type KeyedStatus, type LimitsOf, type Receipt, type TrueUp } from "../policy/index.ts";
@@ -18,36 +19,27 @@ import { bindSettingsHostFns, registrySettingsPorts } from "./settings-host.ts";
 import { FLEET_OPERATE, fleetOps, installFleetTools, type FleetHost } from "./fleet-ops.ts";
 import { validZone } from "../schedule/index.ts";
 import { applySchema, accountsHandler, connectAccount, disconnectAccount, dueSources, spawnAccountsSync, mountWebhooks, push, reconcileAll, reactions, reactTarget, reconcileScopes, replayEnvelopes, resync, isSummonReply, settleSummon, summonReplyTo, sourceHandler, sourceReader, sourcesRetention, warehouseReader, spawnSettle, startListeners, startRouter, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via , type Summon } from "../sources/index.ts";
-import { gitTokenGate, agentRuns, filingGate, appCode, checkResult, CODE, codePush, githubPulls, ownerTickets, PublishArgs, publishRefusal, repoRefusal, codeSession, gitCache, localChanges, openPrFacts, type PublishFacts, type PushScope, installCodeTools, launcherClient, readTools, runCheck, sandboxRoutes, securityPrsOpen, startPrebuilder, startReconciler, stopSandbox, verifyReceipt, type AgentCalls, type AgentInbox, type AgentRuns, type Binding, type CheckRequest, type CheckView, type CodeHost, type CodeSession, type GatewayDeps, type GitCache, type SessionHarness } from "../sandbox/index.ts";
+import type { AgentCalls, AgentInbox, AgentRuns, CodeSession, GatewayDeps, GitCache } from "../sandbox/index.ts";
 import { migrate, openStore, type Store, type Tx } from "../store/index.ts";
 import { appEffectKey, createWrites, moduleEffectKey, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
 import { attemptHandler, boxAttempt, resumeCapped, startConsumer, startScheduler, taskWaits, type AttemptBody, type AttemptCtx, type ConsumerPorts, type WorkDeps } from "../work/index.ts";
 import { consumerPorts, reactionAllowed, syncSubscribers } from "./routing.ts";
-import type { SandboxOpts } from "./computers.ts";
+import type { Checks, CodePart, SandboxOpts } from "../code/index.ts";
 import { bindSourceHostFns, connectBuiltinSources, hostSources, loadedSource, registerSourceOps, workerSourceCalls } from "./sources.ts";
 import { bindOwnerWords } from "./owner-words.ts";
 import { startModuleConvergence } from "./modules-live.ts";
 import { seedProviders } from "./providers.ts";
-import { boxAppSessions } from "./app-sessions.ts";
 import { bindBoxOps } from "./box-ops.ts";
-import { bindCodeHostFns, bindCreateCheckFn, bindDeployBranches, bindRepairFn, moduleFacts, publicationRecorder, reviewModelsFrom, securityPrsFrom, securityPrsKnown } from "./codehost.ts";
-import { bindCheckFns, bindLocalRepoFns, type Checks } from "./checks.ts";
-import { registerRunnerOps, startCiRunners } from "./ci-runners.ts";
 import { moduleWaits } from "./task-waits.ts";
+import { bindDeployBranches, bindReviewGate, registerCodeOps } from "./code-ops.ts";
 import { linkedStateFrom, registerLinkedOps } from "./linked-state.ts";
 
 export { seedProviders } from "./providers.ts";
 export { linkedStateFrom } from "./linked-state.ts";
 export type { FleetHost } from "./fleet-ops.ts";
-// The launcher's deploy port, for the kernel entry to bind (only loop and runtime import the sandbox module).
-export { launcherApps, launcherClient, launcherJobs } from "../sandbox/index.ts";
 export { hostSources, workerSourceCalls, type DeclHost } from "./sources.ts";
-export { boxAppSessions } from "./app-sessions.ts";
-export { moduleFacts, reviewModelsFrom, securityPrsFrom, securityPrsKnown } from "./codehost.ts";
 export { routineDue } from "./routine-due.ts";
 export { catalogsLoaded, configuredModels, mountCanary, startCanary } from "./canary.ts";
-export { runCanary } from "../sandbox/index.ts";
-export { bindCheckFns, bindLocalRepoFns, recipeOf, type Checks } from "./checks.ts";
 
 // The parts built on the core's own store and billing (the agent loop): its body, reviewer and failure reply.
 type LoopParts = { body: AttemptBody; review?: ReviewHook; failedReply?(tx: Tx, ref: AttemptRef): Promise<string | undefined>; agentCalls?(attempt: (ref: AttemptRef, item: string, sandbox: string) => Promise<AttemptCtx | undefined>): AgentCalls; agentInbox?: AgentInbox; agentStream?(ref: AttemptRef, delta: string): void };
@@ -132,7 +124,7 @@ type CoreDeps = {
   deliveryExpiry?: number;
   // The optional subsystems, as values: a build composes only the parts it is handed (the kernel hands every one). The Board
   // and the apps need theirs; without `cutover` no carried work resumes and no legacy import runs.
-  parts: { board?: BoardPart; apps?: AppsPart; cutover?: CutoverPart };
+  parts: { board?: BoardPart; apps?: AppsPart; cutover?: CutoverPart; code?: CodePart };
 };
 
 // One retry path: a transient model failure fails its step and the engine retries it, backing off 1 s, 2 s, 4 s, 8 s.
@@ -186,7 +178,7 @@ export async function startCore(
   http?: Http;
   sources?: SourcesApi;
   subscriptions: SubscriptionsApi;
-  sandbox?: { code: CodeSession; stop: typeof stopSandbox; pass(): Promise<void>; wake(): void; retain(): Promise<void>; checks: Checks; prebuild(): Promise<void> };
+  sandbox?: { code: CodeSession; stop: CodePart["stopSandbox"]; pass(): Promise<void>; wake(): void; retain(): Promise<void>; checks: Checks; prebuild(): Promise<void> };
   pass(): Promise<void>;
   pause(): void;
   close(): Promise<void>;
@@ -200,7 +192,8 @@ export async function startCore(
   if (deps.board && deps.http) throw new Error("runtime: the Board brings the listener: pass board.listen, not http");
   if (deps.board && !deps.parts.board) throw new Error("runtime: a Board needs its part (parts.board)");
   if (deps.apps && !deps.parts.apps) throw new Error("runtime: the apps need their part (parts.apps)");
-  const { board: boardPart, apps: appsPart, cutover } = deps.parts;
+  if (deps.sandbox && !deps.parts.code) throw new Error("runtime: a sandbox needs its part (parts.code)");
+  const { board: boardPart, apps: appsPart, cutover, code: kit } = deps.parts;
   if (deps.board && deps.modules && deps.board.ws !== deps.modules.ws) throw new Error("runtime: the Board and the module host serve different workspaces");
   // The module host's sign-ins return to the board's https address, when it has one.
   const boardHttps = deps.board?.origin?.startsWith("https:") ? deps.board.origin : undefined;
@@ -217,9 +210,9 @@ export async function startCore(
     await installWebTools(tx);
   });
   // The code tools' rows before the modules load, so a default grant naming one (the tasks module's library_change) or a module agent's optional `code?` grant finds them on the first start.
-  if (deps.sandbox) {
+  if (deps.sandbox && kit) {
     const { rows } = await store.pool.query("select id from core.workspaces");
-    for (const r of rows) await store.tx((tx) => installCodeTools(tx, WorkspaceId.parse(r.id)));
+    for (const r of rows) await store.tx((tx) => kit.installCodeTools(tx, WorkspaceId.parse(r.id)));
   }
   const view = await startSettingsView(store, settings.catalog);
   const limits: LimitsOf = deps.limits ?? settings.limits;
@@ -279,65 +272,68 @@ export async function startCore(
       if (keys.some((k) => host.registry.modules.has(settings.catalog(ws).decl(k)?.module ?? ""))) applying(host.settingsChanged());
     });
   }
-  const sb = deps.sandbox;
+  const sb = deps.sandbox && kit ? { ...deps.sandbox, kit } : undefined;
   // The holder tools every loaded module's `publish_scope` names, read live so an enabled or removed module counts at once.
   const holderTools = sb?.publish?.holderTools ?? (() => [...(host?.registry.modules.values() ?? [])].flatMap((m) => (m.manifest.publish_scope ? [m.manifest.publish_scope.holder_tool] : [])));
   // Without the install's publish settings (the protected repos) no PR opens, as no push lands.
   // A maintained repo's `security_prs` entry decides where security fixes open PRs; the install's list covers the rest.
-  const publish = sb?.publish ? { ...sb.publish, securityPrs: securityPrsFrom(host, sb.publish.securityPrs) } : undefined;
+  const publish = sb?.publish ? { ...sb.publish, securityPrs: sb.kit.securityPrsFrom(host, sb.publish.securityPrs) } : undefined;
   // A box's app session goes through the gate (only it reaches an app's network), opened at the box listener's port.
   const boxPort = deps.sandbox ? new URL(deps.sandbox.launcher.boxUrl).port : "";
   const appSessions =
-    host && deps.modules
-      ? boxAppSessions({ store, vault: deps.modules.vault, limits, gateSecret: () => gateSecret(deps.modules!.vault), gateUrl: deps.appsGate?.url ?? "http://gate:3130", origin: (app) => `http://${app}.app-session.localhost${boxPort ? `:${boxPort}` : ""}` })
+    host && deps.modules && kit
+      ? kit.boxAppSessions({ store, vault: deps.modules.vault, limits, gateSecret: () => gateSecret(deps.modules!.vault), gateUrl: deps.appsGate?.url ?? "http://gate:3130", origin: (app) => `http://${app}.app-session.localhost${boxPort ? `:${boxPort}` : ""}` })
       : undefined;
   const boxOp =
     host && deps.modules
       ? bindBoxOps(host, deps.modules.vault, store, limits, { ...(deps.apps?.jobs ? { jobs: deps.apps.jobs } : {}), ...(deps.apps?.renderImage ? { image: deps.apps.renderImage } : {}), ...(appSessions ? { appSessions } : {}) })
       : undefined;
-  if (host) bindCodeHostFns(host, store, host.registry.ws, publish && sb ? { ...publish, holderTools, listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs } : undefined);
-  const git = sb ? gitCache(sb.dataDir, sb.codeHost) : undefined;
+  if (host) {
+    registerCodeOps(host);
+    bindReviewGate(host);
+  }
+  if (host && kit) kit.bindCodeHostFns(host, store, host.registry.ws, publish && sb ? { ...publish, holderTools, listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs } : undefined);
+  const git = sb ? sb.kit.gitCache(sb.dataDir, sb.codeHost) : undefined;
   // An app's code (the owner's Claude's `app/` folder): the app starter and the ci template a new app's repository is seeded with, read from the
   // applied product's modules, and an existing app's repository at its head.
   const publishScope = { agentsOrgs: sb?.scope.agentsOrgs ?? (() => []), productRepo: sb?.publish?.productRepo ?? (() => undefined), instanceRepo: sb?.publish?.instanceRepo ?? (() => undefined) };
   const appCodeApi =
     sb && git && host
-      ? appCode({
+      ? sb.kit.appCode({
           git,
           folders: () => [join(host.registry.modules.get("apps-platform")?.dir ?? "/nonexistent", "starter"), ...(host.registry.modules.has("ci") ? [join(host.registry.modules.get("ci")?.dir ?? "/nonexistent", "template")] : [])],
           head: async (repo) => ((await sb.codeHost.reachable(repo, { fresh: true }).catch(() => false)) ? (await git.fetch(repo)).head : undefined),
-          destination: (repo, existing) => repoRefusal(repo, publishScope, { existing: existing === true }),
+          destination: (repo, existing) => sb.kit.repoRefusal(repo, publishScope, { existing: existing === true }),
           validate: (args) => {
-            const a = PublishArgs.safeParse(args);
-            return a.success ? publishRefusal(a.data, publishScope) : refuse("bad_args", "pass { repo, branch, title, body, files, base | seed }");
+            const a = sb.kit.PublishArgs.safeParse(args);
+            return a.success ? sb.kit.publishRefusal(a.data, publishScope) : refuse("bad_args", "pass { repo, branch, title, body, files, base | seed }");
           },
         })
       : undefined;
-  const appTickets = ownerTickets();
-  if (host && git && sb) bindRepairFn(host, git, sb.scope.listed);
-  if (host && sb) bindCreateCheckFn(host, publish?.instanceRepo);
-  if (host) registerRunnerOps(host);
+  const appTickets = kit?.ownerTickets();
+  if (host && git && sb) sb.kit.bindRepairFn(host, git, sb.scope.listed);
+  if (host && sb) sb.kit.bindCreateCheckFn(host, publish?.instanceRepo);
   if (host) registerLinkedOps(host);
-  const launcher = sb ? launcherClient({ url: sb.launcher.url, key: sb.launcher.key }) : undefined;
+  const launcher = sb ? sb.kit.launcherClient({ url: sb.launcher.url, key: sb.launcher.key }) : undefined;
   const now = deps.now ?? (() => new Date());
   // Check runs (phase 6), served to the modules that declare `checks:` (and the local code host's merges) through the host API.
   const checks: Checks | undefined =
     sb && launcher
-      ? { run: (b) => runCheck(store, b, { now: now(), limits }), result: checkResult, verify: (receipt, binding) => verifyReceipt(deps.secret("receipt_secret"), receipt, binding), kept: (id, max) => launcher.file(id, "keep", max) }
+      ? { run: (b) => sb.kit.runCheck(store, b, { now: now(), limits }), result: sb.kit.checkResult, verify: (receipt, binding) => sb.kit.verifyReceipt(deps.secret("receipt_secret"), receipt, binding), kept: (id, max) => launcher.file(id, "keep", max) }
       : undefined;
   if (host && sb && checks) {
-    bindCheckFns(host, { store, ws: host.registry.ws, checks, codeHost: sb.codeHost, listed: sb.scope.listed, ...(git ? { git } : {}) });
-    if (sb.localRepos) bindLocalRepoFns(host, { store, ws: host.registry.ws, changes: localChanges(sb.localRepos), checks, scope: sb.publish ? { ...sb.publish, holderTools, agentsOrgs: sb.scope.agentsOrgs } : undefined });
+    sb.kit.bindCheckFns(host, { store, ws: host.registry.ws, checks, codeHost: sb.codeHost, listed: sb.scope.listed, ...(git ? { git } : {}) });
+    if (sb.localRepos) sb.kit.bindLocalRepoFns(host, { store, ws: host.registry.ws, changes: sb.kit.localChanges(sb.localRepos), checks, scope: sb.publish ? { ...sb.publish, holderTools, agentsOrgs: sb.scope.agentsOrgs } : undefined });
   }
   const code =
     sb && git && launcher
-      ? codeSession({ store, codeHost: sb.codeHost, git, listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs, limits, launcher, boxUrl: sb.launcher.boxUrl, baseImage: sb.image, now, ...(sb.harness ? { harness: sb.harness } : {}), ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) })
+      ? sb.kit.codeSession({ store, codeHost: sb.codeHost, git, listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs, limits, launcher, boxUrl: sb.launcher.boxUrl, baseImage: sb.image, now, ...(sb.harness ? { harness: sb.harness } : {}), ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) })
       : undefined;
   // An agent's run as a Codex turn in its computer (ADR 0024), wherever the core runs a launcher.
   // An Engineer's run brings the repos its task names that sessions may reach, with the push policy on them.
   const named = sb ? { codeHost: sb.codeHost, listed: sb.scope.clone ?? sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs, holderTools, securityPrs: publish?.securityPrs ?? (() => undefined) } : undefined;
-  const runs = sb && launcher ? agentRuns({ store, limits, boxUrl: sb.launcher.boxUrl, now, ...(named ? { named } : {}), ...(host ? { reviewModels: reviewModelsFrom(host, ...(sb.resolve ? [sb.resolve] : [])) } : {}), log: (msg, f) => console.error(msg, f ?? {}), ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) }) : undefined;
-  const loop = deps.loop?.({ store, billing, ...(runs ? { runs } : {}), ...(host ? { host: { modules: host.loaded, skills: host.skills, guides: host.guides, linkedState: linkedStateFrom(host), ...(named ? { filing: filingGate({ store, named }) } : {}), waits: moduleWaits(host, (msg, f) => console.error(msg, f ?? {})), ...(boardPart ? { setupGuide: boardPart.setupGuide(host, boardHttps, deps.board?.origin) } : {}) } } : {}) });
+  const runs = sb && launcher ? sb.kit.agentRuns({ store, limits, boxUrl: sb.launcher.boxUrl, now, ...(named ? { named } : {}), ...(host ? { reviewModels: sb.kit.reviewModelsFrom(host, ...(sb.resolve ? [sb.resolve] : [])) } : {}), log: (msg, f) => console.error(msg, f ?? {}), ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) }) : undefined;
+  const loop = deps.loop?.({ store, billing, ...(runs ? { runs } : {}), ...(host ? { host: { modules: host.loaded, skills: host.skills, guides: host.guides, linkedState: linkedStateFrom(host), ...(named && sb ? { filing: sb.kit.filingGate({ store, named }) } : {}), waits: moduleWaits(host, (msg, f) => console.error(msg, f ?? {})), ...(boardPart ? { setupGuide: boardPart.setupGuide(host, boardHttps, deps.board?.origin) } : {}) } } : {}) });
   const loopBody = loop?.body ?? deps.body;
   if (!loopBody) throw new Error("runtime: startCore needs a body or a loop");
   // An imported write's self-task runs its obligation, every other task the loop.
@@ -349,7 +345,7 @@ export async function startCore(
   const hostTools = host?.tools ?? deps.tools;
   const push =
     sb?.publish && git && launcher
-      ? codePush({ store, git, codeHost: sb.codeHost, launcher, facts: sb.facts ?? (host ? moduleFacts(host, sb.codeHost) : openPrFacts(sb.codeHost)), scope: { listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs, ...sb.publish, ...(publish ? { securityPrs: publish.securityPrs } : {}), holderTools }, ...(host && deps.modules ? { pin: pinLocal(store, host, settings, deps.modules.ws, sb.publish.instanceRepo, (repo) => sb.codeHost.remote(repo)) } : {}), ...(appCodeApi ? { app: { pulls: githubPulls({ codeHost: sb.codeHost }), starter: appCodeApi.starter, tickets: appTickets, published: host ? publicationRecorder(host) : async () => undefined } } : {}) })
+      ? sb.kit.codePush({ store, git, codeHost: sb.codeHost, launcher, facts: sb.facts ?? (host ? sb.kit.moduleFacts(host, sb.codeHost) : sb.kit.openPrFacts(sb.codeHost)), scope: { listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs, ...sb.publish, ...(publish ? { securityPrs: publish.securityPrs } : {}), holderTools }, ...(host && deps.modules ? { pin: pinLocal(store, host, settings, deps.modules.ws, sb.publish.instanceRepo, (repo) => sb.codeHost.remote(repo)) } : {}), ...(appCodeApi && appTickets ? { app: { pulls: sb.kit.githubPulls({ codeHost: sb.codeHost }), starter: appCodeApi.starter, tickets: appTickets, published: host ? sb.kit.publicationRecorder(host) : async () => undefined } } : {}) })
       : undefined;
   const noCode = { kind: "refused" as const, code: "not_wired", why: "pushes need the computers launcher and the install's publish settings" };
   // The settler's fleet operations ride the `core` connection beside the settings tools; they act once the engine is up.
@@ -574,7 +570,7 @@ export async function startCore(
   let sourcesReconciling: Promise<void> | undefined;
   const reconciler =
     sb && launcher && git
-      ? startReconciler(
+      ? sb.kit.startReconciler(
           store,
           {
             launcher,
@@ -592,7 +588,7 @@ export async function startCore(
             scanScope: async (repo) => {
               const product = sb.publish?.productRepo?.();
               if (!product) return { scanProduct: false, productRepo: false };
-              return { scanProduct: securityPrsOpen(product, await securityPrsKnown(host, sb.publish?.securityPrs ?? (() => undefined))(product), sb.scope.agentsOrgs()), productRepo: product.toLowerCase() === repo.toLowerCase() };
+              return { scanProduct: sb.kit.securityPrsOpen(product, await sb.kit.securityPrsKnown(host, sb.publish?.securityPrs ?? (() => undefined))(product), sb.scope.agentsOrgs()), productRepo: product.toLowerCase() === repo.toLowerCase() };
             },
             git,
             // Empty when the vault has none: the check then ends with no receipt, said loudly.
@@ -616,11 +612,11 @@ export async function startCore(
         )
       : undefined;
   // The self-hosted CI runners, behind the same reopen gate: a held core never registers runners beside legacy's.
-  const runners = host && launcher && sb ? startCiRunners({ store, host, ws: host.registry.ws, view, launcher, whenOpen: () => opened, productRepo: () => sb.publish?.productRepo?.() ?? undefined, ...(sb.githubApi ? { api: sb.githubApi } : {}) }) : undefined;
+  const runners = host && launcher && sb ? sb.kit.startCiRunners({ store, host, ws: host.registry.ws, view, launcher, whenOpen: () => opened, productRepo: () => sb.publish?.productRepo?.() ?? undefined, ...(sb.githubApi ? { api: sb.githubApi } : {}) }) : undefined;
   // Repo images on their schedule, behind the same reopen gate; the computer image is every repo image's base.
   const prebuilder =
     sb && launcher && git
-      ? startPrebuilder(store, { launcher, git, baseImage: sb.image, listed: sb.scope.listed, now, whenOpen: () => opened }, { everyMs: sb.prebuildEveryMs ?? 30 * 60_000 })
+      ? sb.kit.startPrebuilder(store, { launcher, git, baseImage: sb.image, listed: sb.scope.listed, now, whenOpen: () => opened }, { everyMs: sb.prebuildEveryMs ?? 30 * 60_000 })
       : undefined;
   if (host) await syncSubscribers(store, host.registry.ws, host);
   // Each source connection's accounts against its sign-ins (a sign-in saved or removed while no source ran), as retried runs.
@@ -826,7 +822,7 @@ export async function startCore(
   // Q6: one poisoned or skipped event delivered again (an agent's input, or a module handler's run). Held until the
   // reopen row exists, so nothing is delivered while the kernel is gated.
   const replaySubscription = (ws: WorkspaceId, sub: string, position: bigint, by: Actor) => (writers ? writers.consumer.replay(ws, sub, position, by) : Promise.resolve(refuse("held", "the kernel is held until it reopens")));
-  const board = http && deps.board && boardPart ? await boardPart.startBoard(http, { store, identity, settings, view, writes, billing, work, ports, secret: deps.secret, ...(host ? { modules: host } : {}), ...(deps.modules ? { vault: deps.modules.vault } : {}), ...(notices ? { notices } : {}), ...(sb && git ? { instanceBase: async () => { const repo = sb.publish?.instanceRepo(); return repo ? (await git.fetch(repo)).head : null; } } : {}), ...(appCodeApi ? { appCode: appCodeApi, appTickets } : {}), ...(sb ? { agentsOrgs: sb.scope.agentsOrgs } : {}), ...(sb?.publish && git ? { instanceModule: async (name: string) => instanceModule(git, sb.publish?.instanceRepo(), name) } : {}), ...(host && deps.modules && sb?.publish ? { pin: pinLocal(store, host, settings, deps.modules.ws, sb.publish.instanceRepo, (repo) => sb.codeHost.remote(repo)) } : {}), ...(gate ? { appSessions: { mint: (ws, user, app, role) => gate.appSession(ws, user, app, role) } } : {}), sources: { ...(sd ? { resync: (ws: WorkspaceId, source: string, account: string, scope: string) => resync(sd, ws, source, account, scope) } : {}), replay: replaySubscription } }, deps.updates ? { ...deps.board, updates: deps.updates } : deps.board) : undefined;
+  const board = http && deps.board && boardPart ? await boardPart.startBoard(http, { store, identity, settings, view, writes, billing, work, ports, secret: deps.secret, ...(host ? { modules: host } : {}), ...(deps.modules ? { vault: deps.modules.vault } : {}), ...(notices ? { notices } : {}), ...(sb && git ? { instanceBase: async () => { const repo = sb.publish?.instanceRepo(); return repo ? (await git.fetch(repo)).head : null; } } : {}), ...(appCodeApi && appTickets ? { appCode: appCodeApi, appTickets } : {}), ...(sb ? { agentsOrgs: sb.scope.agentsOrgs } : {}), ...(sb?.publish && git ? { instanceModule: async (name: string) => instanceModule(git, sb.publish?.instanceRepo(), name) } : {}), ...(host && deps.modules && sb?.publish ? { pin: pinLocal(store, host, settings, deps.modules.ws, sb.publish.instanceRepo, (repo) => sb.codeHost.remote(repo)) } : {}), ...(gate ? { appSessions: { mint: (ws, user, app, role) => gate.appSession(ws, user, app, role) } } : {}), sources: { ...(sd ? { resync: (ws: WorkspaceId, source: string, account: string, scope: string) => resync(sd, ws, source, account, scope) } : {}), replay: replaySubscription } }, deps.updates ? { ...deps.board, updates: deps.updates } : deps.board) : undefined;
   // An agent box's MCP calls (ADR 0024), acting as the attempt that holds its work item.
   const agentCalls = loop?.agentCalls?.((ref, item, sandbox) => {
     if (!forBox) throw new Error("the engine has not started");
@@ -835,17 +831,17 @@ export async function startCore(
   // The box gateway's deps: the box routes' and the model canary's, which sends through the same path.
   const gateway = sb ? { limits, price: sb.price, ...(sb.resolve ? { resolve: sb.resolve } : {}), openrouterKey: sb.openrouterKey, ...(sb.chatgpt ? { chatgpt: sb.chatgpt } : {}), ...(sb.claude ? { claude: sb.claude } : {}), ...(sb.classify ? { classify: sb.classify } : {}), ...(deps.trueUp ? { trueUp: deps.trueUp } : {}), ...(sb.upstream ? { upstream: sb.upstream } : {}) } : undefined;
   if (http && sb && git && reconciler && gateway) {
-    const routes = sandboxRoutes(store, {
+    const routes = sb.kit.sandboxRoutes(store, {
       launcherKey: sb.launcher.key,
       read: identity.readSandboxToken,
       codeHost: sb.codeHost,
       git,
       listed: sb.scope.listed,
-      tokenRefusal: gitTokenGate(store, settings.autonomy),
+      tokenRefusal: sb.kit.gitTokenGate(store, settings.autonomy),
       ...(sb.scope.clone ? { clone: sb.scope.clone } : {}),
       ...(sb.publish ? { instanceRepo: sb.publish.instanceRepo } : {}),
-      tools: readTools(store, tools, limits),
-      render: resultText,
+      tools: sb.kit.readTools(store, tools, limits),
+      render: sb.kit.resultText,
       gateway,
       // A box's container ended: the sandbox reconciler looks, and a runner's slot starts its next runner.
       wake: () => {
@@ -898,16 +894,16 @@ export async function startCore(
     ...(deps.updates ? { updates: deps.updates } : {}),
     ...(sd && listeners ? { sources: sourcesApi(sd, listeners) } : {}),
     ...(http ? { http } : {}),
-    ...(code && reconciler
+    ...(code && reconciler && sb
       ? {
           sandbox: {
             code,
-            stop: stopSandbox,
+            stop: sb.kit.stopSandbox,
             pass: reconciler.pass,
             wake: reconciler.wake,
             retain: reconciler.retain,
             prebuild: async () => await prebuilder?.pass(),
-            checks: checks ?? { run: (b) => runCheck(store, b, { now: now(), limits }), result: checkResult, verify: (receipt, binding) => verifyReceipt(deps.secret("receipt_secret"), receipt, binding), kept: async () => undefined },
+            checks: checks ?? { run: (b) => sb.kit.runCheck(store, b, { now: now(), limits }), result: sb.kit.checkResult, verify: (receipt, binding) => sb.kit.verifyReceipt(deps.secret("receipt_secret"), receipt, binding), kept: async () => undefined },
           },
         }
       : {}),
@@ -1017,4 +1013,3 @@ function computersMaxOf(v: unknown): number {
   if (typeof v === "number" && Number.isInteger(v) && v >= 1) return Math.min(64, v);
   return Math.max(4, Math.min(64, Math.floor(totalmem() / 1024 ** 3 / 1.5)));
 }
-export { computersOpts, installApps, listedRepos, provisionInstanceRepo, repoSettings, type SandboxOpts } from "./computers.ts";

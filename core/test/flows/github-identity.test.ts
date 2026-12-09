@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import { generateKeyPairSync } from "node:crypto";
 import type { AppMint } from "../../src/modhost/index.ts";
-import { installApps } from "../../src/runtime/index.ts";
+import { installApps } from "../../src/code/index.ts";
 import { githubCodeHost } from "../../src/sandbox/index.ts";
 import type { Seen } from "../fakes/http-vendor.ts";
 import { sharedGithub, CONN, type GithubWorld } from "../github-world.ts";

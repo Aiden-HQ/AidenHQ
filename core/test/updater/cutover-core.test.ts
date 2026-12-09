@@ -6,7 +6,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { cutover, cutoverCore, cutoverStore, dockerHost, exec as realExec, fileStore, hostSetup, isLegacyUnit, legacyHost, seedFiles, type CutoverState, type Exec, type LegacyHost, type Paths } from "../../src/updater/index.ts";
-import { provisionInstanceRepo } from "../../src/runtime/index.ts";
+import { provisionInstanceRepo } from "../../src/code/index.ts";
 import { TARGET, h } from "./world.ts";
 
 // The release's own adapters, as `release-pins.json` names them, on images this test pins.
