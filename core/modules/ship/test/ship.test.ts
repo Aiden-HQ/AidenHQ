@@ -279,6 +279,29 @@ test("a fix row whose task is not linked yet still keeps the PR busy", async () 
   expect(tasks(await feed(h, event("pull_request.synchronize", { number: 28 })))).toEqual([]);
 });
 
+test("a fix row whose task was never created stops holding the PR once the create window has passed", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation, filed, at) values ('ship:fix:acme/api#29:h1:g1:ci', 'acme/api', 29, 'h1', 1, true, now() - interval '11 minutes')");
+  await h.facts({ head: "h2" });
+  const out = await feed(h, event("pull_request.labeled", { number: 29, label: "ship", actor: "maya" }));
+  expect(calls(out, "pr_merge")).toEqual([{ repo: REPO, number: 29, head: "h2", ask: expect.stringMatching(/^ship:/) }]);
+  expect(await rows(h, "select marker from mod_ship.fixes where number = 29")).toEqual([]);
+});
+
+test("a fix at work holds the branch update as well as the merge", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ review: { passed: false, open_findings: 1 } });
+  const out = await feed(h, event("pull_request.labeled", { number: 30, label: "ship", actor: "maya" }));
+  expect(tasks(out)).toEqual([expect.objectContaining({ markers: [`ship:fix:${REPO}#30:h1:g1:review`] })]);
+  await taskEvent(h, "task.created", "t30", [`ship:fix:${REPO}#30:h1:g1:review`]);
+  await h.facts({ head: "h2", behind: true });
+  const behind = await feed(h, event("pull_request.synchronize", { number: 30 }));
+  expect(calls(behind, "pr_update_branch")).toEqual([]);
+  expect(calls(behind, "pr_merge")).toEqual([]);
+});
+
 test("a conflict gets Ship's own repair with no agent, its merge commit through the gated write, and the new head merges", async () => {
   h = await fresh();
   await h.setting("ship", ship);

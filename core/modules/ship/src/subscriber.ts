@@ -301,9 +301,11 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
     r = { ...r, state: "active", held_for: null, held_kind: null };
   }
   const at = { head: f.head, generation: r.generation };
+  // A task the kernel refused to create (no enabled Engineer) would keep the PR waiting forever: drop it so the fix is asked again.
+  await q("delete from fixes where repo = $1 and number = $2 and filed and task is null and not ended and at < now() - interval '10 minutes'", [repo, n]);
   // One fix at a time on a PR's branch, whatever it covers and at whatever head or hand-off it was asked (any push moves the head).
-  // Only a row Ship filed counts: a legacy import's task may have closed before the import and never sends its end.
-  const busy = (await q("select 1 from fixes where repo = $1 and number = $2 and filed and not ended", [repo, n])).rowCount > 0;
+  // A row with no task yet is the brief window of its create; only a row Ship filed counts, never an import with a closed task.
+  const busy = (await q("select 1 from fixes where repo = $1 and number = $2 and filed and not ended and (task is not null or at > now() - interval '10 minutes')", [repo, n])).rowCount > 0;
   // A conflict gets Ship's own repair first (src/repair.ts): no agent and no review. The Engineer gets what it leaves.
   let leftover: string | undefined;
   // A stacked PR moves onto the default branch first: its conflicts are repaired against the base it ends on.

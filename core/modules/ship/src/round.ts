@@ -180,6 +180,8 @@ export function decide(s: Settings, b: Book, f: Facts, paused: boolean): Decisio
     return b.headAgeMs >= WEDGE_MS && (asked === undefined || (!b.landed.unwedge && asked >= WEDGE_MS)) ? { kind: "ask", ask: "unwedge" } : { kind: "idle", why: "checks are still running" };
   }
   if (f.checks.state !== "green") return { kind: "idle", why: "a check is red and this repo's fixes don't cover it" };
+  // A fix task still at work holds the merge and every branch update until it ends: its push may still change this head.
+  if (b.busy) return { kind: "idle", why: "a fix task is still at work" };
   // Behind a branch that requires up-to-date PRs, or a repo that keeps every PR current: GitHub's update branch, once per head.
   if (f.behind) return behind();
   // After a person approved, no optional update: each push cancels an approval a repo's rules may count.
@@ -194,8 +196,6 @@ export function decide(s: Settings, b: Book, f: Facts, paused: boolean): Decisio
     if (approve === "observe") return { kind: "idle", why: `tier \`${String(f.tier)}\`: the App would approve here (approve is observe), so a person's review is awaited` };
     return again(b, "approve", "the App's approval", { kind: "ask", ask: "approve" }, "the App's approval was asked for at this head");
   }
-  // A fix task still at work holds the merge until it ends, whatever the checks say now: its push may change this head.
-  if (b.busy) return { kind: "idle", why: "a fix task is still at work" };
   // The code host's own verdict (checks, code review, receipts, the merge queue) comes first: a merge is asked only when it says merge.
   if (!f.ready) return { kind: "idle", why: "waiting for the code host's merge verdict" };
   // A repo code review doesn't watch has no tier: its own `unwatched` rule says whether Ship merges it.
