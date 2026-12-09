@@ -295,7 +295,7 @@ async function decisionsRecent(a: Record<string, unknown>, ctx: HostApi) {
   const n = Math.min(Math.max(Number.isInteger(a.n) ? Number(a.n) : RECENT_DEFAULT, 1), RECENT_MAX);
   const time = (k: "since" | "before", dflt: Date): Date => (typeof a[k] === "string" ? (Number.isFinite(Date.parse(a[k])) ? new Date(a[k]) : fail(`${k} is an ISO time`)) : dflt);
   const since = time("since", new Date(0));
-  const before = time("before", new Date(8.64e15));
+  const before = time("before", new Date("9999-01-01T00:00:00Z"));
   const q = ctx.db.query;
   const agent = (await q("select id, conv, outcome, ev, coalesce(decided_at, at) as at from items where state = 'decided' and coalesce(decided_at, at) > $1 and coalesce(decided_at, at) < $2 order by coalesce(decided_at, at) desc, seq desc limit $3", [since, before, n])).rows.map((r) => {
     const ev = asEv(r.ev);

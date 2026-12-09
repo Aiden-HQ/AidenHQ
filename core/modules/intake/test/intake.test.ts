@@ -356,6 +356,7 @@ test("intake_decisions_recent lists what the agent decided and what the rules se
   // Newer triage still waiting on the agent, or an item nobody acts on, is not a decision.
   await sql(h, "insert into intake.processed (object, action) values ('gmail:waiting', 'judge'), ('slack:held', 'held')");
   const r = await tool(h, "intake_decisions_recent", {});
+  if (!r.ok) throw new Error(JSON.stringify(r));
   const list = (r.ok as { decisions: { by: string; item?: string; object?: string; outcome: string; from?: string; text?: string }[] }).decisions;
   expect(list.map((d) => d.item ?? d.object)).toEqual(["google_workspace:old", "google_workspace:new", "slack:C1:9"]);
   expect(list[1]).toMatchObject({ by: "agent", outcome: "owner", from: "Dana", text: "Words of new" });
