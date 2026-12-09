@@ -187,6 +187,10 @@ test("an app no deploy has landed on, or whose module isn't loaded, reads as unk
   expect(JSON.stringify(await a.read("app_list", {}, maint))).toContain('"pending_first_deploy":true');
   expect(await a.read("app_check", { name: "tracker" }, maint)).toMatchObject({ ok: false, pending_first_deploy: true, checks: [{ findings: [{ hard: false }] }] });
   expect(await a.write("app_restart", { name: "tracker" }, maint)).toMatchObject({ ok: false, detail: expect.stringContaining("has no generation on this core yet") });
+  // An app the reconciler never deploys (no repository to build from) is told to deploy it, not to wait.
+  await a.q("update core.apps set decl = decl - 'repo' - 'own_repo' where workspace_id = $1 and name = 'tracker'", [a.ws]);
+  expect(await a.write("app_restart", { name: "tracker" }, maint)).toMatchObject({ ok: false, detail: expect.stringContaining("does not deploy itself") });
+  expect(await a.write("app_api", { name: "tracker", method: "GET", path: "/api/agent/items" })).toMatchObject({ ok: false, error: expect.stringContaining("does not deploy itself") });
   // A module that isn't loaded right now (restarting, refused) leaves its app unavailable and still listed, not "no enabled app".
   await a.q("update core.modules set state = 'refused', why = 'reload failed' where workspace_id = $1 and name = 'tracker'", [a.ws]);
   expect(await a.write("app_api", { name: "tracker", method: "GET", path: "/api/agent/items" })).toMatchObject({ ok: false, error: expect.stringContaining("module tracker isn't loaded") });

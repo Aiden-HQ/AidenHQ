@@ -15,5 +15,11 @@ export async function appGone(store: Store, ws: WorkspaceId, name: string, may: 
   return r && may({ owner: String(r.owner) }) && r.state !== "loaded" ? `app ${name} is unavailable right now: its module ${String(r.module)} isn't loaded (it is restarting or was refused), so this says nothing of the app itself: try again shortly` : `no enabled app ${name}`;
 }
 
-/** What a caller is told of an app no deploy has landed on yet (the cutover starts a new deploy history): unknown, not stopped. */
-export const FIRST_DEPLOY_PENDING = "has no generation on this core yet: a stateless app deploys itself within a few minutes of the cutover, so ask again shortly (a stateful app is deployed by its owner)";
+/**
+ * What a caller is told of an app no deploy has landed on yet (the cutover starts a new deploy history): unknown, not stopped.
+ * Only an app the reconciler deploys itself (stateless, built from a repository: `apps.auto_deploying`) is told to wait; any other needs a deploy.
+ */
+export const firstDeployPending = (decl: { repo?: string | undefined; own_repo?: string | undefined; stateful?: boolean | undefined; auto_deploy?: boolean | undefined }): string =>
+  (decl.stateful !== true || decl.auto_deploy === true) && (decl.own_repo ?? decl.repo)
+    ? "has no generation on this core yet: it deploys itself within a few minutes of the cutover, so ask again shortly"
+    : "has no generation on this core yet and does not deploy itself: deploy it (app_deploy, or app_deploy_stateful for a stateful app)";

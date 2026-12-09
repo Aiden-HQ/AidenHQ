@@ -10,7 +10,7 @@ import { endTestSession, HostRefused, mintTestSession, type LiveCall, type Loade
 import { CANARY_SCRIPT, CANARY_TIMEOUT_MS, canaryOrigin, scrubHandoff } from "./canary.ts";
 import type { Store } from "../store/index.ts";
 import { bindLegacyGate } from "./apps-legacy.ts";
-import { appGone, FIRST_DEPLOY_PENDING } from "./app-gone.ts";
+import { appGone, firstDeployPending } from "./app-gone.ts";
 import { BuildFailed, type AppImages } from "./app-images.ts";
 
 // The apps platform's host functions (phase 3b Task 9): the declared apps run on the deploy port (`AppPort`, the
@@ -563,7 +563,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
         }
       })();
       const v = await viewer(call, a.target.app, a.target.gen);
-      if (!v.address) throw new HostRefused(v.gen === null ? `app ${a.target.app} ${FIRST_DEPLOY_PENDING}` : `app ${a.target.app} isn't running: deploy or restart it first`);
+      if (!v.address) throw new HostRefused(v.gen === null ? `app ${a.target.app} ${firstDeployPending(v.decl)}` : `app ${a.target.app} isn't running: deploy or restart it first`);
       const origin = `http://${v.address}`;
       at = { url: `${origin}${path}`, origin, network: { app: a.target.app }, as: { app: a.target.app, key: v.key } };
     } else {

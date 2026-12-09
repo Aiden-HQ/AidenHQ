@@ -2,7 +2,7 @@ import { CLAIM_STALE_S, close, raise } from "./incidents.ts";
 import { failedTry, isAuto, stillAuto } from "./reconcile.ts";
 import type { HostApi } from "@aidenhq/core-sdk";
 import { LIVE_KEPT_MS } from "./builds.ts";
-import { neverDeployed, PENDING_FIRST_DEPLOY } from "./first-deploy.ts";
+import { neverDeployed, pendingFirstDeploy } from "./first-deploy.ts";
 import { summary } from "./checks.ts";
 import { checkApp, NoRenderer } from "./render.ts";
 
@@ -453,7 +453,7 @@ export async function restart(input: unknown, ctx: HostApi): Promise<unknown> {
   const shorter = shorterGrace(input);
   return exclusive(ctx, name, async (endsAt) => {
     const current = await healthy(ctx, name);
-    if (!current) return { ok: false, app: name, detail: (await neverDeployed(ctx, name)) ? `app ${name} ${PENDING_FIRST_DEPLOY}` : `app ${name} has no healthy generation to restart: deploy it` };
+    if (!current) return { ok: false, app: name, detail: (await neverDeployed(ctx, name)) ? `app ${name} ${await pendingFirstDeploy(ctx, name)}` : `app ${name} has no healthy generation to restart: deploy it` };
     const r = await run(ctx, name, { image: current.image, sha: current.sha, kind: "restart", checks: "none", shorter, endsAt, reserveS: RESERVE_S, run: current.run });
     if (!r.healthy) return recover(ctx, name, r, { shorter, endsAt });
     await close(ctx, name);

@@ -4,7 +4,7 @@ import kit from "../render/kit.cjs" with { type: "text" };
 import view from "../render/view.cjs" with { type: "text" };
 import { identityProbes, judgeAgent, judgeIdentity, judgePage, parseChecks, probeResult, summary, type PageFacts, type ProbeResult } from "./checks.ts";
 import { isMap } from "@aidenhq/core-sdk";
-import { neverDeployed, PENDING_FIRST_DEPLOY } from "./first-deploy.ts";
+import { neverDeployed, pendingFirstDeploy } from "./first-deploy.ts";
 
 // app_view, web_view and app_check (ported from apps-mcp view.ts and checks.ts): look at a page the way a person would, in
 // the kernel's renderer (`apps.render`: a one-shot hardened job of the computer image, GET only). app_view sees one of
@@ -142,8 +142,9 @@ export async function checkApp(ctx: HostApi, name: string, timeoutS = CHECK_TIME
   const f = factsOf(await ctx.host("apps.facts", { name, ...(gen === undefined ? {} : { gen }) }));
   // No generation on this core yet is unconfirmed, not an outage: no finding is hard, and the answer says why nothing was checked.
   if (!f.running && gen === undefined && (await neverDeployed(ctx, name))) {
-    const pending = probeResult("health", "containers", [{ hard: false, what: `the app ${PENDING_FIRST_DEPLOY}` }]);
-    return { app: name, ok: false, summary: `not checked: the app ${PENDING_FIRST_DEPLOY}`, checks: [pending], pending_first_deploy: true, quality: { state: "unknown" as const, why: "the app has no generation yet" }, screenshot: NO_SCREENSHOT };
+    const why = await pendingFirstDeploy(ctx, name);
+    const pending = probeResult("health", "containers", [{ hard: false, what: `the app ${why}` }]);
+    return { app: name, ok: false, summary: `not checked: the app ${why}`, checks: [pending], pending_first_deploy: true, quality: { state: "unknown" as const, why: "the app has no generation yet" }, screenshot: NO_SCREENSHOT };
   }
   // Never the health url's path: it can carry a token in its path or query, and this text lands in deploy records.
   const health = probeResult("health", f.health_path ? "*" : "containers", f.healthy || (!f.health_path && f.state === "running") ? [] : [{ hard: true, what: f.running ? "the app isn't answering healthy" : "the app isn't running: deploy or restart it" }]);
