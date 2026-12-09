@@ -269,7 +269,8 @@ test("past the direct cap a run lists its most used tools and reaches the rest b
   const { ac, caller, onBox, agent, state } = await waiting(l, async (a) => {
     for (let i = 0; i < DIRECT_TOOLS; i++) await l.tool(a, "gh", `t${String(i).padStart(2, "0")}`);
     // Called yesterday: it ranks ahead of every tool unused in the 30 days before today, core tools included.
-    await l.q("insert into core.tool_use (workspace_id, agent_id, connection, tool, day, calls) values ($1, $2, 'gh', 't59', (now() at time zone 'utc')::date - 1, 3)", [l.ws, a]);
+    // Every connection tool was used yesterday, more than any core tool: core tools are listed all the same.
+    await l.q("insert into core.tool_use (workspace_id, agent_id, connection, tool, day, calls) select $1, $2, 'gh', tool, (now() at time zone 'utc')::date - 1, case tool when 't59' then 3 else 1 end from core.grants where agent_id = $2 and connection = 'gh'", [l.ws, a]);
     // Named in its handbook: before any calls are counted, it ranks ahead of the tools its words never name.
     await l.q("update core.agents set handbook = 'Look a PR up with `t50`.' where id = $1", [a]);
   });
@@ -278,6 +279,11 @@ test("past the direct cap a run lists its most used tools and reaches the rest b
   expect(names).toHaveLength(DIRECT_TOOLS);
   expect(names).toEqual(expect.arrayContaining(["gh__t59", "gh__t50", "core__tool_call", "core__tool_find", "core__tool_schema"]));
   expect(names).not.toContain("gh__t58");
+  // Every core tool is listed, used or not.
+  const [stored] = await l.q("select p.tools from core.context_prefixes p join core.contexts c on c.prefix_rev = p.rev and c.workspace_id = p.workspace_id where c.work_item = $1", [caller().item]);
+  const core = (Array.isArray(stored?.tools) ? stored.tools : []).filter((t: { connection: string }) => t.connection === "core");
+  expect(core.length).toBeGreaterThan(0);
+  expect(core.filter((t: { tail?: boolean }) => t.tail)).toEqual([]);
   // The rest are named in the run's instructions, persisted with its context, their words fenced as data.
   const [prefix] = await l.q("select p.instructions from core.context_prefixes p join core.contexts c on c.prefix_rev = p.rev and c.workspace_id = p.workspace_id where c.work_item = $1", [caller().item]);
   expect(String(prefix?.instructions)).toContain("## More tools");

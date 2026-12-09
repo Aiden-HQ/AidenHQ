@@ -8,7 +8,7 @@ import type { Store, Tx } from "../store/index.ts";
 import type { AttemptCtx } from "../work/index.ts";
 import type { Prompts } from "./prompts.ts";
 import type { Facts, ToolView } from "./render.ts";
-import type { SkillIndex } from "./skills.ts";
+import type { SkillIndex } from "../modhost/index.ts";
 
 import type { IsolatedRun } from "./pdf.ts";
 // What every core tool's handler shares: its environment, its result and the task lookups by number.
@@ -85,7 +85,7 @@ export async function taskByNumber(tx: Tx, ws: string, n: number) {
 export const refOf = (a: AttemptCtx): AttemptRef => ({ ws: a.ws, agent: a.agent, task: a.task, attempt: a.attempt, fence: a.fence, authority: a.authority, ...(a.box ? { box: a.box } : {}) });
 // Thrown inside a local step when the attempt lost its task: the run ends as superseded, and nothing acts.
 export const stale = () => new PolicyRefused("stale_authority", "this attempt no longer holds the task");
-export const Num = z.number().int().positive();
+export { Num } from "../tool-rows/index.ts";
 
 /** One core tool (connection `core`): how it is offered, and what the loop knows about it beyond its handler. */
 export type CoreToolDecl = {

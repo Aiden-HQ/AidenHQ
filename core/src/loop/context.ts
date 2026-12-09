@@ -1,15 +1,15 @@
 import { canonicalJson } from "@aidenhq/core-sdk";
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { Actor, Input, isMap, modelToolName, ownerDecisionsBlock, TOOL_NAME, toolUnavailable, withoutGoalArg, type AttemptRef, type UserId } from "../kinds/index.ts";
+import { Actor, Input, isMap, modelToolName, ownerDecisionsBlock, PromptApplies, TOOL_NAME, toolUnavailable, withoutGoalArg, type AttemptRef, type UserId } from "../kinds/index.ts";
 import { view as memoryView } from "../memory/index.ts";
 import { isOwnerPrincipal, scopeOf } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { AttemptCtx } from "../work/index.ts";
 import type { Prompts } from "./prompts.ts";
 import type { CoreToolView } from "./core-kit.ts";
-import { PromptApplies, render, suspends, ToolView, type Context, type Down, type Envelope, type Facts, type Item, type Line, type ModulePrompt } from "./render.ts";
-import type { SkillIndex } from "./skills.ts";
+import { render, suspends, ToolView, type Context, type Down, type Envelope, type Facts, type Item, type Line, type ModulePrompt } from "./render.ts";
+import type { SkillIndex } from "../modhost/index.ts";
 import { THREAD_BUDGET, THREAD_EACH } from "./fence.ts";
 import { namedIn, tailOf, toolUse } from "./tail.ts";
 

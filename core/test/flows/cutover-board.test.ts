@@ -95,7 +95,7 @@ describe("projects, markers, memory and Board state", () => {
     expect(facts[1]?.fact.length).toBeLessThanOrEqual(500);
     expect(facts[1]?.fact.endsWith("word")).toBe(true);
     expect(await q("select mark from core.memory_tombstones where agent_id = $1", [agent])).toEqual([{ mark: "0123456789abcdef" }]);
-    expect(report.listed.map((l) => l.kind).sort()).toEqual(["memory", "memory_cut"]);
+    expect(report.listed.filter((l) => l.kind !== "skipped").map((l) => l.kind).sort()).toEqual(["memory", "memory_cut"]);
     // A bucket only on the owner's task (an agent's task has none); the label on the imported task only.
     expect(await q("select id, bucket, bucket_rank, labels from core.tasks order by number")).toEqual([
       { id: tasks.mine, bucket: "today", bucket_rank: 2.5, labels: ["bug"] },

@@ -62,3 +62,16 @@
   .gs-tip { flex-wrap: wrap; }
   .gs-tip-text { flex-basis: 100%; }
 }
+.gs-needs { list-style: none; margin: 0; padding: 0; display: grid; border: 1px solid var(--border); border-radius: var(--radius-md); }
+.gs-needs li { display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 8px 12px; font-size: var(--text-body); font-weight: 600; }
+.gs-needs li + li { border-top: 1px solid var(--border); }
+.gs-card.gs-done { grid-template-columns: auto minmax(0, 1fr) auto; align-items: center; gap: 14px; }
+.gs-done-mark { display: inline-grid; place-items: center; width: 36px; height: 36px; border-radius: var(--radius-md); background: var(--working); color: var(--on-solid); }
+.gs-done-text { display: grid; gap: 2px; min-width: 0; }
+.gs-done-text b { font-size: var(--text-lg); }
+.gs-done-text span { font-size: var(--text-body); color: var(--muted); }
+.gs-done-skipped { display: flex; flex-wrap: wrap; gap: 4px 8px; margin-top: 4px; }
+@media (max-width: 640px) {
+  .gs-card.gs-done { grid-template-columns: auto minmax(0, 1fr); }
+  .gs-card.gs-done > .btn { grid-column: 1 / -1; justify-self: start; }
+}

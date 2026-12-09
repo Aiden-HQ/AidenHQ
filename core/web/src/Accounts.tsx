@@ -161,6 +161,7 @@ export function AccountsView({ session, onSignIn }: { session: Session; onSignIn
               )}
             </div>
           ))}
+        {company && <div className="st-pad"><p className="st-hint">People sign in with your company's login, so there is no link to send or password to set here.</p></div>}
         {!company && (
           <div className="st-pad">
             <p className="st-hint">A member signs in with a password and an authenticator: set their password here, or send an invitation link and they choose their own. They can't open the Board yet.</p>

@@ -158,9 +158,8 @@ async function makeWorld(o: { image?: boolean } = {}) {
   const self = { ...w, fake, read, ok, write, events, reset };
   return self;
 }
-const tables = () => ["core.apps", "core.app_access"];
-const world = sharedWorld(() => makeWorld(), (w) => w.reset(), { tables });
-const bareWorld = sharedWorld(() => makeWorld({ image: false }), (w) => w.reset(), { tables });
+const world = sharedWorld(() => makeWorld(), (w) => w.reset());
+const bareWorld = sharedWorld(() => makeWorld({ image: false }), (w) => w.reset());
 
 const claims = (token: string) => JSON.parse(Buffer.from(token.split(".")[1] ?? "", "base64url").toString());
 

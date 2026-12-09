@@ -1,4 +1,4 @@
-import { cap, head } from "./fence.ts";
+import { cap, head } from "../kinds/index.ts";
 
 // A tool result that is over the size an agent reads is cut at a row or line boundary and says how much is left out, so the
 // agent never reads half a row as a whole one (a calendar answer once ended mid-event and the agent guessed its title).

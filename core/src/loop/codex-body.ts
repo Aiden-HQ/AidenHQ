@@ -12,7 +12,8 @@ import { ACK, CONTINUE, CONTINUE_TRIES, deferred, FOLLOW_UP, FOLLOW_UP_CONTINUE,
 import type { codexInbox } from "./codex-input.ts";
 import { codexTools, RunState, threadTools } from "./codex-tools.ts";
 import { contextStep, loadContext, readContext, type ContextDeps } from "./context.ts";
-import { checkedNote, resultText, scheduled } from "./dispatch.ts";
+import { checkedNote, scheduled } from "./dispatch.ts";
+import { resultText } from "../tool-text/index.ts";
 import { runEnv, type EnvDeps } from "./env.ts";
 import { fence, head } from "./fence.ts";
 import { leaksMarkup, NO_REPLY } from "./parse.ts";

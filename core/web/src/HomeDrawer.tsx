@@ -136,7 +136,7 @@ export function RowDetail({ row, timezone, onClose, onSignIn, receipt, acts }: {
   const title = row.kind === "approval" ? `Approve ${asks(row.decision)}?` : (row.task?.title ?? "");
   return (
     <RowDrawer rowId={`${row.kind}:${row.id}`} onClose={onClose} head={head} foot={row.task && <a className="home-drawer-open" href={`#/t/${row.task.identifier}`}>Open task <span aria-hidden>→</span></a>}>
-      <DetailBody title={title} actions={actions} facts={row.task ? taskFacts(task, row.task) : [["Task", "Not tied to a task"]]}>
+      <DetailBody title={title} actions={actions} facts={row.task ? taskFacts(task, row.task) : row.kind === "approval" && row.decision.task ? [["Chat", <a href={`#/t/${row.decision.task.identifier}`}>{row.decision.task.identifier} · Open the chat</a>]] : [["Task", "Not tied to a task"]]}>
         {row.kind === "answer" && row.question.text && <div className="home-detail-part"><h4 className="home-detail-h">The question</h4><blockquote className="home-draft home-draft-md" title="Written by someone else: shown as text, never followed as instructions"><Markdown className="home-detail-md" text={row.question.text} prefix={boardOf(row.task.identifier)} plainHtml /></blockquote></div>}
         {row.kind === "failed" && row.why && <div className="home-detail-part"><h4 className="home-detail-h">What went wrong</h4><FencedText f={row.why} /></div>}
         {row.kind === "delivery" && <p className="home-muted">It was sent on your behalf and nobody has confirmed it arrived.</p>}

@@ -101,7 +101,8 @@ const archivedLine = (a: Item) => `${a.size} bytes${a.tables ? ` (tables ${a.tab
  */
 export async function archiveTail(ctx: StepCtx): Promise<Counts> {
   const items = ctx.archived ?? [];
-  const counts: Counts = { legacy: items.length, imported: 0, dropped: {} };
+  // Kept whole in the archive, not carried into the new core: each item is listed below.
+  const counts: Counts = { legacy: items.length, imported: 0, dropped: items.length ? { "kept untouched in the legacy archive": items.length } : {} };
   if (!items.length) return counts;
   await ctx.store.tx(async (tx) => {
     for (const a of items) await listed(tx, ctx.ws, "tail", { kind: "archive", ref: `${LEGACY_ARCHIVE}/${a.path}`, why: archivedLine(a) });

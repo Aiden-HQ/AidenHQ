@@ -5,12 +5,14 @@ import pg from "pg";
 import { z } from "zod";
 import { loadConfig } from "../src/config/index.ts";
 import { AgentId, AttemptId, TaskId, UserId, WorkspaceId, type Actor } from "../src/kinds/index.ts";
-import { createLoop, loadPrompts, PROMPTS_DIR, type Deploy, type Prompts, type SkillIndex } from "../src/loop/index.ts";
+import { createLoop, loadPrompts, PROMPTS_DIR, type Deploy, type Prompts } from "../src/loop/index.ts";
+import type { SkillIndex } from "../src/modhost/index.ts";
 import { EMBEDDING_MODEL, type Models } from "../src/models/index.ts";
 import { startCore } from "../src/runtime/index.ts";
 import { appsPart } from "../src/apps/index.ts";
 import { boardPart, indexTask, search } from "../src/board/index.ts";
 import { cutoverPart } from "../src/cutover/index.ts";
+import { codePart } from "../src/code/index.ts";
 import { migrate, openStore } from "../src/store/index.ts";
 import { assign, comment, createAgent, createTask, enqueue, type W } from "../src/work/index.ts";
 import type { Executor, ToolPorts, ToolResult } from "../src/writes/index.ts";
@@ -646,7 +648,7 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
   const replayed = { id: "", armed: false };
   const core = await startCore(loadConfig({ DATABASE_URL: db.url }), {
     // A replay composes what the kernel does.
-    parts: { board: boardPart, apps: appsPart, cutover: cutoverPart },
+    parts: { board: boardPart, apps: appsPart, cutover: cutoverPart, code: codePart },
     loop: (x) => {
       // The live deploy is the legacy generation read nearest the case: its own tape's, else the store's in the hour before.
       // The follow-up check asks for waits a module holds (`host.waits`, as the runtime wires it): the replay's modules are its

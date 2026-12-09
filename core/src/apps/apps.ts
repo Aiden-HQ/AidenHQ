@@ -50,6 +50,8 @@ export type AppsHost = {
   closed?: () => boolean;
   /** How often a deploy waiting on its build looks at it (default 5 s). */
   watchMs?: number;
+  /** Tests: sees each write the kernel files for the platform in the background, to wait for it. */
+  onFiling?: (filing: Promise<unknown>) => void;
 };
 
 const NAME = z.string().regex(/^[a-z][a-z0-9-]{1,30}$/);

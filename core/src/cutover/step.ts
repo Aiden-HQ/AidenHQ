@@ -16,6 +16,8 @@ export type DumpSchema = (legacyUrl: string, schema: string) => Promise<string>;
  * worker reads read-only (`dir` on the host, `at` as the worker sees it) and the call into the module.
  */
 export type ModuleImports = {
+  /** Every loaded module that declares `legacy_import` files: the cutover reports each declared one legacy has no data for. */
+  modules(): readonly string[];
   files(module: string): readonly string[] | undefined;
   /** Each loaded module's declared legacy warehouse tables (`legacy_import.warehouse`), by module: the warehouse copy leaves them to it. */
   warehouse(): Record<string, readonly string[]>;
@@ -25,7 +27,11 @@ export type ModuleImports = {
   invoke(module: string, input: unknown): Promise<{ ok: true; value: unknown } | { error: string; why: string }>;
 };
 export type Stage = "pre" | "final" | "tail";
-export type Counts = { legacy: number; imported: number; dropped: Record<string, number> };
+/**
+ * What one step carried: `legacy` rows read, `imported` rows written or matched in the new core, `dropped` rows skipped by reason
+ * (each reason is listed in the report). Verification fails a step, and each of its `kinds`, that accounts for fewer rows than it read.
+ */
+export type Counts = { legacy: number; imported: number; dropped: Record<string, number>; kinds?: Record<string, Counts> };
 export type ImportReport = { stage: Stage; counts: Record<string, Counts>; listed: { kind: string; ref: string; why: string }[] };
 
 /**

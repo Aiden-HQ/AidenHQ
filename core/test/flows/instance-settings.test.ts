@@ -169,14 +169,20 @@ test("a stopped core service's alert reaches the owner and the operator's event,
   expect((await p.store.alerts()).every((a) => a.acked)).toBe(true);
 });
 
-test("alerts reach the owner once and are acknowledged", async () => {
+test("a disk or model alert goes to the fleet's operator once, and to the owner only when nobody files it", async () => {
   const p = pair({ available: null });
-  await p.store.alert("a1", "The disk is nearly full");
+  await p.store.alert("disk:2026-12-09T08", "The disk is nearly full");
+  await p.store.alert("model:core-1.2.3:x/model", "After updating to core-1.2.3, the model x/model refuses requests");
   const x = loop(p);
   await x.l.tick();
   await x.l.tick();
-  expect(x.told).toEqual(["updater:a1|The disk is nearly full"]);
+  expect(x.told).toEqual(["host:disk:2026-12-09T08|The disk is nearly full", "host:model:core-1.2.3:x/model|After updating to core-1.2.3, the model x/model refuses requests"]);
   expect((await p.client.state()).alerts).toEqual([]);
+  // With no monitoring module to file the operator's task, the owner is told instead.
+  await p.store.alert("disk:2026-12-09T09", "The disk is nearly full");
+  const y = loop(p, { filed: false });
+  await y.l.tick();
+  expect(y.told).toEqual(["host:disk:2026-12-09T09|The disk is nearly full", "updater:disk:2026-12-09T09|The disk is nearly full"]);
 });
 
 test("an informational updater alert reaches the owner as an info notice, not a paging alert", async () => {

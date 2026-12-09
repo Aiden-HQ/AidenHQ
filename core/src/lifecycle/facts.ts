@@ -1,6 +1,6 @@
 import type { Facts } from "../loop/index.ts";
 import { validZone } from "../kinds/index.ts";
-import type { repoSettings } from "../runtime/index.ts";
+import type { repoSettings } from "../code/index.ts";
 
 const text = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
 /** The `timezone` setting the schedules and the owner's day use; UTC only until the owner has saved one. */

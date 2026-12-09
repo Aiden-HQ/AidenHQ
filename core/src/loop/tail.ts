@@ -49,16 +49,18 @@ export async function toolUse(tx: Tx, ws: string, agent: string, at: Date): Prom
 }
 
 /**
- * The offered tools a run reaches through its tail (by `<connection>.<tool>`): none when they fit in DIRECT_TOOLS; else all but
- * the DIRECT_TOOLS less the tail tools' own slots (with a tail), ranked by the agent's own calls, then the fleet's, then whether its
- * manifest names the tool, then by name. The coding tool is never listed to a box run, so it takes no slot.
+ * The offered tools a run reaches through its tail (by `<connection>.<tool>`). Every core tool is listed. Connection tools fill
+ * what DIRECT_TOOLS leaves (less the tail tools' own slots when some are left over), ranked by the agent's own calls, then the
+ * fleet's, then whether its definition names the tool, then by name. The coding tool is never listed to a box run, so it takes no
+ * slot; a connection down now takes none either (its tools are left out of every read while it is, and reachable by name once back).
  */
 export async function tailOf(tools: readonly ToolView[], use: () => Promise<ReadonlyMap<string, { own: number; fleet: number }>>, declared: ReadonlySet<string>, offline: ReadonlySet<string>): Promise<Set<string>> {
-  // A connection down now takes no slot (its tools are left out of every read while it is): they stay reachable by name once it is back.
   const down = tools.filter((t) => offline.has(t.connection)).map(key);
-  const ranked = tools.filter((t) => !suspends(t) && !offline.has(t.connection));
+  const live = tools.filter((t) => !suspends(t) && !offline.has(t.connection));
+  const core = live.filter((t) => t.connection === "core").length;
+  const ranked = live.filter((t) => t.connection !== "core");
   // With any tail (a down connection's tools included), the tail tools take their slots.
-  const room = down.length || ranked.length > DIRECT_TOOLS ? DIRECT_TOOLS - TAIL_TOOLS.length : DIRECT_TOOLS;
+  const room = Math.max(0, (down.length || core + ranked.length > DIRECT_TOOLS ? DIRECT_TOOLS - TAIL_TOOLS.length : DIRECT_TOOLS) - core);
   if (ranked.length <= room) return new Set(down);
   const counts = await use();
   const u = (t: ToolView) => counts.get(key(t)) ?? { own: 0, fleet: 0 };

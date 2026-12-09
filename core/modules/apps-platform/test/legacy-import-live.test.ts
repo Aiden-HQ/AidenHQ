@@ -44,7 +44,7 @@ test("open requests and the running commits carry as live rows, once", async () 
   const mod = async (sql: string) => (await h!.db.owner.pool.query(sql.replaceAll("<m>", '"mod_apps-platform"'))).rows;
 
   const first = await legacyInvoke(h, "apps-platform", mini.root, [ACCOUNTS_DB, APPS_DB], {});
-  expect(first).toMatchObject({ ok: true, value: { counts: { app_requests: 2, deploys_asked: 1 } } });
+  expect(first).toMatchObject({ ok: true, value: { counts: { app_requests: { carried: 2 } } } });
   expect(await mod("select id, app, kind, email, role, text, context, status, at from <m>.requests order by id")).toEqual([
     { id: "req_000000000001", app: "dash", kind: "access", email: "ann@example.test", role: "member", text: "please", context: "from the docs page", status: "open", at: new Date(at) },
     { id: "req_000000000002", app: "dash", kind: "feedback", email: "ann@example.test", role: "member", text: "3", context: null, status: "open", at: new Date(at) },
@@ -52,7 +52,8 @@ test("open requests and the running commits carry as live rows, once", async () 
   expect(await mod("select app, sha, handed from <m>.pending_deploys order by app")).toEqual([
     { app: "dash", sha: "a".repeat(40), handed: false },
   ]);
-  // A re-run writes nothing again.
+  // A re-run writes nothing again: it finds the same rows there.
   const again = await legacyInvoke(h, "apps-platform", mini.root, [ACCOUNTS_DB, APPS_DB], {});
-  expect(again).toMatchObject({ ok: true, value: { counts: { app_requests: 0, deploys_asked: 0 } } });
+  expect(again).toMatchObject({ ok: true, value: { counts: { app_requests: { carried: 2 } } } });
+  expect(await mod("select app from <m>.pending_deploys")).toHaveLength(1);
 }, 60_000);

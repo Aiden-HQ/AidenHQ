@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { SandboxId, TaskId } from "../../src/kinds/index.ts";
 import { OPENROUTER_PICKS } from "../../src/models/index.ts";
 import { AgentPage, boardRoutes, isRaw } from "../../src/board/index.ts";
@@ -7,31 +7,53 @@ import { assign, comment, createTask, resumeWait } from "../../src/work/index.ts
 import { channelChat } from "../chat-fixture.ts";
 import { answer, calls, fnCall, loopWorld, type LoopWorld } from "../loop-world.ts";
 import { raiseNoComputers } from "../../src/loop/index.ts";
+import { sharedWorld } from "../shared-world.ts";
 import { until } from "../until.ts";
+import type { Executor, ToolResult } from "../../src/writes/index.ts";
+import type { TaskWaits } from "../../src/loop/index.ts";
 
 // An agent's run (a Codex turn in its computer, ADR 0024) as the work a run does: its tools through the kernel's MCP, what it
 // posts, who it tells, and what the task's own settings decide. Each box is scripted (loop-world.ts): its calls are made through
 // the agent's real tools, grants and gates, and its words are the run's final.
 
-let w: LoopWorld | undefined;
-afterEach(async () => {
-  await w?.close();
-  w = undefined;
-});
+// A world is shared: a test names its own agents and tasks, and what it sets (the vendor's answers, the modules' waits) is read by the
+// world's ports at call time and put back before the next test.
+const ctx: { reads?: (c: { connection: string; tool: string; args: unknown }) => ToolResult; executor?: Executor; waits?: TaskWaits } = {};
+const logs: string[] = [];
+const reset = async (l: LoopWorld, _kind?: unknown) => {
+  delete ctx.reads;
+  delete ctx.executor;
+  delete ctx.waits;
+  logs.length = 0;
+  l.clock.offsetMs = 0;
+};
+// The file's worlds, one open at a time (tests are grouped by it): the common one, boxes the test ends itself on a stub launcher,
+// and the ones a different boot needs (one attempt per run; the first agent run of a kernel; a kernel with no agent computers).
+type Kind = "plain" | "manual" | "engineer" | "first" | "bare";
+const make = (kind: Kind) => {
+  if (kind === "manual") return loopWorld({ manualBoxes: true, pauseMs: 100, logs });
+  if (kind === "engineer") return loopWorld({ attempts: 1, reads: () => ({ kind: "ok", result: "fine" }) });
+  if (kind === "first") return loopWorld();
+  if (kind === "bare") return loopWorld({ noComputers: true });
+  return loopWorld({ reads: (c) => (ctx.reads ? ctx.reads(c) : { kind: "ok", result: `read ${c.connection}.${c.tool}` }), executor: { execute: async (c) => (ctx.executor ? ctx.executor.execute(c) : { outcome: "delivered", result: "ok" }) }, waits: async (task) => (ctx.waits ? ctx.waits(task) : false), logs });
+};
+const fresh = sharedWorld(make, reset, { key: (kind: Kind) => kind });
+const shared = () => fresh("plain");
+const manualWorld = () => fresh("manual");
+const engineer = () => fresh("engineer");
+const firstRun = () => fresh("first");
+const bare = () => fresh("bare");
 
 const spend = async (l: LoopWorld) => (await l.q("select status from core.spend where workspace_id = $1 order by at", [l.ws])).map((r) => String(r.status));
 const childOf = async (l: LoopWorld, parent: TaskId) => TaskId.parse((await l.q("select id from core.tasks where parent_id = $1", [parent]))[0]?.id);
 const grant = (l: LoopWorld, agent: string, ...tools: string[]) =>
   l.q(`insert into core.grants (workspace_id, agent_id, connection, tool) values ${tools.map((_, i) => `($1, $2, 'core', $${i + 3})`).join(", ")}`, [l.ws, agent, ...tools]);
 
-// A world whose boxes the test ends itself, on a stub launcher that keeps each box launching.
-async function manual(o: { pauseMs?: number } = {}) {
-  w = await loopWorld({ manualBoxes: true, ...(o.pauseMs ? { pauseMs: o.pauseMs } : {}) });
-  return w;
-}
 // The newest agent box of a task, once its attempt waits on it.
-async function box(l: LoopWorld, task: TaskId, n: number) {
+// The engine sleeps a pause out on the database's clock and looks again at its backstop: `afterPause` hints it on each poll instead.
+async function box(l: LoopWorld, task: TaskId, n: number, afterPause = false) {
   await until(`box ${n} waits`, async () => {
+    if (afterPause) await l.q("select pg_notify('core_wake', '')");
     const rows = await l.q("select s.id from core.sandboxes s join core.attempts a on a.task_id = s.task_id and a.waiting->>'name' = s.wait where s.task_id = $1 and s.spec->>'mode' = 'agent'", [task]);
     return rows.length >= 1 && (await l.q("select count(*)::int as n from core.sandboxes where task_id = $1", [task]))[0]?.n === n;
   });
@@ -47,7 +69,7 @@ async function ends(l: LoopWorld, b: { id: string; wait: string }, result: Recor
 }
 
 test("wake → run → reply", async () => {
-  w = await loopWorld();
+  const w = await shared();
   const agent = await w.agent("researcher");
   await w.tool(agent, "slack", "read");
   w.replyAs(agent, { events: calls(fnCall("c1", "slack__read", '{"q":"x"}')) }, { events: answer("Here is what I found.") });
@@ -62,7 +84,7 @@ test("wake → run → reply", async () => {
 });
 
 test("a granted settings tool goes from a run's call to a committed revision", async () => {
-  w = await loopWorld();
+  const w = await shared();
   const agent = await w.agent("aiden");
   // The core tools' rows are the runtime's (installed at start); the grant is the test's.
   await grant(w, agent, "change_settings");
@@ -75,7 +97,7 @@ test("a granted settings tool goes from a run's call to a committed revision", a
 });
 
 test("a call missing an argument its tool needs is refused by the tool's schema, and the run goes on", async () => {
-  w = await loopWorld();
+  const w = await shared();
   const agent = await w.agent("a");
   await grant(w, agent, "task_comment");
   w.replyAs(agent, { events: calls(fnCall("c1", "core__task_comment", "{}")) }, { events: calls(fnCall("c2", "core__task_comment", '{"body":"now with words"}')) }, { events: answer("done") });
@@ -90,7 +112,8 @@ test("a call missing an argument its tool needs is refused by the tool's schema,
 
 test("a final promising a follow-up is not sent back when a module holds a wait for the task", async () => {
   const asked: string[] = [];
-  w = await loopWorld({ waits: async (task) => (asked.push(task), true) });
+  const w = await shared();
+  ctx.waits = async (task) => (asked.push(task), true);
   const agent = await w.agent("a");
   w.replyAs(agent, { events: calls(fnCall("r1", "core__task_get", "{}")) }, { events: answer("Merged, not live yet: I'll check again once it deploys.") });
   const task = await w.task(agent);
@@ -101,7 +124,7 @@ test("a final promising a follow-up is not sent back when a module holds a wait 
 });
 
 test("a run that closes its task with a note and ends with a reply posts the reply once", async () => {
-  w = await loopWorld();
+  const w = await shared();
   const agent = await w.agent("a");
   await grant(w, agent, "task_close");
   w.replyAs(agent, { events: calls(fnCall("x1", "core__task_close", '{"status":"done","note":"Check-in: nothing to catch up."}')) }, { events: answer("Check-in done: nothing to catch up.") });
@@ -116,7 +139,8 @@ test("a run that closes its task with a note and ends with a reply posts the rep
 });
 
 test("a scheduled run that changed nothing closes on a note that lists what it read; one that changed something keeps its note", async () => {
-  w = await loopWorld({ reads: () => ({ kind: "ok", result: "nothing new" }) });
+  const w = await shared();
+  ctx.reads = () => ({ kind: "ok", result: "nothing new" });
   const x = w;
   const agent = await w.agent("a");
   await w.tool(agent, "slack", "read");
@@ -158,7 +182,7 @@ test("a scheduled run that changed nothing closes on a note that lists what it r
 });
 
 test("NO_REPLY posts nothing", async () => {
-  w = await loopWorld();
+  const w = await shared();
   const agent = await w.agent("a");
   w.replyAs(agent, { events: answer("NO_REPLY") });
   const task = await w.task(agent);
@@ -168,7 +192,7 @@ test("NO_REPLY posts nothing", async () => {
 });
 
 test("words ending in a NO_REPLY line are the run's note: posted on the task in place of the close note, relayed to no one", async () => {
-  w = await loopWorld();
+  const w = await shared();
   const agent = await w.agent("a");
   await grant(w, agent, "task_close");
   w.replyAs(agent, { events: calls(fnCall("x1", "core__task_close", '{"status":"done","note":"Closed."}')) }, { events: answer("Checked the PR: merged.\nNO_REPLY") });
@@ -179,7 +203,8 @@ test("words ending in a NO_REPLY line are the run's note: posted on the task in 
 
 test("refused calls are answered and never fail the run", async () => {
   let ran = 0;
-  w = await loopWorld({ reads: () => (ran++, { kind: "ok", result: "x" }) });
+  const w = await shared();
+  ctx.reads = () => (ran++, { kind: "ok", result: "x" });
   const agent = await w.agent("a");
   await w.tool(agent, "slack", "read");
   const bad = (id: string) => ({ events: calls(fnCall(id, "slack__read", '{"q":5}')) });
@@ -193,7 +218,8 @@ test("refused calls are answered and never fail the run", async () => {
 
 test("a tool the agent isn't granted is refused, not run", async () => {
   let ran = 0;
-  w = await loopWorld({ reads: () => (ran++, { kind: "ok", result: "x" }) });
+  const w = await shared();
+  ctx.reads = () => (ran++, { kind: "ok", result: "x" });
   const agent = await w.agent("a");
   await w.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'slack', 'secret', 'read')", [w.ws]);
   w.replyAs(agent, { events: calls(fnCall("c1", "slack__secret", "{}")) }, { events: answer("ok") });
@@ -202,66 +228,8 @@ test("a tool the agent isn't granted is refused, not run", async () => {
   expect(w.calls(agent)[0]?.text).toStartWith("error: unknown_tool");
 });
 
-test("a plan-limit pause rides the attempt's own wait record, so the chat says why it waits", async () => {
-  // A long pause: the test watches the attempt's wait record while the run sleeps, then lets it resume.
-  const l = await manual({ pauseMs: 4_000 });
-  const agent = await l.agent("a");
-  const task = await l.task(agent, { title: "one" });
-  const first = await box(l, task, 1);
-  await ends(l, first, { exit: "harness_failed", final: "", why: "model calls are paused", harnessSession: "thread-q" }, { paused: { kind: "quota", message: "Insufficient credits" }, worked: true, created: 0 });
-  const waiting = await until("the attempt sleeps off the plan limit", async () => {
-    const rows = (await l.q("select waiting from core.attempts where task_id = $1 and state = 'running'", [task])) as { waiting: { pause?: { state: string; message: string } } | null }[];
-    return rows.find((r) => r.waiting?.pause)?.waiting;
-  });
-  // The same record the board reads: the kind, and the provider's words (never "is working" without a reason).
-  expect(waiting?.pause?.state).toBe("quota");
-  expect(waiting?.pause?.message).toContain("Insufficient credits");
-  const second = await box(l, task, 2);
-  await ends(l, second, { exit: "done", final: "back", harnessSession: "thread-q" });
-  await l.settled(task);
-  expect((await l.comments(task)).map((c) => c.body)).toEqual(["back"]);
-  // The record is cleared on resume.
-  expect(((await l.q("select waiting from core.attempts where task_id = $1", [task])) as { waiting: unknown }[])[0]?.waiting).toBeNull();
-}, 30_000);
-
-// A plan limit tells the owner once an hour per kind (a `notice.owner` keyed `quota:<kind>:<hour>`), and the run waits it out.
-test("a plan limit tells the owner once an hour, however many runs it pauses", async () => {
-  const l = await manual({ pauseMs: 300 });
-  const agent = await l.agent("a");
-  const pause = { paused: { kind: "quota", message: "Insufficient credits" }, worked: true, created: 0 };
-  const task = await l.task(agent, { title: "one" });
-  await ends(l, await box(l, task, 1), { exit: "harness_failed", final: "", why: "paused", harnessSession: "t" }, pause);
-  await ends(l, await box(l, task, 2), { exit: "done", final: "back", harnessSession: "t" });
-  await l.settled(task);
-  expect((await l.events("notice.owner")).length).toBe(1);
-  const two = await l.task(agent, { title: "two" });
-  await ends(l, await box(l, two, 1), { exit: "harness_failed", final: "", why: "paused", harnessSession: "t" }, pause);
-  await ends(l, await box(l, two, 2), { exit: "done", final: "again", harnessSession: "t" });
-  await l.settled(two);
-  expect((await l.events("notice.owner")).length).toBe(1);
-});
-
-// A refused key or sign-in ends the run with a lasting reply that names Settings > Model and provider (never the provider's
-// words), one log line and one hourly owner notice, and never waits.
-test("a key the provider rejects ends the run with a lasting reply, one log line and one notice, and never waits", async () => {
-  const logs: string[] = [];
-  w = await loopWorld({ manualBoxes: true, pauseMs: 300, logs });
-  const l = w;
-  const agent = await l.agent("a");
-  const task = await l.task(agent, { title: "one" });
-  await ends(l, await box(l, task, 1), { exit: "harness_failed", final: "", why: "paused", harnessSession: "t" }, { paused: { kind: "auth", message: "User not found." }, worked: true, created: 0 });
-  await l.settled(task);
-  const said = (await l.comments(task)).map((c) => c.body);
-  expect(said).toHaveLength(1);
-  expect(said[0]).toContain("Settings > Model and provider");
-  expect(said[0]).not.toContain("User not found");
-  expect((await l.q("select count(*)::int as n from core.sandboxes where task_id = $1", [task]))[0]?.n).toBe(1);
-  expect(logs.filter((x) => x.startsWith("codex: a model call was refused for its key or sign-in")).length).toBe(1);
-  expect((await l.events("notice.owner")).length).toBe(1);
-});
-
 test("child done reaches the requester", async () => {
-  w = await loopWorld();
+  const w = await shared();
   const aiden = await w.agent("aiden");
   const b = await w.agent("b");
   w.replyAs(aiden, { events: calls(fnCall("c1", "core__task_create", JSON.stringify({ title: "look it up", body: "Find the answer.", assignee: { agent: "b" } }))) }, { events: answer("Filed it.") }, { events: answer("B says 42.") });
@@ -276,35 +244,10 @@ test("child done reaches the requester", async () => {
   expect((await w.comments(mine)).map((c) => c.body)).toContain("B says 42.");
 });
 
-test("superseded attempt publishes nothing", async () => {
-  const l = await manual();
-  const aiden = await l.agent("aiden");
-  const b = await l.agent("b");
-  const other = await l.agent("other");
-  const mine = await l.task(aiden);
-  const parent = await box(l, mine, 1);
-  // Aiden's run files the child through its box's MCP, then ends.
-  const caller = await l.core.store.tx((tx) => sandboxCaller(tx, { id: parent.id, gen: parent.gen }));
-  if (!caller?.ref || !l.core.agentCalls) throw new Error("the box has no live attempt");
-  const filed = await l.core.agentCalls.call({ ...caller, ref: caller.ref }, "core__task_create", { title: "slow", body: "Take your time.", assignee: { agent: "b" } });
-  expect(filed.isError).toBe(false);
-  await ends(l, parent, { exit: "done", final: "Filed.", harnessSession: "thread-a" });
-  await l.settled(mine);
-  const child = await childOf(l, mine);
-  // B's run is under way when the owner reassigns the child.
-  const slow = await box(l, child, 1);
-  await l.tx((x) => assign(x, child, { to: { agent: other }, by: l.owner, authority: "owner" }));
-  // B's late answer still arrives; only then does it matter that nothing was published.
-  await ends(l, slow, { exit: "done", final: "late answer", harnessSession: "thread-b" });
-  await until("B's attempt ends", async () => (await l.q("select state from core.attempts where task_id = $1 and agent_id = $2", [child, b]))?.[0]?.state !== "running" || undefined);
-  await Bun.sleep(200);
-  expect((await l.q("select body from core.comments where task_id = $1 and author->>'agent' = $2", [child, b])).length).toBe(0);
-  expect((await l.q("select 1 from core.inputs where task_id = $1 and body->>'kind' = 'child.done' and sender->>'agent' = $2", [mine, b])).length).toBe(0);
-});
-
 test("a destructive write is reviewed by the reviewer before it is sent", async () => {
   let vendor = 0;
-  w = await loopWorld({ executor: { execute: async () => (vendor++, { outcome: "delivered", result: "gone" }) } });
+  const w = await shared();
+  ctx.executor = { execute: async () => (vendor++, { outcome: "delivered", result: "gone" }) };
   const agent = await w.agent("a");
   await w.tool(agent, "mail", "drop", { access: "destructive" });
   const verdict = JSON.stringify({ decision: "approve", reason_code: "clean", reason: "the owner asked for it", findings: [] });
@@ -319,7 +262,7 @@ test("a destructive write is reviewed by the reviewer before it is sent", async 
 });
 
 test("a model the owner set on a task wins over its agent's pick on the provider it was picked for, and is ignored on another", async () => {
-  w = await loopWorld();
+  const w = await shared();
   const x = w;
   const agent = await w.agent("a");
   const run = async (title: string, executor: object) => {
@@ -343,7 +286,7 @@ test("a model the owner set on a task wins over its agent's pick on the provider
 
 // A box's launch (`sandbox.requested`) is not something the run did: a routine run that found nothing stays out of Activity.
 test("a routine run that found nothing is left out of the agent's Activity; a run that did anything, or a plain task, shows", async () => {
-  w = await loopWorld();
+  const w = await shared();
   const x = w;
   const agent = await w.agent("scout");
   await w.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at) values ($1, $2, '{}', '0 * * * *', 'UTC', now() + interval '1 year')", [w.ws, agent]);
@@ -366,8 +309,90 @@ test("a routine run that found nothing is left out of the agent's Activity; a ru
   expect(page.runs.every((r) => r.state === "done" && r.durationMs !== null && r.usd >= 0)).toBe(true);
 });
 
+test("a plan-limit pause rides the attempt's own wait record, so the chat says why it waits", async () => {
+  // The provider names its reset a second away: the test watches the attempt's wait record while the run sleeps, then lets it resume.
+  const l = await manualWorld();
+  const agent = await l.agent("a");
+  const task = await l.task(agent, { title: "one" });
+  const first = await box(l, task, 1);
+  await ends(l, first, { exit: "harness_failed", final: "", why: "model calls are paused", harnessSession: "thread-q" }, { paused: { kind: "quota", message: "Insufficient credits", resetAt: new Date(Date.now() + 1_000).toISOString() }, worked: true, created: 0 });
+  const waiting = await until("the attempt sleeps off the plan limit", async () => {
+    const rows = (await l.q("select waiting from core.attempts where task_id = $1 and state = 'running'", [task])) as { waiting: { pause?: { state: string; message: string } } | null }[];
+    return rows.find((r) => r.waiting?.pause)?.waiting;
+  });
+  // The same record the board reads: the kind, and the provider's words (never "is working" without a reason).
+  expect(waiting?.pause?.state).toBe("quota");
+  expect(waiting?.pause?.message).toContain("Insufficient credits");
+  const second = await box(l, task, 2, true);
+  await ends(l, second, { exit: "done", final: "back", harnessSession: "thread-q" });
+  await l.settled(task);
+  expect((await l.comments(task)).map((c) => c.body)).toEqual(["back"]);
+  // The record is cleared on resume.
+  expect(((await l.q("select waiting from core.attempts where task_id = $1", [task])) as { waiting: unknown }[])[0]?.waiting).toBeNull();
+}, 30_000);
+
+// A plan limit tells the owner once an hour per kind (a `notice.owner` keyed `quota:<kind>:<hour>`), and the run waits it out.
+test("a plan limit tells the owner once an hour, however many runs it pauses", async () => {
+  const l = await manualWorld();
+  const agent = await l.agent("a");
+  const pause = { paused: { kind: "quota", message: "Insufficient credits" }, worked: true, created: 0 };
+  const task = await l.task(agent, { title: "one" });
+  await ends(l, await box(l, task, 1), { exit: "harness_failed", final: "", why: "paused", harnessSession: "t" }, pause);
+  await ends(l, await box(l, task, 2, true), { exit: "done", final: "back", harnessSession: "t" });
+  await l.settled(task);
+  expect((await l.events("notice.owner")).length).toBe(1);
+  const two = await l.task(agent, { title: "two" });
+  await ends(l, await box(l, two, 1), { exit: "harness_failed", final: "", why: "paused", harnessSession: "t" }, pause);
+  await ends(l, await box(l, two, 2, true), { exit: "done", final: "again", harnessSession: "t" });
+  await l.settled(two);
+  expect((await l.events("notice.owner")).length).toBe(1);
+});
+
+// A refused key or sign-in ends the run with a lasting reply that names Settings > Model and provider (never the provider's
+// words), one log line and one hourly owner notice, and never waits.
+test("a key the provider rejects ends the run with a lasting reply, one log line and one notice, and never waits", async () => {
+  const l = await manualWorld();
+  const agent = await l.agent("a");
+  const task = await l.task(agent, { title: "one" });
+  await ends(l, await box(l, task, 1), { exit: "harness_failed", final: "", why: "paused", harnessSession: "t" }, { paused: { kind: "auth", message: "User not found." }, worked: true, created: 0 });
+  await l.settled(task);
+  const said = (await l.comments(task)).map((c) => c.body);
+  expect(said).toHaveLength(1);
+  expect(said[0]).toContain("Settings > Model and provider");
+  expect(said[0]).not.toContain("User not found");
+  expect((await l.q("select count(*)::int as n from core.sandboxes where task_id = $1", [task]))[0]?.n).toBe(1);
+  expect(logs.filter((x) => x.startsWith("codex: a model call was refused for its key or sign-in")).length).toBe(1);
+  expect((await l.events("notice.owner")).length).toBe(1);
+});
+
+test("superseded attempt publishes nothing", async () => {
+  const l = await manualWorld();
+  const aiden = await l.agent("aiden");
+  const b = await l.agent("b");
+  const other = await l.agent("other");
+  const mine = await l.task(aiden);
+  const parent = await box(l, mine, 1);
+  // Aiden's run files the child through its box's MCP, then ends.
+  const caller = await l.core.store.tx((tx) => sandboxCaller(tx, { id: parent.id, gen: parent.gen }));
+  if (!caller?.ref || !l.core.agentCalls) throw new Error("the box has no live attempt");
+  const filed = await l.core.agentCalls.call({ ...caller, ref: caller.ref }, "core__task_create", { title: "slow", body: "Take your time.", assignee: { agent: "b" } });
+  expect(filed.isError).toBe(false);
+  await ends(l, parent, { exit: "done", final: "Filed.", harnessSession: "thread-a" });
+  await l.settled(mine);
+  const child = await childOf(l, mine);
+  // B's run is under way when the owner reassigns the child.
+  const slow = await box(l, child, 1);
+  await l.tx((x) => assign(x, child, { to: { agent: other }, by: l.owner, authority: "owner" }));
+  // B's late answer still arrives; only then does it matter that nothing was published.
+  await ends(l, slow, { exit: "done", final: "late answer", harnessSession: "thread-b" });
+  await until("B's attempt ends", async () => (await l.q("select state from core.attempts where task_id = $1 and agent_id = $2", [child, b]))?.[0]?.state !== "running" || undefined);
+  await until("the engine has nothing left to run", async () => (await l.q("select 1 from absurd.t_runs where state in ('pending', 'running') limit 1")).length === 0 || undefined);
+  expect((await l.q("select body from core.comments where task_id = $1 and author->>'agent' = $2", [child, b])).length).toBe(0);
+  expect((await l.q("select 1 from core.inputs where task_id = $1 and body->>'kind' = 'child.done' and sender->>'agent' = $2", [mine, b])).length).toBe(0);
+});
+
 test("an engineer run that only posted status messages and ended on a plan line is sent back, then stops with a notice", async () => {
-  w = await loopWorld({ attempts: 1, reads: () => ({ kind: "ok", result: "fine" }) });
+  const w = await engineer();
   const eng = await w.agent("engineer");
   await w.tool(eng, "code", "code_session");
   await grant(w, eng, "task_comment", "task_get");
@@ -407,8 +432,18 @@ test("an engineer run that only posted status messages and ended on a plan line 
   expect(await w.specs(plain)).toHaveLength(1);
 });
 
+test("the first agent run of a kernel with computers closes the owner's task about them", async () => {
+  const w = await firstRun();
+  await w.tx((x) => raiseNoComputers(x));
+  const agent = await w.agent("worker");
+  w.replyAs(agent, { events: answer("Done.") });
+  const task = await w.task(agent, { title: "do it" });
+  await w.settled(task);
+  expect(await w.q("select t.status from core.task_markers m join core.tasks t on t.id = m.task_id where m.marker = 'core:no-computers'")).toEqual([{ status: "done" }]);
+});
+
 test("a kernel with no agent computers holds each run with its work owed, and tells the owner once in Needs you", async () => {
-  w = await loopWorld({ noComputers: true });
+  const w = await bare();
   const agent = await w.agent("worker");
   const tasks = [await w.task(agent, { title: "do it" }), await w.task(agent, { title: "and this" })];
   for (const task of tasks) await until("the run waits", async () => (await w?.q("select 1 from core.attempts where task_id = $1 and state = 'running' and waiting->>'kind' = 'timer'", [task]))?.length || undefined);
@@ -422,14 +457,4 @@ test("a kernel with no agent computers holds each run with its work owed, and te
   const by = w.owner;
   await w.tx((x) => comment(x, chat, { body: "hello?", by }));
   await until("the chat says why", async () => (await w?.q("select 1 from core.comments where task_id = $1 and kind = 'notice' and body like '%no agent computers%'", [chat]))?.length || undefined);
-});
-
-test("the first agent run of a kernel with computers closes the owner's task about them", async () => {
-  w = await loopWorld();
-  await w.tx((x) => raiseNoComputers(x));
-  const agent = await w.agent("worker");
-  w.replyAs(agent, { events: answer("Done.") });
-  const task = await w.task(agent, { title: "do it" });
-  await w.settled(task);
-  expect(await w.q("select t.status from core.task_markers m join core.tasks t on t.id = m.task_id where m.marker = 'core:no-computers'")).toEqual([{ status: "done" }]);
 });
