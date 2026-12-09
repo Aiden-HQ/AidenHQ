@@ -188,6 +188,16 @@ test("a sign-in lost after an update pages the owner once, as its lender, unless
   now = new Date(now.getTime() + 11 * MIN);
   await check.run(RELEASE, PRODUCT);
   expect(await alerts()).toHaveLength(1);
+  // Its channel timed out, so `notify` marked the send unknown and stopped: a later pass records a new alert rather than reusing
+  // the lost event's id and leaving the owner unpaged.
+  const first = (await w.q("select source, source_id from events.log where kind = 'notice.owner' and source = 'core' and body->>'subject' = 'connection:chat'"))[0];
+  await w.q(
+    "insert into core.notices (workspace_id, source, kind, text, dedupe_key, state, subject, channels) values ($1, $2, 'alert', 'chat stopped working.', 'chat-lost', 'unknown', 'connection:chat', '{}')",
+    [w.ws, `${String(first?.source)}:${String(first?.source_id)}`],
+  );
+  now = new Date(now.getTime() + 11 * MIN);
+  await check.run(RELEASE, PRODUCT);
+  expect(await alerts()).toHaveLength(2);
 }, 60_000);
 
 // A page is a notice on its way (recorded and not yet taken in, queued, or delivered). One whose send ended `unknown` may never

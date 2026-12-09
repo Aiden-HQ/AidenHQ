@@ -32,8 +32,12 @@ export function socketClient(path: string): FullClient | undefined {
  */
 export function ownerNotice(store: Store, ws: WorkspaceId, kind: "alert" | "info" = "alert"): OwnerNotice {
   return {
-    async once(id, text, each = kind, subject) {
-      await store.tx((tx) => recordNotice(tx, ws, { source: "core", key: `notice:${id}`, actor: { kind: "system" }, notice: { kind: each, text, ...(subject ? { subject } : {}) } }));
+    async once(id, text, each = kind, subject, under) {
+      await store.tx(async (tx) => {
+        if (under) await tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [under.lock]);
+        if (under?.want && !(await under.want(tx))) return;
+        await recordNotice(tx, ws, { source: "core", key: `notice:${id}`, actor: { kind: "system" }, notice: { kind: each, text, ...(subject ? { subject } : {}) } });
+      });
     },
   };
 }

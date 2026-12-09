@@ -34,6 +34,11 @@ export const subjectOf = (call: OwnerCall | undefined): string | undefined => {
 };
 /** The subject of a connection's need notice (or of the connection as a whole). */
 export const needSubject = (connection: string, need?: string): string => `connection:${connection}${need ? `:${need}` : ""}`;
+/**
+ * The advisory-lock key that serialises a page about one sign-in across producers: the check and the record are one
+ * transaction, so whichever gets there first is the one page the other sees.
+ */
+export const signinPageKey = (ws: WorkspaceId, signin: string): string => `core.signin-page:${ws}:${signin}`;
 
 /** One line for a tool's text: the field and its classes. */
 export const OWNER_CALL_DOC =
@@ -99,7 +104,9 @@ async function check(tx: Tx, ws: WorkspaceId, call: OwnerCall): Promise<Refusal 
   if (call.need) return (c.lines ?? []).some((l) => l.key === call.need && l.state === "warn") ? undefined : notOwners(`${call.connection} reports no need ${call.need} now`);
   if (c.status === "connected" || c.status === "disabled") return notOwners(`${call.connection} is ${c.status} and reports nothing the owner must fix; name its failing \`write\` or its \`need\``);
   // One page per outage: since it last worked (and within a day), a page from anyone about any connection signing in with the
-  // same sign-in already waits on the owner.
+  // same sign-in already waits on the owner. The lock makes the check and this call's record one step, serialised with the
+  // upgrade check (which takes the same key): two producers never both find nothing and then both page.
+  await tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [signinPageKey(ws, c.signin)]);
   const since = new Date(Math.max(c.last_ok_at?.getTime() ?? 0, Date.now() - DAY_MS));
   const paged = await pagedSince(tx, ws, await signinSubjects(tx, ws, c.signin), since);
   return paged ? refuse("already_told", `the owner was paged at ${paged.toISOString()} that ${call.connection} needs them; it waits on them, so send nothing more about it`) : undefined;

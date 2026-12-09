@@ -3,7 +3,7 @@ import { z } from "zod";
 import { append, pagedSince } from "../events/index.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
-import { needSubject, signinSubjects } from "../work/index.ts";
+import { needSubject, signinPageKey, signinSubjects } from "../work/index.ts";
 import type { OwnerNotice } from "./review.ts";
 
 // The kernel's own check after an update (owner, 2026-12-09: "if they face these issues, their Aiden creates issues on our
@@ -265,10 +265,11 @@ export function upgradeProblems(d: ProblemDeps) {
     await tell(release, now);
   }
   /**
-   * Each sign-in connected under the release before that needs connecting now: one alert, once per release. A connection that
-   * borrows another's sign-in is told as its lender, so Slack and its user connection are one page. Skipped when the owner
-   * was already paged about it (an agent's access page) since it last worked, or within the last day, and for a connection the
-   * owner disconnected (its last success cleared): that was their own word, not the update.
+   * Each sign-in connected under the release before that needs connecting now: one alert while no page about it is queued or
+   * delivered, and a later pass records a new one if the earlier send ended unknown. A connection that borrows another's
+   * sign-in is told as its lender, so Slack and its user connection are one page. Skipped when the owner was already paged about
+   * it (an agent's access page) since it last worked, or within the last day, and for a connection the owner disconnected (its
+   * last success cleared): that was their own word, not the update.
    */
   async function lostSignIns(release: string, before: string[], now: Date): Promise<void> {
     const rows = await q(
@@ -281,10 +282,14 @@ export function upgradeProblems(d: ProblemDeps) {
       const signin = String(r.signin);
       const subject = needSubject(signin);
       const since = new Date(Math.max(r.last_ok instanceof Date ? r.last_ok.getTime() : 0, now.getTime() - DAY_MS));
-      // A page on the sign-in or on any connection borrowing it now (an agent's access page names the one it saw) is the same outage.
-      if (await pagedSince(d.store.pool, d.ws, await signinSubjects(d.store.pool, d.ws, signin), since)) continue;
+      // The check and the record are one transaction on the sign-in's lock, shared with an agent's access page: whichever gets
+      // there first is the one page. The id carries this pass's instant, so a later pass can record again after an unknown send.
+      const subjects = await signinSubjects(d.store.pool, d.ws, signin);
       const text = `${signin} stopped working after the update to ${release}: it was connected before and needs connecting again now. Only you can sign in: Settings → Connections → ${signin} → Connect.`;
-      await d.owner.once(`connection-lost:${release}:${signin}`, text, "alert", subject);
+      await d.owner.once(`connection-lost:${release}:${signin}:${now.toISOString()}`, text, "alert", subject, {
+        lock: signinPageKey(d.ws, signin),
+        want: async (tx) => !(await pagedSince(tx, d.ws, subjects, since)),
+      });
     }
   }
   /**
