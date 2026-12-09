@@ -3,6 +3,7 @@ import { removeBox, type Result } from "../../launcher/docker.ts";
 
 const ok: Result = { exitCode: 0, timedOut: false, stdout: "", stderr: "" };
 const gone: Result = { exitCode: 1, timedOut: false, stdout: "", stderr: "Error response from daemon: No such container: c" };
+const noObject: Result = { exitCode: 1, timedOut: false, stdout: "", stderr: "Error: No such object: c" };
 const pending: Result = { exitCode: 1, timedOut: false, stdout: "", stderr: "Error response from daemon: removal of container c is already in progress" };
 const timeout: Result = { exitCode: null, timedOut: true, stdout: "", stderr: "" };
 
@@ -25,20 +26,20 @@ test("a container already gone counts as removed", async () => {
 test("a removal Docker already has under way is waited for, not asked again", async () => {
   const s = script([pending], [ok, gone]);
   expect((await removeBox("c", s.o)).exitCode).toBe(0);
-  expect(s.calls).toEqual(["rm", "inspect", "inspect"]);
+  expect(s.calls).toEqual(["rm", "container", "container"]);
 });
 
-test("a timed-out removal is asked again once, and counts when the container then goes", async () => {
-  const s = script([timeout, ok], [ok]);
+test("a timed-out removal is waited for the same way, and counts when the container goes", async () => {
+  const s = script([timeout], [ok, noObject]);
   expect((await removeBox("c", s.o)).exitCode).toBe(0);
-  expect(s.calls).toEqual(["rm", "inspect", "rm"]);
+  expect(s.calls).toEqual(["rm", "container", "container"]);
 });
 
-test("a removal that never finishes ends after its tries as a failure", async () => {
+test("a removal that never finishes ends after its polls as a failure, never asking again", async () => {
   const s = script([pending], [ok]);
   const r = await removeBox("c", s.o);
   expect(r.exitCode).toBe(1);
-  expect(s.calls.filter((c) => c === "inspect")).toHaveLength(5);
+  expect(s.calls).toEqual(["rm", "container", "container", "container"]);
 });
 
 test("another Docker error is a failure at once", async () => {

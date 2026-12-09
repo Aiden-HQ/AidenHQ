@@ -118,26 +118,28 @@ export async function boxes(sandbox?: string): Promise<Box[]> {
   });
 }
 
-const RM_TRIES = 5;
+const RM_POLLS = 3;
 const RM_WAIT_MS = 2000;
-const noSuch = (r: Result) => r.exitCode !== 0 && /No such container/i.test(r.stderr);
+const noSuch = (r: Result) => r.exitCode !== 0 && /No such (container|object)/i.test(r.stderr);
 
 /**
  * Removes a container; one already gone counts as removed. A removal Docker already has under way ("removal of container X is
- * already in progress", what a slow stop leaves behind when the first request's CLI timed out) is no failure either: Docker
- * finishes what it started and refuses a second request meanwhile, so this looks for the container a few times instead of asking
- * again, and asks again only after a timeout. A container still there after the tries is the failed `Result`, for the caller's next pass.
+ * already in progress", what a slow stop leaves behind when an earlier request's CLI timed out) is no failure either: Docker finishes
+ * what it started and refuses a second request meanwhile, so after a refusal or a timeout this looks for the container a few times
+ * instead of asking again. All within the kernel's 60 s request deadline (20 s + 3 x (2 s + 5 s)); a container still there then is
+ * the failed `Result`, and the caller's next pass looks again.
  */
 export async function removeBox(name: string, o: { run?: typeof docker; wait?: (ms: number) => Promise<void> } = {}): Promise<Result> {
   const run = o.run ?? docker;
   const wait = o.wait ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
-  const rm = () => run(["rm", "-f", "-v", name], { timeoutMs: 30_000 });
-  let r = await rm();
-  for (let i = 0; i < RM_TRIES && r.exitCode !== 0 && !noSuch(r) && (r.timedOut || /already in progress/i.test(r.stderr)); i++) {
+  const r = await run(["rm", "-f", "-v", name], { timeoutMs: 20_000 });
+  if (r.exitCode === 0) return r;
+  if (noSuch(r)) return { ...r, exitCode: 0, stderr: "" };
+  if (!r.timedOut && !/already in progress/i.test(r.stderr)) return r;
+  for (let i = 0; i < RM_POLLS; i++) {
     await wait(RM_WAIT_MS);
-    if (noSuch(await run(["inspect", "-f", "{{.Id}}", name]))) return { ...r, exitCode: 0, timedOut: false, stderr: "" };
-    if (r.timedOut) r = await rm();
+    if (noSuch(await run(["container", "inspect", "-f", "{{.Id}}", name], { timeoutMs: 5000 }))) return { ...r, exitCode: 0, timedOut: false, stderr: "" };
   }
-  return noSuch(r) ? { ...r, exitCode: 0, stderr: "" } : r;
+  return r;
 }
 
