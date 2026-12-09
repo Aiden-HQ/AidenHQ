@@ -2,12 +2,14 @@ import { createParser } from "eventsource-parser";
 import { z } from "zod";
 import type { Call, Item, Tokens, Turn } from "./types.ts";
 
-/** An in-band failure event: its raw data, for the provider to classify. */
+/** An in-band failure event: its raw data, for the provider to classify. `produced`: some output (text, an item, a delta) came first. */
 export class StreamFailure extends Error {
   readonly data: string;
-  constructor(data: string) {
+  readonly produced: boolean;
+  constructor(data: string, produced: boolean) {
     super("the model's stream reported a failure");
     this.data = data;
+    this.produced = produced;
   }
 }
 /** The stream ended before `response.completed` or `response.incomplete`. */
@@ -74,6 +76,7 @@ export async function readStream(
   let costUsd: number | undefined;
   let reported = false;
   let stamped = false;
+  let produced = false;
 
   const handle = (data: string) => {
     if (!data || data === "[DONE]") return;
@@ -86,6 +89,7 @@ export async function readStream(
     const parsed = Event.safeParse(raw);
     if (!parsed.success) return;
     const e = parsed.data;
+    if (e.delta !== undefined || e.item !== undefined) produced = true;
     if (e.type === "response.output_text.delta" && typeof e.delta === "string") {
       text += e.delta;
       o.onText?.(e.delta);
@@ -95,7 +99,7 @@ export async function readStream(
       output.push(e.item);
       return;
     }
-    if (e.type === "error" || e.type === "response.failed" || (e.error !== undefined && !e.type)) throw new StreamFailure(data);
+    if (e.type === "error" || e.type === "response.failed" || (e.error !== undefined && !e.type)) throw new StreamFailure(data, produced);
     if (e.type !== "response.completed" && e.type !== "response.incomplete") return;
     const r = e.response ?? {};
     if (r.model) model = r.model;
