@@ -62,7 +62,7 @@ export type Client = { id: string; secret?: string };
 
 const str = (v: unknown): string | undefined => (typeof v === "string" ? v : undefined);
 const strings = (v: unknown): string[] | undefined => (Array.isArray(v) && v.every((x) => typeof x === "string") ? v : undefined);
-const sameIssuer = (a: string, b: string) => a.replace(/\/+$/, "") === b.replace(/\/+$/, "");
+export const sameIssuer = (a: string, b: string) => a.replace(/\/+$/, "") === b.replace(/\/+$/, "");
 const Obj = z.record(z.string(), z.unknown());
 
 // `vendor`: the name an outage's message uses (the connection's title, the module's title, else its name).
@@ -211,7 +211,8 @@ export async function register(d: OAuthNet, ep: Endpoints, redirectUri: string):
   try {
     const c = await registerClient(ep.issuer, {
       metadata: ep.metadata,
-      clientMetadata: { client_name: "AidenHQ", redirect_uris: [redirectUri], grant_types: ["authorization_code", "refresh_token"], response_types: ["code"], token_endpoint_auth_method: "none" },
+      // `application_type` (OIDC DCR, required by MCP 2026-07-28): an https redirect is a web app, a loopback http one a native app.
+      clientMetadata: { client_name: "AidenHQ", redirect_uris: [redirectUri], grant_types: ["authorization_code", "refresh_token"], response_types: ["code"], token_endpoint_auth_method: "none", ...{ application_type: redirectUri.startsWith("https:") ? "web" : "native" } },
       fetchFn: t.fetchFn,
     });
     return { id: c.client_id, ...(c.client_secret ? { secret: c.client_secret } : {}) };

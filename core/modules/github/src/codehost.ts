@@ -95,7 +95,7 @@ function openMark(task: string, repo: string, a: { head: string; base: string; t
 }
 const OPEN_MARK = /<!-- (AidenHQ-Open: [0-9a-f]{32}) -->/g;
 
-const PrFile = z.array(z.looseObject({ filename: z.string(), status: z.string() }));
+const PrFile = z.array(z.looseObject({ filename: z.string(), status: z.string(), previous_filename: z.string().optional() }));
 // GitHub lists at most 3,000 of a PR's files over REST; a longer list stays cut, which the merge rule reads as unscanned.
 const FILE_PAGES = 30;
 const REVIEW_PAGES = 50;
@@ -119,6 +119,24 @@ async function mergeStateOf(gh: GitHub, owner: string, name: string, number: num
   }
   pr.files = { pageInfo: { hasNextPage: page > FILE_PAGES }, nodes };
   return state;
+}
+
+// The push path's rule (core/src/sandbox/push.ts): a path under .github/workflows/ may need `workflows`.
+const WORKFLOW_FILE = /(^|\/)\.github\/workflows\//;
+/** Whether the merge's diff changes a workflow file: GitHub refuses an App short of `workflows` on one. A list cut at
+ *  GitHub's 3,000 counts as a change (a file past it may be a workflow). A list that can't be read is `undefined`: the
+ *  plan asks again later rather than guess an identity from an outage. */
+async function changesWorkflows(gh: GitHub, owner: string, name: string, number: number): Promise<boolean | undefined> {
+  try {
+    for (let page = 1; page <= FILE_PAGES; page++) {
+      const got = PrFile.parse(await gh.get(`/repos/${owner}/${name}/pulls/${number}/files`, { per_page: 100, page }));
+      if (got.some((f) => WORKFLOW_FILE.test(f.filename) || WORKFLOW_FILE.test(f.previous_filename ?? ""))) return true;
+      if (got.length < 100) return false;
+    }
+  } catch {
+    return undefined;
+  }
+  return true;
 }
 
 type OpenThread = { id: string; comment: number; path: string; author: string; can_resolve: boolean };
@@ -547,7 +565,7 @@ export const codehostWrites: Record<string, Write> = {
   pr_merge: write(
     "Merge a pull request at the head you name, once it is ready: open on the default branch, still at that head, every check on the head green, code review's verdict passing it, and GitHub able to merge it. On a branch whose rules require the merge queue, it enters the queue at that head instead (GitHub merges it once the queue's checks pass). If it isn't ready the call is refused with why (`wait: …` comes right by itself, so ask again later; `fail: …` needs a fix). Nothing here updates, rebases or re-runs a PR.",
     mergeInput,
-    async (a) => {
+    async (a, { gh }) => {
       const { owner, name } = splitRepo(a.repo);
       // The queue is entered through GitHub's `enqueuePullRequest`, bound to the head (`expectedHeadOid`); its commit is the
       // queue's, so it carries no mark. GitHub refuses an App on its async merge API, and GraphQL goes as the owner's sign-in.
@@ -557,7 +575,13 @@ export const codehostWrites: Record<string, Write> = {
       // A 202 is GitHub accepting the request, not a merge: the PR's own state says when it is in the queue.
       if (a.stack && a.method && !a.mark) return { requests: [request("PUT", `/repos/${owner}/${name}/pulls/${a.number}/merge-async`, { sha: a.head, merge_action: a.stack })] };
       if (!a.method || !a.mark) throw new Refused("the merge was not checked: ask for it again");
-      return { requests: [request("PUT", `/repos/${owner}/${name}/pulls/${a.number}/merge`, { sha: a.head, merge_method: a.method, commit_message: a.mark })] };
+      // `workflows` only when this PR's diff changes one: the route names it as the ceiling, so an installation short of it
+      // still merges every other PR as the App. An unread list refuses the merge: it is never filed as the owner because a
+      // read happened to fail.
+      const changed = await changesWorkflows(gh, owner, name, a.number);
+      if (changed === undefined) throw new Refused(`could not read ${owner}/${name}#${a.number}'s changed files, so the merge was not filed: ask for it again`);
+      const narrowed = changed ? {} : { permissions: ["contents"] };
+      return { requests: [{ ...request("PUT", `/repos/${owner}/${name}/pulls/${a.number}/merge`, { sha: a.head, merge_method: a.method, commit_message: a.mark }), ...narrowed }] };
     },
     async (a, { gh, ctx }, recheck) => {
       const { owner, name } = splitRepo(a.repo);

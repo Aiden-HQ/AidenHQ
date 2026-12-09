@@ -12,7 +12,7 @@ import { LEGACY_ARCHIVE, LOCAL_ARCHIVE } from "../kinds/index.ts";
 import { adapterVolume, HEADER, PROJECT, type Paths, UID } from "./compose.ts";
 import { adapterLine, adapterPlans } from "./adapters-plan.ts";
 import { type Exec, reason, writeWhole } from "./host.ts";
-import type { LegacyHost, LegacyMounts, LocalRepo } from "./legacy-host.ts";
+import type { LegacyHost, LegacyMounts, LegacyRecord, LocalRepo } from "./legacy-host.ts";
 import type { Host } from "./run.ts";
 import type { StateStore } from "./state.ts";
 import { GRAFANA_PASSWORD } from "./grafana-token.ts";
@@ -65,12 +65,13 @@ export interface CoreSide {
   /** The mark the layout that made this host's core data wrote, or null. */
   layoutMark(): Promise<string | null>;
   /** The kernel started held (it opens only at `open`). */
-  startHeld(release: CoreManifest): Promise<void>;
+  startHeld(release: CoreManifest, legacy: LegacyRecord): Promise<void>;
   /** `aidenhq <args>` on `release`'s image (the argv contract with the importer): `import --stage-copy` and `import --check` as a
    * one-shot with legacy mounted read-only, run as the checkout's owner; every other verb in the held kernel's container. The
-   * legacy warehouse is named by `AIDENHQ_LEGACY_WAREHOUSE_URL` in the environment (never argv: it carries a password). Its output,
-   * or a throw naming the verb. */
-  kernel(args: string[], release: CoreManifest, env?: Record<string, string>): Promise<string>;
+   * legacy warehouse is named by `AIDENHQ_LEGACY_WAREHOUSE_URL` in the environment (never argv: it carries a password), or, when
+   * legacy has none, `--no-warehouse` is passed instead; which one is `legacy`'s, the record `checked` made, required by those verbs.
+   * Its output, or a throw naming the verb. */
+  kernel(args: string[], release: CoreManifest, o?: { env?: Record<string, string>; legacy?: LegacyRecord }): Promise<string>;
   /** Each legacy app and what carries into it (`import --apps`): `held`, the held kernel's loaded apps over the staged copy (what the
    * tail writes to); else a one-shot on the release's own manifests over legacy's root (the dry run). */
   appsPlan(release: CoreManifest, facts: AppHostFacts, held: boolean): Promise<AppsPlanOut["apps"]>;
@@ -194,34 +195,42 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
     if (existsSync(composeFile)) await ok([...compose, ...verb, "postgres", "kernel"], what);
   };
 
+  /** A verb that reads legacy's warehouse: its URL in the env, or `--no-warehouse` in argv when legacy has none (never a silent gap). */
+  async function warehouseFor(args: string[], legacy: LegacyRecord | undefined) {
+    if (!legacy) throw new Error(`aidenhq ${args.slice(0, 2).join(" ")} reads legacy's warehouse: it needs the record checked made`);
+    const wh = await d.legacy.warehouseAccess(legacy);
+    return wh ? { args, env: { [WAREHOUSE_ENV]: wh.url }, network: wh.network } : { args: [...args, "--no-warehouse"], env: {}, network: null };
+  }
+
   /** A verb on the release image with legacy mounted read-only, run as the checkout's owner: no database, no kernel. */
-  async function oneShot(release: CoreManifest, args: string[], o: { rw?: string[]; ro?: string[]; warehouse: boolean; env?: Record<string, string>; root?: boolean }) {
+  async function oneShot(release: CoreManifest, verb: string[], o: { rw?: string[]; ro?: string[]; warehouse: false | { legacy: LegacyRecord | undefined }; env?: Record<string, string>; root?: boolean }) {
     const m: LegacyMounts = await d.legacy.mounts();
-    const wh = o.warehouse ? await d.legacy.warehouseAccess() : null;
+    const wh = o.warehouse ? await warehouseFor(verb, o.warehouse.legacy) : { args: verb, env: {}, network: null };
+    const { args } = wh;
+    const env = { ...(o.env ?? {}), ...wh.env };
     const ro = [m.root, ...(m.data ? [m.data] : []), ...(m.instance ? [m.instance] : []), ...(m.logs ? [m.logs] : []), ...(args.includes("--notes-from") && m.notes ? [m.notes] : []), ...(o.ro ?? [])];
     const image = release.images.aidenhq;
     if (!image) throw new Error(`${release.release} pins no kernel image`);
     const argv = [
-      "docker", "run", "--rm", "--user", o.root ? "0:0" : `${m.uid}:${m.gid}`, "--network", wh ? wh.network : "none", "--security-opt", "no-new-privileges",
+      "docker", "run", "--rm", "--user", o.root ? "0:0" : `${m.uid}:${m.gid}`, "--network", wh.network ?? "none", "--security-opt", "no-new-privileges",
       ...ro.flatMap((p) => ["-v", `${p}:${p}:ro`]),
       ...(o.rw ?? []).flatMap((p) => ["-v", `${p}:${p}`]),
-      ...(wh ? ["-e", WAREHOUSE_ENV] : []),
-      ...Object.keys(o.env ?? {}).flatMap((k) => ["-e", k]),
+      ...Object.keys(env).flatMap((k) => ["-e", k]),
       image, ...args,
     ];
-    const env = { ...(o.env ?? {}), ...(wh ? { [WAREHOUSE_ENV]: wh.url } : {}) };
     return (await ok(argv, `aidenhq ${args.slice(0, 2).join(" ")}`, Object.keys(env).length ? { env } : {})).out;
   }
 
   const vaultFile = (name: string) => join(paths.secrets, name);
 
-  async function kernel(args: string[], release: CoreManifest, extra: Record<string, string> = {}): Promise<string> {
+  async function kernel(args: string[], release: CoreManifest, x: { env?: Record<string, string>; legacy?: LegacyRecord } = {}): Promise<string> {
+    const extra = x.env ?? {};
     if (args[0] === "import" && args.includes("--stage-copy")) {
       const to = args[args.indexOf("--to") + 1] ?? "";
       const logs = args[args.indexOf("--logs-to") + 1] ?? "";
       return oneShot(release, args, { rw: [to, logs], warehouse: false });
     }
-    if (args[0] === "import" && args.includes("--check")) return oneShot(release, args, { ro: [P.connections], warehouse: true });
+    if (args[0] === "import" && args.includes("--check")) return oneShot(release, args, { ro: [P.connections], warehouse: { legacy: x.legacy } });
     if (args[0] === "import" && (args.includes("--apps") || args.includes("--connections-plan")) && !args.includes("--held")) return oneShot(release, args, { warehouse: false, env: extra });
     if (args[0] === "import" && args.includes("--local-modules")) return oneShot(release, args, { warehouse: false, ...(args.includes("--to") ? { rw: [args[args.indexOf("--to") + 1] ?? ""] } : {}) });
     // Reopen step (2): a one-off container from the kernel's own definition, so a resumed reopening works whether or not the kernel
@@ -229,9 +238,9 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
     if (args[0] === "accounts") return (await ok([...compose, "run", "--rm", "-T", "kernel", ...args], "aidenhq accounts --live")).out;
     // The stages and verify read legacy's warehouse; the URL reaches the kernel only through this child's environment.
     const warehouse = args[0] === "verify" || (args[0] === "import" && args.includes("--stage"));
-    const wh = warehouse ? await d.legacy.warehouseAccess() : null;
-    const env = { ...extra, ...(wh ? { [WAREHOUSE_ENV]: wh.url } : {}) };
-    const r = await ok([...compose, "exec", "-T", ...Object.keys(env).flatMap((k) => ["-e", k]), "kernel", "aidenhq", ...args], `aidenhq ${args.slice(0, 2).join(" ")}`, Object.keys(env).length ? { env } : {});
+    const wh = warehouse ? await warehouseFor(args, x.legacy) : { args, env: {} };
+    const env = { ...extra, ...wh.env };
+    const r = await ok([...compose, "exec", "-T", ...Object.keys(env).flatMap((k) => ["-e", k]), "kernel", "aidenhq", ...wh.args], `aidenhq ${args.slice(0, 2).join(" ")}`, Object.keys(env).length ? { env } : {});
     return r.out;
   }
   const unstage = () => {
@@ -321,16 +330,16 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
       await d.host.migrate(image);
     },
 
-    // Held: it opens only at `open`. A cutover-only override joins it to legacy's warehouse network for the import and verify,
-    // mounts the staged copies read-only, and names its own database by container name: legacy's warehouse is `postgres` on that
-    // network too.
-    async startHeld() {
-      const wh = await d.legacy.warehouseAccess();
+    // Held: it opens only at `open`. A cutover-only override joins it to legacy's warehouse network (when legacy has a warehouse)
+    // for the import and verify, mounts the staged copies read-only, and names its own database by container name: legacy's
+    // warehouse is `postgres` on that network too.
+    async startHeld(_release, legacy) {
+      const wh = await d.legacy.warehouseAccess(legacy);
       const env = readFileSync(join(paths.opt, "kernel.env"), "utf8");
       const url = /^DATABASE_URL=(.+)$/m.exec(env)?.[1];
       if (!url || !url.includes("@postgres:")) throw new Error("kernel.env names no DATABASE_URL on the postgres service");
-      const kernelService = { networks: ["internal", LEGACY_NETWORK], environment: { DATABASE_URL: url.replace("@postgres:", `@${PROJECT}-postgres-1:`) }, volumes: [`${P.dir}:${P.dir}:ro`] };
-      const doc = { services: { kernel: kernelService }, networks: { [LEGACY_NETWORK]: { external: true, name: wh.network } } };
+      const kernelService = { networks: ["internal", ...(wh ? [LEGACY_NETWORK] : [])], environment: { DATABASE_URL: url.replace("@postgres:", `@${PROJECT}-postgres-1:`) }, volumes: [`${P.dir}:${P.dir}:ro`] };
+      const doc = { services: { kernel: kernelService }, ...(wh ? { networks: { [LEGACY_NETWORK]: { external: true, name: wh.network } } } : {}) };
       // It holds the database password, as kernel.env does.
       writeWhole(override, `${HEADER}${JSON.stringify(doc, null, 2)}\n`, 0o600);
       await ok([...compose, "-f", override, "up", "-d", "kernel"], "starting the held kernel");
@@ -342,7 +351,7 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
 
     async appsPlan(release, facts, held) {
       const args = held ? ["import", "--apps", "--held", "--from", P.staged] : ["import", "--apps", "--from", (await d.legacy.mounts()).root];
-      return AppsPlanOut.parse(JSON.parse(await kernel(args, release, { [APP_HOST_ENV]: JSON.stringify(facts) }))).apps;
+      return AppsPlanOut.parse(JSON.parse(await kernel(args, release, { env: { [APP_HOST_ENV]: JSON.stringify(facts) } }))).apps;
     },
 
     // With legacy stopped: the new volume made again, then legacy's files copied in as they are (owners and modes kept), by the
@@ -419,7 +428,7 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
 
 
     async connectionsPlan(release, facts) {
-      return ConnectionsPlanOut.parse(JSON.parse(await kernel(["import", "--connections-plan", "--from", (await d.legacy.mounts()).root], release, { [CONNECTION_HOST_ENV]: JSON.stringify(facts) }))).connections;
+      return ConnectionsPlanOut.parse(JSON.parse(await kernel(["import", "--connections-plan", "--from", (await d.legacy.mounts()).root], release, { env: { [CONNECTION_HOST_ENV]: JSON.stringify(facts) } }))).connections;
     },
 
     async connections(map: Connections) {

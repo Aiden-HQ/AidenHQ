@@ -46,6 +46,7 @@ const LABELS: Record<string, [string, string]> = {
   "source-absent": ["module source legacy had no data for (nothing imported; expected if the module never ran)", "module sources legacy had no data for (nothing imported; expected if the modules never ran)"],
   "module-note": ["module import note", "module import notes"],
   "module-work": ["module work item not filed", "module work items not filed"],
+  warehouse: ["legacy warehouse that did not exist (no warehouse rows to carry)", "legacy warehouses that did not exist (no warehouse rows to carry)"],
   warehouse_table: ["warehouse table not carried as it was", "warehouse tables not carried as they were"],
   vault: ["vault secret kept as the new vault had it", "vault secrets kept as the new vault had them"],
   "archive-task": ["archive notice that could not be filed", "archive notices that could not be filed"],

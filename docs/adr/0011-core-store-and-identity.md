@@ -17,7 +17,7 @@ The core needs one tenant model, a role for future row policies, and owner sign-
 
 ## Consequences
 
-- No row policies yet: the team version adds them on `aidenhq_app`. Upgrading Better Auth means diffing its generated schema against `0002_model.sql` by hand.
+- No row policies yet: the team version adds them on `aidenhq_app`. A Better Auth upgrade that needs a new column fails `core/test/flows/better-auth-schema.test.ts`, which compares the schema it derives from our options with the migrated database; add the column in a new migration.
 
 ## Supersedes
 
