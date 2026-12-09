@@ -339,7 +339,7 @@ test("a fleet PR's hold comments on its own task, and a cap hold clears at a new
   const out = await throughRepair(h, event("pull_request.opened", { number: 11, head: "h1" }, { author: "aidenhq" }));
   expect(out).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "comment", task: "t1", body: expect.stringContaining("cap") }), expect.objectContaining({ tool: "pr_note" })]));
   expect(calls(out, "pr_assign")).toEqual([]);
-  // Held, the opener may push to resume it; once Ship rounds it again, only the fix tasks Ship files may push.
+  // Held, the opener may push to resume it; once Ship has filed a fix, only the fix tasks Ship files may push.
   const pushes = () => op(h as ShipWorld, "codehost:facts", { repo: REPO, branch: "agent/1/x", task: "t1" });
   expect(await pushes()).toMatchObject({ ship: { filedOn: ["t1"] } });
   await h.setting("ship", ship);

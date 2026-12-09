@@ -74,10 +74,11 @@ A cancelled task's PR stays open for a successor and you publish to the branch i
 
 ## Merging
 
-A publish opens or updates a PR; it never merges. A PR Ship adopted (a fleet task's PR, once opened) is Ship's from then: it
-merges by itself once the merge rule is met at the head you published (checks green, code review passing, GitHub able to merge)
-and files the tasks that fix its findings, checks and conflicts. The task that opened it ends with the PR's link: wait for
-nothing and push nothing more to it. `pr_state` (`repo`, `number`) says where a PR
+A publish opens or updates a PR; it never merges. A PR Ship adopted (a fleet task's PR, once opened) is Ship's: it merges by
+itself once the merge rule is met at the head you published (checks green, code review passing, GitHub able to merge), and it
+files the "Ship: fix …" tasks for its findings, red checks and conflicts. Once Ship has filed one, your pushes to the PR are
+refused. Your task only watches: end the run with `remind_at` a later time, and close the task when Ship's **Done** notice or
+its comment says the PR merged or closed. When Ship holds the PR it says what push resumes it, and you make that push. `pr_state` (`repo`, `number`) says where a PR
 stands; its `merge` field is what `pr_merge` would do at its head now.
 
 Merge one yourself with `pr_merge` (`repo`, `number`, `head`: the full 40-hex head the publish named; it merges only that

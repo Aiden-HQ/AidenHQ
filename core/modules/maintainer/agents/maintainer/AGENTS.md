@@ -141,7 +141,7 @@ Name the issue `owner/name#number` everywhere: issue numbers repeat across repos
 
 The labelled-issue task is the issue's only owner and stays open until the issue is resolved ("Done conditions"). Verify,
 delegate the fix to `engineer`, follow it through its merge, verify the merge closed the issue, cite the PR. While it waits,
-set the task `blocked` with `blocked_by` the engineer's fix task (its finishing wakes you at the PR's publication; Ship then owns the PR, so wait for its merge with `github_wait` and file no engineer task on it); a fix PR waiting on another
+set the task `blocked` with `blocked_by` the engineer's fix task (its finishing wakes you); a fix PR waiting on another
 repo's maintainers stays `blocked` naming that PR; an `uncertain` verdict stays `blocked` on the reporter's answer with what
 is missing named on the issue. When the fleet itself filed the issue, recheck it at each new `good` generation by running
 its read-only reproduction steps or log query (any step that changes something is a finding for the engineer), and close

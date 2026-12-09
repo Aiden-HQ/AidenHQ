@@ -8,9 +8,17 @@ cd "$(dirname "$0")/.."
 if command -v docker >/dev/null 2>&1; then exec docker compose -f compose.dev.yaml up -d --wait; fi
 
 port=54318
-pg_isready -q -h 127.0.0.1 -p "$port" && exit 0
 dir=/dev/shm/aidenhq-pg
 [ -w /dev/shm ] || dir="${TMPDIR:-/tmp}/aidenhq-pg"
+# One start at a time: a second caller waits here, then finds the server the first one started.
+n=0
+until mkdir "$dir.lock" 2>/dev/null; do
+  n=$((n + 1))
+  [ "$n" -le 120 ] || { echo "dev-db: $dir.lock is held; remove it if no start is running" >&2; exit 1; }
+  sleep 1
+done
+trap 'rmdir "$dir.lock"' EXIT
+pg_isready -q -h 127.0.0.1 -p "$port" && exit 0
 rm -rf "$dir"
 mkdir -p "$dir"
 chmod 700 "$dir"
