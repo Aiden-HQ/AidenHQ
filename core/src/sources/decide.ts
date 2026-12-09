@@ -191,7 +191,13 @@ const backedOff = (s: Pick<ScopeState, "auth">) => (s.auth?.fails ?? 0) >= AUTH_
 
 export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): Step {
   if (e.kind === "declared") {
-    if (s && s.state !== "retired") return { state: { ...s, retire: e.retire, historyDays: e.historyDays, everyMs: e.everyMs }, effects: [] };
+    if (s && s.state !== "retired") {
+      // A faster cadence (or a one-time scope made recurring) holds from now: a healthy idle scope waiting out the old, longer
+      // wait is due by the new one. A failing or refused scope keeps its backoff.
+      const due = new Date(now.getTime() + e.everyMs);
+      const sooner = e.everyMs > 0 && (s.everyMs === 0 || e.everyMs < s.everyMs) && (s.state === "live" || s.state === "history") && s.liveRun === null && s.fails === 0 && s.auth === null && (s.nextAt === null || s.nextAt > due);
+      return { state: { ...s, retire: e.retire, historyDays: e.historyDays, everyMs: e.everyMs, ...(sooner ? { nextAt: due } : {}) }, effects: [] };
+    }
     return {
       state: {
         state: "starting", retire: e.retire, liveSince: null, live: null, history: null, highCommitted: null, polledAt: null, repairedFrom: null,

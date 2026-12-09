@@ -660,6 +660,17 @@ test("a quiet conversation's poll is one conversations.history call", async () =
   expect(calls).toEqual(["conversations.history"]);
 });
 
+test("a live poll re-reads the threads active from a day before the previous poll, and records when it began", async () => {
+  const asked: unknown[][] = [];
+  const env: Env = { ...tapeEnv({ stored: (name, params) => (name === "active_threads" && asked.push(params), []) }), api: async () => ({ ok: true, messages: [] }) };
+  const r = await fetchScope(env, "D7", { since: ISO(NOW - 3_600_000) }, { type: ["im"], polled: [tsAt(NOW - 86_400_000)] });
+  expect(asked.map((p) => p[2])).toEqual(["172800 seconds"]);
+  expect("page" in r && r.page.state?.set).toEqual({ polled: [tsAt(NOW)] });
+  asked.length = 0;
+  await fetchScope(env, "D7", { since: ISO(NOW - 3_600_000) }, { type: ["im"] });
+  expect(asked.map((p) => p[2])).toEqual(["86400 seconds"]);
+});
+
 // An agent's own Slack app: its socket's events are that agent's, by the app's entry, and only what its own bot was sent.
 const ADA = { agent: "ada", app_id: "A2APP", bot_user: "UADABOT" };
 const appFrame = (event: Record<string, unknown>, o: { bot?: string; team?: string } = {}) => ({

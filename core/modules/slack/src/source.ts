@@ -264,7 +264,10 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
   }
   // A first reply to a parent older than the window never names a thread in the history: threads we hold with recent
   // activity are read too.
-  if (first) for (const row of await env.read("active_threads", [team.team, channel, week ? "7 days" : "1 day"])) if (typeof row.thread_ts === "string") named.add(row.thread_ts);
+  // A live poll reaches back a day before the previous poll, so a thread active a day before it is read on whatever cadence.
+  const lastPoll = walk === "live" ? Number(strings(state.polled)[0] ?? 0) * 1000 : 0;
+  const lookback = week ? "7 days" : `${Math.round(Math.min(WEEK_DAYS * DAY, DAY + (lastPoll ? Math.max(0, now - lastPoll) : 0)) / 1000)} seconds`;
+  if (first) for (const row of await env.read("active_threads", [team.team, channel, lookback])) if (typeof row.thread_ts === "string") named.add(row.thread_ts);
   // The weekly pass also reads the stored roots Slack's history no longer lists: a reply to an old message names no thread
   // anywhere else (bounded: the newest stored roots of the last month).
   if (first && week) for (const row of await env.read("roots", [team.team, channel, "30 days"])) if (typeof row.ts === "string") named.add(row.ts);
@@ -293,7 +296,9 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
       items.push({ at: tsDate(ts) ?? iso(now), table: "message", row: tombstone(team, channel, ts, type), tombstone: true });
     }
   }
-  return { items, done: true as const, cursor: undefined, state: { del: KEYS.flatMap((k) => (legacy ? [key(k), k] : [key(k)])) }, newest, retryAfterMs: undefined };
+  const del = KEYS.flatMap((k) => (legacy ? [key(k), k] : [key(k)]));
+  // When this live poll began (`polled` is the scope's, never a walk's, so it is never deleted).
+  return { items, done: true as const, cursor: undefined, state: { del, ...(walk === "live" && !week ? { set: { polled: [readFrom] } } : {}) }, newest, retryAfterMs: undefined };
 }
 
 // The workspace's people, then its conversations (names and types), then the names of channels we hold messages of but
