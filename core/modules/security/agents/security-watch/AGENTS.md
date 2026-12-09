@@ -106,9 +106,9 @@ version); each target to fix gets one task for the whole briefing, marker `secur
    back as out of scope; a task closed on other evidence of the fix (a release bump, a comment naming the change) stays closed. The finding and its change rows re-deliver
    together (and a one-time upgrade backfill re-delivers historical retirements), so read the task's comments and post the
    notice once per transition. Only a `present = false` row with `out_of_scope_reason` null is resolved: comment
-   "the scan no longer finds it on <date>", and set the task done only when every listed finding is `present = false` with
-   `out_of_scope_reason` null (`warehouse_query` on `finding_id`): a row that is out of scope, or still present, keeps the
-   task open.
+   "the scan no longer finds it on <date>", and set the task done only when every finding it covers is `present = false`
+   with `out_of_scope_reason` null (`warehouse_query` on `finding_id`; a source-version task covers every present row its
+   `security:source:` marker names): a row that is out of scope, or still present, keeps the task open.
 3. **New or changed present rows**, grouped by vuln_id (the same CVE in several targets is verified once):
    - `critical` and `high`: verify every one.
    - `medium`: verify only when the package is internet-facing in our setup (an app's web server, a TLS or auth library,
