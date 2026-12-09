@@ -56,7 +56,7 @@ export async function seedRows(q: Query, rows: Record<string, unknown>[]): Promi
 }
 
 /** Zero Wire briefings, carried the same way. */
-export async function seedZerowire(q: Query, rows: Record<string, unknown>[]): Promise<number> {
+async function seedZerowire(q: Query, rows: Record<string, unknown>[]): Promise<number> {
   const usable = rows.filter((r) => isMap(r) && typeof r.guid === "string");
   if (!usable.length) return 0;
   await q("select pg_advisory_xact_lock(hashtext('security.seq'))");

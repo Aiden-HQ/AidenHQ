@@ -175,7 +175,7 @@ export function merge(parts: { scan: Pick<Scan, "target" | "anchor"> & { also?: 
   // A tree scanned once for several names answers under each: its entry again, renamed (a finding takes its entry's name when parsed).
   const targets = parts.flatMap((p) => {
     const own = p.part && Array.isArray(p.part.targets) ? p.part.targets : [{ target: p.scan.target, error: p.error ?? "no result" }];
-    return [...own, ...(p.scan.also ?? []).flatMap((name) => own.filter((t) => isMap(t) && t.target === p.scan.target).map((t) => renameTarget(t as Record<string, unknown>, name)))];
+    return [...own, ...(p.scan.also ?? []).flatMap((name) => own.filter((t): t is Record<string, unknown> => isMap(t) && t.target === p.scan.target).map((t) => renameTarget(t, name)))];
   });
   const wires = new Map<string, unknown>();
   for (const p of parts) for (const b of Array.isArray(p.part?.zerowire) ? p.part.zerowire : []) if (isMap(b) && typeof b.guid === "string") wires.set(b.guid, b);

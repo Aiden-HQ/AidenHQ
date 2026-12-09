@@ -9,7 +9,7 @@ import { deliverOnce, isMap, text, type HostApi } from "@aidenhq/core-sdk";
 
 const AGENT = "security-watch";
 const URGENT = new Set(["critical", "high"]);
-export const DAY_CAP = 25;
+const DAY_CAP = 25;
 const groupOf = (d: Record<string, unknown>): string => createHash("sha256").update(`${text(d.package)}|${text(d.version)}|${text(d.vuln_id)}`).digest("hex").slice(0, 16);
 
 type Delivered = { position: string; body: unknown };
