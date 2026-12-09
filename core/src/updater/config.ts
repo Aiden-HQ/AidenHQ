@@ -138,7 +138,8 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
         const was = cur.foreign_env[n];
         if (was && !(n in env)) env[n] = was;
       }
-      const door = c.module_door ?? cur.module_door;
+      // The door serves the enabled modules' pages: a held module's need for it is unknown, so it stays while any module is held.
+      const door = hold.size ? (c.module_door ?? false) || cur.module_door : (c.module_door ?? cur.module_door);
       const changedForeign = JSON.stringify(enabled) !== JSON.stringify([...cur.foreign_enabled].sort()) || JSON.stringify(env) !== JSON.stringify(cur.foreign_env) || sortedServices(services) !== sortedServices(cur.module_services) || door !== cur.module_door;
       const changedFront = !isDeepStrictEqual(front, cur.front);
       const stored: StoredConfig = { auto_update: bool(c.auto_update, cur.auto_update), timezone: typeof c.timezone === "string" && c.timezone ? c.timezone : cur.timezone, deadman_url: typeof c.deadman_url === "string" && c.deadman_url ? c.deadman_url : null, foreign_enabled: enabled, foreign_env: env, module_services: services, module_door: door, front, revision: c.revision };

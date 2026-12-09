@@ -9,6 +9,7 @@ import { comment, createTask } from "../../src/work/index.ts";
 import { GATE_HEADER, appTokenSecret, gateSecret, identityKeys } from "../../src/modhost/index.ts";
 import type { AppImages } from "../../src/runtime/index.ts";
 import { external } from "../fixture.ts";
+import { refuseModule } from "../../src/modhost/registry.ts";
 import { fixtures, hostWorld, type HostWorld } from "../modhost-world.ts";
 import { memVault, testDecl } from "../sources-fixture.ts";
 import { USERS } from "@aidenhq/core-sdk";
@@ -190,6 +191,9 @@ test("an app no deploy has landed on, or whose module isn't loaded, reads as unk
   // A module that isn't loaded right now (restarting, refused) leaves its app unavailable and still listed, not "no enabled app".
   await a.q("update core.modules set state = 'refused', why = 'reload failed' where workspace_id = $1 and name = 'tracker'", [a.ws]);
   expect(await a.write("app_api", { name: "tracker", method: "GET", path: "/api/agent/items" })).toMatchObject({ ok: false, error: expect.stringContaining("module tracker isn't loaded") });
+  // A real refusal keeps the app's row: its module's agents and tools are retracted, but the app is named unavailable, not dropped.
+  await refuseModule(a.core.store, a.ws, "tracker", "local", "reload failed");
+  expect(await a.q("select enabled from core.apps where workspace_id = $1 and name = 'tracker'", [a.ws])).toEqual([{ enabled: true }]);
   expect(await a.read("app_list", {}, maint)).toEqual(expect.arrayContaining([expect.objectContaining({ name: "tracker", unavailable: expect.stringContaining("isn't loaded") })]));
 }, 120_000);
 
