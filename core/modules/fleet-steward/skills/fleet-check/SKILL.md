@@ -100,11 +100,13 @@ A dispute between agents (a reviewer's reject, two briefs) is settled the same w
   unmerged PRs), so settle those under it. Find the failing call in `detail` and route the fix to the Engineer (module code)
   or a product bug; it recovers once the module reports a pass that works (the row leaves the list). Ship's "PR merge refused
   by GitHub" quotes GitHub: a missing App permission or a branch rule is the owner's setting (name it exactly); Ship asks again
-  hourly and the row leaves once each merges.
-- `lost_connections` (an optional extra that worked and stopped while agents hold its tools, e.g. an agent's own Slack app whose
-  token was revoked; `agents` names who is affected): one incident, key `connection:<name>`. The owner is never asked to
-  connect an extra, so this is yours: tell the affected agents' owner-facing lead what is lost, and the fix is the agent's own
-  credential on its module page. It recovers when the connection reads connected again (the row leaves the list).
+  hourly and the row leaves once each merges. An agent's own Slack app that stopped connecting is reported here: its
+  connection row stays connected through its secret map, so the owner is never asked to connect it, and the agent's own
+  credential on its module page fixes it.
+- `lost_connections` (an optional extra that worked and stopped while agents hold its tools; `agents` names who is affected):
+  one incident, key `connection:<name>`. The owner is never asked to connect an extra, so this is yours: tell the affected
+  agents' owner-facing lead what is lost, and the fix is the agent's own credential on its module page. It recovers when the
+  connection reads connected again (the row leaves the list).
 - An alert ("Alert (…)" task): name the rule and container, never the label text. Read the series with `prometheus_query` or
   `alerts` when you hold them; route the repair to the Engineer (host or module code), an app's owner, or a product bug.
   A disk alert: `fleet_status`'s `deploy.disk_used_by` breaks down the data disk (/var/lib/aidenhq) only; another mount's cause is read on that mount (its `mountpoint`, `du -x`), never on timings.
