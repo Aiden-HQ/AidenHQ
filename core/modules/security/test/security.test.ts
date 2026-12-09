@@ -133,10 +133,16 @@ test("a per-vulnerability claim from before the source key no longer blocks its 
   const effects = (await op(h, "subscriber:security.on_security", { events: [again] })) as Record<string, unknown>[];
   expect(effects).toHaveLength(1);
   expect(effects[0]?.markers).toEqual([expect.stringMatching(/^finding-group:/), "finding:v1", "security:source::curl@7.88.1-10"]);
+  // The claim cannot prove a task exists, so this possible no-op spends no slot.
+  expect((await h.db.owner.pool.query("select n from mod_security.task_days")).rows).toEqual([]);
   // The finding's own task marker is what the kernel's `once` uses, so a legacy task that does exist still files nothing twice.
   // Another CVE in the same source version is covered by this one task.
   const next = announced({ ...finding({ finding_id: "v2", package: "libcurl4", version: "7.88.1-10", vuln_id: "CVE-2026-0502", purl: "pkg:deb/ubuntu/libcurl4@7.88.1-10?arch=amd64&upstream=curl" }), present: true });
   expect(await op(h, "subscriber:security.on_security", { events: [next] })).toEqual([]);
+  // A group with no legacy claim still counts against the day.
+  const other = announced({ ...finding({ finding_id: "v3", package: "zlib", version: "1.3", vuln_id: "CVE-2026-0503" }), present: true });
+  expect(await op(h, "subscriber:security.on_security", { events: [other] })).toHaveLength(1);
+  expect((await h.db.owner.pool.query("select n from mod_security.task_days")).rows).toEqual([{ n: 1 }]);
 });
 
 test("security replay twice changes nothing", async () => {

@@ -100,8 +100,9 @@ version); each target to fix gets one task for the whole briefing, marker `secur
    (`task_search` for `finding:<finding_id>` and `security:finding:<finding_id>`, then
    `security:source:<pkg_type>:<source>@<version>` (a distro purl's `upstream=`, else the package and its version), then
    `security:target:<target>` and `security:private:<target>`). If it
-   is open, yours and lists this finding, comment "the image is no longer scanned (left scope on <date>)" and leave it open.
-   If it is closed but lists this finding and was closed as fixed on the strength of a retirement, file a new task saying the finding is
+   is open, yours and covers this finding (it lists it, or its `security:source:` marker names the finding's source
+   version), comment "the image is no longer scanned (left scope on <date>)" and leave it open.
+   If it is closed but covers this finding and was closed as fixed on the strength of a retirement, file a new task saying the finding is
    back as out of scope; a task closed on other evidence of the fix (a release bump, a comment naming the change) stays closed. The finding and its change rows re-deliver
    together (and a one-time upgrade backfill re-delivers historical retirements), so read the task's comments and post the
    notice once per transition. Only a `present = false` row with `out_of_scope_reason` null is resolved: comment

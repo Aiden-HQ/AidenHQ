@@ -79,14 +79,22 @@ export async function onFinding(input: unknown, ctx: HostApi): Promise<Effect[]>
           return [];
         }
         const src = sourceOf(d);
+        // A claim under the old per-vulnerability key cannot say whether the old code filed a task: it recorded one
+        // before the day cap too. The kernel's `once` decides, returning an existing task or filing this one.
+        const legacy = createHash("sha256").update(`${text(d.package)}|${text(d.version)}|${text(d.vuln_id)}`).digest("hex").slice(0, 16);
+        const legacyClaim = !!(await query("select 1 from task_groups where grp = $1", [legacy])).rowCount;
         const group = groupOf(d, src);
         // A group is claimed once, ever; only a new group counts against the day.
         if (!(await query("insert into task_groups (grp) values ($1) on conflict do nothing", [group])).rowCount) return [];
-        const day = await query("insert into task_days (day, n) values (current_date, 1) on conflict (day) do update set n = task_days.n + 1 where task_days.n < $1 returning n", [DAY_CAP]);
-        if (!day.rowCount) {
-          // A capped day releases the claim, so a later event for this group files it.
-          await query("delete from task_groups where grp = $1", [group]);
-          return [];
+        // A legacy claim may be a no-op the kernel dedupes, so it cannot safely spend a slot; one source version files
+        // at most one task, so those uncounted tasks stay bounded.
+        if (!legacyClaim) {
+          const day = await query("insert into task_days (day, n) values (current_date, 1) on conflict (day) do update set n = task_days.n + 1 where task_days.n < $1 returning n", [DAY_CAP]);
+          if (!day.rowCount) {
+            // A capped day releases the claim, so a later event for this group files it.
+            await query("delete from task_groups where grp = $1", [group]);
+            return [];
+          }
         }
         const t = taskFor(d, src);
         return [{ position: e.position, kind: "create_task", agent: AGENT, title: t.title, body: t.body, markers: [`finding-group:${group}`, `finding:${id}`, ...(src.version ? [sourceMarker(d, src)] : [])], once: true }];
