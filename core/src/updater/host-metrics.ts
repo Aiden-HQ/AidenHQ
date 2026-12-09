@@ -112,7 +112,9 @@ export type DockerDfCache = Partial<{ at: number; rows: DfRow[] }>;
 function sizeBytes(text: string): number | null {
   const parts = /^([0-9]+(?:\.[0-9]+)?)([a-zA-Z]*)/.exec(text.trim());
   if (!parts) return null;
-  const scale = BYTE_UNITS[parts[2] ?? ""];
+  const unit = parts[2] ?? "";
+  if (!Object.hasOwn(BYTE_UNITS, unit)) return null;
+  const scale = BYTE_UNITS[unit];
   return scale === undefined ? null : Math.round(Number(parts[1]) * scale);
 }
 
@@ -120,7 +122,7 @@ function sizeBytes(text: string): number | null {
 function dockerGauges(rows: DfRow[]): string[] {
   const lines: string[] = [];
   for (const row of rows) {
-    const gauge = DOCKER_TYPE[row.Type];
+    const gauge = Object.hasOwn(DOCKER_TYPE, row.Type) ? DOCKER_TYPE[row.Type] : undefined;
     if (gauge === undefined) continue;
     const size = sizeBytes(row.Size);
     if (size === null) continue;
@@ -160,10 +162,12 @@ function renderDocker(sizes: string[], ok: boolean, prune: BuildCachePrune | nul
   return `${lines.join("\n")}\n`;
 }
 
-/** The `docker system df` rows, or null when this round could not read them; a success is cached for 5 minutes, never a failure. */
+/** The `docker system df` rows, or null when this round could not read them; a success is cached for 5 minutes, never a failure.
+ *  A clock that stepped backwards re-reads too: a negative age is not inside the window. */
 async function dockerDf(d: HostMetricsDeps, problems: string[]): Promise<DfRow[] | null> {
   const now = d.now?.() ?? Date.now();
-  if (d.cache.at !== undefined && d.cache.rows !== undefined && now - d.cache.at < DOCKER_DF_CACHE_MS) return d.cache.rows;
+  const age = d.cache.at === undefined ? Infinity : now - d.cache.at;
+  if (d.cache.rows !== undefined && age >= 0 && age < DOCKER_DF_CACHE_MS) return d.cache.rows;
   const r = await d.run(["docker", "system", "df", "--format", "{{json .}}"], { timeoutMs: DOCKER_DF_TIMEOUT_MS });
   if (r.code !== 0) {
     problems.push(`docker system df: ${(r.err || r.out).trim().slice(0, 200)}`);

@@ -62,7 +62,7 @@ const DOCKER_DF = [
 ].join("\n");
 
 type Call = string[];
-function host(o: { volume?: "missing" | string; fail?: string; prune?: () => { last_run: number; last_success: number | null } } = {}) {
+function host(o: { volume?: "missing" | string; fail?: string; prune?: () => { last_run: number; last_success: number | null }; now?: () => number } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "host-metrics-"));
   const calls: Call[] = [];
   const cache = {};
@@ -87,7 +87,7 @@ function host(o: { volume?: "missing" | string; fail?: string; prune?: () => { l
         throw new Error(`unexpected ${argv.join(" ")}`);
     }
   };
-  return { dir, calls, round: () => writeHostMetrics({ run, dir: textfileDir(run), write: writeAtomic, cache, ...(o.prune ? { prune: o.prune } : {}) }), file: (n: string) => readFileSync(join(dir, n), "utf8") };
+  return { dir, calls, round: () => writeHostMetrics({ run, dir: textfileDir(run), write: writeAtomic, cache, ...(o.prune ? { prune: o.prune } : {}), ...(o.now ? { now: o.now } : {}) }), file: (n: string) => readFileSync(join(dir, n), "utf8") };
 }
 
 test("every aidenhq_unit_* and aidenhq_container_* series the rules and the Containers dashboard read is written, with the labels they match and join on", async () => {
@@ -129,6 +129,23 @@ test("docker system df rows become the legacy docker.prom series", async () => {
   expect(text).toContain("aidenhq_docker_build_cache_reclaimable_bytes 4000000000");
   expect(text).toContain("aidenhq_docker_volumes_size_bytes 2000000000");
   expect(text).toContain("aidenhq_docker_volumes_reclaimable_bytes 1000000000");
+});
+
+test("docker system df is cached for 5 minutes; a backwards clock step re-reads instead of serving stale sizes", async () => {
+  let now = 1_765_260_000_000;
+  const h = host({ now: () => now });
+  const dfCalls = () => h.calls.filter((c) => c[0] === "docker" && c[1] === "system" && c[2] === "df").length;
+  await h.round();
+  expect(dfCalls()).toBe(1);
+  now += 4 * 60_000;
+  await h.round();
+  expect(dfCalls()).toBe(1);
+  now -= 10 * 60_000;
+  await h.round();
+  expect(dfCalls()).toBe(2);
+  now += 10 * 60_000;
+  await h.round();
+  expect(dfCalls()).toBe(3);
 });
 
 test("a docker system df failure writes collect_ok 0 and no sizes, and the round raises the cause", async () => {
