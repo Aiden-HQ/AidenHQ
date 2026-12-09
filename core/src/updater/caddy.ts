@@ -2,7 +2,7 @@
 // passes without. A leaf both the host's render and the exposure switch use.
 import { isIPv4 } from "node:net";
 import { DOOR_PORT, type Exposure, type Front } from "./compose.ts";
-import { TRUSTED_WEB, type TrustedWeb } from "./trusted-web.ts";
+import { TRUSTED_WEB, appOwns, type TrustedWeb } from "./trusted-web.ts";
 
 const dashes = (ip: string) => ip.replaceAll(".", "-");
 /** The name a vendor that refuses an IP as its redirect host returns to: `0-signin.<ip-dashes>.sslip.io`. */
@@ -52,7 +52,7 @@ export function checked(e: Exposure): Exposure {
   }
   if (e.mode === "local" && e.lan && !isIPv4(e.ip)) throw bad("LAN address", e.ip);
   if (e.mode === "cloudflare" && !HOST.test(e.domain)) throw bad("domain", e.domain);
-  if (e.mode === "cloudflare") for (const h of e.hosts ?? []) if (!APP_HOST.test(h) || h !== h.toLowerCase()) throw bad("app hostname", h);
+  if (e.mode === "cloudflare") for (const h of [...(e.hosts ?? []), ...(e.apps ?? [])]) if (!APP_HOST.test(h) || h !== h.toLowerCase()) throw bad("app hostname", h);
   return e;
 }
 
@@ -112,8 +112,13 @@ const GLOBAL = `{
 	}
 }
 # A module's own web service that signs people in itself (Grafana): no probe header exists to drop, and the gate's secret is stripped.
+# The Board's sign-in cookies are host-scoped, not port-scoped, so a service on the same host at another port gets none of them.
 (trusted) {
 	import strip
+	header_up Cookie "(^|;\\s*)better-auth\\.[^;=]+=[^;]*" "$1"
+	header_up Cookie ";\\s*;" ";"
+	header_up Cookie "^;\\s*" ""
+	header_up Cookie ";\\s*$" ""
 	header_up X-Forwarded-Proto {scheme}
 }
 (response) {
@@ -211,7 +216,7 @@ https://${e.name}:${DOOR_PORT} {
 	handle @kernel {
 		import outside
 	}
-${web.map((t) => `	@${t.module} host ${t.label}.${e.domain}
+${(e.apps === undefined ? [] : web.filter((t) => !appOwns(t, e.domain, e.apps))).map((t) => `	@${t.module} host ${t.label}.${e.domain}
 	handle @${t.module} {
 		reverse_proxy ${t.upstream} {
 			import trusted

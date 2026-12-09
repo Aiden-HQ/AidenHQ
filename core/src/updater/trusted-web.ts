@@ -20,6 +20,9 @@ export const TRUSTED_WEB: TrustedWeb[] = [{ module: "monitoring", upstream: "mon
 /** The trusted sites of the enabled modules. */
 export const trustedOf = (enabled: string[] = []): TrustedWeb[] => TRUSTED_WEB.filter((t) => enabled.includes(t.module));
 
+/** In cloudflare, whether an app is shared at the module's tunnel name: that name stays the app's, never Grafana's. */
+export const appOwns = (t: TrustedWeb, domain: string, hosts: string[] = []): boolean => hosts.includes(`${t.label}.${domain}`);
+
 /** The loopback address legacy's `tailscale serve` proxied Grafana from (scripts/host-serve.ts): the one serve rule this updater may remove. */
 const LOOPBACK_GRAFANA = "http://127.0.0.1:3131";
 

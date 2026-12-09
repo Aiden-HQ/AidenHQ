@@ -7,6 +7,7 @@ import type { Store } from "../store/index.ts";
 import { AppAccess, AppAccessList, AppAccessSet, AppNameParam, AppRoleSet } from "./contract.ts";
 import { lockRole, logRole, setRole } from "../modhost/index.ts";
 import { NoInput, route, type AnyRoute } from "./route.ts";
+import { TRUSTED_WEB } from "../updater/index.ts";
 
 export type AppAccessDeps = { store: Store; origin(): string };
 
@@ -38,6 +39,11 @@ export function appAccessRoutes(d: AppAccessDeps): AnyRoute[] {
     } catch {
       return "";
     }
+  };
+  // The domain the Board is reached under (`board.<domain>` in cloudflare): where a module's own web service has its name.
+  const domain = () => {
+    const b = board();
+    return b.startsWith("board.") ? b.slice("board.".length) : "";
   };
 
   const list = route({
@@ -80,8 +86,20 @@ export function appAccessRoutes(d: AppAccessDeps): AnyRoute[] {
       const name = await app(ctx.ws, ctx.params.app ?? "");
       if (typeof name !== "string") return name;
       const { host, aud, default_role: role } = ctx.input;
+      // The address this app already has: keeping it is not a new assignment (a module's name it holds stays the app's).
+      const kept = String((await pool.query("select host from core.app_access where workspace_id = $1 and app = $2", [ctx.ws, name])).rows[0]?.host ?? "") || null;
       if (host && host === board()) return refuse("host_taken", "that is the Board's own address");
       if (host && /^pr-\d+\./.test(host)) return refuse("host_taken", "pr-<n>.<host> addresses are pull request previews': pick another");
+      // A module's own web service (monitoring's Grafana) is reached at its own name, as the Board is: while the module is on,
+      // an app cannot be shared there. An app already there keeps it, because the updater never takes an app's name.
+      const under = domain();
+      if (host && under) {
+        for (const t of TRUSTED_WEB) {
+          if (host !== `${t.label}.${under}` || host === kept) continue;
+          const { rows } = await pool.query("select 1 from core.modules where workspace_id = $1 and name = $2 and enabled", [ctx.ws, t.module]);
+          if (rows[0]) return refuse("host_taken", `that is the ${t.module} module's own address`);
+        }
+      }
       // One transaction, so what the log says was there is what was: the person's lock, the old default, the save, the log line.
       const by = role === undefined ? "" : await emailOf(ctx.ws, ctx.user);
       try {

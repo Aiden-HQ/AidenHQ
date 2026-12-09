@@ -11,7 +11,7 @@ import { CoreManifest } from "./decide.ts";
 import { serviceName, type ModuleServiceSpec } from "../kinds/index.ts";
 import { HEADER, PROJECT, Paths, UID, provisionPlan, renderCompose, type Exposure, type Front } from "./compose.ts";
 import { renderCaddy, renderFrontCaddy } from "./caddy.ts";
-import { freeTailscalePort, trustedOf, type TrustedWeb } from "./trusted-web.ts";
+import { appOwns, freeTailscalePort, trustedOf, type TrustedWeb } from "./trusted-web.ts";
 import { PLACED_RESOLV, isModuleServices, placedResolv, placeModuleServices, volumeOwners } from "./module-services.ts";
 import { seedSecrets } from "./seed.ts";
 import apparmor from "./profiles/aidenhq-kernel.apparmor" with { type: "text" };
@@ -277,6 +277,14 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
     // or (anything but legacy's Grafana proxy) leaves that site unbound rather than failing the release.
     const web: TrustedWeb[] = [];
     for (const t of trustedOf(enabled).filter((t) => isModuleServices(release.foreign[t.module]))) {
+      // The first render after an upgrade runs before the kernel's host list (no `apps` yet): publish no module site rather
+      // than guess, so a name an app already holds is never taken while that list is unknown.
+      if (exposure.mode === "cloudflare" && exposure.apps === undefined) continue;
+      // In cloudflare an app already shared at the module's tunnel name keeps it: the site would take a live app's address.
+      if (exposure.mode === "cloudflare" && appOwns(t, exposure.domain, exposure.apps)) {
+        await o.disabled?.(t.module, "web", `its address ${t.label}.${exposure.domain} is an app's; move the app to another hostname and apply again`);
+        continue;
+      }
       // The front door (app_front) binds a tailnet address and port of its own; that socket is not Caddy's to take.
       // (A public Caddy publishes the port on every address, the tailnet's included.)
       if (front?.port === t.port && (exposure.mode === "public" || (exposure.mode === "tailscale" && front.address === exposure.ip))) {

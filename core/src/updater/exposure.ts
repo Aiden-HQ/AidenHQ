@@ -56,7 +56,7 @@ const Stored = z.union([
   z.object({ mode: z.literal("local"), lan: z.literal(true), ip: z.string() }),
   z.object({ mode: z.literal("public"), ip: z.string() }),
   z.object({ mode: z.literal("tailscale"), name: z.string(), ip: z.string() }),
-  z.object({ mode: z.literal("cloudflare"), domain: z.string(), hosts: z.array(z.string()).optional() }),
+  z.object({ mode: z.literal("cloudflare"), domain: z.string(), hosts: z.array(z.string()).optional(), apps: z.array(z.string()).optional() }),
 ]);
 
 const Switching = z.object({ previous: Stored, next: Stored });

@@ -23,8 +23,9 @@ export type Exposure =
   | { mode: "local"; lan: true; ip: string }
   | { mode: "public"; ip: string }
   | { mode: "tailscale"; name: string; ip: string }
-  /** `hosts`: the app hostnames the tunnel also routes to the gate, wherever their zone (the domain's own are the wildcard's). */
-  | { mode: "cloudflare"; domain: string; hosts?: string[] | undefined };
+  /** `hosts`: the app hostnames the tunnel routes with a rule of their own (outside the domain's wildcard). `apps`: every app
+   * hostname the owner shares, in-zone or not, so a module's own name can never take an app's. */
+  | { mode: "cloudflare"; domain: string; hosts?: string[] | undefined; apps?: string[] | undefined };
 
 /** Where a front door (a hosting platform that signs people in and passes a signed identity header) reaches the gate. */
 export type Front = { address: string; port: number };

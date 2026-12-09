@@ -9,7 +9,7 @@ const modes: Record<string, Exposure> = {
   local: { mode: "local", lan: false },
   public: { mode: "public", ip: "203.0.113.7" },
   tailscale: { mode: "tailscale", name: "host.tailnet.ts.net", ip: "100.64.0.7" },
-  cloudflare: { mode: "cloudflare", domain: "example.test" },
+  cloudflare: { mode: "cloudflare", domain: "example.test", apps: [] },
 };
 const web = trustedOf(["monitoring"]);
 const withMonitoring = manifest({
@@ -26,8 +26,16 @@ test("monitoring's Grafana gets its own https site in public and tailscale, the 
   const cf = renderCaddy(modes.cloudflare!, false, web);
   expect(cf).toContain("@monitoring host grafana.example.test");
   expect(cf.indexOf("@monitoring host")).toBeLessThan(cf.indexOf("import gate_outside"));
+  // A name an app is already shared at is the app's: no Grafana handler is emitted over it.
+  const held = renderCaddy({ mode: "cloudflare", domain: "example.test", apps: ["grafana.example.test"] }, false, web);
+  expect(held).not.toContain("@monitoring host");
+  expect(held).toContain("import gate_outside");
+  // Before the kernel's host list (the first render after an upgrade) no app name is known, so no site is published.
+  expect(renderCaddy({ mode: "cloudflare", domain: "example.test" }, false, web)).not.toContain("@monitoring host");
   // The trusted snippet keeps the forwarding hygiene and never passes the gate's secret on.
   expect(renderCaddy(modes.public!, false, web)).toMatch(/\(trusted\) \{\n\timport strip\n/);
+  // The Board's host-scoped sign-in cookie is stripped: Grafana on the same host, another port, never receives it.
+  expect(renderCaddy(modes.public!, false, web)).toContain('header_up Cookie "(^|;\\s*)better-auth\\.[^;=]+=[^;]*" "$1"');
   // Local has the module's own loopback port; no monitoring means no site anywhere.
   expect(renderCaddy(modes.local!, false, web)).not.toContain("8444");
   for (const e of Object.values(modes)) expect(renderCaddy(e)).not.toContain("monitoring-grafana");
@@ -94,6 +102,38 @@ function tailnetHost(serve: string, front?: { address: string; port: number }) {
   return { h, calls, told, caddyfile: () => readFileSync(join(paths.opt, "Caddyfile"), "utf8"), compose: () => doc(readFileSync(join(paths.opt, "compose.yaml"), "utf8")) };
 }
 const serving = JSON.stringify({ TCP: { "8444": { HTTPS: true } }, Web: { "host.tailnet.ts.net:8444": { Handlers: { "/": { Proxy: "http://127.0.0.1:3131" } } } } });
+
+function cloudflareHost(apps?: string[]) {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-tw-cf-"));
+  const paths = { ...Paths, opt: dir, data: join(dir, "data"), secrets: join(dir, "secrets"), dumps: join(dir, "dumps"), run: join(dir, "run") };
+  mkdirSync(paths.secrets, { recursive: true });
+  const told: string[] = [];
+  const exec: Exec = async (argv) => ({ code: 0, out: argv[1] === "info" ? "{}" : "", err: "" });
+  const exposure: Exposure = { mode: "cloudflare", domain: "example.test", ...(apps === undefined ? {} : { apps }) };
+  const state = async () => ({ exposure, launcher: false, foreignEnabled: ["monitoring"] });
+  const h = dockerHost({ paths, exec, compose: ["docker", "compose"], state, disabled: async (module, service, reason) => void told.push(`${module}/${service}: ${reason}`), verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined });
+  writeFileSync(join(paths.opt, "manifest.json"), `${JSON.stringify(withMonitoring)}\n`);
+  return { h, told, caddyfile: () => readFileSync(join(paths.opt, "Caddyfile"), "utf8") };
+}
+
+test("an app already shared at Grafana's tunnel name keeps it: Grafana is not published and the owner is told why", async () => {
+  const host = cloudflareHost(["grafana.example.test"]);
+  await host.h.rerender({ mode: "cloudflare", domain: "example.test", apps: ["grafana.example.test"] }, ["monitoring"]);
+  expect(host.caddyfile()).not.toContain("@monitoring host");
+  expect(host.caddyfile()).toContain("import gate_outside");
+  expect(host.told[0]).toContain("is an app's");
+  expect(host.h.published()).toEqual([]);
+  // Free, the same name is Grafana's.
+  const free = cloudflareHost([]);
+  await free.h.rerender({ mode: "cloudflare", domain: "example.test", apps: [] }, ["monitoring"]);
+  expect(free.caddyfile()).toContain("@monitoring host grafana.example.test");
+  expect(free.h.published().map((t) => t.port)).toEqual([8444]);
+  // An old exposure file (before the kernel has pushed the host list): nothing is published rather than guessed.
+  const unknown = cloudflareHost();
+  await unknown.h.rerender({ mode: "cloudflare", domain: "example.test" }, ["monitoring"]);
+  expect(unknown.caddyfile()).not.toContain("@monitoring host");
+  expect(unknown.h.published()).toEqual([]);
+});
 
 test("the host removes the old serve rule before Caddy binds 8444, never fails on a foreign holder, and leaves the app front door's port alone", async () => {
   const mine = tailnetHost(serving);
