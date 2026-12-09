@@ -549,7 +549,8 @@ export async function sandboxRetention(store: Store, launcher: LauncherClient, n
 // then lose their `volume`, so the task's next run starts a fresh thread (agent-run.ts threadOf).
 // Under disk pressure those days no longer wait: with less than the updater's reserve free (kinds reserveBytes), volumes go
 // at once, closed tasks first then the longest idle, until half the reserve more is free (so the pass does not run again
-// for the next few volumes). Where there is room the days stand.
+// for the next few volumes), without the batch limit. Where there is room the days stand. The disk is the launcher's state
+// folder's, the one the updater measures.
 const VOLUME_IDLE_DAYS = 3;
 const VOLUME_CLOSED_DAYS = 1;
 const LIVE = "('launching', 'running', 'stopping')";
@@ -558,7 +559,7 @@ export async function reclaimVolumes(store: Store, launcher: LauncherClient, now
   const cutoff = (days: number) => new Date(now.getTime() - days * DAY);
   // The volumes no box uses whose idle or closed time has passed, closed tasks first and then the longest idle: asked for the
   // batch, and again for one volume under its lock.
-  const due = (db: Pick<Tx, "query">, ages: Ages, volume?: string, limit = batch) =>
+  const due = (db: Pick<Tx, "query">, ages: Ages, volume?: string, limit: number | null = batch) =>
     db.query(
       `select v.workspace_id, v.volume, v.task_id from (
          select workspace_id, volume, task_id, bool_or(state in ${LIVE}) as live, max(created_at) as started, max(coalesce(ended_at, updated_at)) as ended
@@ -601,7 +602,8 @@ export async function reclaimVolumes(store: Store, launcher: LauncherClient, now
     const first = await left();
     if (first.free >= first.reserve) return;
     const pressed = { idleDays: 0, closedDays: 0 };
-    for (const r of (await due(store.pool, pressed)).rows) {
+    // Not in batches: this runs hourly, and a disk running out cannot wait 25 volumes an hour. A volume Docker keeps is passed over.
+    for (const r of (await due(store.pool, pressed, undefined, null)).rows) {
       if (!(await reclaim(r, pressed))) continue;
       const d = await left();
       if (d.free >= d.reserve * 1.5) return;

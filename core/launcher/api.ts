@@ -934,11 +934,12 @@ export function controlServer(cfg: Config, runtime: string) {
     const url = new URL(req.url ?? "/", "http://launcher");
     const m = req.method ?? "GET", p = url.pathname;
     if (m === "GET" && p === "/health") return json(res, 200, { ok: true });
+    if (!authorized(req)) throw new Problem(401, "unauthorized");
+    // The disk the launcher's state (and with it Docker's volumes: the updater measures the same folder) sits on.
     if (m === "GET" && p === "/disk") {
       const s = statfsSync(cfg.state);
       return json(res, 200, { free: Number(s.bavail) * Number(s.bsize), total: Number(s.blocks) * Number(s.bsize) });
     }
-    if (!authorized(req)) throw new Problem(401, "unauthorized");
     if (m === "GET" && p === "/runs") {
       const by = new Map<string, Box[]>();
       // Apps are listed through their own port (status per app), so a sandbox reconciler never sees one.

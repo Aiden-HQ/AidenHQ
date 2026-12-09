@@ -144,6 +144,7 @@ test("a nearly full disk reclaims closed tasks' volumes, then the longest idle, 
   const closedOld = await mk("closed-old", { status: "done", closed: 0.5, state: "collected", ended: 0.5 });
   const idleLong = await mk("idle-long", { state: "collected", ended: 2 });
   const idleShort = await mk("idle-short", { state: "collected", ended: 0.3 });
+  const idleNewest = await mk("idle-newest", { state: "collected", ended: 0.2 });
   const live = await mk("live", { state: "running", ended: 0 });
   const volumesOf = async () => Object.fromEntries((await x.q("select id, volume from core.sandboxes")).map((r) => [r.id, r.volume]));
   const removed = () => launcher.calls.filter((c) => c.call.startsWith("DELETE /volumes/")).map((c) => c.call.replace("DELETE /volumes/", ""));
@@ -153,20 +154,22 @@ test("a nearly full disk reclaims closed tasks' volumes, then the longest idle, 
   expect(removed()).toEqual([]);
 
   // A 400 GB disk reserves 40 GB. With 30 GB free it is short, and each removal frees 10 GB: the closed volumes go first (the
-  // older close first), then the longest idle, and the pass stops at 1.5 x the reserve (60 GB) with the short-idle one kept.
+  // older close first), then the longest idle, and the pass stops at 1.5 x the reserve (60 GB) with the newest idle one kept.
+  // The oldest closed volume is one Docker keeps (a container still mounts it): the pass goes on past it.
+  launcher.inUse.add(closedOld);
   launcher.disk.free = 30e9;
   launcher.disk.each = 10e9;
   await reclaimVolumes(x.core.store, client, now);
-  expect(removed()).toEqual([closedOld, closedNew, idleLong]);
+  expect(removed()).toEqual([closedOld, closedNew, idleLong, idleShort]);
   const after = await volumesOf();
-  expect(after["sbx-idle-short"]).toBe(idleShort);
+  expect(after["sbx-closed-old"]).toBe(closedOld);
+  expect(after["sbx-idle-newest"]).toBe(idleNewest);
   expect(after["sbx-live"]).toBe(live);
-  expect(after["sbx-closed-old"]).toBeNull();
   expect(launcher.disk.free).toBe(60e9);
 
   // Room again: nothing more goes, though a volume is still unreclaimed.
   await reclaimVolumes(x.core.store, client, now);
-  expect(removed()).toHaveLength(3);
+  expect(removed()).toHaveLength(4);
 });
 
 test("the branches a run uploaded and never published go when its volume is reclaimed, and not before", async () => {
