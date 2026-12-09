@@ -575,6 +575,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       // A new chat with Aiden (or the named teammate), alongside its others: the owner's own words are its first message, and its answer the thread.
       handle: (ctx) =>
         asOwner(ctx, async (tx, o) => {
+          if (ports?.status && !(await ports.status.facts(ctx.ws)).model.ready) return refuse("model_not_ready", "Connect a model first");
           const { rows: found } = await tx.query("select id from core.agents where workspace_id = $1 and key = $2 and enabled and not internal", [ctx.ws, ctx.input.agent ?? "chief-of-staff"]);
           const agent = AgentId.safeParse(found[0]?.id);
           if (!agent.success) return refuse("unknown_agent", "no such teammate");
@@ -607,6 +608,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       // message makes the chat (its creation input held, so the message's input starts the one run).
       handle: (ctx) =>
         asOwner(ctx, async (tx, o) => {
+          if (ports?.status && !(await ports.status.facts(ctx.ws)).model.ready) return refuse("model_not_ready", "Connect a model first");
           const { rows } = await tx.query("select id from core.agents where workspace_id = $1 and key = $2", [ctx.ws, ctx.params.key ?? ""]);
           if (!rows[0]) return notFound("agent");
           const chat = await chatTask(w(tx, ctx.ws), AgentId.parse(rows[0].id), o.by);

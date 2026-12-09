@@ -3,10 +3,10 @@
 import type { CommentView, Thread } from "./kernel-chat";
 
 /** The speaker of a comment, as the chat draws it: the owner's bubble, an agent's reply, text from someone else, or a progress note. */
-export type Line = { id: string; at: string; who: "me" | "agent" | "other" | "note"; name: string; text: string; fenced: boolean; /** An agent reply the owner marked "Not right". */ corrected: boolean; /** The run the reply was written in. */ attempt?: string };
+export type Line = { id: string; at: string; who: "me" | "agent" | "other" | "note"; name: string; text: string; fenced: boolean; /** An agent reply the owner marked "Not right". */ corrected: boolean; /** The run the reply was written in, and how long it ran. */ ran?: { id: string; seconds: number } };
 
 export function lineOf(c: CommentView): Line {
-  const base = { id: c.id, at: c.createdAt, name: c.author.name, text: c.body, corrected: c.corrected, ...(c.attempt ? { attempt: c.attempt } : {}) };
+  const base = { id: c.id, at: c.createdAt, name: c.author.name, text: c.body, corrected: c.corrected, ...(c.ran ? { ran: c.ran } : {}) };
   if (c.kind === "notice" || c.author.kind === "system" || c.author.kind === "schedule") return { ...base, who: "note", fenced: false };
   if (c.author.kind === "me") return { ...base, who: "me", fenced: false };
   if (c.author.kind === "agent") return { ...base, who: "agent", fenced: false };
@@ -79,13 +79,6 @@ export function shortTitle(title: string, max = 56): string {
   const cut = t.slice(0, max);
   const space = cut.lastIndexOf(" ");
   return `${(space > max * 0.6 ? cut.slice(0, space) : cut).replace(/[\s,:;(—–-]+$/, "")}…`;
-}
-
-/** The run an agent reply was written in, as "Ran for 12s": its attempt on this task, once the attempt has ended. */
-export function runOf(attempts: { id: string; startedAt: string; endedAt: string | null }[], attempt: string | undefined): { id: string; seconds: number } | null {
-  const a = attempt ? attempts.find((x) => x.id === attempt) : undefined;
-  if (!a?.endedAt) return null;
-  return { id: a.id, seconds: Math.max(0, Math.round((Date.parse(a.endedAt) - Date.parse(a.startedAt)) / 1000)) };
 }
 
 /** "12s", or "3m 4s" from a minute on. */

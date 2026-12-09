@@ -22,6 +22,8 @@ const ROSTER: Mate[] = [
   ["assistant", "Rhea", "Researcher", k("long", "round-glasses", "none", 9, 8, 9)],
 ];
 const SEEDS = ["engineer", "inbox-agent", "ui-designer", "fleet-steward", "red-teamer", "acme-notes"];
+/** A module's face file, bundled here as a small SVG so the example needs no instance. */
+const SHIPPED = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64"><rect width="64" height="64" fill="#2f6fed"/><circle cx="32" cy="26" r="12" fill="#fff"/><rect x="14" y="42" width="36" height="14" rx="7" fill="#fff"/></svg>')}`;
 const STATES: FaceState[] = ["idle", "working", "needs"];
 const by = (name: string) => ROSTER.find((m) => m[1] === name)!;
 
@@ -75,12 +77,12 @@ function FacesSection() {
         </div>
       </div>
       <div className="dsg-face-card">
-        <div className="dsg-face-name"><b>Shipped image</b> · a module's own face file (GET /api/faces/acme-bot), with the same ring and dot</div>
+        <div className="dsg-face-name"><b>Shipped image</b> · a module's own face file (here a bundled image), with the same ring and dot</div>
         <div className="dsg-row">
           {STATES.map((s) => (
-            <span key={s} className="dsg-seed"><Face seed="acme-bot" src="/api/faces/acme-bot" state={s} size={56} label="Acme bot" /><Face seed="acme-bot" src="/api/faces/acme-bot" state={s} size={24} label="Acme bot" /></span>
+            <span key={s} className="dsg-seed"><Face seed="acme-bot" src={SHIPPED} state={s} size={56} label="Acme bot" /><Face seed="acme-bot" src={SHIPPED} state={s} size={24} label="Acme bot" /></span>
           ))}
-          <span className="dsg-seed"><Face seed="acme-bot" src="/api/faces/missing" size={56} label="Acme bot" /><code>image fails: seed face</code></span>
+          <span className="dsg-seed"><Face seed="acme-bot" src="data:image/png;base64,AAAA" size={56} label="Acme bot" /><code>image fails: seed face</code></span>
         </div>
       </div>
     </Section>

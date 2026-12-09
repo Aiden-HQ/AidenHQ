@@ -3,7 +3,7 @@
 // up in one place only. "Finish setup" skips what is left (`POST /api/get-started`). Nothing here waits on a model.
 import { useCallback, useEffect, useRef, useState, type CSSProperties, type ReactNode } from "react";
 import { openAsk } from "./AskAiden";
-import { SignInRequired } from "./kernel";
+import { HttpStatusError, SignInRequired } from "./kernel";
 import { chatApi, sendRequests } from "./kernel-chat";
 import { agentsApi, type TeammateRow } from "./kernel-agents";
 import { homeApi, type GetStarted } from "./kernel-home";
@@ -122,27 +122,32 @@ function useTeammateRow(key: string | undefined, onSignIn: () => void) {
 function useStart(row: TeammateRow | null, reload: () => Promise<unknown>, onSignIn: () => void) {
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
+  const [noModel, setNoModel] = useState(false);
+  // The start landed: said at once, since Home's own first-look state may stay "none" (a teammate without a first-look routine).
+  const [started, setStarted] = useState(false);
   const start = async () => {
     if (!row) return;
     setBusy(true);
     setError("");
+    setNoModel(false);
     try {
       await agentsApi.start(row.ref);
+      setStarted(true);
       await reload();
     } catch (e) {
       if (e instanceof SignInRequired) onSignIn();
-      else setError((e as Error).message);
+      else (setError((e as Error).message), setNoModel(e instanceof HttpStatusError && e.code === "model_not_ready"));
     }
     setBusy(false);
   };
-  return { busy, error, start };
+  return { busy, error, noModel, started, start };
 }
 
 /** The recommended teammate: what it does, what it reads (each connection opens its Connect), and Start. Once started, its first look. */
 function TeammateItem({ t, modelReady, onSignIn, reload }: { t: NonNullable<GetStarted["teammate"]>; modelReady: boolean; onSignIn: () => void; reload: () => Promise<unknown> }) {
   const row = useTeammateRow(t.key, onSignIn);
-  const { busy, error, start } = useStart(row, reload, onSignIn);
-  const startable = row?.onTeam === true && t.look === "none";
+  const { busy, error, noModel, started, start } = useStart(row, reload, onSignIn);
+  const startable = row?.onTeam === true && t.look === "none" && !started;
   return (
     <>
       <p className="gs-text">{row?.sample || LOOK[t.look](t.name)}</p>
@@ -161,7 +166,8 @@ function TeammateItem({ t, modelReady, onSignIn, reload }: { t: NonNullable<GetS
         {startable ? <Button variant="primary" className="press" disabled={busy || !modelReady} onClick={() => void start()}>{busy ? "Starting…" : `Start ${t.name}`}</Button> : <LinkButton variant="primary" href={`#/agents/t/${t.key}`}>Open {t.name}</LinkButton>}
         {startable && !modelReady && <span className="gs-hint">{t.name} takes a first look as soon as a model is connected.</span>}
       </div>
-      {error && <p className="gs-error" role="alert">{error}</p>}
+      {started && t.look === "none" && <p className="gs-text" role="status">{t.name} is started.</p>}
+      {error && <p className="gs-error" role="alert">{error}{noModel && <> <a href="#/settings/model">Connect a model</a></>}</p>}
     </>
   );
 }
@@ -253,6 +259,8 @@ export function GetStartedCard({ gs, reload, onSignIn }: { gs: GetStarted; reloa
     try {
       await homeApi.finishGetStarted();
       await reload();
+      // Back to the summary: a step taken back earlier no longer holds the card open.
+      setReopened(false);
     } catch (e) {
       if (e instanceof SignInRequired) onSignIn();
       else setError((e as Error).message);

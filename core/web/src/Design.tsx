@@ -1,5 +1,5 @@
 // #/design: every part of the board's design system (ui/), in the light and the dark theme side by side, for review.
-// A new part lands here when it lands in ui/. Fixture text only; nothing here reads or writes the instance.
+// A new part lands here when it lands in ui/. Fixture text and bundled images only.
 import { useState } from "react";
 import { Banner, Button, Card, Checks, Dialog, EmptyState, Facts, Field, FieldRow, Input, LinkButton, Menu, Meter, Monogram, Page, PageHeader, Section, Segmented, Select, StatBlock, StatusDot, Switch, Tabs, Tag, Tags, Tile, TileGrid, hueClass, type StatusTone } from "./ui";
 import { TeamCatalogue } from "./DesignTeam";

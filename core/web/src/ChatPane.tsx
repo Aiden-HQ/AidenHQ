@@ -6,7 +6,7 @@ import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useStat
 import { AnswerForm } from "./AnswerForm";
 import { ApprovalCard } from "./ApprovalCard";
 import { CloseIcon } from "./components";
-import { agentReplies, addDelta, foldNotes, lineOf, liveOf, prefixOf, ranFor, runOf, shortTitle, type Line, type Stream } from "./conversation";
+import { agentReplies, addDelta, foldNotes, lineOf, liveOf, prefixOf, ranFor, shortTitle, type Line, type Stream } from "./conversation";
 import { useEvents } from "./events";
 import { takesChat } from "./kernel-agents";
 import { StaleAnswer } from "./kernel-tasks";
@@ -188,11 +188,11 @@ export function Conversation({ agent: asked, task, mobile, mates, go, onSignIn, 
         return (
           <div key={"type" in l ? l.key : l.id} className="conv-item">
             {sep && <div className="day-sep">{dayLabel(at)}</div>}
-            {"type" in l ? <NoteFold lines={l.items} from={l.at} until={l.until} prefix={prefix} /> : <LineView l={l} mates={mates} prefix={prefix} notRight={notRight} run={l.who === "agent" ? runOf(thread?.attempts ?? [], l.attempt) : null} />}
+            {"type" in l ? <NoteFold lines={l.items} from={l.at} until={l.until} prefix={prefix} /> : <LineView l={l} mates={mates} prefix={prefix} notRight={notRight} run={l.who === "agent" ? l.ran ?? null : null} />}
           </div>
         );
       }),
-    [lines, mates, prefix, notRight, thread?.attempts],
+    [lines, mates, prefix, notRight],
   );
 
   const head = (
@@ -259,9 +259,9 @@ export function Conversation({ agent: asked, task, mobile, mates, go, onSignIn, 
           <div className="conv-inner">
             {!lines.length && !sending.length && <p className="conv-empty muted">{empty ?? "No messages yet."}</p>}
             {rows}
-            {thread.decisions.length > 0 && (
+            {(thread.decisions.length > 0 || (thread.expired?.length ?? 0) > 0) && (
               <ul className="approval-list inline">
-                {thread.decisions.map((d) => <ApprovalCard key={d.id} d={d} open={(id) => go(`#/t/${id}`)} inline hold={hold} />)}
+                {[...(thread.expired ?? []), ...thread.decisions].map((d) => <ApprovalCard key={d.id} d={d} open={(id) => go(`#/t/${id}`)} inline hold={hold} />)}
               </ul>
             )}
             {state === "asking" && lastAgent && <AnswerForm key={thread.waiting?.since} questions={thread.waiting?.questions?.length ? thread.waiting.questions : [{ question: "Your reply", options: [] }]} askedAbove={!thread.waiting?.questions?.length || (lastAgentComment?.body.includes(thread.waiting.questions[0]!.question) ?? false)} onAnswer={answer} />}
@@ -595,6 +595,8 @@ export function Composer({ initialText, onSeeded, placeholder, draftKey, mobile,
   const [files, setFiles] = useState<File[]>([]);
   const [busy, setBusy] = useState(false);
   const [note, setNote] = useState("");
+  // The send was refused for want of a model: the note links where to connect one.
+  const [noModel, setNoModel] = useState(false);
   const [dragging, setDragging] = useState(false);
   const box = useRef<HTMLTextAreaElement>(null);
   const picker = useRef<HTMLInputElement>(null);
@@ -666,6 +668,7 @@ export function Composer({ initialText, onSeeded, placeholder, draftKey, mobile,
     const f = files;
     setBusy(true);
     setNote("");
+    setNoModel(false);
     // The words stay in the box (and so in the saved draft) until the kernel has them: a chat switched away from and
     // back to mid-send still shows them if the send fails. The box is read-only meanwhile.
     try {
@@ -679,6 +682,7 @@ export function Composer({ initialText, onSeeded, placeholder, draftKey, mobile,
       setFiles([]);
     } catch (e) {
       setNote(`Couldn't send: ${(e as Error).message}`);
+      setNoModel(e instanceof HttpStatusError && e.code === "model_not_ready");
     } finally {
       setBusy(false);
       box.current?.focus();
@@ -763,7 +767,7 @@ export function Composer({ initialText, onSeeded, placeholder, draftKey, mobile,
       {note && (
         <div className="composer-note" role="status" onClick={() => setNote("")}>
           {note}
-          {note.includes("Connect a model") && <> <a href="#/settings/model" onClick={(e) => e.stopPropagation()}>Connect a model</a></>}
+          {noModel && <> <a href="#/settings/model" onClick={(e) => e.stopPropagation()}>Connect a model</a></>}
         </div>
       )}
     </footer>
