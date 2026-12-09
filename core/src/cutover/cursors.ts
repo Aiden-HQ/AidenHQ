@@ -126,11 +126,13 @@ export async function importSourceState(tx: Tx, ws: WorkspaceId, s: SourceState,
   const probe = await sourceEmpty(tx, ws, s.source);
   const carried = probe.applied && !probe.empty;
   for (const sc of s.scopes ?? []) {
+    // A feed scope has no history to recompute its rows from: only its saved cursor can read what arrived before reopen.
+    const keep = carried || sc.historyDays === 0;
     await tx.query(
       `insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live_since, live, history_days, every_ms, next_at)
        values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
        on conflict (workspace_id, source, account, scope) do nothing`,
-      [ws, s.source, s.account, sc.scope, carried ? "live" : "starting", sc.retire, carried ? sc.liveSince : null, carried ? JSON.stringify(Cursor.parse(sc.cursor)) : null, sc.historyDays, sc.everyMs, reopenAt],
+      [ws, s.source, s.account, sc.scope, keep ? "live" : "starting", sc.retire, keep ? sc.liveSince : null, keep ? JSON.stringify(Cursor.parse(sc.cursor)) : null, sc.historyDays, sc.everyMs, reopenAt],
     );
   }
 }

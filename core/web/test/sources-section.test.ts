@@ -53,8 +53,10 @@ describe("warehouse sources", () => {
     // A scope the bulk rule retired says why; an empty source says its passes report rows over no tables. Both offer Resync.
     expect(li("bitbucket").textContent).toContain("Retired");
     expect(li("bitbucket").textContent).toContain("bulk ingest is off");
+    expect(li("bitbucket").textContent).toContain("Ingest everything");
     expect(li("gitlab").textContent).toContain("Empty");
     expect(li("gitlab").textContent).toContain("warehouse tables hold none");
+    expect(li("gitlab").textContent).toContain("Ingest everything");
     await act(async () => [...li("gmail").querySelectorAll("button")].find((b) => b.textContent === "Resync")!.click());
     await wait();
     expect(sent.some((s) => s.method === "POST" && s.path === "/api/sources/gmail/acme/issues/resync")).toBe(true);

@@ -769,10 +769,13 @@ export async function resync(deps: SourcesDeps, ws: WorkspaceId, source: string,
     // would silently skip anything that arrived since the last poll. Its `liveSince` and module state go with it, or that
     // item is stored as baseline and never reaches its subscribers (or, for a branch tip the module tracked, read as a first sight).
     const locked = await loadScope(tx, ws, key, { lock: true });
-    const kept = locked !== undefined && locked.live !== null;
-    const live = locked?.live ?? s.live ?? fresh;
+    // A reconcile may have retired the scope while the vendor calls ran: only a resync that began on a retired scope revives it.
+    if (!locked) return refuse("superseded", "the scope was removed while the resync ran");
+    if (!retired && locked.state === "retired") return refuse("superseded", "the scope was retired while the resync ran");
+    const kept = locked.live !== null;
+    const live = locked.live ?? s.live ?? fresh;
     if (!live) throw new Error(`resync ${source}/${account}/${scope}: no live cursor to rebuild from`);
-    const liveSince = kept ? (locked?.liveSince ?? now) : now;
+    const liveSince = kept ? (locked.liveSince ?? now) : now;
     const step = await transition(tx, ws, key, locked, { kind: "rebuild", live, history, liveSince, from, to: now.toISOString(), kept }, { decl: src.decl, now, ...(kept ? {} : { moduleState: {} }) });
     if ("kind" in step || !restoreBulk) return step;
     // The rebuild committed in this transaction: only now restore the bulk intent, and tell the Connections page as its own
