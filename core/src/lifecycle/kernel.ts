@@ -242,7 +242,7 @@ export async function runKernel(env: Env): Promise<void> {
   lifecycle.markPrepared();
   console.error(`kernel ${release}: prepared${lifecycle.isOpen() ? ", open" : ", held until reopened"}`);
   let updates: { stop(): void } | undefined;
-  if (updater) void lifecycle.whenOpen().then(() => void (updates = startUpdates({ store: core.store, ws, models, billing: core.billing, view: core.view, client: updater })));
+  if (updater) void lifecycle.whenOpen().then(() => void (updates = startUpdates({ store: core.store, ws, models, billing: core.billing, view: core.view, settings: core.settings, client: updater })));
   process.on("SIGTERM", () => {
     updates?.stop();
     control?.stop();

@@ -110,6 +110,10 @@ test("a PR that touches a module anywhere adds that module's slow test files", (
   assert.deepEqual(slowFor(timings, ["core/modules/design/manifest.yaml"], roots).filter((f) => f.startsWith("test/flows/apps")), []);
 });
 
+test("a change to the cutover's import or to any module runs the upgrade matrix", () => {
+  for (const f of ["core/src/cutover/settings.ts", "core/modules/design/manifest.yaml"]) assert.ok(slowFor(timings, [f], roots).includes("test/flows/upgrade-matrix.test.ts"), f);
+});
+
 test("a PR that touches no slow file and no module directory adds nothing, so its fast list is today's", () => {
   assert.deepEqual(slowFor(timings, ["core/src/loop/codex-body.ts", "core/test/flows/migrations.test.ts"], roots), []);
   assert.deepEqual(slowFor(timings, [], roots), []);
