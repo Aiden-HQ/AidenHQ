@@ -11,7 +11,7 @@ import { factsOf, INSTRUCTIONS, classify, DEFAULT_RULES, matches } from "../reci
 import { scrub } from "../recipe/brief.ts";
 
 import { page, tools } from "../recipe/review-tools.ts";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { plan, runEngine } from "../recipe/engines.ts";
 
 const A = "a".repeat(40), B = "b".repeat(40), C = "c".repeat(40);
@@ -395,4 +395,21 @@ test("a rule id in a title does not make two different findings look alike", () 
   const f = (id, title) => ({ id, severity: "important", path: "a.ts", line: 10, title, evidence: "e" });
   const got = dedupe([f("1", "Missing await [R:code.no-any] [R:design.one-way]"), f("2", "Lost update [R:code.no-any] [R:design.one-way]")].map((x, i) => ({ ...x, line: 10 + i * 2, severity: i ? "nit" : "important" })));
   assert.equal(got.length, 2);
+});
+
+
+test("a base with no .gitattributes reads as empty: the review goes on and git's \"does not exist\" never reaches the log", async () => {
+  const { ws, out } = box({ head: { "src/a.js": "a2\n" }, base: { "src/a.js": "a\n" } });
+  const h = history(ws, out, spec());
+  assert.equal(h.at(h.base, ".gitattributes"), undefined);
+  assert.equal(h.at(h.base, "src/a.js"), "a");
+  // The git child shares this process's stderr, so the log is read in a child that runs the whole review.
+  const script = join(dirname(out), "run.ts");
+  writeFileSync(script, `import { review } from ${JSON.stringify(new URL("../recipe/review.ts", import.meta.url).href)};
+const r = await review({ spec: ${JSON.stringify(spec({ combo: combo({ effort: "low", ignore: [] }) }))}, ws: ${JSON.stringify(ws)}, out: ${JSON.stringify(out)}, run: async () => ({ read: true, calls: [{ tool: "diff" }], message: JSON.stringify({ findings: [] }) }) });
+console.log(JSON.stringify(r.coverage));`);
+  const r = spawnSync(process.execPath, [script], { encoding: "utf8" });
+  assert.equal(r.status, 0, r.stderr);
+  assert.doesNotMatch(r.stderr, /does not exist|fatal/);
+  assert.deepEqual(JSON.parse(r.stdout.trim().split("\n").at(-1)).reviewed, ["src/a.js"]);
 });
