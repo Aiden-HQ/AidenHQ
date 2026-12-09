@@ -19,7 +19,7 @@ export type InstallDeps = {
   say(line: string): void;
   store: StateStore;
   host: Host & { bootstrap(release: CoreManifest): Promise<void> };
-  /** The verified manifest for the named release, or the newest graduated one. */
+  /** The verified manifest for the named release, or the stable channel's newest. */
   manifest(release: string | undefined, o: { selfUpdate: boolean }): Promise<{ manifest: CoreManifest; sha256: string }>;
   setup: {
     packages(): Promise<string>;

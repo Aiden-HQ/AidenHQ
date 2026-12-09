@@ -44,6 +44,33 @@ export function required(requiredBy: readonly string[] | undefined, o: { bulk: b
 /** The shortest wait after a rate limit, whatever the vendor said. */
 export const RATE_LIMIT_MIN_MS = 1000;
 
+/** The account's wait after a limit whose vendor named none: 30 s, doubling per limit in a row, to an hour. */
+const LIMIT_BACKOFF_MS = 30_000;
+/** Once an account's bound on passes in flight grows past this, it is lifted. */
+export const OPEN_PASSES = 32;
+
+// `limitedUntil`: the end of the pause the last counted limit set (a pause asked on a good page leaves it).
+type AccountPace = { pausedUntil: Date | null; limitedUntil: Date | null; limits: number; maxPasses: number | null };
+
+// A vendor's rate limit (or a pause it asked for on a good page, `slow` false) on an account: when its passes may start again
+// and how many may run at once. The first limit of a pause counts and halves the passes in flight (`running`, the account's
+// passes now, this one included); a limit met by a pass already in flight when the pause began only extends the wait, so a
+// burst of answers to one limit is one decrease. The vendor's Retry-After is honoured; without one, the wait backs off.
+export function accountLimit(a: AccountPace, o: { now: Date; retryAfterMs: number | undefined; slow: boolean; running: number }): AccountPace {
+  const fresh = !a.limitedUntil || a.limitedUntil <= o.now;
+  const counts = o.slow && fresh;
+  const limits = counts ? a.limits + 1 : a.limits;
+  // Without the vendor's word, only the limit that counts sets a wait; one met inside the pause leaves it as it is.
+  const wait = o.retryAfterMs ?? (counts ? Math.min(LIMIT_BACKOFF_MS * 2 ** Math.max(0, limits - 1), HOUR) : 0);
+  const until = new Date(o.now.getTime() + Math.max(wait, RATE_LIMIT_MIN_MS));
+  const pausedUntil = a.pausedUntil && a.pausedUntil > until ? a.pausedUntil : until;
+  // Never above half the open bound, so reopening always takes good pages.
+  const maxPasses = counts ? Math.max(1, Math.min(Math.floor(Math.min(a.maxPasses ?? o.running, o.running) / 2), OPEN_PASSES / 2)) : a.maxPasses;
+  // A limit met inside the counted pause that extends the wait extends that same window: it is still one limit.
+  const limitedUntil = counts ? until : o.slow && a.limitedUntil && until > a.limitedUntil ? until : a.limitedUntil;
+  return { pausedUntil, limitedUntil, limits, maxPasses };
+}
+
 export function backoff(fails: number, everyMs: number, retryAfterMs?: number): number {
   const exp = Math.min(Math.max(everyMs, 1000) * 2 ** Math.max(0, fails - 1), HOUR);
   return Math.max(retryAfterMs ?? 0, exp);
@@ -146,12 +173,19 @@ export type ScopeEvent =
   | { kind: "expired"; run: string; from: string; to: string; why: string }
   // S7: an owner's resync, with the cursors the shell took.
   | { kind: "resync"; live: Cursor | null; history: Cursor; from: string; to: string }
+  // A retired or empty scope's re-baseline: its own live cursor when it has one (else a fresh one now), and (when the source
+  // keeps history) a walk over its window. `kept` says the live cursor is the scope's own, so the checkpoints a later repair
+  // starts from stay.
+  | { kind: "rebuild"; live: Cursor; history: Cursor | null; liveSince: Date; from: string; to: string; kept: boolean }
   // S8: no longer declared, or the account disconnected; `purge` only when the source asked for it.
-  | { kind: "retired"; purge: boolean }
+  | { kind: "retired"; purge: boolean; why?: string; bulk?: boolean }
   // S9: the pass ended; `unfinished` when a walk stopped before `done`.
   | { kind: "ended"; run: string; unfinished: boolean; delayMs?: number }
   // S10: the run died without ending the pass.
-  | { kind: "lost"; run: string };
+  | { kind: "lost"; run: string }
+  // A run that found its account paused before reading anything gives the scope back: no pass happened, so none is recorded,
+  // and the scheduler starts it again once the pause ends.
+  | { kind: "released"; run: string };
 
 export type Step = { state: ScopeState; effects: ScopeEffect[] } | { refused: string };
 
@@ -161,7 +195,13 @@ const backedOff = (s: Pick<ScopeState, "auth">) => (s.auth?.fails ?? 0) >= AUTH_
 
 export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): Step {
   if (e.kind === "declared") {
-    if (s && s.state !== "retired") return { state: { ...s, retire: e.retire, historyDays: e.historyDays, everyMs: e.everyMs }, effects: [] };
+    if (s && s.state !== "retired") {
+      // A faster cadence (or a one-time scope made recurring) holds from now: a healthy idle scope waiting out the old, longer
+      // wait is due by the new one. A failing or refused scope keeps its backoff.
+      const due = new Date(now.getTime() + e.everyMs);
+      const sooner = e.everyMs > 0 && (s.everyMs === 0 || e.everyMs < s.everyMs) && (s.state === "live" || s.state === "history") && s.liveRun === null && s.fails === 0 && s.auth === null && (s.nextAt === null || s.nextAt > due);
+      return { state: { ...s, retire: e.retire, historyDays: e.historyDays, everyMs: e.everyMs, ...(sooner ? { nextAt: due } : {}) }, effects: [] };
+    }
     return {
       state: {
         state: "starting", retire: e.retire, liveSince: null, live: null, history: null, highCommitted: null, polledAt: null, repairedFrom: null,
@@ -279,10 +319,17 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       if (!running(s) || s.state === "starting") return { refused: "nothing to resync" };
       return { state: { ...s, state: "history", history: e.history, resync: { from: e.from, to: e.to }, nextAt: now }, effects: [] };
     }
+    case "rebuild": {
+      // A retired scope or one whose source tables hold no rows: keep its live position (a fresh one from now when it has
+      // none) and walk history when the source keeps one. A source with no history (a feed) just reads forward from it.
+      // A kept cursor keeps its last-poll and high-water checkpoints, or a dead cursor after the rebuild would repair from
+      // the account's start rather than its last good poll (S4).
+      return { state: { ...s, state: e.history ? "history" : "live", liveSince: e.liveSince, live: e.live, history: e.history, resync: e.history ? { from: e.from, to: e.to } : null, nextAt: now, liveRun: null, highCommitted: e.kept ? s.highCommitted : null, polledAt: e.kept ? s.polledAt : null, repairedFrom: null, repairs: 0, fails: 0, lastError: null, auth: null, retiredAt: null }, effects: [] };
+    }
     case "retired": {
       if (s.state === "retired") return { refused: "already retired" };
       const effects: ScopeEffect[] = [
-        { kind: "disposition", d: { outcome: "retired", why: e.purge ? "no longer declared; its rows were removed" : "no longer declared", detail: { purge: e.purge } } },
+        { kind: "disposition", d: { outcome: "retired", why: e.why ?? (e.purge ? "no longer declared; its rows were removed" : "no longer declared"), detail: { purge: e.purge, ...(e.bulk ? { bulk: true } : {}) } } },
         { kind: "ingest_run", status: "retired" },
       ];
       if (e.purge) effects.push({ kind: "purge" });
@@ -291,11 +338,14 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
     case "ended": {
       if (!mine) return { refused: "superseded" };
       const next = e.unfinished ? now : s.everyMs === 0 ? null : new Date(now.getTime() + s.everyMs);
-      // A vendor that asked for a pause on a good page is not called again before it.
-      // A pause a sibling's rate limit put on the account while this pass ran also stands.
+      // A vendor that asked for a pause on a good page, or a rate limit this scope met, is not called again before it.
       const held = s.nextAt && s.nextAt > now ? s.nextAt.getTime() : 0;
       const nextAt = next ? new Date(Math.max(next.getTime(), held, e.delayMs ? now.getTime() + e.delayMs : 0)) : next;
       return { state: { ...s, liveRun: null, nextAt }, effects: [{ kind: "ingest_run", status: null, finished: !e.unfinished }] };
+    }
+    case "released": {
+      if (!mine) return { refused: "superseded" };
+      return { state: { ...s, liveRun: null }, effects: [] };
     }
     case "lost": {
       if (!mine) return { refused: "superseded" };

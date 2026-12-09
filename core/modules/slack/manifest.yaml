@@ -510,7 +510,7 @@ settings:
     default: []
   slack_events:
     title: Slack events
-    doc: "How live Slack events (messages, button presses, slash commands) reach AidenHQ. socket (the default): Socket Mode, a connection AidenHQ opens to Slack with the app-level token, so this instance needs no public address. http: Slack posts signed events to the Events API request URL, https://<your public address>/slack/events. Without either, Slack is still read by the history sync every 15 minutes."
+    doc: "How live Slack events (messages, button presses, slash commands) reach AidenHQ. socket (the default): Socket Mode, a connection AidenHQ opens to Slack with the app-level token, so this instance needs no public address. http: Slack posts signed events to the Events API request URL, https://<your public address>/slack/events. Without either, Slack is still read by the history sync: the 50 most recently active conversations hourly, the rest daily (more slowly for very many, to stay within Slack's rate limits)."
     default: socket
     values:
       - socket
@@ -547,7 +547,8 @@ setup_flows:
         kind: action
         op: setup:slack_config.create_app
         args:
-          part: basic
+          # The instance's one Slack app carries the bot too: installing it is what the bot's way adds, never a second app.
+          part: advanced
           board_url: "{signin_url}"
       - id: slack_client_id
         kind: paste
@@ -564,14 +565,33 @@ setup_flows:
         kind: action
         op: setup:slack_config.update_app
         title: Update your Slack app
-        text: Paste your Slack app's ID (its Basic Information page, App ID, starting with A). AidenHQ adds the current sign-in address and scopes to it. Needs a fresh **Slack config token** (from Make your Slack app).
+        text: |
+          Paste your Slack app's ID (its Basic Information page, **App ID**, starting with A). AidenHQ adds the current sign-in address, scopes and Aiden's bot to it. Needs a fresh **Slack config token** (from Make your Slack app).
+
+          An app made before today's manifest has Socket Mode off: turn it on under **Socket Mode** in your app before this update (or set the Events API **Request URL** there if this instance uses `slack_events: http`), then reinstall it when the step below asks.
         ask: [app_id]
         args:
-          part: basic
+          part: advanced
           board_url: "{signin_url}"
+      - id: reinstall
+        kind: wait
+        title: Reinstall the app
+        text: Slack applies the new events and scopes only once the app is installed again. Open your app from [Slack's app page](https://api.slack.com/apps), go to **Install App**, press **Reinstall**, then **Allow**.
+        confirm: I reinstalled it
   - id: slack-bot
     label: Aiden's Slack bot
+    when:
+      slack_events: socket
     steps:
+      - id: app
+        kind: wait
+        title: Aiden's Slack app
+        text: |
+          Aiden's bot lives in the Slack app this instance makes: it carries the bot, its events and the `/aiden` command. If you haven't made it yet, press **Make your Slack app** (about a minute), then come back here. Already have AidenHQ's Slack app from an older setup? Press **Update the Slack app** with its App ID first, so it has the bot.
+
+          This way needs `slack_events: socket` (the default here).
+        link: { label: Make your Slack app, href: "#/connections/setup/slack?flow=slack" }
+        confirm: I have Aiden's Slack app
       - id: slack_live_bot_token
         kind: paste
         secret: slack_live_bot_token
@@ -606,13 +626,42 @@ setup_flows:
   # Secret of the Slack app (Basic Information) is what the webhook route verifies every delivery with.
   - id: slack-bot-http
     label: Aiden's Slack bot (public address)
+    when:
+      slack_events: http
     steps:
-      - id: slack_live_bot_token
-        kind: paste
-        secret: slack_live_bot_token
+      - id: app
+        kind: wait
+        title: Aiden's Slack app
+        text: |
+          Aiden's bot lives in the Slack app this instance makes: it carries the bot and its events. If you haven't made it yet, press **Make your Slack app** (about a minute), then come back here. Already have AidenHQ's Slack app from an older setup? Press **Update the Slack app** with its App ID first, so it has the bot.
+
+          This way needs `slack_events: http`: Slack posts events to this instance's public address instead of Socket Mode.
+        link: { label: Make your Slack app, href: "#/connections/setup/slack?flow=slack" }
+        confirm: I have Aiden's Slack app
       - id: slack_signing_secret
         kind: paste
         secret: slack_signing_secret
+        title: Signing secret
+        text: |
+          Open your app's **Basic Information** page and copy the **Signing Secret** under **App Credentials**. Slack signs every request it sends to this instance with it, and this instance refuses any request it can't verify (Slack's own URL check included), so save it before you enter an address in Slack.
+      - id: slack_live_bot_token
+        kind: paste
+        secret: slack_live_bot_token
+        title: Bot token
+        text: |
+          1. {#install} Open your app from [Slack's app page](https://api.slack.com/apps), go to **Install App**, press **Install to Workspace** (or **Reinstall**), then **Allow**. A workspace admin may need to approve it.
+          2. {#bot} Open **OAuth & Permissions**, copy the **Bot User OAuth Token** (it starts xoxb-) and paste it below.
+      - id: events
+        kind: wait
+        title: Point Slack at this instance
+        text: |
+          Open your app from [Slack's app page](https://api.slack.com/apps) and use `https://<your public address>/slack/events` everywhere below (the same address serves all three):
+
+          1. **Event Subscriptions**: turn it on, set **Request URL** to that address, and subscribe to **Bot Events** `app_mention`, `message.im`, `member_joined_channel` and `channel_left`.
+          2. **Interactivity & Shortcuts**: turn it on and set its **Request URL** to the same address.
+          3. **Slash Commands**: open `/aiden` and set its **Request URL** to the same address.
+          4. **Socket Mode**: turn Socket Mode off, so Slack delivers to that address instead.
+        confirm: I pointed the app's URLs at this instance
       - id: pair
         kind: wait
         pairs: slack

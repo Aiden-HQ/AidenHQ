@@ -5,7 +5,7 @@ export { codeHostFor, githubCodeHost, localCodeHost, repoScope, type CodeHost } 
 export { gitCache, stagedRef, type GitCache } from "./git.ts";
 export { globRe, KeptEntry } from "./repair.ts";
 export { type GatewayDeps } from "./gateway.ts";
-export { runCanary, type CanaryDeps, type CanaryProblem, type CanaryReport, type CanaryTarget } from "./canary.ts";
+export { runCanary, type CanaryDeps, type CanaryProblem, type CanaryReport, type CanaryTarget, type ReviewTarget } from "./canary.ts";
 export { readTools } from "./tools.ts";
 export { launcherApps } from "./apps.ts";
 export { desiredRunners, mintRunnerToken, RunnerPlan, startRunners, type Mint, type RunnerDeps } from "./runners.ts";
@@ -14,7 +14,7 @@ export { launcherClient, type LauncherClient } from "./client.ts";
 export { launcherJobs, type JobOutcome, type JobPort, type JobRun } from "./job.ts";
 export { CODE, CodeResult, codeSession, installCodeTools, markUntrusted, sandboxIdOf, stopSandbox, type CodeSession, type SessionHarness } from "./session.ts";
 export { planPause, reclaimVolumes, sandboxRetention, startReconciler, sweepStaged } from "./reconcile.ts";
-export { checkResult, CheckSpec, runCheck, type CheckRequest, type CheckView } from "./check.ts";
+export { checkResult, CheckSpec, KEPT_MAX, runCheck, storedKept, type CheckRequest, type CheckView } from "./check.ts";
 export { Receipt, resultHash, signReceipt, verifyReceipt, type Binding } from "./receipts.ts";
 export { startPrebuilder } from "./prebuild.ts";
 export { MODULE_BOUNDS, proposalRefusal } from "./propose.ts";

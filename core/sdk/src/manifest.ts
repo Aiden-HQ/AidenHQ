@@ -45,7 +45,9 @@ const Shape = z.strictObject({
 });
 // `box`: a map of logins the owner supplied for sites (never a vendor connection's credential), whose entries the module's box
 // op may have the kernel sign in with for a session's box, which gets only the signed-in session (core/src/runtime/box-ops.ts).
-const Secret = z.strictObject({ header: text, prefix: z.string().optional(), hosts: z.array(Host).min(1), shape: Shape.optional(), box: z.literal(true).optional() });
+// `service`: a map the owner supplied for one of the module's own containers (SSH keys), which the module's worker may have the kernel
+// send that service as a request body (`services.call` `body_secret`) without the worker ever reading it.
+const Secret = z.strictObject({ header: text, prefix: z.string().optional(), hosts: z.array(Host).min(1), shape: Shape.optional(), box: z.literal(true).optional(), service: name.optional() });
 
 const Auth = z.union([
   z.literal("none"),
@@ -401,6 +403,9 @@ const Signin = z.strictObject({
 const SetupFlow = z.strictObject({
   id: name,
   label: text,
+  // The settings this way fits (`slack_events: socket` vs `http`): a way whose `when` does not hold for the module's settings now
+  // is not offered, and a connection whose secret several ways paste opens the one that fits.
+  when: z.record(name, SettingScalar).optional(),
   steps: z.array(z.strictObject({
     id: name,
     kind: z.enum(["paste", "choose", "action", "wait"]),
@@ -416,6 +421,10 @@ const SetupFlow = z.strictObject({
     // What the owner can check themselves when nothing has paired after a minute (a list of short lines the module cannot see for them);
     // shown with what `pair_stalled` observed.
     check: z.array(text.max(300)).max(8).optional(),
+    // A wait step's way out of the Board, for something the module cannot see happen: `link` opens a Board page where the owner does it
+    // (a phone's settings), and `confirm` is a button the owner presses once they have (the words on it: "I reinstalled it"); it ends the step.
+    link: z.strictObject({ label: text.max(60), href: z.string().regex(/^#\/[\w./?=&-]{1,200}$/) }).optional(),
+    confirm: text.max(60).optional(),
     // An action's inputs the owner types before pressing it (each sent as the press's input under that name).
     ask: z.array(name).max(4).optional(),
     secret: text.optional(), values: z.array(z.string()).optional(), op: text.optional(), /** An action's fixed arguments; the press's own input adds to them. A string `{signin_url}` becomes the board's sign-in address (dropped when the board has no https address). */ args: z.record(z.string(), z.unknown()).optional() })).min(1),
@@ -843,8 +852,14 @@ export const Manifest = z.strictObject({
     if (a.reports_to === key) fail(["agents", key, "reports_to"], "an agent does not report to itself");
     if (RESERVED_AGENT_KEYS.has(key)) fail(["agents", key], `an agent key can't be one of the board's page names (${[...RESERVED_AGENT_KEYS].join(", ")})`);
   }
-  for (const [fi, f] of (m.setup_flows ?? []).entries())
+  for (const [fi, f] of (m.setup_flows ?? []).entries()) {
+    for (const [k, want] of Object.entries(f.when ?? {})) {
+      const d = m.settings?.[k];
+      if (!d) fail(["setup_flows", fi, "when", k], `when names no setting of this module: ${k}`);
+      else if (d.values !== undefined && !d.values.some((v) => v === want)) fail(["setup_flows", fi, "when", k], `when ${k}: ${String(want)} is not one of its values (${d.values.map(String).join(", ")})`);
+    }
     for (const [si, st] of f.steps.entries()) {
+      if ((st.link !== undefined || st.confirm !== undefined) && (st.kind !== "wait" || st.pairs !== undefined)) fail(["setup_flows", fi, "steps", si], "link and confirm belong to a wait step that does not pair");
       if (st.pairs === undefined) {
         if (st.pending_on !== undefined || st.check !== undefined) fail(["setup_flows", fi, "steps", si], "pending_on and check belong to a step that pairs");
         continue;
@@ -853,6 +868,7 @@ export const Manifest = z.strictObject({
       else if (m.connections?.[st.pairs]?.attests !== true) fail(["setup_flows", fi, "steps", si, "pairs"], `${st.pairs} must be one of this module's attesting connections`);
       if (st.pending_on !== undefined && !Object.hasOwn(m.connections ?? {}, st.pending_on)) fail(["setup_flows", fi, "steps", si, "pending_on"], `${st.pending_on} must be one of this module's connections`);
     }
+  }
   for (const [name, c] of Object.entries(m.connections ?? {}))
     for (const k of ["pair_link", "pair_stalled"] as const) {
       const [other, tool] = c[k]?.split(".") ?? [];
@@ -879,6 +895,9 @@ export const Manifest = z.strictObject({
       }
     }
     for (const key of Object.keys(def.when ?? {})) if (!CONNECTED_KEY.test(key) && (!m.settings || !Object.hasOwn(m.settings, key))) fail(["services", svc, "when", key], `${key} names no setting of this module`);
+  }
+  for (const [secret, def] of Object.entries(m.secrets ?? {})) {
+    if (def.service !== undefined && !Object.hasOwn(m.services ?? {}, def.service)) fail(["secrets", secret, "service"], `${def.service} is not one of this module's services`);
   }
   for (const [c, def] of Object.entries(m.connections ?? {})) {
     const t = def.transport;

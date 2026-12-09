@@ -31,3 +31,5 @@ architecture guidance; rules live in `docs/conventions-*.md` (`[R:design.rules-o
 - [0022](0022-sandbox-launcher-and-coding-tool.md) The sandbox launcher and the coding tool
 - [0023](0023-app-images-on-host-buildkit.md) App images build from source on the host daemon's BuildKit, through the launcher
 - [0024](0024-codex-runtime.md) Every agent runs as Codex in its computer
+- [0025](0025-engine-contained.md) The durable engine stays contained, so a swap is a drain
+- [0028](0028-core-release-channel.md) Core releases follow one channel file on the distro's main

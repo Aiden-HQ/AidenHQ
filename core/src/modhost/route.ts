@@ -67,6 +67,6 @@ export function resolveRoute(i: RouteInput): Route {
   if (i.redirect === "loopback") return loopback("the vendor's client takes only the loopback address");
   if (i.redirect === "register") return callback("the redirect is registered with the vendor as it starts");
   // preregistered: keep the redirect it last worked with; a first sign-in uses the callback (its setup steps show it).
-  if (i.remembered) return i.remembered === origin ? callback("the client lists the board's callback") : loopback("the client lists the loopback address");
+  if (i.remembered) return i.remembered === origin ? callback("the client lists the board's callback") : loopback(`the app lists ${i.remembered}, not this board's address${origin ? ` (${origin})` : ""}: to sign in at the new address, add its callback to the app at the vendor`);
   return i.signedBefore ? loopback("this client was set up with the loopback address") : callback("a new client lists the board's callback (its setup steps show it)");
 }

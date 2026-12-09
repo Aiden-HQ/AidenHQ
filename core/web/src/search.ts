@@ -10,6 +10,8 @@ export type TaskSearch = {
   /** Every hit, for the matches the board doesn't hold (closed a while ago). */
   rows: SearchResult["rows"];
   busy: boolean;
+  /** Matches rank past the rows held: `more()` reads the next page. */
+  more?: () => void;
   /** "keyword": no meaning search, keyword hits only; "unavailable": the search failed, so the text hides nothing. */
   note: "keyword" | "unavailable" | null;
 };
@@ -17,12 +19,15 @@ export type TaskSearch = {
 const DEBOUNCE_MS = 250;
 // The search index trails a write: an open search asks again this long after tasks change.
 const INDEX_LAG_MS = 2_000;
+const PAGE = 100;
 const NONE: TaskSearch = { rows: [], busy: false, note: null };
 
 export function useTaskSearch(text: string): TaskSearch {
   const q = text.trim();
   const [a, setA] = useState<TaskSearch>(NONE);
   const seq = useRef(0);
+  const held = useRef<TaskSearch["rows"]>([]);
+  held.current = a.rows;
   const [changed, setChanged] = useState(0);
   const later = useRef<ReturnType<typeof setTimeout> | undefined>(undefined);
   useEffect(() => () => clearTimeout(later.current), []);
@@ -31,9 +36,15 @@ export function useTaskSearch(text: string): TaskSearch {
     const n = ++seq.current;
     if (!q) return setA(NONE);
     setA((s) => ({ ...s, busy: true }));
+    // The next page joins the held rows and the hits (a later hit the board holds shows in its lane).
+    const next = () =>
+      void tasksApi.search(q, PAGE, held.current.length).then(
+        (r) => n === seq.current && setA((s) => ({ ...s, hits: new Set([...(s.hits ?? []), ...r.rows.map((h) => h.id)]), rows: [...s.rows, ...r.rows.filter((x) => !s.rows.some((h) => h.id === x.id))], ...(r.more ? { more: next } : { more: undefined }) })),
+        () => n === seq.current && setA((s) => ({ ...s, note: "unavailable" })),
+      );
     const timer = setTimeout(() => {
-      tasksApi.search(q, 100).then(
-        (r) => n === seq.current && setA({ hits: new Set(r.rows.map((h) => h.id)), rows: r.rows, busy: false, note: r.semantic ? null : "keyword" }),
+      tasksApi.search(q, PAGE).then(
+        (r) => n === seq.current && setA({ hits: new Set(r.rows.map((h) => h.id)), rows: r.rows, busy: false, note: r.semantic ? null : "keyword", ...(r.more ? { more: next } : {}) }),
         () => n === seq.current && setA({ ...NONE, note: "unavailable" }),
       );
     }, DEBOUNCE_MS);

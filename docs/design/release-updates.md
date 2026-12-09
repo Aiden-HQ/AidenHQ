@@ -1,5 +1,7 @@
 # Release updates: installs from a release update themselves
 
+This is the legacy line. The new core's releases: [core-releases.md](core-releases.md).
+
 An install from the public installer (get.aidenhq.ai) runs a release: `instance.yaml` pins `release: { name, source, sha }`
 from the distro repo (`Aiden-HQ/aidenhq-distro`), `product:` is that release's kernel (the official modules are its
 `modules/`, the default set its `modules/marketplace.json` bundle), and apply pulls the release's prebuilt images by digest.

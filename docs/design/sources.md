@@ -25,7 +25,7 @@ can read, and makes each declaring app's (and preview's) login a member of it, r
 
 | Schema | Writer | Covers |
 |---|---|---|
-| `src_slack` | slack-live | Every Slack workspace the owner connected, each row keyed by its workspace (`team_id`). The bot's workspace (its own `auth.test`: team and domain, so live rows need no Slack sign-in) is teed live from Socket Mode before any filtering: bot posts, thread replies, edits (a new revision; the old text goes to the change log), deletes (tombstones that keep no copy of the text). A 15-minute gap sync per workspace, read with the owner's sign-in there (its own budget share and its own ingest run, `gap-sync` for the primary and `gap-sync:<team>` for another), covers disconnects and is the only feed of the other workspaces; a weekly full re-read of the last week tombstones what Slack no longer returns. Permalinks open in the message's workspace (`https://<domain>.slack.com/archives/...`). Disconnecting a workspace deletes its rows. |
+| `src_slack` | slack-live | Every Slack workspace the owner connected, each row keyed by its workspace (`team_id`). Live messages come over Socket Mode (or the signed HTTP route) for the bot's workspace, once the owner has signed in to that workspace (a bot token alone stores nothing; the bot's own `auth.test` gives its team, and the owner's sign-in gives its domain), before any filtering: bot posts, thread replies, edits (a new revision; the old text goes to the change log), deletes (tombstones that keep no copy of the text). The poll is a backstop and the only feed of a workspace without the bot, read with the owner's sign-in: the 50 most recently active conversations hourly, the rest daily, and a weekly re-read of the last week tombstones what Slack no longer returns. Intervals widen as the list grows, so steady passes stay within 600 an hour against Slack's Tier 3 limit. A rate limit pauses the whole account, not just the conversation that met it, for the Retry-After Slack sent, or a fixed 30 s when it sent none. Permalinks open in the message's workspace (`https://<domain>.slack.com/archives/...`). Disconnecting a workspace deletes its rows. |
 | `src_telegram` | telegram-live | Every chat of the owner's own Telegram account (TDLib, signed in by QR): messages with their reply and forward context, edits (a new revision; the old text goes to the change log), deletes (tombstones that keep no copy of the text), chats and users. Reading never marks a chat read. A first sync of the last 30 days, newest chats first, then every update live. |
 | `src_whatsapp` | whatsapp-live | Every DM and group of the owner's own WhatsApp account (a whatsmeow linked device, signed in by QR or phone code): messages with their reply context, edits (a new revision; the old text goes to the change log), revokes (tombstones that keep no copy of the text), reactions, chats and people. Not status updates, channels or the Aiden chat. Reading never marks a chat read and presence is never sent. The history WhatsApp sends at link time (the last 30 days), then every event live; a message is acknowledged to WhatsApp only after it is stored. |
 | `src_github` | github-mcp | Issues and PRs in the configured orgs, and every Projects v2 board found in them (items and field values), using the owner's GitHub sign-in (background calls keep a 20% rate-limit reserve). Every 15 minutes. Also velocity data for the repos of `github_warehouse_coverage` (default: every repo of those orgs): `pr_stats` (size, first commit, merge), `pr_reviews`, `pr_timeline`, `pr_comments` (no text), `pr_threads`, `pr_files`, `checks`, `workflow_runs`, `workflow_jobs`, `releases`, `deployments`, `commits` (default branch) and `velocity_coverage`, 365 days as baseline rows (workflow runs 21 weeks) then live, in the same pass; columns and timestamp sources in [modules/github/README.md](../../modules/github/README.md#velocity-data-in-the-warehouse). |
@@ -43,6 +43,30 @@ Slack is stored in full, including DMs and private channels, and is readable by 
 Long documents are stored as metadata, a cheap-model summary and a link. A summary records the revision, model and prompt
 version it came from, is made only after the document has been quiet a few hours, and is a pointer, never evidence: consumers
 read the document live before quoting or acting. Document text is fenced as data for the summariser, which has no tools.
+
+## Scopes and repair
+
+Each connection's account has a scope per table or feed it reads (`core.source_scopes`). A scope is `starting`, `history`,
+`live`, `needs_resync`, `needs_authorization` or `retired`; the Board's Connections page lists each with its state and
+whether it is behind or has a gap.
+
+- **Bulk intent.** A scope a feature requires runs while bulk ingest is off; an optional one (org, velocity, a whole
+  repository) runs only with bulk ingest on. A connection cut over from legacy whose source schemas held rows ends bulk-on;
+  a new connection starts bulk-off.
+- **Empty.** A source reads Empty when a recent finished pass reported warehouse rows and the source's data tables now hold
+  none, so a view serving nothing is a contradiction rather than "nothing yet". Empty is shown on the source's running
+  scopes; Resync is offered only on a running scope that walks history, since a feed with no history would report success
+  without writing the missing tables. `fleet_status.empty_sources` reports the same condition to the steward.
+- **Retired.** A scope the source no longer declares, or one bulk ingest left out, is `retired`: its rows follow its
+  `retire` (`keep` or `purge`), and its latest retirement record keeps the reason and whether bulk ingest dropped it. The
+  Board and Resync read that record; pressing Resync on a retired scope the source still declares restores bulk intent and
+  re-baselines it. A scope the source no longer declares stays retired.
+- **Resync.** On a running scope with an uncovered `window_expired` range, Resync walks only that range; on a
+  `needs_resync` or empty scope it re-baselines from the scope's own live cursor and the source's history walk, keeping the
+  cursor's position and module state so items that arrived since the last poll still reach their subscribers.
+- **Cutover.** The pre-copy applies every loaded module's source schemas first, then refuses (rather than skips) a served
+  source's legacy table that holds rows with no new-core target, so a declaration that fails stops the copy instead of
+  leaving rows behind.
 
 ## Conventions in kernel/sdk/src/source-store.ts
 

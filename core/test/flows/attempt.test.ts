@@ -2,7 +2,8 @@ import { afterEach, expect, spyOn, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { AttemptId, type Actor, type AgentId, type TaskId } from "../../src/kinds/index.ts";
-import { assign, comment, createTask, fleetStatus, partitionUpkeep, retry, startScheduler, type AttemptCtx } from "../../src/work/index.ts";
+import { engineUpkeep } from "../../src/engine/index.ts";
+import { assign, comment, createTask, fleetStatus, retry, startScheduler, type AttemptCtx } from "../../src/work/index.ts";
 import { external, world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
 
@@ -33,6 +34,9 @@ test("wake → attempt → journaled steps", async () => {
   expect(await w.steps(run?.id)).toEqual(["admitted", "inputs", "model", "model#2", "comment:reply", "finish"]);
   expect((await w.pending(a, task)).acked).toBe("1");
   expect([(await w.events("attempt.started")).length, (await w.events("attempt.done")).length]).toEqual([1, 1]);
+  // Wake to start is measured from the input the run answers.
+  const [woke] = await w.q("select a.woke_at = (select max(at) from core.inputs where task_id = $1) as same, a.started_at >= a.woke_at as after from core.attempts a where a.id = $2", [task, run?.id]);
+  expect(woke).toEqual({ same: true, after: true });
 });
 
 test("owner reply resumes the same attempt; nobody else's words do", async () => {
@@ -659,9 +663,9 @@ test("queue upkeep preserves owed work", async () => {
   await w.settled(parked);
 
   await w.db.owner.tx((tx) => tx.query("select absurd.create_queue('pfix', 'partitioned')"));
-  await partitionUpkeep(w.db.owner);
+  await engineUpkeep(w.db.owner, w.db.owner);
   await w.db.owner.tx((tx) => tx.query("select absurd.spawn_task('pfix', 'noop', '{}'::jsonb, '{}'::jsonb)"));
-  await partitionUpkeep(w.db.owner);
+  await engineUpkeep(w.db.owner, w.db.owner);
   expect((await w.db.owner.tx((tx) => tx.query("select count(*)::int as n from absurd.t_pfix"))).rows[0].n).toBe(1);
 });
 

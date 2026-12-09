@@ -1,6 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
-import { append, fileDeploySettled } from "../../src/events/index.ts";
+import { mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { append, fileDeploySettled, pagedSince, recordNotice } from "../../src/events/index.ts";
 import { ownerNotice, upgradeProblems } from "../../src/lifecycle/index.ts";
+import { credentialStore, fileVault, netPolicy, type Registry } from "../../src/modhost/index.ts";
+import { oauthServer } from "../fakes/oauth-server.ts";
 import { world } from "../fixture.ts";
 import { githubWorld, type GithubWorld } from "../github-world.ts";
 import { until } from "../until.ts";
@@ -92,7 +97,7 @@ test("with no filer the owner gets each problem once as a link, and nothing name
        ($1, 'account', 'ada@acme.test:credential', 'dropped: not carried', 'final')`,
     [w.ws],
   );
-  await owner("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'chat', 'chat', '{}', 'needs_connect')", [w.ws]);
+  await owner("insert into core.connections (workspace_id, name, module, transport, status, last_ok_at) values ($1, 'chat', 'chat', '{}', 'needs_connect', now() - interval '2 hours')", [w.ws]);
   let now = new Date();
   const check = upgradeProblems({ store: w.core.store, ws: w.ws, owner: ownerNotice(w.core.store, w.ws, "info"), decl: (k) => (k === "chat_mode" ? "chat" : undefined), repo: () => "Aiden-HQ/AidenHQ", now: () => now });
   await check.run(RELEASE, PRODUCT);
@@ -106,16 +111,116 @@ test("with no filer the owner gets each problem once as a link, and nothing name
     "product-bug:upgrade-setting-undeclared",
   ]);
   for (const s of secret) expect(JSON.stringify(problems)).not.toContain(s);
-  // Within the wait nobody is told; past it, the notices hold every link, each ending with its fingerprint; then never again.
-  expect(await w.q("select 1 from events.log where kind = 'notice.owner'")).toHaveLength(0);
+  // The lost chat sign-in is the owner's to redo: paged at once. Within the wait no link is sent; past it, the notices hold
+  // every link, each ending with its fingerprint; then never again.
+  const links = "select body from events.log where kind = 'notice.owner' and body->>'kind' = 'info'";
+  expect((await w.q("select body->>'subject' as s from events.log where kind = 'notice.owner' and body->>'kind' = 'alert'")).map((r) => r.s)).toEqual(["connection:chat"]);
+  expect(await w.q(links)).toHaveLength(0);
   now = new Date(now.getTime() + 11 * MIN);
   await check.run(RELEASE, PRODUCT);
-  const notices = await w.q("select body from events.log where kind = 'notice.owner'");
+  const notices = await w.q(links);
   const text = JSON.stringify(notices.map((n) => n.body));
   for (const p of problems) expect(text).toContain(encodeURIComponent(`Fingerprint: ${p.fingerprint}`));
   expect(text).toContain("https://github.com/Aiden-HQ/AidenHQ/issues/new?title=");
   for (const s of secret) expect(decodeURIComponent(text)).not.toContain(s);
   now = new Date(now.getTime() + 11 * MIN);
   await check.run(RELEASE, PRODUCT);
-  expect(await w.q("select 1 from events.log where kind = 'notice.owner'")).toHaveLength(notices.length);
+  expect(await w.q(links)).toHaveLength(notices.length);
 }, 60_000);
+
+// 2026-12-09: Slack, connected under the release before, lost its sign-in half an hour into the next one (its 12-hour token ran
+// out and the vendor would not renew it). The token file stayed; only the owner could sign in again. The check pages them once,
+// as the sign-in Slack's user connection borrows; a sign-in an agent already paged them about, or one they disconnected
+// themselves, is not paged.
+test("a sign-in lost after an update pages the owner once, as its lender, unless they were already paged about it", async () => {
+  const w = await world();
+  const vendor = oauthServer();
+  close = async () => {
+    vendor.stop();
+    await w.close();
+  };
+  const owner: Q = async (sql, p = []) => (await w.db.owner.pool.query(sql, p)).rows;
+  const oauth = { kind: "mcp", url: `${vendor.base}/mcp`, auth: { oauth: {} } };
+  const connections = {
+    chat: { title: "Chat", transport: oauth },
+    chat_user: { title: "Chat (you)", transport: { kind: "mcp", url: `${vendor.base}/mcp-user`, auth: { credential: "chat" } } },
+    mail: { title: "Mail", transport: { ...oauth, url: `${vendor.base}/mail` } },
+    mail_user: { title: "Mail (you)", transport: { kind: "mcp", url: `${vendor.base}/mail-user`, auth: { credential: "mail" } } },
+    docs: { title: "Docs", transport: { ...oauth, url: `${vendor.base}/docs` } },
+  };
+  await owner("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'chat', 'official', 'd', 'loaded')", [w.ws]);
+  for (const [name, c] of Object.entries(connections)) await owner("insert into core.connections (workspace_id, name, module, transport, status) values ($1, $2, 'chat', $3, 'needs_connect')", [w.ws, name, JSON.stringify(c.transport)]);
+  const registry = { ownerOf: (n: string) => (n in connections ? { name: "chat", manifest: { title: "Chat", connections } } : undefined), modules: new Map() } as unknown as Registry;
+  const vault = fileVault(mkdtempSync(join(tmpdir(), "ahq-upgrade-vault-")));
+  const net = netPolicy({ allow: [`127.0.0.1:${vendor.port}`], allowHttp: true, lookup: async () => [{ address: "127.0.0.1", family: 4 }] });
+  const creds = credentialStore({ store: w.core.store, ws: w.ws, vault, registry, net, wait: async () => undefined });
+  // Both sign-ins are connected under the release before; each token has run out and waits for its refresh.
+  for (const name of ["chat", "mail", "docs"]) {
+    const issued = vendor.seed();
+    await creds.put(name, "default", { access_token: issued.access_token, refresh_token: issued.refresh_token, client_id: "client-test", token_endpoint: `${vendor.base}/token`, expires_at: Date.now() - 1 });
+  }
+  const status = async () => Object.fromEntries((await w.q("select name, status from core.connections order by name")).map((r) => [String(r.name), String(r.status)]));
+  expect(await status()).toEqual({ chat: "connected", chat_user: "connected", docs: "connected", mail: "connected", mail_user: "connected" });
+  await owner("insert into core_meta.reopened (release, at) values ($1, now())", [RELEASE]);
+  // The new release runs; the vendor refuses to renew: the token file stays, the grant is dead, and both lapse.
+  vendor.cfg.revoked = true;
+  expect(await creds.get("chat")).toBeUndefined();
+  expect(await creds.get("mail")).toBeUndefined();
+  expect(vault.get(`connections/${w.ws}/chat/default.json`)).toBeDefined();
+  // The owner disconnects docs themselves: their own word, not the update's loss.
+  await creds.remove("docs", "default");
+  expect(await status()).toEqual({ chat: "needs_connect", chat_user: "needs_connect", docs: "needs_connect", mail: "needs_connect", mail_user: "needs_connect" });
+  // An agent already paged the owner about mail, and the channel delivered it: one page for the sign-in its user connection borrows.
+  await owner(
+    "insert into core.notices (workspace_id, source, kind, text, dedupe_key, state, subject, channels) values ($1, 'test:mail-page', 'alert', 'Mail needs connecting again.', 'mail-page', 'delivered', 'connection:mail_user', '{}')",
+    [w.ws],
+  );
+  let now = new Date(Date.now() + 31 * MIN);
+  const check = upgradeProblems({ store: w.core.store, ws: w.ws, owner: ownerNotice(w.core.store, w.ws, "info"), decl: () => undefined, repo: () => "Aiden-HQ/AidenHQ", now: () => now });
+  const alerts = async () => (await w.q("select body from events.log where kind = 'notice.owner' and source = 'core' and body->>'kind' = 'alert'")).map((r) => r.body);
+  await check.run(RELEASE, PRODUCT);
+  // Every lost connection is still a problem to file; the owner is paged once, for the sign-in they must redo.
+  const fingerprints = (await w.q("select body->>'fingerprint' as f from events.log where kind = 'upgrade.problem' order by 1")).map((r) => r.f);
+  expect(fingerprints).toEqual(["product-bug:upgrade-connection-chat", "product-bug:upgrade-connection-chat-user", "product-bug:upgrade-connection-docs", "product-bug:upgrade-connection-mail", "product-bug:upgrade-connection-mail-user"]);
+  expect(await alerts()).toEqual([
+    { kind: "alert", subject: "connection:chat", text: `chat stopped working after the update to ${RELEASE}: it was connected before and needs connecting again now. Only you can sign in: Settings → Connections → chat → Connect.` },
+  ]);
+  now = new Date(now.getTime() + 11 * MIN);
+  await check.run(RELEASE, PRODUCT);
+  expect(await alerts()).toHaveLength(1);
+  // Its channel timed out, so `notify` marked the send unknown and stopped: a later pass records a new alert rather than reusing
+  // the lost event's id and leaving the owner unpaged.
+  const first = (await w.q("select source, source_id from events.log where kind = 'notice.owner' and source = 'core' and body->>'subject' = 'connection:chat'"))[0];
+  await w.q(
+    "insert into core.notices (workspace_id, source, kind, text, dedupe_key, state, subject, channels) values ($1, $2, 'alert', 'chat stopped working.', 'chat-lost', 'unknown', 'connection:chat', '{}')",
+    [w.ws, `${String(first?.source)}:${String(first?.source_id)}`],
+  );
+  now = new Date(now.getTime() + 11 * MIN);
+  await check.run(RELEASE, PRODUCT);
+  expect(await alerts()).toHaveLength(2);
+}, 60_000);
+
+// A page is a notice on its way (recorded and not yet taken in, queued, or delivered). One whose send ended `unknown` may never
+// have reached the owner, and `notify` stops trying it, so it must not suppress the reconnect alert.
+test("a page on its way or delivered suppresses the next; an unknown one does not", async () => {
+  const w = await world();
+  close = w.close;
+  const at = new Date(Date.now() - MIN);
+  const subjects = ["connection:slack"];
+  // Recorded, not yet taken in by `notify`: intake is about to queue it, so the next page still waits on it.
+  await w.core.store.tx((tx) => recordNotice(tx, w.ws, { source: "test", key: "page", actor: { kind: "system" }, notice: { kind: "alert", text: "Slack needs connecting again.", subject: "connection:slack" } }));
+  expect(await pagedSince(w.core.store.pool, w.ws, subjects, at)).toBeInstanceOf(Date);
+  // Queued (on its way) and delivered both count.
+  await w.q("insert into core.notices (workspace_id, source, kind, text, dedupe_key, state, subject, channels) values ($1, 'test:page', 'alert', 'Slack needs connecting again.', 'k', 'queued', 'connection:slack', '{}')", [w.ws]);
+  expect(await pagedSince(w.core.store.pool, w.ws, subjects, at)).toBeInstanceOf(Date);
+  await w.q("update core.notices set state = 'delivered' where workspace_id = $1 and source = 'test:page'", [w.ws]);
+  expect(await pagedSince(w.core.store.pool, w.ws, subjects, at)).toBeInstanceOf(Date);
+  // A send whose outcome is unknown may never have arrived, and `notify` stops trying: not a page.
+  await w.q("update core.notices set state = 'unknown' where workspace_id = $1 and source = 'test:page'", [w.ws]);
+  expect(await pagedSince(w.core.store.pool, w.ws, subjects, at)).toBeUndefined();
+  // A notice with one-tap answers asks the owner now whatever its kind says; an ordinary digest line does not.
+  await w.q("update core.notices set kind = 'info', questions = '[\"Reconnect\"]', state = 'queued' where workspace_id = $1 and source = 'test:page'", [w.ws]);
+  expect(await pagedSince(w.core.store.pool, w.ws, subjects, at)).toBeInstanceOf(Date);
+  await w.q("update core.notices set questions = null, state = 'digested' where workspace_id = $1 and source = 'test:page'", [w.ws]);
+  expect(await pagedSince(w.core.store.pool, w.ws, subjects, at)).toBeUndefined();
+}, 30_000);

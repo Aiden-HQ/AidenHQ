@@ -226,20 +226,22 @@ const SCHEDULE_SCHEMA = {
   cron: z.string().max(200).refine((c) => cronProblem(c) === undefined, "not a cron line that runs (minute hour day month weekday)"),
   tz: z.string().max(64).refine(validZone, "not a time zone"),
   paused: z.boolean(),
+  // The model its runs use in place of the agent's (a model id or `role:<name>`); null leaves the agent's.
+  model: z.string().regex(/^\S{1,200}$/, "a model id or role:<name>, with no spaces").nullable(),
 };
 /** Why a cron or time zone can't be a schedule's (the rules a save of the schedule subject applies), or undefined. */
 export const scheduleProblem = (field: "cron" | "tz", value: string): string | undefined => {
   const r = SCHEDULE_SCHEMA[field].safeParse(value);
   return r.success ? undefined : r.error.issues.map((i) => i.message).join("; ");
 };
-const SCHEDULE_COLUMN: Record<keyof typeof SCHEDULE_SCHEMA, string> = { cron: "cron", tz: "tz", paused: "paused" };
+const SCHEDULE_COLUMN: Record<keyof typeof SCHEDULE_SCHEMA, string> = { cron: "cron", tz: "tz", paused: "paused", model: "model" };
 // A one-off routine has no cron and no zone: resuming it changes nothing about when it runs.
 const ScheduleRow = z.object({ cron: z.string().nullable(), tz: z.string().nullable(), paused: z.boolean() });
 
 const schedule: SubjectKind = {
   stored: "home",
   schema: (s) => (s.kind === "schedule" ? SCHEDULE_SCHEMA[s.field] : refuse("invalid", "not a schedule field")),
-  blank: (s) => (s.kind === "schedule" && s.field === "paused" ? { value: false } : undefined),
+  blank: (s) => (s.kind === "schedule" ? (s.field === "paused" ? { value: false } : s.field === "model" ? { value: null } : undefined) : undefined),
   async read(tx, ws, s) {
     if (s.kind !== "schedule") return undefined;
     const row = await one(tx, `select ${SCHEDULE_COLUMN[s.field]} as v from core.schedules where workspace_id = $1 and id = $2`, [ws, s.schedule]);
@@ -247,7 +249,7 @@ const schedule: SubjectKind = {
   },
   // A cron needs a zone and a zone a cron: a one-off or event routine (neither) is given a time only in its manifest.
   async check(tx, ws, s) {
-    if (s.kind !== "schedule" || s.field === "paused") return undefined;
+    if (s.kind !== "schedule" || s.field === "paused" || s.field === "model") return undefined;
     const row = await one(tx, "select cron, tz, paused from core.schedules where workspace_id = $1 and id = $2", [ws, s.schedule]);
     if (!row) return undefined;
     const r = ScheduleRow.parse(row);
@@ -259,7 +261,7 @@ const schedule: SubjectKind = {
   },
   // A new cron or zone, or a resumed schedule, runs from now: the next slot is recomputed here and missed ones are not owed.
   async effect(tx, ws, s, before, after, ctx) {
-    if (s.kind !== "schedule" || (s.field === "paused" && !(before === true && after === false))) return;
+    if (s.kind !== "schedule" || s.field === "model" || (s.field === "paused" && !(before === true && after === false))) return;
     if (s.field === "paused") await resumeRoutineSubscriptions(tx, ws, s.schedule);
     const r = ScheduleRow.parse(await one(tx, "select cron, tz, paused from core.schedules where workspace_id = $1 and id = $2", [ws, s.schedule]));
     // Resuming a routine with no cron line (an event routine, one-off runs) has no slot to move.

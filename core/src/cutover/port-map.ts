@@ -505,9 +505,11 @@ function mapSetupFlows(entriesIn: unknown[], f: Findings): Obj[] {
     if (isObj(e.app)) steps.push({ id: "app", kind: "action", op: `setup:${id}.app` });
     if (e.pair_url !== undefined || e.pair !== undefined) steps.push({ id: "pair", kind: "wait" });
     if (!steps.length) steps.push({ id: "connect", kind: "action", op: todo(`name the worker handler setup:${id}.connect for this flow's action`) });
-    const dropped = ["order", "why", "effort", "admin", "steps", "capabilities", "ways", "before_connect", "console_scopes", "console_url", "mode", "when", "connect_url", "status_url"].filter((k) => e[k] !== undefined);
-    if (dropped.length) f.note(at, `${dropped.join(", ")} are display or routing copy with no setup_flows key`, "the Board page's frame (phase 5) shows the guidance; a when condition is the frame's");
-    flows.push({ id, label: str(e.title) ?? id, steps });
+    const dropped = ["order", "why", "effort", "admin", "steps", "capabilities", "ways", "before_connect", "console_scopes", "console_url", "mode", "connect_url", "status_url"].filter((k) => e[k] !== undefined);
+    if (dropped.length) f.note(at, `${dropped.join(", ")} are display or routing copy with no setup_flows key`, "the Board page's frame (phase 5) shows the guidance; a setting and its values gate a way");
+    // A way's setting condition: the settings values it fits (Slack's events mode), kept so the Board and its tiles select the way for the active mode.
+    const when = isObj(e.when) ? Object.fromEntries(Object.entries(e.when).flatMap(([k, v]) => (typeof v === "string" || typeof v === "number" || typeof v === "boolean" ? [[k, v]] : []))) : {};
+    flows.push({ id, label: str(e.title) ?? id, ...(Object.keys(when).length ? { when } : {}), steps });
   });
   return flows;
 }

@@ -167,8 +167,10 @@ test("Home says a live provider plan limit is a quota pause, from the run's own 
 
 test("Get started: a step skipped and brought back, per user, and the teammate's first look", async () => {
   const x = await open({ ports: { status: { facts: async () => ({ model: { ready: true, state: "ready" }, reach: { set: false, transports: [] }, connected: ["gmail"] }) } } });
-  const mailer = await x.agent("mailer");
+  const mailer = await x.agent("mailer", false, "mail");
   await x.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'gmail', 'read')", [x.ws, mailer]);
+  // The routine whose trial run is its first look.
+  const routine = (await x.q("insert into core.schedules (workspace_id, agent_id, task_template, next_at, module, key, trial) values ($1, $2, '{\"title\":\"First look\"}', 'infinity', 'mail', 'mail.triage', true) returning id", [x.ws, mailer]))[0].id;
   const started = async () => z.object({ getStarted: z.object({ phase: z.string(), steps: z.array(z.object({ id: z.string(), state: z.string() })), teammate: z.object({ look: z.string() }).nullable() }) }).parse((await x.call("GET", "/api/home")).body).getStarted;
   expect((await started()).teammate?.look).toBe("none");
   expect((await x.call("POST", "/api/get-started/skip", { input: { step: "reach" } })).status).toBe(200);
@@ -193,7 +195,7 @@ test("Get started: a step skipped and brought back, per user, and the teammate's
     await g.promise;
     throw new Error("no inbox");
   });
-  const t = await x.tx((c) => createTask(c, { title: "First look", assignee: { agent: mailer }, by: x.owner, authority: "owner", markers: ["run:trial:mail.triage"] }));
+  const t = await x.tx((c) => createTask(c, { title: "First look", assignee: { agent: mailer }, by: { kind: "schedule", schedule: routine }, authority: "owner", markers: ["run:trial:mail.triage"] }));
   await until("running", async () => (await started()).teammate?.look === "running");
   g.resolve();
   await x.settled(t);

@@ -8,13 +8,13 @@ export { blockedCycles, normalizeError, pingPong, repeatedFailures, spendSpike }
 export { coachDue, dueList, linkedAsks, linkedSaid, ownerCards, ownerRecheck, readLinked, recheckRows, RecheckSlice, recordReview, unstampRecheck, REF_ID, reviewHistory } from "./fleet-steward.ts";
 export { block } from "./blockers.ts";
 export { readTeams, routeTo, teamsProblems, type TeamMember } from "./teams.ts";
-export { partitionUpkeep, RECORD_DAYS, runAfterSetup, runNow, runTrial, startScheduler } from "./scheduler.ts";
+export { RECORD_DAYS, runAfterSetup, retryTrial, runNow, runTrial, trialRuns, type TrialRun, startScheduler } from "./scheduler.ts";
 export { matches, Selector } from "./selector.ts";
 export { connectionOf, Effect, enqueueRoutineWork, resync, HandlerRetry, startConsumer, subscriptionDisposition, dropParked, parkSubscriptions, resumeRoutineSubscriptions, retractRoutineSubscriptions, syncModuleSubscriptions, syncRoutineSubscription, type ConsumerPorts, type Delivered } from "./subscribe.ts";
 export { settleChat, sideChat, startChat, type Said } from "./chats.ts";
 export { applyPending, applyTask, assign, attach, attachOnce, authorityFor, chatTask, claimEffect, claimOnce, close, comment, conversationChat, correct, createAgent, createTask, emit, enqueue, eventConversation, fireWake, grant, importHistory, notice, onMainTimeline, onePart, filingKey, priorFiling, recordEffect, recur, remind, reopen, resumeWait, retry, startsWork, stop, stopRecurring, taskWaits, tellRequester, waitOn, wake, type Conversation, type HistoricalAttachment, type HistoricalComment, type HistoricalTask, type NewTask, type W, type WorkDeps } from "./tasks.ts";
 export { rebalance } from "./rebalance.ts";
 export { resumeCapped } from "./capped.ts";
-export { needSubject, OWNER_CALL_DOC, OwnerCall, ownerGate, subjectOf } from "./owner-call.ts";
+export { needSubject, OWNER_CALL_DOC, OwnerCall, ownerGate, signinPageKey, signinSubjects, subjectOf } from "./owner-call.ts";
 export { questionRoute } from "./requester.ts";
 export { FRESH_MS, myChat, ownerWords } from "./owner-words.ts";

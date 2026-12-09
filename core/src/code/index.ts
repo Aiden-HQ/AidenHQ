@@ -29,7 +29,7 @@ import {
 import { boxAppSessions } from "./app-sessions.ts";
 import { bindCheckFns, bindLocalRepoFns } from "./checks.ts";
 import { startCiRunners } from "./ci-runners.ts";
-import { bindCodeHostFns, bindCreateCheckFn, bindRepairFn, moduleFacts, publicationRecorder, reviewModelsFrom, securityPrsFrom, securityPrsKnown } from "./codehost.ts";
+import { bindCodeHostFns, bindCreateCheckFn, bindRepairFn, moduleFacts, publicationRecorder, reviewModelsFrom, reviewTargetsFrom, securityPrsFrom, securityPrsKnown } from "./codehost.ts";
 
 // The code part: the computers, code sessions, pushes, checks and CI runners the core composes when it is handed them (the
 // kernel always is), so a core that runs none never loads the sandbox.
@@ -62,6 +62,7 @@ export const codePart = {
   repoRefusal,
   resultText,
   reviewModelsFrom,
+  reviewTargetsFrom,
   runCheck,
   sandboxRoutes,
   securityPrsFrom,
@@ -78,5 +79,5 @@ export type CodePart = typeof codePart;
 export { launcherApps, launcherClient, launcherJobs, runCanary } from "../sandbox/index.ts";
 export { boxAppSessions, type BoxAppSessions } from "./app-sessions.ts";
 export { bindCheckFns, bindLocalRepoFns, recipeOf, type Checks } from "./checks.ts";
-export { moduleFacts, reviewModelsFrom, securityPrsFrom, securityPrsKnown } from "./codehost.ts";
+export { moduleFacts, reviewModelsFrom, reviewTargetsFrom, securityPrsFrom, securityPrsKnown } from "./codehost.ts";
 export { computersOpts, installApps, listedRepos, provisionInstanceRepo, repoSettings, type SandboxOpts } from "./computers.ts";

@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { indexTask, InputError, laneOf, type SourcesPort, type WhyHit } from "../../src/board/index.ts";
+import { connectionRoutes, indexTask, InputError, isRaw, isRefusal, laneOf, type Route, type SourcesPort, type WhyHit } from "../../src/board/index.ts";
 import { append, prune, recordNotice } from "../../src/events/index.ts";
 import type { Registry } from "../../src/modhost/index.ts";
 import { AgentId, AttemptId, TaskId, UserId, WriteId } from "../../src/kinds/index.ts";
@@ -535,6 +535,40 @@ test("a subscription past retention resyncs from the Board", async () => {
   expect(s.log).toEqual([`resync:${sub}`, "resync:gmail/me/inbox"]);
 });
 
+test("a source reads Empty only when a pass reported rows over no data table, and only a scope that walks history offers resync", async () => {
+  const x = await open();
+  await x.db.owner.pool.query("create schema src_fresh; create table src_fresh.item (id text primary key); grant usage on schema src_fresh to aidenhq_app; grant select on src_fresh.item to aidenhq_app");
+  await x.q("insert into core.source_schemas (workspace_id, source, module, schema, applied_at) values ($1, 'fresh', 'fresh', 'src_fresh', now())", [x.ws]);
+  await x.q("insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, 'fresh', 'acct', now())", [x.ws]);
+  await x.q("insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live, live_since, history_days, every_ms, next_at) values ($1, 'fresh', 'acct', 'items', 'live', 'keep', '{}', now(), 7, 60000, now())", [x.ws]);
+  // A feed scope on the same source: an event cursor with no history to walk, so it cannot repopulate the empty tables.
+  await x.q("insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live, live_since, history_days, every_ms, next_at) values ($1, 'fresh', 'acct', 'mail', 'live', 'keep', '{}', now(), 0, 60000, now())", [x.ws]);
+  // A scope still starting: it reads no tables yet, so it is not Empty and its Resync would refuse.
+  await x.q("insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live, live_since, history_days, every_ms, next_at) values ($1, 'fresh', 'acct', 'prs', 'starting', 'keep', null, now(), 7, 60000, now())", [x.ws]);
+  // The connections routes are wired by the module host, which this fixture omits: compose them over the same store.
+  const routes = connectionRoutes({ store: x.core.store, settings: x.core.settings, connections: { decls: () => [], organisations: () => [] }, providers: [] });
+  const sourcesRoute = routes.find((r): r is Route => !isRaw(r) && r.method === "GET" && r.path === "/api/connections/sources");
+  if (!sourcesRoute) throw new Error("no /api/connections/sources route");
+  const read = async () => {
+    const out = await sourcesRoute.handle({ ws: x.ws, user: x.ownerId, via: "board", input: {}, params: {}, req: new Request("http://board.test/") });
+    if (isRefusal(out)) throw new Error(`refused: ${out.code}`);
+    return z.object({ sources: z.array(z.object({ source: z.string(), scope: z.string(), empty: z.boolean(), resync: z.boolean() })) }).parse(JSON.parse(JSON.stringify(out))).sources;
+  };
+  const fresh = async () => (await read()).filter((r) => r.source === "fresh");
+  // Nothing has run yet: an empty table is not evidence of a loss, and Resync would refuse.
+  expect(await fresh()).toEqual([expect.objectContaining({ scope: "items", empty: false, resync: false }), expect.objectContaining({ scope: "mail", empty: false, resync: false }), expect.objectContaining({ scope: "prs", empty: false, resync: false })]);
+  await x.q("insert into src_meta.ingest_run (workspace_id, source, scope, started_at, finished_at, rows, finished) values ($1, 'fresh', 'acct/items', now(), now(), 9, true)", [x.ws]);
+  // Empty is a running scope's, but only the scope with history can repair it: the feed's and the starting scope's resync would read nothing.
+  expect(await fresh()).toEqual([expect.objectContaining({ scope: "items", empty: true, resync: true }), expect.objectContaining({ scope: "mail", empty: true, resync: false }), expect.objectContaining({ scope: "prs", empty: false, resync: false })]);
+  // A feed with no data table is never empty, even after a pass reported events.
+  await x.q("insert into core.source_schemas (workspace_id, source, module, schema, applied_at) values ($1, 'feed', 'feed', 'src_feed', now())", [x.ws]);
+  await x.q("insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, 'feed', 'acct', now())", [x.ws]);
+  await x.db.owner.pool.query("create schema src_feed; create table src_feed.change (seq bigint); grant usage on schema src_feed to aidenhq_app");
+  await x.q("insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live, live_since, history_days, every_ms, next_at) values ($1, 'feed', 'acct', 'mail', 'live', 'keep', '{}', now(), 0, 60000, now())", [x.ws]);
+  await x.q("insert into src_meta.ingest_run (workspace_id, source, scope, started_at, finished_at, rows, finished) values ($1, 'feed', 'acct/mail', now(), now(), 4, true)", [x.ws]);
+  expect((await read()).find((r) => r.source === "feed")).toMatchObject({ empty: false, resync: false });
+});
+
 test("without the sources port the routes refuse rather than guess", async () => {
   const x = await open();
   expect((await x.call("GET", "/api/why", { input: { q: "x" } })).body).toMatchObject({ code: "not_wired" });
@@ -685,6 +719,7 @@ test("every route's output parses with its contract", async () => {
     ["/api/agents/:key/scorecard", { params: { key: "mailer" } }],
     ["/api/connections/added/:name/access", { params: { name: "chat" } }],
     ["/api/teammates", {}],
+    ["/api/teammates/:ref/trial", { params: { ref: "none:nobody" } }],
     ["/api/modules/:name/contents", { params: { name: "probe" } }],
     ["/api/writes", {}],
     ["/api/writes/:id", { params: { id: write } }],
@@ -708,8 +743,8 @@ test("every route's output parses with its contract", async () => {
   expect(new Set(table.map(([p]) => p))).toEqual(new Set(gets));
   for (const [path, c] of table) {
     const r = await x.call("GET", path, c);
-    // `/api/why` and `/api/models` are not wired in this world: each answers its refusal, which is still the route's shape.
-    expect([path, r.status]).toEqual([path, path === "/api/why" || path === "/api/models" ? 422 : 200]);
+    // `/api/why` and `/api/models` are not wired in this world: each answers its refusal, which is still the route's shape; no teammate is declared here.
+    expect([path, r.status]).toEqual([path, path === "/api/why" || path === "/api/models" ? 422 : path === "/api/teammates/:ref/trial" ? 404 : 200]);
   }
   const costs = await x.call("GET", "/api/costs");
   expect(costs.body).toMatchObject({ totals: { usd: 0.25, calls: 1, input: 10, cached: 2, output: 5 }, models: [{ model: "m/one" }], agents: [{ name: "mailer" }] });
@@ -798,7 +833,14 @@ test("plan, merge, read, snooze, seen and search from the Board", async () => {
 
   // Without an embedder, search answers by keyword and says so.
   await x.core.store.tx((tx) => indexTask(tx, x.ws, TaskId.parse(b), "m"));
-  expect((await x.call("GET", "/api/search", { input: { q: "venue shortlist" } })).body).toEqual({ rows: [expect.objectContaining({ id: b, title: "Offsite plan" })], semantic: false });
+  expect((await x.call("GET", "/api/search", { input: { q: "venue shortlist" } })).body).toEqual({ rows: [expect.objectContaining({ id: b, title: "Offsite plan" })], semantic: false, more: false });
+  // Paging: a second match rank past a one-row page, read with the offset; the last page says there is no more.
+  const c = await made("Venue shortlist for the offsite");
+  await x.core.store.tx((tx) => indexTask(tx, x.ws, TaskId.parse(c), "m"));
+  const page = async (offset: number) => z.object({ rows: z.array(z.object({ id: z.string() })), more: z.boolean() }).parse((await x.call("GET", "/api/search", { input: { q: "venue shortlist", limit: 1, offset } })).body);
+  const [first, second] = [await page(0), await page(1)];
+  expect([first.more, second.more]).toEqual([true, false]);
+  expect([first.rows[0]?.id, second.rows[0]?.id].sort()).toEqual([b, c].sort());
 
   // Only the owner.
   expect((await x.call("POST", "/api/home/seen", { input: { position: "1" }, user: null })).body).toMatchObject({ code: "not_owner" });
@@ -849,6 +891,9 @@ test("a detached card is found on the self-task that waits for it, and Home link
   expect((await x.call("GET", "/api/tasks/:id", { params: { id: d.task_id } })).body).toMatchObject({ decisions: [{ decision: { id: d.id } }] });
   const needs = z.object({ needs: z.object({ rows: z.array(z.object({ kind: z.string(), task: z.object({ id: z.string() }).nullable() }).loose()) }) }).parse((await x.call("GET", "/api/home")).body).needs.rows;
   expect(needs.filter((r) => r.kind === "approval").map((r) => r.task?.id)).toEqual([d.task_id]);
+  // A card that timed out leaves the pending list and rides the task read's `expired`, which a chat folds to one line.
+  await x.q("update core.decisions set state = 'expired' where id = $1", [d.id]);
+  expect((await x.call("GET", "/api/tasks/:id", { params: { id: d.task_id } })).body).toMatchObject({ decisions: [], expired: [{ decision: { id: d.id, state: "expired" } }] });
 });
 
 test("a module's internal identity is not a Board assignee and takes no task", async () => {

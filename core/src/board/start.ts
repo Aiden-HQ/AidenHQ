@@ -100,12 +100,23 @@ const pastedSecret = (c: Connection): string | undefined => {
 };
 
 /**
+ * A module's setup flows that fit its settings now: a flow's `when` names values of the module's own settings (Slack's bot has a
+ * Socket Mode way and an Events API way). `setting` reads one as saved, else its declared default; without it (the chat's guide and
+ * a caller with no settings) every flow is offered.
+ */
+const flowsNow = (module: string, manifest: Manifest, setting?: (module: string, key: string) => unknown): NonNullable<Manifest["setup_flows"]> => {
+  const flows = manifest.setup_flows ?? [];
+  if (!setting) return flows;
+  return flows.filter((f) => !f.when || Object.entries(f.when).every(([key, want]) => (setting(module, key) ?? manifest.settings?.[key]?.default) === want));
+};
+
+/**
  * What each module's manifest says of its connections and sign-ins. The route is the one for the board's own address;
  * 3a's sign-in decides each attempt's own route from the request it starts with. A connection needs a person when it has a
  * sign-in or a setup flow that pastes its credential, or when the owner added it; every other one (a module's own worker, a
  * token the kernel holds) is `internal`: no tile while it works, and one when it has a problem.
  */
-export function declsOf(modules: Iterable<{ name: string; manifest: Manifest }>, board: URL | undefined): ConnectionDecl[] {
+export function declsOf(modules: Iterable<{ name: string; manifest: Manifest }>, board: URL | undefined, setting?: (module: string, key: string) => unknown): ConnectionDecl[] {
   const mods = [...modules];
   return mods.flatMap((m) =>
     Object.entries(m.manifest.connections ?? {}).map(([name, c]): ConnectionDecl => {
@@ -116,7 +127,7 @@ export function declsOf(modules: Iterable<{ name: string; manifest: Manifest }>,
       const s = (m.manifest.signins ?? []).find((x) => x.connection === name);
       if (!s) {
         const secret = pastedSecret(c);
-        const flow = secret ? (m.manifest.setup_flows ?? []).find((f) => f.steps.some((x) => x.kind === "paste" && x.secret === secret)) : undefined;
+        const flow = secret ? flowsNow(m.name, m.manifest, setting).find((f) => f.steps.some((x) => x.kind === "paste" && x.secret === secret)) : undefined;
         if (flow) return { ...base, ...(c.why ? { why: c.why } : {}), setup: { flow: flow.id, done: false } };
         return added ? base : { ...base, internal: true };
       }
@@ -147,19 +158,20 @@ function scopesOf(manifest: Manifest | undefined): string {
   return [...new Set(asked)].map((x) => `\`${x}\``).join("\n   ");
 }
 /** A module's setup flows with each step's `{scopes}` filled: what the Board's setup page and the chief of staff's chat read. */
-export function setupFlows(m: ModuleHost, module: string): ReturnType<SetupPort["flows"]> {
+export function setupFlows(m: ModuleHost, module: string, setting?: (module: string, key: string) => unknown): ReturnType<SetupPort["flows"]> {
   const loaded = m.registry.modules.get(module);
-  return loaded?.manifest.setup_flows?.map((f) => ({ id: f.id, label: f.label, steps: f.steps.map((s) => ({ id: s.id, kind: s.kind, ...(s.title ? { title: s.title } : {}), ...(s.text ? { text: s.text.split("{scopes}").join(scopesOf(loaded.manifest)) } : {}), ...(s.pairs ? { pairs: s.pairs } : {}), ...(s.check ? { check: s.check } : {}), ...(s.ask ? { ask: s.ask } : {}), ...(s.secret ? { secret: s.secret } : {}), ...(s.kind === "paste" && s.secret && m.secretSaved(module, s.secret) ? { saved: true } : {}), ...(s.values ? { values: s.values } : {}) })) }));
+  if (!loaded?.manifest.setup_flows) return undefined;
+  return flowsNow(module, loaded.manifest, setting).map((f) => ({ id: f.id, label: f.label, steps: f.steps.map((s) => ({ id: s.id, kind: s.kind, ...(s.title ? { title: s.title } : {}), ...(s.text ? { text: s.text.split("{scopes}").join(scopesOf(loaded.manifest)) } : {}), ...(s.pairs ? { pairs: s.pairs } : {}), ...(s.link ? { link: s.link } : {}), ...(s.confirm ? { confirm: s.confirm } : {}), ...(s.check ? { check: s.check } : {}), ...(s.ask ? { ask: s.ask } : {}), ...(s.secret ? { secret: s.secret } : {}), ...(s.kind === "paste" && s.secret && m.secretSaved(module, s.secret) ? { saved: true } : {}), ...(s.values ? { values: s.values } : {}) })) }));
 }
 /** An action's fixed arguments with `{signin_url}` filled: where a vendor that refuses an IP host sends the browser back (signinOrigin of the board's https address); an argument that names it is dropped when the board has no https address. */
 export function setupArgs(args: Record<string, unknown> | undefined, https: URL | undefined): Record<string, unknown> {
   return Object.fromEntries(Object.entries(args ?? {}).flatMap(([k, v]) => (v !== "{signin_url}" ? [[k, v]] : https ? [[k, signinOrigin(https)]] : [])));
 }
-function setupPort(m: ModuleHost, settings: Settings, writes: Pick<Writes, "ownerWrite">, https: URL | undefined): SetupPort {
+function setupPort(m: ModuleHost, settings: Settings, writes: Pick<Writes, "ownerWrite">, https: URL | undefined, setting: (ws: WorkspaceId, module: string, key: string) => unknown): SetupPort {
   const module_ = (module: string) => m.registry.modules.get(module);
   const flowsOf = (module: string) => module_(module)?.manifest.setup_flows;
   return {
-    flows: (_ws, module) => setupFlows(m, module),
+    flows: (ws, module) => setupFlows(m, module, (mod, key) => setting(ws, mod, key)),
     async run(ws, module, flow, step, input, press) {
       const s = flowsOf(module)?.find((f) => f.id === flow)?.steps.find((x) => x.id === step);
       if (!s) return refuse("not_found", `${module} has no setup step ${flow}.${step}`);
@@ -372,10 +384,10 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
       store,
       settings,
       ...(m ? { signin: m.signin, pairing: m.pairing } : {}),
-      connections: { decls: () => (m ? declsOf(m.registry.modules.values(), https) : []), organisations: () => m?.organisations() ?? [] },
+      connections: { decls: (ws) => (m ? declsOf(m.registry.modules.values(), https, (module, key) => p.view.get(ws, key)) : []), organisations: () => m?.organisations() ?? [] },
       providers: o.providers ?? [],
       ...(o.provider ? { provider: o.provider(store) } : {}),
-      ...(m ? { added: m.added, setup: setupPort(m, settings, p.writes, https), secrets: { save: (_ws, module, secret, value) => m.saveSecret(module, secret, value) } } : {}),
+      ...(m ? { added: m.added, setup: setupPort(m, settings, p.writes, https, (ws, module, key) => p.view.get(ws, key)), secrets: { save: (_ws, module, secret, value) => m.saveSecret(module, secret, value) } } : {}),
     }),
     ...(o.routes ? o.routes({ ...p, ws: o.ws }) : []),
     ...(m && o.library ? moduleRoutes({ store, settings, modules: { registry: () => m.registry, catalogue: () => m.catalogue(), marketplaces: (ws) => savedMarketplaces(store, ws), advisories: async () => { const got = await m.readOwner({ connection: "library_hub", tool: "advisories", args: {} }); return got.kind === "ok" ? got.result : []; } }, fetch: o.library.fetch, root: o.library.root, share: sharePort(m, p.writes) }) : []),
