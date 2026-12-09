@@ -146,6 +146,8 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
       const held = named === undefined ? await ownerHolder(store, ws) : await resolveHolder(store, ws, named, a.agent);
       if (!("found" in held)) return error(held.code, held.error);
       const assignee = held.found;
+      // An agent's task starts its run at once, so its brief can't follow in a later edit: an empty one is refused, not filed.
+      if ("agent" in assignee && !p.body?.trim()) return error("no_body", "an agent's task needs its brief in `body` (what to do and what done looks like): nothing was filed, so call task_create again with it");
       // The push gate, asked when the task is filed (security work only): a fix task for a repo whose security fix PRs are off would
       // be built and refused at its push. For an agent it is refused here, naming where the finding goes; for the owner (where the
       // refusal sends it) the task is filed as asked, deduplicated only by the agent's own `marker` (a repo is not a finding).

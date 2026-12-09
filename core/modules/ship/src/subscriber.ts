@@ -5,8 +5,8 @@
 //              stops it; the fleet's own task PRs and Dependabot's (by the repo's setting) are adopted when opened. A fork's
 //              PR is adopted only where its author lets maintainers push.
 //   round      an adopted PR's facts decide (round.ts): code-made writes go as Ship's own calls, a fix is a keyed task for the
-//              Engineer (box work), a green PR is merged through the code host's gated `pr_merge`, a hold tells
-//              a person. A member's PR gets a new status note each time its status changes; none is edited.
+//              Engineer (box work, one at a time per PR), a green PR is merged through the code host's gated `pr_merge`, a
+//              hold tells a person. A member's PR gets a new status note each time its status changes; none is edited.
 //   re-round   a fix task that ended, a resync of the repo, or the code host's own PR change rounds the PR again.
 //   tick       the daily duties (quiet PRs, the branch sweep) and the PRs waiting on time (duties.ts).
 import type { HostApi } from "@aidenhq/core-sdk";
@@ -86,7 +86,7 @@ async function adoption(q: Query, repo: string, number: number): Promise<Row | u
   return r ? RowSchema.parse(r) : undefined;
 }
 
-/** One task per head and hand-off generation (a new hand-off may ask again): the marker names every fix it covers. */
+/** One task per head and hand-off generation (a new hand-off may ask again), and none while an earlier one is at work: the marker names every fix it covers. */
 const markerPrefix = (repo: string, n: number, at: { head: string; generation: number }) => `ship:fix:${repo.toLowerCase()}#${n}:${at.head}:g${at.generation}:`;
 const markerOf = (repo: string, n: number, at: { head: string; generation: number }, fixes: Fix[]) => `${markerPrefix(repo, n, at)}${fixes.join("+")}`;
 const url = (repo: string, n: number) => `https://github.com/${repo}/pull/${n}`;
@@ -301,10 +301,13 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
     r = { ...r, state: "active", held_for: null, held_kind: null };
   }
   const at = { head: f.head, generation: r.generation };
+  // One fix at a time on a PR's branch: a fix task of this hand-off still at work, asked at an earlier head (its own push, or
+  // anyone's, moved the head), is waited for. Its end rounds the PR again, which asks for whatever is still wanted then.
+  const busy = (await q("select 1 from fixes where repo = $1 and number = $2 and generation = $3 and head <> $4 and marker like 'ship:fix:%' and not ended", [repo, n, r.generation, f.head])).rowCount > 0;
   // A conflict gets Ship's own repair first (src/repair.ts): no agent and no review. The Engineer gets what it leaves.
   let leftover: string | undefined;
   // A stacked PR moves onto the default branch first: its conflicts are repaired against the base it ends on.
-  if (r.state === "active" && f.state === "open" && !cfg.paused && !r.fork && !f.draft && !f.retarget && !f.labels.includes(s.stop_label) && s.fix.includes("conflicts")) {
+  if (!busy && r.state === "active" && f.state === "open" && !cfg.paused && !r.fork && !f.draft && !f.retarget && !f.labels.includes(s.stop_label) && s.fix.includes("conflicts")) {
     const rep = await repairConflict(q, ctx, { repo: e.repo, number: n, head: f.head, generation: r.generation, dirty: f.dirty }, s);
     if (rep.kind === "apply") return [...out, { position: e.position, kind: "call", ...rep.call, ref: repairRef(e.repo, n, f.head) }];
     if (rep.kind === "hold") return hold(q, e, n, r, { kind: "hold", hold: "stall", why: rep.why }, out);
@@ -329,7 +332,7 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
   // A task asked at this head for any of what is wanted now: waited for, or ended with nothing pushed (a kind no task covers is asked for).
   const asked = wantedFixes.length ? (await q("select marker, ended from fixes where repo = $1 and number = $2 and head = $3 and generation = $4 and marker like 'ship:fix:%'", [repo, n, f.head, r.generation])).rows : [];
   const covering = asked.filter((x) => String(x.marker).slice(markerPrefix(e.repo, n, at).length).split("+").some((k) => wantedFixes.some((w) => w === k)));
-  const fixRow = covering.length ? { ended: covering.every((x) => x.ended === true) } : undefined;
+  const fixRow = busy ? { ended: false } : covering.length ? { ended: covering.every((x) => x.ended === true) } : undefined;
   const asks = (await q("select kind, tries, landed, (extract(epoch from now() - at) * 1000)::float8 as age from asks where repo = $1 and number = $2 and head = $3", [repo, n, f.head])).rows;
   const ci = (await q("select count(*)::int as n from fixes where repo = $1 and number = $2 and generation = $3 and marker ~ ':(\\w+\\+)*ci(\\+\\w+)*$'", [repo, n, r.generation])).rows[0];
   const book: Book = {

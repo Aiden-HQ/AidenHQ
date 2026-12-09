@@ -30,7 +30,8 @@ export type Book = {
   mergeAsks: number;
   /** The PR was moved onto the default branch: its base is brought in before it merges (until a new head shows it in). */
   retargeted: boolean;
-  /** The fix asked at this head (whatever it covered): whether its task has ended (then it ended with nothing pushed). */
+  /** The fix asked at this head (whatever it covered), or one still at work from an earlier head: whether its task has ended
+   *  (then it ended with nothing pushed). */
   fixAsked: { ended: boolean } | null;
   /** What the approval check says while it fails (null when it doesn't, or the module isn't answering). */
   carry: Carry | null;

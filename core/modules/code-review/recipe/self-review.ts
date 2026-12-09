@@ -53,9 +53,13 @@ async function main(): Promise<{ out: string[]; code: number }> {
   if (ref !== `refs/heads/${asked}`) return { out: ["self-review: incomplete: the branch argument is not the checked-out branch; switch to it, the review reads the committed head of the branch in the clone", detail(`branch argument: ${asked}`)], code: 2 };
   const branch = asked, memo = join(ln("rev-parse", "--path-format=absolute", "--git-common-dir"), `self-review-${createHash("sha256").update(asked).digest("hex")}.json`); // shared by linked worktrees; aidenhq publish reads the same file
   // A ship fix round (`aidenhq ship checkout`: it records the PR's head): the PR is open, its head recorded; the fix commits on top of it are what its next push review reads.
-  let shipBase = "";
+  // The fix is published from the PR's own head branch (`git checkout -B <head branch> ship-pr-<n>`), so the recorded head the
+  // branch descends from marks the round, whatever the branch is called; the newest one when the box checked out several heads.
+  const isAncestor = (a: string, b: string) => { try { git("merge-base", "--is-ancestor", a, b); return true; } catch { return false; } };
   const pr = /^ship-pr-(\d+)$/.exec(branch)?.[1];
-  if (pr) try { shipBase = ln("show-ref", "--verify", "--hash", `refs/ship/base/pr-${pr}`); git("merge-base", "--is-ancestor", shipBase, head); } catch { shipBase = ""; }
+  // ignore: a box with no ship checkout has no such refs
+  const recorded = (() => { try { return git("for-each-ref", "--format=%(objectname)", pr ? `refs/ship/base/pr-${pr}` : "refs/ship/base/").split("\n").filter(Boolean); } catch { return []; } })().filter((r) => isAncestor(r, head) && !isAncestor(r, tip));
+  const shipBase = recorded.find((r) => recorded.every((o) => isAncestor(o, r))) ?? "";
   // One file per branch, so reviewing another branch in the clone doesn't reset this one's incremental review.
   const last: { base?: string | undefined; head?: string | undefined; open?: number | undefined; runs?: number | undefined; ship?: string | undefined } = (() => { try { const m = JSON.parse(readFileSync(memo, "utf8")); return (m.ship ?? "") === shipBase ? m : {}; } catch { return {}; } })(); // another wake's PR head: a fresh record
   // open: important findings left, or INCOMPLETE. Only a finished clean review lets the next run be incremental.
