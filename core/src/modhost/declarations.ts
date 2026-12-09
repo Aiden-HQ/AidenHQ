@@ -221,7 +221,7 @@ async function recipeNeeds({ admitted }: Load, man: Manifest): Promise<string[]>
   return out;
 }
 
-const Template = z.object({ title: z.string(), body: z.string(), tools: z.array(z.string()).optional(), model: z.string().optional(), settings: z.record(z.string(), z.unknown()).optional(), concurrency: z.enum(["skip_if_active", "coalesce_if_active", "always_enqueue"]).optional() });
+const Template = z.object({ title: z.string(), body: z.string(), tools: z.array(z.string()).optional(), model: z.string().optional(), settings: z.record(z.string(), z.unknown()).optional(), concurrency: z.enum(["skip_if_active", "coalesce_if_active", "always_enqueue"]).optional(), only_if: z.literal("open_work").optional() });
 
 // Each of the module's own settings a routine's description names, with its declared default (the scheduler reads the
 // saved value). A key the module does not declare is never filled in: a routine reads only its own module's settings.
@@ -352,7 +352,7 @@ async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
     const agentId = Row.parse(agent.rows[0]).id;
     const tools = await recipeTools(c, man, agentId);
     const settings = settingDefaults(man, r.description);
-    const template = Template.parse({ title: r.title, body: r.description, ...(tools ? { tools } : {}), ...(r.model ? { model: r.model } : {}), ...(settings ? { settings } : {}), ...(r.concurrency ? { concurrency: r.concurrency } : {}) });
+    const template = Template.parse({ title: r.title, body: r.description, ...(tools ? { tools } : {}), ...(r.model ? { model: r.model } : {}), ...(settings ? { settings } : {}), ...(r.concurrency ? { concurrency: r.concurrency } : {}), ...(r.only_if ? { only_if: r.only_if } : {}) });
     // A routine runs in the install's timezone or a named one, never both: a timezone change moves all its lines or none.
     const inherited = (r.schedules ?? []).map((s) => s.timezone === undefined || s.timezone === "${settings.timezone}");
     if (inherited.includes(true) && inherited.includes(false)) refuse(`${at}: its schedules mix the install's timezone with a named one; give a routine one zone`);

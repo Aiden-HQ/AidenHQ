@@ -3,13 +3,13 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { AgentNotice, recordNotice } from "../events/index.ts";
-import { Actor, AgentId, TaskId, UserId, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
+import { Actor, AgentId, inputSchema, TaskId, UserId, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
 import { forget, note, read as memoryRead, rewrite, view as memoryView } from "../memory/index.ts";
 import { NOTICE_CURSOR, NOTIFY_LIMIT, notifyBrake, recentNotices } from "../notify/index.ts";
 import { ModelError, type Role, type TurnRequest } from "../models/index.ts";
 import { holds, TASK_USD } from "../policy/index.ts";
-import type { Store, Tx } from "../store/index.ts";
-import { agentReview, assign, comment, fleetStatus, PRIORITIES, reopen, startsWork, type AttemptCtx } from "../work/index.ts";
+import { setBySql, type Store, type Tx } from "../store/index.ts";
+import { agentReview, annotateClosedTasks, assign, comment, fleetStatus, PRIORITIES, reopen, startsWork, type AttemptCtx } from "../work/index.ts";
 import { ownerHolder, resolveHolder } from "./assignee.ts";
 import { toolView } from "./context.ts";
 import { cap, fence, head, stripHidden } from "./fence.ts";
@@ -134,7 +134,11 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
       const held = named === undefined ? await ownerHolder(store, ws) : await resolveHolder(store, ws, named, a.agent);
       if (!("found" in held)) return error(held.code, held.error);
       const assignee = held.found;
-      const fields = { title: p.title, needsRequest: true as const, ...(p.body ? { body: p.body } : {}), assignee, ...(p.project ? { project: p.project } : {}), ...(p.markers ? { markers: p.markers } : {}), ...(p.priority ? { priority: p.priority } : {}), ...(p.labels?.length ? { labels: p.labels } : {}), ...(parent ? { parent } : {}) };
+      // A task the owner holds is what they read (the daily brief is one): a closed task it names carries its status now.
+      const owned = "user" in assignee;
+      const title = owned ? await store.tx((tx) => annotateClosedTasks(tx, ws, p.title)) : p.title;
+      const body = owned && p.body ? await store.tx((tx) => annotateClosedTasks(tx, ws, p.body ?? "")) : p.body;
+      const fields = { title, needsRequest: true as const, ...(body ? { body } : {}), assignee, ...(p.project ? { project: p.project } : {}), ...(p.markers ? { markers: p.markers } : {}), ...(p.priority ? { priority: p.priority } : {}), ...(p.labels?.length ? { labels: p.labels } : {}), ...(parent ? { parent } : {}) };
       // Idempotent per `marker`, as legacy: under the numbering lock, the task already carrying it comes back unchanged.
       let id: TaskId;
       if (p.marker) {
@@ -223,7 +227,13 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
     schema: NotifyArgs,
     run: async ({ e, a, store, ws, name }, p) => {
       const kind = asked(p.questions)?.length ? "decision" : p.kind;
-      const notice = noticeOf(p, kind);
+      // A closed task the message names, in its words, detail or question texts, carries its status now (one-tap answers stay the owner's words).
+      const noted = await store.tx(async (tx) => {
+        const note = (t: string) => annotateClosedTasks(tx, ws, t);
+        const questions = p.questions && asked(p.questions) ? await Promise.all(asked(p.questions)?.map(async (q) => ({ ...q, question: await note(q.question) })) ?? []) : p.questions;
+        return { ...p, text: await note(p.text), ...(p.detail ? { detail: await note(p.detail) } : {}), ...(questions ? { questions } : {}) };
+      });
+      const notice = noticeOf(noted, kind);
       if ("tooLong" in notice) return error("too_long", `the message with its detail and questions is ${notice.tooLong} characters, over ${NOTICE_TEXT}: shorten the text or the detail`);
       // The brake is checked inside the step, so a replay of a notice already recorded is not counted against itself.
       const held = await a.step(name, () =>
@@ -412,7 +422,8 @@ ${fence(r.reply, "answer")}`);
           `select t.id, t.number, t.title, t.body, t.status, t.assignee_agent_id::text as assignee, p.number as parent, s.id as schedule, s.cron, s.tz, s.paused,
              array(select m.marker from core.task_markers m where m.workspace_id = t.workspace_id and m.task_id = t.id order by m.marker) as markers,
              (select string_agg(split_part(r.subject_key, ':', 3) || ' ' || r.rev, ', ' order by r.subject_key) from core.subject_revs r
-              where r.workspace_id = t.workspace_id and r.subject_key like 'schedule:' || lower(s.id::text) || ':%') as revs
+              where r.workspace_id = t.workspace_id and r.subject_key like 'schedule:' || lower(s.id::text) || ':%') as revs,
+             ${setBySql("t.workspace_id", "'schedule:' || lower(s.id::text) || ':paused'")} as paused_by
            from core.tasks t left join core.tasks p on p.workspace_id = t.workspace_id and p.id = t.parent_id
            left join core.schedules s on s.workspace_id = t.workspace_id and s.id = t.schedule_id
            where t.workspace_id = $1 and (($2::bigint is null and t.id = $3) or t.number = $2)`,
@@ -442,7 +453,7 @@ ${fence(r.reply, "answer")}`);
             markerLine(z.array(z.string()).parse(rows[0].markers))
           }${
             // What a change to its repeat through change_settings names: the schedule, its fields and their revisions (0 when never changed).
-            rows[0].schedule ? `\nRepeats on schedule ${String(rows[0].schedule)}: cron ${String(rows[0].cron)}, tz ${String(rows[0].tz)}, paused ${String(rows[0].paused)}; revisions: ${String(rows[0].revs ?? "none changed yet")}` : ""
+            rows[0].schedule ? `\nRepeats on schedule ${String(rows[0].schedule)}: cron ${String(rows[0].cron)}, tz ${String(rows[0].tz)}, paused ${String(rows[0].paused)} (set by ${String(rows[0].paused_by)}); revisions: ${String(rows[0].revs ?? "none changed yet")}` : ""
           }`,
           body: cap(stripHidden(String(rows[0].body)), 6_000),
           comments: c.rows.map((r) => ({ id: String(r.id), by: `[${String(r.id)}] by ${who(r)}:`, body: stripHidden(String(r.body)) })),
@@ -736,10 +747,7 @@ export const coreToolOf = (tool: string): CoreTool | undefined => CORE_TOOLS.get
 /** A core tool the loop runs itself; the others on connection `core` (the settings tools) are grant-checked writes. */
 export const isLocalCore = (tool: string): boolean => CORE_TOOLS.has(tool);
 
-function schemaOf(t: CoreTool): Record<string, unknown> {
-  const { $schema: _drop, ...rest } = z.toJSONSchema(t.schema);
-  return rest;
-}
+const schemaOf = (t: CoreTool): Record<string, unknown> => inputSchema(t.schema);
 
 /** Every local core tool's view; the context offers the granted ones only where granted (and the settler's to the settler). */
 export function coreTools(): CoreToolView[] {

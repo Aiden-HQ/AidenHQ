@@ -72,13 +72,13 @@ test("a bulk walk stops at half the budget while Ship's decision still reads", a
   };
   // The first walk reads its page, then pauses its scope to the reset.
   const first = await fetch("velocity:acme/api");
-  expect(first.retryAfterMs).toBe(RESET_S * 1000 - NOW);
+  expect(first.yieldMs).toBe(RESET_S * 1000 - NOW);
   const read = gh.log.length;
   expect(read).toBeGreaterThan(0);
   // Another repo's walk sends nothing: an empty page at the same place, waiting to the reset (no failed pass), marked unread
   // so a scope waiting on an authorization is not taken as recovered by it.
   const second = await fetch("velocity:acme/web");
-  expect(second).toEqual({ items: [], next: { kind: "time", high: "2026-12-07T10:00:00Z" }, done: false, retryAfterMs: RESET_S * 1000 - NOW, unread: true });
+  expect(second).toEqual({ items: [], next: { kind: "time", high: "2026-12-07T10:00:00Z" }, done: false, yieldMs: RESET_S * 1000 - NOW, unread: true });
   expect(gh.log.length).toBe(read);
   // Ship's decision on the same owner budget is sent and answered.
   const { sent, ctx } = toolCtx(async () => ({ status: 200, headers: budget(2399), body: JSON.stringify(MERGE_STATE) }), Date.now() + 50_000);

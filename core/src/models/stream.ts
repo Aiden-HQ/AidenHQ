@@ -2,12 +2,14 @@ import { createParser } from "eventsource-parser";
 import { z } from "zod";
 import type { Call, Item, Tokens, Turn } from "./types.ts";
 
-/** An in-band failure event: its raw data, for the provider to classify. */
+/** An in-band failure event: its raw data, for the provider to classify. `produced`: some output (text, an item, a delta) came first. */
 export class StreamFailure extends Error {
   readonly data: string;
-  constructor(data: string) {
+  readonly produced: boolean;
+  constructor(data: string, produced: boolean) {
     super("the model's stream reported a failure");
     this.data = data;
+    this.produced = produced;
   }
 }
 /** The stream ended before `response.completed` or `response.incomplete`. */
@@ -50,6 +52,34 @@ type StreamResult = { turn: Turn; model: string; tokens: Tokens; costUsd?: numbe
 export const GENERATION = /^gen-[\w-]{1,190}$/;
 
 
+const Code = z.union([z.number(), z.string()]).optional();
+const Failed = z.looseObject({
+  code: Code,
+  error: z.looseObject({ code: Code }).nullish().catch(undefined),
+  response: z.looseObject({ error: z.looseObject({ code: Code }).nullish(), usage: Usage.nullish() }).optional().catch(undefined),
+});
+/**
+ * Whether a stream's failure event is the vendor refusing the call it never ran: an error with a 4xx code other than a
+ * timeout (an upstream's rate limit, no credit, a bad request) and no usage reported. The rule an HTTP refusal answers by;
+ * a 5xx, a timeout, a code that isn't a status (our own adapters' in-band failures) may follow billed work.
+ */
+export function refusedInBand(data: string): boolean {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(data);
+  } catch {
+    return false;
+  }
+  const f = Failed.safeParse(raw);
+  if (!f.success) return false;
+  const u = f.data.response?.usage;
+  if (u && ((u.input_tokens ?? 0) > 0 || (u.output_tokens ?? 0) > 0 || (u.cost ?? 0) > 0)) return false;
+  return refusalStatus(Number(f.data.error?.code ?? f.data.response?.error?.code ?? f.data.code));
+}
+
+/** A status the vendor answers a call it refused, and never ran, with: a 4xx other than a timeout. */
+export const refusalStatus = (status: number): boolean => Number.isInteger(status) && status >= 400 && status <= 499 && status !== 408;
+
 /** The generation id on an event's or an error answer's envelope, never one nested in its output. */
 export function envelopeId(data: string): string | undefined {
   try {
@@ -74,6 +104,7 @@ export async function readStream(
   let costUsd: number | undefined;
   let reported = false;
   let stamped = false;
+  let produced = false;
 
   const handle = (data: string) => {
     if (!data || data === "[DONE]") return;
@@ -86,6 +117,7 @@ export async function readStream(
     const parsed = Event.safeParse(raw);
     if (!parsed.success) return;
     const e = parsed.data;
+    if (e.delta !== undefined || e.item !== undefined) produced = true;
     if (e.type === "response.output_text.delta" && typeof e.delta === "string") {
       text += e.delta;
       o.onText?.(e.delta);
@@ -95,7 +127,7 @@ export async function readStream(
       output.push(e.item);
       return;
     }
-    if (e.type === "error" || e.type === "response.failed" || (e.error !== undefined && !e.type)) throw new StreamFailure(data);
+    if (e.type === "error" || e.type === "response.failed" || (e.error !== undefined && !e.type)) throw new StreamFailure(data, produced);
     if (e.type !== "response.completed" && e.type !== "response.incomplete") return;
     const r = e.response ?? {};
     if (r.model) model = r.model;

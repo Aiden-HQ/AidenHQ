@@ -22,7 +22,7 @@ import { tooShort } from "./redact.ts";
 import { loadSkills, type SkillIndex } from "../loop/index.ts";
 import { pointEntries, rezoneRoutines, type Seed } from "./declarations.ts";
 import { codeRefused, KERNEL_DIGEST, loadModules, lockDeclarations, publishOrder, readNamed, refuseModule, publishModule, retractModule, seedKernelModule, settleDeclarations, type LoadedModule, type ModuleDirs, type PinnedDir, type Registry, type SettingsView } from "./registry.ts";
-import { fetchLocal, marketplacesOf, pinnedRoots, savedMarketplaces, type FetchOpts, type Instance, type Marketplace } from "./fetch.ts";
+import { fetchLocal, marketplacesOf, pinnedRoots, savedMarketplaces, type FetchOpts, type InstanceAt, type Marketplace } from "./fetch.ts";
 import type { AdapterPairing } from "./adapter-client.ts";
 import { detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
 import { defaultServiceUrl, ownServiceUrl, serviceFns } from "./services.ts";
@@ -63,7 +63,7 @@ export { readOrganisations } from "./organisations.ts";
 export { ceilingOf, readRoutineEvent, readSkillTools, syncTeams, type Seed, type Subject } from "./declarations.ts";
 export { type LoadedModule, type ModuleDirs, type Registry, type SettingsView } from "./registry.ts";
 export { resolveRoute, signinOrigin, SIGNIN_LOOPBACK, type Redirect, type Route, type RouteInput } from "./route.ts";
-export { KERNEL_DIGEST, loadModules, notReadOnly, seedKernelModule } from "./registry.ts";
+export { KERNEL_DIGEST, loadModules, notReadOnly, refuseModule, seedKernelModule } from "./registry.ts";
 export { browse, fetchListed, fetchLocal, fetchThirdParty, libraryListings, listedAt, placeLocal, marketplacesOf, pinnedRoots, resolveRef, savedMarketplaces, SHA, sourceOf, type FetchOpts, type Instance, type Listing, type Marketplace, type Run, type Where } from "./fetch.ts";
 export { bwrapSandbox, detectSandbox, isolatedRunner, type IsolatedRun, type Sandbox } from "./sandbox.ts";
 export { catalogue, suggestions, type Facts, type Suggestion } from "./suggest.ts";
@@ -101,7 +101,7 @@ export type ModuleHostOpts = {
   instance?: { agentRules: Record<string, string> };
   // Where pinned modules are fetched to (`data/modules`) and how: each enabled module with a saved source loads from its
   // pin, or is refused, never from an unpinned folder of the same name. Absent, saved pins are not resolved here.
-  pins?: { root: string; fetch: FetchOpts; instance?: Instance };
+  pins?: { root: string; fetch: FetchOpts; instance?: InstanceAt };
   now?(): Date;
   // Where the kernel reaches a module's own service; default its container on the module's network (phase 7 joins it).
   serviceUrl?(module: string, service: string, port: number): string;
@@ -318,7 +318,15 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       return [];
     }
   };
-  const pinnedNow = async (): Promise<PinnedDir[]> =>
+  // The modules whose pin could not be fetched on the last read: a pass tries them again (a refusal about what the pin names is final).
+  const unfetched = new Set<string>();
+  const pinnedNow = async (): Promise<PinnedDir[]> => {
+    const got = await pinnedNowRead();
+    unfetched.clear();
+    for (const p of got) if ("refused" in p && p.retry) unfetched.add(p.name);
+    return got;
+  };
+  const pinnedNowRead = async (): Promise<PinnedDir[]> =>
     o.pins
       ? await pinnedRoots(store, o.ws, { ...o.pins, marketplaces: await marketplaces() })
       : (await store.pool.query("select name, tier from core.modules where workspace_id = $1 and enabled and source is not null order by name", [o.ws])).rows.map((r) => ({
@@ -434,7 +442,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   let cursor = headBefore;
   // A list setting some module's grants follow changed and its reseed has not succeeded yet.
   let regrant = false;
-  const retry = new Set<string>();
+  // A pin the load could not fetch (the network, or a setting the kernel had not read yet) is tried again by the first pass.
+  const retry = new Set<string>(unfetched);
   let converging: Promise<unknown> = Promise.resolve();
   const converge = () => {
     const run = converging.then(async () => {
@@ -484,7 +493,10 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
             if (found.module.digest !== live?.digest) starting.push(found.module);
             else if (unfinished.has(name)) finishing.push(name);
           }
-          else await refused(name, found?.tier ?? row.data.tier, found?.why ?? "no module folder or pinned source holds it", found?.digest);
+          else {
+            await refused(name, found?.tier ?? row.data.tier, found?.why ?? "no module folder or pinned source holds it", found?.digest);
+            if (unfetched.has(name)) retry.add(name);
+          }
         } catch (err) {
           retry.add(name);
           console.error(`modhost: module ${name} did not converge on its row; it is tried again`, err);

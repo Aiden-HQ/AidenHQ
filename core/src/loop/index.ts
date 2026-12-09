@@ -11,6 +11,7 @@ export { createLoop, type HostPorts } from "./loop.ts";
 export { myChat, ownerWords } from "./task-tools.ts";
 export { TOOL_RESULT_MAX } from "../kinds/index.ts";
 export { resultText } from "./dispatch.ts";
+export { fitResult, fitText } from "./fit.ts";
 export { startOfDay } from "../notify/index.ts";
 export { PAUSE_MS } from "./codex-body.ts";
 export { ACK, FAILED_REPLY, failedReply, FOLLOW_UP } from "./chat.ts";

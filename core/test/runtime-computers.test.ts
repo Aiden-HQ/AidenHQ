@@ -70,7 +70,7 @@ test("an agent's prompt facts carry the fleet org and the product and instance r
   const { kernelFacts } = await import("../src/lifecycle/index.ts");
   const { repoSettings } = await import("../src/runtime/index.ts");
   const held: Record<string, string> = {};
-  const facts = kernelFacts({}, repoSettings((k) => held[k]));
+  const facts = kernelFacts((k) => held[k], repoSettings((k) => held[k]));
   expect(facts().agentsOrgs).toEqual(["local"]);
   held.github_fleet_org = "acme-agents";
   expect(facts().agentsOrgs).toEqual(["acme-agents", "local"]);

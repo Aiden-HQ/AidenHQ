@@ -43,8 +43,9 @@ const EVIDENCE = z
     log: z.string().min(1).max(8000).describe("the failing check, error text or log lines, trimmed to what matters"),
   })
   .strict();
-const REPORT = { fingerprint: FINGERPRINT, title: z.string().min(1).max(256), body: z.string().min(1).max(20_000), comments_on: COMMENTS_ON.optional(), evidence: EVIDENCE };
-type Report = { fingerprint: string; title: string; body: string; comments_on?: string | undefined; evidence: z.infer<typeof EVIDENCE> };
+const UPSTREAM = z.literal(true).describe("file on the repository this install's release came from (the product's own), whatever github_product_repo names: for a defect of the released product itself, such as the kernel's own upgrade check");
+const REPORT = { fingerprint: FINGERPRINT, title: z.string().min(1).max(256), body: z.string().min(1).max(20_000), comments_on: COMMENTS_ON.optional(), upstream: UPSTREAM.optional(), evidence: EVIDENCE };
+type Report = { fingerprint: string; title: string; body: string; comments_on?: string | undefined; upstream?: true | undefined; evidence: z.infer<typeof EVIDENCE> };
 
 const Value = <S extends z.ZodType>(v: S) => z.object({ value: v.optional().catch(undefined) }).optional().catch(undefined);
 const Settings = z.object({ github_product_repo: Value(z.string()), github_owner_terms: Value(z.array(z.string())), owner_name: Value(z.string()), owner_email: Value(z.string()) });
@@ -60,8 +61,16 @@ async function settingsOf(ctx: HostApi): Promise<{ repo?: [string, string]; term
   return { ...(repo ? { repo } : {}), terms: ownerTerms([...(got.github_owner_terms?.value ?? []), ...own], configured) };
 }
 
-async function product(ctx: HostApi): Promise<{ repo: [string, string]; terms: string[] }> {
+/** Where a report goes: the product repo setting, or with `upstream` the repository the running release came from (the
+ *  kernel's `deploy.settled`, remembered in live_deploy). */
+async function product(ctx: HostApi, upstream = false): Promise<{ repo: [string, string]; terms: string[] }> {
   const s = await settingsOf(ctx);
+  if (upstream) {
+    const live = String((await ctx.db.query("select repo from live_deploy order by at desc limit 1", [])).rows[0]?.repo ?? "");
+    const m = live.match(new RegExp(`^(${NAME})/(${NAME})$`));
+    if (!m) throw new Refused("no release has settled on this install yet, so the repository it came from is not known: nothing is filed");
+    return { repo: [m[1] ?? "", m[2] ?? ""], terms: s.terms };
+  }
   if (!s.repo) throw new Refused("no product repo is set (the GitHub module's github_product_repo setting): nothing is filed");
   return { repo: s.repo, terms: s.terms };
 }
@@ -164,10 +173,10 @@ const COMPOSED = z.object({ ...REPORT, body: z.string().min(1).max(60_000) });
 
 export const productWrites: Record<string, Write> = {
   github_product_issue: write(
-    "Report a product bug on the product repo (the github_product_repo setting), signed by you. Deduped by `fingerprint`: the issue carrying it (an open one first, else the latest closed one) gets the report as a comment (deduplicated: true, with its state); only a new fingerprint opens an issue with `title` (no label: the Maintainer triages it like any issue). Dedupe is the only limiter: every new defect is filed. `comments_on` (`#600`, or `owner/name#600` naming the product repo) targets an existing open issue: the report is posted there whatever its fingerprint, and the fingerprint recorded so a later report with it dedupes to the same issue; a closed, missing or other-repo target is refused. The result says where it went: `deduplicated` (true, with the issue's `state`, when the report went to an existing issue as a comment), the issue's `number` (and its `url` when it was an existing one), and for `comments_on`, `via: \"comments_on\"`; beside them GitHub's own answer for what was filed: a new issue's `html_url`, a comment's `id` and `html_url`. The report is `body` plus `evidence` (module, product version, reproduction, log lines), then opaque instance and agent ids and the fingerprint. The fingerprint is normalised before it is filed (lowercased, each run outside \`[a-z0-9-]\` one hyphen, cut past the schema's length with a hash so two long slugs stay distinct). Public to the product repo's readers and can't be edited or deleted from here, so this instance's own names and hosts, and emails, IPs, account and chat ids, uuids and credentials, are rewritten out of the title, body and evidence before it is sent; anything the rewrite cannot reach (a credential) is still refused: redact and file again.",
+    "Report a product bug on the product repo (the github_product_repo setting; with `upstream`, the repository this install's release came from), signed by you. Deduped by `fingerprint`: the issue carrying it (an open one first, else the latest closed one) gets the report as a comment (deduplicated: true, with its state); only a new fingerprint opens an issue with `title` (no label: the Maintainer triages it like any issue). Dedupe is the only limiter: every new defect is filed. `comments_on` (`#600`, or `owner/name#600` naming the product repo) targets an existing open issue: the report is posted there whatever its fingerprint, and the fingerprint recorded so a later report with it dedupes to the same issue; a closed, missing or other-repo target is refused. The result says where it went: `deduplicated` (true, with the issue's `state`, when the report went to an existing issue as a comment), the issue's `number` (and its `url` when it was an existing one), and for `comments_on`, `via: \"comments_on\"`; beside them GitHub's own answer for what was filed: a new issue's `html_url`, a comment's `id` and `html_url`. The report is `body` plus `evidence` (module, product version, reproduction, log lines), then opaque instance and agent ids and the fingerprint. The fingerprint is normalised before it is filed (lowercased, each run outside \`[a-z0-9-]\` one hyphen, cut past the schema's length with a hash so two long slugs stay distinct). Public to the product repo's readers and can't be edited or deleted from here, so this instance's own names and hosts, and emails, IPs, account and chat ids, uuids and credentials, are rewritten out of the title, body and evidence before it is sent; anything the rewrite cannot reach (a credential) is still refused: redact and file again.",
     COMPOSED,
     async (a, { gh, ctx }) => {
-      const { repo, terms } = await product(ctx);
+      const { repo, terms } = await product(ctx, a.upstream === true);
       const [owner, name] = repo;
       signedClean(a.body, terms, "issue");
       const deny = (why: string): never => {
@@ -194,7 +203,7 @@ export const productWrites: Record<string, Write> = {
     // title and text with this instance's names and hosts rewritten out, and the privacy check on the scrubbed result (an
     // email, IP, id or credential the scrub cannot rewrite still refuses).
     async (a, { ctx }) => {
-      const { repo, terms } = await product(ctx);
+      const { repo, terms } = await product(ctx, a.upstream === true);
       const fingerprint = normaliseFingerprint(a.fingerprint);
       // Each field is scrubbed on its own: a key block the rewrite misses runs to the end of the text it is given, so
       // scrubbing the report whole would take the other evidence with it. What is returned is what the reviewer reads. A
@@ -233,7 +242,7 @@ export const linkReads: Record<string, Read> = {
     "For an install where GitHub isn't connected (nothing can be filed): a report of a product bug as a one-click \"new issue\" link on the product repo (the github_product_repo setting), title and body prefilled, for the owner to open and submit. Takes what github_product_issue takes, except `comments_on`: a link can only open a new issue, so a report that names an existing one is refused here rather than prefilled to fork it. Owner data is rewritten out of it here, and a body too long for a link is cut with a note. Nothing is filed: the issue exists only once the owner submits it, so send them the `url` (notify) and don't call it filed.",
     z.object(REPORT),
     async (a, { ctx }) => {
-      const { repo, terms } = await product(ctx);
+      const { repo, terms } = await product(ctx, a.upstream === true);
       return issueLink(repo.join("/"), a, terms);
     },
   ),
