@@ -60,6 +60,8 @@ connections:
       routes:
         - { path: "/repos/[^/]+/[^/]+/pulls/\\d+/merge", permission: contents }
         - { path: "/repos/[^/]+/[^/]+/pulls/\\d+/update-branch", permission: [contents, pull_requests] }
+        # Opening a pull request: GitHub refuses a token that cannot read the repository's refs (422 "not all refs are readable"), so a POST asks contents too (a read of the list needs only pull_requests) rides along (legacy's App token held every permission).
+        - { path: "/repos/[^/]+/[^/]+/pulls", methods: [POST], permission: [pull_requests, contents] }
         # Not the async merge API: GitHub refuses an App there ("Enqueuer is not authorized to merge"), so the owner's sign-in sends it.
         - { path: "/repos/[^/]+/[^/]+/pulls(?:/(?!\\d+/merge-async$).*)?", permission: pull_requests }
         - { path: "/repos/[^/]+/[^/]+/(?:issues|labels|milestones)(?:/.*)?", permission: issues }

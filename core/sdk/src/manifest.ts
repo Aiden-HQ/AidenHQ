@@ -237,7 +237,7 @@ const Connection = z
     health: z.strictObject({ tool: text, args: z.record(z.string(), z.unknown()).optional() }).optional(),
     // The install's code-host App as this connection's account `app` (docs/design/github-identity.md): a request whose path
     // under the base names a `target` (its one capture group, whole match) and a `routes` entry (the first whose `path`
-    // matches whole) goes as the App, with that permission or every one of a list (read for GET and HEAD, else write), where it is installed on
+    // matches whole, and whose `methods`, when named, include the request's) goes as the App, with that permission or every one of a list (read for GET and HEAD, else write), where it is installed on
     // the target and has accepted it. Product-only. `identity`: which of the install's Apps signs (the code host's own, or the
     // second one `checker`, whose key only an `only` connection reaches); `only`: the connection is the App's alone, so a read
     // or write the App can't send is refused, never sent as the owner.
@@ -246,7 +246,7 @@ const Connection = z
         identity: z.enum(["install", "checker"]).optional(),
         only: z.literal(true).optional(),
         target: Regex,
-        routes: z.array(z.strictObject({ path: Regex, permission: z.union([AppPermission, z.array(AppPermission).min(1).max(5)]) })).min(1),
+        routes: z.array(z.strictObject({ path: Regex, methods: z.array(z.enum(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"])).min(1).optional(), permission: z.union([AppPermission, z.array(AppPermission).min(1).max(5)]) })).min(1),
       })
       .optional(),
     tools: Tools,
