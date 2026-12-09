@@ -8,7 +8,7 @@ import type { WorkspaceId } from "../kinds/index.ts";
 import { loadPrompts, PROMPTS_DIR } from "../loop/index.ts";
 import { modelCall, type Models } from "../models/index.ts";
 import { releaseUnstarted, stampGeneration, TASK_USD } from "../policy/index.ts";
-import { compareCore } from "../updater/index.ts";
+import { compareCore, NIGHT_WINDOW } from "../updater/index.ts";
 import type { Billing } from "../runtime/index.ts";
 import type { Settings, SettingsView } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
@@ -16,7 +16,7 @@ import { Turn } from "../models/index.ts";
 import { type OwnerNotice, type Refusals, type UpdateTarget } from "./review.ts";
 import { upgradeProblems } from "./problems.ts";
 import { createUpdateReviewer, githubDiff } from "./update-reviewer.ts";
-import { createUpdateLoop, PRODUCT_REPO, socketCall, type Deployed, startUpdateLoop, updaterClient, type FullClient } from "./updater-client.ts";
+import { compareLink, createUpdateLoop, PRODUCT_REPO, socketCall, type Deployed, startUpdateLoop, updaterClient, type FullClient } from "./updater-client.ts";
 
 export const UPDATER_SOCKET = "/run/aidenhq/updater/updater.sock";
 const VERDICT_TOKENS = 2_000;
@@ -130,13 +130,44 @@ export function startUpdates(d: Deps) {
   return { loop, ...startUpdateLoop(loop) };
 }
 
+/** What the Board's Updates page reads: what runs, what waits (with the compare link of every change in it), the install night and the last run. */
+type OwnerUpdateStatus = {
+  running: string | null;
+  available: { release: string; notes: string[]; compare: string } | null;
+  phase: string;
+  settled: boolean;
+  error: string | null;
+  auto: boolean;
+  timezone: string;
+  window: { from: number; to: number };
+  last: { release: string; outcome: "installed" | "failed"; at: string | null; why: string | null } | null;
+};
+
 type Refused = { release: string; manifestSha256: string; reason: string; at: Date };
 /** The update loop's owner entry points for the Board: Update now, Retry, and the refusal Retry offers. */
-export function ownerUpdates(d: Deps): { updateNow(): Promise<string>; retryRefused(manifestSha256?: string): Promise<string>; refused(): Promise<Refused | undefined>; status(): Promise<{ running: string | null; available: { release: string; notes: string[] } | null; phase: string; settled: boolean; error: string | null }> } {
+export function ownerUpdates(d: Deps): { updateNow(): Promise<string>; retryRefused(manifestSha256?: string): Promise<string>; refused(): Promise<Refused | undefined>; status(): Promise<OwnerUpdateStatus> } {
   return {
     status: async () => {
       const s = await d.client.state();
-      return { running: s.running, available: s.available ? { release: s.available.release, notes: s.available.notes } : null, phase: s.phase, settled: s.phase === "good" || s.phase === "none" || s.phase.startsWith("failed"), error: s.last_run.error ?? null };
+      const auto = d.view.get(d.ws, "auto_update") !== false && d.view.get(d.ws, "auto_update") !== "off";
+      const failed = s.phase.startsWith("failed");
+      // The last run the updater knows: a failed one names its release; a settled one that replaced a release is the installed one.
+      const last: OwnerUpdateStatus["last"] = failed
+        ? { release: s.failed ?? s.available?.release ?? "the update", outcome: "failed", at: s.started, why: s.why ?? s.last_run.error ?? null }
+        : s.running && s.previous && s.settled
+          ? { release: s.running, outcome: "installed", at: s.started, why: null }
+          : null;
+      return {
+        running: s.running,
+        available: s.available ? { release: s.available.release, notes: s.available.notes, compare: compareLink(s.running_kernel, s.available.kernel) } : null,
+        phase: s.phase,
+        settled: s.phase === "good" || s.phase === "none" || failed,
+        error: s.last_run.error ?? null,
+        auto,
+        timezone: String(d.view.get(d.ws, "timezone") ?? "UTC"),
+        window: NIGHT_WINDOW,
+        last,
+      };
     },
     updateNow: () => createUpdateLoop(loopDeps(d)).updateNow(),
     retryRefused: (manifestSha256?: string) => createUpdateLoop(loopDeps(d)).retryRefused(manifestSha256),

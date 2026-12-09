@@ -13,8 +13,9 @@ import { SettingsCard, History, pick, type RowOpts } from "./SettingsForm";
 import { ADVANCED_SETTINGS, CATEGORIES, PAGE_SETTINGS, type Category } from "./settings-layout";
 import { Page, useSettingsRead, type SettingsHook } from "./settings-ui";
 import "./settings.css";
-import { Banner, Button, Disclosure, FieldRow, Segmented, Select } from "./ui";
+import { Banner, Button, Disclosure, FieldRow, Segmented, Select, StatusDot, safeHref } from "./ui";
 import { THEMES, setTheme, useTheme } from "./ui/theme";
+import { clockTime } from "./util";
 
 // Settings: categories in a side nav (a selector at phone width), each a page of cards (#/settings/<category>). A card
 // keeps one draft and one Save: the change is live at once, with a receipt and Undo, and the page's History lists the last
@@ -205,7 +206,7 @@ const TRANSPORT_NAMES: Record<string, string> = { slack: "Slack", "channel-teleg
 const transportName = (id: string) => TRANSPORT_NAMES[id] ?? id.replace(/^channel-/, "").replace(/^./, (c) => c.toUpperCase());
 
 /** The channels a message tries, in order: move one up or down, take one out, add one back. */
-function OrderControl({ value, set, candidates, owner, onSignIn }: { value: string[]; set: (v: string[]) => void; candidates: string[]; owner: boolean; onSignIn: () => void }) {
+function OrderControl({ value, set, candidates, ready, owner, onSignIn }: { value: string[]; set: (v: string[]) => void; candidates: string[]; ready: (id: string) => boolean | undefined; owner: boolean; onSignIn: () => void }) {
   // Each channel's own test (the phone app has its own, above): a message to that channel alone, whatever the order.
   const [tests, setTests] = useState<Record<string, string>>({});
   const test = async (id: string) => {
@@ -228,6 +229,7 @@ function OrderControl({ value, set, candidates, owner, onSignIn }: { value: stri
           <li key={id}>
             <span className="st-order-n">{i + 1}</span>
             <span className="st-order-name">{transportName(id)}</span>
+            <StatusDot tone={ready(id) === undefined ? "idle" : ready(id) ? "ok" : "needs"}>{ready(id) === undefined ? "" : ready(id) ? "set up" : "not set up"}</StatusDot>
             <button type="button" className="st-order-btn" aria-label={`Move ${transportName(id)} up`} disabled={i === 0} onClick={() => move(i, -1)}>↑</button>
             <button type="button" className="st-order-btn" aria-label={`Move ${transportName(id)} down`} disabled={i === value.length - 1} onClick={() => move(i, 1)}>↓</button>
             <button type="button" className="st-order-btn" aria-label={`Remove ${transportName(id)}`} onClick={() => set(value.filter((x) => x !== id))}>×</button>
@@ -244,6 +246,13 @@ function OrderControl({ value, set, candidates, owner, onSignIn }: { value: stri
 /** Where Aiden and the agents reach you: the channel order and FYI mute, summoning and the signature (the core's settings). */
 function NotificationsPage({ core, owner, onSignIn }: { core: SettingsHook; owner: boolean; onSignIn: () => void }) {
   const rows = core.data ? pick(core.data.rows, PAGE_SETTINGS.notifications) : [];
+  // Which installed channels can send now: the dot beside each; unknown (no dot) until the kernel answers.
+  const [up, setUp] = useState<Record<string, boolean> | undefined>(undefined);
+  useEffect(() => {
+    if (!owner) return;
+    pushApi.channels().then((r) => setUp(Object.fromEntries(r.channels.map((c) => [c.module, c.up]))), (e) => e instanceof SignInRequired && onSignIn());
+  }, [owner]);
+  const ready = (id: string) => (up ? (up[id] ?? false) : undefined);
   const transports = rows.find((r) => r.key === "setting:channels");
   const candidates = [...new Set([...([transports?.default] as unknown[]).flat(), ...([transports?.value] as unknown[]).flat()].filter((x): x is string => typeof x === "string"))];
   return (
@@ -256,7 +265,7 @@ function NotificationsPage({ core, owner, onSignIn }: { core: SettingsHook; owne
             reload={core.reload}
             onSignIn={onSignIn}
             opts={{
-              channels: { wide: true, sub: "Tried in this order: the first one set up that delivers a message gets it.", control: (v, set) => <OrderControl value={Array.isArray(v) ? v.map(String) : []} set={set} candidates={candidates} owner={owner} onSignIn={onSignIn} /> },
+              channels: { wide: true, sub: "Tried in this order: the first one set up that delivers a message gets it.", control: (v, set) => <OrderControl value={Array.isArray(v) ? v.map(String) : []} set={set} candidates={candidates} ready={ready} owner={owner} onSignIn={onSignIn} /> },
               notify_fyi: { sub: "News to read later. Decisions, results and alerts always reach you.", labels: { send: "Send", mute: "Mute" } },
               summon: { sub: "Let your own chats summon an agent.", labels: { on: "On", off: "Off" } },
               agent_signature: { sub: "The line every message an agent sends ends with; {agent} is its name.", required: true },
@@ -318,19 +327,33 @@ function VersionRow({ onSignIn }: { onSignIn: () => void }) {
   };
   const help = error ?? said ?? (status?.error ? `The last update failed: ${status.error}` : status?.available ? `${status.available.release} is available${status.available.notes.length ? `: ${status.available.notes[0]}` : ""}.` : "You are up to date.");
   const notes = status?.available?.notes ?? [];
+  const available = status?.available;
+  // The install night, as the owner's clock reads it in their own zone.
+  const hour = (h: number) => clockTime(new Date(Date.UTC(2000, 0, 1, h)), "UTC");
+  const last = status?.last;
   return (
     <section className="st-group">
       <header className="st-group-head"><h2>Version</h2></header>
+      {status && available && (
+        <Banner>
+          {available.release} is available.{" "}
+          {status.auto ? `It installs tonight between ${hour(status.window.from)} and ${hour(status.window.to)} (${status.timezone}).` : "Automatic updates are off: install it when you are ready."}
+        </Banner>
+      )}
       <div className="st-rows">
         <FieldRow title={status?.running ?? "Not known yet"} help={help}>
           <Button variant={status?.available ? "primary" : undefined} onClick={() => void go()} disabled={busy || !status}>{busy ? "Updating…" : "Update now"}</Button>
         </FieldRow>
-        {notes.length > 1 && (
-          <Disclosure summary={`What's in ${status?.available?.release}`}>
-            <ul className="st-notes">{notes.map((n) => <li key={n}>{n}</li>)}</ul>
-          </Disclosure>
+        {last && (
+          <FieldRow title="Last update" help={`${last.release} ${last.outcome === "installed" ? "installed" : "did not install"}${last.at ? `, ${new Date(last.at).toLocaleString(undefined, { month: "short", day: "numeric" })} ${clockTime(last.at)}` : ""}${last.why ? `: ${last.why}` : "."}`} />
         )}
       </div>
+      {available && (
+        <Disclosure summary={`What's in ${available?.release}`}>
+          <ul className="st-notes">{notes.map((n) => <li key={n}>{n}</li>)}</ul>
+          <a href={safeHref(available.compare)} target="_blank" rel="noopener noreferrer">Every change since {status?.running}</a>
+        </Disclosure>
+      )}
     </section>
   );
 }
