@@ -6,7 +6,7 @@ import { HttpStatusError, SignInRequired } from "./kernel";
 import { connectionsApi, type SetupFlows } from "./kernel-connections";
 import { uuid } from "./kernel-chat";
 import { subscribe } from "./events";
-import { QrCode } from "./Connect";
+import { ConnectButton, QrCode, type Connectable } from "./Connect";
 import { Markdown } from "./markdown";
 import { QUERIES, useQuery } from "./queries";
 import { Banner, Button, Field, Input, PageHeader, Segmented } from "./ui";
@@ -34,6 +34,8 @@ export function SetupFlow({ module, inline, onDone, onSignIn }: { module: string
   const tiles = useQuery(QUERIES.connections, onSignIn);
   const tile = tiles.data;
   const mine = [...(tile?.tiles ?? []), ...(tile?.added ?? [])].find((t) => t.module === module);
+  // The module's own sign-in: a step that waits for it offers its Connect right there, so the setup page stays open meanwhile.
+  const signin = tile?.tiles.find((t) => t.module === module && t.signin && t.signin.mode !== "none");
   useEffect(() => {
     let live = true;
     const load = () =>
@@ -49,7 +51,7 @@ export function SetupFlow({ module, inline, onDone, onSignIn }: { module: string
   const body = !flows || !tile ? (
     <p className="setup-hint" role="status">{error || tiles.error ? `Couldn't load setup: ${error || tiles.error}` : flows === null ? "This module has no setup." : "Loading…"}</p>
   ) : (
-    <Ways module={module} flows={flows} onDone={onDone} onSignIn={onSignIn} done={mine?.setup?.done === true} pairings={[...tile.tiles, ...tile.added].flatMap((t) => (t.module === module && t.pairing ? [t.pairing] : []))} inline={inline} />
+    <Ways module={module} flows={flows} connect={signin ? { id: signin.name, label: signin.title, signin: signin.signin } : undefined} onDone={onDone} onSignIn={onSignIn} done={mine?.setup?.done === true} pairings={[...tile.tiles, ...tile.added].flatMap((t) => (t.module === module && t.pairing ? [t.pairing] : []))} inline={inline} />
   );
   if (inline) return body;
   return (
@@ -63,7 +65,7 @@ export function SetupFlow({ module, inline, onDone, onSignIn }: { module: string
   );
 }
 
-function Ways({ module, flows, done, pairings, inline, onDone, onSignIn }: { module: string; flows: Flow[]; done: boolean; pairings: { paired: boolean; connection: string }[]; inline?: boolean; onDone: () => void; onSignIn: () => void }) {
+function Ways({ module, flows, connect, done, pairings, inline, onDone, onSignIn }: { module: string; flows: Flow[]; connect?: Connectable; done: boolean; pairings: { paired: boolean; connection: string }[]; inline?: boolean; onDone: () => void; onSignIn: () => void }) {
   // `?pair=<connection>` ("Pair again", "Finish pairing") names the pairing to open; the module's only unpaired one stands in for it.
   const asked = new URLSearchParams(location.hash.split("?")[1] ?? "").get("pair");
   const pairing = pairings.find((p) => p.connection === asked) ?? (asked === null ? pairings.find((p) => !p.paired) : undefined) ?? pairings[0];
@@ -119,7 +121,7 @@ function Ways({ module, flows, done, pairings, inline, onDone, onSignIn }: { mod
       {done && new URLSearchParams(location.hash.split("?")[1] ?? "").get("change") === "1" && <Banner>Changing setup: your current choices are shown. Pasting a secret replaces the saved one (its value is never shown).</Banner>}
       {flows.length > 1 && <Segmented label="Way to set up" options={flows.map((f) => [f.id, f.label] as const)} value={way} onChange={setWay} />}
       {flow.steps.map((s, i) => (
-        <StepCard key={`${flow.id}:${s.id}`} module={module} flow={flow.id} step={s} n={i + 1} state={complete || i < n ? "done" : i === n ? "open" : "wait"} onSignIn={onSignIn} onDone={() => setFinished((f) => ({ ...f, [way]: Math.max(f[way] ?? 0, i + 1) }))} />
+        <StepCard key={`${flow.id}:${s.id}`} module={module} flow={flow.id} step={s} connect={connect} n={i + 1} state={complete || i < n ? "done" : i === n ? "open" : "wait"} onSignIn={onSignIn} onDone={() => setFinished((f) => ({ ...f, [way]: Math.max(f[way] ?? 0, i + 1) }))} />
       ))}
       {complete && !inline && (
         <footer className="setup-foot">
@@ -152,7 +154,7 @@ function Step({ n, title, state, children }: { n: number; title: string; state: 
   );
 }
 
-function StepCard({ module, flow, step, n, state, onDone, onSignIn }: { module: string; flow: string; step: StepDecl; n: number; state: "open" | "done" | "wait"; onDone: () => void; onSignIn: () => void }) {
+function StepCard({ module, flow, step, connect, n, state, onDone, onSignIn }: { module: string; flow: string; step: StepDecl; connect?: Connectable; n: number; state: "open" | "done" | "wait"; onDone: () => void; onSignIn: () => void }) {
   const [value, setValue] = useState("");
   const [asked, setAsked] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
@@ -224,7 +226,12 @@ function StepCard({ module, flow, step, n, state, onDone, onSignIn }: { module: 
           {step.confirm && <Button variant="primary" onClick={onDone}>{step.confirm}</Button>}
         </div>
       )}
-      {state === "open" && step.kind === "wait" && !step.pairs && !step.confirm && !step.link && <p className="devsign-wait" role="status"><span className="devsign-pulse" aria-hidden /> Waiting for the sign-in. <a href="#/connections">Connect it in Connections</a> if it hasn't started.</p>}
+      {state === "open" && step.kind === "wait" && !step.pairs && !step.confirm && !step.link && (connect ? (
+        <div className="setup-actions">
+          <ConnectButton c={connect} variant="primary" />
+          <p className="devsign-wait" role="status"><span className="devsign-pulse" aria-hidden /> Waiting for the sign-in.</p>
+        </div>
+      ) : <p className="devsign-wait" role="status"><span className="devsign-pulse" aria-hidden /> Waiting for the sign-in. <a href="#/connections">Connect it in Connections</a> if it hasn't started.</p>)}
       {state === "open" && step.kind !== "paste" && error && <Banner tone="danger">{error}</Banner>}
     </Step>
   );

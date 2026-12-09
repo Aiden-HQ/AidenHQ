@@ -261,6 +261,9 @@ test("no install through the localhost address, nor before the module's app is k
   const local = await s.authorize("sgn-install");
   expect(local.start.searchParams.get("redirect_uri")?.startsWith("http://localhost")).toBe(true);
   expect([local.start.searchParams.get("user_scope"), local.start.searchParams.get("scope")]).toEqual(["read,offline_access", null]);
+  // A token the vendor answers anyway is not the install's: nothing asked for it, so nothing is saved.
+  expect((await s.land(local.back)).status).toBe(200);
+  expect(s.w.vault.vault.get("secrets/sgnvendor/bot_token")).toBeUndefined();
   await closeSignin();
   const t = await setup({ nested: true, board: "https://127.0.0.1" });
   expect((await t.authorize("sgn-install")).start.searchParams.get("scope")).toBeNull();

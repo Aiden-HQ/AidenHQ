@@ -600,16 +600,15 @@ setup_flows:
         kind: wait
         title: Allow it in Slack
         text: |
-          Press **Connect Slack**, then **Connect**, and **Allow** in Slack (a workspace admin may need to approve the app). That one Allow lets agents read what you can see and adds Aiden's bot.
+          Press **Connect** and **Allow** in Slack (a workspace admin may need to approve the app). That one Allow lets agents read what you can see and adds Aiden's bot.
 
           To let agents act as you too (post, react, change channels, files), use **Change access** on the Slack connection later and tick what you want; every write goes through the write gates.
-        link: { label: Connect Slack, href: "#/connections?connect=slack" }
       # Saved by the Allow above when the board has an https address; through the localhost address Slack doesn't add a bot.
       - id: slack_live_bot_token
         kind: paste
         secret: slack_live_bot_token
         if_unsaved: true
-        title: Bot token
+        title: Bot token, if Slack didn't add it
         text: |
           Slack didn't add the bot at Allow (it doesn't through the localhost address), so add it by hand:
 
@@ -620,7 +619,11 @@ setup_flows:
         secret: slack_live_app_token
         title: App-level token
         text: |
-          {#app} Open [your app's Basic Information](https://api.slack.com/apps/{settings.slack_app_id}), scroll to **App-Level Tokens**, press **Generate Token and Scopes**, name it, add the scope `connections:write`, press **Generate**, then copy the token (it starts xapp-) and paste it below.
+          Slack has no way to make this one for you, so it is the one token to copy:
+
+          1. {#app} Open [your app's Basic Information](https://api.slack.com/apps/{settings.slack_app_id}) and scroll to **App-Level Tokens**.
+          2. Press **Generate Token and Scopes**, name it, add the scope `connections:write` and press **Generate**.
+          3. Copy the token (it starts xapp-) and paste it below.
       - id: pair
         kind: wait
         pairs: slack
@@ -666,21 +669,27 @@ setup_flows:
         kind: wait
         title: Allow it in Slack
         text: |
-          Press **Connect Slack**, then **Connect**, and **Allow** in Slack (a workspace admin may need to approve the app). That one Allow lets agents read what you can see and adds Aiden's bot.
+          Press **Connect** and **Allow** in Slack (a workspace admin may need to approve the app). That one Allow lets agents read what you can see and adds Aiden's bot.
 
           To let agents act as you too (post, react, change channels, files), use **Change access** on the Slack connection later and tick what you want; every write goes through the write gates.
-        link: { label: Connect Slack, href: "#/connections?connect=slack" }
       # Saved by the Allow above when the board has an https address; through the localhost address Slack doesn't add a bot.
       - id: slack_live_bot_token
         kind: paste
         secret: slack_live_bot_token
         if_unsaved: true
-        title: Bot token
+        title: Bot token, if Slack didn't add it
         text: |
           Slack didn't add the bot at Allow (it doesn't through the localhost address), so add it by hand:
 
           1. {#install} Open [your app](https://api.slack.com/apps/{settings.slack_app_id}), go to **Install App**, press **Install to Workspace** (or **Reinstall**), then **Allow**.
           2. {#bot} Open **OAuth & Permissions**, copy the **Bot User OAuth Token** (it starts xoxb-) and paste it below.
+      # Saved by Create the app; pasted only for an app it didn't make.
+      - id: slack_signing_secret
+        kind: paste
+        secret: slack_signing_secret
+        if_unsaved: true
+        title: Signing secret, if AidenHQ didn't make the app
+        text: Open [your app's Basic Information](https://api.slack.com/apps/{settings.slack_app_id}) and copy the **Signing Secret** under **App Credentials**. This instance refuses any request from Slack it can't verify with it.
       - id: events
         kind: wait
         title: Point Slack at this instance

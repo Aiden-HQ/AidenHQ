@@ -165,9 +165,11 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
     // One end-to-end deadline, under the listener's 10 s idle timeout: discovery and the revoke share it.
     const until = Date.now() + 7000;
     const declared = t.oauth.endpoints?.revoke;
-    // A declared endpoint serves only a grant issued under the manifest's current token endpoint; a discovered one must be on
-    // the issuer the token came from. A grant from another provider's configuration is never sent anywhere.
-    if (declared && held.token_endpoint !== t.oauth.endpoints?.token) return undefined;
+    // A declared endpoint serves only a grant issued by the host of the manifest's current token endpoint (Slack's grants from
+    // before its move to oauth.v2.access too); a discovered one must be on the issuer the token came from. A grant from another
+    // provider's configuration is never sent anywhere.
+    const sameHost = (a?: string, b?: string) => !!a && !!b && URL.canParse(a) && URL.canParse(b) && new URL(a).origin === new URL(b).origin;
+    if (declared && !sameHost(held.token_endpoint, t.oauth.endpoints?.token)) return undefined;
     const found = declared ?? (await Promise.race([discoverFor(t).then((e) => e.revoke), new Promise<undefined>((r) => void setTimeout(r, 7000))]).catch(() => undefined));
     if (!found || (!declared && (!held.issuer || !URL.canParse(held.issuer) || new URL(found).origin !== new URL(held.issuer).origin))) return undefined;
     const { client_secret: secret, ...bare } = held;
@@ -413,7 +415,8 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       );
       // What the install added (Slack's bot token) belongs to the default account only: a second workspace never replaces it.
       const isDefault = (await d.creds.accounts(row.connection)).some((a) => a.account === row.account && a.isDefault);
-      for (const [at, secret] of isDefault ? Object.entries(t.oauth.install?.save ?? {}) : []) {
+      const installed = isDefault && installs(t, row.redirect_uri, await sharedOf(t));
+      for (const [at, secret] of installed ? Object.entries(t.oauth.install?.save ?? {}) : []) {
         const value = pointerGet(answer, at);
         const r = typeof value === "string" && value ? await d.saveSecret?.(t.m.name, secret, value) : undefined;
         if (r && "kind" in r) console.error(`signin: ${row.connection} could not save ${secret}: ${r.why}`);

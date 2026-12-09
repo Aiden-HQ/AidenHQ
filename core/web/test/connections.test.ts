@@ -531,6 +531,19 @@ describe("a paste step needed only while unsaved", () => {
     });
 });
 
+describe("a step that waits for the sign-in", () => {
+  // The module's own Connect is right on the step, so the setup page stays open while the vendor's tab signs in.
+  it("offers the module's Connect in place", async () => {
+    const flows = { module: "slack", flows: [{ id: "slack", label: "Connect Slack", steps: [{ id: "allow", kind: "wait", title: "Allow it in Slack" }] }] };
+    const { el } = await mount(createElement(SetupFlow, { module: "slack", onDone: () => {}, onSignIn: () => {} }), {
+      "GET /api/connections": () => ({ ...list, tiles: [tile("slack", { state: "not_connected", label: "Not connected" }, { signin: { mode: "redirect", groups: [] } })] }),
+      "GET /api/connections/setup/slack": () => flows,
+    });
+    expect(el.querySelector(".setup-step.open button.primary, .setup-step.open .btn.primary")?.textContent).toBe("Connect");
+    expect(el.querySelector(".setup-step.open a[href='#/connections']")).toBeNull();
+  });
+});
+
 describe("Connect dialog: paste way, device code", () => {
   it("restarts the sign-in on the paste way with the same account, and the return address names the connection", async () => {
     stubGlobal("open", () => null);

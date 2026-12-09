@@ -27,7 +27,7 @@ test("Connect Slack asks for one token, one Allow and one app-level token; the r
   const m = manifest();
   const ids = (id: string) => (m.setup_flows ?? []).find((f) => f.id === id)?.steps.map((s) => s.id);
   expect(ids("slack")).toEqual(["slack_config_token", "create_app", "allow", "slack_live_bot_token", "slack_live_app_token", "pair"]);
-  expect(ids("slack-http")).toEqual(["slack_config_token", "create_app", "allow", "slack_live_bot_token", "events", "pair"]);
+  expect(ids("slack-http")).toEqual(["slack_config_token", "create_app", "allow", "slack_live_bot_token", "slack_signing_secret", "events", "pair"]);
   for (const id of ["slack", "slack-app-update"]) expect((m.setup_flows ?? []).find((f) => f.id === id)?.steps.find((s) => s.kind === "action")?.remember).toEqual({ app_id: "slack_app_id" });
   expect(Object.entries(m.connections?.slack_config?.sends.create_app?.save ?? {})).toEqual([["/credentials/client_id", "slack_client_id"], ["/credentials/signing_secret", "slack_signing_secret"]]);
   expect(m.connections?.slack_config?.sends.create_agent_app?.save).toBeUndefined();
