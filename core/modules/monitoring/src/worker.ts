@@ -31,8 +31,9 @@ const DECL = {
   everyMs: EVERY_MS,
 };
 
-async function active(ctx: HostApi): Promise<Alert[]> {
-  const res = await ctx.services.call("alertmanager", { path: "/api/v2/alerts?active=true&silenced=false&inhibited=false&unprocessed=false" });
+// `suppressed`: silenced and inhibited alerts too (still firing, only unheard): what a task's resolution is judged on.
+async function active(ctx: HostApi, suppressed = false): Promise<Alert[]> {
+  const res = await ctx.services.call("alertmanager", { path: `/api/v2/alerts?active=true&silenced=${suppressed}&inhibited=${suppressed}&unprocessed=false` });
   if (res.status !== 200) throw new Error(`alertmanager answered ${res.status}`);
   return parseAlerts(JSON.parse(res.body));
 }
@@ -43,17 +44,19 @@ const row = (a: Alert) => ({ source: SCOPE, fingerprint: a.fingerprint, starts_a
 // `monitoring.alert_resolved` event for each filed alert that has stayed gone for GONE_MS (the subscriber closes its task).
 async function fetchAlerts(ctx: HostApi) {
   const now = new Date().toISOString();
-  const alerts = await active(ctx);
+  const alerts = await active(ctx, true);
   const items: Record<string, unknown>[] = alerts.map((a) => ({ at: now, table: "alert", row: row(a) }));
   const firing = alerts.map(alertKey);
   const gone = await ctx.db.tx(async ({ query }) => {
     await query("update filed set gone_at = null where gone_at is not null and alert = any($1::text[])", [firing]);
     await query("update filed set gone_at = now() where gone_at is null and resolved_at is null and alert not like 'host:%' and alert <> all($1::text[])", [firing]);
-    return (await query("select alert from filed where resolved_at is null and gone_at <= now() - make_interval(secs => $1)", [GONE_MS / 1000])).rows;
+    return (await query("select alert, to_char(gone_at at time zone 'utc', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') as gone from filed where resolved_at is null and gone_at <= now() - make_interval(secs => $1)", [GONE_MS / 1000])).rows;
   });
   for (const g of gone) {
     const key = String(g.alert);
-    items.push({ at: now, events: [{ id: `resolved:${key}`, kind: RESOLVED, data: { key } }] });
+    const since = String(g.gone);
+    // The event names the absence it saw: one delivered after the alert came back (and went again) is a stale one.
+    items.push({ at: now, events: [{ id: `resolved:${key}:${since}`, kind: RESOLVED, data: { key, since } }] });
   }
   return {
     page: {
@@ -80,10 +83,13 @@ type Delivered = { position: string; body: unknown };
 const isDelivered = (v: unknown): v is Delivered => isMap(v) && typeof v.position === "string";
 
 
-/** The key of the alert a `monitoring.alert_resolved` event names. */
-function resolvedKey(e: Delivered): string | undefined {
+/** The alert a `monitoring.alert_resolved` event names, and the moment it was first seen gone. */
+function resolved(e: Delivered): { key: string; since: string } | undefined {
   const body = isMap(e.body) ? e.body : {};
-  return body.kind === RESOLVED && isMap(body.data) ? str(body.data.key) : undefined;
+  const d = body.kind === RESOLVED && isMap(body.data) ? body.data : undefined;
+  const key = d ? str(d.key) : undefined;
+  const since = d ? str(d.since) : undefined;
+  return key && since ? { key, since } : undefined;
 }
 
 function alertOf(e: Delivered): Alert | undefined {
@@ -112,11 +118,11 @@ async function onAlert(input: unknown, ctx: HostApi) {
     const out: Record<string, unknown>[] = [];
     for (const e of events) {
       const mine = await deliverOnce(query, e.position, storedEffects, async () => {
-        const gone = resolvedKey(e);
+        const gone = resolved(e);
         if (gone) {
-          // The alert cleared at its source: its task closes, and the filing is done with.
-          const marked = await query("update filed set resolved_at = now() where alert = $1 and resolved_at is null returning alert", [gone]);
-          return marked.rowCount ? [{ position: e.position, kind: "close_marked", markers: [`alert:${gone}`], why: "Alertmanager reports this alert resolved, so the task is closed." }] : [];
+          // The alert cleared at its source: its task closes, and the filing is done with. An alert back since the event was cut stays.
+          const marked = await query("update filed set resolved_at = now() where alert = $1 and resolved_at is null and gone_at = $2::timestamptz returning alert", [gone.key, gone.since]);
+          return marked.rowCount ? [{ position: e.position, kind: "close_marked", markers: [`alert:${gone.key}`], why: "Alertmanager reports this alert resolved, so the task is closed." }] : [];
         }
         const a = alertOf(e);
         // A suppressed (silenced or inhibited) alert is the owner's own choice to hear nothing.
@@ -124,7 +130,7 @@ async function onAlert(input: unknown, ctx: HostApi) {
         const key = alertKey(a);
         const claimed = await query("insert into filed (alert, critical) values ($1, $2) on conflict (alert) do nothing returning alert", [key, isCritical(a)]);
         if (!claimed.rowCount) return [];
-        const t = taskFor(a);
+        const t = taskFor(a, true);
         const owed: Record<string, unknown>[] = [{ position: e.position, kind: "create_task", agent: AGENT, prefer: "fleet_ops", title: t.title, body: t.body, markers: [`alert:${key}`] }];
         if (isCritical(a)) owed.push({ position: e.position, kind: "notify", notice: { kind: "alert", text: noticeFor(a) } });
         return owed;
@@ -151,7 +157,7 @@ async function onHostAlert(input: unknown, ctx: HostApi) {
         const key = `host:${alertKey(a)}`;
         const claimed = await query("insert into filed (alert, critical) values ($1, $2) on conflict (alert) do nothing returning alert", [key, isCritical(a)]);
         if (!claimed.rowCount) return [];
-        const t = taskFor(a);
+        const t = taskFor(a, false);
         return [{ position: e.position, kind: "create_task", agent: AGENT, prefer: "fleet_ops", title: t.title, body: t.body, markers: [`alert:${key}`] }];
       });
       out.push(...mine);

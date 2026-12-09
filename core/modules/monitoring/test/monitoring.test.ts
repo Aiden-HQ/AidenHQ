@@ -80,6 +80,7 @@ test("a filed alert that stayed gone five minutes closes its task once; one that
   h = await monitoringWorld();
   const fetch = async () => (await call(h!, "source:alerts.fetch", { account: "default", scope: "alertmanager", from: { since: "2026-12-06T09:00:00.000Z" }, mode: "live" })) as { page: { items: { events?: { kind: string; data: { key: string } }[] }[] } };
   const resolved = async () => (await fetch()).page.items.flatMap((i) => i.events ?? []).map((e) => e.data.key);
+  const since = async () => (await fetch()).page.items.flatMap((i) => i.events ?? []).map((e) => (e.data as unknown as { since: string }).since)[0] ?? "";
   const a = announced(firing("g1", "warning"));
   await call(h, "subscriber:monitoring.on_alert", { events: [a, announced(firing("g2", "warning"))] }, false);
   const key = (f: string) => `${f}:2026-12-06T10:00:00.000Z`;
@@ -88,11 +89,15 @@ test("a filed alert that stayed gone five minutes closes its task once; one that
   expect(await resolved()).toEqual([]);
   // g2 has been gone for six minutes; g1 went and came back, so its clock restarted.
   await h.db.owner.pool.query("update mod_monitoring.filed set gone_at = now() - interval '6 minutes' where alert = $1", [key("g2")]);
+  const gone = await since();
   expect(await resolved()).toEqual([key("g2")]);
-  const closing = (await call(h, "subscriber:monitoring.on_alert", { events: [{ position: String(pos++), body: { kind: "monitoring.alert_resolved", data: { key: key("g2") } } }] }, false)) as Record<string, unknown>[];
+  const event = (at: string) => ({ position: String(pos++), body: { kind: "monitoring.alert_resolved", data: { key: key("g2"), since: at } } });
+  // An event cut before the alert came back and went again names an older absence: it closes nothing.
+  expect(await call(h, "subscriber:monitoring.on_alert", { events: [event("2026-01-01T00:00:00.000000Z")] }, false)).toEqual([]);
+  const closing = (await call(h, "subscriber:monitoring.on_alert", { events: [event(gone)] }, false)) as Record<string, unknown>[];
   expect(closing).toMatchObject([{ kind: "close_marked", markers: [`alert:${key("g2")}`] }]);
   // Resolved once: the filing is done with, and a repeat delivery closes nothing more.
-  expect(await call(h, "subscriber:monitoring.on_alert", { events: [{ position: String(pos++), body: { kind: "monitoring.alert_resolved", data: { key: key("g2") } } }] }, false)).toEqual([]);
+  expect(await call(h, "subscriber:monitoring.on_alert", { events: [event(gone)] }, false)).toEqual([]);
   expect(await resolved()).toEqual([]);
 });
 

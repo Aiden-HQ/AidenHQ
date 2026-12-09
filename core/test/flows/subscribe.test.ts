@@ -110,19 +110,24 @@ test("comment_marked words each open task carrying the marker, and no one when n
     expect(await s.w.q("select 1 from core.comments where body = 'nobody has it'")).toEqual([]);
   }));
 
-test("close_marked closes each open task carrying the marker, with its line, and no one when none is open", () =>
+test("close_marked closes each open task this subscription filed with the marker, with its line, and no other", () =>
   run(async (s) => {
-    const agent = await s.w.agent("worker");
-    const open = await s.w.task(agent, { title: "an alert" });
-    const done = await s.w.task(agent, { title: "an old alert" });
-    for (const t of [open, done]) await s.w.q("insert into core.task_markers (workspace_id, marker, task_id) values ($1, 'alert:a1', $2)", [s.w.ws, t]);
-    await s.w.q("update core.tasks set status = 'done' where id = $1", [done]);
+    await s.w.agent("worker");
     const sub = await s.sub();
+    s.ref.handle = async (events) => events.map((e) => ({ kind: "create_task", position: e.position, agent: "worker", title: "An alert", markers: ["alert:a1"] }));
+    await s.post({ id: "c0" });
+    await drained(s, sub);
+    // An agent's own task carrying the same marker is not the subscription's to close.
+    const theirs = await s.w.task(await s.w.agent("other"), { title: "an agent's note" });
+    await s.w.q("insert into core.task_markers (workspace_id, marker, task_id) values ($1, 'alert:a1', $2)", [s.w.ws, theirs]);
     s.ref.handle = async (events) => events.flatMap((e) => [{ kind: "close_marked", position: e.position, markers: ["alert:a1"], why: "it resolved" }, { kind: "close_marked", position: e.position, markers: ["alert:none"], why: "nobody has it" }]);
     await s.post({ id: "c1" });
     await drained(s, sub);
-    expect((await s.w.q("select status from core.tasks where id = $1", [open]))[0]).toMatchObject({ status: "done" });
-    expect((await s.w.q("select task_id from core.comments where body = 'it resolved'")).map((r) => r.task_id)).toEqual([open]);
+    const status = (id: unknown) => s.w.q("select status from core.tasks where id = $1", [id]);
+    const mine = (await s.w.q("select t.id from core.task_markers m join core.tasks t on t.id = m.task_id where m.marker = 'alert:a1' and t.id <> $1", [theirs]))[0]?.id;
+    expect((await status(mine))[0]).toMatchObject({ status: "done" });
+    expect((await status(theirs))[0]).toMatchObject({ status: "open" });
+    expect((await s.w.q("select task_id from core.comments where body = 'it resolved'")).map((r) => r.task_id)).toEqual([mine]);
     expect(await s.w.q("select 1 from core.comments where body = 'nobody has it'")).toEqual([]);
   }));
 
