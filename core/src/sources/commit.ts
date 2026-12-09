@@ -174,7 +174,7 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
     const acct = await tx.query("select 1 from core.source_accounts where workspace_id = $1 and source = $2 and account = $3 and live and disconnected_at is null", [ws, key.source, key.account]);
     if (!acct.rowCount) return refuse("not_live", "the account is not live or was disconnected");
   } else {
-    const { rows } = await tx.query("select live, disconnected_at, live_since, lease_holder, lease_until from core.source_accounts where workspace_id = $1 and source = $2 and account = $3 for update", [ws, key.source, key.account]);
+    const { rows } = await tx.query("select live, disconnected_at, live_since, lease_holder, lease_until from core.source_accounts where workspace_id = $1 and source = $2 and account = $3 for no key update", [ws, key.source, key.account]);
     const acct = z.object({ live: z.boolean(), disconnected_at: z.date().nullable(), live_since: z.date(), lease_holder: z.string().nullable(), lease_until: z.date().nullable() }).safeParse(rows[0]);
     if (!acct.success) return refuse("unknown_account", `no account ${key.account} for source ${key.source}`);
     // Live input is taken only while the account is live and connected; a replay (the shadow week) runs while it is not.

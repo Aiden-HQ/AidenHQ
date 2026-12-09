@@ -53,3 +53,11 @@ test("a key no longer tried for an hour is dropped, so a closed PR's old failure
   expect(h.state(t0 + 21 * MIN).state).toBe("degraded");
   expect(h.state(t0 + 90 * MIN)).toEqual({ state: "ok" });
 });
+
+test("a pass waiting for a reset the vendor named is not a failing pass, however long it waits", async () => {
+  const h = new Health();
+  const { ctx } = hostOf();
+  const wait = Object.assign(new Error("pr_state failed: rate_limited: used up; resets at 2026-12-09T06:52:25.000Z"), { name: "RetryAt", at: Date.now() + 10 * MIN });
+  for (let i = 0; i < 5; i++) await tracked("ship.on_github", { events: [prEvent(7)] }, ctx, async () => Promise.reject(wait), h).catch(() => undefined);
+  expect(h.state(Date.now() + 40 * MIN)).toEqual({ state: "ok" });
+});

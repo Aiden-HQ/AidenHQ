@@ -569,6 +569,47 @@ test("only_if open_work: a slot passes unrun, with its reason, until the agent h
   gate.resolve();
 });
 
+test("only_if tool: a slot files a run unless its check answered that nothing is due; a failing check files it", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  // An hour on: the world's own scheduler, on the real clock, never files this schedule's slots.
+  const minute = Math.floor((Date.now() + 3_600_000) / 60_000) * 60_000;
+  const only = JSON.stringify({ title: "scan", only_if: { tool: "c.t", nonempty: ["files", "work"] } });
+  await w.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at, module, key) values ($1, $2, $3, '* * * * *', 'UTC', $4, 't', 't.scan')", [w.ws, a, only, new Date(minute - 60_000)]);
+  let at = new Date(minute);
+  let answer: boolean | Error = false;
+  const asked: string[] = [];
+  const s = startScheduler(w.core.store, {
+    engine: w.core.engine,
+    now: () => at,
+    attests: () => false,
+    due: async (_agent, check) => {
+      asked.push(`${check.tool}:${check.nonempty.join(",")}`);
+      if (answer instanceof Error) throw answer;
+      return answer;
+    },
+  });
+  await s.pass();
+  expect(await w.q("select 1 from core.tasks where title = 'scan'")).toHaveLength(0);
+  expect(JSON.stringify(await w.events("schedule.skipped"))).toContain("nothing to do");
+  // The check is asked once for the pass, however many slots were owed.
+  expect(asked).toEqual(["c.t:files,work"]);
+  answer = new Error("drive is down");
+  at = new Date(minute + 60_000);
+  await s.pass();
+  expect(await w.q("select 1 from core.tasks where title = 'scan'")).toHaveLength(1);
+  await w.settled((await w.q("select id from core.tasks where title = 'scan'"))[0]?.id as TaskId);
+  answer = false;
+  at = new Date(minute + 120_000);
+  await s.pass();
+  expect(await w.q("select 1 from core.tasks where title = 'scan'")).toHaveLength(1);
+  answer = true;
+  at = new Date(minute + 180_000);
+  await s.pass();
+  await s.close();
+  expect(await w.q("select 1 from core.tasks where title = 'scan'")).toHaveLength(2);
+});
+
 test("retention prunes metadata, never domain rows", async () => {
   w = await world();
   const a = await w.agent("a");

@@ -105,13 +105,36 @@ export function sourceOps(sources: Record<string, SourceImpl>): NonNullable<Modu
 }
 
 // One read of the module's own connection as the source it runs in: the vendor's answer, or an error naming the tool.
+/**
+ * A handler's failure that cannot succeed before `at` (epoch ms): the vendor's budget is used up and its reset is known. The kernel parks the
+ * subscription until then without counting a try, so the batch is neither retried into the same refusal nor poisoned for it.
+ */
+export class RetryAt extends Error {
+  readonly at: number;
+  constructor(message: string, at: number) {
+    super(message);
+    this.name = "RetryAt";
+    this.at = at;
+  }
+}
+
+/** Whether `err` is a `RetryAt`, by name as well as class: a module's bundle may carry its own copy of the SDK. */
+export const retryAtOf = (err: unknown): number | undefined => (err instanceof Error && err.name === "RetryAt" && "at" in err && typeof err.at === "number" ? err.at : undefined);
+
+// A tool's rate-limit failure names its reset on its first line as `rate_limited: <what>; <whose> rate limit resets at <ISO time>` (the github module's own words; a hint may follow on later lines).
+const RATE_LIMITED = /^rate_limited:[^\n]*\bresets at (\d{4}-\d{2}-\d{2}T[\d:.]+Z)(?:\s|$)/;
+
 export async function readTool(ctx: Pick<HostApi, "tools">, connection: string, tool: string, args: unknown): Promise<unknown> {
   const r = z
     .union([z.object({ kind: z.literal("ok"), result: z.unknown() }), z.object({ kind: z.literal("failed"), error: z.string() }), z.object({ kind: z.literal("refused"), why: z.string() }), z.object({ kind: z.literal("unknown") })])
     .parse(await ctx.tools.call(connection, tool, args));
   if (r.kind === "ok") return r.result;
   if (r.kind === "unknown") throw new Error(`${tool} failed: no answer`);
-  throw new Error(`${tool} failed: ${(r.kind === "failed" ? r.error : r.why).slice(0, 300)}`);
+  const said = r.kind === "failed" ? r.error : r.why;
+  const reset = RATE_LIMITED.exec(said)?.[1];
+  const message = `${tool} failed: ${said.slice(0, 300)}`;
+  if (reset !== undefined && Date.parse(reset) > Date.now()) throw new RetryAt(message, Date.parse(reset));
+  throw new Error(message);
 }
 
 // A tool answer as an object: structured content, or text holding JSON (a bare list is `{ items }`).
