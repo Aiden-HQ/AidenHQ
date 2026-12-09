@@ -847,6 +847,20 @@ test("build_kit with a module whose app is outside the agents org comes down wit
   expect(commands(r.content[0]?.text ?? "", "/tmp/x").up).not.toContain("module app");
 });
 
+test("build_kit and propose carry a local module written before manifests named their version", async () => {
+  const manifest = "protocol: 2\nname: mine\ntitle: M\ndescription: D.\n";
+  const proposed: Proposed[] = [];
+  const x = await setup({ register: kitTools({ existing: { mine: [{ path: "manifest.yaml", data: Buffer.from(manifest) }] }, proposed }) });
+  const r = await x.tool("build_kit", { module: "mine" });
+  expect(r.isError ?? false).toBe(false);
+  const folder = mkdtempSync(join(tmpdir(), "ahq-kit-dl-"));
+  const cmd = commands(r.content[0]?.text ?? "", folder);
+  expect((await sh(cmd.dl)).code).toBe(0);
+  const sent = JSON.parse((await sh(cmd.up)).out);
+  expect((await x.tool("propose_module", { name: "mine", base: "c".repeat(40), upload: sent.upload, plan: "p" })).isError ?? false).toBe(false);
+  expect(proposed.at(-1)?.files["manifest.yaml"]).toBe(manifest);
+});
+
 test("decide through the owner MCP decides the card as the route does", async () => {
   const x = await setup({}, "decide");
   const agent = await x.w.agent("mailer");

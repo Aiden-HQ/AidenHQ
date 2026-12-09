@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { cutoverPart, localModulesFinal, localModulesTask, portLocalModules, STEPS, stageCopy, type StepCtx } from "../../src/cutover/index.ts";
+import { cutoverPart, localManifests, localModulesFinal, localModulesTask, portLocalModules, STEPS, stageCopy, type StepCtx } from "../../src/cutover/index.ts";
 import { fetchLocal, loadModules, pinnedRoots, placeLocal, type FetchOpts, type Registry } from "../../src/modhost/index.ts";
 import { seedDefault, type ModuleFacts, type SettingsPorts } from "../../src/settings/index.ts";
 import { world } from "../fixture.ts";
@@ -178,6 +178,15 @@ test("a hand-written manifest that is not YAML needs an agent; the other modules
   write(instance, { ...LEGACY, "modules/done/manifest.yaml": "protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: [unclosed\n" });
   const ported = portLocalModules(instance, temp("scratch-"), OFFICIAL);
   expect(ported.map((m) => [m.module, m.state])).toEqual([["digest", "ported"], ["done", "needs_agent"], ["notes", "ported"], ["relay", "needs_agent"]]);
+});
+
+test("a hand-ported manifest written before manifests named their version is kept and plans", () => {
+  const instance = temp("inst-");
+  write(instance, { ...LEGACY, "modules/done/manifest.yaml": "protocol: 2\nname: done\ntitle: Done\ndescription: Ported by hand before version and core.\n" });
+  const scratch = temp("scratch-");
+  const ported = portLocalModules(instance, scratch, OFFICIAL);
+  expect(ported.map((m) => [m.module, m.state])).toEqual([["digest", "ported"], ["done", "kept"], ["notes", "ported"], ["relay", "needs_agent"]]);
+  expect(localManifests(scratch, ported).map((m) => m.name)).toEqual(["digest", "done", "notes"]);
 });
 
 test("a heartbeat of some hours keeps its interval; one that does not divide the day needs an agent and never loads", async () => {

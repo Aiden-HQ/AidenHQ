@@ -1064,6 +1064,15 @@ export const PRODUCT_ONLY = [
 const asList = (v: unknown): unknown[] => (v == null ? [] : Array.isArray(v) ? v : [v]);
 const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
+/**
+ * A local module's manifest written before manifests named their version (module API 1.0.0): version 1.0.0 working with
+ * ^1.0.0, so an install's pinned modules keep loading across that upgrade; until their manifests name the keys. The window
+ * ends with module API 2.0.0 ([R:design.module-api]). A manifest that names either key keeps it.
+ */
+export function withLegacyLocalHeader(raw: unknown): unknown {
+  return isMap(raw) && raw.protocol === 2 ? { version: MANIFEST_HEADER.version, core: MANIFEST_HEADER.core, ...raw } : raw;
+}
+
 function productOnlyUses(m: Manifest): string[] {
   const out: string[] = [];
   for (const [c, def] of Object.entries(m.connections ?? {})) {

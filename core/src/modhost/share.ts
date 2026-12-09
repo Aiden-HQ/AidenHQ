@@ -93,6 +93,9 @@ function inside(s: string): [string, string][] {
 
 const Named = z.looseObject({ skills: z.array(z.string()).optional(), reports_to: z.string().optional() });
 const ManifestRefs = z.looseObject({
+  protocol: z.number().optional(),
+  version: z.string().optional(),
+  core: z.string().optional(),
   name: z.string().optional(),
   agents: z.record(z.string(), Named).optional(),
   routines: z.record(z.string(), z.looseObject({ agent: z.string().optional() })).optional(),
@@ -170,6 +173,8 @@ function exportTree(module: string, entries: TreeEntry[], s: Sensitive): Exporte
       if (other) findings.push({ file: "manifest.yaml", rule: "local-reference", detail: `${what} from another of this instance's local modules: share it inside this module, or drop it` });
     };
     if (m.data?.name !== module) findings.push({ file: "manifest.yaml", rule: "not-portable", detail: `its name is not ${module}` });
+    // A share is third-party on the install it reaches, where the local module API's version window does not apply.
+    if (m.data?.protocol === 2 && (m.data.version === undefined || m.data.core === undefined)) findings.push({ file: "manifest.yaml", rule: "not-portable", detail: "it names no version or core: add both before sharing, as a shared module loads as third-party, where they are required" });
     for (const a of Object.values(m.data?.agents ?? {})) {
       for (const skill of a.skills ?? []) local("an agent uses a skill", s.others.find((o) => skill.startsWith(`${o.name}.`))?.name);
       if (a.reports_to) local("an agent reports to an agent", ownerOf(a.reports_to));
