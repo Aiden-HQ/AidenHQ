@@ -481,6 +481,21 @@ test("a mandatory review that failed runs again by itself: at once, then after a
   expect(await runIds(h, B)).toHaveLength(3);
 });
 
+test("a push review that failed and passed on its retry spends the round, so later heads stand on the opening review", async () => {
+  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const [open] = (await deliver(h, event("pull_request.opened", A))).map((e) => e.markers[0]!.replace("review:", ""));
+  await finish(h, open!, []);
+  const [push] = (await deliver(h, event("pull_request.synchronize", B))).map((e) => e.markers[0]!.replace("review:", ""));
+  await finishCheck(h, push!, {}, { verdict: "fail" });
+  await tick(h);
+  const [retry] = await started(h);
+  await finish(h, retry!, []);
+  expect((await gate(h, B)).ok).toMatchObject({ verdict: "pass" });
+  // The one push round is spent: C gets no review of its own and stands on the opening review.
+  expect(await deliver(h, event("pull_request.synchronize", C))).toEqual([]);
+  expect((await gate(h, C)).ok).toMatchObject({ verdict: "pass" });
+});
+
 test("a failed run stores the engine's whole error, its request id and route included", async () => {
   h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
   const [first] = await deliver(h, event("pull_request.opened", A));

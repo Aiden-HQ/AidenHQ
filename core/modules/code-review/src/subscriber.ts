@@ -262,7 +262,13 @@ async function onComment(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Deli
 
 /** The head's mandatory reviews to run again: what failed or was refused at this head first; else the tier's opening reviews, and the push reviews once the head has had its opening one. */
 async function rerunsOf(tx: Tx, cfg: TierCfg, at: { repo: string; number: number; head: string }): Promise<{ combo: Combo; moment: Moment }[]> {
-  const failed = (await tx.query("select distinct moment, engine, model, effort from runs where repo = $1 and number = $2 and head = $3 and mandatory and kind <> 'oneoff' and (status = 'failed' or posted = 'refused')", [at.repo, at.number, at.head])).rows;
+  // Each combo's newest attempt at the head: one a later attempt replaced is history, not a failure.
+  const failed = (await tx.query(
+    `select moment, engine, model, effort from (select distinct on (moment, engine, model, effort) moment, engine, model, effort, status, posted from runs
+       where repo = $1 and number = $2 and head = $3 and mandatory and kind <> 'oneoff' order by moment, engine, model, effort, created_at desc) n
+     where status = 'failed' or posted = 'refused'`,
+    [at.repo, at.number, at.head],
+  )).rows;
   const have = (await tx.query("select 1 from runs where repo = $1 and number = $2 and head = $3 and kind <> 'oneoff' and moment = 'open' limit 1", [at.repo, at.number, at.head])).rowCount > 0;
   const mandatory = (list: Combo[], moment: Moment) => list.filter((c) => c.mandatory).map((combo) => ({ combo, moment }));
   const again = failed.flatMap((r) => [...mandatory(cfg.on_open, "open"), ...mandatory(cfg.on_push, "push")].filter((o) => o.moment === r.moment && o.combo.engine === r.engine && o.combo.model === r.model && o.combo.effort === r.effort));
@@ -487,6 +493,8 @@ async function queueOwedOpening(tx: Tx, entry: Entry | undefined, at: { repo: st
 }
 
 const TICK = "code-review.tick";
+/** A post GitHub may have taken though it never said so: never posted again by itself (a second review would duplicate it). */
+const UNCONFIRMED = "GitHub did not confirm the post";
 /** How long after the PR's `n`th failed or unposted mandatory review the gate's reviews run again: the first at once, then 5 minutes doubling to an hour. */
 export const retryAfterMs = (n: number): number => (n <= 1 ? 0 : Math.min(60, 5 * 2 ** (n - 2)) * 60_000);
 
@@ -501,7 +509,8 @@ async function heal(tx: Tx, entry: Entry, at: { repo: string; number: number; he
   await queueOwedOpening(tx, entry, at);
   const v = verdict(await factsFor(tx, entry, at, at.head));
   const found = v.tier ? tierOf(entry, v.tier) : undefined;
-  if (found && v.reasons.some((r) => r.code === "failed" || r.code === "not_posted")) {
+  const unconfirmed = (await tx.query("select 1 from runs where repo = $1 and number = $2 and head = $3 and posted = 'refused' and why = $4 limit 1", [at.repo, at.number, at.head, UNCONFIRMED])).rowCount > 0;
+  if (found && !unconfirmed && v.reasons.some((r) => r.code === "failed" || r.code === "not_posted")) {
     const t = (await tx.query(
       "select count(*)::int as n, extract(epoch from now() - max(coalesce(ended_at, created_at))) * 1000 as age from runs where repo = $1 and number = $2 and mandatory and kind <> 'oneoff' and (status = 'failed' or posted = 'refused')",
       [at.repo, at.number],
@@ -520,11 +529,11 @@ async function onTick(ctx: HostApi, position: string): Promise<CallEffect[]> {
     const prior = (await tx.query("select effects from deliveries where position = $1", [position])).rows[0];
     if (prior) return Array.isArray(prior.effects) ? prior.effects.filter(isCall) : [];
     const mine: CallEffect[] = [];
-    const prs = (await tx.query("select repo, number, head, draft, fork from prs where open and number > 0 and tier_head = head order by updated_at desc limit 200")).rows;
+    const prs = (await tx.query("select p.repo, p.number, p.head, p.draft, p.fork, exists (select 1 from runs r where r.repo = p.repo and r.number = p.number and r.mandatory and r.kind <> 'oneoff') as asked from prs p where p.open and p.number > 0 and p.tier_head = p.head")).rows;
     for (const r of prs) {
       const entry = entryOf(cfg, text(r.repo));
-      // A draft, and a fork's PR waiting for someone to ask, get no review by themselves.
-      if (!entry || (r.draft === true && !entry.drafts) || (r.fork === true && entry.forks === "manual")) continue;
+      // A draft, and a fork's PR nobody has asked to review yet, get no review by themselves.
+      if (!entry || (r.draft === true && !entry.drafts) || (r.fork === true && entry.forks === "manual" && r.asked !== true)) continue;
       const at = { repo: text(r.repo), number: Number(r.number), head: text(r.head) };
       if (await heal(tx, entry, at)) mine.push(...(await statusCall(tx, entry, at, position)));
     }
@@ -562,7 +571,7 @@ export async function onPostOutcome(input: unknown, ctx: HostApi): Promise<(Call
     if (b.tool !== "github_pr_review") continue;
     const ref = b.ref;
     const posted = b.outcome === "delivered";
-    const why = posted ? undefined : b.outcome === "unknown" ? "GitHub did not confirm the post" : text(b.why) || "GitHub refused the review";
+    const why = posted ? undefined : b.outcome === "unknown" ? UNCONFIRMED : text(b.why) || "GitHub refused the review";
     const at = await ctx.db.tx(async (tx) => {
       await settlePost(tx, ref, posted ? "posted" : "refused", why);
       return runHead(tx, ref);
