@@ -320,11 +320,13 @@ describe("cutover effects", () => {
       doubt(s, "open-pr", "github.merge", { prs: [{ repo: "o/r", number: 8, head: "b".repeat(40) }] });
       doubt(s, "finished", "paperclip_tasks.task_finish", { comment: "done" });
       doubt(s, "other", "paperclip_tasks.task_comment", { body: "x" });
+      const [{ number }] = await s.w.q("select number from core.tasks where id = $1", [s.task]);
+      doubt(s, "closed-other", "paperclip_tasks.task_set_status", { issue: `WOR-${number}`, status: "done" });
       await importObligations(s.ctx);
-      expect(await s.w.q("select 1 from core.tasks where status = 'waiting_owner' and waiting_on->>'kind' = 'delivery'")).toHaveLength(6);
+      expect(await s.w.q("select 1 from core.tasks where status = 'waiting_owner' and waiting_on->>'kind' = 'delivery'")).toHaveLength(7);
       await s.w.q("update core.tasks set status = 'done' where id = $1", [s.task]);
-      expect(await settle(s, facts({ "o/r:made": "merged", "o/r#7": "merged", "o/r#8": "open" }))).toEqual({ settled: 5, kept: 1 });
-      expect(await Promise.all(["opened", "never", "merged", "open-pr", "finished", "other"].map((id) => stateOf(s, id)))).toEqual(["delivered", "failed", "delivered", "failed", "delivered", "unknown"]);
+      expect(await settle(s, facts({ "o/r:made": "merged", "o/r#7": "merged", "o/r#8": "open" }))).toEqual({ settled: 6, kept: 1 });
+      expect(await Promise.all(["opened", "never", "merged", "open-pr", "finished", "other", "closed-other"].map((id) => stateOf(s, id)))).toEqual(["delivered", "failed", "delivered", "failed", "delivered", "unknown", "delivered"]);
       // The settled doubts' holders are closed, without waking anyone; the unproven one still waits on the owner.
       expect(await Promise.all(["opened", "never", "other"].map((id) => holderOf(s, id)))).toEqual(["done", "done", "waiting_owner"]);
       // The system's proof is the write's outcome, never sent again.

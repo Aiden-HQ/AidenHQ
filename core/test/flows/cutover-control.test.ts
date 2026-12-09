@@ -71,6 +71,18 @@ describe("the cutover's kernel verbs", () => {
     await expect(askKernel(sock, "/import", { ...req, legacyVault: undefined, stage: "final" })).rejects.toThrow("the kernel is open");
   });
 
+  test("the report asked over the socket is posted by the kernel and closes the move's gate", async () => {
+    open = await importedWorld();
+    const sock = join(mkdtempSync(join(tmpdir(), "ctl-")), "cutover.sock");
+    stop = serveCutover(sock, control(open)).stop;
+    const gate = () => open!.q("select status from core.tasks where title = 'The move to the new core is finishing'");
+    expect(await gate()).toEqual([{ status: "open" }]);
+    expect((await askKernel(sock, "/report", {})) as { text: string }).toMatchObject({ text: expect.stringContaining("The move to the new core is done") });
+    expect(await gate()).toEqual([{ status: "done" }]);
+    await askKernel(sock, "/report", {});
+    expect(await open.q("select count(*)::int as n from events.log where source = 'import' and source_id = 'report'")).toEqual([{ n: 1 }]);
+  });
+
   test("a stage refuses a vault that is not a copy inside the new vault, and a staged copy of another release", async () => {
     open = await importedWorld();
     const legacyOwn = mkdtempSync(join(tmpdir(), "legacy-own-vault-"));

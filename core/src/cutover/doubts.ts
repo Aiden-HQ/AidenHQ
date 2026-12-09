@@ -16,7 +16,8 @@ export type DoubtFacts = {
   pull?(repo: string, q: { number: number } | { branch: string }): Promise<PullState>;
 };
 
-const Row = z.object({ id: z.string(), kind: z.string(), args: z.unknown(), task_id: z.string().nullable(), status: z.string().nullable() });
+const Row = z.object({ id: z.string(), kind: z.string(), args: z.unknown(), status: z.string().nullable(), target: z.string().nullable() });
+const SetStatus = z.object({ status: z.enum(["done", "cancelled"]) });
 const Pushes = z.object({ only: z.array(z.object({ repo: z.string(), branch: z.string() })).min(1) });
 const Merges = z.object({ prs: z.array(z.object({ repo: z.string(), number: z.number().int() })).min(1) });
 const TERMINAL = new Set(["done", "cancelled"]);
@@ -47,6 +48,11 @@ async function judge(r: z.infer<typeof Row>, facts: DoubtFacts): Promise<Verdict
     // The finish named no task but its own: closed since means it took effect (an open task proves nothing either way).
     case "paperclip_tasks.task_finish":
       return r.status && TERMINAL.has(r.status) ? { outcome: "delivered", proof: `the task is ${r.status}` } : undefined;
+    // Closing another task: it is as the write said now (the target is the task the issue names, kept under its legacy number).
+    case "paperclip_tasks.task_set_status": {
+      const a = SetStatus.safeParse(r.args);
+      return a.success && r.target === a.data.status ? { outcome: "delivered", proof: `the task is ${a.data.status}` } : undefined;
+    }
     default:
       return undefined;
   }
@@ -58,8 +64,9 @@ async function judge(r: z.infer<typeof Row>, facts: DoubtFacts): Promise<Verdict
  */
 export async function settleDoubts(d: { store: Store; writes: Writes; work: WorkDeps; facts: DoubtFacts }): Promise<{ settled: number; kept: number }> {
   const { rows } = await d.store.pool.query(
-    `select w.workspace_id, w.id, w.args, w.task_id, w.origin->'request'->>'kind' as kind, t.status
+    `select w.workspace_id, w.id, w.args, w.origin->'request'->>'kind' as kind, t.status, x.status as target
      from core.writes w left join core.tasks t on t.workspace_id = w.workspace_id and t.id = w.task_id
+     left join core.tasks x on x.workspace_id = w.workspace_id and w.args->>'issue' ~ '^[A-Za-z]+-[0-9]+$' and x.number = regexp_replace(w.args->>'issue', '^.*-', '')::int
      where w.state = 'unknown' and w.origin->>'kind' = 'import' and w.wait_task is not null order by w.created_at`,
   );
   let settled = 0;
