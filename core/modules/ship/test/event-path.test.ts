@@ -74,6 +74,22 @@ test("an opening that waits while Ship is paused is adopted once Ship resumes", 
   expect((await h.db.owner.pool.query("select state, via from mod_ship.adoptions where number = 600")).rows).toEqual([{ state: "active", via: "task" }]);
 });
 
+test("a paused Ship or a repo it no longer works asks for no work pass", async () => {
+  h = await fresh();
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: "cautious" } });
+  const opened = (n: number, position: number) => ({ position: String(position), source: "github", kind: "pull_request.opened", actor: { kind: "connector", connection: "github" }, body: { resource: REPO, author: "aidenhq", data: { number: n, head: "h1" } } });
+  await h.setting("ship_paused", true);
+  const paused = await h.host.workers.invoke("ship", "subscriber:ship.on_github", { events: [opened(610, 71_500)] }, 30_000, {});
+  if (!("ok" in paused)) throw new Error(paused.why);
+  expect(emits(paused.value)).toBe(0);
+  await h.setting("ship_paused", false);
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { enabled: false } } });
+  const disabled = await h.host.workers.invoke("ship", "subscriber:ship.on_github", { events: [opened(611, 71_501)] }, 30_000, {});
+  if (!("ok" in disabled)) throw new Error(disabled.why);
+  expect(emits(disabled.value)).toBe(0);
+  expect((await h.db.owner.pool.query("select count(*)::int as n from mod_ship.pending")).rows[0]?.n).toBe(2);
+});
+
 test("a pending event the database refuses ends the pass, is counted, and is dropped on its third failure so other PRs go on", async () => {
   h = await fresh();
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: "cautious" } });

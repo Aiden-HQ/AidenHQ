@@ -560,7 +560,6 @@ async function onStarted(q: Query, position: string, task: string): Promise<Effe
   for (const r of rows) {
     const repo = String(r.repo);
     const n = Number(r.number);
-    const e: Ev = { position, kind: "ship.started", repo, author: "", text: "", bot: false, data: {} };
     if (r.state === "closed") {
       await q("update fixes set ended = true where marker = $1", [r.marker]);
       out.push({ position, kind: "close_marked", markers: [String(r.marker)], body: `Ship is no longer working ${url(repo, n)}: nothing is left to fix on it.` });
@@ -640,7 +639,7 @@ export async function onOutcome(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg):
       if (o.data.body.outcome === "delivered") await q("update asks set landed = true where repo = $1 and number = $2 and head = $3 and kind = 'unwedge'", [repo, n, head]);
       return [];
     }
-    // The fork's review began: its PR is rounded at once (an ask that failed, or began no review, is asked again by a later round).
+    // The fork's review began: its PR is put off for the work pass (an ask that failed, or began no review, is asked again by a later round).
     if (kind === "fork_review") {
       // A delivered call may have queued runs none could start (a spend cap, a repo out of reach): that is not a review.
       if (o.data.body.outcome !== "delivered" || !(await forkReviewBegan(ctx, repo, n, head))) return [];
@@ -796,11 +795,11 @@ export async function drainPending(q: Query, ctx: HostApi, position: string, cfg
   return out;
 }
 
-/** Ship's own `ship.due` when the work pass has something to do now (an event left pending, a PR put off): the event path never waits on it. */
-async function wake(q: Query, position: string | undefined): Promise<Effect[]> {
-  if (!position) return [];
-  const owed = await q(`select exists (select 1 from pending where ready_at <= now()) or exists (select 1 from adoptions where rounded_at = ${PUT_OFF} and state <> 'closed') as owed`);
-  return owed.rows[0]?.owed === true ? [{ position, kind: "emit", event: DUE, body: {} }] : [];
+/** Ship's own `ship.due` when the work pass has something to do now, in a repo Ship works and is not paused (an event left pending, a PR put off): the event path never waits on it. */
+async function wake(q: Query, position: string | undefined, cfg: Cfg): Promise<Effect[]> {
+  if (!position || cfg.paused) return [];
+  const { rows } = await q(`select distinct repo from pending where ready_at <= now() union select distinct repo from adoptions where rounded_at = ${PUT_OFF} and state <> 'closed'`);
+  return rows.some((r) => effective(cfg.raw, String(r.repo), cfg.fleet)?.enabled) ? [{ position, kind: "emit", event: DUE, body: {} }] : [];
 }
 export const DUE = "ship.due";
 
@@ -827,5 +826,5 @@ export async function handle(handler: string, input: unknown, ctx: HostApi, extr
   const last = events.at(-1)?.position;
   // A full page (pending events, or rounds events put off) asks for the next pass directly: the next page moves on.
   if (handler === "on_ship" && pass.more && !pass.failed && last) return [...out, { position: last, kind: "emit", event: DUE, body: {} }];
-  return asks ? [...out, ...(await wake(ctx.db.query, last))] : out;
+  return asks ? [...out, ...(await wake(ctx.db.query, last, cfg))] : out;
 }
