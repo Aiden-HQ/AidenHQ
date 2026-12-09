@@ -254,8 +254,25 @@ export function createNotices(d: Deps) {
     await d.store.tx(async (tx) => {
       const c = await tx.query("select digest_date, last_channel from core.notice_cursor where workspace_id = $1 for update", [d.ws]);
       if (!c.rowCount || c.rows[0]?.digest_date === local.date) return;
-      const held = await tx.query("select id, text from core.notices where workspace_id = $1 and state = 'digest' order by created_at for update", [d.ws]);
-      const lines = held.rows.map((r) => `- ${clip(String(r.text).replace(/\s+/g, " ").trim(), LINE_MAX)}`);
+      const all = await tx.query("select id, text, dedupe_key from core.notices where workspace_id = $1 and state = 'digest' order by created_at, id for update", [d.ws]);
+      // One line per notice key: a later line with the same key replaces the earlier (a brief's "updated" is the "ready" line's
+      // successor), and a key the owner was already told another way (delivered, or on its way, as an alert) is not told again.
+      const rows = all.rows.map((r) => z.object({ id: z.string(), text: z.string(), dedupe_key: z.string() }).parse(r));
+      // Told: a notice of the same key sent or queued at or after the held line, so a recovery after an alert is still news.
+      const told = new Set(
+        (
+          await tx.query(
+            `select distinct h.id from core.notices h join core.notices n on n.workspace_id = h.workspace_id and n.dedupe_key = h.dedupe_key and n.id <> h.id
+              where h.workspace_id = $1 and h.id = any($2::uuid[]) and n.state in ('queued', 'delivered', 'unknown') and n.created_at >= h.created_at and n.created_at > $3`,
+            [d.ws, rows.map((r) => r.id), new Date(now().getTime() - RECENT_DAYS * 86_400_000)],
+          )
+        ).rows.map((r) => String(r.id)),
+      );
+      const newest = new Map(rows.map((r) => [r.dedupe_key, r.id]));
+      const kept = rows.filter((r) => !told.has(r.id) && newest.get(r.dedupe_key) === r.id);
+      const dropped = rows.filter((r) => !kept.includes(r));
+      if (dropped.length) await tx.query("update core.notices set state = 'duplicate' where workspace_id = $1 and id = any($2::uuid[])", [d.ws, dropped.map((r) => r.id)]);
+      const lines = kept.map((r) => `- ${clip(r.text.replace(/\s+/g, " ").trim(), LINE_MAX)}`);
       const batches: string[][] = [];
       for (const l of lines) {
         const b = batches.at(-1);
@@ -271,7 +288,7 @@ export function createNotices(d: Deps) {
           [d.ws, `digest:${local.date}:${i}`, `${head}\n\n${b.join("\n")}`, order],
         );
       }
-      if (held.rowCount) await tx.query("update core.notices set state = 'digested' where workspace_id = $1 and id = any($2::uuid[])", [d.ws, held.rows.map((r) => r.id)]);
+      if (kept.length) await tx.query("update core.notices set state = 'digested' where workspace_id = $1 and id = any($2::uuid[])", [d.ws, kept.map((r) => r.id)]);
       await tx.query("update core.notice_cursor set digest_date = $2 where workspace_id = $1", [d.ws, local.date]);
     });
   }
