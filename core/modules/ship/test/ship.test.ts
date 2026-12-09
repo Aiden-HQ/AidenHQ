@@ -688,6 +688,9 @@ test("the push gate asks codehost:facts: an adopted branch answers as Ship's ado
   expect(await ask("agent/1/x")).toMatchObject({ ship: { task: "t1", filedOn: ["t1"] } });
   expect(await op(h, "codehost:facts", { repo: REPO, branch: "agent/1/x" })).toMatchObject({ ship: { hold: { kind: "no-task" } } });
   expect(await ask("agent/9/other")).toEqual({});
+  // A stall reports its real state beside its kind, so the push gate can admit the push that resumes it.
+  await h.db.owner.pool.query("update mod_ship.adoptions set state = 'held', held_kind = 'stall', held_why = 'GitHub refused the merge' where number = 7");
+  expect(await ask("agent/1/x")).toMatchObject({ ship: { hold: { kind: "held", heldKind: "stall", reason: "GitHub refused the merge" } } });
   await feed(h, event("pull_request.labeled", { number: 7, label: "ship:stop", actor: "maya" }));
   expect(await ask("agent/1/x")).toMatchObject({ ship: { hold: { kind: "stopped" } } });
 });

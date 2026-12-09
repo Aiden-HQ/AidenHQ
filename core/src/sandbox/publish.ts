@@ -1,10 +1,10 @@
-// Which pushes may land, from verified facts only: ported unchanged in behaviour from legacy
+// Which pushes may land, from verified facts only: ported from legacy
 // `modules/github/service/src/plan.ts` (`publishPart`, `publishParts`, `shipRefusal`, `holdAdmits`) for the `push`
 // action. Pure: no I/O. A refused part names legacy's rule and text; a Tier 1 part goes to the AI reviewer through
 // `code.push_reviewed`. PR opens, merges and the rest of the code host's kinds are 3b's.
 
 export type Part = { tier: 0 | 1 | 2; rule: string; reason: string; reject?: boolean };
-export type ShipHold = { kind: string; reason?: string };
+export type ShipHold = { kind: string; heldKind?: string; reason?: string };
 /** A push onto one adopted PR's branch, as the code host reads it now (legacy `Ship`, the push fields). */
 export type Ship = {
   number: number;
@@ -50,9 +50,12 @@ const GITHUB = /(^|\/)\.github\//;
 const SHIP_SCRATCH = /^ship-pr-\d+$/;
 const inAgentsOrg = (repo: unknown, s: PublishState) => s.agentsOrgs.some((o) => same(orgOf(repo), o));
 
-/** Whether a hold admits this write: a `stalled` one admits only the push that resumes the adoption. */
+/** A stall is the one hold a new head can clear; `kind` keeps the adoption's real state, `heldKind` its reason. */
+const resumable = (hold: ShipHold) => hold.kind === "stalled" || (hold.kind === "held" && hold.heldKind === "stall");
+
+/** Whether a hold admits this write: a stall admits only the push that resumes the adoption. */
 export function holdAdmits(hold: ShipHold, w: { push: boolean; task?: string }): boolean {
-  return hold.kind === "stalled" && w.push && Boolean(w.task);
+  return resumable(hold) && w.push && Boolean(w.task);
 }
 
 export function shipRefusal(x: Ship, ref: string): Part | undefined {
@@ -60,7 +63,7 @@ export function shipRefusal(x: Ship, ref: string): Part | undefined {
   if (x.current === null) return REJECT("ship-generation", `${ref} isn't adopted by ship (handed back, stopped or never handed over)`);
   if (x.current !== x.generation) return REJECT("ship-generation", `${ref}: generation ${x.generation} is stale, the adoption is at ${x.current}`);
   if (x.hold && !holdAdmits(x.hold, { push: x.branch !== undefined, ...(x.task ? { task: x.task } : {}) })) {
-    return REJECT("ship-generation", `${ref} is on hold by ship (${x.hold.kind}${x.hold.kind === "stalled" ? ": only the push that resumes it may land" : ""}): ${x.hold.reason ?? "no reason given"}`);
+    return REJECT("ship-generation", `${ref} is on hold by ship (${x.hold.kind}${resumable(x.hold) ? ": only the push that resumes it may land" : ""}): ${x.hold.reason ?? "no reason given"}`);
   }
   if (x.task && !(x.filedOn ?? []).includes(x.task)) return REJECT("ship-scope", `${ref}: the write isn't on the adoption's task`);
   if (x.branch !== undefined && (x.headRepo === null || (x.headRepo !== undefined && !same(x.headRepo, ref.split("#")[0]) && !x.canModify))) return REJECT("ship-fork", `${ref}: its head is in a fork whose author doesn't allow maintainers to push: hold it with a note`);
