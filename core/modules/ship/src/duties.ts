@@ -10,7 +10,7 @@
 //            grace, a repair still under way past its five minutes (it holds), a PR not rounded for a while (checks pending
 //            long enough are looked at for wedged jobs).
 import type { HostApi } from "@aidenhq/core-sdk";
-import { z } from "@aidenhq/core-sdk";
+import { retryAtOf, z } from "@aidenhq/core-sdk";
 import { CLOSE, DELETE_BRANCH, NOTE, readFacts, sweepPage } from "./codehost.ts";
 import { health, passKey } from "./health.ts";
 import { effective } from "./settings.ts";
@@ -33,6 +33,8 @@ async function each<T>(what: string, items: T[], fn: (item: T) => Promise<Effect
       out.push(...(await fn(item)));
       health.passed(`${what} ${passKey(item)}`);
     } catch (err) {
+      // A budget GitHub said is used up refuses every read until its reset: the rest of the tick would only meet it again.
+      if (retryAtOf(err) !== undefined) break;
       health.failed(`${what} ${passKey(item)}`, err);
       console.error(`ship: the tick skipped ${what} ${JSON.stringify(item)}: ${err instanceof Error ? err.message.slice(0, 300) : String(err)}`);
     }
