@@ -133,6 +133,8 @@ export function decide(s: Settings, b: Book, f: Facts, paused: boolean): Decisio
   // A branch update asked at this head that still leaves it behind after a while did not land: a person looks.
   const behind = (): Decision =>
     b.asked.update === undefined ? update("it is behind its base") : b.asked.update >= LAND_MS ? { kind: "hold", hold: "stall", why: "GitHub's branch update did not bring the base in" } : { kind: "idle", why: "the branch is being updated" };
+  // A fix task still at work holds every branch update until it ends: its push may still change this head (a retarget's included).
+  if (b.busy) return { kind: "idle", why: "a fix task is still at work" };
   // Nothing moves on the head it was retargeted at: the update's new head (or GitHub's word that there is nothing to bring in,
   // subscriber.ts `onOutcome`) ends the wait.
   if (b.retargeted) return b.asked.update === undefined ? update("it must take the default branch in") : behind();
@@ -180,8 +182,6 @@ export function decide(s: Settings, b: Book, f: Facts, paused: boolean): Decisio
     return b.headAgeMs >= WEDGE_MS && (asked === undefined || (!b.landed.unwedge && asked >= WEDGE_MS)) ? { kind: "ask", ask: "unwedge" } : { kind: "idle", why: "checks are still running" };
   }
   if (f.checks.state !== "green") return { kind: "idle", why: "a check is red and this repo's fixes don't cover it" };
-  // A fix task still at work holds the merge and every branch update until it ends: its push may still change this head.
-  if (b.busy) return { kind: "idle", why: "a fix task is still at work" };
   // Behind a branch that requires up-to-date PRs, or a repo that keeps every PR current: GitHub's update branch, once per head.
   if (f.behind) return behind();
   // After a person approved, no optional update: each push cancels an approval a repo's rules may count.

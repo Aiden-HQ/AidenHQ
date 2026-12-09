@@ -302,7 +302,9 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
   }
   const at = { head: f.head, generation: r.generation };
   // A task the kernel refused to create (no enabled Engineer) would keep the PR waiting forever: drop it so the fix is asked again.
-  await q("delete from fixes where repo = $1 and number = $2 and filed and task is null and not ended and at < now() - interval '10 minutes'", [repo, n]);
+  const dropped = await q("delete from fixes where repo = $1 and number = $2 and filed and task is null and not ended and at < now() - interval '10 minutes' returning marker", [repo, n]);
+  // Filing the fix spent a wake and a round; a row no task ever linked must give them back, so its retry is not judged on the cap.
+  if (dropped.rowCount) await q("update adoptions set wakes = greatest(wakes - $1, 0), rounds = greatest(rounds - $1, 0) where repo = $2 and number = $3", [dropped.rowCount, repo, n]);
   // One fix at a time on a PR's branch, whatever it covers and at whatever head or hand-off it was asked (any push moves the head).
   // A row with no task yet is the brief window of its create; only a row Ship filed counts, never an import with a closed task.
   const busy = (await q("select 1 from fixes where repo = $1 and number = $2 and filed and not ended and (task is not null or at > now() - interval '10 minutes')", [repo, n])).rowCount > 0;
@@ -464,7 +466,7 @@ async function hold(q: Query, e: Ev, n: number, r: Row, d: Extract<Decision, { k
   return [...out, ...(await note(q, e, n, r, said))];
 }
 
-const CoreEv = z.object({ position: z.string(), kind: z.string(), taskId: z.string().optional(), body: z.object({ markers: z.array(z.string()).default([]) }).loose() });
+const CoreEv = z.object({ position: z.string(), kind: z.string(), taskId: z.string().optional(), body: z.object({ markers: z.array(z.string()).default([]) }).loose().nullish().transform((v) => v ?? { markers: [] }) });
 
 /** The core's task events: a task carrying one of Ship's markers is that fix's task; one that ended rounds its PR again. */
 async function onTask(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg): Promise<Effect[]> {
@@ -487,6 +489,8 @@ async function onTask(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg): Promise<E
   // A reopened task is at work again: its fix no longer ended, so the PR waits for it rather than merging or filing a second one.
   if (e.data.kind === "task.reopened") {
     const { rows } = await q("update fixes set ended = false where task = $1 and ended returning repo, number", [id]);
+    // A cap or stall hold was about this fix: it resumes with the task, so the engineer's push is not refused and the PR waits.
+    await q("update adoptions a set state = 'active', held_kind = null, held_why = null from fixes f where f.task = $1 and f.repo = a.repo and f.number = a.number and a.state = 'held' and a.held_kind in ('cap', 'stall') and a.held_for is distinct from 'reapprove'", [id]);
     return rounds(q, ctx, e.data.position, rows, cfg);
   }
   if (e.data.kind !== "task.done" && e.data.kind !== "task.cancelled") return [];
