@@ -289,11 +289,13 @@ test("legacy's findings are carried so the first scan is no news: ids, verdicts 
   expect(await seedStep(ctx, read)).toBe(true);
   expect((await seedState(s.query)).done).toBe(true);
   const got = (await s.query("select finding_id, seq, verdict, at_severity, changed_at from findings order by finding_id")).rows;
-  // The row carrying legacy's verdict is news to the mirror; the one without keeps sequence 0.
-  expect(got).toEqual([
-    { finding_id: "h1", seq: "0", verdict: null, at_severity: null, changed_at: old },
-    { finding_id: "image:a-f1", seq: "1", verdict: "not-affected", at_severity: "high", changed_at: old },
+  // Every seeded row moves so the mirror fills finding_seq; the verdict and legacy's change time stand.
+  expect(got.map(({ seq: _seq, ...rest }) => rest)).toEqual([
+    { finding_id: "h1", verdict: null, at_severity: null, changed_at: old },
+    { finding_id: "image:a-f1", verdict: "not-affected", at_severity: "high", changed_at: old },
   ]);
+  expect(got.every((r) => Number(r.seq) > 0)).toBe(true);
+  expect((await s.query("select high::text as high from republish")).rows).toEqual([{ high: String(Math.max(...got.map((r) => Number(r.seq)))) }]);
   // Again changes nothing; a second import of the same rows adds none.
   expect(await seedStep(ctx, read)).toBe(true);
   expect(await seedRows(s.query, legacy)).toBe(0);
@@ -338,31 +340,33 @@ test("a legacy verdict that still stood is carried onto its finding, and a lapse
   s.release();
 });
 
-test("a legacy verdict the seed applies moves its row for the mirror; a row it does not apply keeps its place", async () => {
+test("a legacy verdict the seed applies is carried onto its row, and every seeded row is republished as history", async () => {
   h = await fresh();
   const s = await store(h);
   const old = "2026-12-01T03:00:00.000Z";
   const row = (id: string) => ({ finding_id: id, target: "image:a", package: id, version: "1", vuln_id: `CVE-${id}`, severity: "high", fixed_version: null, fix_state: null, present: true, ingested_at: old });
   await seedRows(s.query, [row("kept"), row("none")]);
-  // The mirror's cursor stands at the highest sequence it has fetched; the seed's rows arrived at 0.
+  // The mirror's cursor stands at the highest sequence it has fetched.
   await s.query("select setval('seq', 500)");
   await s.query("insert into legacy_verdicts (finding_id, verdict, reason, by_agent, decided_at, at_severity, at_present) values ('kept', 'not-affected', 'unreachable', 'security-watch', now(), 'high', true)");
   await seedRows(s.query, [row("kept"), row("none")]);
-  // Only the row that took the verdict moves; its change time stays legacy's, so the mirror carries it as history.
-  expect((await s.query("select finding_id, verdict, seq::text as seq, changed_at from findings order by finding_id")).rows).toEqual([
-    { finding_id: "kept", verdict: "not-affected", seq: "501", changed_at: old },
-    { finding_id: "none", verdict: null, seq: "0", changed_at: old },
+  // The verdict lands on the row it judged, and both rows keep a sequence that republishes them as history.
+  const got = (await s.query("select finding_id, verdict, seq::text as seq, changed_at from findings order by finding_id")).rows;
+  expect(got.map(({ seq: _seq, ...rest }) => rest)).toEqual([
+    { finding_id: "kept", verdict: "not-affected", changed_at: old },
+    { finding_id: "none", verdict: null, changed_at: old },
   ]);
-  // A store seeded before that fix holds its verdicts at 0: the migration moves those, and only those, once.
+  expect(got.every((r) => Number(r.seq) > 0 && Number(r.seq) <= 500)).toBe(true);
+  expect((await s.query("select high::text as high from republish")).rows).toEqual([{ high: String(Math.max(...got.map((r) => Number(r.seq)))) }]);
+  // A store seeded before the verdict-sequence fix holds its verdicts at 0: that migration moves those, and only those, once.
   const migrate = () => s.query(readFileSync(new URL("../migrations/0007_seeded_verdict_seq.sql", import.meta.url), "utf8"));
   await s.query("update findings set seq = 0");
   await migrate();
-  expect((await s.query("select finding_id, seq::text as seq from findings order by finding_id")).rows).toEqual([
-    { finding_id: "kept", seq: "502" },
-    { finding_id: "none", seq: "0" },
-  ]);
+  const afterMigrate = (await s.query("select finding_id, seq::text as seq from findings order by finding_id")).rows;
+  expect(afterMigrate[1]).toEqual({ finding_id: "none", seq: "0" });
+  expect(Number(afterMigrate[0]?.seq)).toBeGreaterThan(500);
   await migrate();
-  expect((await s.query("select seq::text as seq from findings where finding_id = 'kept'")).rows).toEqual([{ seq: "502" }]);
+  expect((await s.query("select seq::text as seq from findings where finding_id = 'kept'")).rows).toEqual([{ seq: afterMigrate[0]?.seq }]);
   s.release();
 });
 

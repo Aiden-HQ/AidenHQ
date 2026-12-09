@@ -6,6 +6,8 @@ import { SEED_READ, SEED_ZEROWIRE_READ, seedStep } from "./seed.ts";
 
 type Row = Record<string, unknown>;
 const PAGE = 500;
+// A republished row carries a time before any source went live, so the kernel writes it as history and announces nothing.
+const REPUBLISH_AT = "1970-01-01T00:00:00.000Z";
 
 const FINDING_COLS = {
   target: "text", package: "text", version: "text", vuln_id: "text", finding_id: "text", finding_seq: "bigint", target_kind: "text", tool: "text", pkg_type: "text", purl: "text", locations: "text[]", severity: "text", cvss: "real",
@@ -76,6 +78,12 @@ async function latest(q: HostApi["db"]["query"]): Promise<number> {
   return Number(rows[0]?.top ?? 0);
 }
 
+/** The high-water mark of a one-time republish: rows at or below it go out as history so the mirror fills a new column. */
+async function republishHigh(q: HostApi["db"]["query"]): Promise<number | null> {
+  const { rows } = await q("select high from republish where id = 1");
+  return rows.length ? Number(rows[0]?.high) : null;
+}
+
 /** Rows past `after`, oldest first, from both tables (one sequence orders them). */
 async function since(q: HostApi["db"]["query"], after: number) {
   // One statement, so one snapshot: a pass that commits between two reads can never split a page.
@@ -111,8 +119,11 @@ export async function sourceOp(rest: string, input: unknown, ctx: HostApi): Prom
     const after = Number(repair ? (typeof repair.page === "string" ? repair.page : "0") : token);
     if (!Number.isFinite(after) || !Number.isFinite(Number(token)) || Number(token) > (await latest(ctx.db.query))) return { cursorInvalid: true };
     const { all, more } = await since(ctx.db.query, after);
-    const items = all.map((r) => (r._t === "zerowire" ? { at: iso(r.published ?? new Date()), table: "zerowire_entry", row: zerowireRow(r) } : { at: iso(r.changed_at), table: "finding", row: findingRow(r) }));
+    const rep = await republishHigh(ctx.db.query);
+    const items = all.map((r) => (r._t === "zerowire" ? { at: iso(r.published ?? new Date()), table: "zerowire_entry", row: zerowireRow(r) } : { at: rep !== null && Number(r.seq) <= rep ? REPUBLISH_AT : iso(r.changed_at), table: "finding", row: findingRow(r) }));
     const lastSeq = all.length ? String(Number(all[all.length - 1]?.seq)) : String(after);
+    // The page's mark is behind us once its last row reaches it: later rows are live changes and go out as news.
+    if (rep !== null && Number(lastSeq) >= rep) await ctx.db.query("delete from republish where id = 1");
     if (repair) {
       const since = typeof repair.since === "string" ? repair.since : "";
       return { page: { items, done: !more, next: more ? { kind: "token", token, repair: { since, page: lastSeq } } : { kind: "token", token } } };
