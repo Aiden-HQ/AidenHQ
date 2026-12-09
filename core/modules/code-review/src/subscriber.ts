@@ -365,21 +365,20 @@ const ANSWER_START = /^ {0,3}(?=(?:fixed|disputed|by design|won['’]?t fix)\s*(
  * examples are no answers. Undefined when no answer in it closes anything.
  */
 async function onAnswer(ctx: HostApi, tx: Tx, entry: Entry, r: { repo: string; number: number; author: string; body: string }, position: string): Promise<CallEffect[] | undefined> {
-  // Like the `aiden review` command, an answer starts outside an indented code block.
-  if (!/^ {0,3}\S/.test(r.body)) return undefined;
   const all = (await tx.query("select f.id, f.title, f.outcome is null as open from findings f where f.repo = $1 and f.number = $2 and exists (select 1 from run_findings rf join runs x on x.id = rf.run where x.repo = f.repo and x.number = f.number and rf.id = f.id and x.posted = 'posted')", [r.repo, r.number])).rows.map((f) => ({ id: text(f.id), title: text(f.title).toLowerCase().trim(), open: f.open === true }));
   const answers: { id: string; said: { word: string; reason: string } }[] = [];
   // An example in a code fence is no answer.
-  for (const part of r.body.replace(/^ {0,3}(`{3,}|~{3,})[\s\S]*?(?:^ {0,3}\1[`~]*[ \t]*$|(?![\s\S]))/gm, "").split(ANSWER_START).map((x) => x.trim()).filter(Boolean)) {
+  for (const part of r.body.replace(/^ {0,3}(`{3,}|~{3,})[\s\S]*?(?:^ {0,3}\1[`~]*[ \t]*$|(?![\s\S]))/gm, "").split(ANSWER_START).map((x) => x.replace(/^\s*\n/, "")).filter((x) => /^ {0,3}\S/.test(x))) {
+    // Like the `aiden review` command, an answer starts outside an indented code block.
     const said = answerOf(part);
-    const named = said ? NAMED.exec(said.reason) : null;
-    if (!said || !named?.[2]) continue;
-    const byId = all.find((f) => f.open && f.id === named[2]);
-    if (byId) { answers.push({ id: byId.id, said: { word: said.word, reason: named[3] ?? "" } }); continue; }
+    if (!said) continue;
+    const named = NAMED.exec(said.reason);
+    const byId = named?.[2] ? all.find((f) => f.open && f.id === named[2]) : undefined;
+    if (byId) { answers.push({ id: byId.id, said: { word: said.word, reason: named?.[3] ?? "" } }); continue; }
     // The longest finding title the answer starts with (after a sha, or alone), then its reason: it names that finding if still open.
-    for (const rest of [named[3] ?? "", said.reason]) {
+    for (const rest of [said.reason, named?.[3] ?? ""]) {
       const lower = rest.toLowerCase().trim();
-      const t = all.filter((f) => f.title.length >= 12 && lower.startsWith(f.title) && !/\w/.test(lower[f.title.length] ?? " ")).sort((x, y) => y.title.length - x.title.length)[0];
+      const t = all.filter((f) => f.title.length > 0 && lower.startsWith(f.title) && !/\w/.test(lower[f.title.length] ?? " ")).sort((x, y) => y.title.length - x.title.length)[0];
       if (!t) continue;
       if (t.open) answers.push({ id: t.id, said: { word: said.word, reason: rest.trim().slice(t.title.length).replace(/^[\s:,.;\-–—]+/, "") } });
       break;
