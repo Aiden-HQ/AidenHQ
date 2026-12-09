@@ -353,7 +353,8 @@ install -m 0755 "$src/cutover-run.sh" /usr/local/sbin/aidenhq-cutover
 sed -e "s|@REQUEST_FILE@|$cutover_request|g" "$src/../units/aidenhq-cutover.service" >/etc/systemd/system/aidenhq-cutover.service
 sed -e "s|@REQUEST_FILE@|$cutover_request|g" "$src/../units/aidenhq-cutover.path" >/etc/systemd/system/aidenhq-cutover.path
 systemctl daemon-reload
-systemctl enable aidenhq-cutover.path
+# The service as well: at boot it resumes a cutover a reboot interrupted (the runner decides; nothing recorded is nothing to do).
+systemctl enable aidenhq-cutover.path aidenhq-cutover.service
 systemctl restart aidenhq-cutover.path
 
 # systemd-journal: the owner reads the runner's and the kernel's logs (user units) without sudo wherever journald keeps

@@ -3,11 +3,14 @@
 # Root's runner for the bridge's cutover request (aidenhq-cutover.service, started by aidenhq-cutover.path when the kernel's
 # updater writes the request). The request is the instance user's file: only a core release name is read from it, as that
 # user and bounded, never echoed. Everything else is root's: the user and the checkout from /etc/default/aidenhq-host-setup.
-# It fetches that release's manifest and the updater binary for this CPU, checks the binary's sha256 against the manifest and
-# its selftest BEFORE running it (as the new core's installer does), installs it and runs `aidenhq-updater cutover`, which
-# verifies the release end to end before it changes anything. What the run ended in goes to /var/lib/aidenhq-cutover/result.json
+# It reads that release's manifest from its tag's commit, which must be on the distro's main (the file the release workflow
+# cut, never a re-uploadable asset), fetches the updater binary for this CPU, checks its sha256 against that manifest and its
+# selftest BEFORE running it, installs it and runs `aidenhq-updater cutover`, which verifies the release end to end before it
+# changes anything. What the run ended in goes to /var/lib/aidenhq-cutover/result.json
 # (world-readable, no secrets) for the legacy kernel to tell the owner once: a cutover that stops leaves legacy running.
-# Once the move is good this trigger removes itself.
+# Once the move is good this trigger removes itself. It also runs at boot (the service is enabled): a cutover the updater
+# recorded and did not settle is resumed (a reboot mid-move, when no legacy kernel is left to ask again), and a request no
+# run has answered yet is run; anything else is nothing to do.
 set -euo pipefail
 die() { echo "aidenhq-cutover: $*" >&2; exit 2; }
 user="${AIDENHQ_USER:?AIDENHQ_USER not set (the instance user)}"
@@ -17,8 +20,18 @@ REPO=Aiden-HQ/aidenhq-distro
 BIN_DIR=/usr/local/lib/aidenhq
 BIN="$BIN_DIR/aidenhq-updater"
 RESULT_DIR=/var/lib/aidenhq-cutover
-release="$(runuser -u "$user" -- head -c 80 "$request" 2>/dev/null | awk '{ print $1; exit }' || true)"
-[[ "$release" =~ ^core-[0-9]{4}\.[0-9]{1,2}\.[0-9]{1,2}(\.[0-9]+)?$ ]] || die "the request names no core release"
+CORE_NAME='^core-[0-9]{4}\.[0-9]{1,2}\.[0-9]{1,2}(\.[0-9]+)?$'
+# A cutover the updater recorded and has not settled: resumed on the release it recorded (root's own file).
+inflight="$(node -e 'try { const s = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); if (s.settled === false && typeof s?.to?.release === "string") console.log(s.to.release); } catch {}' /var/lib/aidenhq/updater/cutover.json)"
+if [[ "$inflight" =~ $CORE_NAME ]]; then
+  release="$inflight"
+else
+  read -r release asked < <(runuser -u "$user" -- head -c 120 "$request" 2>/dev/null || true) || true
+  [[ "${release:-}" =~ $CORE_NAME ]] || { echo "aidenhq-cutover: no request to run"; exit 0; }
+  # Answered already: the last result is from after this request.
+  answered="$(ASKED="${asked:-}" node -e 'try { const r = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); const a = Date.parse(process.env.ASKED); if (!Number.isNaN(a) && Date.parse(r.at) >= a) console.log("yes"); } catch {}' "$RESULT_DIR/result.json")"
+  [ "$answered" != yes ] || { echo "aidenhq-cutover: the request for $release was answered already"; exit 0; }
+fi
 
 # The outcome for the legacy kernel: written whole (rename), readable by the instance user.
 tell() {
@@ -30,30 +43,43 @@ tell() {
 }
 fail() { tell failed "$1"; die "$1"; }
 
-case "$(uname -m)" in x86_64 | amd64) arch=amd64 ;; aarch64 | arm64) arch=arm64 ;; *) fail "this CPU ($(uname -m)) has no updater binary" ;; esac
-work="$(mktemp -d)"
-trap 'rm -rf "$work"' EXIT
-fetch() { curl -fsSL --proto '=https' --retry 3 --max-time 600 -o "$2" "$1"; }
-fetch "https://github.com/$REPO/releases/download/$release/$release.json" "$work/manifest.json" || fail "the release file of $release could not be fetched"
-want="$(ARCH="$arch" node -e 'const m = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); const d = String(m?.updater?.[`linux-${process.env.ARCH}`] ?? ""); if (/^sha256:[0-9a-f]{64}$/.test(d)) console.log(d.slice(7));' "$work/manifest.json")" \
-  || fail "the release file of $release does not parse"
-[ -n "$want" ] || fail "$release names no updater binary for linux-$arch"
-asset="aidenhq-updater-linux-$arch"
-fetch "https://github.com/$REPO/releases/download/$release/$asset" "$work/$asset" || fail "the updater binary of $release could not be fetched"
-got="$(sha256sum "$work/$asset" | cut -d' ' -f1)"
-[ "$got" = "$want" ] || fail "the updater binary's sha256 is $got, not the $want its release names"
-chmod 0755 "$work/$asset"
-"$work/$asset" selftest --dir "$work/state" >/dev/null 2>&1 || fail "the updater binary of $release failed its selftest"
-install -d -m 0755 "$BIN_DIR"
-install -m 0755 "$work/$asset" "$BIN.new"
-mv -f "$BIN.new" "$BIN"
+if [[ -n "$inflight" && -x "$BIN" ]]; then
+  echo "aidenhq-cutover: resuming the cutover to $release (the updater recorded it)"
+else
+  case "$(uname -m)" in x86_64 | amd64) arch=amd64 ;; aarch64 | arm64) arch=arm64 ;; *) fail "this CPU ($(uname -m)) has no updater binary" ;; esac
+  work="$(mktemp -d)"
+  trap 'rm -rf "$work"' EXIT
+  fetch() { curl -fsSL --proto '=https' --retry 3 --max-time 600 -o "$2" "$1"; }
+  # The tag's commit (peeled), on the distro's main, and the manifest as cut at that commit.
+  tag="$(git -c protocol.allow=never -c protocol.https.allow=always ls-remote "https://github.com/$REPO.git" "refs/tags/$release" "refs/tags/$release^{}" | sort -k2 | tail -n 1 | cut -f1)" \
+    || fail "the tag of $release could not be read"
+  [[ "$tag" =~ ^[0-9a-f]{40}$ ]] || fail "$release has no tag on $REPO"
+  fetch "https://api.github.com/repos/$REPO/compare/$tag...main" "$work/compare.json" || fail "whether $release's commit is on $REPO's main could not be read"
+  on_main="$(node -e 'const c = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); console.log(["ahead", "identical"].includes(c.status) ? "yes" : "no");' "$work/compare.json")"
+  [ "$on_main" = yes ] || fail "$release's commit ${tag:0:12} is not on $REPO's main"
+  fetch "https://raw.githubusercontent.com/$REPO/$tag/core/releases/$release.json" "$work/manifest.json" || fail "the release file of $release could not be fetched at its tag"
+  want="$(ARCH="$arch" RELEASE="$release" node -e 'const m = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); const d = String(m?.updater?.[`linux-${process.env.ARCH}`] ?? ""); if (m?.release === process.env.RELEASE && /^sha256:[0-9a-f]{64}$/.test(d)) console.log(d.slice(7));' "$work/manifest.json")" \
+    || fail "the release file of $release does not parse"
+  [ -n "$want" ] || fail "$release's file names no updater binary for linux-$arch"
+  asset="aidenhq-updater-linux-$arch"
+  fetch "https://github.com/$REPO/releases/download/$release/$asset" "$work/$asset" || fail "the updater binary of $release could not be fetched"
+  got="$(sha256sum "$work/$asset" | cut -d' ' -f1)"
+  [ "$got" = "$want" ] || fail "the updater binary's sha256 is $got, not the $want its release file names"
+  chmod 0755 "$work/$asset"
+  "$work/$asset" selftest --dir "$work/state" >/dev/null 2>&1 || fail "the updater binary of $release failed its selftest"
+  install -d -m 0755 "$BIN_DIR"
+  install -m 0755 "$work/$asset" "$BIN.new"
+  mv -f "$BIN.new" "$BIN"
+fi
+out="$(mktemp)"
+trap 'rm -rf "${work:-}" "$out"' EXIT
 
 # The verb's last line is `cutover: <phase>[ (<why>)]`; anything else it printed last is a refusal before any phase.
 set +e
-"$BIN" cutover --legacy-root "$checkout" --release "$release" 2>&1 | tee "$work/out"
+"$BIN" cutover --legacy-root "$checkout" --release "$release" 2>&1 | tee "$out"
 code="${PIPESTATUS[0]}"
 set -e
-last="$(grep '^cutover: ' "$work/out" | tail -n 1 | cut -c10- || true)"
+last="$(grep '^cutover: ' "$out" | tail -n 1 | cut -c10- || true)"
 phase="${last%% *}"
 case "$phase" in
   good | rolled_back | failed | failed_forward | failed_hard) why="$(printf '%s' "${last#"$phase"}" | sed -e 's/^ (//' -e 's/)$//')" ;;
@@ -62,7 +88,7 @@ esac
 tell "$phase" "$why"
 if [ "$phase" = good ]; then
   # The new core runs: this trigger's work is done.
-  systemctl disable aidenhq-cutover.path >/dev/null 2>&1 || true
+  systemctl disable aidenhq-cutover.path aidenhq-cutover.service >/dev/null 2>&1 || true
   rm -f /etc/systemd/system/aidenhq-cutover.path /etc/systemd/system/aidenhq-cutover.service /usr/local/sbin/aidenhq-cutover
   systemctl daemon-reload || true
 fi

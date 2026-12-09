@@ -14,3 +14,6 @@ Environment=PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 TimeoutStartSec=6h
 # The verb's own children (docker, runuser) end with it; it stops and restarts legacy itself.
 KillMode=mixed
+
+[Install]
+WantedBy=multi-user.target

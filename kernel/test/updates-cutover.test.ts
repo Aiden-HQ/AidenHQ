@@ -84,7 +84,7 @@ test("without root's trigger the owner is told the one command, and nothing is r
   const { d, requested } = bridge({ hook: false });
   const s = await check({ ...d, now: () => NIGHT });
   assert.equal(requested(), null);
-  assert.match(s.events!.find((e) => e.id === `cutover-hook:${CORE}`)!.text, /Run once on the server: sudo AIDENHQ_USER=\S+ bash .+\/ops\/vm\/setup\.sh/);
+  assert.match(s.events!.find((e) => e.id === `cutover-hook:${CORE}`)!.text, /Run once on the server: sudo AIDENHQ_USER=\S+ bash .+\/ops\/vm\/setup\.sh, then press Update now/);
 });
 
 test("a core release that imports another product, or one not graduated, is not this host's: legacy updates go on", async () => {
@@ -108,4 +108,24 @@ test("the rehearsal: the host's own check names a pre-release, which goes now an
   const s = await check({ ...d, now: () => new Date(DAY.getTime() + 3_600_000) });
   assert.equal(s.available?.name, CORE, "the mark keeps the pre-release in view without the environment");
   assert.equal(s.events!.filter((e) => e.id.startsWith("cutover-stopped:")).length, 1);
+});
+
+test("the rehearsal's named release comes before a newer graduated one that imports the same product", async () => {
+  const { d, requested } = bridge({ rels: { [CORE]: true, "core-2026.12.11": false } });
+  process.env.AIDENHQ_CUTOVER_CANDIDATE = CORE;
+  try {
+    const s = await check({ ...d, now: () => DAY });
+    assert.equal(s.available?.name, CORE);
+    assert.equal(requested(), CORE);
+  } finally { delete process.env.AIDENHQ_CUTOVER_CANDIDATE; }
+});
+
+test("a legacy apply prepared or in flight lands before the cutover is asked for", async () => {
+  const { d, requested } = bridge();
+  const state = join(d.dir, "state.json");
+  mkdirSync(d.dir, { recursive: true });
+  writeFileSync(state, JSON.stringify({ ready: { release: "2026.11.3", kernel: "k", from: "2026.11.2", branch: "b", sha: "s", by: "auto-update", notes: [], compare: "" } }));
+  const s = await check({ ...d, now: () => NIGHT });
+  assert.equal(requested(), null);
+  assert.equal(s.cutover?.requested, undefined);
 });

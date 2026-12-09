@@ -147,7 +147,7 @@ export type State = {
 
 /** The core release a legacy host cuts over to: the newest whose manifest (on the distro's main) names `product` as the legacy
  * product it imports, published and graduated, or the rehearsal's named pre-release. Null: none (yet). */
-export type CutoverTarget = { release: string; kernel: string; notes: string[] };
+type CutoverTarget = { release: string; kernel: string; notes: string[] };
 async function cutoverTarget(d: Pick<Deps, "base" | "fetch" | "download">, product: string, candidate: string): Promise<CutoverTarget | null> {
   const head = /^([0-9a-f]{40})\trefs\/heads\/main$/m.exec(git(tmpdir(), ["ls-remote", "--", url(d, DISTRO), "refs/heads/main"]));
   if (!head) throw new Error(`${DISTRO} has no main`);
@@ -161,7 +161,8 @@ async function cutoverTarget(d: Pick<Deps, "base" | "fetch" | "download">, produ
     try { m = JSON.parse(git(tmpdir(), ["--git-dir", repo, "show", `${head[1]}:core/releases/${name}.json`])); } catch { continue; }
     if (isMap(m) && m.release === name && m.legacy === product && typeof m.kernel === "string" && SHA.test(m.kernel)) mine.push({ name, m });
   }
-  for (const { name, m } of mine.sort((a, b) => compareCore(b.name, a.name))) {
+  // The rehearsal's named release first: a newer graduated one never stands in for it.
+  for (const { name, m } of mine.sort((a, b) => (b.name === candidate ? 1 : 0) - (a.name === candidate ? 1 : 0) || compareCore(b.name, a.name))) {
     const rel = await d.download(`https://api.github.com/repos/${DISTRO}/releases/tags/${name}`).catch((e: Error) => { if (/answered 404/.test(e.message)) return null; throw e; });
     if (!isMap(rel) || rel.tag_name !== name || rel.draft !== false) continue;
     if (rel.prerelease !== false && name !== candidate) continue;
@@ -179,6 +180,8 @@ function readCutoverResult(file: string): CutoverResult | null {
   } catch { /* none yet */ }
   return null;
 }
+const message = (e: unknown) => (e instanceof Error ? e.message : String(e));
+const exitCode = (e: unknown): unknown => (e && typeof e === "object" && "code" in e ? e.code : undefined);
 const cutoverHookInstalled = () => spawnSync("systemctl", ["is-enabled", "--quiet", "aidenhq-cutover.path"]).status === 0;
 
 
@@ -478,11 +481,11 @@ async function checkLocked(d: Deps, asked: Asked, hostCandidate: string): Promis
     const product = appliedProduct(dirname(d.dir));
     try { if (product) target = await cutoverTarget(d, product, cutCandidate || marked); } catch (e) {
       s.checkFailed = true;
-      s.error = plain((e as Error).message);
+      s.error = plain(message(e));
       writeState(d, s);
       return s;
     }
-    if (target) return cutoverPass(d, s, target, asked, now, !!cutCandidate && cutCandidate === target.release, text, cur);
+    if (target) return cutoverPass(d, s, target, asked, now, !!cutCandidate && cutCandidate === target.release, pinProduct, cur);
     delete s.cutover;
   }
   let next = "";
@@ -579,17 +582,20 @@ async function checkLocked(d: Deps, asked: Asked, hostCandidate: string): Promis
 /** The check's pass while a core release imports this host: it is the release on offer, and it goes now on Update now, the
  * rehearsal's candidate, or at night with auto-updates on unless it already stopped here. Going is writing the cutover request
  * that root's aidenhq-cutover.path runs; what root's run ended in is told once, and a stop holds the night off it. */
-function cutoverPass(d: Deps, s: State, t: CutoverTarget, asked: Asked, now: Date, candidate: boolean, text: string, cur: { name: string }): State {
+function cutoverPass(d: Deps, s: State, t: CutoverTarget, asked: Asked, now: Date, candidate: boolean, product: string, cur: { name: string }): State {
   const req = d.cutoverRequest ?? join(homedir(), ".config/aidenhq-cutover.request");
   const res = readCutoverResult(d.cutoverResult ?? "/var/lib/aidenhq-cutover/result.json");
   const hook = (d.cutoverHook ?? cutoverHookInstalled)();
-  const product = String((YAML.parse(text) as Dict | null)?.product ?? "");
   const c = s.cutover?.release === t.release ? s.cutover : { release: t.release };
   if (candidate) c.candidate = true;
   // Root's run since this request: a stop is told once (legacy runs again) and the night won't ask again; Update now does.
   if (res && res.release === t.release && c.requested && Date.parse(res.at) >= Date.parse(c.requested)) {
     if (res.phase !== "good") {
-      event(s, `cutover-stopped:${res.at}`, `The move to the new core (${t.release}) stopped, and this server runs as before (${res.phase}${res.why ? `: ${res.why}` : ""}). The night won't try it again; Update now in Settings > Instance does.`);
+      // Only a stop before the commit point (rolled back, or refused before anything changed) leaves legacy as it was.
+      const back = res.phase === "rolled_back" || res.phase === "failed";
+      event(s, `cutover-stopped:${res.at}`, back
+        ? `The move to the new core (${t.release}) stopped, and this server runs as before (${res.phase}${res.why ? `: ${res.why}` : ""}). The night won't try it again; Update now in Settings > Instance does.`
+        : `The move to the new core (${t.release}) ended in ${res.phase}${res.why ? ` (${res.why})` : ""}: run \`sudo /usr/local/lib/aidenhq/aidenhq-updater cutover --legacy-root ${plain(d.product, 200)} --release ${t.release}\` on the server to resume it, or add --rollback.`);
       s.failed = [...new Set([...(s.failed ?? []), t.release])];
       s.last = { release: t.release, outcome: "failed", why: res.why || res.phase, at: res.at, by: "cutover" };
     }
@@ -603,9 +609,12 @@ function cutoverPass(d: Deps, s: State, t: CutoverTarget, asked: Asked, now: Dat
   const running = !!c.requested && now.getTime() - Date.parse(c.requested) < CUTOVER_RUNS_MS;
   const askedFor = !!asked && asked.release === t.release;
   if (asked && !askedFor) event(s, `now:${now.toISOString()}`, `Update now didn't start: ${t.release}, the move to the new core, is the release available here. Nothing changed.`);
-  const go = !running && (askedFor || candidate || (!!s.auto && atNight(now, s.timezone) && !(s.failed ?? []).includes(t.release)));
+  // A legacy apply prepared or in flight lands first: the target is found again against the product it leaves.
+  const busy = !!(s.ready ?? s.flight);
+  const go = !running && !busy && (askedFor || candidate || (!!s.auto && atNight(now, s.timezone) && !(s.failed ?? []).includes(t.release)));
+  if ((askedFor || candidate) && busy) event(s, `now:${now.toISOString()}`, `The move to the new core (${t.release}) waits for ${labelOf((s.ready ?? s.flight)!.release)}, which is being installed; press Update now again once it is done.`);
   if (go && !hook) {
-    event(s, `cutover-hook:${t.release}`, `AidenHQ ${t.release} moves this server onto the new core, which needs a root step this server was never set up for. Run once on the server: sudo AIDENHQ_USER=${plain(userInfo().username, 40)} bash ${plain(d.product, 200)}/ops/vm/setup.sh. The move then starts by itself.`);
+    event(s, `cutover-hook:${t.release}`, `AidenHQ ${t.release} moves this server onto the new core, which needs a root step this server was never set up for. Run once on the server: sudo AIDENHQ_USER=${plain(userInfo().username, 40)} bash ${plain(d.product, 200)}/ops/vm/setup.sh, then press Update now in Settings > Instance again (with auto-updates on, the night does it).`);
   } else if (go) {
     try {
       mkdirSync(dirname(req), { recursive: true });
@@ -616,7 +625,7 @@ function cutoverPass(d: Deps, s: State, t: CutoverTarget, asked: Asked, now: Dat
       if (askedFor) event(s, `now:${now.toISOString()}`, `Moving this server onto the new core (${t.release}) now. Writers pause while your data is copied; you'll get a message when it is done, or if it stops (the server then stays as it is).`);
     } catch (e) {
       s.checkFailed = true;
-      s.error = `the cutover request couldn't be written: ${plain((e as Error).message)}`;
+      s.error = `the cutover request couldn't be written: ${plain(message(e))}`;
     }
   } else if (askedFor && running) event(s, `now:${now.toISOString()}`, `The move to the new core (${t.release}) is already running.`);
   writeState(d, s);
@@ -889,6 +898,11 @@ export function createUpdates({ db, dir, board, generations, inst, ownerLine, al
       if (!s.available || s.available.name !== release) throw new Error("that release isn't the one available any more; reload the page");
       // Already prepared (the host's own check): the ask is met, so the pass files it now instead of running a check first.
       if (s.ready?.release === release && !s.flight) again = true;
+      else if (CORE_NAME.test(release)) {
+        asked = { release, by };
+        this.tick().catch((e: Error) => log("update pass failed", { err: e.message.slice(0, 300) }));
+        return `Moving this server onto the new core (${release}) now: no approval card, this is the move itself. Writers pause while your data is copied (usually under half an hour); you'll get a message when it is done, or if it stops and the server stays as it is.`;
+      }
       else asked = { release, by };
       this.tick().catch((e: Error) => log("update pass failed", { err: e.message.slice(0, 300) }));
       return `Filing ${release} now. ${s.auto ? "The AI reviewer checks it" : "It installs on your approval (its card)"}; the board and this page restart while it installs, and you'll get a message when it is done.`;
@@ -976,7 +990,7 @@ if (process.argv[1] === fileURLToPath(import.meta.url)) {
 
 /** The kernel's check: this file's CLI as a child process, so git and network work never block the kernel. Never a candidate from the environment (only one its own state marks). */
 export function runCheck(product: string) {
-  return (asked: Asked) => new Promise<void>((ok, no) => execFile(process.execPath, ["--disable-warning=ExperimentalWarning", join(product, "kernel/src/updates.ts"), "check", ...(asked ? [asked.release, asked.by] : [])], { cwd: product, env: { ...process.env, [CANDIDATE_ENV]: undefined, [CUTOVER_CANDIDATE_ENV]: undefined }, timeout: 15 * 60_000, maxBuffer: 4 * 1024 * 1024 }, (e, _out, err) => (e && (e as { code?: unknown }).code !== 3 ? no(new Error(String(err || e.message).trim().slice(0, 500))) : ok())));
+  return (asked: Asked) => new Promise<void>((ok, no) => execFile(process.execPath, ["--disable-warning=ExperimentalWarning", join(product, "kernel/src/updates.ts"), "check", ...(asked ? [asked.release, asked.by] : [])], { cwd: product, env: { ...process.env, [CANDIDATE_ENV]: undefined, [CUTOVER_CANDIDATE_ENV]: undefined }, timeout: 15 * 60_000, maxBuffer: 4 * 1024 * 1024 }, (e, _out, err) => (e && exitCode(e) !== 3 ? no(new Error(String(err || e.message).trim().slice(0, 500))) : ok())));
 }
 
 export function runMain(product: string) {
