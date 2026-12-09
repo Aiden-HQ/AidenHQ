@@ -218,7 +218,7 @@ describe("Library sources", () => {
 
 describe("module page Contents", () => {
   it("lists its connections and README, and pauses a routine on its revision", async () => {
-    const routine = { id: "s-1", key: "digest", title: "Morning digest", agent: { key: "iris", name: "Iris" }, cron: "0 8 * * *", tz: "Asia/Dubai", paused: false, nextRunAt: null, revs: { paused: 5, cron: 1, tz: 1 } };
+    const routine = { id: "s-1", key: "digest", title: "Morning digest", agent: { key: "iris", name: "Iris" }, cron: "0 8 * * *", tz: "Asia/Dubai", paused: false, nextRunAt: null, waiting: [], revs: { paused: 5, cron: 1, tz: 1 } };
     const sent = kernel((p, m) => {
       if (p === "/api/modules") return { modules: [mod("github")], library: [], problems: [] };
       if (p === "/api/pages") return { pages: [] };

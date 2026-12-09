@@ -9,7 +9,7 @@ import { NOTICE_CURSOR, NOTIFY_LIMIT, notifyBrake, recentNotices } from "../noti
 import { ModelError, type Role, type TurnRequest } from "../models/index.ts";
 import { holds, TASK_USD } from "../policy/index.ts";
 import { setBySql, type Store, type Tx } from "../store/index.ts";
-import { agentReview, annotateClosedTasks, assign, comment, fleetStatus, PRIORITIES, reopen, startsWork, type AttemptCtx } from "../work/index.ts";
+import { agentReview, annotateClosedTasks, assign, checkOwnerCall, comment, fleetStatus, OWNER_CALL_DOC, OwnerCall, PRIORITIES, questionRoute, reopen, startsWork, subjectOf, type AttemptCtx } from "../work/index.ts";
 import { ownerHolder, resolveHolder } from "./assignee.ts";
 import { toolView } from "./context.ts";
 import { cap, fence, head, stripHidden } from "./fence.ts";
@@ -81,6 +81,7 @@ const ATTACHMENT_PAGE = 8_000;
 const NotifyArgs = z.object({
   ...AgentNotice.omit({ questions: true }).shape,
   task: Num.optional(),
+  owner: OwnerCall.optional(),
   // As `ask`'s, with each label trimmed: a blank option would be a one-tap answer with no words.
   // A plain list of labels (the shape this tool took before) is one-tap answers, as `actions` are.
   questions: z.union([
@@ -240,7 +241,7 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
   }),
   notify: coreTool({
     access: "write", fenced: false,
-    text: `Tell the owner directly, on the first of their channels that delivers it. **bold**, \`code\`, - bullets and task numbers render. \`kind\`: \`decision\` needs their call (any message with \`questions\` is one), \`alert\` something wrong now, \`report\` one they scheduled (these go at once; a report always reaches them at once and is never held for the digest); \`done\` a finished result and \`info\` news wait for their 9:00 digest. \`task\`: the task it is about, this one or another open task assigned to you (by number; this task when omitted): the owner's answer lands there. The same words about the same task within 10 minutes go once (\`dedupe_key\` names that sameness yourself, on the same task). At most ${NOTIFY_LIMIT} notices about one task go until the owner writes there (a decision always goes): batch the rest into one. \`questions\`: up to 4 multiple-choice questions, each with its options (the recommended one first; \`multi\`: they may pick several), spelled out on their phone; put the context in \`text\` and the questions here, not both. They can always answer in their own words, so add no "Other" option. One single-choice question's options are one-tap answers. \`detail\`: the text a decision is about (e.g. the draft to send), quoted under the message. \`actions\`: up to 4 one-tap answers; a press sends the label as the owner's own message on the task, so write each as the exact words they'd type.`,
+    text: `Tell the owner directly, on the first of their channels that delivers it. **bold**, \`code\`, - bullets and task numbers render. \`kind\`: \`decision\` needs their call (any message with \`questions\` is one), \`alert\` something wrong now, \`report\` one they scheduled (these go at once; a report always reaches them at once and is never held for the digest); \`done\` a finished result and \`info\` news wait for their 9:00 digest. \`task\`: the task it is about, this one or another open task assigned to you (by number; this task when omitted): the owner's answer lands there. The same words about the same task within 10 minutes go once (\`dedupe_key\` names that sameness yourself, on the same task). At most ${NOTIFY_LIMIT} notices about one task go until the owner writes there (a decision always goes): batch the rest into one. \`questions\`: up to 4 multiple-choice questions, each with its options (the recommended one first; \`multi\`: they may pick several), spelled out on their phone; put the context in \`text\` and the questions here, not both. They can always answer in their own words, so add no "Other" option. One single-choice question's options are one-tap answers. \`detail\`: the text a decision is about (e.g. the draft to send), quoted under the message. \`actions\`: up to 4 one-tap answers; a press sends the label as the owner's own message on the task, so write each as the exact words they'd type. From the Fleet Steward or work it filed, a decision or alert needs ${OWNER_CALL_DOC.replace("Without it the Fleet Steward decides", "without it the Steward decides and acts itself")}.`,
     schema: NotifyArgs,
     run: async ({ e, a, store, ws, name }, p) => {
       const kind = asked(p.questions)?.length ? "decision" : p.kind;
@@ -260,9 +261,22 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
           const about = p.task === undefined ? a.task : (await tx.query("select id from core.tasks where workspace_id = $1 and number = $2 and assignee_agent_id = $3 and status not in ('done', 'cancelled')", [ws, p.task, a.agent])).rows[0]?.id;
           if (about === undefined) return { code: "not_your_task", why: `task #${p.task} is not an open task assigned to you: pass this task or one of yours that the message is about` };
           const task = TaskId.parse(about);
+          // The fleet's operator and the work it files tell the owner something now only when the owner alone can act on it.
+          // Answer buttons ask something whatever the kind says, so they count as a decision here.
+          if (kind === "decision" || kind === "alert" || notice.questions) {
+            const fleet = await tx.query(
+              `select 1 from core.agents s where s.workspace_id = $1 and s.settler and (s.id = $2 or s.id::text = (select created_by->>'agent' from core.tasks where workspace_id = $1 and id = $3))`,
+              [ws, a.agent, task],
+            );
+            if (fleet.rowCount) {
+              const bad = p.owner?.class === "security" && kind !== "alert" ? { code: "alert_only", why: "a security signal is an alert (`kind: alert`), never a decision" } : p.owner ? await checkOwnerCall(tx, ws, p.owner) : { code: "not_owner_only", why: "the owner hears from the fleet only what they alone can do (`owner` names it); decide this yourself from the owner's decisions (owner_profile) and act, or hand it to the agent that can" };
+              if (bad) return { code: bad.code, why: bad.why };
+            }
+          }
           const limit = await notifyBrake(tx, ws, { agent: a.agent, task, kind, now: e.now(), timezone: e.facts().timezone, key: { source: "core", id: a.effectKey(name) } });
           if (limit) return { code: "notify_limit", why: limit };
-          await recordNotice(tx, ws, { source: "core", key: a.effectKey(name), actor: { kind: "agent", agent: a.agent, attempt: a.attempt }, task, notice });
+          const subject = subjectOf(p.owner);
+          await recordNotice(tx, ws, { source: "core", key: a.effectKey(name), actor: { kind: "agent", agent: a.agent, attempt: a.attempt }, task, notice: { ...notice, ...(subject ? { subject } : {}) } });
           return null;
         }),
       );
@@ -356,11 +370,14 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
   }),
   ask: coreTool({
     access: "write", fenced: false,
-    text: "A judgement you can't make yourself, even with your handbook, the brief, the owner's decisions and the advisor, goes to whoever makes it: ask them and wait for the answer. It goes to whoever asked for this task: the owner on their own task or your chat with them, the agent that delegated it, else the Fleet Steward, which settles it from the owner's decisions; with no Steward (and for the chief of staff), the owner. `question` is the decision you need, with the context, the options and your recommendation. Offer `questions` with options (recommended first) when the answer is a choice: the owner taps one. The answer comes back to this run.",
+    text: `A judgement you can't make yourself, even with your handbook, the brief, the owner's decisions and the advisor, goes to whoever makes it: ask them and wait for the answer. It goes to whoever asked for this task: the owner on their own task or your chat with them, the agent that delegated it, else the Fleet Steward, which settles it from the owner's decisions; with no Steward, the owner. \`question\` is the decision you need, with the context, the options and your recommendation. Offer \`questions\` with options (recommended first) when the answer is a choice: the owner taps one. ${OWNER_CALL_DOC}. The answer comes back to this run.`,
     // `questions`: choices the owner can answer with one tap (recommended option first); they may always answer in their own words.
-    schema: z.object({ question: z.string().min(1).max(4_000), questions: Questions.optional() }),
-    run: async ({ a, name }, p) => {
-      const r = await a.ask(name, `${p.question}${formMarker(p.questions)}`);
+    schema: z.object({ question: z.string().min(1).max(4_000), questions: Questions.optional(), owner: OwnerCall.optional() }),
+    run: async ({ a, ws, name, read }, p) => {
+      const route = await read((tx) => questionRoute({ tx, ws }, a.task, p.owner));
+      if ("kind" in route) return error(route.code, route.why);
+      const subject = subjectOf(p.owner);
+      const r = await a.ask(name, `${p.question}${formMarker(p.questions)}`, { ownerCall: route.ownerCall, ...(subject ? { subject } : {}) });
       return ok(r === "expired" ? "No answer came before the question expired." : `The answer${r.operator ? ", posted for the owner by their operator" : ""}:
 ${fence(r.reply, "answer")}`);
     },

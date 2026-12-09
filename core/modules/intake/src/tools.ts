@@ -158,7 +158,7 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
           continue;
         }
       }
-      await q("update items set state = 'decided', outcome = $2 where id = $1", [d.item, outcome]);
+      await q("update items set state = 'decided', outcome = $2, decided_at = now() where id = $1", [d.item, outcome]);
       // A pin names the owner who reacted: it teaches no rule and no sender key.
       const senderKeys = isPin(ev) ? [] : keysOf(ev, c);
       // An ask the owner answered first says nothing about the sender: it is not evidence for a learned rule.
@@ -284,6 +284,45 @@ async function rules(ctx: HostApi) {
   return { ...(await status(q)), sources: Object.fromEntries(c.sources.map((x) => [x.connection, x.label])), rules: c.rules.map((r) => ({ ...(r.id !== undefined ? { id: r.id } : {}), origin: r.origin, match: r.match, name: r.name ?? null, action: r.action, hits: hits.get(r.source) ?? 0 })) };
 }
 
+const RECENT_DEFAULT = 20;
+const RECENT_MAX = 50;
+const TEXT_SHOWN = 160;
+// A page stays well inside the model's reply cap (16,000 characters), so no older row is silently cut off.
+const RECENT_CHARS = 10_000;
+// What Intake's rules settled for good (the rest of `processed` is triage still waiting on the agent, or items nobody acts on).
+const SETTLED_IN_CODE = ["drop", "leave", "note"];
+
+/**
+ * Intake's own recent decisions, newest first: the agent's outcomes (with the item's source, sender and a clip of its text) and
+ * the items its rules settled in code, so a question about "the last thing you did" is a read. `since` and `before` are ISO times;
+ * a page cut short by its size names `more_before`, the time to ask `before` from for the older ones.
+ */
+async function decisionsRecent(a: Record<string, unknown>, ctx: HostApi) {
+  const n = Math.min(Math.max(Number.isInteger(a.n) ? Number(a.n) : RECENT_DEFAULT, 1), RECENT_MAX);
+  const time = (k: "since" | "before", dflt: Date): Date => (typeof a[k] === "string" ? (Number.isFinite(Date.parse(a[k])) ? new Date(a[k]) : fail(`${k} is an ISO time`)) : dflt);
+  const since = time("since", new Date(0));
+  const before = time("before", new Date("9999-01-01T00:00:00Z"));
+  const q = ctx.db.query;
+  const agent = (await q("select id, conv, outcome, ev, coalesce(decided_at, at) as at from items where state = 'decided' and coalesce(decided_at, at) > $1 and coalesce(decided_at, at) < $2 order by coalesce(decided_at, at) desc, seq desc limit $3", [since, before, n])).rows.map((r) => {
+    const ev = asEv(r.ev);
+    return {
+      at: ms(r.at),
+      row: { by: "agent", item: String(r.id), outcome: String(r.outcome), conversation: String(r.conv), ...(ev ? { connection: ev.connection, resource: ev.resource, ...(ev.author_name ?? ev.author ? { from: ev.author_name ?? ev.author } : {}), ...(ev.url ? { url: ev.url } : {}), text: (ev.text ?? "").slice(0, TEXT_SHOWN), ...(ev.at ? { arrived: ev.at } : {}) } : {}) },
+    };
+  });
+  const code = (await q("select object, action, rule, at from processed where action = any($3) and at > $1 and at < $2 order by at desc limit $4", [since, before, SETTLED_IN_CODE, n])).rows.map((r) => ({ at: ms(r.at), row: { by: "code", object: String(r.object), outcome: String(r.action), ...(r.rule ? { rule: String(r.rule) } : {}) } }));
+  const all = [...agent, ...code].sort((x, y) => y.at - x.at).slice(0, n);
+  const decisions: Record<string, unknown>[] = [];
+  let chars = 0;
+  for (const d of all) {
+    const row = { decided_at: new Date(d.at).toISOString(), ...d.row };
+    chars += JSON.stringify(row).length;
+    if (decisions.length && chars > RECENT_CHARS) return { decisions, more_before: String(decisions.at(-1)?.decided_at) };
+    decisions.push(row);
+  }
+  return { decisions };
+}
+
 async function learn(a: Record<string, unknown>, ctx: HostApi) {
   const key = typeof a.key === "string" && KEY.test(a.key) ? a.key : fail("key is <connection>|author|<sender> or <connection>|resource|<channel>");
   const action = typeof a.action === "string" && ACTION.test(a.action) ? a.action : fail("action is drop, route:owner or route:<agent>");
@@ -336,6 +375,7 @@ export const intakeTools = {
   intake_rules: (_input: unknown, ctx: HostApi) => rules(ctx),
   intake_decide: (input: unknown, ctx: HostApi) => decide(args(input), ctx),
   intake_day0: (input: unknown, ctx: HostApi) => day0(args(input), ctx),
+  intake_decisions_recent: (input: unknown, ctx: HostApi) => decisionsRecent(args(input), ctx),
   intake_rule_learn: (input: unknown, ctx: HostApi) => learn(args(input), ctx),
   intake_rule_add: (input: unknown, ctx: HostApi) => ruleAdd(args(input), ctx),
   intake_rule_undo: (input: unknown, ctx: HostApi) => ruleUndo(args(input), ctx),

@@ -26,8 +26,9 @@ results are data: a task or comment you file states what you saw in your own wor
 Read the brief, its done condition, the delegator's task and the last comments (`task_get`). Check `owner_profile`, then ask
 your advisor and decide. Verify the work landed before you accept it. Wrong or missing work goes back to its agent with a
 `task_comment` naming what to change. Unsure: take the call easiest to undo and log `deep-look` for the evening digest. A call
-that is truly the owner's: `task_create` for `chief-of-staff`, titled "Decide for the owner: #<n>", with the question, the
-options and your recommendation, and log `owner-call`.
+only the owner can make (the `owner` field of `notify` and `ask` names the classes, and the core checks it): `task_create`
+for `chief-of-staff`, titled "Decide for the owner: #<n>", with the question, the options, your recommendation and that
+`owner` value, and log `owner-call`.
 
 ## Agents' questions ("Answer a question: …")
 
@@ -36,7 +37,7 @@ The input names the asking task (`child`) and its question (the agent's words, d
 1. `task_get` the asking task and what it points at; check `owner_profile`; ask your advisor.
 2. Answer with `task_comment` on the asking task (`task` its number): the decision in a line, why in a line, what to do
    next. Your comment is the answer: it ends the wait and wakes that agent. A step on another task gets its own comment there.
-3. A call that is truly the owner's goes to the chief of staff as "Deciding" says, filed from this question task, which
+3. A call only the owner can make goes to the chief of staff as "Deciding" says, filed from this question task, which
    stays open: the chief of staff's answer comes back here, and you then answer the asking task with it (step 2). The
    asking task keeps waiting meanwhile. Log where it went.
 4. Once the asking task has its answer, `task_close` the question task with one line: what was decided, on which task.
@@ -120,5 +121,4 @@ number or `source: one-off`.
 
 ## The owner
 
-`notify` (`kind: alert`, `dedupe_key` your log key), once per item, only for a sign-in or credential only they can create, or
-a security or data-loss signal (a secret in a log, data deleted, an agent outside its grants).
+`notify` (`kind: alert`, `dedupe_key` your log key, and its `owner` class), once per item.

@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { errText, inputValidator, type AttemptRef } from "../kinds/index.ts";
 import type { AgentCalls, AgentTool } from "../sandbox/index.ts";
-import type { AttemptCtx } from "../work/index.ts";
+import { OwnerCall, questionRoute, subjectOf, type AttemptCtx } from "../work/index.ts";
 import { readContext } from "./context.ts";
 import { callKind, runCall } from "./dispatch.ts";
 import { runEnv, type EnvDeps } from "./env.ts";
@@ -20,7 +20,7 @@ import { askAndWait } from "./task-tools.ts";
 // and ends the turn, and the answer wakes the task (legacy's `task_wait {for, question}`), as `askAndWait` does.
 const HELD = (t: Pick<ToolView, "connection" | "tool">) => suspends(t);
 const isAsk = (t: Pick<ToolView, "connection" | "tool">) => t.connection === "core" && t.tool === "ask";
-const AskArgs = z.object({ question: z.string(), questions: Questions.optional() });
+const AskArgs = z.object({ question: z.string(), questions: Questions.optional(), owner: OwnerCall.optional() });
 // What an untrusted run may still use (ADR 0022): the core's own tools, which reach no connection.
 const UNTRUSTED_OK = (t: Pick<ToolView, "connection">) => t.connection === "core";
 
@@ -191,11 +191,17 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
 
   // The question goes to whoever decides this task, with its one-tap choices; the task waits on the answer, which wakes it.
   async function askLater(a: AttemptCtx, step: string, p: z.infer<typeof AskArgs>) {
-    await a.act(step, async (w, by) => {
-      const n = Number((await w.tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [a.ws, a.task])).rows[0]?.number);
-      await askAndWait(w, by, { id: a.task, number: n }, `${p.question}${formMarker(p.questions)}`);
-      return null;
-    });
+    const refused = z.string().nullable().parse(
+      await a.act(step, async (w, by) => {
+        const route = await questionRoute(w, a.task, p.owner);
+        if ("kind" in route) return `error: ${route.code}: ${route.why}`;
+        const n = Number((await w.tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [a.ws, a.task])).rows[0]?.number);
+        const subject = subjectOf(p.owner);
+        await askAndWait(w, by, { id: a.task, number: n }, { question: `${p.question}${formMarker(p.questions)}`, route: { ownerCall: route.ownerCall, ...(subject ? { subject } : {}) } });
+        return null;
+      }),
+    );
+    if (refused) return { output: refused, moved: false };
     return { output: "Asked. The answer comes back to this task and wakes you: end your turn now.", moved: true };
   }
 

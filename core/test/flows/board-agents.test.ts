@@ -234,6 +234,12 @@ test("a module page's contents: its connections, routines and README", async () 
   const got = ModuleContents.parse((await x.call("GET", "/api/modules/:name/contents", { params: { name: "probe" } })).body);
   expect(got.connections).toEqual([{ name: "probe_api", status: "problem", problem: "token expired" }]);
   expect(got.routines).toMatchObject([{ key: "probe.daily", title: "Daily sweep", agent: { key: "prober" }, cron: "0 9 * * *", paused: false, revs: { paused: 0, cron: 0, tz: 0 } }]);
+  // A routine whose connection is not connected says which, until it is.
+  await x.q("update core.schedules set needs = '{probe_api}' where key = 'probe.daily'");
+  expect(ModuleContents.parse((await x.call("GET", "/api/modules/:name/contents", { params: { name: "probe" } })).body).routines[0]?.waiting).toEqual(["probe_api"]);
+  expect(z.object({ schedules: z.array(z.object({ waiting: z.array(z.string()) })) }).parse((await x.call("GET", "/api/board")).body).schedules[0]?.waiting).toEqual(["probe_api"]);
+  await x.q("update core.connections set status = 'connected', problem = null where name = 'probe_api'");
+  expect(ModuleContents.parse((await x.call("GET", "/api/modules/:name/contents", { params: { name: "probe" } })).body).routines[0]?.waiting).toEqual([]);
   expect(got.readme).toBe("# Probe\n\nWhat it does.");
   // A module not loaded here has no README to read.
   expect((await x.call("GET", "/api/modules/:name/contents", { params: { name: "quiet" } })).body).toEqual({ connections: [], routines: [], readme: null });

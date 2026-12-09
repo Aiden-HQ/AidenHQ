@@ -88,7 +88,7 @@ export async function readRebootState(c: Connection, opts: { lock?: boolean } = 
 const REBOOT_ARGV = [...DPKG_LOCK_NOWAIT, "systemctl", "reboot"];
 
 /** Rebooting: the window is rechecked at the moment of the reboot; the boot ID is polled every 5 s up to 900 s and only a changed boot ID is done, since a host that never went down still answers SSH. */
-export async function rebootAndProve(c: Connection, i: { before: string; window: { start: string; end: string }; timeZone: string; at?: Date }): Promise<{ ok: true; boot_id_after: string } | { ok: false; reason: string; boot_id_after?: string }> {
+export async function rebootAndProve(c: Connection, i: { before: string; window: { start: string; end: string }; timeZone: string; at?: Date; clock?: { now: () => number; sleep: (ms: number) => Promise<void> } }): Promise<{ ok: true; boot_id_after: string } | { ok: false; reason: string; boot_id_after?: string }> {
   const at = i.at ?? new Date();
   if (!inWindow(i.window.start, i.window.end, at, i.timeZone)) return { ok: false, reason: `outside the quiet window ${i.window.start}–${i.window.end} (${i.timeZone}): the reboot waits for it` };
   // The host usually closes sshd before `systemctl reboot` returns, so a dropped connection is the reboot starting. Only a refused command (no `sudo`) is a failure, and the boot ID proof decides either way; a
@@ -108,11 +108,12 @@ export async function rebootAndProve(c: Connection, i: { before: string; window:
   } catch (e) {
     issued = e instanceof Error ? e : new Error(String(e));
   }
-  const deadline = Date.now() + TIMEOUTS.reboot;
+  const clock = i.clock ?? { now: () => Date.now(), sleep: (ms: number) => new Promise<void>((ok) => setTimeout(ok, ms)) };
+  const deadline = clock.now() + TIMEOUTS.reboot;
   let after = "";
   // The connection may drop while the host goes down: a failed read is expected, and the loop retries until the bound.
-  while (Date.now() < deadline) {
-    await new Promise((ok) => setTimeout(ok, 5_000));
+  while (clock.now() < deadline) {
+    await clock.sleep(5_000);
     try { after = (await c.exec([...REBOOT_READ.bootId], TIMEOUTS.read)).stdout.trim(); } catch { continue; }
     if (after && after !== i.before) return { ok: true, boot_id_after: after };
   }

@@ -165,6 +165,12 @@ async function taskOver(tx: Tx, ws: WorkspaceId, task: string, usd: number, limi
   );
 }
 
+/** What one task has spent toward its whole-life cap, counted as the cap counts it (settled spend and running calls only). */
+export async function taskSpentUsd(tx: Tx, ws: WorkspaceId, task: string): Promise<number> {
+  const { rows } = await tx.query(`select ${taskSpent("$2::uuid", "null::timestamptz")}::float8 as usd`, [ws, task]);
+  return z.number().parse(rows[0]?.usd);
+}
+
 /**
  * The open tasks that have spent the most toward their cap, counted as `taskSpent` counts it (a standing task, an agent's
  * chat or a task a subscription feeds, from the start of the owner's day at `now`; any other for its whole life with its
