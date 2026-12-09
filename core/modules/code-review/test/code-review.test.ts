@@ -391,6 +391,37 @@ test("a check.finished replay carries a failed run's whole-cause comment", async
   expect(replay.find((e) => e.tool === "github_issue_comment")?.args?.body).toContain("no finder finished");
 });
 
+test("a post outcome replay carries a failed run's whole-cause comment", async () => {
+  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const run = (await deliver(h, event("pull_request.opened", A)))[0]!.markers[0]!.replace("review:", "");
+  await finishCheck(h, run, { findings: [] });
+  // Another mandatory reviewer failed at the head: the post outcome's status recompute is the first to claim its cause.
+  await rows(h, `insert into ${T}.runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status, why) values ('cr-other', '${REPO}', 7, '${A}', 'open', 'auto', 'claude-code', 'other/model', 'low', true, 'failed', 'no finder finished')`);
+  const outcome = (position: string) => op(h!, "subscriber:code-review.on_post_outcome", { events: [{ position, kind: "call.outcome", body: { ref: run, connection: "github", tool: "github_pr_review", outcome: "refused", why: "403" } }] }) as Promise<{ tool?: string; args?: { body: string } }[]>;
+  const first = await outcome("out:cause");
+  expect(first.filter((e) => e.tool === "github_issue_comment")).toHaveLength(1);
+  // The same position delivered again replays the stored cause instead of losing it to the spent claim.
+  const replay = await outcome("out:cause");
+  expect(replay.filter((e) => e.tool === "github_issue_comment")).toHaveLength(1);
+  expect(replay.find((e) => e.tool === "github_issue_comment")?.args?.body).toContain("no finder finished");
+});
+
+test("a check.finished replay keeps a failed run's cause ahead of a settled review post", async () => {
+  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const run = (await deliver(h, event("pull_request.opened", A)))[0]!.markers[0]!.replace("review:", "");
+  const check = String((await rows(h, `select check_id from ${T}.runs where id = '${run}'`))[0]!.check_id);
+  await rows(h, `insert into ${T}.runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status, why) values ('cr-other', '${REPO}', 7, '${A}', 'open', 'auto', 'claude-code', 'other/model', 'low', true, 'failed', 'no finder finished')`);
+  const first = (await finishCheck(h, run, { findings: [] }, { position: "check:ord" })) as { tool?: string }[];
+  const causeAt = first.findIndex((e) => e.tool === "github_issue_comment");
+  expect(causeAt).toBeGreaterThanOrEqual(0);
+  expect(first.some((e) => e.tool === "github_pr_review")).toBe(true);
+  // Once the review post has landed the replay drops it; the cause keeps its ordinal, so its write key is the same.
+  await rows(h, `update ${T}.runs set posted = 'posted' where id = '${run}'`);
+  const replay = (await op(h, "subscriber:code-review.on_check_finished", { events: [{ position: "check:ord", kind: "check.finished", body: { sandbox: check } }] })) as { tool?: string }[];
+  expect(replay.some((e) => e.tool === "github_pr_review")).toBe(false);
+  expect(replay.findIndex((e) => e.tool === "github_issue_comment")).toBe(causeAt);
+});
+
 test("the reviewer reads the PR's title and description as data", async () => {
   h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
   const e = event("pull_request.opened", A);

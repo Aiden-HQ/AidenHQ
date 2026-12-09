@@ -78,8 +78,7 @@ async function specOf(tx: Tx, ctx: HostApi, r: RunRow): Promise<Record<string, s
 
 type Head = { repo: string; number: number; head: string };
 
-/** The status calls the heads owe now (a subscriber's own effects: a subscriber call appends no events). A caller that stores
- *  the effects in the event's deliveries row passes its own `tx`, so a claimed cause comment and that row commit together. */
+/** The status calls the heads owe now (a subscriber's own effects). A caller that stores them in the event's deliveries row passes its own `tx`, so a claimed cause comment and that row commit together. */
 export async function statusFor(ctx: HostApi, heads: Head[], position: string | undefined, tx?: Tx): Promise<CallEffect[]> {
   const prs = heads.filter((x) => x.number > 0);
   if (!position || !prs.length) return [];
@@ -206,9 +205,9 @@ export async function onCheckFinished(input: unknown, ctx: HostApi): Promise<(Ca
     const run = r ? { id: text(r.id), repo: text(r.repo), number: Number(r.number), head: text(r.head), check, hash: text(r.check_hash) } : undefined;
     // A run already settled from this check (a delivery replayed after its record) only owes its post again.
     const posts = !run ? [] : r?.status === "running" ? await settle(ctx, run, position) : r?.status === "done" && r.posted === "pending" && r.receipt ? await owedPost(ctx, run.id, position) : [];
-    // The head's status follows what the run came to; its claim and the effects a retry replays commit together.
+    // Status first: a replay drops a settled review post, and a later cause must keep its effect-key ordinal.
     const mine = await ctx.db.tx(async (tx) => {
-      const effects = [...posts, ...(run ? await statusFor(ctx, [run], position, tx) : [])];
+      const effects = [...(run ? await statusFor(ctx, [run], position, tx) : []), ...posts];
       await tx.query("insert into deliveries (position, effects) values ($1, $2) on conflict do nothing", [position, JSON.stringify(effects)]);
       return effects;
     });

@@ -446,16 +446,29 @@ export async function onPostOutcome(input: unknown, ctx: HostApi): Promise<(Call
     }
     if (b.tool !== "github_pr_review") continue;
     const ref = b.ref;
+    const position = text(e.position);
+    if (!position) continue;
     const posted = b.outcome === "delivered";
     const why = posted ? undefined : b.outcome === "unknown" ? "GitHub did not confirm the post" : text(b.why) || "GitHub refused the review";
-    const at = await ctx.db.tx(async (tx) => {
+    // Settling the post, the head's status and the whole-cause comment it may claim commit with this position's deliveries row,
+    // so a redelivery replays the stored calls instead of recomputing under a spent claim.
+    out.push(...(await ctx.db.tx(async (tx) => {
       await settlePost(tx, ref, posted ? "posted" : "refused", why);
-      return runHead(tx, ref);
-    });
-    // A refused post holds the head as not posted: its status follows what the run came to.
-    // The PR's current head too: the settled run may have been what its status waited on.
-    const current = at && at.number > 0 ? await ctx.db.tx((tx) => headOf(tx, at)) : undefined;
-    if (at && at.number > 0 && text(e.position)) out.push(...(await statusFor(ctx, current && current !== at.head ? [at, { ...at, head: current }] : [at], text(e.position))));
+      const at = await runHead(tx, ref);
+      if (!at || at.number <= 0) return [];
+      // Reserve the position first: a concurrent delivery of the same event waits here and then replays these effects.
+      const reserved = (await tx.query("insert into deliveries (position, effects) values ($1, '[]'::jsonb) on conflict (position) do nothing returning position", [position])).rowCount > 0;
+      if (!reserved) {
+        const prior = (await tx.query("select effects from deliveries where position = $1", [position])).rows[0];
+        return Array.isArray(prior?.effects) ? prior.effects.filter(isCall) : [];
+      }
+      // A refused post holds the head as not posted: its status follows what the run came to, and the current head's too.
+      const current = await headOf(tx, at);
+      const heads = current && current !== at.head ? [at, { ...at, head: current }] : [at];
+      const effects = await statusFor(ctx, heads, position, tx);
+      await tx.query("update deliveries set effects = $2::jsonb where position = $1", [position, JSON.stringify(effects)]);
+      return effects;
+    })));
   }
   // A one-off ask whose last run this settled tells its asker.
   out.push(...(await toldAsks(ctx, events.map((e) => (isMap(e) ? text(e.position) : "")).filter(Boolean))));

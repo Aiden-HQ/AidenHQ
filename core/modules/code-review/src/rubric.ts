@@ -59,13 +59,11 @@ export function waitsOn(cfg: TierCfg, rounds: number, runs: Run[], head: string)
   const open = opening.map((c) => ({ c, r: newestCombo(runs.filter((r) => r.moment === "open" && sameCombo(r, c)))[0] }));
   // An opening review still running or being posted holds the head even when push rounds remain: its findings gate once posted.
   const unsettled = (r: Run) => r.status === "queued" || r.status === "running" || (r.status === "done" && r.posted !== "posted");
-  // A newer attempt of the same combo at the same head decides it. An opening review the older head kept alive still holds this
-  // one until it posts: a same-combo push posting clean must not let the head merge past that review.
+  // A newer attempt of the same combo at the same head decides it; an opening review the older head kept alive still holds this one until it posts.
   const newerAtHead = (r: Run) => atHead.some((n) => n.head === r.head && sameCombo(n, r) && n.created > r.created);
   const kept = open.flatMap((o) => (o.r && (standing || unsettled(o.r)) && !newerAtHead(o.r) ? [o.r] : []));
-  // Any review of an earlier head still running or being posted holds the head too: its findings gate once posted.
-  // A post GitHub refused on an earlier head holds nothing: it is said on that head, and a review of this one replaces it.
-  const holding = newestCombo(runs.filter((r) => r.head !== head && unsettled(r) && r.posted !== "refused")).filter((r) => !newerAtHead(r));
+  // Any review of an earlier head still running or being posted holds the head too; one GitHub refused holds nothing, as it is said on that head.
+  const holding = newestCombo(runs.filter((r) => r.head !== head && unsettled(r) && r.posted !== "refused"));
   const out = [...atHead, ...kept.filter((r) => !atHead.includes(r)), ...holding.filter((r) => !atHead.includes(r) && !kept.includes(r))];
   // Without a standing opening review, the opening combos count only where they ran (at this head) or never ran at all.
   return { runs: out, missing: open.filter((o) => !o.r).map((o) => o.c) };

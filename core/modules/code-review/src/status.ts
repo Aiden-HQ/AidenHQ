@@ -51,8 +51,7 @@ export async function statusCall(tx: Tx, entry: Entry | undefined, at: Ref & { h
     const claimed = (await tx.query("update runs set cause_position = $2 where id = $1 and cause_position is null returning cause_position", [cause.run, position])).rows[0]?.cause_position;
     if (claimed === position) out.push({ position, kind: "call", connection: "github", tool: "github_issue_comment", ref: `cause:${cause.run}`, args: { repo: at.repo, number: at.number, body: causeBody(cause) } });
   }
-  // A trailing status call (on_head_changed, a batch's last position) runs after its deliveries row is written: keep what this
-  // call decided there, so a retried delivery replays the cause comment it claimed instead of losing it to the claim.
+  // A caller stores these effects with its deliveries row, so a retried delivery replays the cause comment it claimed.
   if (out.some((e) => e.ref?.startsWith("cause:"))) {
     await tx.query("update deliveries set effects = effects || $2::jsonb where position = $1 and not effects @> $2::jsonb", [position, JSON.stringify(out)]);
   }

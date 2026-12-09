@@ -12,5 +12,12 @@ export function plain(s: string, max: number): string {
     .replace(/@(?=[A-Za-z0-9_-])/g, "&#64;")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
-  return t.length > max ? `${t.slice(0, max - 1)}…` : t;
+  if (t.length <= max) return t;
+  let end = max - 1;
+  // Never cut a surrogate pair; a partial escaped entity would render literally.
+  const last = t.charCodeAt(end - 1);
+  if (last >= 0xd800 && last <= 0xdbff) end--;
+  const amp = t.lastIndexOf("&", end - 1);
+  if (amp >= 0 && /^&(?:lt|gt|amp|#\d{0,4})?$/.test(t.slice(amp, end))) end = amp;
+  return `${t.slice(0, end)}…`;
 }
