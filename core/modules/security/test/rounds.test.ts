@@ -3,7 +3,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import { parseManifest, type HostApi } from "@aidenhq/core-sdk";
+import { isMap, parseManifest, type HostApi } from "@aidenhq/core-sdk";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { packResult } from "../recipe/scan.ts";
 import { advance, recordRound } from "../src/rounds.ts";
@@ -88,7 +88,7 @@ function hostFor(x: { db: HostApi["db"] }, script: Script, over: { apps?: Row[] 
       script.appendFails -= 1;
       throw new Error("append down");
     }
-    const sourceId = String((e as { sourceId?: unknown }).sourceId ?? "");
+    const sourceId = isMap(e) && typeof e.sourceId === "string" ? e.sourceId : "";
     if (seen.has(sourceId)) return { duplicate: true as const };
     seen.add(sourceId);
     script.events.push(e);

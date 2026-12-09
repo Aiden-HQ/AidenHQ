@@ -575,7 +575,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       // A new chat with Aiden (or the named teammate), alongside its others: the owner's own words are its first message, and its answer the thread.
       handle: (ctx) =>
         asOwner(ctx, async (tx, o) => {
-          const { rows: found } = await tx.query("select id from core.agents where workspace_id = $1 and key = $2 and enabled", [ctx.ws, ctx.input.agent ?? "chief-of-staff"]);
+          const { rows: found } = await tx.query("select id from core.agents where workspace_id = $1 and key = $2 and enabled and not internal", [ctx.ws, ctx.input.agent ?? "chief-of-staff"]);
           const agent = AgentId.safeParse(found[0]?.id);
           if (!agent.success) return refuse("unknown_agent", "no such teammate");
           const said = await startChat(w(tx, ctx.ws), agent.data, o.by, ctx.input.text, ctx.input.request);

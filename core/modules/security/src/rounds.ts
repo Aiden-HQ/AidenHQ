@@ -18,8 +18,7 @@ const EVERY_HOURS = 20;
 // A check's own deadline is the manifest's `timeout_min`; one still running well past it is stopped and its target left unverified.
 const RUNNING_HOURS = 4;
 const STRANDED = "15 minutes";
-// A round whose checks have all ended still owes its one pass. A settle that is refused or cannot complete must not hold the
-// scanner open: after this long the round is failed, so `maybeStart` lays the next one.
+// A settle that is refused or cannot complete must not hold the scanner open: after this long the round fails and the next starts.
 const SETTLE_WAIT = "90 minutes";
 
 export type CallEffect = { position: string; kind: "call"; connection: "security"; tool: "security_record_scan"; ref: string; args: { round: number } };

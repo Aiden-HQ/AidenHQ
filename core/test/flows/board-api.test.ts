@@ -859,6 +859,8 @@ test("a module's internal identity is not a Board assignee and takes no task", a
   expect((await x.call("POST", "/api/tasks", { input: { title: "scan follow-up", assignee: status } })).status).not.toBe(200);
   const owner = z.object({ id: z.string() }).parse((await x.call("POST", "/api/tasks", { input: { title: "owner task", assignee: "me" } })).body);
   expect((await x.call("POST", "/api/tasks/:id/assign", { params: { id: owner.id }, input: { to: status } })).status).not.toBe(200);
+  // A chat with it is refused too: it has no work loop to answer.
+  expect((await x.call("POST", "/api/chats", { input: { agent: status, text: "scan follow-up" } })).status).not.toBe(200);
   // A normal agent still takes work.
   const worker = await x.agent("worker");
   expect((await x.call("POST", "/api/tasks", { input: { title: "work", assignee: worker } })).status).toBe(200);

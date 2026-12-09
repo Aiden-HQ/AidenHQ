@@ -513,7 +513,7 @@ export const onMainTimeline = (c: Conversation): boolean => c.thread === undefin
 export async function chatTask(w: W, agent: AgentId, by: Actor, conversation?: Conversation): Promise<TaskId | undefined> {
   if (conversation && !onMainTimeline(conversation)) return threadChat(w, agent, by, conversation);
   // Only the first message locks the agent's row (to make one chat); later ones take only the task's lock, as runs do.
-  const row = (lock: string) => w.tx.query(`select name, chat_task from core.agents where workspace_id = $1 and id = $2 and enabled ${lock}`, [w.ws, agent]);
+  const row = (lock: string) => w.tx.query(`select name, chat_task from core.agents where workspace_id = $1 and id = $2 and enabled and not internal ${lock}`, [w.ws, agent]);
   let { rows } = await row("");
   if (rows[0] && !rows[0].chat_task) {
     // The event head first, as every pending transition takes it. The row is locked without its key, so an attempt's insert (a foreign key share on it) never waits on this lock.
