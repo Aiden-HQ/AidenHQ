@@ -77,7 +77,7 @@ export async function serversWorld(o: { host?: Parameters<typeof fakeHost>[0]; m
   const stateDir = join(host.root, "data");
   const keys = new KeyFiles(stateDir);
   keys.set("vm-one-key", KEY);
-  const machines = o.machines ?? [{ name: "vm-one", address: "vm-one", user: "user", key: "vm-one-key", quiet_start: "00:00", quiet_end: "00:00" }];
+  let machines = o.machines ?? [{ name: "vm-one", address: "vm-one", user: "user", key: "vm-one-key", quiet_start: "00:00", quiet_end: "00:00" }];
   const api = createApi({ machines: () => JSON.stringify(machines), timeZone: () => "UTC", keys, transport: host.transport, stateDir, log: () => undefined });
   const seen: Seen[] = [];
   const server = Bun.serve({
@@ -105,7 +105,8 @@ export async function serversWorld(o: { host?: Parameters<typeof fakeHost>[0]; m
     await h.close();
     void server.stop(true);
   };
-  return { h, host, seen, close };
+  const setMachines = (m: Record<string, unknown>[]) => { machines = m; };
+  return { h, host, seen, close, setMachines };
 }
 export type ServersWorld = Awaited<ReturnType<typeof serversWorld>>;
 
