@@ -87,6 +87,16 @@ function encodeBody(req: PlanRequest, headers: Record<string, string>, fill: (v:
 }
 
 const failed = (error: string): Outcome => ({ outcome: "failed", error });
+
+// A module's write tool answers `{ ok: false, ... }` when it refused before changing anything (an app busy with another
+// deploy, a path its API does not grant): the write failed, in the module's own words, and never reads as delivered.
+function refusedAnswer(v: unknown): string | undefined {
+  if (!isMap(v) || v.ok !== false) return undefined;
+  const words = [v.error, v.detail, v.why].find((x): x is string => typeof x === "string" && x.trim() !== "");
+  const rest = Object.fromEntries(Object.entries(v).filter(([k]) => !["ok", "error", "detail", "why"].includes(k)));
+  const more = Object.keys(rest).length ? JSON.stringify(rest).slice(0, 1_000) : "";
+  return [words, more].filter(Boolean).join(" ") || "the module refused the write";
+}
 const ToolAnswer = z.object({ content: z.array(z.unknown()) }).loose();
 
 // The checks every transport runs before sending: the row hashes to its digest, and a signing tool's field ends with
@@ -227,7 +237,7 @@ export function createExecutor(d: Deps): Executor {
 
   async function worker(r: Row, m: LoadedModule): Promise<Outcome> {
     const done = await receipt(r.effect_key);
-    if (done) return { outcome: "delivered", result: capped(done.result, r) };
+    if (done) return workerOutcome(done.result, r);
     const out = await d.workers.invoke(m.name, `tool:${r.connection}.${r.tool}`, r.args, d.timeoutOf(r.connection), {
       ...callOpts(r, m),
       execute: { effectKey: r.effect_key },
@@ -241,7 +251,13 @@ export function createExecutor(d: Deps): Executor {
        on conflict (workspace_id, effect_key) do update set effect_key = excluded.effect_key returning result`,
       [d.ws, r.effect_key, JSON.stringify(out.value ?? null)],
     );
-    return { outcome: "delivered", result: capped(rows[0]?.result ?? null, r) };
+    return workerOutcome(rows[0]?.result ?? null, r);
+  }
+
+  // A worker's recorded answer as the write's outcome: its refusal failed, anything else delivered.
+  function workerOutcome(result: unknown, r: Pick<Row, "connection" | "tool">): Outcome {
+    const refused = refusedAnswer(result);
+    return refused === undefined ? { outcome: "delivered", result: capped(result, r) } : failed(refused);
   }
 
   // A push for a stored subscription: only its own endpoint and keys, from the kernel's rows, and VAPID alone, never the
@@ -561,7 +577,7 @@ export function createExecutor(d: Deps): Executor {
       if (w.ws !== d.ws) return "unknown";
       // A receipt proves a module's own write whatever has become of the module since.
       const done = await receipt(w.effectKey);
-      if (done) return { state: "delivered" as const, result: capped(done.result, { connection: w.connection, tool: "result" }) };
+      if (done) return refusedAnswer(done.result) === undefined ? { state: "delivered" as const, result: capped(done.result, { connection: w.connection, tool: "result" }) } : "failed";
       const o = owner(w.connection);
       if (o?.c.transport.kind === "adapter" && d.adapter?.status) return d.adapter.status(w);
       if (o?.c.transport.kind === "http" && o.m.bundle) return proven(w.effectKey, o.m);

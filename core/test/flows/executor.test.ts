@@ -82,8 +82,8 @@ worker: { entry: src/main.ts }
 connections:
   exrw:
     transport: { kind: worker }
-    tools: { read: [forge], write: [save] }
-    sends: { save: { none: "saves a note in the module's own table" } }
+    tools: { read: [forge], write: [save, busy] }
+    sends: { save: { none: "saves a note in the module's own table" }, busy: { none: "refuses: another change is running" } }
 `,
   );
   writeFileSync(
@@ -96,6 +96,7 @@ export default defineModule({
         await ctx.host("test.count", { key: ctx.call.effectKey ?? null, attempt: ctx.call.ref?.attempt ?? null });
         return { saved: input };
       },
+      busy: async () => ({ ok: false, busy: true, detail: "another deploy is running: try again" }),
       forge: async (_input, ctx) => {
         try {
           await ctx.db.query("insert into core.module_receipts (workspace_id, effect_key, result) values (gen_random_uuid(), 'forged', '{}')");
@@ -348,6 +349,19 @@ test("a module's own write applies once, with a kernel receipt", async () => {
   // No module login can write a receipt.
   const forged = await call(w, agent, { connection: "exrw", tool: "forge", args: {} });
   expect(forged.result).toMatchObject({ kind: "ok", result: expect.stringContaining("permission denied") });
+}, 30_000);
+
+test("a module's write that answers ok: false failed, in its own words, and its receipt never proves it delivered", async () => {
+  const { w, agent, grant } = await setup();
+  await grant("exrw", ["busy"]);
+  const { result, task } = await call(w, agent, { connection: "exrw", tool: "busy", args: {} });
+  expect(result).toEqual({ kind: "failed", error: 'another deploy is running: try again {"busy":true}' });
+  const [row] = await writesOf(w, task);
+  expect(row).toMatchObject({ state: "failed" });
+  // A restart that finds only the receipt settles it the same way.
+  await w.q("update core.writes set state = 'sending', claimed_by = null, outcome = null, updated_at = now() - interval '1 hour' where id = $1", [row.id]);
+  await w.core.writes.reconcileSends();
+  expect((await writesOf(w, task))[0]).toMatchObject({ state: "failed" });
 }, 30_000);
 
 test("a vendor's tuple schema is stored in a form every provider reads", () => {
