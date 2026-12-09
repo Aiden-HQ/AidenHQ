@@ -125,13 +125,16 @@ test("an answer by title closes nothing when the title only starts a sentence or
   const [t] = await newRuns(h);
   const run = t!.markers[0]!.replace("review:", "");
   const f = (id: string, title: string) => ({ id, severity: "important", path: "src/untouched.ts", line: 9, title, why: "w", evidence: "e" });
-  await finishCheck(h, run, { findings: [f("g1", "null check"), f("g2", "twin finding"), f("g3", "twin finding")] });
+  await finishCheck(h, run, { findings: [f("g1", "null check"), f("g2", "twin finding"), f("g3", "twin finding"), f("g4", "retry timeout"), f("g5", "timeout")] });
   await postOutcome(h, run);
   const top = (text: string) => event("issue_comment.created", { number: 7, pr: true, author_kind: "outside" }, { author: "dev", text });
   await deliver(h, top("fixed: 900cb9085 null check was never the problem here\n\nfixed: 900cb9085 twin finding: done"));
   expect(await rows(h, `select outcome from ${T}.findings where outcome is not null`)).toEqual([]);
   await deliver(h, top("fixed: 900cb9085 Null check: guarded."));
   expect(await rows(h, `select id, outcome from ${T}.findings where outcome is not null`)).toEqual([{ id: "g1", outcome: "fixed" }]);
+  // The longest title names the finding: a shorter one it starts with is not the fallback once the longer is closed.
+  await deliver(h, top("fixed: 900cb9085 Retry timeout—raised the limit."), top("fixed: 900cb9085 Retry timeout: again."));
+  expect(await rows(h, `select id from ${T}.findings where outcome is not null order by id`)).toEqual([{ id: "g1" }, { id: "g4" }]);
 });
 // A finding off the diff sits only in the review's body: it has no thread, so it is answered, and rechecked at the next push, by id.
 test("a finding posted only in the review body is answered by a PR comment naming its id, and the next push's recheck carries it", async () => {
