@@ -172,7 +172,9 @@ export async function runKernel(env: Env): Promise<void> {
         return repo ? (await computers.codeHost.as(repo, "read")).token || undefined : undefined;
       }
     : undefined;
-  const library = { root: join(dataDir, "modules"), fetch: { cacheDir: join(dataDir, "modules-cache"), ...(credential ? { credential } : {}) } };
+  // A local module's pin is fetched from the install's instance repository (the `instance_repo` setting, read live) and from no other.
+  const instance = computers ? (repo: string) => (repo === repos.instanceRepo() ? { url: computers.codeHost.remote(repo) } : undefined) : undefined;
+  const library = { root: join(dataDir, "modules"), fetch: { cacheDir: join(dataDir, "modules-cache"), ...(credential ? { credential } : {}) }, ...(instance ? { instance } : {}) };
   // The owner's Update now and Retry go through the same loop the hourly check does (a fresh one per call: it bills its own review).
   // The loop reads the billing and settings view from the core once it exists; the Board starts inside startCore.
   let startedCore: Awaited<ReturnType<typeof startCore>> | undefined;
@@ -242,7 +244,7 @@ export async function runKernel(env: Env): Promise<void> {
   lifecycle.markPrepared();
   console.error(`kernel ${release}: prepared${lifecycle.isOpen() ? ", open" : ", held until reopened"}`);
   let updates: { stop(): void } | undefined;
-  if (updater) void lifecycle.whenOpen().then(() => void (updates = startUpdates({ store: core.store, ws, models, billing: core.billing, view: core.view, client: updater })));
+  if (updater) void lifecycle.whenOpen().then(() => void (updates = startUpdates({ store: core.store, ws, models, billing: core.billing, view: core.view, settings: core.settings, client: updater })));
   process.on("SIGTERM", () => {
     updates?.stop();
     control?.stop();

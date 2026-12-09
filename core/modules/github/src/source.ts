@@ -84,7 +84,7 @@ export function githubSource(deps: Deps, tuning: Tuning = {}) {
     // The kernel hands module state back as it stored it: JSON.
     async fetch(scope: string, from: FetchFrom, mode: "live" | "history", stored: Record<string, unknown>): Promise<FetchResult> {
       // The feed is what Ship and code review act on: it reads like a tool. The warehouse walks are bulk.
-      const gh = client(deps, rates, scope.startsWith("feed:") || scope.startsWith("branch:") ? "call" : "bulk");
+      const gh = client(deps, rates, scope.startsWith("feed:") || scope.startsWith("branch:") ? "call" : "bulk", scope);
       const state: Record<string, Json> = JSON.parse(JSON.stringify(stored));
       try {
         return await read(scope, { gh, from, mode, state, now: now() });
@@ -93,10 +93,11 @@ export function githubSource(deps: Deps, tuning: Tuning = {}) {
         // `unread`: it says nothing of GitHub, so a scope waiting on an authorization keeps waiting.
         if (err instanceof Yield && "since" in from) {
           const high = mode === "live" ? isoZ(Date.parse(from.since) + OVERLAP_MS) : "until" in from ? sec(from.until) : sec(from.since);
-          return { page: { items: [], next: { kind: "time", high, ...(from.page ? { page: from.page } : {}) }, done: false, retryAfterMs: Math.max(1, err.resetAt - now()), unread: true } };
+          return { page: { items: [], next: { kind: "time", high, ...(from.page ? { page: from.page } : {}) }, done: false, yieldMs: Math.max(1, err.resetAt - now()), unread: true } };
         }
-        if (err instanceof Yield) return { rateLimited: { retryAfterMs: Math.max(1, err.resetAt - now()) } };
-        if (err instanceof RateLimited) return { rateLimited: err.retryAfterMs === undefined ? {} : { retryAfterMs: err.retryAfterMs } };
+        // A token cursor (the feed, emails): an empty page at the same token.
+        if (err instanceof Yield) return { page: { items: [], next: { kind: "token", token: "token" in from ? from.token : "" }, done: false, yieldMs: Math.max(1, err.resetAt - now()), unread: true } };
+        if (err instanceof RateLimited) return { rateLimited: { ...(err.retryAfterMs === undefined ? {} : { retryAfterMs: err.retryAfterMs }), why: err.message.slice(0, 500) } };
         if (err instanceof CursorRejected) return { cursorInvalid: true };
         // Authorization only (the owner must reconnect, authorize SSO or grant the app): the kernel backs the scope off instead
         // of retrying every pass, and shows one state with GitHub's own words and the page that fixes it.

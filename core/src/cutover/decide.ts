@@ -177,12 +177,28 @@ export function decodeRecord(r: { kind: string; args: unknown; targets: Record<s
   return { kind: `${connection}.${tool}`, args: args ?? {}, targets: { ...r.targets, ...bound } };
 }
 
-/** The new tool a legacy write kind (`<connection>.<tool>`) maps to, through `TOOL_RENAMES`. */
-export const mappedKind = (kind: string, renames: Record<string, string>): { connection: string; tool: string } | Refusal => {
-  const to = renames[kind] ?? kind;
-  const dot = to.indexOf(".");
-  return dot > 0 ? { connection: to.slice(0, dot), tool: to.slice(dot + 1) } : refuse("unmapped_kind", `legacy write kind ${kind} names no connection and tool`);
+/**
+ * The core tool a legacy write stands for (`kind` is a legacy write kind, or the `<connection>.<tool>` an ordinary connection write
+ * was unwrapped to), and the fields of its legacy arguments the tool does not take: a declared kind's tool, else the renamed tool,
+ * else one the importer deliberately leaves behind (refused with its reason), else the same `<connection>.<tool>` the core may declare.
+ */
+type Target = { tool: string; omit?: readonly string[]; pending?: string } | { left: string };
+type WriteMaps = { kinds: Record<string, Target | ((args: unknown) => Target)>; renames: Record<string, string>; left: Record<string, string> };
+/** `pending`: why a record still waiting to run is not resumed (one that ended or may have run is still kept under the tool). */
+type Mapped = { connection: string; tool: string; omit: readonly string[]; pending?: string };
+export const mappedKind = (kind: string, args: unknown, maps: WriteMaps): Mapped | Refusal => {
+  const k = maps.kinds[kind];
+  const named = k === undefined ? undefined : typeof k === "function" ? k(args) : k;
+  const left = (named && "left" in named ? named.left : undefined) ?? maps.left[kind] ?? maps.left[`${kind.slice(0, Math.max(kind.indexOf("."), 0))}.*`];
+  const tool = named && "tool" in named ? named.tool : undefined;
+  const to = tool ?? maps.renames[kind];
+  if (to === undefined && left !== undefined) return refuse("not_carried", left);
+  const at = (to ?? kind).indexOf(".");
+  return at > 0 ? { connection: (to ?? kind).slice(0, at), tool: (to ?? kind).slice(at + 1), omit: named && "omit" in named ? (named.omit ?? []) : [], ...(named && "pending" in named && named.pending ? { pending: named.pending } : {}) } : refuse("unmapped_kind", `legacy write kind ${kind} names no connection and tool`);
 };
+/** A legacy record's arguments as the core tool takes them: the planner's own fields removed. */
+export const toolArgs = (args: unknown, omit: readonly string[]): unknown =>
+  omit.length && typeof args === "object" && args !== null && !Array.isArray(args) ? Object.fromEntries(Object.entries(args).filter(([key]) => !omit.includes(key))) : args;
 
 type Request = { tool: string; args: unknown; targets?: unknown; account?: string | undefined };
 /**
@@ -195,11 +211,13 @@ export function approvalCarries(
   legacy: Request & { expiresAt: Date },
   prepared: Request,
   now: Date,
-  renames: Record<string, string>,
+  maps: WriteMaps,
 ): true | { why: "tool" | "args" | "targets" | "account" | "expired" | "unprovable" } {
   if (legacy.expiresAt.getTime() <= now.getTime()) return { why: "expired" };
-  if ((renames[legacy.tool] ?? legacy.tool) !== prepared.tool) return { why: legacy.tool in renames ? "tool" : "unprovable" };
-  if (canon(legacy.args ?? null) !== canon(prepared.args ?? null)) return { why: "args" };
+  const to = mappedKind(legacy.tool, legacy.args, maps);
+  if ("kind" in to) return { why: "unprovable" };
+  if (`${to.connection}.${to.tool}` !== prepared.tool) return { why: "tool" };
+  if (canon(toolArgs(legacy.args, to.omit) ?? null) !== canon(prepared.args ?? null)) return { why: "args" };
   // A binding beyond the account (a target revision, a destination) has no counterpart in the new request: it cannot be proved equal.
   const bound = Object.keys(legacy.targets ?? {}).filter((k) => k !== "account");
   if (bound.length && prepared.targets === undefined) return { why: "unprovable" };
@@ -207,6 +225,19 @@ export function approvalCarries(
   if ((legacy.account ?? "") !== (prepared.account ?? "")) return { why: "account" };
   return true;
 }
+
+/**
+ * How a legacy executor says its answer was lost and the send may have run: legacy's proxy writes `outcome unknown:` (read as
+ * unknown by app-principal.ts appStatus), and the Telegram, WhatsApp and Primer executors write `Outcome unknown:` and
+ * `outcome unknown (<why>):`. One rule for the marker at the start of the text.
+ */
+const UNKNOWN_OUTCOME = /^outcome unknown\b/i;
+/**
+ * A finished legacy record as the write state it keeps: done is delivered; failed is failed, unless its outcome says it may have
+ * run, which is unknown, never failed; anything else ended without running.
+ */
+export const historyState = (state: string, outcomeText: string | undefined): "delivered" | "failed" | "unknown" | "cancelled" =>
+  state === "done" ? "delivered" : state === "failed" ? (outcomeText !== undefined && UNKNOWN_OUTCOME.test(outcomeText) ? "unknown" : "failed") : "cancelled";
 
 /** Legacy records whose requester is the kernel itself (no agent): the updater, settings, connection changes. They are never carried. */
 export const isKernelRecord = (requester: { kind?: string | undefined; agent?: string | undefined }): boolean => requester.kind === "kernel" && !requester.agent;

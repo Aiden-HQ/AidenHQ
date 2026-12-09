@@ -67,7 +67,7 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
     }
   } catch (e) {
     // The binary was replaced for a newer-format release (every lock is released by now): the same command, by the new binary.
-    if (e instanceof SelfUpdated) return Bun.spawnSync([BIN, ...process.argv.slice(2)], { stdio: ["inherit", "inherit", "inherit"] }).exitCode;
+    if (e instanceof SelfUpdated) return Bun.spawnSync([BIN, ...process.argv.slice(2)], { stdio: ["inherit", "inherit", "inherit"] }).exitCode ?? 1;
     if (e instanceof Restart) {
       // The new binary is on disk and the run is recorded: the service (still the old binary) restarts and resumes it.
       await exec(["systemctl", "restart", "aidenhq-updater.service"]);

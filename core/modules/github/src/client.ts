@@ -101,7 +101,8 @@ export function client(ctx: HostApi, api: Api, rates: Rates): GitHub {
     const resetAt = key ? rates.heldTo(key, "call", now) : undefined;
     if (resetAt !== undefined) throw new RateLimitedRead(resetAt, `GitHub's budget for this read is used up`);
     const r = await watch(req);
-    rates.note(path, graphql, r);
+    const spent = rates.note(path, graphql, r);
+    if (spent) rates.spend(spent, "tool");
     const refused = rateRefusalReset(r, Date.now());
     if (refused !== undefined) throw new RateLimitedRead(refused, `GitHub refused the read for its rate limit (${r.status})`);
     return r;

@@ -3,12 +3,12 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { AgentNotice, recordNotice } from "../events/index.ts";
-import { Actor, AgentId, TaskId, UserId, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
+import { Actor, AgentId, inputSchema, TaskId, UserId, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
 import { forget, note, read as memoryRead, rewrite, view as memoryView } from "../memory/index.ts";
 import { NOTICE_CURSOR, NOTIFY_LIMIT, notifyBrake, recentNotices } from "../notify/index.ts";
 import { ModelError, type Role, type TurnRequest } from "../models/index.ts";
 import { holds, TASK_USD } from "../policy/index.ts";
-import type { Store, Tx } from "../store/index.ts";
+import { setBySql, type Store, type Tx } from "../store/index.ts";
 import { agentReview, assign, comment, fleetStatus, PRIORITIES, reopen, startsWork, type AttemptCtx } from "../work/index.ts";
 import { ownerHolder, resolveHolder } from "./assignee.ts";
 import { toolView } from "./context.ts";
@@ -412,7 +412,8 @@ ${fence(r.reply, "answer")}`);
           `select t.id, t.number, t.title, t.body, t.status, t.assignee_agent_id::text as assignee, p.number as parent, s.id as schedule, s.cron, s.tz, s.paused,
              array(select m.marker from core.task_markers m where m.workspace_id = t.workspace_id and m.task_id = t.id order by m.marker) as markers,
              (select string_agg(split_part(r.subject_key, ':', 3) || ' ' || r.rev, ', ' order by r.subject_key) from core.subject_revs r
-              where r.workspace_id = t.workspace_id and r.subject_key like 'schedule:' || lower(s.id::text) || ':%') as revs
+              where r.workspace_id = t.workspace_id and r.subject_key like 'schedule:' || lower(s.id::text) || ':%') as revs,
+             ${setBySql("t.workspace_id", "'schedule:' || lower(s.id::text) || ':paused'")} as paused_by
            from core.tasks t left join core.tasks p on p.workspace_id = t.workspace_id and p.id = t.parent_id
            left join core.schedules s on s.workspace_id = t.workspace_id and s.id = t.schedule_id
            where t.workspace_id = $1 and (($2::bigint is null and t.id = $3) or t.number = $2)`,
@@ -442,7 +443,7 @@ ${fence(r.reply, "answer")}`);
             markerLine(z.array(z.string()).parse(rows[0].markers))
           }${
             // What a change to its repeat through change_settings names: the schedule, its fields and their revisions (0 when never changed).
-            rows[0].schedule ? `\nRepeats on schedule ${String(rows[0].schedule)}: cron ${String(rows[0].cron)}, tz ${String(rows[0].tz)}, paused ${String(rows[0].paused)}; revisions: ${String(rows[0].revs ?? "none changed yet")}` : ""
+            rows[0].schedule ? `\nRepeats on schedule ${String(rows[0].schedule)}: cron ${String(rows[0].cron)}, tz ${String(rows[0].tz)}, paused ${String(rows[0].paused)} (set by ${String(rows[0].paused_by)}); revisions: ${String(rows[0].revs ?? "none changed yet")}` : ""
           }`,
           body: cap(stripHidden(String(rows[0].body)), 6_000),
           comments: c.rows.map((r) => ({ id: String(r.id), by: `[${String(r.id)}] by ${who(r)}:`, body: stripHidden(String(r.body)) })),
@@ -598,13 +599,13 @@ ${fence(r.reply, "answer")}`);
   }),
   memory_note: coreTool({
     access: "write", fenced: false,
-    text: "Remember one fact or lesson as a plain statement (at most 500 characters), with its source (a task id or an https link). A note about how a tool or person behaves has as its source the run or tool result that showed it. It is in your context from your next run. Memory holds facts; a standing rule goes in your handbook. When memory is full, compact it with memory_rewrite.",
-    schema: z.object({ fact: z.string().min(1), src: z.string().min(1) }),
+    text: "Remember one fact or lesson as a plain statement (at most 500 characters), with its source (a task id or an https link) and `ends`, when it stops holding: `never` for a lesson or how something works; a task (`#12`) for a state that ends when that task is done or cancelled (a hold, a freeze, an incident, a pending fix: name the task that tracks it); or a UTC instant (`2026-12-10T09:00Z`) when it ends at a time. Once it ends the fact leaves your memory by itself. A note about how a tool or person behaves has as its source the run or tool result that showed it. It is in your context from your next run. Memory holds facts; a standing rule goes in your handbook. When memory is full, compact it with memory_rewrite.",
+    schema: z.object({ fact: z.string().min(1), src: z.string().min(1), ends: z.string().min(1) }),
     run: async ({ e, a, ws, name, read }, p) => {
       const day = new Intl.DateTimeFormat("en-CA", { timeZone: e.facts().timezone }).format(e.now());
       const r = await read(async (tx) => {
         if (!(await holds(tx, refOf(a)))) throw stale();
-        return note(tx, ws, a.agent, { fact: p.fact, src: p.src, day }, { attempt: a.attempt, effectKey: a.effectKey(name), item: a.item });
+        return note(tx, ws, a.agent, { fact: p.fact, src: p.src, day, ends: p.ends }, { attempt: a.attempt, effectKey: a.effectKey(name), item: a.item, now: e.now() });
       });
       return "ok" in r ? ok("noted") : error(r.code, r.why);
     },
@@ -613,34 +614,34 @@ ${fence(r.reply, "answer")}`);
     access: "write", fenced: false,
     text: "Forget every remembered fact containing this text, for good.",
     schema: z.object({ fact: z.string().min(1) }),
-    run: async ({ a, ws, name, read }, p) => {
+    run: async ({ e, a, ws, name, read }, p) => {
       const r = await read(async (tx) => {
         if (!(await holds(tx, refOf(a)))) throw stale();
-        return forget(tx, ws, a.agent, p.fact, { attempt: a.attempt, effectKey: a.effectKey(name), item: a.item });
+        return forget(tx, ws, a.agent, p.fact, { attempt: a.attempt, effectKey: a.effectKey(name), item: a.item, now: e.now() });
       });
       return "ok" in r ? ok(`forgot ${r.forgotten} fact(s)`) : error(r.code, r.why);
     },
   }),
   memory_read: coreTool({
     access: "read", fenced: true,
-    text: "Read your memory: its lines (date, src, fact), oldest first, its size against the limit, and its digest (memory_rewrite needs it). A long memory comes in pages: when the reply has `next`, call again with `from` set to it and `digest` set to the first page's digest.",
+    text: "Read your memory: its lines (date, src, fact, ends), oldest first, its size against the limit, and its digest (memory_rewrite needs it). A long memory comes in pages: when the reply has `next`, call again with `from` set to it and `digest` set to the first page's digest.",
     schema: z.object({ from: z.number().int().min(0).optional(), digest: z.string().optional() }),
-    run: async ({ a, ws, read }, p) => {
+    run: async ({ e, a, ws, read }, p) => {
       const m = await read(async (tx) => {
         if (!(await holds(tx, refOf(a)))) throw stale();
-        return memoryRead(tx, ws, a.agent, { from: p.from ?? 0, ...(p.digest ? { digest: p.digest } : {}), page: MEMORY_PAGE });
+        return memoryRead(tx, ws, a.agent, e.now(), { from: p.from ?? 0, ...(p.digest ? { digest: p.digest } : {}), page: MEMORY_PAGE });
       });
       return "kind" in m ? error(m.code, m.why) : ok(JSON.stringify(m));
     },
   }),
   memory_rewrite: coreTool({
     access: "write", fenced: false,
-    text: "Replace your memory with `facts` (each {date, src, fact}) to compact it: merge, fix or drop lines, given the `digest` from memory_read (a refusal that it changed means read again). A line you keep unchanged stays as it is; a new or changed one passes a note's checks and counts as your newest. Lines you drop are forgotten, and a fact no line carries any more isn't learned again.",
-    schema: z.object({ facts: z.array(z.object({ date: z.string(), src: z.string(), fact: z.string() })).max(200), digest: z.string().min(1) }),
-    run: async ({ a, ws, name, read }, p) => {
+    text: "Replace your memory with `facts` (each {date, src, fact, ends}, as memory_read gives them) to compact it: merge, fix or drop lines, given the `digest` from memory_read (a refusal that it changed means read again). A line you keep unchanged stays as it is; a new or changed one passes a note's checks and counts as your newest. Lines you drop are forgotten, and a fact no line carries any more isn't learned again.",
+    schema: z.object({ facts: z.array(z.object({ date: z.string(), src: z.string(), fact: z.string(), ends: z.string().min(1) })).max(200), digest: z.string().min(1) }),
+    run: async ({ e, a, ws, name, read }, p) => {
       const r = await read(async (tx) => {
         if (!(await holds(tx, refOf(a)))) throw stale();
-        return rewrite(tx, ws, a.agent, p, { attempt: a.attempt, effectKey: a.effectKey(name), item: a.item });
+        return rewrite(tx, ws, a.agent, p, { attempt: a.attempt, effectKey: a.effectKey(name), item: a.item, now: e.now() });
       });
       return "ok" in r ? ok(`memory rewritten: ${r.size} characters, ${r.forgotten} line(s) dropped`) : error(r.code, r.why);
     },
@@ -715,7 +716,7 @@ ${fence(r.reply, "answer")}`);
         if (p.agent === undefined) return { status: await fleetStatus(tx, ws, e.now(), p.owner_after) };
         const settler = await tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and settler and enabled", [ws, a.agent]);
         if (!settler.rowCount) return { refused: true };
-        return { agent: (await agentReview(tx, ws, p.agent, { memory: (id) => memoryView(tx, ws, AgentId.parse(id)), from: p.from ?? 0, now: e.now() })) ?? null };
+        return { agent: (await agentReview(tx, ws, p.agent, { memory: (id) => memoryView(tx, ws, AgentId.parse(id), e.now()), from: p.from ?? 0, now: e.now() })) ?? null };
       };
       // The fleet read carries the live deploy: the updater's answer, read in the same journaled step.
       const out = await a.step(name, async () => {
@@ -736,10 +737,7 @@ export const coreToolOf = (tool: string): CoreTool | undefined => CORE_TOOLS.get
 /** A core tool the loop runs itself; the others on connection `core` (the settings tools) are grant-checked writes. */
 export const isLocalCore = (tool: string): boolean => CORE_TOOLS.has(tool);
 
-function schemaOf(t: CoreTool): Record<string, unknown> {
-  const { $schema: _drop, ...rest } = z.toJSONSchema(t.schema);
-  return rest;
-}
+const schemaOf = (t: CoreTool): Record<string, unknown> => inputSchema(t.schema);
 
 /** Every local core tool's view; the context offers the granted ones only where granted (and the settler's to the settler). */
 export function coreTools(): CoreToolView[] {

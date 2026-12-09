@@ -184,4 +184,10 @@ describe("github() and fetchPublished", () => {
     await expect(fetchPublished(github(get), "../../evil")).rejects.toBeInstanceOf(Refused);
     await expect(fetchPublished(github(get), "core-2026.12.21")).rejects.toThrow(/names another release/);
   });
+
+  test("a release whose asset is not there yet is refused as not published yet, with when to retry", async () => {
+    const e = await github(get).asset("core-2026.12.30", "core-2026.12.30.json").catch((x: unknown) => x);
+    expect(e).toBeInstanceOf(Refused);
+    expect((e as Error).message).toBe("release not published yet: core-2026.12.30 has no asset core-2026.12.30.json (its publishing may still be running): try again shortly");
+  });
 });

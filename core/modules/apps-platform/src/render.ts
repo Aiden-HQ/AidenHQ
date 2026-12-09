@@ -4,6 +4,7 @@ import kit from "../render/kit.cjs" with { type: "text" };
 import view from "../render/view.cjs" with { type: "text" };
 import { identityProbes, judgeAgent, judgeIdentity, judgePage, parseChecks, probeResult, summary, type PageFacts, type ProbeResult } from "./checks.ts";
 import { isMap } from "@aidenhq/core-sdk";
+import { neverDeployed, pendingFirstDeploy } from "./first-deploy.ts";
 
 // app_view, web_view and app_check (ported from apps-mcp view.ts and checks.ts): look at a page the way a person would, in
 // the kernel's renderer (`apps.render`: a one-shot hardened job of the computer image, GET only). app_view sees one of
@@ -48,7 +49,7 @@ const nameOf = (input: Record<string, unknown>) => {
 // caller with its own deadline (a deploy's check). Without it a render queues as long as its call lives.
 type Render = { target: { app: string; path: string } | { url: string }; script: string; input: Record<string, unknown>; timeout_s: number; wait_until?: number };
 const render = async (ctx: HostApi, r: Render): Promise<Rendered> => {
-  const o = await ctx.host("apps.render", r);
+  const o = await ctx.host("apps.render", "app" in r.target ? { ...r, target: { ...r.target, tried: !(await neverDeployed(ctx, r.target.app)) } } : r);
   if (!isMap(o)) throw new Error("apps.render gave no answer");
   return { result: o.result, timed_out: o.timed_out === true, log: str(o.log, 2000) };
 };
@@ -139,6 +140,12 @@ const NO_SCREENSHOT: string | undefined = undefined;
  * for a rollback target whose pages and agent API may predate a newer declaration; `until`: a deadline, in ms since epoch, for the queue, the job and the agent probe; `gen`: a generation not routed yet, reached directly). Throws NoRenderer on an install with no renderer. */
 export async function checkApp(ctx: HostApi, name: string, timeoutS = CHECK_TIMEOUT_S, identityOnly = false, until?: number, gen?: number) {
   const f = factsOf(await ctx.host("apps.facts", { name, ...(gen === undefined ? {} : { gen }) }));
+  // No generation on this core yet is unconfirmed, not an outage: no finding is hard, and the answer says why nothing was checked.
+  if (!f.running && gen === undefined && (await neverDeployed(ctx, name))) {
+    const why = await pendingFirstDeploy(ctx, name);
+    const pending = probeResult("health", "containers", [{ hard: false, what: `the app ${why}` }]);
+    return { app: name, ok: false, summary: `not checked: the app ${why}`, checks: [pending], pending_first_deploy: true, quality: { state: "unknown" as const, why: "the app has no generation yet" }, screenshot: NO_SCREENSHOT };
+  }
   // Never the health url's path: it can carry a token in its path or query, and this text lands in deploy records.
   const health = probeResult("health", f.health_path ? "*" : "containers", f.healthy || (!f.health_path && f.state === "running") ? [] : [{ hard: true, what: f.running ? "the app isn't answering healthy" : "the app isn't running: deploy or restart it" }]);
   if (!f.running) return { app: name, ok: false, summary: summary([health]), checks: [health], quality: { state: "unknown" as const, why: "the app isn't running" }, screenshot: NO_SCREENSHOT };

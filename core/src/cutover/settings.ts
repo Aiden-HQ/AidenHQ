@@ -253,7 +253,25 @@ export async function settingsFinal(ctx: StepCtx): Promise<Counts> {
   const instance = readInstance(src.root);
   const catalog = s.catalog(ws);
   // A legacy default the new core does not share is carried as the value legacy ran (its self-hosted Primer).
-  const legacySettings = { ...LEGACY_DEFAULTS, ...(instance?.settings ?? {}) };
+  const legacySettings: Record<string, unknown> = { ...LEGACY_DEFAULTS, ...(instance?.settings ?? {}) };
+  // Legacy's per-channel approval settings (WhatsApp's and the Telegram bot's `<channel>_decide`) are one setting in the new core,
+  // `push_decide`, that every channel's Approve and Reject obey: it takes the narrowest of legacy's, so no channel decides more.
+  const RANK = ["none", "standard", "all"];
+  for (const k of CHANNEL_DECIDE) {
+    const v = legacySettings[k];
+    if (v === undefined) continue;
+    delete legacySettings[k];
+    const was = String(legacySettings.push_decide ?? catalog.decl("push_decide")?.decl.default ?? "all");
+    if (!RANK.includes(String(v)) || !RANK.includes(was)) {
+      list("setting", k, "not carried: not a value push_decide takes (all, standard or none)", "folded");
+      continue;
+    }
+    const narrowest = RANK[Math.min(RANK.indexOf(was), RANK.indexOf(String(v)))] ?? "none";
+    if (narrowest !== was) {
+      legacySettings.push_decide = narrowest;
+      list("setting", k, `carried into push_decide as ${narrowest}: in the new core one setting decides every channel's approvals, the phone's too`, "folded");
+    } else dropped(counts, "folded");
+  }
   for (const [legacyKey, value] of Object.entries(legacySettings)) {
     if (legacyKey === "edge") continue;
     const key = SETTING_RENAMES[legacyKey] ?? legacyKey;
@@ -431,6 +449,10 @@ export async function grantsFinal(ctx: StepCtx): Promise<Counts> {
     }
     const agent = found.id;
     const mine = new Map<string, Set<string>>();
+    // A tool the manifests moved to another connection: the owner's list decides that tool alone (kept, or revoked by leaving
+    // it out), never the rest of the connection it moved into, which legacy's list did not cover.
+    const moved = new Map<string, { keep: Set<string>; revoke: Set<string> }>();
+    const move = (connection: string) => moved.get(connection) ?? moved.set(connection, { keep: new Set(), revoke: new Set() }).get(connection)!;
     for (const [connection, tools] of Object.entries(g.tools)) {
       // The legacy modules' own default is not carried (see ownerGrants): the new manifests are the default.
       if (!owners.has(`${g.key}\0${connection}`)) continue;
@@ -442,8 +464,18 @@ export async function grantsFinal(ctx: StepCtx): Promise<Counts> {
           issues.push({ kind: "grant", ref: `${g.key}:${key(connection, tool)}`, why: "the new manifests have no such tool: the grant is dropped" });
           continue;
         }
-        (mine.get(to.connection) ?? mine.set(to.connection, new Set()).get(to.connection))?.add(to.tool);
+        if (to.connection !== connection) move(to.connection).keep.add(to.tool);
+        else (mine.get(to.connection) ?? mine.set(to.connection, new Set()).get(to.connection))?.add(to.tool);
       }
+      for (const [from, to] of Object.entries(TOOL_RENAMES)) {
+        const at = to.indexOf(".");
+        if (from.startsWith(`${connection}.`) && !tools.includes(from.slice(connection.length + 1)) && to.slice(0, at) !== connection) move(to.slice(0, at)).revoke.add(to.slice(at + 1));
+      }
+    }
+    for (const [connection, m] of moved) {
+      const base = mine.get(connection) ?? new Set([...(held.get(`${agent}\0${connection}`) ?? [])].filter((t) => !m.revoke.has(t)));
+      for (const t of m.keep) base.add(t);
+      mine.set(connection, base);
     }
     for (const [k] of held) {
       const [a, connection = ""] = k.split("\0");
@@ -479,6 +511,15 @@ export async function grantsFinal(ctx: StepCtx): Promise<Counts> {
 
 // ---- schedules
 
+/** Legacy's per-channel approval settings, all folded into `push_decide`. */
+const CHANNEL_DECIDE = ["whatsapp_decide", "telegram_decide"];
+/** Legacy routines the new core runs under another key: Intake's day 0 and judgment are one standing routine. */
+export const ROUTINE_RENAMES: Record<string, string> = { "inbox-day0": "intake.intake-work", "intake-judgment": "intake.intake-work" };
+/** Legacy routines the new core does not run, each with why. */
+export const ROUTINES_RETIRED: Record<string, string> = {
+  "routing-review": "dropped deliberately in the core rebuild",
+  "fork-switchback": "the new core runs no forks: it runs the official code",
+};
 const PcRoutine = z.object({ id: z.string(), status: z.string(), last_fired: z.date().nullable() });
 // A routine with no cron (an event or after-connect routine) has no slot to carry.
 const SchedRow = z.object({ id: z.uuid(), cron: z.string().nullable(), tz: z.string().nullable() });
@@ -504,10 +545,20 @@ export async function schedulesFinal(ctx: StepCtx): Promise<Counts> {
     ).rows.map((x) => PcRoutine.parse(x)),
   );
   const issues: { kind: string; ref: string; why: string }[] = [];
+  // Where each legacy routine runs now; a routine two legacy ones became stays paused only if both were.
+  const target = (key: string) => (Object.hasOwn(ROUTINE_RENAMES, key) ? (ROUTINE_RENAMES[key] ?? key) : key);
+  const running = new Set(routines.filter((r) => r.status !== "paused").flatMap((r) => (legacy.routine_keys[r.id] ? [target(legacy.routine_keys[r.id] ?? "")] : [])));
   for (const r of routines) {
-    const routineKey = legacy.routine_keys[r.id];
-    if (!routineKey) continue;
+    const legacyKey = legacy.routine_keys[r.id];
+    if (!legacyKey) continue;
     counts.legacy++;
+    const retired = Object.hasOwn(ROUTINES_RETIRED, legacyKey) ? ROUTINES_RETIRED[legacyKey] : undefined;
+    if (retired) {
+      dropped(counts, "retired");
+      issues.push({ kind: "schedule", ref: legacyKey, why: `retired: ${retired}` });
+      continue;
+    }
+    const routineKey = target(legacyKey);
     // Legacy compiled an agent's `heartbeat` as `heartbeat-<agent>`; the new core declares it as `<module>.<agent>-check-in`.
     const heartbeat = /(?:^|\.)heartbeat-([a-z0-9][a-z0-9_-]*)$/.exec(routineKey)?.[1];
     const sched = await owner.tx(async (tx) => {
@@ -529,7 +580,7 @@ export async function schedulesFinal(ctx: StepCtx): Promise<Counts> {
     const s = SchedRow.parse(sched);
     // Only the owner's pause carries: legacy also disabled triggers while a needed connection was missing, which the new
     // scheduler decides by itself.
-    if (r.status === "paused") {
+    if (r.status === "paused" && !running.has(routineKey)) {
       const out = await saveIfDiffers(ctx, { kind: "schedule", schedule: s.id, field: "paused" }, true);
       if (typeof out === "object" && "refused" in out) issues.push({ kind: "schedule", ref: routineKey, why: out.refused });
     }
