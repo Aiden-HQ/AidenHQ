@@ -5,7 +5,7 @@ import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Busy, Refused, Restart, archKey, fileStore, repair, replaceBinary, resume, runUpgrade, withLock, type UpdaterState } from "../../src/updater/index.ts";
-import { Killed, PREVIOUS, TARGET, fakeHost, h, manifest, memFs, sha256, source, state, world } from "./world.ts";
+import { Killed, PREVIOUS, TARGET, fakeHost, h, manifest, memFs, sha256, source, state } from "./world.ts";
 
 const DIR = "/var/lib/aidenhq/updater";
 // Running PREVIOUS (settled) unless a test records another state, or none (null).
@@ -221,11 +221,11 @@ describe("files on disk", () => {
     const good = new TextEncoder().encode("#!/bin/sh\n[ \"$1\" = selftest ] && echo new\n");
     const bad = new TextEncoder().encode("#!/bin/sh\nexit 3\n");
     const file = `aidenhq-updater-${archKey()}`;
-    await expect(replaceBinary({ source: source(world(), { [file]: good }), release: "core-2026.12.20", sha256: `sha256:${h("0")}`, bin, stateDir: dir })).rejects.toThrow(/not sha256:0000/);
-    await expect(replaceBinary({ source: source(world(), { [file]: bad }), release: "core-2026.12.20", sha256: `sha256:${sha256(bad)}`, bin, stateDir: dir })).rejects.toThrow(/selftest/);
+    await expect(replaceBinary({ source: source({ binaries: { [file]: good } }), release: "core-2026.12.20", sha256: `sha256:${h("0")}`, bin, stateDir: dir })).rejects.toThrow(/not sha256:0000/);
+    await expect(replaceBinary({ source: source({ binaries: { [file]: bad } }), release: "core-2026.12.20", sha256: `sha256:${sha256(bad)}`, bin, stateDir: dir })).rejects.toThrow(/selftest/);
     expect(readFileSync(bin, "utf8")).toContain("echo old");
     expect(existsSync(`${bin}.new`)).toBe(false);
-    await replaceBinary({ source: source(world(), { [file]: good }), release: "core-2026.12.20", sha256: `sha256:${sha256(good)}`, bin, stateDir: dir });
+    await replaceBinary({ source: source({ binaries: { [file]: good } }), release: "core-2026.12.20", sha256: `sha256:${sha256(good)}`, bin, stateDir: dir });
     expect(readFileSync(bin, "utf8")).toContain("echo new");
     expect(readFileSync(`${bin}.prev`, "utf8")).toContain("echo old");
   });
