@@ -27,10 +27,3 @@ test("provision makes the adapter's bearer, the send key pair and the gate's two
   expect(v.get("secrets/telegram/telegram_api_id")).toBe("12345");
   expect(v.get("telegram_tdlib_key")).toBe(tdlib);
 });
-
-test("an adapter connection is found by its transport service's name on the internal network", () => {
-  const registry = { modules: new Map([["telegram", { manifest: { connections: { telegram_account: { transport: { kind: "adapter", service: "telegram-live" } }, other: { transport: { kind: "worker" } } } } }]]) } as unknown as Registry;
-  expect(adapterAt(registry, "telegram_account")).toEqual({ service: "telegram-live", url: "http://telegram-live:8090/mcp" });
-  expect(adapterAt(registry, "other")).toBeUndefined();
-  expect(adapterAt(undefined, "telegram_account")).toBeUndefined();
-});

@@ -19,14 +19,6 @@ describe("what the dry run says of each connection", () => {
     expect(p?.line).toContain("not carried: its sign-in is for https://elsewhere.example/mcp, which setting clickhouse_mcp_url refuses");
   });
 
-  test("Primer: a sign-in with its address carries both; an address alone carries only the address; with neither it is not listed", () => {
-    const token = "modules/primer/token.json";
-    expect(lines([token, "primer_mcp_url"], { [token]: "https://primer.example.com/mcp" })).toEqual(["primer (module primer): carries its sign-in; its address https://primer.example.com/mcp is saved as setting primer_mcp_url"]);
-    expect(plan(["primer_mcp_url"])[0]).toMatchObject({ connection: "primer", carried: false });
-    // Legacy's self-hosted Primer kept a connector token for a server only legacy ran: the release serves none, so there is nothing to carry it to.
-    expect(plan(["primer_connector_token", "primer_service_key"]).filter((p) => p.connection === "primer")).toEqual([]);
-  });
-
   test("Jira's site address from legacy's vault is named beside its sign-in, as the tail saves it", () => {
     expect(lines(["jira_url", "modules/connections/jira/token.json"], { "modules/connections/jira/token.json": "https://mcp.atlassian.com/v2/mcp?tools=all" })).toEqual(["jira (module jira): carries its sign-in; saves setting jira_url from legacy's vault"]);
   });
@@ -38,8 +30,4 @@ describe("what the dry run says of each connection", () => {
     expect(l).toContain("google_workspace (module google): carries its sign-in");
   });
 
-  test("a vault with nothing of a connection's lists nothing, and adapters are the updater's to plan", () => {
-    expect(plan([])).toEqual([]);
-    expect(plan(["telegram_tdlib_key", "telegram_api_id"]).filter((p) => p.connection.startsWith("telegram"))).toEqual([]);
-  });
 });

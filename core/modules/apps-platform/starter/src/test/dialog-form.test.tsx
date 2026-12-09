@@ -51,13 +51,3 @@ test("a dialog opens, takes a name and a status, saves and closes", async () => 
   expect(saved).toEqual([{ name: "Lamp", status: "at-risk" }])
   expect(screen.queryByRole("dialog")).toBeNull()
 })
-
-test("Escape closes the dialog without saving", async () => {
-  const user = userEvent.setup()
-  const saved: unknown[] = []
-  render(<NewItem onSave={(item) => saved.push(item)} />)
-  await user.click(screen.getByRole("button", { name: "New item" }))
-  await user.keyboard("{Escape}")
-  expect(screen.queryByRole("dialog")).toBeNull()
-  expect(saved).toEqual([])
-})

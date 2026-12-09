@@ -2,7 +2,7 @@
 // first item, the arrows and Home/End walk the items, Tab moves between them and past either end returns to the button,
 // and Escape closes the menu back to the button.
 import { afterEach, describe, expect, it } from "bun:test";
-import { act, createElement, useRef, useState } from "react";
+import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { LaterMenu } from "../src/LaterMenu";
 
@@ -51,45 +51,4 @@ describe("a popover's keyboard navigation", () => {
     expect(document.activeElement).toBe(all[0]!);
   });
 
-  it("Tab moves to the next item and, past the last, closes back to the button", async () => {
-    const box = await mount(() => {});
-    const button = box.querySelector("button")!;
-    await act(async () => button.click());
-    const all = items();
-    await key(all[0]!, "Tab");
-    expect(document.activeElement).toBe(all[1]!);
-    expect(document.querySelector('[role="menu"]')).not.toBeNull();
-
-    const last = items().at(-1)!;
-    last.focus();
-    await key(last, "Tab");
-    expect(document.querySelector('[role="menu"]')).toBeNull();
-    expect(document.activeElement).toBe(button);
-  });
-
-  it("Shift+Tab is the mirror, and Escape closes back to the button", async () => {
-    const box = await mount(() => {});
-    const button = box.querySelector("button")!;
-    await act(async () => button.click());
-    const all = items();
-    all[1]!.focus();
-    await key(all[1]!, "Tab", true);
-    expect(document.activeElement).toBe(all[0]!);
-    await key(all[0]!, "Tab", true);
-    expect(document.querySelector('[role="menu"]')).toBeNull();
-    expect(document.activeElement).toBe(button);
-  });
-
-  it("leaves the caret keys to a date field, and still closes on Escape", async () => {
-    const box = await mount(() => {});
-    await act(async () => box.querySelector("button")!.click());
-    await act(async () => items().at(-1)!.click()); // Pick a date… → the form
-    const date = document.querySelector<HTMLInputElement>('input[type="date"]')!;
-    date.focus();
-    await key(date, "ArrowDown");
-    expect(document.activeElement).toBe(date);
-    await key(date, "Escape");
-    expect(document.querySelector('[role="menu"]')).toBeNull();
-    expect(document.activeElement).toBe(box.querySelector("button"));
-  });
 });

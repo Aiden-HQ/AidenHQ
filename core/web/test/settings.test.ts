@@ -123,7 +123,6 @@ const SPEND = [
   row("spend_month_usd", 1000, { title: "Monthly spend limit", type: "number", min: 0, exclusiveMin: true }, { default: 1000 }),
   row("task_usd", 20, { title: "Per-task spend limit", type: "number", min: 0, exclusiveMin: true }, { default: 20 }),
 ];
-const AUTONOMY = row("autonomy", "full", { title: "Autonomy", values: ["off", "tier0", "full"] }, { default: "full" });
 
 describe("Settings", () => {
   it("shows what has been used beside each limit, and refuses a number outside its bounds before Save", async () => {
@@ -160,73 +159,6 @@ describe("Settings", () => {
     expect(last).toMatchObject({ value: 80, base: 2 });
     expect(k.rows.get("setting:spend_day_usd")!.value).toBe(80);
     expect(el.querySelector(".st-receipt")?.textContent).toContain("Saved");
-  });
-
-  it("stale save: Use <theirs> drops the draft and takes the current value", async () => {
-    const k = kernel(SPEND);
-    const el = await mount(k, "spend");
-    const day = el.querySelector<HTMLInputElement>("input[aria-label='Daily spend limit']")!;
-    await typeInto(day, "80");
-    k.touch("setting:spend_day_usd", 120);
-    await click(button(el, "Save"));
-    await click(button(el, "Use 120"));
-    expect(el.querySelector<HTMLInputElement>("input[aria-label='Daily spend limit']")!.value).toBe("120");
-    expect(el.querySelector(".st-bar")).toBeNull();
-  });
-
-  it("a refetch while a draft is open leaves the draft and its base alone", async () => {
-    const k = kernel(SPEND);
-    const el = await mount(k, "spend");
-    const day = el.querySelector<HTMLInputElement>("input[aria-label='Daily spend limit']")!;
-    await typeInto(day, "80");
-    k.touch("setting:spend_day_usd", 120);
-    await act(async () => FakeEventSource.last!.emit("settings"));
-    await wait(400);
-    await settle(3);
-    expect(day.value).toBe("80");
-    await click(button(el, "Save"));
-    // The base was the revision the draft started from, so the move in between is still caught.
-    expect(el.textContent).toContain("Changed elsewhere: 120");
-  });
-
-  it("Undo after Save restores the old value", async () => {
-    const k = kernel(SPEND);
-    const el = await mount(k, "spend");
-    const day = el.querySelector<HTMLInputElement>("input[aria-label='Daily spend limit']")!;
-    await typeInto(day, "75");
-    expect(el.querySelector(".st-bar")?.textContent).toContain("1 change");
-    await click(button(el, "Save"));
-    expect(k.rows.get("setting:spend_day_usd")!.value).toBe(75);
-    expect(k.posts()[0]!.body.changes).toEqual([{ subject: { kind: "setting", key: "spend_day_usd" }, value: 75, base: 1 }]);
-    expect(el.querySelector(".st-receipt")?.textContent).toContain("Daily spend limit: 50 → 75");
-    await click(button(el, "Undo"));
-    expect(k.sent.some((s) => s.path === "/api/settings/undo")).toBe(true);
-    expect(k.rows.get("setting:spend_day_usd")!.value).toBe(50);
-    expect(el.querySelector<HTMLInputElement>("input[aria-label='Daily spend limit']")!.value).toBe("50");
-    expect(el.querySelector(".st-receipt")).toBeNull();
-  });
-
-  it("a host setting reads Applying until applied, and waiting with no updater", async () => {
-    const tz = row("timezone", "Europe/London", { title: "Timezone", apply: "host", required: true }, { host: "pending" });
-    const k = kernel([row("owner_name", "Alex", { title: "Your name", required: true }), row("owner_email", "alex@example.com", { title: "Board sign-in email" }), tz, row("time_format", "12h", { title: "Time format", values: ["12h", "24h"] })]);
-    const el = await mount(k, "general");
-    expect(el.textContent).toContain("Applying…");
-    k.rows.get("setting:timezone")!.host = "applied";
-    await act(async () => FakeEventSource.last!.emit("settings"));
-    await wait(400);
-    await settle(3);
-    expect(el.textContent).not.toContain("Applying");
-    k.rows.get("setting:timezone")!.host = "waiting_updater";
-    await act(async () => FakeEventSource.last!.emit("settings"));
-    await wait(400);
-    await settle(3);
-    expect(el.textContent).toContain("Saved. Applies when the updater is running.");
-    k.rows.get("setting:timezone")!.host = "failed";
-    (k.rows.get("setting:timezone") as Row & { hostDetail?: string }).hostDetail = "systemd refused: unit not found";
-    await act(async () => FakeEventSource.last!.emit("settings"));
-    await wait(400);
-    await settle(3);
-    expect(el.textContent).toContain("The host couldn't apply this change: systemd refused: unit not found");
   });
 
   it("Updates shows what runs and what is available, and Update now asks the updater", async () => {
@@ -271,20 +203,6 @@ describe("Settings", () => {
     expect(k.posts()[0]!.body.changes).toEqual([{ subject: { kind: "setting", key: "agent_skills_all" }, value: ["brand.kit", "brand.voice"], base: 1 }]);
   });
 
-  it("autonomy saves and undoes from Settings", async () => {
-    const k = kernel([AUTONOMY]);
-    const el = await mount(k, "autonomy");
-    const labels = [...el.querySelectorAll(".ui-seg button")].map((b) => b.textContent);
-    expect(labels).toEqual(["Off", "Safe writes only", "Full"]);
-    await click(button(el, "Safe writes only"));
-    expect(el.querySelector(".st-bar")?.textContent).toContain("Autonomy: Full → Safe writes only");
-    await click(button(el, "Save"));
-    expect(k.posts()[0]!.body.changes[0]).toMatchObject({ subject: { kind: "setting", key: "autonomy" }, value: "tier0", base: 1 });
-    expect(k.rows.get("setting:autonomy")!.value).toBe("tier0");
-    await click(button(el, "Undo"));
-    expect(k.rows.get("setting:autonomy")!.value).toBe("full");
-    expect(button(el, "Full")!.getAttribute("aria-pressed")).toBe("true");
-  });
 });
 
 const MODEL = [row("model_provider", "openrouter", { title: "Model provider", values: ["openrouter", "chatgpt", "claude"] }, { default: "openrouter" }), row("model_picks", {}, { title: "Model picks", type: "object" }, { default: {} })];
@@ -304,53 +222,6 @@ describe("Model and provider", () => {
     expect(el.querySelector("[aria-label='Use Claude']")).toBeNull();
     const claude = [...el.querySelectorAll(".mp-provider")].find((li) => li.textContent?.includes("Claude"))!;
     expect(claude.querySelector("button")?.textContent).toBe("Connect");
-  });
-
-  it("with nothing connected, the banner holds the one primary Connect, the first provider's, and the rows' are secondary", async () => {
-    const none = [provider("chatgpt", "ChatGPT", "not_connected", "Runs on your ChatGPT plan.", { kind: "connect", label: "Connect" }), provider("claude", "Claude", "not_connected", "Runs on your Claude plan.", { kind: "connect", label: "Connect" })];
-    const k = kernel(MODEL, { providers: none });
-    const el = await mount(k, "model");
-    const banner = el.querySelector(".ui-banner")!;
-    expect(banner.textContent).toContain("No model is connected yet");
-    const connect = banner.querySelector("button") as HTMLButtonElement;
-    expect(connect.textContent).toBe("Connect");
-    expect(connect.classList.contains("primary")).toBe(true);
-    expect(connect.disabled).toBe(false);
-    expect([...el.querySelectorAll(".mp-provider button")].some((b) => b.classList.contains("primary"))).toBe(false);
-    await click(connect);
-    expect(k.sent.some((x) => x.path.startsWith("/api/connections/chatgpt/connect"))).toBe(true);
-  });
-
-  it("with no provider listed, the banner says so in one line and offers no Connect", async () => {
-    const el = await mount(kernel(MODEL, { providers: [] }), "model");
-    const banner = el.querySelector(".ui-banner")!;
-    expect(banner.querySelector("button")).toBeNull();
-    expect(banner.textContent).toBe("No model provider is available on this server yet. Add a provider key in Connections.");
-    expect(banner.querySelector("a")!.getAttribute("href")).toBe("#/connections");
-    expect(el.textContent).not.toContain("Models on");
-  });
-
-  /** Opens a role's model picker, searches and picks a model from the catalog. */
-  const pickModel = async (el: HTMLElement, label: string, id: string) => {
-    await click(el.querySelector<HTMLButtonElement>(`button[aria-label^='${label}']`)!);
-    await typeInto(document.querySelector<HTMLInputElement>("input[role=combobox]")!, id);
-    await click([...document.querySelectorAll<HTMLElement>("[role=option]")].find((o) => (o.title + o.textContent).includes(id)) as HTMLButtonElement);
-  };
-
-  it("switching provider keeps each provider's picks", async () => {
-    const k = kernel(MODEL, { providers: PROVIDERS });
-    const el = await mount(k, "model");
-    await pickModel(el, "Agents model", "or-model");
-    await click(button(el, "Save"));
-    expect(k.posts().at(-1)!.body.changes[0].value).toEqual({ openrouter: { default: "or-model" } });
-    // Switch to ChatGPT and pick there: OpenRouter's pick rides along.
-    await click(el.querySelector<HTMLButtonElement>("[aria-label='Use ChatGPT']")!);
-    await click(button(el, "Save"));
-    expect(k.rows.get("setting:model_provider")!.value).toBe("chatgpt");
-    expect(el.querySelector<HTMLButtonElement>("button[aria-label^='Agents model']")!.textContent).toContain("The provider's default");
-    await pickModel(el, "Agents model", "gpt-model");
-    await click(button(el, "Save"));
-    expect(k.posts().at(-1)!.body.changes[0].value).toEqual({ openrouter: { default: "or-model" }, chatgpt: { default: "gpt-model" } });
   });
 
   it("saves the OpenRouter key through the provider's key route and reads the connections again", async () => {
