@@ -39,3 +39,5 @@
 
 /* A long dialog keeps its actions in view. */
 .ui-dialog:has(.lc-dialog) .ui-dialog-actions { position: sticky; bottom: 0; margin: 0 -22px -22px; padding: 12px 22px; background: var(--surface); border-top: 1px solid var(--border); }
+.lc-about { display: grid; grid-template-columns: max-content 1fr; gap: var(--sp-1) var(--sp-3); margin: 0; }
+.lc-about dd { margin: 0; }
