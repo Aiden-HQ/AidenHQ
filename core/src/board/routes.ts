@@ -630,7 +630,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
         return store.tx(async (tx) => {
           const id = await agentIdOf(tx, ctx.ws, ctx.params.key);
           if (!id) return notFound("agent");
-          const m = await facts(tx, ctx.ws, id);
+          const m = await facts(tx, ctx.ws, id, d.work.now());
           return { facts: m.facts, updated: m.updated ? m.updated.toISOString() : null };
         });
       },

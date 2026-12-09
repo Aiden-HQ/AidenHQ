@@ -260,7 +260,7 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
       tools,
       facts: d.facts(),
       now: at,
-      memory: await memoryView(tx, ref.ws, ref.agent),
+      memory: await memoryView(tx, ref.ws, ref.agent, at),
       decisions: ownerDecisionsBlock(profile),
       task: { title: t.title, body: t.body, ...(t.ptitle !== null ? { parent: { title: t.ptitle, body: t.pbody ?? "" } } : {}), ...(about ? { about } : {}) },
       sources: await sourcesOf(tools, d.guides()),
