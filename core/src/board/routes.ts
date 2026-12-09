@@ -11,7 +11,7 @@ import {
   AgentMemory, AgentStop, AgentStopped, ConnectionAccess, ModuleContents, Scorecard, Teammates, TeammateRetried, TeammateStarted, TeammateTrial,
 } from "./contract.ts";
 import type { BoardDeps } from "./ports.ts";
-import { agentPageRest, attention, chatsOf, connectionAccess, roster, scorecard, teammateOrder, teammates, trialOf } from "./reads/agents.ts";
+import { agentPageRest, attention, chatsOf, connectionAccess, roster, scorecard, teammateOrder, teammateStaff, teammates, trialOf } from "./reads/agents.ts";
 import { moduleContents } from "./reads/contents.ts";
 import { Day, identifier, Num } from "./reads/common.ts";
 import { costLedger, costTop } from "./reads/ledger.ts";
@@ -795,7 +795,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
         const today = await ports?.today?.today(ctx.ws, i.user).catch(() => undefined);
         return store.tx(async (tx) => {
           await tx.query("set transaction isolation level repeatable read read only");
-          return homeRead(tx, { ws: ctx.ws, user: i.user, now: i.now, status, today, order: teammateOrder(registry(ctx.ws)) });
+          return homeRead(tx, { ws: ctx.ws, user: i.user, now: i.now, status, today, order: teammateOrder(registry(ctx.ws)), staff: teammateStaff(registry(ctx.ws)) });
         });
       },
     }),

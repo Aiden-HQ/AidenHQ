@@ -59,7 +59,7 @@ export const Priority = z.enum(["none", "low", "medium", "high", "urgent"]);
 export const SearchHit = z.object({ id: z.string(), identifier: z.string(), title: z.string(), status: z.string() });
 /** `more`: matches rank past this page (ask again with `offset` = the rows held). */
 export const SearchResult = z.object({ rows: z.array(SearchHit), semantic: z.boolean(), more: z.boolean() });
-export const SearchQuery = z.object({ q: z.string().trim().min(1).max(200), limit: z.coerce.number().int().min(1).max(100).default(30), offset: z.coerce.number().int().min(0).max(1000).default(0) });
+export const SearchQuery = z.object({ q: z.string().trim().min(1).max(200), limit: z.coerce.number().int().min(1).max(100).default(30), offset: z.coerce.number().int().min(0).max(500).default(0) });
 // Each field present is changed; `null` clears the bucket, the planned day or the rank.
 export const TaskPlan = z.object({
   bucket: Bucket.nullable().optional(),

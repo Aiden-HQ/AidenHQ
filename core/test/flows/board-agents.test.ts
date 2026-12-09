@@ -194,6 +194,8 @@ test("teammates come from manifests: the list, the roster's card, and start resu
   await attempt("run:trial:probe.own", "done");
   await attempt("run:trial:probe.staff", "failed");
   expect(await trial()).toEqual({ state: "failed", found: [] });
+  // Home reads the same look: the staff's failed run counts.
+  expect(z.object({ getStarted: z.object({ teammate: z.object({ look: z.string() }) }) }).parse((await x.call("GET", "/api/home")).body).getStarted.teammate.look).toBe("failed");
   expect(await retry()).toEqual({ retried: 1 });
   expect(await retry()).toEqual({ retried: 0 });
   expect((await looks()).map((r) => r.marker)).toContain("run:trial:probe.staff:retry:1");

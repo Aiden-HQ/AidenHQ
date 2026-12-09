@@ -1,6 +1,7 @@
 // A teammate's first look after Start: while it runs, a progress line (polled); when it lands, what it found; when it fails,
 // Retry (the kernel runs the failed routines again) or Go on without it.
 import { useCallback, useEffect, useState } from "react";
+import { useEvents } from "./events";
 import { SignInRequired } from "./kernel";
 import { agentsApi, type TeammateRow } from "./kernel-agents";
 import { Bone } from "./Skeleton";
@@ -13,16 +14,15 @@ export function FirstLook({ row, onSignIn }: { row: TeammateRow; onSignIn: () =>
   const [busy, setBusy] = useState(false);
   const fail = useCallback((e: unknown) => (e instanceof SignInRequired ? onSignIn() : setError(e instanceof Error ? e.message : String(e))), [onSignIn]);
   const look = useCallback(() => agentsApi.trial(row.ref).then(setTrial, fail), [row.ref, fail]);
-  useEffect(() => {
-    void look();
-    const t = setInterval(() => document.visibilityState === "visible" && void look(), 5000);
-    return () => clearInterval(t);
-  }, [look]);
+  useEffect(() => void look(), [look]);
+  // A run's progress is a task event: the look is read again when one lands, not on a timer.
+  useEvents(["tasks"], look);
   const retry = async () => {
     setBusy(true);
     setError("");
     try {
-      await agentsApi.retry(row.ref);
+      const r = await agentsApi.retry(row.ref);
+      if (!r.retried) setError(`${row.name}'s first look couldn't start again: check that what it reads is still connected.`);
       await look();
     } catch (e) {
       fail(e);
@@ -54,7 +54,7 @@ export function FirstLook({ row, onSignIn }: { row: TeammateRow; onSignIn: () =>
             {trial.found.map((f) => <a key={f.identifier} role="listitem" href={`#/t/${f.identifier}`}>{f.title}</a>)}
           </div>
         ) : (
-          <p className="hire-card-note">Nothing to show yet; {row.name} keeps watching.</p>
+          <p className="hire-card-note">Nothing to show yet; {row.name} keeps watching. <a href={`#/agents/t/${row.key}`}>Open {row.name}'s page</a></p>
         ))}
     </div>
   );

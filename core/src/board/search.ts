@@ -36,7 +36,8 @@ const EMBED_CHARS = 8000;
 const DIMENSIONS = 3072;
 const THRESHOLD = 0.3;
 const RRF_K = 60;
-const PER_SIDE = 50;
+// A page ranks within one fixed pool, so a later page never reorders an earlier one; the pool is also how far paging reaches.
+const PER_SIDE = 250;
 const BATCH = 500;
 const EMBED_BATCH = 20;
 const REFUSED_COOLDOWN_MS = 60_000;
@@ -495,7 +496,7 @@ export async function search(tx: Tx, ws: WorkspaceId, q: string, o: { limit: num
        from m)
      select id, 'T-' || number as identifier, title, status, own, lex, cos from r
      where (lex is not null and lr <= $7) or (cos >= $5 and not found and cr <= $7)`,
-    [ws, terms.map((t) => t.toLowerCase()), vec(v), o.model, THRESHOLD, q.trim().toLowerCase(), Math.max(PER_SIDE, offset + o.limit + 1), o.open === true],
+    [ws, terms.map((t) => t.toLowerCase()), vec(v), o.model, THRESHOLD, q.trim().toLowerCase(), PER_SIDE, o.open === true],
   );
   const hits = rows.map((r) => Hit.parse(r));
   const rank = (key: "lex" | "cos") => new Map(hits.filter((h) => h[key] !== null).sort((a, b) => (b[key] ?? 0) - (a[key] ?? 0) || (a.id < b.id ? -1 : 1)).map((h, i) => [h.id, i + 1]));

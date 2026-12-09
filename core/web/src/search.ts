@@ -36,10 +36,10 @@ export function useTaskSearch(text: string): TaskSearch {
     const n = ++seq.current;
     if (!q) return setA(NONE);
     setA((s) => ({ ...s, busy: true }));
-    // The next page joins the held rows (the hits stay the first page's: they filter the board's own cards).
+    // The next page joins the held rows and the hits (a later hit the board holds shows in its lane).
     const next = () =>
       void tasksApi.search(q, PAGE, held.current.length).then(
-        (r) => n === seq.current && setA((s) => ({ ...s, rows: [...s.rows, ...r.rows.filter((x) => !s.rows.some((h) => h.id === x.id))], ...(r.more ? { more: next } : { more: undefined }) })),
+        (r) => n === seq.current && setA((s) => ({ ...s, hits: new Set([...(s.hits ?? []), ...r.rows.map((h) => h.id)]), rows: [...s.rows, ...r.rows.filter((x) => !s.rows.some((h) => h.id === x.id))], ...(r.more ? { more: next } : { more: undefined }) })),
         () => n === seq.current && setA((s) => ({ ...s, note: "unavailable" })),
       );
     const timer = setTimeout(() => {

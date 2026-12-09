@@ -270,7 +270,8 @@ export function TasksPage({ t, mobile, toast, view, show, create, onCreate }: Ta
   // Matches no section shows (closed a while ago, or done and its column off): listed by title, each opening its task page.
   // A search hit carries no project, label or agent, so while a filter is on the older matches can't be filtered and are left out.
   const held = new Set([...BUCKETS.flatMap((b) => board.buckets[b]), ...board.work, ...(tab === "all" && showDone ? board.done : [])].map((c) => c.id));
-  const elsewhere = query.trim() && chipCount(filters) === 0 ? found.rows.filter((r) => !held.has(r.id)) : []; // TODO(board api G): SearchHit lacks projectId, labels, filedBy and assignee
+  const olderOn = !!query.trim() && chipCount(filters) === 0;
+  const elsewhere = olderOn ? found.rows.filter((r) => !held.has(r.id)) : []; // TODO(board api G): SearchHit lacks projectId, labels, filedBy and assignee
   // What the filter counts are taken over: the cards of the tab on screen.
   const filterable: Card[] = tab === "delegated" ? board.work : BUCKETS.flatMap((b) => board.buckets[b]);
   const counts = { mine: mineCount(board.buckets), delegated: delegatedCount(delegatedOf(board.work)) };
@@ -552,7 +553,7 @@ export function TasksPage({ t, mobile, toast, view, show, create, onCreate }: Ta
         {board.incomplete && <p className="tk-incomplete" role="status">Showing the newest tasks only: the board holds more than it lists. Search finds the rest.</p>}
         {empty ? <div className="tk-empty"><b>Nothing is delegated yet.</b><span>Ask Aiden to take a task and it shows up here.</span></div> : mode === "board" ? boardView : list}
         {tab === "all" && showRecurring && <RecurringList rows={board.schedules} />}
-        {elsewhere.length > 0 && (
+        {(elsewhere.length > 0 || (olderOn && found.more)) && (
           <section className="tk-elsewhere" aria-label="Older matches">
             <h2>Older matches</h2>
             <ul>{elsewhere.map((r) => <li key={r.id}><a href={`#/t/${r.identifier}`} title={r.identifier}>{r.title}</a> <small>{r.status === "done" ? "Done" : r.status === "cancelled" ? "Dismissed" : "Open"}</small></li>)}</ul>
