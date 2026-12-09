@@ -631,15 +631,35 @@ export function bound(result: Result, max = 200_000) {
   return result;
 }
 
+/** A failed review as the check's verdict and result: the summary the receipt can carry, and the whole error the module stores as the run's reason. Undefined when the out folder refuses the verdict. */
+export function writeFailure(out: string, e: unknown): string | undefined {
+  const text = `code-review: no review: ${engineError(e)}`;
+  const summary = fit(text, 55_000, (s) => ({ verdict: "fail", ran: true, summary: s }));
+  // ignore: an out folder that cannot take the verdict leaves the log as the only summary
+  try { writeFileSync(join(out, "verdict.json"), JSON.stringify({ verdict: "fail", ran: true, summary })); } catch { return undefined; }
+  // ignore: without this file the receipt summary still carries the error's head
+  try { writeFileSync(join(out, "result.json"), JSON.stringify({ failure: fit(text, 150_000, (s) => ({ failure: s })) })); } catch {}
+  return summary;
+}
+
+/** Cut a text to fit the file the launcher reads, keeping its head, where the provider tags are. */
+function fit(text: string, max: number, wrap: (t: string) => unknown): string {
+  let out = text;
+  while (Buffer.byteLength(JSON.stringify(wrap(out))) > max && out.length > 1) out = `${out.slice(0, Math.floor((out.length - 1) * 0.9))}…`;
+  return out;
+}
+
 if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
   const specFile = process.env.AIDENHQ_SPEC, resultFile = process.env.AIDENHQ_RESULT;
+  const out = specFile ? dirname(specFile) : process.cwd();
   try {
     const spec = JSON.parse(readFileSync(specFile!, "utf8"));
-    const r = await review({ spec, ws: process.cwd(), out: dirname(specFile!) });
+    const r = await review({ spec, ws: process.cwd(), out });
     writeFileSync(resultFile!, JSON.stringify(r));
     console.error(`code-review: ${r.findings.length} findings (${r.coverage.reviewed.length} files reviewed${r.coverage.incomplete ? `; incomplete: ${r.coverage.incomplete}` : ""})`);
   } catch (e) {
-    console.error(`code-review: no review: ${engineError(e)}`);
-    process.exit(1);
+    const summary = writeFailure(out, e);
+    console.error(summary ?? `code-review: no review: ${engineError(e)}`);
+    process.exit(summary === undefined ? 1 : 0);
   }
 }

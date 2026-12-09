@@ -41,31 +41,61 @@ export const stopped = (r: { code: number | null; stderr: string; timedOut: bool
 
 const isRecord = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 
-/** The provider's code and request id in a JSON error body, as one short tag; undefined when the text carries no such body. */
-function errorTag(text: string): string | undefined {
-  for (let at = text.indexOf("{"); at >= 0; at = text.indexOf("{", at + 1)) {
-    const end = text.lastIndexOf("}");
-    if (end <= at) continue;
+/** The provider's code and request id in each JSON error body the text carries, as short tags in order. */
+function errorTags(text: string): string[] {
+  const tags: string[] = [];
+  for (const body of jsonBodies(text)) {
     let parsed: unknown;
     // ignore: text that isn't JSON carries no provider details
-    try { parsed = JSON.parse(text.slice(at, end + 1)); } catch { continue; }
+    try { parsed = JSON.parse(body); } catch { continue; }
     if (!isRecord(parsed)) continue;
     const error = isRecord(parsed.error) ? parsed.error : parsed;
     const code = typeof error.code === "string" || typeof error.code === "number" ? error.code : undefined;
     const metadata = isRecord(error.metadata) ? error.metadata : undefined;
     const requestId = typeof metadata?.request_id === "string" ? metadata.request_id : undefined;
     if (code === undefined && requestId === undefined) continue;
-    return [code === undefined ? "" : `code ${code}`, requestId === undefined ? "" : `request_id ${requestId}`].filter(Boolean).join(", ");
+    const tag = [code === undefined ? "" : `code ${code}`, requestId === undefined ? "" : `request_id ${requestId}`].filter(Boolean).join(", ");
+    if (!tags.includes(tag)) tags.push(tag);
   }
-  return undefined;
+  return tags;
+}
+
+/** Every complete top-level JSON object in the text, so joined provider errors are read one body at a time. */
+function jsonBodies(text: string): string[] {
+  const bodies: string[] = [];
+  for (let at = text.indexOf("{"); at >= 0;) {
+    const end = objectEnd(text, at);
+    if (end < 0) { at = text.indexOf("{", at + 1); continue; }
+    bodies.push(text.slice(at, end + 1));
+    at = text.indexOf("{", end + 1);
+  }
+  return bodies;
+}
+
+/** The index of the `}` matching the object at `at`, or -1 when the object never closes. */
+function objectEnd(text: string, at: number): number {
+  let depth = 0, quoted = false, escaped = false;
+  for (let i = at; i < text.length; i++) {
+    const c = text.charAt(i);
+    if (quoted) {
+      if (escaped) escaped = false;
+      else if (c === "\\") escaped = true;
+      else if (c === '"') quoted = false;
+      continue;
+    }
+    if (c === '"') quoted = true;
+    else if (c === "{") depth++;
+    else if (c === "}" && --depth === 0) return i;
+  }
+  return -1;
 }
 
 /** The engine's own error as one line: all of it, with the JSON error's code and metadata.request_id added when it carries them. */
 export function engineError(e: unknown): string {
   const raw = e instanceof Error ? e.message : isRecord(e) && typeof e.message === "string" ? e.message : typeof e === "string" ? e : String(e ?? "");
   const text = raw.replace(/\r\n?/g, "\n").replace(/[ \t]*\n[ \t]*/g, " ").trim();
-  const tag = errorTag(text);
-  return tag ? `${text} [${tag}]` : text;
+  const tags = errorTags(text);
+  return tags.length ? `${tags.map((t) => `[${t}]`).join(" ")} ${text}` : text;
 }
 
 export function readSmall(file: string, max = 20_000) {

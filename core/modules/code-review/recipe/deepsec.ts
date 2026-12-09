@@ -151,7 +151,7 @@ export async function deepsec({ root, target, base, trusted = base, model, effor
     if (!ok.includes(r.code ?? -1)) {
       // Classed from the error itself, never a batch's counters (`Batch 402/500 failed: …`).
       const s = said(r), error = s.replace(/Batch \d+\/\d+ failed: /g, "").replace(/\(\d+ in flight, \d+\/\d+ done\)/g, "");
-      return { r, cause: `deepsec ${args[0]}: ${stopped(r, error)}${s ? `; it said «${s.slice(0, 200)}»` : ""}` };
+      return { r, cause: `deepsec ${args[0]}: ${stopped(r, error)}${s ? `; it said «${s}»` : ""}` };
     }
     return { r, cause: undefined };
   };

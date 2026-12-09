@@ -266,6 +266,10 @@ export function shellGuard() {
   };
 }
 
+/** A failed codex turn's cause: its classified stop, then what its own error events said (the provider's message and request id). */
+const codexCause = (r: { code: number | null; stderr: string; timedOut: boolean; aborted?: string | undefined }, said: string) =>
+  `${stopped(r, said)}${said ? `: ${said}` : ""}`;
+
 async function codex({ prompt, instructions, model, effort, root, base, minutes, scratch, own }: EngineInput, sk?: Skill | undefined): Promise<EngineResult> {
   const tmp = mkdtempSync(join(scratch, "codex-"));
   // cwd: empty, not a repository, so codex loads nothing of the repo; a skill's is its checkout (codex reads no project doc)
@@ -312,7 +316,7 @@ async function codex({ prompt, instructions, model, effort, root, base, minutes,
       stage(sk, n, base);
       const t = await turn(inv, session, skillTurnMinutes(until, minutes));
       if (t.r.timedOut && (t.thread ?? session)) { sk.cut = n; if (!t.acted) sk.idle?.add(n); session ??= t.thread; break; }
-      if (!t.done || !(t.thread ?? session)) return { message: "", read: false, calls, cause: t.done ? "codex gave no thread to continue" : stopped(t.r, t.said) };
+      if (!t.done || !(t.thread ?? session)) return { message: "", read: false, calls, cause: t.done ? "codex gave no thread to continue" : codexCause(t.r, t.said) };
       if (!t.acted) sk.idle?.add(n);
       session ??= t.thread;
     }
@@ -326,7 +330,7 @@ async function codex({ prompt, instructions, model, effort, root, base, minutes,
   const read = () => { try { message = readFileSync(out, "utf8"); } catch {} };
   read();
   if (sk && own && last.done && !skillsSaid(message, sk.invocations.map((v) => v.split(" ")[0]!), sk.cut)) { const first = message; last = await turn(REASK, last.thread ?? session, RESTATE_MINUTES); message = ""; read(); message = withSaid(first, message); }
-  return { message: last.done ? message : "", read: calls.some((c) => c.tool === "diff"), calls, cause: last.done ? undefined : stopped(last.r, last.said) };
+  return { message: last.done ? message : "", read: calls.some((c) => c.tool === "diff"), calls, cause: last.done ? undefined : codexCause(last.r, last.said) };
 }
 
 const CLAUDE_SETTINGS = { sandbox: { enabled: false } };

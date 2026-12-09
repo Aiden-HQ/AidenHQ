@@ -144,7 +144,7 @@ async function settle(ctx: HostApi, run: { id: string; repo: string; number: num
   // deepsec's records are kept whatever the review came to (a failed or capped run still analysed files).
   const engine = (await ctx.db.tx((tx) => tx.query("select engine from runs where id = $1", [run.id]))).rows[0]?.engine;
   if (engine === "deepsec") await absorbDeepsec(ctx, run);
-  if (receipt.verdict !== "pass" || result === undefined) return fail(`the review check failed: ${text(receipt.summary)}`);
+  if (receipt.verdict !== "pass" || result === undefined) return fail(`the review check failed: ${failureText(result) ?? text(receipt.summary)}`);
   const binding = { repo: run.repo, head: run.head, run: CHECK, hash: run.hash, result: createHash("sha256").update(result).digest("hex") };
   const v = await ctx.host("checks.verify", { receipt, binding, id: run.check });
   if (!isMap(v) || v.ok !== true) return fail(`the review's receipt is refused: ${isMap(v) ? text(v.why) : "no answer"}`);
@@ -169,6 +169,15 @@ async function settle(ctx: HostApi, run: { id: string; repo: string; number: num
   const deepsec = done && run.number === 0 && isMap(review) && review.setup !== undefined && (await ctx.db.tx(async (tx) => (await tx.query("select engine from runs where id = $1", [run.id])).rows[0]?.engine)) === "deepsec";
   const setup = deepsec && isMap(review) ? await setupCall(ctx, run.repo, review.setup, position) : [];
   return [...owed, ...setup];
+}
+
+/** A failed review's whole engine error: its result file carries it past the receipt's 12,000-character summary. */
+function failureText(result: string | undefined): string | undefined {
+  if (result === undefined) return undefined;
+  try {
+    const j: unknown = JSON.parse(result);
+    return isMap(j) && typeof j.failure === "string" && j.failure ? j.failure : undefined;
+  } catch { return undefined; }
 }
 
 /** The run's one post, owed to the first event that settles it (the claim); a later event, or a start with no event, owes none. */
