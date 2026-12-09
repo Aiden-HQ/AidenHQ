@@ -61,8 +61,8 @@ async function seedZerowire(q: Query, rows: Record<string, unknown>[]): Promise<
   if (!usable.length) return 0;
   await q("select pg_advisory_xact_lock(hashtext('security.seq'))");
   const r = await q(
-    `insert into zerowire (guid, title, url, published, summary, cves, exploitation, seq)
-     select guid, title, url, published, summary, coalesce(cves, '{}'), exploitation, 0
+    `insert into zerowire (guid, title, url, published, summary, cves, exploitation, ingested_at, seq)
+     select guid, title, url, published, summary, coalesce(cves, '{}'), exploitation, now(), 0
      from jsonb_to_recordset($1::jsonb) as x(guid text, title text, url text, published timestamptz, summary text, cves text[], exploitation text) on conflict do nothing`,
     [JSON.stringify(usable)],
   );

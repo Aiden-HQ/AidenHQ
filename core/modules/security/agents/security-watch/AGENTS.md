@@ -73,7 +73,7 @@ signal it recorded is met, or (with no signal recorded) the task doesn't list th
 or than a matching briefing ingested since) and verified (step 4) with `kev`, `epss >= 0.1`, or a Zero Wire briefing from the last 30 days whose
 `exploitation` text reports exploitation or a KEV listing of that CVE (match its `cves` against `vuln_id` or `aliases`;
 page every query until a page is short). Query the findings view directly
-(`SELECT finding_id, target, package, version, vuln_id, severity, fixed_version, kev, epss FROM src_security.findings WHERE present AND (kev OR epss >= 0.1) AND (verdict IS NULL OR changed_at > verdict_at) ORDER BY finding_id LIMIT 200 OFFSET <n>`).
+(`SELECT f.finding_id, f.target, f.package, f.version, f.vuln_id, f.severity, f.fixed_version, f.kev, f.epss FROM src_security.findings f WHERE f.present AND (f.kev OR f.epss >= 0.1 OR EXISTS (SELECT 1 FROM src_security.zerowire z WHERE z.ingested_at >= now() - interval '30 days' AND (f.vuln_id = any(z.cves) OR f.aliases && z.cves))) AND (f.verdict IS NULL OR f.changed_at > f.verdict_at OR EXISTS (SELECT 1 FROM src_security.zerowire z WHERE z.ingested_at > f.verdict_at AND z.ingested_at >= now() - interval '30 days' AND (f.vuln_id = any(z.cves) OR f.aliases && z.cves))) ORDER BY f.finding_id LIMIT 200 OFFSET <n>`).
 EPSS updates outside the change feed, so a finding already `confirmed` can cross `0.1` later and never come back through
 that query: each run, read the findings an open fix task covers (`task_search` by its markers, then `warehouse_query` on
 their `finding_id`s), and comment a still-`present` one with `epss >= 0.1` or `kev` on that task as exploited once (the

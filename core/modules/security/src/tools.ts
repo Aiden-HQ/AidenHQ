@@ -96,19 +96,28 @@ export async function findingVerdict(input: unknown, ctx: HostApi): Promise<{ fi
   if (!seed.done) throw new Refused(`module_not_ready: finding_verdict waits for the seed of legacy's findings (${seed.rows} carried so far); no verdict can be saved until it is done, so stop judging rows and ask again later`);
   const ids = await resolveFindings(a, ctx);
   const by = ctx.call.ref?.agent ?? "unknown";
-  // One all-or-nothing update, only for rows whose verdict, judged snapshot, or the evidence behind the sweep moved; the lock is its own statement so the update sees a scan that committed before it.
-  await ctx.db.tx(async ({ query }) => {
-    await query("select pg_advisory_xact_lock(hashtext('security.seq'))");
-    await query(
-      `update findings set verdict=$2, verdict_reason=$3, verdict_by=$4, verdict_at=now(), at_severity=severity, at_fixed_version=fixed_version, at_fix_state=fix_state, at_present=present, seq=nextval('seq'), changed_at=now() where finding_id = any($1::text[])
-         and ((verdict, verdict_reason, verdict_by, at_severity, at_fixed_version, at_fix_state, at_present) is distinct from ($2, $3, $4, severity, fixed_version, fix_state, present)
-           or changed_at > verdict_at
-           or exists (select 1 from zerowire z where z.published > findings.verdict_at and z.published >= now() - interval '30 days'
-             and (findings.vuln_id = any(z.cves) or findings.aliases && z.cves)))`,
-      [ids, verdict, reason, String(by)],
-    );
-  });
+  await ctx.db.tx(({ query }) => writeVerdict(query, ids, verdict, reason, String(by)));
   return { finding_ids: ids, count: ids.length, verdict };
+}
+
+/**
+ * Writes one verdict over `ids` in the caller's transaction. The lock is its own statement, so the update sees a scan that
+ * committed before it took the lock. `verdict_at` is the transaction's start (`now()`), the moment the caller began the
+ * verdict; a scan that committed after that start left a later `changed_at`, and `greatest` keeps it rather than dating
+ * the change back to the verdict, so the row stays in the sweep and a later verdict judges it. (A scan between the
+ * agent's read and this call is still invisible; that needs an evidence version, out of scope here.) Rows whose verdict,
+ * judged snapshot and evidence are unchanged move nothing — the no-op this PR is about.
+ */
+export async function writeVerdict(query: HostApi["db"]["query"], ids: string[], verdict: string, reason: string, by: string): Promise<void> {
+  await query("select pg_advisory_xact_lock(hashtext('security.seq'))");
+  await query(
+    `update findings set verdict=$2, verdict_reason=$3, verdict_by=$4, verdict_at=now(), at_severity=severity, at_fixed_version=fixed_version, at_fix_state=fix_state, at_present=present, seq=nextval('seq'), changed_at=greatest(changed_at, now()) where finding_id = any($1::text[])
+       and ((verdict, verdict_reason, verdict_by, at_severity, at_fixed_version, at_fix_state, at_present) is distinct from ($2, $3, $4, severity, fixed_version, fix_state, present)
+         or changed_at > verdict_at
+         or exists (select 1 from zerowire z where z.ingested_at > findings.verdict_at and z.ingested_at >= now() - interval '30 days'
+           and (findings.vuln_id = any(z.cves) or findings.aliases && z.cves)))`,
+    [ids, verdict, reason, by],
+  );
 }
 
 /** The Red Teamer's report: the finding and its proof of concept. It takes no patch and writes to no code. */
