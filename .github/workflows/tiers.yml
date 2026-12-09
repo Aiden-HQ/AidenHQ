@@ -127,8 +127,8 @@ jobs:
           run=$(node .github/ci/select.ts tier image)
           case "$run" in yes) echo "run=1" >> "$GITHUB_OUTPUT" ;; no) echo "No change under the image tier's paths." ;; *) exit 1 ;; esac
       # The image is built here, with buildx's GitHub Actions layer cache (written by pushes to main, read by pull requests), and
-      # the test uses it (AIDENHQ_TEST_IMAGE) instead of building it again: a cache hit is seconds, not a minute. In this repository only a push to main writes
-      # it; the release cut keeps its own in the distro's scope.
+      # the test uses it (AIDENHQ_TEST_IMAGE) instead of building it again: a cache hit is seconds, not a minute. In this repository
+      # only a push to main writes it; the release cut keeps its own in the distro's scope.
       - if: steps.tier.outputs.run
         uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
       - if: steps.tier.outputs.run
