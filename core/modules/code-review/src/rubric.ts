@@ -50,7 +50,9 @@ const newest = (runs: Run[]) => {
 export function waitsOn(cfg: TierCfg, rounds: number, runs: Run[], head: string): { runs: Run[]; missing: Combo[] } {
   const opening = cfg.on_open.filter((c) => c.mandatory);
   const standing = openOnlyPr(cfg, rounds);
-  const atHead = newest(runs.filter((r) => r.head === head));
+  // A failed run of a combo the tier no longer names (a model the settings or a release replaced) is no reviewer to wait on.
+  const named = (r: Run) => [...cfg.on_open, ...cfg.on_push].some((c) => sameCombo(r, c));
+  const atHead = newest(runs.filter((r) => r.head === head && (r.status !== "failed" || named(r))));
   // An opening review whose post GitHub refused at an earlier head was never seen: it is missing, and is queued again at this head.
   const open = opening.map((c) => {
     const r = newest(runs.filter((x) => x.moment === "open" && sameCombo(x, c)))[0];

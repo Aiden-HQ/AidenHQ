@@ -105,3 +105,9 @@ test("an opening review refused at an earlier head is missing, never replaced by
   // Refused at this head, it says so: it runs again by itself.
   expect(codes(facts({ ...standing, runs: [run({ head: A, created: 1 }), run({ posted: "refused", why: "moved", created: 2 })] }))).toEqual(["not_posted"]);
 });
+
+test("a failed run of a combo the tier no longer names blocks nothing; a failed run of a named combo still does", () => {
+  const retired = run({ engine: "codex-native", model: "openai/gpt-6.2-sol", effort: "medium", status: "failed", posted: null, why: "no finder finished" });
+  expect(verdict(facts({ runs: [run(), retired] })).verdict).toBe("pass");
+  expect(codes(facts({ runs: [run(), { ...retired, engine: "codex", model: "~deepseek/deepseek-flash-latest", created: 2 }] }))).toEqual(["failed"]);
+});

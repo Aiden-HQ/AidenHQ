@@ -282,7 +282,7 @@ async function priced(d: GatewayDeps, model: string, provider: BoxProvider): Pro
   const end = Date.now() + (d.listWaitMs ?? LIST_WAIT_MS);
   for (let p = d.price(model, provider); ; p = d.price(model, provider)) {
     if (p !== "cold" || Date.now() >= end) return p;
-    await new Promise((r) => setTimeout(r, 100));
+    await new Promise((r) => setTimeout(r, 500));
   }
 }
 export async function forwardModel(call: { env: SpendRef; models: readonly string[] | null; route: ModelRoute; req: Request; token: string; web?: boolean; provider?: BoxProvider; affinity?: string; paused?(p: Pause): Promise<void> }, d: GatewayDeps): Promise<Response> {
@@ -302,7 +302,7 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
   if (models && !models.includes(model)) return error(400, "model_not_allowed", `this session may not call ${model}`);
   // The Claude plan serves only its own models: a review combo naming an OpenRouter model goes to OpenRouter, under the same
   // envelope (the plan's own Claude Code calls never come here).
-  if (provider === "claude" && d.price(model, "claude") === "unlisted") provider = "openrouter";
+  if (provider === "claude" && (await priced(d, model, "claude")) === "unlisted") provider = "openrouter";
   const listed = await priced(d, model, provider);
   if (listed === "unlisted") return error(400, "model_not_allowed", `${LABEL[provider]} lists no model ${model}`);
   // Still cold after the wait: there is no known output ceiling to send, and the harness retries shortly.
