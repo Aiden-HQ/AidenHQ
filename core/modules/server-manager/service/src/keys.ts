@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { randomBytes } from "node:crypto";
 import type { Keys } from "./ssh.ts";
 
-export const KEY_NAME = /^[a-z0-9][a-z0-9_-]{0,62}$/;
+const KEY_NAME = /^[a-z0-9][a-z0-9_-]{0,62}$/;
 const MAX_KEY = 4096;
 
 /** Why a pasted value is not a private key the transport can use, or null. Only its shape is read: never echoed. */
@@ -46,8 +46,21 @@ export class KeyFiles {
     chmodSync(tmp, 0o600);
     renameSync(tmp, file);
   }
-  clear(name: string): void {
-    rmSync(this.path(name), { force: true });
+  /**
+   * Makes the key files exactly the owner's map (name to private key, as the kernel sends it from the vault): a key not in it is removed,
+   * one that is is written. An entry that is no usable key is left out and named with the reason (never its text).
+   */
+  replace(map: Record<string, string>): { refused: { key: string; error: string }[] } {
+    const refused: { key: string; error: string }[] = [];
+    for (const [name, value] of Object.entries(map)) {
+      try {
+        this.set(name, value);
+      } catch (e) {
+        refused.push({ key: name, error: e instanceof Error ? e.message : "that is not a usable key" });
+      }
+    }
+    for (const name of this.names()) if (!Object.hasOwn(map, name)) rmSync(this.path(name), { force: true });
+    return { refused };
   }
   /** The one-entry map the transport takes: the key a machine names, read now. A missing key is an empty map, which the transport reports as "no private key set". */
   keysFor(name: string): Keys {

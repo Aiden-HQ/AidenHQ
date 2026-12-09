@@ -36,3 +36,6 @@
 .hire-pane-needs h4 { margin: 0 0 6px; font-size: var(--text-md); }
 .hire-pane-needs ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
 .hire-pane-needs li { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+
+.hire-look { display: flex; flex-direction: column; gap: 8px; }
+.hire-found { display: flex; flex-direction: column; gap: 4px; font-size: var(--text-sm); }

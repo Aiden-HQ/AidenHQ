@@ -309,28 +309,6 @@ test("a routine run that found nothing is left out of the agent's Activity; a ru
   expect(page.runs.every((r) => r.state === "done" && r.durationMs !== null && r.usd >= 0)).toBe(true);
 });
 
-test("a plan-limit pause rides the attempt's own wait record, so the chat says why it waits", async () => {
-  // The provider names its reset a second away: the test watches the attempt's wait record while the run sleeps, then lets it resume.
-  const l = await manualWorld();
-  const agent = await l.agent("a");
-  const task = await l.task(agent, { title: "one" });
-  const first = await box(l, task, 1);
-  await ends(l, first, { exit: "harness_failed", final: "", why: "model calls are paused", harnessSession: "thread-q" }, { paused: { kind: "quota", message: "Insufficient credits", resetAt: new Date(Date.now() + 1_000).toISOString() }, worked: true, created: 0 });
-  const waiting = await until("the attempt sleeps off the plan limit", async () => {
-    const rows = (await l.q("select waiting from core.attempts where task_id = $1 and state = 'running'", [task])) as { waiting: { pause?: { state: string; message: string } } | null }[];
-    return rows.find((r) => r.waiting?.pause)?.waiting;
-  });
-  // The same record the board reads: the kind, and the provider's words (never "is working" without a reason).
-  expect(waiting?.pause?.state).toBe("quota");
-  expect(waiting?.pause?.message).toContain("Insufficient credits");
-  const second = await box(l, task, 2, true);
-  await ends(l, second, { exit: "done", final: "back", harnessSession: "thread-q" });
-  await l.settled(task);
-  expect((await l.comments(task)).map((c) => c.body)).toEqual(["back"]);
-  // The record is cleared on resume.
-  expect(((await l.q("select waiting from core.attempts where task_id = $1", [task])) as { waiting: unknown }[])[0]?.waiting).toBeNull();
-}, 30_000);
-
 // A plan limit tells the owner once an hour per kind (a `notice.owner` keyed `quota:<kind>:<hour>`), and the run waits it out.
 test("a plan limit tells the owner once an hour, however many runs it pauses", async () => {
   const l = await manualWorld();

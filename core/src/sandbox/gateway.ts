@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { createParser } from "eventsource-parser";
 import { z } from "zod";
 import { GENERATION, refusalStatus, refusedInBand, OPENROUTER, OPENROUTER_WEB_SEARCH_TOKENS, OPENROUTER_WEB_SEARCH_USD, servedBy, ZDR_ROUTING, type CatalogModel, type Classified, type Provider } from "../models/index.ts";
-import { chargeChild, releaseChild, settleChild, stampChild, type LimitsOf, type SpendRef, type TrueUp } from "../policy/index.ts";
+import { chargeChild, leaveUnpriced, releaseChild, settleChild, stampChild, type LimitsOf, type SpendRef, type TrueUp } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
 import { append, recordNotice } from "../events/index.ts";
 import { isMap, TOOL_SEARCH_LIMIT, type WorkspaceId } from "../kinds/index.ts";
@@ -417,8 +417,9 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
       await tap.feed(new TextEncoder().encode(text));
       await tap.end();
       // Only a whole error answer naming no generation, or a whole refusal (a 4xx other than a timeout) whatever it named,
-      // proves nothing ran; a body cut off keeps the hold for the reconciler.
+      // proves nothing ran; any other is over but unpriced, left for the reconciler.
       if (whole && res.status >= 400 && (!generation || refusalStatus(res.status))) await releaseChild(d.store, c);
+      else await leaveUnpriced(d.store, c);
       const why = res.ok ? undefined : await pausedBy(res.status, text);
       if (why) return { res: error(400, why.kind === "quota" ? "provider_paused" : "provider_signed_out", `model calls are paused: ${why.message}`), generation: none };
       return { res: new Response(text, { status: res.ok ? 502 : res.status, headers: { "content-type": res.headers.get("content-type") ?? "application/json" } }), generation: none };
@@ -427,7 +428,11 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
     // The plan always streams, whatever the harness asked.
     const streamed = sse || (plan !== undefined && (res.headers.get("content-type") ?? "").includes("text/event-stream"));
     // A failure inside the stream (a 200) pauses the run as a refusal does; the event itself goes on, ending the turn.
-    const tap = usageTap(streamed, stamp, async (data) => void (await pausedBy(200, data)));
+    let failure: string | undefined;
+    const tap = usageTap(streamed, stamp, async (data) => {
+      failure = data.slice(0, 300);
+      await pausedBy(200, data);
+    });
     const finish = async () => {
       const { usage, unbilled } = await tap.end();
       if (usage) {
@@ -439,10 +444,17 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
       // The vendor refusing in the stream before any output (an upstream's rate limit) ran nothing: it cost nothing, though a
       // generation id was already named.
       if (unbilled) return void (await releaseChild(d.store, c));
-      // Cut off before its usage: OpenRouter's record of the generation says what it cost; without one the reconciler
-      // trues it up when the envelope closes.
-      const cost = generation && d.trueUp ? await d.trueUp(generation).catch(() => undefined) : undefined;
-      if (generation && cost !== undefined) await settleChild(d.store, c, { costUsd: cost, generationId: generation, tokens: {} });
+      // Cut off before its usage: the call is over, so it stops holding its worst case before the box sees the end; OpenRouter's
+      // record of the generation, when it already has one, then says what it cost (else `settleEstimates` asks later).
+      await leaveUnpriced(d.store, c);
+      console.warn(`sandbox gateway: a ${model} call ended without usage (${generation ?? "no generation"}): ${failure ?? "its stream just stopped"}`);
+      if (generation && d.trueUp) {
+        const gen = generation;
+        void d.trueUp(gen).then(
+          (cost) => (cost === undefined ? undefined : settleChild(d.store, c, { costUsd: cost, generationId: gen, tokens: {} })),
+          () => undefined,
+        ).catch((e) => console.error("sandbox gateway: pricing a cut-off call failed", e));
+      }
     };
     const reader = res.body.getReader();
     // One upstream read: the idle timer, the tap (the generation is stamped before the chunk that named it goes on), and
@@ -455,12 +467,10 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
         poke();
         const { done, value } = await reader.read();
         clearTimeout(idle);
-        // An answer that reported its usage is settled before the box sees its end, so its next call is judged on the real
-        // cost; one that did not settles beside it (a true-up may take a while).
+        // A call is settled (or, with no usage, closed unpriced) before the box sees its end, so its next call is judged on
+        // what the ledger holds now, never on the finished call's reservation.
         if (done) {
-          const reported = (await tap.end().catch(() => ({ usage: undefined }))).usage !== undefined;
-          const s = settle();
-          if (reported) await s;
+          await settle();
           return undefined;
         }
         await tap.feed(value);
@@ -468,7 +478,7 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
         if (streamed && tap.reported()) await settle();
         return value;
       } catch (e) {
-        void settle();
+        await settle();
         throw e;
       }
     };

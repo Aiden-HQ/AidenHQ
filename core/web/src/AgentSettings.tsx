@@ -156,6 +156,7 @@ function Routines({ page, live, reload, onSignIn }: { page: AgentPage; live: Ret
             <span className="agp-routine-when">{s.paused ? "Paused" : s.nextRunAt ? `Next ${when(s.nextRunAt)}` : ""}</span>
             <Switch on={!s.paused} label={`${s.title}: ${s.paused ? "paused" : "on"}`} disabled={live.busy} onChange={(on) => void live.save([{ subject: { kind: "schedule", schedule: s.id, field: "paused" }, value: !on, base: s.revs.paused }]).then(() => void load()).then(reload)} />
             <RoutineTime key={`${s.revs.cron}.${s.revs.tz}`} s={s} live={live} done={() => void load().then(reload)} />
+            <RoutineModel key={`${s.revs.model}`} s={s} live={live} done={() => void load().then(reload)} />
           </li>
         ))}
       </ul>
@@ -232,6 +233,22 @@ export function RoutineTime({ s, live, done }: { s: ScheduledRow; live: ReturnTy
           {(id, d) => <Input id={id} aria-describedby={d} value={tz} onChange={(e) => setTz(e.target.value)} placeholder="Asia/Dubai" autoComplete="off" spellCheck={false} />}
         </Field>
         <Button size="sm" variant="primary" disabled={live.busy || !changes.length || Boolean(bad)} onClick={() => void live.save(changes).then(done)}>Save time</Button>
+      </Disclosure>
+    </div>
+  );
+}
+
+/** The model one routine's runs use in place of the agent's: the owner's pick, or the module's own (Reset returns to it). */
+export function RoutineModel({ s, live, done }: { s: ScheduledRow; live: ReturnType<typeof useLiveSave>; done: () => void }) {
+  const [model, setModel] = useState(s.model ?? "");
+  const [catalog, refreshCatalog] = useModelCatalog("openrouter"); // a routine's model id is OpenRouter's
+  const save = (value: string | null) => void live.save([{ subject: { kind: "schedule", schedule: s.id, field: "model" }, value, base: s.revs.model }]).then(done);
+  return (
+    <div className="agp-routine-time">
+      <Disclosure summary={s.model ? `Runs on ${s.model}` : "Runs on the agent's model"}>
+        <ModelPicker label={`${s.title}: model`} value={model} onChange={setModel} catalog={catalog} recommended={[]} none={s.modelDefault ? `The module's model (${s.modelDefault})` : "The agent's model"} onOpen={refreshCatalog} />
+        <Button size="sm" variant="primary" disabled={live.busy || model.trim() === (s.model ?? "")} onClick={() => save(model.trim() || null)}>Save model</Button>
+        {s.model !== s.modelDefault && <Button size="sm" variant="quiet" disabled={live.busy} onClick={() => save(null)}>{s.modelDefault ? `Reset to ${s.modelDefault}` : "Reset to the agent's model"}</Button>}
       </Disclosure>
     </div>
   );

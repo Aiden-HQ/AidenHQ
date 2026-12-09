@@ -53,9 +53,12 @@ const FailingRoutine = Routine.extend({ last_why: z.string().nullable() });
 // `auth`: set while a scope waits on the owner to authorize it (the provider's own words and the page that fixes it), so a
 // refused credential is routed with its fix, not just its error. Only once the run of refusals reaches the bound: a single
 // refusal that recovers on its next poll is not an owner action, so it never reaches the settler as a source to reconnect.
+// `overdue_since`: set when the scope's next pass (or its account's rate-limit pause, if later) was due over an hour ago and has
+// not run, failing or not: a scope that silently stopped. `connected` false says its connection is the reason.
 const Source = z.object({
   source: z.string(), account: z.string(), scope: z.string(), state: z.string(), fails: z.coerce.number(), last_error: z.string().nullable(), polled_at: z.date().nullable(),
   auth: z.object({ cause: z.string(), message: z.string(), url: z.string().optional(), fails: z.coerce.number() }).nullable(),
+  overdue_since: z.date().nullable(), connected: z.boolean(),
 });
 
 // A scope whose passes finish but read fewer records than the source held (its last two finished passes, both measured, `fetched < total`):
@@ -260,10 +263,22 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
     failing_sources: await list(
       tx,
       Source,
-      `select s.source, s.account, s.scope, s.state, s.fails, left(s.last_error, 300) as last_error, s.polled_at, s.auth from core.source_scopes s
+      `select s.source, s.account, s.scope, s.state, s.fails, left(s.last_error, 300) as last_error, s.polled_at, s.auth,
+         case when a.live and s.state in ('starting', 'history', 'live') and s.next_at is not null and greatest(s.next_at, a.paused_until) < $2
+              and exists (select 1 from core.source_schemas ss join core.modules m on m.workspace_id = ss.workspace_id and m.name = ss.module and m.state = 'loaded' and m.enabled where ss.workspace_id = s.workspace_id and ss.source = s.source) then greatest(s.next_at, a.paused_until) end as overdue_since,
+         -- The module's connection named as the source when it has one (the usual pairing), else every connection of the module:
+         -- one that needs signing in is the likely reason, never read as the scheduler's fault.
+         coalesce((select c.status = 'connected' from core.source_schemas ss join core.connections c on c.workspace_id = ss.workspace_id and c.module = ss.module and c.name = ss.source
+                   where ss.workspace_id = s.workspace_id and ss.source = s.source),
+                  not exists (select 1 from core.source_schemas ss join core.connections c on c.workspace_id = ss.workspace_id and c.module = ss.module and c.status <> 'connected'
+                              where ss.workspace_id = s.workspace_id and ss.source = s.source)) as connected
+       from core.source_scopes s
        join core.source_accounts a on a.workspace_id = s.workspace_id and a.source = s.source and a.account = s.account
        where s.workspace_id = $1 and a.disconnected_at is null
-         and (s.state in ('needs_resync', 'needs_authorization') or coalesce((s.auth->>'fails')::int, 0) >= ${SOURCE_FAILS} or (s.state <> 'retired' and (s.fails >= ${SOURCE_FAILS} or (s.last_error is not null and case when s.state = 'history' then s.live_since else coalesce(s.polled_at, a.live_since) end < $2))))
+         and (s.state in ('needs_resync', 'needs_authorization') or coalesce((s.auth->>'fails')::int, 0) >= ${SOURCE_FAILS} or (s.state <> 'retired' and (s.fails >= ${SOURCE_FAILS} or (s.last_error is not null and case when s.state = 'history' then s.live_since else coalesce(s.polled_at, a.live_since) end < $2)))
+              -- Due over an hour ago and not run, with or without an error: a one-time scope that finished (no next pass) is not.
+              or (a.live and s.state in ('starting', 'history', 'live') and s.next_at is not null and greatest(s.next_at, a.paused_until) < $2
+              and exists (select 1 from core.source_schemas ss join core.modules m on m.workspace_id = ss.workspace_id and m.name = ss.module and m.state = 'loaded' and m.enabled where ss.workspace_id = s.workspace_id and ss.source = s.source)))
        order by s.source, s.account, s.scope`,
       [ws, before(SOURCE_STALL_MS)],
     ),
@@ -309,7 +324,8 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
       `with hb as (select at, boot, coalesce(events, '[]'::jsonb) as events from core.kernel_heartbeat where workspace_id = $1),
        passes as (select i.source, i.scope, i.finished_at, i.next_at from src_meta.ingest_run i
                   where i.workspace_id = $1 and i.status is null and i.error is null and i.finished is true),
-       eligible as (select s.source, s.account || '/' || s.scope as run_scope, s.every_ms, s.next_at, s.live_run,
+       -- A scope waits for its account's rate-limit pause too, so a vendor's long wait is not a stall.
+       eligible as (select s.source, s.account, s.account || '/' || s.scope as run_scope, s.every_ms, case when s.next_at is not null then greatest(s.next_at, a.paused_until) end as next_at, s.live_run,
                            coalesce(s.live_since, a.live_since) as start_at
                     from core.source_scopes s
                     join core.source_accounts a on a.workspace_id = s.workspace_id and a.source = s.source and a.account = s.account
@@ -348,6 +364,11 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
                                         from passes q1
                                         where q1.source = e.source and q1.scope = e.run_scope and q1.finished_at <= p.starts
                                         order by q1.finished_at desc limit 1) + make_interval(secs => $4)
+                         -- A rate limit on its account held every scope of it: the pause the limited pass recorded is the scope's
+                         -- deadline too.
+                         and not exists (select 1 from src_meta.ingest_run i2 where i2.workspace_id = $1 and i2.source = e.source
+                                           and left(i2.scope, length(e.account) + 1) = e.account || '/' and i2.error like 'rate limited%'
+                                           and i2.finished_at <= p.ends and i2.next_at + make_interval(secs => $4) > p.ends)
                          and exists (select 1 from passes q2 where q2.source = e.source and q2.scope = e.run_scope and q2.finished_at >= p.ends))),
        pg as (select pg_postmaster_start_time() as started),
        marks as (select (e->>'at')::timestamptz as at, e->>'kind' as kind from hb cross join lateral jsonb_array_elements(hb.events) e),
@@ -460,6 +481,7 @@ export async function agentReview(tx: Tx, ws: string, key: string, o: { memory: 
     apps: apps.slice(0, APPS_SHOWN).map((x) => ({ name: x.name, enabled: x.enabled, ...(x.own_repo ?? x.repo ? { repo: x.own_repo ?? x.repo } : {}), sources: x.sources ?? [] })),
     apps_more: apps.length > APPS_SHOWN,
     memory: await o.memory(a.id),
+    tool_signals: await tailSignals(tx, ws, a.id),
   };
   // Older runs give way first, down to 8, then older traces, down to 2: some trace of the newest runs always survives a full handbook page.
   const over = () => JSON.stringify(out).length > REVIEW_REPLY_MAX;
@@ -470,6 +492,32 @@ export async function agentReview(tx: Tx, ws: string, key: string, o: { memory: 
   while (over() && out.runs.length) cutRun();
   while (over() && out.traces.length) cutTrace();
   return out;
+}
+
+const SIGNALS_SHOWN = 15;
+const TailRow = z.object({ connection: z.string(), tool: z.string(), found: z.boolean().catch(false), n: z.coerce.number() });
+const MissRow = z.object({ query: z.string(), n: z.coerce.number() });
+/**
+ * An agent's tool signals over the event window (the loop's `tool.tail_call` and `tool.find_miss`): the tools it reached by name
+ * because they are not in its direct list, most called first (`found: false`: one it asked for and is not offered), and the
+ * searches for a tool that found none. A tool called often enough joins its list by itself the next day; a miss is a tool or
+ * grant the agent lacks, or one its handbook names wrong.
+ */
+async function tailSignals(tx: Tx, ws: string, agent: string) {
+  const calls = await tx.query(
+    `select coalesce(body->>'connection', '') as connection, coalesce(body->>'tool', '') as tool, body->>'found' = 'true' as found, count(*) as n from events.log
+     where workspace_id = $1 and source = 'core' and kind = 'tool.tail_call' and body->>'agent' = $2 group by 1, 2, 3 order by n desc, 1, 2 limit $3`,
+    [ws, agent, SIGNALS_SHOWN],
+  );
+  const misses = await tx.query(
+    `select lower(coalesce(body->>'query', '')) as query, count(*) as n from events.log where workspace_id = $1 and source = 'core' and kind = 'tool.find_miss' and body->>'agent' = $2
+     group by 1 order by n desc, 1 limit $3`,
+    [ws, agent, SIGNALS_SHOWN],
+  );
+  return {
+    tail_calls: calls.rows.map((r) => { const c = TailRow.parse(r); return { connection: c.connection, tool: c.tool, found: c.found, calls: c.n }; }),
+    find_misses: misses.rows.map((r) => { const m = MissRow.parse(r); return { query: m.query, times: m.n }; }),
+  };
 }
 
 /** What a trimmed review read keeps longest. */

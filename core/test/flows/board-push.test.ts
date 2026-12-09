@@ -35,7 +35,7 @@ async function setup(o: { vault?: boolean } = {}) {
       store: x.core.store,
       devices: x.core.identity,
       ...(o.vault === false ? {} : { vault: { get: (n) => files.get(n), put: (n, v) => void files.set(n, v) } }),
-      notices: { test: async (m) => (tested.push(m), m === "slack" ? { sent: true } : { sent: false, off: true, reason: "it isn't connected yet" }) },
+      notices: { ready: async () => [{ module: "slack", up: true }, { module: "channel-push", up: false }], test: async (m) => (tested.push(m), m === "slack" ? { sent: true } : { sent: false, off: true, reason: "it isn't connected yet" }) },
     }),
     listen: { port: 0, hostname: "127.0.0.1" },
   });
@@ -92,4 +92,10 @@ test("a test goes through one channel and says what it answered", async () => {
   expect(await (await b.send("POST", "/api/notify/test", { transport: "slack" })).json()).toEqual({ sent: true });
   expect(await (await b.send("POST", "/api/notify/test", { transport: "channel-push" })).json()).toEqual({ sent: false, off: true, reason: "it isn't connected yet" });
   expect(b.tested).toEqual(["slack", "channel-push"]);
+});
+
+test("the channels read says which transport can send now", async () => {
+  const b = await setup();
+  expect(await (await b.send("GET", "/api/notify/channels")).json()).toEqual({ channels: [{ module: "slack", up: true }, { module: "channel-push", up: false }] });
+  expect((await b.at("/api/notify/channels")).status).toBe(401);
 });

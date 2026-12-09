@@ -195,7 +195,7 @@
   const t = (tag, cls, text, props) => h(tag, { className: cls ?? "", ...(text !== undefined ? { textContent: text } : {}), ...(props ?? {}) });
   const btn = (text, fn, cls, props) => { const b = h("button", { type: "button", textContent: text, className: cls ?? "", ...(props ?? {}) }); b.addEventListener("click", fn); return b; };
   const clickable = (el, fn) => { el.classList.add("clk"); el.tabIndex = 0; el.setAttribute("role", "button"); el.addEventListener("click", fn); el.addEventListener("keydown", (e) => { if (e.key === "Enter" || e.key === " ") { e.preventDefault(); fn(); } }); return el; };
-  const select = (options, value, fn, label) => { const s = h("select", { ariaLabel: label }); for (const [v, text] of options) s.append(h("option", { value: v, textContent: text, selected: v === value })); s.addEventListener("change", () => fn(s.value)); return s; };
+  const select = (options, value, fn, label, disabled) => { const s = h("select", { ariaLabel: label, disabled: !!disabled }); for (const [v, text] of options) s.append(h("option", { value: v, textContent: text, selected: v === value })); s.addEventListener("change", () => fn(s.value)); return s; };
   const pick = (...a) => { const s = select(...a); s.className = "pick"; return s; };
   const check = (on, label, fn) => { const b = h("input", { type: "checkbox", checked: !!on, ariaLabel: label }); b.addEventListener("change", () => fn(b.checked)); return b; };
   const field = (label, control, text) => h("div", { className: "field" }, h("span", {}, text ? help(label, text) : label), control);
@@ -741,6 +741,7 @@
       ["Reviewed by", comboLabel(run)], ["Asked by", run.kind === "auto" ? "Repo trigger" : run.kind === "command" ? "aiden review on GitHub" : "One-off"], ["Head", gh(`https://github.com/${run.repo}/commit/${run.head}`, short(run.head))],
       c?.counts ? ["Files", `${c.counts.reviewed} of ${c.counts.eligible} reviewed`] : null, ["Cost", usd(run.cost_usd)],
       ["When", new Date(when(run)).toLocaleString(undefined, { dateStyle: "medium", timeStyle: "short" })], took(run) ? ["Took", took(run)] : null]))));
+    if (c?.excluded?.length) side.push(card(null, null, h("details", { className: "pad" }, h("summary", { textContent: `Excluded files (${c.excluded_total})` }), ...c.excluded.map((f) => t("div", "mono", f)), c.excluded_total > c.excluded.length ? t("div", "soft", `and ${c.excluded_total - c.excluded.length} more`) : null)));
     const w = review?.withheld;
     if (w && w.important + w.nit + w.pre_existing > 0) side.push(card("Not posted again", null, h("div", { className: "pad" }, t("span", "soft", "Already on the PR from an earlier review of this branch:"), sevMarks(w))));
     out.push(h("div", { className: "split" }, h("div", { className: "stack" }, ...main), h("div", { className: "stack" }, ...side)));
@@ -803,7 +804,7 @@
       h("div", { className: "actions" }, go1, btn("Cancel", () => { prDraft = null; nav("prs"); }))))];
   }
   function checkForm() {
-    checkDraft ??= { repo: "", commit: "", ticked: new Set() };
+    checkDraft ??= { repo: "", commit: "", model: "", effort: "medium", ticked: new Set() };
     // The checks belong to the repo and commit they were found for; a changed address drops them (Find checks again), so Run review can never run a commit the field no longer shows.
     if (repoOpts && repoOpts.key !== `${checkDraft.repo.trim().toLowerCase()}|${checkDraft.commit.trim()}`) repoOpts = null;
     const repo = h("input", { type: "text", value: checkDraft.repo, placeholder: "owner/name", ariaLabel: "Repository", autocomplete: "off", spellcheck: false }), commit = h("input", { type: "text", value: checkDraft.commit, placeholder: "Default branch head", ariaLabel: "Commit", autocomplete: "off", spellcheck: false });
@@ -832,10 +833,13 @@
       if (cant.length) list.append(h("div", { className: "lens" }, h("h4", { textContent: "Can't run on this repo" }), ...cant.map(opt)));
       const run = btn("Run review", async () => {
         run.disabled = true;
-        try { await tool("code_review_audit", { repo: repoOpts.repo, commit: repoOpts.sha, options: [...checkDraft.ticked] }); say(""); const b = { repo: repoOpts.repo, sha: repoOpts.sha }; checkDraft = null; repoOpts = null; await loadAll(); go({ page: "batch", ...b }); }
+        try { await tool("code_review_audit", { repo: repoOpts.repo, commit: repoOpts.sha, options: [...checkDraft.ticked], ...(checkDraft.model !== "" ? { combo: { model: checkDraft.model, effort: checkDraft.effort } } : {}) }); say(""); const b = { repo: repoOpts.repo, sha: repoOpts.sha }; checkDraft = null; repoOpts = null; await loadAll(); go({ page: "batch", ...b }); }
         catch (e) { run.disabled = false; fail(e); }
       }, "primary runbtn"); run.disabled = !checkDraft.ticked.size;
-      out.push(list, card(null, null, h("div", { className: "pad" }, t("span", "soft", picked.length ? `${plural(picked.length, "check")}${paid.length ? `, ${paid.length} on a model` : ", all free"}` : "No checks selected"), h("div", { className: "actions" }, run, btn("Cancel", () => { checkDraft = null; repoOpts = null; nav("checks"); })))));
+      // One model and effort for every check that calls one: only the efforts every engine offers, so no ticked check refuses it.
+      const efforts = Object.values(ov.engines).reduce((a, e) => a.filter((x) => e.includes(x)));
+      const model = modelPicker({ label: "Review model", value: checkDraft.model, models: ov.models, suggested: ov.models[0], none: "Each check's own model", custom: true, onChange: (v) => { checkDraft.model = v; render(); } });
+      out.push(list, card("Model", null, h("div", { className: "pad" }, h("div", { className: "bar" }, field("Model for the checks that call one", model), field("Effort", select(efforts.map((x) => [x, x]), efforts.includes(checkDraft.effort) ? checkDraft.effort : "medium", (v) => { checkDraft.effort = v; render(); }, "Effort", checkDraft.model === ""))))), card(null, null, h("div", { className: "pad" }, t("span", "soft", picked.length ? `${plural(picked.length, "check")}${paid.length ? `, ${paid.length} on a model` : ", all free"}` : "No checks selected"), h("div", { className: "actions" }, run, btn("Cancel", () => { checkDraft = null; repoOpts = null; nav("checks"); })))));
     } else out.push(h("div", { className: "actions" }, btn("Cancel", () => { checkDraft = null; nav("checks"); })));
     return out;
     function opt(o) {

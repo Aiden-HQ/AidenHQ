@@ -6,7 +6,7 @@ import { append } from "../events/index.ts";
 import { errText, type Refusal, refuse, type SourceKey, WorkspaceId } from "../kinds/index.ts";
 import { sourceEmpty, type Store, type Tx } from "../store/index.ts";
 import { applyEffects, CHUNK, commitPage, disposition, loadScope, STATE_MAX, subjectOf, transition, type LoadedScope } from "./commit.ts";
-import { fetchFrom, RATE_LIMIT_MIN_MS, repairSince, required, walkOf, type ScopeEvent, type Walk } from "./decide.ts";
+import { accountLimit, fetchFrom, OPEN_PASSES, RATE_LIMIT_MIN_MS, repairSince, required, walkOf, type ScopeEvent, type Walk } from "./decide.ts";
 
 type SourceEntry = NonNullable<Manifest["sources"]>[string];
 export type SourceWebhook = NonNullable<SourceEntry["webhook"]>;
@@ -91,6 +91,9 @@ const StepOut = z.object({
   stop: z.boolean(),
   rows: z.number(),
   delayMs: z.number().optional(),
+  // The wait is the account's (a pause every pass of it honours): the pass ends rather than sleeping, so it resumes only through
+  // the scheduler's admission, within the account's bound.
+  account: z.boolean().optional(),
   measured: z.object({ total: z.number().optional(), fetched: z.number().optional() }).optional(),
 });
 type StepOut = z.infer<typeof StepOut>;
@@ -101,6 +104,53 @@ const keyOf = (src: LoadedSource, account: string, scope: string): SourceKey => 
 const authorizeUrl = (deps: SourcesDeps, src: LoadedSource, need: AuthNeed): string | undefined =>
   need.url ?? (deps.connectLink ? deps.connectLink(src.connection) : undefined);
 const HEARTBEAT_MS = 20_000;
+
+// The vendor's rate limit belongs to the account (its credential), not to the scope that met it. It is one write to the account
+// row, in a transaction holding nothing else, never a write to the account's scopes: the scheduler starts none of them before
+// the pause ends, and at most the account's bound at once after it. Returns when the account may be called again.
+async function limitAccount(deps: Pick<SourcesDeps, "store" | "now">, ws: WorkspaceId, key: SourceKey, o: { retryAfterMs: number | undefined; slow: boolean }): Promise<Date> {
+  return deps.store.tx(async (tx) => {
+    const now = deps.now();
+    const { rows } = await tx.query(
+      `select a.paused_until, a.limited_until, a.limits, a.max_passes,
+         (select count(*)::int from core.source_scopes s where s.workspace_id = a.workspace_id and s.source = a.source and s.account = a.account and s.live_run is not null) as running
+       from core.source_accounts a where a.workspace_id = $1 and a.source = $2 and a.account = $3 for no key update`,
+      [ws, key.source, key.account],
+    );
+    const r = z.object({ paused_until: z.date().nullable(), limited_until: z.date().nullable(), limits: z.number(), max_passes: z.number().nullable(), running: z.number() }).safeParse(rows[0]);
+    if (!r.success) return new Date(now.getTime() + Math.max(o.retryAfterMs ?? 0, RATE_LIMIT_MIN_MS));
+    const next = accountLimit({ pausedUntil: r.data.paused_until, limitedUntil: r.data.limited_until, limits: r.data.limits, maxPasses: r.data.max_passes }, { now, retryAfterMs: o.retryAfterMs, slow: o.slow, running: Math.max(1, r.data.running) });
+    await tx.query("update core.source_accounts set paused_until = $4, limited_until = $5, limits = $6, max_passes = $7 where workspace_id = $1 and source = $2 and account = $3", [ws, key.source, key.account, next.pausedUntil, next.limitedUntil, next.limits, next.maxPasses]);
+    return next.pausedUntil ?? now;
+  });
+}
+
+// A page the vendor answered: the run of limits is over, and an account paced after one may run one more pass at once (the bound
+// is lifted once it is wide). Only a read sent after the last limit's pause ended counts: an answer to one already in flight when
+// the limit came says nothing about the vendor since. A healthy account's row is not written.
+const paceUp = (deps: Pick<SourcesDeps, "store">, ws: WorkspaceId, key: SourceKey, sentAt: Date) =>
+  deps.store.pool.query(
+    `update core.source_accounts set limits = 0, max_passes = case when max_passes is null or max_passes >= $4 then null else max_passes + 1 end
+     where workspace_id = $1 and source = $2 and account = $3 and (limits > 0 or max_passes is not null) and (limited_until is null or limited_until <= $5)`,
+    [ws, key.source, key.account, OPEN_PASSES, sentAt],
+  );
+
+// Whether this scope's pass is past the account's bound: as many of the account's passes in flight sort before it as it allows.
+async function overBound(deps: Pick<SourcesDeps, "store">, ws: WorkspaceId, key: SourceKey): Promise<boolean> {
+  const { rows } = await deps.store.pool.query(
+    `select 1 from core.source_accounts a where a.workspace_id = $1 and a.source = $2 and a.account = $3 and a.max_passes is not null
+       and a.max_passes <= (select count(*) from core.source_scopes s where s.workspace_id = $1 and s.source = $2 and s.account = $3 and s.live_run is not null and s.scope < $4)`,
+    [ws, key.source, key.account, key.scope],
+  );
+  return rows.length > 0;
+}
+
+// When the account's pause ends, if it is paused now.
+async function pausedUntil(deps: Pick<SourcesDeps, "store" | "now">, ws: WorkspaceId, key: SourceKey): Promise<Date | undefined> {
+  const { rows } = await deps.store.pool.query("select paused_until from core.source_accounts where workspace_id = $1 and source = $2 and account = $3 and paused_until > $4", [ws, key.source, key.account, deps.now()]);
+  const r = z.object({ paused_until: z.date() }).safeParse(rows[0]);
+  return r.success ? r.data.paused_until : undefined;
+}
 
 // A vendor call may outlast the engine's lease: the run's lease is renewed while it is in flight.
 async function leased<T>(ctx: StepCtx, call: () => Promise<T>): Promise<T> {
@@ -151,7 +201,7 @@ export function sourceHandler(deps: SourcesDeps) {
         let delayMs: number | undefined;
         let measured: StepOut["measured"];
         for (let k = 0; ; k++) {
-          const out = StepOut.parse(await ctx.step(`page:${k}`, () => pageStep(deps, ctx, input.ws, src, key, liveDone, began)));
+          const out = StepOut.parse(await ctx.step(`page:${k}`, () => pageStep(deps, ctx, input.ws, src, key, liveDone, began, k === 0)));
           rows += out.rows;
           if (out.stop) {
             stopped = true;
@@ -163,6 +213,10 @@ export function sourceHandler(deps: SourcesDeps) {
             // A pause that fits the budget is slept inside the pass (a journaled timer), so a pending history walk
             // still moves; a longer one ends the pass and the next starts no earlier.
             const pause = out.delayMs;
+            if (out.account) {
+              delayMs = pause;
+              break;
+            }
             // Decided once and journaled, so a replay after the timer follows the same branch.
             const plan = await ctx.step(`delay:${k}`, async () => ({ sleep: deps.now().getTime() + pause - began.getTime() < PASS_MS, until: new Date(Date.now() + pause).toISOString() }));
             if (!plan.sleep) {
@@ -197,7 +251,7 @@ export function sourceHandler(deps: SourcesDeps) {
   });
 }
 
-async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: LoadedSource, key: SourceKey, liveDone: boolean, began: Date): Promise<StepOut> {
+async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: LoadedSource, key: SourceKey, liveDone: boolean, began: Date, first: boolean): Promise<StepOut> {
   const stop = { done: false, stop: true, rows: 0 };
   const s = await deps.store.tx((tx) => loadScope(tx, ws, key, { lock: false }));
   if (!s || s.liveRun !== ctx.runId) return stop;
@@ -212,23 +266,9 @@ async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: L
     await apply({ kind: "failed", run: ctx.runId, error, ...(retryAfterMs === undefined ? {} : { retryAfterMs }) });
     return stop;
   };
-  // The vendor's rate limit belongs to the account, not to the scope that met it: that scope waits what the vendor asked (and does not
-  // count it as a failure), and so do the account's other scopes that were due sooner, instead of each one finding the same limit.
-  const pauseAccount = (retryAfterMs: number | undefined) => {
-    const until = new Date(deps.now().getTime() + Math.max(retryAfterMs ?? 0, RATE_LIMIT_MIN_MS));
-    return deps.store.tx((tx) =>
-      // The rows are locked in scope order: two scopes meeting the same limit at once must not wait on each other's rows.
-      tx.query(
-        `update core.source_scopes s set next_at = $4 from (
-           select scope from core.source_scopes where workspace_id = $1 and source = $2 and account = $3 and state in ('starting', 'history', 'live') and next_at < $4 order by scope for update
-         ) t where s.workspace_id = $1 and s.source = $2 and s.account = $3 and s.scope = t.scope`,
-        [ws, key.source, key.account, until],
-      ),
-    );
-  };
   const limited = async (retryAfterMs: number | undefined, why?: string) => {
-    await apply({ kind: "failed", run: ctx.runId, error: why ? `rate limited: ${why}` : "rate limited", rateLimited: true, ...(retryAfterMs === undefined ? {} : { retryAfterMs }) });
-    await pauseAccount(retryAfterMs);
+    const until = await limitAccount(deps, ws, key, { retryAfterMs, slow: true });
+    await apply({ kind: "failed", run: ctx.runId, error: why ? `rate limited: ${why}` : "rate limited", rateLimited: true, retryAfterMs: until.getTime() - deps.now().getTime() });
     return stop;
   };
   // The vendor refused for authorization only: recorded as its own state (the provider's words and the page that fixes it), so
@@ -243,11 +283,22 @@ async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: L
     return stop;
   };
   try {
-    // A run is queued with its scope due, so a later next_at is a pause a sibling's rate limit put on the account while this run waited:
-    // it releases its run and waits out the same pause without a vendor call (the pause is already set: it is not extended or repeated).
-    if (s.nextAt && s.nextAt.getTime() > deps.now().getTime()) {
-      await apply({ kind: "ended", run: ctx.runId, unfinished: true });
+    // The account is paused (a sibling met the vendor's limit after this run was queued, or while it ran): no vendor call before
+    // the pause ends. A run that has read nothing yet gives its scope back unrecorded, so the scheduler starts it after the
+    // pause; one partway through waits it out like any pause the vendor asked for.
+    const paused = await pausedUntil(deps, ws, key);
+    // A run queued before a limit narrowed the account starts only inside the bound: the account's passes in flight take its
+    // slots in scope order, and one past them gives its scope back for the scheduler to admit later.
+    if (!paused && first && (await overBound(deps, ws, key))) {
+      await apply({ kind: "released", run: ctx.runId });
       return stop;
+    }
+    if (paused) {
+      if (first) {
+        await apply({ kind: "released", run: ctx.runId });
+        return stop;
+      }
+      return { done: false, stop: false, rows: 0, delayMs: paused.getTime() - deps.now().getTime(), account: true };
     }
     if (s.state === "starting") {
       // S2: the live cursor is taken before any history page is read, so nothing between the two is missed.
@@ -315,12 +366,13 @@ async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: L
       rows += out.rows;
       if (last) break;
     }
-    // A vendor that asks for a pause on a good page paces the whole account; a module that only holds its own scope back
-    // (`yieldMs`) leaves the account's other scopes to read.
-    if (page.retryAfterMs) await pauseAccount(page.retryAfterMs);
+    // A vendor that asks for a pause on a good page pauses the whole account; a module that only holds its own scope back
+    // (`yieldMs`) leaves the account's other scopes to read. A page the vendor answered widens an account paced after a limit.
+    if (page.retryAfterMs) await limitAccount(deps, ws, key, { retryAfterMs: page.retryAfterMs, slow: false });
+    else if (!page.unread) await paceUp(deps, ws, key, fetchedAt);
     const delay = page.retryAfterMs ?? page.yieldMs;
     const measured = page.measured ? { ...(page.measured.total === undefined ? {} : { total: page.measured.total }), ...(page.measured.fetched === undefined ? {} : { fetched: page.measured.fetched }) } : undefined;
-    return { walk, done: page.done, stop: false, rows, ...(delay === undefined ? {} : { delayMs: delay }), ...(measured ? { measured } : {}) };
+    return { walk, done: page.done, stop: false, rows, ...(delay === undefined ? {} : { delayMs: delay }), ...(page.retryAfterMs ? { account: true } : {}), ...(measured ? { measured } : {}) };
   } catch (err) {
     if (isEngineControl(err)) throw err;
     return fail(errText(err).slice(0, 500));
@@ -362,15 +414,26 @@ async function startCursor(deps: SourcesDeps, src: LoadedSource, key: SourceKey,
 // has two passes and there is no second poller loop. Runs that died without ending their pass release their scope.
 export async function dueSources(deps: SourcesDeps): Promise<void> {
   const now = deps.now();
-  // Only loaded sources on connected connections are candidates, so ineligible rows never crowd the batch.
+  // Only loaded sources on connected connections are candidates, so ineligible rows never crowd the batch. A paused account's
+  // scopes wait for the pause, and a paced one's start only up to its room (its bound less its passes in flight), oldest due
+  // first: one account's backlog never fills the batch while another's scopes are due.
   const loaded = deps.loaded();
   const { rows } = await deps.store.pool.query(
-    `select s.workspace_id, s.source, s.account, s.scope from core.source_scopes s
-     join core.source_accounts a using (workspace_id, source, account)
-     join unnest($2::text[], $3::text[]) as l(source, connection) on l.source = s.source
-     join core.connections c on c.workspace_id = s.workspace_id and c.name = l.connection and c.status = 'connected'
-     where s.state in ('starting', 'history', 'live', 'needs_authorization') and s.live_run is null and s.next_at <= $1 and a.live and a.disconnected_at is null
-     order by s.next_at limit 500`,
+    `with running as (
+       select r.workspace_id, r.source, r.account, count(*) as n from core.source_scopes r
+       join core.source_accounts p using (workspace_id, source, account)
+       where p.max_passes is not null and r.live_run is not null group by 1, 2, 3),
+     due as (
+       select s.workspace_id, s.source, s.account, s.scope, s.next_at, a.max_passes - coalesce(f.n, 0) as room,
+         row_number() over (partition by s.workspace_id, s.source, s.account order by s.next_at, s.scope) as n
+       from core.source_scopes s
+       join core.source_accounts a using (workspace_id, source, account)
+       left join running f using (workspace_id, source, account)
+       join unnest($2::text[], $3::text[]) as l(source, connection) on l.source = s.source
+       join core.connections c on c.workspace_id = s.workspace_id and c.name = l.connection and c.status = 'connected'
+       where s.state in ('starting', 'history', 'live', 'needs_authorization') and s.live_run is null and s.next_at <= $1 and a.live and a.disconnected_at is null
+         and (a.paused_until is null or a.paused_until <= $1))
+     select workspace_id, source, account, scope from due where room is null or n <= room order by next_at, scope limit 500`,
     [now, loaded.map((l) => l.decl.name), loaded.map((l) => l.connection)],
   );
   const Due = z.object({ workspace_id: WorkspaceId, source: z.string(), account: z.string(), scope: z.string() });
@@ -380,7 +443,11 @@ export async function dueSources(deps: SourcesDeps): Promise<void> {
     await deps.store.tx(async (tx) => {
       const locked = await tx.query(
         `select runs from core.source_scopes where workspace_id = $1 and source = $2 and account = $3 and scope = $4
-           and state in ('starting', 'history', 'live', 'needs_authorization') and live_run is null and next_at <= $5 for update skip locked`,
+           and state in ('starting', 'history', 'live', 'needs_authorization') and live_run is null and next_at <= $5
+           -- The account as it is now, not as the batch read it: a pause or a narrower bound set since stops the claim.
+           and exists (select 1 from core.source_accounts a where a.workspace_id = $1 and a.source = $2 and a.account = $3 and (a.paused_until is null or a.paused_until <= $5)
+             and (a.max_passes is null or a.max_passes > (select count(*) from core.source_scopes r where r.workspace_id = $1 and r.source = $2 and r.account = $3 and r.live_run is not null)))
+           for update skip locked`,
         [r.workspace_id, r.source, r.account, r.scope, now],
       );
       if (!locked.rowCount) return;
@@ -441,12 +508,13 @@ export async function reconcileScopes(deps: SourcesDeps, ws: WorkspaceId, source
     const keptNames = new Set(kept.map((d) => d.scope));
     const declaredNames = new Set(declared.map((d) => d.scope));
     const now = deps.now();
-    for (const d of kept) {
+    // The account's scope rows are locked up front in scope order, the one order every holder of several takes.
+    const { rows } = await tx.query("select scope from core.source_scopes where workspace_id = $1 and source = $2 and account = $3 and state <> 'retired' order by scope for update", [ws, source, account]);
+    for (const d of kept.toSorted((x, y) => (x.scope < y.scope ? -1 : x.scope > y.scope ? 1 : 0))) {
       const key = keyOf(src, account, d.scope);
       const s = await loadScope(tx, ws, key, { lock: true });
       await transition(tx, ws, key, s, { kind: "declared", retire: d.retire, historyDays: d.historyDays ?? src.decl.historyDays, everyMs: d.everyMs ?? src.decl.everyMs }, { decl: src.decl, now });
     }
-    const { rows } = await tx.query("select scope from core.source_scopes where workspace_id = $1 and source = $2 and account = $3 and state <> 'retired' for update", [ws, source, account]);
     for (const scope of rows.map((r) => String(r.scope)).filter((sc) => !keptNames.has(sc))) {
       const key = keyOf(src, account, scope);
       const s = await loadScope(tx, ws, key, { lock: true });
@@ -600,7 +668,8 @@ export async function disconnectAccount(deps: SourcesDeps, ws: WorkspaceId, sour
 
 // S7: an owner's resync. From `needs_resync` the live feed restarts from now and the uncovered range is walked silently;
 // from a running scope with an unresolved `window_expired`, only that range is walked. A retired scope (the bulk rule left
-// it out) or one whose source tables hold no rows re-baselines instead: a live cursor from now and the source's history walk.
+// it out) or one whose source tables hold no rows re-baselines instead: its own cursor when it has one, and the source's
+// history walk.
 export async function resync(deps: SourcesDeps, ws: WorkspaceId, source: string, account: string, scope: string): Promise<void | Refusal> {
   const src = deps.source(source);
   if (!src) return refuse("unknown_source", `source ${source} is not loaded`);

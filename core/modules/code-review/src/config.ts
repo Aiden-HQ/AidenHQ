@@ -15,6 +15,8 @@ export const ENGINES = {
 export type Engine = keyof typeof ENGINES;
 /** What a run can be made by: a combo's engine, or deepsec, which only a repository audit runs (it sets a repo up and scans it; never a PR's reviewer). */
 export type RunEngine = Engine | "deepsec";
+/** The efforts each run engine takes, as the recipe checks them (recipe/engines.ts ENGINES): deepsec has no `max`. */
+export const RUN_EFFORTS: Record<RunEngine, readonly string[]> = { codex: ENGINES.codex.efforts, "claude-code": ENGINES["claude-code"].efforts, codegenie: ENGINES.codegenie.efforts, "codex-native": ENGINES["codex-native"].efforts, deepsec: ["minimal", "low", "medium", "high", "xhigh"] };
 
 /** One review run's reviewer. A mandatory combo's review gates the repo's merges. */
 export type Combo = { engine: Engine; model: string; effort: string; mandatory: boolean };
@@ -99,7 +101,7 @@ export const label = (c: { engine: string; model: string; effort: string }) => `
 export const sameCombo = (a: Pick<Combo, "engine" | "model" | "effort">, b: Pick<Combo, "engine" | "model" | "effort">) => a.engine === b.engine && a.model === b.model && a.effort === b.effort;
 
 // An OpenRouter id (vendor/name, or a ~alias), a role (`role:checker`), or a bare id.
-const MODEL = /^(~?[\w.-]+\/[\w.:~-]+|role:(default|checker|advisor)|[\w.:-]{1,100})$/;
+export const MODEL = /^(~?[\w.-]+\/[\w.:~-]+|role:(default|checker|advisor)|[\w.:-]{1,100})$/;
 const MAX_COMBOS = 4;
 
 export function combo(raw: unknown): Combo | { error: string } {

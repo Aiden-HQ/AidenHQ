@@ -21,7 +21,7 @@ import type { AttemptCtx } from "../work/index.ts";
 import type { AttemptRef } from "../kinds/index.ts";
 
 // What the context reads from the module host, when the core runs one: the loaded modules and their skills.
-export type HostPorts = Pick<ContextDeps, "modules" | "skills" | "guides"> & { setupGuide?: SetupGuidePort; waits?: TaskWaits; linkedState?: LinkedState; filing?: FilingGate };
+export type HostPorts = Pick<ContextDeps, "modules" | "skills" | "guides" | "declared"> & { setupGuide?: SetupGuidePort; waits?: TaskWaits; linkedState?: LinkedState; filing?: FilingGate };
 
 type LoopDeps = Omit<ContextDeps, "coreTools"> & {
   models: Models;

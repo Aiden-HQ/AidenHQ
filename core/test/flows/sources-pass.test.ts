@@ -1,6 +1,7 @@
 import type { ScopeDecl, SourceDecl } from "@aidenhq/core-sdk";
 import { expect, test } from "bun:test";
-import { backoff, sourcesRetention } from "../../src/sources/index.ts";
+import { accountLimit, backoff, sourcesRetention } from "../../src/sources/index.ts";
+import { fleetStatus } from "../../src/work/index.ts";
 import { world, type World } from "../fixture.ts";
 import { fakeVendor, type FakeVendor } from "../fixtures/fake-source.ts";
 import { memVault, testDecl } from "../sources-fixture.ts";
@@ -334,22 +335,124 @@ test("rate limit honours Retry-After, errors back off to 1 h", () =>
     expect(backoff(3, 60_000, 1000)).toBe(240_000);
   }), 30_000);
 
-test("a rate limit holds the account's other scopes for the same wait, and the next good page clears it", () =>
-  run({ scopes: ["c1", "c2", "c3"].map((scope) => ({ scope, retire: "keep" as const, requiredBy: ["intake"] })) }, async (s, v) => {
+const three = ["c1", "c2", "c3"].map((scope) => ({ scope, retire: "keep" as const, requiredBy: ["intake"] }));
+const account = async (s: S) => (await s.w.q("select paused_until, limits, max_passes from core.source_accounts where source = 'test' and account = 'acct'"))[0];
+const fetchesOf = (v: FakeVendor, scope: string) => v.log.filter((l) => l.startsWith(`fetch:${scope}:`)).length;
+
+// The live storm (12-09): each limit moved every sibling scope's next_at in one statement, thousands of rows locked in heap
+// order, and two passes meeting the limit at once deadlocked on each other's rows; queued runs then woke into the pause and
+// ended as empty passes, and when it ended every scope was due at once.
+test("a rate limit pauses the account, not its scopes: no sibling is read before the pause ends, and passes resume one at a time", () =>
+  run({ scopes: three }, async (s, v) => {
     await s.connect();
     for (const c of ["c1", "c2", "c3"]) await s.idle(c);
-    // Only c1 is due: the others would poll in 30 minutes.
     await s.w.q("update core.source_scopes set next_at = now() + interval '30 minutes' where scope in ('c2', 'c3')");
     await s.w.q("update core.source_scopes set next_at = now() where scope = 'c1'");
+    const siblingsDue = (await s.w.q("select scope, next_at from core.source_scopes where scope in ('c2', 'c3') order by scope")).map((r) => String(r.next_at));
     // The module says who spent the vendor's budget; the scope's error carries it.
     v.script.push(() => ({ rateLimited: { retryAfterMs: 2 * HOUR, why: "requests this window: c9 812" } }));
     s.w.clock.offsetMs += MIN;
     await until("c1 was limited", async () => (await s.scope("c1")).last_error === "rate limited: requests this window: c9 812");
-    // The limit is recorded on c1 first and held on the account's other scopes in the transaction after it.
-    await until("the other scopes were held", async () => (await Promise.all(["c2", "c3"].map(s.scope))).every((c) => new Date(c.next_at).getTime() - s.now().getTime() > 2 * HOUR - 2 * MIN));
-    for (const c of ["c1", "c2", "c3"]) expect(new Date((await s.scope(c)).next_at).getTime() - s.now().getTime()).toBeGreaterThan(2 * HOUR - 2 * MIN);
+    const a = await until("the account was paused", async () => (await account(s))?.paused_until && account(s));
+    expect(new Date(a.paused_until).getTime() - s.now().getTime()).toBeGreaterThan(2 * HOUR - 2 * MIN);
+    expect(a).toMatchObject({ limits: 1, max_passes: 1 });
+    // One account write: the siblings' rows were not touched.
+    expect((await s.w.q("select scope, next_at from core.source_scopes where scope in ('c2', 'c3') order by scope")).map((r) => String(r.next_at))).toEqual(siblingsDue);
     expect((await s.scope("c2")).last_error).toBeNull();
+    // The siblings fall due inside the pause: none is started, and no empty pass is recorded for them.
+    const before = { c2: fetchesOf(v, "c2"), c3: fetchesOf(v, "c3"), runs: (await s.w.q("select count(*)::int as n from src_meta.ingest_run where source = 'test'"))[0].n };
+    s.w.clock.offsetMs += HOUR;
+    await s.api.due();
+    await s.api.due();
+    expect({ c2: fetchesOf(v, "c2"), c3: fetchesOf(v, "c3") }).toEqual({ c2: before.c2, c3: before.c3 });
+    expect((await s.w.q("select count(*)::int as n from src_meta.ingest_run where source = 'test'"))[0].n).toBe(before.runs);
+    expect((await s.w.q("select count(*)::int as n from core.source_scopes where live_run is not null"))[0].n).toBe(0);
+    // After the pause every scope is read again, and the good pages lift the run of limits and widen the bound.
+    s.w.clock.offsetMs += 2 * HOUR;
+    await until("the siblings were read after the pause", async () => fetchesOf(v, "c2") > before.c2 && fetchesOf(v, "c3") > before.c3);
+    await until("the bound widened", async () => {
+      const now = await account(s);
+      return now.limits === 0 && (now.max_passes === null || now.max_passes > 1);
+    });
   }), 30_000);
+
+// The claim honours the bound: with the vendor holding every read open, no more passes of the account are in flight than its
+// `max_passes`, however many of its scopes are due.
+test("after a limit the account's passes in flight stay within its bound", () =>
+  run({ scopes: ["c1", "c2", "c3", "c4", "c5", "c6"].map((scope) => ({ scope, retire: "keep" as const, requiredBy: ["intake"] })) }, async (s, v) => {
+    await s.connect();
+    for (const c of ["c1", "c2", "c3", "c4", "c5", "c6"]) await s.idle(c);
+    const fetch = v.calls.fetch;
+    let open = 0;
+    let most = 0;
+    let release = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    v.calls.fetch = async (...args) => {
+      open++;
+      most = Math.max(most, open);
+      try {
+        await gate;
+        return await fetch(...args);
+      } finally {
+        open--;
+      }
+    };
+    await s.w.q("update core.source_accounts set max_passes = 2, limits = 1 where source = 'test' and account = 'acct'");
+    s.w.clock.offsetMs += 2 * HOUR;
+    await s.api.due();
+    await until("two passes read", async () => open === 2 || undefined);
+    await s.api.due();
+    await s.api.due();
+    expect(most).toBe(2);
+    expect((await s.w.q("select count(*)::int as n from core.source_scopes where live_run is not null"))[0].n).toBe(2);
+    release();
+    // Each good page widens the bound by one, so the rest follow.
+    await until("every scope was read again", async () => (await s.w.q("select count(*)::int as n from core.source_scopes where live_run is null and polled_at > $1", [new Date(s.now().getTime() - MIN)]))[0].n === 6 || undefined);
+    expect((await account(s)).limits).toBe(0);
+  }), 30_000);
+
+// A pass meeting the limit holds only its own scope row and then the account's: it never waits on a sibling's row (here held by
+// another transaction, as a sibling's pass or a reconcile would), so no two passes can wait on each other.
+test("a rate limit never waits on a sibling's scope row", () =>
+  run({ scopes: three }, async (s, v) => {
+    await s.connect();
+    for (const c of ["c1", "c2", "c3"]) await s.idle(c);
+    await s.w.q("update core.source_scopes set next_at = now() + interval '30 minutes' where scope in ('c2', 'c3')");
+    await s.w.q("update core.source_scopes set next_at = now() where scope = 'c1'");
+    v.script.push(() => ({ rateLimited: { retryAfterMs: HOUR } }));
+    const held = await s.w.db.owner.pool.connect();
+    try {
+      await held.query("begin");
+      await held.query("select 1 from core.source_scopes where scope in ('c2', 'c3') order by scope for update");
+      s.w.clock.offsetMs += MIN;
+      await until("c1 was limited while its siblings' rows were held", async () => (await s.scope("c1")).last_error === "rate limited" && (await account(s))?.paused_until !== null);
+    } finally {
+      await held.query("rollback");
+      held.release();
+    }
+  }), 30_000);
+
+test("an account's wait: the vendor's Retry-After, else a backoff per limit in a row; one decrease per pause", () => {
+  const now = new Date("2026-12-09T04:00:00Z");
+  const at = (ms: number) => new Date(now.getTime() + ms);
+  const first = accountLimit({ pausedUntil: null, limitedUntil: null, limits: 0, maxPasses: null }, { now, retryAfterMs: undefined, slow: true, running: 30 });
+  expect(first).toEqual({ pausedUntil: at(30_000), limitedUntil: at(30_000), limits: 1, maxPasses: 15 });
+  // Passes already in flight meet the same limit inside the pause: the wait stands, nothing more is halved or counted.
+  expect(accountLimit(first, { now: at(1000), retryAfterMs: undefined, slow: true, running: 29 })).toEqual(first);
+  // One met inside the pause with a longer Retry-After extends the same window: a later answer inside it is still that limit.
+  const longer = accountLimit(first, { now: at(1000), retryAfterMs: 2 * MIN, slow: true, running: 29 });
+  expect(longer).toEqual({ pausedUntil: at(121_000), limitedUntil: at(121_000), limits: 1, maxPasses: 15 });
+  expect(accountLimit(longer, { now: at(60_000), retryAfterMs: undefined, slow: true, running: 20 })).toEqual(longer);
+  // The next limit after the pause doubles the wait and halves again.
+  const second = accountLimit(first, { now: at(40_000), retryAfterMs: undefined, slow: true, running: 15 });
+  expect(second).toEqual({ pausedUntil: at(100_000), limitedUntil: at(100_000), limits: 2, maxPasses: 7 });
+  // The vendor's own wait wins, and a pause asked on a good page neither counts nor narrows.
+  expect(accountLimit(second, { now: at(200_000), retryAfterMs: 5 * MIN, slow: true, running: 7 })).toEqual({ pausedUntil: at(200_000 + 5 * MIN), limitedUntil: at(200_000 + 5 * MIN), limits: 3, maxPasses: 3 });
+  const polite = accountLimit({ pausedUntil: null, limitedUntil: null, limits: 0, maxPasses: null }, { now, retryAfterMs: 2 * HOUR, slow: false, running: 4 });
+  expect(polite).toEqual({ pausedUntil: at(2 * HOUR), limitedUntil: null, limits: 0, maxPasses: null });
+  // A real limit inside a pause asked on a good page is still the first limit: it counts and narrows.
+  expect(accountLimit(polite, { now: at(1000), retryAfterMs: undefined, slow: true, running: 4 })).toEqual({ pausedUntil: at(2 * HOUR), limitedUntil: at(31_000), limits: 1, maxPasses: 2 });
+});
 
 test("a module holding its own scope back (yieldMs) delays that scope only, never the account's others", () =>
   run({ scopes: ["c1", "c2"].map((scope) => ({ scope, retire: "keep" as const, requiredBy: ["intake"] })) }, async (s, v) => {
@@ -372,7 +475,32 @@ test("a pause asked on a good page holds the account's other scopes too, and a s
     v.script.push(() => ({ page: { items: [], done: true, unread: true, retryAfterMs: 2 * HOUR } }));
     s.w.clock.offsetMs += MIN;
     await until("c1 paused", async () => new Date((await s.scope("c1")).next_at).getTime() - s.now().getTime() > 2 * HOUR - 2 * MIN);
-    expect(new Date((await s.scope("c2")).next_at).getTime() - s.now().getTime()).toBeGreaterThan(2 * HOUR - 2 * MIN);
+    const a = await account(s);
+    expect(new Date(a.paused_until).getTime() - s.now().getTime()).toBeGreaterThan(2 * HOUR - 2 * MIN);
+    // A pause the vendor asked for on a good page is not a limit: it neither counts nor narrows the account.
+    expect(a).toMatchObject({ limits: 0, max_passes: null });
+    const c2 = fetchesOf(v, "c2");
+    s.w.clock.offsetMs += HOUR;
+    await s.api.due();
+    expect(fetchesOf(v, "c2")).toBe(c2);
+  }), 30_000);
+
+// The Jira scopes the 12-09 review read as stale were one-time history walks that had finished (`every_ms` 0, no next pass);
+// Slack's thousands that really stopped (their connection lost its credential) carried no error and were listed nowhere.
+test("a scope due over an hour ago that never ran is listed with why; a finished one-time scope is not", () =>
+  run({ historyDays: 2, scopes: [{ scope: "c1", retire: "keep", requiredBy: ["intake"] }, { scope: "once", retire: "keep", requiredBy: ["intake"], everyMs: 0 }] }, async (s, v) => {
+    v.add("once", "old", s.now().getTime() - DAY);
+    await s.connect();
+    await s.idle("c1");
+    await until("the one-time walk finished", async () => {
+      const o = await s.scope("once");
+      return o?.state === "live" && o.live_run === null && o.next_at === null;
+    });
+    await s.w.q("update core.connections set status = 'needs_connect' where name = 'test'");
+    s.w.clock.offsetMs += 3 * HOUR;
+    await s.api.due();
+    const f = await s.w.tx((x) => fleetStatus(x.tx, x.ws, s.now()));
+    expect(f.failing_sources.items.map((r) => [r.scope, r.last_error, r.connected, r.overdue_since !== null])).toEqual([["c1", null, false, true]]);
   }), 30_000);
 
 test("consecutive authorization refusals back off into one needs-authorization state; a good pass or a reconnect resumes", () =>
