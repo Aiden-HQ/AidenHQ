@@ -1,3 +1,4 @@
+// probe
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { append, recordNotice } from "../events/index.ts";
