@@ -57,3 +57,4 @@ jobs:
         run: |
           if [ "$OUTCOME" = success ]; then STATE=success; DESC="No legacy tree edits, or the legacy label is set"; else STATE=failure; DESC="Edits the retired legacy tree without the legacy label (see the run)"; fi
           gh api "repos/$REPO/statuses/$SHA" -f state="$STATE" -f context=legacy-tree -f description="$DESC" -f target_url="$RUN_URL"
+          [ "$STATE" = success ] # the run mirrors the status
