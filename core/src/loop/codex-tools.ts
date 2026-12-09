@@ -107,7 +107,8 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
         return { text: REPEATED, isError: true };
       }
       const out = await answer(got, caller, name, args, id, step);
-      if (out !== STALE) await tally(caller, call, out);
+      // A retried request already applied (one whose answer was not kept, such as an image) is counted once.
+      if (out !== STALE && !(id !== undefined && before.applied?.includes(step))) await tally(caller, call, out);
       return out;
     },
   };
