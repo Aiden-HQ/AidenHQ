@@ -3,7 +3,7 @@ import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { append } from "../../src/events/index.ts";
 import { AttemptId, TaskId, UserId, type AgentId } from "../../src/kinds/index.ts";
-import { agentReview, close, createTask, fleetStatus, syncModuleSubscriptions, type Delivered } from "../../src/work/index.ts";
+import { agentReview, close, connectionGrants, createTask, fleetStatus, syncModuleSubscriptions, type Delivered } from "../../src/work/index.ts";
 import { isLocalCore } from "../../src/loop/index.ts";
 import { external, world, type World } from "../fixture.ts";
 import { settingsWorld } from "../settings-fixture.ts";
@@ -762,4 +762,27 @@ test("the settler hands an owner-held task to an agent with its comment; to and 
   const first = await l.tx((x) => fleetStatus(x.tx, x.ws, new Date()));
   expect(first.owner_stale.items.map((t) => t.number)).toEqual([no]);
   expect(nh).toBeLessThan(no);
+}, 60_000);
+
+test("fleet_status lists an enabled vendor-MCP connection no agent holds, and connectionGrants answers who can use a connection from the grant table", async () => {
+  w = await world();
+  const eng = await w.agent("engineer");
+  const mod = (n: string) => w!.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, $2, 'official', 'd', 'loaded') on conflict do nothing", [w!.ws, n]);
+  await mod("clickhouse");
+  await mod("grafana");
+  await mod("intake");
+  const conn = (n: string, m: string, kind: string) => w!.q("insert into core.connections (workspace_id, name, module, transport, status) values ($1, $2, $3, $4, 'connected')", [w!.ws, n, m, JSON.stringify({ kind })]);
+  await conn("clickhouse", "clickhouse", "mcp");
+  await conn("grafana", "grafana", "mcp");
+  // A worker connection is the module's own: no agent needs to hold it.
+  await conn("intake", "intake", "worker");
+  await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'grafana', 'query_prometheus')", [w.ws, eng]);
+  const s = await w.tx((x) => fleetStatus(x.tx, x.ws, new Date()));
+  expect(s.ungranted_connections.items).toEqual([{ connection: "clickhouse", module: "clickhouse", status: "connected" }]);
+  // Once an agent holds a tool of it, it leaves the list and the grant table names the holder.
+  await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'clickhouse', 'run_select_query')", [w.ws, eng]);
+  expect((await w.tx((x) => fleetStatus(x.tx, x.ws, new Date()))).ungranted_connections.items).toEqual([]);
+  expect(await w.tx((x) => connectionGrants(x.tx, x.ws, "clickhouse"))).toEqual({ connection: "clickhouse", module: "clickhouse", status: "connected", agents: [{ key: "engineer", name: expect.any(String), enabled: true, tools: ["run_select_query"] }] });
+  expect(await w.tx((x) => connectionGrants(x.tx, x.ws, "intake"))).toMatchObject({ agents: [], note: expect.stringContaining("no agent holds") });
+  expect(await w.tx((x) => connectionGrants(x.tx, x.ws, "nope"))).toEqual({ unknown: ["clickhouse", "grafana", "intake"] });
 }, 60_000);

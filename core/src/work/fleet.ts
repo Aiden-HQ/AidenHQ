@@ -93,6 +93,9 @@ const Silent = z.object({
   applied_at: z.date().nullable(),
 });
 
+// An enabled module's connection to a vendor's own MCP server that no agent holds a tool of: connected (or not) but nobody can use it.
+const Ungranted = z.object({ connection: z.string(), module: z.string(), status: z.string() });
+
 type List<T> = { items: T[]; more: boolean };
 type FleetStatus = {
   stuck: List<z.infer<typeof Task>>;
@@ -108,6 +111,7 @@ type FleetStatus = {
   incomplete_sources: List<z.infer<typeof Incomplete>>;
   all_sources_silent: List<z.infer<typeof Silent>>;
   degraded_modules: List<z.infer<typeof Degraded>>;
+  ungranted_connections: List<z.infer<typeof Ungranted>>;
 } & DetectorLists;
 
 async function list<T>(tx: Tx, schema: z.ZodType<T>, sql: string, params: unknown[]): Promise<List<T>> {
@@ -344,8 +348,33 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
     )
       : { items: [], more: false },
     degraded_modules: await list(tx, Degraded, "select h.module, left(h.detail, 300) as detail, h.since from core.module_health h join core.modules m on m.workspace_id = h.workspace_id and m.name = h.module and m.state = 'loaded' and m.enabled where h.workspace_id = $1 order by h.since", [ws]),
+    ungranted_connections: await list(
+      tx,
+      Ungranted,
+      `select c.name as connection, c.module, c.status from core.connections c join core.modules m on m.workspace_id = c.workspace_id and m.name = c.module and m.state = 'loaded' and m.enabled
+       where c.workspace_id = $1 and c.status <> 'disabled' and c.transport->>'kind' = 'mcp' and not exists (select 1 from core.grants g where g.workspace_id = c.workspace_id and g.connection = c.name)
+       order by c.name`,
+      [ws],
+    ),
     ...(await detectorLists(tx, ws, now)),
   };
+}
+
+/** Who can use connection `connection`, read from the grant table: each agent holding any of its tools, with the tools. */
+export async function connectionGrants(tx: Tx, ws: string, connection: string) {
+  const c = (await tx.query("select name, module, status from core.connections where workspace_id = $1 and name = $2", [ws, connection])).rows[0];
+  if (!c) {
+    const names = (await tx.query("select name from core.connections where workspace_id = $1 order by name", [ws])).rows.map((r) => String(r.name));
+    return { unknown: names };
+  }
+  const { rows } = await tx.query(
+    `select a.key, a.name, a.enabled, array_agg(g.tool order by g.tool) as tools from core.grants g join core.agents a on a.workspace_id = g.workspace_id and a.id = g.agent_id
+     where g.workspace_id = $1 and g.connection = $2 group by a.key, a.name, a.enabled order by a.key`,
+    [ws, connection],
+  );
+  const agents = rows.map((r) => z.object({ key: z.string(), name: z.string(), enabled: z.boolean(), tools: z.array(z.string()) }).parse(r));
+  const conn = z.object({ name: z.string(), module: z.string(), status: z.string() }).parse(c);
+  return { connection: conn.name, module: conn.module, status: conn.status, agents, ...(agents.length ? {} : { note: "no agent holds any tool of this connection" }) };
 }
 
 const Profile = z.object({ id: z.string(), key: z.string(), name: z.string(), enabled: z.boolean(), enabled_by: z.string(), handbook: z.string(), skills: z.array(z.string()), description: z.string() });
