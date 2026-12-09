@@ -118,8 +118,7 @@ export function priority(files: string[], raw: string | undefined) {
 export function history(ws: string, out: string, spec: Spec, paths?: string[] | undefined) {
   const env = { PATH: process.env.PATH, HOME: "/nonexistent", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TERMINAL_PROMPT: "0" };
   const flags = ["-c", "user.name=aidenhq-review", "-c", "user.email=review@aidenhq.invalid", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"];
-  // stderr piped, never inherited: a probe for an absent file prints "fatal: path ... does not exist", which would otherwise land in the check's log ahead of the real failure and be read as it.
-  const g = (args: string[], extra: Record<string, string> = {}) => execFileSync("git", [...flags, ...args], { cwd: ws, env: { ...env, ...extra }, encoding: "utf8", maxBuffer: 1 << 30, stdio: ["ignore", "pipe", "pipe"] }).trim();
+  const g = (args: string[], extra: Record<string, string> = {}, quiet = false) => execFileSync("git", [...flags, ...args], { cwd: ws, env: { ...env, ...extra }, encoding: "utf8", maxBuffer: 1 << 30, ...(quiet ? { stdio: ["ignore", "pipe", "ignore"] as const } : {}) }).trim();
   /** Whether any diff line git prints for `args` passes `test`: read from a file in 1 MB chunks, since a whole tree's diff can exceed a string. */
   const anyLine = (args: string[], test: (line: string) => boolean) => {
     const file = join(out, `git-${randomBytes(6).toString("hex")}`);
@@ -169,7 +168,8 @@ export function history(ws: string, out: string, spec: Spec, paths?: string[] | 
   const f = spec.incremental_from === spec.base ? b : spec.incremental_from === spec.head ? head : from ?? b;
   /** A file at a commit, or undefined when that commit has none (an optional file: absence is normal, any other failure still throws). */
   const at = (rev: string, path: string) => {
-    try { g(["cat-file", "-e", `${rev}:${path}`]); } catch { return undefined; }
+    // Only this probe is silent: git's "fatal: path ... does not exist" would land in the check's log, whose tail is the failure's summary.
+    try { g(["cat-file", "-e", `${rev}:${path}`], {}, true); } catch { return undefined; }
     return g(["show", `${rev}:${path}`]);
   };
   return { base: b, from: f, head, git: (args: string[]) => g(args), at, anyLine };
