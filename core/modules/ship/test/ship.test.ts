@@ -7,9 +7,9 @@ import { effective } from "../src/settings.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
 import { resetShipWorld, shipWorld, type ShipWorld } from "./world.ts";
 
-// One world per file (two: with and without the approval-carry module), reset before each journey; journeys use their own PR numbers.
-const fresh = sharedWorld(() => shipWorld(), resetShipWorld);
-const freshCarry = sharedWorld(() => shipWorld({ carry: true }), resetShipWorld);
+// One world for the file, with the approval-carry stand-in installed (a journey that never touches it is unaffected), reset before each
+// journey; journeys use their own PR numbers. The one journey that needs the module absent boots its own world, last.
+const fresh = sharedWorld<ShipWorld, [bare?: "bare"]>((bare?: "bare") => shipWorld({ carry: !bare }), resetShipWorld, { key: (bare?: "bare") => bare ?? "" });
 let h: ShipWorld;
 
 let pos = 100;
@@ -935,7 +935,7 @@ test("everything blocking at one moment goes to the Engineer as one task", async
 });
 
 test("a failing approval check is no CI work: one smaller retry, then the dismissal and a hold for a person", async () => {
-  h = await freshCarry();
+  h = await fresh();
   await h.setting("ship", ship);
   const failing = { pass: false, why: "a change since maya's approval needs a person" };
   await h.carry({ status: { reason: "substantive" }, verify: failing });
@@ -960,7 +960,7 @@ test("a failing approval check is no CI work: one smaller retry, then the dismis
 });
 
 test("the observe context never makes work: neutral beside green, Ship merges as before and never dismisses", async () => {
-  h = await freshCarry();
+  h = await fresh();
   await h.setting("ship", ship);
   await h.facts({ holds: "observe", approved: true });
   const out = await feed(h, event("pull_request.labeled", { number: 73, label: "ship", actor: "maya" }));
@@ -970,7 +970,7 @@ test("the observe context never makes work: neutral beside green, Ship merges as
 });
 
 test("Ship re-checks the approval verdict right before it merges: a changed binding sends nothing, a matching one merges once", async () => {
-  h = await freshCarry();
+  h = await fresh();
   await h.setting("ship", ship);
   await h.facts({ approved: true, holds: "pass" });
   await h.carry({ verify: { pass: false, why: "the approval check does not match the pull request as it stands now" } });
@@ -978,12 +978,12 @@ test("Ship re-checks the approval verdict right before it merges: a changed bind
   expect(without(stale, "pr_note")).toEqual([]);
   expect((await h.carried()).verifies).toEqual([{ repo: REPO, number: 74, head: "h1" }]);
   await h.carry({ verify: { pass: true, why: "ok" } });
-  const fresh = await feed(h, event("check_run.completed", { head: "h1", prs: [74] }));
-  expect(without(fresh, "pr_note")).toEqual([merge(74, "h1")]);
+  const matching = await feed(h, event("check_run.completed", { head: "h1", prs: [74] }));
+  expect(without(matching, "pr_note")).toEqual([merge(74, "h1")]);
 });
 
 test("a judge outage is not carry work: Ship idles, and the PR merges once the check passes", async () => {
-  h = await freshCarry();
+  h = await fresh();
   await h.setting("ship", ship);
   await h.carry({ status: { reason: "outage" }, verify: { pass: false, why: "the approval checker could not rate the change" } });
   await h.facts({ approved: true, holds: "fail" });
@@ -1038,7 +1038,7 @@ test("without the approval check an open thread is no work: a ready PR merges as
 });
 
 test("a failed approval check the module no longer enforces is an old result: Ship merges, as after the teardown order", async () => {
-  h = await freshCarry();
+  h = await fresh();
   await h.setting("ship", ship);
   await h.carry({ verify: { pass: true, why: "approval carry-forward is not on for this repository" }, status: { reason: "substantive" } });
   await h.facts({ approved: true, holds: "fail" });
@@ -1046,13 +1046,6 @@ test("a failed approval check the module no longer enforces is an old result: Sh
   expect(tasks(out)).toEqual([]);
   expect(without(out, "pr_note")).toEqual([merge(79, "h1")]);
   expect((await h.carried()).dismissals).toEqual([]);
-});
-
-test("Ship loads and merges with no approval-carry module installed", async () => {
-  h = await fresh();
-  await h.setting("ship", ship);
-  await h.facts({ approved: true });
-  expect(without(await feed(h, event("pull_request.labeled", { number: 77, label: "ship", actor: "maya" })), "pr_note")).toEqual([merge(77, "h1")]);
 });
 
 test("the stack ask goes through the round's gates: a paused Ship, or a head that moved, files nothing", async () => {
@@ -1264,4 +1257,11 @@ test("a batch of check events makes one round per adopted PR, at the PR as it is
   const again = (await h.asked()).length;
   expect(await feedRaw(h, ...batch)).toEqual(first);
   expect((await h.asked()).length).toBe(again);
+});
+
+test("Ship loads and merges with no approval-carry module installed", async () => {
+  h = await fresh("bare");
+  await h.setting("ship", ship);
+  await h.facts({ approved: true });
+  expect(without(await feed(h, event("pull_request.labeled", { number: 77, label: "ship", actor: "maya" })), "pr_note")).toEqual([merge(77, "h1")]);
 });
