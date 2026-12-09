@@ -518,7 +518,7 @@ function commitOn(inst: string, branch: string, message: string, change: (clone:
     git(c, ["-c", "user.name=AidenHQ updates", "-c", "user.email=updates@aidenhq.invalid", "commit", "-q", ...(allowEmpty ? ["--allow-empty"] : []), "-m", message, "--", "instance.yaml"]);
     // main is only ever fast-forwarded. A release branch is this updater's own, so a new preparation replaces it: deleted, then pushed
     // anew, because the installer's instance remote refuses every non-fast-forward push (receive.denyNonFastForwards), --force included.
-    if (branch !== "main" && gitOwn(c, ["ls-remote", "origin", `refs/heads/${branch}`], cred).trim()) gitOwn(c, ["push", "-q", "origin", "--delete", branch], cred);
+    if (branch !== "main" && gitOwn(c, ["ls-remote", "origin", `refs/heads/${branch}`], cred).trim()) gitOwn(c, ["push", "-q", "origin", "--delete", `refs/heads/${branch}`], cred);
     gitOwn(c, ["push", "-q", "origin", `HEAD:refs/heads/${branch}`], cred);
     return git(c, ["rev-parse", "HEAD"]).trim();
   } finally { rmSync(tmp, { recursive: true, force: true }); }
