@@ -231,7 +231,7 @@ async function importRecords(ctx: StepCtx, db: Sqlite, counts: Counts): Promise<
  * passed (a cutover once started 22 three-week-old day checks within seconds). It is listed in the report with its time, so nothing
  * is lost silently. One within the week runs at once, as legacy's own catch-up would.
  */
-const stale = (due: Date | null | undefined, now: Date): due is Date => !!due && now.getTime() - due.getTime() > TTL_MS;
+const stale = (due: Date, now: Date): boolean => now.getTime() - due.getTime() > TTL_MS;
 const staleWhy = (due: Date) => `it was due ${due.toISOString().slice(0, 10)}, long before the cutover: it is not run now`;
 
 const interrupted = (cause: string) => ({ kind: "import.interrupted", cause });
@@ -256,7 +256,7 @@ async function importOwed(ctx: StepCtx, db: Sqlite, counts: Counts): Promise<voi
       const agent = await agentOf(tx, ws, wk.agent);
       const task = await taskOf(tx, ws, wk.task);
       if (!agent || !task) return void (await obligation(tx, ws, { key, store: KERNEL, state: `wakes.${wk.state}`, disposition: "history", payload: { why: "its task or agent was not carried" } }));
-      if (stale(wk.until, now)) {
+      if (wk.until && stale(wk.until, now)) {
         await listed(tx, ws, "tail", { kind: "wake", ref: wk.key, why: `${wk.cause.slice(0, 120)}: ${staleWhy(wk.until)}` });
         await obligation(tx, ws, { key, store: KERNEL, state: `wakes.${wk.state}`, disposition: "history", task, payload: { why: "stale" } });
         counts.imported++;
@@ -386,7 +386,7 @@ async function importLanes(ctx: StepCtx, counts: Counts): Promise<void> {
         const holder = named ? (await tx.query("select assignee_agent_id from core.tasks where workspace_id = $1 and id = $2", [ws, named])).rows[0]?.assignee_agent_id : undefined;
         const parent = named && holder ? named : (agent ? await chatOf(tx, ws, needWork(ctx), agent) : undefined);
         if (!agent || !parent) return void (await obligation(tx, ws, { key, store: rel, state: o.state, disposition: "history", payload: { why: "no chat or task to remind on" } }));
-        if (stale(due, now)) {
+        if (due && stale(due, now)) {
           await listed(tx, ws, "tail", { kind: "reminder", ref: key, why: `${note.slice(0, 120)}: ${staleWhy(due)}` });
           await obligation(tx, ws, { key, store: rel, state: o.state, disposition: "history", task: parent, payload: { why: "stale" } });
           counts.imported++;
