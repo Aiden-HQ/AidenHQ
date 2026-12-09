@@ -459,6 +459,38 @@ test("a task holds only its own PR: the label goes on, a queued PR leaves the qu
   expect(sent(w)).toHaveLength(before);
 }, 120_000);
 
+test("a hold reads only the state it needs: a cut check rollup is never paged", async () => {
+  g = await world("main", MAIN);
+  const w = g;
+  const cut = mergeState();
+  const pr = cut.data.repository.pullRequest;
+  const contexts = { pageInfo: { hasNextPage: true, endCursor: "K1" }, nodes: [{ __typename: "CheckRun", databaseId: 1, name: "ci", status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-12-07T10:00:00Z", completedAt: "2026-12-07T10:05:00Z" }] };
+  cut.data.repository.pullRequest = { ...pr, commits: { nodes: [{ commit: { statusCheckRollup: { contexts } } }] } };
+  w.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/repos/acme/api") return { status: 200, body: { default_branch: "main" } };
+    if (p === "/repos/acme/api/pulls" && r.method === "POST") return { status: 201, body: { number: 7 } };
+    if (isBranchQuery(r)) return branchPrs(r, () => []);
+    if (p === "/graphql") {
+      const { headAfter, baseAfter } = z.object({ variables: z.object({ headAfter: z.string().nullish(), baseAfter: z.string().nullish() }) }).parse(json(r)).variables;
+      // A page the rollup would need is refused, as an exhausted GraphQL budget does: the hold must finish from the first read.
+      return headAfter || baseAfter ? { status: 502, body: { message: "GraphQL budget spent" } } : { status: 200, body: cut };
+    }
+    if (p.startsWith("/repos/acme/api/issues/7/labels")) return { status: 200, body: [] };
+    return { status: 404 };
+  };
+  const out: ToolResult[] = [];
+  w.h.bodies.set(w.agent, async (a) => {
+    const [t] = await w.h.q("select number from core.tasks where id = $1", [a.task]);
+    out.push(await a.tool("open", { connection: CONN, tool: "pr_open", args: { repo: "acme/api", head: `agent/${Number(t?.number)}/fix`, title: "Fix", body: "x" } }));
+    out.push(await a.tool("hold", { connection: CONN, tool: "pr_hold", args: { repo: "acme/api", number: 7 } }));
+    return {};
+  });
+  await w.h.task(w.agent);
+  await until("both calls", async () => out.length === 2);
+  expect(out.map((o) => o.kind)).toEqual(["ok", "ok"]);
+}, 60_000);
+
 test("a title edit bound to the title it was decided on is sent only while that is still the PR's title", async () => {
   g = await world("main", MAIN);
   const w = g;

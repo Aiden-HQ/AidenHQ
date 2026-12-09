@@ -117,8 +117,10 @@ async function allContexts(gh: GitHub, at: { owner: string; name: string; number
   return { ...rollup, contexts };
 }
 
-/** The merge state, its file list paged in full when GraphQL's first 100 were cut (a skipped image scan reads it). */
-async function mergeStateOf(gh: GitHub, owner: string, name: string, number: number): Promise<MergeState> {
+/** The merge state, its file list paged in full when GraphQL's first 100 were cut (a skipped image scan reads it).
+ *  `contexts: false` skips paging the check rollups for a reader that judges none of them (a hold reads state alone). */
+async function mergeStateOf(gh: GitHub, at: { owner: string; name: string; number: number; contexts?: boolean }): Promise<MergeState> {
+  const { owner, name, number, contexts = true } = at;
   const state = MergeState.parse(await gh.graphql("merge_state", { owner, name, number }));
   const pr = state.repository?.pullRequest;
   // A writer's latest opinion past the first hundred: the same query, from its cursor (the rest of the state is read again, and unused).
@@ -127,12 +129,14 @@ async function mergeStateOf(gh: GitHub, owner: string, name: string, number: num
     if (!more) break;
     pr.latestOpinionatedReviews = { pageInfo: more.pageInfo ?? { hasNextPage: false }, nodes: [...pr.latestOpinionatedReviews.nodes, ...more.nodes] };
   }
-  const head = pr?.commits?.nodes[0]?.commit;
-  if (head?.statusCheckRollup) head.statusCheckRollup = await allContexts(gh, { owner, name, number, oid: head.oid }, head.statusCheckRollup, "headAfter");
-  const base = pr?.baseRef?.target;
-  // The base rollup only tells whether an aggregate gate is still to come on a head that lacks it, so a head that has one
-  // needs none of the base's pages: spending the GraphQL budget on them can turn an already-decided verdict into a failure.
-  if (base?.statusCheckRollup && !hasPrGate(head?.statusCheckRollup)) base.statusCheckRollup = await allContexts(gh, { owner, name, number, oid: base.oid }, base.statusCheckRollup, "baseAfter");
+  if (contexts) {
+    const head = pr?.commits?.nodes[0]?.commit;
+    if (head?.statusCheckRollup) head.statusCheckRollup = await allContexts(gh, { owner, name, number, oid: head.oid }, head.statusCheckRollup, "headAfter");
+    const base = pr?.baseRef?.target;
+    // The base rollup only tells whether an aggregate gate is still to come on a head that lacks it, so a head that has one
+    // needs none of the base's pages: spending the GraphQL budget on them can turn an already-decided verdict into a failure.
+    if (base?.statusCheckRollup && !hasPrGate(head?.statusCheckRollup)) base.statusCheckRollup = await allContexts(gh, { owner, name, number, oid: base.oid }, base.statusCheckRollup, "baseAfter");
+  }
   if (!pr?.files?.pageInfo.hasNextPage) return state;
   const nodes: { path: string; changeType: string }[] = [];
   let page = 1;
@@ -445,7 +449,7 @@ export const codehostReads: Record<string, Read> = {
     z.object({ repo: repoArg, number, comments: commentsArg.optional() }),
     async (a, { gh, ctx }) => {
       const { owner, name } = splitRepo(a.repo);
-      const state = await mergeStateOf(gh, owner, name, a.number);
+      const state = await mergeStateOf(gh, { owner, name, number: a.number });
       const pr = state.repository?.pullRequest;
       if (!pr) throw new Refused(`${owner}/${name}#${a.number} not found`);
       const open = pr.state === "OPEN";
@@ -610,7 +614,7 @@ export const codehostWrites: Record<string, Write> = {
     async (a, { gh, ctx }, recheck) => {
       const { owner, name } = splitRepo(a.repo);
       await publishable(ctx, `${owner}/${name}`);
-      const state = await mergeStateOf(gh, owner, name, a.number);
+      const state = await mergeStateOf(gh, { owner, name, number: a.number });
       const path = await pathOf(gh, owner, name, state);
       // GitHub's side first: a PR that can't merge anyway says why without asking code review.
       const pre = decide(state, a.head, Date.now(), "unchecked", path);
@@ -663,7 +667,8 @@ export const codehostWrites: Record<string, Write> = {
         const { rows } = await ctx.db.query("select 1 from pr_tasks where repo = $1 and number = $2 and task_id::text = $3", [key, a.number, task]);
         if (!rows.length) throw new Refused(`${repo}#${a.number} isn't a pull request this task opened: ask the task that did`);
       }
-      const pr = (await mergeStateOf(gh, owner, name, a.number)).repository?.pullRequest;
+      // A hold reads the state, labels and queue alone: a cut check rollup is never paged for it.
+      const pr = (await mergeStateOf(gh, { owner, name, number: a.number, contexts: false })).repository?.pullRequest;
       if (!pr) throw new Refused(`${repo}#${a.number} not found`);
       if (pr.state !== "OPEN") throw new Refused(`${repo}#${a.number} is ${pr.state.toLowerCase()}: nothing to hold`);
       if (pr.labels?.pageInfo?.hasNextPage) throw new Refused(`${repo}#${a.number} has more than 100 labels, so its hold can't be read`);
@@ -701,7 +706,7 @@ export const codehostWrites: Record<string, Write> = {
     async (a, { gh, ctx }) => {
       const { owner, name } = splitRepo(a.repo);
       await publishable(ctx, `${owner}/${name}`);
-      const state = await mergeStateOf(gh, owner, name, a.number);
+      const state = await mergeStateOf(gh, { owner, name, number: a.number });
       const pr = state.repository?.pullRequest;
       if (!pr) throw new Refused(`${owner}/${name}#${a.number} not found`);
       if (pr.baseRefName === state.repository?.defaultBranchRef?.name) throw new Refused(`${owner}/${name}#${a.number} has nothing to retarget: it is on the default branch`);
