@@ -17,6 +17,12 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   (`core/src/board/contract.ts`, imported as types only; `core/web/src/kernel.ts` is its one fetch wrapper). It has its own
   package, lint config and tests: `cd core/web && bun run typecheck && bun run lint && bun run test`. `bun run dev:board`
   (in `core/`) serves it on a real kernel with seeded fixtures (`scripts/seed-board.ts`) at http://localhost:5173 (`--state fresh|empty|full`, `--slow <ms>`).
+- The module contract is versioned ([R:design.module-api], ADR 0026). Every manifest starts `protocol: 2`, `version: <its own
+  SemVer>`, `core: ^1.0.0` (caret ranges of the module API, `MODULE_API`); a module whose range misses the running API is
+  refused with a line saying so. The published JSON Schema is `core/sdk/manifest.schema.json`. A module name is lowercase
+  letters, digits and `-`; official names are reserved, and a local or third-party module using one refuses that name until
+  it is renamed. A module's data lives in `mod_<name>` with each `-` written `_` (`mod_code_review`), with no `workspace_id`
+  (ADR 0025).
 - `core/modules/<m>/manifest.yaml` is a protocol 2 module, side by side with the legacy `modules/<m>/module.yaml`. Port one with
   `bun core/scripts/port-module.ts <module>` (`--all`, `--check`, `--force`): it writes only under `core/modules/<m>/`, keeps a
   manifest you have edited, and prints every unmapped key, step left for a person (a `TODO(port):` value the loader refuses) and

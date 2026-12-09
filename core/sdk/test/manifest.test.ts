@@ -275,7 +275,9 @@ describe("the public module contract", () => {
   test("a manifest names its own version and the module API range it works with", () => {
     const { version: _v, core: _c, ...bare } = base();
     expect(errorsOf(bare).join()).toContain("version");
-    expect(errorsOf(base({ version: "1.0" })).join()).toContain("SemVer");
+    expect(errorsOf(bare).join()).toContain("set version: the module's own SemVer");
+    for (const version of ["1.0", "1.2.3-alpha..1", "01.0.0"]) expect(errorsOf(base({ version })).join()).toContain("SemVer");
+    for (const version of ["1.2.3+build.7", "2.0.0-rc.1"]) expect(errorsOf(base({ version }))).toEqual([]);
     for (const core of ["1.0.0", ">=1.0.0", "^1.0", "~1.0.0"]) expect(errorsOf(base({ core })).join()).toContain("caret range");
     // A module made for another major is told so, before the strict parse can call its newer keys unknown.
     const later = errorsOf(base({ core: "^2.0.0", a_key_from_api_2: true }));

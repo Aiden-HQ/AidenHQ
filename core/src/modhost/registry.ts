@@ -439,10 +439,15 @@ async function readFolder(f: Folder, o: ReadOpts, kernel: Set<string>): Promise<
  */
 export async function readNamed(store: Store, ws: WorkspaceId, dirs: ModuleDirs, name: string, o: ReadOpts) {
   const kernel = new Set((await store.pool.query("select name from core.modules where workspace_id = $1 and digest = $2", [ws, KERNEL_DIGEST])).rows.map((r) => String(r.name)));
-  for (const f of folders(dirs)) {
+  const all = folders(dirs);
+  const claimOf = (f: Folder) => f.pin ?? (f.tier === "third-party" ? undefined : (f.dir.split("/").pop() ?? f.dir));
+  for (const f of all) {
     // An official or local folder claims its folder's name, a pin its own: only a third-party folder must be read.
-    const claims = f.pin ?? (f.tier === "third-party" ? undefined : (f.dir.split("/").pop() ?? f.dir));
+    const claims = claimOf(f);
     if (claims !== undefined && claims !== name) continue;
+    // An official name a local folder or a pin also claims stays refused, as at load (`loadModules`).
+    const clash = f.tier === "official" ? all.find((g) => g.tier !== "official" && claimOf(g) === name) : undefined;
+    if (clash) return { name, tier: "official" as const, digest: sha256(f.dir), why: `${name} is an official module's name, and the ${clash.tier} module at ${clash.dir || name} uses it too: official names are reserved, so rename that module` };
     const got = await readFolder(f, o, kernel);
     // The folder that claims the name decides, even when its manifest names another module.
     if (claims === name) return got.name === name ? got : { ...got, name, why: got.why ?? `its folder holds module ${got.name}` };

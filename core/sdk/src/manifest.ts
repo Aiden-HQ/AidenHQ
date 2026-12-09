@@ -18,7 +18,8 @@ const moduleName = z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "a module name is lo
  * helpers and the zod major the SDK re-exports. A manifest's `core:` range must cover it (docs/modules.md "Stability").
  */
 export const MODULE_API = "1.0.0";
-const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z.-]+)?$/;
+// semver.org's grammar.
+const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/;
 // One or more caret ranges (`^1.2.0`, or `^1.4.0 || ^2.0.0` across a deprecation window): a major from a minimum version.
 const CORE_RANGE = /^\^\d+\.\d+\.\d+( \|\| \^\d+\.\d+\.\d+)*$/;
 const triple = (v: string) => {
@@ -835,8 +836,8 @@ export const Manifest = z.strictObject({
   protocol: z.literal(2, { error: "set protocol: 2 (a legacy module.yaml is not a protocol 2 manifest)" }),
   name: moduleName,
   // The module's own release (SemVer), and the module API versions it works with (`core:`, caret ranges over MODULE_API).
-  version: z.string().regex(SEMVER, "a SemVer version, such as 1.0.0"),
-  core: z.string().regex(CORE_RANGE, `the module API versions this module works with, as a caret range such as "^${MODULE_API}"`),
+  version: z.string({ error: "set version: the module's own SemVer, such as 1.0.0" }).regex(SEMVER, "a SemVer version, such as 1.0.0"),
+  core: z.string({ error: `set core: the module API versions this module works with, such as ^${MODULE_API}` }).regex(CORE_RANGE, `the module API versions this module works with, as a caret range such as "^${MODULE_API}"`),
   title: text,
   description: text,
   requires: z.array(text).optional(),

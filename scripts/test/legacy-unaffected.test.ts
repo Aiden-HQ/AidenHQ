@@ -113,7 +113,7 @@ beforeAll(() => {
   without = compiled();
   imagesWithout = images();
   for (const f of listed) if (underCore(f)) put(f);
-  for (const f of planted.filter((f) => !listed.includes(f))) put(f, f.endsWith(".yaml") ? "protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: slack\n" : "export const planted = 1;\n");
+  for (const f of planted.filter((f) => !listed.includes(f))) put(f, f.endsWith(".yaml") ? "protocol: 2\nname: slack\n" : "export const planted = 1;\n");
   withCore = compiled();
   imagesWith = images();
 }, 120_000);

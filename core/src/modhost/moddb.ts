@@ -150,8 +150,8 @@ export function modDb(o: { databaseUrl: string; admin: () => Store; store: Store
         [o.ws, m.name, schema],
       );
       if (!claim.rowCount) {
-        const mine = await o.store.pool.query("select 1 from core.module_schemas where workspace_id = $1 and schema = $2", [o.ws, schema]);
-        if (!mine.rowCount) return { refused: `another workspace in this database holds module ${m.name}'s schema` };
+        const mine = await o.store.pool.query("select 1 from core.module_schemas where workspace_id = $1 and module = $2 and schema = $3", [o.ws, m.name, schema]);
+        if (!mine.rowCount) return { refused: `another module or workspace in this database holds the schema ${schema}` };
       }
       const role = await roleOf(m.name);
       const pass = { runtime: password(`pg/runtime/${m.name}`), migrator: password(`pg/migrator/${m.name}`) };
