@@ -115,9 +115,9 @@ jobs:
   # (core/test/harness.ts). Postgres and the apt packages start first, in the background, so they overlap the install.
   # Runs PR code with no token or secret, like `suites`. Each leg measures its files (`--update-timings`) and the `timings` job
   # publishes the merged file as the `core-timings` artifact: copy main's over core/test/timings.json to rebalance the legs.
-  # Legs: 8 on a pull request, 16 on main (every file, inside two minutes); the count is written in `name`, `matrix` and `LEGS`.
+  # Legs: 8 on a pull request, 12 on main (every file); the count is written in `name`, `matrix` and `LEGS`.
   core-pg:
-    name: core-pg (${{ matrix.leg }}/${{ github.event_name == 'pull_request' && 8 || 16 }})
+    name: core-pg (${{ matrix.leg }}/${{ github.event_name == 'pull_request' && 8 || 12 }})
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -125,10 +125,10 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        leg: ${{ fromJSON(github.event_name == 'pull_request' && '[1,2,3,4,5,6,7,8]' || '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]') }}
+        leg: ${{ fromJSON(github.event_name == 'pull_request' && '[1,2,3,4,5,6,7,8]' || '[1,2,3,4,5,6,7,8,9,10,11,12]') }}
     env:
       LEG: ${{ matrix.leg }}
-      LEGS: ${{ github.event_name == 'pull_request' && 8 || 16 }}
+      LEGS: ${{ github.event_name == 'pull_request' && 8 || 12 }}
       DATABASE_URL: postgres://postgres:postgres@127.0.0.1:54318/postgres
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
