@@ -159,11 +159,12 @@ async function branchFetch(name: string, r: Read): Promise<FetchResult> {
 // What a scope's module state holds is JSON by construction.
 const json = (v: unknown): Json => JSON.parse(JSON.stringify(v));
 
-// Whether one repository read (a listing row, or one repo's own `/repos/owner/name`) is a repo a scope covers: never a fork
-// or disabled, and archived only when `named` (an entry in `github_warehouse_coverage` keeps it). The feed's fleet-org scopes
-// list with no named coverage, so they cover only live, non-fork repos; `github_wait` reads the same rule.
+// Whether one repository read (a listing row, or one repo's own `/repos/owner/name`) is a repo a scope covers: never disabled;
+// a listing row never a fork or archived one, while `named` (an entry in `github_warehouse_coverage`) covers the exact repo it
+// names. The feed's fleet-org scopes list with no named coverage, so they cover only live, non-fork repos; `github_wait`
+// reads the same rule.
 export function repoCovered(r: unknown, named = false): boolean {
-  return dig(r, "fork") !== true && dig(r, "disabled") !== true && (named || dig(r, "archived") !== true);
+  return dig(r, "disabled") !== true && (named || (dig(r, "fork") !== true && dig(r, "archived") !== true));
 }
 
 // The repos of `owner` the velocity data covers: no entry for it (or an empty setting) means all of its repos (forks and
