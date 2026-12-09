@@ -41,7 +41,7 @@ export function FeatureCostStrip({ lineage, now = Date.now() }: { lineage: Linea
       <span className="lin-num" title="Billed model spend on this task and everything under it">{usd(t.usd)}</span>
       {elapsed !== null && <span className="lin-num" title={t.running ? "From the first run's start to now: work is still going" : "From the first run's start to the last run's end"}>{span(elapsed)}{t.running ? " so far" : ""}</span>}
       <span className="lin-num">{plural(t.runs, "run")}</span>
-      <span className="lin-num">{plural(t.tasks, "task")}</span>
+      <span className="lin-num">{plural(t.tasks, "task")}{t.partial ? " (more not counted)" : ""}</span>
     </div>
   );
 }

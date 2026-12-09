@@ -155,13 +155,13 @@ export type BoardIn = {
 };
 
 /** What each open agent card points at, read for the cards of one board: the write whose card waits on the owner, the run that failed, the task it waits on. */
-async function attentionOf(tx: Tx, ws: WorkspaceId, cards: WorkCard[]): Promise<Map<string, NonNullable<WorkCard["attention"]>>> {
+async function attentionOf(tx: Tx, ws: WorkspaceId, cards: WorkCard[], now: Date): Promise<Map<string, NonNullable<WorkCard["attention"]>>> {
   const open = cards.filter((c) => c.lane !== "done_today");
   const out = new Map<string, NonNullable<WorkCard["attention"]>>();
   if (!open.length) return out;
   const ids = open.map((c) => c.id);
   const put = (task: string, part: NonNullable<WorkCard["attention"]>) => out.set(task, { ...out.get(task), ...part });
-  const approvals = await tx.query("select d.task_id, (array_agg(d.write_id::text order by d.expires_at))[1] as write from core.decisions d where d.workspace_id = $1 and d.state = 'pending' and d.task_id = any($2::uuid[]) group by d.task_id", [ws, ids]);
+  const approvals = await tx.query("select d.task_id, (array_agg(d.write_id::text order by d.expires_at))[1] as write from core.decisions d where d.workspace_id = $1 and d.state = 'pending' and d.expires_at > $3 and d.task_id = any($2::uuid[]) group by d.task_id", [ws, ids, now]);
   for (const r of approvals.rows) put(z.string().parse(r.task_id), { approval: z.string().parse(r.write) });
   const failed = open.filter((c) => c.failed).map((c) => c.id);
   if (failed.length) {
@@ -231,7 +231,7 @@ export async function boardRead(tx: Tx, i: BoardIn): Promise<Board> {
     appHosts[h.connection] = { ...appHosts[h.connection], ...h.link_hosts };
   }
   const cards = work.map((r) => workCard(r, c));
-  const attention = await attentionOf(tx, i.ws, cards);
+  const attention = await attentionOf(tx, i.ws, cards, i.now);
   return {
     buckets,
     work: cards.map((c) => (attention.has(c.id) ? { ...c, attention: attention.get(c.id)! } : c)),
@@ -253,9 +253,10 @@ export async function boardRead(tx: Tx, i: BoardIn): Promise<Board> {
   };
 }
 
-/** Tasks a family read walks: the task, its sub-tasks, theirs and theirs again. */
-const FAMILY_DEPTH = 3;
-const FAMILY_MAX = 60;
+/** How far down and how many tasks a family read walks: past either, the totals say they are partial. The table lists the first FAMILY_ROWS. */
+const FAMILY_DEPTH = 8;
+const FAMILY_MAX = 500;
+const FAMILY_ROWS = 60;
 
 /**
  * The work a task started: each task under it with who held it, what it ran on, how it stands and what it cost (billed spend,
@@ -272,6 +273,8 @@ export async function lineageOf(tx: Tx, i: BoardIn, root: string, c: Ctx): Promi
     )
   ).rows.map((r) => z.object({ id: z.string(), depth: Num }).parse(r));
   if (fam.length < 2) return undefined;
+  const partial = fam.length > FAMILY_MAX || fam.some((f) => f.depth === FAMILY_DEPTH);
+  if (fam.length > FAMILY_MAX) fam.length = FAMILY_MAX;
   const ids = fam.map((f) => f.id);
   const depth = new Map(fam.map((f) => [f.id, f.depth]));
   const tasks = (await tx.query(`${CARD} where t.workspace_id = $1 and t.id = any($3::uuid[]) order by t.number`, [i.ws, i.user, ids])).rows.map((r) => Row.parse(r));
@@ -318,7 +321,7 @@ export async function lineageOf(tx: Tx, i: BoardIn, root: string, c: Ctx): Promi
     });
   const all = [...spend.values()];
   return {
-    rows: rows.sort((a, b) => a.depth - b.depth),
+    rows: rows.sort((a, b) => a.depth - b.depth).slice(0, FAMILY_ROWS),
     total: {
       tasks: tasks.length,
       usd: all.reduce((n, t) => n + t.usd, 0),
@@ -327,6 +330,7 @@ export async function lineageOf(tx: Tx, i: BoardIn, root: string, c: Ctx): Promi
       firstAt: all.length ? iso(new Date(Math.min(...all.map((t) => t.first_at.getTime())))) : null,
       lastAt: all.length ? iso(new Date(Math.max(...all.map((t) => t.last_at.getTime())))) : null,
       running: tasks.some((r) => stateOf(r) === "working"),
+      ...(partial ? { partial: true } : {}),
     },
   };
 }

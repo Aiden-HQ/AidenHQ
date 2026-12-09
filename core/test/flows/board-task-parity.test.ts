@@ -4,6 +4,7 @@ import { afterEach, expect, test } from "bun:test";
 import { z } from "zod";
 import { boardWorld, type BoardWorld } from "./../board-fixture.ts";
 import { createTask } from "../../src/work/index.ts";
+import { until } from "../until.ts";
 
 let w: BoardWorld | undefined;
 afterEach(async () => {
@@ -53,14 +54,33 @@ test("a task shows the work it started: each sub-task with its holder, state and
   expect((await x.call("GET", "/api/tasks/:id", { params: { id: grand } })).body).not.toHaveProperty("lineage");
 });
 
-test("a delegated card points at the failed run it shows, and an assignee carries its routing description", async () => {
+test("a delegated card points at the run that failed, and an assignee carries its routing description", async () => {
   const x = await open();
   const agent = await x.agent("scribe");
   await x.q("update core.agents set description = 'Writes up meeting notes' where id = $1", [agent]);
+  x.bodies.set(agent, async () => {
+    throw new Error("no notes app");
+  });
   const task = await x.task(agent, { title: "Write notes" });
-  await x.settled(task);
-  const board = z.object({ assignees: z.array(z.object({ key: z.string(), role: z.string().optional() })), work: z.array(z.object({ id: z.string(), attention: z.object({ run: z.string().optional() }).optional() })) }).parse((await x.call("GET", "/api/board")).body);
+  await until("failed work", async () => (await x.pending(agent, task))?.failed_rev !== null && (await x.pending(agent, task))?.live_run === null);
+  const run = z.string().parse((await x.attempts(task)).at(-1)?.id);
+  const board = z.object({ assignees: z.array(z.object({ key: z.string(), role: z.string().optional() })), work: z.array(z.object({ id: z.string(), failed: z.boolean(), attention: z.object({ run: z.string().optional() }).optional() })) }).parse((await x.call("GET", "/api/board")).body);
   expect(board.assignees.find((a) => a.key === agent)?.role).toBe("Writes up meeting notes");
-  // A run that ended well points nowhere.
-  expect(board.work.find((c) => c.id === task)?.attention?.run).toBeUndefined();
+  expect(board.work.find((c) => c.id === task)).toMatchObject({ failed: true, attention: { run } });
+});
+
+test("a copy a schedule filed cannot stop its definition's schedule, and a module's keyed routine is never stopped here", async () => {
+  const x = await open();
+  const agent = await x.agent("reporter");
+  const template = await x.task(agent, { title: "Daily report" });
+  await x.settled(template);
+  const made = z.object({ schedule: z.string() }).parse((await x.call("POST", "/api/tasks/:id/recurring", { params: { id: template }, input: { cron: "0 9 * * *", tz: "UTC" } })).body);
+  const copy = z.object({ task: z.string() }).parse((await x.call("POST", "/api/schedules/:id/run", { params: { id: made.schedule }, input: { request: crypto.randomUUID() } })).body).task;
+  expect((await x.call("POST", "/api/tasks/:id/recurring/stop", { params: { id: copy } })).body).toEqual({ stopped: false });
+  expect(await x.q("select 1 from core.schedules where id = $1", [made.schedule])).toHaveLength(1);
+  // A routine a module declared has a key, whatever its text says.
+  await x.q("update core.schedules set key = 'routine', module = 'mod' where id = $1", [made.schedule]);
+  expect((await x.call("POST", "/api/tasks/:id/recurring/stop", { params: { id: template } })).body).toEqual({ stopped: false });
+  await x.q("update core.schedules set key = null, module = null where id = $1", [made.schedule]);
+  expect((await x.call("POST", "/api/tasks/:id/recurring/stop", { params: { id: template } })).body).toEqual({ stopped: true });
 });

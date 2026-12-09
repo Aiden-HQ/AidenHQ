@@ -233,7 +233,7 @@ export type LineageRow = z.infer<typeof LineageRow>;
 export const Lineage = z.object({
   rows: z.array(LineageRow),
   /** The task and every task under it: billed spend, runs, and the span from the first run's start to the last end (`running`: one is still going). */
-  total: z.object({ tasks: z.number(), usd: z.number(), tokens: z.number(), runs: z.number(), firstAt: At.nullable(), lastAt: At.nullable(), running: z.boolean() }),
+  total: z.object({ tasks: z.number(), usd: z.number(), tokens: z.number(), runs: z.number(), firstAt: At.nullable(), lastAt: At.nullable(), running: z.boolean(), /** The family is larger or deeper than a read walks: the totals leave some out. */ partial: z.boolean().optional() }),
 });
 export type Lineage = z.infer<typeof Lineage>;
 

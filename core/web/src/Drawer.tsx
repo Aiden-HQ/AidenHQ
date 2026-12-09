@@ -35,7 +35,7 @@ export function TaskPage({ refId, t, onClose, onSignIn, toast, mobile }: { refId
   const load = useCallback(() => (known ? tasksApi.task(known) : tasksApi.find(refId, prefix)).then((v) => (setIssue(v), setError("")), (e: Error) => setError(e.message)), [refId, known, prefix]);
   useEffect(() => void load(), [load]);
   // The task's own events, and its sub-tasks': a child's change names the child, and the list here is the parent's.
-  useEvents(["tasks", "approvals"], load, issue ? [issue.id, ...issue.children.map((c) => c.id)] : undefined);
+  useEvents(["tasks", "approvals"], load, issue ? [issue.id, ...issue.children.map((c) => c.id), ...(issue.lineage?.rows.map((r) => r.task.id) ?? [])] : undefined);
   // Opening a task reads it: its unread mark goes.
   const id = issue?.id;
   useEffect(() => void (id && tasksApi.read(id).catch(() => {})), [id]);

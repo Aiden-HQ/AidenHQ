@@ -95,12 +95,12 @@ export function DecisionsView({ onSignIn }: { onSignIn: () => void }) {
   );
 }
 
-/** Retries of one request are one line: rows with the same digest (the exact request) group under the newest, earlier tries counted. Rows with no decision have no digest and stand alone. */
+/** Retries of one request are one line: rows with the same digest (the exact request) from the same agent on the same task group under the newest, earlier tries counted. Rows with no decision have no digest and stand alone. */
 export function groupTries(rows: DecisionRow[]): DecisionRow[][] {
   const groups: DecisionRow[][] = [];
   const by = new Map<string, DecisionRow[]>();
   for (const r of rows) {
-    const key = r.decision?.digest;
+    const key = r.decision ? `${r.decision.digest}|${r.agent?.key ?? ""}|${r.task?.id ?? ""}` : undefined;
     const held = key ? by.get(key) : undefined;
     if (held) held.push(r);
     else {

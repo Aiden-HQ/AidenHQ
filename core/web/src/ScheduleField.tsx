@@ -11,9 +11,12 @@ const NEXT = 3;
 
 type Read = { ok: true; cron: string; parsed: Parsed } | { ok: false; error: string; examples: readonly string[] };
 
+/** The kernel's cron aliases, as the five-field lines they stand for (the English parser reads lines, not aliases). */
+const ALIASES: Record<string, string> = { "@yearly": "0 0 1 1 *", "@annually": "0 0 1 1 *", "@monthly": "0 0 1 * *", "@weekly": "0 0 * * 0", "@daily": "0 0 * * *", "@midnight": "0 0 * * *", "@hourly": "0 * * * *" };
+
 /** The cron line the typed words mean, or why they can't be saved (a phrase that needs several lines is refused: a schedule holds one). */
 export function readSchedule(text: string, defaultTime?: number): Read {
-  const p = parseSchedule(text, clockFormat(), { defaultTime });
+  const p = parseSchedule(ALIASES[text.trim().toLowerCase()] ?? text, clockFormat(), { defaultTime });
   if (isRefusal(p)) return { ok: false, error: p.error, examples: p.examples };
   if (p.crons.length !== 1) return { ok: false, error: "That needs several run times, and a schedule holds one", examples: EXAMPLES.slice(0, 2) };
   return { ok: true, cron: p.crons[0]!, parsed: p };

@@ -133,5 +133,8 @@ describe("Scheduled", () => {
     expect(el.textContent).toContain("not a cron expression");
     await type("0  8 * * 1-5");
     expect(el.querySelector(".sched-preview")?.textContent).toContain("next:");
+    // The kernel's own aliases still save, as the line they stand for.
+    await type("@daily");
+    expect(button(el, "Save").disabled).toBe(false);
   });
 });

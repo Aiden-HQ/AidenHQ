@@ -461,7 +461,11 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
           const t = await taskIn(tx, ctx.ws, ctx.params.id);
           if (!t) return notFound("task");
           if (!t.schedule) return { stopped: false };
-          const gone = await tx.query("delete from core.schedules where workspace_id = $1 and id = $2 and task_template->>'body' like 'Definition: task #%' returning id", [ctx.ws, t.schedule]);
+          // The definition task's own schedule: its template names this task's number, and a module's routine (it has a key) never does.
+          const gone = await tx.query(
+            "delete from core.schedules s using core.tasks t where s.workspace_id = $1 and s.id = $2 and s.key is null and t.workspace_id = s.workspace_id and t.id = $3 and s.task_template->>'body' like 'Definition: task #' || t.number || E'.\\n%' returning s.id",
+            [ctx.ws, t.schedule, t.id],
+          );
           return { stopped: gone.rows.length > 0 };
         }),
     }),
