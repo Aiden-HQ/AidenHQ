@@ -366,6 +366,9 @@ export function codeSession(d: SessionDeps): CodeSession {
         const chained = spec.data.resumeFrom && spec.data.resumeFrom.sandbox !== prev.id ? spec.data.resumeFrom : undefined;
         const from = own ?? chained;
         if (!from) return refuse("nothing_to_continue", "that session saved no work to continue: start a new session on the branch");
+        if (from.sandbox !== prev.id && (await tx.query("select 1 from core.sandboxes where workspace_id = $1 and id = $2 and purged_at is not null", [a.ws, from.sandbox])).rowCount) {
+          return refuse("nothing_to_continue", "that session's saved work was cleared when its task closed: start a new session on the branch");
+        }
         resumeFrom = from;
       }
       const marked = (await tx.query("select 1 from core.code_untrusted where workspace_id = $1 and task_id = $2", [a.ws, a.task])).rowCount === 1;

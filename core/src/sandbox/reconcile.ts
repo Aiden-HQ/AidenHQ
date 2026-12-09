@@ -61,6 +61,11 @@ const UNLOCK = "select pg_advisory_unlock(hashtext('sandbox-reconciler'))";
 const RETAIN_BATCH = 25;
 const RUN_DAYS = 14;
 const PURGE_AFTER_MS = 60 * 60_000;
+// A finished run whose folder nothing reads again ($1: removed before this, and a coding session's task closed before it).
+const PURGE_DUE = `s.purged_at is null and s.removed_at < $1 and (
+  (s.kind in ('check', 'build') and s.state = 'exited')
+  or (s.kind = 'session' and s.state = 'collected' and (s.spec->>'mode' = 'agent'
+    or exists (select 1 from core.tasks t where t.workspace_id = s.workspace_id and t.id = s.task_id and t.status in ('done', 'cancelled') and t.updated_at < $1))))`;
 const DAY = 86_400_000;
 
 const Row = z.object({
@@ -482,23 +487,21 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
         console.error(`sandbox: ${String(r.id)}'s containers could not be removed`, e);
       }
     }
-    const done = await store.pool.query(
-      `select s.workspace_id, s.id, s.kind, s.gen, s.receipt is not null as served from core.sandboxes s
-       left join core.tasks t on t.workspace_id = s.workspace_id and t.id = s.task_id
-       where s.purged_at is null and s.removed_at < $1 and (
-         (s.kind in ('check', 'build') and s.state = 'exited')
-         or (s.kind = 'session' and s.state = 'collected' and (s.spec->>'mode' = 'agent' or (t.status in ('done', 'cancelled') and t.updated_at < $1))))
-       limit 10`,
-      [new Date(d.now().getTime() - PURGE_AFTER_MS)],
-    );
+    const cutoff = new Date(d.now().getTime() - PURGE_AFTER_MS);
+    const done = await store.pool.query(`select s.workspace_id, s.id, s.gen, s.receipt is not null as served from core.sandboxes s where ${PURGE_DUE} limit 10`, [cutoff]);
     for (const r of done.rows) {
       const id = z.string().parse(r.id);
       try {
         // Only a check with a receipt has its kept file served (`checks.kept`).
         const kept = r.served === true ? await d.launcher.file(id, "keep", KEPT_MAX) : undefined;
         if (kept) await store.pool.query("update core.sandboxes set kept = $3 where workspace_id = $1 and id = $2", [r.workspace_id, id, Buffer.from(kept)]);
-        await d.launcher.stop(id, z.number().parse(r.gen), "purge");
-        await store.pool.query("update core.sandboxes set purged_at = now() where workspace_id = $1 and id = $2", [r.workspace_id, id]);
+        // Marked first, still due: a task reopened since is no longer due, and a `continue` after the mark is refused.
+        const marked = await store.pool.query(`update core.sandboxes s set purged_at = now() where s.workspace_id = $2 and s.id = $3 and ${PURGE_DUE}`, [cutoff, r.workspace_id, id]);
+        if (!marked.rowCount) continue;
+        await d.launcher.stop(id, z.number().parse(r.gen), "purge").catch(async (e: unknown) => {
+          await store.pool.query("update core.sandboxes set purged_at = null where workspace_id = $1 and id = $2", [r.workspace_id, id]);
+          throw e;
+        });
       } catch (e) {
         console.error(`sandbox: ${id}'s run folder could not be purged`, e);
       }
