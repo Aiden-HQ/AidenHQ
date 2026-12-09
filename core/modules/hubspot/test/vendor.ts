@@ -26,11 +26,15 @@ export function hubspotVendor() {
   const MODIFIED: Record<string, string> = { contacts: "lastmodifieddate" };
   const modOf = (type: string, r: Rec) => Date.parse(String(r.properties[MODIFIED[type] ?? "hs_lastmodifieddate"]));
   const withUrl = (rows: Rec[], type: string) => ({ results: rows, urlTemplate: `https://app.hubspot.com/contacts/1/${type}/{id}?utm=x` });
-  let tieRounds = 0;
-  return {
+  // `pageCap`/`tieCap` make a short page that still carries a continuation; `drift` changes a page's reported total.
+  const flags: { shortfall: boolean; hideFirstRound: number; pageCap?: number; tieCap?: number; drift?: (page: number, total: number) => number } = {
     shortfall: false,
-    // The index counts every record at a bulk-edit time but serves only some of them on the first walk by id.
     hideFirstRound: 0,
+  };
+  let tieRounds = 0;
+  let gtePages = 0;
+  return {
+    ...flags,
     answer(tool: string, args: Args): unknown {
       switch (tool) {
         case "search_crm_objects": {
@@ -41,14 +45,28 @@ export function hubspotVendor() {
             return { results: all.slice(from, from + 1), total: all.length, offset: from + 1 };
           }
           const filters = Filters.parse(args).filterGroups[0]?.filters ?? [];
-          const [t, byId] = filters;
+          const [t, second] = filters;
+          const id = second?.operator === "GT" ? second : undefined;
+          const until = t?.operator === "GTE" && second?.operator === "LT" ? Number(second.value) : undefined;
           const rows = data[type] ?? [];
-          const list = t?.operator === "GTE" ? rows.filter((r) => modOf(type, r) >= Number(t.value)).sort((a, b) => modOf(type, a) - modOf(type, b) || a.id - b.id) : rows.filter((r) => modOf(type, r) === Number(t?.value) && r.id > Number(byId?.value)).sort((a, b) => a.id - b.id);
+          const list = t?.operator === "GTE"
+            ? rows.filter((r) => modOf(type, r) >= Number(t.value) && (until === undefined || modOf(type, r) < until)).sort((a, b) => modOf(type, a) - modOf(type, b) || a.id - b.id)
+            : rows.filter((r) => modOf(type, r) === Number(t?.value) && r.id > Number(id?.value)).sort((a, b) => a.id - b.id);
           const total = list.length;
-          if (t?.operator !== "GTE" && byId?.value === "0") tieRounds++;
+          if (t?.operator !== "GTE" && id?.value === "0") tieRounds++;
           const served = t?.operator !== "GTE" && tieRounds === 1 && this.hideFirstRound > 0 ? list.filter((r) => r.id >= 1000 + this.hideFirstRound) : list;
-          const got = served.slice(0, Number(args.limit));
-          return { ...withUrl(got, type), total: this.shortfall ? total + 5 : total };
+          const limit = Number(args.limit);
+          const cap = t?.operator === "GTE" ? this.pageCap : this.tieCap;
+          const got = served.slice(0, Math.min(limit, cap ?? limit));
+          const next = got.length < served.length ? got.length : undefined;
+          const page = t?.operator === "GTE" ? gtePages++ : 0;
+          const reported = t?.operator === "GTE" && this.drift ? this.drift(page, total) : total;
+          return {
+            ...withUrl(got, type),
+            total: this.shortfall && t?.operator === "GTE" && until !== undefined ? reported + 5 : reported,
+            offset: got.length,
+            ...(next === undefined ? {} : { paging: { next: { after: String(next) } } }),
+          };
         }
         case "search_owners": {
           const owners = [{ ownerId: 11, name: "Ann Lee", isActive: true }, { ownerId: 12, name: " Bo ", isActive: false }];
@@ -70,6 +88,19 @@ export function hubspotVendor() {
     // `n` contacts that share one modified time, more than a page.
     bulk(n: number) {
       data.contacts = Array.from({ length: n }, (_, k) => contact(1000 + k, -3 * 60 * MIN));
+    },
+    // `n` contacts spread over distinct modified times, so a time walk has a newer record to advance from.
+    spread(n: number) {
+      data.contacts = Array.from({ length: n }, (_, k) => contact(1000 + k, -3 * 60 * MIN + k * 1_000));
+    },
+    // Move a record already read into a later page's window, as an edit during a walk does.
+    retime(id: number, modified: number) {
+      const r = data.contacts?.find((c) => c.id === id);
+      if (r) r.properties.lastmodifieddate = iso(modified);
+    },
+    // One contact modified just after the live start, so only the live walk sees it.
+    liveOnly() {
+      data.contacts = [...(data.contacts ?? []), contact(5, 10 * MIN)];
     },
   };
 }
