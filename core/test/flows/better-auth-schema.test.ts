@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { makeAuth, makeOauth } from "../../src/identity/auth.ts";
+import { makeAuth, makeOauth } from "../../src/identity/index.ts";
 import { withDb } from "../harness.ts";
 
 // ADR 0011: Better Auth's tables are hand-kept DDL in our migrations, never generated at runtime. This is the check that a

@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import { ADDED_CALLBACK } from "../../src/modhost/added.ts";
+import { ADDED_CALLBACK } from "../../src/modhost/index.ts";
 import { closeBoards, setup } from "../board-auth-world.ts";
 
 afterEach(closeBoards);
