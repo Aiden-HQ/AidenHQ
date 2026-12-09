@@ -37,7 +37,7 @@ export function launcherApps(o: { url: string; key: string }): AppPort {
       // Ends with the caller's own call: the launcher sends nothing once this connection is gone.
       const r = await fetch(`${o.url}/runs/${appRunId(name)}/request`, { method: "POST", body, headers: { authorization: `Bearer ${o.key}`, "content-type": "application/json" }, signal: AbortSignal.timeout(timeoutMs) });
       // Refused before sending (no such run, another generation, a bad request): the app never saw it.
-      if ([400, 404, 409].includes(r.status)) throw new AppRequestRefused(`the launcher didn't send it (${r.status}): ${(await r.text()).slice(0, 500)}`);
+      if ([400, 404, 408, 409].includes(r.status)) throw new AppRequestRefused(`the launcher didn't send it (${r.status}): ${(await r.text()).slice(0, 500)}`);
       if (!r.ok) throw new Error(`the launcher's request to ${name} failed (${r.status}): ${(await r.text()).slice(0, 500)}`);
       return AppResponse.parse(await r.json());
     },

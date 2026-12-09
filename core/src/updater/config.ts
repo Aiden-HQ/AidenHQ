@@ -138,9 +138,9 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
         const was = cur.foreign_env[n];
         if (was && !(n in env)) env[n] = was;
       }
-      // The door fronts a module's service: it stays while a held module still has a service (whether that one wanted it is unknown), and goes
+      // The door fronts a module's service: it stays while a held module the updater runs (its service or its enabled runtime) (whether that one wanted it is unknown), and goes
       // with the last of them when the owner turns them off.
-      const door = (c.module_door ?? (hold.size ? false : cur.module_door)) || (cur.module_door && services.some((s) => hold.has(s.module)));
+      const door = (c.module_door ?? (hold.size ? false : cur.module_door)) || (cur.module_door && (kept.length > 0 || services.some((s) => hold.has(s.module))));
       const changedForeign = JSON.stringify(enabled) !== JSON.stringify([...cur.foreign_enabled].sort()) || JSON.stringify(env) !== JSON.stringify(cur.foreign_env) || sortedServices(services) !== sortedServices(cur.module_services) || door !== cur.module_door;
       const changedFront = !isDeepStrictEqual(front, cur.front);
       const stored: StoredConfig = { auto_update: bool(c.auto_update, cur.auto_update), timezone: typeof c.timezone === "string" && c.timezone ? c.timezone : cur.timezone, deadman_url: typeof c.deadman_url === "string" && c.deadman_url ? c.deadman_url : null, foreign_enabled: enabled, foreign_env: env, module_services: services, module_door: door, front, revision: c.revision };
