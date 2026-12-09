@@ -462,6 +462,8 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
         agent = String(named!.assigneeAgentId || job.agent);
         hold = settlerHolds && task !== job.task;
       }
+      // A hold is another task's wait alone. A question on it would go on a wait this call leaves unrecorded when a live job refuses it.
+      if (hold && (who || question)) throw fail(400, "bad_request", "a hold is another open task's wait alone: it takes no for or question; ask on the task this run is on");
       const caller = { ...job, task, agent };
       const t = now();
       // Validate the deadline before anything is sent: a question the recipient gets must arm a wait. Its failure is held: a retry of the open question reuses that wait and its own `until`.

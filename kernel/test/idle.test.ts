@@ -652,6 +652,8 @@ test("a hold is refused while the task already has an admitted, running or queue
   const until = new Date(w.now() + 61 * MIN).toISOString();
   const hold = () => w.idle.wait({ agent: "boss", key: "steward", task: "t0", roles: ["kernel.fleet-settle"] }, { reason: "retest held", until, task: "t4" });
   w.issues.t4 = { id: "t4", identifier: "T4", status: "in_progress", assigneeAgentId: AGENT, companyId: "co" };
+  // A hold is another task's wait alone: a question on it would be sent on a wait the live-job refusal leaves unrecorded.
+  await assert.rejects(w.idle.wait({ agent: "boss", key: "steward", task: "t0", roles: ["kernel.fleet-settle"] }, { reason: "retest held", until, task: "t4", for: "delegator", question: "hold it?" }), { status: 400 });
   // Queued: the task's wake is claimed and its job is about to start.
   w.add("job.queued", "job:jq", "t4");
   await assert.rejects(hold(), { status: 409, message: /admitted, running or queued/ });
