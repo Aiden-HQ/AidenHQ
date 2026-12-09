@@ -1,3 +1,4 @@
+// probe
 import { z } from "zod";
 import { askForm, type UserId, type WorkspaceId } from "../../kinds/index.ts";
 import { openTaskSpend, spent, TASK_USD, type Limits } from "../../policy/index.ts";
