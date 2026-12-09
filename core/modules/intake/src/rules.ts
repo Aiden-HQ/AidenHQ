@@ -5,7 +5,7 @@ import { str } from "@aidenhq/core-sdk";
 //   2. Signals: the `Aiden` label added routes to the owner and removed closes its task; the owner's task emoji on a Slack
 //      message routes to the owner; an item in a conversation with an open task is noted on it, and also judged when it may
 //      answer the task (the owner writing in it, or the task's asker writing again).
-//   3. Module rules (other modules' `intake.rules` contributions), then learned rules.
+//   3. Module rules (other modules' `intake.rules` contributions), 
 //   4. Builtin rules: automated mail and bots are dropped. A Slack message naming another bot and not the owner
 //      (`data.other_bot`) is that bot's ask: left after the owner's rules and an open task's note.
 //   5. Everything else is judged by the agent.
@@ -43,8 +43,8 @@ export type Match = {
   held?: true;
   present?: string[];
 };
-export type Origin = "owner" | "module" | "learned" | "builtin";
-// `source` names the rule everywhere (its hits are counted by it): `page:<key>`, `learned:<key>`, `module:<m>:<id>`, `builtin:<x>`.
+export type Origin = "owner" | "module" | "builtin";
+// `source` names the rule everywhere (its hits are counted by it): `page:<key>`, `module:<m>:<id>`, `builtin:<x>`.
 export type Rule = { id?: number; origin: Origin; match: Match; action: string; key?: string | null; name?: string | null; source: string };
 export type Marker = { conv: string; task: string; key: string | null; author: string | null; open: boolean };
 // `missed`: a rule matched but could not route to its teammate (why), so the item went to judgment instead.
@@ -116,7 +116,7 @@ export function alertScope(ev: Ev, ctx: Pick<Ctx, "sources">): string {
   return !threaded && sourceOf(ctx, ev.connection).channels ? safe(`chat:${ev.connection}:${ev.resource}`) : conv(ev, ctx);
 }
 
-/** The narrow keys an item counts toward: its sender (a task marker's key; an owner rule's), and its channel when the source has channels. Only the channel is ever learned (tools.ts). */
+/** The narrow keys of an item: its sender (a task marker's key; an owner rule's), and its channel when the source has channels. */
 export function keysOf(ev: Ev, ctx: Pick<Ctx, "sources">): { key: string; match: Match; name?: string }[] {
   const out: { key: string; match: Match; name?: string }[] = [];
   const rn = str(ev.data?.resource_name);
@@ -136,12 +136,6 @@ export function lowValue(ev: Ev): boolean {
   const labels = ev.labels ?? [];
   if (ev.data?.cc_only === true || labels.includes("muted") || str(ev.data?.category)) return true;
   return (labels.includes("group") || labels.includes("channel")) && !labels.includes("mentions_me") && !labels.includes("replies_to_me");
-}
-
-/** Written to the owner: a DM, a mention or a reply to them (Telegram's labels; Slack's `data.catch_up`: a DM or a mention of the owner). */
-export function addressed(ev: Ev): boolean {
-  const labels = ev.labels ?? [];
-  return ev.data?.catch_up === true || labels.includes("dm") || labels.includes("mentions_me") || labels.includes("replies_to_me");
 }
 
 export function hit(m: Match, ev: Ev): boolean {
@@ -219,11 +213,9 @@ function decide(ev: Ev, ctx: Ctx): Settled {
   if (ev.connection === "slack" && ev.kind === "reaction_removed") return m?.open ? { action: "note", task: m.task, judge: true, why: "Reaction removed in Slack." } : { action: "drop", why: "a reaction removed" };
   if (m?.open) return { action: "note", task: m.task, judge: fromOwner(ev) || (Boolean(ev.author) && ev.author === m.author), why: "In a conversation with an open task." };
   if (ev.data?.other_bot === true) return { action: "leave", why: "a message addressed to another bot" };
-  for (const o of ["module", "learned", "builtin"] as const) {
+  for (const o of ["module", "builtin"] as const) {
     for (const r of byOrigin(o)) {
       if (!hit(r.match, ev)) continue;
-      // A learned drop never takes an item addressed to the owner (see `decide` in tools.ts): it still gets judged.
-      if (o === "learned" && r.action === "drop" && addressed(ev)) continue;
       const s = act(r, ev, ctx, c);
       if (s) return s;
     }

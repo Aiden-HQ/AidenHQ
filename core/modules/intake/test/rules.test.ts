@@ -41,8 +41,8 @@ test("rules settle in order: owner, signals, module, builtin, judgment", () => {
   expect(settle(sl, ctx({ rules: [route], refuse: () => undefined }))).toMatchObject({ action: "route", target: "engineer" });
 });
 
-test("a message addressed to another bot files nothing, even under a learned route:owner rule", () => {
-  const learned: Rule = { origin: "learned", match: { connection: "slack", author: ["U_DANA"] }, action: "route:owner", key: "slack|author|U_DANA", source: "learned:slack|author|U_DANA" };
+test("a message addressed to another bot files nothing, even under a module route:owner rule", () => {
+  const learned: Rule = { origin: "module", match: { connection: "slack", author: ["U_DANA"] }, action: "route:owner", key: "slack|author|U_DANA", source: "module:x:dana" };
   const ask: Ev = { connection: "slack", resource: "C13", id: "C13:1796229458.000100", kind: "message", author: "U_DANA", text: "<@U0OTHERBT> can you take this?", data: { other_bot: true } };
   expect(settle(ask, ctx({ rules: [learned] }))).toEqual({ action: "leave", why: "a message addressed to another bot" });
   // A flagged reply in a conversation with an open task is still noted on it.
@@ -116,14 +116,10 @@ test("a Linear issue assigned to the owner routes to the owner through linear's 
   expect(settle(ev, c)).toMatchObject({ action: "route", target: "owner", rule: "module:linear:route-owner" });
 });
 
-test("a learned drop on an author never takes an item addressed to the owner: a DM or a mention is still judged", () => {
-  const learned: Rule = { origin: "learned", match: { connection: "slack", author: ["U_GB"] }, action: "drop", key: "slack|author|U_GB", source: "learned:slack|author|U_GB" };
-  const msg = (over: Partial<Ev>, id: string): Ev => ({ connection: "slack", resource: "C1", id: `C1:${id}`, kind: "message", author: "U_GB", ...over });
-  expect(settle(msg({}, "1.1"), ctx({ rules: [learned] })).action).toBe("drop");
-  expect(settle(msg({ data: { catch_up: true } }, "1.2"), ctx({ rules: [learned] })).action).toBe("judge");
-  // Telegram's labels: a muted DM or a mention in a muted group still reaches judgment.
-  const tg: Rule = { ...learned, match: { connection: "telegram_account", author: ["7"] }, source: "learned:telegram_account|author|7" };
-  const t = (labels: string[]): Ev => ({ connection: "telegram_account", resource: "c1", id: "c1:1", kind: "message", author: "7", labels });
-  expect(settle(t(["group"]), ctx({ rules: [tg] })).action).toBe("drop");
-  for (const labels of [["dm", "muted"], ["group", "muted", "mentions_me"], ["group", "replies_to_me"]]) expect(settle(t(labels), ctx({ rules: [tg] })).action).toBe("judge");
+test("an owner's ignore takes everything it matches, an @mention in an ignored channel included; nothing else drops by sender or channel", () => {
+  const msg = (over: Partial<Ev>): Ev => ({ connection: "slack", resource: "C1", id: "C1:1.1", kind: "message", author: "U_GB", ...over });
+  expect(settle(msg({}), ctx()).action).toBe("judge");
+  expect(settle(msg({}), ctx({ rules: [owner("slack|resource|C1", "drop")] })).action).toBe("drop");
+  expect(settle(msg({ data: { catch_up: true } }), ctx({ rules: [owner("slack|resource|C1", "drop")] })).action).toBe("drop");
+  expect(settle(msg({}), ctx({ rules: [owner("slack|author|U_GB", "drop")] })).action).toBe("drop");
 });
