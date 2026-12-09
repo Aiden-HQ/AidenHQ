@@ -5,7 +5,7 @@ import { afterEach, expect, test } from "bun:test";
 import type { Page } from "@aidenhq/core-sdk";
 import { githubSource } from "../../github/src/source.ts";
 import { config, fakeGithub, pr, scopeDriver } from "../../github/test/fake-github.ts";
-import { shipWorld, type ShipWorld } from "./world.ts";
+import { handled, shipWorld, type ShipWorld } from "./world.ts";
 
 let h: ShipWorld | undefined;
 afterEach(async () => {
@@ -62,8 +62,7 @@ test("Ship reads the GitHub source's own events: fleet PRs by the task record, D
   h = await shipWorld();
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { dependabot: "failing", quiet_pr_days: 7 } } });
   const feed = async (e: Record<string, unknown>) => {
-    const r = await h!.host.workers.invoke("ship", "subscriber:ship.on_github", { events: [envelope(e)] }, 20_000, {});
-    if (!("ok" in r)) throw new Error(r.why);
+    await handled(h!, "subscriber:ship.on_github", { events: [envelope(e)] });
   };
   const byNumber = (n: number) => opened.find((e) => (e.data as Record<string, unknown>)["number"] === n)!;
   await h.facts({ head: sha("1"), headRef: "branch-31", task: null, checks: { state: "pending", failing: 0 } });

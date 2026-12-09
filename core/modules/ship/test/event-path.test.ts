@@ -1,0 +1,165 @@
+import { expect, test } from "bun:test";
+import { sharedWorld } from "../../../test/shared-world.ts";
+import { resetShipWorld, shipWorld, type ShipWorld } from "./world.ts";
+
+// The event path is database work only: a burst of change-feed events across many adopted PRs reads nothing from GitHub and puts
+// each PR off once; the work pass (`ship.due`) then rounds each PR once.
+
+const fresh = sharedWorld(() => shipWorld(), resetShipWorld);
+let h: ShipWorld;
+const REPO = "acme/api";
+const PRS = 10;
+const EVENTS_PER_PR = 5;
+
+test("a burst of feed events across many PRs costs milliseconds each, and the work pass rounds each PR once", async () => {
+  h = await fresh();
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: "cautious" } });
+  await h.facts({ checks: { state: "pending", failing: 0 } });
+  const numbers = Array.from({ length: PRS }, (_, k) => 400 + k);
+  await h.db.owner.pool.query("insert into mod_ship.adoptions (repo, number, state, via, head, handed_by) select $1, n, 'active', 'label', 'h1', 'maya' from unnest($2::int[]) as n", [REPO, numbers]);
+  let pos = 60_000;
+  const kinds = ["check_run.completed", "pull_request_review.submitted", "status", "pull_request.synchronize", "pull_request_review.submitted"];
+  const events = numbers.flatMap((n) => kinds.slice(0, EVENTS_PER_PR).map((kind) => ({
+    position: String(pos++), source: "github", kind, actor: { kind: "connector", connection: "github" },
+    body: { resource: REPO, data: kind === "check_run.completed" || kind === "status" ? { prs: [n], head: "h1" } : { number: n, head: "h1" } },
+  })));
+  const before = (await h.asked()).length;
+  const started = performance.now();
+  const r = await h.host.workers.invoke("ship", "subscriber:ship.on_github", { events }, 30_000, {});
+  const ms = performance.now() - started;
+  if (!("ok" in r)) throw new Error(r.why);
+  console.log(`ship.on_github: ${events.length} events across ${PRS} PRs in ${Math.round(ms)} ms (${(ms / events.length).toFixed(2)} ms/event)`);
+  expect((await h.asked()).length).toBe(before);
+  const out = Array.isArray(r.value) ? r.value : [];
+  expect(out.filter((e) => typeof e === "object" && e !== null && "kind" in e && e.kind === "emit")).toHaveLength(1);
+  expect((await h.db.owner.pool.query("select count(*)::int as n from mod_ship.adoptions where rounded_at = 'epoch'")).rows[0]?.n).toBe(PRS);
+  // The pass reads each PR once and rounds it.
+  const pass = await h.host.workers.invoke("ship", "subscriber:ship.on_ship", { events: [{ position: String(pos++), source: "ship", kind: "ship.due", actor: { kind: "system" }, body: {} }] }, 30_000, {});
+  if (!("ok" in pass)) throw new Error(pass.why);
+  expect((await h.db.owner.pool.query("select count(*)::int as n from mod_ship.adoptions where rounded_at = 'epoch'")).rows[0]?.n).toBe(0);
+  const read = (await h.asked()).slice(before).map((a) => Number(a.number));
+  expect([...new Set(read)].sort()).toEqual(numbers);
+});
+
+const due = (h: ShipWorld, position: number) => h.host.workers.invoke("ship", "subscriber:ship.on_ship", { events: [{ position: String(position), source: "ship", kind: "ship.due", actor: { kind: "system" }, body: {} }] }, 30_000, {});
+const emits = (v: unknown) => (Array.isArray(v) ? v : []).filter((e) => typeof e === "object" && e !== null && "kind" in e && e.kind === "emit").length;
+
+test("a pass that rounds a full page asks for the next at once, and the last page asks for none", async () => {
+  h = await fresh();
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: "cautious" } });
+  await h.facts({ checks: { state: "pending", failing: 0 } });
+  const numbers = Array.from({ length: 25 }, (_, k) => 500 + k);
+  await h.db.owner.pool.query("insert into mod_ship.adoptions (repo, number, state, via, head, handed_by, rounded_at) select $1, n, 'active', 'label', 'h1', 'maya', 'epoch' from unnest($2::int[]) as n", [REPO, numbers]);
+  const first = await due(h, 70_000);
+  if (!("ok" in first)) throw new Error(first.why);
+  expect(emits(first.value)).toBe(1);
+  const second = await due(h, 70_001);
+  if (!("ok" in second)) throw new Error(second.why);
+  expect(emits(second.value)).toBe(0);
+  expect((await h.db.owner.pool.query("select count(*)::int as n from mod_ship.adoptions where rounded_at = 'epoch'")).rows[0]?.n).toBe(0);
+});
+
+test("an opening that waits while Ship is paused is adopted once Ship resumes", async () => {
+  h = await fresh();
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: "cautious" } });
+  await h.facts({ task: "t1", checks: { state: "pending", failing: 0 } });
+  const opened = { position: "71000", source: "github", kind: "pull_request.opened", actor: { kind: "connector", connection: "github" }, body: { resource: REPO, author: "aidenhq", data: { number: 600, head: "h1" } } };
+  const r = await h.host.workers.invoke("ship", "subscriber:ship.on_github", { events: [opened] }, 30_000, {});
+  if (!("ok" in r)) throw new Error(r.why);
+  await h.setting("ship_paused", true);
+  await due(h, 71_001);
+  expect((await h.db.owner.pool.query("select count(*)::int as n from mod_ship.pending")).rows[0]?.n).toBe(1);
+  await h.setting("ship_paused", false);
+  await due(h, 71_002);
+  expect((await h.db.owner.pool.query("select state, via from mod_ship.adoptions where number = 600")).rows).toEqual([{ state: "active", via: "task" }]);
+});
+
+test("a paused Ship or a repo it no longer works asks for no work pass", async () => {
+  h = await fresh();
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: "cautious" } });
+  const opened = (n: number, position: number) => ({ position: String(position), source: "github", kind: "pull_request.opened", actor: { kind: "connector", connection: "github" }, body: { resource: REPO, author: "aidenhq", data: { number: n, head: "h1" } } });
+  await h.setting("ship_paused", true);
+  const paused = await h.host.workers.invoke("ship", "subscriber:ship.on_github", { events: [opened(610, 71_500)] }, 30_000, {});
+  if (!("ok" in paused)) throw new Error(paused.why);
+  expect(emits(paused.value)).toBe(0);
+  await h.setting("ship_paused", false);
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { enabled: false } } });
+  const disabled = await h.host.workers.invoke("ship", "subscriber:ship.on_github", { events: [opened(611, 71_501)] }, 30_000, {});
+  if (!("ok" in disabled)) throw new Error(disabled.why);
+  expect(emits(disabled.value)).toBe(0);
+  expect((await h.db.owner.pool.query("select count(*)::int as n from mod_ship.pending")).rows[0]?.n).toBe(2);
+});
+
+test("a pending event the database refuses ends the pass, is counted, and is dropped on its third failure so other PRs go on", async () => {
+  h = await fresh();
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: "cautious" } });
+  await h.facts({ task: null, checks: { state: "pending", failing: 0 } });
+  await h.db.owner.pool.query("alter table mod_ship.watched add constraint no_boom check (author <> 'boom')");
+  try {
+    const opened = (n: number, author: string, position: number) => ({ position: String(position), source: "github", kind: "pull_request.opened", actor: { kind: "connector", connection: "github" }, body: { resource: REPO, author, data: { number: n, head: "h1" } } });
+    const r = await h.host.workers.invoke("ship", "subscriber:ship.on_github", { events: [opened(700, "boom", 72_000), opened(701, "ann", 72_001)] }, 30_000, {});
+    if (!("ok" in r)) throw new Error(r.why);
+    for (const [i, ok] of [[0, false], [1, false], [2, false]] as const) {
+      await h.db.owner.pool.query("update mod_ship.pending set ready_at = now()");
+      const pass = await due(h, 72_100 + i);
+      expect("ok" in pass).toBe(ok);
+    }
+    expect((await h.db.owner.pool.query("select number from mod_ship.pending order by number")).rows).toEqual([{ number: 701 }]);
+    const last = await due(h, 72_200);
+    expect("ok" in last).toBe(true);
+    expect((await h.db.owner.pool.query("select count(*)::int as n from mod_ship.pending")).rows[0]?.n).toBe(0);
+    expect((await h.db.owner.pool.query("select author from mod_ship.watched where number = 701")).rows).toEqual([{ author: "ann" }]);
+  } finally {
+    await h.db.owner.pool.query("alter table mod_ship.watched drop constraint no_boom");
+  }
+});
+
+test("a full page of rounds due on time asks for no next pass: those stay one page a tick", async () => {
+  h = await fresh();
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: "cautious" } });
+  await h.facts({ checks: { state: "pending", failing: 0 } });
+  const numbers = Array.from({ length: 25 }, (_, k) => 800 + k);
+  await h.db.owner.pool.query("insert into mod_ship.adoptions (repo, number, state, via, head, handed_by, rounded_at) select $1, n, 'active', 'label', 'h1', 'maya', now() - interval '1 hour' from unnest($2::int[]) as n", [REPO, numbers]);
+  const pass = await due(h, 73_000);
+  if (!("ok" in pass)) throw new Error(pass.why);
+  expect(emits(pass.value)).toBe(0);
+});
+
+test("a pending opening is retried after transient read failures instead of being dropped", async () => {
+  h = await fresh();
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: "cautious" } });
+  await h.facts({ task: "t1", checks: { state: "pending", failing: 0 }, readFails: 4 });
+  const opened = { position: "75000", source: "github", kind: "pull_request.opened", actor: { kind: "connector", connection: "github" }, body: { resource: REPO, author: "aidenhq", data: { number: 750, head: "h1" } } };
+  const r = await h.host.workers.invoke("ship", "subscriber:ship.on_github", { events: [opened] }, 30_000, {});
+  if (!("ok" in r)) throw new Error(r.why);
+  for (let i = 0; i < 4; i++) {
+    await h.db.owner.pool.query("update mod_ship.pending set ready_at = now()");
+    const pass = await due(h, 75_100 + i);
+    if (!("ok" in pass)) throw new Error(pass.why);
+  }
+  expect((await h.db.owner.pool.query("select tries from mod_ship.pending")).rows).toEqual([{ tries: 4 }]);
+  await h.db.owner.pool.query("update mod_ship.pending set ready_at = now()");
+  const last = await due(h, 75_200);
+  if (!("ok" in last)) throw new Error(last.why);
+  expect((await h.db.owner.pool.query("select count(*)::int as n from mod_ship.pending")).rows[0]?.n).toBe(0);
+  expect((await h.db.owner.pool.query("select state from mod_ship.adoptions where number = 750")).rows).toEqual([{ state: "active" }]);
+});
+
+test("a fix task's start whose read fails is retried, not treated as open", async () => {
+  h = await fresh();
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: "cautious" } });
+  await h.facts({ readFails: 1, checks: { state: "pending", failing: 0 } });
+  await h.db.owner.pool.query("insert into mod_ship.adoptions (repo, number, state, via, head) values ($1, 760, 'active', 'task', 'h1')", [REPO]);
+  await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, task) values ('ship:fix:760', $1, 760, 'h1', 't-start')", [REPO]);
+  const started = await h.host.workers.invoke("ship", "subscriber:ship.on_task", { events: [{ position: "76000", kind: "attempt.started", taskId: "t-start", body: { markers: [] } }] }, 30_000, {});
+  if (!("ok" in started)) throw new Error(started.why);
+  expect((await h.db.owner.pool.query("select kind from mod_ship.pending")).rows).toEqual([{ kind: "started" }]);
+  await h.db.owner.pool.query("update mod_ship.pending set ready_at = now()");
+  const first = await due(h, 76_100);
+  if (!("ok" in first)) throw new Error(first.why);
+  expect((await h.db.owner.pool.query("select tries from mod_ship.pending")).rows).toEqual([{ tries: 1 }]);
+  await h.db.owner.pool.query("update mod_ship.pending set ready_at = now()");
+  const second = await due(h, 76_200);
+  if (!("ok" in second)) throw new Error(second.why);
+  expect((await h.db.owner.pool.query("select count(*)::int as n from mod_ship.pending")).rows[0]?.n).toBe(0);
+});
