@@ -63,9 +63,8 @@ export async function applyLegacyVerdicts(q: Query, ids?: string[]): Promise<num
     `update findings f set verdict = d.verdict, verdict_reason = d.reason, verdict_by = d.by_agent, verdict_at = d.decided_at,
        at_severity = f.severity, at_fixed_version = f.fixed_version, at_fix_state = f.fix_state, at_present = f.present,
        at_kev = f.kev, at_kev_added = f.kev_added,
-       -- A seed page's rows already carry their new sequence and republish mark; an import run after the seed moves
-       -- the row so the source mirror fetches the verdict it just applied.
-       seq = case when $1::text[] is null then nextval('seq') else seq end
+       -- The verdict is news to the source mirror: a row whose sequence it already passed must move so it fetches it.
+       seq = nextval('seq')
      from legacy_verdicts d
      where d.finding_id = f.finding_id and f.verdict is null and ($1::text[] is null or f.finding_id = any($1::text[]))
        and d.at_severity is not distinct from f.severity and d.at_fixed_version is not distinct from f.fixed_version

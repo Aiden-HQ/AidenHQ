@@ -350,13 +350,13 @@ test("a legacy verdict the seed applies is carried onto its row, and every seede
   await s.query("select setval('seq', 500)");
   await s.query("insert into legacy_verdicts (finding_id, verdict, reason, by_agent, decided_at, at_severity, at_present) values ('kept', 'not-affected', 'unreachable', 'security-watch', now(), 'high', true)");
   await seedRows(s.query, [row("kept"), row("none")]);
-  // The verdict lands on the row it judged, and both rows keep a sequence that republishes them as history.
+  // The verdict lands on the row it judged, and both rows get a sequence that republishes them as history.
   const got = (await s.query("select finding_id, verdict, seq::text as seq, changed_at from findings order by finding_id")).rows;
   expect(got.map(({ seq: _seq, ...rest }) => rest)).toEqual([
     { finding_id: "kept", verdict: "not-affected", changed_at: old },
     { finding_id: "none", verdict: null, changed_at: old },
   ]);
-  expect(got.every((r) => Number(r.seq) > 0 && Number(r.seq) <= 500)).toBe(true);
+  expect(got.every((r) => Number(r.seq) > 0)).toBe(true);
   expect((await s.query("select high::text as high from republish")).rows).toEqual([{ high: String(Math.max(...got.map((r) => Number(r.seq)))) }]);
   // A store seeded before the verdict-sequence fix holds its verdicts at 0: that migration moves those, and only those, once.
   const migrate = () => s.query(readFileSync(new URL("../migrations/0007_seeded_verdict_seq.sql", import.meta.url), "utf8"));
