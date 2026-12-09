@@ -7,7 +7,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { DOOR_PORT, keptPorts, type Exposure } from "./compose.ts";
-import { checked } from "./caddy.ts";
+import { checked, portProblem } from "./caddy.ts";
 import type { Switch } from "./exposure.ts";
 import { writeWhole } from "./host.ts";
 
@@ -65,9 +65,7 @@ export const serveOff = (r: Served): string[] => ["serve", `--${r.listen}=${r.po
 
 // What legacy served from loopback that the core no longer runs: Paperclip, the kernel's admin listener and the old board.
 const RETIRED = /^https?:\/\/(127\.0\.0\.1|localhost):(3100|3120|3121)\/?$/;
-// The ports the core keeps for itself: never a kept address (the loopback sites, the module door, monitoring's Grafana site).
-const OWN = new Set([3121, 3130, DOOR_PORT, 8444]);
-const usable = (p: number) => Number.isInteger(p) && (p === 443 || (p >= 1024 && p <= 65535)) && !OWN.has(p);
+const usable = (p: number) => portProblem(p) === null;
 
 /** What legacy's `.env` and `tailscale serve` say about its addresses: `board` is `BOARD_LAN_URL`, `admin` `AIDENHQ_ADMIN_URL`. */
 export type LegacyAddresses = { board?: string | undefined; admin?: string | undefined; served: Served[] };

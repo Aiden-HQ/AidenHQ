@@ -53,14 +53,14 @@ async function boardHop(probe: Probe, origin: string, label: string): Promise<st
   return answered(r) && r.status === 200 && r.body.includes('"login"') ? null : `${label}: the board did not answer at ${origin}`;
 }
 
-// Each kept legacy address answers with a redirect to the board's origin (path kept), so an old bookmark or link still lands. A miss
-// is a note, never a failed route: the board itself answers, and Caddy serves every site of the file or none.
-async function redirectNotes(probe: Probe, e: Exposure, host: string, wait: number): Promise<string[]> {
+// Each kept legacy address answers with a redirect to the board's origin (path kept), so an old bookmark or link still lands. Asked
+// once, after the board answered: Caddy serves every site of its file or none, and a miss is a note, never a failed route.
+async function redirectNotes(probe: Probe, e: Exposure, host: string): Promise<string[]> {
   const origin = originOf(e);
   const notes: string[] = [];
   for (const p of redirectPorts(e)) {
     const at = p === 443 ? `https://${host}` : `https://${host}:${p}`;
-    const r = await waitReady(probe, `${at}/ready`, wait, (x) => answered(x) && x.status === 308);
+    const r = await probe.get(`${at}/ready`);
     if (!answered(r)) notes.push(`the old address ${at} did not answer (${r.error})`);
     else if (r.status !== 308 || r.location !== `${origin}/ready`) notes.push(`the old address ${at} answered ${r.status}${r.location ? ` to ${r.location}` : ""}, not a redirect to ${origin}`);
   }
@@ -124,7 +124,7 @@ export async function verifyRoute(e: Exposure, probe: Probe, o: { waitMs?: numbe
       if (!ours(sr)) return fail(ready(sr) ? elsewhere("public", signinHost(e.ip)) : `public: no certificate for ${signinHost(e.ip)} after ${Math.round(wait / 1000)} s`);
       const cb = await callbackHop(probe, `https://${signinHost(e.ip)}`);
       if (cb) return fail(cb);
-      return { ok: true, url: `https://${e.ip}`, notes: await redirectNotes(probe, e, e.ip, wait) };
+      return { ok: true, url: `https://${e.ip}`, notes: await redirectNotes(probe, e, e.ip) };
     }
     case "tailscale": {
       const t = await probe.tailnet();
@@ -138,7 +138,7 @@ export async function verifyRoute(e: Exposure, probe: Probe, o: { waitMs?: numbe
       if (gh) return fail(gh);
       const cb = await callbackHop(probe, board);
       if (cb) return fail(cb);
-      return { ok: true, url: board, notes: await redirectNotes(probe, e, e.name, wait) };
+      return { ok: true, url: board, notes: await redirectNotes(probe, e, e.name) };
     }
     case "cloudflare": {
       const board = `https://board.${e.domain}`;

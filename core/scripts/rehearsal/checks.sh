@@ -91,7 +91,12 @@ addresses() {
     *) info "addresses: legacy's exposure is ${lmode:-unset}; the cutover carries no address for it"; return ;;
   esac
   emode="$(jq -r .mode "$U_DIR/exposure.json" 2>/dev/null)"
-  [ "$emode" = "$lmode" ] && pass "addresses: the core is on legacy's $lmode exposure" || { bad "addresses: legacy was on $lmode, the core is on ${emode:-unknown}"; return; }
+  if [ "$emode" != "$lmode" ]; then
+    # A rehearsal VM off the tailnet can't serve legacy's tailnet board: the carry leaves it on local, as on any such host.
+    if [ "$lmode" = tailscale ] && ! tailscale status --json >/dev/null 2>&1; then info "addresses: this VM is not on a tailnet, so legacy's tailscale board stays on ${emode:-local}"; return; fi
+    bad "addresses: legacy was on $lmode, the core is on ${emode:-unknown}"; return
+  fi
+  pass "addresses: the core is on legacy's $lmode exposure"
   host="$(jq -r 'if .mode == "tailscale" then .name else .ip end' "$U_DIR/exposure.json")"
   origin="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' aidenhq-kernel-1 | sed -n 's/^AIDENHQ_BOARD_ORIGIN=//p')"
   old="$(grep -E '^BOARD_LAN_URL=' "/home/$U/aidenhq/.env" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d "\"'" | sed 's#/*$##')"
