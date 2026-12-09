@@ -80,3 +80,34 @@ export async function deliverEach<V extends { position: string }, E>(
   }
   return out;
 }
+
+/**
+ * A subscriber batch in one transaction, each event handled once by its position (`deliverOnce`) with two queries for the whole
+ * batch: the stored rows read together and the new ones written together. For a handler whose work per event is a query or two of
+ * its own, so the batch stays a few milliseconds; one that reads or calls out takes `deliverEach`.
+ */
+export async function deliverBatch<V extends { position: string }, E>(
+  ctx: { db: Pick<HostApi["db"], "tx"> },
+  events: V[],
+  stored: (effects: unknown) => E[],
+  work: (e: V, tx: { query: HostApi["db"]["query"] }) => Promise<E[]>,
+): Promise<E[]> {
+  if (!events.length) return [];
+  return ctx.db.tx(async (tx) => {
+    const prior = new Map((await tx.query("select position, effects from deliveries where position = any($1::text[])", [events.map((e) => e.position)])).rows.map((r) => [String(r.position), r.effects]));
+    const out: E[] = [];
+    const fresh: { position: string; effects: string }[] = [];
+    for (const e of events) {
+      if (prior.has(e.position)) {
+        out.push(...stored(prior.get(e.position)));
+        continue;
+      }
+      const mine = await work(e, tx);
+      out.push(...mine);
+      fresh.push({ position: e.position, effects: JSON.stringify(mine) });
+      prior.set(e.position, mine);
+    }
+    if (fresh.length) await tx.query("insert into deliveries (position, effects) select p, e::jsonb from unnest($1::text[], $2::text[]) as t(p, e)", [fresh.map((f) => f.position), fresh.map((f) => f.effects)]);
+    return out;
+  });
+}

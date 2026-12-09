@@ -14,7 +14,7 @@ import { retryAtOf, z } from "@aidenhq/core-sdk";
 import { CLOSE, DELETE_BRANCH, NOTE, readFacts, sweepPage } from "./codehost.ts";
 import { health, passKey } from "./health.ts";
 import { effective } from "./settings.ts";
-import { again, call, MERGE_WAIT, PUT_OFF, QUIET_MARKER, type Cfg, type Effect, type Query } from "./subscriber.ts";
+import { again, call, drainPending, MERGE_WAIT, PUT_OFF, QUIET_MARKER, type Cfg, type Effect, type Query } from "./subscriber.ts";
 
 const DAILY = "20 hours";
 const WAITING_PER_TICK = 20;
@@ -171,13 +171,16 @@ async function waiting(q: Query, ctx: HostApi, position: string, cfg: Cfg, halt:
   return each("the round of", rows.map((r) => ({ repo: String(r.repo), number: Number(r.number) })), (pr) => again(q, ctx, position, pr, cfg, true), halt, unreached);
 }
 
-/** The tick's handler: nothing runs while Ship is paused. Its effects stay within a subscriber reply's 500 (a daily duty
- *  pages: what it leaves is due on the next tick). */
-export async function onTick(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg): Promise<Effect[]> {
+/** The tick's handler, and `ship.due`'s (`asked`: the event handlers' ask, which runs no daily duty): the pending events land
+ *  even while Ship is paused (stops, drafts, closes); nothing else runs then. Its effects stay within a subscriber reply's 500
+ *  (a daily duty pages: what it leaves is due on the next tick). */
+export async function onTick(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg, asked = false): Promise<Effect[]> {
   const position = z.object({ position: z.string() }).loose().parse(raw).position;
-  if (cfg.paused) return [];
+  const pending = await drainPending(q, ctx, position, cfg);
+  if (cfg.paused) return pending;
   const halt: Halt = {};
-  const out = await waiting(q, ctx, position, cfg, halt);
+  const out = [...pending, ...(await waiting(q, ctx, position, cfg, halt))];
+  if (asked) return out;
   for (const [name, duty] of [["quiet", quiet], ["sweep", sweep]] as const) {
     // With GitHub's budget used up, a daily duty is not claimed (its reads would all be refused); one it stopped partway is claimed again by the next tick.
     if (halt.at !== undefined || !(await due(q, name))) continue;

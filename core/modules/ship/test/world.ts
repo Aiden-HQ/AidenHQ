@@ -188,3 +188,16 @@ export async function resetShipWorld(h: ShipWorld): Promise<void> {
   h.checks.kept = { none: true };
   await h.facts({});
 }
+
+let duePosition = 700_000;
+const isEmit = (e: unknown) => typeof e === "object" && e !== null && "kind" in e && e.kind === "emit";
+/** A subscriber call as the kernel makes it, then the work pass it asks for with its `ship.due` (the live subscription would run it next): the effects of both, the pass's after the call's. */
+export async function handled(h: ShipWorld, name: string, input: unknown, deadlineMs = 20_000): Promise<unknown[]> {
+  const r = await h.host.workers.invoke("ship", name, input, deadlineMs, {});
+  if (!("ok" in r)) throw new Error(`${name}: ${r.why}`);
+  const first = Array.isArray(r.value) ? r.value : [];
+  if (!first.some(isEmit)) return first;
+  const pass = await h.host.workers.invoke("ship", "subscriber:ship.on_ship", { events: [{ position: String(duePosition++), source: "ship", kind: "ship.due", actor: { kind: "system" }, body: {} }] }, 20_000, {});
+  if (!("ok" in pass)) throw new Error(`ship.due: ${pass.why}`);
+  return [...first.filter((e) => !isEmit(e)), ...(Array.isArray(pass.value) ? pass.value.filter((e) => !isEmit(e)) : [])];
+}
