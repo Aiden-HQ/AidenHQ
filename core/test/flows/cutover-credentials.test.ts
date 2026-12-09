@@ -429,6 +429,8 @@ describe("verifying the carried sign-ins", () => {
     const i = open;
     const pair = (hosts: string[]) => manifestOf(`
 protocol: 2
+version: 1.0.0
+core: ^1.0.0
 name: pair
 title: Pair
 description: test
@@ -555,6 +557,8 @@ function borrowing(o: { hosts?: string[]; second?: boolean; lendingUrl?: string 
   const hosts = o.hosts ? `\n    hosts: [${o.hosts.map((h) => `"${h}"`).join(", ")}]` : "";
   return manifestOf(`
 protocol: 2
+version: 1.0.0
+core: ^1.0.0
 name: borrowing
 title: Borrowing
 description: test
