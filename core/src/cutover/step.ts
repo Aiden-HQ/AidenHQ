@@ -21,10 +21,18 @@ export type ModuleImports = {
   files(module: string): readonly string[] | undefined;
   /** Each loaded module's declared legacy warehouse tables (`legacy_import.warehouse`), by module: the warehouse copy leaves them to it. */
   warehouse(): Record<string, readonly string[]>;
+  /** Each loaded source and the connection it reads through, by source: a connection may feed several sources (`gmail`, `docs`). */
+  sources?(): Record<string, string>;
   // Where the module's worker reads staged files read-only (`dir` on the host, `at` as the worker sees it); no other
   // module's worker sees it.
   stage(module: string): { dir: string; at: string } | undefined;
   invoke(module: string, input: unknown): Promise<{ ok: true; value: unknown } | { error: string; why: string }>;
+  /**
+   * Applies every loaded module's source declaration (`source:<name>.decl`) before the warehouse copy, so a served source's
+   * tables exist when `pre` copies the legacy rows that belong in them. Idempotent; a declaration that fails stops the copy
+   * (the kernel's own loader logs and leaves it out, so the copy would not know the source is served).
+   */
+  schemas?(): Promise<void>;
 };
 export type Stage = "pre" | "final" | "tail";
 /**

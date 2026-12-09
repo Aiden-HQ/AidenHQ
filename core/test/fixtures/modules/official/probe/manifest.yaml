@@ -1,4 +1,6 @@
 protocol: 2
+version: 1.0.0
+core: ^1.0.0
 name: probe
 title: Probe
 description: A test module whose one tool runs the host calls it is given, in order.

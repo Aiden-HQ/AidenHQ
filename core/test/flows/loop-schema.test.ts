@@ -71,7 +71,7 @@ test("one context per work item", async () => {
     await db.store.pool.query("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key) values ($1, 'work:1', $2, $3, 0, 1, 'work:1')", [ws, agent, task]);
     await db.store.pool.query("insert into core.context_prefixes (workspace_id, rev, instructions, tools) values ($1, 'r1', 'be brief', '[]'), ($1, 'r2', 'be long', '[]')", [ws]);
     const put = (rev: string) =>
-      db.store.pool.query("insert into core.contexts (workspace_id, work_item, prefix_rev, tail) values ($1, 'work:1', $2, '{}') on conflict do nothing", [ws, rev]);
+      db.store.pool.query("insert into core.contexts (workspace_id, work_item, prefix_rev) values ($1, 'work:1', $2) on conflict do nothing", [ws, rev]);
     await put("r1");
     await put("r2");
     expect((await db.store.pool.query("select prefix_rev from core.contexts where workspace_id = $1", [ws])).rows).toEqual([{ prefix_rev: "r1" }]);

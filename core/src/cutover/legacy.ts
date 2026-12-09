@@ -14,8 +14,8 @@ export type LegacySources = {
   root: string;
   // The scratch schema the cutover restored Paperclip's dump into (Decision 5), in the new Postgres.
   pcSchema: string;
-  // The legacy warehouse, read-only.
-  warehouseUrl: string;
+  // The legacy warehouse, read-only; null when legacy has none (its warehouse app was never deployed): nothing of it to carry.
+  warehouseUrl: string | null;
 };
 
 export type Sqlite = { path: string; rows<T>(schema: z.ZodType<T>, sql: string, ...params: SQLInputValue[]): T[]; tables(): string[]; close(): void };

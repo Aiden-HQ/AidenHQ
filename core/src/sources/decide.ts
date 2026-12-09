@@ -173,8 +173,12 @@ export type ScopeEvent =
   | { kind: "expired"; run: string; from: string; to: string; why: string }
   // S7: an owner's resync, with the cursors the shell took.
   | { kind: "resync"; live: Cursor | null; history: Cursor; from: string; to: string }
+  // A retired or empty scope's re-baseline: its own live cursor when it has one (else a fresh one now), and (when the source
+  // keeps history) a walk over its window. `kept` says the live cursor is the scope's own, so the checkpoints a later repair
+  // starts from stay.
+  | { kind: "rebuild"; live: Cursor; history: Cursor | null; liveSince: Date; from: string; to: string; kept: boolean }
   // S8: no longer declared, or the account disconnected; `purge` only when the source asked for it.
-  | { kind: "retired"; purge: boolean }
+  | { kind: "retired"; purge: boolean; why?: string; bulk?: boolean }
   // S9: the pass ended; `unfinished` when a walk stopped before `done`.
   | { kind: "ended"; run: string; unfinished: boolean; delayMs?: number }
   // S10: the run died without ending the pass.
@@ -191,7 +195,13 @@ const backedOff = (s: Pick<ScopeState, "auth">) => (s.auth?.fails ?? 0) >= AUTH_
 
 export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): Step {
   if (e.kind === "declared") {
-    if (s && s.state !== "retired") return { state: { ...s, retire: e.retire, historyDays: e.historyDays, everyMs: e.everyMs }, effects: [] };
+    if (s && s.state !== "retired") {
+      // A faster cadence (or a one-time scope made recurring) holds from now: a healthy idle scope waiting out the old, longer
+      // wait is due by the new one. A failing or refused scope keeps its backoff.
+      const due = new Date(now.getTime() + e.everyMs);
+      const sooner = e.everyMs > 0 && (s.everyMs === 0 || e.everyMs < s.everyMs) && (s.state === "live" || s.state === "history") && s.liveRun === null && s.fails === 0 && s.auth === null && (s.nextAt === null || s.nextAt > due);
+      return { state: { ...s, retire: e.retire, historyDays: e.historyDays, everyMs: e.everyMs, ...(sooner ? { nextAt: due } : {}) }, effects: [] };
+    }
     return {
       state: {
         state: "starting", retire: e.retire, liveSince: null, live: null, history: null, highCommitted: null, polledAt: null, repairedFrom: null,
@@ -309,10 +319,17 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       if (!running(s) || s.state === "starting") return { refused: "nothing to resync" };
       return { state: { ...s, state: "history", history: e.history, resync: { from: e.from, to: e.to }, nextAt: now }, effects: [] };
     }
+    case "rebuild": {
+      // A retired scope or one whose source tables hold no rows: keep its live position (a fresh one from now when it has
+      // none) and walk history when the source keeps one. A source with no history (a feed) just reads forward from it.
+      // A kept cursor keeps its last-poll and high-water checkpoints, or a dead cursor after the rebuild would repair from
+      // the account's start rather than its last good poll (S4).
+      return { state: { ...s, state: e.history ? "history" : "live", liveSince: e.liveSince, live: e.live, history: e.history, resync: e.history ? { from: e.from, to: e.to } : null, nextAt: now, liveRun: null, highCommitted: e.kept ? s.highCommitted : null, polledAt: e.kept ? s.polledAt : null, repairedFrom: null, repairs: 0, fails: 0, lastError: null, auth: null, retiredAt: null }, effects: [] };
+    }
     case "retired": {
       if (s.state === "retired") return { refused: "already retired" };
       const effects: ScopeEffect[] = [
-        { kind: "disposition", d: { outcome: "retired", why: e.purge ? "no longer declared; its rows were removed" : "no longer declared", detail: { purge: e.purge } } },
+        { kind: "disposition", d: { outcome: "retired", why: e.why ?? (e.purge ? "no longer declared; its rows were removed" : "no longer declared"), detail: { purge: e.purge, ...(e.bulk ? { bulk: true } : {}) } } },
         { kind: "ingest_run", status: "retired" },
       ];
       if (e.purge) effects.push({ kind: "purge" });

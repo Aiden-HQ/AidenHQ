@@ -18,6 +18,8 @@ const FAR = Date.now() + 30 * 86_400_000;
 
 const NOTION = manifestOf(`
 protocol: 2
+version: 1.0.0
+core: ^1.0.0
 name: notion
 title: Notion
 description: test
@@ -29,6 +31,8 @@ connections:
 `);
 const LINEAR = manifestOf(`
 protocol: 2
+version: 1.0.0
+core: ^1.0.0
 name: linear
 title: Linear
 description: test
@@ -39,6 +43,8 @@ connections:
 `);
 const GLEAN = manifestOf(`
 protocol: 2
+version: 1.0.0
+core: ^1.0.0
 name: glean
 title: Glean
 description: test
@@ -49,6 +55,8 @@ connections:
 `);
 const SLACK = manifestOf(`
 protocol: 2
+version: 1.0.0
+core: ^1.0.0
 name: slack
 title: Slack
 description: test
@@ -65,6 +73,8 @@ secrets:
 `);
 const GOOGLE = manifestOf(`
 protocol: 2
+version: 1.0.0
+core: ^1.0.0
 name: google
 title: Google
 description: test
@@ -206,6 +216,8 @@ describe("carrying legacy's sign-ins", () => {
 
 const AUDITOR = manifestOf(`
 protocol: 2
+version: 1.0.0
+core: ^1.0.0
 name: auditor
 title: Auditor
 description: test
@@ -241,6 +253,8 @@ describe("a pasted key whose connection's address and header are settings", () =
 
 const PRIMER = manifestOf(`
 protocol: 2
+version: 1.0.0
+core: ^1.0.0
 name: primer
 title: Primer
 description: test
@@ -253,6 +267,8 @@ settings:
 `);
 const JIRA = manifestOf(`
 protocol: 2
+version: 1.0.0
+core: ^1.0.0
 name: jira
 title: Jira
 description: test
@@ -267,6 +283,8 @@ settings:
 describe("a sign-in made at another address", () => {
   const CLICKHOUSE = manifestOf(`
 protocol: 2
+version: 1.0.0
+core: ^1.0.0
 name: clickhouse
 title: ClickHouse
 description: test
@@ -503,6 +521,8 @@ describe("the connections map", () => {
     const m = new Map([
       ["google", manifestOf(`
 protocol: 2
+version: 1.0.0
+core: ^1.0.0
 name: google
 title: G
 description: t
@@ -516,6 +536,8 @@ sources:
 `)],
       ["intake", manifestOf(`
 protocol: 2
+version: 1.0.0
+core: ^1.0.0
 name: intake
 title: I
 description: t

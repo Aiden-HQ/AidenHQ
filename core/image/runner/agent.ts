@@ -7,7 +7,7 @@ import { createHash, randomBytes } from "node:crypto";
 import { z } from "zod";
 import { chmodSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
-import type { AgentSessionSpec, SessionResult } from "../../launcher/protocol.ts";
+import { type AgentSessionSpec, type SessionResult, TRIM_MARKER } from "../../launcher/protocol.ts";
 import { forgetSession, installSkills, loadSession, runHarness, type Harness, type HarnessResult, type Inbox } from "./harness.ts";
 import { git, run } from "./proc.ts";
 
@@ -254,6 +254,11 @@ export async function runAgent(spec: AgentSessionSpec, o: AgentRunOpts): Promise
     for (const f of ["AGENTS.md", "AGENTS.override.md"]) removeEntry(join(o.ws, f));
     // The kernel's own notes (the push policy) lead, then each repo's note: cloned elsewhere, or not brought (legacy kernel/src/boxes.ts).
     const notes: string[] = [...spec.notes];
+    // A volume trimmed when its task closed (launcher kinds.ts TRIM_SCRIPT): the dependencies are gone, the checkouts are not.
+    const trimmed = join(o.ws, TRIM_MARKER);
+    if (existsSync(trimmed)) {
+      notes.push("Dependencies, package caches and build output were removed from this workspace when the task closed; install them again with the repo's package manager before building or testing.");
+    }
     for (const repo of spec.repos) {
       o.progress(`bringing ${repo}`);
       const said = await syncRepo(repo, o);
@@ -280,6 +285,7 @@ export async function runAgent(spec: AgentSessionSpec, o: AgentRunOpts): Promise
       });
     };
     harness = await attempt(resume, resume ? withNotes(spec.prompt) : full);
+    rmSync(trimmed, { force: true });
     const stale = (r: HarnessResult) => STALE_SESSION.test(r.final) || diagnostics(tail).some((l) => STALE_SESSION.test(l));
     if (resume && harness.exit === "failed" && !o.abort.aborted && stale(harness)) {
       o.progress("thread not found: the turn runs again on a fresh thread");

@@ -16,7 +16,7 @@ Rules that bind (owner and design):
 
 **New core (phase 3b):** `core/modules/code-review/` has no state service. Its subscriber queues each owed run and starts it as
 the module's `code-review` check through the kernel's `checks.run` (the PR's merge base laid at `/aidenhq-out/base`, a model token
-for that check alone). On `check.finished` the module reads the check from the kernel, verifies its receipt against its recipe,
+for that check alone). On `check.finished` the module reads the check from the kernel, verifies its receipt against its recipe (the recipe the check was launched with, as the kernel recorded it: an update landing while it ran invalidates nothing),
 the head and the result's bytes, then records the review and returns one `github_pr_review` call effect (`src/post.ts`: the run's own stored findings rendered
 in code, important ones as line comments on changed lines, the rest in the body; no agent run and no AI review). The kernel
 answers with a `call.outcome` receipt (the effect's `ref` is the run), and only that receipt settles the run `posted` or
@@ -481,6 +481,7 @@ A combo marked `mandatory` gates its repo's merges (the two compiled lists are u
 - **Answers (owner, 2026-11-21).** A reply on Aiden's own thread (the service's record) for an open gating finding, from the PR's
   author (not a fork's) or someone with write access now, whose first word is `fixed`, `disputed`, `by design` or `won't fix`
   followed by a reason, closes it at once (`fixed`, else `dismissed`, keeping the answer as `claim`; owner, 2026-11-23: no recheck of a `fixed` claim). An agent records the same answer with the
+  A top-level PR comment answers by finding id (`fixed: <id> what changed`), one answer per line or paragraph, several to a comment; an answer whose first word is no id (a sha) names its finding by the full title it starts with; fenced examples count for nothing.
   `code_review_resolve` tool (engine `resolve`, the same `answer` path, no GitHub write: a GitHub refusal never holds a merge);
   an important finding's answer is then replied on its thread by the service (the `code-review.reply` write, Tier 0, queued in
   the `replies` table and filed again later when refused; it never holds the outcome), a nit's is not. A human's thread reply

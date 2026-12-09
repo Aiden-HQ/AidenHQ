@@ -369,7 +369,7 @@ test("every app verifies people and agents with the gate's and the platform's pu
 test("the module door: an official module's `share` service gets one door host, owner-only, and no agent app takes its name", async () => {
   const g = await gateWorld();
   const mod = (name: string, tier: string, services: unknown) =>
-    g.q("insert into core.modules (workspace_id, name, tier, digest, state, why, later, services, enabled) values ($1, $2, $3, 'd', 'loaded', null, '{}', $4, true)", [g.ws, name, tier, JSON.stringify(services)]);
+    g.q("insert into core.modules (workspace_id, name, tier, digest, state, why, services, enabled) values ($1, $2, $3, 'd', 'loaded', null, $4, true)", [g.ws, name, tier, JSON.stringify(services)]);
   const svc = (when?: Record<string, string>) => ({ "primer-server": { image: "x@sha256:" + "a".repeat(64), port: 3000, share: true, ...(when ? { when } : {}), limits: { memory: "1g", cpus: 1 } } });
   await mod("primer", "official", svc({ primer_mode: "self-host" }));
   // No door origin (a LAN board, or tailscale before the origin is known): nothing is served.

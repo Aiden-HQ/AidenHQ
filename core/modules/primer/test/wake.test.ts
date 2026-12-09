@@ -19,7 +19,7 @@ function root(): string {
   const dir = mkdtempSync(join(tmpdir(), "ahq-primer-"));
   cpSync(here, join(dir, "primer"), { recursive: true, filter: (p) => !p.includes("/test") });
   mkdirSync(join(dir, "board"));
-  writeFileSync(join(dir, "board", "manifest.yaml"), "protocol: 2\nname: board\ntitle: board\ndescription: A stand-in for the board module.\n");
+  writeFileSync(join(dir, "board", "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: board\ntitle: board\ndescription: A stand-in for the board module.\n");
   return dir;
 }
 

@@ -1,4 +1,4 @@
-import { parseManifest, type Connection } from "@aidenhq/core-sdk";
+import { MODULE_API, parseManifest, type Connection } from "@aidenhq/core-sdk";
 import { mkdirSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
@@ -102,6 +102,8 @@ function connectionOf(name: string, d: AddedDef): unknown {
 function addedModule(rows: AddedRow[], dir: string): LoadedModule | Refusal {
   const raw = {
     protocol: 2,
+    version: "1.0.0",
+    core: `^${MODULE_API}`,
     name: ADDED_MODULE,
     title: "Added by you",
     description: "Connections the owner added from the Board.",
@@ -112,7 +114,7 @@ function addedModule(rows: AddedRow[], dir: string): LoadedModule | Refusal {
   };
   const p = parseManifest(raw, "local");
   if (!p.ok) return refuse("invalid", p.errors.join("; ").slice(0, 1000));
-  return { name: ADDED_MODULE, tier: "local", dir, digest: KERNEL_DIGEST, manifest: p.manifest, later: p.later, graphql: new Map() };
+  return { name: ADDED_MODULE, tier: "local", dir, digest: KERNEL_DIGEST, manifest: p.manifest, graphql: new Map() };
 }
 
 const Stored = z.object({ name: z.string(), revision: z.coerce.number(), def: z.unknown() });

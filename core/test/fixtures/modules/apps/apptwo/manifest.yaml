@@ -1,4 +1,6 @@
 protocol: 2
+version: 1.0.0
+core: ^1.0.0
 name: apptwo
 title: App two
 description: Two apps with different owners, one of them another module's agent.

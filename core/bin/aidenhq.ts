@@ -11,7 +11,7 @@
 //   provision [--gate] [--generate f,..] [--empty f,..] [--shared f,..] [--identity-keys] [<adapter>...]   create the vault files a container mounts (adapter bearers, the send key, the gate's secret and key, module services' keys)
 //   setup-link [--hash h] [--email e] [--name n]   a one-time /setup?token= path (--hash stores the caller's own token hash instead)
 //   reset <email>               end the account's sessions, clear its authenticator, print a setup link bound to its email
-//   verify --from <legacy root> [--pc-schema s] [--warehouse-url u]   check the imported core against the frozen legacy stores
+//   verify --from <legacy root> [--pc-schema s] [--warehouse-url u | --no-warehouse]   check the imported core against the frozen legacy stores
 //                               (the warehouse URL defaults to AIDENHQ_LEGACY_WAREHOUSE_URL); prints the report JSON,
 //                               writes it to cutover.report, exits 0 only when every check passes
 //   import --check --from <legacy root> [--connections <file>] [--owner e]   the importer's verdict on a legacy install, read only
@@ -31,7 +31,8 @@
 //   import --report --post      the import report to the owner channel, once; ends the move (the held kernel closes the gate tasks wait on)
 //   accounts --live             every imported source account live (the cutover's commit point)
 //   signin-check                each connection's live sign-in check, run by the kernel; failures are named to the owner
-//   (the legacy warehouse URL of `import` and `verify` is AIDENHQ_LEGACY_WAREHOUSE_URL, never argv)
+//   (the legacy warehouse URL of `import` and `verify` is AIDENHQ_LEGACY_WAREHOUSE_URL, never argv; `--no-warehouse` instead
+//   says legacy has none (no warehouse container or data): the warehouse steps then carry nothing and say so in the report)
 //   launcher                    the sandbox launcher (the compose service `launcher`)
 import { z } from "zod";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -61,10 +62,19 @@ function portedLocal(from: string, to?: string): { modules: LocalModule[]; manif
     if (!to) rmSync(scratch, { recursive: true, force: true });
   }
 }
-const usage = "usage: aidenhq kernel | migrate | schema --packaged | prepared | open --release <r> | ready | provision | sandbox-args official [-- <cmd...>] | setup-link [--hash h] [--email e] [--name n] | reset <email> | verify --from <legacy root> [--pc-schema s] [--warehouse-url u] | import (--check | --apps | --connections-plan | --local-modules | --stage-copy | --archive | --stage <s> | --module <m> | --report --post) … | accounts --live | signin-check | launcher";
+const usage = "usage: aidenhq kernel | migrate | schema --packaged | prepared | open --release <r> | ready | provision | sandbox-args official [-- <cmd...>] | setup-link [--hash h] [--email e] [--name n] | reset <email> | verify --from <legacy root> [--pc-schema s] [--warehouse-url u | --no-warehouse] | import (--check | --apps | --connections-plan | --local-modules | --stage-copy | --archive | --stage <s> | --module <m> | --report --post) … | accounts --live | signin-check | launcher";
 const flag = (name: string) => {
   const at = args.indexOf(name);
   return at >= 0 ? args[at + 1] : undefined;
+};
+/** The legacy warehouse a verb reads: its URL, or null for `--no-warehouse` (legacy has none). Exactly one: a missing URL is never read as none. */
+const warehouseUrlOf = (verb: string, url: string | undefined): string | null => {
+  if (args.includes("--no-warehouse")) {
+    if (url) throw new Error(`${verb} takes a warehouse URL or --no-warehouse, not both\n${usage}`);
+    return null;
+  }
+  if (!url) throw new Error(`${verb} needs AIDENHQ_LEGACY_WAREHOUSE_URL, or --no-warehouse when legacy has no warehouse\n${usage}`);
+  return url;
 };
 const listener = () => `http://127.0.0.1:${process.env.AIDENHQ_PORT ?? "3000"}`;
 
@@ -141,8 +151,8 @@ switch (cmd) {
   }
   case "verify": {
     const root = flag("--from");
-    const warehouseUrl = flag("--warehouse-url") ?? process.env.AIDENHQ_LEGACY_WAREHOUSE_URL;
-    if (!root || !warehouseUrl) throw new Error(`verify needs --from and a warehouse URL (--warehouse-url or AIDENHQ_LEGACY_WAREHOUSE_URL)\n${usage}`);
+    if (!root) throw new Error(`verify needs --from\n${usage}`);
+    const warehouseUrl = warehouseUrlOf("verify", flag("--warehouse-url") ?? process.env.AIDENHQ_LEGACY_WAREHOUSE_URL);
     const owner = openStore(loadConfig(process.env), { role: "owner" });
     try {
       // The carried sign-ins are checked by the held kernel, which holds the module host they are bound through.
@@ -183,12 +193,12 @@ switch (cmd) {
       console.log(JSON.stringify({ connections: connectionsPlan(bundledManifests(modulesDir(process.env)).manifests, connectionHostOf(process.env)) }));
     } else if (args.includes("--check")) {
       const connections = flag("--connections");
-      if (!from || !warehouseUrl) throw new Error(`import --check needs --from and AIDENHQ_LEGACY_WAREHOUSE_URL\n${usage}`);
+      if (!from) throw new Error(`import --check needs --from\n${usage}`);
       const owner = flag("--owner");
       const bundled = bundledManifests(modulesDir(process.env));
       const problems = [
         ...bundled.refused.map((r) => `manifest: ${r}`),
-        ...(await checkLegacy({ root: from, pcSchema: "cutover_pc", warehouseUrl }, { manifests: bundled.manifests, now: new Date(), ...(connections ? { connections: readConnections(connections) } : {}), ...(owner ? { owner } : {}) })),
+        ...(await checkLegacy({ root: from, pcSchema: "cutover_pc", warehouseUrl: warehouseUrlOf("import --check", warehouseUrl) }, { manifests: bundled.manifests, now: new Date(), ...(connections ? { connections: readConnections(connections) } : {}), ...(owner ? { owner } : {}) })),
       ];
       for (const p of problems) console.error(p);
       console.log(JSON.stringify({ ok: problems.length === 0, problems }));
@@ -206,10 +216,9 @@ switch (cmd) {
       const instanceSha = flag("--instance-sha");
       console.log(JSON.stringify(await stageCopy({ from, to, now: new Date(), ...(logsFrom && logsTo ? { logsFrom, logsTo } : {}), ...(notesFrom ? { notesFrom } : {}), ...(instanceSha ? { instanceSha } : {}) })));
     } else {
-      if (!warehouseUrl) throw new Error(`import needs AIDENHQ_LEGACY_WAREHOUSE_URL\n${usage}`);
       const opt = (name: string) => flag(name);
       const req = ImportRequest.parse({
-        stage: flag("--stage"), from, warehouseUrl, pcSchema: opt("--pc-schema") ?? "cutover_pc",
+        stage: flag("--stage"), from, warehouseUrl: warehouseUrlOf("import --stage", warehouseUrl), pcSchema: opt("--pc-schema") ?? "cutover_pc",
         ddl: opt("--ddl"), runnerLogs: opt("--runner-logs"), connections: opt("--connections"), legacyVault: opt("--legacy-vault"), owner: opt("--owner"), ciRunners: opt("--ci-runners"), archived: opt("--archived"),
         appHost: appHostOf(process.env),
       });

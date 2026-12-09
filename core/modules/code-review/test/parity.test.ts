@@ -15,7 +15,7 @@ const B = "b".repeat(40);
 const REPO = "acme/app";
 const FILES = [{ filename: "src/a.ts", additions: 20, deletions: 5 }];
 const WATCHED = { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { push_rounds: 1 } } }] };
-const T = '"mod_code-review"';
+const T = '"mod_code_review"';
 
 const AGENT = randomUUID();
 async function tool(x: HostWorld, name: string, args: unknown, as: "agent" | "owner" = "agent") {
@@ -161,3 +161,17 @@ test("recording a done run again files nothing", async () => {
   expect(await rows(h, `select id from ${T}.findings`)).toEqual([{ id: "f1" }]);
 });
 
+
+// An update of the install landing while a review ran changed the installed recipe under it: the receipt was refused and the
+// mandatory review failed for good. The receipt binds the recipe the kernel launched the check with.
+test("a review whose recipe was replaced while it ran is still recorded", async () => {
+  h = await fresh({ code_review: WATCHED }, FILES);
+  const [t] = await deliver(h, event("pull_request.opened", A));
+  const run = runOf(t);
+  const check = (await rows(h, `select check_id from ${T}.runs where id = '${run}'`))[0]?.check_id;
+  // The check was launched with a recipe that is no longer the installed one.
+  await h.db.owner.pool.query(`update ${T}.runs set check_hash = 'an-older-recipe' where id = '${run}'`);
+  await h.core.store.pool.query("update core.sandboxes set spec = jsonb_set(spec, '{recipe,hash}', '\"an-older-recipe\"') where id = $1", [check]);
+  await record(h, run, []);
+  expect(await rows(h, `select status from ${T}.runs where id = '${run}'`)).toEqual([{ status: "done" }]);
+});

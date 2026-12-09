@@ -330,6 +330,9 @@ export type RunnerSpec = z.infer<typeof RunnerSpec>;
 /** A runner's run id: `ci-<org lower-cased>-<slot>`, inside RunId's 64 characters for any org name GitHub allows. */
 export const runnerRunId = (org: string, slot: number) => RunId.parse(`${RUNNER_PREFIX}${RunnerOrg.parse(org).toLowerCase()}-${slot}`);
 
+/** Left on an agent's volume by the launcher's trim (kinds.ts TRIM_SCRIPT) and read once by its next run (runner agent.ts). */
+export const TRIM_MARKER = ".aidenhq/trimmed";
+
 export const LaunchSpec = z.discriminatedUnion("kind", [
   z
     .object({
@@ -340,6 +343,8 @@ export const LaunchSpec = z.discriminatedUnion("kind", [
       deadlineAt: z.iso.datetime(),
       sessionJson: SessionSpec,
       volume: z.string().regex(/^ws-[0-9a-f]{12}$/).optional(),
+      // The kernel's call: a box holding the owner's login, or code from outside the repositories, keeps its own package cache.
+      ownCache: z.literal(true).optional(),
     })
     .strict(),
   z

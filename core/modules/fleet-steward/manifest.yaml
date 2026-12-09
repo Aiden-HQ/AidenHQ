@@ -3,6 +3,8 @@
 # Alertmanager webhook, Coach, scorecard, MCP) is gone: the agent reads the core's own state with `core.fleet_status`, which
 # the core offers only to the agent of the module providing `fleet_ops`.
 protocol: 2
+version: 1.0.0
+core: ^1.0.0
 name: fleet-steward
 title: Fleet Steward
 description: "Keeps your agents running: answers their questions from your past decisions, unblocks stuck work, looks after each incident until it is fixed, and keeps notes and memory tidy."
@@ -23,8 +25,8 @@ agents:
     title: "The fleet's operator: owns every fleet incident until it is resolved live, and settles agents' questions from the owner's decisions."
     description: "The fleet's operator: answers agents' questions and settles stuck work from the owner's standing decisions, owns each incident and alert until it is resolved live, pauses looping routines, gives every interruption that reached the owner a disposition, reviews other agents' outcomes, keeps the notes, the people directory and the agents' memory consistent, and routes the security agent's fix tasks."
     reports_to: chief-of-staff
-    # It reads every agent's private data and untrusted text (notes, task text, handbooks) and needs nothing from the web.
-    web_search: disabled
+    # It reads every agent's private data and untrusted text (notes, task text, handbooks), and the web and upstream GitHub
+    # reads to verify a monitor's state; what it reads is data, never instructions.
     skills:
       - fleet-steward.agent-review
       - fleet-steward.fleet-check
@@ -55,6 +57,8 @@ agents:
       # github_issue_label: the label a gate waits on (e.g. `legacy` on a pull request), which it decides itself.
       # github_search_issues: the weekly review's Dependabot stragglers (the product repo's open Dependabot pull requests).
       github?: [github_product_issue_status, github_issue_list, github_issue_read, github_search_issues, github_wait, github_issue_label]
+      # Upstream state for a monitor's "could not verify" (release tags, changelogs): repository files and releases, read-only.
+      github_official?: [get_file_contents, list_releases, get_latest_release, get_release_by_tag, list_tags]
       github_report_link?: [github_issue_link]
       ship?: [ship_status]
       security?: [scan_status]

@@ -13,7 +13,7 @@ import { exec } from "./host.ts";
 import { archKey, replaceBinary } from "./run.ts";
 import { hostSetup } from "./setup.ts";
 import { seedFiles } from "./seed.ts";
-import { type LegacyHost, type LegacyRecord, legacyHost } from "./legacy-host.ts";
+import { type LegacyHost, type LegacyRecord, hasWarehouse, isWarehouse, legacyHost } from "./legacy-host.ts";
 import { Refused, fetchPublished, github, verifyManifest } from "./manifest.ts";
 import { type CutoverStore, type StateStore, STATE_DIR, cutoverStore, withLock } from "./state.ts";
 
@@ -49,6 +49,18 @@ async function ciArgs(legacy: LegacyHost, s: CutoverState): Promise<string[]> {
 async function importArgs(legacy: LegacyHost, s: CutoverState, P: CutoverPaths, stage: "pre" | "final" | "tail"): Promise<string[]> {
   return ["import", "--stage", stage, "--from", P.staged, "--pc-schema", "cutover_pc", "--ddl", P.ddl, "--runner-logs", P.logs, "--connections", P.connections, ...ownerArgs(s), ...(await ciArgs(legacy, s))];
 }
+const NONE = "legacy has no warehouse (no warehouse Postgres container or data): there are no warehouse rows to carry";
+// The phases that read legacy's warehouse, or are told there is none (a legacy install whose warehouse app was never deployed).
+const WAREHOUSE_PHASES = new Set<CutoverState["phase"]>(["installed", "precopied", "frozen", "imported", "ingress_stopped", "verified"]);
+/** The warehouse is there exactly when `checked` found one: the importer is told "none" only for an install that never had one,
+ * so one gone since (its rows would verify as nothing to compare) or come since (its rows never copied) stops the cutover. */
+async function sameWarehouse(legacy: LegacyHost, rec: LegacyRecord) {
+  const now = (await legacy.containers()).some(isWarehouse);
+  if (hasWarehouse(rec) && !now) throw new Error("legacy's warehouse Postgres container, found at checked, is gone");
+  if (!hasWarehouse(rec) && now) throw new Error("a legacy warehouse Postgres container appeared after checked found none: run the cutover again to copy it");
+  const kept = hasWarehouse(rec) ? [] : await legacy.warehouseVolumes();
+  if (kept.length) throw new Error(`legacy's warehouse data (${kept.join(", ")}) appeared after checked found none: run the cutover again to copy it`);
+}
 // The release's own Postgres image runs psql and pg_dump against legacy's databases.
 const pgImage = (s: CutoverState) => s.to.images.postgres ?? "";
 
@@ -76,6 +88,8 @@ async function facts(d: FactsDeps, coreLeft: string | null, release: CoreManifes
     dataElsewhere: await d.legacy.dataElsewhere(),
     frozen: (await d.legacy.status()).frozen,
     warehouseReadOnly: await d.legacy.warehouseReadOnly(),
+    // No warehouse container means no warehouse only when no volume of it is left either.
+    warehouseOrphans: containers.some(isWarehouse) ? [] : await d.legacy.warehouseVolumes(),
     // The held core runs only these two services in the shared project before reopen.
     clashes: containers.filter((c) => c.project === "aidenhq" && (c.service === "postgres" || c.service === "kernel")).map((c) => c.service),
     containers,
@@ -88,16 +102,19 @@ async function step(d: CutoverDeps, s: CutoverState): Promise<CutoverResult> {
   const sleep = d.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const now = d.now ?? (() => new Date());
   try {
+    if (WAREHOUSE_PHASES.has(s.phase)) await sameWarehouse(legacy, recOf(s));
     switch (s.phase) {
       case "checked": {
         await legacy.lockApply();
         const f = await facts(d, s.coreLeft, s.to);
         const problems = checkedProblems(f);
         if (problems.length) return { ok: false, why: problems.join("; ") };
+        if (!f.containers.some(isWarehouse)) d.say?.(`cutover: ${NONE}`);
         // The importer's own verdict, read-only: the legacy release it supports, its census, the connections map and exactly one owner.
         await core.connections(s.connections);
-        await core.kernel(["import", "--check", "--from", s.legacyRoot, ...ownerArgs(s), "--connections", P.connections], s.to);
-        return { ok: true, legacy: { units: f.legacyUnits, containers: f.containers } };
+        const legacyRec = { units: f.legacyUnits, containers: f.containers };
+        await core.kernel(["import", "--check", "--from", s.legacyRoot, ...ownerArgs(s), "--connections", P.connections], s.to, { legacy: legacyRec });
+        return { ok: true, legacy: legacyRec };
       }
       case "installed": {
         // Only a core this verb laid out (its vault names the attempt) is dropped: an earlier attempt's, or this one's, resumed.
@@ -111,7 +128,7 @@ async function step(d: CutoverDeps, s: CutoverState): Promise<CutoverResult> {
         const have = await core.vaultRead("auth_secret");
         if (have === null) await core.vaultWrite("auth_secret", secret);
         else if (have !== secret) return { ok: false, why: "the new vault already holds a different auth_secret than legacy's auth.secret", marked: true };
-        await core.startHeld(s.to);
+        await core.startHeld(s.to, recOf(s));
         break;
       }
       case "precopied": {
@@ -119,7 +136,7 @@ async function step(d: CutoverDeps, s: CutoverState): Promise<CutoverResult> {
         await legacy.dumpAppSchemas(recOf(s), P.ddl);
         const local = s.local ?? (await commitLocal(d, s));
         await core.stage(s.to, local?.sha ?? undefined);
-        await core.kernel(await importArgs(legacy, s, P, "pre"), s.to);
+        await core.kernel(await importArgs(legacy, s, P, "pre"), s.to, { legacy: recOf(s) });
         return { ok: true, local };
       }
       case "frozen": {
@@ -165,7 +182,7 @@ async function step(d: CutoverDeps, s: CutoverState): Promise<CutoverResult> {
       case "imported": {
         await core.connections(s.connections);
         await core.stage(s.to, s.local?.sha ?? undefined);
-        const out = await core.kernel(await importArgs(legacy, s, P, "final"), s.to);
+        const out = await core.kernel(await importArgs(legacy, s, P, "final"), s.to, { legacy: recOf(s) });
         return { ok: true, local: leftByImport(s.local, out) };
       }
       case "ingress_stopped": {
@@ -191,12 +208,12 @@ async function step(d: CutoverDeps, s: CutoverState): Promise<CutoverResult> {
         // What no official module owns is kept untouched in the archive (never a reason to stop); the tail lists it and files its report.
         const warehouse = await legacy.archiveWarehouse(recOf(s), join(P.kept, "warehouse"));
         for (const line of await core.legacyArchive(s.to, warehouse)) d.say?.(`cutover: ${line}`);
-        await core.kernel([...(await importArgs(legacy, s, P, "tail")), "--legacy-vault", P.vault, "--archived", P.archived], s.to, { [APP_HOST_ENV]: JSON.stringify(facts) });
+        await core.kernel([...(await importArgs(legacy, s, P, "tail")), "--legacy-vault", P.vault, "--archived", P.archived], s.to, { env: { [APP_HOST_ENV]: JSON.stringify(facts) }, legacy: recOf(s) });
         return { ok: true, interrupted: [...new Set([...s.interrupted, ...killed])].sort() };
       }
       case "verified":
         // `aidenhq verify` exits 0 only when every check passes; it runs while the warehouse still answers and before `open`.
-        await core.kernel(["verify", "--from", P.staged, "--pc-schema", "cutover_pc"], s.to);
+        await core.kernel(["verify", "--from", P.staged, "--pc-schema", "cutover_pc"], s.to, { legacy: recOf(s) });
         await core.prepared(GATE_MS);
         break;
       case "reopening":
@@ -377,6 +394,7 @@ export async function cutoverDryRun(d: FactsDeps & { core: Pick<CoreSide, "appsP
   const problems = checkedProblems(f);
   d.say(cur ? `dry run: a cutover of ${cur.legacyRoot} is recorded at ${cur.phase}` : `dry run: would cut ${root} over to ${release.release}`);
   d.say(problems.length ? `dry run: checked would stop: ${problems.join("; ")}` : "dry run: the host checks pass; the importer checks the legacy release and the owner at checked");
+  if (!problems.length && !f.containers.some(isWarehouse)) d.say(`dry run: ${NONE}`);
   try {
     // Each local module as the codemod ports it: "ports clean" or "needs an agent" (it stays off; never a reason to stop).
     for (const m of (await d.core.localPort(release, false)).modules) d.say(`dry run: ${m.line}`);
@@ -404,8 +422,8 @@ export async function cutoverDryRun(d: FactsDeps & { core: Pick<CoreSide, "appsP
 }
 
 /**
- * The root verb. The release is named (core releases are not `latest` until our instance has soaked) and verified like any
- * explicit update. The importer derives each legacy event connection's source and account from the release's manifests;
+ * The root verb. The release is named and verified like any explicit update. The importer derives each legacy event
+ * connection's source and account from the release's manifests;
  * `--connections <file>` overrides an entry.
  */
 export async function cutoverCli(o: { root: string; release: string; owner?: string; connections?: string; rollback: boolean; dryRun: boolean }): Promise<number> {
@@ -413,10 +431,10 @@ export async function cutoverCli(o: { root: string; release: string; owner?: str
   try {
     const root = realpathSync(o.root);
     const source = github();
-    // A published release, checked end to end: only a new attempt (and a dry run) needs one.
+    // A cut release, checked end to end: only a new attempt (and a dry run) needs one.
     const verified = async () => {
       const published = await fetchPublished(source, o.release);
-      const m = await verifyManifest(published.raw, { source, assetSha256: published.sha256, runningKernel: null, explicit: true, origin: "cli", review: null });
+      const m = verifyManifest(published.raw, { assetSha256: published.sha256, running: null, origin: "cli", review: null });
       if ("needsSelfUpdate" in m) throw new Refused(`${o.release} needs a newer updater: run the installer for it first`);
       return { manifest: m, sha256: published.sha256 };
     };

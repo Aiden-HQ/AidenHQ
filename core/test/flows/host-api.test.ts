@@ -26,7 +26,7 @@ const credentials = { "probe-vendor/a": { authorization: vendorToken("a") }, "pr
 const local = mkdtempSync(join(tmpdir(), "ahq-local-"));
 const write = (name: string, manifest: string, main: string) => {
   mkdirSync(join(local, name, "src"), { recursive: true });
-  writeFileSync(join(local, name, "manifest.yaml"), `protocol: 2\nname: ${name}\ntitle: ${name}\ndescription: A test module.\nworker: { entry: src/main.ts }\n${manifest}`);
+  writeFileSync(join(local, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: ${name}\ntitle: ${name}\ndescription: A test module.\nworker: { entry: src/main.ts }\n${manifest}`);
   writeFileSync(join(local, name, "src", "main.ts"), main);
 };
 const tokenModule = (name: string, reads: string, files: boolean) => {
@@ -60,7 +60,7 @@ beforeAll(async () => {
   // Modules whose migration reaches outside its schema, and a broken link among them (refused on its own; the rest load).
   for (const [name, sql] of [["evil-commit", "create table z (); commit; create table w ();"], ["evil-core", "create table core.x ();"], ["evil-role", "set role postgres; create table core.y ();"]] as const) {
     mkdirSync(join(local, name, "migrations"), { recursive: true });
-    writeFileSync(join(local, name, "manifest.yaml"), `protocol: 2\nname: ${name}\ntitle: Evil\ndescription: A module whose migration reaches outside its schema.\nmigrations: true\n`);
+    writeFileSync(join(local, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: ${name}\ntitle: Evil\ndescription: A module whose migration reaches outside its schema.\nmigrations: true\n`);
     writeFileSync(join(local, name, "migrations", "0001.sql"), sql);
   }
   symlinkSync(join(local, "moved-away"), join(local, "gone"));

@@ -8,7 +8,7 @@ import type { Tx } from "../../store/index.ts";
 import type { AgentPage, AgentRun, Attention, BehindRow, ChatRow, GrantConnection, RosterAgent, Scorecard, TeammateCard, TeammateRow, Teammates, TeammateTrial } from "../contract.ts";
 import { identifier, iso, isoOrNull, Num, revsOf, revsSql } from "./common.ts";
 
-// A manifest's `teammate:` block is typed loosely until its strict schema lands: one that doesn't parse is no teammate.
+// An agent's `teammate:` card, from a loaded manifest or a marketplace listing's (unchecked) one: one that doesn't parse is no teammate.
 const TeammateDecl = z.object({ job: z.string().min(1), sample: z.string().default(""), face: z.unknown().optional(), staff: z.array(z.string()).default([]), first: z.number().int().optional() });
 const FaceKit = z.record(z.string(), z.union([z.string(), z.number()]));
 /** The agent's teammate card from its manifest, or null (hidden staff, or a block that doesn't parse). A face given as a

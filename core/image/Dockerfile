@@ -190,7 +190,8 @@ RUN { echo 'case ":$PATH:" in *:/opt/aidenhq/bin:*) ;; *) PATH="/opt/aidenhq/bin
 RUN mkdir -p /opt/aidenhq/bin && for c in chromium google-chrome; do printf '#!/bin/sh\nexec /opt/chrome/chrome --headless=new --disable-dev-shm-usage --disable-gpu "$@"\n' > /opt/aidenhq/bin/$c && chmod 755 /opt/aidenhq/bin/$c; done \
  && printf '#!/bin/sh\nexec node /opt/aidenhq/ui-review/main.ts "$@"\n' > /usr/local/bin/ui-review && chmod 755 /usr/local/bin/ui-review
 # Writable by any uid, and inherited by a fresh named volume: the box runs as the launcher's uid.
-RUN mkdir -p /workspace && chmod 1777 /workspace
+# The shared package cache's mount point (launcher kinds.ts PKG_CACHE_VOLUME), the same.
+RUN mkdir -p /workspace /aidenhq-cache && chmod 1777 /workspace /aidenhq-cache
 WORKDIR /workspace
 # ---- Lockfile installs (only each manifest, lockfile and bunfig, so a source change re-runs none) ----
 # ui-review: the UI review engine (core/image/ui-review; its job tools are the design module's box ops).

@@ -2,6 +2,8 @@
 # surface are gone: the subscriber returns keyed effects applied with its checkpoint, state is in mod_ship, and the Engineer
 # takes each fix as work in its computer. Merges and PR facts are the code host's tools (src/codehost.ts).
 protocol: 2
+version: 1.0.0
+core: ^1.0.0
 name: ship
 title: Ship
 description: "Takes each pull request on the repositories you add from open to merged: fixes red checks and review findings, re-runs CI, merges once checks pass and nudges or closes quiet contributor PRs."
@@ -98,7 +100,6 @@ agents:
     teammate:
       job: Release manager
       sample: Invoices export v2 merged at 06:10.
-      controls: [ship, ci?]
       face: { hair: short, accessory: cap, body: none, skin: 4, hair_color: 4, palette: 4 }
     effort: high
 # Ship's clock, with no agent and no review: the PRs waiting on time (a merge to ask again, a re-run past its grace, a

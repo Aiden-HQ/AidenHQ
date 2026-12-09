@@ -3,8 +3,10 @@
 How the rebuilt core (`core/`) is written. Read it with [conventions-code.md](conventions-code.md) (rule ids and how to
 cite them) for any change under `core/`.
 
-- **[R:core.workspace-scoped]** Every tenant-owned table carries `workspace_id uuid not null references core.workspaces`,
-  and foreign keys between tenant tables include it. Kernel queries run as the non-bypass role `aidenhq_app` (the app
+- **[R:core.workspace-scoped]** Every table of the core's own schemas (`core`, `events`, and the sources' `src_*`)
+  carries `workspace_id uuid not null references core.workspaces`, and foreign keys between them include it. A module's
+  own schema (`mod_<name>`) carries none: an install is one workspace, and the hosted team version runs one install per
+  workspace (ADR 0026). Kernel queries run as the non-bypass role `aidenhq_app` (the app
   store); only migrations and test fixtures use the login role (the owner store). Enforced by: `core/test/flows/schema.test.ts`.
 - **[R:core.functional-core]** Every branching lifecycle is a pure reducer in its module's `decide.ts`; the module's shell
   loads state, calls the reducer and applies the result. A `decide*.ts` file and `core/src/kinds/` import only `zod`, the
@@ -115,9 +117,9 @@ cite them) for any change under `core/`.
   `first` module prompts, the handbook, the other module prompts that apply, the skills index and the tools sorted by
   name, each sorted in byte order. Everything that varies (the time, memory, the task, the thread, the inputs) follows as
   input items. Enforced by: `core/test/flows/context.test.ts`.
-- **[R:core.context-per-item]** A work item's rendered context is written once, by its first attempt (`core.contexts`,
-  its prefix stored once per distinct text in `core.context_prefixes`), and every later attempt of the item sends those
-  bytes: a changed handbook, prompt, grant or memory never alters a retried item. Grants are rechecked when a tool runs, and the
+- **[R:core.context-per-item]** A work item's context is written once, by its first attempt (`core.contexts`: the time it
+  was rendered at, its prefix stored once per distinct text in `core.context_prefixes`), and every later attempt of the item
+  sends that prefix and renders its input as of that time: a changed handbook, prompt, grant or memory never alters a retried item. Grants are rechecked when a tool runs, and the
   tools offered are the persisted list less those of a connection that needs connecting or is disabled at that read, so a reconnect brings them back.
   Enforced by: `core/test/flows/context.test.ts`.
 - **[R:core.fence-untrusted]** Only the owner principal's words reach the model as user turns. Everything else goes in
@@ -244,6 +246,13 @@ cite them) for any change under `core/`.
   `core/migrations/YYYYMMDDHHMM_name.sql` (UTC, when you create the file), so two lanes never take the same name; the
   `NNNN_` files stop at 0096 and sort first. A migration that needs another of yours takes a later minute than it. The ledger is keyed by file name. Enforced by:
   `core/test/flows/store.test.ts`, `core/test/flows/migrations.test.ts`.
+- **[R:core.migrations-forward]** Migrations are forward-only and expand then contract. A release adds what the new code
+  needs and keeps reading the old shape; dropping or rewriting a column, table or value lands only in a later release, after
+  a release that no longer reads it. No migration edits or deletes an applied file. A squash into a baseline lands only in
+  a required stop release ([R:core.release-stops]), so every host runs the squashed files before it.
+- **[R:core.release-stops]** A required stop is a core release that a promoted release names as `min_from`. Every release the
+  stable channel (`core/stable.json` in the distro) lists, its `newest` and each stop, keeps its GitHub release, assets and
+  images; a stop keeps them forever. No prune, retention job or registry policy may delete them. Other cuts may be pruned.
 - **[R:core.parts-opt-in]** The Board, the apps, the cutover and the code part (computers, code sessions, pushes, checks,
   CI runners) are optional parts, handed to the runtime as values (`parts: { board, apps, cutover, code }`; the loop comes as
   `loop`); `core/src/runtime/index.ts` and `core/test/fixture.ts` import them, the sandbox and the loop as types only, so a

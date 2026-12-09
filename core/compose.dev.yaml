@@ -7,7 +7,7 @@ services:
       POSTGRES_PASSWORD: postgres
     tmpfs: [/var/lib/postgresql]
     # Four test files run side by side, each with its own database and pools: the default 100 connections run out.
-    command: [postgres, -c, max_connections=400]
+    command: [postgres, -c, max_connections=400, -c, shared_preload_libraries=pg_stat_statements]
     healthcheck:
       test: ["CMD", "pg_isready", "-h", "127.0.0.1", "-U", "postgres"]
       interval: 1s

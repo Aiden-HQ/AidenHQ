@@ -5,7 +5,7 @@ import { z } from "zod";
 import type { CheckRecipe } from "@aidenhq/core-sdk";
 import { checkInputKey, errText, SandboxId, TaskId, type WorkspaceId } from "../kinds/index.ts";
 import { CHECK_INPUT_MAX, HostRefused, type LiveCall, type LoadedModule, type ModuleHost } from "../modhost/index.ts";
-import { CheckSpec, LocalRefused, type GitCache, publishScopeRefusal, repoScope, type PushScope, type Binding, type CheckRequest, type CheckView, type CodeHost, type LocalChanges } from "../sandbox/index.ts";
+import { CheckSpec, KEPT_MAX, LocalRefused, storedKept, type GitCache, publishScopeRefusal, repoScope, type PushScope, type Binding, type CheckRequest, type CheckView, type CodeHost, type LocalChanges } from "../sandbox/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 
 // The module host's side of check runs (phase 6's `runCheck`, `checkResult` and `verifyReceipt`), for any module that declares
@@ -25,9 +25,8 @@ export type Checks = {
   kept(id: SandboxId, max: number): Promise<Uint8Array | undefined>;
 };
 
-// A kept file goes back whole in one host reply, which the worker protocol caps at 16 MiB encoded: what it reads is cut there,
-// and a reply over REPLY_MAX once encoded (room for the frame) is none, as legacy kept none past its own cap.
-const KEPT_MAX = 16 * 1024 * 1024;
+// A kept file goes back whole in one host reply: a reply over REPLY_MAX once encoded (room for the frame) is none, as legacy
+// kept none past its own cap.
 const REPLY_MAX = 15 * 1024 * 1024;
 
 const Repo = z.string().regex(/^[\w.-]{1,100}\/[\w.-]{1,100}$/, "owner/name");
@@ -220,9 +219,15 @@ export function bindCheckFns(host: ModuleHost, d: { store: Store; ws: WorkspaceI
       if (call.module.manifest.checks?.[row.run]?.keep !== true) throw new HostRefused(`check ${row.run} keeps no file (its recipe declares no keep)`);
       // Only a run that ended with its receipt: while the box runs, its out folder is still its own to change.
       if (!row.view?.receipt) throw new HostRefused(`check ${id} has not finished with a receipt, so what it kept is not served`);
-      const got = await d.checks.kept(id, KEPT_MAX).catch((e: unknown) => {
-        throw new HostRefused(`check ${id}'s kept file could not be read: ${e instanceof Error ? e.message.slice(0, 200) : String(e)}`);
-      });
+      // The row's copy comes first (stored before the folder goes); a launcher miss rechecks the row, since the reconciler
+      // may have stored and purged between that read and this one.
+      let got = (await storedKept(d.store, d.ws, id))?.kept;
+      if (got === undefined) {
+        got = await d.checks.kept(id, KEPT_MAX).catch((e: unknown) => {
+          throw new HostRefused(`check ${id}'s kept file could not be read: ${e instanceof Error ? e.message.slice(0, 200) : String(e)}`);
+        });
+        if (got === undefined) got = (await storedKept(d.store, d.ws, id))?.kept;
+      }
       if (got === undefined) return { none: true };
       try {
         const kept = utf8.decode(got);
@@ -238,8 +243,12 @@ export function bindCheckFns(host: ModuleHost, d: { store: Store; ws: WorkspaceI
     VerifyArgs,
     async (call, args) => {
       const a = VerifyArgs.parse(args);
-      // The hash must be the caller's recipe as installed now: a receipt of an older recipe, or of another module's, never passes.
-      if (recipeOf(call.module, a.binding.run).hash !== a.binding.hash) return { ok: false, why: "it was checked by another version of the recipe" };
+      // The hash must be the recipe the check ran: the one the kernel recorded in the check's own row when it launched it (the box cannot write the row, and a
+      // release landing while it ran changes nothing), or, with no check named, the caller's recipe as installed now. A receipt of another recipe or module never passes.
+      const ran = a.id === undefined
+        ? recipeOf(call.module, a.binding.run).hash
+        : (await d.store.pool.query("select spec->'recipe'->>'hash' as hash from core.sandboxes where workspace_id = $1 and id = $2 and kind = 'check' and spec->>'module' = $3 and spec->>'run' = $4", [d.ws, a.id, call.module.name, a.binding.run])).rows[0]?.hash;
+      if (ran !== a.binding.hash) return { ok: false, why: "it was checked by another version of the recipe" };
       if (a.id !== undefined && z.looseObject({ check: z.string() }).safeParse(a.receipt).data?.check !== a.id) return { ok: false, why: "it is another check's receipt" };
       return d.checks.verify(a.receipt, a.binding);
     },

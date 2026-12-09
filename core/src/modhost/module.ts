@@ -7,7 +7,6 @@ export type LoadedModule = {
   dir: string;
   digest: string;
   manifest: Manifest;
-  later: Record<string, unknown>;
   // The bundled worker code, when the module has any.
   bundle?: string;
   // Named GraphQL query documents (`graphql/<name>.graphql`), checked to hold no mutation or subscription.

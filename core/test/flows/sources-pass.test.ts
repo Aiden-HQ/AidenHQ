@@ -1,6 +1,6 @@
 import type { ScopeDecl, SourceDecl } from "@aidenhq/core-sdk";
 import { expect, test } from "bun:test";
-import { accountLimit, backoff } from "../../src/sources/index.ts";
+import { accountLimit, backoff, sourcesRetention } from "../../src/sources/index.ts";
 import { fleetStatus } from "../../src/work/index.ts";
 import { world, type World } from "../fixture.ts";
 import { fakeVendor, type FakeVendor } from "../fixtures/fake-source.ts";
@@ -252,6 +252,21 @@ test("expired window shows resync, not silence", () =>
     expect((await s.w.q("select baseline from src_test.message where ts = 'old'"))[0].baseline).toBe(true);
   }), 30_000);
 
+test("a resync on an empty live scope starts the history walk", () =>
+  run({ historyDays: 7 }, async (s, v) => {
+    await s.connect();
+    await s.idle();
+    expect((await s.scope()).state).toBe("live");
+    expect(Number((await s.w.q("select count(*) as n from src_test.message"))[0].n)).toBe(0);
+    const t0 = s.now().getTime();
+    for (let d = 1; d <= 3; d++) v.add("c1", `old${d}`, t0 - d * DAY);
+    expect(await s.api.resync(s.w.ws, "test", "acct", "c1")).toBeUndefined();
+    await s.api.due();
+    await until("the rebuild walk ends", async () => (await s.scope())?.state === "live" && (await s.scope()).live_run === null);
+    expect(Number((await s.w.q("select count(*) as n from src_test.message where baseline"))[0].n)).toBe(3);
+    expect(await s.events()).toEqual([]);
+  }), 30_000);
+
 test("connect, disconnect and reconnect run through the scheduler", () =>
   run({ scopes: [{ scope: "c1", retire: "keep", requiredBy: ["intake"] }, { scope: "c2", retire: "keep", requiredBy: ["intake"] }] }, async (s, v) => {
     await s.connect();
@@ -468,6 +483,23 @@ test("a pause asked on a good page holds the account's other scopes too, and a s
     s.w.clock.offsetMs += HOUR;
     await s.api.due();
     expect(fetchesOf(v, "c2")).toBe(c2);
+  }), 30_000);
+
+test("a faster cadence a reconcile declares holds from then, not after the old wait; a slower one waits its turn", () =>
+  run({ scopes: [{ scope: "c1", retire: "keep", requiredBy: ["intake"], everyMs: DAY }, { scope: "once", retire: "keep", requiredBy: ["intake"], everyMs: 0 }] }, async (s, v) => {
+    await s.connect();
+    await s.idle("c1");
+    await until("the one-time pass finished", async () => (await s.scope("once"))?.next_at === null && (await s.scope("once")).state === "live");
+    const before = new Date((await s.scope("c1")).next_at).getTime();
+    v.scopes = [{ scope: "c1", retire: "keep", requiredBy: ["intake"], everyMs: HOUR }, { scope: "once", retire: "keep", requiredBy: ["intake"], everyMs: HOUR }];
+    await s.api.reconcile(s.w.ws, "test", "acct");
+    for (const name of ["c1", "once"]) expect(new Date((await s.scope(name)).next_at).getTime()).toBeLessThanOrEqual(s.now().getTime() + HOUR);
+    expect(before).toBeGreaterThan(s.now().getTime() + HOUR);
+    // Slower again: the hour already set stands until the next pass.
+    const hour = new Date((await s.scope("c1")).next_at).getTime();
+    v.scopes = [{ scope: "c1", retire: "keep", requiredBy: ["intake"], everyMs: DAY }];
+    await s.api.reconcile(s.w.ws, "test", "acct");
+    expect(new Date((await s.scope("c1")).next_at).getTime()).toBe(hour);
   }), 30_000);
 
 // The Jira scopes the 12-09 review read as stale were one-time history walks that had finished (`every_ms` 0, no next pass);
@@ -711,6 +743,164 @@ test("bulk ingest toggle", () =>
     s.needs.features.delete("intake");
     await s.api.reconcile(s.w.ws, "test", "acct");
     expect((await s.scope("c1")).state).toBe("retired");
+    // A retirement recorded before the bulk marker: reconcile recovers it from the declaration and the bulk policy.
+    await s.w.q("update core.dispositions set detail = detail - 'bulk' where outcome = 'retired'");
+    await s.api.reconcile(s.w.ws, "test", "acct");
+    expect((await s.dispositions()).filter((d) => d.outcome === "retired").map((d) => d.detail)).toContainEqual({ purge: false, bulk: true });
+  }), 30_000);
+
+test("a resync on a scope retired by bulk restores the connection's bulk intent and re-baselines", () =>
+  run({ scopes: [{ scope: "c1", retire: "keep", requiredBy: ["intake"] }, { scope: "opt", retire: "purge", historyDays: 3 }] }, async (s, v) => {
+    const t0 = s.now().getTime();
+    v.add("opt", "u-old", t0 - DAY, "old");
+    s.needs.bulk = true;
+    await s.connect();
+    await s.idle("c1");
+    await until("the optional scope is walked", async () => (await s.scope("opt"))?.state === "live" && (await s.scope("opt")).live_run === null);
+    s.needs.bulk = false;
+    await s.api.reconcile(s.w.ws, "test", "acct");
+    expect((await s.scope("opt")).state).toBe("retired");
+    expect((await s.dispositions()).filter((d) => d.outcome === "retired").map((d) => d.detail)).toContainEqual({ purge: false, bulk: true });
+    await s.w.q("delete from src_test.users");
+    expect(await s.api.resync(s.w.ws, "test", "acct", "opt")).toBeUndefined();
+    expect((await s.w.q("select bulk_ingest from core.connections where name = 'test'"))[0].bulk_ingest).toBe(true);
+    // The fake source's own bulk answer stands in for the connection's column the rebuild just set.
+    s.needs.bulk = true;
+    await s.api.due();
+    await until("the rebuild walk ends", async () => (await s.scope("opt"))?.state === "live" && (await s.scope("opt")).live_run === null);
+    expect(await s.w.q("select user_id, baseline from src_test.users")).toEqual([{ user_id: "u-old", baseline: true }]);
+    // Retiring it again keeps the latest record alone: the earlier retirement is not left behind.
+    s.needs.bulk = false;
+    await s.api.reconcile(s.w.ws, "test", "acct");
+    expect((await s.scope("opt")).state).toBe("retired");
+    expect((await s.dispositions()).filter((d) => d.outcome === "retired").length).toBe(1);
+  }), 30_000);
+
+test("a resync on an empty live scope keeps its news boundary, so an item after the last poll is announced", () =>
+  run({ cursor: "time", overlapMs: 0 }, async (s, v) => {
+    await s.connect();
+    await s.idle("c1");
+    expect(await s.events()).toEqual([]);
+    // The item arrives after the poll but before the owner presses Resync: a fresh cursor from now would pass over it.
+    v.add("c1", "m-late", s.now().getTime() + 1000);
+    s.w.clock.offsetMs += 2000;
+    expect(await s.api.resync(s.w.ws, "test", "acct", "c1")).toBeUndefined();
+    await s.api.due();
+    await until("the late item's event", async () => (await s.events()).includes("acct/message:c1/m-late"));
+  }), 30_000);
+
+test("a resync on an empty live scope restores the writes its rebuild needs", () =>
+  run({ historyDays: 7 }, async (s, v) => {
+    await s.connect();
+    await s.idle("c1");
+    expect(Number((await s.w.q("select count(*) as n from src_test.users"))[0].n)).toBe(0);
+    // `users` is not a table the enabled feature requires, so bulk-off would discard it from the history walk.
+    const at = s.now().getTime() - DAY;
+    v.items.push({ id: "u-old", at, scope: "c1", seq: ++v.seq, item: { at: new Date(at).toISOString(), table: "users", row: { user_id: "u-old", handle: null } } });
+    expect(await s.api.resync(s.w.ws, "test", "acct", "c1")).toBeUndefined();
+    expect((await s.w.q("select bulk_ingest from core.connections where name = 'test'"))[0].bulk_ingest).toBe(true);
+    // The fake source's own bulk answer stands in for the connection's column the rebuild just set.
+    s.needs.bulk = true;
+    await s.api.due();
+    await until("the rebuild walk ends", async () => (await s.scope())?.state === "live" && (await s.scope()).live_run === null);
+    expect(await s.w.q("select user_id from src_test.users")).toEqual([{ user_id: "u-old" }]);
+  }), 30_000);
+
+test("a resync that walks an empty scope's gap restores the writes its history needs", () =>
+  run({ historyDays: 7 }, async (s) => {
+    await s.connect();
+    await s.idle("c1");
+    const from = new Date(s.now().getTime() - 60_000).toISOString();
+    const to = new Date(s.now().getTime()).toISOString();
+    await s.w.q(
+      `insert into core.dispositions (workspace_id, subject_kind, subject, outcome, why, detail, source, account, scope)
+       values ($1, 'source', 'test/acct/c1', 'window_expired', 'gone', $2, 'test', 'acct', 'c1')`,
+      [s.w.ws, JSON.stringify({ from, to })],
+    );
+    expect(await s.api.resync(s.w.ws, "test", "acct", "c1")).toBeUndefined();
+    // The gap walk writes the unrequired tables too, so the connection keeps bulk ingest on.
+    expect((await s.w.q("select bulk_ingest from core.connections where name = 'test'"))[0].bulk_ingest).toBe(true);
+    expect((await s.scope()).resync).toEqual({ from, to });
+  }), 30_000);
+
+test("a resync on a scope with a pass in flight is refused", () =>
+  run({ historyDays: 7 }, async (s) => {
+    await s.connect();
+    await s.idle("c1");
+    await s.w.q("update core.source_scopes set live_run = 'running' where source = 'test' and scope = 'c1'");
+    expect(await s.api.resync(s.w.ws, "test", "acct", "c1")).toMatchObject({ code: "superseded" });
+    await s.w.q("update core.source_scopes set live_run = null where source = 'test' and scope = 'c1'");
+  }), 30_000);
+
+test("a resync on a retired scope the source no longer declares leaves bulk ingest off", () =>
+  run({ scopes: [{ scope: "c1", retire: "keep", requiredBy: ["intake"] }, { scope: "opt", retire: "purge", historyDays: 3 }] }, async (s, v) => {
+    const t0 = s.now().getTime();
+    v.add("opt", "u-old", t0 - DAY, "old");
+    s.needs.bulk = true;
+    await s.connect();
+    await s.idle("c1");
+    await until("the optional scope is walked", async () => (await s.scope("opt"))?.state === "live" && (await s.scope("opt")).live_run === null);
+    s.needs.bulk = false;
+    await s.api.reconcile(s.w.ws, "test", "acct");
+    expect((await s.scope("opt")).state).toBe("retired");
+    // The owner removes the repository from warehouse coverage: the source stops declaring the scope, and its old
+    // retirement record still says the bulk rule dropped it.
+    v.scopes = [{ scope: "c1", retire: "keep", requiredBy: ["intake"] }];
+    expect(await s.api.resync(s.w.ws, "test", "acct", "opt")).toMatchObject({ code: "not_declared" });
+    expect((await s.scope("opt")).state).toBe("retired");
+    expect((await s.w.q("select bulk_ingest from core.connections where name = 'test'"))[0].bulk_ingest).toBe(false);
+  }), 30_000);
+
+test("an empty resync that keeps its live cursor keeps its repair checkpoints", () =>
+  run({ historyDays: 7 }, async (s) => {
+    await s.connect();
+    await s.idle("c1");
+    // A prior committed high-water mark, as a live page of items would have left.
+    await s.w.q("update core.source_scopes set high_committed = now() where scope = 'c1'");
+    const before = await s.scope();
+    expect(before.live).not.toBeNull();
+    expect(before.polled_at).not.toBeNull();
+    expect(before.high_committed).not.toBeNull();
+    expect(await s.api.resync(s.w.ws, "test", "acct", "c1")).toBeUndefined();
+    const after = await s.scope();
+    expect(after.live).toEqual(before.live);
+    expect(after.polled_at).toEqual(before.polled_at);
+    expect(after.high_committed).toEqual(before.high_committed);
+  }), 30_000);
+
+test("a resync that restores bulk takes the event head before the scope row", () =>
+  run({ historyDays: 7 }, async (s) => {
+    await s.connect();
+    await s.idle("c1");
+    const ws = s.w.ws;
+    let resyncing: Promise<unknown> | undefined;
+    let scopeFree = false;
+    await s.w.db.owner.tx(async (tx) => {
+      await tx.query("insert into events.heads (workspace_id) values ($1) on conflict do nothing", [ws]);
+      await tx.query("select 1 from events.heads where workspace_id = $1 for update", [ws]);
+      resyncing = s.api.resync(ws, "test", "acct", "c1");
+      // The resync holds nothing but waits on the head; before it takes that, nothing of its has the scope row.
+      await until("the resync waits on the event head", async () => {
+        const { rowCount } = await s.w.db.owner.pool.query(
+          "select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and query like '%events.heads%' limit 1",
+        );
+        return rowCount === 1 ? true : undefined;
+      });
+      scopeFree = (await s.w.db.owner.pool.query("select 1 from core.source_scopes where workspace_id = $1 and source = 'test' and account = 'acct' and scope = 'c1' for update nowait", [ws])).rowCount === 1;
+    });
+    expect(scopeFree).toBe(true);
+    expect(await resyncing).toBeUndefined();
+  }), 30_000);
+
+test("retention keeps a scope's retirement record, so its reason and bulk intent stay readable", () =>
+  run({}, async (s) => {
+    const old = new Date(s.now().getTime() - 63 * DAY);
+    await s.w.db.owner.tx(async (tx) => {
+      await tx.query("insert into core.dispositions (workspace_id, at, subject_kind, subject, outcome, why, detail) values ($1, $2, 'source', 'test:acct:opt', 'retired', 'bulk ingest is off', '{\"bulk\":true}')", [s.w.ws, old]);
+      await tx.query("insert into core.dispositions (workspace_id, at, subject_kind, subject, outcome, why) values ($1, $2, 'source', 'test:acct:opt', 'refused', 'an old refusal')", [s.w.ws, old]);
+    });
+    await sourcesRetention({ store: s.w.core.store, now: s.now });
+    expect((await s.dispositions()).map((d) => [d.outcome, d.detail])).toEqual([["retired", { bulk: true }]]);
   }), 30_000);
 
 test("two accounts on one scope keep their own cursors and uncovered ranges", () =>

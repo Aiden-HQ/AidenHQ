@@ -108,11 +108,11 @@ async function codeReviewEval(o: { from: string; to: string; settings: { code_re
       // The started reviews' checks never run here, so their envelopes would hold spend until the install limit refuses every read.
       await h.core.store.pool.query("update core.spend set reserved_usd = 0 where status = 'reserved'");
       for (const e of batch) {
-        const row = (await h.db.owner.pool.query(`select tier, tier_head from "mod_code-review".prs where repo = $1 and number = $2`, [e.body.resource.toLowerCase(), e.body.data.number])).rows[0];
+        const row = (await h.db.owner.pool.query(`select tier, tier_head from "mod_code_review".prs where repo = $1 and number = $2`, [e.body.resource.toLowerCase(), e.body.data.number])).rows[0];
         if (row?.tier_head === e.body.data.head && typeof row.tier === "string") tierAt.set(`${e.body.resource.toLowerCase()}#${e.body.data.number}@${e.body.data.head}`, row.tier);
       }
     }
-    const runs = (await h.db.owner.pool.query(`select repo, number, head, moment, engine, model, effort from "mod_code-review".runs where kind = 'auto'`)).rows.map((r) => ({ repo: String(r.repo), number: Number(r.number), head: String(r.head), engine: String(r.engine), model: String(r.model), effort: String(r.effort), moment: String(r.moment) }));
+    const runs = (await h.db.owner.pool.query(`select repo, number, head, moment, engine, model, effort from "mod_code_review".runs where kind = 'auto'`)).rows.map((r) => ({ repo: String(r.repo), number: Number(r.number), head: String(r.head), engine: String(r.engine), model: String(r.model), effort: String(r.effort), moment: String(r.moment) }));
     const key = (x: { repo: string; number: number; head: string; engine: string; model: string; effort: string }) => `${x.repo}#${x.number}@${x.head} ${x.engine}/${x.model}/${x.effort}`;
     const inScope = (x: { repo: string; number: number; head: string }) => scored.some((e) => e.body.resource.toLowerCase() === x.repo && e.body.data.number === x.number && e.body.data.head === x.head);
     const was = new Set(legacy.filter(inScope).map(key));

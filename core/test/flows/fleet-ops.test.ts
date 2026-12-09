@@ -625,6 +625,20 @@ test("fleet_status names no all-sources gap while a finished pass is recent, and
   expect((await worldNow.tx((x) => fleetStatus(x.tx, x.ws, view))).all_sources_silent.items).toEqual([expect.objectContaining({ since: at(780), until: at(120) })]);
 }, 60_000);
 
+test("fleet_status lists a source whose tables hold no rows while a recent pass reported rows", async () => {
+  w = await world();
+  const at = new Date();
+  await w.db.owner.pool.query("create schema src_ghost; create table src_ghost.item (id text primary key)");
+  await w.db.owner.pool.query("grant usage on schema src_ghost to aidenhq_app; grant select on src_ghost.item to aidenhq_app");
+  await w.db.owner.pool.query("insert into core.source_schemas (workspace_id, source, module, schema, applied_at) values ($1, 'ghost', 'ghost', 'src_ghost', now())", [w.ws]);
+  await w.db.owner.pool.query("insert into src_meta.ingest_run (workspace_id, source, scope, started_at, finished_at, rows, finished) values ($1, 'ghost', 'acct/feed', $2, $2, 12, true)", [w.ws, at]);
+  const s = await w.tx((x) => fleetStatus(x.tx, x.ws, at));
+  expect(s.empty_sources.items).toEqual([expect.objectContaining({ source: "ghost", last_rows: 12, why: expect.stringContaining("tables hold none") })]);
+  // One row makes the source readable again: the green pass is no longer a contradiction.
+  await w.db.owner.pool.query("insert into src_ghost.item values ('a')");
+  expect((await w.tx((x) => fleetStatus(x.tx, x.ws, at))).empty_sources.items).toEqual([]);
+}, 30_000);
+
 test("fleet_status reads a source polling every 15 minutes as on time, not as an all-sources gap", async () => {
   w = await world({ reopen: { whenOpen: () => new Promise<void>(() => undefined), isOpen: () => false } });
   const worldNow = w;

@@ -23,6 +23,10 @@ const REPO_NAME = /^[A-Za-z0-9][\w.-]*$/;
 export type LegacyMounts = { root: string; uid: number; gid: number; instance: string | null; logs: string | null; data: string | null; notes: string | null };
 /** How the held kernel reaches legacy's warehouse: the Docker network it joins and the URL (it carries the password: env only). */
 export type WarehouseAccess = { network: string; url: string };
+/** Legacy's warehouse Postgres container. A legacy install whose warehouse app was declared but never deployed has none. */
+export const isWarehouse = (c: LegacyContainer) => c.project === "app-warehouse" && c.service === "postgres";
+/** Whether `checked` found a warehouse: the record's warehouse steps go by it, and a live host that disagrees stops the cutover. */
+export const hasWarehouse = (rec: LegacyRecord) => rec.containers.some(isWarehouse);
 
 export interface LegacyHost {
   /** The checkout, its vault and its warehouse container, which the importer reads read-only. */
@@ -39,6 +43,9 @@ export interface LegacyHost {
   /** Legacy's containers: those of compose files under the checkout (the main project and the `app-*` ones) and the agent computers. */
   containers(): Promise<LegacyContainer[]>;
   sizes(): Promise<{ warehouse: number; paperclip: number; data: number; logs: number; volumes: number }>;
+  /** The Docker volumes of the warehouse's compose project, and its data volume by its own name even unlabelled (the data outlives
+   * a container taken down). */
+  warehouseVolumes(): Promise<string[]>;
   mounts(): Promise<LegacyMounts>;
   /** Legacy's exposure mode (`config/exposure`: local, tailscale, public or cloudflare), or null. */
   exposureMode(): Promise<string | null>;
@@ -46,12 +53,15 @@ export interface LegacyHost {
   retireServe(): Promise<void>;
   /** Legacy's vault as a tar archive written to `file`, read as the checkout's owner (never root: the vault path is in its `.env`). */
   archiveVault(file: string): Promise<void>;
-  warehouseAccess(): Promise<WarehouseAccess>;
+  /** Null when `checked` recorded no warehouse (the importer is then told there is none, `--no-warehouse`); a throw when the host
+   * no longer agrees with the record (a warehouse gone, or one come since), so a recorded warehouse is never read as none. */
+  warehouseAccess(rec: LegacyRecord): Promise<WarehouseAccess | null>;
   /** The DDL of every `app_*` schema of the warehouse, by the warehouse container's own pg_dump, into `<dir>/<schema>.sql` (the
-   * release image has no pg_dump; the importer creates an app schema the new core lacks from it). */
+   * release image has no pg_dump; the importer creates an app schema the new core lacks from it). With no warehouse, `dir` is left empty. */
   dumpAppSchemas(rec: LegacyRecord, dir: string): Promise<void>;
   /** What of the warehouse the import cannot carry (a schema neither `src_*` nor `app_*`, a `src_*` table with no primary key), each
-   * dumped whole (custom format) into `dir` as `<name>.dump` by the warehouse's own pg_dump. Answers each file and its size. */
+   * dumped whole (custom format) into `dir` as `<name>.dump` by the warehouse's own pg_dump. Answers each file and its size (none
+   * without a warehouse). */
   archiveWarehouse(rec: LegacyRecord, dir: string): Promise<{ name: string; file: string; size: number }[]>;
   /** Legacy's apply lock (`data/apply.lock`), taken without waiting and held for the life of this process. */
   lockApply(): Promise<void>;
@@ -85,7 +95,8 @@ export interface LegacyHost {
   /** With the legacy kernel stopped: ends every job still admitted or running whose process is still that job's run (its process
    * group, as the kernel does); returns their ids. */
   killJobs(): Promise<string[]>;
-  /** `default_transaction_read_only = on` for the warehouse database, every other backend ended, no transaction open but ours. */
+  /** `default_transaction_read_only = on` for the warehouse database, every other backend ended, no transaction open but ours; a
+   * no-op without a warehouse. */
   quiesceWarehouse(rec: LegacyRecord): Promise<void>;
   /** Undoes the quiesce (from a session that is not read-only); a no-op when it was never set. */
   resetWarehouse(rec: LegacyRecord): Promise<void>;
@@ -129,7 +140,8 @@ type InstanceGit = {
 // The push transports keep running through the freeze (plan "Push sources across the freeze"): their envelopes land in the
 // legacy event log, which the tail import carries. Primer's event stream needs its own server and database.
 const INGRESS = new Set(["slack-live", "telegram-live", "channel-telegram-telegram", "whatsapp-live", "primer-server", "primer-db", "primer-mcp"]);
-const isWarehouse = (c: LegacyContainer) => c.project === "app-warehouse" && c.service === "postgres";
+// The warehouse's data volume as its compose file names it (modules/warehouse/apps/warehouse/compose.yaml `pgdata`).
+const WAREHOUSE_DATA = "app-warehouse_pgdata";
 const isPaperclip = (c: LegacyContainer) => c.project === "aidenhq" && c.service === "paperclip";
 const isComputer = (c: LegacyContainer) => c.project === "";
 
@@ -360,7 +372,7 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
     // Read only: a stopped warehouse is reported (the query fails), never started.
     async warehouseReadOnly() {
       const rec = { units: [], containers: await containers() };
-      if (!rec.containers.some(isWarehouse)) return false;
+      if (!hasWarehouse(rec)) return false;
       return (await inWarehouse(rec, "show default_transaction_read_only", "reading the warehouse's read-only default")).out.trim() === "on";
     },
     async unitNames() {
@@ -383,13 +395,18 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
     containers,
     async sizes() {
       const rec = { units: [], containers: await containers() };
-      const wh = Number((await inWarehouse(rec, "select pg_database_size(current_database())", "reading the warehouse size")).out.trim());
+      const wh = hasWarehouse(rec) ? Number((await inWarehouse(rec, "select pg_database_size(current_database())", "reading the warehouse size")).out.trim()) : 0;
       const du = async (path: string) => (existsSync(path) ? Number((await ok(["du", "-sb", path], `sizing ${path}`)).out.split(/\s/)[0]) : 0);
       // `data/` includes Paperclip's files: counted twice, the estimate errs on the side of refusing.
       // The apps' Docker volumes are copied too (a kube install's folders are inside `data/` already).
       let volumes = 0;
       for (const v of (await appVolumes()).filter((v) => v.kind === "volume")) volumes += await du((await ok(["docker", "volume", "inspect", "-f", "{{.Mountpoint}}", v.name], `finding ${v.name}`)).out.trim());
       return { warehouse: wh, paperclip: await du(join(data, "paperclip", "instances")), data: await du(data), logs: await du(await runnerLogs()), volumes };
+    },
+    async warehouseVolumes() {
+      const r = await ok(["docker", "volume", "ls", "-q", "--filter", "label=com.docker.compose.project=app-warehouse"], "listing the warehouse's volumes");
+      const named = (await run(["docker", "volume", "inspect", "-f", "{{.Name}}", WAREHOUSE_DATA])).code === 0 ? [WAREHOUSE_DATA] : [];
+      return [...new Set([...r.out.split("\n").map((l) => l.trim()).filter(Boolean), ...named])].sort();
     },
     async mounts() {
       const st = statSync(root);
@@ -458,9 +475,13 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
         throw e;
       }
     },
-    async warehouseAccess() {
+    async warehouseAccess(rec) {
       const w = (await containers()).find(isWarehouse);
-      if (!w) throw new Error("legacy has no warehouse Postgres container");
+      if (!hasWarehouse(rec)) {
+        if (w) throw new Error("a legacy warehouse Postgres container appeared after checked found none: run the cutover again to copy it");
+        return null;
+      }
+      if (!w) throw new Error("legacy's warehouse Postgres container, found at checked, is gone");
       const r = await ok(["docker", "inspect", "--format", "{{json .Config.Env}}\t{{json .NetworkSettings.Networks}}", w.id], "reading the warehouse's access");
       const [envText = "[]", netText = "{}"] = r.out.trim().split("\t");
       const env = new Map(z.array(z.string()).parse(JSON.parse(envText)).map((e) => [e.slice(0, e.indexOf("=")), e.slice(e.indexOf("=") + 1)] as const));
@@ -478,6 +499,11 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
       return { network, url: `postgres://${e(user)}:${e(password)}@${w.name}:5432/${e(db)}` };
     },
     async dumpAppSchemas(rec, dir) {
+      if (!hasWarehouse(rec)) {
+        rmSync(dir, { recursive: true, force: true });
+        mkdirSync(dir, { recursive: true, mode: 0o700 });
+        return;
+      }
       const listed = await inWarehouse(rec, "select nspname from pg_namespace where nspname ~ '^app_[a-z0-9_]+$' order by 1", "listing the warehouse's app schemas");
       rmSync(dir, { recursive: true, force: true });
       mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -490,6 +516,7 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
       }
     },
     async archiveWarehouse(rec, dir) {
+      if (!hasWarehouse(rec)) return [];
       // Quoted as pg_dump's patterns take them: an identifier quoted is matched exactly, wildcards and case included.
       const schemas = await inWarehouse(rec, "select quote_ident(n.nspname) from pg_namespace n where n.nspname !~ '^(src|app)_[a-z0-9_]+$' and n.nspname !~ '^pg_' and n.nspname <> 'information_schema' and (n.nspname <> 'public' or exists (select 1 from pg_class c where c.relnamespace = n.oid)) order by 1", "listing the warehouse's other schemas");
       const keyless = await inWarehouse(
@@ -625,6 +652,7 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
       return all.map((j) => j.id);
     },
     async quiesceWarehouse(rec) {
+      if (!hasWarehouse(rec)) return;
       await warehouseUp(rec);
       await inWarehouse(rec, QUIESCE_SQL, "making the warehouse read-only", WRITABLE_SESSION);
       for (let i = 0; ; i++) {
@@ -634,8 +662,12 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
         await sleep(2_000);
       }
     },
-    async resetWarehouse(rec) {
-      if (!rec.containers.some(isWarehouse)) return;
+    async resetWarehouse(recorded) {
+      if (!hasWarehouse(recorded)) return;
+      // The recorded warehouse while it is there; else the one recreated from its kept volume since `checked` (another id), which rollback must still reach.
+      const live = (await containers()).filter(isWarehouse);
+      const now = live.find((c) => recorded.containers.some((r) => r.id === c.id)) ?? live[0];
+      const rec = now ? { ...recorded, containers: [now] } : recorded;
       await warehouseUp(rec);
       await inWarehouse(rec, RESET_SQL, "resetting the warehouse's read-only default", WRITABLE_SESSION);
     },
