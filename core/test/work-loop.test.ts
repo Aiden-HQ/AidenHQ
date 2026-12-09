@@ -42,9 +42,8 @@ test("holdAll holds every loop and one release lets them all run again", async (
   a.kick();
   b.kick();
   expect(ran).toEqual([]);
-  release();
-  await a.run();
-  await b.run();
+  release(); // the kicks made during the hold run on the release itself
+  while (!ran.includes("a") || !ran.includes("b")) await Bun.sleep(1);
   expect([...new Set(ran)].sort()).toEqual(["a", "b"]);
   await a.close();
   await b.close();
