@@ -17,8 +17,9 @@ export type HostApi = {
   stream: { open(req: HttpRequest & { kind: "sse" | "websocket"; name?: string }, onFrame: (frame: unknown) => void): Promise<void>; send(frame: unknown, name?: string): Promise<void>; close(name?: string): Promise<void> };
   secret: { header(name: string): Promise<{ handle: string }>; sign(name: string, alg: "hs256" | "es256", payload: string): Promise<string> };
   // Tells the owner. `key` names this notice on its task, so a retry tells them once; `alert` is for something that needs
-  // them now (default `info`).
-  notify(text: string, o: { key: string; kind?: "alert" | "info" }): Promise<void>;
+  // them now (default `info`). The notice service drops the same words on the same task within ten minutes unless
+  // `dedupe_key` names the notice (then the same key is the duplicate).
+  notify(text: string, o: { key: string; kind?: "alert" | "info"; dedupe_key?: string }): Promise<void>;
   tools: { call(connection: string, tool: string, args: unknown): Promise<unknown> };
   // One of the module's own declared services (its `services:`), by name; only its own module reaches it.
   services: { call(service: string, req: ServiceRequest): Promise<HttpResponse> };

@@ -7,9 +7,9 @@ import { AgentId, TaskId, UserId, WriteId, type Actor, type Authority, type Work
 import type { Tx } from "../store/index.ts";
 import { createTask, enqueue, remind, wake, type W, type WorkDeps } from "../work/index.ts";
 import type { ImportedWrite, PreparedWrite } from "../writes/index.ts";
-import { approvalCarries, decidedByOwner, decodeRecord, isKernelRecord, mappedKind, spendCutoff } from "./decide.ts";
+import { approvalCarries, decidedByOwner, decodeRecord, historyState, isKernelRecord, mappedKind, spendCutoff, toolArgs } from "./decide.ts";
 import { KIND, listed, mapped } from "./idmap.ts";
-import { TOOL_RENAMES } from "./map.ts";
+import { WRITE_MAPS } from "./map.ts";
 import { legacyTime, openSqlite, type Sqlite } from "./legacy.ts";
 import type { Counts, StepCtx } from "./step.ts";
 
@@ -87,8 +87,7 @@ const taskOf = async (tx: Tx, ws: WorkspaceId, ref: string | null | undefined) =
 const authorityOf = (decidedBy: string | null): Authority => (decidedByOwner(decidedBy) ? "owner" : "external");
 
 /** The request of a terminal record, as history: no ports, no signing, nothing to send. */
-const historyRequest = (connection: string, tool: string, r: LegacyRecord): PreparedWrite => {
-  const args: unknown = r.args;
+const historyRequest = (connection: string, tool: string, args: unknown, r: LegacyRecord): PreparedWrite => {
   const account = accountOf(r);
   return { kind: "request", call: { connection, tool, args }, account, args, rendered: undefined, digest: writeDigest({ connection, tool, account, args }), signed: null };
 };
@@ -97,7 +96,7 @@ const LAST_TERMINAL = new Set(["done", "failed", "rejected", "stale", "cancelled
 
 const WRITE_TITLES = { decision: "Decide on", resume: "Resume", review: "Review" } as const;
 // A record that may have reached its vendor, listed in the one owner item (`fileUncertain`) rather than confirmed one by one.
-type Uncertain = { key: string; legacy: string; kind: string; connection: string; tool: string; task: TaskId; state: string; args: unknown };
+type Uncertain = { key: string; legacy: string; kind: string; connection: string; tool: string; task: TaskId; state: string; write: WriteId };
 const UNCERTAIN_TITLE = "Move to the new core: writes with an unknown outcome";
 
 /**
@@ -125,13 +124,16 @@ async function importRecord(ctx: StepCtx, r: LegacyRecord, counts: Counts, uncer
   });
   const { agent, task } = refs;
   if (!agent || !task) return void (await store.tx((tx) => drop(tx, "its task or agent was not carried")()));
-  const mappedTo = mappedKind(r.kind, TOOL_RENAMES);
+  const mappedTo = mappedKind(r.kind, r.args, WRITE_MAPS);
   const lost = (why: string) => `A write you had asked about before the cutover (${r.kind}) could not be carried over: ${why}. Nothing was sent.`;
   // A write that may have been sent is reconciled whatever the new core can do with its tool now, so it needs no sendable request.
-  const delivery = r.state === "claimed" || r.state === "unknown";
-  const history = LAST_TERMINAL.has(r.state);
+  const delivery = r.state === "claimed" || r.state === "unknown" || (r.state === "failed" && historyState(r.state, r.outcome?.text) === "unknown");
+  const history = LAST_TERMINAL.has(r.state) && !delivery;
   if ("kind" in mappedTo && !delivery && !history) return void (await store.tx((tx) => drop(tx, mappedTo.why, lost(mappedTo.why))()));
-  const call = "kind" in mappedTo ? { connection: "legacy", tool: r.kind } : mappedTo;
+  if (!("kind" in mappedTo) && mappedTo.pending && !delivery && !history) return void (await store.tx((tx) => drop(tx, mappedTo.pending!, lost(mappedTo.pending!))()));
+  const call = "kind" in mappedTo ? { connection: "legacy", tool: r.kind } : { connection: mappedTo.connection, tool: mappedTo.tool };
+  // Only a request that may still run is shaped for its tool; a finished or uncertain one keeps the arguments the owner would read.
+  const args = "kind" in mappedTo ? r.args : toolArgs(r.args, mappedTo.omit);
   // The deadline is the legacy store's: a week from the last decision, else from filing.
   const expires = new Date((r.decided_at ?? r.created_at).getTime() + TTL_MS);
   const now = ctx.now();
@@ -141,8 +143,8 @@ async function importRecord(ctx: StepCtx, r: LegacyRecord, counts: Counts, uncer
   if (history) {
     if (r.updated_at.toISOString().slice(0, 10) < spendCutoff(now)) return void (counts.dropped["history older than the ledger window"] = (counts.dropped["history older than the ledger window"] ?? 0) + 1);
     await store.tx(async (tx) => {
-      const state = r.state === "done" ? "delivered" : r.state === "failed" ? "failed" : "cancelled";
-      await writes.importWrite(tx, ws, { id: WriteId.parse(randomUUID()), legacy: r.id, agent, task, request: historyRequest(call.connection, call.tool, r), effectKey: key, authority: authorityOf(r.decided_by), state, outcome: r.outcome?.text ?? null, legacyRequest: { kind: r.kind, state: r.state }, at: r.updated_at });
+      const state = historyState(r.state, r.outcome?.text);
+      await writes.importWrite(tx, ws, { id: WriteId.parse(randomUUID()), legacy: r.id, agent, task, request: historyRequest(call.connection, call.tool, r.args, r), effectKey: key, authority: authorityOf(r.decided_by), state, outcome: r.outcome?.text ?? null, legacyRequest: { kind: r.kind, state: r.state }, at: r.updated_at });
       await obligation(tx, ws, { key, store: KERNEL, state: `records.${r.state}`, disposition: "history", task });
     });
     return void counts.imported++;
@@ -151,13 +153,15 @@ async function importRecord(ctx: StepCtx, r: LegacyRecord, counts: Counts, uncer
   // and one owner item lists every such record (fileUncertain). Nothing here sends it again.
   if (delivery) {
     const id = WriteId.parse(randomUUID());
+    // A retry after the write committed but before the owner item was filed gets the same row back; its link must name it.
+    let written = id;
     await store.tx(async (tx) => {
-      await writes.importWrite(tx, ws, {
+      written = await writes.importWrite(tx, ws, {
         id,
         legacy: r.id,
         agent,
         task,
-        request: historyRequest(call.connection, call.tool, r),
+        request: historyRequest(call.connection, call.tool, r.args, r),
         effectKey: key,
         authority: authorityOf(r.decided_by),
         state: "unknown",
@@ -165,16 +169,16 @@ async function importRecord(ctx: StepCtx, r: LegacyRecord, counts: Counts, uncer
         at: r.created_at,
       });
       await listed(tx, ws, "tail", { kind: "write", ref: r.id, why: `${r.kind}: reconcile: its outcome is unknown, so it was not sent again` });
-      await obligation(tx, ws, { key, store: KERNEL, state: `records.${r.state}`, disposition: "imported", payload: { kind: "write", plan: "delivery", write: id } });
+      await obligation(tx, ws, { key, store: KERNEL, state: `records.${r.state}`, disposition: "imported", payload: { kind: "write", plan: "delivery", write: written } });
     });
-    uncertain.push({ key, legacy: r.id, kind: r.kind, connection: call.connection, tool: call.tool, task, state: r.state, args: r.args });
+    uncertain.push({ key, legacy: r.id, kind: r.kind, connection: call.connection, tool: call.tool, task, state: r.state, write: written });
     counts.imported++;
     return;
   }
   // The request exactly as the new core would send it, built outside any transaction (the ports may call the module host).
-  const prep = await writes.prepareImported(ws, { ...call, args: r.args, agentName: refs.name });
+  const prep = await writes.prepareImported(ws, { ...call, args, agentName: refs.name });
   if (prep.kind === "refused") return void (await store.tx((tx) => drop(tx, prep.why, lost(prep.why))()));
-  const proved = r.state === "approved" ? approvalCarries({ tool: r.kind, args: r.args, targets: r.targets, account: accountOf(r), expiresAt: expires }, { tool: `${call.connection}.${call.tool}`, args: prep.args, account: prep.account }, now, TOOL_RENAMES) : undefined;
+  const proved = r.state === "approved" ? approvalCarries({ tool: r.kind, args: r.args, targets: r.targets, account: accountOf(r), expiresAt: expires }, { tool: `${call.connection}.${call.tool}`, args: prep.args, account: prep.account }, now, WRITE_MAPS) : undefined;
   // A request the new core renders (an endpoint, a body) differs from anything legacy approved: only the arguments were bound.
   const carries = proved === true && prep.rendered !== undefined ? { why: "unprovable" as const } : proved;
   // `claimed` and `unknown` may have reached the vendor: never sent again. Everything the owner was asked about stays asked; an approval carries only when it provably covers this request.
@@ -237,16 +241,14 @@ async function kernelRecord(ctx: StepCtx, r: LegacyRecord): Promise<void> {
       // may or may not have been applied, so it is the owner's to check, as an unknown one is.
       await listed(tx, ws, "tail", { kind: "kernel-write", ref: r.id, why: `${r.kind}: reconcile: its outcome is unknown` });
       await recordNotice(tx, ws, { source: "import", key: `kernel:${r.id}`, actor: SYSTEM, notice: { kind: "alert", text: `A change the system made before the cutover (${r.kind}) may or may not have been applied. Please check its outcome once.` } });
-      await obligation(tx, ws, { key, store: KERNEL, state: "records.unknown", disposition: "reconcile" });
+      // The census still counts a claimed row under `records.claimed`: verification compares the obligation by its legacy state.
+      await obligation(tx, ws, { key, store: KERNEL, state: `records.${r.state}`, disposition: "reconcile" });
     }
   });
 }
 
-/**
- * The one owner item for every imported record whose outcome is unknown: a single list with one disposition (leave each
- * write as it is, never re-sent; say on this task which did not arrive) in place of a `Confirm whether` card per record.
- * Filed once per cutover by its effect key; the self-task is not used, so nothing waits or runs per record.
- */
+/** One owner item listing every imported record whose outcome is unknown; each links its write's card, where the exact
+ * request (owner-only) is read and the outcome recorded. Nothing is re-sent, and no per-record self-task is filed. */
 async function fileUncertain(ctx: StepCtx, rows: Uncertain[]): Promise<void> {
   if (!rows.length) return;
   const { store, ws } = ctx;
@@ -260,19 +262,15 @@ async function fileUncertain(ctx: StepCtx, rows: Uncertain[]): Promise<void> {
     const where = new Map<string, number>();
     const named = await tx.query("select id, number from core.tasks where workspace_id = $1 and id = any($2::uuid[])", [ws, [...new Set(rows.map((r) => r.task))]]);
     for (const t of named.rows.map((x) => z.object({ id: z.string(), number: z.coerce.number() }).parse(x))) where.set(t.id, t.number);
-    // Each line carries the request itself: Decisions lists only the newest 200 writes, so an older imported one may not be reachable there.
-    const brief = (args: unknown) => {
-      const flat = (JSON.stringify(args ?? {}) ?? "{}").replace(/\s+/g, " ").replaceAll("`", "'").trim();
-      return flat.length > 220 ? `${flat.slice(0, 220)}…` : flat;
-    };
+    // Each line links its write's card, which reads the exact request from the owner-only record (Decisions shows only the newest 200).
     const lines = rows.map((r) => {
       const n = where.get(r.task);
-      return `- \`${r.connection}.${r.tool}\` (${r.kind}, legacy record ${r.legacy})${n === undefined ? "" : ` on T-${n}`}: its outcome is unknown; request \`${brief(r.args)}\``;
+      return `- \`${r.connection}.${r.tool}\` (${r.kind}, legacy record ${r.legacy})${n === undefined ? "" : ` on T-${n}`}: its outcome is unknown — [open the exact request and record whether it arrived](#/approvals/${r.write})`;
     });
     const body = [
       `${rows.length} write${rows.length === 1 ? "" : "s"} made before the move to the new core may or may not have reached ${rows.length === 1 ? "its vendor" : "their vendors"}. None of them was sent again, and none will be.`,
       "",
-      "They are recorded as unknown in Agents › Decisions (the Failed tab, each row \"Unknown result\"). Look where each would show up. Nothing here is re-sent automatically: if one did not arrive, ask for it again on its task. Close this task once you have checked.",
+      "Each is recorded as unknown. Open its card to see the exact stored request (whatever its place in Agents › Decisions) and record whether it arrived. Nothing is re-sent automatically: if one did not arrive, ask for it again on its task. Close this task once every write has been checked.",
       "",
       ...lines,
     ].join("\n");

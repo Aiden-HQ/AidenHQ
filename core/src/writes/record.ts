@@ -993,7 +993,7 @@ export function createWrites(d: WriteDeps) {
     if (of.rows[0]?.task_id) await lockTask(tx, ws, TaskId.parse(of.rows[0].task_id));
     if (of.rows[0]?.wait_task) await lockTask(tx, ws, TaskId.parse(of.rows[0].wait_task));
     const { rows } = await tx.query(
-      `select w.task_id, w.wait_task, i.origin_key from core.writes w
+      `select w.task_id, w.wait_task, i.origin_key, w.origin, w.connection, w.tool from core.writes w
        left join core.attempts a on a.workspace_id = w.workspace_id and a.id = w.attempt_id
        left join core.work_items i on i.workspace_id = a.workspace_id and i.id = a.work_item
        where w.workspace_id = $1 and w.id = $2 and w.state = 'unknown' for update of w`,
@@ -1003,6 +1003,8 @@ export function createWrites(d: WriteDeps) {
     const task = TaskId.nullable().parse(rows[0].task_id);
     const waitTask = TaskId.nullable().parse(rows[0].wait_task);
     const origKey = z.string().nullable().parse(rows[0].origin_key);
+    const origin = z.object({ kind: z.string() }).safeParse(rows[0].origin);
+    const named = `${z.string().parse(rows[0].connection)}.${z.string().parse(rows[0].tool)} (write ${id.slice(0, 8)})`;
     const actor: Actor = { kind: "user", user };
     // The owner's word replaces the lost send's reason, so the run never reads that reason as the vendor's result.
     await move(tx, ws, { id, state: "unknown", task_id: task }, { kind: "resolved", outcome }, actor, outcome === "delivered" ? { resolvedBy: "owner" } : "the owner says it was not delivered");
@@ -1013,6 +1015,14 @@ export function createWrites(d: WriteDeps) {
       await d.taskWaits.resumed(tx, ws, task, waitName(origKey, "delivery", id), { outcome });
       await d.engine.signal(tx, waitName(origKey, "delivery", id), { outcome });
       await d.engine.signal(tx, waitName(origKey, "delivery", `${id}:escalated`), { outcome });
+    }
+    // An imported write has no run to resume: report the owner's outcome on its original task, as its retired self-task did.
+    else if (task && origin.success && origin.data.kind === "import") {
+      await d.taskWaits.report(tx, ws, task, {
+        body: outcome === "delivered" ? `A write from before the cutover has finished: ${named}. It was sent.` : `A write from before the cutover has finished: ${named}. It was not sent: the owner confirmed it did not arrive.`,
+        by: actor,
+        key: `delivery:${id}:report`,
+      });
     }
     await event(tx, ws, "delivery.resolved", id, actor, task, { outcome });
     return { id };

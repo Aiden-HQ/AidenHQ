@@ -953,6 +953,9 @@ export function taskWaits(deps: WorkDeps): TaskWaits {
       const { rows } = await tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [ws, id]);
       return { task: id, number: z.coerce.number().parse(rows[0]?.number) };
     },
+    async report(tx, ws, task, o) {
+      await notice(at(tx, ws), task, { body: o.body, by: o.by, effectKey: o.key, item: o.key });
+    },
   };
 }
 const Ended = z.object({ outcome: z.enum(["delivered", "failed"]).optional(), decision: z.enum(["approve", "reject", "expired"]).optional() });

@@ -34,6 +34,9 @@ async function setup(o: { ports?: ToolPorts; review?: ReviewHook } = {}): Promis
   const ada = await w.agent("ada");
   await w.q("insert into core.tools (workspace_id, connection, tool, access, signs) values ($1, 'chat', 'send', 'write', 'text')", [w.ws]);
   await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'chat', 'send')", [w.ws, ada]);
+  // The core's own bot post: the tool a legacy `slack.post` record stands for.
+  await w.q("insert into core.tools (workspace_id, connection, tool, access, signs) values ($1, 'slack_bot', 'slack_post', 'write', 'text')", [w.ws]);
+  await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'slack_bot', 'slack_post')", [w.ws, ada]);
   const task = await w.task(ada, { title: "legacy task" });
   await w.q("insert into cutover.idmap (workspace_id, kind, legacy_id, new_id) values ($1, 'task', 'pc-task', $2), ($1, 'agent', 'pc-ada', $3)", [w.ws, task, ada]);
   const mini = buildLegacyMini({ stores: [KERNEL, BOARD, LANE, NOTIFY] });
@@ -59,11 +62,11 @@ async function setup(o: { ports?: ToolPorts; review?: ReviewHook } = {}): Promis
 }
 
 const ago = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
-type Rec = { id: string; state: string; kind?: string; args?: unknown; account?: string; requester?: object; decided_by?: string; created?: string; task?: string };
+type Rec = { id: string; state: string; kind?: string; args?: unknown; account?: string; requester?: object; decided_by?: string; created?: string; task?: string; outcome?: string };
 const rec = (s: Setup, r: Rec) =>
   s.mini.insert(KERNEL, "records", {
     id: r.id, kind: r.kind ?? "chat.send", module: "chat", args: JSON.stringify(r.args ?? { text: SIGNED }), targets: JSON.stringify(r.account ? { account: r.account } : {}), executor: "{}", policy: "p", digest: "d", tier: 1, panel: 0, card: "{}",
-    requester: JSON.stringify(r.requester ?? { kind: "run", agent: "pc-ada", key: "ada" }), task: r.task ?? "pc-task", state: r.state, decided_by: r.decided_by ?? null, via: r.state === "approved" ? "board" : null,
+    requester: JSON.stringify(r.requester ?? { kind: "run", agent: "pc-ada", key: "ada" }), task: r.task ?? "pc-task", state: r.state, outcome: r.outcome === undefined ? null : JSON.stringify({ ok: false, text: r.outcome }), decided_by: r.decided_by ?? null, via: r.state === "approved" ? "board" : null,
     created_at: r.created ?? ago(1), updated_at: r.created ?? ago(1),
   });
 const writeOf = async (s: Setup, id: string) => (await s.w.q("select * from core.writes where origin->>'legacy' = $1", [id]))[0];
@@ -85,12 +88,23 @@ describe("cutover effects", () => {
     expect(owner).toHaveLength(1);
     expect(owner[0]).toMatchObject({ status: "open", assignee_user_id: s.w.ownerId, labels: ["needs-response"] });
     const [item] = await s.w.q("select body from core.tasks where id = $1", [owner[0].id]);
-    for (const id of ["r1", "r2", "r3", "r4"]) expect(item.body).toContain(`legacy record ${id}`);
-    expect(item.body).toContain("acme/app");
+    for (const id of ["r1", "r2", "r3", "r4"]) {
+      expect(item.body).toContain(`legacy record ${id}`);
+      // Each entry opens its exact stored request (and its owner-only resolve) whatever its place in Decisions.
+      expect(item.body).toContain(`#/approvals/${(await writeOf(s, id)).id}`);
+    }
+    // The request itself stays on the owner-only card: it is never copied into a task any agent can read.
+    expect(item.body).not.toContain("acme/app");
     // A second run files nothing new and lists each record once.
     await importObligations(s.ctx);
     expect((await s.w.q("select 1 from core.tasks where id = $1", [owner[0].id])).length).toBe(1);
     expect(await s.w.q("select 1 from core.tasks where title like 'Confirm whether%'")).toEqual([]);
+    // A retry that committed the write but never filed the owner item (its filing effect is gone) links the row that already
+    // exists, not a fresh id.
+    await s.w.q("delete from core.effects where effect_key = 'import:uncertain'");
+    await importObligations(s.ctx);
+    const [retry] = await s.w.q("select t.body from core.tasks t join core.task_markers m on m.task_id = t.id where m.marker = 'import:uncertain' order by t.number desc limit 1");
+    for (const id of ["r1", "r2", "r3", "r4"]) expect(retry.body).toContain(`#/approvals/${(await writeOf(s, id)).id}`);
     await s.reopen();
     await s.w.core.pass();
     expect(s.calls).toEqual([]);
@@ -98,6 +112,9 @@ describe("cutover effects", () => {
     const w = await writeOf(s, "r1");
     await s.w.tx((x) => s.w.core.writes.resolveUnknown(x.tx, x.ws, w.id, "failed", { user: s.w.ownerId }));
     expect((await writeOf(s, "r1")).state).toBe("failed");
+    const [report] = await s.w.q("select body from core.comments where task_id = $1 and kind = 'notice' order by at desc limit 1", [s.task]);
+    expect(report.body).toContain("It was not sent");
+    expect(report.body).toContain(`${w.connection}.${w.tool}`);
     expect(s.calls).toEqual([]);
   });
 
@@ -199,6 +216,72 @@ describe("cutover effects", () => {
     expect((await writeOf(s, "c2")).state).toBe("awaiting_decision");
   });
 
+  test("a legacy write kind lands on the core tool it stands for, and an owner card stays asked", async () => {
+    const s = await setup();
+    rec(s, { id: "k1", kind: "slack.post", state: "owner", args: { channel: "C0123456", text: SIGNED, agent: "ada" } });
+    // The same call filed as an ordinary connection write names the legacy connection the core moved.
+    rec(s, { id: "k2", kind: "conn.tool", state: "approved", decided_by: "account:owner", args: { connection: "slack_live", tool: "slack_post", arguments: { text: SIGNED } } });
+    await importObligations(s.ctx);
+    expect([(await writeOf(s, "k1")).connection, (await writeOf(s, "k1")).tool, (await writeOf(s, "k1")).state]).toEqual(["slack_bot", "slack_post", "awaiting_decision"]);
+    expect([(await writeOf(s, "k2")).connection, (await writeOf(s, "k2")).tool, (await writeOf(s, "k2")).state]).toEqual(["slack_bot", "slack_post", "intent"]);
+    expect((await writeOf(s, "k2")).origin.request.carried).toBe(true);
+    // The planner's own `agent` field is not the tool's argument.
+    expect((await writeOf(s, "k1")).args).toEqual({ channel: "C0123456", text: SIGNED });
+  });
+
+  test("a fleet operation or Slack note still waiting is asked for again, not resumed", async () => {
+    const s = await setup();
+    rec(s, { id: "f1", kind: "kernel.fleet_op", state: "owner", args: { op: "restart_service", target: "x", reason: "r" } });
+    rec(s, { id: "f2", kind: "slack.memory", state: "review", args: { channel: "C0123456", note: "n", agent: "ada" } });
+    await importObligations(s.ctx);
+    expect(await writeOf(s, "f1")).toBeUndefined();
+    expect(await writeOf(s, "f2")).toBeUndefined();
+    const notices = await s.w.q("select body from events.log where source = 'import' and source_id in ('write:f1', 'write:f2')");
+    expect(JSON.stringify(notices)).toContain("again");
+  });
+
+  test("a send that may have gone out keeps its legacy arguments for the owner to read", async () => {
+    const s = await setup();
+    const args = { action: "send", chat_id: "-100123", text: SIGNED, agent: "ada", chat_title: "Ops" };
+    rec(s, { id: "d1", kind: "telegram.send", state: "claimed", args });
+    await importObligations(s.ctx);
+    const w = await writeOf(s, "d1");
+    expect([w.connection, w.tool, w.state, w.args]).toEqual(["telegram_account", "telegram_send", "unknown", args]);
+  });
+
+  test("a kind left behind is dropped with its reason told to the owner, and a finished one is still history", async () => {
+    const s = await setup();
+    rec(s, { id: "g1", kind: "github.push", state: "owner" });
+    rec(s, { id: "g2", kind: "github.push", state: "done" });
+    await importObligations(s.ctx);
+    expect(await writeOf(s, "g1")).toBeUndefined();
+    const notices = await s.w.q("select body from events.log where source = 'import' and source_id = 'write:g1'");
+    expect(JSON.stringify(notices)).toContain("bound to a legacy workspace");
+    expect((await writeOf(s, "g2")).state).toBe("delivered");
+  });
+
+  test("a send legacy settled as failed with an unknown outcome imports unknown, never failed or resent", async () => {
+    const s = await setup();
+    rec(s, { id: "u1", state: "failed", outcome: "outcome unknown: chat didn't answer in time (it may have run; it is not sent again)" });
+    rec(s, { id: "u2", state: "failed", outcome: "chat refused the message" });
+    await importObligations(s.ctx);
+    expect((await writeOf(s, "u1")).state).toBe("unknown");
+    expect((await writeOf(s, "u2")).state).toBe("failed");
+    // The uncertain one is listed on the one owner item, linked to a card that offers the owner-only resolution; no self-task waits.
+    const w1 = await writeOf(s, "u1");
+    expect(w1.wait_task).toBeNull();
+    const [item] = await s.w.q("select t.body from core.tasks t join core.task_markers m on m.task_id = t.id where m.marker = 'import:uncertain'");
+    expect(item.body).toContain(`#/approvals/${w1.id}`);
+    await s.reopen();
+    await s.w.core.pass();
+    expect(s.calls).toEqual([]);
+    expect((await writeOf(s, "u1")).state).toBe("unknown");
+    await s.w.tx((x) => s.w.core.writes.resolveUnknown(x.tx, x.ws, w1.id, "delivered", { user: s.w.ownerId }));
+    expect((await writeOf(s, "u1")).state).toBe("delivered");
+    const [report] = await s.w.q("select body from core.comments where task_id = $1 and kind = 'notice' order by at desc limit 1", [s.task]);
+    expect(report.body).toContain("It was sent.");
+  });
+
   test("an approval by the reviewer is reviewed again, and an uncertain delivery survives a vanished tool", async () => {
     const s = await setup();
     rec(s, { id: "rv2", state: "approved", decided_by: "reviewer:ai" });
@@ -221,12 +304,16 @@ describe("cutover effects", () => {
     rec(s, { id: "k2", state: "unknown", requester: kernel });
     await importObligations(s.ctx);
     expect(await s.w.q("select 1 from core.writes where origin->>'legacy' in ('k1', 'k2')")).toEqual([]);
-    expect((await s.w.q("select disposition from cutover.obligations where key like 'import:kernel:%' order by key")).map((r) => r.disposition)).toEqual(["history", "reconcile"]);
+    expect(await s.w.q("select legacy_state, disposition from cutover.obligations where key like 'import:kernel:%' order by key")).toEqual([
+      { legacy_state: "records.owner", disposition: "history" },
+      { legacy_state: "records.unknown", disposition: "reconcile" },
+    ]);
     expect((await s.w.q("select 1 from events.log where kind = 'notice.owner'")).length).toBe(1);
-    // Claimed at the drain's end (an executor that died with the kernel, a fleet op queued behind the apply lock): reconciled as unknown.
+    // Claimed at the drain's end (an executor that died with the kernel, a fleet op queued behind the apply lock): reconciled as
+    // unknown, but kept under its legacy state so the census and verification still agree.
     rec(s, { id: "k3", state: "claimed", requester: kernel });
     await importObligations(s.ctx);
-    expect((await s.w.q("select disposition from cutover.obligations where key = 'import:kernel:k3'")).map((r) => r.disposition)).toEqual(["reconcile"]);
+    expect(await s.w.q("select legacy_state, disposition from cutover.obligations where key = 'import:kernel:k3'")).toEqual([{ legacy_state: "records.claimed", disposition: "reconcile" }]);
   });
 
   test("stale authority still refused", async () => {
