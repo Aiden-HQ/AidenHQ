@@ -231,6 +231,12 @@ test("each ported tool matches its route", async () => {
   expect(asked).toMatchObject({ replied: true, reply: "On it." });
   expect(await x.direct("GET", "/api/tasks/:id", { params: { id: (await x.w.q("select chat_task from core.agents where id = $1", [lead]))[0].chat_task } })).toMatchObject({ identifier: asked.chat, comments: expect.arrayContaining([expect.objectContaining({ body: "Status of the offsite?", author: { kind: "me", name: expect.any(String) } })]) });
 
+  // An argument a tool doesn't take is refused, never dropped (`instructions` once started an empty task).
+  const typo = await x.tool("create_task", { title: "Call the florist", instructions: "Ask for a quote" });
+  expect(typo.isError).toBe(true);
+  expect(JSON.stringify(typo.content)).toContain("instructions");
+  expect(await x.w.q("select 1 from core.tasks where title = 'Call the florist'")).toEqual([]);
+
   // update: the updater is phase 7's.
   expect((await x.tool("update", { to: "main" })).structuredContent).toMatchObject({ code: "not_installed", why: expect.stringContaining("the updater is not installed") });
 
