@@ -119,6 +119,10 @@ export async function postReport(store: Store, deps?: WorkDeps): Promise<string>
   };
   let posted = "";
   await store.tx(async (tx) => {
+    // The move is done: whatever waits on the gate resumes. The gate is locked before this transaction appends any event, the order a
+    // `task_block` on it takes (the task, then the event head), so the two never deadlock.
+    const gate = (await tx.query("select o.task_id from cutover.obligations o join core.tasks t on t.workspace_id = o.workspace_id and t.id = o.task_id where o.workspace_id = $1 and o.key = $2 and t.status not in ('done', 'cancelled')", [ws, GATE_MARKER])).rows[0];
+    if (gate) await close({ ...work, tx, ws }, TaskId.parse(gate.task_id), "done", { kind: "system" }, { key: `${GATE_MARKER}:done`, item: `${GATE_MARKER}:done` });
     // The owner's own copy of the list. It is filed here, before the notice, so a retried `finish` reuses the same task and
     // the notice's text names it; the effect key makes the second run return the recorded task instead of filing another.
     // The owner's copy is the only place past the cap: name its page, else say it is on the Board; with no owner at all the
@@ -139,9 +143,6 @@ export async function postReport(store: Store, deps?: WorkDeps): Promise<string>
     }
     posted = text(where);
     await recordNotice(tx, ws, { source: "import", key: "report", actor: { kind: "system" }, notice: { kind: "report", text: posted } });
-    // The move is done: whatever waits on the gate resumes.
-    const gate = (await tx.query("select t.id from core.tasks t join core.task_markers m on m.workspace_id = t.workspace_id and m.task_id = t.id where t.workspace_id = $1 and m.marker = $2 and t.status not in ('done', 'cancelled')", [ws, GATE_MARKER])).rows[0];
-    if (gate) await close({ ...work, tx, ws }, TaskId.parse(gate.id), "done", { kind: "system" }, { key: `${GATE_MARKER}:done`, item: `${GATE_MARKER}:done` });
   });
   return posted;
 }

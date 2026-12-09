@@ -15,7 +15,7 @@ export { hostImports, importModuleStores, legacyImportOp, registerLegacyImport }
 export { AppsRequest, askKernel, controlSocket, credentialsCheck, heldAppsPlan, ImportRequest, kernelRunDir, runStage, serveCutover, signinCheck, type ControlDeps } from "./control.ts";
 export { EDITED_NOTES, stageCopy } from "./copy.ts";
 export { accountsLive, openGate, postReport } from "./finish.ts";
-export { githubDoubtFacts, settleDoubts, type DoubtFacts, type PullState } from "./doubts.ts";
+export { githubDoubtFacts, settleDoubts, type DoubtFacts, type PullFact, type PullState } from "./doubts.ts";
 export type { CredentialsPort, ModuleImports } from "./step.ts";
 export { importSourceState, type SourceScopeState, type SourceState } from "./cursors.ts";
 export { translateOffset, type SeqMap } from "./decide.ts";

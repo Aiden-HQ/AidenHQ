@@ -1,8 +1,8 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { githubDoubtFacts, importObligations, openGate, pgDumpSchema, postReport, settleDoubts, type DoubtFacts, type PullState, type StepCtx } from "../../src/cutover/index.ts";
+import { githubDoubtFacts, importObligations, openGate, pgDumpSchema, postReport, settleDoubts, type DoubtFacts, type PullFact, type PullState, type StepCtx } from "../../src/cutover/index.ts";
 import type { AgentId, TaskId } from "../../src/kinds/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
-import { block } from "../../src/work/blockers.ts";
+import { block } from "../../src/work/index.ts";
 import type { Executor, ReviewHook, ToolPorts } from "../../src/writes/index.ts";
 import { world, type World } from "../fixture.ts";
 import { buildLegacyMini, type LegacyMini } from "../fixtures/legacy-mini/index.ts";
@@ -305,7 +305,7 @@ describe("cutover effects", () => {
   });
 
   describe("an import's delivery doubts", () => {
-    const facts = (pulls: Record<string, PullState>): DoubtFacts => ({ pull: async (repo, q) => pulls["number" in q ? `${repo}#${q.number}` : `${repo}:${q.branch}`] ?? "none" });
+    const facts = (pulls: Record<string, PullState | PullFact>): DoubtFacts => ({ pull: async (repo, q) => { const f = pulls["number" in q ? `${repo}#${q.number}` : `${repo}:${q.branch}`] ?? "none"; return typeof f === "string" ? { state: f } : f; } });
     const settle = (s: Setup, f: DoubtFacts) => settleDoubts({ store: s.w.core.store, writes: s.w.core.writes, work: s.ctx.work!, facts: f });
     const doubt = (s: Setup, id: string, kind: string, args: unknown) => rec(s, { id, state: "unknown", kind, args });
     const stateOf = async (s: Setup, id: string) => (await writeOf(s, id)).state;
@@ -320,19 +320,21 @@ describe("cutover effects", () => {
       doubt(s, "open-pr", "github.merge", { prs: [{ repo: "o/r", number: 8, head: "b".repeat(40) }] });
       doubt(s, "finished", "paperclip_tasks.task_finish", { comment: "done" });
       doubt(s, "other", "paperclip_tasks.task_comment", { body: "x" });
+      // Merged, but at another head than the one the write was bound to: not this write's effect.
+      doubt(s, "moved", "github.merge", { prs: [{ repo: "o/r", number: 9, head: "b".repeat(40) }] });
       const [{ number }] = await s.w.q("select number from core.tasks where id = $1", [s.task]);
       doubt(s, "closed-other", "paperclip_tasks.task_set_status", { issue: `WOR-${number}`, status: "done" });
       await importObligations(s.ctx);
-      expect(await s.w.q("select 1 from core.tasks where status = 'waiting_owner' and waiting_on->>'kind' = 'delivery'")).toHaveLength(7);
+      expect(await s.w.q("select 1 from core.tasks where status = 'waiting_owner' and waiting_on->>'kind' = 'delivery'")).toHaveLength(8);
       await s.w.q("update core.tasks set status = 'done' where id = $1", [s.task]);
-      expect(await settle(s, facts({ "o/r:made": "merged", "o/r#7": "merged", "o/r#8": "open" }))).toEqual({ settled: 6, kept: 1 });
-      expect(await Promise.all(["opened", "never", "merged", "open-pr", "finished", "other", "closed-other"].map((id) => stateOf(s, id)))).toEqual(["delivered", "failed", "delivered", "failed", "delivered", "unknown", "delivered"]);
+      expect(await settle(s, facts({ "o/r:made": "merged", "o/r#7": "merged", "o/r#8": "open", "o/r#9": { state: "merged", head: "c".repeat(40) } }))).toEqual({ settled: 6, kept: 2 });
+      expect(await Promise.all(["opened", "never", "merged", "open-pr", "finished", "other", "closed-other", "moved"].map((id) => stateOf(s, id)))).toEqual(["delivered", "failed", "delivered", "failed", "delivered", "unknown", "delivered", "unknown"]);
       // The settled doubts' holders are closed, without waking anyone; the unproven one still waits on the owner.
       expect(await Promise.all(["opened", "never", "other"].map((id) => holderOf(s, id)))).toEqual(["done", "done", "waiting_owner"]);
       // The system's proof is the write's outcome, never sent again.
       expect((await writeOf(s, "opened")).outcome).toMatchObject({ resolvedBy: "proof" });
       expect(s.calls).toEqual([]);
-      expect(await settle(s, facts({}))).toEqual({ settled: 0, kept: 1 });
+      expect(await settle(s, facts({}))).toEqual({ settled: 1, kept: 1 });
     });
 
     test("a vendor that cannot be read leaves the doubt for the next pass, and a pass without a code host asks nothing", async () => {
@@ -365,7 +367,7 @@ describe("cutover effects", () => {
   });
   describe("GitHub as the proof", () => {
     const answers = (routes: Record<string, [number, unknown]>) =>
-      githubDoubtFacts({ codeHost: { as: async () => ({ token: "t", as: "app" as const }) }, api: "https://gh.test", fetchImpl: (async (url: string) => {
+      githubDoubtFacts({ credential: async () => "t", api: "https://gh.test", fetchImpl: (async (url: string) => {
         const [status, body] = routes[new URL(url).pathname + new URL(url).search] ?? [500, {}];
         return new Response(JSON.stringify(body), { status });
       }) as unknown as typeof fetch });
@@ -378,7 +380,7 @@ describe("cutover effects", () => {
         "/repos/o/r/pulls?state=all&per_page=5&head=o%3Agone": [200, [{ number: 3, state: "closed", merged_at: "x", head: { ref: "gone" } }]],
         "/repos/o/r/pulls?state=all&per_page=5&head=o%3Anever": [200, []],
       });
-      expect(await Promise.all([f.pull?.("o/r", { number: 7 }), f.pull?.("o/r", { number: 8 }), f.pull?.("o/r", { branch: "gone" }), f.pull?.("o/r", { branch: "never" })])).toEqual(["merged", "none", "merged", "none"]);
+      expect(await Promise.all([f.pull?.("o/r", { number: 7 }), f.pull?.("o/r", { number: 8 }), f.pull?.("o/r", { branch: "gone" }), f.pull?.("o/r", { branch: "never" })])).toEqual([{ state: "merged" }, { state: "none" }, { state: "merged" }, { state: "none" }]);
     });
 
     test("a repository the credential cannot see is an error, never proof that a pull request is missing", async () => {

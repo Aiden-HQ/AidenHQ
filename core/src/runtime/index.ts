@@ -412,6 +412,7 @@ export async function startCore(
   // A cutover's unknown deliveries, settled from the system of record at start and then hourly (a vendor that was down is asked again).
   const DOUBTS_MS = 3_600_000;
   let lastDoubts = 0;
+  let doubting = false;
   const schemaDeps = srcCfg ? { databaseUrl: cfg.databaseUrl, admin: () => openStore(cfg, { role: "owner" }), store, vault: srcCfg.vault } : undefined;
   if (host && deps.apps && deps.modules && schemaDeps) {
     bindAppDataHostFns(host, { ws: host.registry.ws, store, vault: deps.modules.vault, port: deps.apps.port, reader: warehouseReader(schemaDeps), ...(deps.apps.runWaitMs === undefined ? {} : { runWaitMs: deps.apps.runWaitMs }) });
@@ -678,9 +679,13 @@ export async function startCore(
         await reconcileSpend(store, deps.trueUp);
         await modulesLive?.kick();
         await w.reconcileSends();
-        if (Date.now() - lastDoubts >= DOUBTS_MS) {
+        // On its own pass, so a slow vendor holds up nothing below and never overlaps itself.
+        if (!doubting && Date.now() - lastDoubts >= DOUBTS_MS) {
           lastDoubts = Date.now();
-          await settleDoubts({ store, writes: w, work, facts: sb ? githubDoubtFacts({ codeHost: sb.codeHost }) : {} }).catch((err: unknown) => console.error("cutover: settling unknown deliveries failed", err));
+          doubting = true;
+          void settleDoubts({ store, writes: w, work, facts: sb ? githubDoubtFacts({ credential: async (repo) => (await sb.codeHost.as(repo, "pulls")).token }) : {} })
+            .catch((err: unknown) => console.error("cutover: settling unknown deliveries failed", err))
+            .finally(() => void (doubting = false));
         }
         if (declFailed.size && Date.now() - lastDeclRetry >= DECL_RETRY_MS) {
           lastDeclRetry = Date.now();
