@@ -3,7 +3,8 @@ import { z } from "zod";
 import { GENERATION, refusalStatus, refusedInBand, OPENROUTER, OPENROUTER_WEB_SEARCH_TOKENS, OPENROUTER_WEB_SEARCH_USD, servedBy, ZDR_ROUTING, type CatalogModel, type Classified, type Provider } from "../models/index.ts";
 import { chargeChild, releaseChild, settleChild, stampChild, type LimitsOf, type SpendRef, type TrueUp } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
-import { isMap, TOOL_SEARCH_LIMIT } from "../kinds/index.ts";
+import { recordNotice } from "../events/index.ts";
+import { isMap, TOOL_SEARCH_LIMIT, type WorkspaceId } from "../kinds/index.ts";
 
 // A box's harness calls, passed through to the provider the session launched on and billed as children of its spend
 // envelope: OpenRouter with ZDR forced, or the ChatGPT plan's Codex backend (an agent run's Responses calls, as legacy's
@@ -171,6 +172,27 @@ const DEFERRAL_REFUSED = /deferred-tool protocol is unavailable/i;
 // The functions a request offers, a namespace's members counted one by one.
 const functionCount = (tools: unknown): number => (Array.isArray(tools) ? tools.reduce<number>((n, t) => n + (isMap(t) && t["type"] === "namespace" && Array.isArray(t["tools"]) ? t["tools"].length : 1), 0) : 0);
 
+// The agents (this process) already told about a request at the limit: one info notice each, so a run that keeps its tools does not repeat it.
+const toldAtLimit = new Set<string>();
+/**
+ * A request of an agent run at the limit goes up as it came (nothing is dropped from its tools), and the owner is told once which
+ * agent and how many, so its grants can be narrowed. Never fails the call.
+ */
+async function reportAtLimit(store: Store, ws: WorkspaceId, affinity: string | undefined, functions: number): Promise<void> {
+  const agent = affinity?.startsWith("agent:") ? affinity.slice("agent:".length) : undefined;
+  if (!agent || toldAtLimit.has(agent)) return;
+  try {
+    const row = (await store.tx((tx) => tx.query("select name, key from core.agents where workspace_id = $1 and id = $2", [ws, agent]))).rows[0];
+    const who = row ? `${String(row.name).slice(0, 80)} (${String(row.key).slice(0, 80)})` : "An agent";
+    const text = `${who} sent a request of ${functions} tools, at or over the ${TOOL_SEARCH_LIMIT} OpenRouter can carry: it may lose the arguments of its tool calls. Narrow its grants to the tools it uses.`;
+    console.warn(`sandbox gateway: ${text}`);
+    await store.tx((tx) => recordNotice(tx, ws, { source: "tool-limit", key: `agent:${agent}`, actor: { kind: "system" }, notice: { kind: "info", text } }));
+    toldAtLimit.add(agent);
+  } catch (e) {
+    console.error("sandbox gateway: reporting an agent at the tool limit failed", e);
+  }
+}
+
 const positive = (v: unknown) => (typeof v === "number" && Number.isInteger(v) && v > 0 ? v : undefined);
 
 // The request as it goes upstream, and what it may cost: its input at the list price (bytes / 3 as tokens) plus its
@@ -252,6 +274,7 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
   const sse = body["stream"] === true;
   const key = provider === "openrouter" ? d.openrouterKey() : undefined;
   const plan = provider === "chatgpt" ? d.chatgpt : provider === "claude" ? d.claude : undefined;
+  if (route === "responses" && provider === "openrouter" && functionCount(body["tools"]) >= TOOL_SEARCH_LIMIT) await reportAtLimit(d.store, env.ws, call.affinity, functionCount(body["tools"]));
   const avoidKey = `${env.ws}:${env.id}`;
   let first = await attempt(AVOIDED.get(avoidKey) ?? []);
   if (first.res.status === 403 && body["deferred_tools"] !== undefined && DEFERRAL_REFUSED.test(await first.res.clone().text())) {

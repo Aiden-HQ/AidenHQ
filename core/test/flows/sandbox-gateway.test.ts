@@ -1464,6 +1464,10 @@ test("OpenRouter is asked to defer none of a run's tools, unless there are too m
   await (await w.post("/api/v1/responses", { model: MODEL, input: "b", stream: true, tools: [{ type: "function", name: "exec_command" }, ns(99)] })).text();
   await (await w.post("/api/v1/responses", { model: MODEL, input: "c", stream: true })).text();
   expect(w.or.requests.map((r) => r.body["deferred_tools"])).toEqual([ask, undefined, undefined]);
+  // The agent at the limit is told to the owner once, and its request still went up whole.
+  const told = await w.db.owner.tx((tx) => tx.query("select body->>'text' as text from events.log where workspace_id = $1 and source = 'tool-limit'", [w.ws]));
+  expect(told.rows.length).toBe(1);
+  expect(String(told.rows[0]?.text)).toContain("request of 100 tools");
   // An account the protocol is not open to: asked again without it, and never asked again.
   w.or.reply({ status: 403, body: JSON.stringify({ error: { code: 403, message: "Deferred-tool protocol is unavailable for this workspace." } }) }, { events: answer("fine") }, { events: answer("ok") });
   expect(await (await w.post("/api/v1/responses", { model: MODEL, input: "d", stream: true, tools: [ns(3)] })).text()).toContain("fine");

@@ -197,9 +197,6 @@ export function withoutGoalArg(schema: Record<string, unknown>): Record<string, 
  * Its deferral protocol takes no higher floor than this, so a request under it carries `deferred_tools` asking for none.
  */
 export const TOOL_SEARCH_LIMIT = 100;
-/** The functions a Codex run offers on its own (shell, patch, plan, image, search, resources): about ten, counted into the same request as the kernel's tools. */
-export const CODEX_OWN_TOOLS = 10;
-
 /** Why a catalog tool can't be offered to a model, if it can't: its model name, or an input schema it has but can't be read. */
 export function toolUnavailable(connection: string, tool: string, schema: unknown): string | undefined {
   const name = modelToolName(connection, tool);
