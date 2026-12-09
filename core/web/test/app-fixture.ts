@@ -25,7 +25,7 @@ export const home = {
   since: { position: "0", from: "0", clamped: false, total: 0, items: [] }, team: [],
 };
 const roster = [
-  { id: "a1", key: "chief-of-staff", name: "Aiden", model: "m", reportsTo: null, state: "idle", running: 0, queued: 0, workingSince: null, maxParallel: 1, schedules: [], lastRunAt: null, lastRunStatus: null, hasChat: true },
+  { id: "a1", key: "chief-of-staff", name: "Aiden", model: "m", reportsTo: null, state: "idle", running: 0, queued: 0, workingSince: null, maxParallel: 1, schedules: [], lastRunAt: null, lastRunStatus: null, hasChat: true, module: null, own: true, title: "", description: "", now: [], lastTask: null },
 ];
 
 export type Sent = { path: string; method: string; body: unknown; signal?: AbortSignal };

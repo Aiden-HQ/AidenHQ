@@ -539,7 +539,7 @@ export function App() {
       <ErrorBoundary resetKey={`${view}:${JSON.stringify(route)}`}>
       {view === "home" && <HomeView card={page.kind === "home" ? page.card : undefined} name={session?.name} onSignIn={signInNeeded} toast={toast} mobile={mobile} timezone={board.timezone} front={route.kind === "home"} day={tasks.board ? { ...dayOf(tasks.board), open: () => keepTab("mine") } : undefined} onDone={(id) => { const c = tasks.board?.buckets.today.find((x) => x.id === id); if (c) void tasks.actions.done(c); }} />}
       {view === "teammates" && page.kind === "teammate" && <Suspense fallback={<PageLoading />}><TeammateView key={page.key} agentKey={page.key} chat={page.chat} text={page.text} go={go} onSignIn={signInNeeded} toast={toast} mobile={mobile} /></Suspense>}
-      {view === "hire" && <Suspense fallback={<PageLoading />}><HireView key={page.kind === "hire" ? page.setup ?? "" : ""} setup={page.kind === "hire" ? page.setup : undefined} onSignIn={signInNeeded} /></Suspense>}
+      {view === "hire" && <Suspense fallback={<PageLoading />}><HireView key={page.kind === "hire" ? `${page.setup ?? ""}|${page.install ?? ""}` : ""} setup={page.kind === "hire" ? page.setup : undefined} install={page.kind === "hire" ? page.install : undefined} onSignIn={signInNeeded} /></Suspense>}
       {view === "teammates" && page.kind !== "teammate" && <Suspense fallback={<PageLoading />}><TeamView go={go} onSignIn={signInNeeded} /></Suspense>}
       {view === "library" && <Suspense fallback={<PageLoading />}><LibraryView onSignIn={signInNeeded} entry={page.kind === "library" ? page.entry : undefined} /></Suspense>}
       {view === "scheduled" && (

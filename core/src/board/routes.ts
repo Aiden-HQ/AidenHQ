@@ -678,7 +678,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       auth: "session",
       input: NoInput,
       output: Teammates,
-      handle: async (ctx) => (ctx.user ? store.tx((tx) => teammates(tx, ctx.ws, registry(ctx.ws))) : noOwner),
+      handle: async (ctx) => (ctx.user ? store.tx((tx) => teammates(tx, ctx.ws, registry(ctx.ws), ports?.modules?.catalogue?.())) : noOwner),
     }),
     // Setting a teammate up: once it is on the team, its own paused routines and its staff's in its module resume, as the
     // owner's one settings save (Undo pauses them again).

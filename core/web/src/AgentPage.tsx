@@ -50,7 +50,7 @@ export function AgentPage({ agentKey, tab, onSignIn }: { agentKey: string; tab: 
   const status =
     paused ? <StatusDot tone="idle">Paused</StatusDot>
     : needs.length ? <><StatusDot tone="needs">Needs you</StatusDot><span className="agp-ctx">{needs.length === 1 ? "1 task is waiting on you" : `${needs.length} tasks are waiting on you`}</span></>
-    : p.state === "working" ? <StatusDot tone="hue">Working</StatusDot>
+    : p.state === "working" ? <><StatusDot tone="hue">Working</StatusDot>{p.now[0] && <span className="agp-ctx">on <a href={`#/t/${p.now[0].id}`} title={p.now[0].title}>{p.now[0].identifier} {p.now[0].title}</a></span>}</>
     : p.state === "failing" ? <><StatusDot tone="failed">Failing</StatusDot>{p.stateNote && <span className="agp-ctx">{p.stateNote}</span>}</>
     : <><StatusDot tone="idle">Idle</StatusDot>{p.lastRunAt && <span className="agp-ctx">last ran {ago(p.lastRunAt)}</span>}</>;
   const pause = () => void live.save([agentChange(p.id, "enabled", paused, agentRev(page, "enabled"))]).catch(live.fail);
@@ -95,7 +95,7 @@ export function AgentPage({ agentKey, tab, onSignIn }: { agentKey: string; tab: 
         <Week agentKey={agentKey} onSignIn={onSignIn} />
         </div>
       )}
-      {tab === "activity" && <AgentActivity page={page} />}
+      {tab === "activity" && <AgentActivity page={page} onSignIn={onSignIn} />}
       {tab === "handbook" && <AgentHandbook page={page} live={live} onSignIn={onSignIn} />}
       {tab === "settings" && <AgentSettings page={page} live={live} reload={reload} onSignIn={onSignIn} />}
     </main>
