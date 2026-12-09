@@ -144,14 +144,15 @@ jobs:
       # AppArmor, so bwrap gets a profile that lets it create them.
       - if: steps.scope.outputs.run
         run: |
-          { if docker compose -f core/compose.dev.yaml up -d --wait; then s=0; else s=1; fi; echo $s > "$RUNNER_TEMP/pg.st"; mv "$RUNNER_TEMP/pg.st" "$RUNNER_TEMP/pg.done"; } > "$RUNNER_TEMP/pg.log" 2>&1 &
+          { echo "PROBE pg start $(date +%T.%N)"; docker compose -f core/compose.dev.yaml pull -q; echo "PROBE pg pulled $(date +%T.%N)"; if docker compose -f core/compose.dev.yaml up -d --wait; then s=0; else s=1; fi; echo "PROBE pg up $(date +%T.%N)"; echo $s > "$RUNNER_TEMP/pg.st"; mv "$RUNNER_TEMP/pg.st" "$RUNNER_TEMP/pg.done"; } > "$RUNNER_TEMP/pg.log" 2>&1 &
           bwrap_setup() {
+            echo "PROBE apt start $(date +%T.%N)"
             # The runner image's package lists are fresh enough to install from (the update is ~8 s); refresh them only if that fails.
             { sudo apt-get install -y -qq --no-install-recommends bubblewrap poppler-utils || { sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends bubblewrap poppler-utils; }; } &&
               printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile bwrap /usr/bin/bwrap flags=(unconfined) {\n  userns,\n}\n' | sudo tee /etc/apparmor.d/bwrap &&
               sudo apparmor_parser -r /etc/apparmor.d/bwrap
           }
-          { if bwrap_setup; then s=0; else s=1; fi; echo $s > "$RUNNER_TEMP/apt.st"; mv "$RUNNER_TEMP/apt.st" "$RUNNER_TEMP/apt.done"; } > "$RUNNER_TEMP/apt.log" 2>&1 &
+          { if bwrap_setup; then s=0; else s=1; fi; echo "PROBE apt done $(date +%T.%N)"; echo $s > "$RUNNER_TEMP/apt.st"; mv "$RUNNER_TEMP/apt.st" "$RUNNER_TEMP/apt.done"; } > "$RUNNER_TEMP/apt.log" 2>&1 &
       - id: bun
         if: steps.scope.outputs.run
         uses: ./.github/actions/bun
@@ -181,10 +182,12 @@ jobs:
       - name: Test
         if: steps.files.outputs.run
         run: |
+          echo "PROBE test-enter $(date +%T.%N)"
           for w in pg apt; do
             until [ -f "$RUNNER_TEMP/$w.done" ]; do sleep 0.5; done
             [ "$(cat "$RUNNER_TEMP/$w.done")" = 0 ] || { cat "$RUNNER_TEMP/$w.log"; exit 1; }
           done
+          echo "PROBE test-start $(date +%T.%N)"; cat "$RUNNER_TEMP/pg.log" "$RUNNER_TEMP/apt.log" | grep PROBE
           cd core
           # Every leg deals from the committed timings and measures its own share into a copy (--update-timings writes the first
           # --timings file: this shard's files only), for the `timings` job.
