@@ -5,7 +5,7 @@ import type { Store, Tx } from "../store/index.ts";
 import type { Writes } from "../writes/index.ts";
 import type { WorkDeps } from "../work/index.ts";
 import type { CatalogModel } from "../models/index.ts";
-import type { Today, WhyHit } from "./contract.ts";
+import type { Today, UpdateStatus, WhyHit } from "./contract.ts";
 import type { SearchPorts } from "./search.ts";
 
 // Interfaces of phases that have not merged, typed here with their plan's names and faked in tests. Absent, the feature
@@ -48,7 +48,7 @@ type UpdatesPort = {
   refused(): Promise<{ release: string; manifestSha256: string; reason: string; at: string } | undefined>;
   retry(manifestSha256: string): Promise<string>;
   /** What runs, what is available and the updater's phase and last error, for Settings › Updates. */
-  status(): Promise<{ running: string | null; available: { release: string; notes: string[] } | null; phase: string; settled: boolean; error: string | null }>;
+  status(): Promise<NonNullable<UpdateStatus>>;
   /** Update now: the loop checks at once and starts the newest approved release whatever the hour. */
   updateNow(): Promise<string>;
 };
