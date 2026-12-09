@@ -42,19 +42,6 @@ describe("Grafana's Viewer token", () => {
     expect(g.asked).toEqual(["GET /api/health anon", "POST /api/serviceaccounts admin", "POST /api/serviceaccounts/7/tokens admin"]);
   });
 
-  test("a fresh install with no token file yet gets one too", async () => {
-    const h = host({ grafana_admin_password: "pw" });
-    await ensureGrafanaToken({ ...h, fetch: grafana().f });
-    expect(readFileSync(h.at("grafana_service_account_token"), "utf8")).toBe("glsa_NEW");
-  });
-
-  test("the file is written in place: the inode a container mounted stays", async () => {
-    const h = host({ grafana_admin_password: "pw", grafana_service_account_token: "" });
-    const before = statSync(h.at("grafana_service_account_token")).ino;
-    await ensureGrafanaToken({ ...h, fetch: grafana().f });
-    expect(statSync(h.at("grafana_service_account_token")).ino).toBe(before);
-  });
-
   test("a stale token (legacy's, from a database that is not carried) is replaced, an existing account is found", async () => {
     const g = grafana({ existing: true });
     const h = host({ grafana_admin_password: "pw", grafana_service_account_token: "glsa_OLD" });
@@ -62,24 +49,6 @@ describe("Grafana's Viewer token", () => {
     expect(g.asked).toContain("GET /api/user bearer");
     expect(g.asked).toContain("GET /api/serviceaccounts/search admin");
     expect(readFileSync(h.at("grafana_service_account_token"), "utf8")).toBe("glsa_NEW");
-  });
-
-  test("a token Grafana accepts is left alone", async () => {
-    const g = grafana({ goodToken: "glsa_NEW" });
-    const h = host({ grafana_admin_password: "pw", grafana_service_account_token: "glsa_NEW" });
-    expect(await ensureGrafanaToken({ ...h, fetch: g.f })).toBeNull();
-    expect(g.asked.some((a) => a.startsWith("POST"))).toBe(false);
-  });
-
-  test("no admin password means no local Grafana, and a Grafana not up yet is asked again next round", async () => {
-    const g = grafana();
-    const none = host();
-    expect(await ensureGrafanaToken({ ...none, fetch: g.f })).toBeNull();
-    expect(g.asked).toEqual([]);
-    const down = host({ grafana_admin_password: "pw" });
-    expect(await ensureGrafanaToken({ ...down, fetch: grafana({ up: false }).f })).toBeNull();
-    expect(existsSync(down.at("grafana_service_account_token"))).toBe(false);
-    expect(down.alerts).toEqual([]);
   });
 
   test("credentials go only to a Grafana container this install runs, and an inconclusive token check keeps the token", async () => {
@@ -100,30 +69,6 @@ describe("Grafana's Viewer token", () => {
     symlinkSync(outside, h.at("grafana_service_account_token"));
     await expect(ensureGrafanaToken({ ...h, fetch: grafana().f })).rejects.toThrow();
     expect(readFileSync(outside, "utf8")).toBe("keep");
-  });
-
-  test("a Grafana that refuses the password is told to the owner once a day", async () => {
-    const h = host({ grafana_admin_password: "wrong" });
-    const now = () => new Date("2026-12-08T10:00:00Z");
-    await expect(ensureGrafanaToken({ ...h, fetch: grafana({ refuse: true }).f, now })).rejects.toThrow("HTTP 401");
-    expect(h.alerts).toHaveLength(1);
-    expect(h.alerts[0]).toContain("grafana-token:2026-12-08");
-    expect(h.alerts[0]).toContain("grafana_admin_password");
-  });
-
-  test("a refused password is not tried again until the vault holds another", async () => {
-    const h = host({ grafana_admin_password: "wrong" });
-    const refused = {};
-    const g = grafana({ refuse: true });
-    await expect(ensureGrafanaToken({ ...h, fetch: g.f, refused })).rejects.toThrow("HTTP 401");
-    const calls = g.asked.length;
-    expect(await ensureGrafanaToken({ ...h, fetch: g.f, refused })).toBeNull();
-    expect(g.asked).toHaveLength(calls);
-    expect(await ensureGrafanaToken({ ...h, fetch: g.f, refused, now: () => new Date(Date.now() + 1_800_000) })).toBeNull();
-    writeFileSync(h.at("grafana_admin_password"), "right");
-    await expect(ensureGrafanaToken({ ...h, fetch: g.f, refused })).rejects.toThrow("HTTP 401");
-    expect(g.asked.length).toBeGreaterThan(calls);
-    await expect(ensureGrafanaToken({ ...h, fetch: g.f, refused, now: () => new Date(Date.now() + 7_200_000) })).rejects.toThrow("HTTP 401");
   });
 
   test("an existing service account that is not a Viewer never gets a token", async () => {

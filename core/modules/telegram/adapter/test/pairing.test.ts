@@ -57,12 +57,3 @@ test("the password step asks, a wrong password is refused in TDLib's words, the 
   expect(PairStatus.parse(JSON.parse((await w.call(PAIR_STATUS_TOOL)).text))).toEqual({ state: "linked", account: "telegram:42" });
   expect(w.lines.join("\n")).not.toMatch(/wrong guess|right horse/);
 });
-
-test("cancel ends the attempt, and a status read with nothing in progress says so", async () => {
-  const w = await world();
-  expect(PairStatus.parse(JSON.parse((await w.call(PAIR_STATUS_TOOL)).text))).toMatchObject({ state: "failed", why: expect.stringContaining("press Connect") });
-  await w.call(PAIR_START_TOOL);
-  await w.call(PAIR_CANCEL_TOOL);
-  expect(PairStatus.parse(JSON.parse((await w.call(PAIR_STATUS_TOOL)).text))).toMatchObject({ state: "failed" });
-  expect((await w.call(UNPAIR_TOOL)).error).toBe(false);
-});

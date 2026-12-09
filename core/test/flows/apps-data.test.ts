@@ -38,7 +38,7 @@ const usersDecl = (name: string) => ({
   everyMs: 60_000,
 });
 
-async function makeWorld(o: { run?: boolean; runWaitMs?: number; hold?: Promise<void> } = {}) {
+async function makeWorld(o: { run?: boolean; runWaitMs?: number; hold?: Promise<void>; answerAfterMs?: number } = {}) {
   const official = mkdtempSync(join(tmpdir(), "ahq-apps-data-"));
   cpSync(OFFICIAL, official, { recursive: true });
   cpSync(join(MODULES, "apps-platform"), join(official, "apps-platform"), { recursive: true });
@@ -47,6 +47,7 @@ async function makeWorld(o: { run?: boolean; runWaitMs?: number; hold?: Promise<
   const answer = { ...answer0, headers: { ...answer0.headers } };
   // A script named `slow` waits for this to resolve.
   const held = { promise: o.hold ?? Promise.resolve() };
+  const budgets: number[] = [];
   const ran: { name: string; gen: number; script: string; timeoutMs: number }[] = [];
   const status: AppStatus = { gen: 3, state: "running", healthy: true, restarts: 0, exitCode: null, oom: false, address: "10.232.0.5:8090", startedAt: new Date().toISOString() };
   const port: AppPort = {
@@ -55,9 +56,15 @@ async function makeWorld(o: { run?: boolean; runWaitMs?: number; hold?: Promise<
     status: async () => status,
     logs: async () => "",
     // The launcher sends to the address it inspects; the routed address stands in for it here.
-    request: async (_n, gen, r) => {
+    request: async (_n, gen, r, at) => {
       if (r.path.startsWith("/api/agent/gone")) throw new AppRequestRefused("app run app-tracker is not running generation 3");
       sent.push({ url: `http://10.232.0.5:8080${r.path}`, method: r.method, headers: r.headers, ...(r.body !== undefined ? { body: r.body } : {}), gen });
+      if (at?.timeoutMs !== undefined) budgets.push(at.timeoutMs);
+      // The app commits the write and answers late; the launcher aborts it once the caller's own budget runs out.
+      if (o.answerAfterMs !== undefined) {
+        if ((at?.timeoutMs ?? 0) <= o.answerAfterMs) throw new Error("this operation was aborted");
+        await new Promise((r) => setTimeout(r, o.answerAfterMs));
+      }
       return { ...answer };
     },
     ...(o.run === false ? {} : { run: async (name, gen, script, timeoutMs) => { ran.push({ name, gen, script, timeoutMs }); if (script === "slow") await held.promise; return { exitCode: 0, timedOut: false, output: `ran ${script}` }; } }),
@@ -115,11 +122,12 @@ async function makeWorld(o: { run?: boolean; runWaitMs?: number; hold?: Promise<
   const reset = async () => {
     sent.length = 0;
     ran.length = 0;
+    budgets.length = 0;
     Object.assign(answer, { ...answer0, headers: { ...answer0.headers } });
     await restore();
     await mark.rewind();
   };
-  return { ...w, sent, answer, ran, port, as, read, write, direct, fails, gate, share, agentId, mod, status, held, reset };
+  return { ...w, sent, answer, ran, port, as, read, write, direct, fails, gate, share, agentId, mod, status, held, budgets, reset };
 }
 type DataWorld = Awaited<ReturnType<typeof makeWorld>>;
 const reset = (w: DataWorld) => w.reset();
@@ -129,6 +137,7 @@ const worlds = {
   refusing: sharedWorld(() => makeWorld(), reset),
   slow: sharedWorld(() => makeWorld({ runWaitMs: 100 }), reset),
   noRun: sharedWorld(() => makeWorld({ run: false }), reset),
+  late: sharedWorld(() => makeWorld({ answerAfterMs: 40 }), reset),
 };
 const dataWorld = (which: keyof typeof worlds = "shared") => worlds[which]();
 
@@ -193,6 +202,23 @@ test("app_query reads api.reads for any granted agent; app_api only for declared
   expect(claims(a.sent.at(-1) ?? first)).toMatchObject({ role: "member", path: "/api/public/vote" });
   // An app that is not declared, or is switched off, is no app.
   expect(await a.write("app_api", { name: "nope", method: "GET", path: "/x" })).toMatchObject({ ok: false, error: expect.stringContaining("no enabled app nope") });
+}, 120_000);
+
+test("an app_api call forwards a budget past 30 s and records the answer delivered, with no owner confirmation", async () => {
+  const a = await dataWorld("late");
+  const agent = String((await a.q("select id from core.agents where workspace_id = $1 and key = 'tracker-bot'", [a.ws]))[0]?.id);
+  const results: unknown[] = [];
+  a.bodies.set(agent, async (at) => {
+    results.push(await at.tool("score", { connection: "apps", tool: "app_api", args: { name: "tracker", method: "POST", path: "/api/agent/items", body: { t: 1 } }, detachDelivery: true }));
+    return {};
+  });
+  const task = await a.task(agent as never);
+  await a.settled(task);
+  expect(results).toEqual([{ kind: "ok", result: expect.objectContaining({ status: 200 }) }]);
+  // The app_api call hands the launcher its own remaining budget, so the late answer is read instead of aborted at a fixed cap.
+  expect(a.budgets.at(-1)).toBeGreaterThan(30_000);
+  expect(await a.q("select state, wait_task from core.writes where workspace_id = $1 and connection = 'apps' and tool = 'app_api'", [a.ws])).toEqual([{ state: "delivered", wait_task: null }]);
+  expect(await a.q("select 1 from core.tasks where workspace_id = $1 and title = 'Confirm whether apps.app_api was delivered'", [a.ws])).toEqual([]);
 }, 120_000);
 
 test("an app no deploy has landed on, or whose module isn't loaded, reads as unknown, never as a confirmed outage", async () => {

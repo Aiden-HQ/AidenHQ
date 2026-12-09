@@ -1015,13 +1015,13 @@ export function createWrites(d: WriteDeps) {
 
   // A write whose delivery is unknown becomes `delivered` or `failed`, by the owner's word or by proof (`settleUnknown`). Sending
   // again is a new write, never this one replayed. Returns the self-task holding the delivery, and the run's key when a run waits.
-  async function resolve(tx: Tx, ws: WorkspaceId, id: string, outcome: "delivered" | "failed", actor: Actor, detail: unknown): Promise<{ task: TaskId | null; waitTask: TaskId | null; origKey: string | null } | Refusal> {
+  async function resolve(tx: Tx, ws: WorkspaceId, id: string, outcome: "delivered" | "failed", actor: Actor, detail: unknown): Promise<{ task: TaskId | null; waitTask: TaskId | null; origKey: string | null; imported: string | null } | Refusal> {
     // The write's task, then the self-task holding a detached delivery: parent before child, as closing a parent locks.
     const of = await tx.query("select task_id, wait_task from core.writes where workspace_id = $1 and id = $2", [ws, id]);
     if (of.rows[0]?.task_id) await lockTask(tx, ws, TaskId.parse(of.rows[0].task_id));
     if (of.rows[0]?.wait_task) await lockTask(tx, ws, TaskId.parse(of.rows[0].wait_task));
     const { rows } = await tx.query(
-      `select w.task_id, w.wait_task, i.origin_key from core.writes w
+      `select w.task_id, w.wait_task, i.origin_key, w.origin, w.connection, w.tool from core.writes w
        left join core.attempts a on a.workspace_id = w.workspace_id and a.id = w.attempt_id
        left join core.work_items i on i.workspace_id = a.workspace_id and i.id = a.work_item
        where w.workspace_id = $1 and w.id = $2 and w.state = 'unknown' for update of w`,
@@ -1029,9 +1029,17 @@ export function createWrites(d: WriteDeps) {
     );
     if (!rows[0]) return refuse("not_unknown", "the write's delivery is not unknown");
     const task = TaskId.nullable().parse(rows[0].task_id);
+    const waitTask = TaskId.nullable().parse(rows[0].wait_task);
+    const origKey = z.string().nullable().parse(rows[0].origin_key);
+    const origin = z.object({ kind: z.string() }).safeParse(rows[0].origin);
     await move(tx, ws, { id, state: "unknown", task_id: task }, { kind: "resolved", outcome }, actor, detail);
     await event(tx, ws, "delivery.resolved", id, actor, task, { outcome });
-    return { task, waitTask: TaskId.nullable().parse(rows[0].wait_task), origKey: z.string().nullable().parse(rows[0].origin_key) };
+    return {
+      task,
+      waitTask,
+      origKey,
+      imported: task && origin.success && origin.data.kind === "import" ? `${z.string().parse(rows[0].connection)}.${z.string().parse(rows[0].tool)} (write ${id.slice(0, 8)})` : null,
+    };
   }
 
   // The owner's word on a write whose delivery is unknown.
@@ -1049,6 +1057,14 @@ export function createWrites(d: WriteDeps) {
       await d.taskWaits.resumed(tx, ws, r.task, waitName(r.origKey, "delivery", id), { outcome });
       await d.engine.signal(tx, waitName(r.origKey, "delivery", id), { outcome });
       await d.engine.signal(tx, waitName(r.origKey, "delivery", `${id}:escalated`), { outcome });
+    }
+    // An imported write has no run to resume: report the owner's outcome on its original task, as its retired self-task did.
+    else if (r.task && r.imported) {
+      await d.taskWaits.report(tx, ws, r.task, {
+        body: outcome === "delivered" ? `A write from before the cutover has finished: ${r.imported}. It was sent.` : `A write from before the cutover has finished: ${r.imported}. It was not sent: the owner confirmed it did not arrive.`,
+        by: actor,
+        key: `delivery:${id}:report`,
+      });
     }
     return { id };
   }
