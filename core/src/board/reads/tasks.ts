@@ -1,8 +1,8 @@
 import { z } from "zod";
 import { askForm, type UserId, type WorkspaceId } from "../../kinds/index.ts";
-import { openTaskSpend, spent, TASK_USD, type Limits } from "../../policy/index.ts";
+import { isEnvelope, openTaskSpend, spent, TASK_USD, type Limits } from "../../policy/index.ts";
 import type { Tx } from "../../store/index.ts";
-import { Bucket, type Assignee, type Board, type Card, type IssueView, type Label, type Lane, type SpendNow, type WorkCard } from "../contract.ts";
+import { Bucket, type Assignee, type Board, type Card, type IssueView, type Label, type Lane, type Lineage, type LineageRow, type SpendNow, type WorkCard } from "../contract.ts";
 import { decisionRows } from "./decisions.ts";
 import { validZone } from "../../settings/index.ts";
 import { dayIn, identifier, iso, isoOrNull, Num, revsOf, revsSql, waitingSql, workdaysBetween } from "./common.ts";
@@ -145,7 +145,36 @@ export async function spendNow(tx: Tx, ws: WorkspaceId, limits: Limits, now: Dat
 export const SCHEDULE_FIELDS = ["paused", "cron", "tz"] as const;
 export const ScheduleRevs = revsOf(SCHEDULE_FIELDS);
 
-export type BoardIn = { ws: WorkspaceId; user: UserId; now: Date; tz: string; timeFormat: "12h" | "24h"; limits: Limits | undefined };
+export type BoardIn = {
+  ws: WorkspaceId;
+  user: UserId;
+  now: Date;
+  tz: string;
+  timeFormat: "12h" | "24h";
+  limits: Limits | undefined;
+};
+
+/** What each open agent card points at, read for the cards of one board: the write whose card waits on the owner, the run that failed, the task it waits on. */
+async function attentionOf(tx: Tx, ws: WorkspaceId, cards: WorkCard[]): Promise<Map<string, NonNullable<WorkCard["attention"]>>> {
+  const open = cards.filter((c) => c.lane !== "done_today");
+  const out = new Map<string, NonNullable<WorkCard["attention"]>>();
+  if (!open.length) return out;
+  const ids = open.map((c) => c.id);
+  const put = (task: string, part: NonNullable<WorkCard["attention"]>) => out.set(task, { ...out.get(task), ...part });
+  const approvals = await tx.query("select d.task_id, (array_agg(d.write_id::text order by d.expires_at))[1] as write from core.decisions d where d.workspace_id = $1 and d.state = 'pending' and d.task_id = any($2::uuid[]) group by d.task_id", [ws, ids]);
+  for (const r of approvals.rows) put(z.string().parse(r.task_id), { approval: z.string().parse(r.write) });
+  const failed = open.filter((c) => c.failed).map((c) => c.id);
+  if (failed.length) {
+    const runs = await tx.query("select distinct on (a.task_id) a.task_id, a.id from core.attempts a where a.workspace_id = $1 and a.task_id = any($2::uuid[]) and a.state in ('failed', 'refused') order by a.task_id, a.started_at desc", [ws, failed]);
+    for (const r of runs.rows) put(z.string().parse(r.task_id), { run: z.string().parse(r.id) });
+  }
+  const blocked = open.filter((c) => c.lane === "blocked").map((c) => c.id);
+  if (blocked.length) {
+    const by = await tx.query("select distinct on (b.task_id) b.task_id, t.id, t.number, t.title from core.task_blockers b join core.tasks t on t.workspace_id = b.workspace_id and t.id = b.blocker_id where b.workspace_id = $1 and b.task_id = any($2::uuid[]) order by b.task_id, b.since", [ws, blocked]);
+    for (const r of by.rows) put(z.string().parse(r.task_id), { blocker: { id: z.string().parse(r.id), identifier: identifier(Num.parse(r.number)), title: z.string().parse(r.title) } });
+  }
+  return out;
+}
 
 export async function boardRead(tx: Tx, i: BoardIn): Promise<Board> {
   const tz = validZone(i.tz) ? i.tz : "UTC";
@@ -165,12 +194,17 @@ export async function boardRead(tx: Tx, i: BoardIn): Promise<Board> {
   );
   const buckets: Board["buckets"] = { triage: [], today: [], tomorrow: [], later: [], backlog: [] };
   for (const r of mine) buckets[bucketOf(r, today) ?? "triage"].push(cardOf(r, c));
-  const people = await tx.query("select id, name, model, enabled, internal from core.agents where workspace_id = $1 order by name", [i.ws]);
+  const people = await tx.query("select id, name, model, enabled, internal, description from core.agents where workspace_id = $1 order by name", [i.ws]);
   const owner = await tx.query("select name from core.users where workspace_id = $1 and id = $2", [i.ws, i.user]);
   const assignees: Assignee[] = [
     { key: "me", kind: "me", name: z.string().catch("You").parse(owner.rows[0]?.name) },
     // A module's own identity is enabled for its calls but is not a work target.
-    ...people.rows.filter((a) => a.enabled === true && a.internal !== true).map((a) => ({ key: z.string().parse(a.id), kind: "agent" as const, name: z.string().parse(a.name), model: z.string().parse(a.model) })),
+    ...people.rows
+      .filter((a) => a.enabled === true && a.internal !== true)
+      .map((a) => {
+        const role = z.string().catch("").parse(a.description).trim();
+        return { key: z.string().parse(a.id), kind: "agent" as const, name: z.string().parse(a.name), model: z.string().parse(a.model), ...(role ? { role } : {}) };
+      }),
   ];
   const projects = await tx.query("select id, name from core.projects where workspace_id = $1 order by name", [i.ws]);
   const sched = await tx.query(
@@ -192,9 +226,11 @@ export async function boardRead(tx: Tx, i: BoardIn): Promise<Board> {
     const h = z.object({ connection: z.string(), link_hosts: z.record(z.string(), z.string()) }).parse(r);
     appHosts[h.connection] = { ...appHosts[h.connection], ...h.link_hosts };
   }
+  const cards = work.map((r) => workCard(r, c));
+  const attention = await attentionOf(tx, i.ws, cards);
   return {
     buckets,
-    work: work.map((r) => workCard(r, c)),
+    work: cards.map((c) => (attention.has(c.id) ? { ...c, attention: attention.get(c.id)! } : c)),
     done: done.map((r) => cardOf(r, c)),
     schedules: sched.rows.map((r) => {
       const s = z.object({ id: z.string(), title: z.string().nullable(), cron: z.string(), tz: z.string(), next_at: z.date(), last_slot: z.date().nullable(), paused: z.boolean(), key: z.string(), name: z.string(), task: z.string().nullable(), last: z.object({ run: z.string(), state: z.string(), why: z.string().nullable() }).nullable(), waiting: z.array(z.string()), revs: ScheduleRevs }).parse(r);
@@ -209,6 +245,84 @@ export async function boardRead(tx: Tx, i: BoardIn): Promise<Board> {
     appHosts,
     agentsActive: Num.parse(active.rows[0]?.n),
     spend: i.limits ? await spendNow(tx, i.ws, i.limits, i.now) : null,
+  };
+}
+
+/** Tasks a family read walks: the task, its sub-tasks, theirs and theirs again. */
+const FAMILY_DEPTH = 3;
+const FAMILY_MAX = 60;
+
+/**
+ * The work a task started: each task under it with who held it, what it ran on, how it stands and what it cost (billed spend,
+ * counted as the Costs page counts it), and the totals over the whole family. Null for a task that delegated nothing.
+ */
+export async function lineageOf(tx: Tx, i: BoardIn, root: string, c: Ctx): Promise<Lineage | undefined> {
+  const fam = (
+    await tx.query(
+      `with recursive fam as (
+         select id, 0 as depth from core.tasks where workspace_id = $1 and id = $2
+         union all select k.id, f.depth + 1 from core.tasks k join fam f on k.workspace_id = $1 and k.parent_id = f.id where f.depth < ${FAMILY_DEPTH}
+       ) select id, depth from fam limit ${FAMILY_MAX + 1}`,
+      [i.ws, root],
+    )
+  ).rows.map((r) => z.object({ id: z.string(), depth: Num }).parse(r));
+  if (fam.length < 2) return undefined;
+  const ids = fam.map((f) => f.id);
+  const depth = new Map(fam.map((f) => [f.id, f.depth]));
+  const tasks = (await tx.query(`${CARD} where t.workspace_id = $1 and t.id = any($3::uuid[]) order by t.number`, [i.ws, i.user, ids])).rows.map((r) => Row.parse(r));
+  const agents = new Map((await tx.query("select id, model from core.agents where workspace_id = $1", [i.ws])).rows.map((r) => [z.string().parse(r.id), z.string().parse(r.model)]));
+  const spend = new Map(
+    (
+      await tx.query(
+        `select a.task_id, count(distinct a.id) as runs, coalesce(sum(case when s.status = 'estimated' then 0 else s.cost_usd end), 0) as usd,
+           coalesce(sum(coalesce((s.tokens->>'input')::numeric, 0) + coalesce((s.tokens->>'cached')::numeric, 0) + coalesce((s.tokens->>'output')::numeric, 0)), 0) as tokens,
+           min(a.started_at) as first_at, max(coalesce(a.ended_at, a.started_at)) as last_at
+         from core.attempts a left join core.spend s on s.workspace_id = a.workspace_id and s.attempt_id = a.id and s.status <> 'reserved' and not ${isEnvelope("s")}
+         where a.workspace_id = $1 and a.task_id = any($2::uuid[]) group by a.task_id`,
+        [i.ws, ids],
+      )
+    ).rows.map((r) => [z.string().parse(r.task_id), z.object({ runs: Num, usd: Num, tokens: Num, first_at: z.date(), last_at: z.date() }).parse(r)]),
+  );
+  const why = new Map(
+    (
+      await tx.query("select distinct on (a.task_id) a.task_id, a.why from core.attempts a where a.workspace_id = $1 and a.task_id = any($2::uuid[]) and a.state in ('failed', 'refused') and a.why is not null order by a.task_id, a.started_at desc", [i.ws, ids])
+    ).rows.map((r) => [z.string().parse(r.task_id), z.string().parse(r.why)]),
+  );
+  const stateOf = (r: Row): LineageRow["state"] => {
+    if (r.status === "done" || r.status === "cancelled") return r.status;
+    const lane = laneOf({ status: r.status, needsOwner: r.needs_owner }, { owed: r.owed }, r.run_state ? { state: r.run_state } : null, r.open_children + r.blockers);
+    return lane === "queued" && r.failed ? "failed" : lane === "done_today" ? "done" : lane;
+  };
+  const rows: LineageRow[] = tasks
+    .filter((r) => r.id !== root)
+    .map((r) => {
+      const t = spend.get(r.id);
+      return {
+        task: { id: r.id, identifier: identifier(r.number), title: r.title },
+        depth: depth.get(r.id) ?? 1,
+        parent: r.parent_id,
+        agent: r.agent_name,
+        model: r.executor?.model ?? (r.assignee_agent_id ? agents.get(r.assignee_agent_id) ?? null : null),
+        state: stateOf(r),
+        latest: why.has(r.id) && stateOf(r) === "failed" ? { text: why.get(r.id)!.slice(0, 300), untrusted: true } : null,
+        tokens: t?.tokens ?? 0,
+        usd: t?.usd ?? 0,
+        startedAt: t ? iso(t.first_at) : null,
+        endedAt: t && stateOf(r) !== "working" ? iso(t.last_at) : null,
+      };
+    });
+  const all = [...spend.values()];
+  return {
+    rows: rows.sort((a, b) => a.depth - b.depth),
+    total: {
+      tasks: tasks.length,
+      usd: all.reduce((n, t) => n + t.usd, 0),
+      tokens: all.reduce((n, t) => n + t.tokens, 0),
+      runs: all.reduce((n, t) => n + t.runs, 0),
+      firstAt: all.length ? iso(new Date(Math.min(...all.map((t) => t.first_at.getTime())))) : null,
+      lastAt: all.length ? iso(new Date(Math.max(...all.map((t) => t.last_at.getTime())))) : null,
+      running: tasks.some((r) => stateOf(r) === "working"),
+    },
   };
 }
 
@@ -252,6 +366,7 @@ export async function issueRead(tx: Tx, i: BoardIn, id: string): Promise<IssueVi
   const c0 = z.object({ key: z.string().nullable(), name: z.string().nullable(), settled: z.boolean(), of_id: z.string().nullable(), of_number: Num.nullable(), of_title: z.string().nullable() }).parse(chat.rows[0]);
   const side = await tx.query("select id, number, title from core.tasks where workspace_id = $1 and aside_of = $2", [i.ws, id]);
   const lane = r.assignee_agent_id ? laneOf({ status: r.status, needsOwner: r.needs_owner }, { owed: r.owed }, r.run_state ? { state: r.run_state } : null, r.open_children + r.blockers) : null;
+  const lineage = await lineageOf(tx, i, id, c);
   return {
     ...cardOf(r, c),
     description: r.body,
@@ -277,5 +392,6 @@ export async function issueRead(tx: Tx, i: BoardIn, id: string): Promise<IssueVi
     asideOf: c0.of_id !== null && c0.of_number !== null && c0.of_title !== null ? { id: c0.of_id, identifier: identifier(c0.of_number), title: c0.of_title } : null,
     modelPaused: modelPausedOut,
     lines: [],
+    ...(lineage ? { lineage } : {}),
   };
 }
