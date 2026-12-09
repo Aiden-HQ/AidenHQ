@@ -624,6 +624,7 @@ test("a cap holds a PR for a person, and Dependabot is adopted by the repo's set
   await h.facts({ dirty: true, author: "dependabot[bot]" });
   await throughRepair(h, event("pull_request.opened", { number: 11, head: "h1" }, { author: "dependabot[bot]", bot: true }));
   expect((await rows(h, "select via, state, wakes from mod_ship.adoptions"))[0]).toMatchObject({ via: "dependabot", wakes: 1 });
+  await fixesEnded(h);
   await h.facts({ dirty: false, checks: { state: "red", failing: 1 }, author: "dependabot[bot]" });
   await feed(h, event("check_run.completed", { head: "h1", prs: [11] }));
   await pastGrace(h);

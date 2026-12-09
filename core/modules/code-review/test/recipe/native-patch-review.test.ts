@@ -60,7 +60,7 @@ test("a ship fix round published from the PR's head branch is still reviewed ove
   const prHead = sh(repo, "rev-parse", "HEAD");
   sh(repo, "checkout", "-qb", "ship-pr-8"); sh(repo, "update-ref", "refs/ship/base/pr-8", prHead);
   // The ship skill: the fix goes on the PR's own head branch, the one `aidenhq publish` pushes.
-  sh(repo, "checkout", "-qB", "agent/1/fix", "ship-pr-8");
+  sh(repo, "checkout", "-qB", "agent/1/fix", "ship-pr-8"); sh(repo, "config", "ship.pr-8.branch", "agent/1/fix");
   writeFileSync(join(repo, "a.txt"), "fixed\n"); sh(repo, "commit", "-qam", "fix");
   const model = await endpoint([], undefined, undefined, undefined, [{ engine: "codex-native", model: "~openai/gpt-sol-latest", effort: "low" }]);
   try {
