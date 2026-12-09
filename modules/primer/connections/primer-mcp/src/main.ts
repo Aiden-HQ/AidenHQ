@@ -107,7 +107,8 @@ const http = createVendorProxy({
 
 const moduleKey = readToken(process.env.PRIMER_KERNEL_KEY_FILE);
 const subscriber = createSubscriber({
-  primer: primerOrigin(),
+  // A getter, not the boot-time origin: Connect can save the address after this process started.
+  primer: primerOrigin,
   headers: () => auth.headers(),
   kernel: kernelClient(process.env.AIDENHQ_KERNEL_URL ?? "http://10.231.0.1:3130", () => moduleKey),
   owner: getOwner,
@@ -116,7 +117,8 @@ const subscriber = createSubscriber({
   log: (msg, f) => log.info(f ?? {}, msg),
   capture: (ev, self) => void captureEnvelope(`${stateDir}/ingress-capture`, { source: "primer", account: self, transport: "sse", raw: ev }, { log: (m, err) => log.warn({ err }, m) }),
 });
-if (primerUrl() && moduleKey) void subscriber.run();
+// run() waits quietly for an address or sign-in that Connect saves after boot.
+if (moduleKey) void subscriber.run();
 
 http.listen(Number(process.env.PORT ?? 8084), "0.0.0.0", () => log.info("primer-mcp listening"));
 for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => (subscriber.stop(), http.close(() => process.exit(0))));

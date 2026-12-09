@@ -109,7 +109,8 @@ export function clientId(issuer: string, stateDir: string, register: () => Promi
     }
     const p = z.looseObject({ client_id: z.string().min(1) }).safeParse(await r.json());
     if (!p.success) throw new Error("Primer's client registration answered no client_id");
-    save(stateDir, { issuer, client_id: p.data.client_id });
+    // A state dir that can't be written must not fail the sign-in; the client stays cached in memory for this process.
+    try { save(stateDir, { issuer, client_id: p.data.client_id }); } catch { /* register again after a restart */ }
     return p.data.client_id;
   };
   return () => {

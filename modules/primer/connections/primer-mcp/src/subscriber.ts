@@ -71,7 +71,8 @@ const followUp = (doc: string, pending: number) =>
   `More happened on Primer document ${doc} since your last wake (${pending} comment${pending === 1 ? "" : "s"} not yet addressed, or direct edits). Read it and its open threads and handle them as the primer-docs skill says.`;
 
 export function createSubscriber(o: {
-  primer: string;
+  /** Read at use: the owner's Connect can save the address after this process started. */
+  primer: string | (() => string);
   headers: () => Promise<Record<string, string>>;
   kernel: Kernel;
   owner: (documentId: string) => Owner | undefined;
@@ -85,6 +86,7 @@ export function createSubscriber(o: {
 }) {
   const f = o.fetch ?? fetch;
   const now = o.now ?? Date.now;
+  const primerBase = (): string => (typeof o.primer === "function" ? o.primer() : o.primer);
   const st: State = existsSync(o.stateFile) ? { created: [], processed: [], docs: {}, ...JSON.parse(readFileSync(o.stateFile, "utf8")) } : { created: [], processed: [], docs: {} };
   const save = () => {
     st.created = st.created.slice(-KEEP);
@@ -109,13 +111,21 @@ export function createSubscriber(o: {
     const token = headers.authorization ?? JSON.stringify(headers);
     if (own?.token === token && (own.id || own.settled)) return { checked: true, ...(own.id ? { id: own.id } : {}) };
     try {
-      const r = await f(`${o.primer}/api/authorizations`, { headers, signal: AbortSignal.timeout(10_000) });
+      const r = await f(`${primerBase()}/api/authorizations`, { headers, signal: AbortSignal.timeout(10_000) });
       // An old Primer has no such route: there is no authorization identity to learn, now or later.
       if (r.status === 404) {
         own = { token, settled: true };
         return { checked: true };
       }
-      if (!r.ok) return { checked: false };
+      if (!r.ok) {
+        // A refusal that answers the same way for this token (all of 4xx that isn't a retryable timeout or rate limit) is not an outage: there is no authorization identity to learn, so settle it rather than replay this event forever.
+        if (r.status >= 400 && r.status < 500 && r.status !== 408 && r.status !== 429) {
+          own = { token, settled: true };
+          o.log("the authorization identity is unavailable; events are classified without it", { status: r.status });
+          return { checked: true };
+        }
+        return { checked: false };
+      }
       const j = await r.json();
       const list = isRecord(j) && Array.isArray(j.authorizations) ? j.authorizations : [];
       // A bearer sees only its own; a session sees every one, and none of them is a single connector identity.
@@ -166,7 +176,7 @@ export function createSubscriber(o: {
     const token = headers.authorization ?? JSON.stringify(headers);
     if (me?.token === token) return me.identity;
     try {
-      const r = await f(`${o.primer}/api/me`, { headers, signal: AbortSignal.timeout(10_000) });
+      const r = await f(`${primerBase()}/api/me`, { headers, signal: AbortSignal.timeout(10_000) });
       const j = r.ok ? await r.json() : undefined;
       const self = isRecord(j) ? id(j.id) : undefined;
       if (self && isRecord(j)) me = { token, identity: { self, owner: id(j.viaUserId), agent: j.kind === "agent" } };
@@ -218,7 +228,7 @@ export function createSubscriber(o: {
     const n = s.revisions == null ? 0 : s.revisions + 1;
     let title = `document ${d}`;
     try {
-      const r = await f(`${o.primer}/api/documents/${encodeURIComponent(d)}`, { headers: await o.headers(), signal: AbortSignal.timeout(10_000) });
+      const r = await f(`${primerBase()}/api/documents/${encodeURIComponent(d)}`, { headers: await o.headers(), signal: AbortSignal.timeout(10_000) });
       const t = r.ok ? ((await r.json()) as { title?: unknown }).title : undefined;
       if (typeof t === "string" && t.trim()) title = t.trim().slice(0, 150);
     } catch { /* ignore: the id is title enough */ }
@@ -321,6 +331,8 @@ export function createSubscriber(o: {
     let wait = 1000;
     while (!stopped) {
       try {
+        // The address Connect saves can arrive after boot; wait quietly until it does.
+        if (!primerBase()) throw Object.assign(new Error("Primer's address isn't saved yet"), { quiet: true });
         if (st.held) {
           if (!(await handle(st.held))) throw new Error("the held event's authorization check is still unavailable; replaying it");
           st.held = undefined;
@@ -328,7 +340,7 @@ export function createSubscriber(o: {
         }
         const auth = await o.headers().catch((e) => { throw Object.assign(e as Error, { quiet: true }); }); // not signed in yet: wait
         ctl = new AbortController();
-        const res = await f(`${o.primer}/api/events/stream?scope=me`, { headers: { ...auth, accept: "text/event-stream", ...(st.cursor ? { "last-event-id": st.cursor } : {}) }, signal: ctl.signal });
+        const res = await f(`${primerBase()}/api/events/stream?scope=me`, { headers: { ...auth, accept: "text/event-stream", ...(st.cursor ? { "last-event-id": st.cursor } : {}) }, signal: ctl.signal });
         // A Primer without the stream (404, or an answer that isn't an event stream) waits quietly at the backoff's pace.
         if (!res.ok || !res.body || !/^text\/event-stream/.test(res.headers.get("content-type") ?? "")) throw Object.assign(new Error(`the event stream answered ${res.status}`), { quiet: res.status === 404 || res.ok });
         for await (const ev of sse(res.body)) {

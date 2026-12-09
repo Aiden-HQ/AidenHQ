@@ -57,11 +57,12 @@ function harness(closed = new Set<string>(), gone = new Set<string>(), me: Recor
     return e;
   };
   const stateFile = join(mkdtempSync(join(tmpdir(), "primer-sub-")), "comments.json");
-  const make = () => createSubscriber({ primer: "http://primer-server:3000", headers: async () => ({ authorization: "Bearer primer_pat_test" }), kernel, owner: (d) => owners[d], recordOwner: (d, o) => void (owners[d] = o), stateFile, log: () => {}, fetch, now: () => clock.t });
+  const make = (over: Partial<Parameters<typeof createSubscriber>[0]> = {}) => createSubscriber({ primer: "http://primer-server:3000", headers: async () => ({ authorization: "Bearer primer_pat_test" }), kernel, owner: (d) => owners[d], recordOwner: (d, o) => void (owners[d] = o), stateFile, log: () => {}, fetch, now: () => clock.t, ...over });
   const later = () => void (clock.t += COALESCE_MS + 1);
   return { wakes, filed, emit, streams, seen, make, owners, later, auth: (status?: number) => void (authStatus = status) };
 }
 const settle = () => new Promise((r) => setTimeout(r, 20));
+const until = async (ok: () => boolean): Promise<void> => { for (let i = 0; i < 150 && !ok(); i++) await new Promise((r) => setTimeout(r, 20)); };
 const c = (comment_id: string, thread_id = "th1", document_id = "d1", author_id = "u_someone") => ({ document_id, version_id: "v1", thread_id, comment_id, author_id });
 
 describe("the comment wake loop", () => {
@@ -167,6 +168,36 @@ describe("the comment wake loop", () => {
     await new Promise((r) => setTimeout(r, 1200)); // the reconnect backoff, then the held event is handled
     expect(h.wakes).toHaveLength(1);
     expect(s.state().held).toBeUndefined();
+    expect(s.state().cursor).toBe("1");
+    s.stop();
+  });
+
+  it("opens the stream once the address is saved after boot", async () => {
+    const h = harness();
+    let base = "";
+    const s = h.make({
+      primer: () => base,
+      headers: async () => {
+        if (!base) throw new Error("not signed in yet");
+        return { authorization: "Bearer primer_pat_test" };
+      },
+    });
+    void s.run();
+    await settle();
+    expect(h.streams).toHaveLength(0);
+    base = "http://primer-server:3000";
+    await until(() => h.streams.length === 1);
+    expect(h.streams).toHaveLength(1);
+    s.stop();
+  });
+
+  it("does not replay forever when /api/authorizations refuses permanently", async () => {
+    const h = harness();
+    h.auth(403);
+    const s = h.make();
+    const row = { id: "1", type: "primer.comment.created", data: c("c1"), audience: "readers", via: OTHER };
+    expect(await s.handle(row)).toBe(true);
+    expect(h.wakes).toHaveLength(1);
     expect(s.state().cursor).toBe("1");
     s.stop();
   });

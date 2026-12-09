@@ -157,4 +157,12 @@ describe("Primer's device sign-in configuration", () => {
     expect([a, b]).toEqual(["client-2", "client-2"]);
     expect(calls.filter((u) => u === REGISTER)).toHaveLength(2);
   });
+
+  it("signs in with a client it could not cache, without registering another", async () => {
+    const { calls, fetch } = vendor();
+    const id = clientId(ISSUER, join(tmpdir(), `primer-device-missing-${Date.now()}`), async () => REGISTER, fetch);
+    expect(await id()).toBe("client-1");
+    expect(await id()).toBe("client-1");
+    expect(calls.filter((c) => c.url === REGISTER)).toHaveLength(1);
+  });
 });
