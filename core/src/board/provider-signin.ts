@@ -380,7 +380,7 @@ export function providerSignin(d: ProviderSigninDeps): ProviderSignin {
     // `key_rejected`: the key itself is wrong, so nothing is kept. A transient failure below is kept as `problem`.
     if (r.kind === "auth") return refuse("key_rejected", "The provider didn't accept that key. Check it and paste it again.");
     if (working) return refuse("signin_failed", `That key didn't work, so the current one stays: ${r.message}`);
-    d.credentials.saveSecret(k.secret, key);
+    await d.credentials.saveSecret(k.secret, key);
     await report(ws, id, { status: "problem", problem: r.message });
     return refuse("signin_failed", r.message);
   }
@@ -394,7 +394,7 @@ export function providerSignin(d: ProviderSigninDeps): ProviderSignin {
         pending.delete(ws);
         // A check of an approved sign-in still in flight can no longer save it.
         generation++;
-        d.credentials.saveSecret(CHATGPT_TOKENS, "");
+        await d.credentials.saveSecret(CHATGPT_TOKENS, "");
       } else {
         const b = box();
         if (!b) return refuse("not_wired", "the Claude box isn't available on this install");
@@ -406,7 +406,7 @@ export function providerSignin(d: ProviderSigninDeps): ProviderSignin {
         // A check that started while the logout ran read the login it removed: it can't save it back either.
         claudeGeneration++;
         if (out.code !== 0) return refuse("signout_failed", "Claude didn't sign out on this server. Try again.");
-        d.credentials.saveSecret(CLAUDE_ACCOUNT, "");
+        await d.credentials.saveSecret(CLAUDE_ACCOUNT, "");
         b.changed?.();
       }
       await report(ws, id, { status: "needs_connect", account: null, forget: true });

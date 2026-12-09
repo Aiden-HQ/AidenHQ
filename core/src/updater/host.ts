@@ -374,6 +374,11 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
   async function stopServices() {
     const all = (await ok([...compose, "config", "--services"], "listing the services")).out.split("\n").map((l) => l.trim()).filter((n) => n && n !== pgService);
     await ok([...compose, "stop", ...all], "stopping the services");
+    // The launcher's boxes outlive it (Docker's live restore keeps them): an app or a session may hold a database writer or a
+    // login the restore replaces, so every one of them stops with the services.
+    const boxes = await ok(["docker", "ps", "-q", "--filter", "label=aidenhq.sandbox"], "listing the launcher's containers");
+    const ids = boxes.out.split("\n").map((l) => l.trim()).filter(Boolean);
+    if (ids.length) await ok(["docker", "stop", ...ids], "stopping the launcher's computers and apps");
   }
 
   // Whether the database has the vault's table (made by the release that keeps secrets there).

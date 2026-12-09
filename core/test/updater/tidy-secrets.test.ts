@@ -53,6 +53,7 @@ test("the old vault goes only after the release runs again on the database vault
     "backup",
     "compose config --services",
     "compose stop kernel gate",
+    "docker ps -q --filter label=aidenhq.sandbox",
     "systemctl daemon-reload",
     "systemctl disable --now aidenhq-core-vault.service",
     "  drop-in=false",
