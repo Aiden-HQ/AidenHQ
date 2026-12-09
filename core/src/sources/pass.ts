@@ -4,7 +4,7 @@ import { handler, isEngineControl, type Engine, type StepCtx } from "../engine/i
 import { errText, type Refusal, refuse, type SourceKey, WorkspaceId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { applyEffects, CHUNK, commitPage, disposition, loadScope, STATE_MAX, subjectOf, transition, type LoadedScope } from "./commit.ts";
-import { fetchFrom, repairSince, required, walkOf, type ScopeEvent, type Walk } from "./decide.ts";
+import { fetchFrom, RATE_LIMIT_MIN_MS, repairSince, required, walkOf, type ScopeEvent, type Walk } from "./decide.ts";
 
 type SourceEntry = NonNullable<Manifest["sources"]>[string];
 export type SourceWebhook = NonNullable<SourceEntry["webhook"]>;
@@ -210,6 +210,19 @@ async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: L
     await apply({ kind: "failed", run: ctx.runId, error, ...(retryAfterMs === undefined ? {} : { retryAfterMs }) });
     return stop;
   };
+  // The vendor's rate limit belongs to the account, not to the scope that met it: that scope waits what the vendor asked (and does not
+  // count it as a failure), and so do the account's other scopes that were due sooner, instead of each one finding the same limit.
+  const limited = async (retryAfterMs: number | undefined) => {
+    await apply({ kind: "failed", run: ctx.runId, error: "rate limited", rateLimited: true, ...(retryAfterMs === undefined ? {} : { retryAfterMs }) });
+    const until = new Date(deps.now().getTime() + Math.max(retryAfterMs ?? 0, RATE_LIMIT_MIN_MS));
+    await deps.store.tx((tx) =>
+      tx.query(
+        `update core.source_scopes set next_at = $4 where workspace_id = $1 and source = $2 and account = $3 and live_run is null and state in ('starting', 'history', 'live') and next_at < $4`,
+        [ws, key.source, key.account, until],
+      ),
+    );
+    return stop;
+  };
   // The vendor refused for authorization only: recorded as its own state (the provider's words and the page that fixes it), so
   // the scope backs off instead of retrying every pass. A need with no page anywhere keeps the old failed-pass behaviour.
   const needsAuth = async (need: AuthNeed, walk: Walk) => {
@@ -246,7 +259,7 @@ async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: L
     const res = FetchResult.safeParse(raw);
     if (!res.success) return fail(`fetch answered something that is not a page: ${res.error.issues[0]?.message ?? "invalid"}`);
     const r = res.data;
-    if ("rateLimited" in r) return fail("rate limited", r.rateLimited.retryAfterMs);
+    if ("rateLimited" in r) return limited(r.rateLimited.retryAfterMs);
     if ("needsAuthorization" in r) return needsAuth(r.needsAuthorization, walk);
     if ("cursorInvalid" in r) return repair(deps, ctx, ws, src, key, s, walk, deadline());
     const page = r.page;

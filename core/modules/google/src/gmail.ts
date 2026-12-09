@@ -52,7 +52,10 @@ export async function threadMessageIds(g: Google, threadId: string): Promise<str
   return [...ids].sort();
 }
 
-const Search = z.object({ query: z.string().min(1).max(500), max_results: z.number().int().min(1).max(50).default(20), account });
+const Search = z.object({ query: z.string().min(1).max(500), max_results: z.number().int().min(1).max(50).default(20),
+  page_token: z.string().min(1).max(400).optional().describe("Where to continue: the previous page's next_page_token, with the same query and account"),
+  account,
+});
 const Thread = z.object({
   thread_id: z.string().min(5).max(200),
   cursor: z.string().min(1).max(400).optional().describe("Where to continue: the previous page's next_cursor; a thread changed since that page is refused, so re-read from the start"),
@@ -61,10 +64,10 @@ const Thread = z.object({
 
 export const gmailReads: Record<string, Read> = {
   gmail_search: read(
-    "Search Gmail (read-only) with Gmail query syntax, e.g. 'in:inbox newer_than:2d -category:promotions'. Searches every connected account unless one is given; each result has an 'account'. Read the full conversation with gmail_read_thread (pass the same account).",
+    "Search Gmail (read-only) with Gmail query syntax, e.g. 'in:inbox newer_than:2d -category:promotions'. Searches every connected account unless one is given; each result has an 'account'. Results come in pages of max_results: while a reply has a next_page_token, pass it back as page_token (with the same query and account) to read on, so a whole mailbox can be walked. Read the full conversation with gmail_read_thread (pass the same account).",
     Search,
     async (a, c) => {
-      const listed = await c.g.get(Listed, `${gmail(c.g)}/messages`, { q: a.query, maxResults: a.max_results });
+      const listed = await c.g.get(Listed, `${gmail(c.g)}/messages`, { q: a.query, maxResults: a.max_results, pageToken: a.page_token });
       const messages = [];
       for (const { id } of listed.messages ?? []) {
         const full = await c.g.get(GmailMessage, `${gmail(c.g)}/messages/${encodeURIComponent(id)}`, { format: "metadata" });
@@ -81,7 +84,7 @@ export const gmailReads: Record<string, Read> = {
           snippet: full.snippet,
         });
       }
-      return { notice: UNTRUSTED, messages };
+      return { notice: UNTRUSTED, messages, ...(listed.nextPageToken ? { next_page_token: listed.nextPageToken } : {}) };
     },
   ),
 
