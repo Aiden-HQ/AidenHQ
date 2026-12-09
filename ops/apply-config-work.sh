@@ -1092,7 +1092,7 @@ genRecordReclaim() { [ -z "${1:-}" ] || genReclaim "$1" "${reclaim_bytes:-0}" ||
 # Runs a step unless the inputs it last succeeded on are unchanged. The hash of its inputs (the output of the function
 # <inputs>) is kept per step in the state dir: dropped before the step runs and written after it succeeds, so a failed or
 # killed step runs again. It is taken again after the step, which may itself write one of its inputs (setup's system.yaml).
-# A failed step returns its status, also where errexit is off (validate).
+# A failed step saves the status it failed with and returns it, also where errexit is off (validate).
 # stepRun <name> <inputs function> <command...>
 stepRun() {
   local name="$1" inputs="$2" stamp="$GEN_DIR/steps/$1"; shift 2
@@ -1100,7 +1100,7 @@ stepRun() {
   rm -f "$stamp"
   # Under `|| return` the ERR trap would see `return`, not this command: record the step here, so the generation's reason
   # names it.
-  "$@" || { at="$(switchErrOf "$*")"; [ -s "$switchErrFile" ] || printf '%s\n' "$at" > "$switchErrFile" || true; return; }
+  "$@" || { local st="$?" at; at="$(switchErrOf "$*")"; [ -s "$switchErrFile" ] || printf '%s\n' "$at" > "$switchErrFile" || true; return "$st"; }
   mkdir -p "$GEN_DIR/steps" && $inputs | git hash-object --stdin > "$stamp"
 }
 

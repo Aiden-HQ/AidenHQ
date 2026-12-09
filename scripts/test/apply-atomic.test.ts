@@ -80,7 +80,7 @@ if (!stage) fs.appendFileSync(process.env.CALLS, "compile\\n");
   "scripts/edge.ts": "",
   "scripts/host-serve.ts": "",
   "scripts/agent-check.ts": "",
-  "scripts/paperclip-setup.ts": `import fs from "node:fs"; fs.appendFileSync(process.env.CALLS, "setup\\n");\n`,
+  "scripts/paperclip-setup.ts": `import fs from "node:fs"; fs.appendFileSync(process.env.CALLS, "setup\\n"); if (fs.existsSync(process.env.CTRL + "/fail-setup")) process.exit(1);\n`,
   // The kernel loads the compiler at startup (kernel/src/settings-change.ts imports scripts/modules.ts): the closure the
   // apply restarts on is main.ts and what it imports, so a scripts/-only change reaches the running kernel.
   "kernel/src/main.ts": `import "../../scripts/modules.ts";\n`,
@@ -695,6 +695,25 @@ test("a failed switch step is named in the generation's reason and the switch lo
   assert.ok(failed.reason.length <= 400, `bounded: ${failed.reason.length}`);
   const log = readFileSync(failed.log, "utf8");
   assert.match(log, /the switch failed \(exit 1\) at step `.*compose-recreate\.sh/, "the log carries the step too");
+  assert.match(log, new RegExp(`generation ${failed.n} failed: the switch failed \\(exit 1\\) at step`), "and the generation line names it");
+});
+
+// A stepRun-wrapped step that fails must end the switch, not be swallowed by the bare `return` in its error handler:
+// setup's non-zero status has to reach the switch's `set -eE` subshell, so the generation is marked failed and its
+// reason names the step.
+test("a failed wrapped setup step fails the switch and names the step", async () => {
+  const w = world();
+  assert.equal((await w.run()).status, 0);
+  writeFileSync(w.d("ctrl/fail-setup"), "");
+  const p2 = w.commitProduct("2");
+  w.commitInstance(p2);
+  const r = await w.run();
+  assert.equal(r.status, 1, r.out);
+  const failed = w.gens().find((x) => x.health === "failed");
+  assert.ok(failed, `a generation failed: ${JSON.stringify(w.gens())}`);
+  assert.match(failed.reason, /^the switch failed \(exit 1\) at step `node scripts\/paperclip-setup\.ts`/, failed.reason);
+  const log = readFileSync(failed.log, "utf8");
+  assert.match(log, /the switch failed \(exit 1\) at step `node scripts\/paperclip-setup\.ts`/, "the log carries the step too");
   assert.match(log, new RegExp(`generation ${failed.n} failed: the switch failed \\(exit 1\\) at step`), "and the generation line names it");
 });
 
