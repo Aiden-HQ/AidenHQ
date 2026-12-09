@@ -249,8 +249,8 @@ async function onPr(q: Query, ctx: HostApi, e: Ev, n: number, cfg: Cfg, later = 
   // this batch about the same PR makes that round, so a batch makes one round per PR, whatever its events.
   if (later) return out;
   // A round started with too little of the call left could run the batch past the kernel's deadline (the whole batch then fails):
-  // the PR is due on the tick instead, first in line.
-  if (!roomFor(ctx)) {
+  // an active PR is due on the tick instead, first in line. A held one's round (it may resume it) runs here: the tick rounds only active ones.
+  if (row.state === "active" && !roomFor(ctx)) {
     await q("update adoptions set rounded_at = null where repo = $1 and number = $2", [repo, n]);
     return out;
   }

@@ -1350,10 +1350,10 @@ test("a batch starts no round once too little of its call is left: those PRs are
   await h.facts({ checks: { state: "pending", failing: 0 } });
   const prs = [150, 151, 152, 153, 154, 155];
   for (const n of prs) await feed(h, event("pull_request.labeled", { number: n, label: "ship", actor: "maya" }));
-  // A slow GitHub, and a call with a second of room before the reserve a round needs.
-  await h.facts({ delayMs: 400 });
+  // A slow GitHub, and a call with three seconds of room before the reserve a round needs: the first round starts, and uses it up.
+  await h.facts({ delayMs: 3_000 });
   const before = (await h.asked()).length;
-  const r = await h.host.workers.invoke("ship", "subscriber:ship.on_github", { events: prs.map((n) => event("pull_request_review.submitted", { number: n })) }, 16_000, {});
+  const r = await h.host.workers.invoke("ship", "subscriber:ship.on_github", { events: prs.map((n) => event("pull_request_review.submitted", { number: n })) }, 18_000, {});
   if (!("ok" in r)) throw new Error(r.why);
   const read = new Set((await h.asked()).slice(before).map((a) => Number(a.number)));
   expect(read.size).toBeGreaterThan(0);

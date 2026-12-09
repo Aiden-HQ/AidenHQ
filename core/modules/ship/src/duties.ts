@@ -154,17 +154,20 @@ async function waiting(q: Query, ctx: HostApi, position: string, cfg: Cfg, halt:
   const repos = (await q("select distinct repo from adoptions where state = 'active'")).rows.map((r) => String(r.repo)).filter((r) => effective(cfg.raw, r, cfg.fleet)?.enabled);
   if (!repos.length) return [];
   const { rows } = await q(
-    `update adoptions set rounded_at = now() where (repo, number) in (
-       select a.repo, a.number from adoptions a where a.state = 'active' and a.repo = any($1)
+    `update adoptions a set rounded_at = now() from (
+       select a.repo, a.number, a.rounded_at as prior from adoptions a where a.state = 'active' and a.repo = any($1)
          and (a.merge_asked_at < now() - interval '${MERGE_WAIT}' or a.rounded_at is null or a.rounded_at < now() - interval '30 minutes'
               or exists (select 1 from asks k where k.repo = a.repo and k.number = a.number and k.head = a.head and k.kind = 'rerun' and k.at < now() - interval '3 minutes' and (a.rounded_at is null or a.rounded_at < k.at + interval '3 minutes'))
               or exists (select 1 from repairs p where p.repo = a.repo and p.number = a.number and p.head = a.head and p.phase in ('check', 'apply') and p.started_at < now() - interval '5 minutes'))
-       order by a.rounded_at nulls first limit ${WAITING_PER_TICK})
-     returning repo, number`,
+       order by a.rounded_at nulls first limit ${WAITING_PER_TICK}) p
+     where a.repo = p.repo and a.number = p.number
+     returning a.repo, a.number, p.prior`,
     [repos],
   );
   // A PR the tick never reached (GitHub's budget ran out) was stamped as rounded: it is due again at once, first in line.
   const unreached = async (prs: { repo: string; number: number }[]) => void (await q("update adoptions set rounded_at = null where (repo, number) in (select * from unnest($1::text[], $2::int[]))", [prs.map((p) => p.repo), prs.map((p) => p.number)]));
+  // In the order picked (a round can be cut short by the call's room, subscriber.ts `again`): the longest waiting first.
+  rows.sort((x, y) => (x.prior === null ? -1 : y.prior === null ? 1 : new Date(String(x.prior)).getTime() - new Date(String(y.prior)).getTime()));
   return each("the round of", rows.map((r) => ({ repo: String(r.repo), number: Number(r.number) })), (pr) => again(q, ctx, position, pr, cfg), halt, unreached);
 }
 
