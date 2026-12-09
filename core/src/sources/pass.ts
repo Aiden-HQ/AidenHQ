@@ -199,7 +199,7 @@ async function limitAccount(deps: Pick<SourcesDeps, "store" | "now">, ws: Worksp
 // A refused read: the account's pause and this scope's failed transition commit together, so the scope's retry is the pause
 // the account takes and a limit answer that arrived after the pass was abandoned neither pauses the account nor records the
 // old run's failure. The scope's row is locked after the account's, the order every holder of both takes.
-async function limitFailed(deps: Pick<SourcesDeps, "store" | "now">, ws: WorkspaceId, key: SourceKey, o: { run: string; error: string; retryAfterMs: number | undefined; decl: ParsedSourceDecl }): Promise<boolean> {
+async function limitFailed(deps: Pick<SourcesDeps, "store" | "now">, ws: WorkspaceId, key: SourceKey, o: { run: string; error: string; retryAfterMs: number | undefined; decl: ParsedSourceDecl; began: Date }): Promise<boolean> {
   return passTx(deps, async (tx) => {
     const now = deps.now();
     const account = await tx.query("select 1 from core.source_accounts where workspace_id = $1 and source = $2 and account = $3 for no key update", [ws, key.source, key.account]);
@@ -208,7 +208,7 @@ async function limitFailed(deps: Pick<SourcesDeps, "store" | "now">, ws: Workspa
     const running = s?.state === "starting" || s?.state === "history" || s?.state === "live" || s?.state === "needs_authorization";
     if (!s || s.liveRun !== o.run || !running) return false;
     const until = await paceAccount(tx, ws, key, { now, retryAfterMs: o.retryAfterMs, slow: true });
-    const r = await transition(tx, ws, key, s, { kind: "failed", run: o.run, error: o.error, rateLimited: true, retryAfterMs: until.getTime() - now.getTime() }, { decl: o.decl, now });
+    const r = await transition(tx, ws, key, s, { kind: "failed", run: o.run, error: o.error, rateLimited: true, retryAfterMs: until.getTime() - now.getTime() }, { decl: o.decl, now, startedAt: o.began });
     return !("kind" in r);
   });
 }
@@ -217,10 +217,12 @@ async function limitFailed(deps: Pick<SourcesDeps, "store" | "now">, ws: Workspa
 // is lifted once it is wide). Only a read sent after the last limit's pause ended counts: an answer to one already in flight when
 // the limit came says nothing about the vendor since. A healthy account's row is not written.
 const paceUp = (deps: Pick<SourcesDeps, "store">, ws: WorkspaceId, key: SourceKey, sentAt: Date) =>
-  deps.store.pool.query(
-    `update core.source_accounts set limits = 0, max_passes = case when max_passes is null or max_passes >= $4 then null else max_passes + 1 end
-     where workspace_id = $1 and source = $2 and account = $3 and (limits > 0 or max_passes is not null) and (limited_until is null or limited_until <= $5)`,
-    [ws, key.source, key.account, OPEN_PASSES, sentAt],
+  passTx(deps, (tx) =>
+    tx.query(
+      `update core.source_accounts set limits = 0, max_passes = case when max_passes is null or max_passes >= $4 then null else max_passes + 1 end
+       where workspace_id = $1 and source = $2 and account = $3 and (limits > 0 or max_passes is not null) and (limited_until is null or limited_until <= $5)`,
+      [ws, key.source, key.account, OPEN_PASSES, sentAt],
+    ),
   );
 
 // Whether this scope's pass is past the account's bound: as many of the account's passes in flight sort before it as it allows.
@@ -391,12 +393,12 @@ async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: L
   const s = await deps.store.tx((tx) => loadScope(tx, ws, key, { lock: false }));
   if (!s || s.liveRun !== ctx.runId) return stop;
   if (!(await deps.store.tx((tx) => eligible(tx, ws, src, key.account)))) {
-    await deps.store.tx(async (tx) => transition(tx, ws, key, await loadScope(tx, ws, key, { lock: true }), { kind: "ended", run: ctx.runId, unfinished: true }, { decl: src.decl, now: deps.now(), startedAt: began }));
+    await passTx(deps, async (tx) => transition(tx, ws, key, await loadScope(tx, ws, key, { lock: true }), { kind: "ended", run: ctx.runId, unfinished: true }, { decl: src.decl, now: deps.now(), startedAt: began }));
     return stop;
   }
   const deadline = () => Math.max(1000, Math.min(CALL_MS, PASS_MS - (deps.now().getTime() - began.getTime())));
   const apply = (e: ScopeEvent, extra: { moduleState?: Record<string, unknown> } = {}) =>
-    passTx(deps, async (tx) => transition(tx, ws, key, await loadScope(tx, ws, key, { lock: true }), e, { decl: src.decl, now: deps.now(), ...extra }));
+    passTx(deps, async (tx) => transition(tx, ws, key, await loadScope(tx, ws, key, { lock: true }), e, { decl: src.decl, now: deps.now(), startedAt: began, ...extra }));
   const fail = async (error: string, retryAfterMs?: number) => {
     await apply({ kind: "failed", run: ctx.runId, error, ...(retryAfterMs === undefined ? {} : { retryAfterMs }) });
     return stop;
@@ -404,7 +406,7 @@ async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: L
   const limited = async (retryAfterMs: number | undefined, why?: string) => {
     // A limit answer that arrived after this pass was abandoned owns nothing: only a pass that still holds the scope may
     // pause the account under the retry, and the pause and the failed transition commit together.
-    await limitFailed(deps, ws, key, { run: ctx.runId, error: why ? `rate limited: ${why}` : "rate limited", retryAfterMs, decl: src.decl });
+    await limitFailed(deps, ws, key, { run: ctx.runId, error: why ? `rate limited: ${why}` : "rate limited", retryAfterMs, decl: src.decl, began });
     return stop;
   };
   // The vendor refused for authorization only: recorded as its own state (the provider's words and the page that fixes it), so
@@ -523,7 +525,7 @@ async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: L
 // vendor that can no longer list that far back, shows the resync action instead (S6).
 async function repair(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: LoadedSource, key: SourceKey, s: LoadedScope, walk: Walk, deadlineMs: number): Promise<StepOut> {
   const stop = { done: false, stop: true, rows: 0 };
-  const apply = (e: ScopeEvent) => deps.store.tx(async (tx) => transition(tx, ws, key, await loadScope(tx, ws, key, { lock: true }), e, { decl: src.decl, now: deps.now() }));
+  const apply = (e: ScopeEvent) => passTx(deps, async (tx) => transition(tx, ws, key, await loadScope(tx, ws, key, { lock: true }), e, { decl: src.decl, now: deps.now() }));
   const since = repairSince(s, src.decl);
   const now = deps.now().toISOString();
   if (s.repairedFrom) {
