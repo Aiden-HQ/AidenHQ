@@ -462,7 +462,9 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       const checked = await d.signin.check(id);
       const { rows } = await store.pool.query("select status, problem from core.connections where workspace_id = $1 and name = $2", [ctx.ws, id]);
       const row = z.object({ status: z.string(), problem: z.string().nullable() }).parse(rows[0]);
-      return { state: "checked" as const, status: row.status, problem: checked.ok || !checked.outage ? row.problem : checked.problem };
+      // The status is the row's ([R:core.connection-status]); the check's own problem goes beside it when it says more.
+      const live = !checked.ok && (checked.outage === true || checked.waiting === true || row.status === "connected" || row.status === "problem");
+      return { state: "checked" as const, status: row.status, problem: live ? checked.problem : row.problem };
     },
   });
 

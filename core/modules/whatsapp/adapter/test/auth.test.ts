@@ -6,12 +6,12 @@ import { createAuth } from "../src/auth.js";
 import { openStore } from "../src/store.js";
 import { log, ME, scriptedWa, tmp } from "./helpers.js";
 
-function world(answers: Parameters<typeof scriptedWa>[0] = {}) {
+function world(answers: Parameters<typeof scriptedWa>[0] = {}, o: { hasSession?: boolean } = {}) {
   const wa = scriptedWa({ me: () => ME, ...answers });
   const store = openStore(tmp("s.sqlite"));
   const exits: number[] = [];
   const dispatched: string[] = [];
-  const auth = createAuth({ open: () => wa.client, hasSession: () => true, dispatch: async (e) => void dispatched.push(e.event), store, dataDir: mkdtempSync(join(tmpdir(), "wa-auth-")), log, exit: (c) => void exits.push(c) });
+  const auth = createAuth({ open: () => wa.client, hasSession: () => o.hasSession ?? true, dispatch: async (e) => void dispatched.push(e.event), store, dataDir: mkdtempSync(join(tmpdir(), "wa-auth-")), log, exit: (c) => void exits.push(c) });
   return { auth, wa, store, exits, dispatched };
 }
 
@@ -28,6 +28,17 @@ test("a QR sign-in shows the code, then reads as linked once paired", async () =
   expect(w.auth.wa()).toBeDefined();
 });
 
+test("a carried session reconnecting reads as reconnecting, while a signed-out one stays idle", async () => {
+  const carried = world();
+  await carried.auth.resume();
+  expect(carried.auth.deviceState()).toEqual({ state: "reconnecting" });
+  await carried.wa.emit({ event: "connected", data: {} });
+  expect(carried.auth.deviceState()).toEqual({ state: "ok" });
+
+  const signedOut = world({}, { hasSession: false });
+  await signedOut.auth.resume();
+  expect(signedOut.auth.deviceState()).toEqual({ state: "idle" });
+});
 test("WhatsApp unlinking the device, or a ban, reads as expired and stops everything until the owner connects again", async () => {
   for (const event of ["logged_out", "banned", "client_outdated"]) {
     const w = world();
