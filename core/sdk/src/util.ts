@@ -1,5 +1,17 @@
 import type { HostApi } from "./module.ts";
 
+const REFUSED = Symbol.for("aidenhq.refused");
+
+/**
+ * What module code throws when the arguments or a precondition make a call impossible, before anything was sent or
+ * written: the agent reads the message, and a write that ends this way is `failed`, never `unknown`. Throw any other error
+ * only after the write may have left. Recognised by a marker, so a copy bundled into a module still counts.
+ */
+export class Refused extends Error {
+  readonly [REFUSED] = true;
+}
+export const isRefused = (err: unknown): err is Error => err instanceof Error && (err as { [REFUSED]?: unknown })[REFUSED] === true;
+
 /** A plain JSON object (not null, not an array). */
 export const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
 

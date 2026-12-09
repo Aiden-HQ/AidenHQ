@@ -36,6 +36,7 @@ async function scanned(x: HostWorld, raw: unknown) {
   const c = await x.db.owner.pool.connect();
   try {
     await c.query("set search_path to mod_security");
+    await c.query("insert into seeded (id, done) values (1, true) on conflict (id) do update set done = true");
     const q = (sql: string, params: unknown[] = []) => c.query(sql, params).then((r) => ({ rows: r.rows.map((row) => Object.fromEntries(Object.entries(row).map(([k, v]) => [k, v instanceof Date ? v.toISOString() : v]))), rowCount: r.rowCount ?? 0 }));
     const r = await record(q, parseResult(raw), new Date());
     return { ok: { written: r.written, failure: r.failure, notes: r.plan.unverified.length + r.plan.skipped.length } };
@@ -92,6 +93,12 @@ test("security replay twice changes nothing", async () => {
   await scanned(h, result([finding({ kev: true, kev_added: "2026-11-02", epss: 0.2, epss_percentile: 0.9 }), finding({ package: "zlib", vuln_id: "CVE-2026-0002", finding_id: "f2" })]));
   const [after] = await rows(h, "select seq > $$" + String(before[0]?.seq) + "$$::bigint as moved from mod_security.findings where finding_id = 'f1'");
   expect(after).toEqual({ moved: true });
+});
+
+test("finding_verdict while the seed of legacy's findings is running is refused up front, naming what it waits on", async () => {
+  h = await securityWorld();
+  const r = await h.host.workers.invoke("security", "tool:security.finding_verdict", { finding_id: "f1", verdict: "confirmed", reason: "x" }, 20_000, { ...ctx, ref: { ws: h.ws, agent: AGENT, task: randomUUID(), attempt: "a1", fence: 1, authority: "owner" } as never });
+  expect(r).toMatchObject({ error: "refused", why: expect.stringContaining("module_not_ready") });
 });
 
 test("a finding that clears is resolved, one that comes back is present again, and a verdict lapses when the finding changes", async () => {

@@ -1,6 +1,7 @@
 import { connect } from "node:net";
 import { z } from "zod";
 import type { HostApi, ModuleDef } from "./module.ts";
+import { isRefused } from "./util.ts";
 import { encode, ERR, HOOKS, KernelNotice, KernelRequest, lineReader, MAX_LINE, opParts, parseJson, Response, type CallId, type Invoke } from "./protocol.ts";
 
 export type LoadedModule = { name: string; def: ModuleDef } | { name: string; failed: string };
@@ -158,7 +159,7 @@ export async function runWorker(socketPath: string, cap: string, modules: Loaded
       const result = await f(inv.input, api(inv, l));
       answer(id, { result: result === undefined ? null : result });
     } catch (err) {
-      answer(id, { error: { code: err instanceof HostError ? err.code : ERR.failed, message: err instanceof Error ? err.message : String(err) } });
+      answer(id, { error: { code: isRefused(err) ? ERR.declined : err instanceof HostError ? err.code : ERR.failed, message: err instanceof Error ? err.message : String(err) } });
     } finally {
       live.delete(inv.call);
     }

@@ -3,7 +3,7 @@
 // on the meeting, and the owner's action items are filed once each. Code makes every matching and dedupe decision; Nora
 // supplies the calendar events and the extraction.
 import { createHash } from "node:crypto";
-import { canonicalJson, str, type HostApi, isMap } from "@aidenhq/core-sdk";
+import { canonicalJson, str, type HostApi, isMap, Refused } from "@aidenhq/core-sdk";
 import { type Action, type Extraction, hasUsableText, inline, keyedActions, stubExtraction, withoutKeys } from "./extraction.ts";
 import { renderNote } from "./note.ts";
 import { parseMeetDocTitle } from "./parse.ts";
@@ -21,7 +21,6 @@ const checked = <T>(v: unknown): T => v as T;
 const stored = <T>(v: unknown): T => v as T;
 
 /** A write that does nothing and says why: the agent reads it as the tool's answer, and the write settles as done. */
-class Refused extends Error {}
 function refuse(why: string): never {
   throw new Refused(why);
 }
