@@ -84,9 +84,10 @@ describe("the cutover's kernel verbs", () => {
     await legacy.query("create schema src_sec; create table src_sec.verdict (finding_id text, verdict text); insert into src_sec.verdict values ('f1', 'confirmed'), ('f2', 'not-affected')");
     await legacy.end();
     const dir = mkdtempSync(join(tmpdir(), "legacy-stage-"));
-    let value: unknown = { counts: { verdict: 2 }, notes: ["2 applied"], dropped: [{ table: "x", why: "derived" }] };
+    let value: unknown = { counts: { verdict: { read: 2, carried: 2 } }, notes: ["2 applied"], dropped: [{ table: "x", why: "derived" }] };
     const seen: unknown[] = [];
     const modules: ModuleImports = {
+      modules: () => [],
       files: (m) => (m === "files" ? ["data/x.db"] : undefined),
       warehouse: () => ({ sec: ["src_sec.verdict"], files: ["src_sec.verdict"] }),
       stage: (m) => (m === "sec" || m === "files" ? { dir, at: "/legacy" } : undefined),
@@ -102,12 +103,15 @@ describe("the cutover's kernel verbs", () => {
     const sock = join(mkdtempSync(join(tmpdir(), "ctl-")), "cutover.sock");
     stop = serveCutover(sock, { ...control(open, { isOpen: true }), modules }).stop;
     const ask = (module: string) => askKernel(sock, "/reimport", { module, warehouseUrl: open?.src.warehouseUrl });
-    expect(await ask("sec")).toEqual({ ok: true, counts: { verdict: 2 }, notes: ["2 applied", "dropped x: derived"] });
+    expect(await ask("sec")).toEqual({ ok: true, counts: { verdict: { read: 2, carried: 2, skipped: {} } }, notes: ["2 applied", "dropped x: derived"] });
     expect(seen).toEqual([{ files: [], at: "/legacy/sec/warehouse/src_sec.verdict", rows: [{ finding_id: "f1", verdict: "confirmed" }, { finding_id: "f2", verdict: "not-affected" }] }]);
     expect(existsSync(join(dir, "sec"))).toBe(false);
     // What only the cutover carries stops the run by name, as does a module that also reads legacy files or claims no table.
     value = { counts: {}, cursors: [{ source: "mail", account: "a", scope: "inbox", cursor: { kind: "token", token: "1" }, liveSince: "2026-11-01T00:00:00Z", everyMs: 1, historyDays: 0, retire: "keep" }] };
     await expect(ask("sec")).rejects.toThrow(/returned source cursors, which only the cutover carries/);
+    // No verification follows a re-run: one that lost rows says so.
+    value = { counts: { verdict: { read: 3, carried: 2 } } };
+    await expect(ask("sec")).rejects.toThrow(/verdict read 3, carried 2/);
     await expect(ask("files")).rejects.toThrow(/also reads legacy files/);
     await expect(ask("intake")).rejects.toThrow(/declares no legacy warehouse tables/);
   });

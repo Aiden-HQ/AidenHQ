@@ -22,13 +22,11 @@ import { channelChat } from "../chat-fixture.ts";
 // world booted before each); a test with its own wiring boots its own, closed after it.
 let w: LoopWorld | undefined;
 let own: LoopWorld | undefined;
-// The core tables a journey of these writes to (the rest stay as booted).
-const CORE_TABLES = ["agents", "attempts", "comments", "context_prefixes", "contexts", "effects", "inputs", "pending", "sandboxes", "spend", "subscriptions", "tasks", "tools", "users", "wait_results", "wakes", "work_items", "workspaces", "memory", "memory_tombstones", "code_untrusted", "grants", "model_outputs", "task_markers", "attachments", "labels"].map((t) => `core.${t}`);
 // A run still waiting (on a reminder, an answer) when its test ends is cancelled: it would wake into the next test's tables.
 const settle = async (l: LoopWorld) => {
   for (const r of await l.q("select task_id from absurd.t_runs where state not in ('completed', 'failed', 'cancelled')")) await l.core.store.tx((tx) => l.core.engine.cancel(tx, String(r.task_id)));
 };
-const fresh = sharedWorld(() => loopWorld(), async (l) => l.forget(), { tables: () => CORE_TABLES, settle });
+const fresh = sharedWorld(() => loopWorld(), async (l) => l.forget(), { settle });
 const alone = async (o: Parameters<typeof loopWorld>[0]) => (own = w = await loopWorld(o));
 afterEach(async () => {
   await own?.close();

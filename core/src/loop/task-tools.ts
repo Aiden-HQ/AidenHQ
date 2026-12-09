@@ -28,6 +28,7 @@ import {
   tellRequester,
   askNotice,
   OWNER_CALL_DOC,
+  ownerGate,
   OwnerCall,
   questionRoute,
   subjectOf,
@@ -375,6 +376,9 @@ export const TASK_TOOLS = {
           // Your part of the owner's task stays yours and waits for their reply.
           if (parent?.owner_held) {
             if (closed(parent)) return refused("parent_closed", `the owner closed task #${parent.number}: close your part with task_close`);
+            // A task the fleet put on the owner's board is still fleet work: its question passes the same gate.
+            const bad = await ownerGate(w.tx, ws, { task: parent.id, call: raw.owner, asks: true });
+            if (bad) return bad;
             await asked(w, by.effect, await comment(w, t.id, { body: p.comment, by: by.actor }));
             await waitOn(w, t.id, { kind: "reply", wait: `handoff:${by.effect.key}`, requester: { kind: "owner" } });
             return { text: `task #${t.number} waits for the owner's reply; end your turn` };
