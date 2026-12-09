@@ -107,8 +107,8 @@ function bunChanged(core: string, base: string, all: string[]): string[] | null 
   const r = spawnSync("bun", ["test", `--changed=${base}`, "-t", "^ci-select-lists-files-only$", "--reporter=junit", `--reporter-outfile=${out}`, ...all.map((f) => `./${f}`)], { cwd: core, encoding: "utf8" });
   const count = /--changed: .*/.exec(`${r.stdout}${r.stderr}`)?.[0];
   if (count) console.error(count);
+  if (count?.includes("no test files are affected")) return [];
   const want = Number(/ running (\d+)\//.exec(count ?? "")?.[1] ?? NaN);
-  if (want === 0) return [];
   if (!count || !existsSync(out)) { console.error(`bun test --changed gave no list: ${(r.stderr ?? "").slice(-400)}`); return null; }
   const listed = [...new Set([...readFileSync(out, "utf8").matchAll(/<testsuite name="([^"]+\.test\.tsx?)"/g)].map((m) => m[1]!.replace(/^\.\//, "")))];
   // A file that throws while loading is missing from the report: a short list is no list.
