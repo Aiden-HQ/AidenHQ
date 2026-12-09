@@ -110,6 +110,55 @@ test("comment_marked words each open task carrying the marker, and no one when n
     expect(await s.w.q("select 1 from core.comments where body = 'nobody has it'")).toEqual([]);
   }));
 
+test("close_marked ends the open tasks this module's subscriber filed with the marker, with a notice that wakes no one, and leaves anyone else's", () =>
+  run(async (s) => {
+    const agent = await s.w.agent("worker");
+    const sub = await s.sub();
+    s.ref.handle = async (events) => events.flatMap((e) => ["Fix PR 9", "Send the PR 9 note"].map((title) => ({ kind: "create_task", position: e.position, agent: "worker", title, markers: ["fix:a#9"] })));
+    await s.post({ id: "c1" });
+    await drained(s, sub);
+    const byTitle = async (title: string) => TaskId.parse((await s.w.q("select id from core.tasks where title = $1", [title]))[0]?.id);
+    const filed = await byTitle("Fix PR 9");
+    // A send whose delivery is unknown waits on the owner: that task is the owner's to resolve, not the module's to end.
+    const sending = await byTitle("Send the PR 9 note");
+    await s.w.q(`update core.tasks set status = 'waiting_owner', waiting_on = '{"kind": "delivery"}' where id = $1`, [sending]);
+    // An agent's own task may carry the same marker: it is not the module's to end.
+    const own = await s.w.task(agent, { title: "mine" });
+    await s.w.q("insert into core.task_markers (workspace_id, marker, task_id) values ($1, 'fix:a#9', $2)", [s.w.ws, own]);
+    // A system task the module only enqueued work on (its first subscriber input is the module's) is not the module's either.
+    const enqueued = await s.w.task(agent, { title: "an app's conversation" });
+    await s.w.q(`update core.tasks set created_by = '{"kind": "system"}' where id = $1`, [enqueued]);
+    await s.w.q("insert into core.task_markers (workspace_id, marker, task_id) values ($1, 'fix:a#9', $2)", [s.w.ws, enqueued]);
+    s.ref.handle = async (events) => events.map((e) => ({ kind: "enqueue", position: e.position, agent: "worker", task: enqueued, body: { look: true } }));
+    await s.post({ id: "c1b" });
+    await drained(s, sub);
+    s.ref.handle = async (events) => events.map((e) => ({ kind: "close_marked", position: e.position, markers: ["fix:a#9"], body: "PR 9 merged: nothing is left to fix." }));
+    await s.post({ id: "c2" });
+    await drained(s, sub);
+    const status = async (t: TaskId) => (await s.w.q("select status from core.tasks where id = $1", [t]))[0]?.status;
+    expect(await status(filed)).toBe("cancelled");
+    expect(await status(own)).toBe("open");
+    expect(await status(sending)).toBe("waiting_owner");
+    expect(await status(enqueued)).toBe("open");
+    expect(await s.w.q("select kind, body from core.comments where task_id = $1", [filed])).toEqual([{ kind: "notice", body: "PR 9 merged: nothing is left to fix." }]);
+    expect(await s.w.q("select 1 from core.attempts where task_id = $1 and state = 'running'", [filed])).toEqual([]);
+    // A redelivery, or a second close of the same marker, changes nothing.
+    await s.post({ id: "c3" });
+    await drained(s, sub);
+    expect(await s.w.q("select 1 from core.comments where task_id = $1", [filed])).toHaveLength(1);
+  }));
+
+test("a module subscribed to attempt.started hears each run start with its task", () =>
+  run(async (s) => {
+    const agent = await s.w.agent("worker");
+    await s.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "watcher", [{ handler: "on_task", filter: { connection: "core", resource: "*", kind: ["attempt.started"] } }]));
+    const sub = z.string().parse((await s.w.q("select id from core.subscriptions where module = 'watcher'"))[0]?.id);
+    const t = await s.w.task(agent, { title: "run me" });
+    await until("the run started", async () => (await s.w.q("select 1 from events.log where kind = 'attempt.started' and task_id = $1", [t])).length > 0 || (await s.w.core.pass(), false));
+    await drained(s, sub);
+    expect(s.handled.flat().filter((e) => e.kind === "attempt.started").map((e) => e.taskId)).toContain(t);
+  }));
+
 test("a task naming a GitHub issue carries its issue marker, found by a module's comment_marked", () =>
   run(async (s) => {
     const agent = await s.w.agent("worker");
