@@ -254,14 +254,19 @@ export async function settingsFinal(ctx: StepCtx): Promise<Counts> {
   const catalog = s.catalog(ws);
   // A legacy default the new core does not share is carried as the value legacy ran (its self-hosted Primer).
   const legacySettings: Record<string, unknown> = { ...LEGACY_DEFAULTS, ...(instance?.settings ?? {}) };
-  // Legacy's per-channel approval setting (`whatsapp_decide`, the generic `<channel>_decide`) is one setting in the new core,
+  // Legacy's per-channel approval settings (WhatsApp's and the Telegram bot's `<channel>_decide`) are one setting in the new core,
   // `push_decide`, that every channel's Approve and Reject obey: it takes the narrowest of legacy's, so no channel decides more.
   const RANK = ["none", "standard", "all"];
-  for (const [k, v] of Object.entries(legacySettings)) {
-    if (!/^[a-z]+_decide$/.test(k) || k === "push_decide" || catalog.decl(k)) continue;
+  for (const k of CHANNEL_DECIDE) {
+    const v = legacySettings[k];
+    if (v === undefined) continue;
     delete legacySettings[k];
     const was = String(legacySettings.push_decide ?? catalog.decl("push_decide")?.decl.default ?? "all");
-    const narrowest = RANK[Math.min(RANK.indexOf(was) < 0 ? 0 : RANK.indexOf(was), RANK.indexOf(String(v)) < 0 ? 0 : RANK.indexOf(String(v)))] ?? "none";
+    if (!RANK.includes(String(v)) || !RANK.includes(was)) {
+      list("setting", k, "not carried: not a value push_decide takes (all, standard or none)", "folded");
+      continue;
+    }
+    const narrowest = RANK[Math.min(RANK.indexOf(was), RANK.indexOf(String(v)))] ?? "none";
     if (narrowest !== was) {
       legacySettings.push_decide = narrowest;
       list("setting", k, `carried into push_decide as ${narrowest}: in the new core one setting decides every channel's approvals, the phone's too`, "folded");
@@ -492,6 +497,8 @@ export async function grantsFinal(ctx: StepCtx): Promise<Counts> {
 
 // ---- schedules
 
+/** Legacy's per-channel approval settings, all folded into `push_decide`. */
+const CHANNEL_DECIDE = ["whatsapp_decide", "telegram_decide"];
 /** Legacy routines the new core runs under another key: Intake's day 0 and judgment are one standing routine. */
 export const ROUTINE_RENAMES: Record<string, string> = { "inbox-day0": "intake.intake-work", "intake-judgment": "intake.intake-work" };
 /** Legacy routines the new core does not run, each with why. */
@@ -525,13 +532,13 @@ export async function schedulesFinal(ctx: StepCtx): Promise<Counts> {
   );
   const issues: { kind: string; ref: string; why: string }[] = [];
   // Where each legacy routine runs now; a routine two legacy ones became stays paused only if both were.
-  const target = (key: string) => ROUTINE_RENAMES[key] ?? key;
+  const target = (key: string) => (Object.hasOwn(ROUTINE_RENAMES, key) ? (ROUTINE_RENAMES[key] ?? key) : key);
   const running = new Set(routines.filter((r) => r.status !== "paused").flatMap((r) => (legacy.routine_keys[r.id] ? [target(legacy.routine_keys[r.id] ?? "")] : [])));
   for (const r of routines) {
     const legacyKey = legacy.routine_keys[r.id];
     if (!legacyKey) continue;
     counts.legacy++;
-    const retired = ROUTINES_RETIRED[legacyKey];
+    const retired = Object.hasOwn(ROUTINES_RETIRED, legacyKey) ? ROUTINES_RETIRED[legacyKey] : undefined;
     if (retired) {
       dropped(counts, "retired");
       issues.push({ kind: "schedule", ref: legacyKey, why: `retired: ${retired}` });
