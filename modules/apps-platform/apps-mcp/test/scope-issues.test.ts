@@ -284,3 +284,18 @@ it("a warehouse without the pass-counter columns yet has no short scopes instead
   const out = await scopeIssues({ pool } as unknown as Parameters<typeof scopeIssues>[0]);
   expect(out).toEqual({ failing: [], short: [] });
 });
+
+it("a warehouse without the cut-detail column keeps its short scopes, without the detail", async () => {
+  const asked: string[] = [];
+  const pool = {
+    query: async (text: string) => {
+      asked.push(text);
+      if (text.includes("i.detail")) throw Object.assign(new Error("column i.detail does not exist"), { code: "42703" });
+      return { rows: [{ source: "github", scope: "org:short", total: 10, fetched: 8 }] };
+    },
+  };
+  // as: the fake pool stands in for pg.Pool at the read boundary; only query is used here.
+  const out = await scopeIssues({ pool } as unknown as Parameters<typeof scopeIssues>[0]);
+  expect(out.short).toEqual([{ source: "github", scope: "org:short", total: 10, fetched: 8 }]);
+  expect(asked.filter((t) => t.includes("counted AS"))).toHaveLength(2);
+});
