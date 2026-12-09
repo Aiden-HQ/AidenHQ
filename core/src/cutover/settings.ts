@@ -608,12 +608,21 @@ const PcRoutine = z.object({ id: z.string(), status: z.string(), triggers: z.arr
 // A routine with no cron (an event or after-connect routine) has no slot to carry.
 const SchedRow = z.object({ id: z.uuid(), cron: z.string().nullable(), tz: z.string().nullable() }).loose();
 
+const zoneReads = (tz: string) => {
+  try {
+    new Intl.DateTimeFormat("en-US", { timeZone: tz });
+    return true;
+  } catch {
+    return false;
+  }
+};
+
 /** An instance's own times for a routine (`overrides.routines.<key>.schedules`) as the cron lines legacy ran and their one zone, or why they can't be said. */
 function cadenceOf(entries: unknown[]): { crons: string[]; tz?: string } | { why: string } {
   const crons: string[] = [];
   const zones = new Set<string>();
   for (const e of entries) {
-    const line = z.object({ schedule: z.string().optional(), cron: z.string().optional(), timezone: z.string().optional() }).safeParse(e);
+    const line = z.object({ schedule: z.string().optional(), cron: z.string().optional(), timezone: z.string().nullish() }).safeParse(e);
     const text = line.success ? (line.data.schedule ?? line.data.cron) : undefined;
     if (!line.success || text === undefined) return { why: "a schedule entry says no `schedule`" };
     const c = scheduleCrons(text);
@@ -623,6 +632,8 @@ function cadenceOf(entries: unknown[]): { crons: string[]; tz?: string } | { why
   }
   if (zones.size > 1) return { why: "its schedules name different time zones" };
   const [tz] = zones;
+  // A zone the clock can't read is refused before anything is saved, so a routine never takes the override's hour in its old zone.
+  if (tz !== undefined && !zoneReads(tz)) return { why: `${tz} is not a time zone` };
   return { crons, ...(tz === undefined ? {} : { tz }) };
 }
 
@@ -718,10 +729,12 @@ export async function schedulesFinal(ctx: StepCtx): Promise<Counts> {
     // The routine's own state carries either way (a manifest that ships it paused resumes for an install that ran it): legacy also
     // disabled triggers while a needed connection was missing, which the new scheduler decides by itself, so only `status` is read.
     // A routine two legacy ones became stays paused only if both were.
-    const paused = r.status === "paused" && !running.has(routineKey);
     const own = overrides?.[legacyKey]?.schedules;
-    // An override with no lines removed the routine's scheduled runs in legacy: the new routine has no such switch (pause it instead).
-    if (own && !own.length) issues.push({ kind: "schedule", ref: routineKey, why: "the instance removed its scheduled runs: the times are not carried" });
+    // An override of no lines (empty or null) removed the routine's timed runs in legacy: its schedule lines stay paused, which
+    // stops only the timed runs (events and asks still start it).
+    const removed = own === null || (own !== undefined && !own.length);
+    if (removed) issues.push({ kind: "schedule", ref: routineKey, why: "the instance removed its scheduled runs: its timed runs stay paused" });
+    const paused = removed || (r.status === "paused" && !running.has(routineKey));
     const ids = lines.map((l) => SchedRow.parse(l).id);
     const set = own?.length ? await carryCadence(ctx, { ids, entries: own, at: routineKey }, issues) : undefined;
     for (const line of lines) {
