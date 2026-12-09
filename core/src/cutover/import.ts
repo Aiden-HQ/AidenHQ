@@ -15,7 +15,7 @@ import { pgDumpSchema, warehousePre, warehouseTail } from "./warehouse.ts";
 import { TASK_STEPS } from "./tasks.ts";
 import { importObligations } from "./effects.ts";
 import { openGate } from "./finish.ts";
-import { readerPositions, sourceScopes } from "./cursors.ts";
+import { carryIngest, readerPositions, sourceScopes } from "./cursors.ts";
 import { importModuleStores } from "./modules.ts";
 import { localModulesFinal, localModulesTask } from "./local-modules.ts";
 import { importPairings } from "./pairings.ts";
@@ -74,6 +74,8 @@ export const STEPS: ImportStep[] = [
   { name: "readers", stage: "tail", run: readerPositions },
   { name: "scopes", stage: "tail", run: sourceScopes },
   { name: "modules", stage: "tail", run: importModuleStores },
+  // A connection whose legacy source schema held rows was ingesting: it ends bulk-on so its warehouse scopes run.
+  { name: "ingest", stage: "tail", run: carryIngest },
   { name: "runs", stage: "tail", run: importRuns },
   { name: "vault", stage: "tail", run: importVault },
   // The chosen organisation first: its shared clients go into the vault, then the credentials carry the owner's own over them.

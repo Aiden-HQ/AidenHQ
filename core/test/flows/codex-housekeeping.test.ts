@@ -4,7 +4,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AgentId, type TaskId } from "../../src/kinds/index.ts";
-import { agentVolume, codeHostFor, gitCache, launcherClient, localCodeHost, capPackageCache, reclaimVolumes, sandboxRetention, stagedRef, sweepStaged, trimClosedVolumes } from "../../src/sandbox/index.ts";
+import { agentVolume, capPackageCache, codeHostFor, gitCache, launcherClient, localCodeHost, reclaimVolumes, sandboxRetention, stagedRef, storedKept, sweepStaged, trimClosedVolumes } from "../../src/sandbox/index.ts";
+import { SandboxId } from "../../src/kinds/index.ts";
 import { world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
 import { codePart } from "../../src/code/index.ts";
@@ -26,9 +27,12 @@ const DAY = 86_400_000;
 function stubLauncher() {
   const calls: { at: number; call: string }[] = [];
   const inUse = new Set<string>();
-  const gate: { hold?: Promise<void>; volumes?: Promise<void> } = {};
+  const gate: { hold?: Promise<void>; volumes?: Promise<void>; purge?: Promise<void> } = {};
+  const failing = new Set<string>();
   // The disk the launcher reports: roomy unless a test sets `free`; each volume removed frees `each` bytes.
   const disk = { free: 400e9, total: 400e9, each: 0 };
+  // A run's files the launcher serves, by path (`/runs/<id>/files/<rel>`); any other is gone.
+  const files = new Map<string, string>();
   const server = Bun.serve({
     port: 0,
     async fetch(req) {
@@ -36,6 +40,7 @@ function stubLauncher() {
       calls.push({ at: performance.now(), call: `${req.method} ${u.pathname}${u.search}` });
       if (u.pathname === "/runs") return Response.json([]);
       if (u.pathname === "/disk") return Response.json({ free: disk.free, total: disk.total });
+      if (u.pathname.includes("/files/")) return files.has(u.pathname) ? new Response(files.get(u.pathname)) : Response.json({ error: "not_found" }, { status: 404 });
       if (u.pathname.endsWith("/result")) {
         if (gate.hold && u.pathname.startsWith("/runs/bld-")) await gate.hold;
         return Response.json({ result: null, checkpoint: null });
@@ -44,6 +49,8 @@ function stubLauncher() {
       if (req.method === "POST" && u.pathname === "/pkg-cache/cap") return Response.json({ trimmed: true });
       const v = /^\/volumes\/(.+)$/.exec(u.pathname);
       if (v && gate.volumes) await gate.volumes;
+      if (req.method === "DELETE" && u.pathname.startsWith("/runs/") && u.search.includes("purge=1") && gate.purge) await gate.purge;
+      if (req.method === "DELETE" && failing.has(u.pathname.slice("/runs/".length))) return Response.json({ error: "purge_failed" }, { status: 500 });
       if (req.method === "DELETE" && v) {
         if (inUse.has(v[1] ?? "")) return Response.json({ error: "in_use" }, { status: 409 });
         disk.free += disk.each;
@@ -53,7 +60,7 @@ function stubLauncher() {
     },
   });
   cleanup.push(() => void server.stop(true));
-  return { url: `http://127.0.0.1:${server.port}`, calls, inUse, gate, disk };
+  return { url: `http://127.0.0.1:${server.port}`, calls, inUse, failing, gate, disk, files };
 }
 
 async function setup(launcher: ReturnType<typeof stubLauncher>) {
@@ -394,4 +401,114 @@ test("a pass in flight takes a box that commits during it before its next tracke
   expect(calls.slice(held, calls.findIndex((c) => c.startsWith("GET /runs/sbx-new"))).filter((c) => c === "GET /runs")).toEqual([]);
   await until("every tracked row is read", async () => new Set(launcher.calls.filter((c) => c.call.startsWith("GET /runs/bld-")).map((c) => c.call)).size === 20);
   await pass;
+});
+
+test("a finished run's folder is purged an hour after its containers went once nothing reads it again, a check's kept file stored first", async () => {
+  const launcher = stubLauncher();
+  const x = await setup(launcher);
+  launcher.files.set("/runs/chk-old/files/keep", "the pass");
+  await x.db.owner.tx(async (t) => {
+    // `removed`: when its containers went (null: not yet), in minutes ago.
+    for (const [id, kind, state, removed] of [
+      ["chk-new", "check", "exited", null], ["chk-recent", "check", "exited", 30], ["chk-old", "check", "exited", 90], ["chk-bare", "check", "exited", 90],
+      ["bld-old", "build", "exited", 90],
+    ] as const)
+      await t.query("insert into core.sandboxes (workspace_id, id, kind, state, spec, gen, ended_at, removed_at) values ($1, $2, $3, $4, '{}', 1, now(), now() - make_interval(mins => $5::int))", [x.ws, id, kind, state, removed]);
+  });
+  // Sessions: an agent's collected run, and coding sessions of an open task and of one closed two hours ago.
+  const a: AgentId = await x.agent("eng");
+  const open = await x.task(a, { title: "open" });
+  const closed = await x.task(a, { title: "closed" });
+  await x.settled(open);
+  await x.settled(closed);
+  await x.db.owner.tx(async (t) => {
+    await t.query("update core.tasks set status = 'done', updated_at = now() - interval '2 hours' where workspace_id = $1 and id = $2", [x.ws, closed]);
+    for (const [id, task, spec] of [["sbx-agent", open, { mode: "agent" }], ["sbx-code-open", open, {}], ["sbx-code-closed", closed, {}]] as const) {
+      await t.query("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key, state) values ($1, $2, $3, $4, 0, 1, $2, 'open')", [x.ws, `wi-${id}`, a, task]);
+      await t.query(
+        "insert into core.sandboxes (workspace_id, id, kind, work_item, agent_id, task_id, state, spec, gen, ended_at, removed_at) values ($1, $2, 'session', $3, $4, $5, 'collected', $6, 1, now(), now() - interval '90 minutes')",
+        [x.ws, id, `wi-${id}`, a, task, JSON.stringify(spec)],
+      );
+    }
+  });
+  // Only a check that ended with its receipt has its kept file served, so only its file is stored.
+  await x.q("update core.sandboxes set receipt = '{}' where id = 'chk-old'");
+  launcher.files.set("/runs/chk-bare/files/keep", "no receipt, never served");
+  launcher.calls.length = 0;
+  // One folder goes per pass, so a backlog never holds a launch behind it.
+  for (let i = 0; i < 6; i++) await x.core.sandbox?.pass();
+  const deletes = launcher.calls.filter((c) => c.call.startsWith("DELETE /runs/")).map((c) => c.call).sort();
+  // A coding session of an open task keeps its folder (push and continue read its checkpoint).
+  expect(deletes).toEqual([
+    "DELETE /runs/bld-old?gen=1&purge=1", "DELETE /runs/chk-bare?gen=1&purge=1", "DELETE /runs/chk-new?gen=1&remove=1", "DELETE /runs/chk-old?gen=1&purge=1",
+    "DELETE /runs/sbx-agent?gen=1&purge=1", "DELETE /runs/sbx-code-closed?gen=1&purge=1",
+  ]);
+  // The launcher no longer has the folder: the kept file is served from the row, and a check that kept none has none.
+  launcher.files.clear();
+  expect(new TextDecoder().decode((await storedKept(x.core.store, x.ws, SandboxId.parse("chk-old")))?.kept)).toBe("the pass");
+  expect(await storedKept(x.core.store, x.ws, SandboxId.parse("chk-bare"))).toEqual({ kept: undefined });
+  // Each folder is purged once.
+  launcher.calls.length = 0;
+  await x.core.sandbox?.pass();
+  expect(launcher.calls.filter((c) => c.call.startsWith("DELETE /runs/"))).toEqual([]);
+});
+
+test("a box that commits while a folder purge runs is reached before the next purge", async () => {
+  const launcher = stubLauncher();
+  const x = await setup(launcher);
+  await x.db.owner.tx(async (t) => {
+    for (const id of ["chk-a", "chk-b"])
+      await t.query("insert into core.sandboxes (workspace_id, id, kind, state, spec, gen, ended_at, removed_at) values ($1, $2, 'check', 'exited', '{}', 1, now(), now() - interval '90 minutes')", [x.ws, id]);
+  });
+  const release = Promise.withResolvers<void>();
+  launcher.gate.purge = release.promise;
+  launcher.calls.length = 0;
+  const pass = x.core.sandbox?.pass();
+  await until("the first folder purge is held", async () => launcher.calls.some((c) => c.call.includes("purge=1")));
+  const a: AgentId = await x.agent("eng");
+  const task: TaskId = await x.task(a, { title: "new" });
+  await x.settled(task);
+  await x.db.owner.tx(async (t) => {
+    await t.query("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key, state) values ($1, 'wi-new', $2, $3, 0, 1, 'wi-new', 'open')", [x.ws, a, task]);
+    await t.query("insert into core.sandboxes (workspace_id, id, kind, work_item, agent_id, task_id, state, spec) values ($1, 'sbx-new', 'session', 'wi-new', $2, $3, 'launching', '{}')", [x.ws, a, task]);
+    await t.query("select pg_notify('sandbox', 'sbx-new')");
+  });
+  release.resolve();
+  await pass;
+  const calls = launcher.calls.map((c) => c.call);
+  const first = calls.findIndex((c) => c.includes("sbx-new"));
+  expect(first).toBeGreaterThan(-1);
+  expect(calls.slice(0, first).filter((c) => c.includes("purge=1"))).toHaveLength(1);
+  expect(calls.filter((c) => c.includes("purge=1"))).toHaveLength(2);
+});
+
+test("a failed folder purge does not block the other due folders", async () => {
+  const launcher = stubLauncher();
+  const x = await setup(launcher);
+  launcher.failing.add("chk-a");
+  await x.db.owner.tx(async (t) => {
+    for (const id of ["chk-a", "chk-b"])
+      await t.query("insert into core.sandboxes (workspace_id, id, kind, state, spec, gen, ended_at, removed_at) values ($1, $2, 'check', 'exited', '{}', 1, now(), now() - interval '90 minutes')", [x.ws, id]);
+  });
+  launcher.calls.length = 0;
+  await x.core.sandbox?.pass();
+  expect(launcher.calls.some((c) => c.call.startsWith("DELETE /runs/chk-a"))).toBe(true);
+  expect(launcher.calls.some((c) => c.call.startsWith("DELETE /runs/chk-b"))).toBe(true);
+  const rows = Object.fromEntries((await x.q("select id, purged_at, purged_done_at from core.sandboxes where id in ('chk-a', 'chk-b')")).map((r) => [r.id, r]));
+  expect(rows["chk-a"]?.purged_at).toBeNull();
+  expect(rows["chk-a"]?.purged_done_at).toBeNull();
+  expect(rows["chk-b"]?.purged_done_at).not.toBeNull();
+});
+
+test("a purge claimed before a restart is retried and confirmed", async () => {
+  const launcher = stubLauncher();
+  const x = await setup(launcher);
+  await x.db.owner.tx(async (t) => {
+    await t.query("insert into core.sandboxes (workspace_id, id, kind, state, spec, gen, ended_at, removed_at, purged_at) values ($1, 'chk-old', 'check', 'exited', '{}', 1, now(), now() - interval '90 minutes', now() - interval '5 minutes')", [x.ws]);
+  });
+  launcher.calls.length = 0;
+  await x.core.sandbox?.pass();
+  expect(launcher.calls.filter((c) => c.call === "DELETE /runs/chk-old?gen=1&purge=1")).toHaveLength(1);
+  const [row] = await x.q("select purged_done_at from core.sandboxes where id = 'chk-old'");
+  expect(row?.purged_done_at).not.toBeNull();
 });

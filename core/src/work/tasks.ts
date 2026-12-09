@@ -790,7 +790,7 @@ export async function wake(w: W, o: { agent: AgentId; task: TaskId; due: Date; n
   return true;
 }
 
-const WakeRow = z.object({ key: z.string(), agent_id: AgentId, task_id: TaskId, sender: z.unknown(), authority: Authority, note: z.string(), tools: z.array(z.string()).nullable(), chat: z.boolean(), kind: z.enum(["reminder", "retry"]) });
+const WakeRow = z.object({ key: z.string(), agent_id: AgentId, task_id: TaskId, sender: z.unknown(), authority: Authority, note: z.string(), tools: z.array(z.string()).nullable(), chat: z.boolean(), kind: z.enum(["reminder", "retry"]), due_at: z.date() });
 
 /**
  * One wake due by `now`, delivered once: input on its task while the task is open and still its agent's, else dropped.
@@ -815,7 +815,8 @@ export async function fireWake(w: W, key: string, now: Date): Promise<void> {
       await emit(w, "wake.dropped", { task, body: { ...said, why: gone } });
       continue;
     }
-    await emit(w, "wake.fired", { task, body: said });
+    // `due` beside the event's own time: how late the scheduler fired it.
+    await emit(w, "wake.fired", { task, body: { ...said, due: r.due_at.toISOString() } });
     const sender = ActorSchema.parse(r.sender);
     // The wake keeps the scope it was set with; `null` narrows nothing, so it is left out and the sender's scope applies.
     await enqueue(w, { agent: r.agent_id, task, key: `wake:${r.key}`, ...(r.tools ? { tools: r.tools } : {}), input: { sender, authority: r.authority, body: r.kind === "retry" ? { kind: "retry" } : { kind: "reminder", note: r.note } } });

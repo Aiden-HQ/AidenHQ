@@ -13,7 +13,7 @@ import type { Store, Tx } from "../store/index.ts";
 import { RECORD_DAYS, resumeWait, serialPass } from "../work/index.ts";
 import type { LauncherClient } from "./client.ts";
 import { BUILDKIT_IMAGE } from "../../launcher/protocol.ts";
-import { CheckSpec } from "./check.ts";
+import { CheckSpec, KEPT_MAX } from "./check.ts";
 import type { Pause } from "./gateway.ts";
 import { BUILD_MS, BuildSpec } from "./prebuild.ts";
 import { checkVerdict, desiredRun, queuedExpiryMs, sandboxStep, type Completion, type ItemOwner, type SandboxEffect, type SandboxState, type StopReason } from "./decide.ts";
@@ -60,6 +60,17 @@ const LOCK = "select pg_try_advisory_lock(hashtext('sandbox-reconciler')) as ok"
 const UNLOCK = "select pg_advisory_unlock(hashtext('sandbox-reconciler'))";
 const RETAIN_BATCH = 25;
 const RUN_DAYS = 14;
+const PURGE_AFTER_MS = 60 * 60_000;
+// One folder per pass: a launch queued behind a purge waits for one delete, never for a backlog. Two attempts let a
+// failed purge skip to the next due folder without holding launches for a long run of launcher timeouts.
+const PURGE_PER_PASS = 1;
+const PURGE_ATTEMPTS = 2;
+const PURGE_CANDIDATES = 10;
+// A finished run whose folder nothing reads again ($1: removed before this, and a coding session's task closed before it).
+const PURGE_DUE = `s.purged_done_at is null and s.removed_at < $1 and (
+  (s.kind in ('check', 'build') and s.state = 'exited')
+  or (s.kind = 'session' and s.state = 'collected' and (s.spec->>'mode' = 'agent'
+    or exists (select 1 from core.tasks t where t.workspace_id = s.workspace_id and t.id = s.task_id and t.status in ('done', 'cancelled') and t.updated_at < $1))))`;
 const DAY = 86_400_000;
 
 const Row = z.object({
@@ -467,8 +478,11 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     await append(tx, r.workspace_id, { source: "core", sourceId: `${kind}:${r.id}:${String(body["gen"] ?? "")}`, kind, actor: { kind: "system" }, ...(r.task_id ? { taskId: r.task_id } : {}), body: { sandbox: r.id, ...body } });
   }
 
-  // A finished run's containers go at once (collect reads only its row and folder); the folder stays for `continue` and
-  // push until retention purges it.
+  // A finished run's containers go at once (collect reads only its row and folder). Its folder goes an hour after that
+  // (PURGE_AFTER_MS), one per pass so a launch never waits behind a backlog, once nothing reads it again: a check or build
+  // (the kernel read its result when it exited; a check's kept file is stored on its row first, where `checks.kept` finds
+  // it), an agent's collected run (its publish reads the uploaded branch and its next run the volume, never the folder), and
+  // a coding session's once its task closed (push and `continue` read its checkpoint until then; a later `continue` is refused).
   async function removeFinished() {
     const { rows } = await store.pool.query("select workspace_id, id, gen from core.sandboxes where state in ('exited', 'collected') and removed_at is null limit 50");
     for (const r of rows) {
@@ -477,6 +491,33 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
         await store.pool.query("update core.sandboxes set removed_at = now() where workspace_id = $1 and id = $2", [r.workspace_id, r.id]);
       } catch (e) {
         console.error(`sandbox: ${String(r.id)}'s containers could not be removed`, e);
+      }
+    }
+    const cutoff = new Date(d.now().getTime() - PURGE_AFTER_MS);
+    const done = await store.pool.query(`select s.workspace_id, s.id, s.gen, s.purged_at, s.receipt is not null as served from core.sandboxes s where ${PURGE_DUE} order by s.removed_at, s.id limit ${PURGE_CANDIDATES}`, [cutoff]);
+    let purged = 0, attempts = 0;
+    for (const r of done.rows) {
+      if (purged >= PURGE_PER_PASS || attempts >= PURGE_ATTEMPTS) break;
+      const id = z.string().parse(r.id);
+      const claimedNow = r.purged_at === null;
+      try {
+        // Only a check with a receipt has its kept file served (`checks.kept`).
+        const kept = r.served === true ? await d.launcher.file(id, "keep", KEPT_MAX) : undefined;
+        if (kept) await store.pool.query("update core.sandboxes set kept = $3 where workspace_id = $1 and id = $2", [r.workspace_id, id, Buffer.from(kept)]);
+        // Claimed first (still due: a task reopened since is no longer due, and a `continue` after the claim is refused), so
+        // a restart mid-purge leaves the claim and the next pass retries the delete.
+        const marked = await store.pool.query(`update core.sandboxes s set purged_at = coalesce(s.purged_at, now()) where s.workspace_id = $2 and s.id = $3 and ${PURGE_DUE}`, [cutoff, r.workspace_id, id]);
+        if (!marked.rowCount) continue;
+        attempts++;
+        await d.launcher.stop(id, z.number().parse(r.gen), "purge").catch(async (e: unknown) => {
+          // A claim this pass made goes with the failed delete; one left by an interrupted earlier pass stands for its retry.
+          if (claimedNow) await store.pool.query("update core.sandboxes set purged_at = null where workspace_id = $1 and id = $2", [r.workspace_id, id]);
+          throw e;
+        });
+        await store.pool.query("update core.sandboxes set purged_done_at = now() where workspace_id = $1 and id = $2", [r.workspace_id, id]);
+        purged++;
+      } catch (e) {
+        console.error(`sandbox: ${id}'s run folder could not be purged`, e);
       }
     }
   }
@@ -535,8 +576,8 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
   };
 }
 
-// Retention (E7): a terminal work item's session rows go with its metadata (62 days), check and build rows after 14 days,
-// and the launcher purges their run folders first.
+// Retention (E7): a terminal work item's session rows go with its metadata (62 days), check and build rows after 14 days
+// (their folders went when they finished), and the launcher purges any run folder left first.
 export async function sandboxRetention(store: Store, launcher: LauncherClient, now: Date, batch = 500): Promise<void> {
   const { rows } = await store.pool.query(
     `select s.workspace_id, s.id, s.gen from core.sandboxes s left join core.work_items wi on wi.workspace_id = s.workspace_id and wi.id = s.work_item
