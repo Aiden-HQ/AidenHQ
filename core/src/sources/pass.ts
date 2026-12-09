@@ -215,14 +215,17 @@ async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: L
   const pauseAccount = (retryAfterMs: number | undefined) => {
     const until = new Date(deps.now().getTime() + Math.max(retryAfterMs ?? 0, RATE_LIMIT_MIN_MS));
     return deps.store.tx((tx) =>
+      // The rows are locked in scope order: two scopes meeting the same limit at once must not wait on each other's rows.
       tx.query(
-        `update core.source_scopes set next_at = $4 where workspace_id = $1 and source = $2 and account = $3 and state in ('starting', 'history', 'live') and next_at < $4`,
+        `update core.source_scopes s set next_at = $4 from (
+           select scope from core.source_scopes where workspace_id = $1 and source = $2 and account = $3 and state in ('starting', 'history', 'live') and next_at < $4 order by scope for update
+         ) t where s.workspace_id = $1 and s.source = $2 and s.account = $3 and s.scope = t.scope`,
         [ws, key.source, key.account, until],
       ),
     );
   };
-  const limited = async (retryAfterMs: number | undefined) => {
-    await apply({ kind: "failed", run: ctx.runId, error: "rate limited", rateLimited: true, ...(retryAfterMs === undefined ? {} : { retryAfterMs }) });
+  const limited = async (retryAfterMs: number | undefined, why?: string) => {
+    await apply({ kind: "failed", run: ctx.runId, error: why ? `rate limited: ${why}` : "rate limited", rateLimited: true, ...(retryAfterMs === undefined ? {} : { retryAfterMs }) });
     await pauseAccount(retryAfterMs);
     return stop;
   };
@@ -268,7 +271,7 @@ async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: L
     const res = FetchResult.safeParse(raw);
     if (!res.success) return fail(`fetch answered something that is not a page: ${res.error.issues[0]?.message ?? "invalid"}`);
     const r = res.data;
-    if ("rateLimited" in r) return limited(r.rateLimited.retryAfterMs);
+    if ("rateLimited" in r) return limited(r.rateLimited.retryAfterMs, r.rateLimited.why);
     if ("needsAuthorization" in r) return needsAuth(r.needsAuthorization, walk);
     if ("cursorInvalid" in r) return repair(deps, ctx, ws, src, key, s, walk, deadline());
     const page = r.page;

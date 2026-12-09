@@ -163,10 +163,10 @@ export type AuthNeed = z.infer<typeof AuthNeed>;
 export const FetchResult = z.union([
   z.strictObject({ page: Page }),
   z.strictObject({ cursorInvalid: z.literal(true) }),
-  z.strictObject({ rateLimited: z.strictObject({ retryAfterMs: z.number().int().min(0).optional() }) }),
+  z.strictObject({ rateLimited: z.strictObject({ retryAfterMs: z.number().int().min(0).optional(), /** Who spent the budget, in the vendor's words and the module's: shown as the scope's error. */ why: z.string().max(500).optional() }) }),
   z.strictObject({ needsAuthorization: AuthNeed }),
 ]);
-export type FetchResult = { page: Page } | { cursorInvalid: true } | { rateLimited: { retryAfterMs?: number } } | { needsAuthorization: AuthNeed };
+export type FetchResult = { page: Page } | { cursorInvalid: true } | { rateLimited: { retryAfterMs?: number; why?: string } } | { needsAuthorization: AuthNeed };
 
 export const StartResult = z.union([Cursor, WindowExpired]);
 export type StartResult = Cursor | WindowExpired;

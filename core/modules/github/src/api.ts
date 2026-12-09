@@ -140,7 +140,7 @@ type Answer = { status: number; body: unknown; headers: Record<string, string>; 
 // `tier` (rate.ts): a warehouse walk is `bulk` and holds off at half of a limit; the change feed reads to the last request.
 // The host's http call can't wait, so a bulk walk checks before its first request (Yield) and pauses its scope after its
 // page while a budget it read from is at the floor (`pause`).
-export function client(deps: Pick<Deps, "http" | "now">, rates: Rates, tier: Tier) {
+export function client(deps: Pick<Deps, "http" | "now">, rates: Rates, tier: Tier, who = "tool") {
   const touched = new Set<string>();
   let sent = false;
   const refused = (status: number, h: Record<string, string>, body: unknown): RateLimited | undefined => {
@@ -150,7 +150,12 @@ export function client(deps: Pick<Deps, "http" | "now">, rates: Rates, tier: Tie
     const limited = status === 429 || (status === 403 && (h["x-ratelimit-remaining"] === "0" || Number.isFinite(retry) || /rate limit|abuse/i.test(message)));
     if (!limited) return undefined;
     const ms = Number.isFinite(retry) ? retry * 1000 : Number.isFinite(reset) ? Math.max(0, reset * 1000 - deps.now()) : undefined;
-    return new RateLimited(ms, `GitHub rate limit: ${status} ${message.slice(0, 120)}`.trim());
+    return new RateLimited(ms, `GitHub rate limit: ${status} ${message.slice(0, 120)}${spenders()}`.trim());
+  };
+  // What this worker saw spent the budgets this walk read from: the scope that meets a limit is often not the one that spent it.
+  const spenders = (): string => {
+    const named = rates.spenders(touched);
+    return named ? ` (requests this window: ${named})` : "";
   };
   const parse = (r: HttpResponse): unknown => {
     if (!r.body) return null;
@@ -163,7 +168,10 @@ export function client(deps: Pick<Deps, "http" | "now">, rates: Rates, tier: Tie
   const done = (r: HttpResponse, path: string, graphql: boolean): Answer => {
     const body = parse(r);
     const key = rates.note(path, graphql, r);
-    if (key) touched.add(key);
+    if (key) {
+      touched.add(key);
+      rates.spend(key, who);
+    }
     // A rate limit is transient (the walk pauses its scope), never an authorization refusal the owner must clear.
     const limited = refused(r.status, r.headers, body);
     if (limited) throw limited;
@@ -203,7 +211,7 @@ export function client(deps: Pick<Deps, "http" | "now">, rates: Rates, tier: Tie
       if (r.status >= 300) throw new Error(`GitHub GraphQL ${document}: ${r.status} ${str(dig(r.body, "message")).slice(0, 120)}`.trim());
       const errors = isRec(r.body) && Array.isArray(r.body["errors"]) ? r.body["errors"] : [];
       const text = JSON.stringify(errors).slice(0, 400);
-      if (errors.some((e) => str(dig(e, "type")) === "RATE_LIMITED")) throw new RateLimited(undefined, `GitHub rate limit: ${text.slice(0, 120)}`);
+      if (errors.some((e) => str(dig(e, "type")) === "RATE_LIMITED")) throw new RateLimited(undefined, `GitHub rate limit: ${text.slice(0, 120)}${spenders()}`);
       if (REST_REJECTED.test(text)) throw new CursorRejected(text);
       // A GraphQL 200 carries its refusal inside `errors`: a FORBIDDEN the org's SSO or OAuth-app policy causes is the same
       // authorization refusal a REST 403 is, so the scope backs off rather than retrying every pass. An item's own refusal

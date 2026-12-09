@@ -84,7 +84,7 @@ export function githubSource(deps: Deps, tuning: Tuning = {}) {
     // The kernel hands module state back as it stored it: JSON.
     async fetch(scope: string, from: FetchFrom, mode: "live" | "history", stored: Record<string, unknown>): Promise<FetchResult> {
       // The feed is what Ship and code review act on: it reads like a tool. The warehouse walks are bulk.
-      const gh = client(deps, rates, scope.startsWith("feed:") || scope.startsWith("branch:") ? "call" : "bulk");
+      const gh = client(deps, rates, scope.startsWith("feed:") || scope.startsWith("branch:") ? "call" : "bulk", scope);
       const state: Record<string, Json> = JSON.parse(JSON.stringify(stored));
       try {
         return await read(scope, { gh, from, mode, state, now: now() });
@@ -96,7 +96,7 @@ export function githubSource(deps: Deps, tuning: Tuning = {}) {
           return { page: { items: [], next: { kind: "time", high, ...(from.page ? { page: from.page } : {}) }, done: false, retryAfterMs: Math.max(1, err.resetAt - now()), unread: true } };
         }
         if (err instanceof Yield) return { rateLimited: { retryAfterMs: Math.max(1, err.resetAt - now()) } };
-        if (err instanceof RateLimited) return { rateLimited: err.retryAfterMs === undefined ? {} : { retryAfterMs: err.retryAfterMs } };
+        if (err instanceof RateLimited) return { rateLimited: { ...(err.retryAfterMs === undefined ? {} : { retryAfterMs: err.retryAfterMs }), why: err.message.slice(0, 500) } };
         if (err instanceof CursorRejected) return { cursorInvalid: true };
         // Authorization only (the owner must reconnect, authorize SSO or grant the app): the kernel backs the scope off instead
         // of retrying every pass, and shows one state with GitHub's own words and the page that fixes it.

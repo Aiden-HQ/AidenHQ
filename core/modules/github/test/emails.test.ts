@@ -53,7 +53,7 @@ test("a rate limit mid-pass keeps the people already found and resumes after the
   gh.set("/users/bob", { id: 2, email: null });
   gh.set("/users/cy", { id: 3, email: "cy@example.test" });
   // GitHub's secondary limit on commit search refuses bob's lookup.
-  gh.failures.push((req) => (new URL(req.url).pathname === "/search/commits" ? { status: 403, headers: { "retry-after": "45" }, body: JSON.stringify({ message: "You have exceeded a secondary rate limit." }) } : undefined));
+  gh.failures.push((req) => (new URL(req.url).pathname === "/search/commits" ? { status: 403, headers: { "retry-after": "45", "x-ratelimit-limit": "30", "x-ratelimit-remaining": "0", "x-ratelimit-reset": String(now / 1000 + 45) }, body: JSON.stringify({ message: "You have exceeded a secondary rate limit." }) } : undefined));
   const r = await source.fetch("emails:acme", cursor(""), "live", {});
   if (!("page" in r)) throw new Error(JSON.stringify(r));
   expect(r.page.items.map((i) => ("row" in i ? i.row : null))).toEqual([{ user_id: "1", email: "ada@example.test" }]);
@@ -63,5 +63,54 @@ test("a rate limit mid-pass keeps the people already found and resumes after the
   expect(r.page.done).toBe(false);
   // Limited before anyone was finished: nothing to keep, so it is the ordinary rate-limited pass.
   const none = await source.fetch("emails:acme", cursor("after:1"), "live", {});
-  expect(none).toEqual({ rateLimited: { retryAfterMs: 45_000 } });
+  expect(none).toMatchObject({ rateLimited: { retryAfterMs: 45_000 } });
+  // The refusal says who spent the window's requests (this scope's own, here), so status names the spender.
+  expect(JSON.stringify(none)).toContain("emails:acme");
+});
+
+test("a round looks up only the people it has not looked up lately, so a person without an address is not searched every week", async () => {
+  const gh = fakeGithub();
+  let now = Date.parse("2026-12-01T12:00:00Z");
+  const people = [{ user_id: "1", handle: "ada" }, { user_id: "2", handle: "quiet" }];
+  const source = githubSource({ http: gh.http, now: () => now, config: { ...config({ orgs: ["acme"] }), noEmail: async (after) => people.filter((p) => Number(p.user_id) > Number(after)) } });
+  gh.set("/users/ada", { id: 1, email: null });
+  gh.set("/users/quiet", { id: 2, email: null });
+  gh.serve("/search/commits", () => ({ items: [] }));
+  const first = await source.fetch("emails:acme", cursor(""), "live", {});
+  if (!("page" in first) || !first.page.state) throw new Error(JSON.stringify(first));
+  expect(gh.log.filter((l) => l.startsWith("GET /users/"))).toHaveLength(2);
+  // The next round, a week on: the same two people still have no address, and nobody is read again.
+  now += 8 * 24 * 3_600_000;
+  const again = await source.fetch("emails:acme", cursor("done:2026-12-01T12:00:00.000Z"), "live", first.page.state.set ?? {});
+  if (!("page" in again)) throw new Error(JSON.stringify(again));
+  expect(gh.log.filter((l) => l.startsWith("GET /users/"))).toHaveLength(2);
+  expect(again.page.next).toEqual({ kind: "token", ...cursor("done:2026-12-09T12:00:00.000Z") });
+  // A month on they are looked up again.
+  now += 30 * 24 * 3_600_000;
+  await source.fetch("emails:acme", cursor("done:2026-12-09T12:00:00.000Z"), "live", again.page.state?.set ?? {});
+  expect(gh.log.filter((l) => l.startsWith("GET /users/"))).toHaveLength(4);
+});
+
+test("a background walk stops at the budget's floor and waits for the reset, leaving the rest of the budget to the live feed", async () => {
+  const gh = fakeGithub();
+  const now = Date.parse("2026-12-01T12:00:00Z");
+  const reset = String(now / 1000 + 1800);
+  // GitHub's core budget as each answer reports it: 2,000 of 5,000 left, under the bulk floor (half).
+  const http = async (req: Parameters<typeof gh.http>[0]) => {
+    const r = await gh.http(req);
+    return { ...r, headers: { ...r.headers, "x-ratelimit-limit": "5000", "x-ratelimit-remaining": "2000", "x-ratelimit-reset": reset } };
+  };
+  const people = [{ user_id: "1", handle: "ada" }, { user_id: "2", handle: "bob" }, { user_id: "3", handle: "cy" }];
+  const source = githubSource({ http, now: () => now, config: { ...config({ orgs: ["acme"] }), noEmail: async (after) => people.filter((p) => Number(p.user_id) > Number(after)) } });
+  gh.set("/users/ada", { id: 1, email: "ada@example.test" });
+  gh.set("/users/bob", { id: 2, email: "bob@example.test" });
+  gh.set("/users/cy", { id: 3, email: "cy@example.test" });
+  const r = await source.fetch("emails:acme", cursor(""), "live", {});
+  if (!("page" in r)) throw new Error(JSON.stringify(r));
+  // The first lookup went (the budget was unknown); the next found the floor and ended the pass at its place, waiting the reset.
+  expect(r.page.items).toHaveLength(1);
+  expect(r.page.next).toEqual({ kind: "token", ...cursor("after:1") });
+  expect(r.page.done).toBe(false);
+  expect(r.page.retryAfterMs).toBe(1_800_000);
+  expect(gh.log).toEqual(["GET /users/ada"]);
 });

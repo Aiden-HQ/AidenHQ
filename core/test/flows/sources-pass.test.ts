@@ -324,9 +324,10 @@ test("a rate limit holds the account's other scopes for the same wait, and the n
     // Only c1 is due: the others would poll in 30 minutes.
     await s.w.q("update core.source_scopes set next_at = now() + interval '30 minutes' where scope in ('c2', 'c3')");
     await s.w.q("update core.source_scopes set next_at = now() where scope = 'c1'");
-    v.script.push(() => ({ rateLimited: { retryAfterMs: 2 * HOUR } }));
+    // The module says who spent the vendor's budget; the scope's error carries it.
+    v.script.push(() => ({ rateLimited: { retryAfterMs: 2 * HOUR, why: "requests this window: c9 812" } }));
     s.w.clock.offsetMs += MIN;
-    await until("c1 was limited", async () => (await s.scope("c1")).last_error === "rate limited");
+    await until("c1 was limited", async () => (await s.scope("c1")).last_error === "rate limited: requests this window: c9 812");
     for (const c of ["c1", "c2", "c3"]) expect(new Date((await s.scope(c)).next_at).getTime() - s.now().getTime()).toBeGreaterThan(2 * HOUR - 2 * MIN);
     expect((await s.scope("c2")).last_error).toBeNull();
   }), 30_000);
