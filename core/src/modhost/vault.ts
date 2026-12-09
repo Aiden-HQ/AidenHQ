@@ -240,12 +240,19 @@ export async function openVault(o: { store: Pick<Store, "pool" | "listen">; ws: 
       const before = cache.get(name);
       if (unset) cache.delete(name);
       else cache.set(name, value);
+      // A cleared value empties the container's file before the row goes: a stop between the two must not leave a file the
+      // next open takes back in. A set follows its commit, so a refused write never overwrites the stored value.
+      if (unset && isFile(path)) writeFile(path, "", false);
       // The projected file follows the commit: it never holds a value the database refused. A refused write leaves the stored one.
       return commit(name, unset ? undefined : value, () => {
-        if (isFile(path)) writeFile(path, unset ? "" : value, false);
+        // A later write or clear for this name owns the file, even when this commit lands after it.
+        if (!unset && cache.get(name) === value && isFile(path)) writeFile(path, value, false);
       }).catch((e: unknown) => {
-        if (before !== undefined) cache.set(name, before);
-        else cache.delete(name);
+        if (unset ? cache.get(name) === undefined : cache.get(name) === value) {
+          if (before !== undefined) cache.set(name, before);
+          else cache.delete(name);
+          if (isFile(path)) writeFile(path, before ?? "", false);
+        }
         throw e;
       });
     },

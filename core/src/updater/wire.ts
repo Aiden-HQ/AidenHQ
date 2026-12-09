@@ -151,8 +151,8 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
 
   // A release can publish a port the last one did not (a module's own web service): the host firewall follows every start, not only a settings push.
   const baseUp = host.up.bind(host);
-  host.up = async (release) => {
-    await baseUp(release);
+  host.up = async (release, x) => {
+    await baseUp(release, x);
     await syncFirewall(ops, expo.read()).catch((e: unknown) => console.error("updater: syncing the firewall after the start failed", e));
   };
 

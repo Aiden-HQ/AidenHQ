@@ -56,6 +56,8 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
         return end.phase === "good" ? 0 : 1;
       }
       case "restore-dump": {
+        let release = "";
+        let restart = "";
         await withLock(w.dir, async () => {
           const s = await w.store.read();
           // The dump's own provenance, read before anything is dropped: a dump older than the last upgrade is restored as that release.
@@ -63,6 +65,8 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
           const rec = existsSync(file) ? DumpRecord.parse(JSON.parse(readFileSync(file, "utf8"))) : null;
           const from = rec?.from ?? null;
           if (!rec || !from) throw new Error("this dump records no release it belongs to: it is not restored by hand");
+          release = from.release;
+          restart = from.upgrade === "manual" ? `aidenhq-updater install --release ${from.release}` : `aidenhq-updater update ${from.release} --force`;
           // The record binds the dump it was written for: a dump replaced after it (a kill between the two writes) is refused.
           if ((await sha256File(join(w.paths.dumps, "pre-upgrade.dump"))) !== rec.sha256) throw new Error("the dump on disk is not the one its release record was written for: it is not restored by hand");
           // Its roles file too, before anything stops: `restoreDump` applies it ahead of the dump, and a newer file than the one
@@ -80,7 +84,7 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
           // The database is the one before the upgrade, so the record says the previous release runs (the attempted one is newer again).
           if (s) await w.store.write({ ...s, from, phase: "failed", last: "restored", why: `the pre-upgrade dump of ${from.release} was restored by hand`, at: new Date().toISOString() });
         });
-        console.log("the pre-upgrade dump is restored and the services are stopped; start a release with `aidenhq-updater update <release>`");
+        console.log(`the pre-upgrade dump is restored and the services are stopped; start ${release} again with \`${restart}\``);
         return 0;
       }
       case "backup": {
@@ -90,6 +94,8 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
           if (!s || !settled(s) || !runningOf(s)) throw new Error("no release is running and settled: nothing to back up");
           // A rollback that failed may have half restored the database, and the dump is what `repair` restores from.
           if (s.phase === "failed_hard") throw new Error("the last rollback failed: run the installer again to repair it first; the dump on disk is the good one");
+          // A release that never started would be dumped over the rollback the failed update still needs.
+          if (s.phase === "failed_forward") throw new Error("the last update's release never started: restore its pre-upgrade dump first (`aidenhq-updater restore-dump`), so this dump is not replaced by the failed one");
           // The key on disk opens the vault (every row decrypts) before the dump that names it replaces the last one.
           if (!existsSync(masterKeyFile(w.paths))) throw new Error(`there is no master key at ${masterKeyFile(w.paths)}: a backup without it cannot be restored`);
           await w.secrets.get("auth_secret");

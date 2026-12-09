@@ -148,7 +148,7 @@ async function step(host: Host, store: StateStore, s: UpdaterState): Promise<Ste
         }
         break;
       case "started":
-        await host.up(s.to);
+        await host.up(s.to, { force: s.force });
         break;
       case "prepared":
         await host.prepared(GATE_MS);
@@ -172,7 +172,8 @@ async function step(host: Host, store: StateStore, s: UpdaterState): Promise<Ste
       case "restored":
       case "reverting":
         if (s.from) {
-          await host.up(s.from);
+          // A restore replaced the database, the key and every projected file: the stopped containers must be made again on them.
+          await host.up(s.from, { force: true });
           await host.ready(GATE_MS);
         }
         break;
