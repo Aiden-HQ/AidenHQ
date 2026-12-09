@@ -6,7 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { importLegacy, pgDumpSchema, verifyImport, warehouseDiff, type DumpSchema, type ModuleImports } from "../../src/cutover/index.ts";
+import { ImportRequest, importLegacy, pgDumpSchema, verifyImport, warehouseDiff, type DumpSchema, type ModuleImports } from "../../src/cutover/index.ts";
 import { WorkspaceId } from "../../src/kinds/index.ts";
 import { appLogin } from "../../src/modhost/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
@@ -194,7 +194,7 @@ describe("warehouse", () => {
     expect(await warehouseDiff(next.owner, ws, src.warehouseUrl)).toEqual([{ table: `${app}.feedback`, missing: 0, changed: 0, extra: 1 }]);
   });
 
-  test("a legacy install with no warehouse: both warehouse steps read nothing, say so once, and verification counts nothing lost", async () => {
+  test("a legacy install with no warehouse: both warehouse steps read nothing, say so once, and verification finds nothing to compare", async () => {
     const next = await withDb();
     cleanups.push(() => next.drop());
     const ws = WorkspaceId.parse(randomUUID());
@@ -210,7 +210,7 @@ describe("warehouse", () => {
       invoke: async (_m, input) => (handed.push((input as { warehouse: Record<string, string> }).warehouse), { ok: true, value: { counts: {} } }),
     };
     const stage = (s: "pre" | "tail") => importLegacy(next.store, next.owner, src, s, { now: () => new Date(), settings: createSettings(next.store, NO_MODULES), dumpSchema: dockerDump, modules, only: ["warehouse", "modules"] });
-    const none = { kind: "warehouse", ref: "legacy warehouse", why: "legacy has no warehouse Postgres (its warehouse app was never deployed): there are no warehouse rows to carry" };
+    const none = { kind: "warehouse", ref: "legacy warehouse", why: "legacy had no warehouse Postgres container or data at the cutover: there were no warehouse rows to carry" };
     const pre = await stage("pre");
     expect(pre.counts.warehouse).toEqual({ legacy: 0, imported: 0, dropped: {} });
     expect(pre.listed).toEqual([none]);
@@ -226,6 +226,8 @@ describe("warehouse", () => {
     expect(await warehouseDiff(next.owner, ws, null)).toEqual([]);
     const checks = new Map((await verifyImport(next.owner, src)).checks.map((c) => [c.name, c.detail]));
     expect(checks.get("warehouse")).toBe("ok");
-    expect(checks.get("counts")).not.toContain("warehouse");
+    // The stage request carries "none" as null, never as a missing URL.
+    expect(ImportRequest.parse({ stage: "tail", from: src.root, warehouseUrl: null }).warehouseUrl).toBeNull();
+    expect(() => ImportRequest.parse({ stage: "tail", from: src.root })).toThrow();
   });
 });

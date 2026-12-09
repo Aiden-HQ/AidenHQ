@@ -47,6 +47,7 @@ function legacyFake(): LegacyHost {
     appHost: async () => ({ secrets: [], volumes: [] }),
     connectionFacts: async () => ({ files: [], endpoints: {} }),
     sizes: async () => ({ warehouse: 1, paperclip: 1, data: 1, logs: 1, volumes: 1 }),
+    warehouseVolumes: async () => [],
     mounts: async () => ({ root: "/home/owner/aidenhq", uid: 1000, gid: 1000, instance: "/home/owner/aidenhq-instance", logs: "/home/owner/.local/state/aidenhq-runner/logs", data: "/mnt/storage/aidenhq-data", notes: "/home/owner/notes" }),
     retireServe: nothing,
     warehouseAccess: async () => ({ network: "app-warehouse", url: `postgres://postgres:${PASSWORD}@app-warehouse-postgres-1:5432/warehouse` }),

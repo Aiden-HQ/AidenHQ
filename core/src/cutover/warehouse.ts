@@ -22,7 +22,7 @@ export const pgDumpSchema: DumpSchema = async (url, schema) =>
 
 const BATCH = 2_000;
 /** The one report row of a legacy install with no warehouse: both warehouse steps read nothing and say why. */
-const NO_WAREHOUSE = { kind: "warehouse", ref: "legacy warehouse", why: "legacy has no warehouse Postgres (its warehouse app was never deployed): there are no warehouse rows to carry" };
+const NO_WAREHOUSE = { kind: "warehouse", ref: "legacy warehouse", why: "legacy had no warehouse Postgres container or data at the cutover: there were no warehouse rows to carry" };
 async function noWarehouse(ctx: StepCtx): Promise<Counts> {
   await ctx.owner.tx((tx) => listed(tx, ctx.ws, ctx.stage, NO_WAREHOUSE));
   return { legacy: 0, imported: 0, dropped: {} };

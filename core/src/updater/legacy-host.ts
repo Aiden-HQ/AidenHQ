@@ -43,6 +43,8 @@ export interface LegacyHost {
   /** Legacy's containers: those of compose files under the checkout (the main project and the `app-*` ones) and the agent computers. */
   containers(): Promise<LegacyContainer[]>;
   sizes(): Promise<{ warehouse: number; paperclip: number; data: number; logs: number; volumes: number }>;
+  /** The Docker volumes of the warehouse's compose project (its data outlives a container taken down), by name. */
+  warehouseVolumes(): Promise<string[]>;
   mounts(): Promise<LegacyMounts>;
   /** Legacy's exposure mode (`config/exposure`: local, tailscale, public or cloudflare), or null. */
   exposureMode(): Promise<string | null>;
@@ -396,6 +398,10 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
       let volumes = 0;
       for (const v of (await appVolumes()).filter((v) => v.kind === "volume")) volumes += await du((await ok(["docker", "volume", "inspect", "-f", "{{.Mountpoint}}", v.name], `finding ${v.name}`)).out.trim());
       return { warehouse: wh, paperclip: await du(join(data, "paperclip", "instances")), data: await du(data), logs: await du(await runnerLogs()), volumes };
+    },
+    async warehouseVolumes() {
+      const r = await ok(["docker", "volume", "ls", "-q", "--filter", "label=com.docker.compose.project=app-warehouse"], "listing the warehouse's volumes");
+      return r.out.split("\n").map((l) => l.trim()).filter(Boolean).sort();
     },
     async mounts() {
       const st = statSync(root);

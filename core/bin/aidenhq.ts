@@ -32,7 +32,7 @@
 //   accounts --live             every imported source account live (the cutover's commit point)
 //   signin-check                each connection's live sign-in check, run by the kernel; failures are named to the owner
 //   (the legacy warehouse URL of `import` and `verify` is AIDENHQ_LEGACY_WAREHOUSE_URL, never argv; `--no-warehouse` instead
-//   says legacy has none, its warehouse app never deployed: the warehouse steps then carry nothing and say so in the report)
+//   says legacy has none (no warehouse container or data): the warehouse steps then carry nothing and say so in the report)
 //   launcher                    the sandbox launcher (the compose service `launcher`)
 import { z } from "zod";
 import { mkdtempSync, rmSync } from "node:fs";
@@ -68,11 +68,13 @@ const flag = (name: string) => {
   return at >= 0 ? args[at + 1] : undefined;
 };
 /** The legacy warehouse a verb reads: its URL, or null for `--no-warehouse` (legacy has none). Exactly one: a missing URL is never read as none. */
-const legacyWarehouse = (verb: string, url: string | undefined): string | null => {
-  const none = args.includes("--no-warehouse");
-  if (url && none) throw new Error(`${verb} takes a warehouse URL or --no-warehouse, not both\n${usage}`);
-  if (!url && !none) throw new Error(`${verb} needs AIDENHQ_LEGACY_WAREHOUSE_URL, or --no-warehouse when legacy has no warehouse\n${usage}`);
-  return url ?? null;
+const warehouseUrlOf = (verb: string, url: string | undefined): string | null => {
+  if (args.includes("--no-warehouse")) {
+    if (url) throw new Error(`${verb} takes a warehouse URL or --no-warehouse, not both\n${usage}`);
+    return null;
+  }
+  if (!url) throw new Error(`${verb} needs AIDENHQ_LEGACY_WAREHOUSE_URL, or --no-warehouse when legacy has no warehouse\n${usage}`);
+  return url;
 };
 const listener = () => `http://127.0.0.1:${process.env.AIDENHQ_PORT ?? "3000"}`;
 
@@ -150,7 +152,7 @@ switch (cmd) {
   case "verify": {
     const root = flag("--from");
     if (!root) throw new Error(`verify needs --from\n${usage}`);
-    const warehouseUrl = legacyWarehouse("verify", flag("--warehouse-url") ?? process.env.AIDENHQ_LEGACY_WAREHOUSE_URL);
+    const warehouseUrl = warehouseUrlOf("verify", flag("--warehouse-url") ?? process.env.AIDENHQ_LEGACY_WAREHOUSE_URL);
     const owner = openStore(loadConfig(process.env), { role: "owner" });
     try {
       // The carried sign-ins are checked by the held kernel, which holds the module host they are bound through.
@@ -196,7 +198,7 @@ switch (cmd) {
       const bundled = bundledManifests(modulesDir(process.env));
       const problems = [
         ...bundled.refused.map((r) => `manifest: ${r}`),
-        ...(await checkLegacy({ root: from, pcSchema: "cutover_pc", warehouseUrl: legacyWarehouse("import --check", warehouseUrl) }, { manifests: bundled.manifests, now: new Date(), ...(connections ? { connections: readConnections(connections) } : {}), ...(owner ? { owner } : {}) })),
+        ...(await checkLegacy({ root: from, pcSchema: "cutover_pc", warehouseUrl: warehouseUrlOf("import --check", warehouseUrl) }, { manifests: bundled.manifests, now: new Date(), ...(connections ? { connections: readConnections(connections) } : {}), ...(owner ? { owner } : {}) })),
       ];
       for (const p of problems) console.error(p);
       console.log(JSON.stringify({ ok: problems.length === 0, problems }));
@@ -216,7 +218,7 @@ switch (cmd) {
     } else {
       const opt = (name: string) => flag(name);
       const req = ImportRequest.parse({
-        stage: flag("--stage"), from, warehouseUrl: legacyWarehouse("import --stage", warehouseUrl), pcSchema: opt("--pc-schema") ?? "cutover_pc",
+        stage: flag("--stage"), from, warehouseUrl: warehouseUrlOf("import --stage", warehouseUrl), pcSchema: opt("--pc-schema") ?? "cutover_pc",
         ddl: opt("--ddl"), runnerLogs: opt("--runner-logs"), connections: opt("--connections"), legacyVault: opt("--legacy-vault"), owner: opt("--owner"), ciRunners: opt("--ci-runners"), archived: opt("--archived"),
         appHost: appHostOf(process.env),
       });

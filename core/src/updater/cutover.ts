@@ -49,6 +49,7 @@ async function ciArgs(legacy: LegacyHost, s: CutoverState): Promise<string[]> {
 async function importArgs(legacy: LegacyHost, s: CutoverState, P: CutoverPaths, stage: "pre" | "final" | "tail"): Promise<string[]> {
   return ["import", "--stage", stage, "--from", P.staged, "--pc-schema", "cutover_pc", "--ddl", P.ddl, "--runner-logs", P.logs, "--connections", P.connections, ...ownerArgs(s), ...(await ciArgs(legacy, s))];
 }
+const NONE = "legacy has no warehouse (no warehouse Postgres container or data): there are no warehouse rows to carry";
 // The phases that read legacy's warehouse, or are told there is none (a legacy install whose warehouse app was never deployed).
 const WAREHOUSE_PHASES = new Set<CutoverState["phase"]>(["installed", "precopied", "frozen", "imported", "ingress_stopped", "verified"]);
 /** The warehouse is there exactly when `checked` found one: the importer is told "none" only for an install that never had one,
@@ -85,6 +86,8 @@ async function facts(d: FactsDeps, coreLeft: string | null, release: CoreManifes
     dataElsewhere: await d.legacy.dataElsewhere(),
     frozen: (await d.legacy.status()).frozen,
     warehouseReadOnly: await d.legacy.warehouseReadOnly(),
+    // No warehouse container means no warehouse only when no volume of it is left either.
+    warehouseOrphans: containers.some(isWarehouse) ? [] : await d.legacy.warehouseVolumes(),
     // The held core runs only these two services in the shared project before reopen.
     clashes: containers.filter((c) => c.project === "aidenhq" && (c.service === "postgres" || c.service === "kernel")).map((c) => c.service),
     containers,
@@ -104,6 +107,7 @@ async function step(d: CutoverDeps, s: CutoverState): Promise<CutoverResult> {
         const f = await facts(d, s.coreLeft, s.to);
         const problems = checkedProblems(f);
         if (problems.length) return { ok: false, why: problems.join("; ") };
+        if (!f.containers.some(isWarehouse)) d.say?.(`cutover: ${NONE}`);
         // The importer's own verdict, read-only: the legacy release it supports, its census, the connections map and exactly one owner.
         await core.connections(s.connections);
         await core.kernel(["import", "--check", "--from", s.legacyRoot, ...ownerArgs(s), "--connections", P.connections], s.to);
@@ -387,6 +391,7 @@ export async function cutoverDryRun(d: FactsDeps & { core: Pick<CoreSide, "appsP
   const problems = checkedProblems(f);
   d.say(cur ? `dry run: a cutover of ${cur.legacyRoot} is recorded at ${cur.phase}` : `dry run: would cut ${root} over to ${release.release}`);
   d.say(problems.length ? `dry run: checked would stop: ${problems.join("; ")}` : "dry run: the host checks pass; the importer checks the legacy release and the owner at checked");
+  if (!problems.length && !f.containers.some(isWarehouse)) d.say(`dry run: ${NONE}`);
   try {
     // Each local module as the codemod ports it: "ports clean" or "needs an agent" (it stays off; never a reason to stop).
     for (const m of (await d.core.localPort(release, false)).modules) d.say(`dry run: ${m.line}`);

@@ -25,7 +25,7 @@ type World = {
   die(): void;
   clock: number;
   legacy: {
-    units: Unit[]; extraUnits: string[]; containers: Box[]; frozen: boolean; locked: boolean;
+    units: Unit[]; extraUnits: string[]; containers: Box[]; frozen: boolean; locked: boolean; warehouseVolumes: string[];
     warehouseRO: boolean; warehouseOthers: number; claimed: number; waiting: number; paperclipRO: boolean; vault: Map<string, string>; jobs: { id: string; running: boolean }[]; killed: string[];
     /** Legacy's ci module and instance settings, and the runner units whose container runs a job now. */
     ci: { enabled: boolean; fleetOrg: string | null; group: string }; busyRunners: string[];
@@ -55,6 +55,7 @@ function world(): World {
     legacy: {
       units: [unit("aidenhq-kernel.service", "user"), unit("aidenhq-computers.service", "user"), unit("prune-docker.timer", "user"), unit("aidenhq-backup.timer", "user", false, false), unit("aidenhq-ci-runner@1.service", "user"), unit("aidenhq-computer-net.service", "system")],
       extraUnits: [],
+      warehouseVolumes: ["app-warehouse_pgdata"],
       containers: [box("c-board", "aidenhq", "board"), box("c-pc", "aidenhq", "paperclip"), box("c-slack", "aidenhq", "slack-live"), box("c-intake", "aidenhq", "intake-intake"), box("c-gate", "aidenhq", "gate"), box("c-wh", "app-warehouse", "postgres"), box("c-old", "aidenhq", "notion-sync", false)],
       frozen: false, locked: false, warehouseRO: false, warehouseOthers: 3, claimed: 0, waiting: 0, paperclipRO: false, vault: new Map([["slack_bot_token", "xoxb"]]), jobs: [], killed: [],
       ci: { enabled: false, fleetOrg: null, group: "" }, busyRunners: [],
@@ -116,6 +117,7 @@ function hosts(w: World): { legacy: LegacyHost; core: CoreSide } {
     appHost: () => call("legacy.appHost", () => ({ secrets: [], volumes: [] })),
     connectionFacts: () => call("legacy.connectionFacts", () => ({ files: [], endpoints: {} })),
     sizes: () => call("legacy.sizes", () => ({ warehouse: 10e9, paperclip: 1e9, data: 5e9, logs: 2e9, volumes: 0 })),
+    warehouseVolumes: () => call("legacy.warehouseVolumes", () => L.warehouseVolumes),
     mounts: async () => ({ root: ROOT, uid: 1000, gid: 1000, instance: w.instance, logs: null, data: null, notes: null }),
     retireServe: async () => undefined,
     // As the real host: none without a warehouse container.
@@ -270,7 +272,7 @@ function setup(w = world()) {
 }
 const opts = { release: TARGET, manifestSha256: h("9"), owner: "owner@example.com" };
 // The calls `checked` and the dry run make that only read.
-const READS = /^(legacy\.(containers|unitNames|units|ciFacts|sizes|status|warehouseReadOnly|appHost|connectionFacts)|core\.(disk|dockerDisk|installed|layoutMark|appsPlan|connectionsPlan|localPort))$/;
+const READS = /^(legacy\.(containers|unitNames|units|ciFacts|sizes|status|warehouseReadOnly|warehouseVolumes|appHost|connectionFacts)|core\.(disk|dockerDisk|installed|layoutMark|appsPlan|connectionsPlan|localPort))$/;
 const PHASES_BEFORE = ["installed", "precopied", "frozen", "imported", "ingress_stopped", "verified"] as const;
 // The call each phase makes that a test fails to force a rollback from that phase.
 const FAIL_IN: Record<(typeof PHASES_BEFORE)[number], string> = {
@@ -615,12 +617,26 @@ describe("a legacy install with no warehouse", () => {
   const bare = () => {
     const w = world();
     w.legacy.containers = w.legacy.containers.filter((c) => c.id !== "c-wh");
+    w.legacy.warehouseVolumes = [];
     return w;
   };
 
+  test("a warehouse taken down with its data kept is not \"none\": checked refuses, the dry run says why", async () => {
+    const t = setup(bare());
+    t.w.legacy.warehouseVolumes = ["app-warehouse_pgdata"];
+    const problem = expect.stringContaining("legacy's warehouse has no container but its data is kept (app-warehouse_pgdata)");
+    expect(await cutoverDryRun({ ...t.deps(), say: () => undefined }, ROOT, TARGET)).toEqual([problem]);
+    const s = await cutover(t.deps(), ROOT, opts);
+    expect(s).toMatchObject({ phase: "failed" });
+    expect(s.why).toContain("app-warehouse_pgdata");
+    expect(t.w.log).not.toContain("core.layout");
+  });
+
   test("cuts over end to end: checked records none and every warehouse step finds nothing to copy", async () => {
     const t = setup(bare());
-    expect(await cutoverDryRun({ ...t.deps(), say: () => undefined }, ROOT, TARGET)).toEqual([]);
+    const said: string[] = [];
+    expect(await cutoverDryRun({ ...t.deps(), say: (l) => void said.push(l) }, ROOT, TARGET)).toEqual([]);
+    expect(said).toContain("dry run: legacy has no warehouse (no warehouse Postgres container or data): there are no warehouse rows to carry");
     const s = await cutover(t.deps(), ROOT, opts);
     expect(s).toMatchObject({ phase: "good", settled: true });
     expect(t.phases()).toEqual(["checked", "installed", "precopied", "frozen", "imported", "ingress_stopped", "verified", "reopening", "good", "good"]);
@@ -746,6 +762,7 @@ describe("legacy host commands", () => {
     };
     const host = legacyHost({ root: mkdtempSync(join(tmpdir(), "ahq-nowh-")), exec, sleep: async () => undefined });
     expect((await host.sizes()).warehouse).toBe(0);
+    expect(await host.warehouseVolumes()).toEqual([]);
     expect(await host.warehouseAccess()).toBeNull();
     expect(await host.warehouseReadOnly()).toBe(false);
     const ddl = join(mkdtempSync(join(tmpdir(), "ahq-ddl-")), "warehouse-ddl");
