@@ -1,6 +1,6 @@
 import { createParser } from "eventsource-parser";
 import { z } from "zod";
-import { GENERATION, OPENROUTER, OPENROUTER_WEB_SEARCH_TOKENS, OPENROUTER_WEB_SEARCH_USD, ZDR_ROUTING, type CatalogModel, type Classified, type Provider } from "../models/index.ts";
+import { GENERATION, OPENROUTER, OPENROUTER_WEB_SEARCH_TOKENS, OPENROUTER_WEB_SEARCH_USD, servedBy, ZDR_ROUTING, type CatalogModel, type Classified, type Provider } from "../models/index.ts";
 import { chargeChild, releaseChild, settleChild, stampChild, type LimitsOf, type SpendRef, type TrueUp } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
 import { isMap } from "../kinds/index.ts";
@@ -9,6 +9,11 @@ import { isMap } from "../kinds/index.ts";
 // envelope: OpenRouter with ZDR forced, or the ChatGPT plan's Codex backend (an agent run's Responses calls, as legacy's
 // gateway sent them to the active provider's adapter). Only `model` and the output bound are read; the rest of the body goes
 // on as the harness wrote it, minus what could change who serves the call or what it costs outside the reservation.
+//
+// Some OpenRouter upstreams now and then answer a tool call with no arguments (`{}`) to a tool whose schema requires some:
+// the harness then repeats the failing call until its stall guard stops it. Such an answer is held, its upstream is asked of
+// OpenRouter, and the call is made once more without that upstream; the run avoids it from then on. Which upstreams
+// misbehave changes over time, so none is named here.
 
 export type ModelRoute = "responses" | "chat/completions" | "messages";
 /** The providers a box's calls go to through this gateway. */
@@ -33,6 +38,8 @@ export type GatewayDeps = {
   trueUp?: TrueUp;
   upstream?: string;
   idleMs?: number;
+  // How long an answer that may need a retry is held before it goes on unjudged (well inside the harness's own idle cut).
+  holdMs?: number;
 };
 
 /** The Anthropic-format body fields a call may carry (what Claude Code sends); any other is dropped (legacy MESSAGE_FIELDS). */
@@ -49,6 +56,7 @@ const OUTPUT_FIELD: Record<ModelRoute, string> = { responses: "max_output_tokens
 const CLIENT_TOOLS: Record<ModelRoute, Set<string>> = { responses: new Set(["function", "custom", "local_shell"]), "chat/completions": new Set(["function"]), messages: new Set(["custom"]) };
 const DEFAULT_TOOL: Record<ModelRoute, string | undefined> = { responses: undefined, "chat/completions": undefined, messages: "custom" };
 const STREAM_IDLE_MS = 120_000;
+const HOLD_MS = 90_000;
 const JSON_MAX = 8 * 1024 * 1024;
 const UNCONNECTED = new Set(["ConnectionRefused", "ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "FailedToOpenSocket"]);
 
@@ -161,7 +169,6 @@ function prepare(route: ModelRoute, raw: string, parsed: Record<string, unknown>
   if (route === "responses") body["store"] = false;
   // The plan's own search is the plan's; OpenRouter's is billed per search beside the tokens.
   const searchUsd = searches && provider === "openrouter" ? OPENROUTER_WEB_SEARCH_USD + (OPENROUTER_WEB_SEARCH_TOKENS * p.in) / 1e6 : 0;
-  if (provider === "openrouter") body["provider"] = ZDR_ROUTING;
   return { body, usd: (Math.ceil(Buffer.byteLength(raw) / 3) * p.in + out * p.out) / 1e6 + searchUsd };
 }
 
@@ -171,7 +178,9 @@ function prepare(route: ModelRoute, raw: string, parsed: Record<string, unknown>
 // `paused`: told when the provider refuses for its limit or a lost sign-in; the box then gets a refusal it doesn't retry, and
 // its run waits out the pause (legacy's gateway parked the work).
 export type Pause = { kind: "quota" | "auth"; resetAt?: string; message: string };
-export async function forwardModel(call: { env: SpendRef; models: readonly string[] | null; route: ModelRoute; req: Request; web?: boolean; provider?: BoxProvider; paused?(p: Pause): Promise<void> }, d: GatewayDeps): Promise<Response> {
+// `affinity`: one stable name for the caller (its agent, a check's module): OpenRouter keeps it on one upstream host, whose
+// prompt cache then serves its next run (legacy's `x-session-id`).
+export async function forwardModel(call: { env: SpendRef; models: readonly string[] | null; route: ModelRoute; req: Request; web?: boolean; provider?: BoxProvider; affinity?: string; paused?(p: Pause): Promise<void> }, d: GatewayDeps): Promise<Response> {
   const { env, models, route, req } = call;
   let provider = call.provider ?? "openrouter";
   if (provider !== "openrouter" && route !== "responses") return error(400, "unsupported", `the ${provider} provider serves the Responses API only`);
@@ -198,147 +207,279 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
   const { body, usd } = prepared;
   body["model"] = model;
   const sse = body["stream"] === true;
-
-  const child = await chargeChild(d.store, env, usd, model, d.limits);
-  if ("kind" in child) return error(child.code === "envelope_closed" ? 409 : 402, child.code, child.why);
-  const c: SpendRef = { ws: env.ws, id: child.id };
   const key = provider === "openrouter" ? d.openrouterKey() : undefined;
   const plan = provider === "chatgpt" ? d.chatgpt : provider === "claude" ? d.claude : undefined;
-  if (provider === "openrouter" ? !key : !plan) {
-    await releaseChild(d.store, c);
-    return provider === "openrouter" ? error(503, "no_upstream_key", "no OpenRouter key is set for this install") : error(503, "no_provider", `this kernel serves no ${provider} calls`);
+  const avoidKey = `${env.ws}:${env.id}`;
+  const first = await attempt(AVOIDED.get(avoidKey) ?? []);
+  // Only OpenRouter picks among upstreams, and only a Responses answer (what an agent's harness speaks) is judged.
+  const needs = provider === "openrouter" && route === "responses" ? needsArguments(body["tools"]) : new Set<string>();
+  if (!needs.size || !first.res.ok || !first.res.body) return first.res;
+  const held = await hold(first.res.body, d.holdMs ?? HOLD_MS);
+  if (!held.whole || !droppedArguments(new TextDecoder().decode(Buffer.concat(held.chunks)), (first.res.headers.get("content-type") ?? "").includes("text/event-stream"), needs)) return replay(first.res, held);
+  const generation = first.generation();
+  const upstream = generation && key ? await servedBy({ upstream: d.upstream ?? OPENROUTER, key, generation }) : undefined;
+  if (!upstream) {
+    console.error("sandbox gateway: an answer called a tool without its required arguments, and OpenRouter did not say which upstream served it: passed on as it came");
+    return replay(first.res, held);
   }
+  if (req.signal.aborted) return replay(first.res, held);
+  const avoid = [...new Set([...(AVOIDED.get(avoidKey) ?? []), upstream])];
+  AVOIDED.delete(avoidKey);
+  AVOIDED.set(avoidKey, avoid);
+  if (AVOIDED.size > AVOIDED_MAX) AVOIDED.delete(AVOIDED.keys().next().value ?? "");
+  console.warn(`sandbox gateway: ${upstream} answered a tool call without its required arguments; asking again without it, and this run avoids it from now on`);
+  return (await attempt(avoid)).res;
 
-  // A refusal for the provider's plan limit or a lost sign-in, recorded for the run (its kind, words and reset).
-  const pausedBy = async (status: number, text: string): Promise<Pause | undefined> => {
-    const c = call.paused && d.classify ? d.classify(provider, status, text) : undefined;
-    if (!call.paused || !c || (c.kind !== "quota" && c.kind !== "auth")) return undefined;
-    const p: Pause = { kind: c.kind, message: c.message.slice(0, 300), ...(c.resetAt ? { resetAt: c.resetAt } : {}) };
-    await call.paused(p);
-    return p;
-  };
-  const headers: Record<string, string> = { "content-type": "application/json", accept: sse ? "text/event-stream" : "application/json", authorization: `Bearer ${key ?? ""}` };
-  if (route === "messages") {
-    const version = req.headers.get("anthropic-version");
-    if (version) headers["anthropic-version"] = version;
-    const betas = (req.headers.get("anthropic-beta") ?? "").split(",").map((b) => b.trim()).filter((b) => ANTHROPIC_BETAS.has(b));
-    if (betas.length) headers["anthropic-beta"] = betas.join(",");
+  // One upstream call, billed as its own child of the envelope; `avoid`: the upstreams OpenRouter may not route it to.
+  async function attempt(avoid: readonly string[]): Promise<{ res: Response; generation(): string | undefined }> {
+    const none = () => undefined;
+    const child = await chargeChild(d.store, env, usd, model, d.limits);
+    if ("kind" in child) return { res: error(child.code === "envelope_closed" ? 409 : 402, child.code, child.why), generation: none };
+    const c: SpendRef = { ws: env.ws, id: child.id };
+    if (provider === "openrouter" ? !key : !plan) {
+      await releaseChild(d.store, c);
+      return { res: provider === "openrouter" ? error(503, "no_upstream_key", "no OpenRouter key is set for this install") : error(503, "no_provider", `this kernel serves no ${provider} calls`), generation: none };
+    }
+    // ZDR is written last, so nothing in the body can unset it.
+    const sent = provider === "openrouter" ? { ...body, provider: { ...ZDR_ROUTING, ...(avoid.length ? { ignore: [...avoid] } : {}) } } : body;
+
+    // A refusal for the provider's plan limit or a lost sign-in, recorded for the run (its kind, words and reset).
+    const pausedBy = async (status: number, text: string): Promise<Pause | undefined> => {
+      const c = call.paused && d.classify ? d.classify(provider, status, text) : undefined;
+      if (!call.paused || !c || (c.kind !== "quota" && c.kind !== "auth")) return undefined;
+      const p: Pause = { kind: c.kind, message: c.message.slice(0, 300), ...(c.resetAt ? { resetAt: c.resetAt } : {}) };
+      await call.paused(p);
+      return p;
+    };
+    const headers: Record<string, string> = { "content-type": "application/json", accept: sse ? "text/event-stream" : "application/json", authorization: `Bearer ${key ?? ""}` };
+    // Not for OpenRouter's router models (a session would pin the model one task picked) or a body naming its own session.
+    if (call.affinity && !model.startsWith("openrouter/") && sent["session_id"] === undefined) headers["x-session-id"] = `aidenhq:${call.affinity}`.slice(0, 256);
+    if (route === "messages") {
+      const version = req.headers.get("anthropic-version");
+      if (version) headers["anthropic-version"] = version;
+      const betas = (req.headers.get("anthropic-beta") ?? "").split(",").map((b) => b.trim()).filter((b) => ANTHROPIC_BETAS.has(b));
+      if (betas.length) headers["anthropic-beta"] = betas.join(",");
+    }
+    // The upstream call has its own abort, never the box's: a box that hangs up leaves the answer read to its end and billed.
+    const cut = new AbortController();
+    const idleMs = d.idleMs ?? STREAM_IDLE_MS;
+    let idle: ReturnType<typeof setTimeout> | undefined;
+    const poke = () => {
+      clearTimeout(idle);
+      idle = setTimeout(() => cut.abort(new Error("the model's stream went quiet")), idleMs);
+    };
+    let generation: string | undefined;
+    const stamp = async (id: string) => {
+      if (generation) return;
+      generation = id;
+      await stampChild(d.store, c, id);
+    };
+
+    poke();
+    let res: Response;
+    try {
+      // The plan's provider signs the call with its own login and shapes the body for its backend (always streamed).
+      res = plan ? await plan.send(sent, { signal: cut.signal, affinity: env.id }) : await fetch(`${d.upstream ?? OPENROUTER}/${route}`, { method: "POST", headers, body: JSON.stringify(sent), signal: cut.signal });
+    } catch (e) {
+      clearTimeout(idle);
+      // Only a refused connection proves nothing reached the vendor; any other failure keeps the hold for the reconciler.
+      if (e instanceof Error && "code" in e && typeof e.code === "string" && UNCONNECTED.has(e.code)) await releaseChild(d.store, c);
+      return { res: error(502, "upstream_unreachable", `${LABEL[provider]} could not be reached`), generation: none };
+    }
+    const header = res.headers.get("x-generation-id") ?? "";
+    if (GENERATION.test(header)) await stamp(header);
+
+    if (!res.ok || !res.body) {
+      let whole = true;
+      const text = await res.text().catch(() => ((whole = false), ""));
+      clearTimeout(idle);
+      const tap = usageTap(false, stamp);
+      await tap.feed(new TextEncoder().encode(text));
+      await tap.end();
+      // Only a whole refusal naming no generation proves nothing ran; a body cut off keeps the hold for the reconciler.
+      if (!generation && whole && res.status >= 400) await releaseChild(d.store, c);
+      const why = res.ok ? undefined : await pausedBy(res.status, text);
+      if (why) return { res: error(400, why.kind === "quota" ? "provider_paused" : "provider_signed_out", `model calls are paused: ${why.message}`), generation: none };
+      return { res: new Response(text, { status: res.ok ? 502 : res.status, headers: { "content-type": res.headers.get("content-type") ?? "application/json" } }), generation: none };
+    }
+
+    // The plan always streams, whatever the harness asked.
+    const streamed = sse || (plan !== undefined && (res.headers.get("content-type") ?? "").includes("text/event-stream"));
+    // A failure inside the stream (a 200) pauses the run as a refusal does; the event itself goes on, ending the turn.
+    const tap = usageTap(streamed, stamp, async (data) => void (await pausedBy(200, data)));
+    const finish = async () => {
+      const { usage } = await tap.end();
+      if (usage) {
+        const p = d.price(model, provider);
+        const cost = usage.cost ?? (typeof p === "string" ? undefined : (usage.input * p.in + usage.cached * p.cachedIn + usage.output * p.out) / 1e6);
+        await settleChild(d.store, c, { ...(cost === undefined ? {} : { costUsd: cost }), ...(generation ? { generationId: generation } : {}), tokens: { input: usage.input, cached: usage.cached, output: usage.output } });
+        return;
+      }
+      // Cut off before its usage: OpenRouter's record of the generation says what it cost; without one the reconciler
+      // trues it up when the envelope closes.
+      const cost = generation && d.trueUp ? await d.trueUp(generation).catch(() => undefined) : undefined;
+      if (generation && cost !== undefined) await settleChild(d.store, c, { costUsd: cost, generationId: generation, tokens: {} });
+    };
+    const reader = res.body.getReader();
+    // One upstream read: the idle timer, the tap (the generation is stamped before the chunk that named it goes on), and
+    // the settlement once the answer ends or breaks, exactly once.
+    let settled: Promise<void> | undefined;
+    const settle = () => (settled ??= (clearTimeout(idle), finish().catch((e) => console.error("sandbox gateway: settling a harness call failed", e))));
+    // The idle timer runs only while an upstream read is pending, never while the box is slow to take what was read.
+    const next = async (): Promise<Uint8Array | undefined> => {
+      try {
+        poke();
+        const { done, value } = await reader.read();
+        clearTimeout(idle);
+        // An answer that reported its usage is settled before the box sees its end, so its next call is judged on the real
+        // cost; one that did not settles beside it (a true-up may take a while).
+        if (done) {
+          const reported = (await tap.end().catch(() => ({ usage: undefined }))).usage !== undefined;
+          const s = settle();
+          if (reported) await s;
+          return undefined;
+        }
+        await tap.feed(value);
+        // The chunk that carries final usage goes on only once it is settled.
+        if (streamed && tap.reported()) await settle();
+        return value;
+      } catch (e) {
+        void settle();
+        throw e;
+      }
+    };
+    // Read at the box's pace while it is there; once it hangs up, the rest of the answer is read on to its end and billed.
+    let pulling: Promise<unknown> = Promise.resolve();
+    const stream = new ReadableStream<Uint8Array>({
+      async pull(controller) {
+        const read = next();
+        pulling = read.catch(() => undefined);
+        try {
+          const chunk = await read;
+          if (chunk) controller.enqueue(chunk);
+          else controller.close();
+        } catch (e) {
+          controller.error(e);
+        }
+      },
+      cancel() {
+        void (async () => {
+          try {
+            // The read in flight goes through the tap first, so no event is skipped.
+            await pulling;
+            while (await next());
+          } catch {
+            // the stream broke: settle() has already run
+          }
+        })();
+      },
+    });
+    return { res: new Response(stream, { status: res.status, headers: { "content-type": res.headers.get("content-type") ?? (streamed ? "text/event-stream" : "application/json"), "cache-control": "no-cache" } }), generation: () => generation };
   }
-  // The upstream call has its own abort, never the box's: a box that hangs up leaves the answer read to its end and billed.
-  const cut = new AbortController();
-  const idleMs = d.idleMs ?? STREAM_IDLE_MS;
-  let idle: ReturnType<typeof setTimeout> | undefined;
-  const poke = () => {
-    clearTimeout(idle);
-    idle = setTimeout(() => cut.abort(new Error("the model's stream went quiet")), idleMs);
-  };
-  let generation: string | undefined;
-  const stamp = async (id: string) => {
-    if (generation) return;
-    generation = id;
-    await stampChild(d.store, c, id);
-  };
+}
 
-  poke();
-  let res: Response;
-  try {
-    // The plan's provider signs the call with its own login and shapes the body for its backend (always streamed).
-    res = plan ? await plan.send(body, { signal: cut.signal, affinity: env.id }) : await fetch(`${d.upstream ?? OPENROUTER}/${route}`, { method: "POST", headers, body: JSON.stringify(body), signal: cut.signal });
-  } catch (e) {
-    clearTimeout(idle);
-    // Only a refused connection proves nothing reached the vendor; any other failure keeps the hold for the reconciler.
-    if (e instanceof Error && "code" in e && typeof e.code === "string" && UNCONNECTED.has(e.code)) await releaseChild(d.store, c);
-    return error(502, "upstream_unreachable", `${LABEL[provider]} could not be reached`);
-  }
-  const header = res.headers.get("x-generation-id") ?? "";
-  if (GENERATION.test(header)) await stamp(header);
+// The upstreams each run avoids (keyed by its envelope), learned from its own answers; the oldest run is forgotten past the cap.
+const AVOIDED = new Map<string, string[]>();
+const AVOIDED_MAX = 1000;
 
-  if (!res.ok || !res.body) {
-    let whole = true;
-    const text = await res.text().catch(() => ((whole = false), ""));
-    clearTimeout(idle);
-    const tap = usageTap(false, stamp);
-    await tap.feed(new TextEncoder().encode(text));
-    await tap.end();
-    // Only a whole refusal naming no generation proves nothing ran; a body cut off keeps the hold for the reconciler.
-    if (!generation && whole && res.status >= 400) await releaseChild(d.store, c);
-    const why = res.ok ? undefined : await pausedBy(res.status, text);
-    if (why) return error(400, why.kind === "quota" ? "provider_paused" : "provider_signed_out", `model calls are paused: ${why.message}`);
-    return new Response(text, { status: res.ok ? 502 : res.status, headers: { "content-type": res.headers.get("content-type") ?? "application/json" } });
-  }
-
-  // The plan always streams, whatever the harness asked.
-  const streamed = sse || (plan !== undefined && (res.headers.get("content-type") ?? "").includes("text/event-stream"));
-  // A failure inside the stream (a 200) pauses the run as a refusal does; the event itself goes on, ending the turn.
-  const tap = usageTap(streamed, stamp, async (data) => void (await pausedBy(200, data)));
-  const finish = async () => {
-    const { usage } = await tap.end();
-    if (usage) {
-      const p = d.price(model, provider);
-      const cost = usage.cost ?? (typeof p === "string" ? undefined : (usage.input * p.in + usage.cached * p.cachedIn + usage.output * p.out) / 1e6);
-      await settleChild(d.store, c, { ...(cost === undefined ? {} : { costUsd: cost }), ...(generation ? { generationId: generation } : {}), tokens: { input: usage.input, cached: usage.cached, output: usage.output } });
+// The tools a request offers whose schema requires arguments, as `<namespace>/<name>` (Codex groups MCP tools in a namespace).
+function needsArguments(tools: unknown): Set<string> {
+  const out = new Set<string>();
+  const add = (t: unknown, ns: string) => {
+    if (!isMap(t)) return;
+    if (t["type"] === "namespace" && Array.isArray(t["tools"])) {
+      for (const m of t["tools"]) add(m, typeof t["name"] === "string" ? t["name"] : "");
       return;
     }
-    // Cut off before its usage: OpenRouter's record of the generation says what it cost; without one the reconciler
-    // trues it up when the envelope closes.
-    const cost = generation && d.trueUp ? await d.trueUp(generation).catch(() => undefined) : undefined;
-    if (generation && cost !== undefined) await settleChild(d.store, c, { costUsd: cost, generationId: generation, tokens: {} });
+    const p = t["parameters"];
+    if (t["type"] === "function" && typeof t["name"] === "string" && isMap(p) && Array.isArray(p["required"]) && p["required"].length > 0) out.add(`${ns}/${t["name"]}`);
   };
-  const reader = res.body.getReader();
-  // One upstream read: the idle timer, the tap (the generation is stamped before the chunk that named it goes on), and
-  // the settlement once the answer ends or breaks, exactly once.
-  let settled: Promise<void> | undefined;
-  const settle = () => (settled ??= (clearTimeout(idle), finish().catch((e) => console.error("sandbox gateway: settling a harness call failed", e))));
-  // The idle timer runs only while an upstream read is pending, never while the box is slow to take what was read.
-  const next = async (): Promise<Uint8Array | undefined> => {
+  if (Array.isArray(tools)) for (const t of tools) add(t, "");
+  return out;
+}
+
+const noArguments = (a: unknown): boolean => {
+  if (typeof a !== "string") return false;
+  if (!a.trim()) return true;
+  try {
+    const v: unknown = JSON.parse(a);
+    return isMap(v) && Object.keys(v).length === 0;
+  } catch {
+    return false;
+  }
+};
+
+// Whether a whole Responses answer (its SSE events, or its JSON body) calls one of `needs` with no arguments.
+function droppedArguments(text: string, sse: boolean, needs: Set<string>): boolean {
+  const items: unknown[] = [];
+  const collect = (data: string) => {
+    let j: unknown;
     try {
-      poke();
-      const { done, value } = await reader.read();
-      clearTimeout(idle);
-      // An answer that reported its usage is settled before the box sees its end, so its next call is judged on the real
-      // cost; one that did not settles beside it (a true-up may take a while).
-      if (done) {
-        const reported = (await tap.end().catch(() => ({ usage: undefined }))).usage !== undefined;
-        const s = settle();
-        if (reported) await s;
-        return undefined;
-      }
-      await tap.feed(value);
-      // The chunk that carries final usage goes on only once it is settled.
-      if (streamed && tap.reported()) await settle();
-      return value;
-    } catch (e) {
-      void settle();
-      throw e;
+      j = JSON.parse(data);
+    } catch {
+      return;
     }
+    if (!isMap(j)) return;
+    if (j["type"] === "response.output_item.done") items.push(j["item"]);
+    const out = isMap(j["response"]) ? j["response"]["output"] : j["output"];
+    if (Array.isArray(out)) items.push(...out);
   };
-  // Read at the box's pace while it is there; once it hangs up, the rest of the answer is read on to its end and billed.
-  let pulling: Promise<unknown> = Promise.resolve();
+  if (sse) createParser({ onEvent: (e) => collect(e.data) }).feed(text);
+  else collect(text);
+  return items.some((it) => isMap(it) && it["type"] === "function_call" && needs.has(`${typeof it["namespace"] === "string" ? it["namespace"] : ""}/${String(it["name"])}`) && noArguments(it["arguments"]));
+}
+
+// An answer read ahead before any of it goes on: `whole` when it ended inside the bound, else what is left to read (`pending`:
+// the read in flight when the time ran out; `failed`: the stream broke).
+type Held = { chunks: Uint8Array[]; whole: boolean; reader: ReadableStreamDefaultReader<Uint8Array>; pending?: ReturnType<ReadableStreamDefaultReader<Uint8Array>["read"]> | undefined; failed?: unknown };
+async function hold(body: ReadableStream<Uint8Array>, ms: number): Promise<Held> {
+  const reader = body.getReader();
+  const chunks: Uint8Array[] = [];
+  const deadline = Date.now() + ms;
+  let size = 0;
+  let pending: ReturnType<ReadableStreamDefaultReader<Uint8Array>["read"]> | undefined;
+  try {
+    while (size < JSON_MAX) {
+      pending ??= reader.read();
+      const left = deadline - Date.now();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const r = left > 0 ? await Promise.race([pending, new Promise<undefined>((ok) => (timer = setTimeout(() => ok(undefined), left)))]) : undefined;
+      clearTimeout(timer);
+      if (!r) return { chunks, whole: false, reader, pending };
+      pending = undefined;
+      if (r.done) return { chunks, whole: true, reader };
+      chunks.push(r.value);
+      size += r.value.byteLength;
+    }
+    return { chunks, whole: false, reader };
+  } catch (failed) {
+    return { chunks, whole: false, reader, failed };
+  }
+}
+
+// A held answer as the box gets it: what was read ahead, then the rest as it comes. A box that hangs up cancels the
+// reader, which reads the answer to its end and bills it.
+function replay(res: Response, h: Held): Response {
+  const queue = [...h.chunks];
+  let pending = h.pending;
   const stream = new ReadableStream<Uint8Array>({
-    async pull(controller) {
-      const read = next();
-      pulling = read.catch(() => undefined);
+    async pull(c) {
+      const next = queue.shift();
+      if (next) return c.enqueue(next);
+      if (h.failed !== undefined) return c.error(h.failed);
+      if (h.whole) return c.close();
       try {
-        const chunk = await read;
-        if (chunk) controller.enqueue(chunk);
-        else controller.close();
+        const r = await (pending ?? h.reader.read());
+        pending = undefined;
+        if (r.done) c.close();
+        else c.enqueue(r.value);
       } catch (e) {
-        controller.error(e);
+        c.error(e);
       }
     },
-    cancel() {
-      void (async () => {
-        try {
-          // The read in flight goes through the tap first, so no event is skipped.
-          await pulling;
-          while (await next());
-        } catch {
-          // the stream broke: settle() has already run
-        }
-      })();
-    },
+    cancel: (why) => h.reader.cancel(why),
   });
-  return new Response(stream, { status: res.status, headers: { "content-type": res.headers.get("content-type") ?? (streamed ? "text/event-stream" : "application/json"), "cache-control": "no-cache" } });
+  return new Response(stream, { status: res.status, headers: res.headers });
 }
 
 // `GET /api/v1/models` for a harness sizing its context: the session's own models, as the loaded list prices them.

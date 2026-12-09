@@ -18,7 +18,7 @@ import { autonomyIn, catalogOf, type Catalog } from "../../src/settings/index.ts
 import { boxServer } from "../../launcher/forward.ts";
 import type { AddressInfo } from "node:net";
 import type { ToolCall } from "../../src/writes/index.ts";
-import { fakeServer, type Reply } from "../fake-openrouter.ts";
+import { answer, fakeServer, fnCall, type Reply } from "../fake-openrouter.ts";
 import { withDb } from "../harness.ts";
 import { until } from "../until.ts";
 
@@ -204,7 +204,7 @@ test("gateway forces ZDR and the model list", async () => {
   expect(await r.text()).toContain("response.completed");
   const sent = w.or.requests[0];
   expect(sent?.path).toBe("/responses");
-  expect(sent?.body["provider"]).toEqual({ ...ZDR_ROUTING, ignore: [...ZDR_ROUTING.ignore] });
+  expect(sent?.body["provider"]).toEqual({ ...ZDR_ROUTING });
   expect(sent?.body["store"]).toBe(false);
   expect(sent?.body["models"]).toBeUndefined();
   expect(sent?.body["plugins"]).toBeUndefined();
@@ -238,7 +238,7 @@ test("gateway forces ZDR and the model list", async () => {
   expect(m?.path).toBe("/messages");
   expect(m?.body["speed"]).toBeUndefined();
   expect(w.or.requests[1]?.body["modalities"]).toBeUndefined();
-  expect(m?.body["provider"]).toEqual({ ...ZDR_ROUTING, ignore: [...ZDR_ROUTING.ignore] });
+  expect(m?.body["provider"]).toEqual({ ...ZDR_ROUTING });
   expect(m?.headers.get("anthropic-beta")).toBe("claude-code-20250219");
   // A server tool is billed outside the reservation: refused.
   const tool = await w.post("/api/v1/messages", { model: MODEL, messages: [], max_tokens: 10, tools: [{ type: "web_search_20250305", name: "web_search" }] });
@@ -250,6 +250,57 @@ test("gateway forces ZDR and the model list", async () => {
   // The Messages call is priced from its kept input counts (4 uncached, 1 cache read, 3 output), never output alone.
   expect(kids[2]?.cost).toBeCloseTo((4 * PRICE.in + 1 * PRICE.cachedIn + 3 * PRICE.out) / 1e6, 12);
 });
+
+test("an upstream that drops a tool call's required arguments is asked around once, and the run avoids it from then on", async () => {
+  const w = await world();
+  // Codex's MCP tools sit in a namespace; `exec` requires nothing, so an empty call to it is a real one.
+  const tools = [
+    { type: "namespace", name: "mcp__aidenhq", tools: [{ type: "function", name: "slack_read", parameters: { type: "object", properties: { ch: { type: "string" } }, required: ["ch"] } }] },
+    { type: "function", name: "exec", parameters: { type: "object", properties: {} } },
+  ];
+  const call = (args: string, name = "slack_read") => ({ ...fnCall("c1", name, args), ...(name === "slack_read" ? { namespace: "mcp__aidenhq" } : {}) });
+  const reply = (gen: string, args: string, name?: string): Reply => ({ events: answer("", { items: [call(args, name)], cost: 0.01 }), headers: { "x-generation-id": gen } });
+  // OpenRouter's Responses answers name no upstream: its generation record does, a moment after the answer ends.
+  w.or.served("gen-bad1", "Flaky Host", 1);
+  w.or.reply(reply("gen-bad1", "{}"), reply("gen-good1", '{"ch":"C1"}'));
+  const r = await w.post("/api/v1/responses", { model: MODEL, input: "a", stream: true, tools });
+  const text = await r.text();
+  // The box sees only the good answer.
+  expect(text).toContain('{\\"ch\\":\\"C1\\"}');
+  expect(text).not.toContain('"arguments":"{}"');
+  expect(w.or.requests.map((q) => q.body["provider"])).toEqual([{ zdr: true }, { zdr: true, ignore: ["Flaky Host"] }]);
+  // Each call keeps the agent on one upstream host for its prompt cache, as legacy's adapter did.
+  expect(w.or.requests.map((q) => q.headers.get("x-session-id"))).toEqual([`aidenhq:${w.ws}:agent:A`, `aidenhq:${w.ws}:agent:A`]);
+  // Both answers ran, so both are billed.
+  const kids = await until("both answers settled", async () => {
+    const k = await w.children();
+    return k.length === 2 && k.every((c) => c.status === "settled") ? k : undefined;
+  });
+  expect(kids.map((k) => [k.cost, k.generation_id])).toEqual([
+    [0.01, "gen-bad1"],
+    [0.01, "gen-good1"],
+  ]);
+
+  // The run's next call avoids the upstream; an empty call to a tool that requires nothing is passed on as it is.
+  w.or.reply(reply("gen-exec", "{}", "exec"));
+  expect(await (await w.post("/api/v1/responses", { model: MODEL, input: "b", stream: true, tools })).text()).toContain('"name":"exec"');
+  expect(w.or.requests[2]?.body["provider"]).toEqual({ zdr: true, ignore: ["Flaky Host"] });
+
+  // Asked around once only: a second bad answer goes to the box.
+  w.or.served("gen-bad2", "Other Host");
+  w.or.reply(reply("gen-bad2", "{}"), reply("gen-bad3", "  "));
+  expect(await (await w.post("/api/v1/responses", { model: MODEL, input: "c", stream: true, tools })).text()).toContain('"arguments":"  "');
+  expect(w.or.requests.slice(3).map((q) => q.body["provider"])).toEqual([
+    { zdr: true, ignore: ["Flaky Host"] },
+    { zdr: true, ignore: ["Flaky Host", "Other Host"] },
+  ]);
+  expect(w.or.requests).toHaveLength(5);
+
+  // OpenRouter never says which upstream served it: the answer goes on as it came, and nothing is asked again.
+  w.or.reply(reply("gen-bad4", "{}"));
+  expect(await (await w.post("/api/v1/responses", { model: MODEL, input: "d", tools })).text()).toContain('"arguments":"{}"');
+  expect(w.or.requests).toHaveLength(6);
+}, 60_000);
 
 test("every call is bounded by what it reserved", async () => {
   const w = await world();

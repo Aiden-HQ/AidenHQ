@@ -89,7 +89,7 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
         // A check speaks only for a model recipe's calls, on its own envelope.
         const { rows } = await tx.query("select spec from core.sandboxes where workspace_id = $1 and id = $2", [c.ws, c.sandbox]);
         const spec = CheckSpec.safeParse(rows[0]?.spec);
-        return { c, spec: undefined, model: spec.success && spec.data.recipe.model === true };
+        return { c, spec: undefined, model: spec.success && spec.data.recipe.model === true, module: spec.success ? spec.data.module : undefined };
       }
       if (c.kind !== "session") return { c, spec: undefined };
       const { rows } = await tx.query("select spec, provider from core.sandboxes where workspace_id = $1 and id = $2", [c.ws, c.sandbox]);
@@ -98,7 +98,7 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
       return spec.success ? { c, spec: spec.data, provider: String(rows[0]?.provider) } : undefined;
     });
   };
-  type Who = { c: SandboxCaller; spec: SessionSpec | undefined; provider?: string; model?: boolean };
+  type Who = { c: SandboxCaller; spec: SessionSpec | undefined; provider?: string; model?: boolean; module?: string | undefined };
   const box = (h: (who: Who, req: Request, params: Record<string, string>) => Promise<Response>) => async (req: Request, params: Record<string, string>) => {
     if (!fromLauncher(req)) return status(403, "forbidden");
     const who = await caller(req);
@@ -117,7 +117,7 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     stream: true,
     handler: box(async (who, req) => {
       // A model check calls any model the install's list prices (legacy's `check` token), billed to the check's envelope.
-      if (who.c.kind === "check") return who.model && who.c.envelope ? forwardModel({ env: { ws: who.c.ws, id: who.c.envelope }, models: null, route, req }, { ...d.gateway, store }) : status(403, "forbidden");
+      if (who.c.kind === "check") return who.model && who.c.envelope ? forwardModel({ env: { ws: who.c.ws, id: who.c.envelope }, models: null, route, req, ...(who.module ? { affinity: `${who.c.ws}:check:${who.module}` } : {}) }, { ...d.gateway, store }) : status(403, "forbidden");
       const s = session(who);
       if (!s || !s.c.envelope) return status(403, "forbidden");
       // The provider the session was launched on: OpenRouter, or for an agent run its plan. A coding session on the owner's
@@ -133,7 +133,7 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
       // An agent run waits out a provider pause (its plan limit, a lost sign-in): its box's run state says so, for this generation.
       const box = { ws: s.c.ws, id: s.c.sandbox, gen: s.c.gen };
       const paused = s.spec.mode === "agent" ? (p: Pause) => store.tx(async (tx) => void (await tx.query("update core.sandboxes set run_state = coalesce(run_state, '{}'::jsonb) || jsonb_build_object('paused', $4::jsonb) where workspace_id = $1 and id = $2 and gen = $3", [box.ws, box.id, box.gen, JSON.stringify(p)]))) : undefined;
-      return forwardModel({ env: { ws: s.c.ws, id: s.c.envelope }, models: s.spec.models, route, req, web, provider, ...(paused ? { paused } : {}) }, { ...d.gateway, store });
+      return forwardModel({ env: { ws: s.c.ws, id: s.c.envelope }, models: s.spec.models, route, req, web, provider, affinity: `${s.c.ws}:agent:${s.spec.agent}`, ...(paused ? { paused } : {}) }, { ...d.gateway, store });
     }),
   }));
 
