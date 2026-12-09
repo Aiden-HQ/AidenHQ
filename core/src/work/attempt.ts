@@ -144,6 +144,17 @@ async function auth(tx: Tx, ref: AttemptRef): Promise<void> {
   if (!rowCount || !(await boxHolds(tx, ref))) throw new Stale("stale_authority");
 }
 
+/** The plain words for a run's end code; other reasons are already words. */
+const WHY = new Map([
+  ["stale_authority", "the run no longer held the task (it was reassigned or closed, or its agent was turned off)"],
+  ["spend_limit", "the install's spend limit is reached (raise it in Settings to go on)"],
+]);
+/** A refusal the owner must act on (their own limit); every other refusal is an authority decision the owner is never paged for. */
+const OWNER_REFUSALS = new Set(["spend_limit"]);
+/** What the requester reads when a run fails or is refused: which task, whose run, and why, never a bare code. */
+const failedNotice = (number: number, agent: string, state: "refused" | "failed", why: string): string =>
+  `Task #${number}: ${agent.slice(0, 80)}'s run ${state === "refused" ? "was refused" : "failed"}: ${(WHY.get(why) ?? why).slice(0, 1000)}`;
+
 // A4 and A6, then P4: the item stays retryable, and the requester hears once when this run still owned the row.
 export async function end(w: W, ref: AttemptRef, o: { state: "refused" | "failed"; why: string; actor: Actor }): Promise<Outcome> {
   const { state, why, actor } = o;
@@ -162,10 +173,18 @@ export async function end(w: W, ref: AttemptRef, o: { state: "refused" | "failed
   const before = await w.tx.query("select live_run from core.pending where workspace_id = $1 and agent_id = $2 and task_id = $3", [w.ws, ref.agent, ref.task]);
   await applyPending(w, { agent: ref.agent, task: ref.task }, { kind: "failed", run: ref.attempt, now: w.now() });
   await emit(w, `attempt.${state}`, { actor, task: ref.task, body: { why }, sourceId: `attempt.${state}:${ref.attempt}:${ref.fence}` });
-  if (before.rows[0]?.live_run === ref.attempt) {
+  // An attempt that lost its task (reassigned or closed) failed nothing: whoever holds it now reports on it. A disabled agent that still holds an open task
+  // is stranded, so an agent that asked for it hears.
+  const lost = why === "stale_authority" && !(await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id = $3 and status not in ('done', 'cancelled')", [w.ws, ref.task, ref.agent])).rowCount;
+  // A refusal is an authority decision, not a failure: it goes to an agent that asked, never to the owner (unless it is the owner's own
+  // limit). A failure reaches the owner.
+  const ownerHears = state === "failed" || OWNER_REFUSALS.has(why);
+  if (before.rows[0]?.live_run === ref.attempt && !lost) {
     const item = z.string().parse((await w.tx.query("select work_item from core.attempts where workspace_id = $1 and id = $2", [w.ws, ref.attempt])).rows[0]?.work_item);
-    const body = { kind: "child.failed", child: ref.task, number: await numberOf(w, ref.task), why };
-    await tellRequester(w, ref.task, { key: `failed:${ref.attempt}`, item, title: "A delegated task failed", body, notice: { kind: "alert", text: `A task failed: ${String(why).slice(0, 1000)}` }, by: actor, authority: ref.authority, noticeDirectOwner: true });
+    const number = await numberOf(w, ref.task);
+    const body = { kind: "child.failed", child: ref.task, number, why };
+    const agent = String((await w.tx.query("select name from core.agents where workspace_id = $1 and id = $2", [w.ws, ref.agent])).rows[0]?.name ?? "its agent");
+    await tellRequester(w, ref.task, { key: `failed:${ref.attempt}`, item, title: "A delegated task failed", body, notice: { kind: "alert", text: failedNotice(number, agent, state, why) }, by: actor, authority: ref.authority, noticeDirectOwner: ownerHears, ownerNever: !ownerHears });
   }
   // A5/P4 runs only after the engine's last retry, so the failure reply is posted once per failed attempt.
   const reply = state === "failed" && w.failedReply ? await w.failedReply(w.tx, ref) : undefined;
