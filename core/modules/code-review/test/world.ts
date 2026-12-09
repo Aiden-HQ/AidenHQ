@@ -152,8 +152,9 @@ export async function finishCheck(h: HostWorld, run: string, review: unknown, o:
 
 let ticks = 0;
 /** The module's tick, delivered as the kernel's scheduler does on the module's own subscription. Returns what it filed. */
-export async function tick(h: HostWorld): Promise<unknown> {
-  const res = await h.host.workers.invoke("code-review", "subscriber:code-review.on_post_outcome", { events: [{ position: String(800_000 + ticks++), kind: "code-review.tick", body: { name: "heal" } }] }, 20_000, {});
+/** `deadlineMs`: how long the tick's call has (the kernel gives 30 s). */
+export async function tick(h: HostWorld, deadlineMs = 20_000): Promise<unknown> {
+  const res = await h.host.workers.invoke("code-review", "subscriber:code-review.on_post_outcome", { events: [{ position: String(800_000 + ticks++), kind: "code-review.tick", body: { name: "heal" } }] }, deadlineMs, {});
   if (!("ok" in res)) throw new Error(res.why);
   return res.value;
 }

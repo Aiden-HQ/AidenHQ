@@ -3,7 +3,7 @@
 // check, after its receipt verifies against this module's recipe, that head and that result's exact bytes. Nothing an agent
 // says becomes a review. Ported from the legacy state service's runner (`kernelRunner`, `checkSpec`).
 import { createHash } from "node:crypto";
-import { text, type HostApi, isMap } from "@aidenhq/core-sdk";
+import { EVENT_BUDGET_MS, text, type HostApi, isMap } from "@aidenhq/core-sdk";
 import { LENSES } from "../recipe/catalog.ts";
 import { entryOf } from "./config.ts";
 import { loadConfig } from "./settings.ts";
@@ -94,26 +94,35 @@ export async function storeTail(tx: Tx, position: string | undefined, effects: C
   await tx.query("insert into deliveries (position, effects) values ($1, $2::jsonb) on conflict (position) do update set effects = deliveries.effects || $2::jsonb", [position, JSON.stringify(effects)]);
 }
 
-/** Starts every queued run as its check: claimed first, so two workers never start one twice; a run the kernel refuses fails with
- *  why, and one whose check already ended (its `check.finished` came before the link, so it found no run) is settled here.
- *  Returns the heads whose status changed, and the review posts owed at `position` (an event's, when the caller has one). */
-export async function startQueued(ctx: HostApi, position?: string): Promise<{ heads: Head[]; posts: CallEffect[] }> {
-  const claimed = await ctx.db.tx(async (tx) => {
-    // A review of a PR closed or merged since it was queued never starts (a one-off may name a merged PR, so it is left).
-    await tx.query("update runs set status = 'skipped', why = 'the PR was closed', ended_at = now() where check_id is null and status in ('queued', 'running') and kind <> 'oneoff' and exists (select 1 from prs p where p.repo = runs.repo and p.number = runs.number and not p.open)");
-    return (
+/** A handler's or tool's room to start reviews: the event budget from when its call began (the minute tick starts what is left). */
+export const eventRoom = (begun: number) => () => Date.now() - begun < EVENT_BUDGET_MS;
+/** The tick's room: it starts reviews while this much of its call is left. */
+export const tickRoom = (ctx: HostApi) => () => ctx.call.deadline() - Date.now() > TICK_RESERVE_MS;
+const TICK_RESERVE_MS = 15_000;
+
+/** Claims the oldest queued run (or one stranded mid-start); none when nothing waits. */
+async function claimOne(ctx: HostApi): Promise<RunRow | undefined> {
+  return ctx.db.tx(async (tx) => (
       await tx.query(
         `update runs set status = 'running', started_at = now() where id in (
            select r.id from runs r where r.check_id is null and (r.status = 'queued' or (r.status = 'running' and r.started_at < now() - interval '${STRANDED}'))
-           order by r.created_at limit 20 for update skip locked)
+           order by r.created_at limit 1 for update skip locked)
          returning id, to_char(created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') as created_at, repo, number, head, kind, engine, model, effort, mandatory, why, focus, (select base_sha from prs p where p.repo = runs.repo and p.number = runs.number) as base_sha,
            coalesce(runs.base_ref, (select base_ref from prs p where p.repo = runs.repo and p.number = runs.number)) as base_ref,
            (select intent from prs p where p.repo = runs.repo and p.number = runs.number) as intent`,
       )
-    ).rows.map((x): RunRow => ({ id: text(x.id), created_at: text(x.created_at), repo: text(x.repo), number: Number(x.number), head: text(x.head), kind: text(x.kind), engine: text(x.engine), model: text(x.model), effort: text(x.effort), mandatory: x.mandatory === true, why: typeof x.why === "string" ? x.why : null, base_sha: typeof x.base_sha === "string" ? x.base_sha : null, base_ref: text(x.base_ref), intent: typeof x.intent === "string" ? x.intent : "", focus: typeof x.focus === "string" ? x.focus : "" }));
-  });
+    ).rows.map((x): RunRow => ({ id: text(x.id), created_at: text(x.created_at), repo: text(x.repo), number: Number(x.number), head: text(x.head), kind: text(x.kind), engine: text(x.engine), model: text(x.model), effort: text(x.effort), mandatory: x.mandatory === true, why: typeof x.why === "string" ? x.why : null, base_sha: typeof x.base_sha === "string" ? x.base_sha : null, base_ref: text(x.base_ref), intent: typeof x.intent === "string" ? x.intent : "", focus: typeof x.focus === "string" ? x.focus : "" }))[0]);
+}
+
+/** Starts queued runs as their checks while `room` says so, one claim at a time, so a run never waits claimed past the call: claimed
+ *  first, so two workers never start one twice; a run the kernel refuses fails with why, and one whose check already ended (its
+ *  `check.finished` came before the link, so it found no run) is settled here. What is left waits queued for the next call or the
+ *  minute tick. Returns the heads whose status changed, and the review posts owed at `position` (an event's, when the caller has one). */
+export async function startQueued(ctx: HostApi, position: string | undefined, room: () => boolean): Promise<{ heads: Head[]; posts: CallEffect[] }> {
+  // A review of a PR closed or merged since it was queued never starts (a one-off may name a merged PR, so it is left).
+  await ctx.db.query("update runs set status = 'skipped', why = 'the PR was closed', ended_at = now() where check_id is null and status in ('queued', 'running') and kind <> 'oneoff' and exists (select 1 from prs p where p.repo = runs.repo and p.number = runs.number and not p.open)");
   const heads: Head[] = [], posts: CallEffect[] = [];
-  for (const r of claimed) {
+  for (let r = room() ? await claimOne(ctx) : undefined; r; r = room() ? await claimOne(ctx) : undefined) {
     let check: { id: string; hash: string };
     try {
       const spec = await ctx.db.tx((tx) => specOf(tx, ctx, r));
@@ -211,6 +220,7 @@ async function settledPost(ctx: HostApi, x: CallEffect): Promise<boolean> {
 /** `check.finished` (the kernel's, a trigger only): each of this module's runs whose check it names is settled from the kernel's record. */
 export async function onCheckFinished(input: unknown, ctx: HostApi): Promise<(CallEffect | Comment)[]> {
   const events = isMap(input) && Array.isArray(input.events) ? input.events.filter(isMap) : [];
+  const begun = Date.now();
   // Each position's statuses and causes come before its posts, so a replay that drops a settled post cannot shift a cause's ordinal.
   type Bucket = { statuses: CallEffect[]; posts: CallEffect[]; tailPosts: CallEffect[]; stored: boolean; kept: CallEffect[] };
   const buckets = new Map<string, Bucket>();
@@ -247,7 +257,7 @@ export async function onCheckFinished(input: unknown, ctx: HostApi): Promise<(Ca
     })));
     b.posts.push(...posts);
   }
-  const started = await startQueued(ctx, last);
+  const started = await startQueued(ctx, last, eventRoom(begun));
   if (last) {
     const b = buckets.get(last)!;
     if (b.stored) {

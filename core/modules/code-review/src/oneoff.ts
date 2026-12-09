@@ -6,7 +6,7 @@ import { randomBytes } from "node:crypto";
 import { text, type HostApi, isMap, REPO_NAME } from "@aidenhq/core-sdk";
 import { combos, label, entryOf, PRESETS, tierOf, type Combo } from "./config.ts";
 import { loadConfig } from "./settings.ts";
-import { startQueued } from "./runs.ts";
+import { eventRoom, startQueued } from "./runs.ts";
 
 const PR_URL = /^https:\/\/github\.com\/([\w.-]{1,100}\/[\w.-]{1,100})\/pull\/(\d{1,9})\/?(?:[?#].*)?$/;
 // What a one-off runs where the head's tier names no opening reviewer: one cheap review, as advice.
@@ -81,7 +81,7 @@ export async function oneoff(input: unknown, ctx: HostApi) {
     if (!had) await tx.query("insert into asks (id, task, runs) values ($1, $2, $3)", [ask, asker, JSON.stringify(ids)]);
     return { ask, ids, combos: list };
   });
-  await startQueued(ctx);
+  await startQueued(ctx, undefined, eventRoom(Date.now()));
   const rows = (await ctx.db.query("select id, status, why from runs where id = any($1)", [out.ids])).rows;
   // Every run already ended (none could start): this reply says so, and no summary follows.
   const ended = rows.every((r) => r.status === "failed" || r.status === "skipped");
