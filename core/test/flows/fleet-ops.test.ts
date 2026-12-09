@@ -201,11 +201,13 @@ test("an owner call reaches the owner only while live state backs it", async () 
 const filedBy = (x: LoopWorld, by: AgentId, agent: AgentId, title: string, parent?: TaskId) =>
   x.tx((t) => createTask(t, { title, assignee: { agent }, ...(parent ? { parent } : {}), by: { kind: "agent", agent: by, attempt: AttemptId.parse(randomUUID()) }, authority: "owner" }));
 
-test("the Steward's disk alert says no agent can prune: a claim the grants refute or name as a product gap never pages the owner", async () => {
+test("the Steward's disk alert claims no agent can act: the grants answer who can, or that the tool is a product gap, and the owner is not paged", async () => {
   l = await loopWorld();
   const steward = await l.agent("steward", true);
   const rolf = await l.agent("server-manager");
   await l.tool(rolf, "server_manager", "maintenance_run", { access: "destructive" });
+  await l.tool(rolf, "server_manager", "server_manager_key_set", { access: "write" });
+  await l.q("delete from core.grants where tool = 'server_manager_key_set'");
   const alert = (id: string, owner?: unknown) => call(id, "core__notify", { kind: "alert", text: "Root disk will fill in 2-4 hours. No agent path: can you run the prune on the host?", ...(owner ? { owner } : {}) });
   l.replyAs(
     steward,
@@ -215,6 +217,10 @@ test("the Steward's disk alert says no agent can prune: a claim the grants refut
         alert("d2", { class: "grant", connection: "server_manager", tool: "docker_prune" }),
         alert("d3", { class: "grant", connection: "server_manager", tool: "maintenance_run" }),
         alert("d4", { class: "security" }),
+        // A report goes at once only from a scheduled run: from an incident it is gated as an alert.
+        call("d6", "core__notify", { kind: "report", text: "Please run the disk prune now." }),
+        // A tool that exists and nobody holds is proposed as a grant, still not the owner's by hand.
+        alert("d5", { class: "grant", connection: "server_manager", tool: "server_manager_key_set" }),
       ),
     },
     { events: answer("Handed to the Server Manager.") },
@@ -227,6 +233,8 @@ test("the Steward's disk alert says no agent can prune: a claim the grants refut
   expect(said[2]).toContain("server-manager holds server_manager.maintenance_run: hand it to it with task_create");
   // A security call names its signal, and a disk filling is none of them.
   expect(said[3]).toContain("schema");
+  expect(said[4]).toContain("not_owner_only");
+  expect(said[5]).toContain("propose the grant with core.change_authority");
   expect((await l.events("notice.owner")).length).toBe(0);
 }, 30_000);
 
@@ -263,6 +271,11 @@ test("Aiden's ladder on a task the Steward filed (an answerable security alert, 
   expect(said[3]).toContain("alert_only");
   expect(said[4]).toContain("schema");
   expect((await l.events("notice.owner")).length).toBe(0);
+  // A security signal with no answers is still an alert the owner gets: the class is the model's word, not a check.
+  l.replyAs(chief, { events: calls(call("v6", "core__notify", { kind: "alert", text: "An agent's token was pasted in a public channel.", owner: { class: "security", signal: "secret_exposed" } })) }, { events: answer("Told.") });
+  await l.q("update core.tasks set status = 'open' where id = $1", [filed]);
+  await l.tx((t) => createTask(t, { title: "Secret check", assignee: { agent: chief }, parent: own, by: { kind: "agent", agent: steward, attempt: AttemptId.parse(randomUUID()) }, authority: "owner" }));
+  await until("the alert", async () => (await l?.events("notice.owner"))?.length === 1);
 }, 30_000);
 
 test("a decision deep in fleet work (a task an engineer filed under the Steward's) goes nowhere near the owner, while the owner's own work still asks them", async () => {

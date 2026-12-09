@@ -262,14 +262,16 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
           if (about === undefined) return { code: "not_your_task", why: `task #${p.task} is not an open task assigned to you: pass this task or one of yours that the message is about` };
           const task = TaskId.parse(about);
           // Fleet work tells the owner something now only when the owner alone can act on it (ownerGate, as for a question).
-          // Answer buttons ask something whatever the kind says, so they count as a decision here.
-          if (kind === "decision" || kind === "alert" || notice.questions) {
+          // A report goes at once only from a run a schedule filed (the one the owner scheduled); any other is gated as an alert.
+          const unscheduled = kind === "report" && !(await tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and created_by->>'kind' = 'schedule'", [ws, a.task])).rowCount;
+          // Answer buttons ask something whatever the kind says, so they count as a decision here and at the brake.
+          const asks = kind === "decision" || notice.questions !== undefined;
+          if (asks || kind === "alert" || unscheduled) {
             // Both the run's own task and the one the notice names: naming another task of yours never leaves fleet work.
-            const asks = kind === "decision" || notice.questions !== undefined;
             const bad = (await ownerGate(tx, ws, { task: a.task, agent: a.agent, call: p.owner, asks })) ?? (task === a.task ? undefined : await ownerGate(tx, ws, { task, call: p.owner, asks }));
             if (bad) return { code: bad.code, why: bad.why };
           }
-          const limit = await notifyBrake(tx, ws, { agent: a.agent, task, kind, now: e.now(), timezone: e.facts().timezone, key: { source: "core", id: a.effectKey(name) } });
+          const limit = await notifyBrake(tx, ws, { agent: a.agent, task, kind: asks ? "decision" : kind, now: e.now(), timezone: e.facts().timezone, key: { source: "core", id: a.effectKey(name) } });
           if (limit) return { code: "notify_limit", why: limit };
           const subject = subjectOf(p.owner);
           await recordNotice(tx, ws, { source: "core", key: a.effectKey(name), actor: { kind: "agent", agent: a.agent, attempt: a.attempt }, task, notice: { ...notice, ...(subject ? { subject } : {}) } });
