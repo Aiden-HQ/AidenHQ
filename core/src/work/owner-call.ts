@@ -47,8 +47,6 @@ async function check(tx: Tx, ws: WorkspaceId, call: OwnerCall): Promise<Refusal 
   if (call.class === "security") return undefined;
   if (call.class === "grant") {
     const named = `${call.connection}.${call.tool}`;
-    // Core tools come with an agent's role, not from a grant the owner gives.
-    if (call.connection === "core") return notOwners(`${named} comes with an agent's role, not a grant`);
     const tool = await tx.query("select 1 from core.tools where workspace_id = $1 and connection = $2 and tool = $3", [ws, call.connection, call.tool]);
     if (!tool.rowCount) return refuse("unknown_tool", `no tool ${named} exists: a capability the fleet lacks is a product gap to file as an issue, not work for the owner's hands`);
     const held = (await tx.query("select distinct a.key from core.grants g join core.agents a on a.workspace_id = g.workspace_id and a.id = g.agent_id where g.workspace_id = $1 and g.connection = $2 and g.tool = $3 and a.enabled order by a.key", [ws, call.connection, call.tool])).rows.map((r) => String(r.key));
