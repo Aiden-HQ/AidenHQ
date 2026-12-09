@@ -176,6 +176,14 @@ test("an owner call reaches the owner only while live state backs it", async () 
     [l.ws, write, `test:${write}`],
   );
   await l.tx((t) => append(t.tx, t.ws, { source: "core", sourceId: "deploy.settled:r9", kind: "deploy.settled", actor: { kind: "system" }, body: { release: "r9", at: new Date().toISOString() } }));
+  // The optional extra reports a need and has a failed write of its own: neither is the owner's, whatever the call names.
+  await l.q("update core.connections set lines = $2 where workspace_id = $1 and name = 'extra'", [l.ws, JSON.stringify([{ key: "sso:extra", label: "extra", value: "needs SSO", state: "warn" }])]);
+  const extraWrite = randomUUID();
+  await l.q(
+    `insert into core.writes (workspace_id, id, origin, connection, tool, args, digest, effect_key, authority, state, updated_at)
+     values ($1, $2, '{"kind":"system","run":"t"}', 'extra', 'post', '{"channel":"C1"}', 'd', $3, 'external', 'failed', now())`,
+    [l.ws, extraWrite, `test:${extraWrite}`],
+  );
   const alert = (id: string, text: string, owner?: unknown) => call(id, "core__notify", { kind: "alert", text, ...(owner ? { owner } : {}) });
   l.replyAs(
     steward,
@@ -207,8 +215,11 @@ test("an owner call reaches the owner only while live state backs it", async () 
         call("n15", "core__task_create", { title: "Reconnect calendar", assignee: "owner", owner: { class: "access", connection: "calendar" }, marker: "source:calendar:outage" }),
         // A report is the owner's; naming an agent does not silently drop the flag.
         call("n16", "core__task_create", { title: "Weekly agent review", assignee: { agent: "helper" }, report: true }),
-        // An optional extra is never the owner's to connect: its outage is the Steward's own.
+        // An optional extra is never the owner's to connect: its outage is the Steward's own, whether it names a need or a
+        // failed write or nothing at all.
         alert("n17", "Extra lost its credential: reconnect it.", { class: "access", connection: "extra" }),
+        alert("n18", "Extra's post failed: reconnect it.", { class: "access", connection: "extra", write: extraWrite }),
+        alert("n19", "Extra needs its SSO authorized.", { class: "access", connection: "extra", need: "sso:extra" }),
       ),
     },
     { events: answer("Done.") },
@@ -238,6 +249,9 @@ test("an owner call reaches the owner only while live state backs it", async () 
   // The board task is the page: recorded in core.notices as delivered, linked to the new task, with no second channel message.
   expect((await l.q("select n.state, n.channels, n.subject, t.title from core.notices n join core.tasks t on t.workspace_id = n.workspace_id and t.id = n.task_id where n.source like 'core:owner-task:%'"))).toEqual([{ state: "delivered", channels: [], subject: "connection:calendar", title: "Reconnect calendar" }]);
   expect(said[18]).toContain("optional extra");
+  // Its failed write and its named need reach the gate too, never the owner.
+  expect(said[19]).toContain("optional extra");
+  expect(said[20]).toContain("optional extra");
   const told = (await l.events("notice.owner")).map((e) => z.object({ text: z.string(), subject: z.string().optional() }).parse(e.body));
   expect(told).toEqual([
     { text: "Slack lost its credential: reconnect it.", subject: "connection:slack" },

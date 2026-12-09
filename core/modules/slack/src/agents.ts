@@ -203,10 +203,13 @@ export async function runApps(ctx: HostApi, signal: AbortSignal): Promise<void> 
       } catch (err) {
         console.error("slack: the agent apps could not be listed", errText(err));
       }
-      // An app that is no longer listed keeps nothing, however it stopped (its listen may have ended before the list changed).
-      if (listed) await ctx.db.query("with a as (delete from mod_slack.agent_apps where agent <> all($1::text[])) delete from mod_slack.agent_app_problems where agent <> all($1::text[])", [want]).catch(() => undefined);
-      for (const [agent, r] of running) if (!want.includes(agent)) r.stop.abort();
-      for (const agent of want) if (!running.has(agent)) start(agent);
+      // Only a list that was read says who is wanted: a failed read leaves every running app alone rather than stopping them all.
+      if (listed) {
+        // An app that is no longer listed keeps nothing, however it stopped (its listen may have ended before the list changed).
+        await ctx.db.query("with a as (delete from mod_slack.agent_apps where agent <> all($1::text[])) delete from mod_slack.agent_app_problems where agent <> all($1::text[])", [want]).catch(() => undefined);
+        for (const [agent, r] of running) if (!want.includes(agent)) r.stop.abort();
+        for (const agent of want) if (!running.has(agent)) start(agent);
+      }
       await health.report(ctx);
       await sleep(RECHECK_MS);
     }
