@@ -1,7 +1,7 @@
 # The box's read tools on a small base: the real `gh` wrapper (core/image/bin/gh) over the real gh release, and the pinned Chrome
-# for Testing that core/image/Dockerfile installs (same version and checksums; core/test/sandbox/tools.test.ts fails when they differ).
+# for Testing that core/image/Dockerfile installs (same version and checksums; core/test/sandbox/runner.test.ts fails when they differ).
 # Only the libraries a headless Chrome loads (no GTK, icons or fonts: this image prints no page, it dumps its DOM), so the build is quick.
-# Built from the repository root by core/test/sandbox/tools.test.ts. No model, no toolchains.
+# Built from the repository root by core/test/sandbox/runner.test.ts. No model, no toolchains.
 FROM oven/bun:1.4.5@sha256:3aa040e5445efa09d75bb428a64ba50db13e2b3ac9b6b0c7f145615f62b2ee18
 # apt-source: debian trixie
 RUN apt-get update && apt-get install -y --no-install-recommends \
