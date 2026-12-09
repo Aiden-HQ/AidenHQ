@@ -428,7 +428,11 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
     // The plan always streams, whatever the harness asked.
     const streamed = sse || (plan !== undefined && (res.headers.get("content-type") ?? "").includes("text/event-stream"));
     // A failure inside the stream (a 200) pauses the run as a refusal does; the event itself goes on, ending the turn.
-    const tap = usageTap(streamed, stamp, async (data) => void (await pausedBy(200, data)));
+    let failure: string | undefined;
+    const tap = usageTap(streamed, stamp, async (data) => {
+      failure = data.slice(0, 300);
+      await pausedBy(200, data);
+    });
     const finish = async () => {
       const { usage, unbilled } = await tap.end();
       if (usage) {
@@ -443,6 +447,7 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
       // Cut off before its usage: the call is over, so it stops holding its worst case before the box sees the end; OpenRouter's
       // record of the generation, when it already has one, then says what it cost (else `settleEstimates` asks later).
       await leaveUnpriced(d.store, c);
+      console.warn(`sandbox gateway: a ${model} call ended without usage (${generation ?? "no generation"}): ${failure ?? "its stream just stopped"}`);
       if (generation && d.trueUp) {
         const gen = generation;
         void d.trueUp(gen).then(
