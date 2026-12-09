@@ -119,3 +119,21 @@ test("whatsapp_owner, the connection's health read, fails while the account is n
   expect((await owner("missing")).isError).toBe(true);
   expect((await owner("expired")).isError).toBe(true);
 });
+
+test("each signed text tool needs the signature, the others only the authorization", async () => {
+  const w = world();
+  const c = await w.client();
+  const cases: [string, Record<string, unknown>][] = [
+    ["whatsapp_reply", { chat_id: CHAT, reply_to_message_id: "MINE", text: `x\n\n${SIG}` }],
+    ["whatsapp_edit_own", { chat_id: CHAT, message_id: "MINE", text: `x\n\n${SIG}` }],
+    ["whatsapp_react", { chat_id: CHAT, message_id: "MINE", emoji: "👍" }],
+    ["whatsapp_delete_own", { chat_id: CHAT, message_id: "MINE" }],
+    ["send_notice", { text: "approval needed", kind: "decision", task: "t1", questions: ["Yes", "No"], decision: { write: "w", id: "d" } }], // a notice to the owner carries no signature
+  ];
+  let n = 0;
+  for (const [name, args] of cases) expect((await call(c, name, args, w.sign(name, args, { effectKey: `k${n++}` }))).outcome, name).toBe("delivered");
+  for (const name of ["whatsapp_reply", "whatsapp_edit_own"]) {
+    const args = { chat_id: CHAT, text: "x", ...(name === "whatsapp_reply" ? { reply_to_message_id: "MINE" } : { message_id: "MINE" }) };
+    expect((await call(c, name, args, w.sign(name, args, { effectKey: `k${n++}` }))).outcome, name).toBe("refused");
+  }
+});
