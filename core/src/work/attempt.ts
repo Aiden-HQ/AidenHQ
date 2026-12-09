@@ -340,8 +340,10 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
                 const body = { kind: "child.failed", child: i.task, number: await numberOf(w, i.task), why: ended.why };
                 await enqueue(w, { agent: requester.agent, task: requester.task, key: `failed:${ref.attempt}`, input: { sender: actor, authority: ref.authority, body } });
               } else if (told) {
-                const body = { kind: "child.done", child: i.task, ...(answer ? { reply: answer } : {}), ...(earlier.length ? { earlier } : {}) };
-                await enqueue(w, { agent: requester.agent, task: requester.task, key: `done:${i.item}`, input: { sender: actor, authority: ref.authority, body } });
+                const body = { kind: "child.done", child: i.task, ...(answer ? { reply: answer } : {}), ...(earlier.length ? { earlier: earlier.map((e) => e.body) } : {}) };
+                // The bundle carries the lowest authority among the runs that said it.
+                const authority = lowest([ref.authority, ...earlier.map((e) => e.authority)]);
+                await enqueue(w, { agent: requester.agent, task: requester.task, key: `done:${i.item}`, input: { sender: actor, authority, body } });
               }
             }
             if (closing && out.close) await close(w, i.task, out.close, actor);
@@ -757,12 +759,12 @@ export function askNotice(question: string, wait: string): { kind: "decision"; t
 
 // How many of a child's earlier replies its close carries, newest kept.
 const EARLIER_MAX = 10;
-/** The child's own replies on its task so far, oldest first (the newest EARLIER_MAX). */
-async function saidBefore(w: W, task: TaskId, agent: AgentId): Promise<string[]> {
+/** The child's own replies on its task so far, with the authority each was said under, oldest first (the newest EARLIER_MAX). */
+async function saidBefore(w: W, task: TaskId, agent: AgentId): Promise<{ body: string; authority: Authority }[]> {
   const { rows } = await w.tx.query(
-    `select body from core.comments where workspace_id = $1 and task_id = $2 and kind = 'comment' and author->>'kind' = 'agent' and author->>'agent' = $3::text
+    `select body, authority from core.comments where workspace_id = $1 and task_id = $2 and kind = 'comment' and author->>'kind' = 'agent' and author->>'agent' = $3::text
      order by at desc, id desc limit ${EARLIER_MAX}`,
     [w.ws, task, agent],
   );
-  return rows.map((r) => z.string().parse(r.body)).reverse();
+  return rows.map((r) => z.object({ body: z.string(), authority: Authority }).parse(r)).reverse();
 }
