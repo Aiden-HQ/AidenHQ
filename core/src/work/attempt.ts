@@ -91,7 +91,9 @@ export type AttemptCtx = {
 // `reply` is posted once by finish, and reaches an agent requester as `child.done`; `close` closes the attempt's own task
 // at finish, the only point where that cannot refuse its own outcome.
 // `note` (legacy's silent reply) is posted on the task by finish too, relayed to no channel, and is the requester's `child.done`.
-export type AttemptBody = (a: AttemptCtx) => Promise<{ reply?: string; note?: string; close?: "done" | "cancelled" }>;
+// `unfinished`: the run did not finish (its box was stopped, timed out or its harness failed) and says why: the attempt is
+// recorded `failed`, while finish still posts what the body returned (the body already said how it stopped, or armed its retry).
+export type AttemptBody = (a: AttemptCtx) => Promise<{ reply?: string; note?: string; close?: "done" | "cancelled"; unfinished?: string }>;
 type AttemptDeps = WorkDeps & {
   store: Store;
   mint(attempt: AttemptId, fence: number): string;
@@ -272,13 +274,14 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
           tx(async (w): Promise<Outcome> => {
             await lockTask(w.tx, ref);
             if (out.close) await lockQuestions(w, i.task);
+            const ended: Outcome = out.unfinished === undefined ? { kind: "done" } : { kind: "failed", why: out.unfinished };
             const done = await w.tx.query(
-              `update core.attempts a set state = 'done', outcome = '{"kind":"done"}', waiting = null, ended_at = $4
+              `update core.attempts a set state = $5, outcome = $6, why = $7, waiting = null, ended_at = $4
                from core.tasks t, core.agents g
                where a.workspace_id = $1 and a.id = $2 and a.state = 'running' and a.fence = $3
                  and t.workspace_id = a.workspace_id and t.id = a.task_id and t.assignee_agent_id = a.agent_id and t.status not in ('done', 'cancelled')
                  and g.workspace_id = a.workspace_id and g.id = a.agent_id and g.enabled`,
-              [w.ws, ref.attempt, ref.fence, w.now()],
+              [w.ws, ref.attempt, ref.fence, w.now(), ended.kind, JSON.stringify(ended), out.unfinished ?? null],
             );
             if (!done.rowCount) return (await superseded(w, ref)) ? { kind: "refused", code: "superseded", why: "a newer run owns this attempt" } : end(w, ref, { state: "refused", why: "stale_authority", actor });
             if (out.reply) {
@@ -303,8 +306,9 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
             // After P3, and only when nothing newer is owed: input that arrived during the run is the next item's, and closing
             // now would ack it unread.
             if (out.close && next.revision <= next.acked) await close(w, i.task, out.close, actor);
-            await emit(w, "attempt.done", { actor, task: i.task, sourceId: `attempt.done:${ref.attempt}` });
-            return { kind: "done" };
+            if (ended.kind === "failed") await emit(w, "attempt.failed", { actor, task: i.task, body: { why: ended.why }, sourceId: `attempt.failed:${ref.attempt}:${ref.fence}` });
+            else await emit(w, "attempt.done", { actor, task: i.task, sourceId: `attempt.done:${ref.attempt}` });
+            return ended;
           }),
         );
       } catch (err) {
