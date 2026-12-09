@@ -5,7 +5,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
-import { cutover, cutoverCore, cutoverStore, dockerHost, exec as realExec, fileStore, hostSetup, isLegacyUnit, legacyHost, seedFiles, type CutoverState, type Exec, type LegacyHost, type Paths } from "../../src/updater/index.ts";
+import { cutover, cutoverCore, hasWarehouse, cutoverStore, dockerHost, exec as realExec, fileStore, hostSetup, isLegacyUnit, legacyHost, seedFiles, type CutoverState, type Exec, type LegacyHost, type Paths } from "../../src/updater/index.ts";
 import { provisionInstanceRepo } from "../../src/code/index.ts";
 import { TARGET, h } from "./world.ts";
 
@@ -50,7 +50,7 @@ function legacyFake(): LegacyHost {
     warehouseVolumes: async () => [],
     mounts: async () => ({ root: "/home/owner/aidenhq", uid: 1000, gid: 1000, instance: "/home/owner/aidenhq-instance", logs: "/home/owner/.local/state/aidenhq-runner/logs", data: "/mnt/storage/aidenhq-data", notes: "/home/owner/notes" }),
     retireServe: nothing,
-    warehouseAccess: async () => ({ network: "app-warehouse", url: `postgres://postgres:${PASSWORD}@app-warehouse-postgres-1:5432/warehouse` }),
+    warehouseAccess: async (r) => (hasWarehouse(r) ? { network: "app-warehouse", url: `postgres://postgres:${PASSWORD}@app-warehouse-postgres-1:5432/warehouse` } : null),
     dumpAppSchemas: nothing,
     archiveWarehouse: async () => [{ name: "odd", file: "odd.dump", size: 2048 }],
     localRepos: async () => [],
@@ -270,7 +270,7 @@ describe("the new core's cutover adapter", () => {
 describe("a legacy install with no warehouse", () => {
   test("the importer is told there is none: no URL, no warehouse network, --no-warehouse on the check, the stages and verify", async () => {
     // A fresh legacy install whose warehouse app was declared and never deployed.
-    const bare = (): LegacyHost => ({ ...legacyFake(), containers: async () => [], warehouseAccess: async () => null, archiveWarehouse: async () => [] });
+    const bare = (): LegacyHost => ({ ...legacyFake(), containers: async () => [], archiveWarehouse: async () => [] });
     let override = "";
     const t = setup({
       legacy: bare,

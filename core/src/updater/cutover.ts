@@ -112,8 +112,9 @@ async function step(d: CutoverDeps, s: CutoverState): Promise<CutoverResult> {
         if (!f.containers.some(isWarehouse)) d.say?.(`cutover: ${NONE}`);
         // The importer's own verdict, read-only: the legacy release it supports, its census, the connections map and exactly one owner.
         await core.connections(s.connections);
-        await core.kernel(["import", "--check", "--from", s.legacyRoot, ...ownerArgs(s), "--connections", P.connections], s.to);
-        return { ok: true, legacy: { units: f.legacyUnits, containers: f.containers } };
+        const legacyRec = { units: f.legacyUnits, containers: f.containers };
+        await core.kernel(["import", "--check", "--from", s.legacyRoot, ...ownerArgs(s), "--connections", P.connections], s.to, { legacy: legacyRec });
+        return { ok: true, legacy: legacyRec };
       }
       case "installed": {
         // Only a core this verb laid out (its vault names the attempt) is dropped: an earlier attempt's, or this one's, resumed.
@@ -127,7 +128,7 @@ async function step(d: CutoverDeps, s: CutoverState): Promise<CutoverResult> {
         const have = await core.vaultRead("auth_secret");
         if (have === null) await core.vaultWrite("auth_secret", secret);
         else if (have !== secret) return { ok: false, why: "the new vault already holds a different auth_secret than legacy's auth.secret", marked: true };
-        await core.startHeld(s.to);
+        await core.startHeld(s.to, recOf(s));
         break;
       }
       case "precopied": {
@@ -135,7 +136,7 @@ async function step(d: CutoverDeps, s: CutoverState): Promise<CutoverResult> {
         await legacy.dumpAppSchemas(recOf(s), P.ddl);
         const local = s.local ?? (await commitLocal(d, s));
         await core.stage(s.to, local?.sha ?? undefined);
-        await core.kernel(await importArgs(legacy, s, P, "pre"), s.to);
+        await core.kernel(await importArgs(legacy, s, P, "pre"), s.to, { legacy: recOf(s) });
         return { ok: true, local };
       }
       case "frozen": {
@@ -181,7 +182,7 @@ async function step(d: CutoverDeps, s: CutoverState): Promise<CutoverResult> {
       case "imported": {
         await core.connections(s.connections);
         await core.stage(s.to, s.local?.sha ?? undefined);
-        const out = await core.kernel(await importArgs(legacy, s, P, "final"), s.to);
+        const out = await core.kernel(await importArgs(legacy, s, P, "final"), s.to, { legacy: recOf(s) });
         return { ok: true, local: leftByImport(s.local, out) };
       }
       case "ingress_stopped": {
@@ -207,12 +208,12 @@ async function step(d: CutoverDeps, s: CutoverState): Promise<CutoverResult> {
         // What no official module owns is kept untouched in the archive (never a reason to stop); the tail lists it and files its report.
         const warehouse = await legacy.archiveWarehouse(recOf(s), join(P.kept, "warehouse"));
         for (const line of await core.legacyArchive(s.to, warehouse)) d.say?.(`cutover: ${line}`);
-        await core.kernel([...(await importArgs(legacy, s, P, "tail")), "--legacy-vault", P.vault, "--archived", P.archived], s.to, { [APP_HOST_ENV]: JSON.stringify(facts) });
+        await core.kernel([...(await importArgs(legacy, s, P, "tail")), "--legacy-vault", P.vault, "--archived", P.archived], s.to, { env: { [APP_HOST_ENV]: JSON.stringify(facts) }, legacy: recOf(s) });
         return { ok: true, interrupted: [...new Set([...s.interrupted, ...killed])].sort() };
       }
       case "verified":
         // `aidenhq verify` exits 0 only when every check passes; it runs while the warehouse still answers and before `open`.
-        await core.kernel(["verify", "--from", P.staged, "--pc-schema", "cutover_pc"], s.to);
+        await core.kernel(["verify", "--from", P.staged, "--pc-schema", "cutover_pc"], s.to, { legacy: recOf(s) });
         await core.prepared(GATE_MS);
         break;
       case "reopening":

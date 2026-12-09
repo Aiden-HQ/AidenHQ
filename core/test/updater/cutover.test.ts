@@ -121,7 +121,7 @@ function hosts(w: World): { legacy: LegacyHost; core: CoreSide } {
     mounts: async () => ({ root: ROOT, uid: 1000, gid: 1000, instance: w.instance, logs: null, data: null, notes: null }),
     retireServe: async () => undefined,
     // As the real host: none without a warehouse container.
-    warehouseAccess: async () => (live().some(isWarehouse) ? { network: "app-warehouse", url: "postgres://u:p@wh:5432/d" } : null),
+    warehouseAccess: async (r) => (hasWarehouse(r) ? { network: "app-warehouse", url: "postgres://u:p@wh:5432/d" } : null),
     dumpAppSchemas: () => call("legacy.dumpAppSchemas", () => undefined),
     archiveWarehouse: () => call("legacy.archiveWarehouse", () => []),
     localRepos: () => call("legacy.localRepos", () => []),
@@ -769,7 +769,14 @@ describe("legacy host commands", () => {
     const host = legacyHost({ root: mkdtempSync(join(tmpdir(), "ahq-nowh-")), exec, sleep: async () => undefined });
     expect((await host.sizes()).warehouse).toBe(0);
     expect(await host.warehouseVolumes()).toEqual([]);
-    expect(await host.warehouseAccess()).toBeNull();
+    expect(await host.warehouseAccess(rec)).toBeNull();
+    // The access goes by the record: a warehouse recorded and now gone, or one come since, is never read as none.
+    await expect(host.warehouseAccess({ ...rec, containers: [box("c-wh", "app-warehouse", "postgres")] })).rejects.toThrow("found at checked, is gone");
+    await expect(recorded().host.warehouseAccess(rec)).rejects.toThrow("appeared after checked found none");
+    // A rollback reaches a warehouse recreated from its kept volume since checked (another id), not the id checked recorded.
+    const r = recorded();
+    await r.host.resetWarehouse({ ...rec, containers: [box("c-wh-before", "app-warehouse", "postgres")] });
+    expect(r.calls.filter((c) => c[0] === "docker" && ["start", "exec"].includes(c[1] ?? "")).map((c) => c[1] === "start" ? c[2] : c[c.indexOf("exec") + 1] === "-e" ? c[c.indexOf("exec") + 3] : c[2])).toEqual(["c-wh", "c-wh", "c-wh"]);
     expect(await host.warehouseReadOnly()).toBe(false);
     const ddl = join(mkdtempSync(join(tmpdir(), "ahq-ddl-")), "warehouse-ddl");
     mkdirSync(ddl);

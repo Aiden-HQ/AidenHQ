@@ -53,8 +53,9 @@ export interface LegacyHost {
   retireServe(): Promise<void>;
   /** Legacy's vault as a tar archive written to `file`, read as the checkout's owner (never root: the vault path is in its `.env`). */
   archiveVault(file: string): Promise<void>;
-  /** Null when legacy has no warehouse container: the importer is then told there is none (`--no-warehouse`). */
-  warehouseAccess(): Promise<WarehouseAccess | null>;
+  /** Null when `checked` recorded no warehouse (the importer is then told there is none, `--no-warehouse`); a throw when the host
+   * no longer agrees with the record (a warehouse gone, or one come since), so a recorded warehouse is never read as none. */
+  warehouseAccess(rec: LegacyRecord): Promise<WarehouseAccess | null>;
   /** The DDL of every `app_*` schema of the warehouse, by the warehouse container's own pg_dump, into `<dir>/<schema>.sql` (the
    * release image has no pg_dump; the importer creates an app schema the new core lacks from it). With no warehouse, `dir` is left empty. */
   dumpAppSchemas(rec: LegacyRecord, dir: string): Promise<void>;
@@ -474,9 +475,13 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
         throw e;
       }
     },
-    async warehouseAccess() {
+    async warehouseAccess(rec) {
       const w = (await containers()).find(isWarehouse);
-      if (!w) return null;
+      if (!hasWarehouse(rec)) {
+        if (w) throw new Error("a legacy warehouse Postgres container appeared after checked found none: run the cutover again to copy it");
+        return null;
+      }
+      if (!w) throw new Error("legacy's warehouse Postgres container, found at checked, is gone");
       const r = await ok(["docker", "inspect", "--format", "{{json .Config.Env}}\t{{json .NetworkSettings.Networks}}", w.id], "reading the warehouse's access");
       const [envText = "[]", netText = "{}"] = r.out.trim().split("\t");
       const env = new Map(z.array(z.string()).parse(JSON.parse(envText)).map((e) => [e.slice(0, e.indexOf("=")), e.slice(e.indexOf("=") + 1)] as const));
@@ -657,8 +662,11 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
         await sleep(2_000);
       }
     },
-    async resetWarehouse(rec) {
-      if (!hasWarehouse(rec)) return;
+    async resetWarehouse(recorded) {
+      if (!hasWarehouse(recorded)) return;
+      // The warehouse as it is now: one recreated from its kept volume since `checked` has another id, and rollback must still reach it.
+      const now = (await containers()).find(isWarehouse);
+      const rec = now ? { ...recorded, containers: [now] } : recorded;
       await warehouseUp(rec);
       await inWarehouse(rec, RESET_SQL, "resetting the warehouse's read-only default", WRITABLE_SESSION);
     },
