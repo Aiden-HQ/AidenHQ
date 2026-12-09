@@ -290,6 +290,26 @@ test("a replayed ask finds the stored answer", async () => {
   expect((await w.q("select 1 from core.inputs where body->>'kind' = 'child.needs'")).length).toBe(1);
 });
 
+test("a refused run is an authority decision: its agent still holds the task, and the owner is told nothing", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  const hold = latch();
+  const inside = latch();
+  w.bodies.set(a, async () => {
+    inside.resolve();
+    await hold.promise;
+    return { reply: "outcome" };
+  });
+  const task = await w.task(a);
+  await inside.promise;
+  // The agent is turned off mid-run: its outcome is refused, and the task stays its own.
+  await w.q("update core.agents set enabled = false where id = $1", [a]);
+  hold.resolve();
+  await w.settled(task);
+  expect((await w.attempts(task))[0]).toMatchObject({ state: "refused", why: "stale_authority" });
+  expect((await w.events("notice.owner")).length).toBe(0);
+});
+
 test("reassignment immediately before finish refuses the outcome", async () => {
   w = await world();
   const a = await w.agent("a");
