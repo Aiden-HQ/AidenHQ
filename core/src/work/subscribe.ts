@@ -478,6 +478,14 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
   // slow together) is worked through event by event, and one event failing alone is poisoned, instead of a full batch failing again
   // each time a single event succeeds. In memory: a restart meets the failure once more first.
   const shrunk = new Map<string, bigint>();
+  // Handlers run side by side, but their effects commit one at a time: two batches writing the same tasks and the log's
+  // head in different orders would otherwise deadlock and roll one back.
+  let effectsTail: Promise<unknown> = Promise.resolve();
+  const oneAtATime = <T>(fn: () => Promise<T>): Promise<T> => {
+    const run = effectsTail.then(fn, fn);
+    effectsTail = run.catch(() => undefined);
+    return run;
+  };
   // Resolves true when the subscription moved its cursor over a full page, so more may be waiting for it.
   const modulePass = async (s: z.infer<typeof ModuleSub>): Promise<boolean> => {
     const calls = ports.subscribers;
@@ -515,7 +523,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       return moved && batch.full;
     }
     const failed = (error: string) =>
-      store.tx(async (tx) => {
+      oneAtATime(() => store.tx(async (tx) => {
         if (!(await stillAt(tx, s))) return;
         if (last.position > (shrunk.get(s.id) ?? -1n)) shrunk.set(s.id, last.position);
         const tries = s.tries + 1;
@@ -524,7 +532,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
           await subscriptionDisposition(tx, s.workspace_id, s.id, { outcome: "poison", why: `${s.module}.${s.handler} failed ${tries} times: ${error}`, position: first.position, sourceId: first.sourceId, detail: { module: s.module, handler: s.handler } });
           await tx.query("update core.subscriptions set position = $3, tries = 0 where workspace_id = $1 and id = $2", [s.workspace_id, s.id, first.position.toString()]);
         } else await tx.query("update core.subscriptions set tries = $3 where workspace_id = $1 and id = $2", [s.workspace_id, s.id, tries]);
-      });
+      }));
     const done = await runHandler(s, batch.events, calls);
     if ("error" in done) {
       // A reset the module knows is waited out: running again before it meets the same refusal, and three of them would poison the event.
@@ -539,12 +547,12 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     // try counted, and runs again on a later pass, when the write has settled (delivered, failed, or found by its claim's sweep).
     if (done.effects.some((k) => k.result?.kind === "refused" && k.result.code === "in_flight")) return false;
     try {
-      const moved = await store.tx(async (tx) => {
+      const moved = await oneAtATime(() => store.tx(async (tx) => {
         if (!(await stillAt(tx, s))) return false;
         await applyEffects({ ...deps, tx, ws: s.workspace_id }, s, done.effects, batch.events, (p, n) => `sub:${s.id}:${p}:${n}`, owns(s.module), ports.tap, ports.trusted?.(s.module) === true);
         await advance(tx);
         return true;
-      });
+      }));
       return moved && batch.full;
     } catch (err) {
       // An effect the database refuses as data (class 22) or integrity (class 23) fails the same way every time: it counts
