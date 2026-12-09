@@ -305,7 +305,7 @@ test("an image fix task names its build source; an image this release does not d
   const effects = (await op(h, "subscriber:security.on_security", { events: batch })) as Record<string, unknown>[];
   expect(effects).toHaveLength(1);
   const body = String(effects[0]?.body);
-  expect(body).toContain("modules/voice/whisper/Dockerfile");
+  expect(body).toContain("core/modules/voice/whisper/Dockerfile");
   expect(body).toContain("a Dockerfile edit alone changes nothing the host runs");
   expect(effects[0]?.markers).toEqual([expect.any(String), "finding:w1"]);
   expect(await rows(h, "select finding_id, verdict, verdict_reason from mod_security.findings where finding_id in ('p1','w1') order by finding_id")).toEqual([
