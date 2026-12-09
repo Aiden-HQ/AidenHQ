@@ -80,6 +80,7 @@ export type SourcesDeps = {
 
 const PASS_MS = 10 * 60_000;
 const CALL_MS = 5 * 60_000;
+const START_ROW_MS = 10_000;
 const DAY = 86_400_000;
 const RETAIN_DISPOSITIONS_MS = 62 * DAY;
 const PassInput = z.object({ ws: WorkspaceId, source: z.string(), account: z.string(), scope: z.string() });
@@ -99,13 +100,47 @@ const keyOf = (src: LoadedSource, account: string, scope: string): SourceKey => 
 const authorizeUrl = (deps: SourcesDeps, src: LoadedSource, need: AuthNeed): string | undefined =>
   need.url ?? (deps.connectLink ? deps.connectLink(src.connection) : undefined);
 const HEARTBEAT_MS = 20_000;
+class Deadline extends Error {}
+class PassDeadline extends Deadline {}
+
+// `work`, or a rejection naming `what` once `ms` passes. The losing promise keeps its own rejection handled so work that
+// fails after the deadline cannot crash the process.
+function bounded<T>(work: Promise<T>, ms: number, what: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  work.catch(() => undefined);
+  return Promise.race([
+    work,
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new Deadline(`${what} had no answer within ${Math.max(1, Math.round(ms / 1000))} s`)), Math.max(1, ms));
+      timer.unref?.();
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
+
+const span = (n: number): string => (n < 60_000 ? `${Math.max(0, Math.round(n / 1000))} s` : `${Math.max(1, Math.round(n / 60_000))} min`);
+const overrunError = (label: string, began: Date, now: Date): string =>
+  `ingest pass ${label} ran past its ${span(PASS_MS)} deadline (${span(now.getTime() - began.getTime())} elapsed); ended as failed`;
+
+// A pass with a step that never settles still ends at its own deadline: the abandoned work is fenced by the scope's
+// `live_run`, so it cannot write over the pass that replaces it.
+function withPassDeadline<T>(work: Promise<T>, began: Date, label: string, now: () => Date): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  work.catch(() => undefined);
+  return Promise.race([
+    work,
+    new Promise<never>((_, reject) => {
+      timer = setTimeout(() => reject(new PassDeadline(overrunError(label, began, now()))), Math.max(1, began.getTime() + PASS_MS - now().getTime()));
+      timer.unref?.();
+    }),
+  ]).finally(() => clearTimeout(timer));
+}
 
 // A vendor call may outlast the engine's lease: the run's lease is renewed while it is in flight.
-async function leased<T>(ctx: StepCtx, call: () => Promise<T>): Promise<T> {
+async function leased<T>(ctx: StepCtx, call: () => Promise<T>, deadlineMs: number): Promise<T> {
   await ctx.heartbeat();
   const timer = setInterval(() => void ctx.heartbeat().catch(() => undefined), HEARTBEAT_MS);
   try {
-    return await call();
+    return await bounded(call(), deadlineMs, "the vendor call");
   } finally {
     clearInterval(timer);
   }
@@ -141,14 +176,40 @@ export function sourceHandler(deps: SourcesDeps) {
       const src = deps.source(input.source);
       if (!src) return { stopped: "source not loaded" };
       const key = keyOf(src, input.account, input.scope);
-      const began = new Date(await ctx.step("begin", async () => deps.now().toISOString()));
-      try {
+      const label = `${input.source}/${input.account}/${input.scope}`;
+      const began = new Date(await ctx.step("begin", async () => {
+        const at = deps.now();
+        try {
+          await bounded(
+            deps.store.pool.query("insert into src_meta.ingest_run (workspace_id, source, scope, started_at, finished_at, error, status) values ($1, $2, $3, $4, null, null, 'running')", [input.ws, input.source, `${input.account}/${input.scope}`, at]),
+            START_ROW_MS,
+            `the ingest start row for ${label}`,
+          );
+        } catch (err) {
+          console.warn(`sources: ingest start row not written for ${label}: ${errText(err).slice(0, 300)}`);
+        }
+        return at.toISOString();
+      }));
+      let rows = 0;
+      const overrun = () => deps.now().getTime() - began.getTime() >= PASS_MS;
+      // The finish row and the release are one conditional transition: whichever terminal path gets the scope first wins.
+      const recordOverrun = async (): Promise<boolean> => {
+        const error = overrunError(label, began, deps.now());
+        const r = await deps.store.tx(async (tx) =>
+          transition(tx, input.ws, key, await loadScope(tx, input.ws, key, { lock: true }), { kind: "failed", run: ctx.runId, error }, { decl: src.decl, now: deps.now(), startedAt: began, rows }),
+        );
+        return !("kind" in r);
+      };
+      const pass = async (): Promise<{ rows: number }> => {
         let liveDone = false;
-        let rows = 0;
         let stopped = false;
         let delayMs: number | undefined;
         let measured: StepOut["measured"];
         for (let k = 0; ; k++) {
+          if (overrun()) {
+            await recordOverrun();
+            return { rows };
+          }
           const out = StepOut.parse(await ctx.step(`page:${k}`, () => pageStep(deps, ctx, input.ws, src, key, liveDone, began)));
           rows += out.rows;
           if (out.stop) {
@@ -171,9 +232,12 @@ export function sourceHandler(deps: SourcesDeps) {
           }
           const s = await deps.store.tx((tx) => loadScope(tx, input.ws, key, { lock: false }));
           if (!s || s.liveRun !== ctx.runId || walkOf(s, liveDone) === undefined) break;
-          if (deps.now().getTime() - began.getTime() >= PASS_MS) break;
         }
         if (!stopped) {
+          if (overrun()) {
+            await recordOverrun();
+            return { rows };
+          }
           await ctx.step("end", () =>
             deps.store.tx(async (tx) => {
               const s = await loadScope(tx, input.ws, key, { lock: true });
@@ -185,7 +249,14 @@ export function sourceHandler(deps: SourcesDeps) {
           );
         }
         return { rows };
+      };
+      try {
+        return await withPassDeadline(pass(), began, label, () => deps.now());
       } catch (err) {
+        if (err instanceof PassDeadline) {
+          await recordOverrun();
+          return { rows };
+        }
         if (isEngineControl(err)) throw err;
         // A run that will not be retried releases its scope (S10), so a dead run never parks it.
         if (ctx.final) await deps.store.tx(async (tx) => transition(tx, input.ws, key, await loadScope(tx, input.ws, key, { lock: true }), { kind: "lost", run: ctx.runId }, { decl: src.decl, now: deps.now() }));
@@ -225,7 +296,9 @@ async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: L
     );
   };
   const limited = async (retryAfterMs: number | undefined, why?: string) => {
-    await apply({ kind: "failed", run: ctx.runId, error: why ? `rate limited: ${why}` : "rate limited", rateLimited: true, ...(retryAfterMs === undefined ? {} : { retryAfterMs }) });
+    const r = await apply({ kind: "failed", run: ctx.runId, error: why ? `rate limited: ${why}` : "rate limited", rateLimited: true, ...(retryAfterMs === undefined ? {} : { retryAfterMs }) });
+    // A limit answer that arrived after this pass was abandoned owns nothing: it must not pause the account under the retry.
+    if ("kind" in r) return stop;
     await pauseAccount(retryAfterMs);
     return stop;
   };
@@ -250,9 +323,11 @@ async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: L
     if (s.state === "starting") {
       // S2: the live cursor is taken before any history page is read, so nothing between the two is missed.
       const liveSince = deps.now();
-      const live = await leased(ctx, () => startCursor(deps, src, key, "now", deadline(), liveSince));
+      const liveMs = deadline();
+      const live = await leased(ctx, () => startCursor(deps, src, key, "now", liveMs, liveSince), liveMs);
       if ("windowExpired" in live) return fail("the vendor refused a cursor from now");
-      const history = s.historyDays > 0 ? await leased(ctx, () => startCursor(deps, src, key, new Date(liveSince.getTime() - s.historyDays * DAY), deadline(), liveSince)) : null;
+      const historyMs = deadline();
+      const history = s.historyDays > 0 ? await leased(ctx, () => startCursor(deps, src, key, new Date(liveSince.getTime() - s.historyDays * DAY), historyMs, liveSince), historyMs) : null;
       // The live cursor and, when the vendor lists only from `earliest`, the uncovered range commit together.
       const expired = history && "windowExpired" in history ? history.windowExpired.earliest : undefined;
       const r = await deps.store.tx(async (tx) => {
@@ -267,7 +342,8 @@ async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: L
     if (!walk) return stop;
     const readCursor = walk === "live" ? s.live : s.history;
     const fetchedAt = deps.now();
-    const raw = await leased(ctx, () => deps.calls.fetch(src, key.account, key.scope, fetchFrom(s, src.decl, walk), walk, s.moduleState, deadline(), fetchedAt));
+    const fetchMs = deadline();
+    const raw = await leased(ctx, () => deps.calls.fetch(src, key.account, key.scope, fetchFrom(s, src.decl, walk), walk, s.moduleState, fetchMs, fetchedAt), fetchMs);
     const res = FetchResult.safeParse(raw);
     if (!res.success) return fail(`fetch answered something that is not a page: ${res.error.issues[0]?.message ?? "invalid"}`);
     const r = res.data;
@@ -342,7 +418,7 @@ async function repair(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: Loa
     await apply({ kind: "repaired", run: ctx.runId, walk, cursor: fresh });
     return { done: false, stop: false, rows: 0 };
   }
-  const c = await leased(ctx, () => startCursor(deps, src, key, since, deadlineMs));
+  const c = await leased(ctx, () => startCursor(deps, src, key, since, deadlineMs), deadlineMs);
   if ("windowExpired" in c) {
     // Nothing since the last commit can be listed: the whole stretch to now is resynced.
     await apply({ kind: "expired", run: ctx.runId, from: since.toISOString(), to: now, why: "the cursor died after the vendor's replay window passed" });
@@ -388,10 +464,12 @@ export async function dueSources(deps: SourcesDeps): Promise<void> {
       await tx.query("update core.source_scopes set live_run = $5, runs = $6 where workspace_id = $1 and source = $2 and account = $3 and scope = $4", [r.workspace_id, r.source, r.account, r.scope, id, n]);
     });
   }
-  // S10: a run killed on its last try never reaches its handler's catch.
+  // S10: a run killed without ending its pass never reaches its handler's catch, and one whose lease lapsed without an
+  // outcome is no longer alive: the engine's lease is the liveness signal, and a missing run row is gone too.
   const orphans = await deps.store.pool.query(
     `select s.workspace_id, s.source, s.account, s.scope, s.live_run from core.source_scopes s
-     join core.engine_runs t on t.run = s.live_run where t.outcome is not null limit 500`,
+     left join core.engine_runs t on t.run = s.live_run
+     where s.live_run is not null and (t.run is null or t.outcome is not null or not t.alive) limit 500`,
   );
   for (const o of orphans.rows.map((x) => Due.extend({ live_run: z.string() }).parse(x))) {
     const src = deps.source(o.source);

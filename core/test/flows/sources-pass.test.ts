@@ -1,4 +1,5 @@
 import type { ScopeDecl, SourceDecl } from "@aidenhq/core-sdk";
+import { randomUUID } from "node:crypto";
 import { expect, test } from "bun:test";
 import { backoff } from "../../src/sources/index.ts";
 import { world, type World } from "../fixture.ts";
@@ -607,6 +608,82 @@ test("two accounts on one scope keep their own cursors and uncovered ranges", ()
     );
     expect(await s.api.resync(s.w.ws, "test", "a", "b/c1")).toMatchObject({ code: "nothing_to_resync" });
     expect(await s.api.resync(s.w.ws, "test", "a/b", "c1")).toBeUndefined();
+  }), 30_000);
+
+test("a pass writes its running start row before the first page, and it is not a pass", () =>
+  run({}, async (s, v) => {
+    let seen: { status: string; finished_at: Date | null } | undefined;
+    v.script.push(async () => {
+      seen = (await s.w.q("select status, finished_at from src_meta.ingest_run where source = 'test' and scope = 'acct/c1'"))[0];
+      return undefined;
+    });
+    await s.connect();
+    await s.idle();
+    expect(seen?.status).toBe("running");
+    expect(seen?.finished_at).toBeNull();
+    const rows = await s.w.q("select status, finished_at from src_meta.ingest_run where source = 'test' and scope = 'acct/c1' order by id");
+    expect(rows.filter((r) => r.status === "running")).toHaveLength(1);
+    // What a completed-pass reader counts: the start marker is not one.
+    const completed = Number((await s.w.q("select count(*)::int as n from src_meta.ingest_run where source = 'test' and scope = 'acct/c1' and status is null and finished_at is not null"))[0].n);
+    expect(completed).toBe(1);
+  }), 30_000);
+
+test("a pass past PASS_MS ends as a failed pass, releases the scope, and the next pass runs", () =>
+  run({}, async (s, v) => {
+    await s.connect();
+    await s.idle();
+    const before = Number((await s.scope()).runs);
+    // The vendor call is the slow work: it crosses the pass budget and still answers a page.
+    v.script.push(() => {
+      s.w.clock.offsetMs += 11 * MIN;
+      return undefined;
+    });
+    s.w.clock.offsetMs += MIN;
+    await s.api.due();
+    await until("the overrun pass failed", async () => {
+      const sc = await s.scope();
+      return Number(sc.runs) > before && sc.live_run === null && sc.fails === 1 && sc;
+    });
+    const failed = (await s.w.q("select status, error, finished_at, next_at from src_meta.ingest_run where source = 'test' and scope = 'acct/c1' and error is not null order by id desc limit 1"))[0];
+    expect(failed.status).toBeNull();
+    expect(failed.finished_at).not.toBeNull();
+    expect(String(failed.error)).toBe("ingest pass test/acct/c1 ran past its 10 min deadline (11 min elapsed); ended as failed");
+    const sc = await s.scope();
+    expect(sc.live_run).toBeNull();
+    expect(new Date(sc.next_at).getTime()).toBeGreaterThan(s.now().getTime());
+    // The failed pass scheduled the retry, and the sweep did not leave the scope parked.
+    await s.nextPass();
+  }), 30_000);
+
+test("the orphan sweep releases a run with a stale lease or no row, never a live lease", () =>
+  run({}, async (s) => {
+    await s.connect();
+    await s.idle();
+    const claimed = new Date(s.now().getTime() - MIN);
+    const link = async (state: "pending" | "running", lease: Date | null, available = new Date(s.now())) => {
+      const task = randomUUID();
+      const attempt = randomUUID();
+      await s.w.db.owner.pool.query("insert into absurd.t_runs (task_id, task_name, params, state, attempts, last_attempt_run) values ($1, 'source', '{}'::jsonb, $2, 1, $3)", [task, state, attempt]);
+      await s.w.db.owner.pool.query("insert into absurd.r_runs (run_id, task_id, attempt, state, claimed_by, claim_expires_at, available_at) values ($1, $2, 1, $3, $4, $5, $6)", [attempt, task, state, state === "running" ? "test" : null, lease, available]);
+      await s.w.q("update core.source_scopes set live_run = $1 where workspace_id = $2 and source = 'test' and account = 'acct' and scope = 'c1'", [task, s.w.ws]);
+      return task;
+    };
+    const live = await link("running", new Date(s.now().getTime() + HOUR));
+    await s.api.due();
+    expect((await s.scope()).live_run).toBe(live);
+    const stale = await link("running", claimed);
+    await s.api.due();
+    expect((await s.scope()).live_run).toBeNull();
+    const pending = await link("pending", null, new Date(s.now().getTime() - 3 * MIN));
+    await s.api.due();
+    expect((await s.scope()).live_run).toBeNull();
+    const queued = await link("pending", null, new Date(s.now().getTime() + MIN));
+    await s.api.due();
+    expect((await s.scope()).live_run).toBe(queued);
+    const gone = randomUUID();
+    await s.w.q("update core.source_scopes set live_run = $1 where workspace_id = $2 and source = 'test' and account = 'acct' and scope = 'c1'", [gone, s.w.ws]);
+    await s.api.due();
+    expect((await s.scope()).live_run).toBeNull();
   }), 30_000);
 
 // A pass holds its scope row and writes it twice in one transaction (the second write re-checks the row's foreign key to the
