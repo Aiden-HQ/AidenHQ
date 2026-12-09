@@ -178,8 +178,9 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
 
   async function alerts(s: UpdaterStatus) {
     for (const a of s.alerts) {
-      // The host's own idle reboot (the updater's `reboot:` id): the fleet's log, never the owner.
-      if (a.id.startsWith("reboot:")) {
+      // The host's own idle reboot (the updater's `reboot:<since>` id): the fleet's log, never the owner. A `reboot:kernel:`
+      // id is not that: the reboot happened but the bootloader still selected the old kernel, which the owner must hear.
+      if (a.id.startsWith("reboot:") && !a.id.startsWith("reboot:kernel:")) {
         await d.host.rebooted(a.id, a.text, new Date(a.at));
         await d.client.ack([a.id]);
         continue;

@@ -411,6 +411,11 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       const r = await exec(["systemctl", "stop", "apt-daily.timer", "apt-daily-upgrade.timer", "aidenhq-kernel-updates.timer"], { timeoutMs: 15_000 });
       if (r.code !== 0) throw new Error((r.err || r.out).trim().slice(0, 300));
     },
+    // A reboot that does not go ahead (a package run started, or `systemctl reboot` failed) must not leave the timers off.
+    startPackageTimers: async () => {
+      const r = await exec(["systemctl", "start", "apt-daily.timer", "apt-daily-upgrade.timer", "aidenhq-kernel-updates.timer"], { timeoutMs: 15_000 });
+      if (r.code !== 0) throw new Error((r.err || r.out).trim().slice(0, 300));
+    },
     mark: {
       read: () => {
         const file = join(dir, "reboot-drain");

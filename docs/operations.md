@@ -248,7 +248,7 @@ It is idempotent. The Engineer runs it for you after you approve a change.
 
 A package that needs a reboot (a kernel, libc) leaves `/var/run/reboot-required`; on Debian and Ubuntu a kernel newer than the
 running one (`uname -r`) counts too, since a kernel install there leaves no flag. The updater's health loop (`core/src/updater/reboot.ts`)
-then reboots the host itself, with no owner step and no owner notice (owner, 2026-12-09). It acts once a minute only when no
+then reboots the host itself, with no owner step and no owner notice. It acts once a minute only when no
 update or apply holds the updater lock, no apt run or kernel-updates timer is active, the clock in the owner's `timezone` is in
 03:00-05:00, and nothing runs: the kernel's `GET /v1/busy` (probe key: agent attempts that are not parked, live sandboxes) plus
 no CI runner holding a job. A reboot that stays blocked for 24 h (the flag's age) goes at the next window anyway: the updater

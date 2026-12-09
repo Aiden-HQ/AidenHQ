@@ -178,6 +178,16 @@ test("the host's idle reboot is the fleet's event and never the owner's notice, 
   expect((await p.client.state()).alerts).toEqual([]);
 });
 
+test("a reboot that comes back on the old kernel reaches the owner, not only the fleet's reboot event", async () => {
+  const p = pair({ available: null });
+  const text = "The host rebooted to apply kernel 6.8.0-50 but came back running 6.8.0-45: the bootloader still selects the older kernel.";
+  await p.store.alert("reboot:kernel:6.8.0-45:6.8.0-50", text);
+  const x = loop(p);
+  await x.l.tick();
+  expect(x.told).toEqual([`updater:reboot:kernel:6.8.0-45:6.8.0-50|${text}`]);
+  expect((await p.client.state()).alerts).toEqual([]);
+});
+
 test("a disk or model alert goes to the fleet's operator once, and to the owner only when nobody files it", async () => {
   const p = pair({ available: null });
   await p.store.alert("disk:2026-12-09T08", "The disk is nearly full");

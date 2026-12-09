@@ -1,4 +1,4 @@
-// The host reboots itself when it needs one and is idle (owner, 2026-12-09). A package that needs a reboot (a kernel, libc) leaves
+// The host reboots itself when it needs one and is idle. A package that needs a reboot (a kernel, libc) leaves
 // `/var/run/reboot-required`, the standard flag; its mtime says since when. A Debian or Ubuntu kernel install normally leaves no
 // flag, so a running kernel older than the newest installed one is the other signal (`newerKernel`); the health loop's tick asks `step` once a minute:
 //   - nothing to do unless a reboot is pending (the flag, or a kernel newer than the running one);
@@ -91,8 +91,10 @@ export type RebootDeps = {
   busy(): Promise<number | undefined>;
   /** A package run (apt, the kernel-updates timer) is going: its dpkg transaction is never cut off. */
   packages(): Promise<boolean>;
-  /** Stops the timers that start a package transaction, so none begins under the reboot; a reboot re-arms them. */
+  /** Stops the timers that start a package transaction, so none begins under the reboot; a reboot starts them again. */
   stopPackageTimers(): Promise<void>;
+  /** Starts the timers `stopPackageTimers` stopped when the reboot does not go ahead. */
+  startPackageTimers(): Promise<void>;
   /** The kernel stops starting new work (its own pause); what runs goes on. */
   drain(): Promise<void>;
   /** The kernel works again (a restart: a pause lasts until the kernel restarts). */
@@ -145,6 +147,7 @@ export function createReboot(d: RebootDeps) {
           await d.stopPackageTimers().catch((e: unknown) => d.log(`stopping the package timers failed: ${String(e)}`));
           if (await d.packages().catch(() => true)) {
             d.log("a package run started while the host was being checked: waiting for it");
+            await d.startPackageTimers().catch((e: unknown) => d.log(`starting the package timers failed: ${String(e)}`));
             action = "wait";
             return;
           }
@@ -154,6 +157,7 @@ export function createReboot(d: RebootDeps) {
           } catch (e) {
             d.log(`the reboot failed (${String(e)}); the kernel works again`);
             if (drainStarted !== null) await d.resume().then(() => d.mark.write(null), () => undefined);
+            await d.startPackageTimers().catch((err: unknown) => d.log(`starting the package timers failed: ${String(err)}`));
             return;
           }
           // Only a reboot that was queued is told (its id carries the flag's age, so one reboot is one event), and the lock is held

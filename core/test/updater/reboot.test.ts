@@ -91,6 +91,7 @@ function world(o: { busy?: number | undefined; since?: number | null; locked?: b
       return o.packagesAfterProbe === true ? packageChecks > 1 : o.packages ?? false;
     },
     stopPackageTimers: async () => void calls.push("stop-package-timers"),
+    startPackageTimers: async () => void calls.push("start-package-timers"),
     drain: async () => void calls.push("drain"),
     resume: async () => void calls.push("resume"),
     boot: () => w.boot,
@@ -134,7 +135,8 @@ test("no flag, a held lock, a package run, a busy host or a closed window never 
 test("a package run that starts while the host is being checked is waited for, never cut off", async () => {
   const x = world({ packagesAfterProbe: true });
   expect(await x.reboot.step()).toBe("wait");
-  expect(x.calls).toEqual(["stop-package-timers"]);
+  // The timers stopped before the check come back: a reboot that does not happen must not leave them off.
+  expect(x.calls).toEqual(["stop-package-timers", "start-package-timers"]);
 });
 
 test("a host blocked for 24 h drains at the next window, then reboots when idle or at the two-minute deadline", async () => {
@@ -177,13 +179,13 @@ test("a drain marker written under a previous boot is the reboot that happened, 
   expect(same.w.mark).toBeNull();
 });
 
-test("a reboot that fails is not told, and gives a drained kernel its work back", async () => {
+test("a reboot that fails is not told, restarts the package timers, and gives a drained kernel its work back", async () => {
   const x = world({ rebootFails: true });
   await x.reboot.step();
-  expect(x.calls).toEqual(["stop-package-timers", "reboot"]);
+  expect(x.calls).toEqual(["stop-package-timers", "reboot", "start-package-timers"]);
   expect(await x.store.alerts()).toEqual([]);
   const drained = world({ rebootFails: true, busy: 0, since: Date.UTC(2026, 11, 9, 3, 0), mark: Date.UTC(2026, 11, 10, 3, 29) });
   await drained.reboot.step();
-  expect(drained.calls).toEqual(["stop-package-timers", "reboot", "resume"]);
+  expect(drained.calls).toEqual(["stop-package-timers", "reboot", "resume", "start-package-timers"]);
   expect(drained.w.mark).toBeNull();
 });
