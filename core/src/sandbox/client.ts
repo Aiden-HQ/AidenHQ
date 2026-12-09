@@ -23,6 +23,8 @@ export type LauncherClient = {
   removeImage(ref: string): Promise<boolean>;
   // Removes an agent's workspace volume; false when Docker keeps it because a container still mounts it.
   removeVolume(name: string): Promise<boolean>;
+  // Drops a closed task's regenerable files (dependencies, caches, build output) from its volume, run on `image`.
+  trimVolume(name: string, image: string): Promise<void>;
   // Free and total bytes of the disk the launcher's state and Docker's volumes sit on.
   disk(): Promise<DiskView>;
   // The same file streamed into `dest`: false when absent or larger than `max` (the partial file is removed).
@@ -118,6 +120,10 @@ export function launcherClient(o: { url: string; key(): string; fetchImpl?: type
       if (res.ok) return true;
       if (res.status === 409) return false;
       return fail(`DELETE /volumes/${name}`, res);
+    },
+    async trimVolume(name, image) {
+      const res = await call("POST", `/volumes/${encodeURIComponent(name)}/trim?image=${encodeURIComponent(image)}`);
+      if (!res.ok) return fail(`POST /volumes/${name}/trim`, res);
     },
     async disk() {
       const res = await call("GET", "/disk");

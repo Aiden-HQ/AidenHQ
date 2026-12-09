@@ -490,6 +490,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
       try {
         // A bounded batch per hold of the lock, so a backlog never keeps stops and launches waiting.
         await sandboxRetention(store, d.launcher, d.now(), RETAIN_BATCH);
+        await trimClosedVolumes(store, d.launcher, d.image(), d.now(), RETAIN_BATCH);
         await reclaimVolumes(store, d.launcher, d.now(), RETAIN_BATCH);
       } finally {
         await lock.query(UNLOCK).catch(() => undefined);
@@ -611,6 +612,35 @@ export async function reclaimVolumes(store: Store, launcher: LauncherClient, now
   } catch (e) {
     // The days above ran; a launcher that cannot say how much room is left is the next pass's to ask again.
     console.error("sandbox: the launcher's disk could not be read", e);
+  }
+}
+
+// A closed task's volume is trimmed once its boxes are done (reclaimVolumes removes it a day later): dependencies, package caches
+// and build output go, the checkouts and their changes stay. Each volume once per closing: a run started later (the task reopened)
+// leaves rows not yet trimmed, so the next closing trims again. Under the volume's lock, like a launch and a removal.
+export async function trimClosedVolumes(store: Store, launcher: LauncherClient, image: string, now: Date, batch = 500): Promise<void> {
+  const { rows } = await store.pool.query(
+    `select v.volume from (
+       select task_id, volume, workspace_id, bool_or(state in ${LIVE}) as live, max(created_at) as started, bool_or(volume_trimmed_at is null) as untrimmed
+       from core.sandboxes where volume is not null group by workspace_id, volume, task_id) v
+     join core.tasks t on t.workspace_id = v.workspace_id and t.id = v.task_id
+     where not v.live and v.untrimmed and t.status in ('done', 'cancelled') and v.started <= t.updated_at
+     limit $1`,
+    [batch],
+  );
+  for (const r of rows) {
+    const volume = z.string().parse(r.volume);
+    try {
+      await store.tx(async (tx) => {
+        await tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [volume]);
+        // A box launched since the read holds the volume: left for a later pass.
+        if ((await tx.query(`select 1 from core.sandboxes where volume = $1 and state in ${LIVE}`, [volume])).rowCount) return;
+        await launcher.trimVolume(volume, image);
+        await tx.query("update core.sandboxes set volume_trimmed_at = $2 where volume = $1 and volume_trimmed_at is null", [volume, now]);
+      });
+    } catch (e) {
+      console.error(`sandbox: volume ${volume} could not be trimmed`, e);
+    }
   }
 }
 

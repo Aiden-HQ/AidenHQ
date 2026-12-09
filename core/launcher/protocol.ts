@@ -330,6 +330,9 @@ export type RunnerSpec = z.infer<typeof RunnerSpec>;
 /** A runner's run id: `ci-<org lower-cased>-<slot>`, inside RunId's 64 characters for any org name GitHub allows. */
 export const runnerRunId = (org: string, slot: number) => RunId.parse(`${RUNNER_PREFIX}${RunnerOrg.parse(org).toLowerCase()}-${slot}`);
 
+/** Left on an agent's volume by the launcher's trim (kinds.ts TRIM_SCRIPT) and read once by its next run (runner agent.ts). */
+export const TRIM_MARKER = ".aidenhq/trimmed";
+
 export const LaunchSpec = z.discriminatedUnion("kind", [
   z
     .object({
