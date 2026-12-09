@@ -17,7 +17,7 @@ export { applyConfig, configStore, DEFAULTS } from "./config.ts";
 export { composeServices, createHealth, publicPing, startHealth, type HealthDeps } from "./health.ts";
 export { diskUsage, ONEOFF_LABEL, ONEOFF_STOPPED_MS, inspected, reclaimDocker, readReclaim, renderReclaim, stoppedFor, type Inspected, type ReclaimDeps, type ReclaimOutcome, type ReclaimState } from "./reclaim.ts";
 export { GRAFANA_TOKEN_MS, ensureGrafanaToken, startGrafanaToken, type GrafanaTokenDeps } from "./grafana-token.ts";
-export { HOST_METRICS_MS, TEXTFILE_VOLUME, renderContainers, renderUnits, startHostMetrics, textfileDir, writeAtomic, writeHostMetrics, type DockerDfCache, type HostMetricsDeps } from "./host-metrics.ts";
+export { DOCKER_DF_TIMEOUT_MS, HOST_METRICS_MS, TEXTFILE_VOLUME, refreshDockerDf, renderContainers, renderUnits, startDockerDf, startHostMetrics, textfileDir, writeAtomic, writeHostMetrics, type DockerDfState, type HostMetricsDeps } from "./host-metrics.ts";
 export { Connections, CutoverPhase, CutoverState, KEPT_UNITS, LEGACY_UNITS, checkedProblems, checkpointRefusal, cutoverResume, cutoverSettled, cutoverStep, isLegacyUnit, unknownUnits, ciRunnerCounts, ciRunnersValue, type CutoverResult, type LegacyContainer, type LegacyUnit, type Resume } from "./decide-cutover.ts";
 export { CLAIMED_MS, DRAIN_MS, afterGood, carryExposure, cutover, cutoverCli, cutoverDryRun, type CutoverDeps, type CutoverOpts } from "./cutover.ts";
 export { LAYOUT_MARK, cutoverCore, cutoverPaths, type CoreSide, type CoreSideDeps, type CutoverPaths } from "./cutover-core.ts";

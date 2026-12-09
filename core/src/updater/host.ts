@@ -18,7 +18,9 @@ import seccomp from "./profiles/kernel.seccomp" with { type: "text" };
 import computerNetScript from "../../launcher/computer-net.sh" with { type: "text" };
 import type { Host } from "./run.ts";
 
-export type Result = { code: number; out: string; err: string };
+/** `timedOut` is set only when this process's own timeout killed it: a killed spawn's stderr is empty, so the flag is the only
+ *  way a caller can tell a timeout from another failure. */
+export type Result = { code: number; out: string; err: string; timedOut?: true };
 /** One process to run. `stdinFile` feeds it a file and `stdoutFile` receives its output (a dump is never held in memory). `env` adds
  * variables to the child's environment: a secret a child passes on by name (`docker ... -e NAME`) never appears in any argv. */
 /** computer-net.sh's environment for the CI runners' network: legacy aidenhq-ci's values, the ones the launcher checks
@@ -86,10 +88,11 @@ export const exec: Exec = async (argv, o = {}) => {
     // A missing executable (no ufw, no tailscale) answers like the shell does: 127.
     return { code: 127, out: "", err: e instanceof Error ? e.message : String(e) };
   }
-  const timer = o.timeoutMs ? setTimeout(() => started.kill(), o.timeoutMs) : undefined;
+  let timedOut = false;
+  const timer = o.timeoutMs ? setTimeout(() => { timedOut = true; started.kill(); }, o.timeoutMs) : undefined;
   const [out, err, code] = await Promise.all([started.out, started.err, started.exited]);
   clearTimeout(timer);
-  return { code, out, err };
+  return { code, out, err, ...(timedOut ? { timedOut: true as const } : {}) };
 };
 
 export type DockerHostOpts = {
