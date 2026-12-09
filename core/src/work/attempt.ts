@@ -90,8 +90,8 @@ export type AttemptCtx = {
   // write of this attempt: the tool's review and the agent's signature apply). Undefined when the task answers nowhere else.
   conversationReply(name: string, text: string): Promise<ToolResult | undefined>;
 };
-// `reply` is posted once by finish, and reaches an agent requester as `child.done` when the run closes its task, with what the
-// child said while it stayed open. `close` closes the attempt's own task at finish, the only point where
+// `reply` is posted once by finish, and reaches an agent requester as `child.done` when the run closes its task, or in
+// `child.failed` when it fails, with what the child said while it stayed open. `close` closes the attempt's own task at finish, the only point where
 // that cannot refuse its own outcome.
 // `note` (legacy's silent reply) is posted on the task by finish too, relayed to no channel, and reaches the requester as `reply` does.
 // `unfinished`: the run did not finish (its box was stopped, timed out or its harness failed) and says why: the attempt is
@@ -188,9 +188,12 @@ export async function end(w: W, ref: AttemptRef, o: { state: "refused" | "failed
   if (before.rows[0]?.live_run === ref.attempt && !lost) {
     const item = z.string().parse((await w.tx.query("select work_item from core.attempts where workspace_id = $1 and id = $2", [w.ws, ref.attempt])).rows[0]?.work_item);
     const number = await numberOf(w, ref.task);
-    const body = { kind: "child.failed", child: ref.task, number, why };
+    // What the child already said reaches its requester with the failure: a reply from a child that stays open wakes no one.
+    const earlier = await saidBefore(w, ref.task);
+    const body = { kind: "child.failed", child: ref.task, number, why, ...(earlier.length ? { earlier: earlier.map((e) => e.body) } : {}) };
     const agent = String((await w.tx.query("select name from core.agents where workspace_id = $1 and id = $2", [w.ws, ref.agent])).rows[0]?.name ?? "its agent");
-    await tellRequester(w, ref.task, { key: `failed:${ref.attempt}`, item, title: "A delegated task failed", body, notice: { kind: "alert", text: failedNotice(number, agent, state, why) }, by: actor, authority: ref.authority, noticeDirectOwner: ownerHears, ownerNever: !ownerHears });
+    const authority = lowest([ref.authority, ...earlier.map((e) => e.authority)]);
+    await tellRequester(w, ref.task, { key: `failed:${ref.attempt}`, item, title: "A delegated task failed", body, notice: { kind: "alert", text: failedNotice(number, agent, state, why) }, by: actor, authority, noticeDirectOwner: ownerHears, ownerNever: !ownerHears });
   }
   // A5/P4 runs only after the engine's last retry, so the failure reply is posted once per failed attempt.
   const reply = state === "failed" && w.failedReply ? await w.failedReply(w.tx, ref) : undefined;
@@ -301,8 +304,8 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
           tx(async (w): Promise<Outcome> => {
             await lockTask(w.tx, ref);
             if (out.close) await lockQuestions(w, i.task);
-            // What the child said on its task before this run's answer: the requester hears it with the close, not reply by reply.
-            const earlier = out.close ? await saidBefore(w, i.task, i.agent) : [];
+            // What the child said on its task before this run's answer: the requester hears it with the close or failure, not reply by reply.
+            const earlier = out.close || out.unfinished !== undefined ? await saidBefore(w, i.task) : [];
             const ended: Outcome = out.unfinished === undefined ? { kind: "done" } : { kind: "failed", why: out.unfinished };
             const done = await w.tx.query(
               `update core.attempts a set state = $5, outcome = $6, why = $7, waiting = null, ended_at = $4
@@ -329,17 +332,20 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
             // now would ack it unread.
             const closing = out.close !== undefined && next.revision <= next.acked;
             // The requesting agent is woken in this same transaction when the child closes, with its answer and what it said before, or,
-            // from a child that did not finish, that it failed (as `end` tells it, under the same key), so it never waits on a child
-            // that stopped. A reply from a child that stays open wakes no one: it reaches the requester with the close. A child that
-            // closes having said nothing tells nobody.
+            // from a child that did not finish, that it failed (as `end` tells it, under the same key) with what it said before too, so
+            // it never waits on a child that stopped. A reply from a child that stays open wakes no one: it reaches the requester with
+            // the close or failure. A child that closes having said nothing tells nobody.
             const answer = out.reply || out.note;
             const told = closing && (answer || earlier.length > 0);
             const requester = told || ended.kind === "failed" ? await requesterOf(w, i.task) : undefined;
             if (requester?.kind === "agent") {
               if (ended.kind === "failed") {
-                const body = { kind: "child.failed", child: i.task, number: await numberOf(w, i.task), why: ended.why };
-                await enqueue(w, { agent: requester.agent, task: requester.task, key: `failed:${ref.attempt}`, input: { sender: actor, authority: ref.authority, body } });
+                // What the child already answered, and what this failed run said, reach the requester with the failure.
+                const body = { kind: "child.failed", child: i.task, number: await numberOf(w, i.task), why: ended.why, ...(answer ? { reply: answer } : {}), ...(earlier.length ? { earlier: earlier.map((e) => e.body) } : {}) };
+                const authority = lowest([ref.authority, ...earlier.map((e) => e.authority)]);
+                await enqueue(w, { agent: requester.agent, task: requester.task, key: `failed:${ref.attempt}`, input: { sender: actor, authority, body } });
               } else if (told) {
+                // `reply` is absent when the close only carries earlier replies: a consumer reads `earlier` then, never assumes an answer.
                 const body = { kind: "child.done", child: i.task, ...(answer ? { reply: answer } : {}), ...(earlier.length ? { earlier: earlier.map((e) => e.body) } : {}) };
                 // The bundle carries the lowest authority among the runs that said it.
                 const authority = lowest([ref.authority, ...earlier.map((e) => e.authority)]);
@@ -757,14 +763,17 @@ export function askNotice(question: string, wait: string): { kind: "decision"; t
   return { kind: "decision", text, dedupe_key: wait.slice(0, 200), ...(options.length && whole.length === text.length ? { questions: options } : {}) };
 }
 
-// How many of a child's earlier replies its close carries, newest kept.
+// How many of a child's earlier replies its close or failure carries, newest kept.
 const EARLIER_MAX = 10;
-/** The child's own replies on its task so far, with the authority each was said under, oldest first (the newest EARLIER_MAX). */
-async function saidBefore(w: W, task: TaskId, agent: AgentId): Promise<{ body: string; authority: Authority }[]> {
+/** What the child said on its task so far (its replies and silent notes, by every agent that ran it, so a reassignment
+ * keeps the earlier one's words), with the authority each was said under, oldest first (the newest EARLIER_MAX). */
+async function saidBefore(w: W, task: TaskId): Promise<{ body: string; authority: Authority }[]> {
   const { rows } = await w.tx.query(
-    `select body, authority from core.comments where workspace_id = $1 and task_id = $2 and kind = 'comment' and author->>'kind' = 'agent' and author->>'agent' = $3::text
-     order by at desc, id desc limit ${EARLIER_MAX}`,
-    [w.ws, task, agent],
+    `select body, authority from core.comments c
+     where c.workspace_id = $1 and c.task_id = $2 and c.kind in ('comment', 'notice') and c.author->>'kind' = 'agent'
+       and exists (select 1 from core.attempts a where a.workspace_id = c.workspace_id and a.task_id = c.task_id and a.agent_id::text = c.author->>'agent')
+     order by c.at desc, c.id desc limit ${EARLIER_MAX}`,
+    [w.ws, task],
   );
   return rows.map((r) => z.object({ body: z.string(), authority: Authority }).parse(r)).reverse();
 }

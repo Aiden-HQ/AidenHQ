@@ -130,8 +130,9 @@ cite them) for any change under `core/`.
   for a model call, `fix<k>` for a corrective one, `t<i>.<j>` for a tool call, and `pause:<call>:<n>` for a plan-limit
   timer. Every effect sits in a step or behind an effect-key claim. The reply, the requester's input and the own-task
   close are committed by `finish`. A child wakes its requester only when it closes (`child.done`), fails (`child.failed`)
-  or asks it something (`child.needs`). A reply from a child that stays open wakes no one: `child.done` carries the
-  child's earlier replies (`earlier`) with its answer. Streamed text is an in-memory preview, never a record.
+  or asks it something (`child.needs`). A reply (or silent note) from a child that stays open wakes no one: a later
+  close or failure carries what it said before (`earlier`; `child.done` also carries the answer that closed it).
+  Streamed text is an in-memory preview, never a record.
   Enforced by: `core/test/flows/loop.test.ts`, `core/test/flows/amendments.test.ts`.
 - **[R:core.strict-output]** Model output is parsed strictly and never repaired. A call's arguments go through its
   tool's `input_schema`; a bad call gets a typed `error:` result, and a bad final gets one corrective user turn. After a
