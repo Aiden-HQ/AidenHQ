@@ -92,11 +92,13 @@ export function createReboot(d: RebootDeps) {
       const outcome = await d.locked(async () => {
         const updating = since !== null && (await d.packages().catch(() => true));
         const busy = since === null ? undefined : await d.busy().catch(() => undefined);
-        action = decideReboot({ needed: since !== null, updating, inWindow: inWindow(t, d.zone()), busy, neededFor: since === null ? 0 : t - since, drainedFor: drainStarted === null ? null : t - drainStarted });
+        // The clock is read after the probes, which can take a while: a tick that began before 05:00 never reboots after it.
+        const at = d.now();
+        action = decideReboot({ needed: since !== null && d.needed() !== null, updating, inWindow: inWindow(at, d.zone()), busy, neededFor: since === null ? 0 : at - since, drainedFor: drainStarted === null ? null : at - drainStarted });
         if (action === "abandon") {
           d.log("the reboot is no longer going ahead (the window closed or the flag is gone): the kernel works again");
-          d.mark.write(null);
-          await d.resume().catch((e: unknown) => d.log(`restarting the kernel failed: ${String(e)}`));
+          // The marker stays until the kernel is back, so a restart that fails is tried again on the next tick.
+          await d.resume().then(() => d.mark.write(null), (e: unknown) => d.log(`restarting the kernel failed: ${String(e)}`));
         } else if (action === "drain") {
           d.log(`reboot needed for ${Math.round((t - (since ?? t)) / 3_600_000)} h behind running work: the kernel stops starting new work, then the host reboots`);
           d.mark.write(t);
@@ -107,16 +109,17 @@ export function createReboot(d: RebootDeps) {
             await d.reboot();
           } catch (e) {
             d.log(`the reboot failed (${String(e)}); the kernel works again`);
-            if (drainStarted !== null) {
-              d.mark.write(null);
-              await d.resume().catch(() => undefined);
-            }
+            if (drainStarted !== null) await d.resume().then(() => d.mark.write(null), () => undefined);
             return;
           }
-          // Only a reboot that was queued is told; its id carries the flag's age, so one reboot is one event.
-          d.mark.write(null);
-          d.log(text);
-          await d.store.alert(`reboot:${Math.round(since ?? t)}`, text, "info");
+          // Only a reboot that was queued is told (its id carries the flag's age, so one reboot is one event), and the lock is held
+          // whether or not the telling works: an update never starts under a queued shutdown.
+          try {
+            d.log(text);
+            await d.store.alert(`reboot:${Math.round(since ?? t)}`, text, "info");
+          } catch (e) {
+            d.log(`recording the reboot failed: ${String(e)}`);
+          }
           await d.hold();
         }
       });

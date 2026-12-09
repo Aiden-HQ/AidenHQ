@@ -298,21 +298,22 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       const r = await kernelCall("/v1/busy", "GET").catch(() => undefined);
       if (r?.status !== 200) return undefined;
       const work = z.object({ busy: z.number() }).parse(await r.json()).busy;
-      const ps = await exec(["docker", "ps", "--filter", "label=aidenhq.kind=runner", "--format", "{{.ID}}"]);
+      const ps = await exec(["docker", "ps", "--filter", "label=aidenhq.kind=runner", "--format", "{{.ID}}"], { timeoutMs: 15_000 });
       if (ps.code !== 0) return undefined;
       let jobs = 0;
       for (const id of ps.out.split("\n").filter(Boolean)) {
-        const top = await exec(["docker", "top", id]);
+        const top = await exec(["docker", "top", id], { timeoutMs: 15_000 });
         if (top.code !== 0 || /Runner\.Worker/.test(top.out)) jobs++;
       }
       return work + jobs;
     },
     packages: async () => {
       for (const unit of ["apt-daily.service", "apt-daily-upgrade.service", "aidenhq-kernel-updates.service"]) {
-        const r = await exec(["systemctl", "is-active", unit]);
+        const r = await exec(["systemctl", "is-active", unit], { timeoutMs: 15_000 });
         if (r.out.trim() === "active" || r.out.trim() === "activating") return true;
       }
-      return false;
+      // An operator's own apt or dpkg run holds dpkg's frontend lock; a lock that cannot be taken at once is a run going.
+      return (await exec(["flock", "-n", "/var/lib/dpkg/lock-frontend", "true"], { timeoutMs: 15_000 })).code !== 0;
     },
     mark: {
       read: () => {
