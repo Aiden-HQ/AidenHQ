@@ -193,6 +193,7 @@ export async function runKernel(env: Env): Promise<void> {
   const core = await startCore(cfg, {
     // What a call really cost, read back from the gateway's generation, so a close or the gateway books the true figure and not an estimate.
     trueUp: (g) => models.trueUp(g).catch(() => undefined),
+    generation: (g) => models.generation(g),
     ...(computers ? { sandbox: computers } : {}),
     ...(updater ? { updater, fleetHost: updater } : {}),
     ...(ownerUpdateEntry ? { updates: ownerUpdateEntry } : {}),
@@ -259,7 +260,23 @@ export async function runKernel(env: Env): Promise<void> {
   console.error(`kernel ${release}: prepared${lifecycle.isOpen() ? ", open" : ", held until reopened"}`);
   let updates: { stop(): void } | undefined;
   if (updater) void lifecycle.whenOpen().then(() => void (updates = startUpdates({ store: core.store, ws, models, billing: core.billing, view: core.view, settings: core.settings, client: updater })));
+  // A carried adapter session (Telegram, WhatsApp) starts `needs_connect` and only the adapter knows it is signed in: asked every minute
+  // once the core is open, so the first update after a move reconnects it with no owner step. Never overlaps itself.
+  let attesting: ReturnType<typeof setInterval> | undefined;
+  if (host) {
+    let busy = false;
+    const attest = () => {
+      if (busy) return;
+      busy = true;
+      void host.signin.attestAdapters().catch((err: unknown) => console.error("kernel: asking the adapters whether they are signed in failed", err)).finally(() => (busy = false));
+    };
+    void lifecycle.whenOpen().then(() => {
+      attest();
+      attesting = setInterval(attest, 60_000);
+    });
+  }
   process.on("SIGTERM", () => {
+    clearInterval(attesting);
     updates?.stop();
     control?.stop();
     void cutoverOwner.close();

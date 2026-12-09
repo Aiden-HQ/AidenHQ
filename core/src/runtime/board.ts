@@ -227,7 +227,7 @@ const whyHit = (r: WhyNot): WhyHit => ({
 });
 
 const ModRow = z.object({ name: z.string(), tier: z.enum(["official", "local", "third-party"]), enabled: z.boolean(), state: z.enum(["loaded", "refused"]), why: z.string().nullable() });
-const ConnRow = z.object({ name: z.string(), module: z.string(), status: z.enum(["connected", "needs_connect", "problem", "disabled"]), problem: z.string().nullable() });
+const ConnRow = z.object({ name: z.string(), module: z.string(), status: z.enum(["connected", "needs_connect", "problem", "disabled"]), problem: z.string().nullable(), last_ok_at: z.date().nullable() });
 
 // The owner MCP's modules and connections: the rows the loader and `reportStatus` keep, titled from the manifests, and the
 // saved marketplaces' modules to browse (the Library's listing).
@@ -247,11 +247,11 @@ function mcpPorts(store: Store, m: ModuleHost | undefined, library: BoardOpts["l
     },
     connect: {
       async tiles(ws) {
-        const { rows } = await store.pool.query("select name, module, status, problem from core.connections where workspace_id = $1 order by name", [ws]);
+        const { rows } = await store.pool.query("select name, module, status, problem, last_ok_at from core.connections where workspace_id = $1 order by name", [ws]);
         const decls = new Map(m ? declsOf(m.registry.modules.values(), undefined).map((d) => [d.name, d]) : []);
         return rows.filter((raw) => { const r = ConnRow.parse(raw); return listed(decls.get(r.name), r.status); }).map((raw) => {
           const r = ConnRow.parse(raw);
-          return { module: r.module, connection: r.name, title: m?.registry.modules.get(r.module)?.manifest.connections?.[r.name]?.title ?? m?.registry.modules.get(r.module)?.manifest.title ?? r.name, status: r.status, ...(r.problem ? { problem: r.problem } : {}) };
+          return { module: r.module, connection: r.name, title: m?.registry.modules.get(r.module)?.manifest.connections?.[r.name]?.title ?? m?.registry.modules.get(r.module)?.manifest.title ?? r.name, status: r.status, ...(r.problem ? { problem: r.problem } : {}), ...(r.last_ok_at ? { since: r.last_ok_at.toISOString() } : {}) };
         });
       },
     },

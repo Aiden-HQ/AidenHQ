@@ -55,7 +55,7 @@ const screenshot = { type: "boolean", description: "also return a PNG of the fir
 
 export const dataDeclared: Record<string, { description: string; input_schema: unknown }> = {
   app_list: {
-    description: "List the apps you can read (owner, url, status, last deploy and any open incident) and the builds in progress or finished in the last 7 days (kind app or teammate, stage, plan, designs, pr).",
+    description: "List the apps you can read (owner, url, status, last deploy and any open incident) and the builds in progress or finished in the last 7 days (kind app or teammate, stage, plan, designs, pr). You read the apps you own (the apps platform's own agents read every app): a final `not_listed` entry counts the other apps that exist and says why they are not shown, so an empty list never means there are no apps.",
     input_schema: objectSchema({}),
   },
   app_status: {

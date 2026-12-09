@@ -12,7 +12,8 @@ import { errText } from "../kinds/index.ts";
 
 // `no_handler`: the module defines nothing for the op, which an optional hook may leave out.
 type InvokeError = "timeout" | "worker_restarted" | "refused" | "cancelled" | "failed" | "no_handler";
-export type InvokeResult = { ok: true; value: unknown } | { error: InvokeError; why: string };
+/** `retryAt`: the call failed and cannot succeed before then (epoch ms): the module said so (`RetryAt`). */
+export type InvokeResult = { ok: true; value: unknown } | { error: InvokeError; why: string; retryAt?: number };
 /** The agent a call outside any attempt acts as (a module's own write, or a read as an agent's grants). */
 export type CallBy = { module: string; agent: string; app?: string };
 /** The `agent` of a call the Board's owner made through a module's page: no agent key can be this (keys have no `@`), so the owner's
@@ -437,7 +438,11 @@ export function startWorkers(d: WorkersDeps): Workers {
           });
         void request(w, "invoke", params, forget).then((res) => {
           if ("result" in res) end(id, { ok: true, value: res.result });
-          else end(id, { error: errorOf(res.error.code), why: res.error.message });
+          else {
+            const data: unknown = res.error.code === ERR.later ? res.error.data : undefined;
+            const at = typeof data === "object" && data !== null && "at" in data && typeof data.at === "number" && Number.isFinite(data.at) ? data.at : undefined;
+            end(id, { error: errorOf(res.error.code), why: res.error.message, ...(at === undefined ? {} : { retryAt: at }) });
+          }
         });
       });
     },

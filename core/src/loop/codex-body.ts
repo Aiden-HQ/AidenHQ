@@ -10,7 +10,7 @@ import type { AttemptBody, AttemptCtx } from "../work/index.ts";
 import type { TaskWaits } from "./core-kit.ts";
 import { ACK, CONTINUE, CONTINUE_TRIES, deferred, FOLLOW_UP, FOLLOW_UP_CONTINUE, PROMISE, REPLY_TRIES, replyFixable, replyNotPosted, replyRefused } from "./chat.ts";
 import type { codexInbox } from "./codex-input.ts";
-import { RunState } from "./codex-tools.ts";
+import { codexTools, RunState } from "./codex-tools.ts";
 import { contextStep, loadContext, readContext, type ContextDeps } from "./context.ts";
 import { checkedNote, resultText, scheduled } from "./dispatch.ts";
 import { runEnv, type EnvDeps } from "./env.ts";
@@ -263,7 +263,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
     // An Engineer (one that codes and publishes) gets the repos its task names, as legacy's engineer profile did.
     const engineer = ctx.tools.some((t) => suspends(t) || fromComputer(t));
     const named = engineer ? Named.parse(await a.step("codex:repos", () => d.runs.named(a))) : { repos: [], notes: [] };
-    const ask: Omit<AgentRunAsk, "prompt" | "fullPrompt" | "provider"> & { provider: ProviderId } = { handbook: ctx.instructions, model: pick.model, effort: pick.effort, skills: env.agentSkills, ...named, web: searchesWeb(ctx.tools), agentName: p.name, provider, ...(taskSince ? { since: taskSince } : {}) };
+    const ask: Omit<AgentRunAsk, "prompt" | "fullPrompt" | "provider"> & { provider: ProviderId } = { handbook: ctx.instructions, model: pick.model, effort: pick.effort, skills: env.agentSkills, ...named, tools: codexTools(ctx.tools, false).map((t) => ({ name: t.name, core: t.connection === "core" })), web: searchesWeb(ctx.tools), agentName: p.name, provider, ...(taskSince ? { since: taskSince } : {}) };
 
     // The lane's acknowledgement: a chat answer still owed after 8 s gets "On it", once, whatever restarts in between.
     let suspended = false;
@@ -479,8 +479,9 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
       const at = z.number().parse(await a.step(`${name}:held:${held}`, async () => d.now().getTime() + Math.min((d.pauseMs ?? HELD.base) * 2 ** held, HELD.max)));
       await a.sleepUntil(`${name}:held:${held}`, new Date(at));
     }
-    // The install's limit itself ends the attempt: refused, its work item left to retry.
-    if ("kind" in launched && launched.code === "spend_limit") throw new PolicyRefused("spend_limit", launched.why);
+    // The install's limit itself ends the attempt: refused, its work item left to retry. The task's own cap fails it the same
+    // way as a model call's does, so the item is retried by itself once the counted spend is back under the cap.
+    if ("kind" in launched && (launched.code === "spend_limit" || launched.code === "task_limit")) throw new PolicyRefused(launched.code, launched.why);
     if ("kind" in launched) return launched;
     const id = launched.id;
     const deadline = new Date(launched.deadline).getTime();

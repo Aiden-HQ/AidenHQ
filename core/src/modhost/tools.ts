@@ -3,7 +3,7 @@ import { z } from "zod";
 import { type AttemptRef, errText, inputValidator, isMap, type Refusal, refuse, TOOL_RESULT_MAX, toolUnavailable, type WorkspaceId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { ToolPorts, ToolResult } from "../writes/index.ts";
-import { appAccount, planNeed, type AppMints } from "./app-account.ts";
+import { appAccount, lacks, planNeed, type AppMints } from "./app-account.ts";
 import type { CredentialStore } from "./credentials.ts";
 import type { Credentials } from "./host-api.ts";
 import type { Mcp } from "./mcp.ts";
@@ -407,6 +407,8 @@ export function createToolHost(d: Deps): ToolHost {
       const only = o.c.app?.only === true;
       if (only && !need) return refuse("app_required", `${c.connection} is its App's alone, and this write is not a repository request that App can send`);
       if (!need || !mint) return only ? refuse("app_required", `${c.connection}'s ${need?.identity ?? "install"} App is not set up, so nothing was filed`) : { rendered: { requests, ...report } };
+      // GitHub already refused this App this permission on this target: nothing is sent again until the owner has had time to grant it.
+      if (mint.lacks?.(need.target, need.permissions)) return refuse("app_lacks", lacks(need));
       let minted: { app: string } | undefined;
       try {
         minted = await mint.token(need.target, need.permissions, { fresh: true });

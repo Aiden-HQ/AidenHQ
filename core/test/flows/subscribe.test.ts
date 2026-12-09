@@ -5,7 +5,7 @@ import { append, prune } from "../../src/events/index.ts";
 import { TaskId, type AgentId, type WorkspaceId } from "../../src/kinds/index.ts";
 import type { Tx } from "../../src/store/index.ts";
 import { whyNot } from "../../src/sources/index.ts";
-import { assign, close, dropParked, enqueue, conversationChat, matches, parkSubscriptions, resync, Selector, syncModuleSubscriptions, syncRoutineSubscription, wake, type Delivered } from "../../src/work/index.ts";
+import { assign, close, dropParked, enqueue, conversationChat, matches, parkSubscriptions, resync, Selector, syncModuleSubscriptions, syncRoutineSubscription, wake, HandlerRetry, type Delivered } from "../../src/work/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
 import { world } from "../fixture.ts";
 import { until } from "../until.ts";
@@ -260,6 +260,30 @@ test("poison event is isolated and skipped visibly", () =>
     expect(poison).toHaveLength(1);
     expect(poison[0]?.source_id).toBe("e5");
     expect(BigInt((await s.subRow(sub)).position)).toBeGreaterThanOrEqual(await s.position("e10"));
+  }));
+
+test("a failure that names a reset parks the subscription until then: no retry before it, no try counted, nothing poisoned", () =>
+  run(async (s) => {
+    const sub = await s.sub();
+    const reset = s.w.clock.offsetMs + Date.now() + 600_000;
+    let runs = 0;
+    const seen: string[] = [];
+    s.ref.handle = async (events) => {
+      runs++;
+      if (s.w.clock.offsetMs + Date.now() < reset) throw new HandlerRetry("failed: pr_state failed: rate_limited: used up", reset);
+      seen.push(...ids(events));
+      return [];
+    };
+    for (let i = 1; i <= 4; i++) await s.post({ id: `e${i}` });
+    for (let i = 0; i < 6; i++) await s.w.core.pass();
+    // Asked once, then held: six passes before the reset made one call, and the batch is still owed whole.
+    expect(runs).toBe(1);
+    expect((await s.subRow(sub)).tries).toBe(0);
+    expect(await s.w.q("select 1 from core.dispositions where outcome = 'poison'")).toHaveLength(0);
+    s.w.clock.offsetMs += 601_000;
+    await drained(s, sub);
+    expect(seen.sort()).toEqual(["e1", "e2", "e3", "e4"]);
+    expect(await s.w.q("select 1 from core.dispositions where outcome = 'poison'")).toHaveLength(0);
   }));
 
 test("replay re-delivers one poisoned event once", () =>
@@ -757,13 +781,20 @@ test("a stop in a thread with no chat of its own stops nothing, never the DM's c
           ? { kind: "stop", position: e.position, agent: "aide" }
           : { kind: "reply", position: e.position, agent: "aide", body: (e.body as { text: string }).text },
       );
-    await s.post({ id: "s1", text: "start", owner: true });
-    await s.post({ id: "s2", text: "/stop", owner: true, thread: "9.9" });
-    await drained(s, sub);
-    // The stop names no run in that thread, so it is idle; the DM's run was never touched.
-    expect((await s.w.q("select body from events.log where kind = 'stop.outcome' order by position")).map((r) => r.body.outcome)).toEqual(["idle"]);
-    expect((await s.w.attempts(dm)).some((a) => a.state === "running")).toBe(true);
-    gate.resolve();
+    // A failed check below must still release the run: a held run keeps the world from closing, and the timeout would hide the failure.
+    try {
+      await s.post({ id: "s1", text: "start", owner: true });
+      await drained(s, sub);
+      // The run the reply started is claimed on its own, after the subscription has read the reply.
+      await until("the DM's run is live", async () => (await s.w.attempts(dm)).some((a) => a.state === "running"));
+      await s.post({ id: "s2", text: "/stop", owner: true, thread: "9.9" });
+      await drained(s, sub);
+      // The stop names no run in that thread, so it is idle; the DM's run was never touched.
+      expect((await s.w.q("select body from events.log where kind = 'stop.outcome' order by position")).map((r) => r.body.outcome)).toEqual(["idle"]);
+      expect((await s.w.attempts(dm)).some((a) => a.state === "running")).toBe(true);
+    } finally {
+      gate.resolve();
+    }
   }));
 
 test("a /stop written in a thread without a mention reaches the chat the bot mention opened, and answers as its entry", () =>
@@ -929,13 +960,15 @@ test("a refused module's subscriptions resume where they stood, within the repla
     await s.w.q("delete from core.subscriptions where module = 'watcher' or routine = 'watcher.sees'");
     await s.post({ id: "p2", text: "invoice while refused" });
     await s.post({ id: "p3", text: "invoice while refused too" });
-    // Loaded again: the same subscriptions are made again and read what was logged meanwhile, each once.
+    // Loaded again: the same subscriptions are made again and read what was logged meanwhile, each once. The consumer runs on
+    // its own (every append kicks it), so it may deliver the moment the subscription exists: what it hands the handler is
+    // counted from before, and where the subscription stood is read from what was delivered, not from a position that moves.
+    s.handled.length = 0;
     const again = await s.sub();
-    expect((await s.subRow(again)).position).toBe(stood);
     // The same subscription as before, so what it filed under its id is found again.
     expect(again).toBe(sub);
+    expect(BigInt((await s.subRow(again)).position) >= BigInt(stood)).toBe(true);
     await s.w.tx((x) => syncRoutineSubscription(x.tx, x.ws, { routine: "watcher.sees", agent: r.agent, filter, schedule: r.sched }));
-    s.handled.length = 0;
     await drained(s, again);
     expect(s.handled.flatMap(ids)).toEqual(["p2", "p3"]);
     expect(await routineIds(s, await r.task())).toEqual(["p2", "p3"]);

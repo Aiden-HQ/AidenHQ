@@ -519,6 +519,15 @@ test("the decisions block keeps the newest decisions past its size, and points t
   expect(block).toMatch(/\(\d+ older decisions in `owner_profile`\.\)$/);
 });
 
+test("the advisor takes an extra text key an agent adds as part of the context, not as an error", async () => {
+  w = await loopWorld();
+  const agent = await w.agent("a");
+  w.replyAs(agent, { events: calls(call("x", "core__advisor_ask", { question: "Which rollout plan goes first?", context: "Plan A is safer.", context_extra: "Plan B is faster, and the deploy window is short." })) }, { events: answer("plan A") }, { events: answer("NO_REPLY") });
+  await w.settled(await w.task(agent));
+  expect(outputs(w)[0]).toStartWith("plan A");
+  expect(JSON.stringify(w.bodies()[0])).toContain("the deploy window is short");
+}, 60_000);
+
 test("the advisor answers up to five real briefs a run, each billed and saying how many are left", async () => {
   w = await loopWorld();
   const agent = await w.agent("a");

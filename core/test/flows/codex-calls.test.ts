@@ -213,3 +213,25 @@ test("an input that joins the item while the box runs lowers what its calls may 
   expect(sent).toEqual([]);
   expect(r.text).toContain("needs_owner_authority");
 }, 30_000);
+
+test("a raw call with a run's token reaches only the tools its attempt holds: an ungranted tool is unknown, and a recipe scope still binds a listed one", async () => {
+  const sent: string[] = [];
+  w = await loopWorld({ manualBoxes: true, executor: { execute: async (x) => (sent.push(x.tool), { outcome: "delivered", result: "ok" }) } });
+  const l = w;
+  const { ac, caller, task, onBox } = await waiting(l);
+  await onBox();
+  // Another agent's tool, in the catalog but never granted to this one.
+  const other = await l.agent("other");
+  await l.tool(other, "gh", "admin_delete", { access: "write", fenced: false });
+  const none = await ac.call(caller(), "gh__admin_delete", {});
+  expect(none.isError).toBe(true);
+  expect(none.text).toContain("unknown_tool");
+  expect((await ac.tools(caller()))?.map((t) => t.name)).not.toContain("gh__admin_delete");
+  expect(sent).toEqual([]);
+
+  // The task's recipe scope narrows after the context was written: a call to a tool it still lists is refused at the call.
+  await l.q("update core.tasks set tools = array['gh.pr_read'] where id = $1", [task]);
+  const scoped = await ac.call(caller(), "gh__pr_comment", { q: "hi" });
+  expect(scoped.isError).toBe(true);
+  expect(sent).toEqual([]);
+}, 30_000);

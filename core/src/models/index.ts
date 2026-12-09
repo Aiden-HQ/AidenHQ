@@ -8,6 +8,7 @@ import {
   type AgentModels,
   type CatalogModel,
   type Classified,
+  type GenerationRecord,
   type Log,
   type ModelPick,
   type Picks,
@@ -33,6 +34,7 @@ export { AgentModels, ModelError, ModelErrorKind, ROLES, Turn } from "./types.ts
 export type {
   CatalogModel,
   Classified,
+  GenerationRecord,
   Item,
   ModelPick,
   Picks,
@@ -77,6 +79,8 @@ export type Models = {
   turn(r: TurnRequest, x: TurnPorts): Promise<{ value: Turn; receipt: Receipt }>;
   estimateUsd(r: TurnRequest, room: number): { usd: number; maxOutput: number };
   trueUp(gen: string): Promise<number | undefined>;
+  /** The vendor's record of a generation: its cost, `absent` when it has none, undefined when it cannot say now. */
+  generation(gen: string): Promise<GenerationRecord | undefined>;
   resolve(modelOrRole: string): ModelPick;
   /** One vector per text, with the call's receipt. A provider with no embeddings, or a failed call, throws a ModelError. */
   embed(texts: string[], x: { effectKey: string; signal?: AbortSignal }): Promise<{ vectors: number[][]; receipt: Receipt }>;
@@ -312,6 +316,10 @@ export function createModels(o: ModelsOptions): Models {
         if (e instanceof ModelError) throw e;
         throw new ModelError("transient", `the embedding call failed: ${String(e instanceof Error ? e.message : e).slice(0, 300)}`);
       }
+    },
+    async generation(gen) {
+      const p = o.providers.find((x) => x.generation);
+      return p?.generation ? p.generation(gen) : undefined;
     },
     async trueUp(gen) {
       // Generation ids are issued by the one provider that reads them back, whichever is active now.
