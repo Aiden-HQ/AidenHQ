@@ -229,7 +229,7 @@ export async function commitPage(tx: Tx, ws: WorkspaceId, key: SourceKey, page: 
       let appended = 0;
       if (table && item.row && ctx.writes(table.name)) {
         const { baseline } = classify(item, "new", liveSince, silent);
-        ({ up, row: stored } = await upsertIn(tx, ws, schemaOf(key.source), table, item.row, { baseline, snapshot: guard.kind === "pass", tombstone: item.tombstone === true }));
+        ({ up, row: stored } = await upsertIn(tx, ws, schemaOf(key.source), table, item.row, { baseline, snapshot: guard.kind === "pass", history, tombstone: item.tombstone === true }));
       }
       // A history walk reads an older snapshot: it never removes rows the live feed may have added since.
       const r = item.replace;
@@ -327,7 +327,7 @@ const asText = (v: unknown): string | null => (v == null ? null : typeof v === "
 // differences are logged unless the write is a baseline. A deleted row comes back only with a newer edit, and a polled
 // write never overwrites a newer edit. A tombstone logs no text and blanks the row's earlier text revisions, so deleted
 // text stays readable nowhere.
-async function upsertIn(tx: Tx, ws: WorkspaceId, schema: string, t: Table, given: Row, o: { baseline: boolean; snapshot: boolean; tombstone: boolean }): Promise<{ up: Upserted; row: Row }> {
+async function upsertIn(tx: Tx, ws: WorkspaceId, schema: string, t: Table, given: Row, o: { baseline: boolean; snapshot: boolean; history: boolean; tombstone: boolean }): Promise<{ up: Upserted; row: Row }> {
   const s = ident(schema);
   const textual = (k: string) => t.cols[k] === "text";
   // A tombstone blanks every tracked or searched text column, whether or not the module sent it.
@@ -360,8 +360,8 @@ async function upsertIn(tx: Tx, ws: WorkspaceId, schema: string, t: Table, given
   if (t.deleted && cur[`x_${t.deleted}`] === true && !deleting && !(had instanceof Date && typeof got === "string" && new Date(got) >= had)) return { up: "same", row };
   // A polled page is a snapshot read before it commits: it never overwrites a newer edit. A delete always lands.
   if (o.snapshot && !deleting && had instanceof Date && (typeof got !== "string" || had > new Date(got))) return { up: "same", row };
-  // A baseline write is history (or a silent rebuild), never newer than a row the live feed wrote; a delete still lands.
-  if (o.baseline && !deleting && cur.x_baseline === false) return { up: "same", row };
+  // A history walk's snapshot is older than a row the live feed wrote, so it never replaces it; a delete still lands.
+  if (o.history && o.baseline && !deleting && cur.x_baseline === false) return { up: "same", row };
   const changed = nonKey.filter((k) => cur[`d_${k}`]);
   if (!changed.length) {
     await scrub();

@@ -115,6 +115,20 @@ test("a history replay leaves a newer live row alone", () =>
     expect(after.baseline).toBe(false);
   }));
 
+// A seeded verdict arrives on the live feed with its legacy change time: it must still rewrite the live mirror row.
+test("a live pass applies an old item to a live row without moving its watermark", () =>
+  run({}, async (s) => {
+    const file = (when: string, size: number) => ({ at: when, table: "file", row: { repo: "r", pr: 1, path: "a", size } });
+    await s.commit([file(at(1000), 1)]);
+    const [before] = await s.q("select seq, ingested_at from src_test.file");
+    await s.commit([file(at(-HOUR), 2)]);
+    const [after] = await s.q("select size, seq, ingested_at, baseline from src_test.file");
+    expect(after.size).toBe(2);
+    expect(after.seq).toEqual(before.seq);
+    expect(after.ingested_at).toEqual(before.ingested_at);
+    expect(after.baseline).toBe(false);
+  }));
+
 test("a pushed first message in a new DM is news", () =>
   run({ liveSince: new Date(Date.now() - HOUR) }, async (s) => {
     const now = new Date().toISOString();

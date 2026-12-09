@@ -451,8 +451,9 @@ export async function webhook(push: Push, envelope: { type: string; payload: unk
     const w = eventWrite(p, { team, domain: "" });
     if (!w) return { account, scope: channel, items: e ? [{ at: reactionAt(ev) ?? at, events: [e] }] : [] };
     // Without the workspace address the permalink is Slack's bare form, which resolves for the signed-in owner. A live
-    // deletion is news at its event time, not at the deleted message's original timestamp.
-    return { account, scope: channel, items: [{ at: w.tombstone ? at : (tsDate(String(w.row.ts)) ?? at), table: "message", row: w.row, ...(w.tombstone ? { tombstone: true as const } : {}), ...(e && !w.tombstone ? { events: [e] } : {}) }] };
+    // edit or deletion is news at its own time, not at the edited or deleted message's original timestamp.
+    const when = w.tombstone ? at : (str(w.row.edited_at) ?? tsDate(String(w.row.ts)) ?? at);
+    return { account, scope: channel, items: [{ at: when, table: "message", row: w.row, ...(w.tombstone ? { tombstone: true as const } : {}), ...(e && !w.tombstone ? { events: [e] } : {}) }] };
   }
 
   const trigger = str(p.trigger_id);
