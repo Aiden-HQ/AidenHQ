@@ -263,6 +263,8 @@ export function controlServer(cfg: Config, runtime: string) {
   const staging = new Map<string, { cancelled: boolean }>();
   // Volumes a trim runs on (the shared cache's cap too), with the promise that settles when it ends and a way to end it early.
   const trimming = new Map<string, { end: Promise<void>; stop: () => void }>();
+  // A trim container a restart left running still holds its volume: the mark lived in the process that started it.
+  const trimRunning = async (volume: string) => (await docker(["ps", "-q", "--filter", `name=aidenhq-trim-${volume}`])).stdout.trim() !== "";
   // How long a launch waits for a cap it ended to go away before it answers busy.
   const CACHE_WAIT_MS = 5_000;
   // Session launches in flight that mount the shared cache: a cap waits for them, so it never deletes under one.
@@ -272,7 +274,10 @@ export function controlServer(cfg: Config, runtime: string) {
   const holdCacheLaunch = async (): Promise<() => void> => {
     for (;;) {
       const held = trimming.get(PKG_CACHE_VOLUME);
-      if (held === undefined) break;
+      if (held === undefined) {
+        if (await trimRunning(PKG_CACHE_VOLUME)) throw new Problem(503, "busy", "the shared package cache is being capped");
+        break;
+      }
       held.stop();
       let timer: ReturnType<typeof setTimeout> | undefined;
       const done = await Promise.race([held.end.then(() => true), new Promise<boolean>((r) => (timer = setTimeout(() => r(false), CACHE_WAIT_MS)))]);
@@ -477,7 +482,7 @@ export function controlServer(cfg: Config, runtime: string) {
     if (onApp !== undefined && (await docker(["network", "inspect", appNetwork(appRunId(onApp))])).exitCode !== 0)
       throw new Problem(409, "no_app_network", `app ${onApp} has no network: it isn't running`);
     // A volume being trimmed is not mounted: the kernel asks again.
-    if (spec.kind === "session" && spec.volume && trimming.has(spec.volume)) throw new Problem(503, "busy", `${spec.volume} is being trimmed`);
+    if (spec.kind === "session" && spec.volume && (trimming.has(spec.volume) || (await trimRunning(spec.volume)))) throw new Problem(503, "busy", `${spec.volume} is being trimmed`);
     if (spec.kind === "session" || spec.kind === "check" || spec.kind === "job") {
       const image = spec.image;
       if (image.startsWith(REPO_IMAGE)) {
