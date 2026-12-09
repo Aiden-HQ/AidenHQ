@@ -85,7 +85,8 @@ async function main(): Promise<void> {
   const startedAt = Date.now();
   const env = { ...process.env, GRYPE_DB_AUTO_UPDATE: "false", GRYPE_CHECK_FOR_APP_UPDATE: "false" };
   await run("grype", ["db", "update"], { env, timeout: 20 * 60_000, maxBuffer: 16 * 1024 * 1024 });
-  const target = (JSON.parse(readFileSync(process.env.AIDENHQ_SPEC ?? "/aidenhq-out/spec.json", "utf8")) as { target?: unknown }).target;
+  const spec: unknown = JSON.parse(readFileSync(process.env.AIDENHQ_SPEC ?? "/aidenhq-out/spec.json", "utf8"));
+  const target = typeof spec === "object" && spec !== null && "target" in spec ? spec.target : undefined;
   if (typeof target !== "string" || !target) throw new Error("the scan's spec names no target");
   const batch = relabel(readSbomBatch(process.env.SBOM_DIR ?? "/sbom/current"), target);
   try {

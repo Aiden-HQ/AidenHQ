@@ -41,7 +41,6 @@ export async function onFinding(input: unknown, ctx: HostApi): Promise<Effect[]>
   const events = isMap(input) && Array.isArray(input.events) ? input.events.filter(isDelivered) : [];
   return ctx.db.tx(async ({ query }) => {
     const out: Effect[] = [];
-    const groups = new Set<string>();
     for (const e of events) {
       const stored = (effects: unknown) => (Array.isArray(effects) ? effects.filter(isMap).flatMap((x) => asEffect(x)) : []);
       const mine = await deliverOnce(query, e.position, stored, async (): Promise<Effect[]> => {
@@ -50,9 +49,9 @@ export async function onFinding(input: unknown, ctx: HostApi): Promise<Effect[]>
         // A resolved finding needs no task, and a reviewed false positive is not new work.
         if (!id || d.present !== true || !URGENT.has(text(d.severity)) || d.verdict === "not-affected") return [];
         const group = groupOf(d);
-        if (groups.has(group)) return [];
-        groups.add(group);
-        // The day's count is taken when the effect is decided, and kept with it, so a re-delivered batch repeats the same answer.
+        // A group is claimed once, ever (another target's copy of it is the same remediation), and only a new group counts against the
+        // day; both are decided here and kept with the effect, so a re-delivered batch repeats the same answer.
+        if (!(await query("insert into task_groups (grp) values ($1) on conflict do nothing", [group])).rowCount) return [];
         const day = await query("insert into task_days (day, n) values (current_date, 1) on conflict (day) do update set n = task_days.n + 1 where task_days.n < $1 returning n", [DAY_CAP]);
         if (!day.rowCount) return [];
         const t = taskFor(d);

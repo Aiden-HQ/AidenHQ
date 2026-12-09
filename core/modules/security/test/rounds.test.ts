@@ -115,6 +115,35 @@ test("a check that failed leaves its target unverified in the one pass; a round 
   s.release();
 });
 
+test("a round every check of which failed is a failed pass and the round is over, so the next one can start", async () => {
+  h = await securityWorld();
+  const s = await store(h);
+  await s.query("insert into seeded (id, done) values (1, true) on conflict (id) do update set done = true");
+  const script: Script = { started: [], events: [], failing: new Set(["repo:product", "repo:instance", "app:notes"]) };
+  const ctx = hostFor(s, script);
+  await advance(ctx, "30");
+  expect(await recordRound(ctx, 1)).toMatchObject({ written: 0, failure: expect.stringContaining("no target scanned") });
+  expect((await s.query("select failure is not null as failed, cardinality(notes) as n from passes")).rows).toEqual([{ failed: true, n: 3 }]);
+  expect((await s.query("select recorded_at is not null as over from rounds")).rows).toEqual([{ over: true }]);
+  s.release();
+});
+
+test("a vulnerability's fix task is decided once however many targets carry it, and only a new one counts against the day", async () => {
+  h = await securityWorld();
+  const mk = (id: string, target: string, vuln = "CVE-2026-0001") => ({ position: String(Math.random()).slice(2), source: "security", kind: "security.finding", actor: { kind: "connector", connection: "security" }, body: { resource: target, kind: "security.finding", data: { finding_id: id, target, package: "glibc", version: "2.36", vuln_id: vuln, severity: "high", present: true } } });
+  const run = async (events: unknown[]) => (await h!.host.workers.invoke("security", "subscriber:security.on_security", { events }, 20_000, {})) as { ok: true; value: Record<string, unknown>[] };
+  const first = await run([mk("a", "image:one")]);
+  expect(first.value).toHaveLength(1);
+  // Another batch, another target's copy: no new effect, and no slot spent.
+  expect((await run([mk("b", "image:two")])).value).toEqual([]);
+  const s = await store(h);
+  expect((await s.query("select n from task_days")).rows).toEqual([{ n: 1 }]);
+  // The day's cap files no more tasks (the rest wait in the source for the triage).
+  for (let i = 0; i < 30; i++) await run([mk(`c${i}`, "host", `CVE-2026-1${String(i).padStart(3, "0")}`)]);
+  expect((await s.query("select n from task_days")).rows).toEqual([{ n: 25 }]);
+  s.release();
+});
+
 test("scan_status says why no pass exists", async () => {
   h = await securityWorld();
   const status = async () => {

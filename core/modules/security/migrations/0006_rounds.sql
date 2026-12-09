@@ -33,3 +33,8 @@ create table task_days (
   day date primary key,
   n integer not null default 0
 );
+-- A vulnerability in a package version whose fix task was decided, so another target's copy of it files nothing.
+create table task_groups (
+  grp text primary key,
+  at timestamptz not null default now()
+);

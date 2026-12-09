@@ -37,9 +37,9 @@ test("heads are each repo's branch tip, with an unreachable repo's own error; ap
   const ask = async (tool: string, input: unknown) => h!.host.workers.invoke("scanner", `tool:scanner.${tool}`, input, 10_000, { bound: { connection: "scanner", account: "default" } });
   expect(await ask("heads", { repos: [{ repo: "acme/api" }, { repo: "acme/api", branch: "dev" }, { repo: "acme/api", branch: "nope" }, { repo: "acme/gone" }] })).toEqual({
     ok: true,
-    value: [{ repo: "acme/api", sha: TIP }, { repo: "acme/api", sha: TIP }, { repo: "acme/api", error: "acme/api has no branch nope" }, { repo: "acme/gone", error: "acme/gone is not a repository this install's checks may read" }],
+    value: [{ repo: "acme/api", sha: TIP }, { repo: "acme/api", sha: TIP, branch: "dev" }, { repo: "acme/api", error: "acme/api has no branch nope", branch: "nope" }, { repo: "acme/gone", error: "acme/gone is not a repository this install's checks may read" }],
   });
   const apps = [["notes", { repo: "acme/notes", branch: "dev" }, true], ["own", { own_repo: "acme/own" }, true], ["bare", {}, true], ["off", { repo: "acme/off" }, false]] as const;
   for (const [name, decl, enabled] of apps) await store.pool.query("insert into core.apps (workspace_id, name, module, owner, decl, enabled) values ($1, $2, 'scanner', 'owner', $3, $4)", [h.ws, name, JSON.stringify(decl), enabled]);
-  expect(await ask("apps", {})).toEqual({ ok: true, value: [{ app: "notes", repo: "acme/notes", branch: "dev" }, { app: "own", repo: "acme/own" }] });
+  expect(await ask("apps", {})).toEqual({ ok: true, value: [{ app: "notes", repo: "acme/notes", branch: "dev" }, { app: "own", repo: "acme/own", branch: "main" }] });
 });
