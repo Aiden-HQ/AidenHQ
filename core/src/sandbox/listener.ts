@@ -146,7 +146,8 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     // An agent run's repos (ADR 0024) come as a session's `also` do: the default branch, never a branch or base of its own.
     const code = s.spec.mode === "agent" ? undefined : s.spec;
     // GitHub names compare without case: a link's `Aiden-HQ/AidenHQ` is the run's `aiden-hq/aidenhq`.
-    const same = (a: string) => a.toLowerCase() === repo.toLowerCase();
+    // The local code host's `local` owner is exact: only GitHub names fold case.
+    const same = (a: string) => a === repo || (!a.startsWith("local/") && !repo.startsWith("local/") && a.toLowerCase() === repo.toLowerCase());
     const own = code !== undefined && same(code.repo);
     if ((!own && !(s.spec.mode === "agent" ? s.spec.repos : s.spec.also).some(same)) || !(await repoScope(repo, { codeHost: d.codeHost, listed: s.spec.mode === "agent" ? (d.clone ?? d.listed) : d.listed }))) return status(403, "forbidden");
     const have = new URL(req.url).searchParams.get("have") ?? undefined;

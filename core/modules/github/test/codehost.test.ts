@@ -551,6 +551,8 @@ test("a Ship fix task edits the text of the PR it fixes, though another task ope
   };
   expect((await callIn(w, "pr_update", () => ({ repo: "acme/api", number: 7, body: "Now says what the PR does." }))).result).toMatchObject({ kind: "ok" });
   expect(sent(w).filter((r) => r.method === "PATCH")).toHaveLength(1);
+  // Its base stays the opener's to change.
+  expect((await callIn(w, "pr_update", () => ({ repo: "acme/api", number: 7, base: "other" }))).result).toMatchObject({ kind: "refused" });
   branch = "agent/9/elsewhere";
   expect((await callIn(w, "pr_update", () => ({ repo: "acme/api", number: 7, body: "Taken over." }))).result).toMatchObject({ kind: "refused", why: expect.stringContaining("isn't a pull request this task opened") });
   expect(sent(w).filter((r) => r.method === "PATCH")).toHaveLength(1);

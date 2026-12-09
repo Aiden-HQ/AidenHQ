@@ -506,8 +506,8 @@ export const codehostWrites: Record<string, Write> = {
       const task = ctx.call.ref?.task;
       if (task) {
         const { rows } = await ctx.db.query("select 1 from pr_tasks where repo = $1 and number = $2 and task_id::text = $3", [repo.toLowerCase(), a.number, task]);
-        // Or one Ship filed a fix task for: that task works on the PR, so it keeps the PR's text true.
-        if (!rows.length && !(await filedFix(gh, ctx, owner, name, a.number))) throw new Refused(`${repo}#${a.number} isn't a pull request this task opened or fixes: comment on it instead`);
+        // Or one Ship filed a fix task for: that task works on the PR, so it keeps the PR's title and description true (a base change stays the opener's).
+        if (!rows.length && !(a.base === undefined && (await filedFix(gh, ctx, owner, name, a.number)))) throw new Refused(`${repo}#${a.number} isn't a pull request this task opened or fixes: comment on it instead`);
       }
       return { ...(await cleanText(ctx, repo, a)), repo };
     },
