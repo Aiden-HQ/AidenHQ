@@ -58,8 +58,7 @@ cite them) for any change under `core/`.
 - **[R:core.side-by-side]** New-core module files live only under `core/modules/<m>/` (`manifest.yaml`, `src/`, `test/`),
   never under `modules/`, and a port never edits a file the old core reads, so `main` stays releasable until phase 9
   deletes the legacy part; new-core code imports nothing outside `core/` (a helper it needs is copied in with its tests).
-  See the rebuild roadmap, "Where the code lives". Enforced by: `scripts/test/legacy-unaffected.test.ts`,
-  `.dependency-cruiser.mjs` (`core-standalone`).
+  See the rebuild roadmap, "Where the code lives". Enforced by: `.dependency-cruiser.mjs` (`core-standalone`).
 - **[R:core.module-capabilities]** Module code holds no ambient credential. Every host call carries the worker's current
   capability token and names a live invoke on that worker, before its deadline and not cancelled; it then acts with
   the kernel's record of that invoke (module, attempt, bound connection and account), never values the worker names,
