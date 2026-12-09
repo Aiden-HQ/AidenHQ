@@ -484,7 +484,7 @@ export async function dateApt(p: Pin, lookup: typeof publishedAt = publishedAt) 
 const git = (...a: string[]) => execFileSync("git", a, { encoding: "utf8", maxBuffer: 1 << 28 });
 /** The text of each path at `ref`, from one `git cat-file --batch` (a git process per file takes ~15 s over this tree, twice). */
 function showAll(ref: string, paths: string[], cwd?: string): string[] {
-  const out = execFileSync("git", ["cat-file", "--batch"], { cwd, input: paths.map((p) => `${ref}:${p}\n`).join(""), maxBuffer: 1 << 29 });
+  const out = execFileSync("git", ["cat-file", "--batch", "-z"], { cwd, input: paths.map((p) => `${ref}:${p}\0`).join(""), maxBuffer: 1 << 29 });
   const texts: string[] = [];
   let at = 0;
   for (const path of paths) {
@@ -500,7 +500,6 @@ function showAll(ref: string, paths: string[], cwd?: string): string[] {
 export function scanRef(ref: string, cwd?: string) {
   const pins: Pin[] = [], problems: string[] = [];
   const paths = execFileSync("git", ["ls-tree", "-r", "-z", "--name-only", ref], { cwd, encoding: "utf8", maxBuffer: 1 << 28 }).split("\0").filter(wanted);
-  if (paths.some((path) => path.includes("\n"))) throw new Error(`${ref} has a path with a newline in it`);
   const texts = showAll(ref, paths, cwd);
   for (const [i, path] of paths.entries()) {
     const text = texts[i]!;

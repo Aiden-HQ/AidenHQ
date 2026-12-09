@@ -174,6 +174,7 @@ test("pins: a module.yaml re-pin is dated at the head and not at the base", asyn
     const manifest = (c: string) => `name: primer\nservices:\n  run:\n    primer-db:\n      image: postgres:17.12@sha256:${c.repeat(64)}\n`;
     git("init", "-q", "-b", "main");
     writeFileSync(join(dir, "a é.sh"), "echo ééé 日本語\n");
+    writeFileSync(join(dir, "b\nc.sh"), "echo newline in a name\n");
     mkdirSync(join(dir, "modules/primer"), { recursive: true });
     writeFileSync(join(dir, "modules/primer/module.yaml"), manifest("a"));
     git("add", "-A");
