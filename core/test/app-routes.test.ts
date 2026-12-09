@@ -36,6 +36,7 @@ test("a comment or label write asks pull_requests too: GitHub refuses an issues-
   expect(need("PATCH", "/repos/acme/api/issues/comments/99")).toEqual({ issues: "write", pull_requests: "write" });
   expect(need("GET", "/repos/acme/api/issues/7/comments")).toEqual({ issues: "read" });
   expect(need("POST", "/repos/acme/api/issues/7/labels")).toEqual({ issues: "write", pull_requests: "write" });
+  expect(need("PUT", "/repos/acme/api/issues/7/labels")).toEqual({ issues: "write", pull_requests: "write" });
   expect(need("DELETE", "/repos/acme/api/issues/7/labels/legacy")).toEqual({ issues: "write", pull_requests: "write" });
   // The label and update plans narrow an ordinary issue to `issues`, so an issues-only App still sends it.
   expect(need("POST", "/repos/acme/api/issues/7/labels", ["issues"])).toEqual({ issues: "write" });

@@ -73,7 +73,7 @@ connections:
         # asks both. github_issue_label and github_issue_update narrow an ordinary issue's label write to `issues` alone; the label
         # route comes before the generic issues rule, which stays `issues` only for the other issue paths.
         - { path: "/repos/[^/]+/[^/]+/issues/(?:\\d+/comments|comments/\\d+)", methods: [POST, PATCH, DELETE], permission: [issues, pull_requests] }
-        - { path: "/repos/[^/]+/[^/]+/issues/\\d+/labels(?:/.*)?", methods: [POST, DELETE], permission: [issues, pull_requests] }
+        - { path: "/repos/[^/]+/[^/]+/issues/\\d+/labels(?:/.*)?", methods: [POST, PUT, DELETE], permission: [issues, pull_requests] }
         - { path: "/repos/[^/]+/[^/]+/(?:issues|labels|milestones)(?:/.*)?", permission: issues }
         - { path: "/repos/[^/]+/[^/]+/(?:commits/[^/]+/)?check-(?:runs|suites)(?:/.*)?", permission: checks }
         - { path: "/repos/[^/]+/[^/]+/(?:statuses/[^/]+|commits/[^/]+/status(?:es)?)", permission: statuses }
