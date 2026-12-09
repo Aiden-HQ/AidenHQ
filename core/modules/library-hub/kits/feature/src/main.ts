@@ -1,11 +1,13 @@
 import { defineModule } from "@aidenhq/core-sdk";
 
 // The board page the manifest declares (`pages.home`), as an MCP Apps view: the host refuses a module whose declared page
-// nothing serves.
+// nothing serves. The frame inlines its shared bridge and styles at the two markers.
 const PAGE = `<!doctype html>
 <html lang="en">
-<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Kit</title></head>
-<body><main><h1>Kit</h1><p>The kit's notes live here.</p></main></body>
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><title>Kit</title>
+<style>/*kit:css*/</style></head>
+<body><main><h1>Kit</h1><p>The kit's notes live here.</p></main>
+<script>/*kit:js*/</script></body>
 </html>
 `;
 

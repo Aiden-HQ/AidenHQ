@@ -122,7 +122,12 @@ test("every kit, as served and proposed unchanged, passes the proposal's own che
     const files = Object.fromEntries(k.files.map((f) => [f.path, f.text]));
     expect(proposalRefusal({ name: "my-mod", base: "a".repeat(40), files, plan: "A plan." })).toBeUndefined();
     // The builder's name replaces the kit's whole word everywhere, and nothing is left of it.
-    expect(JSON.stringify(files)).not.toMatch(/(?<![A-Za-z0-9_])kit(?![A-Za-z0-9_])/);
+    // The shared page kit's markers are the frame's and stay as they are.
+    expect(JSON.stringify(files)).not.toMatch(/(?<![A-Za-z0-9_])kit(?![A-Za-z0-9_]|:(?:css|js)\*\/)/);
+    if (kind === "feature") {
+      expect(files["src/main.ts"]).toContain("ui://my-mod/page");
+      expect(files["src/main.ts"]).toContain("<script>/*kit:js*/</script>");
+    }
   }
 });
 
