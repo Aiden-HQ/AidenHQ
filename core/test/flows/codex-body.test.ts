@@ -73,7 +73,11 @@ async function box(l: LoopWorld, task: TaskId, n: number) {
   // The box's Codex asks its MCP which tools to register at the thread's first turn: a real box makes that request, so the flow does too.
   const calls = l.core.agentCalls;
   const owner = await l.core.store.tx((tx) => itemOwner(tx, WorkspaceId.parse(l.ws), item));
-  if (calls && owner.ref) await calls.tools({ ws: WorkspaceId.parse(l.ws), sandbox: SandboxId.parse(id), gen: Number(r?.gen), kind: "session", ref: owner.ref, item, untrusted: false, envelope: null });
+  if (calls && owner.ref) {
+    const caller = { ws: WorkspaceId.parse(l.ws), sandbox: SandboxId.parse(id), gen: Number(r?.gen), kind: "session" as const, ref: owner.ref, item, untrusted: false, envelope: null };
+    const served = await calls.tools(caller);
+    if (served) await calls.listed(caller, served.map((t) => t.name));
+  }
   return { id, wait: String(r?.wait), spec: Spec.parse((await l.q("select spec from core.sandboxes where id = $1", [id]))[0]?.spec), volume: String(r?.volume) };
 }
 // The box ends as the runner reports it; a run that says nothing of its calls made one.

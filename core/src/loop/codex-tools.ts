@@ -100,11 +100,12 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
   return {
     async tools(caller) {
       const got = await offered(caller);
-      if (!got) return undefined;
-      const listed = listedTools(got.tools);
-      // What Codex registers for the thread is the catalog this request serves. Keep the first one a fresh box serves, so a resume
-      // compares against what the harness listed, never a launch-time intention a connection's status or a mark can change after it.
-      const catalog = catalogDigest(listed.map((t) => t.name));
+      return got && listedTools(got.tools).map(asMcp);
+    },
+    async listed(caller, names) {
+      // What Codex registers for the thread is the catalog its own tools/list served. Keep the first one a fresh box serves, so a
+      // resume compares against what the harness listed, never a launch-time intention a connection's status or a mark can change.
+      const catalog = catalogDigest(names);
       await store.tx((tx) =>
         tx.query(
           `update core.sandboxes set spec = jsonb_set(spec, '{toolCatalog}', $4::jsonb, true)
@@ -112,7 +113,6 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
           [caller.ws, caller.sandbox, caller.gen, JSON.stringify(catalog)],
         ),
       );
-      return listed.map(asMcp);
     },
     async offers(caller, name) {
       return (await offered(caller))?.tools.some((t) => t.name === name) === true;
