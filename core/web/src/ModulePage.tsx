@@ -215,6 +215,7 @@ function Contents({ name, live, onSignIn, share }: { name: string; live: ReturnT
                     <span className="mod-row-title">{r.title}</span>
                     <span className="mod-row-meta"><StatusDot tone={r.paused ? "idle" : "working"}>{r.paused ? "Paused" : r.cron ? cronText(r.cron) : "On, when something starts it"}</StatusDot></span>
                   </a>
+                  {r.waiting.length > 0 && <a className="mod-row-meta" href="#/connections">Waiting for {r.waiting.map(displayName).join(", ")}: connect</a>}
                   <Button size="sm" disabled={live.busy} onClick={() => void pause(r)}>{r.paused ? "Resume" : "Pause"}</Button>
                 </div>
               ))}

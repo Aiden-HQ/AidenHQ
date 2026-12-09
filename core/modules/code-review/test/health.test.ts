@@ -1,0 +1,58 @@
+import { afterEach, expect, test } from "bun:test";
+import type { HostWorld } from "../../../test/modhost-world.ts";
+import { OUTAGE_RUNS, stateOf } from "../src/health.ts";
+import { finishCheck, newRuns, reviewWorld, type ReviewWorld } from "./world.ts";
+
+// A run of review checks that fail to run reaches the fleet's settler through `module.health` (fleet_status `degraded_modules`).
+
+let h: ReviewWorld | undefined;
+afterEach(async () => {
+  await h?.close();
+  h = undefined;
+});
+
+const REPO = "acme/app";
+const FILES = [{ filename: "src/a.ts", additions: 20, deletions: 5 }];
+let pos = 100;
+const opened = (number: number) => ({
+  position: String(pos++), kind: "pull_request.opened",
+  body: { resource: REPO, author: "dev", data: { number, head: String(number).padStart(40, "0"), base: "e".repeat(40), base_ref: "main", author_kind: "owner", draft: false, fork: false } },
+});
+async function open(x: HostWorld, number: number): Promise<string> {
+  const r = await x.host.workers.invoke("code-review", "subscriber:code-review.on_pull_request", { events: [opened(number)] }, 20_000, {});
+  if (!("ok" in r)) throw new Error(r.why);
+  const [run] = await newRuns(x);
+  return run!.markers[0]!.replace("review:", "");
+}
+const health = async (x: HostWorld) => (await x.core.store.pool.query("select detail from core.module_health where module = 'code-review'")).rows;
+
+const at = (min: number) => new Date(Date.UTC(2026, 11, 9, 4, min));
+const ended = (status: string, pr: string, min: number, bare = true, why: string | null = null) => ({ status, bare, why, pr, at: at(min) });
+
+test("three failed-to-run reviews across two PRs are degraded with the newest reason; fewer, one PR, or a review that ran are not", () => {
+  const bad = [ended("failed", "a/b#3", 30, true, "the review check failed: fatal: path '.gitattributes' does not exist"), ended("failed", "a/b#2", 20), ended("failed", "a/b#1", 10)];
+  expect(stateOf(bad)).toEqual({ state: "degraded", detail: expect.stringContaining(`the last ${OUTAGE_RUNS} review checks failed to run across 3 PRs (since 2026-12-09T04:10:00.000Z); the latest: the review check failed: fatal: path '.gitattributes'`) });
+  expect(stateOf(bad.slice(0, 2)).state).toBe("ok");
+  expect(stateOf([ended("done", "a/b#4", 40), ...bad]).state).toBe("ok");
+  // A review that withheld findings ran (it has a receipt); a PR failing alone is that PR's trouble.
+  expect(stateOf([ended("failed", "a/b#3", 30, false), ended("failed", "a/b#2", 20), ended("failed", "a/b#1", 10)]).state).toBe("ok");
+  expect(stateOf([ended("failed", "a/b#1", 30), ended("failed", "a/b#1", 20), ended("failed", "a/b#1", 10)]).state).toBe("ok");
+  expect(stateOf([ended("failed", "a/b#9", 30, true, "x".repeat(900)), ended("failed", "a/b#2", 20), ended("failed", "a/b#1", 10)])).toMatchObject({ detail: expect.stringMatching(/^.{300}$/) });
+});
+
+test("consecutive failed checks on different PRs raise one degraded signal with the real reason, and the next review that runs clears it", async () => {
+  h = await reviewWorld({ code_review: { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { push_rounds: 1 } } }] } }, FILES);
+  const runs = [await open(h, 1), await open(h, 2)];
+  for (const r of runs) await finishCheck(h, r, { findings: [] }, { verdict: "fail" });
+  expect(await health(h)).toEqual([]);
+  runs.push(await open(h, 3));
+  await finishCheck(h, runs[2]!, { findings: [] }, { verdict: "fail" });
+  const rows = await health(h);
+  expect(rows).toHaveLength(1);
+  expect(String(rows[0]?.detail)).toContain("the last 3 review checks failed to run across 3 PRs");
+  expect(String(rows[0]?.detail)).toContain("the review check failed: no finder finished");
+  // A review that ran clears it.
+  const fine = await open(h, 4);
+  await finishCheck(h, fine, { findings: [] });
+  expect(await health(h)).toEqual([]);
+}, 30_000);

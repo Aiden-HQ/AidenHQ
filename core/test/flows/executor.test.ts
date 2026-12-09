@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,15 +11,6 @@ import type { ReviewHook, ToolResult } from "../../src/writes/index.ts";
 import { fakeMcp, type FakeTool } from "../fakes/mcp-server.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
-
-let h: HostWorld | undefined;
-let vendor: Awaited<ReturnType<typeof fakeMcp>> | undefined;
-afterEach(async () => {
-  await h?.close();
-  await vendor?.close();
-  h = undefined;
-  vendor = undefined;
-}, 30_000);
 
 const SIGNATURE = "Sent by mailer from [AidenHQ](https://aidenhq.ai)";
 const obj = (properties: Record<string, unknown>) => ({ type: "object", properties, required: Object.keys(properties) });
@@ -122,22 +113,53 @@ export default defineModule({
   );
 }
 
-async function setup(o: { review?: ReviewHook; credential?: boolean; sse?: boolean } = {}) {
-  vendor = await fakeMcp({ tools: structuredClone(TOOLS), ...(o.sse ? { sse: true } : {}) });
+// One world and one vendor for the file: each test starts from the vendor's listed tools, the connected sign-in and the
+// default reviewer (escalate), and reads only its own tasks' writes.
+let h: HostWorld;
+let vendor: Awaited<ReturnType<typeof fakeMcp>>;
+let agent: AgentId;
+let grantTo: (connection: string, tools: string[]) => Promise<unknown>;
+let reviewer: ReviewHook | undefined;
+const credentials: Record<string, Record<string, string>> = { "exmail/default": { authorization: "Bearer vendor-token" } };
+const cleanVendor = () => structuredClone(TOOLS);
+beforeAll(async () => {
+  vendor = await fakeMcp({ tools: cleanVendor(), sse: true });
   const root = mkdtempSync(join(tmpdir(), "ahq-exec-"));
   vendorModule(root, vendor.url);
   receiptModule(root);
-  const credentials: Record<string, Record<string, string>> = o.credential === false ? {} : { "exmail/default": { authorization: "Bearer vendor-token" } };
-  h = await hostWorld({ dirs: { official: root }, net: netPolicy({ allow: [`127.0.0.1:${vendor.port}`], allowHttp: true }), credentials, ...(o.review ? { review: o.review } : {}) });
-  const w = h;
-  await w.q("update core.connections set status = 'connected' where workspace_id = $1 and name in ('exmail', 'exnotes')", [w.ws]);
-  await w.host.refresh();
-  const agent = await w.agent("mailer");
-  const grant = (connection: string, tools: string[]) =>
-    w.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) select $1, $2, $3, unnest($4::text[]) on conflict do nothing", [w.ws, agent, connection, tools]);
-  await grant("exmail", ["search", "send_message", "comment", "telegram_forward", "delete_message", "purge_owner", "purge_none"]);
-  await grant("exnotes", ["search"]);
-  return { w, v: vendor, agent, grant };
+  h = await hostWorld({
+    dirs: { official: root },
+    net: netPolicy({ allow: [`127.0.0.1:${vendor.port}`], allowHttp: true }),
+    credentials,
+    review: async (r) => (reviewer ? reviewer(r) : { decision: "escalate", reason: "no reviewer is wired in this build" }),
+  });
+  await h.q("update core.connections set status = 'connected' where workspace_id = $1 and name in ('exmail', 'exnotes')", [h.ws]);
+  await h.host.refresh();
+  agent = await h.agent("mailer");
+  grantTo = (connection, tools) =>
+    h.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) select $1, $2, $3, unnest($4::text[]) on conflict do nothing", [h.ws, agent, connection, tools]);
+  await grantTo("exmail", ["search", "send_message", "comment", "telegram_forward", "delete_message", "purge_owner", "purge_none"]);
+  await grantTo("exnotes", ["search"]);
+}, 60_000);
+afterAll(async () => {
+  await h?.close();
+  await vendor?.close();
+}, 30_000);
+afterEach(async () => {
+  reviewer = undefined;
+  credentials["exmail/default"] = { authorization: "Bearer vendor-token" };
+  vendor.calls.length = 0;
+  vendor.state.answer = () => ({ result: vendor.text("ok") });
+  vendor.state.tools = cleanVendor();
+  await h.q("update core.connections set status = 'connected' where workspace_id = $1 and name in ('exmail', 'exnotes')", [h.ws]);
+  await h.q("update core.tools set signs = null where workspace_id = $1 and connection = 'exmail' and tool = 'delete_message'", [h.ws]);
+  await h.host.refresh();
+});
+
+async function setup(o: { review?: ReviewHook; credential?: boolean } = {}) {
+  reviewer = o.review;
+  if (o.credential === false) delete credentials["exmail/default"];
+  return { w: h, v: vendor, agent, grant: grantTo };
 }
 
 // One task whose attempt makes one tool call; resolves with its result.
@@ -151,7 +173,7 @@ const writesOf = (w: HostWorld, task: TaskId) => w.q("select * from core.writes 
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 
 test("signed send reaches the vendor exactly once", async () => {
-  const { w, v, agent } = await setup({ sse: true });
+  const { w, v, agent } = await setup();
   const { result, task } = await call(w, agent, { connection: "exmail", tool: "send_message", args: { chat: "c1", message: "hello" } });
   expect(result).toMatchObject({ kind: "ok" });
   expect(v.calls).toEqual([{ name: "send_message", arguments: { chat: "c1", message: `hello\n\n${SIGNATURE}` }, session: expect.any(String), authorization: "Bearer vendor-token" }]);

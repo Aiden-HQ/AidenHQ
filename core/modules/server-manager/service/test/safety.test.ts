@@ -313,10 +313,24 @@ test("a reboot whose command connection drops is still proven by the boot ID, ne
       return { code: 0, stdout: "", stderr: "" };
     },
   } as unknown as Parameters<typeof rebootAndProve>[0];
-  const r = await rebootAndProve(c, { before: "boot-1", window: { start: "00:00", end: "00:00" }, timeZone: "UTC" });
+  const r = await rebootAndProve(c, { before: "boot-1", window: { start: "00:00", end: "00:00" }, timeZone: "UTC", clock: fakeClock() });
   assert.equal(r.ok, true);
   assert.equal(r.ok ? r.boot_id_after : "", "boot-2");
+
+  // A host that answers again with the same boot ID never went down: the poll runs out its 900 s on the clock and the reboot is not proven.
+  const clock = fakeClock();
+  const up = {
+    async exec() { return { code: 0, stdout: "boot-1\n", stderr: "" }; },
+    async probe() { return { code: 0, stdout: "", stderr: "" }; },
+  } as unknown as Parameters<typeof rebootAndProve>[0]; // as: a stand-in connection that answers only what the proof reads
+  const stuck = await rebootAndProve(up, { before: "boot-1", window: { start: "00:00", end: "00:00" }, timeZone: "UTC", clock });
+  assert.equal(stuck.ok, false);
+  assert.match(stuck.ok ? "" : stuck.reason, /boot ID did not change within 900 s/);
+  assert.ok(clock.now() >= TIMEOUTS.reboot, "the bound is the clock's, not a wall wait");
 });
+
+/** A clock whose sleep advances it: the poll's 5 s waits cost nothing. */
+const fakeClock = () => { let t = 0; return { now: () => t, sleep: async (ms: number) => { t += ms; } }; };
 
 // 10. The window is rechecked at the moment of the reboot.
 test("the quiet window is read on the owner's wall clock, and a window that wraps midnight is a real window", () => {

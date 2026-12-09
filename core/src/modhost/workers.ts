@@ -1,4 +1,4 @@
-import { CallId, CORE_OPS, encode, ERR, HostCall, lineReader, MAX_LINE, opParts, parseJson, Response, toolsOf, WorkerRequest, type Bound } from "@aidenhq/core-sdk";
+import { CallId, CORE_OPS, NATIVE_APPS_PAGE, encode, ERR, HostCall, lineReader, MAX_LINE, opParts, parseJson, Response, toolsOf, WorkerRequest, type Bound } from "@aidenhq/core-sdk";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, rmSync } from "node:fs";
 import { createServer, type Server, type Socket } from "node:net";
@@ -326,11 +326,25 @@ export function startWorkers(d: WorkersDeps): Workers {
   const READY_OP = "hook:ready";
   const ready = async (w: Worker, m?: LoadedModule): Promise<string | undefined> => {
     const limit = Math.max(10_000, 5 * d.livenessMs);
-    const timer = new Promise<{ late: true }>((r) => setTimeout(() => r({ late: true }), limit));
-    const asked = m ? request(w, "invoke", { call: CallId.parse(randomUUID()), deadline: Date.now() + limit, module: m.name, op: READY_OP, input: null }) : request(w, "ping");
-    const res = await Promise.race([asked, timer]);
-    if ("late" in res) return `its worker did not answer within ${limit / 1000} s`;
-    return "error" in res && res.error.code !== ERR.none ? res.error.message : undefined;
+    const ask = async (op: string, input: unknown = null) => {
+      const timer = new Promise<{ late: true }>((r) => setTimeout(() => r({ late: true }), limit));
+      return Promise.race([request(w, "invoke", { call: CallId.parse(randomUUID()), deadline: Date.now() + limit, module: m!.name, op, input }), timer]);
+    };
+    const first = m ? await ask(READY_OP) : await Promise.race([request(w, "ping"), new Promise<{ late: true }>((r) => setTimeout(() => r({ late: true }), limit))]);
+    if ("late" in first) return `its worker did not answer within ${limit / 1000} s`;
+    if ("error" in first && first.error.code !== ERR.none) return first.error.message;
+    // Every page the manifest declares is served by the module's `page` op, asked as the frame asks it: a page that is missing,
+    // throws or answers another view is a board frame that 502s.
+    for (const [id, page] of Object.entries(m?.manifest.pages ?? {})) {
+      if (id === NATIVE_APPS_PAGE && m?.name === "apps-platform") continue;
+      const res = await ask(`page:${id}`, {});
+      if ("late" in res) return `its worker did not answer within ${limit / 1000} s`;
+      if ("error" in res) return res.error.code === ERR.none ? `the manifest declares the page ${id}, but the module serves no page:${id}` : `page:${id} failed: ${res.error.message}`;
+      const view = page.view ?? `ui://${m?.name}/page`;
+      const contents = typeof res.result === "object" && res.result !== null && "contents" in res.result && Array.isArray(res.result.contents) ? res.result.contents : [];
+      if (!contents.some((c: unknown) => typeof c === "object" && c !== null && "uri" in c && c.uri === view)) return `page:${id} does not serve its view ${view}`;
+    }
+    return undefined;
   };
 
   const withCode = [...d.registry.modules.values()].filter((m) => m.bundle);

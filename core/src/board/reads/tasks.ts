@@ -5,7 +5,7 @@ import type { Tx } from "../../store/index.ts";
 import { Bucket, type Assignee, type Board, type Card, type IssueView, type Label, type Lane, type SpendNow, type WorkCard } from "../contract.ts";
 import { decisionRows } from "./decisions.ts";
 import { validZone } from "../../settings/index.ts";
-import { dayIn, identifier, iso, isoOrNull, Num, revsOf, revsSql, workdaysBetween } from "./common.ts";
+import { dayIn, identifier, iso, isoOrNull, Num, revsOf, revsSql, waitingSql, workdaysBetween } from "./common.ts";
 
 type TaskFacts = { status: "open" | "waiting_owner" | "done" | "cancelled"; needsOwner: boolean };
 
@@ -178,6 +178,7 @@ export async function boardRead(tx: Tx, i: BoardIn): Promise<Board> {
             (select t.id from core.tasks t where t.workspace_id = s.workspace_id and t.schedule_id = s.id limit 1) as task,
             (select to_jsonb(x) from (select a.id as run, a.state, a.why from core.attempts a join core.tasks t on t.workspace_id = a.workspace_id and t.id = a.task_id
                where a.workspace_id = s.workspace_id and t.schedule_id = s.id and a.state <> 'running' and a.state <> 'superseded' order by a.started_at desc limit 1) x) as last,
+            ${waitingSql("s")} as waiting,
             ${revsSql("s.workspace_id", "'schedule:' || s.id", SCHEDULE_FIELDS)} as revs
      from core.schedules s join core.agents g on g.workspace_id = s.workspace_id and g.id = s.agent_id
      where s.workspace_id = $1 and s.cron is not null order by s.next_at`,
@@ -195,8 +196,8 @@ export async function boardRead(tx: Tx, i: BoardIn): Promise<Board> {
     work: work.map((r) => workCard(r, c)),
     done: done.map((r) => cardOf(r, c)),
     schedules: sched.rows.map((r) => {
-      const s = z.object({ id: z.string(), title: z.string().nullable(), cron: z.string(), tz: z.string(), next_at: z.date(), last_slot: z.date().nullable(), paused: z.boolean(), key: z.string(), name: z.string(), task: z.string().nullable(), last: z.object({ run: z.string(), state: z.string(), why: z.string().nullable() }).nullable(), revs: ScheduleRevs }).parse(r);
-      return { id: s.id, agent: { key: s.key, name: s.name }, title: s.title ?? "", cron: s.cron, tz: s.tz, nextRunAt: s.paused ? null : iso(s.next_at), lastRunAt: isoOrNull(s.last_slot), last: s.last ? { run: s.last.run, state: s.last.state, why: s.last.why ? { text: s.last.why, untrusted: true } : null } : null, paused: s.paused, task: s.task, revs: s.revs };
+      const s = z.object({ id: z.string(), title: z.string().nullable(), cron: z.string(), tz: z.string(), next_at: z.date(), last_slot: z.date().nullable(), paused: z.boolean(), key: z.string(), name: z.string(), task: z.string().nullable(), last: z.object({ run: z.string(), state: z.string(), why: z.string().nullable() }).nullable(), waiting: z.array(z.string()), revs: ScheduleRevs }).parse(r);
+      return { id: s.id, agent: { key: s.key, name: s.name }, title: s.title ?? "", cron: s.cron, tz: s.tz, nextRunAt: s.paused ? null : iso(s.next_at), lastRunAt: isoOrNull(s.last_slot), last: s.last ? { run: s.last.run, state: s.last.state, why: s.last.why ? { text: s.last.why, untrusted: true } : null } : null, paused: s.paused, waiting: s.paused ? [] : s.waiting, task: s.task, revs: s.revs };
     }),
     assignees,
     labels,
