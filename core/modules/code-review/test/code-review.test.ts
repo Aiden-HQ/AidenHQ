@@ -405,7 +405,7 @@ test("a post outcome replay carries a failed run's whole-cause comment", async (
   const run = (await deliver(h, event("pull_request.opened", A)))[0]!.markers[0]!.replace("review:", "");
   await finishCheck(h, run, { findings: [] });
   // Another mandatory reviewer failed at the head: the post outcome's status recompute is the first to claim its cause.
-  await rows(h, `insert into ${T}.runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status, why) values ('cr-other', '${REPO}', 7, '${A}', 'open', 'auto', 'claude-code', 'other/model', 'low', true, 'failed', 'no finder finished')`);
+  await rows(h, `insert into ${T}.runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status, why) values ('cr-other', '${REPO}', 7, '${A}', 'open', 'auto', 'codex', '~deepseek/deepseek-flash-latest', 'medium', true, 'failed', 'no finder finished')`);
   const outcome = (position: string) => op(h!, "subscriber:code-review.on_post_outcome", { events: [{ position, kind: "call.outcome", body: { ref: run, connection: "github", tool: "github_pr_review", outcome: "refused", why: "403" } }] }) as Promise<{ tool?: string; args?: { body: string } }[]>;
   const first = await outcome("out:cause");
   expect(first.filter((e) => e.tool === "github_issue_comment")).toHaveLength(1);
@@ -419,7 +419,7 @@ test("a check.finished replay keeps a failed run's cause ahead of a settled revi
   h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
   const run = (await deliver(h, event("pull_request.opened", A)))[0]!.markers[0]!.replace("review:", "");
   const check = String((await rows(h, `select check_id from ${T}.runs where id = '${run}'`))[0]!.check_id);
-  await rows(h, `insert into ${T}.runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status, why) values ('cr-other', '${REPO}', 7, '${A}', 'open', 'auto', 'claude-code', 'other/model', 'low', true, 'failed', 'no finder finished')`);
+  await rows(h, `insert into ${T}.runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status, why) values ('cr-other', '${REPO}', 7, '${A}', 'open', 'auto', 'codex', '~deepseek/deepseek-flash-latest', 'medium', true, 'failed', 'no finder finished')`);
   const first = (await finishCheck(h, run, { findings: [] }, { position: "check:ord" })) as { tool?: string }[];
   const causeAt = first.findIndex((e) => e.tool === "github_issue_comment");
   const postAt = first.findIndex((e) => e.tool === "github_pr_review");
