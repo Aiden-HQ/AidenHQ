@@ -122,7 +122,7 @@ const scopeOf = (kind: string) => (isActivity(kind) ? `activity:${kind}` : kind)
 const call = async (ctx: HostApi, tool: string, args: Record<string, unknown>) => toolJson(tool, await readTool(ctx, CONNECTION, tool, args));
 // Where a walk is: the time it reads from, the id it is past inside one time (a bulk edit), the page size, and for an id walk the
 // total its first query counted, how many ids it has read and how many times it started over.
-const Packed = z.object({ s: z.number(), a: z.string().optional(), n: z.number().optional(), t: z.number().optional(), d: z.number().optional(), c: z.number().optional(), k: z.number().optional(), f: z.number().optional(), r: z.number().optional(), b: z.array(z.string()).optional(), l: z.number().optional() });
+const Packed = z.object({ s: z.number(), a: z.string().optional(), n: z.number().optional(), t: z.number().optional(), d: z.number().optional(), c: z.number().optional(), k: z.number().optional(), f: z.number().optional(), r: z.number().optional(), b: z.array(z.string()).optional(), l: z.number().optional(), p: z.number().optional(), m: z.boolean().optional() });
 type Pack = z.infer<typeof Packed>;
 const pack = (p: Pack) => JSON.stringify(p);
 const MIN_LIMIT = 10;
@@ -139,18 +139,22 @@ export function hubspot(o: { now?: () => Date } = {}): SourceImpl {
     if (!def) throw new Error(`no object type ${kind}`);
     const at = "page" in from && from.page !== undefined ? Packed.parse(JSON.parse(from.page)) : undefined;
     const since = at?.s ?? ("since" in from ? Date.parse(from.since) : now().getTime());
+    // The first page's poll time anchors a live walk: a resumed walk that finishes after an outage must not move the
+    // high-water mark past the overlap that still covers the outage.
+    const pollAt = at?.p ?? now().getTime();
     const limit = at?.n ?? SEARCH_LIMIT;
     // Ids at `since` already counted by the previous time page: only the overlap at a page boundary can repeat.
     const counted = new Set(at?.b ?? []);
     const here: Pack = {
-      s: since, ...(at?.a === undefined ? {} : { a: at.a }), ...(at?.n === undefined ? {} : { n: at.n }), ...(at?.t === undefined ? {} : { t: at.t }),
+      s: since, p: pollAt, ...(at?.a === undefined ? {} : { a: at.a }), ...(at?.n === undefined ? {} : { n: at.n }), ...(at?.t === undefined ? {} : { t: at.t }),
       ...(at?.c === undefined ? {} : { c: at.c }), ...(at?.k === undefined ? {} : { k: at.k }), ...(at?.d === undefined ? {} : { d: at.d }),
       ...(at?.f === undefined ? {} : { f: at.f }), ...(at?.r === undefined ? {} : { r: at.r }), ...(at?.b === undefined ? {} : { b: at.b }),
-      ...(at?.l === undefined ? {} : { l: at.l }),
+      ...(at?.l === undefined ? {} : { l: at.l }), ...(at?.m === true ? { m: true } : {}),
     };
     const high = new Date("since" in from ? Date.parse(from.since) + (mode === "live" ? OVERLAP_MS : 0) : now().getTime()).toISOString();
     const move = (items: Item[], p: Pack, measured?: Page["measured"]): Page => ({ items, done: false, next: { kind: "time", high, page: pack(p) }, ...(measured === undefined ? {} : { measured }) });
-    const args = { ...(at?.a === undefined ? searchArgs(def, since) : tieArgs(def, since, at.a)), limit };
+    const until = "until" in from ? Date.parse(from.until) : undefined;
+    const args = { ...(at?.a === undefined ? searchArgs(def, since, until) : tieArgs(def, since, at.a)), limit };
     let search: Search;
     try {
       search = parseSearch(await call(ctx, "search_crm_objects", args));
@@ -158,14 +162,12 @@ export function hubspot(o: { now?: () => Date } = {}): SourceImpl {
       if (!(err instanceof Error && /oversized/i.test(err.message)) || limit <= MIN_LIMIT) throw err;
       return move([], { ...here, n: Math.max(MIN_LIMIT, Math.floor(limit / 2)) });
     }
-    const until = "until" in from ? Date.parse(from.until) : undefined;
     const table = isActivity(kind) ? "activity" : kind === "contacts" ? "contact" : kind === "companies" ? "company" : "deal";
     const items: Item[] = [];
     const atSince: string[] = [];
     const times: (number | undefined)[] = [];
     let added = 0;
     let last = since;
-    let past = false;
     for (const r of search.records) {
       const row = isActivity(kind) ? activityRow(kind, r) : kind === "contacts" ? contactRow(r) : kind === "companies" ? companyRow(r) : dealRow(r);
       const when = typeof row.source_updated_at === "string" ? Date.parse(row.source_updated_at) : undefined;
@@ -176,27 +178,28 @@ export function hubspot(o: { now?: () => Date } = {}): SourceImpl {
           if (!counted.has(r.id)) added++;
         } else added++;
       }
-      // A history walk stops where the live feed starts.
-      if (until !== undefined && when !== undefined && when >= until) {
-        past = true;
-        continue;
-      }
       items.push({ at: when === undefined ? stamp() : new Date(when).toISOString(), table, row });
       if (when !== undefined && when > last) last = when;
     }
-    const carry = at?.n === undefined ? {} : { n: at.n };
+    const carry = { p: pollAt, ...(at?.n === undefined ? {} : { n: at.n }), ...(at?.m === true ? { m: true } : {}) };
     const fetched = at?.a !== undefined ? (at?.f ?? 0) + search.records.length : (at?.f ?? 0) + added;
     const lastSeen = Math.max(at?.l ?? since, last);
-    // Keep the first page's `total`: later time-based pages count only what remains, so it stays comparable with `fetched` for the shortfall check.
+    // Keep the first page's `total`: later time-based pages count only what remains.
     const seenTotal = at?.d ?? (search.total === null ? undefined : search.total);
     const carryTotal = seenTotal === undefined ? {} : { d: seenTotal };
-    const measured = { ...(seenTotal === undefined ? {} : { total: seenTotal }), fetched };
-    // A finished live pass read the tail, so it advances to the poll time; the overlap still catches edits landing meanwhile.
+    // A time continuation can serve a record again after an edit moved it ahead, so `fetched` is only a distinct count
+    // while the walk stays on its first page; omit it otherwise so the fleet's shortfall comparison cannot be masked.
+    const measured = { ...(seenTotal === undefined ? {} : { total: seenTotal }), ...(at?.m === true ? {} : { fetched }) };
+    // A live pass advances to the poll time its walk started at; the overlap still catches edits landing meanwhile.
     const finish = (read: Item[]): Page => ({
       items: read, done: true, measured,
-      ...(mode === "live" ? { next: { kind: "time" as const, high: new Date(Math.max(now().getTime(), lastSeen)).toISOString() } } : {}),
+      ...(mode === "live" ? { next: { kind: "time" as const, high: new Date(Math.max(pollAt, lastSeen)).toISOString() } } : {}),
     });
-    if (past) return finish(items);
+    // A short first page with no continuation that reports more matches than it served is an unresolved shortfall:
+    // hold the walk (no page, so the next pass re-reads the same range) instead of recording it finished.
+    if (at === undefined && !search.continued && search.returned < limit && search.total !== null && search.returned < search.total) {
+      return { items, done: false, next: { kind: "time", high }, measured, yieldMs: EVERY_MS };
+    }
     const lastId = search.records.at(-1)?.id;
     if (at?.a !== undefined) {
       // By id: a continuation or a full page goes on from its last id; only a short page without either ended this time.
@@ -218,7 +221,7 @@ export function hubspot(o: { now?: () => Date } = {}): SourceImpl {
       if (lastSeen > since) {
         // The next page re-reads the records at this boundary time; carry their ids so they are not counted twice.
         const boundary = search.records.filter((_, i) => times[i] === lastSeen).map((r) => r.id);
-        return move(items, { s: lastSeen, ...carry, ...carryTotal, f: fetched, b: boundary, l: lastSeen }, measured);
+        return move(items, { s: lastSeen, ...carry, ...carryTotal, m: true, f: fetched, b: boundary, l: lastSeen }, measured);
       }
       // A whole page at one time switches to id paging; drop the time-page count for that tie and let the id walk count it exactly.
       const base = fetched - new Set([...counted, ...atSince]).size;

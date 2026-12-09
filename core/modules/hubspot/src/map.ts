@@ -87,9 +87,12 @@ export function parseSearch(o: unknown): Search {
   };
 }
 
-export const searchArgs = (def: ObjectDef, sinceMs: number) => ({
+export const searchArgs = (def: ObjectDef, sinceMs: number, untilMs?: number) => ({
   objectType: def.objectType,
-  filterGroups: [{ filters: [{ propertyName: def.modified, operator: "GTE", value: String(sinceMs) }] }],
+  filterGroups: [{ filters: [
+    { propertyName: def.modified, operator: "GTE", value: String(sinceMs) },
+    ...(untilMs === undefined ? [] : [{ propertyName: def.modified, operator: "LT", value: String(untilMs) }]),
+  ] }],
   sorts: [{ propertyName: def.modified, direction: "ASCENDING" }],
   properties: def.properties,
   limit: SEARCH_LIMIT,

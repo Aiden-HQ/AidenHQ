@@ -38,7 +38,8 @@ test("ties at a page boundary lose nothing", () =>
     expect(ids.length).toBe(450);
     expect(new Set(ids).size).toBe(450);
     const run = (await w.w.q("select fetched from src_meta.ingest_run where source = 'hubspot' and scope = 'acct/contacts' order by finished_at desc limit 1"))[0];
-    expect(Number(run.fetched)).toBe(450);
+    // A multi-page walk may serve an edited record twice, so it reports no fetched count for the shortfall comparison.
+    expect(run.fetched).toBeNull();
   }), 120_000);
 
 test("a short page carrying a continuation is followed to the next page", () =>
@@ -67,9 +68,10 @@ test("a drifting total does not end the pass before its continuation is exhauste
     expect((await w.rows("contact")).length).toBe(450);
     const run = (await w.w.q("select finished, total, fetched, error from src_meta.ingest_run where source = 'hubspot' and scope = 'acct/contacts' order by finished_at desc limit 1"))[0];
     expect(run).toMatchObject({ finished: true, error: null });
-    // The first page's count is the pass's work set; later drift must not change the recorded diagnostic.
+    // The first page's count is the pass's work set; later drift must not change the recorded diagnostic, and a
+    // multi-page walk reports no fetched count (a record edited ahead can be served twice).
     expect(Number(run.total)).toBe(4950);
-    expect(Number(run.fetched)).toBe(450);
+    expect(run.fetched).toBeNull();
   }), 120_000);
 
 test("a completed live pass advances the cursor to the poll time", () =>
@@ -87,7 +89,7 @@ test("a numeric offset without a continuation token does not prolong the walk", 
     await w.settle();
     expect((await w.rows("contact")).length).toBe(2);
     // One live window with no contacts, one history page with both: the answer's `offset` is not a continuation.
-    const reads = w.requests.filter((r) => r.tool === "search_crm_objects" && r.args.objectType === "contacts" && Array.isArray(r.args.filterGroups) && r.args.filterGroups.length === 1);
+    const reads = w.requests.filter((r) => r.tool === "search_crm_objects" && r.args.objectType === "contacts");
     expect(reads.length).toBe(2);
   }), 120_000);
 
@@ -112,11 +114,13 @@ test("a failed continuation holds the cursor at the last page read and resumes t
     expect(resumed.some((r) => JSON.stringify(r.args).includes(`"value":"${held.s}"`))).toBe(true);
     const run = (await w.w.q("select finished, error from src_meta.ingest_run where source = 'hubspot' and scope = 'acct/contacts' order by finished_at desc limit 1"))[0];
     expect(run).toMatchObject({ finished: true, error: null });
-    expect(Number((await w.w.q("select fetched from src_meta.ingest_run where source = 'hubspot' and scope = 'acct/contacts' order by finished_at desc limit 1"))[0].fetched)).toBe(450);
+    const ids = (await w.rows("contact")).map((r) => String(r.contact_id));
+    expect(ids.length).toBe(450);
+    expect(new Set(ids).size).toBe(450);
   }, {
     wrap: (vendor) => (tool, args) => {
       // The live walk's one GTE page and the first history page read, then the continuation after them fails.
-      if (tool === "search_crm_objects" && args.objectType === "contacts" && Array.isArray(args.filterGroups) && args.filterGroups.length === 1) {
+      if (tool === "search_crm_objects" && args.objectType === "contacts" && JSON.stringify(args).includes('"operator":"GTE"')) {
         reads++;
         if (fail && reads === 3) {
           fail = false;
@@ -127,6 +131,64 @@ test("a failed continuation holds the cursor at the last page read and resumes t
     },
   });
 }, 120_000);
+
+test("a record edited across a page is not counted twice", () =>
+  withWorld(contactsOnly, async (w, v) => {
+    v.spread(220);
+    const since = new Date(T0.getTime() - 3 * 60 * MIN).toISOString();
+    const scope = { account: "acct", scope: "contacts" };
+    const first = await w.impl.fetch(scope, { since }, "live", {}, w.ctx);
+    if (!first.next || first.next.kind !== "time" || first.next.page === undefined) throw new Error("expected a continuation page");
+    // Move the first record ahead of the boundary, so the next page serves it again.
+    v.retime(1000, -3 * 60 * MIN + 210_000);
+    const second = await w.impl.fetch(scope, { since, page: first.next.page }, "live", {}, w.ctx);
+    expect(second.done).toBe(true);
+    expect(second.measured?.total).toBe(220);
+    expect(second.measured?.fetched).toBeUndefined();
+  }), 120_000);
+
+test("a resumed live walk keeps its original poll time as the high-water mark", () =>
+  withWorld(contactsOnly, async (w) => {
+    await w.connect();
+    await w.settle();
+    const live = (await w.w.q("select live from core.source_scopes where scope = 'contacts'"))[0].live;
+    const polled = Date.parse(String(live.high));
+    const since = new Date(polled - 2 * 60 * MIN).toISOString();
+    // The walk resumes hours after its first page, as after an outage.
+    w.w.clock.offsetMs += 5 * 60 * MIN;
+    const page = await w.impl.fetch({ account: "acct", scope: "contacts" }, { since, page: JSON.stringify({ s: Date.parse(since), p: polled, l: Date.parse(since) }) }, "live", {}, w.ctx);
+    if (!page.next || page.next.kind !== "time") throw new Error("expected a live cursor");
+    expect(Date.parse(page.next.high)).toBe(polled);
+  }), 120_000);
+
+test("a single history page short of its total stays retryable", () =>
+  withWorld(contactsOnly, async (w, v) => {
+    v.shortfall = true;
+    await w.connect();
+    await w.settle();
+    const held = (await w.w.q("select state, history from core.source_scopes where scope = 'contacts'"))[0];
+    expect(held.state).toBe("history");
+    expect(held.history).not.toBeNull();
+    const run = (await w.w.q("select finished, error from src_meta.ingest_run where source = 'hubspot' and scope = 'acct/contacts' order by finished_at desc limit 1"))[0];
+    expect(run).toMatchObject({ finished: false, error: null });
+    // The index catches up; the next pass re-reads the same page and finishes.
+    v.shortfall = false;
+    await w.advance(15 * MIN + 1_000);
+    expect((await w.rows("contact")).length).toBe(2);
+    const done = (await w.w.q("select finished, error from src_meta.ingest_run where source = 'hubspot' and scope = 'acct/contacts' order by finished_at desc limit 1"))[0];
+    expect(done).toMatchObject({ finished: true, error: null });
+  }), 120_000);
+
+test("history counts only records before the live start", () =>
+  withWorld(contactsOnly, async (w, v) => {
+    v.liveOnly();
+    await w.connect();
+    await w.settle();
+    const run = (await w.w.q("select total, fetched, rows from src_meta.ingest_run where source = 'hubspot' and scope = 'acct/contacts' order by finished_at desc limit 1"))[0];
+    expect(Number(run.total)).toBe(2);
+    expect(Number(run.fetched)).toBe(2);
+    expect(Number(run.rows)).toBe(3);
+  }), 120_000);
 
 test("a short id page carrying a continuation goes on from its last id", () =>
   withWorld(suite, async (w, v) => {

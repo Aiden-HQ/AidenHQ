@@ -45,11 +45,15 @@ export function hubspotVendor() {
             return { results: all.slice(from, from + 1), total: all.length, offset: from + 1 };
           }
           const filters = Filters.parse(args).filterGroups[0]?.filters ?? [];
-          const [t, byId] = filters;
+          const [t, second] = filters;
+          const id = second?.operator === "GT" ? second : undefined;
+          const until = t?.operator === "GTE" && second?.operator === "LT" ? Number(second.value) : undefined;
           const rows = data[type] ?? [];
-          const list = t?.operator === "GTE" ? rows.filter((r) => modOf(type, r) >= Number(t.value)).sort((a, b) => modOf(type, a) - modOf(type, b) || a.id - b.id) : rows.filter((r) => modOf(type, r) === Number(t?.value) && r.id > Number(byId?.value)).sort((a, b) => a.id - b.id);
+          const list = t?.operator === "GTE"
+            ? rows.filter((r) => modOf(type, r) >= Number(t.value) && (until === undefined || modOf(type, r) < until)).sort((a, b) => modOf(type, a) - modOf(type, b) || a.id - b.id)
+            : rows.filter((r) => modOf(type, r) === Number(t?.value) && r.id > Number(id?.value)).sort((a, b) => a.id - b.id);
           const total = list.length;
-          if (t?.operator !== "GTE" && byId?.value === "0") tieRounds++;
+          if (t?.operator !== "GTE" && id?.value === "0") tieRounds++;
           const served = t?.operator !== "GTE" && tieRounds === 1 && this.hideFirstRound > 0 ? list.filter((r) => r.id >= 1000 + this.hideFirstRound) : list;
           const limit = Number(args.limit);
           const cap = t?.operator === "GTE" ? this.pageCap : this.tieCap;
@@ -59,7 +63,7 @@ export function hubspotVendor() {
           const reported = t?.operator === "GTE" && this.drift ? this.drift(page, total) : total;
           return {
             ...withUrl(got, type),
-            total: this.shortfall ? reported + 5 : reported,
+            total: this.shortfall && t?.operator === "GTE" && until !== undefined ? reported + 5 : reported,
             offset: got.length,
             ...(next === undefined ? {} : { paging: { next: { after: String(next) } } }),
           };
@@ -88,6 +92,15 @@ export function hubspotVendor() {
     // `n` contacts spread over distinct modified times, so a time walk has a newer record to advance from.
     spread(n: number) {
       data.contacts = Array.from({ length: n }, (_, k) => contact(1000 + k, -3 * 60 * MIN + k * 1_000));
+    },
+    // Move a record already read into a later page's window, as an edit during a walk does.
+    retime(id: number, modified: number) {
+      const r = data.contacts?.find((c) => c.id === id);
+      if (r) r.properties.lastmodifieddate = iso(modified);
+    },
+    // One contact modified just after the live start, so only the live walk sees it.
+    liveOnly() {
+      data.contacts = [...(data.contacts ?? []), contact(5, 10 * MIN)];
     },
   };
 }
