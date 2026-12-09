@@ -313,10 +313,12 @@ async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: L
       rows += out.rows;
       if (last) break;
     }
-    // A vendor that asks for a pause on a good page paces the whole account, not only this scope.
+    // A vendor that asks for a pause on a good page paces the whole account; a module that only holds its own scope back
+    // (`yieldMs`) leaves the account's other scopes to read.
     if (page.retryAfterMs) await pauseAccount(page.retryAfterMs);
+    const delay = page.retryAfterMs ?? page.yieldMs;
     const measured = page.measured ? { ...(page.measured.total === undefined ? {} : { total: page.measured.total }), ...(page.measured.fetched === undefined ? {} : { fetched: page.measured.fetched }) } : undefined;
-    return { walk, done: page.done, stop: false, rows, ...(page.retryAfterMs === undefined ? {} : { delayMs: page.retryAfterMs }), ...(measured ? { measured } : {}) };
+    return { walk, done: page.done, stop: false, rows, ...(delay === undefined ? {} : { delayMs: delay }), ...(measured ? { measured } : {}) };
   } catch (err) {
     if (isEngineControl(err)) throw err;
     return fail(errText(err).slice(0, 500));

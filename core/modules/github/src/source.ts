@@ -93,9 +93,10 @@ export function githubSource(deps: Deps, tuning: Tuning = {}) {
         // `unread`: it says nothing of GitHub, so a scope waiting on an authorization keeps waiting.
         if (err instanceof Yield && "since" in from) {
           const high = mode === "live" ? isoZ(Date.parse(from.since) + OVERLAP_MS) : "until" in from ? sec(from.until) : sec(from.since);
-          return { page: { items: [], next: { kind: "time", high, ...(from.page ? { page: from.page } : {}) }, done: false, retryAfterMs: Math.max(1, err.resetAt - now()), unread: true } };
+          return { page: { items: [], next: { kind: "time", high, ...(from.page ? { page: from.page } : {}) }, done: false, yieldMs: Math.max(1, err.resetAt - now()), unread: true } };
         }
-        if (err instanceof Yield) return { rateLimited: { retryAfterMs: Math.max(1, err.resetAt - now()) } };
+        // A token cursor (the feed, emails): an empty page at the same token.
+        if (err instanceof Yield) return { page: { items: [], next: { kind: "token", token: "token" in from ? from.token : "" }, done: false, yieldMs: Math.max(1, err.resetAt - now()), unread: true } };
         if (err instanceof RateLimited) return { rateLimited: { ...(err.retryAfterMs === undefined ? {} : { retryAfterMs: err.retryAfterMs }), why: err.message.slice(0, 500) } };
         if (err instanceof CursorRejected) return { cursorInvalid: true };
         // Authorization only (the owner must reconnect, authorize SSO or grant the app): the kernel backs the scope off instead

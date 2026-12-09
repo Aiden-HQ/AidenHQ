@@ -61,11 +61,11 @@ test("a rate limit mid-pass keeps the people already found and resumes after the
   expect(r.page.retryAfterMs).toBe(45_000);
   // Not done: the walk resumes after the wait rather than waiting for the next cadence.
   expect(r.page.done).toBe(false);
-  // Limited before anyone was finished: nothing to keep, so it is the ordinary rate-limited pass.
+  // GitHub's answer named the search budget as used up, so the next pass is not sent: it waits the reset at the same place.
   const none = await source.fetch("emails:acme", cursor("after:1"), "live", {});
-  expect(none).toMatchObject({ rateLimited: { retryAfterMs: 45_000 } });
-  // The refusal says who spent the window's requests (this scope's own, here), so status names the spender.
-  expect(JSON.stringify(none)).toContain("emails:acme");
+  if (!("page" in none)) throw new Error(JSON.stringify(none));
+  expect(none.page).toMatchObject({ items: [], next: { kind: "token", ...cursor("after:1") }, done: false, yieldMs: 45_000 });
+  expect(none.page.retryAfterMs).toBeUndefined();
 });
 
 test("a round looks up only the people it has not looked up lately, so a person without an address is not searched every week", async () => {
@@ -111,6 +111,7 @@ test("a background walk stops at the budget's floor and waits for the reset, lea
   expect(r.page.items).toHaveLength(1);
   expect(r.page.next).toEqual({ kind: "token", ...cursor("after:1") });
   expect(r.page.done).toBe(false);
-  expect(r.page.retryAfterMs).toBe(1_800_000);
+  expect(r.page.yieldMs).toBe(1_800_000);
+  expect(r.page.retryAfterMs).toBeUndefined();
   expect(gh.log).toEqual(["GET /users/ada"]);
 });

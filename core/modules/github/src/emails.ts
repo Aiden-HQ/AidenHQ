@@ -49,7 +49,7 @@ export async function emailsFetch(org: string, r: Read, people: NoEmail, deadlin
         done = user_id;
         continue;
       }
-      const wait = r.gh.pause();
+      const wait = r.gh.pause() ?? r.gh.held(`/users/${handle}`);
       if (wait !== undefined) {
         held = wait;
         break;
@@ -57,21 +57,27 @@ export async function emailsFetch(org: string, r: Read, people: NoEmail, deadlin
       const u = await r.gh.read(`/users/${encodeURIComponent(handle)}`);
       if (u.status >= 500) throw new Error(`GitHub GET /users/${handle}: ${u.status}`);
       if (skipped(u.status) || String(dig(u.body, "id")) !== user_id) {
-        // Not shown, or the login now belongs to someone else.
-        looked[user_id] = at;
+        // Not shown, or the login now belongs to someone else: asked again next round.
         done = user_id;
         continue;
       }
       let email = realEmail(dig(u.body, "email"));
+      let answered = true;
       if (!email) {
+        const found = r.gh.held("/search/commits");
+        if (found !== undefined) {
+          held = found;
+          break;
+        }
         const s = await r.gh.read(`/search/commits?q=${encodeURIComponent(`${COMMIT_TEXT} author:${handle} user:${org}`)}&sort=author-date&order=desc&per_page=10`);
         if (s.status >= 500) throw new Error(`GitHub commit search for ${handle}: ${s.status}`);
         // GitHub drops an author: it can't resolve and lists everyone's commits, so only this person's own count.
+        answered = !skipped(s.status);
         for (const c of skipped(s.status) ? [] : list(dig(s.body, "items")))
           if (str(dig(c, "author", "login")).toLowerCase() === handle.toLowerCase() && (email = realEmail(dig(c, "commit", "author", "email")))) break;
       }
       if (email) items.push({ at, table: "users", row: { user_id, email } });
-      else looked[user_id] = at;
+      else if (answered) looked[user_id] = at;
       done = user_id;
     }
   } catch (err) {
@@ -81,11 +87,10 @@ export async function emailsFetch(org: string, r: Read, people: NoEmail, deadlin
     limited = err;
   }
   // A round that ran out of time or filled a batch resumes at its place; only an exhausted list ends it.
-  const paused = limited ?? (held === undefined ? undefined : new RateLimited(held, "GitHub's budget is at the floor background reads keep"));
-  const token = paused || Date.now() >= deadline || rows.length === EMAILS_BATCH ? `after:${done}` : `done:${at}`;
+  const token = limited || held !== undefined || Date.now() >= deadline || rows.length === EMAILS_BATCH ? `after:${done}` : `done:${at}`;
   // A limited pass is not done: the runner sleeps the wait and walks on from the saved place, instead of treating the round as
   // finished and starting the next pass at the normal cadence.
-  return { page: { items, next: { kind: "token", token }, done: !paused, ...(paused ? { retryAfterMs: paused.retryAfterMs ?? LIMITED_WAIT_MS } : {}), state: { set: { looked } } } };
+  return { page: { items, next: { kind: "token", token }, done: !limited && held === undefined, ...(limited ? { retryAfterMs: limited.retryAfterMs ?? LIMITED_WAIT_MS } : held === undefined ? {} : { yieldMs: held }), state: { set: { looked } } } };
 }
 
 // The module state's record of who was looked up and when, without what has aged out.
