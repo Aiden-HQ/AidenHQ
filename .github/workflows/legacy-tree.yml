@@ -38,14 +38,24 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           PR: ${{ github.event.pull_request.number }}
           REPO: ${{ github.repository }}
-          CHANGED: ${{ github.event.pull_request.changed_files }}
+          HEAD_LABEL: ${{ github.event.pull_request.head.label }}
+          SHA: ${{ github.event.pull_request.head.sha }}
         run: |
-          LABELS=$(gh api "repos/$REPO/pulls/$PR" --jq '[.labels[].name]')
-          export LABELS
-          # A rename counts both paths. The files endpoint lists at most 3,000 files: a longer PR fails rather than pass on a part.
-          FILES=$(gh api "repos/$REPO/pulls/$PR/files" --paginate | jq -s '.')
-          [ "$(jq 'flatten | length' <<<"$FILES")" -eq "$CHANGED" ] || { echo "::error::the PR's file list is incomplete ($CHANGED changed files)"; exit 1; }
-          jq 'flatten | [.[] | .filename, (.previous_filename // empty)]' <<<"$FILES" | node .github/ci/legacy-tree.ts
+          # A commit status is keyed by sha and context, not by PR: PRs from one branch to several bases share it. The status
+          # therefore carries the verdict of every open PR on this sha (red if any is red), and every fact (labels, file count,
+          # head) is read in one fetch per PR, so a rerun of an older event judges the PR as it is now.
+          NUMBERS=$(gh api "repos/$REPO/pulls?state=open&head=$HEAD_LABEL" --paginate --jq ".[] | select(.head.sha == \"$SHA\") | .number")
+          echo "$NUMBERS" | grep -qx "$PR" || { echo "::notice::PR $PR no longer has head $SHA; nothing to post"; echo superseded >>"$GITHUB_OUTPUT"; exit 0; }
+          for N in $NUMBERS; do
+            PULL=$(gh api "repos/$REPO/pulls/$N")
+            LABELS=$(jq -c '[.labels[].name]' <<<"$PULL")
+            export LABELS
+            CHANGED=$(jq .changed_files <<<"$PULL")
+            # A rename counts both paths. The files endpoint lists at most 3,000 files: a longer PR fails rather than pass on a part.
+            FILES=$(gh api "repos/$REPO/pulls/$N/files" --paginate | jq -s '.')
+            [ "$(jq 'flatten | length' <<<"$FILES")" -eq "$CHANGED" ] || { echo "::error::PR $N's file list is incomplete ($CHANGED changed files)"; exit 1; }
+            jq 'flatten | [.[] | .filename, (.previous_filename // empty)]' <<<"$FILES" | node .github/ci/legacy-tree.ts
+          done
       - if: always()
         shell: bash
         env:
@@ -53,8 +63,10 @@ jobs:
           REPO: ${{ github.repository }}
           SHA: ${{ github.event.pull_request.head.sha }}
           OUTCOME: ${{ steps.verdict.outcome }}
+          SUPERSEDED: ${{ steps.verdict.outputs.superseded }}
           RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
+          [ -z "$SUPERSEDED" ] || exit 0 # the PR's head moved on: its newer run posts the status
           if [ "$OUTCOME" = success ]; then STATE=success; DESC="No legacy tree edits, or the legacy label is set"; else STATE=failure; DESC="Edits the retired legacy tree without the legacy label (see the run)"; fi
           gh api "repos/$REPO/statuses/$SHA" -f state="$STATE" -f context=legacy-tree -f description="$DESC" -f target_url="$RUN_URL"
           [ "$STATE" = success ] # the run mirrors the status
