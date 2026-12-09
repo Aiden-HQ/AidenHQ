@@ -50,18 +50,19 @@ const newest = (runs: Run[]) => {
 export function waitsOn(cfg: TierCfg, rounds: number, runs: Run[], head: string): { runs: Run[]; missing: Combo[] } {
   const opening = cfg.on_open.filter((c) => c.mandatory);
   const standing = openOnlyPr(cfg, rounds);
-  // A failed run of a combo the tier no longer names (a model the settings or a release replaced) is no reviewer to wait on
-  // once a run the tier names has tried the same moment at this head: until then it keeps the head waiting, so the tick
-  // queues the replacement instead of letting a spent push round stand on an unreviewed head.
+  // The newest attempt of each combo first, so dropping a retired one cannot resurrect an older attempt of it.
+  // A failed or refused run of a combo the tier no longer names (a model the settings or a release replaced) is no
+  // reviewer to wait on once every mandatory reviewer of that moment has tried this head, or the tier names none any
+  // more: until then it keeps the head waiting, so the tick queues the replacement instead of letting a spent push round
+  // stand on an unreviewed head. Another reviewer already there is no replacement for the one that retired.
   const named = (r: Run) => [...cfg.on_open, ...cfg.on_push].some((c) => sameCombo(r, c));
-  // It is history once every mandatory reviewer of that moment has tried this head, or the tier names none any more:
-  // another reviewer already there is no replacement for the one that retired.
+  const settled = (r: Run) => r.status === "failed" || (r.status === "done" && r.posted === "refused");
   const wanted = (moment: Run["moment"]) => (moment === "open" ? cfg.on_open : cfg.on_push).filter((c) => c.mandatory);
   const replaced = (r: Run) => {
     const combos = wanted(r.moment);
     return !combos.length || combos.every((c) => runs.some((x) => x.head === head && x.moment === r.moment && sameCombo(x, c)));
   };
-  const atHead = newest(runs.filter((r) => r.head === head && (r.status !== "failed" || named(r) || !replaced(r))));
+  const atHead = newest(runs.filter((r) => r.head === head)).filter((r) => !settled(r) || named(r) || !replaced(r));
   // An opening review whose post GitHub refused at an earlier head was never seen: it is missing, and is queued again at this head.
   const open = opening.map((c) => {
     const r = newest(runs.filter((x) => x.moment === "open" && sameCombo(x, c)))[0];

@@ -130,4 +130,10 @@ test("a retired model's failed push review keeps the head waiting until a run th
   const two = { name: "standard" as const, cfg: { ...spent.cfg, on_push: [...spent.cfg.on_push, { ...spent.cfg.on_push[0]!, effort: "high" }] } };
   expect(codes(facts({ tier: two, head: B, seen: B, rounds: 1, runs: [opener, retired, one] }))).toEqual(["failed"]);
   expect(codes(facts({ tier: two, head: B, seen: B, rounds: 1, runs: [opener, retired, one, { ...one, effort: "high", created: 4 }] }))).toEqual([]);
+  // A retired combo's newer failed retry never resurrects its older refused attempt once the replacement has run.
+  const refused = run({ head: B, moment: "push", engine: "codex-native", model: "openai/gpt-6.2-sol", effort: "low", status: "done", posted: "refused", why: "moved", created: 1 });
+  const retried = run({ head: B, moment: "push", engine: "codex-native", model: "openai/gpt-6.2-sol", effort: "low", status: "failed", posted: null, why: "no finder finished", created: 2 });
+  const terra = run({ head: B, moment: "push", engine: "codex-native", model: "~openai/gpt-terra-latest", effort: "low" });
+  expect(codes(facts({ tier: spent, head: B, seen: B, rounds: 1, runs: [opener, refused, retried, terra] }))).toEqual([]);
+  expect(codes(facts({ tier: spent, head: B, seen: B, rounds: 1, runs: [opener, refused, terra] }))).toEqual([]);
 });
