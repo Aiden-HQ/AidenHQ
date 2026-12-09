@@ -1,7 +1,7 @@
 import { z, type HostApi, isMap } from "@aidenhq/core-sdk";
 import { auditStep, type App, type Call, type Step } from "./auditor.ts";
-import { record } from "./record.ts";
-import { parseResult } from "./result.ts";
+import { recordRound } from "./rounds.ts";
+import { seedState } from "./seed.ts";
 
 const SEVERITIES: readonly string[] = ["critical", "high", "medium", "low"];
 const VERDICTS: readonly string[] = ["confirmed", "not-affected"];
@@ -18,19 +18,30 @@ function need(o: Record<string, unknown>, key: string, max: number): string {
   return v;
 }
 
-/** Records one pass of the scan recipe: settles it, writes it, and announces `security.scan_done` once when it wrote anything. */
-export async function recordScan(input: unknown, ctx: HostApi): Promise<{ written: number; failure: string | null; notes: number }> {
-  const result = parseResult(isMap(input) && "result" in input ? input.result : input);
-  const now = new Date();
-  const r = await ctx.db.tx(({ query }) => record(query, result, now));
-  if (r.written > 0) await ctx.events.append({ kind: "security.scan_done", sourceId: `scan:${result.finishedAt ?? now.toISOString()}`, body: { resource: "scan", at: now.toISOString(), written: r.written } });
-  return { written: r.written, failure: r.failure, notes: r.plan.unverified.length + r.plan.skipped.length };
+/** Records a finished round (its checks' passes, verified and merged) as one pass, once: a second call for the same round does nothing. */
+export async function recordScan(input: unknown, ctx: HostApi): Promise<unknown> {
+  const a = only(input, ["round"], "security_record_scan");
+  if (typeof a.round !== "number" || !Number.isInteger(a.round) || a.round < 1) throw new Error("round is a round's number");
+  return recordRound(ctx, a.round);
 }
 
+/** The scanner's state, always with why: a missing pass says what the scan is waiting on, never a bare null. */
 export async function scanStatus(_input: unknown, ctx: HostApi): Promise<unknown> {
   const pass = (await ctx.db.query("select recorded_at, finished_at, written, failure, notes from passes order by id desc limit 1")).rows[0];
   const counts = (await ctx.db.query("select severity, count(*)::int as n from findings where present and out_of_scope_reason is null and (verdict is distinct from 'not-affected') group by severity order by severity")).rows;
-  return { last_pass: pass ? { recorded_at: pass.recorded_at, finished_at: pass.finished_at, written: pass.written, failure: pass.failure, notes: pass.notes } : null, open: Object.fromEntries(counts.map((c) => [String(c.severity), c.n])) };
+  const seed = await seedState(ctx.db.query);
+  const round = (await ctx.db.query("select r.started_at, r.recorded_at, count(s.*)::int as total, count(s.*) filter (where s.status in ('done', 'failed'))::int as ended from rounds r left join scans s on s.round = r.id group by r.id order by r.id desc limit 1")).rows[0];
+  const last = pass ? { recorded_at: pass.recorded_at, finished_at: pass.finished_at, written: pass.written, failure: pass.failure, notes: pass.notes } : null;
+  const [state, why] = !seed.done
+    ? ["seeding", `legacy's findings are still being carried into this store (${seed.rows} so far); no scan starts until that is done`]
+    : round && !round.recorded_at
+      ? ["running", `a scan round started ${String(round.started_at)}: ${round.ended} of ${round.total} checks have ended`]
+      : !pass
+        ? ["not_started", "no scan has been recorded yet: a round starts at the next hourly tick, and its pass is recorded when its last check ends"]
+        : pass.failure
+          ? ["failed", String(pass.failure)]
+          : ["idle", "the last round was recorded; the next starts a day after it began"];
+  return { state, why, last_pass: last, open: Object.fromEntries(counts.map((c) => [String(c.severity), c.n])) };
 }
 
 /** One call may record at most this many rows. */

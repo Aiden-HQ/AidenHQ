@@ -1,10 +1,16 @@
 // The fix task each new high or critical finding owes. Medium and low findings go to the weekly summary, as before.
-// One task per finding, ever: the task carries the marker `finding:<id>` and is filed `once`, so a changed row, a repeat
-// scan or a re-delivered batch files nothing twice.
+// One task per vulnerability in one package version, ever, however many targets carry it (the same flaw in four images is one
+// remediation): the task carries the markers `finding:<id>` (what the tasks carried over from legacy are keyed by) and
+// `finding-group:<hash>`, and is filed `once`, so a changed row, another target's copy, a repeat scan or a re-delivered batch files
+// nothing twice. A day files at most `DAY_CAP` tasks: a scan that finds more leaves the rest to Security Watch's triage of the
+// source (it reads every new row), never a flood of tasks.
+import { createHash } from "node:crypto";
 import { deliverOnce, isMap, text, type HostApi } from "@aidenhq/core-sdk";
 
 const AGENT = "security-watch";
 const URGENT = new Set(["critical", "high"]);
+const DAY_CAP = 25;
+const groupOf = (d: Record<string, unknown>): string => createHash("sha256").update(`${text(d.package)}|${text(d.version)}|${text(d.vuln_id)}`).digest("hex").slice(0, 16);
 
 type Delivered = { position: string; body: unknown };
 const isDelivered = (v: unknown): v is Delivered => isMap(v) && typeof v.position === "string";
@@ -19,6 +25,7 @@ function taskFor(d: Record<string, unknown>): { title: string; body: string } {
     body: [
       `${text(d.severity)} finding ${text(d.vuln_id)} (finding ${text(d.finding_id)}): ${where}. ${fix}`,
       text(d.url) ? `Advisory: ${text(d.url)}` : "",
+      `The same flaw may be in other targets: query src_security.findings for package ${text(d.package)}, version ${text(d.version)}, vuln_id ${text(d.vuln_id)}, and give them one verdict (finding_verdict takes that exact scope) and one fix task.`,
       "Verify it as your handbook's \"Each run\" says, record the verdict with finding_verdict, and file one fix task for the remediation. Close this task with the outcome.",
     ].filter(Boolean).join("\n\n"),
   };
@@ -41,8 +48,14 @@ export async function onFinding(input: unknown, ctx: HostApi): Promise<Effect[]>
         const id = text(d.finding_id);
         // A resolved finding needs no task, and a reviewed false positive is not new work.
         if (!id || d.present !== true || !URGENT.has(text(d.severity)) || d.verdict === "not-affected") return [];
+        const group = groupOf(d);
+        // A group is claimed once, ever (another target's copy of it is the same remediation), and only a new group counts against the
+        // day; both are decided here and kept with the effect, so a re-delivered batch repeats the same answer.
+        if (!(await query("insert into task_groups (grp) values ($1) on conflict do nothing", [group])).rowCount) return [];
+        const day = await query("insert into task_days (day, n) values (current_date, 1) on conflict (day) do update set n = task_days.n + 1 where task_days.n < $1 returning n", [DAY_CAP]);
+        if (!day.rowCount) return [];
         const t = taskFor(d);
-        return [{ position: e.position, kind: "create_task", agent: AGENT, title: t.title, body: t.body, markers: [`finding:${id}`], once: true }];
+        return [{ position: e.position, kind: "create_task", agent: AGENT, title: t.title, body: t.body, markers: [`finding-group:${group}`, `finding:${id}`], once: true }];
       });
       out.push(...mine);
     }
