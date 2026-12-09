@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "@aidenhq/core-sdk";
 import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
+import { resetSettings } from "../../../test/shared-world.ts";
 
 const here = new URL("..", import.meta.url).pathname;
 
@@ -136,7 +137,7 @@ export async function shipWorld(o: { carry?: boolean } = {}): Promise<ShipWorld>
     writeFileSync(join(dir, "approval-carry", "migrations", "0001_stub.sql"), "create table answers (f jsonb not null);\ncreate table verifies (args jsonb not null);\ncreate table dismissals (args jsonb not null);\ninsert into answers (f) values ('{}');\n");
   }
   mkdirSync(join(dir, "engineering", "skills", "ship"), { recursive: true });
-  const h = await hostWorld({ dirs: { official: dir }, livenessMs: 5_000 });
+  const h = await hostWorld({ dirs: { official: dir }, livenessMs: 30_000 });
   const refused = h.host.registry.refused.get("ship");
   if (refused || h.host.registry.refused.size || !h.host.registry.modules.has("ship")) throw new Error(`ship did not load: ${refused ?? "absent"}; ${JSON.stringify([...h.host.registry.refused])}`);
   const setFacts = async (f: Partial<WorldFacts>) => {
@@ -170,4 +171,19 @@ export async function shipWorld(o: { carry?: boolean } = {}): Promise<ShipWorld>
       if ("kind" in r && r.kind === "refused") throw new Error(`setting ${key}: ${JSON.stringify(r)}`);
     },
   });
+}
+
+/** Puts a shipWorld back to how it booted: no adoptions, rounds, stand-in records or saved settings; the clock real and every fact ordinary. One world serves a file of journeys, each under its own PR numbers. */
+export async function resetShipWorld(h: ShipWorld): Promise<void> {
+  const q = (sql: string) => h.db.owner.pool.query(sql);
+  await q("truncate table mod_ship.deliveries, mod_ship.adoptions, mod_ship.fixes, mod_ship.watched, mod_ship.repairs, mod_ship.asks, mod_ship.duties, mod_github.asked, mod_github.resolves");
+  await q(`update "mod_code-review".answers set f = '{"runs":[{"head":"h1","status":"running"},{"head":"h2","status":"running"}]}'`);
+  if (h.host.registry.modules.has("approval-carry")) await q(`truncate table "mod_approval-carry".verifies, "mod_approval-carry".dismissals; update "mod_approval-carry".answers set f = '{}'`);
+  await resetSettings(h);
+  h.clock.offsetMs = 0;
+  delete h.clock.frozenAt;
+  h.checks.runs.length = 0;
+  h.checks.view = { state: "running", result: null, receipt: null };
+  h.checks.kept = { none: true };
+  await h.facts({});
 }

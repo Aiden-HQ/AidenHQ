@@ -1,17 +1,16 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import { noteProblem } from "../../modules/github/src/maintainer.ts";
 import { securityPrsFrom, securityPrsKnown } from "../../src/runtime/index.ts";
 import type { Seen } from "../fakes/http-vendor.ts";
-import { githubWorld, type GithubWorld } from "../github-world.ts";
+import { githubPool, type GithubWorld } from "../github-world.ts";
 
 // The Maintainer's github tools through the real github worker against a fake GitHub: trust is a collaborator's role, never
 // the issue's text; every write goes only to a listed repo, and a refusal sends nothing. Synthetic data only.
 
 let g: GithubWorld | undefined;
-afterEach(async () => {
-  await g?.close();
-  g = undefined;
-}, 30_000);
+// One world per configuration, reset between tests (a boot is a second): each test owns its tasks, repos and branches.
+const pool = githubPool();
+afterAll(() => pool.closeAll(), 30_000);
 
 const SIGNATURE = "Sent by assistant from [AidenHQ](https://aidenhq.ai)";
 const path = (r: Seen) => r.path.split("?")[0] ?? "";
@@ -31,7 +30,7 @@ const labelled = (labels: { event: string; label: { name: string }; actor: { log
 const event = (login: string, name = "agent-fix", at = "2026-12-01T10:00:00Z") => ({ event: "labeled", label: { name }, actor: { login }, created_at: at });
 
 test("an issue's label is trusted only from a collaborator holding one of the repo's trusted roles", async () => {
-  g = await githubWorld();
+  g = await pool.get("bare");
   await g.setting("maintainer_repos", { repos: [{ repo: "acme/api", trusted: ["admin", "maintain"] }] });
   g.vendor.state.answer = (r) => (path(r) === "/repos/acme/api/issues/7/timeline" ? { status: 200, body: [event("owen"), event("mallory", "agent-fix", "2026-12-01T11:00:00Z")] } : labelled([])(r));
   const r = await g.call("github_label_events", { repo: "acme/api", number: 7, label: "agent-fix" });
@@ -42,7 +41,7 @@ test("an issue's label is trusted only from a collaborator holding one of the re
 });
 
 test("a Maintainer tool refuses a repo nobody listed and sends nothing", async () => {
-  g = await githubWorld();
+  g = await pool.get("bare");
   await g.setting("maintainer_repos", { repos: [{ repo: "acme/api" }] });
   expect(await g.call("github_label_events", { repo: "acme/other", number: 7 })).toMatchObject({ kind: "failed", error: expect.stringContaining("not a maintained repo") });
   expect(await g.call("github_issue_label", { repo: "acme/other", number: 7, action: "add", label: "needs-decision" })).toMatchObject({ kind: "refused" });
@@ -50,7 +49,7 @@ test("a Maintainer tool refuses a repo nobody listed and sends nothing", async (
 });
 
 test("labels change only the Maintainer's own labels, and never on an issue whose fix label an outsider added", async () => {
-  g = await githubWorld();
+  g = await pool.get("bare");
   await g.setting("maintainer_repos", { repos: [{ repo: "acme/api" }] });
   g.vendor.state.answer = labelled([event("owen")]);
   expect(await g.call("github_issue_label", { repo: "acme/api", number: 7, action: "add", label: "agent-build" })).toMatchObject({ kind: "refused", why: expect.stringContaining("owner's label") });
@@ -65,7 +64,7 @@ test("labels change only the Maintainer's own labels, and never on an issue whos
 });
 
 test("a close posts its note signed with the owner's data replaced, then changes the state once", async () => {
-  g = await githubWorld();
+  g = await pool.get("bare");
   await g.setting("maintainer_repos", { repos: [{ repo: "acme/api" }] });
   g.vendor.state.answer = labelled([event("owen")]);
   expect(await g.call("github_issue_state", { repo: "acme/api", number: 7, state: "closed", note: "Fixed by PR #12." })).toMatchObject({ kind: "refused", why: expect.stringContaining("cite the PR") });
@@ -82,7 +81,7 @@ test("a close posts its note signed with the owner's data replaced, then changes
 });
 
 test("a decision comment counts only from a trusted collaborator, after the trusted label, on an unedited issue", async () => {
-  g = await githubWorld();
+  g = await pool.get("bare");
   await g.setting("maintainer_repos", { repos: [{ repo: "acme/api" }] });
   const comment = (login: string, at: string) => ({ issue_url: "https://api.github.com/repos/acme/api/issues/7", user: { login, type: "User" }, body: "Go ahead with option B.", created_at: at, html_url: "https://github.com/acme/api/issues/7#c", node_id: "IC_1" });
   const answer = (login: string, at: string, edited: string | null = null) => (r: Seen) => {
@@ -100,7 +99,7 @@ test("a decision comment counts only from a trusted collaborator, after the trus
 });
 
 test("a repo's file and tree read through its listed repo only, at one resolved commit", async () => {
-  g = await githubWorld();
+  g = await pool.get("bare");
   await g.setting("maintainer_repos", { repos: [{ repo: "acme/api" }] });
   g.vendor.state.answer = (r) => {
     const p = path(r);
@@ -113,29 +112,21 @@ test("a repo's file and tree read through its listed repo only, at one resolved 
 });
 
 test("a repo list that cannot be read refuses every Maintainer tool, and the save is refused with the reason", async () => {
-  g = await githubWorld();
+  g = await pool.get("bare");
   await expect(g.setting("maintainer_repos", { repos: [{ repo: "acme/api", triage: "sometimes" }] })).rejects.toThrow("triage");
   await expect(g.setting("maintainer_repos", { repos: [{ repo: "acme/api" }, { repo: "ACME/api" }] })).rejects.toThrow("listed twice");
 });
 
 test("hand-graduating needs the product repo setting, and only a listed repo", async () => {
-  g = await githubWorld();
+  g = await pool.get("bare");
   await g.setting("maintainer_repos", { repos: [{ repo: "acme/distro" }] });
   expect(await g.call("github_release_graduate", { repo: "acme/distro", tag: "v2026.12.01" })).toMatchObject({ kind: "refused", why: expect.stringContaining("no product repo") });
   expect(await g.call("github_release_graduate", { repo: "acme/api", tag: "v2026.12.01" })).toMatchObject({ kind: "refused", why: expect.stringContaining("not a maintained repo") });
   expect(g.vendor.seen).toHaveLength(0);
 });
 
-test("a close note cites a PR as owner/name#number or its URL: a bare 'PR #12' is refused", () => {
-  expect(noteProblem("Fixed by PR #12.", "closed")).toContain("cite the PR");
-  expect(noteProblem("Fixed by acme/api#12 and PR #13.", "closed")).toContain("cite the PR");
-  expect(noteProblem("Fixed by acme/api#12.", "closed")).toBeUndefined();
-  expect(noteProblem("Fixed by https://github.com/acme/api/pull/12.", "closed")).toBeUndefined();
-  expect(noteProblem("see PR #12", "open")).toBeUndefined();
-});
-
 test("hand-graduating finishes the release: the pre-release made full and latest, its issue closed, the product's release published, and a repeat has nothing left", async () => {
-  g = await githubWorld();
+  g = await pool.get("bare");
   await g.setting("maintainer_repos", { repos: [{ repo: "acme/distro" }] });
   await g.setting("github_product_repo", "acme/product");
   const TAG = "v2026.12.01";
@@ -182,7 +173,7 @@ test("hand-graduating finishes the release: the pre-release made full and latest
 });
 
 test("the security-PRs gate asks the Maintainer's entries first, the install's list for any other repo", async () => {
-  g = await githubWorld();
+  g = await pool.get("bare");
   const base = (repo: string) => (repo === "acme/elsewhere" ? true : undefined);
   const ask = securityPrsFrom(g.h.host, base);
   await g.setting("maintainer_repos", { repos: [{ repo: "Acme/Api", security_prs: true }, { repo: "acme/web" }, "acme/docs"] });
@@ -191,10 +182,18 @@ test("the security-PRs gate asks the Maintainer's entries first, the install's l
 });
 
 test("an unreadable Maintainer answer is no for the publish gate, but unknown (a rejection) for the scan's scope", async () => {
-  g = await githubWorld();
+  g = await pool.get("bare");
   const real = g.h.host;
   const broken = Object.create(real, { workers: { value: { invoke: async () => ({ error: "timed out" }) } } });
   expect(await securityPrsFrom(broken, () => true)("acme/api")).toBe(false);
   await expect(securityPrsKnown(broken, () => true)("acme/api")).rejects.toThrow("could not be read");
   expect(await securityPrsKnown(real, () => undefined)("acme/api")).toBeUndefined();
+});
+
+test("a close note cites a PR as owner/name#number or its URL: a bare 'PR #12' is refused", () => {
+  expect(noteProblem("Fixed by PR #12.", "closed")).toContain("cite the PR");
+  expect(noteProblem("Fixed by acme/api#12 and PR #13.", "closed")).toContain("cite the PR");
+  expect(noteProblem("Fixed by acme/api#12.", "closed")).toBeUndefined();
+  expect(noteProblem("Fixed by https://github.com/acme/api/pull/12.", "closed")).toBeUndefined();
+  expect(noteProblem("see PR #12", "open")).toBeUndefined();
 });

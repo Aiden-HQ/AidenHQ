@@ -1,16 +1,15 @@
 // What legacy's reconcile and thread reads caught that no PR event of its own brings: a PR the feed's resync names but the module
 // never saw, a retarget at the same head, a rename's old path, and an answer typed in a finding's own thread.
-import { afterEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { render } from "../src/post.ts";
 import { runId } from "../src/state.ts";
-import { finishCheck, newRuns, postOutcome, reviewWorld, type ReviewWorld } from "./world.ts";
+import { sharedWorld } from "../../../test/shared-world.ts";
+import { finishCheck, newRuns, postOutcome, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
 
-let h: ReviewWorld | undefined;
-afterEach(async () => {
-  await h?.close();
-  h = undefined;
-});
+// One world for the file, emptied before each journey; journeys use their own PRs and filter what they read.
+const fresh = sharedWorld(bootReviewWorld, resetReviewWorld);
+let h: ReviewWorld;
 
 const [A, B] = ["a", "b"].map((x) => x.repeat(40)) as [string, string];
 const REPO = "acme/app";
@@ -35,7 +34,7 @@ const gate = async (x: HostWorld, number: number, head: string) => {
 };
 
 test("a resync reviews a PR the module never saw opened and a head it never saw pushed; at a repo's first look every open PR gets its opening review", async () => {
-  h = await reviewWorld({ code_review: WATCHED }, FILES, { title: "Add the widget", body: "It does one thing." });
+  h = await fresh({ code_review: WATCHED }, FILES, { title: "Add the widget", body: "It does one thing." });
   // First look: two open PRs, none announced. Each gets its opening review once.
   await deliver(h, event("github.resync", { open: [pr(7, A), pr(8, A)] }));
   await newRuns(h);
@@ -62,7 +61,7 @@ test("a resync reviews a PR the module never saw opened and a head it never saw 
 
 test("a retarget at the same head reads the tier again and queues the mandatory opening review the new base's tier owes", async () => {
   const rules = { repos: [{ repo: REPO, rules: [{ when: { base: ["release"] }, tier: "sensitive" }, { tier: "standard" }], by_tier: { standard: { on_open: [], on_push: [], push_rounds: 0 }, sensitive: { on_open: [GATE], push_rounds: 0 } } }] };
-  h = await reviewWorld({ code_review: rules }, FILES);
+  h = await fresh({ code_review: rules }, FILES);
   await deliver(h, event("pull_request.opened", pr(7, A)));
   await newRuns(h);
   expect(await rows(h, `select tier from ${T}.prs`)).toEqual([{ tier: "standard" }]);
@@ -75,7 +74,7 @@ test("a retarget at the same head reads the tier again and queues the mandatory 
 });
 
 test("a rename's old path counts for the tier rules", async () => {
-  h = await reviewWorld({ code_review: { repos: [{ repo: REPO }] } }, [{ filename: "docs/ci.yml", previous_filename: ".github/workflows/ci.yml", additions: 3, deletions: 1 }]);
+  h = await fresh({ code_review: { repos: [{ repo: REPO }] } }, [{ filename: "docs/ci.yml", previous_filename: ".github/workflows/ci.yml", additions: 3, deletions: 1 }]);
   await deliver(h, event("pull_request.opened", pr(7, A)));
   expect(await rows(h, `select tier from ${T}.prs`)).toEqual([{ tier: "sensitive" }]);
 });
@@ -85,7 +84,7 @@ test("an answer in a finding's own thread closes it, from the PR's author or a m
   const run = runId({ repo: REPO, number: 7, head: A, moment: "open", kind: "auto" }, GATE);
   const ours = { comment: 555, finding: "f1", first: `<!-- aidenhq-review-run: ${run} -->\n<!-- aidenhq-finding: f1 -->\nbug` };
   const lookalike = { comment: 556, finding: "f1", first: "<!-- aidenhq-finding: f1 --> quoted" };
-  h = await reviewWorld({ code_review: WATCHED }, FILES, {}, { pr: null }, { threads: [ours, lookalike] });
+  h = await fresh({ code_review: WATCHED }, FILES, {}, { pr: null }, { threads: [ours, lookalike] });
   await deliver(h, event("pull_request.opened", pr(7, A)));
   const [t] = await newRuns(h);
   expect(t?.markers[0]).toBe(`review:${run}`);
@@ -106,7 +105,7 @@ test("an answer in a finding's own thread closes it, from the PR's author or a m
 // A finding off the diff sits only in the review's body: it has no thread, so it is answered, and rechecked at the next push, by id.
 test("a finding posted only in the review body is answered by a PR comment naming its id, and the next push's recheck carries it", async () => {
   const both = { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { push_rounds: 1, on_open: [GATE], on_push: [GATE] } } }] };
-  h = await reviewWorld({ code_review: both }, FILES, {}, { pr: null });
+  h = await fresh({ code_review: both }, FILES, {}, { pr: null });
   await deliver(h, event("pull_request.opened", pr(7, A)));
   const [t] = await newRuns(h);
   const run = t!.markers[0]!.replace("review:", "");

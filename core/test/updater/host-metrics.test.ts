@@ -62,7 +62,15 @@ const DOCKER_DF = [
 ].join("\n");
 
 type Call = string[];
-function host(o: { volume?: "missing" | string; fail?: string; prune?: () => { last_run: number; last_success: number | null }; now?: () => number } = {}) {
+function host(
+  o: {
+    volume?: "missing" | string;
+    fail?: string;
+    prune?: () => { last_run: number; last_success: number | null };
+    now?: () => number;
+    reclaim?: () => { last_run: number; last_success: number | null; removed_containers: number; removed_images: number; reclaimed_bytes: number | null } | null;
+  } = {},
+) {
   const dir = mkdtempSync(join(tmpdir(), "host-metrics-"));
   const calls: Call[] = [];
   const cache = {};
@@ -87,7 +95,21 @@ function host(o: { volume?: "missing" | string; fail?: string; prune?: () => { l
         throw new Error(`unexpected ${argv.join(" ")}`);
     }
   };
-  return { dir, calls, round: () => writeHostMetrics({ run, dir: textfileDir(run), write: writeAtomic, cache, ...(o.prune ? { prune: o.prune } : {}), ...(o.now ? { now: o.now } : {}) }), file: (n: string) => readFileSync(join(dir, n), "utf8") };
+  return {
+    dir,
+    calls,
+    round: () =>
+      writeHostMetrics({
+        run,
+        dir: textfileDir(run),
+        write: writeAtomic,
+        cache,
+        ...(o.prune ? { prune: o.prune } : {}),
+        ...(o.now ? { now: o.now } : {}),
+        ...(o.reclaim ? { reclaim: async () => o.reclaim?.() ?? null } : {}),
+      }),
+    file: (n: string) => readFileSync(join(dir, n), "utf8"),
+  };
 }
 
 test("every aidenhq_unit_* and aidenhq_container_* series the rules and the Containers dashboard read is written, with the labels they match and join on", async () => {
@@ -105,6 +127,19 @@ test("every aidenhq_unit_* and aidenhq_container_* series the rules and the Cont
     expect([metric, written.has(metric)]).toEqual([metric, true]);
     for (const series of written.get(metric) ?? []) for (const l of labels) expect([metric, l, series.has(l)]).toEqual([metric, l, true]);
   }
+});
+
+test("reclaim.prom carries the reclaim's last run, and a file exists before it has ever run", async () => {
+  const fresh = host({ reclaim: () => null });
+  await fresh.round();
+  expect(fresh.file("reclaim.prom")).toContain("aidenhq_docker_reclaim_ok 0");
+  expect(fresh.file("reclaim.prom")).not.toMatch(/^aidenhq_docker_reclaim_last_run_timestamp/m);
+  const ran = host({ reclaim: () => ({ last_run: 100, last_success: 90, removed_containers: 2, removed_images: 5, reclaimed_bytes: 1e9 }) });
+  await ran.round();
+  const text = ran.file("reclaim.prom");
+  expect(text).toContain("aidenhq_docker_reclaim_ok 0");
+  expect(text).toContain("aidenhq_docker_reclaim_last_success_timestamp_seconds 90");
+  expect(text).toContain("aidenhq_docker_reclaim_removed_images 5");
 });
 
 test("a source that fails leaves its file as it was and the round says so; the other file is still written", async () => {

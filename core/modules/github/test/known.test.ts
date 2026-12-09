@@ -1,17 +1,16 @@
-import { afterEach, expect, test } from "bun:test";
-import { githubWorld, type GithubWorld } from "../../../test/github-world.ts";
+import { afterAll, expect, test } from "bun:test";
+import { githubPool, type GithubWorld } from "../../../test/github-world.ts";
 
 // A read given a guessed repository name (one GitHub doesn't have, and no setting names) fails with the repositories and
 // organizations the install's settings name, so the agent reads again by the right name. Synthetic data.
 
 let g: GithubWorld | undefined;
-afterEach(async () => {
-  await g?.close();
-  g = undefined;
-}, 30_000);
+// One world per configuration, reset between tests (a boot is a second): each test owns its tasks, repos and branches.
+const pool = githubPool();
+afterAll(() => pool.closeAll(), 30_000);
 
 test("a failed read on a repo the settings don't name lists the ones they do; a named repo or org fails as GitHub said", async () => {
-  g = await githubWorld();
+  g = await pool.get("bare");
   const w = g;
   await w.setting("github_product_repo", "Acme-HQ/Product");
   await w.setting("github_repos", ["acme-hq/api"]);

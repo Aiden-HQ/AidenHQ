@@ -66,11 +66,18 @@ test("an altered, expired or other-connection authorization is refused", async (
   expect(vendorCalls(w)).toBe(0);
 });
 
-test("text without the agent signature is refused even with a valid authorization", async () => {
+test("text without the agent signature is refused even with a valid authorization; the owner's own action carries their words unsigned; an agent forward never dispatches", async () => {
   const w = world();
+  const c = await w.client();
   const bare = { chat_id: "-1", text: "hello" };
-  expect(await call(await w.client(), "telegram_send", bare, w.sign("telegram_send", bare))).toEqual({ outcome: "refused", why: "no_agent_signature" });
+  expect(await call(c, "telegram_send", bare, w.sign("telegram_send", bare))).toEqual({ outcome: "refused", why: "no_agent_signature" });
   expect(vendorCalls(w)).toBe(0);
+  expect((await call(c, "telegram_send", bare, w.sign("telegram_send", bare, { owner: true, effectKey: "k2" }))).outcome).toBe("delivered");
+  const fwd = { from_chat_id: "-2", chat_id: "-1", message_id: "2" };
+  w.td.on("forwardMessages", { messages: [] });
+  expect(await call(c, "telegram_forward", fwd, w.sign("telegram_forward", fwd, { effectKey: "k3" }))).toMatchObject({ outcome: "refused", why: "refused" });
+  expect(await call(c, "telegram_forward", fwd)).toMatchObject({ outcome: "refused", why: "refused" });
+  expect(w.calls("forwardMessages")).toBe(0);
 });
 
 test("a replayed authorization sends once and answers the recorded result", async () => {
@@ -132,6 +139,10 @@ test("the kernel's summoned reply answers the message it names, in its chat, sig
   const sent = w.td.calls.find((c) => c._ === "sendMessage") as unknown as { chat_id: number; reply_to?: { message_id?: number } } | undefined;
   expect(sent?.chat_id).toBe(-1);
   expect(sent?.reply_to?.message_id).toBe(2);
+  // A reply to a message inside a forum topic goes to that topic.
+  w.td.on("getMessage", { id: 2, is_outgoing: false, sender_id: { _: "messageSenderUser", user_id: 5 }, topic_id: { _: "messageTopicForum", forum_topic_id: 7 } });
+  expect((await call(await w.client(), "telegram_summon_reply", args, w.sign("telegram_summon_reply", args, { effectKey: "k3" }))).outcome).toBe("delivered");
+  expect(w.td.calls.filter((c) => c._ === "sendMessage").at(-1)).toMatchObject({ topic_id: { _: "messageTopicForum", forum_topic_id: 7 } });
   const bare = { ...args, text: "the plan" };
   expect((await call(await w.client(), "telegram_summon_reply", bare, w.sign("telegram_summon_reply", bare, { effectKey: "k2" }))).outcome).toBe("refused");
 });

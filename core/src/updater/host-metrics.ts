@@ -1,8 +1,8 @@
 // The host metrics the monitoring module's rules and dashboards join on (legacy's ops/host-metrics.sh, a user timer every 30 s), as
 // node-exporter textfiles: `units.prom` (systemd units), `containers.prom` (every container on the host, its running state, restart
-// count and health, and the cgroup id cAdvisor names it by) and `docker.prom` (Docker's disk breakdown and the build-cache prune).
-// Only the updater holds the host's Docker and systemd, so it writes them into the monitoring module's textfile volume (the one
-// node-exporter mounts read-only) on its own 30 s loop, taking no lock.
+// count and health, and the cgroup id cAdvisor names it by), `docker.prom` (Docker's disk breakdown and the build-cache prune) and
+// `reclaim.prom` (the Docker reclaim's last run and its counts). Only the updater holds the host's Docker and systemd, so it writes
+// them into the monitoring module's textfile volume (the one node-exporter mounts read-only) on its own 30 s loop, taking no lock.
 import { renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
@@ -10,6 +10,7 @@ import { PROJECT } from "./compose.ts";
 import type { BuildCachePrune, Result } from "./host.ts";
 import { errText } from "../kinds/index.ts";
 import { moduleVolume } from "./module-services.ts";
+import { renderReclaim, type ReclaimState } from "./reclaim.ts";
 
 /** The docker volume node-exporter's `textfile` volume is (the release's `foreign.monitoring.services.node-exporter.volumes`; a test keeps them equal). */
 export const TEXTFILE_VOLUME = `${PROJECT}_${moduleVolume("monitoring", "textfile")}`;
@@ -202,6 +203,8 @@ export type HostMetricsDeps = {
   now?(): number;
   /** The build-cache prune's recorded outcome, if `capBuildCache` has run. */
   prune?(): BuildCachePrune | null;
+  /** The Docker reclaim's last run (`reclaim.json`), null before it ran or when it has none. */
+  reclaim?(): Promise<ReclaimState | null>;
 };
 
 /** One round: every file. A failing systemd or Docker source leaves its own file as it was (it goes stale, which `HostMetricsStale`
@@ -241,6 +244,13 @@ export async function writeHostMetrics(d: HostMetricsDeps): Promise<string[]> {
   if (rows && !sizes.length) problems.push("docker system df: no recognizable size rows");
   d.write(dir, "docker.prom", renderDocker(sizes, sizes.length > 0, d.prune?.() ?? null));
   wrote.push("docker.prom");
+  // A reclaim that has not run yet still gets a file: `ok 0` and nothing else, so HostMetricsStale's mtime is fresh (unknown is
+  // not a stale writer) and no count is invented.
+  if (d.reclaim) {
+    const state = await d.reclaim().catch(() => null);
+    d.write(dir, "reclaim.prom", renderReclaim(state));
+    wrote.push("reclaim.prom");
+  }
   if (problems.length) throw new Error(`host metrics: ${problems.join("; ")}`);
   return wrote;
 }

@@ -8,14 +8,16 @@ import { buildLegacyMini } from "../../../test/fixtures/legacy-mini/index.ts";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { EDITED_NOTES, MEETINGS_DB } from "../src/legacy-import.ts";
 import { meetingsWorld } from "./world.ts";
+import { resetSettings, sharedWorld, truncateModules } from "../../../test/shared-world.ts";
 import { legacyInvoke } from "../../../test/legacy-stage.ts";
+
+// One world for the file, emptied before each journey.
+const fresh = sharedWorld(() => meetingsWorld(), async (w) => (await truncateModules(w, "meetings", "src_meetings"), await resetSettings(w)));
 
 let h: HostWorld | undefined;
 let close: (() => void) | undefined;
 afterEach(async () => {
   close?.();
-  await h?.close();
-  h = undefined;
 }, 30_000);
 
 const sha = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -73,7 +75,7 @@ const state = async (x: HostWorld) =>
   (await store(x, "select (select count(*)::int from mod_meetings.sources) s, (select count(*)::int from mod_meetings.decisions) d, (select count(*)::int from mod_meetings.meetings) m, (select count(*)::int from mod_meetings.meeting_sources) l, (select count(*)::int from mod_meetings.publications) p, (select count(*)::int from mod_meetings.actions_filed) a"))[0];
 
 test("legacy state imports and re-imports idempotently", async () => {
-  h = await meetingsWorld();
+  h = await fresh();
   const mini = legacy();
   const first = await run(h, mini.root);
   expect(first).toMatchObject({ ok: true, value: { counts: { sources: 3, match_decisions: 2, meetings: 2, meeting_sources: 2, external_tasks: 1 } } });
@@ -95,7 +97,7 @@ test("legacy state imports and re-imports idempotently", async () => {
 });
 
 test("a draft kept on a revision after a failed vault write is carried to its meeting", async () => {
-  h = await meetingsWorld();
+  h = await fresh();
   const mini = buildLegacyMini({ stores: [MEETINGS_DB] });
   close = () => mini.close();
   const ins = (table: string, row: Record<string, string | number | null>) => mini.insert(MEETINGS_DB, table, row);
@@ -113,7 +115,7 @@ test("a draft kept on a revision after a failed vault write is carried to its me
 });
 
 test("a draft on a revision not yet matched is kept on its source, and a publish of the revision uses it", async () => {
-  h = await meetingsWorld();
+  h = await fresh();
   const mini = buildLegacyMini({ stores: [MEETINGS_DB] });
   close = () => mini.close();
   const ins = (table: string, row: Record<string, string | number | null>) => mini.insert(MEETINGS_DB, table, row);
@@ -129,7 +131,7 @@ test("a draft on a revision not yet matched is kept on its source, and a publish
 });
 
 test("a task completed before the cutover with only a marker still counts as a filed action", async () => {
-  h = await meetingsWorld();
+  h = await fresh();
   const mini = legacy();
   const KEY = "b".repeat(12);
   const result = await legacyInvoke(h, "meetings", mini.root, [MEETINGS_DB], { tasks: { "legacy-issue-1": "42" }, markers: { [`meeting:evt-1:${KEY}`]: "17", [`meeting:evt-unknown:${KEY}`]: "18", "source:other": "19" } });
@@ -141,7 +143,7 @@ test("a task completed before the cutover with only a marker still counts as a f
 });
 
 test("a revision already published keeps no draft, so a re-render keeps the published extraction", async () => {
-  h = await meetingsWorld();
+  h = await fresh();
   const mini = buildLegacyMini({ stores: [MEETINGS_DB] });
   close = () => mini.close();
   mini.insert(MEETINGS_DB, "drive_registrations", { file_id: "doc-8", revision: "r1", content: TEXT, updated_at: at });
@@ -154,7 +156,7 @@ test("a revision already published keeps no draft, so a re-render keeps the publ
 });
 
 test("a note the owner edited by hand in the vault is kept as written, and a publish never renders over it", async () => {
-  h = await meetingsWorld();
+  h = await fresh();
   const mini = legacy();
   const vault = mkdtempSync(join(tmpdir(), "notes-vault-"));
   const to = mkdtempSync(join(tmpdir(), "notes-staged-"));

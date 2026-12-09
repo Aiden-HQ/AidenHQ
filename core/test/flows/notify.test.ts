@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
 import { createECDH, randomBytes } from "node:crypto";
@@ -18,14 +18,30 @@ import { until } from "../until.ts";
 // `send_notice` tools as system writes, against fake vendors. The real slack and channel-push modules run unchanged
 // (their copies point the Slack API at the fake); three small channel modules test the order and fall-through.
 
+// One world for the file (five modules in one worker take seconds to start): each test starts from a reset of the notices,
+// the vendor's record and answers, the channels and the clock. The create-app test goes last: it replaces the owner.
 let h: HostWorld | undefined;
 let vendor: Awaited<ReturnType<typeof fakeHttp>> | undefined;
-afterEach(async () => {
+let shared: Awaited<ReturnType<typeof boot>>;
+const DEFAULT_CHANNELS = ["ch-a", "ch-b", "ch-s"];
+beforeAll(async () => {
+  shared = await boot({ http: true, review: true, origin: "https://203.0.113.9" });
+}, 120_000);
+afterAll(async () => {
   await h?.close();
   await vendor?.close();
   h = undefined;
   vendor = undefined;
-}, 30_000);
+});
+beforeEach(async () => {
+  const { x, v } = shared;
+  x.clock.offsetMs = 0;
+  v.seen.length = 0;
+  v.state.answer = () => ({ status: 200, body: {} });
+  for (const sql of ["delete from core.notices", "update core.notice_cursor set last_channel = null, digest_date = null", "delete from core.push_subscriptions", "delete from core.connection_owners where connection = 'slack'"]) await x.db.owner.pool.query(`${sql}${sql.includes(" where ") ? " and" : " where"} workspace_id = $1`, [x.ws]);
+  await x.db.owner.pool.query('delete from "mod_slack".owner_dm');
+  await setChannels(x, DEFAULT_CHANNELS);
+});
 
 const MODULES = new URL("../../modules/", import.meta.url).pathname;
 const CHANNEL_WORKER = `import { defineModule } from "@aidenhq/core-sdk";
@@ -65,7 +81,7 @@ function realModules(root: string, base: string, host: string) {
   }
 }
 
-async function world(o: { modules?: string[]; http?: boolean; review?: boolean; origin?: string } = {}) {
+async function boot(o: { http?: boolean; review?: boolean; origin?: string } = {}) {
   vendor = await fakeHttp();
   const host = `127.0.0.1:${vendor.port}`;
   const root = mkdtempSync(join(tmpdir(), "ahq-notify-"));
@@ -84,8 +100,14 @@ async function world(o: { modules?: string[]; http?: boolean; review?: boolean; 
   const loaded = await x.q("select name, state, why from core.modules where workspace_id = $1 and state <> 'loaded'", [x.ws]);
   if (loaded.length) throw new Error(`modules did not load: ${JSON.stringify(loaded)}`);
   await x.q("update core.connections set status = 'connected' where workspace_id = $1 and name in ('slack_bot', 'slack_config')", [x.ws]);
-  await setChannels(x, o.modules ?? ["ch-a", "ch-b", "ch-s"]);
+  await setChannels(x, DEFAULT_CHANNELS);
   return { x, v: vendor };
+}
+
+// The shared world with the channels a test names (a test that names none keeps the default three).
+async function world(o: { modules?: string[] } = {}) {
+  if (o.modules) await setChannels(shared.x, o.modules);
+  return shared;
 }
 
 async function setChannels(x: HostWorld, modules: string[]) {
@@ -119,7 +141,7 @@ test("notify falls through on failure and stops on unknown", async () => {
   await pass(x);
   expect(paths()).toEqual(["/ch-a", "/ch-b", "/ch-a", "/ch-b", "/ch-s"]);
   expect((await notices(x)).map((r) => r.state)).toEqual(["unknown", "delivered"]);
-}, 60_000);
+});
 
 test("identical text on two tasks reaches the owner twice", async () => {
   const { x } = await world();
@@ -133,7 +155,7 @@ test("identical text on two tasks reaches the owner twice", async () => {
   await pass(x);
   expect((await notices(x)).map((r) => r.state)).toEqual(["delivered", "delivered", "duplicate"]);
   expect(paths()).toEqual(["/ch-a", "/ch-a"]);
-}, 60_000);
+});
 
 test("a queued notice is delivered once a channel recovers", async () => {
   const { x, v } = await world();
@@ -152,7 +174,7 @@ test("a queued notice is delivered once a channel recovers", async () => {
   expect(paths().filter((p) => p === "/ch-b")).toHaveLength(2);
   const recent = await x.db.store.tx(async (tx) => (await import("../../src/notify/index.ts")).recentNotices(tx, x.ws, new Date(), 50).then((rs) => rs.map((r) => r.notice)));
   expect(recent.map((r) => [r.text, r.state])).toEqual([["Backups are failing.", "delivered"]]);
-}, 60_000);
+});
 
 test("a chat reply goes at once, to the channel it answers first, in every round", async () => {
   const { x, v } = await world();
@@ -171,7 +193,7 @@ test("a chat reply goes at once, to the channel it answers first, in every round
   await notice(x, { kind: "reply", text: "And this one.", via: "ch_b" });
   await pass(x);
   expect(paths().at(-1)).toBe("/ch-b");
-}, 60_000);
+});
 
 test("routine notices wait for the digest, and the owner's last channel goes first", async () => {
   const { x } = await world();
@@ -196,7 +218,7 @@ test("routine notices wait for the digest, and the owner's last channel goes fir
   expect(rows.map((r) => r.state)).toEqual(["digested", "digested", "delivered", "delivered"]);
   expect(String(rows[3]?.text)).toBe("Digest: 2 updates\n\n- Report filed.\n- A new release is out.");
   expect(paths()).toEqual(["/ch-b", "/ch-b"]);
-}, 60_000);
+});
 
 test("the digest says each line once, and leaves out what an alert already told the owner", async () => {
   const { x } = await world();
@@ -219,7 +241,7 @@ test("the digest says each line once, and leaves out what an alert already told 
   const digest = (await notices(x)).find((r) => String(r.source).startsWith("digest:"));
   expect(String(digest?.text)).toBe("Digest: 2 updates\n\n- GitHub: the agglayer organization needs single sign-on.\n- A new release is out.");
   expect((await notices(x)).filter((r) => r.state === "digest").length).toBe(0);
-}, 60_000);
+});
 
 test("slack and push deliver notices", async () => {
   const { x, v } = await world({ modules: ["slack"] });
@@ -286,7 +308,7 @@ test("slack and push deliver notices", async () => {
   const [long] = await x.q("select rendered from core.writes where workspace_id = $1 and connection = 'push' order by created_at desc limit 1", [x.ws]);
   const clipped = z.object({ requests: z.array(z.object({ webpush: z.object({ payload: z.object({ body: z.string() }) }) })) }).parse(long?.rendered).requests[0]?.webpush.payload.body ?? "";
   expect([Buffer.byteLength(JSON.stringify(clipped)) <= 2_402, clipped.endsWith("…")]).toEqual([true, true]);
-}, 90_000);
+});
 
 test("a test goes through one channel alone and reports what it answered", async () => {
   const { x, v } = await world({ modules: ["ch-a", "ch-b"] });
@@ -299,53 +321,10 @@ test("a test goes through one channel alone and reports what it answered", async
   // Not a notice: nothing is recorded or queued.
   expect(await x.q("select 1 from core.notices where workspace_id = $1", [x.ws])).toEqual([]);
   expect(paths()).toEqual(["/ch-b", "/ch-a"]);
-}, 60_000);
-
-test("slack create-app is an owner write", async () => {
-  // On a board at an https IPv4 address: Slack refuses an IP as a redirect host, so the app is made with the sign-in name.
-  const { x, v } = await world({ http: true, origin: "https://203.0.113.9" });
-  v.state.answer = () => ({ status: 200, body: { ok: true, app_id: "A0APP1", credentials: { client_id: "1.2", client_secret: "app-secret-value", signing_secret: "signing-secret-value" } } });
-  const http = x.core.http;
-  if (!http) throw new Error("no http listener");
-  const id = x.core.identity;
-  await x.db.owner.tx((tx) => tx.query("delete from core.users where id = $1", [x.ownerId]));
-  const owner = { email: "owner@example.com", name: "Owner", password: "correct horse battery" };
-  const user = await id.signUp(x.ws, owner, "owner");
-  if (typeof user !== "string") throw new Error(user.why);
-  const enrolled = await id.enrollTotp(owner);
-  if (!("uri" in enrolled)) throw new Error(enrolled.why);
-  const signedIn = await id.signIn({ ...owner, totp: await createOTP(base32.decode(new URL(enrolled.uri).searchParams.get("secret") ?? "")).totp() });
-  if (!("cookie" in signedIn)) throw new Error(signedIn.why);
-  const press = (cookie: string, request = "press-0001") =>
-    fetch(`${http.url}/api/connections/setup/slack`, { method: "POST", headers: { cookie, origin: "https://203.0.113.9", "content-type": "application/json" }, body: JSON.stringify({ flow: "slack", step: "create_app", request, input: { name: "Acme" } }) });
-
-  // No owner session: refused, and nothing reaches Slack.
-  expect((await press("")).status).toBe(401);
-  expect(v.seen).toEqual([]);
-  // An agent may not press it either, even with a grant.
-  const agent = await x.agent("mailer");
-  await x.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'slack_config', 'create_app')", [x.ws, agent]);
-  let refused: unknown;
-  x.bodies.set(agent, async (a) => ((refused = await a.tool("create_app", { connection: "slack_config", tool: "create_app", args: { part: "basic" } })), {}));
-  await x.task(agent);
-  expect(await until("the agent's call", async () => refused)).toMatchObject({ kind: "refused", code: "owner_only" });
-  expect(v.seen).toEqual([]);
-
-  // The owner's press: one owner write, sent once; a retried press answers with the same write.
-  const r = await press(signedIn.cookie);
-  expect(r.status).toBe(200);
-  expect(await press(signedIn.cookie)).toMatchObject({ status: 200 });
-  expect(v.seen.map((s) => s.path)).toEqual(["/api/apps.manifest.create"]);
-  const manifest: unknown = JSON.parse(String((JSON.parse(v.seen[0]?.body.toString() ?? "{}") as { manifest?: string }).manifest));
-  expect(manifest).toMatchObject({ display_information: { name: "AidenHQ (acme)" } });
-  expect(manifest).toMatchObject({ oauth_config: { redirect_urls: ["http://localhost:3121/slack/callback", "https://0-signin.203-0-113-9.sslip.io/slack/callback"] } });
-  // The app's new secrets are never recorded: only the kept fields of Slack's answer.
-  const writes = await x.q("select origin, state, outcome from core.writes where workspace_id = $1 and tool = 'create_app'", [x.ws]);
-  expect(writes).toEqual([{ origin: { kind: "owner", user }, state: "delivered", outcome: { ok: true, app_id: "A0APP1" } }]);
-}, 60_000);
+});
 
 test("slack_post goes out exactly as signed, and a user id opens the DM when it is sent", async () => {
-  const { x, v } = await world({ review: true });
+  const { x, v } = await world();
   v.state.answer = (r) => (r.path === "/api/conversations.open" ? { status: 200, body: { ok: true, channel: { id: "D0DM0001" } } } : { status: 200, body: { ok: true, ts: "1.2" } });
   const agent = await x.agent("chaser");
   await x.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'slack_bot', 'slack_post')", [x.ws, agent]);
@@ -368,7 +347,7 @@ test("slack_post goes out exactly as signed, and a user id opens the DM when it 
   expect(String(bodies[2]?.[1].text)).toStartWith("Can you review #12?\n\n");
   const signed = await x.q("select args->>'text' as text from core.writes where workspace_id = $1 and tool = 'slack_post' and args->>'channel' = 'U0PERSON1'", [x.ws]);
   expect(signed[0]?.text).toBe(bodies[2]?.[1].text);
-}, 60_000);
+});
 
 test("the digest lists a notice once, and not at all when the owner was already told it as an alert", async () => {
   const { x } = await world();
@@ -401,4 +380,47 @@ test("the digest lists a notice once, and not at all when the owner was already 
   const digest = rows.find((r) => r.kind === "report");
   expect(String(digest?.text)).toBe("Digest: 4 updates\n\n- GitHub org agglayer needs SSO.\n- Brief updated: two items settled.\n- Nothing else repeats.\n- Disk space is back.");
   expect(rows.filter((r) => r.state === "duplicate").length).toBe(3);
-}, 60_000);
+});
+
+test("slack create-app is an owner write", async () => {
+  // On a board at an https IPv4 address: Slack refuses an IP as a redirect host, so the app is made with the sign-in name.
+  const { x, v } = await world();
+  v.state.answer = () => ({ status: 200, body: { ok: true, app_id: "A0APP1", credentials: { client_id: "1.2", client_secret: "app-secret-value", signing_secret: "signing-secret-value" } } });
+  const http = x.core.http;
+  if (!http) throw new Error("no http listener");
+  const id = x.core.identity;
+  await x.db.owner.tx((tx) => tx.query("delete from core.users where id = $1", [x.ownerId]));
+  const owner = { email: "owner@example.com", name: "Owner", password: "correct horse battery" };
+  const user = await id.signUp(x.ws, owner, "owner");
+  if (typeof user !== "string") throw new Error(user.why);
+  const enrolled = await id.enrollTotp(owner);
+  if (!("uri" in enrolled)) throw new Error(enrolled.why);
+  const signedIn = await id.signIn({ ...owner, totp: await createOTP(base32.decode(new URL(enrolled.uri).searchParams.get("secret") ?? "")).totp() });
+  if (!("cookie" in signedIn)) throw new Error(signedIn.why);
+  const press = (cookie: string, request = "press-0001") =>
+    fetch(`${http.url}/api/connections/setup/slack`, { method: "POST", headers: { cookie, origin: "https://203.0.113.9", "content-type": "application/json" }, body: JSON.stringify({ flow: "slack", step: "create_app", request, input: { name: "Acme" } }) });
+
+  // No owner session: refused, and nothing reaches Slack.
+  expect((await press("")).status).toBe(401);
+  expect(v.seen).toEqual([]);
+  // An agent may not press it either, even with a grant.
+  const agent = await x.agent("presser");
+  await x.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'slack_config', 'create_app')", [x.ws, agent]);
+  let refused: unknown;
+  x.bodies.set(agent, async (a) => ((refused = await a.tool("create_app", { connection: "slack_config", tool: "create_app", args: { part: "basic" } })), {}));
+  await x.task(agent);
+  expect(await until("the agent's call", async () => refused)).toMatchObject({ kind: "refused", code: "owner_only" });
+  expect(v.seen).toEqual([]);
+
+  // The owner's press: one owner write, sent once; a retried press answers with the same write.
+  const r = await press(signedIn.cookie);
+  expect(r.status).toBe(200);
+  expect(await press(signedIn.cookie)).toMatchObject({ status: 200 });
+  expect(v.seen.map((s) => s.path)).toEqual(["/api/apps.manifest.create"]);
+  const manifest: unknown = JSON.parse(String((JSON.parse(v.seen[0]?.body.toString() ?? "{}") as { manifest?: string }).manifest));
+  expect(manifest).toMatchObject({ display_information: { name: "AidenHQ (acme)" } });
+  expect(manifest).toMatchObject({ oauth_config: { redirect_urls: ["http://localhost:3121/slack/callback", "https://0-signin.203-0-113-9.sslip.io/slack/callback"] } });
+  // The app's new secrets are never recorded: only the kept fields of Slack's answer.
+  const writes = await x.q("select origin, state, outcome from core.writes where workspace_id = $1 and tool = 'create_app'", [x.ws]);
+  expect(writes).toEqual([{ origin: { kind: "owner", user }, state: "delivered", outcome: { ok: true, app_id: "A0APP1" } }]);
+});

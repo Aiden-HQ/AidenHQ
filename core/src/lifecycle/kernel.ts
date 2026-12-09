@@ -6,7 +6,7 @@ import { firstRunRoutes, search } from "../board/index.ts";
 import { WorkspaceId } from "../kinds/index.ts";
 import { kernelFacts } from "./facts.ts";
 import { createLoop, loadPrompts, PROMPTS_DIR } from "../loop/index.ts";
-import { adapterClient, detectSandbox, fileVault, isolatedRunner, netPolicy, ownServiceUrl, placeLocal, type Registry } from "../modhost/index.ts";
+import { adapterClient, detectSandbox, fileVault, isolatedRunner, netPolicy, ownServiceUrl, placeLocal, type FetchOpts, type Registry } from "../modhost/index.ts";
 import { keyCheck, markSignedOut, PROVIDER_CONNECTIONS, providerReadiness, providerSignin } from "../board/index.ts";
 import { activeFromSettings, createChatGPT, EMBEDDING_MODEL, createClaude, createModels, createOpenRouter, launcherClaudeBox } from "../models/index.ts";
 import type { SettingsView } from "../settings/index.ts";
@@ -31,6 +31,19 @@ export function migrationsDir(env: Env): URL {
     for (const f of files.filter((n) => MIGRATION_FILE.test(n))) copyFileSync(join(from, f), join(merged, f));
   }
   return new URL(`file://${merged}/`);
+}
+
+/** The Library's module fetch: the pinned git cache under `<data>/modules-cache`, plus the install's credential when it has one. */
+export function libraryFetch(dataDir: string, credential?: (url: string) => Promise<string | undefined>): FetchOpts {
+  return { cacheDir: join(dataDir, "modules-cache"), ...(credential ? { credential } : {}) };
+}
+
+/** The install's credential for a repository the owner named, looked up by the https URL the fetch names. */
+export function libraryCredential(codeHost: { as(repo: string, access: "read"): Promise<{ token: string }> }): (url: string) => Promise<string | undefined> {
+  return async (url) => {
+    const repo = /^https:\/\/github\.com\/([^/]+\/[^/]+?)(?:\.git)?\/?$/.exec(url)?.[1];
+    return repo ? (await codeHost.as(repo, "read")).token || undefined : undefined;
+  };
 }
 
 /** `aidenhq migrate`: one transaction under the advisory lock, then the install's one workspace row (idempotent). */
@@ -169,15 +182,10 @@ export async function runKernel(env: Env): Promise<void> {
   const computers = computersOpts(env, { vault, models, chatgpt, ...(claude ? { claude } : {}), classify: (p, status, text) => (p === "chatgpt" ? chatgpt : p === "claude" && claude ? claude : openrouter).classify(status, text), dataDir, ...repos, owner: async () => (await startedCore?.modules?.credentials.get("github"))?.value, listed: () => (startedCore?.modules && startedCore.view ? listedRepos(startedCore.modules, (k) => startedCore?.view?.get(ws, k)) : []) });
   // Fetched third-party modules land in `<data>/modules` (its git cache beside it): the Library lists and installs from it and the module host loads each pin from it.
   // A repository the owner named (the instance repository above all) is read with the install's own credential for it, as the kernel's other git reads are.
-  const credential = computers
-    ? async (url: string) => {
-        const repo = /^https:\/\/github\.com\/([^/]+\/[^/]+?)(?:\.git)?$/.exec(url)?.[1];
-        return repo ? (await computers.codeHost.as(repo, "read")).token || undefined : undefined;
-      }
-    : undefined;
+  const credential = computers ? libraryCredential(computers.codeHost) : undefined;
   // A local module's pin is fetched from the install's instance repository (the `instance_repo` setting, read live) and from no other.
   const instance = computers ? (repo: string) => (repo === repos.instanceRepo() ? { url: computers.codeHost.remote(repo) } : undefined) : undefined;
-  const library = { root: join(dataDir, "modules"), fetch: { cacheDir: join(dataDir, "modules-cache"), ...(credential ? { credential } : {}) }, ...(instance ? { instance } : {}) };
+  const library = { root: join(dataDir, "modules"), fetch: libraryFetch(dataDir, credential), ...(instance ? { instance } : {}) };
   // The owner's Update now and Retry go through the same loop the hourly check does (a fresh one per call: it bills its own review).
   // The loop reads the billing and settings view from the core once it exists; the Board starts inside startCore.
   let startedCore: Awaited<ReturnType<typeof startCore>> | undefined;
