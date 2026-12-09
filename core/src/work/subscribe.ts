@@ -144,7 +144,7 @@ const ROUTINE_TOOLS = `(select case when sc.task_template ? 'tools' then array(s
   from core.schedules sc where sc.workspace_id = s.workspace_id and sc.id = s.schedule_id)`;
 const AGENT_COLS = `s.workspace_id, s.id, s.agent_id, s.task_id, s.routine, s.schedule_id, s.history, s.kinds, s.sources, s.position, s.filter, s.state, ${ROUTINE_TOOLS} as tools, ${ROUTINE_DUE} as due_at, ${ROUTINE_HELD} as held, ${ROUTINE_OFF} as off`;
 
-const Template = z.object({ title: z.string(), body: z.string().default(""), tools: z.array(z.string()).optional(), model: z.string().optional() });
+const Template = z.object({ title: z.string(), body: z.string().default(""), tools: z.array(z.string()).optional() });
 
 // An event routine's standing task: its open one, or a new one its schedule files (so a recipe's narrowing reaches it).
 // The caller holds the subscription row's lock. Its first input waits for the events it is filed for, and is due no
@@ -159,7 +159,7 @@ async function routineTask(w: W, s: { id: string; agent_id: AgentId; task_id: Ta
   if (!sc.rowCount) return undefined;
   const t = Template.parse(sc.rows[0]?.task_template);
   const task = await createTask(w, { title: t.title, body: t.body, assignee: { agent: s.agent_id }, by: { kind: "schedule", schedule: s.schedule_id }, authority: "owner", ...(t.tools ? { tools: t.tools } : {}), ...(s.due_at ? { due: s.due_at } : {}), hold: true });
-  await routineModel(w, task, t.model);
+  await routineModel(w, task, s.schedule_id);
   await w.tx.query("update core.subscriptions set task_id = $3 where workspace_id = $1 and id = $2", [w.ws, s.id, task]);
   return task;
 }
