@@ -229,7 +229,7 @@ function Detail({ t, failure, addedTile, onClose, reload, onSignIn }: { t: Conne
         {result && <p className="setup-ok-line" role="status">{result}</p>}
         <div className="conn-actions">
           {actionOf(t, t.view.state !== "connected")}
-          {t.pairing && (t.pairing.paired || t.view.state !== "needs_setup") && <a className="btn" href={`#/connections/setup/${t.module}?pair=${t.pairing.connection}`}>{t.pairing.paired ? "Pair again" : "Finish pairing"}</a>}
+          {t.pairing?.paired && <a className="btn" href={`#/connections/setup/${t.module}?pair=${t.pairing.connection}`}>Pair again</a>}
           {canSignIn(t) && <Button disabled={busy} onClick={() => void act(() => connectionsApi.test(t.name).then((r) => setResult(r.problem ? `Not working: ${r.problem}` : r.status === "connected" ? "Working." : `Checked: ${r.status ?? r.state}`)))}>Test</Button>}
           {canSignIn(t) && connectedAny && (confirm ? (
             <>
