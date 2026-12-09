@@ -76,6 +76,13 @@ core() {
     [ -n "${remotes// /}" ] || { bad "$d has no remote"; continue; }
     grep -q github.com <<<"$remotes" && bad "$d pushes to GitHub: $remotes" || pass "$d remote is local: $remotes"
   done
+
+  # A carried sign-in on the owner's own client remembers the redirect that client lists (legacy's https board), so its reconnect
+  # lands on the board's callback instead of the paste way (#3943). Which client a reconnect uses lives in the vault, so this only
+  # reports: a hand-made sign-in with accounts and no row is worth a look.
+  local miss
+  miss="$(sqlq "select coalesce(string_agg(distinct a.connection, ' '), '') from core.connection_accounts a where a.connection in ('google_workspace', 'hubspot', 'microsoft_365', 'slack') and not exists (select 1 from core.signin_redirects r where r.workspace_id = a.workspace_id and r.connection = a.connection)")" || return
+  info "sign-in redirects: $(sqlq "select connection || '=' || origin from core.signin_redirects order by 1" | tr '\n' ' ')${miss:+; carried with none: $miss}"
 }
 
 # Apps: the apps the dry run named as carried exist, each has a host, and every host answers through the front door (app_front is
