@@ -383,6 +383,8 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
           }
           const note = replyNotPosted(r);
           if (note) await a.notice(`codex:${turn}:reply`, note);
+          // Words that name a closed task as open go out nowhere, not even as the finish step's notice.
+          if (r?.kind === "refused" && r.code === "stale_task") return out.close ? { close: out.close } : {};
         }
         // A finished run's note goes with its outcome (finish posts it and tells a requesting agent); a failure notice goes now.
         const note = out.notice && !out.failed ? out.notice : undefined;

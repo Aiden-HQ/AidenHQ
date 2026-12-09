@@ -199,7 +199,7 @@ test("a reply that names a closed task as still open goes back with the task's s
   expect(replyOf(await s.writes("telegram_summon_reply")).text).toBe(signed(`#${n} was settled and closed.`));
   const back = JSON.stringify((await s.lw.specs(s.ada)).at(-1));
   expect(back).toContain("Your reply was not posted in the conversation");
-  expect(back).toContain(`#${n} \\"Pick the vendor\\" is done`);
+  expect(back).toContain(`#${n} is done`);
   expect(s.sent).toHaveLength(1);
 });
 

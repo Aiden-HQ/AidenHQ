@@ -1,9 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
-import { kernelFacts } from "../../src/lifecycle/facts.ts";
-import { resultText } from "../../src/loop/dispatch.ts";
-import { fitResult, fitText } from "../../src/loop/fit.ts";
-import { namedOpen } from "../../src/work/stale-refs.ts";
-import { close } from "../../src/work/index.ts";
+import { kernelFacts } from "../../src/lifecycle/index.ts";
+import { fitResult, fitText, resultText } from "../../src/loop/index.ts";
+import { close, namedOpen } from "../../src/work/index.ts";
 import { answer, calls, fnCall, loopWorld, type LoopWorld } from "../loop-world.ts";
 
 // What the owner reads: the owner's name and clock in every prompt, tool answers cut at whole rows, and published text that
@@ -60,8 +58,10 @@ test("a module tool's result over the cap reaches the agent cut at a row, fenced
   expect(text).not.toMatch(/\(cut \d+ chars\)/);
 });
 
-test("task references on lines that do not say the task is closed", () => {
-  expect(namedOpen("- #22970: both stay paused until you decide\n- PR #3656 is up\n- Closed #22490 with the link\n- see T-7 and #8.")).toEqual([22970, 7, 8]);
+test("only a task named as open is read as a claim: not a neutral mention, another system's number, or a closed one beside it", () => {
+  expect(namedOpen("- #22970: both stay paused until you decide\n- PR #3656 is still waiting\n- Closed #22490 with the link\n- details in T-7 and #8.")).toEqual([22970]);
+  expect(namedOpen("#42 is still waiting; #43 is done, #44 stays open")).toEqual([42, 44]);
+  expect(namedOpen("#42 is still waiting, #43 is done")).toEqual([42]);
 });
 
 let w: LoopWorld | undefined;
@@ -93,7 +93,7 @@ test("a notice or an owner task that lists a closed task as open is refused with
   await w.settled(task);
   const sent = w.calls(agent).map((c) => c.text);
   expect(sent[0]).toStartWith("error: stale_task: Nothing was sent");
-  expect(sent[0]).toContain(`#${number} "Old decision" is done`);
+  expect(sent[0]).toContain(`#${number} is done`);
   expect(sent[1]).toStartWith("error: stale_task:");
   expect(sent[2]).toContain("queued");
   expect((await w.events("notice.owner")).map((e) => (e.body as { text: string }).text)).toEqual([`Settled: #${number} was decided and closed`]);

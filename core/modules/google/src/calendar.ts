@@ -257,7 +257,7 @@ async function checkTimesView(c: Ctx, a: { candidates: { start: string; end: str
 }
 
 const DESCRIPTION_NOTE = "its `description` (the event's agenda or notes; `\"\"` when Google holds none; calendar_update_event replaces it whole)";
-const ROW_NOTE = "One compact row per event: id, series_id (a recurring event's master, whose calendar_get_event has the recurrence), title, start/end, owner_start/owner_end, all_day, status, my_response (the owner's own answer), attendee_count, organizer_self, has_description, etag. Its attendees, description, location, call link and attachments come from calendar_get_event with the row's id";
+const ROW_NOTE = "One compact row per event: id, series_id (a recurring event's master, whose calendar_get_event has the recurrence), title, start/end, owner_start/owner_end, all_day, status, my_response (the owner's own answer), attendee_count, organizer_self, has_description, etag. Its attendees, description, location, call link and attachments come from calendar_get_event with the row's id (or `full: true` on the list)";
 const hhmmText = z.string().regex(/^\d{1,2}:\d{2}$/).describe("HH:MM on the owner's wall clock");
 const windows = z.array(z.tuple([hhmmText, hhmmText])).max(8);
 const email = z.string().email().max(320);
@@ -277,17 +277,19 @@ export const calendarReads: Record<string, Read> = {
       end: z.string().optional(),
       day: z.string().regex(/^\d{4}-\d{2}-\d{2}$/).optional().describe("One calendar date (YYYY-MM-DD) on the owner's clock, instead of start/end: the day's events, midnight to midnight in the owner's timezone"),
       max_results: z.number().int().min(1).max(250).default(100),
+      full: z.boolean().optional().describe("Each event whole (guests, description, attachments, location, call link) instead of a compact row: for matching events to people or documents; a long day then comes in fewer rows"),
       timezone,
       account,
     }),
     async (a, c) => {
       const zone = await ownerZone(a, c);
+      const shown = (events: NormalizedEvent[]) => (a.full ? events : events.map(compactEvent));
       if (a.day) {
         const [start, end] = dayBounds(a.day, zone);
-        return (await listEvents(c, zone, { start, end, max: a.max_results })).map(compactEvent);
+        return shown(await listEvents(c, zone, { start, end, max: a.max_results }));
       }
       if (!a.start || !a.end) throw new Error("give `day` (one calendar date on the owner's clock) or both `start` and `end`");
-      return (await listEvents(c, zone, { start: a.start, end: a.end, max: a.max_results })).map(compactEvent);
+      return shown(await listEvents(c, zone, { start: a.start, end: a.end, max: a.max_results }));
     },
   ),
   calendar_today: read(

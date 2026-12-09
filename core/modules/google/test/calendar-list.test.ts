@@ -37,6 +37,9 @@ test("calendar_list_events and calendar_search_events answer one small row per e
   expect(row).not.toContain("Agenda");
   expect(row).not.toContain("dana@example.com");
   expect(row.length).toBeLessThan(6_000);
+  const whole = (await calendarReads.calendar_list_events!.run({ day: "2026-12-09", full: true }, ctx)) as { attendees: unknown[]; description: string }[];
+  expect(whole[0]?.attendees).toHaveLength(2);
+  expect(whole[0]?.description).toContain("Agenda");
   const found = (await calendarReads.calendar_search_events!.run({ query: "Meeting", start: "2026-12-09T00:00:00Z", end: "2026-12-10T00:00:00Z" }, ctx)) as unknown[];
   expect(found).toHaveLength(12);
 });

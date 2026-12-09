@@ -20,16 +20,17 @@ export function fitText(text: string, max: number): string {
 const json = (v: unknown) => JSON.stringify(v ?? null);
 
 /** The array a result pages through: the result itself, or the largest array one of its fields holds. */
-function pageOf(result: unknown): { key: string | undefined; rows: unknown[] } | undefined {
-  if (Array.isArray(result)) return { key: undefined, rows: result };
+function pageOf(result: unknown): { rest: Record<string, unknown>; key: string; rows: unknown[] } | undefined {
+  if (Array.isArray(result)) return { rest: {}, key: "items", rows: result };
   if (result === null || typeof result !== "object") return undefined;
+  const fields = Object.entries(result);
   let best: { key: string; rows: unknown[]; size: number } | undefined;
-  for (const [key, v] of Object.entries(result)) {
+  for (const [key, v] of fields) {
     if (!Array.isArray(v) || v.length < 2) continue;
     const size = json(v).length;
     if (!best || size > best.size) best = { key, rows: v, size };
   }
-  return best;
+  return best ? { rest: Object.fromEntries(fields), key: best.key, rows: best.rows } : undefined;
 }
 
 /**
@@ -43,10 +44,10 @@ export function fitResult(result: unknown, max: number): string {
   if (whole.length <= max) return whole;
   const page = pageOf(result);
   if (!page) return cap(whole, max);
-  const { key, rows } = page;
+  const { rest, key, rows } = page;
   const shape = (n: number) => {
-    const output_truncated = { shown: n, omitted: rows.length - n, total: rows.length, how: `The omitted rows are not shown: ${ASK}.` };
-    return json(key === undefined ? { items: rows.slice(0, n), output_truncated } : { ...(result as object), [key]: rows.slice(0, n), output_truncated });
+    const output_truncated = { shown: n, omitted: rows.length - n, total: rows.length, how: `The omitted rows are not shown, and a cursor or next-page value in this result starts after them: ${ASK}.` };
+    return json({ ...rest, [key]: rows.slice(0, n), output_truncated });
   };
   // The most whole rows that fit: the size only grows with the row count.
   let lo = 0;
