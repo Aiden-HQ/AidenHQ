@@ -172,7 +172,9 @@ export const codex: Harness = {
       await call("initialize", { clientInfo: { name: "aidenhq", title: "AidenHQ", version: "1" }, capabilities: { experimentalApi: true } });
       proc.child.stdin?.write(`${JSON.stringify({ method: "initialized", params: {} })}\n`);
       const base = { cwd: o.workdir, approvalPolicy: "never", sandbox: "danger-full-access", model: spec.model };
-      const started = await call(o.resume ? "thread/resume" : "thread/start", o.resume ? { ...base, threadId: o.resume, excludeTurns: true } : base);
+      // The pinned registry's miss arrives only as a raw Response item, which 0.166.0 emits only for a thread whose start opted
+      // in; `thread/resume` has no such field, so a resumed thread's miss is caught by the provider's own error below.
+      const started = await call(o.resume ? "thread/resume" : "thread/start", o.resume ? { ...base, threadId: o.resume, excludeTurns: true } : { ...base, experimentalRawEvents: true });
       const id = threadId(started);
       session = id;
       saveSession(o.stateDir, id);

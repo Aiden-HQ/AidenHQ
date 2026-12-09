@@ -14,6 +14,8 @@ const log = process.env.FAKE_CODEX_LOG ?? "";
 const send = (o: unknown) => process.stdout.write(`${JSON.stringify(o)}\n`);
 let taken = 0;
 let over = false;
+// The app-server emits raw Response items only for a thread whose start opted in; `thread/resume` has no such option.
+let raw = false;
 const finish = () => {
   if (over) return;
   over = true;
@@ -32,9 +34,9 @@ for await (const line of createInterface({ input: process.stdin })) {
       send({ id: m.id, result: { turn: { id: "turn-1" } } });
       send({ method: "turn/started", params: { turn: { id: "turn-1" } } });
       if (mode === "missing") {
-        // A tool the thread's catalog lacks, as the pinned registry answers it: a function-call output to the model, not an error.
-        // Codex 0.166.0 serializes the output's body directly, as a string.
-        for (let i = 0; i < 2; i++) send({ method: "rawResponseItem/completed", params: { item: { type: "function_call_output", output: "unsupported call: core__task_get" } } });
+        // A tool the thread's catalog lacks, as the pinned registry answers it: a function-call output to the model, not an error,
+        // and only on the raw item stream. Codex 0.166.0 serializes the output's body directly, as a string.
+        if (raw) for (let i = 0; i < 2; i++) send({ method: "rawResponseItem/completed", params: { item: { type: "function_call_output", output: "unsupported call: core__task_get" } } });
         break;
       }
       if (mode === "missing-provider") {
@@ -63,7 +65,11 @@ for await (const line of createInterface({ input: process.stdin })) {
       if (taken >= want) setTimeout(finish, 100);
       break;
     case "thread/start":
+      raw = m.params?.experimentalRawEvents === true;
+      send({ id: m.id, result: { thread: { id: "thr-1" } } });
+      break;
     case "thread/resume":
+      raw = m.params?.experimentalRawEvents === true;
       send({ id: m.id, result: { thread: { id: "thr-1" } } });
       break;
     default:
