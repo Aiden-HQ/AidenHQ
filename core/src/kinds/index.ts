@@ -191,6 +191,12 @@ export function withoutGoalArg(schema: Record<string, unknown>): Record<string, 
   return { ...rest, properties: Object.fromEntries(Object.entries(schema.properties).filter(([k]) => k !== GOAL_ARG)), ...(required.length ? { required } : {}) };
 }
 
+/**
+ * The functions in one request at which OpenRouter's managed tool search would stand every tool behind its own search, and some
+ * upstreams then answer the model's call with its arguments gone (the model's call arrives as `{}` in OpenRouter's own response).
+ * Its deferral protocol takes no higher floor than this, so a request under it carries `deferred_tools` asking for none.
+ */
+export const TOOL_SEARCH_LIMIT = 100;
 /** Why a catalog tool can't be offered to a model, if it can't: its model name, or an input schema it has but can't be read. */
 export function toolUnavailable(connection: string, tool: string, schema: unknown): string | undefined {
   const name = modelToolName(connection, tool);

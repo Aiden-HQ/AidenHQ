@@ -301,10 +301,11 @@ async function finish(d: CutoverDeps, s: CutoverState) {
 /**
  * The best-effort checks that need the release's own services, run once the caller has released the updater lock: the kernel's host
  * apply (which places module services such as monitoring and primer-server) waits on that lock, so a check run under it looks at
- * services that are not there yet and holds the placement back for as long as it waits.
+ * services that are not there yet and holds the placement back for as long as it waits. A service or adapter still starting
+ * answers waiting, so the check retries it rather than recording a problem.
  */
 export async function afterGood(d: Pick<CutoverDeps, "core" | "alerts" | "say">, s: CutoverState) {
-  // Each connection's live sign-in check: a failure marks it needs_connect and is told once by the kernel.
+  // Each connection's live sign-in check: one still starting is retried, and a definite failure marks it needs_connect and is told once.
   await d.core.kernel(["signin-check"], s.to).catch((e: unknown) => d.alerts.alert(said(s, "signin"), `A connection could not be checked after the cutover: ${why(e)}`));
 }
 
