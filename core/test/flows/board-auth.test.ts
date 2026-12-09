@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { cleanups, closeBoards, cookieOf, CLIENT, mcp, nextPing, owner, setup, vault, type Board } from "../board-auth-world.ts";
 import { boardHttp } from "../board-http.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
@@ -13,73 +14,10 @@ import { world, type World } from "../fixture.ts";
 import { fakeIssuer } from "../fakes/oidc-issuer.ts";
 import { until } from "../until.ts";
 
-const owner = { email: "owner@example.com", name: "Owner", password: "correct horse battery" };
-const CLIENT = { clientId: "aidenhq", clientSecret: "issuer-client-secret" };
-const vault = (n: string) => (n === "oidc_client_secret" ? CLIENT.clientSecret : `${n}-test-secret-0123456789abcdef0123456789`);
-// Task 11's owner MCP replaces this: here only the bearer check in front of it matters.
-const mcp: RawRoute = { method: "POST", path: "/mcp", auth: "bearer", raw: async (_req, ctx) => Response.json({ jsonrpc: "2.0", id: 1, result: { user: ctx.user, via: ctx.via } }) };
 
-const cleanups: (() => Promise<void>)[] = [];
-afterEach(async () => {
-  for (const c of cleanups.splice(0).reverse()) await c();
-});
+afterEach(closeBoards);
 
-// `sse`: the live streams on the listener, pinging at `pingMs`, with the listener's idle cut at `idleTimeout` seconds.
-// `idleTimeout` and `routes`: the listener's idle cut in seconds, and more routes on it.
-async function setup(o: { origin?: string; sse?: { pingMs: number; idleTimeout?: number }; idleTimeout?: number; routes?: AnyRoute[] } = {}) {
-  const w: World = await world();
-  cleanups.push(() => w.close());
-  // The fixture's owner has no password; this one signs in for real.
-  await w.db.owner.tx((tx) => tx.query("delete from core.users where id = $1", [w.ownerId]));
-  const user = await w.core.identity.signUp(w.ws, owner);
-  if (typeof user !== "string") throw new Error(user.why);
-  const enrolled = await w.core.identity.enrollTotp(owner);
-  if (!("uri" in enrolled)) throw new Error(enrolled.why);
-  const settings = new Map<string, unknown>();
 
-  const extra: AnyRoute[] = [mcp, ...(o.routes ?? [])];
-  if (o.sse) {
-    const hub = startHub(w.core.store, { pingMs: o.sse.pingMs });
-    cleanups.push(() => hub.close());
-    extra.push(...sseRoutes(w.core.store, hub, { subscribe: () => () => undefined }, w.core.identity));
-  }
-  const http = boardHttp({
-    store: w.core.store,
-    identity: w.core.identity,
-    writes: w.core.writes,
-    ws: w.ws,
-    settingOf: (ws, k) => (settings.has(k) ? settings.get(k) : w.core.view.get(ws, k)),
-    login: (tx, ws) => w.core.settings.login(tx, ws),
-    secret: vault,
-    routes: extra,
-    oidcExecute: [allowInsecureRequests],
-    listen: { port: 0, hostname: "127.0.0.1", ...((o.sse?.idleTimeout ?? o.idleTimeout) ? { idleTimeout: o.sse?.idleTimeout ?? o.idleTimeout } : {}) },
-    ...(o.origin ? { origin: o.origin } : {}),
-  });
-  cleanups.push(() => http.stop());
-  const base = http.url;
-  const at = (path: string, init: RequestInit = {}) => fetch(`${base}${path}`, { redirect: "manual", ...init });
-  const totp = () => createOTP(base32.decode(new URL(enrolled.uri).searchParams.get("secret") ?? "")).totp();
-  const signIn = async (): Promise<string> => {
-    const r = await at("/api/sign-in", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...owner, totp: await totp() }) });
-    expect(r.status).toBe(200);
-    return cookieOf(r);
-  };
-  // A JSON mutation from the board's own page.
-  const post = (path: string, cookie: string, body: unknown = {}, method = "POST") =>
-    at(path, { method, headers: { cookie, origin: base, "content-type": "application/json" }, body: JSON.stringify(body) });
-  // A setting as the view and the rows both hold it; `settings` alone is a view that lags its row.
-  const set = async (k: string, v: unknown) => {
-    settings.set(k, v);
-    await row(k, v);
-  };
-  const row = (k: string, v: unknown) =>
-    w.db.owner.tx((tx) => tx.query("insert into core.settings (workspace_id, key, value) values ($1, $2, $3) on conflict (workspace_id, key) do update set value = excluded.value", [w.ws, k, JSON.stringify(v)]));
-  return { w, user, base, at, signIn, post, settings, set, row, totp, extra };
-}
-type Board = Awaited<ReturnType<typeof setup>>;
-
-const cookieOf = (r: Response) => r.headers.getSetCookie().map((c) => c.split(";")[0]).filter((c) => c && !c.endsWith("=")).join("; ");
 
 // Discover from /mcp's 401, register, authorize as the signed-in owner, consent, and exchange the code form-encoded:
 // no Origin anywhere but the web's consent post.
@@ -505,47 +443,6 @@ test("a malformed decision id is not found, not a failure", async () => {
   const r = await b.at("/api/decisions/not-a-uuid", { method: "POST", headers: { [DEVICE_HEADER]: paired.deviceKey, "content-type": "application/json" }, body: JSON.stringify({ digest: "d", decision: "approve" }) });
   expect(r.status).toBe(404);
 });
-
-// Reads a live stream until a ping arrives or it ends.
-async function nextPing(res: Response): Promise<"ping" | "ended"> {
-  const reader = res.body?.getReader();
-  if (!reader) return "ended";
-  const dec = new TextDecoder();
-  let text = "";
-  for (;;) {
-    const r = await reader.read().catch(() => ({ done: true, value: undefined }));
-    if (r.done) return "ended";
-    text += dec.decode(r.value);
-    if (text.includes("event: ping")) {
-      reader.releaseLock();
-      return "ping";
-    }
-  }
-}
-
-test("a quiet event stream outlives the listener's idle cut", async () => {
-  // Bun checks idle sockets on a coarse tick: a 1 s cut fires well before a ping 9 s out.
-  const b = await setup({ sse: { pingMs: 9000, idleTimeout: 1 } });
-  const cookie = await b.signIn();
-  const res = await b.at("/api/events", { headers: { cookie } });
-  expect(res.headers.get("content-type")).toStartWith("text/event-stream");
-  expect(await nextPing(res)).toBe("ping");
-}, 20_000);
-
-test("a page route slower than the idle cut still answers", async () => {
-  const slow: RawRoute = {
-    method: "GET",
-    path: "/api/pages/:id/frame",
-    auth: "none",
-    raw: async () => {
-      await Bun.sleep(5000);
-      return Response.json({ ok: true });
-    },
-  };
-  const b = await setup({ idleTimeout: 1, routes: [slow] });
-  const r = await b.at("/api/pages/slow/frame");
-  expect([r.status, await r.json()]).toEqual([200, { ok: true }]);
-}, 20_000);
 
 test("a revoked session ends its live task stream", async () => {
   const b = await setup({ sse: { pingMs: 300 } });
