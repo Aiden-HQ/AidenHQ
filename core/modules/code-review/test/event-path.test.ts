@@ -61,3 +61,20 @@ test("a retarget at the same head sets the status pending at once, and no review
   await workPass(h);
   expect((await h.db.owner.pool.query(`select status, check_id from ${T}.runs where id = 'cr-old-tier'`)).rows).toEqual([{ status: "queued", check_id: null }]);
 });
+
+test("a reopen and a push coalesced before the pass still get the push's round when the opening review is had", async () => {
+  h = await fresh({ code_review: { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { push_rounds: 1 } } }] } }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  let pos = 9_600_000;
+  const [A, B] = ["a", "b"].map((x) => x.repeat(40)) as [string, string];
+  const ev = (kind: string, head: string, extra: Record<string, unknown> = {}) => ({ position: String(pos++), kind, body: { resource: REPO, author: "dev", data: { number: 7, head, base: "e".repeat(40), base_ref: "main", author_kind: "owner", draft: false, fork: false, ...extra } } });
+  const send = async (...events: unknown[]) => {
+    const r = await h.host.workers.invoke("code-review", "subscriber:code-review.on_pull_request", { events }, 30_000, {});
+    if (!("ok" in r)) throw new Error(r.why);
+    await workPass(h);
+  };
+  await send(ev("pull_request.opened", A));
+  await h.db.owner.pool.query(`update ${T}.runs set status = 'done', posted = 'posted', ended_at = now() where number = 7`);
+  await send(ev("pull_request.closed", A));
+  await send(ev("pull_request.synchronize", B), ev("pull_request.reopened", B));
+  expect((await h.db.owner.pool.query(`select head, moment from ${T}.runs where number = 7 and head = $1`, [B])).rows).toEqual([{ head: B, moment: "push" }]);
+});

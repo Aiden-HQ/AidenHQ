@@ -5,6 +5,8 @@ create table due (
   number integer not null,
   -- The strongest moment its events asked for since the last pass: open, push, or null (an edit or a draft toggle: classify only).
   moment text,
+  -- A push was among them: when the opening the moment asks for is already had, the push's round is owed instead.
+  pushed boolean not null default false,
   retargeted boolean not null default false,
   -- The head moved: running reviews of older heads are judged against the new head's tier.
   moved boolean not null default false,

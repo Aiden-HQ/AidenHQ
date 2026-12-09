@@ -225,11 +225,11 @@ async function queue(tx: Tx, entry: Entry | undefined, e: Delivered, overtaken: 
      -- Several events before the pass are one: the PR at its newest head, with the strongest moment asked for. A retarget at the
      -- same head may read the tier's base rules differently (legacy reads the head again on a base change).
      marked as (
-       insert into due (repo, number, moment, retargeted, moved)
-       select $1, $2, $15, coalesce((select b.head = $3 and b.base_ref <> '' and b.base_ref <> $4 from before b), false), coalesce((select b.head <> $3 from before b), false)
+       insert into due (repo, number, moment, pushed, retargeted, moved)
+       select $1, $2, $15, coalesce($15 = 'push', false), coalesce((select b.head = $3 and b.base_ref <> '' and b.base_ref <> $4 from before b), false), coalesce((select b.head <> $3 from before b), false)
        where $14
        on conflict (repo, number) do update set moment = case when 'open' in (due.moment, excluded.moment) then 'open' when 'push' in (due.moment, excluded.moment) then 'push' end,
-         retargeted = due.retargeted or excluded.retargeted, moved = due.moved or excluded.moved, ready_at = least(due.ready_at, now())
+         pushed = due.pushed or excluded.pushed, retargeted = due.retargeted or excluded.retargeted, moved = due.moved or excluded.moved, ready_at = least(due.ready_at, now())
        returning 1)
      select coalesce((select b.head = $3 and b.base_ref <> '' and b.base_ref <> $4 from before b), false) as retargeted`,
     // A head the batch's later event has already replaced is neither classified nor reviewed (and takes no push round): the later event is the PR's head.
@@ -241,7 +241,7 @@ async function queue(tx: Tx, entry: Entry | undefined, e: Delivered, overtaken: 
 }
 
 /** The work pass for one due PR at its current head: the head's tier (GitHub's file list), superseded runs of older heads, and the reviews its moment asks for. */
-async function reviewDue(ctx: HostApi, tx: Tx, entry: Entry, p: Pr, d: { moment: Moment | null; retargeted: boolean; moved: boolean }): Promise<void> {
+async function reviewDue(ctx: HostApi, tx: Tx, entry: Entry, p: Pr, d: { moment: Moment | null; pushed: boolean; retargeted: boolean; moved: boolean }): Promise<void> {
   // The claim holds the PR's row, so its head is the one read; a head that moved meanwhile is marked due again by its event.
   if (!(await classifyHead(ctx, tx, entry, p, d.retargeted))) return;
   const tier = (await tx.query("select tier from prs where repo = $1 and number = $2", [p.repo, p.number])).rows[0]?.tier;
@@ -263,7 +263,9 @@ async function reviewDue(ctx: HostApi, tx: Tx, entry: Entry, p: Pr, d: { moment:
   if (d.moment === "push" && print && prev?.patch_id === print && typeof prev.patch_head === "string" && prev.patch_head !== p.head) {
     if (await carry(tx, p, prev.patch_head)) return;
   }
-  await queueRuns(tx, p, await owed(tx, found.cfg, p, d.moment), "auto");
+  // An opening coalesced with a push (a reopen and a push before the pass): when the opening is already had, the push's round is owed.
+  const opening = await owed(tx, found.cfg, p, d.moment);
+  await queueRuns(tx, p, !opening.length && d.moment === "open" && d.pushed ? await owed(tx, found.cfg, p, "push") : opening, "auto");
 }
 
 /** One run per owed review, queued for `startQueued`: the same head, moment, kind and combo give the same run, so a replay queues nothing twice. A run a newer head superseded is queued again when its head returns (a force-push back); its old check no longer names it. */
@@ -612,7 +614,7 @@ async function work(ctx: HostApi, position: string, tick: boolean): Promise<Work
   // Each claim locks the due row and its PR row, so an event of the same PR waits for the pass's commit and then marks it due again.
   await drain(ctx, out, "due", async (tx) => {
     const d = (await tx.query(
-      `select d.repo, d.number, d.moment, d.retargeted, d.moved, d.intent, p.head, p.base_sha, p.base_ref, p.draft, p.fork, p.author, p.association, p.own, p.open, p.intent is null as wordless
+      `select d.repo, d.number, d.moment, d.pushed, d.retargeted, d.moved, d.intent, p.head, p.base_sha, p.base_ref, p.draft, p.fork, p.author, p.association, p.own, p.open, p.intent is null as wordless
        from due d join prs p on p.repo = d.repo and p.number = d.number where d.ready_at <= now() order by d.ready_at limit 1 for update of d, p skip locked`,
     )).rows[0];
     if (!d) return undefined;
@@ -627,7 +629,7 @@ async function work(ctx: HostApi, position: string, tick: boolean): Promise<Work
         if (isMap(said) && typeof said.title === "string") await tx.query("update prs set intent = $3 where repo = $1 and number = $2", [...key, `${said.title}\n\n${text(said.body)}`.slice(0, 2000)]);
       }
       const p: Pr = { repo: key[0], number: key[1], head: text(d.head), base: typeof d.base_sha === "string" ? d.base_sha : null, base_ref: text(d.base_ref), draft: d.draft === true, fork: d.fork === true, author: text(d.author), association: text(d.association), own: d.own === true, open: true, merged: false };
-      await reviewDue(ctx, tx, entry, p, { moment: d.moment === "open" || d.moment === "push" ? d.moment : null, retargeted: d.retargeted === true, moved: d.moved === true });
+      await reviewDue(ctx, tx, entry, p, { moment: d.moment === "open" || d.moment === "push" ? d.moment : null, pushed: d.pushed === true, retargeted: d.retargeted === true, moved: d.moved === true });
       return kept(tx, await statusCall(tx, entry, p, position));
     } };
   }, roomy);
