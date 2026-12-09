@@ -6,7 +6,8 @@ import { cap, fence } from "./fence.ts";
 import { fitResult, fitText } from "./fit.ts";
 import { suspends, type ToolView } from "./render.ts";
 import { coreToolOf, runCore, type Status, type ToolEnv } from "./tools.ts";
-import { runWeb, WEB } from "./web.ts";
+import { WEB } from "../tool-rows/index.ts";
+import { runWeb } from "./web.ts";
 import { TOOL_RESULT_MAX } from "../kinds/index.ts";
 
 // One granted tool call, as every runtime runs it: the loop's own turns and a Codex box's MCP calls go through this, so

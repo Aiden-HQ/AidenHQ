@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { TOOL_NAME } from "../kinds/index.ts";
+import { applies, TOOL_NAME, type AgentView, type PromptApplies } from "../kinds/index.ts";
 import { cap, cutComment, fence, head, leftOut, stripHidden } from "./fence.ts";
 
 // Pure: context → request. Everything stable per (agent, prompts, handbook, module prompts, skills, tools) goes in the
@@ -29,28 +29,6 @@ export const suspends = (t: Pick<ToolView, "connection" | "tool">): boolean => t
 /** `code.publish`: pushes a branch an agent's own run uploaded from its computer (ADR 0024), so only a Codex run is offered it. */
 export const fromComputer = (t: Pick<ToolView, "connection" | "tool">): boolean => t.connection === "code" && (t.tool === "publish" || t.tool === "publish_reviewed" || t.tool === "apply");
 
-// A module prompt's selectors, as today's manifests write them: every `when` test holds and no `unless` test does.
-// `tools` and `tools_any` name `<connection>.<tool>`; `modules` names loaded modules; `fields` tests the agent's fields
-// (`true` means set and not false, anything else equal; `module` is the module the agent belongs to). Strict, so an
-// unknown selector fails instead of matching more; `roles` is gone (roles became grants) and its error names the fix.
-const Test = z.strictObject({
-  tools: z.array(z.string()).optional(),
-  tools_any: z.array(z.string()).optional(),
-  modules: z.array(z.string()).optional(),
-  fields: z.record(z.string(), z.unknown()).optional(),
-  roles: z.never({ error: "roles selectors are gone (roles became grants): select on a tool instead, with tools or tools_any" }).optional(),
-});
-export const PromptApplies = z.strictObject({ when: Test.optional(), unless: Test.optional() });
-export type PromptApplies = z.infer<typeof PromptApplies>;
-export type AgentView = { tools: ReadonlySet<string>; modules: readonly string[]; fields: Readonly<Record<string, unknown>> };
-
-const holds = (t: z.infer<typeof Test>, a: AgentView): boolean[] => [
-  ...(t.tools ?? []).map((x) => a.tools.has(x)),
-  ...(t.tools_any ? [t.tools_any.some((x) => a.tools.has(x))] : []),
-  ...(t.modules ?? []).map((m) => a.modules.includes(m)),
-  ...Object.entries(t.fields ?? {}).map(([f, v]) => (v === true ? a.fields[f] != null && a.fields[f] !== false : a.fields[f] === v)),
-];
-export const applies = (p: PromptApplies, a: AgentView) => holds(p.when ?? {}, a).every(Boolean) && !holds(p.unless ?? {}, a).some(Boolean);
 
 // `productRepo`, `instanceRepo`: the install's settings (github_product_repo, instance_repo), named so a run never guesses them.
 export type Facts = { ownerName: string; timezone: string; timeFormat: "12h" | "24h"; agentsOrgs: string[]; productRepo?: string; instanceRepo?: string };

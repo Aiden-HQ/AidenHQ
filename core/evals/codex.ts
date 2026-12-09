@@ -5,7 +5,7 @@ import { createServer, type AddressInfo } from "node:net";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { LABEL } from "../launcher/protocol.ts";
-import type { SkillIndex } from "../src/loop/index.ts";
+import type { SkillIndex } from "../src/modhost/index.ts";
 import type { Models } from "../src/models/index.ts";
 import type { SandboxOpts } from "../src/runtime/index.ts";
 import { codeHostFor, localCodeHost } from "../src/sandbox/index.ts";
