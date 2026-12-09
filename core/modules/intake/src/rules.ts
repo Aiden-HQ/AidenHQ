@@ -4,7 +4,7 @@ import { str } from "@aidenhq/core-sdk";
 //   1. Owner rules.
 //   2. Signals: the `Aiden` label added routes to the owner and removed closes its task; the owner's task emoji on a Slack
 //      message routes to the owner; an item in a conversation with an open task is noted on it, and also judged when it may
-//      answer the task (the owner writing in it, the task's asker writing again, or anyone in a conversation the owner was alerted about).
+//      answer the task (the owner writing in it, or the task's asker writing again).
 //   3. Module rules (other modules' `intake.rules` contributions), then learned rules.
 //   4. Builtin rules: automated mail and bots are dropped. A Slack message naming another bot and not the owner
 //      (`data.other_bot`) is that bot's ask: left after the owner's rules and an open task's note.
@@ -46,8 +46,7 @@ export type Match = {
 export type Origin = "owner" | "module" | "learned" | "builtin";
 // `source` names the rule everywhere (its hits are counted by it): `page:<key>`, `learned:<key>`, `module:<m>:<id>`, `builtin:<x>`.
 export type Rule = { id?: number; origin: Origin; match: Match; action: string; key?: string | null; name?: string | null; source: string };
-// `alerted`: the owner was alerted about this conversation, so every message in it may change the ask and is judged.
-export type Marker = { conv: string; task: string; key: string | null; author: string | null; open: boolean; alerted?: boolean };
+export type Marker = { conv: string; task: string; key: string | null; author: string | null; open: boolean };
 // `missed`: a rule matched but could not route to its teammate (why), so the item went to judgment instead.
 export type Settled = { action: "drop" | "leave" | "note" | "route" | "close" | "judge"; target?: string; task?: string; judge?: boolean; rule?: string; why: string; source?: string; labels?: string[]; missed?: { target: string; reason: string } };
 // `refuse(agent, connection)`: why that teammate can't take an item from the connection now (removed, disabled, no read
@@ -170,7 +169,7 @@ export function settle(ev: Ev, ctx: Ctx): Settled {
   const m = s.action === "route" ? ctx.marker(conv(ev, ctx)) : undefined;
   if (m?.open === false) return { action: "judge", why: `${s.why} Its earlier task is closed.` };
   // One task per conversation: a rule hit in a conversation whose task is open (the owner may have handed it on) is noted there.
-  if (m?.open) return { action: "note", task: m.task, ...(s.rule ? { rule: s.rule } : {}), judge: fromOwner(ev) || m.alerted === true || (Boolean(ev.author) && ev.author === m.author), why: `${s.why} Its task is open.` };
+  if (m?.open) return { action: "note", task: m.task, ...(s.rule ? { rule: s.rule } : {}), judge: fromOwner(ev) || (Boolean(ev.author) && ev.author === m.author), why: `${s.why} Its task is open.` };
   return s;
 }
 
@@ -203,7 +202,7 @@ function decide(ev: Ev, ctx: Ctx): Settled {
   }
   const m = ctx.marker(c);
   if (ev.connection === "slack" && ev.kind === "reaction_removed") return m?.open ? { action: "note", task: m.task, judge: true, why: "Reaction removed in Slack." } : { action: "drop", why: "a reaction removed" };
-  if (m?.open) return { action: "note", task: m.task, judge: fromOwner(ev) || m.alerted === true || (Boolean(ev.author) && ev.author === m.author), why: "In a conversation with an open task." };
+  if (m?.open) return { action: "note", task: m.task, judge: fromOwner(ev) || (Boolean(ev.author) && ev.author === m.author), why: "In a conversation with an open task." };
   if (ev.data?.other_bot === true) return { action: "leave", why: "a message addressed to another bot" };
   for (const o of ["module", "learned", "builtin"] as const) {
     for (const r of byOrigin(o)) {

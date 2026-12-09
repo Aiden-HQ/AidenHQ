@@ -95,7 +95,7 @@ function decisionsOf(a: Record<string, unknown>): Decision[] {
     // A task by its number, as the core's task tools name it.
     const task = typeof d.task === "number" || (typeof d.task === "string" && /^\d+$/.test(d.task)) ? String(d.task) : undefined;
     if (outcome === "agent" && !agent) fail(`${d.item}: an agent outcome names the agent`);
-    if ((outcome === "note" || outcome === "owner" || outcome === "agent" || outcome === "alert") && !task) fail(`${d.item}: ${outcome} names its task`);
+    if ((outcome === "note" || outcome === "owner" || outcome === "agent") && !task) fail(`${d.item}: ${outcome} names its task`);
     if (d.task !== undefined && task === undefined) fail(`${d.item}: task is the task's number`);
     // The alert's one line (what, who, what is needed): code adds the item's link and sends it.
     const text = typeof d.text === "string" ? d.text.trim().slice(0, ALERT_TEXT_MAX) : "";
@@ -196,7 +196,7 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
 /**
  * The alert for an `alert` outcome, sent by code and keyed by the item's source conversation (never a key the model
  * built): one an hour per conversation. A later message in that hour that the agent did not mark as changing the ask is
- * listed in `quiet` and sends nothing; its conversation's task already holds the thread. Each alert's key names its item,
+ * listed in `quiet` and sends nothing; the agent judges the thread's later messages. Each alert's key names its item,
  * so a retry of one is one notice and two alerts of one conversation are two. A send the kernel refuses (the owner's
  * notice limit) comes back as its reason, and nothing is recorded.
  */
@@ -208,7 +208,7 @@ async function alert(q: Query, ctx: HostApi, out: { quiet?: string[] }, a: { ite
     return undefined;
   }
   try {
-    await ctx.notify(a.ev.url && !a.text.includes(a.ev.url) ? `${a.text} ${a.ev.url}` : a.text, { key: `alert:${a.item}`, kind: "alert" });
+    await ctx.notify(a.ev.url && !a.text.includes(a.ev.url) ? `${a.text} ${a.ev.url}` : a.text, { key: `alert:${a.item}`, kind: "alert", dedupe_key: `alert:${a.item}` });
   } catch (e) {
     return e instanceof Error ? e.message : String(e);
   }

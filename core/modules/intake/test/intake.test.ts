@@ -293,21 +293,20 @@ test("day 0 settles the newest items once and refuses a second take", async () =
   expect(await tool(h, "intake_day0", { connection: "slack", found: 1, items: [item(3)] })).toEqual({ error: expect.stringContaining("already taken") });
 }, 60_000);
 
-test("an alert is keyed by the item's conversation: one an hour, held back unless the ask changed, and always with its text and task", async () => {
+test("an alert is keyed by the item's conversation: one an hour, held back unless the ask changed, and files no task", async () => {
   h = await intakeWorld();
   const ev = (id: string) => ({ connection: "slack", resource: "C1", id: `C1:${id}`, kind: "message", thread: "1700.1", author: "U1", at: T0 });
   const run: Ref = { ws: h.ws, agent: randomUUID(), task: randomUUID(), attempt: "run-a", fence: 1, authority: "external" };
-  const alert = (item: string, over: Record<string, unknown> = {}) => tool(h as HostWorld, "intake_decide", { decisions: [{ item, outcome: "alert", task: 5, text: "Prod is down, Dana needs a call", ...over }] }, run);
+  const alert = (item: string, over: Record<string, unknown> = {}) => tool(h as HostWorld, "intake_decide", { decisions: [{ item, outcome: "alert", text: "Prod is down, Dana needs a call", ...over }] }, run);
   for (const n of ["a", "b", "c", "d"]) await seedItem(h, `slack:${n}`, ev(n), "slack:C1:1700.1");
-  // An alert names its task and its text.
-  expect(await alert("slack:a", { task: undefined })).toEqual({ error: expect.stringContaining("names its task") });
+  // An alert gives its text.
   expect(await alert("slack:a", { text: " " })).toEqual({ error: expect.stringContaining("one-line text") });
   // An hour-old alert of the conversation holds a later message back, whatever key a model would have made.
   await sql(h, "insert into intake.alerts (conv, item, at) values ('slack:C1:1700.1', 'slack:first', now() - interval '10 minutes')");
   expect(await alert("slack:a")).toEqual({ ok: { decided: 1, already: [], unknown: [], close: [], propose: [], quiet: ["slack:a"] } });
   // One that changes the ask sends again: the send itself needs a live attempt, so here the kernel refuses it. The refusal is
   // reported, nothing is recorded, and the item stays waiting; the other decisions of the call stand.
-  const mixed = await tool(h, "intake_decide", { decisions: [{ item: "slack:b", outcome: "alert", task: 5, text: "It spread", changed: true }, { item: "slack:d", outcome: "nothing" }] }, run);
+  const mixed = await tool(h, "intake_decide", { decisions: [{ item: "slack:b", outcome: "alert", text: "It spread", changed: true }, { item: "slack:d", outcome: "nothing" }] }, run);
   expect(mixed).toEqual({ ok: { decided: 1, already: [], unknown: [], close: [], propose: [], refused: [{ item: "slack:b", why: expect.stringContaining("no longer holds its task") }] } });
   expect(await sql(h, "select state from intake.items where id = 'slack:d'")).toEqual([{ state: "decided" }]);
   expect(await sql(h, "select item from intake.alerts")).toEqual([{ item: "slack:first" }]);
@@ -321,16 +320,5 @@ test("an alert is keyed by the item's conversation: one an hour, held back unles
   await seedItem(h, "slack:mine", { ...ev("mine"), data: { from_owner: true }, at: "2026-12-06T10:40:00Z" }, "slack:C1:1700.1");
   expect((await alert("slack:c")).ok).toMatchObject({ decided: 1 });
   expect(await sql(h, "select outcome from intake.items where id = 'slack:c'")).toEqual([{ outcome: "nothing" }]);
-}, 60_000);
-
-test("every message of a conversation the owner was alerted about is judged, whoever wrote it", async () => {
-  h = await intakeWorld();
-  await sql(h, "insert into intake.markers (conv, task, author) values ('slack:C1:1700.1', '5', 'U1')");
-  const reply = logged("slack", "message", { resource: "C1", id: "C1:1700.9", thread: "1700.1", author: "U2", text: "It spread to payments" });
-  await batch(h, [reply]);
-  expect(await sql(h, "select action from intake.processed")).toEqual([{ action: "note" }]);
-  await sql(h, "delete from intake.processed");
-  await sql(h, "insert into intake.alerts (conv, item) values ('slack:C1:1700.1', 'slack:first')");
-  await batch(h, [{ ...reply, position: "999" }]);
-  expect(await sql(h, "select action from intake.processed")).toEqual([{ action: "note+judge" }]);
+  expect(await sql(h, "select count(*)::int as n from intake.markers")).toEqual([{ n: 0 }]);
 }, 60_000);
