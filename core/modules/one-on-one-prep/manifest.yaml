@@ -32,8 +32,6 @@ routines:
   one-on-one-prep:
     title: 1:1 prep
     agent: assistant
-    # Paused until the core can serve it: it finds a person's open loops by label, and task_list has no label read until phase 2 adds it.
-    status: paused
     schedules:
       - schedule: "0 8 * * 1"
     description: |

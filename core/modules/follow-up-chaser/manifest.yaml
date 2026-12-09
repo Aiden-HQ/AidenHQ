@@ -34,8 +34,6 @@ routines:
   follow-up-chaser:
     title: Follow-up chaser
     agent: assistant
-    # Paused until the core can serve it: it finds waiting-on tasks by label, and task_list has no label read until phase 2 adds it.
-    status: paused
     schedules:
       - schedule: "0 10 * * 1-5"
     description: |
