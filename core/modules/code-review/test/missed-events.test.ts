@@ -102,6 +102,20 @@ test("an answer in a finding's own thread closes it, from the PR's author or a m
   expect(out).toContainEqual(expect.objectContaining({ tool: "github_commit_status", args: expect.objectContaining({ sha: A, state: "success" }) }));
   expect((await gate(h, 7, A)).verdict).toBe("pass");
 });
+// One PR comment may answer several findings, and an answer that names its finding by title (after a sha) still closes it.
+test("a PR comment holding several answers closes each, and a title names a finding when the id is no id", async () => {
+  h = await fresh({ code_review: WATCHED }, FILES, {}, { pr: null });
+  await deliver(h, event("pull_request.opened", pr(7, A)));
+  const [t] = await newRuns(h);
+  const run = t!.markers[0]!.replace("review:", "");
+  const f = (id: string, title: string) => ({ id, severity: "important", path: "src/untouched.ts", line: 9, title, why: "w", evidence: "e" });
+  await finishCheck(h, run, { findings: [f("f1", "first body only finding"), f("f2", "second body only finding"), f("f3", "third body only finding")] });
+  await postOutcome(h, run);
+  const top = (text: string) => event("issue_comment.created", { number: 7, pr: true, author_kind: "outside" }, { author: "dev", text });
+  const out = await deliver(h, top("fixed: f1 moved the check.\n\nby design: f2 the caller retries it.\n\nfixed: 900cb9085 Third body only finding: guarded the null."));
+  expect(await rows(h, `select id, outcome from ${T}.findings order by id`)).toEqual([{ id: "f1", outcome: "fixed" }, { id: "f2", outcome: "dismissed" }, { id: "f3", outcome: "fixed" }]);
+  expect(out).toContainEqual(expect.objectContaining({ tool: "github_commit_status", args: expect.objectContaining({ state: "success" }) }));
+});
 // A finding off the diff sits only in the review's body: it has no thread, so it is answered, and rechecked at the next push, by id.
 test("a finding posted only in the review body is answered by a PR comment naming its id, and the next push's recheck carries it", async () => {
   const both = { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { push_rounds: 1, on_open: [GATE], on_push: [GATE] } } }] };

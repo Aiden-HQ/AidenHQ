@@ -341,25 +341,48 @@ async function answerable(ctx: HostApi, tx: Tx, r: { repo: string; number: numbe
 
 /** An answer closes the finding and the head's status follows; an answer to a closed finding changes nothing. */
 async function close(tx: Tx, entry: Entry, r: { repo: string; number: number; author: string; head: string }, id: string, said: { word: string; reason: string }, position: string): Promise<CallEffect[]> {
-  const closed = await answer(tx, { repo: r.repo, number: r.number, id }, { word: said.word, reason: said.reason.slice(0, 1400) }, `reply:${r.author}`).catch(() => false);
-  return closed ? statusCall(tx, entry, { repo: r.repo, number: r.number, head: r.head }, position) : [];
+  return (await closeAll(tx, r, [{ id, said }])) ? statusCall(tx, entry, { repo: r.repo, number: r.number, head: r.head }, position) : [];
 }
 
+/** Closes each named finding; whether any closed (the head's status then follows once). */
+async function closeAll(tx: Tx, r: { repo: string; number: number; author: string }, answers: { id: string; said: { word: string; reason: string } }[]): Promise<boolean> {
+  let any = false;
+  for (const { id, said } of answers) {
+    any = (await answer(tx, { repo: r.repo, number: r.number, id }, { word: said.word, reason: said.reason.slice(0, 1400) }, `reply:${r.author}`).catch(() => false)) || any;
+  }
+  return any;
+}
+
+// One answer starts at a line that opens with an answer word; a comment may hold several.
+const ANSWER_START = /^ {0,3}(?=(?:fixed|disputed|by design|won['’]?t fix)\b)/gim;
+
 /**
- * A top-level PR comment that answers a finding by naming it: `fixed: <finding id> what changed` (or disputed, by design, won't
- * fix), from the PR's author or someone with write access. It is the one way to answer a finding the review posted in its body,
- * which has no thread of its own (the review body shows each one's id and this form). The id must be an open finding of this
- * PR whose review was posted, so a comment that merely starts with `fixed` closes nothing. Undefined when it is no such answer.
+ * A top-level PR comment that answers findings by naming them: `fixed: <finding id> what changed` (or disputed, by design, won't
+ * fix), one per line or paragraph, from the PR's author or someone with write access. It is the one way to answer a finding the
+ * review posted in its body, which has no thread of its own (the review body shows each one's id and this form). Each id must be an
+ * open finding of this PR whose review was posted, so a comment that merely starts with `fixed` closes nothing. An answer whose
+ * first word is no finding id (a commit sha, say) names its finding by the title it starts with, when exactly one open finding has
+ * it. Undefined when no answer in it closes anything.
  */
 async function onAnswer(ctx: HostApi, tx: Tx, entry: Entry, r: { repo: string; number: number; author: string; body: string }, position: string): Promise<CallEffect[] | undefined> {
-  // Like the `aiden review` command, the answer starts outside an indented code block.
-  const said = /^ {0,3}\S/.test(r.body) ? answerOf(r.body) : undefined;
-  const named = said ? NAMED.exec(said.reason) : null;
-  if (!said || !named?.[2] || !r.author) return undefined;
-  const f = (await tx.query("select f.id from findings f where f.repo = $1 and f.number = $2 and f.id = $3 and f.outcome is null and exists (select 1 from run_findings rf join runs x on x.id = rf.run where x.repo = f.repo and x.number = f.number and rf.id = f.id and x.posted = 'posted')", [r.repo, r.number, named[2]])).rows[0];
-  const pr = f ? await answerable(ctx, tx, r) : undefined;
-  if (!pr) return undefined;
-  return close(tx, entry, { ...r, head: pr.head }, named[2], { word: said.word, reason: named[3] ?? "" }, position);
+  // Like the `aiden review` command, an answer starts outside an indented code block.
+  if (!/^ {0,3}\S/.test(r.body)) return undefined;
+  const open = (await tx.query("select f.id, f.title from findings f where f.repo = $1 and f.number = $2 and f.outcome is null and exists (select 1 from run_findings rf join runs x on x.id = rf.run where x.repo = f.repo and x.number = f.number and rf.id = f.id and x.posted = 'posted')", [r.repo, r.number])).rows.map((f) => ({ id: text(f.id), title: text(f.title).toLowerCase().trim() }));
+  const answers: { id: string; said: { word: string; reason: string } }[] = [];
+  for (const part of r.body.split(ANSWER_START).map((x) => x.trim()).filter(Boolean)) {
+    const said = answerOf(part);
+    const named = said ? NAMED.exec(said.reason) : null;
+    if (!said || !named?.[2]) continue;
+    const byId = open.find((f) => f.id === named[2]);
+    const asked = [said.reason, named[3] ?? ""].map((x) => x.toLowerCase().trim());
+    const titled = open.filter((f) => f.title.length >= 12 && asked.some((x) => x.startsWith(f.title)));
+    const found = byId ?? (titled.length === 1 ? titled[0] : undefined);
+    if (!found) continue;
+    answers.push({ id: found.id, said: { word: said.word, reason: byId ? (named[3] ?? "") : said.reason } });
+  }
+  const pr = answers.length && r.author ? await answerable(ctx, tx, r) : undefined;
+  if (!pr || !(await closeAll(tx, r, answers))) return undefined;
+  return statusCall(tx, entry, { repo: r.repo, number: r.number, head: pr.head }, position);
 }
 
 const asEffect = (x: unknown): (Effect | CallEffect)[] =>
