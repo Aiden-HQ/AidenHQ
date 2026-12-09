@@ -79,6 +79,38 @@ test("the owner's profile and decisions carry from the instance repo's owner/pro
   expect(await x.w.value("owner_profile")).toBe(profile);
 });
 
+// The cutover imports a staged copy of legacy, never the live checkout: the profile must travel in it (the owner's standing decisions
+// once never reached the core because the copy staged only instance.yaml and apps.yaml).
+test("the staged copy carries the owner's profile; the import saves it and the verification names a core that lacks it", async () => {
+  const profile = "Sudo is allowed on the host.\n\n## Owner decisions\n\n- No Friday deploys. (2026-12-01)\n- Releases wait for the owner. (2026-12-02)\n";
+  const x = await open({ profile });
+  const staged = mkdtempSync(join(tmpdir(), "legacy-staged-"));
+  await stageCopy({ from: x.root, to: staged, now: new Date() });
+  expect(readFileSync(join(staged, "instance/owner/profile.md"), "utf8")).toBe(profile);
+  const src = { root: staged, pcSchema: "cutover_pc", warehouseUrl: x.w.db.url };
+  const check = async () => (await verifyImport(x.w.db.owner, src)).checks.find((c) => c.name === "profile");
+  expect(await check()).toMatchObject({ ok: false });
+  await importLegacy(x.w.core.store, x.w.db.owner, src, "final", { now: () => new Date(), settings: x.w.s, only: ["settings"] });
+  expect(await x.w.value("owner_profile")).toBe(profile);
+  expect(await check()).toMatchObject({ ok: true });
+  await x.w.q("delete from core.settings where workspace_id = $1 and key = 'owner_profile'", [x.w.ws]);
+  expect((await check())?.detail).toContain("owner_profile");
+});
+
+test("the staged copy carries the profile as the pinned instance commit holds it", async () => {
+  const x = await open({ profile: "## Owner decisions\n\n- At the commit. (2026-12-01)\n" });
+  const inst = readFileSync(join(x.root, ".env"), "utf8").match(/AIDENHQ_INSTANCE_DIR=(.*)/)?.[1] ?? "";
+  const git = (...a: string[]) => expect(Bun.spawnSync(["git", "-C", inst, "-c", "user.name=t", "-c", "user.email=t@t", ...a]).exitCode).toBe(0);
+  git("init", "-q");
+  git("add", "-A");
+  git("commit", "-q", "-m", "x");
+  const sha = Bun.spawnSync(["git", "-C", inst, "rev-parse", "HEAD"]).stdout.toString().trim();
+  write(join(inst, "owner/profile.md"), "## Owner decisions\n\n- Edited after the commit. (2026-12-02)\n");
+  const staged = mkdtempSync(join(tmpdir(), "legacy-staged-"));
+  await stageCopy({ from: x.root, to: staged, now: new Date(), instanceSha: sha });
+  expect(readFileSync(join(staged, "instance/owner/profile.md"), "utf8")).toContain("At the commit");
+});
+
 test("a numeric chat id a legacy list held unquoted is carried as text", async () => {
   const x = await open({
     modulesFacts: [moduleFacts("chat", { settings: { chat_exclude_chats: { title: "Excluded", default: [], pattern: "^-?[0-9]{1,20}$" } } })],

@@ -244,7 +244,7 @@ export const LOCAL_ARCHIVE = `${LEGACY_ARCHIVE}/local-modules`;
 export const DECISIONS_HEAD = /^#{1,6}\s+Owner decisions\s*$/i;
 export const DECISIONS_HEADING = /^#{1,6}\s/;
 /** The decision lines under the profile's "Owner decisions" heading, as written (each a `- ` line). */
-function ownerDecisions(profile: string): string[] {
+export function ownerDecisions(profile: string): string[] {
   const lines = profile.split("\n");
   const head = lines.findIndex((l) => DECISIONS_HEAD.test(l));
   if (head < 0) return [];

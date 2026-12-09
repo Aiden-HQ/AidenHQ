@@ -38,6 +38,8 @@ function copy(from: string, to: string) {
 /** `instanceSha`: the instance commit the cutover verb pins the local modules at (local-modules.ts); their files are copied as they are there. */
 type CopyOpts = { from: string; to: string; logsFrom?: string; logsTo?: string; notesFrom?: string; now: Date; instanceSha?: string };
 
+/** The owner's profile and standing decisions in the instance repository (the settings step's `owner_profile`). */
+const PROFILE = "owner/profile.md";
 const MEETINGS_STORE = "data/modules/meetings/ops-mcp/state.sqlite";
 /** Where the meetings importer reads the notes the owner edited by hand (map.ts `JSON_STATE`). */
 export const EDITED_NOTES = "data/modules/meetings/notes/state.json";
@@ -146,7 +148,9 @@ async function copyStaged(o: CopyOpts): Promise<Staged> {
     cpSync(join(o.from, rel), join(o.to, rel), { recursive: true });
     out.files++;
   }
-  // The instance checkout's two files the settings step reads, under the copy's own `instance` folder.
+  // The instance checkout's files the settings step reads, under the copy's own `instance` folder: instance.yaml, apps.yaml and the
+  // owner's profile (`owner/profile.md`: staged below, from the pinned commit or as it is). A profile the checkout has and the copy
+  // cannot read fails the copy; verification's `profile` check reads what is staged.
   const instance = instanceDir(o.from);
   // The local modules' pin: the commit they are staged at, and the repository when only the checkout's remote names it.
   const local: string[] = [];
@@ -162,11 +166,12 @@ async function copyStaged(o: CopyOpts): Promise<Staged> {
       rmSync(join(o.to, "instance", "modules"), { recursive: true, force: true });
       rmSync(join(o.to, "instance", "agents"), { recursive: true, force: true });
       rmSync(join(o.to, "instance", "apps.yaml"), { force: true });
+      rmSync(join(o.to, "instance", "owner"), { recursive: true, force: true });
       mkdirSync(join(o.to, "instance"), { recursive: true });
       // A commit git can't read here (its objects out of reach) fails the copy: it is never staged as an instance without modules.
       const commit = Bun.spawnSync(["git", "-C", instance, "cat-file", "-e", `${o.instanceSha}^{commit}`], { stdin: "ignore" });
       if (commit.exitCode !== 0) throw new Error(`the instance checkout can't read commit ${o.instanceSha.slice(0, 12)}: ${commit.stderr.toString().trim().slice(0, 300)}`);
-      const paths = ["modules", "agents", "apps.yaml"].filter((p) => Bun.spawnSync(["git", "-C", instance, "cat-file", "-e", `${o.instanceSha}:${p}`]).exitCode === 0);
+      const paths = ["modules", "agents", "apps.yaml", PROFILE].filter((p) => Bun.spawnSync(["git", "-C", instance, "cat-file", "-e", `${o.instanceSha}:${p}`]).exitCode === 0);
       if (paths.length) {
         const tar = Bun.spawnSync(["git", "-C", instance, "archive", "--format=tar", o.instanceSha, "--", ...paths]);
         if (tar.exitCode !== 0) throw new Error(`reading the instance at ${o.instanceSha.slice(0, 12)} failed: ${tar.stderr.toString().trim().slice(0, 300)}`);
@@ -177,6 +182,7 @@ async function copyStaged(o: CopyOpts): Promise<Staged> {
     } else {
       // No commit to read them at (the checkout is not under git): as they are, so the import names each one it cannot pin.
       for (const d of ["modules", "agents"]) if (existsSync(join(instance, d))) cpSync(join(instance, d), join(o.to, "instance", d), { recursive: true, verbatimSymlinks: true });
+      if (existsSync(join(instance, PROFILE))) copy(join(instance, PROFILE), join(o.to, "instance", PROFILE));
     }
   }
   // The staged `.env` holds only what the import reads: the instance folder and the repositories legacy's kernel named (not secrets).
