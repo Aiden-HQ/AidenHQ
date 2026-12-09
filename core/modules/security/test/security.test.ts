@@ -3,12 +3,11 @@ import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { parseManifest } from "@aidenhq/core-sdk";
 import { parse } from "yaml";
-import { validateDecl } from "../../../src/sources/index.ts";
+import { classify, validateDecl } from "../../../src/sources/index.ts";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { record } from "../src/record.ts";
 import { writeVerdict } from "../src/tools.ts";
 import { parseResult } from "../src/result.ts";
-import { classify } from "../../../src/sources/decide.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
 import { securityWorld } from "./world.ts";
 
@@ -357,27 +356,32 @@ test("a store upgraded before finding_seq existed republishes its findings as hi
   const c = await h.db.owner.pool.connect();
   try {
     await c.query("set search_path to mod_security");
+    // The source's cursor is where the mirror stands; a finding recorded after it was never delivered.
+    const cursor = String(Math.max(...(await c.query("select seq from findings")).rows.map((r) => Number(r.seq))));
+    await scanned(h, result([finding(), finding({ finding_id: "f2", package: "zlib", vuln_id: "CVE-2026-0002" }), finding({ finding_id: "f3", package: "tzdata", vuln_id: "CVE-2026-0003" })]));
     const before = (await c.query("select finding_id, seq::text as seq from findings order by finding_id")).rows;
     await c.query(readFileSync(new URL("../migrations/0009_republish_finding_seq.sql", import.meta.url), "utf8"));
     const moved = (await c.query("select finding_id, seq::text as seq from findings order by finding_id")).rows;
-    expect(moved.map((r) => [r.finding_id, Number(r.seq) > Number(before.find((b) => b.finding_id === r.finding_id)?.seq)])).toEqual([["f1", true], ["f2", true]]);
-    // A change after the mark is live news, not history.
-    await scanned(h, result([finding({ severity: "critical" }), finding({ finding_id: "f2", package: "zlib", vuln_id: "CVE-2026-0002" })]));
-    const page = (await op(h, "source:security.fetch", { account: "default", scope: "findings", from: { token: "0" }, mode: "live" })) as { page: { items: { at: string; table: string; row: Record<string, unknown> }[]; done: boolean } };
+    expect(moved.map((r) => [r.finding_id, Number(r.seq) > Number(before.find((b) => b.finding_id === r.finding_id)?.seq)])).toEqual([["f1", true], ["f2", true], ["f3", true]]);
+    const page = (await op(h, "source:security.fetch", { account: "default", scope: "findings", from: { token: cursor }, mode: "live" })) as { page: { items: { at: string; table: string; row: Record<string, unknown> }[]; done: boolean; next: { token: string } } };
     const findings = page.page.items.filter((i) => i.table === "finding");
     const byId = new Map(findings.map((i) => [String(i.row.finding_id), i]));
-    expect([...byId.keys()].sort()).toEqual(["f1", "f2"]);
-    // The row that changed after the mark keeps its own time; the untouched row carries the version the mirror needs.
+    expect([...byId.keys()].sort()).toEqual(["f1", "f2", "f3"]);
+    // The rows the mirror held go out as history; the one it never received keeps its own time and is news.
+    expect(byId.get("f1")?.at).toBe("1970-01-01T00:00:00.000Z");
     expect(byId.get("f2")?.at).toBe("1970-01-01T00:00:00.000Z");
-    expect(byId.get("f1")?.at).not.toBe("1970-01-01T00:00:00.000Z");
-    expect(String(byId.get("f2")?.row.finding_seq)).toBe(moved.find((r) => r.finding_id === "f2")?.seq);
-    expect(Number(byId.get("f1")?.row.finding_seq)).toBeGreaterThan(Number(moved.find((r) => r.finding_id === "f1")?.seq));
+    expect(byId.get("f3")?.at).not.toBe("1970-01-01T00:00:00.000Z");
+    // Each row carries the new sequence the source gave it, so a verdict can bind to it.
+    expect([...byId.values()].every((i) => String(i.row.finding_seq) === moved.find((r) => r.finding_id === i.row.finding_id)?.seq)).toBe(true);
     // Writing a republished row is history: it fills finding_seq without announcing the finding as new.
     const liveSince = new Date("2000-01-01T00:00:00Z");
     expect(classify({ at: String(byId.get("f2")?.at) }, "changed", liveSince, false)).toEqual({ baseline: true, announce: false });
-    expect(classify({ at: String(byId.get("f1")?.at) }, "changed", liveSince, false)).toEqual({ baseline: false, announce: true });
-    // The mark is gone once the page reaches it, so later rows are read normally.
+    expect(classify({ at: String(byId.get("f3")?.at) }, "new", liveSince, false)).toEqual({ baseline: false, announce: true });
+    // The mark clears only once the cursor proves the last page committed, so a retried page is still history.
+    expect((await c.query("select count(*)::int as n from republish")).rows).toEqual([{ n: 1 }]);
+    await op(h, "source:security.fetch", { account: "default", scope: "findings", from: { token: page.page.next.token }, mode: "live" });
     expect((await c.query("select count(*)::int as n from republish")).rows).toEqual([{ n: 0 }]);
+    expect((await c.query("select count(*)::int as n from findings where republish_seq is not null")).rows).toEqual([{ n: 0 }]);
   } finally {
     c.release();
   }

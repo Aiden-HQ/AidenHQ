@@ -118,12 +118,21 @@ export async function sourceOp(rest: string, input: unknown, ctx: HostApi): Prom
     const token = typeof from.token === "string" ? from.token : "0";
     const after = Number(repair ? (typeof repair.page === "string" ? repair.page : "0") : token);
     if (!Number.isFinite(after) || !Number.isFinite(Number(token)) || Number(token) > (await latest(ctx.db.query))) return { cursorInvalid: true };
+    let rep = await republishHigh(ctx.db.query);
+    // The incoming cursor proves the previous page committed, so a retried page still goes out as history.
+    if (rep !== null && after >= rep) {
+      await ctx.db.query("update findings set republish_seq = null where republish_seq is not null");
+      await ctx.db.query("delete from republish where id = 1");
+      rep = null;
+    }
     const { all, more } = await since(ctx.db.query, after);
-    const rep = await republishHigh(ctx.db.query);
-    const items = all.map((r) => (r._t === "zerowire" ? { at: iso(r.published ?? new Date()), table: "zerowire_entry", row: zerowireRow(r) } : { at: rep !== null && Number(r.seq) <= rep ? REPUBLISH_AT : iso(r.changed_at), table: "finding", row: findingRow(r) }));
+    const items = all.map((r) => {
+      if (r._t === "zerowire") return { at: iso(r.published ?? new Date()), table: "zerowire_entry", row: zerowireRow(r) };
+      // Only a row the mirror already held (its old sequence is at or below the cursor) and that this migration moved is history.
+      const held = rep !== null && r.republish_seq !== null && Number(r.republish_seq) <= after && Number(r.seq) <= rep;
+      return { at: held ? REPUBLISH_AT : iso(r.changed_at), table: "finding", row: findingRow(r) };
+    });
     const lastSeq = all.length ? String(Number(all[all.length - 1]?.seq)) : String(after);
-    // The page's mark is behind us once its last row reaches it: later rows are live changes and go out as news.
-    if (rep !== null && Number(lastSeq) >= rep) await ctx.db.query("delete from republish where id = 1");
     if (repair) {
       const since = typeof repair.since === "string" ? repair.since : "";
       return { page: { items, done: !more, next: more ? { kind: "token", token, repair: { since, page: lastSeq } } : { kind: "token", token } } };
