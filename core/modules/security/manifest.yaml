@@ -151,6 +151,7 @@ agents:
     title: Holds the module's settle grant; no task is ever filed for it.
     description: The identity security's subscriber records a finished round and settles its pass as, so no agent that reads untrusted scanner output holds the write tool.
     reports_to: chief-of-staff
+    internal: true
     connections:
       security:
         - security_record_scan

@@ -533,7 +533,7 @@ export async function chatTask(w: W, agent: AgentId, by: Actor, conversation?: C
 async function threadChat(w: W, agent: AgentId, by: Actor, conversation: Conversation): Promise<TaskId | undefined> {
   const found = await findConversationChat(w, agent, conversation, "for no key update");
   if (found) return found;
-  const { rows } = await w.tx.query("select name from core.agents where workspace_id = $1 and id = $2 and enabled", [w.ws, agent]);
+  const { rows } = await w.tx.query("select name from core.agents where workspace_id = $1 and id = $2 and enabled and not internal", [w.ws, agent]);
   if (!rows[0]) return undefined;
   return createTask(w, { title: `Chat with ${z.string().parse(rows[0].name)}`, assignee: { agent }, by, authority: await authorityFor(w, by), hold: true, chat: agent, conversation });
 }
@@ -559,7 +559,7 @@ export async function conversationChat(w: W, agent: AgentId, by: Actor, conversa
   if (onMainTimeline(conversation)) return chatTask(w, agent, by);
   const found = await findConversationChat(w, agent, conversation, "for no key update");
   if (found) return found;
-  const { rows } = await w.tx.query("select name from core.agents where workspace_id = $1 and id = $2 and enabled", [w.ws, agent]);
+  const { rows } = await w.tx.query("select name from core.agents where workspace_id = $1 and id = $2 and enabled and not internal", [w.ws, agent]);
   if (!rows[0]) return undefined;
   return createTask(w, { title: title ?? `Chat with ${z.string().parse(rows[0].name)}`, assignee: { agent }, by, authority: await authorityFor(w, by), hold: true, chat: agent, conversation, ...(input ? { input } : {}) });
 }

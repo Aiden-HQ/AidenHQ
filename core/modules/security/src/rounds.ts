@@ -150,7 +150,12 @@ export async function advance(ctx: HostApi, position: string): Promise<CallEffec
   if (!(await seedState(ctx.db.query)).done) return [];
   await maybeStart(ctx);
   const open = (await ctx.db.query("select id from rounds where recorded_at is null order by id limit 1")).rows[0];
-  return open ? step(ctx, Number(open.id), position) : [];
+  const owed = open ? await step(ctx, Number(open.id), position) : [];
+  // A recorded round whose completion event was lost still owes it: retry through the same call, which appends once by its stable id.
+  const retries: CallEffect[] = (await ctx.db.query("select id from rounds where scan_done_pending order by id")).rows.map((r) => ({
+    position, kind: "call", connection: "security", tool: "security_record_scan", ref: `scan-done:${Number(r.id)}`, args: { round: Number(r.id) },
+  }));
+  return [...owed, ...retries];
 }
 
 type Part = Record<string, unknown>;
@@ -207,10 +212,23 @@ async function failRound(ctx: HostApi, round: number, failure: string, notes: st
   return { round, written: 0, failure, notes: notes.length };
 }
 
+/** Appends the one `security.scan_done` a recorded round still owes, by its stable source id, then clears the marker. */
+async function publishScanDone(ctx: HostApi, round: number): Promise<void> {
+  const row = (await ctx.db.query("select recorded_at, scan_done_written from rounds where id = $1 and scan_done_pending", [round])).rows[0];
+  if (!row) return;
+  const at = row.recorded_at instanceof Date ? row.recorded_at.toISOString() : String(row.recorded_at);
+  // `append` is idempotent on (source, sourceId): a retry after a lost acknowledgement is still one event.
+  await ctx.events.append({ kind: "security.scan_done", sourceId: `scan:round:${round}`, body: { resource: "scan", at, written: Number(row.scan_done_written) } });
+  await ctx.db.query("update rounds set scan_done_pending = false where id = $1", [round]);
+}
+
 /** Records a round once: every check's pass verified and merged, settled against what is held, one `passes` row, one `security.scan_done`. */
 export async function recordRound(ctx: HostApi, round: number): Promise<{ round: number; written: number; failure: string | null; notes: number } | { round: number; already: true }> {
   const rows = (await ctx.db.query("select s.*, r.recorded_at from scans s join rounds r on r.id = s.round where s.round = $1 order by s.id", [round])).rows;
-  if (!rows.length || rows[0]?.recorded_at) return { round, already: true };
+  if (!rows.length || rows[0]?.recorded_at) {
+    await publishScanDone(ctx, round);
+    return { round, already: true };
+  }
   // The settle is the subscriber's step once every check has ended; a direct call mid-round must not close it early.
   if (rows.some((row) => row.status === "queued" || row.status === "running")) throw new Error(`round ${round} still has a check running`);
   const parts = [];
@@ -242,14 +260,17 @@ export async function recordRound(ctx: HostApi, round: number): Promise<{ round:
     r = await ctx.db.tx(async ({ query }) => {
       if ((await query("select 1 from rounds where id = $1 and recorded_at is null for update", [round])).rowCount === 0) return undefined;
       const recorded = await record(query, result, now);
-      await query("update rounds set recorded_at = now() where id = $1", [round]);
+      await query("update rounds set recorded_at = now(), scan_done_pending = $2, scan_done_written = $3 where id = $1", [round, recorded.written > 0, recorded.written]);
       return recorded;
     });
   } catch (e) {
     // The write rolled back, so the round is still open: record it failed rather than leaving the scanner wedged.
     return failRound(ctx, round, `failed: the round could not be recorded (${e instanceof Error ? e.message : String(e)})`, notes);
   }
-  if (!r) return { round, already: true };
-  if (r.written > 0) await ctx.events.append({ kind: "security.scan_done", sourceId: `scan:round:${round}`, body: { resource: "scan", at: now.toISOString(), written: r.written } });
+  if (!r) {
+    await publishScanDone(ctx, round);
+    return { round, already: true };
+  }
+  if (r.written > 0) await publishScanDone(ctx, round);
   return { round, written: r.written, failure: r.failure, notes: r.plan.unverified.length + r.plan.skipped.length };
 }

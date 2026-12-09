@@ -235,7 +235,7 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
     text: "The enabled agents, by key and name, each with what it does (as its module describes it).",
     schema: z.object({}),
     run: async ({ ws, name, read }) => {
-      const rows = await read(async (tx) => (await tx.query("select key, name, description from core.agents where workspace_id = $1 and enabled order by key", [ws])).rows);
+      const rows = await read(async (tx) => (await tx.query("select key, name, description from core.agents where workspace_id = $1 and enabled and not internal order by key", [ws])).rows);
       return ok(z.array(z.object({ key: z.string(), name: z.string(), description: z.string() })).parse(rows).map((r) => `- ${r.key}: ${r.name}${r.description ? ` (${r.description})` : ""}`).join("\n") || "No agents.");
     },
   }),
