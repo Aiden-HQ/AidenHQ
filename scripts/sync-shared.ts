@@ -94,7 +94,7 @@ function sharedCopies(root = repo) {
   // job's request guard ships in the computer image (its own build context, so it holds a copy).
   "core/src/text/hidden.ts": ["core/image/ui-review/hidden.ts"],
   // The core's own rules, for agents working on core/ (the standards skill's references).
-  "docs/conventions-core.md": ["modules/engineering/skills/engineering-standards/references/conventions-core.md", "core/modules/engineering/skills/engineering-standards/references/conventions-core.md"],
+  "docs/conventions-core.md": ["core/modules/engineering/skills/engineering-standards/references/conventions-core.md"],
   // The host's daily kernel updates: legacy setup installs ops/vm's, the new core's updater carries this copy (embedded in its binary).
   "ops/vm/kernel-updates.sh": ["core/src/updater/kernel-updates.sh"],
   // opencode's curated plugin set: the computer image installs exactly this list (its build context is the image folder).

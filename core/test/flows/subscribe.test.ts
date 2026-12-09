@@ -5,7 +5,7 @@ import { append, prune } from "../../src/events/index.ts";
 import { TaskId, type AgentId, type WorkspaceId } from "../../src/kinds/index.ts";
 import type { Tx } from "../../src/store/index.ts";
 import { whyNot } from "../../src/sources/index.ts";
-import { assign, close, dropParked, enqueue, conversationChat, matches, parkSubscriptions, resync, Selector, syncModuleSubscriptions, syncRoutineSubscription, wake, type Delivered } from "../../src/work/index.ts";
+import { assign, close, dropParked, enqueue, conversationChat, matches, parkSubscriptions, resync, Selector, syncModuleSubscriptions, syncRoutineSubscription, wake, HandlerRetry, type Delivered } from "../../src/work/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
 import { world } from "../fixture.ts";
 import { until } from "../until.ts";
@@ -260,6 +260,30 @@ test("poison event is isolated and skipped visibly", () =>
     expect(poison).toHaveLength(1);
     expect(poison[0]?.source_id).toBe("e5");
     expect(BigInt((await s.subRow(sub)).position)).toBeGreaterThanOrEqual(await s.position("e10"));
+  }));
+
+test("a failure that names a reset parks the subscription until then: no retry before it, no try counted, nothing poisoned", () =>
+  run(async (s) => {
+    const sub = await s.sub();
+    const reset = s.w.clock.offsetMs + Date.now() + 600_000;
+    let runs = 0;
+    const seen: string[] = [];
+    s.ref.handle = async (events) => {
+      runs++;
+      if (s.w.clock.offsetMs + Date.now() < reset) throw new HandlerRetry("failed: pr_state failed: rate_limited: used up", reset);
+      seen.push(...ids(events));
+      return [];
+    };
+    for (let i = 1; i <= 4; i++) await s.post({ id: `e${i}` });
+    for (let i = 0; i < 6; i++) await s.w.core.pass();
+    // Asked once, then held: six passes before the reset made one call, and the batch is still owed whole.
+    expect(runs).toBe(1);
+    expect((await s.subRow(sub)).tries).toBe(0);
+    expect(await s.w.q("select 1 from core.dispositions where outcome = 'poison'")).toHaveLength(0);
+    s.w.clock.offsetMs += 601_000;
+    await drained(s, sub);
+    expect(seen.sort()).toEqual(["e1", "e2", "e3", "e4"]);
+    expect(await s.w.q("select 1 from core.dispositions where outcome = 'poison'")).toHaveLength(0);
   }));
 
 test("replay re-delivers one poisoned event once", () =>

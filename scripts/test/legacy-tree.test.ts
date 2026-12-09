@@ -14,8 +14,8 @@ test("shared sources CI and sync-shared still read are not legacy edits", () => 
   expect(legacyPaths(["modules/ci/template/.github/supply-chain/pins.ts", "kernel/sdk/src/judge.ts", "kernel/src/a.ts"])).toEqual(["kernel/src/a.ts"]);
 });
 
-test("the Dockerfiles of images core pins and no core workflow builds are live build sources, not legacy edits", () => {
-  expect(legacyPaths(["modules/voice/whisper/Dockerfile", "modules/primer/db/Dockerfile", "modules/voice/module.yaml"])).toEqual(["modules/voice/module.yaml"]);
+test("the legacy copies of the Whisper and Primer database Dockerfiles are legacy edits; the live ones are under core/", () => {
+  expect(legacyPaths(["modules/voice/whisper/Dockerfile", "modules/primer/db/Dockerfile", "core/modules/voice/whisper/Dockerfile", "core/modules/primer/db/Dockerfile"])).toEqual(["modules/voice/whisper/Dockerfile", "modules/primer/db/Dockerfile"]);
 });
 
 test("a legacy edit passes only with the legacy label; a core-only change needs nothing", () => {
