@@ -90,6 +90,30 @@ test("slow first run posts the acknowledgement once, before the reply", async ()
   expect(said.findIndex((c) => c.body === ACK)).toBeLessThan(said.findIndex((c) => c.body === "Here it is."));
 });
 
+test("a slow run woken only by the fleet posts no acknowledgement: it owes the owner no answer", async () => {
+  w = await loopWorld({ ackAfterMs: 300, manualBoxes: true });
+  const l = w;
+  const agent = await l.agent("aiden");
+  const made = await l.tx((x) => startChat(x, agent, l.owner, "dig into last quarter"));
+  if ("code" in made) throw new Error(made.why);
+  const chat = made.task;
+  const first = await box(l, chat);
+  await until("the acknowledgement", async () => (await l.comments(chat)).some((c) => c.body === ACK) || undefined);
+  await ends(l, first, { exit: "done", final: "Here it is.", harnessSession: "t" });
+  await l.settled(chat, 1);
+  await l.tx((x) => comment(x, chat, { body: "GitHub: the pull request merged.", by: { kind: "system" } }));
+  await until("the woken run", async () => (await l.q("select 1 from core.attempts where task_id = $1", [chat])).length >= 2 || undefined);
+  // Each box of the run it wakes outlives the acknowledgement's delay.
+  for (let n = 0; n < 3 && (await l.q("select 1 from core.attempts where task_id = $1 and state = 'running'", [chat])).length; n++) {
+    const b = await box(l, chat);
+    await Bun.sleep(600);
+    await ends(l, b, { exit: "done", final: "Noted.", harnessSession: "t" });
+    await Bun.sleep(300);
+  }
+  await l.settled(chat, 2);
+  expect((await l.comments(chat)).filter((c) => c.body === ACK)).toHaveLength(1);
+});
+
 test("deferred promise continues the same attempt", async () => {
   w = await loopWorld();
   const { agent, chat } = await chatAgent(w);

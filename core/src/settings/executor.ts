@@ -6,7 +6,7 @@ import { canonicalJson } from "@aidenhq/core-sdk";
 import { FENCE_CLOSE, FENCE_OPEN } from "@aidenhq/core-sdk/fence";
 import type { Executor, ToolCall, ToolPorts } from "../writes/index.ts";
 import { ownerSet, rate, validateSettings } from "./authority.ts";
-import { Subject, subjectKey, withDecision } from "./decide.ts";
+import { Subject, SubjectIn, subjectKey, withDecision } from "./decide.ts";
 import type { SettingsPorts } from "./kinds.ts";
 import { ctxOf, read, save, type SaveRefusal } from "./revisions.ts";
 
@@ -15,10 +15,12 @@ import { ctxOf, read, save, type SaveRefusal } from "./revisions.ts";
 export const CORE_CONNECTION = "core";
 
 const ChangeIn = z.object({
-  subject: Subject.describe("what changes: a setting by key, an agent field, a grant, a schedule field, a module or a marketplace"),
+  subject: SubjectIn.describe("what changes: a setting by key, an agent field, a grant, a schedule field, a module or a marketplace"),
   value: z.unknown().describe("the new value; null resets the subject to its default"),
   base: z.number().int().min(0).describe("the subject's revision you read"),
 });
+// The same change once its agent is read to its id: what is rated, bound, reviewed and saved.
+const Change = ChangeIn.extend({ subject: Subject });
 // Stripping, not strict: anything else the agent sends (a `bound` of its own, a made-up flag) is dropped before binding.
 // `quote`: the owner's own words asking for this change, copied exactly: it lets an agent change a subject the owner set.
 const ChangesIn = z.object({ changes: z.array(ChangeIn).min(1).max(50), quote: z.string().max(2_000).optional().describe("only to change a subject the owner set (its `set by` shows it): the owner's own words asking for this change, copied exactly from their message this run answers") });
@@ -35,7 +37,8 @@ const SelfIn = z.object({
 });
 // `ownerAsked`: the core read `quote` in the owner's own words this run answers, when the call was prepared.
 const Bound = z.object({ rating: z.enum(["plain", "authority", "owner_only"]), actor: AgentId, effective: z.unknown(), ownerAsked: z.boolean().default(false), quote: z.string().optional() });
-const Prepared = ChangesIn.extend({ bound: Bound });
+const Prepared = ChangesIn.extend({ changes: z.array(Change).min(1).max(50), bound: Bound });
+type Changes = { changes: z.infer<typeof Change>[]; quote?: string | undefined };
 
 const changesSchema = inputSchema(ChangesIn);
 
@@ -53,7 +56,7 @@ function staleWords(key: string, sent: number, now: { rev: number; value: unknow
 }
 
 /** The first refusal of a save that lost to a newer revision, with the current revision and value, for the failed write's error. */
-function staleFailure(saved: SaveRefusal, changes: z.infer<typeof ChangesIn>["changes"]): string | undefined {
+function staleFailure(saved: SaveRefusal, changes: Changes["changes"]): string | undefined {
   if (saved.code !== "stale_base" || saved.subject === undefined || saved.rev === undefined) return undefined;
   const c = changes.find((x) => subjectKey(x.subject) === saved.subject);
   return c ? `stale_base: ${staleWords(saved.subject, c.base, { rev: saved.rev, value: saved.value }, c.value)}` : undefined;
@@ -233,9 +236,26 @@ export async function installCoreTools(tx: Tx): Promise<void> {
   }
 }
 
+/** The changes with each agent the caller named by its key read to its id; an agent that does not exist is refused by name. */
+async function withAgentIds(tx: Tx, ws: WorkspaceId, args: z.infer<typeof ChangesIn> | undefined): Promise<Changes | Refusal> {
+  if (!args) return refuse("bad_args", "pass { changes: [{ subject, value, base }] }");
+  const changes: Changes["changes"] = [];
+  for (const c of args.changes) {
+    if (c.subject.kind !== "agent" && c.subject.kind !== "grant") {
+      changes.push({ ...c, subject: c.subject });
+      continue;
+    }
+    const named = c.subject.agent;
+    const id = AgentId.safeParse(named).success ? named : z.string().optional().parse((await tx.query("select id::text from core.agents where workspace_id = $1 and key = $2", [ws, named])).rows[0]?.id);
+    if (id === undefined) return refuse("unknown_agent", `no agent ${named.slice(0, 100)}: name an agent by the key team or fleet_catalog lists`);
+    changes.push({ ...c, subject: Subject.parse({ ...c.subject, agent: id }) });
+  }
+  return { changes, ...(args.quote !== undefined ? { quote: args.quote } : {}) };
+}
+
 export function coreTools(store: Store, ports: SettingsPorts, now: () => Date) {
   // record_decision: the profile with the one line merged, as a save of owner_profile at the revision read now.
-  async function decision(tx: Tx, ref: AttemptRef, args: unknown): Promise<z.infer<typeof ChangesIn> | Refusal> {
+  async function decision(tx: Tx, ref: AttemptRef, args: unknown): Promise<Changes | Refusal> {
     const ws = ref.ws;
     const d = DecisionIn.safeParse(args);
     if (!d.success) return refuse("bad_args", "pass { decision, replaces? }: decision is one line");
@@ -252,7 +272,7 @@ export function coreTools(store: Store, ports: SettingsPorts, now: () => Date) {
 
   // self_change: the caller's own rules as a save of its agent field at the revision read now (instance rules for a module's agent,
   // the whole handbook for one made by hand).
-  async function selfChange(tx: Tx, ref: AttemptRef, args: unknown): Promise<z.infer<typeof ChangesIn> | Refusal> {
+  async function selfChange(tx: Tx, ref: AttemptRef, args: unknown): Promise<Changes | Refusal> {
     const a = SelfIn.safeParse(args);
     if (!a.success) return refuse("bad_args", "pass { changes: [{ kind: \"rules\", text }], why }");
     const change = a.data.changes[0];
@@ -278,7 +298,7 @@ export function coreTools(store: Store, ports: SettingsPorts, now: () => Date) {
     if (!ref) return refuse("not_allowed", "a settings change is an agent's call");
     const ctx = ctxOf(ref.ws, ports, now());
     const out = await store.tx(async (tx): Promise<{ args: unknown } | Refusal> => {
-      const parsed = c.tool === "record_decision" ? await decision(tx, ref, c.args) : c.tool === "self_change" ? await selfChange(tx, ref, c.args) : ChangesIn.safeParse(c.args).data ?? refuse("bad_args", "pass { changes: [{ subject, value, base }] }");
+      const parsed = c.tool === "record_decision" ? await decision(tx, ref, c.args) : c.tool === "self_change" ? await selfChange(tx, ref, c.args) : await withAgentIds(tx, ref.ws, ChangesIn.safeParse(c.args).data);
       if ("kind" in parsed) return parsed;
       // The quote is read now, in this run's own input: the bound flag is all the execute step needs of it.
       const ownerAsked = c.tool !== "record_decision" && "quote" in parsed && parsed.quote !== undefined && (await ownerSaid(tx, ref, parsed.quote));
@@ -308,7 +328,7 @@ export function coreTools(store: Store, ports: SettingsPorts, now: () => Date) {
   }
 
   // The rating rules per tool: change_settings only for plain changes; record_decision only for the owner profile.
-  async function rateFor(tx: Tx, ws: WorkspaceId, tool: string, changes: z.infer<typeof ChangesIn>["changes"], agent: AgentId, quote: string | undefined) {
+  async function rateFor(tx: Tx, ws: WorkspaceId, tool: string, changes: Changes["changes"], agent: AgentId, quote: string | undefined) {
     const ctx = ctxOf(ws, ports, now());
     // The profile's writer tool: plain, bound to the exact text and revision it merged into.
     if (tool === "record_decision") return { rating: "plain" as const, effective: changes };

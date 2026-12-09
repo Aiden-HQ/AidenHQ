@@ -527,6 +527,20 @@ test("narrowing applies at once for an agent", async () => {
   expect(await x.q("select * from core.grants where connection = 'chat'")).toEqual([]);
 });
 
+test("an agent names another agent in a change by its key, as team lists it; an unknown key is refused by name", async () => {
+  const { x } = await open();
+  const agent = await agentWith(x);
+  const intake = await x.agent("intake");
+  await x.tool("chat", "send");
+  const byKey = await call(x, agent, "change_authority", { changes: [{ subject: { kind: "grant", agent: "intake", connection: "chat" }, value: ["send"], base: 0 }] });
+  await x.settled(byKey.task);
+  expect(byKey.results[0]).toMatchObject({ kind: "ok" });
+  expect((await x.q("select agent_id, tool from core.grants where connection = 'chat'")).map((r) => [r.agent_id, r.tool])).toEqual([[intake, "send"]]);
+  const unknown = await call(x, agent, "change_settings", { changes: [{ subject: { kind: "agent", agent: "nobody", field: "max_parallel" }, value: 2, base: 0 }] });
+  await x.settled(unknown.task);
+  expect(unknown.results[0]).toMatchObject({ kind: "refused", code: "unknown_agent" });
+});
+
 test("a module's own check gates its keys", async () => {
   const { x } = await open();
   const agent = await agentWith(x);

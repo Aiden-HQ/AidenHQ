@@ -266,9 +266,10 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
     const named = engineer ? Named.parse(await a.step("codex:repos", () => d.runs.named(a))) : { repos: [], notes: [] };
     const ask: Omit<AgentRunAsk, "prompt" | "fullPrompt" | "provider"> & { provider: ProviderId } = { handbook: ctx.instructions, model: pick.model, effort: pick.effort, skills: env.agentSkills, ...named, tools: threadTools(codexTools(ctx.tools, false)), web: searchesWeb(ctx.tools), agentName: p.name, provider, ...(taskSince ? { since: taskSince } : {}) };
 
-    // The lane's acknowledgement: a chat answer still owed after 8 s gets "On it", once, whatever restarts in between.
+    // The lane's acknowledgement: an answer to the owner's own message still owed after 8 s gets "On it", once, whatever
+    // restarts in between. A run woken only by the fleet (a part's result, a reminder) owes the owner nothing, so it promises nothing.
     let suspended = false;
-    const ack = chat ? setTimeout(() => void ackIfOwed(a).catch((e: unknown) => d.log("codex: acknowledgement not posted", { error: String(e) })), d.ackAfterMs) : undefined;
+    const ack = chat && a.inputs.some((i) => i.authority === "owner") ? setTimeout(() => void ackIfOwed(a).catch((e: unknown) => d.log("codex: acknowledgement not posted", { error: String(e) })), d.ackAfterMs) : undefined;
     try {
       let turn = 1;
       let nudged = 0;
