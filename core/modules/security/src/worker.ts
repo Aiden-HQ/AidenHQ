@@ -12,7 +12,7 @@ const DECLARED = {
       input_schema: objectSchema({}),
     },
     security_record_scan: {
-      description: "The scan's one way in, for no agent: records a finished round (its checks' verified passes, merged) as one pass, once, and announces it when it wrote anything. { round }.",
+      description: "The scan's one way in, held only by the module's own security-status identity: records a finished round (its checks' verified passes, merged) as one pass, once, and announces it when it wrote anything. { round }.",
       input_schema: objectSchema({ round: { type: "integer", minimum: 1, description: "the round's number" } }, ["round"]),
     },
     finding_verdict: {

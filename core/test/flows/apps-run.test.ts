@@ -6,10 +6,10 @@ import { parseManifest } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import type { AppPort, AppSpec, AppStatus } from "../../launcher/protocol.ts";
 import { appTokenSecret, identityKeys } from "../../src/modhost/index.ts";
-import { BuildFailed, retireApps, type AppImages } from "../../src/runtime/index.ts";
+import { appsPart, BuildFailed, retireApps, type AppImages } from "../../src/apps/index.ts";
 import type { ReviewHook } from "../../src/writes/index.ts";
 import { fixtures, hostWorld } from "../modhost-world.ts";
-import { eventsMark, moduleTables, sharedWorld, snapshotTables } from "../shared-flow-world.ts";
+import { eventsBase, sharedWorld } from "../shared-world.ts";
 import { until } from "../until.ts";
 
 // Phase 3b Task 9, the run path: the real apps-platform module deploys, restarts and rolls back a local module's app on
@@ -117,7 +117,7 @@ async function makeWorld(o: { launcher?: boolean; review?: boolean }) {
     },
   } as AppImages;
   const review: ReviewHook = (...a) => (use.review ?? (() => { throw new Error("no review hook for this test"); }))(...a);
-  const w = await hostWorld({ ...(o.review ? { review } : {}), livenessMs: 30_000, dirs: { official, local: join(RUN, "local") }, ...(o.launcher === false ? {} : { apps: { port: fake.port, images, toolsUrl: "http://gate:3130/apps/v1", watchMs: WATCH_MS } }) });
+  const w = await hostWorld({ ...(o.review ? { review } : {}), livenessMs: 30_000, dirs: { official, local: join(RUN, "local") }, ...(o.launcher === false ? {} : { parts: { apps: appsPart }, apps: { port: fake.port, images, toolsUrl: "http://gate:3130/apps/v1", watchMs: WATCH_MS } }) });
   const refused = [...w.host.registry.refused.entries()];
   if (refused.length) throw new Error(`refused: ${JSON.stringify(refused)}`);
   w.vault.put("apps/dash/DASH_SALT", "salt-value");
@@ -143,35 +143,35 @@ async function makeWorld(o: { launcher?: boolean; review?: boolean }) {
     if (!("ok" in r)) throw new Error(`tick: ${JSON.stringify(r)}`);
     return r.value as { kind: string; connection: string; tool: string; args: Record<string, unknown> }[];
   };
-  // Each test starts from the setup's state: its own images and review, the launcher as it began, the module's rows, no run left
-  // waiting from an earlier test, and events counted from here.
-  const restore = o.launcher === false ? undefined : await snapshotTables(w.db.owner.pool, [...(await moduleTables(w.db.owner.pool, "apps-platform")), "core.apps", "core.app_access"]);
+  // Each test starts from the setup's state: its own images and review, the launcher as it began, and no run left waiting from an earlier test.
   const autonomy0 = JSON.stringify(w.core.view.get(w.ws, "autonomy"));
-  const mark = await eventsMark(w.db.owner.pool);
   const reset = async () => {
     branch.head = "a".repeat(40);
     use.images = defaultImages();
     use.review = undefined;
-    await filing(w);
     fake.reset();
     w.bodies.clear();
-    const open = await w.q("select task_id, task_name, state from absurd.t_runs where state not in ('completed', 'failed', 'cancelled')");
-    for (const r of open) await w.core.store.tx((tx) => w.core.engine.cancel(tx, String(r.task_id)));
-    await restore?.();
     await w.db.owner.pool.query("update core.modules set enabled = true where workspace_id = $1 and name in ('dash', 'pad')", [w.ws]);
-    await mark.rewind();
     w.vault.put("apps/dash/DASH_SALT", "salt-value");
     await w.db.owner.pool.query("delete from core.settings where workspace_id = $1 and key = 'autonomy'", [w.ws]);
     await w.db.owner.pool.query("select pg_notify('core_settings', $1)", [w.ws]);
     await until("the autonomy setting is back to its default", async () => JSON.stringify(w.core.view.get(w.ws, "autonomy")) === autonomy0);
   };
-  const events = (kind: string) => w.q("select * from events.log where kind = $1 and position > $2 order by position", [kind, mark.base]);
-  return { ...w, fake, write, read, tick, events, reset, use };
+  const events = (kind: string) => w.q("select * from events.log where kind = $1 and position > $2 order by position", [kind, eventsBase(self)]);
+  const self = { ...w, fake, write, read, tick, events, reset, use };
+  return self;
 }
+const tables = () => ["core.apps", "core.app_access"];
+// No run left waiting from an earlier test.
+const settle = async (w: Awaited<ReturnType<typeof makeWorld>>) => {
+  await filing(w);
+  const open = await w.q("select task_id, task_name, state from absurd.t_runs where state not in ('completed', 'failed', 'cancelled')");
+  for (const r of open) await w.core.store.tx((tx) => w.core.engine.cancel(tx, String(r.task_id)));
+};
 const worlds = {
-  plain: sharedWorld(() => makeWorld({}), (w) => w.reset()),
-  review: sharedWorld(() => makeWorld({ review: true }), (w) => w.reset(), { single: true }),
-  bare: sharedWorld(() => makeWorld({ launcher: false }), (w) => w.reset(), { single: true }),
+  plain: sharedWorld(() => makeWorld({}), (w) => w.reset(), { tables, settle }),
+  review: sharedWorld(() => makeWorld({ review: true }), (w) => w.reset(), { single: true, tables, settle }),
+  bare: sharedWorld(() => makeWorld({ launcher: false }), (w) => w.reset(), { single: true, tables, settle }),
 };
 async function runWorld(o: RunOpts = {}) {
   const w = await (o.launcher === false ? worlds.bare : o.review ? worlds.review : worlds.plain)();

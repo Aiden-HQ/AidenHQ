@@ -181,6 +181,8 @@ for (const lost of [false, true]) {
     const [held] = await x.q("select id, wait_task from core.writes where task_id = $1", [task]);
     expect(held?.wait_task).toBeNull();
     id = WriteId.parse(held?.id);
+    // The attempt is parked on the decision before it is approved: it then resumes through the write record, never past it.
+    await until("the attempt is parked on the decision", async () => (await x.q("select 1 from absurd.t_runs where state = 'sleeping'")).length > 0 || undefined);
     await x.tx((t) => x.core.writes.decide(t.tx, t.ws, dec.id, { digest: dec.digest, decision: "approve", by: { user: x.ownerId }, via: "board" }));
     await x.settled(task);
     expect(calls).toHaveLength(1);

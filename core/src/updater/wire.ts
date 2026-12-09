@@ -6,7 +6,7 @@ import { z } from "zod";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
-import type { ModuleServiceSpec } from "../kinds/index.ts";
+import { reserveBytes, type ModuleServiceSpec } from "../kinds/index.ts";
 import { type Exposure, type Front, PROJECT, Paths, RESERVED } from "./compose.ts";
 import { CoreManifest, chooseRelease, compareCore, runningOf } from "./decide.ts";
 import { applyConfig, configStore } from "./config.ts";
@@ -259,7 +259,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     })),
     disk: async () => {
       const d = await host.disk();
-      return { free: d.free, reserve: Math.max(15_000_000_000, Math.ceil(d.total / 10)) };
+      return { free: d.free, reserve: reserveBytes(d.total) };
     },
     // A module's own services are every compose service the release does not reserve, as the health loop tells them apart. Calls
     // that arrive together share one listing.

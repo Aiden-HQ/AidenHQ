@@ -1,7 +1,8 @@
 // The fake Harness the runner tests use in place of a model: it runs the script at the end of the prompt. A resumed session ignores
 // the script and dumps what it was restored to.
 import { spawnSync } from "node:child_process";
-import { appendFileSync, chmodSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { appendFileSync, chmodSync, existsSync, fstatSync, mkdirSync, openSync, closeSync, readdirSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
 import { z } from "zod";
@@ -13,6 +14,7 @@ const Step = z.discriminatedUnion("do", [
   z.object({ do: z.literal("stage"), file: z.string(), content: z.string() }),
   z.object({ do: z.literal("delete"), file: z.string() }),
   z.object({ do: z.literal("state"), content: z.string() }),
+  // Writes `ready` to the out folder once a checkpoint holds everything the session did so far (its repo changes: put the harness's own `state` before them).
   z.object({ do: z.literal("ready") }),
   z.object({ do: z.literal("lock") }),
   z.object({ do: z.literal("sleep"), ms: z.number() }),
@@ -44,6 +46,39 @@ async function latch(name: string, abort: AbortSignal): Promise<boolean> {
     await new Promise((r) => setTimeout(r, 100));
   }
   return true;
+}
+
+// Whether a saved checkpoint holds the repo as it is now: its head and dirty hash are the ones the runner computes
+// (core/image/runner/checkpoint.ts) from the same trees.
+function checkpointHolds(repo: string): boolean {
+  const g = (args: string[], env: Record<string, string> = {}) => spawnSync("git", args, { cwd: repo, encoding: "utf8", env: { ...process.env, ...env } }).stdout.trim();
+  const tmp = join(OUT, ".ready.index");
+  const real = g(["rev-parse", "--path-format=absolute", "--git-path", "index"]);
+  if (existsSync(real)) {
+    const fd = openSync(real, "r");
+    try {
+      const st = fstatSync(fd);
+      writeFileSync(tmp, readFileSync(fd));
+      utimesSync(tmp, st.atime, st.mtime);
+    } finally {
+      closeSync(fd);
+    }
+  } else rmSync(tmp, { force: true });
+  g(["add", "-A"], { GIT_INDEX_FILE: tmp });
+  const worktree = g(["write-tree"], { GIT_INDEX_FILE: tmp });
+  const index = g(["write-tree"]) || worktree;
+  const head = g(["rev-parse", "HEAD"]);
+  const dirtyHash = createHash("sha1").update(`${index}:${worktree}`).digest("hex");
+  const dir = join(OUT, "checkpoint");
+  if (!existsSync(dir)) return false;
+  return readdirSync(dir).some((n) => {
+    try {
+      const m = JSON.parse(readFileSync(join(dir, n, "manifest.json"), "utf8"));
+      return /^\d+$/.test(n) && m.head === head && m.dirtyHash === dirtyHash;
+    } catch {
+      return false;
+    }
+  });
 }
 
 const reach = (target: string) =>
@@ -116,7 +151,13 @@ const harness: Harness = {
         // Checkpoints can no longer be written: the final one fails.
         mkdirSync(join(OUT, "checkpoint"), { recursive: true });
         chmodSync(join(OUT, "checkpoint"), 0o555);
-      } else if (s.do === "ready") writeFileSync(join(OUT, "ready"), "1");
+      } else if (s.do === "ready") {
+        while (!checkpointHolds(o.workdir)) {
+          if (o.abort.aborted) return { exit: "failed", final, session };
+          await new Promise((r) => setTimeout(r, 50));
+        }
+        writeFileSync(join(OUT, "ready"), "1");
+      }
       else if (s.do === "say") final = s.text;
       else if (s.do === "hang") await new Promise(() => undefined);
       else if (s.do === "wait") {
@@ -129,12 +170,17 @@ const harness: Harness = {
         writeFileSync(join(OUT, "allocated"), String(held.length));
       } else if (s.do === "model") final = await model(spec.kernelUrl, o.token, s.model, s.once ? new Date(Date.now() + 1) : o.deadline);
       else if (s.do === "connect") {
-        const found: Record<string, boolean> = {};
-        for (const t of s.targets) found[t] = await reach(t);
+        const found = Object.fromEntries(await Promise.all(s.targets.map(async (t) => [t, await reach(t)] as const)));
         writeFileSync(join(OUT, "connect.json"), JSON.stringify(found));
       } else if (s.do === "push") writeFileSync(join(OUT, "push.json"), JSON.stringify({ remotes: git(o.workdir, "remote", "-v").stdout.trim(), code: git(o.workdir, "push", "origin", "HEAD:refs/heads/escape").status }));
       else {
-        await new Promise((r) => setTimeout(r, Math.min(s.ms, Math.max(0, o.deadline.getTime() - Date.now()))));
+        // Stopped while sleeping, it ends as a harness the runner killed does (as it does at a latch).
+        const woke = await new Promise<"slept" | "aborted">((r) => {
+          if (o.abort.aborted) return r("aborted");
+          const t = setTimeout(() => r("slept"), Math.min(s.ms, Math.max(0, o.deadline.getTime() - Date.now())));
+          o.abort.addEventListener("abort", () => (clearTimeout(t), r("aborted")), { once: true });
+        });
+        if (woke === "aborted") return { exit: "failed", final, session };
         if (Date.now() >= o.deadline.getTime()) return { exit: "timeout", final, session };
       }
     }

@@ -2,6 +2,13 @@
 .hire { gap: var(--stack); }
 .hire-controls { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 18px; min-width: 0; }
 .hire-search { flex: 1 1 22rem; max-width: 30rem; min-width: min(100%, 16rem); }
+.hire-bar { display: grid; gap: 8px; min-width: 0; max-width: 46rem; }
+.hire-bar-label { font-size: var(--text-lg); font-weight: 600; color: var(--text); }
+.hire-bar-row { display: flex; gap: 10px; min-width: 0; }
+.hire-bar-row > :first-child { flex: 1 1 auto; min-width: 0; }
+.hire-bar-note { margin: 0; font-size: var(--text-base); color: var(--muted); }
+.hire-bar-error { color: var(--bad-text); }
+@media (max-width: 520px) { .hire-bar-row { flex-direction: column; } }
 .hire-groups { display: grid; gap: calc(var(--stack) * 1.4); min-width: 0; }
 .hire-next { margin: 0; font-size: var(--text-md); color: var(--muted); }
 

@@ -197,6 +197,7 @@ agents:
     title: Holds the module's own grants on pull request files, commit statuses and review posts; no task is ever filed for it.
     description: The identity the code-review subscriber acts as to read a pull request's changed files and head, to set the aidenhq/review commit status and to post each recorded review. It runs no loop, and no model reads what it fetches.
     reports_to: chief-of-staff
+    internal: true
     connections:
       github:
         - github_pr_files

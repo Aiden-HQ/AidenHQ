@@ -158,4 +158,34 @@ describe("Hire: teammates", () => {
     expect(posts(sent, "/api/teammates/sales%3Acloser/start")).toHaveLength(1);
     expect(el.textContent).toContain("2 routines resumed");
   });
+
+  it("describes a teammate in one sentence: the Agent Architect is asked, and the hire opens in its Studio", async () => {
+    const sent = kernel((p, m) => {
+      if (p === "/api/modules") return { modules: [], library: [], problems: [] };
+      if (p === "/api/teammates") return { rows: [], first: null };
+      if (p === "/api/agents") return { roster: [agent("architect", "Agent Architect")], attention: none };
+      if (p === "/api/chats" && m === "POST") return { identifier: "WOR-77", task: "t-77" };
+      return undefined;
+    });
+    location.hash = "#/agents/hire";
+    const el = await mount(createElement(Hire, { onSignIn: () => {} }));
+    expect(el.textContent).toContain("Describe the job in one sentence");
+    const box = el.querySelector<HTMLInputElement>("#hire-describe")!;
+    expect(button(el, "Hire").disabled).toBe(true);
+    await act(async () => {
+      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(box, "Chase open deals");
+      box.dispatchEvent(new Event("input", { bubbles: true }));
+    });
+    await act(async () => button(el, "Hire").click());
+    await settle();
+    expect(posts(sent, "/api/chats")[0]!.body).toEqual({ agent: "architect", text: "New teammate: Chase open deals", request: expect.any(String) });
+    expect(location.hash).toBe("#/agents/m/apps/hire/wor-77");
+  });
+
+  it("says where to turn on the agent builder when it is not on the roster", async () => {
+    kernel((p) => (p === "/api/modules" ? { modules: [], library: [], problems: [] } : p === "/api/teammates" ? { rows: [], first: null } : p === "/api/agents" ? { roster: [], attention: none } : undefined));
+    const el = await mount(createElement(Hire, { onSignIn: () => {} }));
+    expect(el.querySelector(".hire-bar-note a")?.getAttribute("href")).toBe("#/agents/modules");
+    expect(button(el, "Hire").disabled).toBe(true);
+  });
 });

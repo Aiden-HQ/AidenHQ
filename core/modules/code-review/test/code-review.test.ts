@@ -115,6 +115,16 @@ test("a disposition closes a finding", async () => {
   expect(await tool(h, "code_review_dismiss", { repo: REPO, number: 7, id: "n1", reason: "noise" }, "owner")).toEqual({ ok: { dismissed: "n1" } });
 });
 
+test("a repo audit runs its lenses on request", async () => {
+  h = await fresh({ code_review: WATCHED });
+  const out = (await tool(h, "code_review_audit", { repo: REPO, commit: A, lenses: ["security", "performance"] })) as { ok: { runs: { run: string; target: string }[] } };
+  expect(out.ok.runs.map((r) => r.target)).toEqual(["security", "performance"]);
+  // Asking again queues nothing new, and an audit never gates a PR.
+  await tool(h, "code_review_audit", { repo: REPO, commit: A, lenses: ["security", "performance"] });
+  expect(await rows(h, `select kind, number, mandatory from ${T}.runs`)).toEqual([{ kind: "oneoff", number: 0, mandatory: false }, { kind: "oneoff", number: 0, mandatory: false }]);
+  expect(await tool(h, "code_review_audit", { repo: REPO, commit: "main" })).toMatchObject({ error: expect.stringContaining("40-character") });
+});
+
 test("a run's detail carries its review, findings with outcomes and the open PR's gate; a repo review's report reads the audit's findings", async () => {
   h = await fresh({ code_review: WATCHED });
   const [queued] = (await deliver(h, event("pull_request.opened", A))).filter((e) => "run" in e) as unknown as { run: string }[];

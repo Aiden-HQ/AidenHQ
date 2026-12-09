@@ -11,7 +11,6 @@ import { joinMembers } from "./appnet.ts";
 import { retireOldRunners, scrubStartFiles } from "./runner.ts";
 import { Hint, LABEL, LAUNCHER_HEADER } from "./protocol.ts";
 
-const SWEEP_MS = 5000;
 const GONE_SWEEPS = 6;
 
 async function runtimeOf(cfg: Config) {
@@ -88,7 +87,7 @@ async function main() {
   // There is no state to load: the scan only proves Docker answers before anything listens.
   const found = await boxes();
 
-  const control = controlServer(cfg, runtime), box = boxServer({ kernelUrl: cfg.kernelUrl, key: cfg.key });
+  const control = controlServer(cfg, runtime), box = boxServer({ kernelUrl: cfg.kernelUrl, key: cfg.key, retryMs: cfg.forwardRetryMs });
   let done = false;
   const events = followExits(cfg, () => done);
   // Docker unreachable for GONE_SWEEPS sweeps in a row (a restart's blip is shorter): exit, so the restart rebinds the socket.
@@ -103,7 +102,7 @@ async function main() {
           if (gone >= GONE_SWEEPS) process.exit(1);
         },
       ),
-    SWEEP_MS,
+    cfg.sweepMs,
   );
   await Promise.all([
     new Promise<void>((r) => control.listen(cfg.control.port, cfg.control.host, r)),
