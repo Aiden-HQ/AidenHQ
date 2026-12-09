@@ -202,7 +202,7 @@ async function onPr(q: Query, ctx: HostApi, e: Ev, n: number, cfg: Cfg, later = 
           // Kept with the fixes, so the task filed under it is one the push gate lets push to the PR.
           const marker = `ship:dependabot:${repo}#${n}`;
           const g = (await adoption(q, repo, n))?.generation ?? 1;
-          if ((await q("insert into fixes (marker, repo, number, head, generation) values ($1, $2, $3, $4, $5) on conflict do nothing returning marker", [marker, repo, n, e.data.head ?? "", g])).rowCount)
+          if ((await q("insert into fixes (marker, repo, number, head, generation, filed) values ($1, $2, $3, $4, $5, true) on conflict do nothing returning marker", [marker, repo, n, e.data.head ?? "", g])).rowCount)
             out.push({ position: e.position, kind: "create_task", agent: ENGINEER, title: `Ship: take the Dependabot bump ${e.repo}#${n}`, body: `Dependabot opened ${url(e.repo, n)}. Follow your dependabot skill to get it green and published.`, markers: [marker, `dependabot:${repo}/${n}`] });
         }
       } else if (s.handoff === "all" && !e.bot && e.data.fork !== true) await adopt(q, e, n, "label", e.author);
@@ -301,11 +301,9 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
     r = { ...r, state: "active", held_for: null, held_kind: null };
   }
   const at = { head: f.head, generation: r.generation };
-  // One fix at a time on a PR's branch: a fix task of this hand-off still at work, whatever it covers and at whatever head (its
-  // own push, or anyone's, moves the head), is waited for. Its end rounds the PR again, which asks for whatever is still wanted
-  // then. Only a fix Ship filed whose task exists counts: an imported record (`filed` false) may name a task that closed before
-  // the import, and one with no task has nothing to end.
-  const busy = (await q("select 1 from fixes where repo = $1 and number = $2 and generation = $3 and filed and task is not null and not ended", [repo, n, r.generation])).rowCount > 0;
+  // One fix at a time on a PR's branch, whatever it covers and at whatever head or hand-off it was asked (any push moves the head).
+  // Only a row Ship filed counts: a legacy import's task may have closed before the import and never sends its end.
+  const busy = (await q("select 1 from fixes where repo = $1 and number = $2 and filed and not ended", [repo, n])).rowCount > 0;
   // A conflict gets Ship's own repair first (src/repair.ts): no agent and no review. The Engineer gets what it leaves.
   let leftover: string | undefined;
   // A stacked PR moves onto the default branch first: its conflicts are repaired against the base it ends on.
@@ -350,6 +348,7 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
     mergeAsks: r.merge_asked === f.head ? r.merge_asks : 0,
     retargeted: r.retargeted,
     fixAsked: fixRow ? { ended: fixRow.ended === true } : null,
+    busy,
     ...partial,
     fork: r.fork,
     headAgeMs: r.head_age,
@@ -483,10 +482,20 @@ async function onTask(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg): Promise<E
     for (const m of e.data.body.markers) if (m.startsWith("ship:fix:") || m.startsWith("ship:dependabot:")) await q("update fixes set task = $2 where marker = $1 and task is null", [m, id]);
     return [];
   }
+  // A reopened task is at work again: its fix no longer ended, so the PR waits for it rather than merging or filing a second one.
+  if (e.data.kind === "task.reopened") {
+    const { rows } = await q("update fixes set ended = false where task = $1 and ended returning repo, number", [id]);
+    return rounds(q, ctx, e.data.position, rows, cfg);
+  }
   if (e.data.kind !== "task.done" && e.data.kind !== "task.cancelled") return [];
   const { rows } = await q("update fixes set ended = true where task = $1 and not ended returning repo, number", [id]);
+  return rounds(q, ctx, e.data.position, rows, cfg);
+}
+
+/** A round of each PR the task events named, once each. */
+async function rounds(q: Query, ctx: HostApi, position: string, rows: Record<string, unknown>[], cfg: Cfg): Promise<Effect[]> {
   const out: Effect[] = [];
-  for (const pr of new Map(rows.map((x) => [`${x.repo}#${x.number}`, { repo: String(x.repo), number: Number(x.number) }])).values()) out.push(...(await again(q, ctx, e.data.position, pr, cfg)));
+  for (const pr of new Map(rows.map((x) => [`${x.repo}#${x.number}`, { repo: String(x.repo), number: Number(x.number) }])).values()) out.push(...(await again(q, ctx, position, pr, cfg)));
   return out;
 }
 

@@ -33,6 +33,8 @@ export type Book = {
   /** The fix asked at this head (whatever it covered), or one still at work from an earlier head: whether its task has ended
    *  (then it ended with nothing pushed). */
   fixAsked: { ended: boolean } | null;
+  /** A Ship-filed fix task is still at work: the round waits for it even when nothing is wanted at this head. */
+  busy: boolean;
   /** What the approval check says while it fails (null when it doesn't, or the module isn't answering). */
   carry: Carry | null;
   /** The head the one smaller retry of the approval check was asked at; a later head that still fails is dismissed. */
@@ -192,6 +194,8 @@ export function decide(s: Settings, b: Book, f: Facts, paused: boolean): Decisio
     if (approve === "observe") return { kind: "idle", why: `tier \`${String(f.tier)}\`: the App would approve here (approve is observe), so a person's review is awaited` };
     return again(b, "approve", "the App's approval", { kind: "ask", ask: "approve" }, "the App's approval was asked for at this head");
   }
+  // A fix task still at work holds the merge until it ends, whatever the checks say now: its push may change this head.
+  if (b.busy) return { kind: "idle", why: "a fix task is still at work" };
   // The code host's own verdict (checks, code review, receipts, the merge queue) comes first: a merge is asked only when it says merge.
   if (!f.ready) return { kind: "idle", why: "waiting for the code host's merge verdict" };
   // A repo code review doesn't watch has no tier: its own `unwatched` rule says whether Ship merges it.

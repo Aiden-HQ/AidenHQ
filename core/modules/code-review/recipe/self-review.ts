@@ -53,8 +53,7 @@ async function main(): Promise<{ out: string[]; code: number }> {
   if (ref !== `refs/heads/${asked}`) return { out: ["self-review: incomplete: the branch argument is not the checked-out branch; switch to it, the review reads the committed head of the branch in the clone", detail(`branch argument: ${asked}`)], code: 2 };
   const branch = asked, memo = join(ln("rev-parse", "--path-format=absolute", "--git-common-dir"), `self-review-${createHash("sha256").update(asked).digest("hex")}.json`); // shared by linked worktrees; aidenhq publish reads the same file
   // A ship fix round (`aidenhq ship checkout`: it records the PR's head): the PR is open, its head recorded; the fix commits on top of it are what its next push review reads.
-  // The fix is published from the PR's own head branch (`git checkout -B <head branch> ship-pr-<n>`; the checkout recorded its
-  // name), so either branch is the round; the newest recorded head when the box checked out the same PR at several heads.
+  // Either the checkout branch or the PR's own head branch (recorded by the checkout) is the round: the newest head not in the base.
   const isAncestor = (a: string, b: string) => { try { git("merge-base", "--is-ancestor", a, b); return true; } catch { return false; } };
   const branchOf = (n: string) => { try { return ln("config", "--get", `ship.pr-${n}.branch`); } catch { return ""; } };
   // ignore: a box with no ship checkout has no such refs
