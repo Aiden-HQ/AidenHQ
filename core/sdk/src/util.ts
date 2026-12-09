@@ -18,7 +18,7 @@ export function closedIssues(text: string, repo: string): number[] {
 /** The GitHub issues (or PRs) a text names with their repository, as `owner/name#n` in lower case: an `/issues/n` or `/pull/n` address, or `owner/name#n`. */
 export function issueRefs(text: string): string[] {
   const found = new Set<string>();
-  for (const m of text.matchAll(/github\.com\/([\w.-]{1,100}\/[\w.-]{1,100})\/(?:issues|pull)\/(\d{1,10})\b/gi)) found.add(`${m[1]}#${m[2]}`.toLowerCase());
+  for (const m of text.matchAll(/(?<![\w.-])github\.com\/([\w.-]{1,100}\/[\w.-]{1,100})\/(?:issues|pull)\/(\d{1,10})\b/gi)) found.add(`${m[1]}#${m[2]}`.toLowerCase());
   for (const m of text.matchAll(/(?<![\w./-])([\w.-]{1,100}\/[\w.-]{1,100})#(\d{1,10})\b/g)) found.add(`${m[1]}#${m[2]}`.toLowerCase());
   return [...found];
 }

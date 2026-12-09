@@ -46,8 +46,8 @@ export const Effect = z.discriminatedUnion("kind", [
   // `once`: filed only if no task this module's subscriber filed, in any status, already carries one of its markers.
   z.strictObject({ kind: z.literal("create_task"), position, agent: z.string().min(1), prefer: z.literal("fleet_ops").optional(), title: z.string().min(1).max(500), body: z.string().max(100_000).optional(), markers: z.array(z.string().min(1).max(500)).max(20).optional(), once: z.literal(true).optional() }),
   z.strictObject({ kind: z.literal("comment"), position, task: TaskId, body: z.string().min(1).max(100_000) }),
-  // The same words on each open task (open or waiting on the owner) carrying `marker`, the module's own key for the work: none is no error.
-  z.strictObject({ kind: z.literal("comment_marked"), position, marker: z.string().min(1).max(500), body: z.string().min(1).max(100_000) }),
+  // The same words, once, on each open task (open or waiting on the owner) carrying any of `markers`, the module's own key for the work: none is no error.
+  z.strictObject({ kind: z.literal("comment_marked"), position, markers: z.array(z.string().min(1).max(500)).min(1).max(20), body: z.string().min(1).max(100_000) }),
   // The owner's own reply from a source (a Slack tap), authored as the event's attested owner: refused unless that event
   // carries owner authority. With `wait`, it answers only that wait while the task still waits on it; without, it never
   // answers a question the task is waiting on the owner for. `exact` (a button's press): it answers that wait only while the task waits on it, and a question since answered refuses it. Its outcome comes back to the module alone, as its own `reply.outcome`
@@ -663,9 +663,11 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
       case "comment_marked": {
         // Every task row is locked, in one order, before the first comment takes the event head's lock (the order an attempt's transaction takes them).
         const open = await w.tx.query(
-          `select t.id, t.assignee_agent_id from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id
-           where m.workspace_id = $1 and m.marker = $2 and t.status in ('open', 'waiting_owner') order by t.id for no key update of t`,
-          [w.ws, e.marker],
+          `select t.id, t.assignee_agent_id from core.tasks t
+           where t.workspace_id = $1 and t.status in ('open', 'waiting_owner')
+             and exists (select 1 from core.task_markers m where m.workspace_id = t.workspace_id and m.task_id = t.id and m.marker = any($2::text[]))
+           order by t.id for no key update`,
+          [w.ws, e.markers],
         );
         for (const [i, row] of open.rows.entries()) {
           const task = TaskId.parse(row.id);

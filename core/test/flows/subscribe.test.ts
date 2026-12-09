@@ -100,8 +100,10 @@ test("comment_marked words each open task carrying the marker, and no one when n
     const closed = await s.w.task(agent, { title: "an old one" });
     for (const t of [open, closed]) await s.w.q("insert into core.task_markers (workspace_id, marker, task_id) values ($1, 'issue:a#7', $2)", [s.w.ws, t]);
     await s.w.q("update core.tasks set status = 'done' where id = $1", [closed]);
+    // A task carrying both markers is worded once.
+    await s.w.q("insert into core.task_markers (workspace_id, marker, task_id) values ($1, 'other:a#7', $2)", [s.w.ws, open]);
     const sub = await s.sub();
-    s.ref.handle = async (events) => events.flatMap((e) => [{ kind: "comment_marked", position: e.position, marker: "issue:a#7", body: "a PR is open" }, { kind: "comment_marked", position: e.position, marker: "issue:a#8", body: "nobody has it" }]);
+    s.ref.handle = async (events) => events.flatMap((e) => [{ kind: "comment_marked", position: e.position, markers: ["issue:a#7", "other:a#7"], body: "a PR is open" }, { kind: "comment_marked", position: e.position, markers: ["issue:a#8"], body: "nobody has it" }]);
     await s.post({ id: "m1" });
     await drained(s, sub);
     expect((await s.w.q("select task_id from core.comments where body = 'a PR is open'")).map((r) => r.task_id)).toEqual([open]);
@@ -113,7 +115,8 @@ test("a task naming a GitHub issue carries its issue marker, found by a module's
     const agent = await s.w.agent("worker");
     const byUrl = await s.w.task(agent, { title: "Fix https://github.com/Acme/Api/issues/12 now" });
     const byRef = await s.w.task(agent, { title: "Fix it", body: "see acme/api#12 and not-a-repo#5" });
-    const other = await s.w.task(agent, { title: "Unrelated acme/api#13" });
+    const other = await s.w.task(agent, { title: "Unrelated acme/api#13 and https://notgithub.com/acme/api/issues/14" });
+    expect(await s.w.q("select 1 from core.task_markers where marker = 'issue:acme/api#14'")).toEqual([]);
     expect((await s.w.q("select task_id from core.task_markers where marker = 'issue:acme/api#12' order by task_id")).map((r) => r.task_id).sort()).toEqual([byUrl, byRef].sort());
     expect(await s.w.q("select 1 from core.task_markers where marker like 'issue:not-a-repo%'")).toEqual([]);
     expect(await s.w.q("select 1 from core.task_markers where marker = 'issue:acme/api#13' and task_id = $1", [other])).toHaveLength(1);
