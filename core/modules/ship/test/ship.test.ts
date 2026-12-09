@@ -671,6 +671,19 @@ test("a member's PR is told GitHub's refusal once, and a new head clears it", as
   expect((await rows(h, "select refused, refused_at from mod_ship.adoptions where number = 224"))[0]).toEqual({ refused: null, refused_at: null });
 });
 
+test("a closed PR's refusal does not come back when it is reopened", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await feed(h, event("pull_request.labeled", { number: 224, label: "ship", actor: "maya" }));
+  await outcome(h, "pr_merge", { repo: REPO, number: 224, head: "h1" }, "failed", "failed: the vendor refused the write: 405 Required status check is expected");
+  expect((await rows(h, "select refused from mod_ship.adoptions where number = 224"))[0]).toEqual({ refused: "405 Required status check is expected" });
+  await feed(h, event("pull_request.closed", { number: 224, merged: false }));
+  expect((await rows(h, "select state, refused, refused_at from mod_ship.adoptions where number = 224"))[0]).toEqual({ state: "closed", refused: null, refused_at: null });
+  await feed(h, event("pull_request.reopened", { number: 224, head: "h1" }));
+  expect((await rows(h, "select state, refused, refused_at from mod_ship.adoptions where number = 224"))[0]).toEqual({ state: "active", refused: null, refused_at: null });
+  expect((await rows(h, "select detail from core.module_health where module = 'ship'"))[0]?.detail).toBeUndefined();
+});
+
 test("every wait Ship makes is bounded: an update that never lands, wedged checks that stay running and a retarget that never takes hold the PR", async () => {
   h = await fresh();
   await h.setting("ship", ship);

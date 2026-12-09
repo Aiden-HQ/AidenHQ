@@ -190,7 +190,7 @@ async function onPr(q: Query, ctx: HostApi, e: Ev, n: number, cfg: Cfg, later = 
   const stopLabel = s.stop_label;
   const closed = e.kind === "pull_request.closed" || (e.kind === "codehost.pr_changed" && (e.data.change === "merged" || e.data.change === "closed"));
   if (closed) {
-    if (row) await q("update adoptions set state = 'closed' where repo = $1 and number = $2", [repo, n]);
+    if (row) await q("update adoptions set state = 'closed', refused = null, refused_at = null where repo = $1 and number = $2", [repo, n]);
     return [...out, ...(await closeFixes(q, e, repo, n, e.data.merged === true || e.data.change === "merged" ? "merged" : "closed"))];
   }
   switch (e.kind) {
@@ -225,7 +225,7 @@ async function onPr(q: Query, ctx: HostApi, e: Ev, n: number, cfg: Cfg, later = 
       // A member taking `ship` off hands the PR back (legacy): the adoption ends and its fix tasks are told, until a fresh hand-off
       // adopts it again as a new generation. A task's own PR stays its task's.
       else if (e.data.label === "ship" && row && row.state !== "closed" && row.via !== "task" && row.task === null && !e.bot && (await isMember(ctx, e.repo, e.data.actor ?? ""))) {
-        await q("update adoptions set state = 'closed', held_for = 'handback' where repo = $1 and number = $2", [repo, n]);
+        await q("update adoptions set state = 'closed', held_for = 'handback', refused = null, refused_at = null where repo = $1 and number = $2", [repo, n]);
         return [...out, ...(await closeFixes(q, e, repo, n, `handed back by @${e.data.actor}`))];
       }
       break;
@@ -375,7 +375,7 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
     r = { ...r, refused: null };
   }
   if (d.kind === "done") {
-    await q("update adoptions set state = 'closed' where repo = $1 and number = $2", [repo, n]);
+    await q("update adoptions set state = 'closed', refused = null, refused_at = null where repo = $1 and number = $2", [repo, n]);
     return closeFixes(q, e, repo, n, f.state);
   }
   if (d.kind === "hold") return hold(q, e, n, r, d, out);
