@@ -61,6 +61,8 @@ const State = z.object({
   published: z.boolean().default(false),
   // `required` false: the base branch does not require it, so it is informational (never a CI failure to fix or wait on).
   checks: z.array(z.object({ name: z.string(), status: z.string(), required: z.boolean().default(true) })).default([]),
+  // `pr_state` pages its checks (a reply budget): the last name read, for the next page.
+  next_checks_from: z.string().optional(),
   open_findings: z.number().int().min(0).nullish().transform((v) => v ?? 0),
   tier: z.enum(TIERS).nullish().transform((v) => v ?? null).catch(null),
   member_comments: z.number().int().min(0).default(0),
@@ -179,7 +181,19 @@ export type Comments = { since: string; author?: string; ignore: string[] };
 
 export async function readFacts(ctx: HostApi, repo: string, number: number, comments?: Comments): Promise<Facts> {
   const args = { repo, number, ...(comments ? { comments: { since: comments.since, ...(comments.author ? { author: comments.author } : {}), ...(comments.ignore.length ? { ignore: comments.ignore } : {}) } } : {}) };
-  return factsOf(State.parse(await readTool(ctx, STATE.connection, STATE.tool, args)));
+  const first = State.parse(await readTool(ctx, STATE.connection, STATE.tool, args));
+  // `pr_state` pages its checks to keep an agent's reply small; the facts judge every check, so each page is read too.
+  // A repeated cursor ends the walk rather than looping on an answer that did not advance.
+  let checks = first.checks;
+  let after = first.next_checks_from;
+  const seen = new Set<string>();
+  while (after !== undefined && !seen.has(after)) {
+    seen.add(after);
+    const more = State.parse(await readTool(ctx, STATE.connection, STATE.tool, { repo, number, checks_from: after }));
+    checks = [...checks, ...more.checks];
+    after = more.next_checks_from;
+  }
+  return factsOf({ ...first, checks });
 }
 
 /** A branch-sweep page: the branches the code host says may go, each at the tip to delete it from. */

@@ -104,14 +104,22 @@ const REVIEW_PAGES = 50;
 const CHECK_PAGES = 20;
 
 /** A rollup's check contexts read to their end (or `CHECK_PAGES` more pages): a re-run adds a context per attempt, so the
- *  newest run of a name may sit past the first hundred. A rollup left with `hasNextPage` is what the merge rule refuses on. */
+ *  newest run of a name may sit past the first hundred. A rollup left with `hasNextPage` is what the merge rule refuses on,
+ *  so a later page GitHub will not answer leaves the rollup cut instead of failing the whole read. */
 async function allContexts(gh: GitHub, at: { owner: string; name: string; number: number; oid?: string | null | undefined }, rollup: NonNullable<Rollup>, cursor: "headAfter" | "baseAfter"): Promise<NonNullable<Rollup>> {
   let contexts = rollup.contexts;
+  const document = cursor === "headAfter" ? "head_checks" : "base_checks";
   for (let page = 0; page < CHECK_PAGES && contexts.pageInfo?.hasNextPage; page++) {
     const after = contexts.pageInfo?.endCursor;
     if (!after) break;
-    const pr = MergeState.parse(await gh.graphql("merge_state", { ...at, [cursor]: after })).repository?.pullRequest;
-    const commit = cursor === "headAfter" ? pr?.commits?.nodes[0]?.commit : pr?.baseRef?.target;
+    let commit: { oid?: string | null | undefined; statusCheckRollup?: Rollup } | null | undefined;
+    try {
+      const pr = MergeState.parse(await gh.graphql(document, { owner: at.owner, name: at.name, number: at.number, [cursor]: after })).repository?.pullRequest;
+      commit = cursor === "headAfter" ? pr?.commits?.nodes[0]?.commit : pr?.baseRef?.target;
+    } catch {
+      // A page refused, rate-limited or malformed: the rollup stays cut and `decide` refuses it, rather than the read failing.
+      break;
+    }
     // The branch moved between pages: mixing its checks in would judge one commit by another's. A cut rollup makes the rule refuse.
     if (!commit?.statusCheckRollup || (at.oid && commit.oid !== at.oid)) break;
     contexts = { pageInfo: commit.statusCheckRollup.contexts.pageInfo ?? { hasNextPage: false }, nodes: [...contexts.nodes, ...commit.statusCheckRollup.contexts.nodes] };
@@ -137,7 +145,9 @@ async function mergeStateOf(gh: GitHub, at: { owner: string; name: string; numbe
     const base = pr?.baseRef?.target;
     // The base rollup only tells whether an aggregate gate is still to come on a head that lacks it, so a head that has one
     // needs none of the base's pages: spending the GraphQL budget on them can turn an already-decided verdict into a failure.
-    if (base?.statusCheckRollup && !hasPrGate(head?.statusCheckRollup)) base.statusCheckRollup = await allContexts(gh, { owner, name, number, oid: base.oid }, base.statusCheckRollup, "baseAfter");
+    // A head whose own rollup stayed cut is refused before the base is read, so its pages are never fetched either.
+    const headCut = head?.statusCheckRollup?.contexts.pageInfo?.hasNextPage === true;
+    if (base?.statusCheckRollup && !headCut && !hasPrGate(head?.statusCheckRollup)) base.statusCheckRollup = await allContexts(gh, { owner, name, number, oid: base.oid }, base.statusCheckRollup, "baseAfter");
   }
   if (!pr?.files?.pageInfo.hasNextPage) return state;
   const nodes: { path: string; changeType: string }[] = [];
@@ -448,7 +458,7 @@ export const codehostReads: Record<string, Read> = {
   ),
   pr_state: read(
     "A pull request you know by number, read first (before any search): as the merge rule sees it: open, merged or closed, title, author, head commit and branch, draft, from a fork or not (its head repository, and whether maintainers may push to it), labels, whether a review is requested or changes are, whether a person with write access approved it (`approved`), its review threads still open (`open_threads`: id, `comment` for pr_resolve_thread, file, author, `can_resolve`), the task that opened it (`task`, null for a PR no task opened), whether the kernel opened it for the owner's own app code (`published`), GitHub's merge state, its checks by name (newest run each; ask again with `checks_from: next_checks_from` for the rest), code review's open important findings and risk tier (null when unknown), and `merge`: what pr_merge would do at its head now (merge, with `via` direct or the merge queue; wait, with `retarget` when the PR it was stacked on merged; fail or done; each with why). With `comments`, also `member_comments`: the members' review threads and conversation comments nobody has answered, and their ids.",
-    z.object({ repo: repoArg, number, comments: commentsArg.optional(), checks_from: z.number().int().min(0).optional().describe("The `next_checks_from` of the previous page") }),
+    z.object({ repo: repoArg, number, comments: commentsArg.optional(), checks_from: z.string().min(1).optional().describe("The `next_checks_from` of the previous page: the last check's name, so a page boundary stays put when an earlier check drops out") }),
     async (a, { gh, ctx }) => {
       const { owner, name } = splitRepo(a.repo);
       const state = await mergeStateOf(gh, { owner, name, number: a.number });
@@ -470,9 +480,12 @@ export const codehostReads: Record<string, Read> = {
       const opened = (await ctx.db.query("select task_id::text as task from pr_tasks where repo = $1 and number = $2", [`${owner}/${name}`.toLowerCase(), a.number])).rows[0];
       // Opened by the kernel for the owner's app code: the PR GitHub confirmed (its number), or one from a branch recorded and not yet confirmed (a fork's PR of that name is another's).
       const published = !(pr.isCrossRepository ?? false) && pr.headRefName != null && (await ctx.db.query("select 1 from pr_publications where repo = $1 and branch = $2 and (number = $3 or number is null)", [`${owner}/${name}`.toLowerCase(), pr.headRefName, a.number])).rows.length > 0;
-      // Checks page by their position in the merge rule's list: one per name, so a head with hundreds of them still fits a reply.
+      // Checks page by name (the merge rule's own list order): one per name, so a head with hundreds of them still fits a reply.
+      // The cursor is the last name read, never an index: when a check earlier in the list drops out between calls a positional
+      // cursor would skip the name that moved into its place, while a name cursor carries on after the one it names.
       const named = checksOf(pr);
-      const from = Math.min(a.checks_from ?? 0, named.length);
+      const found = a.checks_from === undefined ? -1 : named.findIndex((c) => c.name === a.checks_from);
+      const from = found + 1;
       let end = from, bytes = 0;
       for (; end < named.length; end++) {
         const n = JSON.stringify(named[end]).length + 1;
@@ -505,7 +518,7 @@ export const codehostReads: Record<string, Read> = {
         open_threads,
         changes_requested: pr.reviewDecision === "CHANGES_REQUESTED" || (pr.latestOpinionatedReviews?.nodes ?? []).some((r) => r.state === "CHANGES_REQUESTED"),
         checks: named.slice(from, end),
-        ...(end < named.length ? { next_checks_from: end } : {}),
+        ...(end < named.length && end > 0 ? { next_checks_from: named[end - 1]?.name } : {}),
         open_findings: seen.findings,
         tier: seen.tier,
         ...(comments ? { member_comments: comments.length, open_comments: comments.slice(0, 50) } : {}),

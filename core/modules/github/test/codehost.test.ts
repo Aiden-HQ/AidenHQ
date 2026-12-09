@@ -1161,27 +1161,73 @@ test("pr_state pages a head's checks by name, so a head with hundreds of them st
   g = await world("main", MAIN);
   const w = g;
   const run = (name: string, databaseId: number) => ({ __typename: "CheckRun", databaseId, name, status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-12-07T10:00:00Z", completedAt: "2026-12-07T10:05:00Z", isRequired: true });
-  const names = ["ci-required", ...Array.from({ length: 199 }, (_, i) => `job-${String(i).padStart(3, "0")}`)];
-  const first = { pageInfo: { hasNextPage: true, endCursor: "K1" }, nodes: names.slice(0, 100).map((n, i) => run(n, 100 + i)) };
-  const rest = { pageInfo: { hasNextPage: false, endCursor: null }, nodes: names.slice(100).map((n, i) => run(n, 1000 + i)) };
+  const names = (dropped: boolean) => ["ci-required", ...Array.from({ length: 199 }, (_, i) => `job-${String(i).padStart(3, "0")}`)].filter((n) => !(dropped && n === "job-001"));
+  const pageOf = (dropped: boolean, from: number, hasNextPage: boolean) => ({ pageInfo: { hasNextPage, endCursor: hasNextPage ? "K1" : null }, nodes: names(dropped).slice(from, from + 100).map((n, i) => run(n, 1000 + i)) });
+  let dropped = false;
   const state = (headAfter?: string) => {
     const s = mergeState({ checks: [] });
     const pr = s.data.repository.pullRequest;
-    return { data: { repository: { ...s.data.repository, pullRequest: { ...pr, commits: { nodes: [{ commit: { oid: HEAD, statusCheckRollup: { contexts: headAfter === "K1" ? rest : first } } }] } } } } };
+    return { data: { repository: { ...s.data.repository, pullRequest: { ...pr, commits: { nodes: [{ commit: { oid: HEAD, statusCheckRollup: { contexts: headAfter === "K1" ? pageOf(dropped, 100, false) : pageOf(dropped, 0, true) } } }] } } } } };
   };
   w.vendor.state.answer = (r) => {
     if (path(r) !== "/graphql") return { status: 404 };
     const { headAfter } = z.object({ variables: z.object({ headAfter: z.string().nullish() }) }).parse(json(r)).variables;
     return { status: 200, body: state(headAfter ?? undefined) };
   };
-  const page = async (checks_from?: number) => (await w.call("pr_state", { repo: "acme/api", number: 7, ...(checks_from === undefined ? {} : { checks_from }) })) as { kind: string; result: { checks: { name: string }[]; next_checks_from?: number } };
+  const page = async (checks_from?: string) => (await w.call("pr_state", { repo: "acme/api", number: 7, ...(checks_from === undefined ? {} : { checks_from }) })) as { kind: string; result: { checks: { name: string }[]; next_checks_from?: string } };
   const one = await page();
   expect(one.kind).toBe("ok");
-  expect(one.result.checks.length).toBeLessThan(names.length);
-  expect(one.result.next_checks_from).toBe(one.result.checks.length);
+  expect(one.result.checks.length).toBeLessThan(names(false).length);
+  // The cursor is the last name on the page, so a check that drops out of the list between calls moves no boundary:
+  // an index would start the next page one name later and skip the one that shifted into its place.
+  expect(one.result.next_checks_from).toBe(one.result.checks.at(-1)?.name);
+  const cursor = names(false).findIndex((n) => n === one.result.next_checks_from);
+  dropped = true;
   const two = await page(one.result.next_checks_from);
-  expect([...one.result.checks, ...two.result.checks].map((c) => c.name)).toEqual(names);
+  expect(two.result.checks[0]?.name).toBe(names(false)[cursor + 1]);
+  expect(two.result.checks[0]?.name).not.toBe(names(true)[one.result.checks.length]);
+  expect([...one.result.checks, ...two.result.checks].map((c) => c.name)).toEqual(names(false));
   expect(two.result.next_checks_from).toBeUndefined();
+}, 60_000);
+
+test("a check page GitHub errors on leaves the rollup cut, so pr_state still answers", async () => {
+  g = await world("main", MAIN);
+  const w = g;
+  const run = (name: string, databaseId: number) => ({ __typename: "CheckRun", databaseId, name, status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-12-07T10:00:00Z", completedAt: "2026-12-07T10:05:00Z", isRequired: true });
+  const first = { pageInfo: { hasNextPage: true, endCursor: "K1" }, nodes: Array.from({ length: 100 }, (_, i) => run(`job-${i}`, 100 + i)) };
+  const state = () => {
+    const s = mergeState({ checks: [] });
+    const pr = s.data.repository.pullRequest;
+    return { data: { repository: { ...s.data.repository, pullRequest: { ...pr, commits: { nodes: [{ commit: { oid: HEAD, statusCheckRollup: { contexts: first } } }] } } } } };
+  };
+  w.vendor.state.answer = (r) => {
+    if (path(r) !== "/graphql") return { status: 404 };
+    const { headAfter } = z.object({ variables: z.object({ headAfter: z.string().nullish() }) }).parse(json(r)).variables;
+    // GitHub answers the second page with a GraphQL error (a 502 reads the same after its retries): the read must not fail.
+    return headAfter ? { status: 200, body: { errors: [{ message: "the answer was lost" }] } } : { status: 200, body: state() };
+  };
+  expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "fail", why: expect.stringContaining("more than 100 checks on its head") } } });
+}, 60_000);
+
+test("a cut head's check pages are never joined by the base's pages", async () => {
+  g = await world("main", MAIN);
+  const w = g;
+  const job = (name: string, databaseId: number) => ({ __typename: "CheckRun", databaseId, name, status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-12-07T10:00:00Z", completedAt: "2026-12-07T10:05:00Z" });
+  const head = { pageInfo: { hasNextPage: true, endCursor: "K1" }, nodes: Array.from({ length: 100 }, (_, i) => job(`job-${i}`, 100 + i)) };
+  const base = { pageInfo: { hasNextPage: true, endCursor: "B1" }, nodes: Array.from({ length: 100 }, (_, i) => job(`base-${i}`, 300 + i)) };
+  const state = () => {
+    const s = mergeState({ checks: [] });
+    const pr = s.data.repository.pullRequest;
+    return { data: { repository: { ...s.data.repository, pullRequest: { ...pr, commits: { nodes: [{ commit: { oid: HEAD, statusCheckRollup: { contexts: head } } }] }, baseRef: { target: { oid: "c".repeat(40), statusCheckRollup: { contexts: base } } } } } } };
+  };
+  w.vendor.state.answer = (r) => {
+    if (path(r) !== "/graphql") return { status: 404 };
+    const { headAfter } = z.object({ variables: z.object({ headAfter: z.string().nullish() }) }).parse(json(r)).variables;
+    // The head's second page is refused: the rollup stays cut, and `decide` refuses it before it ever reads the base.
+    return headAfter ? { status: 200, body: { errors: [{ message: "the answer was lost" }] } } : { status: 200, body: state() };
+  };
+  expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "fail", why: expect.stringContaining("more than 100 checks on its head") } } });
+  expect(w.vendor.seen.filter((r) => path(r) === "/graphql" && z.object({ variables: z.object({ baseAfter: z.string().nullish() }) }).parse(json(r)).variables.baseAfter)).toEqual([]);
 }, 60_000);
 
 test("only the checks the base branch requires gate a merge: a red non-required one is informational, and a branch that requires none gates on all", async () => {

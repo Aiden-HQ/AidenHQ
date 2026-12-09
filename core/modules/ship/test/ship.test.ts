@@ -89,6 +89,16 @@ test("an adopted PR's red checks are re-run once, then fixed through `aidenhq pu
   expect((await rows(h, "select state from mod_ship.adoptions"))[0]?.state).toBe("closed");
 }, 60_000);
 
+test("a red required check on pr_state's second page is still a CI failure", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  // pr_state pages a head's checks: the page Ship reads first is green, and the red required one is on the next page.
+  await h.facts({ checksPages: [[{ name: "ci", status: "success", required: true }], [{ name: "ci-late", status: "failure", required: true }]] });
+  const out = await feed(h, event("pull_request.labeled", { number: 7, label: "ship", actor: "maya" }));
+  expect(calls(out, "pr_rerun")).toEqual([{ repo: REPO, number: 7, head: "h1" }]);
+  expect(tasks(out)).toEqual([]);
+}, 60_000);
+
 test("a member's PR gets a status note at hand-off and a new one only when Ship's state changes, and a fleet PR none", async () => {
   h = await fresh();
   await h.setting("ship", ship);
