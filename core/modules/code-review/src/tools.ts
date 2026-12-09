@@ -80,6 +80,9 @@ export async function reviewModels(ctx: HostApi): Promise<string[]> {
 /** Every ready-made reviewer a repo review may tick, in the board's words. */
 export const codeReviewCatalog = async () => ({ options: CATALOG.map(described) });
 
+/** How many pages of paths (about 100 KB each) a repo's option detection reads. */
+const MAX_PATH_PAGES = 40;
+
 /**
  * What the Check a repo form needs for one repository: its head commit (the default branch's, or the full sha asked for), and every catalog option with whether it
  * fits the repo's files and whether an audit can run it (code_review_audit refuses the whole ask when one ticked option can't).
@@ -89,14 +92,24 @@ export const codeReviewRepoOptions = async (a: unknown, ctx: HostApi) => {
   const ref = isMap(a) && typeof a.commit === "string" && a.commit ? a.commit : undefined;
   if (!SLUG.test(repo)) throw new Refused("a repository is owner/name");
   if (ref !== undefined && !/^[0-9a-f]{40}$/.test(ref)) throw new Refused("a commit is the full 40-character sha");
-  const got = await ctx.tools.call("github", "repo_head", { repo, ...(ref ? { ref } : {}) });
-  const head = isMap(got) && got.kind === "ok" && isMap(got.result) ? got.result : undefined;
-  if (!head || typeof head.sha !== "string" || !Array.isArray(head.paths)) throw new Refused(`that repository can't be read: ${JSON.stringify(got).slice(0, 200)}`);
-  const paths = head.paths.filter((p): p is string => typeof p === "string");
+  // The repo's file paths come a page at a time (github repo_head), every page at the first one's commit.
+  const paths: string[] = [];
+  let sha = "", branch = "", truncated = false;
+  for (let from = 0, page = 0; ; page++) {
+    const got = await ctx.tools.call("github", "repo_head", { repo, ...((sha || ref) ? { ref: sha || ref } : {}), ...(from ? { from } : {}) });
+    const head = isMap(got) && got.kind === "ok" && isMap(got.result) ? got.result : undefined;
+    if (!head || typeof head.sha !== "string" || !Array.isArray(head.paths)) throw new Refused(`that repository can't be read: ${JSON.stringify(got).slice(0, 200)}`);
+    sha ||= head.sha; branch ||= text(head.branch); truncated ||= head.truncated === true;
+    paths.push(...head.paths.filter((p): p is string => typeof p === "string"));
+    if (typeof head.next_from !== "number" || head.next_from <= from) break;
+    // A tree this long is judged on the paths read so far, said truncated.
+    if (page + 1 >= MAX_PATH_PAGES) { truncated = true; break; }
+    from = head.next_from;
+  }
   const fit = detect(paths, CATALOG, "one_off");
   const ticked = new Set(fit.recommended);
   return {
-    repo, branch: text(head.branch), sha: head.sha, truncated: head.truncated === true,
+    repo, branch, sha, truncated,
     options: CATALOG.map((o) => ({ ...described(o), runnable: auditRunnable(o), ticked: ticked.has(o.id) && auditRunnable(o), unavailable: whyNot(o, paths, "one_off") ?? (auditRunnable(o) ? null : "A repository audit can't run this yet") })),
   };
 };

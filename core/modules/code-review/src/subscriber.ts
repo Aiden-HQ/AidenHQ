@@ -8,7 +8,7 @@ import { entryOf, tierOf, type Combo, type TierCfg, type Entry, type Moment } fr
 import { capped, openOnlyPr } from "./rubric.ts";
 import { loadConfig } from "./settings.ts";
 import { LINE, postOf, unplacedOf } from "./post.ts";
-import { headOf, isCall, statusCall, type CallEffect } from "./status.ts";
+import { announce, headOf, isCall, statusCall, type CallEffect } from "./status.ts";
 import { startQueued, statusFor } from "./runs.ts";
 import { toldAsks, type Comment } from "./asks.ts";
 import { answer, answerOf } from "./findings.ts";
@@ -261,6 +261,30 @@ async function onComment(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Deli
   return statusCall(tx, entry, at, e.position);
 }
 
+
+/**
+ * The board's "Review fork PR": what an `aiden review` from a member queues for a fork PR waiting under `forks: manual`, the head's mandatory opening
+ * reviews (never a one-off, which doesn't gate). The owner's page is the asker; the head's status follows through the usual announcement.
+ */
+export async function reviewFork(input: unknown, ctx: HostApi): Promise<{ queued: number }> {
+  const repo = isMap(input) ? text(input.repo).toLowerCase() : "";
+  const number = isMap(input) ? input.number : undefined;
+  if (!/^[\w.-]+\/[\w.-]+$/.test(repo) || typeof number !== "number" || !Number.isInteger(number) || number < 1) throw new Error("repo is owner/name and number is the pull request's");
+  const entry = entryOf(await loadConfig(ctx), repo);
+  if (!entry) throw new Error(`${repo} isn't watched`);
+  const out = await ctx.db.tx(async (tx) => {
+    const pr = (await tx.query("select head, open, tier from prs where repo = $1 and number = $2 for update", [repo, number])).rows[0];
+    if (!pr || pr.open !== true || typeof pr.head !== "string") throw new Error(`${repo}#${number} isn't an open pull request`);
+    const found = tierOf(entry, text(pr.tier));
+    if (!found) throw new Error(`${repo}#${number} has no risk tier yet`);
+    const at = { repo, number, head: pr.head, base: null, base_ref: "", draft: false, fork: false, author: "", association: "", own: false, open: true, merged: false };
+    const wanted = (await owed(tx, found.cfg, at, "open")).filter((o) => o.combo.mandatory);
+    await queueRuns(tx, at, wanted, "command:board");
+    return { at, queued: wanted.length };
+  });
+  if (out.queued) await announce(ctx, out.at, "asked:board");
+  return { queued: out.queued };
+}
 
 /** Whether a login has write access to the repo, as GitHub's collaborator record says (legacy's WRITERS read). */
 async function writer(ctx: HostApi, repo: string, login: string): Promise<boolean> {

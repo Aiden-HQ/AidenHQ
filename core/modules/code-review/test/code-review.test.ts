@@ -645,6 +645,19 @@ test("a repo of the fleet's org is reviewed with the default settings unless the
   expect(entryOf(bad, "other/y")).toBeUndefined();
 });
 
+test("the board's Review fork PR queues the head's required reviews, which a one-off review never is", async () => {
+  h = await fresh({ code_review: { repos: [{ repo: REPO, rules: [{ tier: "sensitive" }] }] } }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  // A fork's PR under forks: manual waits for someone to ask: classified, no review queued.
+  expect(await deliver(h, event("pull_request.opened", A, { fork: true }))).toEqual([]);
+  expect(await tool(h, "code_review_review_fork", { repo: REPO, number: 7 }, "owner")).toMatchObject({ ok: { queued: expect.any(Number) } });
+  const queued = await rows(h, `select kind, mandatory from ${T}.runs where repo = '${REPO}' and number = 7`);
+  expect(queued.length).toBeGreaterThan(0);
+  expect(queued.every((r) => r.kind === "command" && r.mandatory === true)).toBe(true);
+  // Asking again queues nothing more.
+  expect(await tool(h, "code_review_review_fork", { repo: REPO, number: 7 }, "owner")).toMatchObject({ ok: { queued: 0 } });
+  expect(await tool(h, "code_review_review_fork", { repo: REPO, number: 99 }, "owner")).toMatchObject({ error: expect.stringContaining("open pull request") });
+});
+
 test("the Check a repo form reads a repo's head and says which options fit it and which an audit can run", async () => {
   h = await fresh({ code_review: WATCHED });
   const o = (await tool(h, "code_review_repo_options", { repo: "Acme/Web" }, "owner")) as { ok: { repo: string; sha: string; options: { id: string; runnable: boolean; ticked: boolean; unavailable: string | null }[] } };

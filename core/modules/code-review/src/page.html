@@ -139,7 +139,7 @@
 <script>
 /*kit:js*/
   let ov = null, runs = [], audits = [];       // the overview, the PR runs (90 days) and the whole-repo runs
-  let route = "", detail = null, report = null, form = null, repoOpts = null;
+  let route = "", detail = null, report = null, prDraft = null, checkDraft = null, repoOpts = null;
   let tab = "repos", sheet = null, page = "list";  // tab; the open repo editor ("defaults" or a repo); list | run | batch | review | check
   let filter = "all", repoFilter = "", days = 7, showAll = false, watching = false;
   let expanded = new Set(), details = new Map(), ruleOpen = new Set(), tierOpen = new Set(), globsOpen = new Set(), sectOpen = new Set();
@@ -223,7 +223,7 @@
   const editing = () => dirty() || /^(INPUT|TEXTAREA|SELECT)$/.test(document.activeElement?.tagName ?? "") || !!$("app").querySelector(".dz form, .gopen form");
   async function loadDetail() { const id = routeId; try { const d = await tool("code_review_run_detail", { id }); if (routeId === id) { detail = d; render(); } } catch (e) { fail(e); } }
   async function loadReport() {
-    const b = routeBatch; if (!b) return;
+    const b = routeBatch, bt = batchOf(b); if (!b || !bt || bt.runs.some(live)) return;   // the report of a batch that is still running is read when the last check ends
     try { let out = "", from = 0, verdict = null; for (;;) { const r = await tool("code_review_report", { repo: b.repo, commit: b.sha, from }); out += r.markdown; verdict = r.verdict; if (r.next_from == null) break; from = r.next_from; } if (routeBatch === b) { report = { markdown: out, verdict }; render(); } }
     catch (e) { if (routeBatch === b) { report = { error: e.message }; render(); } }
   }
@@ -296,6 +296,7 @@
     return inOrder(() => tool("code_review_configure", { ...(watch.length ? { watch } : {}), ...(unwatch.length ? { unwatch } : {}) }).then(proposed, fail));
   }
   function discard(quiet) {
+    cancelSoon();   // a field edit deferred by its blur (a click on Discard) must not bring the draft back
     pending = { watch: {}, unwatch: [] }; render();
     // Everything put back clears the board's bar too.
     return inOrder(() => tool("code_review_configure", {}).then(() => say(quiet ? "" : "Changes discarded."), fail));
@@ -360,7 +361,7 @@
     const rows = items.map((n, i) => {
       const title = h("b", { textContent: `#${n.number}${n.title ? ` ${n.title}` : ""}` });
       if (n.kind === "held") return h("div", { className: "needs-row" }, h("div", {}, title, h("div", { className: "why" }, h("span", { className: "held", textContent: "Merge held" }), ` · ${plural(n.findings.filter((f) => f.severity === "important").length, "important finding")} · ${n.repo}`)), t("span", "soft", ""), btn("View findings", () => reveal(`${n.repo}#${n.number}`), i === 0 ? "primary" : ""));
-      const go2 = btn("Review fork PR", async () => { go2.disabled = true; try { await tool("code_review_run", { pr_url: `https://github.com/${n.repo}/pull/${n.number}` }); say(""); await loadAll(); } catch (x) { go2.disabled = false; fail(x); } }, i === 0 ? "primary" : "");
+      const go2 = btn("Review fork PR", async () => { go2.disabled = true; try { await tool("code_review_review_fork", { repo: n.repo, number: n.number }); say(""); await loadAll(); } catch (x) { go2.disabled = false; fail(x); } }, i === 0 ? "primary" : "");
       return h("div", { className: "needs-row" }, h("div", {}, title, h("div", { className: "why" }, h("span", { className: "held", textContent: "Fork review needs approval" }), ` · ${n.repo}`)), t("span", "soft", ""), go2);
     });
     return h("section", { className: "needs", ariaLabel: "Needs you" }, h("div", { className: "needs-h" }, "Needs you ", t("span", "count", String(items.length))), ...rows);
@@ -556,7 +557,7 @@
     for (const r of runs) { if (!r.number || r.kind === "carried") continue; const k = `${r.repo}#${r.number}`; if (!by.has(k)) by.set(k, []); by.get(k).push(r); }
     const open = new Map(ov.repos.flatMap((x) => x.prs.map((p) => [`${x.repo}#${p.number}`, p])));
     const out = [...by].map(([key, rs]) => {
-      const newest = rs[0], cur = rs.filter((r) => r.head === newest.head), done = cur.filter((r) => r.status === "done");
+      const pr = open.get(key), newest = rs[0], cur = rs.filter((r) => r.head === newest.head), done = cur.filter((r) => r.status === "done");
       const important = done.reduce((n, r) => n + r.important, 0), other = done.reduce((n, r) => n + r.other, 0);
       const rounds = new Set(rs.filter((r) => r.status === "done").map((r) => r.head)).size;
       const sig = cur.map((r) => `${r.id}:${r.status}`).join(",");
@@ -567,13 +568,20 @@
       else if (!done.length && cur.some((r) => r.status === "failed")) [tone, word] = ["bad", "Failed"];
       else if (!done.length) [tone, word] = ["", "Skipped"];
       else if (important) [tone, word] = ["warn", "Findings"];
+      else if (pr && pr.verdict !== "pass") [tone, word] = ["warn", "Merge waits"];
       else [tone, word] = ["ok", "Passed"];
-      return { key, repo: newest.repo, number: newest.number, title: newest.title, runs: rs, newest, cur, done, important, other, rounds, tone, word, sig, at: Date.parse(when(newest)), pr: open.get(key), hasFindings: done.some((r) => r.important || r.other), bad: !done.length && cur.some((r) => r.status === "skipped" || r.status === "failed") };
+      return { key, repo: newest.repo, number: newest.number, title: newest.title, runs: rs, newest, cur, done, important, other, rounds, tone, word, sig, at: Date.parse(when(newest)), pr, hasFindings: done.some((r) => r.important || r.other), bad: !done.length && cur.some((r) => r.status === "skipped" || r.status === "failed") };
     });
+    // An open PR still held by findings of reviews older than the history window has no run here: its row stands on the overview's own facts.
+    for (const [key, p] of open) {
+      if (by.has(key) || !p.findings.length) continue;
+      const imp = p.findings.filter((f) => f.severity === "important").length, repo = key.slice(0, key.lastIndexOf("#"));
+      out.push({ key, repo, number: p.number, title: p.title, runs: [], newest: { repo, number: p.number, head: p.head, author: p.author, title: p.title, pr_open: true }, cur: [], done: [], important: imp, other: p.findings.length - imp, rounds: 0, tone: imp ? "warn" : "ok", word: imp ? "Findings" : "Passed", sig: `old:${p.head}`, at: 0, pr: p, hasFindings: true, bad: false, old: true });
+    }
     return out.sort((a, b) => (b.cur.some(live) - a.cur.some(live)) || (held(b) - held(a)) || b.at - a.at);
   }
   const held = (g) => (g.pr?.blocked ? 1 : 0);
-  const inPeriod = (g) => g.cur.some(live) || g.at >= Date.now() - days * 86400000;
+  const inPeriod = (g) => g.old || g.cur.some(live) || g.at >= Date.now() - days * 86400000;
   function reveal(key) {
     expanded.add(key); filter = "all"; repoFilter = ""; showAll = true; days = 90;
     nav("prs");
@@ -581,6 +589,7 @@
   }
   /** The findings of the PR's latest head, read once per change of its runs, then shown with the merge gate, the cost and the links. */
   async function openPanel(g, xp) {
+    if (g.old) return fillPanel(g, xp, { sig: g.sig, at: Date.now(), items: [], gate: { verdict: g.pr.verdict, head: g.pr.head, tier: g.pr.tier, reasons: g.pr.reasons.map((x) => ({ text: x })), open: g.pr.findings.filter((f) => f.severity === "important") }, reviews: [] });
     const have = details.get(g.key);
     if (have && have.sig === g.sig && have.loading) return void xp.replaceChildren(t("div", "soft", "Reading the findings…"));
     if (have && have.sig === g.sig) { fillPanel(g, xp, have); if (Date.now() - have.at < 30000) return; }
@@ -603,7 +612,7 @@
     const kids = [];
     const failed = g.cur.find((r) => r.status === "failed");
     if (failed) kids.push(t("div", "banner bad", `The review didn't finish${failed.why ? `: ${failed.why}` : ""}. Nothing was posted.`));
-    if (!failed && !g.done.length && !g.cur.some(live)) kids.push(t("div", "banner warn", `Skipped: ${skipWords(g.newest.why)}.`));
+    if (!failed && !g.old && !g.done.length && !g.cur.some(live)) kids.push(t("div", "banner warn", `Skipped: ${skipWords(g.newest.why)}.`));
     if (g.cur.some(live)) kids.push(t("div", "soft", `${g.cur.some((r) => r.status === "running") ? "Reading the diff and checking each finding" : "Waiting for a free slot"}. This updates when it's done.`));
     const items = [...d.items].sort((a, b) => ((a.outcome === null ? 0 : 1) - (b.outcome === null ? 0 : 1)) || (SEV_RANK[a.f.severity] - SEV_RANK[b.f.severity]));
     const partial = d.reviews.map((r) => r.review?.coverage?.incomplete).filter(Boolean)[0];
@@ -619,8 +628,8 @@
       gate?.reasons?.length ? t("span", "", gate.reasons.map((r) => r.text).join("; ")) : null,
       g.pr?.tier ? h("span", { className: "tierline" }, tierTag(g.pr.tier), t("span", "soft", g.pr.why ?? "")) : null,
       t("span", "", [...new Set(g.cur.map(comboLabel))].join(" + ")), cost ? t("span", "", usd(cost)) : null,
-      gh(`https://github.com/${g.repo}/pull/${g.number}`, "On GitHub ↗"), linkBtn("Details", () => go({ page: "run", id: (g.done[0] ?? newest).id })),
-      g.pr || !newest.pr_merged && newest.pr_open !== false ? linkBtn("Review again", () => { form = { url: `https://github.com/${g.repo}/pull/${g.number}`, combos: [], focus: "" }; nav("review"); }) : null));
+      gh(`https://github.com/${g.repo}/pull/${g.number}`, "On GitHub ↗"), (g.done[0] ?? newest).id ? linkBtn("Details", () => go({ page: "run", id: (g.done[0] ?? newest).id })) : null,
+      g.pr || !newest.pr_merged && newest.pr_open !== false ? linkBtn("Review again", () => { prDraft = { url: `https://github.com/${g.repo}/pull/${g.number}`, combos: [], focus: "" }; nav("review"); }) : null));
     xp.replaceChildren(...kids);
   }
   const whereOf = (f) => (f.ui ? `${f.ui.page} · ${f.ui.width ?? ""}px · ${f.ui.theme ?? ""}${f.ui.region ? ` · ${f.ui.region}` : ""}` : `${f.path}:${f.line}${f.end_line && f.end_line !== f.line ? `-${f.end_line}` : ""}`);
@@ -639,7 +648,7 @@
   }
   function dismissForm(g, f) {
     const why = h("input", { type: "text", ariaLabel: "Why", placeholder: "Why: kept with the finding", autocomplete: "off" });
-    const go1 = btn("Dismiss", async () => { if (!why.value.trim()) return; go1.disabled = true; try { await tool("code_review_dismiss", { repo: g.repo, number: g.number, id: f.id, reason: why.value.trim() }); say(""); details.delete(g.key); await loadAll(); } catch (e) { go1.disabled = false; fail(e); } }, "primary");
+    const go1 = btn("Dismiss", async () => { if (!why.value.trim()) return; go1.disabled = true; try { await tool("code_review_dismiss", { repo: g.repo, number: g.number, id: f.id, reason: why.value.trim() }); say(""); details.delete(g.key); await loadAll(); if (page === "run") await loadDetail(); } catch (e) { go1.disabled = false; fail(e); } }, "primary");
     const fm = h("form", { className: "actions" }, why, go1, btn("Cancel", () => fm.parentNode.replaceChildren()));
     fm.addEventListener("submit", (e) => { e.preventDefault(); go1.click(); });
     setTimeout(() => why.focus());
@@ -648,14 +657,14 @@
   function prItem(g) {
     const wrap = h("div", { className: `prw${expanded.has(g.key) ? " open" : ""}` });
     const live1 = g.cur.filter(live);
-    const mid = live1.length ? h("div", { className: "mid" }, `${plural(live1.length, "reviewer")} · ${agoShort(live1[0].created_at)}`)
+    const mid = g.old ? h("div", { className: "mid" }, sevMarks({ important: g.important, other: g.other })) : live1.length ? h("div", { className: "mid" }, `${plural(live1.length, "reviewer")} · ${agoShort(live1[0].created_at)}`)
       : g.done.length ? h("div", { className: "mid" }, g.important || g.other ? sevMarks({ important: g.important, other: g.other }) : "No issues")
       : h("div", { className: "mid" }, g.cur.find((r) => r.status === "failed") ? (g.cur.find((r) => r.status === "failed").why ?? "The review didn't finish") : skipWords(g.newest.why));
     const sub = h("div", { className: "s", title: g.title ?? "" }, h("span", { textContent: g.repo }), g.pr?.tier ? tierTag(g.pr.tier) : null, g.newest.author ? t("span", "", g.newest.author) : null);
     const [tone, word] = held(g) ? ["bad", "Merge held"] : [g.tone, g.word];
     const row = h("div", { className: "prr", role: "button", tabIndex: 0, ariaExpanded: String(expanded.has(g.key)) },
       t("span", `pill tag ${tone}`, word), h("div", { style: "min-width:0" }, h("div", { className: "t", title: g.title ?? "" }, `#${g.number} ${g.title ?? `at ${short(g.newest.head)}`}`), sub),
-      mid, t("span", "r", g.rounds ? plural(g.rounds, "round") : ""), t("span", "w", g.cur.some(live) ? "now" : agoShort(when(g.newest))), t("span", "chev", "›"));
+      mid, t("span", "r", g.rounds ? plural(g.rounds, "round") : ""), t("span", "w", g.old ? "older" : g.cur.some(live) ? "now" : agoShort(when(g.newest))), t("span", "chev", "›"));
     const xp = h("div", { className: "xp" }), coll = h("div", {}, xp);
     coll.hidden = !expanded.has(g.key);
     wrap.append(row, coll);
@@ -673,7 +682,7 @@
     const names = [...new Set(groups.map((g) => g.repo))].sort(), shownRows = showAll ? rows : rows.slice(0, LIST_ROWS);
     const seg = h("div", { className: "seg", role: "radiogroup", ariaLabel: "Show" }, ...[["all", "All"], ["held", `Merge held ${heldList.length}`], ["important", `Has findings ${hasF.length}`], ["skipped", `Skipped or failed ${bad.length}`]].map(([k, text]) => { const b = btn(text, () => { filter = k; render(); }, "", { role: "radio" }); b.setAttribute("aria-checked", String(filter === k)); return b; }));
     return [h("div", { className: "filters" }, seg, names.length > 1 ? pick([["", "All repos"], ...names.map((n) => [n, n])], repoFilter, (v) => { repoFilter = v; render(); }, "Repo") : null,
-      pick([["7", "Last 7 days"], ["30", "Last 30 days"], ["90", "Last 90 days"]], String(days), (v) => { days = Number(v); render(); }, "Period"), h("span", { className: "sp" }), btn("Review a PR", () => { form = null; nav("review"); }, "primary")),
+      pick([["7", "Last 7 days"], ["30", "Last 30 days"], ["90", "Last 90 days"]], String(days), (v) => { days = Number(v); render(); }, "Period"), h("span", { className: "sp" }), btn("Review a PR", () => { prDraft = null; nav("review"); }, "primary")),
       h("div", { className: "card" }, ...(shownRows.length ? shownRows.map(prItem) : [t("div", "empty", runs.length ? (all.length ? "No pull requests match this filter." : `No pull requests in the last ${days} days.`) : "No reviews yet. Watch a repo and the first review starts when it gets a pull request, or press Review a PR to try one.")]),
         rows.length > shownRows.length ? h("div", { className: "showmore" }, linkBtn(`Show ${rows.length - shownRows.length} more →`, () => { showAll = true; render(); })) : null)];
   }
@@ -690,10 +699,10 @@
     }).sort((a, b) => b.at - a.at);
   }
   const batchOf = (b) => (b ? batches().find((x) => x.repo === b.repo && x.sha === b.sha) : undefined);
-  const batchWord = (b) => (b.runs.some(live) ? ["info", "Reviewing"] : b.runs.every((r) => r.status === "failed") ? ["bad", "Failed"] : b.important ? ["warn", `${b.important} important`] : b.runs.some((r) => r.status !== "done") ? ["warn", "Incomplete"] : ["ok", "Clean"]);
+  const batchWord = (b) => (b.runs.some(live) ? ["info", "Reviewing"] : b.runs.every((r) => r.status === "failed") ? ["bad", "Failed"] : b.important ? ["warn", `${b.important} important`] : b.runs.some((r) => r.status !== "done" || r.partial) ? ["warn", "Incomplete"] : ["ok", "Clean"]);
   function checksView() {
     const rows = batches().map((b) => { const [tone, word] = batchWord(b); const tr = clickable(h("tr", {}, h("td", { className: "repo", textContent: `${b.repo} ${short(b.sha)}` }), h("td", {}, t("span", `pill ${tone}`, word)), h("td", { className: "soft", textContent: new Date(b.at).toLocaleDateString(undefined, { day: "numeric", month: "short" }) }), h("td", { className: "num", textContent: usd(b.cost) })), () => go({ page: "batch", repo: b.repo, sha: b.sha })); tr.setAttribute("role", "link"); return tr; });
-    return [h("div", { className: "filters" }, t("span", "soft", "Reads a whole repo instead of one PR. Runs only when asked."), h("span", { className: "sp" }), btn("Check a repo", () => { form = null; repoOpts = null; nav("check"); }, "primary")),
+    return [h("div", { className: "filters" }, t("span", "soft", "Reads a whole repo instead of one PR. Runs only when asked."), h("span", { className: "sp" }), btn("Check a repo", () => { checkDraft = null; repoOpts = null; nav("check"); }, "primary")),
       h("div", { className: "card" }, rows.length ? h("table", { className: "chk" }, h("thead", {}, h("tr", {}, h("th", { textContent: "Repo" }), h("th", { textContent: "Result" }), h("th", { textContent: "When" }), h("th", { className: "num", textContent: "Cost" }))), h("tbody", {}, ...rows)) : t("div", "empty", "No whole-repo check yet: read a repository at one commit with AI reviews, security scanners and code-quality tools."))];
   }
   function batchPage() {
@@ -716,7 +725,7 @@
     const important = findings.filter((f) => f.severity === "important").length;
     out.push(card(null, null, h("div", { className: "pad" },
       h("div", { className: "bar" }, h("b", { textContent: audit ? `${run.repo} @ ${short(run.head)}` : `${run.repo} #${run.number}` }), status(run.status), t("span", "soft", comboLabel(run)), run.status === "done" ? sevMarks({ important, other: findings.length - important }, true) : h("span"), h("span", { className: "grow" }),
-        audit ? btn("Repo review", () => go({ page: "batch", repo: run.repo, sha: run.head })) : btn("Review again", () => { form = { url: `https://github.com/${run.repo}/pull/${run.number}`, combos: [], focus: "" }; nav("review"); })),
+        audit ? btn("Repo review", () => go({ page: "batch", repo: run.repo, sha: run.head })) : btn("Review again", () => { prDraft = { url: `https://github.com/${run.repo}/pull/${run.number}`, combos: [], focus: "" }; nav("review"); })),
       run.title ? t("div", "soft", run.title) : null, h("div", { className: "bar" }, gh(audit ? `https://github.com/${run.repo}/commit/${run.head}` : `https://github.com/${run.repo}/pull/${run.number}`, audit ? "Open the commit" : "Open the PR")))));
     if (run.status === "skipped") out.push(t("div", "banner warn", `Skipped: ${skipWords(run.why)}.`));
     if (run.status === "failed") out.push(t("div", "banner bad", `The review didn't finish${run.why ? `: ${run.why}` : ""}. Nothing was posted. Ask again with “Review again”, or comment “aiden review” on the PR.`));
@@ -776,61 +785,61 @@
     return box;
   }
   function prForm() {
-    form ??= { url: "", combos: [], focus: "" };
-    const url = h("input", { type: "text", value: form.url, placeholder: "https://github.com/owner/name/pull/42", ariaLabel: "Pull request link", autocomplete: "off", spellcheck: false });
-    url.addEventListener("input", () => { form.url = url.value; go1.disabled = !PR_URL.test(form.url.trim()); });
-    const focus = h("input", { type: "text", value: form.focus, placeholder: "Optional: what to look at", ariaLabel: "Focus", autocomplete: "off", maxLength: 300 });
-    focus.addEventListener("input", () => (form.focus = focus.value));
+    prDraft ??= { url: "", combos: [], focus: "" };
+    const url = h("input", { type: "text", value: prDraft.url, placeholder: "https://github.com/owner/name/pull/42", ariaLabel: "Pull request link", autocomplete: "off", spellcheck: false });
+    url.addEventListener("input", () => { prDraft.url = url.value; go1.disabled = !PR_URL.test(prDraft.url.trim()); });
+    const focus = h("input", { type: "text", value: prDraft.focus, placeholder: "Optional: what to look at", ariaLabel: "Focus", autocomplete: "off", maxLength: 300 });
+    focus.addEventListener("input", () => (prDraft.focus = focus.value));
     const go1 = btn("Review now", async () => {
       go1.disabled = true;
       try {
-        const r = await tool("code_review_run", { pr_url: form.url.trim(), ...(form.combos.length ? { combos: form.combos } : {}), ...(form.focus.trim() ? { focus: form.focus.trim() } : {}) });
-        say(""); form = null; await loadAll(); r.runs.length === 1 ? nav(`r/${r.runs[0].run}`) : nav("prs");
+        const r = await tool("code_review_run", { pr_url: prDraft.url.trim(), ...(prDraft.combos.length ? { combos: prDraft.combos } : {}), ...(prDraft.focus.trim() ? { focus: prDraft.focus.trim() } : {}) });
+        say(""); prDraft = null; await loadAll(); r.runs.length === 1 ? nav(`r/${r.runs[0].run}`) : nav("prs");
       } catch (e) { go1.disabled = false; fail(e); }
-    }, "primary"); go1.disabled = !PR_URL.test(form.url.trim());
+    }, "primary"); go1.disabled = !PR_URL.test(prDraft.url.trim());
     return [back(), card("Review a pull request", null, h("div", { className: "pad" },
       t("span", "soft", "Any open or merged PR your GitHub sign-in can read. It is posted like a watched repo's review, by each reviewer below (the repo's own opening reviewers when none are given)."),
-      field("Pull request", url), field("Focus", focus), field("Reviewers", combos("Reviewer", form.combos, (v) => { form.combos = v; render(); })),
-      h("div", { className: "actions" }, go1, btn("Cancel", () => { form = null; nav("prs"); }))))];
+      field("Pull request", url), field("Focus", focus), field("Reviewers", combos("Reviewer", prDraft.combos, (v) => { prDraft.combos = v; render(); })),
+      h("div", { className: "actions" }, go1, btn("Cancel", () => { prDraft = null; nav("prs"); }))))];
   }
   function checkForm() {
-    form ??= { repo: "", commit: "", ticked: new Set() };
+    checkDraft ??= { repo: "", commit: "", ticked: new Set() };
     // The checks belong to the repo and commit they were found for; a changed address drops them (Find checks again), so Run review can never run a commit the field no longer shows.
-    if (repoOpts && repoOpts.key !== `${form.repo.trim().toLowerCase()}|${form.commit.trim()}`) repoOpts = null;
-    const repo = h("input", { type: "text", value: form.repo, placeholder: "owner/name", ariaLabel: "Repository", autocomplete: "off", spellcheck: false }), commit = h("input", { type: "text", value: form.commit, placeholder: "Default branch head", ariaLabel: "Commit", autocomplete: "off", spellcheck: false });
+    if (repoOpts && repoOpts.key !== `${checkDraft.repo.trim().toLowerCase()}|${checkDraft.commit.trim()}`) repoOpts = null;
+    const repo = h("input", { type: "text", value: checkDraft.repo, placeholder: "owner/name", ariaLabel: "Repository", autocomplete: "off", spellcheck: false }), commit = h("input", { type: "text", value: checkDraft.commit, placeholder: "Default branch head", ariaLabel: "Commit", autocomplete: "off", spellcheck: false });
     repo.setAttribute("list", "repos");
     const stale = () => { const rb = $("app").querySelector(".runbtn"); if (rb) rb.disabled = true; };
-    repo.addEventListener("input", () => { form.repo = repo.value; stale(); }); commit.addEventListener("input", () => { form.commit = commit.value; stale(); });
+    repo.addEventListener("input", () => { checkDraft.repo = repo.value; stale(); }); commit.addEventListener("input", () => { checkDraft.commit = commit.value; stale(); });
     const find = btn("Find checks", async () => {
-      if (!/^[\w.-]+\/[\w.-]+$/.test(form.repo.trim())) return say("A repository is owner/name.", true);
-      if (form.commit.trim() && !/^[0-9a-f]{40}$/i.test(form.commit.trim())) return say("A commit is a full 40-character SHA.", true);
+      if (!/^[\w.-]+\/[\w.-]+$/.test(checkDraft.repo.trim())) return say("A repository is owner/name.", true);
+      if (checkDraft.commit.trim() && !/^[0-9a-f]{40}$/i.test(checkDraft.commit.trim())) return say("A commit is a full 40-character SHA.", true);
       find.disabled = true; say("Reading the repository…");
       try {
-        const asked = `${form.repo.trim().toLowerCase()}|${form.commit.trim()}`;
-        const got = await tool("code_review_repo_options", { repo: form.repo.trim(), ...(form.commit.trim() ? { commit: form.commit.trim().toLowerCase() } : {}) });
-        if (asked !== `${form.repo.trim().toLowerCase()}|${form.commit.trim()}`) { find.disabled = false; return; }
-        repoOpts = { ...got, key: asked }; form.ticked = new Set(got.options.filter((o) => o.ticked).map((o) => o.id)); say(""); render();
+        const asked = `${checkDraft.repo.trim().toLowerCase()}|${checkDraft.commit.trim()}`;
+        const got = await tool("code_review_repo_options", { repo: checkDraft.repo.trim(), ...(checkDraft.commit.trim() ? { commit: checkDraft.commit.trim().toLowerCase() } : {}) });
+        if (asked !== `${checkDraft.repo.trim().toLowerCase()}|${checkDraft.commit.trim()}`) { find.disabled = false; return; }
+        repoOpts = { ...got, key: asked }; checkDraft.ticked = new Set(got.options.filter((o) => o.ticked).map((o) => o.id)); say(""); render();
       } catch (e) { find.disabled = false; fail(e); }
     });
     const out = [back(), card("Review a whole repository", null, h("div", { className: "pad" },
       t("span", "soft", "Reads a whole repository (not one PR) at one commit with the checks you tick. Press Find checks to see which fit this repo."),
       h("div", { className: "bar" }, h("div", { className: "field", style: "flex:1 1 220px" }, h("span", { textContent: "Repository" }), repo), h("div", { className: "field", style: "flex:1 1 220px" }, h("span", { textContent: "Commit" }), commit), find)))];
     if (repoOpts) {
-      const opts = repoOpts.options, picked = opts.filter((o) => form.ticked.has(o.id)), paid = picked.filter((o) => o.cost !== "free");
-      const list = h("div", { className: "card" }, h("div", { className: "head" }, h("b", { textContent: `Checks for ${repoOpts.repo} at ${short(repoOpts.sha)}` }), t("small", "", `${form.ticked.size} selected`)));
+      const opts = repoOpts.options, picked = opts.filter((o) => checkDraft.ticked.has(o.id)), paid = picked.filter((o) => o.cost !== "free");
+      const list = h("div", { className: "card" }, h("div", { className: "head" }, h("b", { textContent: `Checks for ${repoOpts.repo} at ${short(repoOpts.sha)}` }), t("small", "", `${checkDraft.ticked.size} selected`)));
       for (const lens of Object.keys(LENSES)) { const some = opts.filter((o) => o.lens === lens && !o.unavailable); if (some.length) list.append(h("div", { className: "lens" }, h("h4", { textContent: LENSES[lens] }), ...some.map(opt))); }
       const cant = opts.filter((o) => o.unavailable);
       if (cant.length) list.append(h("div", { className: "lens" }, h("h4", { textContent: "Can't run on this repo" }), ...cant.map(opt)));
       const run = btn("Run review", async () => {
         run.disabled = true;
-        try { await tool("code_review_audit", { repo: repoOpts.repo, commit: repoOpts.sha, options: [...form.ticked] }); say(""); const b = { repo: repoOpts.repo, sha: repoOpts.sha }; form = null; repoOpts = null; await loadAll(); go({ page: "batch", ...b }); }
+        try { await tool("code_review_audit", { repo: repoOpts.repo, commit: repoOpts.sha, options: [...checkDraft.ticked] }); say(""); const b = { repo: repoOpts.repo, sha: repoOpts.sha }; checkDraft = null; repoOpts = null; await loadAll(); go({ page: "batch", ...b }); }
         catch (e) { run.disabled = false; fail(e); }
-      }, "primary runbtn"); run.disabled = !form.ticked.size;
-      out.push(list, card(null, null, h("div", { className: "pad" }, t("span", "soft", picked.length ? `${plural(picked.length, "check")}${paid.length ? `, ${paid.length} on a model` : ", all free"}` : "No checks selected"), h("div", { className: "actions" }, run, btn("Cancel", () => { form = null; repoOpts = null; nav("checks"); })))));
-    } else out.push(h("div", { className: "actions" }, btn("Cancel", () => { form = null; nav("checks"); })));
+      }, "primary runbtn"); run.disabled = !checkDraft.ticked.size;
+      out.push(list, card(null, null, h("div", { className: "pad" }, t("span", "soft", picked.length ? `${plural(picked.length, "check")}${paid.length ? `, ${paid.length} on a model` : ", all free"}` : "No checks selected"), h("div", { className: "actions" }, run, btn("Cancel", () => { checkDraft = null; repoOpts = null; nav("checks"); })))));
+    } else out.push(h("div", { className: "actions" }, btn("Cancel", () => { checkDraft = null; nav("checks"); })));
     return out;
     function opt(o) {
-      const cb = check(form.ticked.has(o.id), o.name, (on) => { on ? form.ticked.add(o.id) : form.ticked.delete(o.id); render(); });
+      const cb = check(checkDraft.ticked.has(o.id), o.name, (on) => { on ? checkDraft.ticked.add(o.id) : checkDraft.ticked.delete(o.id); render(); });
       cb.disabled = !!o.unavailable;
       return h("label", { className: `opt${o.unavailable ? " off" : ""}` }, cb, h("span", {}, h("b", { textContent: o.name }), h("small", { textContent: o.unavailable ?? o.description })), t("span", "tag", o.unavailable ? o.cost : o.cost === "free" ? "free" : o.cost));
     }

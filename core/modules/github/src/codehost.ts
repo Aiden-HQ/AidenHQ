@@ -18,6 +18,8 @@ import { read, write, type Ctx, type Read, type Write } from "./tool.ts";
 // answer delivered (`status`).
 
 const SHA = /^[0-9a-f]{40}$/;
+// The file paths one repo_head page carries (bytes): the whole reply stays far under the 1 MiB a tool reply may be.
+const PATH_PAGE_BYTES = 100_000;
 const MARK = /^AidenHQ-Merge: [0-9a-f-]{36}$/;
 const repoArg = z.string().min(3).max(201).describe("owner/repo");
 // A repository exactly as GitHub names it (no trailing slash or extra segment): what a creation or setting change is checked and sent for.
@@ -348,15 +350,25 @@ export const codehostReads: Record<string, Read> = {
     },
   ),
   repo_head: read(
-    "A repository's default branch and its head commit now (or the commit `ref` names, a full sha), with the file paths at that commit (capped; `truncated` says whether the cap cut the list): what a whole-repo code review is asked for. Reads any repository the sign-in can read.",
-    z.object({ repo: repoArg, ref: z.string().regex(SHA).optional() }),
+    "A repository's default branch and its head commit now (or the commit `ref` names, a full sha), with the file paths at that commit a page at a time (about 100 KB of paths; ask again with `ref` = the sha and `from` = `next_from` for the rest). `truncated` says GitHub cut the tree. Reads any repository the sign-in can read.",
+    z.object({ repo: repoArg, ref: z.string().regex(SHA).optional(), from: z.number().int().min(0).optional() }),
     async (a, { gh }) => {
       const { owner, name } = splitRepo(a.repo);
       const info = z.looseObject({ default_branch: z.string() }).parse(await gh.get(`/repos/${owner}/${name}`));
       const sha = z.looseObject({ sha: z.string().regex(SHA) }).parse(await gh.get(`/repos/${owner}/${name}/commits/${a.ref ?? encodeURIComponent(info.default_branch)}`)).sha;
-      const tree = z.looseObject({ tree: z.array(z.looseObject({ path: z.string(), type: z.string() })).optional(), truncated: z.boolean().optional() }).parse(await gh.get(`/repos/${owner}/${name}/git/trees/${sha}`, { recursive: 1 }));
-      const all = (tree.tree ?? []).filter((e) => e.type === "blob");
-      return { repo: `${owner}/${name}`, branch: info.default_branch, sha, truncated: tree.truncated === true || all.length > 20_000, paths: all.slice(0, 20_000).map((e) => e.path) };
+      const Tree = z.looseObject({ tree: z.array(z.looseObject({ path: z.string(), type: z.string() })).optional(), truncated: z.boolean().optional() });
+      // A tree past the HTTP limit is read one level only: the top-level paths, said truncated.
+      const whole = await gh.get(`/repos/${owner}/${name}/git/trees/${sha}`, { recursive: 1 }).then((r) => Tree.parse(r), async () => ({ ...Tree.parse(await gh.get(`/repos/${owner}/${name}/git/trees/${sha}`)), truncated: true }));
+      const all = (whole.tree ?? []).filter((e) => e.type === "blob");
+      const from = Math.min(a.from ?? 0, all.length);
+      let end = from, bytes = 0;
+      // A page stays well under the 1 MiB a tool reply may be: at least one path, then up to PATH_PAGE_BYTES of them.
+      for (; end < all.length; end++) {
+        const n = Buffer.byteLength(all[end]?.path ?? "") + 4;
+        if (end > from && bytes + n > PATH_PAGE_BYTES) break;
+        bytes += n;
+      }
+      return { repo: `${owner}/${name}`, branch: info.default_branch, sha, truncated: whole.truncated === true, paths: all.slice(from, end).map((e) => e.path), ...(end < all.length ? { next_from: end } : {}) };
     },
   ),
   branch_sweep: read(

@@ -8,7 +8,7 @@ import { overview } from "./overview.ts";
 import page from "./page.html" with { type: "text" };
 import { codeReviewAvailable, codeReviewCatalog, codeReviewCombos, codeReviewConfig, codeReviewRepoOptions, codeReviewDismiss, codeReviewFindings, codeReviewGate, codeReviewResolve, gate, reviewModels } from "./tools.ts";
 import { onCheckFinished } from "./runs.ts";
-import { onHeadChanged, onPostOutcome, onPullRequest } from "./subscriber.ts";
+import { onHeadChanged, onPostOutcome, onPullRequest, reviewFork } from "./subscriber.ts";
 
 const COMBO = objectSchema({ engine: { enum: ["codex", "claude-code", "codegenie", "codex-native"] }, model: { type: "string" }, effort: { type: "string" } }, ["engine", "model", "effort"]);
 // The tools whose arguments an agent needs spelled out.
@@ -98,6 +98,10 @@ const DECLARED = {
       description: "A finished repo review's report (markdown, made by code from the stored findings): the verdict and each reviewer's findings, for the audit of { repo: owner/name, commit: the full sha code_review_audit was asked for }. Refused while any of its runs is still going.",
       input_schema: objectSchema({ repo: REPO, commit: { type: "string", pattern: "^[0-9a-f]{40}$", description: "the full commit sha of the audit" }, from: { type: "integer", minimum: 0, description: "the offset to read from: the report comes in pages of 6,000 characters, `next_from` names the next" } }, ["repo", "commit"]),
     },
+    code_review_review_fork: {
+      description: "The owner's page asks the required reviews of a fork PR waiting under forks: manual (what `aiden review` from a member does): { repo: owner/name, number }. Queues the head's mandatory opening reviews; returns how many.",
+      input_schema: objectSchema({ repo: REPO, number: { type: "integer", minimum: 1 } }, ["repo", "number"]),
+    },
     code_review_runs: {
       description: "Review runs, newest first ({ repo?: owner/name (every repo when left out), number? (one PR; 0 the whole-repo reviews), days? (how far back), limit? (30, at most 500) }): the PR's author, state and title, head, moment, kind (auto, command, oneoff, carried), combo, status, whether and why it posted, and its findings by severity.",
       input_schema: objectSchema({ repo: { type: "string" }, number: { type: "integer" }, days: { type: "integer", minimum: 1 }, limit: { type: "integer", minimum: 1 } }),
@@ -121,6 +125,7 @@ export default defineModule({
       code_review_dismiss: codeReviewDismiss,
       code_review_audit: audit,
       code_review_run: oneoff,
+      code_review_review_fork: reviewFork,
       code_review_runs: runsOf,
       code_review_run_detail: runDetail,
       code_review_report: report,
