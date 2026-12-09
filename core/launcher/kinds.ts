@@ -227,12 +227,12 @@ export function serviceArgs(id: string, gen: number, spec: AppSpecOf & { one: Ap
 // What a closed task's workspace volume drops (launcher api.ts): in each repo clone only git-ignored directories (found by name, checked with git check-ignore) of these unmistakably regenerable names (a dist or build folder may hold what an agent wrote) (never
 // a tracked file or an ignored file the agent may have written, such as .env), and the home's package caches. A marker tells the
 // next run on the volume (runner agent.ts) that dependencies must be installed again.
-const REGENERABLE = ["node_modules", ".next", ".nuxt", ".turbo", ".cache", "coverage", "target"];
+const REGENERABLE = ["node_modules", ".next", ".nuxt", ".turbo", "coverage", "target"];
 export const TRIM_SCRIPT = [
   "set -e",
   // check-ignore, never `git clean` with a pathspec: a glob that matches nothing there still cleans every ignored path.
   `for d in /workspace/*/; do [ -e "$d.git" ] || continue; find "$d" -name .git -prune -o -type d \\( ${REGENERABLE.map((n) => `-name '${n}'`).join(" -o ")} \\) -print -prune | while IFS= read -r x; do if git -c safe.directory='*' -C "$d" check-ignore -q "$x"; then rm -rf "$x"; fi; done; done`,
-  "rm -rf /workspace/.aidenhq/home/.bun/install/cache /workspace/.aidenhq/home/.npm /workspace/.aidenhq/home/.cache",
+  "rm -rf /workspace/.aidenhq/home/.bun/install/cache /workspace/.aidenhq/home/.npm",
   `mkdir -p /workspace/.aidenhq && : > /workspace/${TRIM_MARKER}`,
 ].join("\n");
 

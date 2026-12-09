@@ -525,6 +525,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
   // Retention under the same gate and lock as every other launcher call.
   let sweeping: Promise<void> | undefined;
   let trimming: Promise<void> | undefined;
+  let cappedAt = 0;
   async function retain() {
     if (!open || closed) return;
     const lock = await store.pool.connect();
@@ -542,10 +543,15 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     } finally {
       lock.release();
     }
-    // Apart from the launcher lock too: a trim can take minutes, and stops and launches must not wait on it (each volume has its own lock).
+    // Apart from the launcher lock too: a trim holds its volume's lock for a whole container run, and other volumes' stops and launches must not wait on it.
     if (!trimming) {
       trimming = trimClosedVolumes(store, d.launcher, d.image(), d.now())
-        .then(() => capPackageCache(store, d.launcher, d.image()))
+        .then(async () => {
+          const at = d.now().getTime();
+          // A cap a live session put off stays due: the next pass asks again, and only one that ran spends the hour.
+          if (at - cappedAt < CAP_EVERY_MS) return;
+          if (await capPackageCache(store, d.launcher, d.image())) cappedAt = at;
+        })
         .catch((e: unknown) => console.error("sandbox: volumes could not be trimmed", e))
         .finally(() => (trimming = undefined));
     }
@@ -676,12 +682,13 @@ export async function trimClosedVolumes(store: Store, launcher: LauncherClient, 
          from core.sandboxes where volume is not null and volume = coalesce($2, volume) group by workspace_id, volume, task_id) v
        join core.tasks t on t.workspace_id = v.workspace_id and t.id = v.task_id
        where not v.live and v.untrimmed and t.status in ('done', 'cancelled') and v.started <= t.updated_at
+       order by v.started, v.volume
        limit $1`,
       [limit, volume],
     );
   for (const r of (await due(store.pool, null, batch)).rows) {
-    const volume = z.string().parse(r.volume);
     try {
+      const volume = z.string().parse(r.volume);
       await store.tx(async (tx) => {
         await tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [volume]);
         // A task reopened or a box queued since the read keeps its dependencies. A run admitted after this check waits on the lock
@@ -691,17 +698,20 @@ export async function trimClosedVolumes(store: Store, launcher: LauncherClient, 
         await tx.query("update core.sandboxes set volume_trimmed_at = $2 where volume = $1 and volume_trimmed_at is null", [volume, now]);
       });
     } catch (e) {
-      console.error(`sandbox: volume ${volume} could not be trimmed`, e);
+      console.error(`sandbox: volume ${String(r.volume)} could not be trimmed`, e);
     }
   }
 }
 
 // The shared package cache is wiped once it passes this size: it only saves downloads, and holds every version any task installed.
 const PKG_CACHE_MAX_BYTES = 20e9;
-// Only while no session runs: one installing from it would lose files mid-run.
-export async function capPackageCache(store: Store, launcher: LauncherClient, image: string): Promise<void> {
-  if ((await store.pool.query(`select 1 from core.sandboxes where kind = 'session' and state in ${LIVE} limit 1`)).rowCount) return;
+// The cap costs a container run, and the cache fills over hours: once an hour is enough, not every pass.
+const CAP_EVERY_MS = 60 * 60_000;
+// Only while no session runs: one installing from it would lose files mid-run. True when the launcher was asked.
+export async function capPackageCache(store: Store, launcher: LauncherClient, image: string): Promise<boolean> {
+  if ((await store.pool.query(`select 1 from core.sandboxes where kind = 'session' and state in ${LIVE} limit 1`)).rowCount) return false;
   await launcher.capPackageCache(image, PKG_CACHE_MAX_BYTES);
+  return true;
 }
 
 // The branches agent boxes uploaded for `code.publish` and left staged in the kernel's cache go with the box's volume (legacy's bundles lived
