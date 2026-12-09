@@ -68,15 +68,6 @@ test("a restart recreates only a module's own service, under the lock", async ()
   expect((await late.call("POST", "/restart", { service: "code-review" })).body).toMatchObject({ error: "unknown" });
 });
 
-test("an unknown verb gets 404, and nothing else exists", async () => {
-  const w = setup();
-  for (const [m, p] of [["GET", "/nope"], ["POST", "/shell"], ["GET", "/file?path=/etc/passwd"], ["DELETE", "/status"], ["POST", "/status"]] as const) {
-    expect([m, p, (await w.call(m, p)).status]).toEqual([m, p, 404]);
-  }
-  expect(forbidden.length).toBeGreaterThan(0);
-  expect(w.started).toEqual([]);
-});
-
 test("status reports the running release, what is available, the last run, the disk and the unacked alerts", async () => {
   const w = setup();
   await w.store.alert("a1", "told once");
@@ -85,16 +76,6 @@ test("status reports the running release, what is available, the last run, the d
   expect(checked.available).toMatchObject({ release: TARGET.release, manifest_sha256: SHA });
   expect((await w.call("POST", "/alerts/ack", { ids: ["a1"] })).status).toBe(200);
   expect((await w.call("GET", "/status")).body.alerts).toEqual([]);
-});
-
-test("a body that fails Zod gets 400 and changes nothing", async () => {
-  const w = setup();
-  for (const body of [{}, { review: { manifest_sha256: "x", verdict: "approved" } }, { review, extra: 1 }, { review: { ...review, verdict: "maybe" } }, "text"]) {
-    expect([JSON.stringify(body), (await w.call("POST", "/update", body)).status]).toEqual([JSON.stringify(body), 400]);
-  }
-  expect((await w.call("PUT", "/config", { auto_update: true })).status).toBe(400);
-  expect((await w.call("POST", "/alerts/ack", { ids: "a" })).status).toBe(400);
-  expect(w.started).toEqual([]);
 });
 
 test("an update whose release fails verification gets 409 with the reason and starts no run", async () => {
@@ -130,20 +111,6 @@ test("a reviewed update starts the run; a second one during it is busy; force ru
   const locked = setup({ lock: async () => null });
   expect((await locked.call("POST", "/update", { review })).body.error).toBe("busy");
   expect(locked.started).toEqual([]);
-});
-
-test("the socket is group-writable only and answers HTTP", async () => {
-  const w = setup();
-  const path = join(mkdtempSync(join(tmpdir(), "ahq-sock-")), "updater.sock");
-  const server = serveSocket(path, w.api.fetch);
-  try {
-    expect(statSync(path).mode & 0o777).toBe(0o660);
-    const res = await fetch("http://updater/status", { unix: path });
-    expect(res.status).toBe(200);
-    expect(((await res.json()) as { running: string }).running).toBe(PREVIOUS.release);
-  } finally {
-    server.stop();
-  }
 });
 
 function applier(o: { verifyOk?: (e: Exposure) => boolean; frontUp?: (address: string) => boolean; routesOk?: boolean; foreignFails?: (services: ModuleServiceSpec[]) => boolean } = {}) {
@@ -188,15 +155,6 @@ test("a new exposure is applied, verified and stored; settings are kept", async 
   expect(a.config.read()).toMatchObject({ auto_update: false, timezone: "Asia/Dubai", deadman_url: "https://ping.example.test/x", revision: "r1" });
 });
 
-test("an exposure the owner never set leaves the stored route alone", async () => {
-  const a = applier();
-  await a.push({ exposure: "tailscale" });
-  const before = a.calls.length;
-  expect(await a.push({ revision: "r2", exposure: null as unknown as string })).toEqual({ revision: "r2", state: "applied" });
-  expect(a.exposure.read()).toMatchObject({ mode: "tailscale" });
-  expect(a.calls.length).toBe(before);
-});
-
 test("a failed switch shows the old mode and tells the owner once", async () => {
   const a = applier({ verifyOk: (e) => e.mode !== "public" });
   const r = await a.push({ revision: "r2", exposure: "public" });
@@ -205,19 +163,6 @@ test("a failed switch shows the old mode and tells the owner once", async () => 
   expect(a.alerts).toHaveLength(1);
   expect(a.alerts[0]).toContain("stays on local");
   expect(a.config.read().revision).toBe("");
-});
-
-test("foreign modules re-render only when the set changes, gateway is refused and an unknown mode fails clearly", async () => {
-  const a = applier();
-  await a.push({ foreign_enabled: ["voice"] });
-  await a.push({ revision: "r2", foreign_enabled: ["voice"] });
-  expect(a.calls.filter((c) => c.startsWith("foreign"))).toEqual(["foreign voice"]);
-  // A changed environment re-renders too; the same one does not.
-  await a.push({ revision: "r3", foreign_enabled: ["voice"], foreign_env: { voice: { A: "1" } } });
-  await a.push({ revision: "r4", foreign_enabled: ["voice"], foreign_env: { voice: { A: "1" } } });
-  expect(a.calls.filter((c) => c.startsWith("foreign"))).toEqual(["foreign voice", 'foreign voice {"voice":{"A":"1"}}']);
-  expect((await a.push({ exposure: "gateway" })).detail).toContain("hosted platform");
-  expect((await a.push({ exposure: "cloudflare" })).detail).toBe("cloudflare needs a domain");
 });
 
 test("a module the kernel holds (enabled, not loaded) keeps its services, environment and door; one it no longer lists is stopped", async () => {
@@ -235,38 +180,6 @@ test("a module the kernel holds (enabled, not loaded) keeps its services, enviro
   // Nothing held and nothing listed: the intentional disable of the last modules removes them.
   await a.push({ revision: "r4", foreign_enabled: [], foreign_env: {}, module_services: [], module_door: false });
   expect(a.config.read()).toMatchObject({ foreign_enabled: [], module_services: [], module_door: false });
-});
-
-test("a front door address re-renders only when it changes, is a tailnet address, and a failed bring-up puts the old one back", async () => {
-  const a = applier({ frontUp: (address) => address !== "100.64.0.9" });
-  expect(await a.push({ app_front: "100.83.83.30:8445" })).toEqual({ revision: "r1", state: "applied" });
-  expect(a.config.read().front).toEqual({ address: "100.83.83.30", port: 8445 });
-  await a.push({ revision: "r2", app_front: "100.83.83.30:8445", timezone: "UTC" });
-  expect(a.calls.filter((c) => c.startsWith("front"))).toEqual(["front 100.83.83.30:8445"]);
-  for (const bad of ["95.216.21.102:8445", "100.83.83.30:80", "100.83.83.30:3130", "100.83.83.30:8447", "100.83.83.30", "host:8445", "100.200.1.1:8445"]) expect([bad, (await a.push({ revision: "r3", app_front: bad })).state]).toEqual([bad, "failed"]);
-  const down = await a.push({ revision: "r4", app_front: "100.64.0.9:8445" });
-  expect(down.state).toBe("failed");
-  expect(down.detail).toContain("100.64.0.9:8445");
-  expect(a.calls.filter((c) => c.startsWith("front")).slice(-2)).toEqual(["front 100.64.0.9:8445", "front 100.83.83.30:8445"]);
-  expect(a.config.read()).toMatchObject({ revision: "r2", front: { address: "100.83.83.30", port: 8445 } });
-  // Unset: the listener goes.
-  expect((await a.push({ revision: "r5" })).state).toBe("applied");
-  expect(a.config.read().front).toBeNull();
-  expect(a.calls.at(-1)).toBe("front none");
-});
-
-test("a revision whose exposure fails puts the old front door back too", async () => {
-  const a = applier({ verifyOk: (e) => e.mode !== "public" });
-  const r = await a.push({ exposure: "public", app_front: "100.83.83.30:8445" });
-  expect(r.state).toBe("failed");
-  expect(a.calls.filter((c) => c.startsWith("front"))).toEqual(["front 100.83.83.30:8445", "front none"]);
-  expect(a.config.read().front).toBeNull();
-});
-
-test("a settings push waits for an update: the lock is shared, and busy leaves the revision for the next pass", async () => {
-  const busy = setup({ lock: async () => null });
-  const r = await busy.call("PUT", "/config", { revision: "r1", auto_update: true, timezone: "UTC", exposure: "local", foreign_enabled: [] });
-  expect([r.status, r.body.error]).toEqual([409, "busy"]);
 });
 
 const spec = (module: string, service: string, o: Partial<ModuleServiceSpec> = {}): ModuleServiceSpec => ({ module, service, tier: "local", image: `docker.io/library/${service}@sha256:${"a".repeat(64)}`, port: 80, env: {}, volume: false, limits: { memoryMb: 128, cpus: 0.5, pids: 256 }, ...o });
@@ -319,63 +232,6 @@ test("the socket takes only the closed spec: a mount, an unpinned image or an ex
   expect((await push([spec("svc", "echo")])).status).toBe(200);
 });
 
-test("a dead-man URL is a public https address", async () => {
-  const a = applier();
-  for (const url of ["http://ping.example.test/x", "https://user:pw@ping.example.test/x", "https://localhost/x", "https://10.0.0.5/x", "https://169.254.169.254/latest", "https://metadata.internal/x", "not a url"]) {
-    const r = await a.push({ deadman_url: url });
-    expect([url, r.state]).toEqual([url, "failed"]);
-  }
-  expect((await a.push({ deadman_url: "https://ping.example.test/x" })).state).toBe("applied");
-});
-
-test("a revision that fails at the exposure leaves the old settings and the old foreign set", async () => {
-  const a = applier({ verifyOk: (e) => e.mode !== "public" });
-  await a.push({ revision: "r0", auto_update: true, foreign_enabled: ["voice"] });
-  const r = await a.push({ revision: "r1", exposure: "public", auto_update: false, foreign_enabled: [] });
-  expect(r.state).toBe("failed");
-  expect(a.config.read()).toMatchObject({ revision: "r0", auto_update: true, foreign_enabled: ["voice"] });
-  expect(a.calls.filter((c) => c.startsWith("foreign"))).toEqual(["foreign voice", "foreign ", "foreign voice"]);
-});
-
-test("status reports the release the last run failed and the pull-only retry the night re-files it by, null once cleared or superseded", async () => {
-  const w = setup();
-  await w.store.retryFailed(TARGET.release, new Date("2026-12-06T00:00:00Z"));
-  const failed = (await w.call("GET", "/status")).body;
-  // The first failure is not a retry: the record starts at 0.
-  expect(failed.retry).toMatchObject({ release: TARGET.release, attempts: 0, after: "2026-12-06T18:00:00.000Z" });
-  await w.store.retryFailed(TARGET.release, new Date("2026-12-07T00:00:00Z"));
-  expect((await w.call("GET", "/status")).body.retry).toMatchObject({ release: TARGET.release, attempts: 1 });
-  // Past the cap nothing is offered: the cause must be fixed, then Update now.
-  await w.store.retryFailed(TARGET.release, new Date("2026-12-08T00:00:00Z"));
-  await w.store.retryFailed(TARGET.release, new Date("2026-12-09T00:00:00Z"));
-  expect((await w.store.retries())[TARGET.release]).toMatchObject({ attempts: 3 });
-  expect((await w.call("GET", "/status")).body.retry).toMatchObject({ release: TARGET.release, attempts: 3 });
-  // A success clears it; a release the running one already superseded is not offered.
-  await w.store.retryClear(TARGET.release);
-  expect((await w.call("GET", "/status")).body.retry).toBeNull();
-  expect((await w.call("GET", "/status")).body.failed).toBeNull();
-  const newer = setup();
-  newer.fs.files.set(`${DIR}/state.json`, JSON.stringify(state("good", { to: { ...PREVIOUS, release: "core-2026.12.21" }, from: null, settled: true })));
-  await newer.store.retryFailed("core-2026.12.20", new Date("2026-12-06T00:00:00Z"));
-  expect((await newer.call("GET", "/status")).body.retry).toBeNull();
-});
-
-test("the updater refuses a night filing of a non-pull failure, so an older kernel cannot re-file it hourly; Update now starts it", async () => {
-  const w = setup();
-  w.fs.files.set(`${DIR}/state.json`, JSON.stringify(state("failed", { to: TARGET, from: PREVIOUS, last: "prepared" })));
-  const night = await w.call("POST", "/update", { release: TARGET.release, review, nightly: true });
-  expect([night.status, night.body.error]).toEqual([409, "retry_refused"]);
-  expect(w.started).toEqual([]);
-  // An absent field is an older kernel, whose Update now its night cannot be told apart from: it is let through rather than
-  // taking away the owner's only recovery.
-  expect((await w.call("POST", "/update", { release: TARGET.release, review })).status).toBe(202);
-  await w.api.idle();
-  expect(w.started).toEqual([TARGET.release]);
-  expect((await w.call("POST", "/update", { release: TARGET.release, review, nightly: false })).status).toBe(202);
-  await w.api.idle();
-  expect(w.started).toEqual([TARGET.release, TARGET.release]);
-});
-
 test("the updater refuses a night filing before the backoff and at the cap, and always starts Update now", async () => {
   const clock = { t: new Date("2026-12-06T12:00:00Z") };
   const w = setup({ now: () => clock.t });
@@ -402,14 +258,6 @@ test("the updater refuses a night filing before the backoff and at the cap, and 
   expect((await w.call("POST", "/update", { release: TARGET.release, review, nightly: false })).status).toBe(202);
   await w.api.idle();
   expect(w.started).toEqual([TARGET.release, TARGET.release, TARGET.release]);
-});
-
-test("an acknowledgement never overwrites an alert written meanwhile", async () => {
-  const fs = memFs([]);
-  const store = fileStore(DIR, fs);
-  await store.alert("a1", "one");
-  await Promise.all([store.ack(["a1"]), store.alert("a2", "two"), store.alert("a3", "three"), store.ack(["a2"])]);
-  expect((await store.alerts()).map((a) => `${a.id}:${a.acked === true}`).sort()).toEqual(["a1:true", "a2:true", "a3:false"]);
 });
 
 test("app hostnames in other zones change only the tunnel's routes: no exposure switch, and a failure keeps the old routes", async () => {

@@ -178,15 +178,43 @@ export function WaitingDetail({ w, timezone, onClose, onSignIn, close, later }: 
 }
 
 /** A card that is not in Needs you's newest rows (#/approvals/<id>): read alone, whatever its age, with its outcome, and decided here
- * when it still waits on the owner (its own read, not Home's ten). */
+ * when it still waits on the owner (its own read, not Home's ten). A write whose delivery is unknown is resolved here too. */
 export function CardAlone({ write, onClose, onSignIn }: { write: string; onClose: () => void; onSignIn: () => void }) {
   const [shown, setShown] = useState<string | null>(null);
   // The explanation's own row, so a card opened by a legacy id, or older than Needs you's newest, still has its buttons.
   const [row, setRow] = useState<DecisionRow | null>(null);
+  const [resolved, setResolved] = useState<"delivered" | "failed" | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const resolve = async (outcome: "delivered" | "failed") => {
+    if (!row) return;
+    setBusy(true);
+    setError("");
+    try {
+      await homeApi.resolve(row.id, outcome);
+      setResolved(outcome);
+    } catch (e) {
+      if (e instanceof SignInRequired) onSignIn();
+      else setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setBusy(false);
+    }
+  };
   return (
-    <RowDrawer rowId={`card:${write}`} onClose={onClose} head={<span className="home-drawer-who"><b>Approval</b></span>} foot={<a className="home-drawer-open" href="#/agents/decisions">All decisions <span aria-hidden>→</span></a>}>
+    <RowDrawer rowId={`card:${write}`} onClose={onClose} head={<span className="home-drawer-who"><b>{row?.state === "unknown" ? "Unknown outcome" : "Approval"}</b></span>} foot={<a className="home-drawer-open" href="#/agents/decisions">All decisions <span aria-hidden>→</span></a>}>
       <div className="home-detail">
         {row && <div className="home-detail-actions"><Decide d={row} shown={shown} onDecided={onClose} onSignIn={onSignIn} /></div>}
+        {row?.state === "unknown" && (
+          resolved ? (
+            <p className="home-muted">{resolved === "delivered" ? "Recorded: it arrived." : "Recorded: it did not arrive."}</p>
+          ) : (
+            <div className="home-detail-actions">
+              <Button variant="primary" disabled={busy} onClick={() => void resolve("delivered")}>It arrived</Button>
+              <Button disabled={busy} onClick={() => void resolve("failed")}>It didn't arrive</Button>
+            </div>
+          )
+        )}
+        {error && <p className="decide-error" role="alert">{error}</p>}
         <ExplainPanel write={write} onSignIn={onSignIn} onShown={setShown} onRow={setRow} />
       </div>
     </RowDrawer>

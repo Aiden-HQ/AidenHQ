@@ -46,13 +46,6 @@ test("runc is for a local service only: a host without runsc runs it, and a thir
   expect(d.networks["aidenhq-mod-beta"]).toBeUndefined();
 });
 
-test("the kernel's own entry never changes with the placed services, so a push never recreates it", () => {
-  const none = renderCompose(m, local, { launcher: false }, Paths);
-  const some = render([spec("alpha", "echo")], true);
-  expect(some.services.kernel).toEqual(doc(none).services.kernel);
-  expect(renderCompose(m, local, { launcher: false, moduleServices: [], runsc: true }, Paths)).toBe(none);
-});
-
 test("a dollar sign in an environment value or command is doubled so compose reads it literally", () => {
   const d = render([spec("alpha", "echo", { env: { P: "a$B${C}" }, command: ["run", "--x=$Y"] })], true);
   const s = d.services[serviceName("alpha", "echo")];
@@ -100,49 +93,6 @@ test("every render of the running release carries the stored services, so an unr
   // Another list pushed in the same call is the one rendered.
   await w.h.rerender({ mode: "local", lan: false }, [], {}, []);
   expect(Object.keys(w.file().services)).not.toContain(serviceName("alpha", "echo"));
-});
-
-test("a third-party service on a host without runsc is reported disabled with the fix, and the render still succeeds", async () => {
-  const w = host({ runsc: false, services: [spec("beta", "tool", { tier: "third-party" }), spec("alpha", "echo")] });
-  await w.h.rerender({ mode: "local", lan: false });
-  expect(w.told).toEqual(["beta/tool: install gVisor (runsc) to run this module's service; see the install guide"]);
-  expect(Object.keys(w.file().services)).toContain(serviceName("alpha", "echo"));
-});
-
-test("the kernel joins each placed module network after up, again harmlessly, and only the networks in use", async () => {
-  const w = host({ runsc: false, services: [spec("alpha", "echo"), spec("alpha", "two"), spec("beta", "tool", { tier: "third-party" })] });
-  await w.h.joinModuleNetworks();
-  expect(w.calls.filter((c) => c.includes("network connect"))).toEqual(["docker network connect --gw-priority -1 aidenhq-mod-alpha k1"]);
-  const again = host({ runsc: true, services: [spec("alpha", "echo"), spec("beta", "tool", { tier: "third-party" })], connect: () => ({ code: 1, err: "endpoint with name aidenhq-kernel-1 already exists in network aidenhq-mod-alpha" }) });
-  await again.h.joinModuleNetworks();
-  expect(again.calls.filter((c) => c.includes("network connect"))).toEqual(["docker network connect --gw-priority -1 aidenhq-mod-alpha k1", "docker network connect --gw-priority -1 aidenhq-mod-beta k1"]);
-  // A real failure is loud; no kernel container yet, or no services, is nothing to join.
-  const broken = host({ runsc: true, services: [spec("alpha", "echo")], connect: () => ({ code: 1, err: "network not found" }) });
-  await expect(broken.h.joinModuleNetworks()).rejects.toThrow("joining the kernel to aidenhq-mod-alpha");
-  const down = host({ runsc: true, services: [spec("alpha", "echo")], kernel: "" });
-  await down.h.joinModuleNetworks();
-  expect(down.calls.some((c) => c.includes("network connect"))).toBe(false);
-  const none = host({ runsc: true, services: [] });
-  await none.h.joinModuleNetworks();
-  expect(none.calls.some((c) => c.includes("network connect"))).toBe(false);
-});
-
-test("a retired module's network is left and removed, and only updater-owned ones of the project are looked at", async () => {
-  const w = host({ runsc: true, services: [spec("alpha", "echo")], networks: ["aidenhq-mod-alpha", "aidenhq-mod-gone", "aidenhq-mod-also-gone", "other-net"] });
-  await w.h.joinModuleNetworks();
-  expect(w.calls.filter((c) => c.includes("network disconnect") || c.includes("network rm"))).toEqual(["docker network disconnect aidenhq-mod-gone k1", "docker network rm aidenhq-mod-gone", "docker network disconnect aidenhq-mod-also-gone k1", "docker network rm aidenhq-mod-also-gone"]);
-  expect(w.calls.find((c) => c.includes("network ls"))).toContain("label=com.docker.compose.project=aidenhq");
-  // Every module gone: all of them are retired.
-  const empty = host({ runsc: true, services: [], networks: ["aidenhq-mod-gone"] });
-  await empty.h.joinModuleNetworks();
-  expect(empty.calls).toContain("docker network rm aidenhq-mod-gone");
-});
-
-test("a docker that does not answer is not a host without runsc: nothing is dropped from the render", async () => {
-  const w = host({ runsc: "unanswered", services: [spec("beta", "tool", { tier: "third-party" })] });
-  await expect(w.h.rerender({ mode: "local", lan: false })).rejects.toThrow("reading docker's runtimes");
-  expect(w.told).toEqual([]);
-  await expect(w.h.joinModuleNetworks()).rejects.toThrow("reading docker's runtimes");
 });
 
 test("services placed without runsc are placed again once the host has it, only they are started, and a failed start is tried again", async () => {

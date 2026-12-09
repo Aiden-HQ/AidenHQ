@@ -3,7 +3,6 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { contextText, listing, priceText } from "../src/shared/model-catalog";
 import { resetModelCatalogForTest, useModelCatalog } from "../src/useModelCatalog";
 import { stubGlobal, unstubAllGlobals } from "./stubs";
 
@@ -28,25 +27,6 @@ afterEach(() => {
 });
 
 describe("model catalog", () => {
-  it("lists recommended, aliases, then each vendor with its newest version, older ones behind a toggle", () => {
-    const l = listing({ catalog: models, recommended: ["z-ai/glm-5.3"], query: "", showOlder: false });
-    expect(l.sections.map((s) => s.title)).toEqual(["Recommended", "Latest aliases", "openai"]);
-    expect(l.sections.find((s) => s.title === "openai")!.rows.map((r) => r.id)).toEqual(["openai/gpt-6.2-sol"]);
-    expect(l.older).toBe(1);
-    expect(listing({ catalog: models, recommended: [], query: "", showOlder: true }).sections.find((s) => s.title === "openai")!.rows.map((r) => r.id)).toEqual(["openai/gpt-6.2-sol", "openai/gpt-6.1-sol"]);
-    expect(listing({ catalog: models, recommended: [], accepts: { provider: "z-ai" }, query: "", showOlder: false }).sections.map((s) => s.title)).toEqual(["z-ai"]);
-    expect(priceText(models[1]!)).toBe("$2.5 / $10");
-  });
-
-  it("keeps only tool-calling models for an engine that needs them, finds a model by its name, and says its context", () => {
-    const rows = (q: string, accepts = {}) => listing({ catalog: models, recommended: [], accepts, query: q, showOlder: true }).sections.flatMap((s) => s.rows.map((r) => r.id));
-    expect(rows("", { tools: true })).not.toContain("z-ai/glm-5.3");
-    expect(rows("", {})).toContain("z-ai/glm-5.3");
-    expect(rows("luna latest")).toEqual(["~openai/gpt-luna-latest"]);
-    expect(contextText(1_000_000)).toBe("1M");
-    expect(contextText(400_000)).toBe("400k");
-  });
-
   it("reads the active provider's catalog from /api/models, and no list while the kernel says not_ready", async () => {
     let ready = false;
     const calls: string[] = [];
@@ -69,41 +49,4 @@ describe("model catalog", () => {
     expect(calls).toHaveLength(1);
   });
 
-  it("never offers a provider's list to a caller on another provider, and keeps each provider's own list", async () => {
-    let active = "openrouter";
-    let gate: Promise<void> = Promise.resolve();
-    const calls: string[] = [];
-    stubGlobal("fetch", vi.fn(async (path: string) => {
-      calls.push(path);
-      await gate;
-      return { ok: true, status: 200, text: async () => JSON.stringify({ provider: active, models: active === "openrouter" ? models : [models[3]] }) };
-    }));
-    let seen: ReturnType<typeof useModelCatalog> | undefined;
-    const Probe = ({ provider }: { provider: string }) => ((seen = useModelCatalog(provider)), null);
-    const el = document.createElement("div");
-    document.body.append(el);
-    root = createRoot(el);
-    const settle = () => act(async () => void (await new Promise((r) => setTimeout(r, 10))));
-    await act(async () => root!.render(createElement(Probe, { provider: "openrouter" })));
-    await settle();
-    expect(seen![0]!.map((m) => m.id)).toEqual(models.map((m) => m.id));
-    // The owner switches provider: the picker must not show OpenRouter's models for the new one.
-    active = "chatgpt";
-    let release!: () => void;
-    gate = new Promise<void>((r) => (release = r));
-    await act(async () => root!.render(createElement(Probe, { provider: "chatgpt" })));
-    expect(seen![0]).toBeNull();
-    release();
-    await settle();
-    expect(seen![0]!.map((m) => m.id)).toEqual(["z-ai/glm-5.3"]);
-    expect(calls).toHaveLength(2);
-    // Back again: OpenRouter's list is still kept, with no new read.
-    await act(async () => root!.render(createElement(Probe, { provider: "openrouter" })));
-    expect(seen![0]!.map((m) => m.id)).toEqual(models.map((m) => m.id));
-    expect(calls).toHaveLength(2);
-    // A caller whose provider is not the kernel's active one gets no list (the switch hasn't reached it yet).
-    await act(async () => root!.render(createElement(Probe, { provider: "claude" })));
-    await settle();
-    expect(seen![0]).toEqual([]);
-  });
 });

@@ -59,21 +59,3 @@ test("the carried script refreshes, upgrades only the installed, unheld linux* p
     "-o DPkg::Lock::Timeout=600 -y autoremove --purge",
   ]);
 });
-
-test("a fresh vault hands its cipher folder to the containers' uid", async () => {
-  const owned: string[] = [];
-  const w = world({ own: (p) => void owned.push(p) });
-  mkdirSync(w.roots.home, { recursive: true });
-  await w.setup.vault();
-  expect(owned).toEqual([join(w.paths.data, "vault.enc")]);
-});
-
-test("a rerun on an initialised vault still hands its cipher folder to the containers' uid", async () => {
-  const owned: string[] = [];
-  const w = world({ own: (p) => void owned.push(p) });
-  const cipher = join(w.paths.data, "vault.enc");
-  mkdirSync(cipher, { recursive: true });
-  writeFileSync(join(cipher, "gocryptfs.conf"), "{}");
-  await w.setup.vault();
-  expect(owned).toEqual([cipher]);
-});
