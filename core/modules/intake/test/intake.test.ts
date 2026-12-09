@@ -323,6 +323,16 @@ test("an alert is keyed by the item's conversation: one an hour, held back unles
   expect(await sql(h, "select count(*)::int as n from intake.markers")).toEqual([{ n: 0 }]);
 }, 60_000);
 
+test("an alert on an item with a long id is sent, not refused for its key's length", async () => {
+  h = await intakeWorld();
+  const run: Ref = { ws: h.ws, agent: randomUUID(), task: randomUUID(), attempt: "run-a", fence: 1, authority: "external" };
+  const item = `microsoft_365:owner@example.com:${"A".repeat(240)}`;
+  await seedItem(h, item, { connection: "microsoft_365", resource: "owner@example.com", id: item, kind: "message", author: "x@example.com", at: T0 }, `microsoft_365:${"A".repeat(240)}`);
+  const r = await tool(h as HostWorld, "intake_decide", { decisions: [{ item, outcome: "alert", text: "Prod is down" }] }, run);
+  // The harness's send needs a live attempt; the refusal is that one, not the notice key's size.
+  expect(r).toMatchObject({ ok: { refused: [{ item, why: expect.stringContaining("no longer holds its task") }] } });
+}, 60_000);
+
 test("a repeat alert from an unthreaded chat counts over the chat, though each message is its own conversation", async () => {
   h = await intakeWorld();
   const run: Ref = { ws: h.ws, agent: randomUUID(), task: randomUUID(), attempt: "run-a", fence: 1, authority: "external" };

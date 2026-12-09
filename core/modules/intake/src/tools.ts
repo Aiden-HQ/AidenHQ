@@ -1,5 +1,6 @@
 // The `intake` connection's tools: the agent's reads and outcomes, day 0 and learned rules, and the owner's own two from
 // Intake's page (intake_rule_add, intake_rule_undo), which no agent is granted and which refuse a call from an attempt.
+import { createHash } from "node:crypto";
 import type { HostApi } from "@aidenhq/core-sdk";
 import { alertScope, conv, fromOwner, isPin, keysOf, matchOf, messageAt, objectOf, settle, type Ev } from "./rules.ts";
 import { asEv, base, refuser, storedRules, type Row } from "./store.ts";
@@ -207,8 +208,10 @@ async function alert(q: Query, ctx: HostApi, out: { quiet?: string[] }, a: { ite
     (out.quiet ??= []).push(a.item);
     return undefined;
   }
+  // An item id carries its connection and the source's own id and can run past a notice key's 200 characters: the key is the item's hash.
+  const key = `alert:${createHash("sha256").update(a.item).digest("hex").slice(0, 32)}`;
   try {
-    await ctx.notify(a.ev.url && !a.text.includes(a.ev.url) ? `${a.text} ${a.ev.url}` : a.text, { key: `alert:${a.item}`, kind: "alert", dedupe_key: `alert:${a.item}` });
+    await ctx.notify(a.ev.url && !a.text.includes(a.ev.url) ? `${a.text} ${a.ev.url}` : a.text, { key, kind: "alert", dedupe_key: key });
   } catch (e) {
     return e instanceof Error ? e.message : String(e);
   }
