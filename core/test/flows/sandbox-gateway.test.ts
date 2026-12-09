@@ -1459,6 +1459,18 @@ test("an agent run's `aidenhq apply` stages the instance repository's branch onl
   expect(await sh(dir, "git", "--git-dir", join(w.dir, "git", "acme", "inst.git"), "rev-parse", stagedRef(w.sbx, "fleet/kit"))).toBe(sha);
 }, 60_000);
 
+test("a model no upstream serves with the deferral protocol is asked again without it, and never asked again", async () => {
+  const OTHER = "openai/gpt-nodefer";
+  const w = await world({ spec: { models: [MODEL, OTHER] }, price: (m) => (m === OTHER ? PRICE : "unlisted") });
+  const tools = [{ type: "function", name: "exec_command" }];
+  w.or.reply({ status: 400, body: JSON.stringify({ error: { code: 400, message: "No endpoint supports deferred tools for this model." } }) }, { events: answer("fine") }, { events: answer("ok") }, { events: answer("ok") });
+  expect(await (await w.post("/api/v1/responses", { model: OTHER, input: "a", stream: true, tools })).text()).toContain("fine");
+  await (await w.post("/api/v1/responses", { model: OTHER, input: "b", stream: true, tools })).text();
+  // Another model still asks.
+  await (await w.post("/api/v1/responses", { model: MODEL, input: "c", stream: true, tools })).text();
+  expect(w.or.requests.map((r) => r.body["deferred_tools"] !== undefined)).toEqual([true, false, false, true]);
+});
+
 // Last in the file: an account that refuses the protocol is remembered for the process.
 test("OpenRouter is asked to defer none of a run's tools, unless there are too many or its account refuses the ask", async () => {
   const w = await world();
