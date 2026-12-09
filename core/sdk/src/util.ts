@@ -1,4 +1,5 @@
 import type { HostApi } from "./module.ts";
+import { RetryAt } from "./source-module.ts";
 
 const REFUSED = Symbol.for("aidenhq.refused");
 
@@ -46,4 +47,36 @@ export async function deliverOnce<E>(query: HostApi["db"]["query"], position: st
   const mine = await work();
   await query("insert into deliveries (position, effects) values ($1, $2)", [position, JSON.stringify(mine)]);
   return mine;
+}
+
+/** How long a subscriber call starts new events before it hands the rest back: well inside the kernel's 30 s per call. */
+export const EVENT_BUDGET_MS = 10_000;
+
+/**
+ * A subscriber batch, each event in its own transaction and handled once (`deliverOnce`). Past `budgetMs` of the call, once at
+ * least one event was handled afresh, the rest are handed back as `RetryAt(now)`: the kernel runs the batch again at once
+ * without counting a try, the handled events replay from their rows, and a slow batch never meets the call's deadline.
+ */
+export async function deliverEach<V extends { position: string }, E>(
+  ctx: { db: Pick<HostApi["db"], "tx"> },
+  events: V[],
+  stored: (effects: unknown) => E[],
+  work: (e: V, tx: { query: HostApi["db"]["query"] }) => Promise<E[]>,
+  budgetMs = EVENT_BUDGET_MS,
+): Promise<E[]> {
+  const start = Date.now();
+  let fresh = 0;
+  const out: E[] = [];
+  for (const e of events) {
+    out.push(...(await ctx.db.tx(async (tx) => {
+      const prior = (await tx.query("select effects from deliveries where position = $1", [e.position])).rows[0];
+      if (prior) return stored(prior.effects);
+      if (fresh > 0 && Date.now() - start >= budgetMs) throw new RetryAt(`${fresh} events handled in ${Date.now() - start} ms: the rest run in the next call`, Date.now());
+      fresh++;
+      const mine = await work(e, tx);
+      await tx.query("insert into deliveries (position, effects) values ($1, $2)", [e.position, JSON.stringify(mine)]);
+      return mine;
+    })));
+  }
+  return out;
 }

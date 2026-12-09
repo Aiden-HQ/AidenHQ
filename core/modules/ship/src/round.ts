@@ -215,8 +215,10 @@ export const HELD = "Ship stopped working on this pull request: ";
 export const PAUSED = "Ship is paused on this pull request (a draft or the stop label). Take it off to resume.";
 
 /** The status note a person reads on the PR, in fixed words: what Ship is doing, coarsely, so it changes only with the state. */
-export function statusLine(d: Decision | { kind: "adopted" } | { kind: "stopped" }): string | undefined {
+export function statusLine(d: Decision | { kind: "adopted" } | { kind: "stopped" } | { kind: "refused"; why: string }): string | undefined {
   switch (d.kind) {
+    case "refused":
+      return `GitHub refused Ship's merge of this pull request: ${d.why}. Ship asks again every hour.`;
     case "adopted":
       return "Ship is taking this pull request to merge: it fixes conflicts, red checks and review comments, and merges once everything passes. Add the `ship:stop` label to stop it.";
     case "merge":

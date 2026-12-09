@@ -337,6 +337,33 @@ test("a batch that fails only as a whole is worked through one event at a time, 
     expect(failures).toBe(2);
   }));
 
+test("a subscription for a rare kind catches up over thousands of other events in one pass", () =>
+  run(async (s) => {
+    await s.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "watcher", [{ handler: "on_chat", filter: { connection: CONN, resource: "*", kind: ["rare"] } }]));
+    const sub = z.string().parse((await s.w.q("select id from core.subscriptions where module = 'watcher'"))[0]?.id);
+    // 5,000 events of another kind, one rare event every 500.
+    await s.w.tx(async (x) => {
+      for (let i = 0; i < 5000; i++) {
+        const kind = i % 500 === 499 ? "rare" : "message";
+        await append(x.tx, x.ws, { source: CONN, sourceId: `m${i}`, kind, actor: { kind: "connector", connection: CONN, externalId: "U9", attestedOwner: false }, body: { id: `m${i}`, kind, resource: "C1", text: `m${i}`, author: "U9", connection: CONN } });
+      }
+    });
+    await s.w.core.pass();
+    expect(BigInt((await s.subRow(sub)).position)).toBe(await s.head());
+    expect(s.handled.flatMap(ids)).toEqual(Array.from({ length: 10 }, (_, i) => `m${i * 500 + 499}`));
+    // One page of matching rows, not a hundred pages of the log.
+    expect(s.handled).toHaveLength(1);
+  }));
+
+test("a subscription behind by many pages drains them on one kick", () =>
+  run(async (s) => {
+    const sub = await s.sub();
+    await s.postAll(Array.from({ length: 120 }, (_, i) => ({ id: `b${i}` })));
+    await s.w.core.pass();
+    expect(BigInt((await s.subRow(sub)).position)).toBe(await s.head());
+    expect(s.handled.map((b) => b.length)).toEqual([50, 50, 20]);
+  }));
+
 test("a failure that names a reset parks the subscription until then: no retry before it, no try counted, nothing poisoned", () =>
   run(async (s) => {
     const sub = await s.sub();

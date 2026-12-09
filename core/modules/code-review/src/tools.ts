@@ -9,7 +9,7 @@ import { answer, dismiss, FINDING_ID, SLUG } from "./findings.ts";
 import { verdict, waitsOn } from "./rubric.ts";
 import { loadConfig } from "./settings.ts";
 import { announce, headOf } from "./status.ts";
-import { startQueued } from "./runs.ts";
+import { eventRoom, startQueued } from "./runs.ts";
 import { factsFor } from "./state.ts";
 
 
@@ -33,7 +33,7 @@ const by = (ctx: HostApi) => (ctx.call.ref ? `agent ${ctx.call.ref.agent}` : "ow
 export async function gate(input: unknown, ctx: HostApi) {
   const at = ref(input);
   // A run stranded before its check started (its worker stopped between the two) is started again here, as at every event.
-  await startQueued(ctx);
+  await startQueued(ctx, undefined, eventRoom(Date.now()));
   const head = isMap(input) ? text(input.head) : "";
   if (!/^[0-9a-f]{7,64}$/.test(head)) throw new Refused("give the head's sha");
   const cfg = await config(ctx);

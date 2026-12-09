@@ -2,14 +2,14 @@
 // tier (no model call), and queues the review runs the tier names for this moment, each started as the module's own
 // `code-review` check (runs.ts). One review per head, moment and combo: the run id makes a replay start nothing twice.
 import { createHash } from "node:crypto";
-import { deliverOnce, isMap, readTool, text, type HostApi } from "@aidenhq/core-sdk";
+import { deliverEach, isMap, readTool, text, type HostApi } from "@aidenhq/core-sdk";
 import { authorKind, classify, factsOf, tooMany, TOO_MANY_FILES, type FileChange } from "../recipe/tiers.ts";
 import { entryOf, tierOf, type Combo, type TierCfg, type Entry, type Moment } from "./config.ts";
 import { capped, openOnlyPr, verdict } from "./rubric.ts";
 import { loadConfig } from "./settings.ts";
 import { LINE, postOf, unplacedOf } from "./post.ts";
 import { announce, headOf, isCall, statusCall, type CallEffect } from "./status.ts";
-import { startQueued, statusFor, storeTail } from "./runs.ts";
+import { eventRoom, startQueued, statusFor, storeTail, tickRoom } from "./runs.ts";
 import { toldAsks, type Comment } from "./asks.ts";
 import { answer, answerOf } from "./findings.ts";
 import { setupOutcome } from "./setup.ts";
@@ -465,24 +465,19 @@ export async function onPullRequest(input: unknown, ctx: HostApi): Promise<(Effe
   const delivered = isMap(input) && Array.isArray(input.events) ? input.events.filter(isDelivered) : [];
   const events = delivered.filter((e) => KINDS.has(e.kind) || e.kind === "github.resync");
   const cfg = await loadConfig(ctx);
-  const out = await ctx.db.tx(async (tx) => {
-    const out: (Effect | CallEffect)[] = [];
-    for (const e of events) {
-      const stored = (effects: unknown) => (Array.isArray(effects) ? effects.flatMap(asEffect) : []);
-      const mine = await deliverOnce(tx.query, e.position, stored, async () => {
-        const byResource = COMMENTS.has(e.kind) || e.kind === "github.resync";
-        const repo = byResource ? (isMap(e.body) ? text(e.body.resource).toLowerCase() : "") : prOf(e.body, e.kind)?.repo;
-        const entry = entryOf(cfg, repo ?? "");
-        if (e.kind === "github.resync") return onResync(ctx, tx, entry, e);
-        return COMMENTS.has(e.kind) ? onComment(ctx, tx, entry, e) : onEvent(ctx, tx, entry, e, overtaken(events, e));
-      });
-      out.push(...mine);
-    }
-    return out;
+  const begun = Date.now();
+  // Each event commits on its own; a batch past the event budget hands the rest back to the kernel (deliverEach).
+  const stored = (effects: unknown) => (Array.isArray(effects) ? effects.flatMap(asEffect) : []);
+  const out = await deliverEach(ctx, events, stored, async (e, tx) => {
+    const byResource = COMMENTS.has(e.kind) || e.kind === "github.resync";
+    const repo = byResource ? (isMap(e.body) ? text(e.body.resource).toLowerCase() : "") : prOf(e.body, e.kind)?.repo;
+    const entry = entryOf(cfg, repo ?? "");
+    if (e.kind === "github.resync") return onResync(ctx, tx, entry, e);
+    return COMMENTS.has(e.kind) ? onComment(ctx, tx, entry, e) : onEvent(ctx, tx, entry, e, overtaken(events, e));
   });
   // The batch's last position, a resync's too: the reviews it starts report their outcome on it.
   const last = delivered.at(-1)?.position;
-  const started = await startQueued(ctx, last);
+  const started = await startQueued(ctx, last, eventRoom(begun));
   const tail = last && (started.posts.length || started.heads.length)
     ? await ctx.db.tx(async (tx) => {
         const statuses = started.heads.length ? await statusFor(ctx, started.heads, last, tx) : [];
@@ -562,7 +557,7 @@ async function onTick(ctx: HostApi, position: string): Promise<CallEffect[]> {
     if (mine.length) await tx.query("insert into deliveries (position, effects) values ($1, $2) on conflict do nothing", [position, JSON.stringify(mine)]);
     return mine;
   });
-  const started = await startQueued(ctx, position);
+  const started = await startQueued(ctx, position, tickRoom(ctx));
   const tail = started.posts.length || started.heads.length
     ? await ctx.db.tx(async (tx) => {
         const statuses = started.heads.length ? await statusFor(ctx, started.heads, position, tx) : [];
@@ -638,6 +633,7 @@ export async function onPostOutcome(input: unknown, ctx: HostApi): Promise<(Call
 export async function onHeadChanged(input: unknown, ctx: HostApi): Promise<(Effect | CallEffect)[]> {
   const events = isMap(input) && Array.isArray(input.events) ? input.events : [];
   const cfg = await loadConfig(ctx);
+  const begun = Date.now();
   const out = await ctx.db.tx(async (tx) => {
     const out: (Effect | CallEffect)[] = [];
     for (const e of events) {
@@ -658,7 +654,7 @@ export async function onHeadChanged(input: unknown, ctx: HostApi): Promise<(Effe
   });
   const last = events.at(-1);
   const position = isMap(last) ? text(last.position) || undefined : undefined;
-  const started = await startQueued(ctx, position);
+  const started = await startQueued(ctx, position, eventRoom(begun));
   const tail = position && (started.posts.length || started.heads.length)
     ? await ctx.db.tx(async (tx) => {
         const statuses = started.heads.length ? await statusFor(ctx, started.heads, position, tx) : [];

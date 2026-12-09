@@ -13,7 +13,8 @@ import { useModelCatalog } from "./useModelCatalog";
 import "./model-provider.css";
 
 type Connections = Of<typeof C.Connections>;
-type Picks = Record<string, Partial<Record<string, string>>>;
+type Pick = { model?: string };
+type Picks = Record<string, Partial<Record<string, Pick>>>;
 
 const TONE: Record<string, StatusTone> = { connected: "ok", needs_reconnect: "needs", problem: "failed", not_connected: "idle", needs_setup: "idle", disabled: "idle" };
 const ROLES = [
@@ -21,6 +22,7 @@ const ROLES = [
   ["chat", "Aiden's chat", "Replies in chat."],
   ["checker", "Reviews and checks", "Reviews and grades finished work."],
   ["advisor", "Advisor", "Asked for the hardest questions."],
+  ["vision", "Vision", "Reads screenshots for UI reviews."],
 ] as const;
 
 /** What the sign-in of one provider is doing right now, beside its row. */
@@ -151,13 +153,14 @@ function ProviderChoice({ value, set, tiles, owner, refresh, onSignIn }: { value
   );
 }
 
-/** The role picks of the active provider: one model id per role, empty meaning the provider's own default. */
+/** The role picks of the active provider: one `{ model, effort }` pick per role, empty meaning the provider's own default. */
 function PicksControl({ value, set, provider, suggestions }: { value: unknown; set: (v: unknown) => void; provider: string; suggestions: string[] }) {
   const all: Picks = value && typeof value === "object" && !Array.isArray(value) ? (value as Picks) : {};
   const mine = all[provider] ?? {};
   const write = (role: string, model: string) => {
-    const next = { ...mine, [role]: model };
-    if (!model.trim()) delete next[role];
+    const next: Partial<Record<string, Pick>> = { ...mine };
+    if (model.trim()) next[role] = { ...mine[role], model };
+    else delete next[role];
     // Every other provider's picks ride along untouched.
     const out = { ...all, [provider]: next };
     if (!Object.keys(next).length) delete out[provider];
@@ -169,7 +172,7 @@ function PicksControl({ value, set, provider, suggestions }: { value: unknown; s
       {ROLES.map(([role, label, help]) => (
         <div key={role} className="ui-field">
           <span className="ui-field-label">{label}</span>
-          <ModelPicker label={`${label} model`} value={mine[role] ?? ""} onChange={(m) => write(role, m)} catalog={catalog} recommended={suggestions} none="The provider's default" onOpen={refresh} />
+          <ModelPicker label={`${label} model`} value={mine[role]?.model ?? ""} onChange={(m) => write(role, m)} catalog={catalog} recommended={suggestions} none="The provider's default" onOpen={refresh} />
           <span className="ui-field-help">{help}</span>
         </div>
       ))}

@@ -1099,8 +1099,8 @@ stepRun() {
   if [ "$(cat "$stamp" 2>/dev/null)" = "$($inputs | git hash-object --stdin)" ]; then echo "$name: inputs unchanged since it last succeeded: skipped"; return 0; fi
   rm -f "$stamp"
   # Under `|| return` the ERR trap would see `return`, not this command: record the step here, so the generation's reason
-  # names it.
-  "$@" || { at="$(switchErrOf "$*")"; [ -s "$switchErrFile" ] || printf '%s\n' "$at" > "$switchErrFile" || true; return; }
+  # names it. The diagnostics can succeed on their own, so save the command's status and return that.
+  "$@" || { local st="$?" at; at="$(switchErrOf "$*")"; [ -s "$switchErrFile" ] || printf '%s\n' "$at" > "$switchErrFile" || true; return "$st"; }
   mkdir -p "$GEN_DIR/steps" && $inputs | git hash-object --stdin > "$stamp"
 }
 

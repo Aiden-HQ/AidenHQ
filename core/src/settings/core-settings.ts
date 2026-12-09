@@ -293,7 +293,7 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
   },
   model_picks: {
     title: "Model picks",
-    doc: "Per-provider model overrides: a map keyed by provider, each with optional default, checker, advisor and chat.",
+    doc: "Per-provider model overrides: a map keyed by provider, each with optional default, checker, advisor, vision and chat.",
     type: "object",
     default: {},
     // The AI reviewer reads an agent's change (owner, 2026-12-07: owner cards only for autonomy, spend, access and the signature).
