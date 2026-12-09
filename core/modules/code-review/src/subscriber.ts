@@ -654,6 +654,8 @@ async function work(ctx: HostApi, position: string, tick: boolean): Promise<Work
       // A bounded random sample each minute, so a large fleet stays within one transaction and any PR is reached within a few ticks.
       const prs = (await tx.query("select repo, number, head, draft, fork, base_ref, author, association, own, tier_config from prs where open and number > 0 and tier_head = head order by random() limit 100")).rows;
       for (const r of prs) {
+        // A stale tier's re-read is a GitHub read: the tick stops at its room, and the next one takes the rest.
+        if (!roomy()) break;
         const entry = entryOf(cfg, text(r.repo));
         // A draft, and a fork's PR under `forks: manual` (each review is a member's `aiden review`), get no review by themselves.
         if (!entry || (r.draft === true && !entry.drafts) || (r.fork === true && entry.forks === "manual")) continue;
