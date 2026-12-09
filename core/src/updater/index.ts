@@ -4,7 +4,7 @@ export { CoreManifest, FORMAT, NIGHT_RETRIES, NIGHT_WINDOW, Phase, RETRY_BACKOFF
 export { Channel, RateLimited, Refused, fetchPublished, github, readChannel, verifyManifest, type ReleaseSource, type VerifyCtx } from "./manifest.ts";
 export { EXIT_RESTART, Restart, archKey, repair, replaceBinary, resume, runUpgrade, type Host, type RunOpts } from "./run.ts";
 export { Busy, STATE_DIR, cutoverStore, fileStore, withLock, type Alert, type Fs } from "./state.ts";
-export { HEADER, INTERNAL_NETWORK, PROJECT, Paths, UID, adaptersOf, originOf, provisionPlan, renderCompose, type Exposure, type Front } from "./compose.ts";
+export { HEADER, INTERNAL_NETWORK, PROJECT, Paths, UID, adaptersOf, originOf, provisionPlan, renderCompose, withoutFront, type Exposure, type Front } from "./compose.ts";
 export { renderFrontCaddy } from "./caddy.ts";
 export { adapterLine, adapterPlans, type AdapterFacts, type AdapterPlan } from "./adapters-plan.ts";
 export { CI_NET_ENV, CommandFailed, buildCachePruneFile, dockerHost, exec, failure, outputTail, readBuildCachePrune, reason, type BuildCachePrune, type DockerHostOpts, type Exec, type Result } from "./host.ts";
@@ -12,6 +12,7 @@ export { buildCacheCeilingGb, mergeDaemon } from "./daemon.ts";
 export { ancestorSshSession, applyExposure, applyRoutes, chooseDefault, exposureStore, recoverExposure, sshTunnel, switchExposure, syncFirewall, type ExposureOps, type Switch } from "./exposure.ts";
 export { checked, publicIPv4Problem, renderCaddy, renderCloudflared, tunnelHosts } from "./caddy.ts";
 export { verifyRoute, type Probe, type Reply } from "./route.ts";
+export { Kept, carriedAddresses, carryExposure, keptStore, serveOff, servedRules, withKept, type LegacyAddresses, type Served } from "./kept-addresses.ts";
 export { Config, createApi, RestartUnknown, serveSocket, type Available, type ApiDeps } from "./api.ts";
 export { applyConfig, configStore, DEFAULTS } from "./config.ts";
 export { composeServices, createHealth, publicPing, startHealth, type HealthDeps } from "./health.ts";
@@ -19,7 +20,7 @@ export { diskUsage, ONEOFF_LABEL, ONEOFF_STOPPED_MS, inspected, reclaimDocker, r
 export { GRAFANA_TOKEN_MS, ensureGrafanaToken, startGrafanaToken, type GrafanaTokenDeps } from "./grafana-token.ts";
 export { HOST_METRICS_MS, TEXTFILE_VOLUME, renderContainers, renderUnits, startHostMetrics, textfileDir, writeAtomic, writeHostMetrics, type DockerDfCache, type HostMetricsDeps } from "./host-metrics.ts";
 export { Connections, CutoverPhase, CutoverState, KEPT_UNITS, LEGACY_UNITS, checkedProblems, checkpointRefusal, cutoverResume, cutoverSettled, cutoverStep, isLegacyUnit, unknownUnits, ciRunnerCounts, ciRunnersValue, type CutoverResult, type LegacyContainer, type LegacyUnit, type Resume } from "./decide-cutover.ts";
-export { CLAIMED_MS, DRAIN_MS, afterGood, carryExposure, cutover, cutoverCli, cutoverDryRun, type CutoverDeps, type CutoverOpts } from "./cutover.ts";
+export { CLAIMED_MS, DRAIN_MS, afterGood, cutover, cutoverCli, cutoverDryRun, type CutoverDeps, type CutoverOpts } from "./cutover.ts";
 export { LAYOUT_MARK, cutoverCore, cutoverPaths, type CoreSide, type CoreSideDeps, type CutoverPaths } from "./cutover-core.ts";
 export { FreezeStatus, OPEN_SQL, PC_RESET_SH, QUIESCE_SQL, RESET_SQL, TERMINATE_SQL, WRITABLE_SESSION, hasWarehouse, isWarehouse, legacyHost, type LegacyHost, type LegacyMounts, type Leftovers, type LegacyRecord, type WarehouseAccess } from "./legacy-host.ts";
 export { LegacyReclaim, ROLLBACK_WINDOW_MS, decideLegacyReclaim, planLegacyReclaim, reclaimLegacy, windowEnd, type LegacyReclaimDeps, type LegacyReclaimStep } from "./legacy-reclaim.ts";
