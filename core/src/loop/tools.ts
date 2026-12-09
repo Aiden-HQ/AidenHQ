@@ -46,6 +46,16 @@ const LIST_MAX = 50;
 const LIST_DEFAULT = 100;
 const LIST_LIMIT_MAX = 200;
 const LIST_PAGE_CHARS = 4_000;
+// `task_get`'s runs: the latest few, newest first, each one line (a run's reason cut short).
+const TASK_RUNS = 5;
+const RunRow = z.object({ started_at: z.date(), ended_at: z.date().nullable(), state: z.string(), why: z.string().nullable(), key: z.string() });
+const instant = (d: Date) => `${d.toISOString().slice(0, 19)}Z`;
+function runsLine(runs: z.infer<typeof RunRow>[]): string {
+  if (!runs.length) return "\nRuns: none yet";
+  const line = (r: z.infer<typeof RunRow>) => `${instant(r.started_at)} to ${r.ended_at ? instant(r.ended_at) : "now"} by ${r.key}: ${r.state}${r.why ? ` (${r.why.replace(/\s+/g, " ").slice(0, 160)})` : ""}`;
+  return `\nRuns, newest first:\n${runs.map((r) => `- ${line(r)}`).join("\n")}`;
+}
+
 // `task_get`'s markers line: whole markers only (each is an exact `task_search` key), at most this many characters, then how many more there are.
 const MARKERS_CHARS = 2_000;
 function markerLine(all: string[]): string {
@@ -396,7 +406,7 @@ ${fence(r.reply, "answer")}`);
   }),
   task_get: coreTool({
     access: "read", fenced: true, status: true,
-    text: "A task by number (this task when omitted): its title, status, the task it is part of, the markers it carries (such as source:<conversation>: where it came from, and what task_search finds it by), its body and latest comments (the latest 10, or `limit` of them, at most 100; the oldest drop first when the reply would pass about 14,000 characters), each with its id and who wrote it, cut at 1,000 characters. `comment` (an id) reads that one comment in full (a long one in pages: pass the `offset` the reply names). `since` (a UTC instant) reads every comment after it instead, oldest first, so none is missed when many arrived; the reply ends with the `after` (a comment id) to read on from, now or on a later check.",
+    text: "A task by number (this task when omitted): its title, status, the task it is part of, the markers it carries (such as source:<conversation>: where it came from, and what task_search finds it by), its latest 5 runs (when each started and ended, whose, how it ended: done, failed with why, refused or superseded; a run that said nothing still ran), its body and latest comments (the latest 10, or `limit` of them, at most 100; the oldest drop first when the reply would pass about 14,000 characters), each with its id and who wrote it, cut at 1,000 characters. `comment` (an id) reads that one comment in full (a long one in pages: pass the `offset` the reply names). `since` (a UTC instant) reads every comment after it instead, oldest first, so none is missed when many arrived; the reply ends with the `after` (a comment id) to read on from, now or on a later check.",
     // `comment`: one comment in full, paged by `offset` (legacy task_comments `comment`); `since` or `after`: every comment after that instant or comment, oldest first.
     schema: z.object({
       task: Num.optional(),
@@ -430,6 +440,12 @@ ${fence(r.reply, "answer")}`);
            order by ${forward ? "c.at, c.id" : "c.at desc, c.id desc"} limit $3`,
           [ws, rows[0].id, forward ? 100 : (p.limit ?? 10), p.comment ?? null, p.since ?? null, p.after ?? null],
         );
+        // Its latest runs as the core recorded them: a wake that ran shows here whether or not it posted anything.
+        const runs = await tx.query(
+          `select x.started_at, x.ended_at, x.state, x.why, g.key from core.attempts x join core.agents g on g.workspace_id = x.workspace_id and g.id = x.agent_id
+           where x.workspace_id = $1 and x.task_id = $2 order by x.started_at desc, x.id desc limit ${TASK_RUNS}`,
+          [ws, rows[0].id],
+        );
         // Who wrote each comment, as the core knows it: the task's assignee, another agent by key, the owner, or the source it came from.
         const who = (r: Record<string, unknown>) => {
           const author = z.object({ kind: z.string(), agent: z.string().optional(), connection: z.string().optional() }).parse(r.author);
@@ -443,7 +459,7 @@ ${fence(r.reply, "answer")}`);
           }${
             // What a change to its repeat through change_settings names: the schedule, its fields and their revisions (0 when never changed).
             rows[0].schedule ? `\nRepeats on schedule ${String(rows[0].schedule)}: cron ${String(rows[0].cron)}, tz ${String(rows[0].tz)}, paused ${String(rows[0].paused)}; revisions: ${String(rows[0].revs ?? "none changed yet")}` : ""
-          }`,
+          }${runsLine(runs.rows.map((r) => RunRow.parse(r)))}`,
           body: cap(stripHidden(String(rows[0].body)), 6_000),
           comments: c.rows.map((r) => ({ id: String(r.id), by: `[${String(r.id)}] by ${who(r)}:`, body: stripHidden(String(r.body)) })),
           // An `after` that is no comment of this task would read as "caught up": it is refused instead.
