@@ -10,6 +10,7 @@ import { reserveBytes, type ModuleServiceSpec } from "../kinds/index.ts";
 import { type Exposure, type Front, PROJECT, Paths, RESERVED } from "./compose.ts";
 import { CoreManifest, chooseRelease, compareCore, runningOf } from "./decide.ts";
 import { applyConfig, configStore } from "./config.ts";
+import { trustedOf } from "./trusted-web.ts";
 import { ancestorSshSession, applyExposure, applyRoutes, chooseDefault, exposureStore, sshTunnel, switchExposure, syncFirewall, type ExposureOps, type HostFacts } from "./exposure.ts";
 import { publicIPv4Problem } from "./caddy.ts";
 import { CanaryReport, composeServices, createHealth, publicPing } from "./health.ts";
@@ -100,6 +101,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     compose,
     rerender: (e) => host.rerender(e),
     door: () => staged?.door ?? cfg.read().module_door,
+    enabled: () => staged?.enabled ?? cfg.read().foreign_enabled,
     vault: (name) => (existsSync(join(paths.secrets, name)) ? readFileSync(join(paths.secrets, name), "utf8").trim() : undefined),
   };
 
@@ -233,12 +235,13 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       routes: (e) => applyRoutes(ops, e),
       foreign: async (enabled, env, services, door) => {
         const was = staged?.door ?? cfg.read().module_door;
+        const wasEnabled = staged?.enabled ?? cfg.read().foreign_enabled;
         staged = { enabled, env, services, door };
         await host.rerender(expo.read(), enabled, env, services);
         const r = await exec([...compose, "up", "-d", "--remove-orphans"]);
         if (r.code !== 0) throw new Error(`starting the foreign modules failed: ${(r.err || r.out).trim().slice(0, 300)}`);
-        // 8447 opens and closes with the door: compose republished Caddy's ports above, and the host firewall follows.
-        if (door !== was) await syncFirewall(ops, expo.read());
+        // 8447 opens and closes with the door, and a trusted web service's port with its module: compose republished Caddy's ports above, and the host firewall follows.
+        if (door !== was || JSON.stringify(trustedOf(enabled)) !== JSON.stringify(trustedOf(wasEnabled))) await syncFirewall(ops, expo.read());
       },
       front: async (front) => {
         stagedFront = { front };

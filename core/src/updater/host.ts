@@ -11,7 +11,8 @@ import { CoreManifest } from "./decide.ts";
 import { serviceName, type ModuleServiceSpec } from "../kinds/index.ts";
 import { HEADER, PROJECT, Paths, UID, provisionPlan, renderCompose, type Exposure, type Front } from "./compose.ts";
 import { renderCaddy, renderFrontCaddy } from "./caddy.ts";
-import { PLACED_RESOLV, placedResolv, placeModuleServices, volumeOwners } from "./module-services.ts";
+import { freeTailscalePort, trustedOf, type TrustedWeb } from "./trusted-web.ts";
+import { PLACED_RESOLV, isModuleServices, placedResolv, placeModuleServices, volumeOwners } from "./module-services.ts";
 import { seedSecrets } from "./seed.ts";
 import apparmor from "./profiles/aidenhq-kernel.apparmor" with { type: "text" };
 import seccomp from "./profiles/kernel.seccomp" with { type: "text" };
@@ -271,10 +272,20 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
     }
     // The module door exists as the kernel last said (a settings push in flight is already the state's).
     const door = (await o.state()).moduleDoor ?? false;
-    const caddy = renderCaddy(exposure, door);
+    // The modules' own web services Caddy fronts. On a tailnet each port is Caddy's alone: a `tailscale serve` rule left on it is removed,
+    // or (anything but legacy's Grafana proxy) leaves that site unbound rather than failing the release.
+    const web: TrustedWeb[] = [];
+    for (const t of trustedOf(enabled).filter((t) => isModuleServices(release.foreign[t.module]))) {
+      if (exposure.mode === "tailscale" && !(await freeTailscalePort(run, t.port))) {
+        await o.disabled?.(t.module, "web", `its address ${t.port} is held by another tailscale serve rule; remove it (tailscale serve --https=${t.port} off) and apply again`);
+        continue;
+      }
+      web.push(t);
+    }
+    const caddy = renderCaddy(exposure, door, web);
     const frontCaddy = front ? renderFrontCaddy(front) : undefined;
     const digest = (t: string) => createHash("sha256").update(t).digest("hex");
-    const compose_ = renderCompose(release, exposure, { launcher, moduleDoor: door, caddyfile: digest(caddy), ...(frontCaddy ? { frontCaddyfile: digest(frontCaddy) } : {}), foreignEnabled: enabled, foreignEnv: env, moduleServices: modules, runsc, memoryBytes: totalmem(), ...(workspace ? { workspace } : {}), ...(front ? { front } : {}) }, paths);
+    const compose_ = renderCompose(release, exposure, { launcher, moduleDoor: door, caddyfile: digest(caddy), ...(frontCaddy ? { frontCaddyfile: digest(frontCaddy) } : {}), foreignEnabled: enabled, foreignEnv: env, web, moduleServices: modules, runsc, memoryBytes: totalmem(), ...(workspace ? { workspace } : {}), ...(front ? { front } : {}) }, paths);
     const current = join(paths.opt, "manifest.json");
     if (existsSync(current) && JSON.parse(readFileSync(current, "utf8")).release !== release.release) writeWhole(join(paths.opt, "manifest.prev.json"), readFileSync(current, "utf8"));
     writeWhole(join(paths.opt, "Caddyfile"), caddy);

@@ -120,9 +120,16 @@ first line built from slugs.
 
 ## Access
 
-Every listener is loopback or in-network. Grafana is published on `127.0.0.1:3131` and reaches the tailnet through the host's
-`tailscale serve`; `scripts/host-serve.ts` allows it next to Paperclip and the board (trusted services that sign people in;
-never an app). Grafana: admin user `admin`, password in the vault (`grafana_admin_password`, made by compile), anonymous access
+Every listener is loopback or in-network, but Grafana's own https site. Grafana is published on `127.0.0.1:3131` (the local
+mode's address and the updater's, for its token); everywhere else the updater's Caddy gives it a site of its own while the
+module is on (`core/src/updater/trusted-web.ts`: a module's own web service that signs people in itself, never an app behind the
+apps gate): `https://<board host>:8444` in tailscale and public (the same names and certificates as the board's site; Caddy joins
+the module's network to reach `monitoring-grafana:3000`; 8444 is published on the tailnet address, or opened in ufw in public mode),
+`https://grafana.<domain>` through the tunnel in cloudflare, and the loopback port alone in local. The updater sets
+`grafana_root_url` from the exposure in every mode but local (it follows a mode switch; the setting only matters in local, where
+empty means `http://localhost:3131`). Legacy served 8444 with the host's `tailscale serve`; on a tailnet the updater removes
+that rule (only one that proxies `127.0.0.1:3131`) before it binds the port, and a port held by any other serve rule leaves the
+site unbound with an alert instead of failing the release. Grafana: admin user `admin`, password in the vault (`grafana_admin_password`, made by compile), anonymous access
 and sign-up off, update checks and plugin installs off. The datasource and the dashboards (Node Exporter Full, stock from
 rfmoz/grafana-dashboards, Apache-2.0; Containers, ours) are provisioned from git and cannot be edited in the UI. There is no fleet dashboard (owner, 2026-12-08): jobs, spend, Steward incidents and cards are the board's, not Grafana's.
 
@@ -142,10 +149,9 @@ apply. Fleet Ops has `grafana?: read` (granted whenever the grafana module is on
 
 ## Enabling
 
-1. Instance: add `monitoring` to `modules:` (and optionally `grafana_root_url`), commit, apply. Compile
+1. Instance: add `monitoring` to `modules:`, commit, apply. Compile
    creates the secrets and `data/monitoring/*`; apply starts the services and the `aidenhq-host-metrics` timer.
-2. Tailnet: `tailscale serve --bg --https=8444 http://127.0.0.1:3131` on the host (the operator is tailscaled's operator, no
-   sudo), then set `grafana_root_url: https://<host>.<tailnet>.ts.net:8444`.
+2. Nothing on the host: the updater serves it at the address above (an old `tailscale serve --https=8444` rule is removed).
 3. Optional (agents read metrics): the service account token above, the `grafana` module with `grafana_source: local`.
 
 No sudo is needed: every metric is read as the owner's user. Turning the module off removes the services and the timer.
