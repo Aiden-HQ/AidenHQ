@@ -163,6 +163,18 @@ async function writeStartRow(store: Pick<Store, "tx">, row: { ws: WorkspaceId; s
   });
 }
 
+// A pass step's database work is bounded on the server: a transaction queued behind a stalled lock aborts rather than
+// holding a shared connection, so the watchdog's release and the sweep can still get a client.
+const STEP_STATEMENT_MS = 2 * 60_000;
+const STEP_LOCK_MS = 30_000;
+async function passTx<T>(deps: Pick<SourcesDeps, "store">, fn: (tx: Tx) => Promise<T>): Promise<T> {
+  return deps.store.tx(async (tx) => {
+    await tx.query(`set local statement_timeout = '${STEP_STATEMENT_MS} ms'`);
+    await tx.query(`set local lock_timeout = '${STEP_LOCK_MS} ms'`);
+    return fn(tx);
+  });
+}
+
 // The vendor's rate limit belongs to the account (its credential), not to the scope that met it. It is one write to the account
 // row, in a transaction holding nothing else, never a write to the account's scopes: the scheduler starts none of them before
 // the pause ends, and at most the account's bound at once after it. Returns when the account may be called again.
@@ -181,14 +193,14 @@ async function paceAccount(tx: Tx, ws: WorkspaceId, key: SourceKey, o: { now: Da
 }
 
 async function limitAccount(deps: Pick<SourcesDeps, "store" | "now">, ws: WorkspaceId, key: SourceKey, o: { retryAfterMs: number | undefined; slow: boolean }): Promise<Date> {
-  return deps.store.tx((tx) => paceAccount(tx, ws, key, { ...o, now: deps.now() }));
+  return passTx(deps, (tx) => paceAccount(tx, ws, key, { retryAfterMs: o.retryAfterMs, slow: o.slow, now: deps.now() }));
 }
 
 // A refused read: the account's pause and this scope's failed transition commit together, so the scope's retry is the pause
 // the account takes and a limit answer that arrived after the pass was abandoned neither pauses the account nor records the
 // old run's failure. The scope's row is locked after the account's, the order every holder of both takes.
 async function limitFailed(deps: Pick<SourcesDeps, "store" | "now">, ws: WorkspaceId, key: SourceKey, o: { run: string; error: string; retryAfterMs: number | undefined; decl: ParsedSourceDecl }): Promise<boolean> {
-  return deps.store.tx(async (tx) => {
+  return passTx(deps, async (tx) => {
     const now = deps.now();
     const account = await tx.query("select 1 from core.source_accounts where workspace_id = $1 and source = $2 and account = $3 for no key update", [ws, key.source, key.account]);
     if (!account.rowCount) return false;
@@ -335,7 +347,7 @@ export function sourceHandler(deps: SourcesDeps) {
             return { rows };
           }
           const ended = await ctx.step("end", () =>
-            deps.store.tx(async (tx) => {
+            passTx(deps, async (tx) => {
               const s = await loadScope(tx, input.ws, key, { lock: true });
               // The lock may have been held past the deadline by a reconcile or a writer: recheck under it, so a pass
               // that overran is recorded failed rather than as a success that clears live_run.
@@ -365,7 +377,7 @@ export function sourceHandler(deps: SourcesDeps) {
         }
         if (isEngineControl(err)) throw err;
         // A run that will not be retried releases its scope (S10), so a dead run never parks it.
-        if (ctx.final) await deps.store.tx(async (tx) => transition(tx, input.ws, key, await loadScope(tx, input.ws, key, { lock: true }), { kind: "lost", run: ctx.runId }, { decl: src.decl, now: deps.now() }));
+        if (ctx.final) await passTx(deps, async (tx) => transition(tx, input.ws, key, await loadScope(tx, input.ws, key, { lock: true }), { kind: "lost", run: ctx.runId }, { decl: src.decl, now: deps.now() }));
         throw err;
       } finally {
         clearInterval(beat);
@@ -384,7 +396,7 @@ async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: L
   }
   const deadline = () => Math.max(1000, Math.min(CALL_MS, PASS_MS - (deps.now().getTime() - began.getTime())));
   const apply = (e: ScopeEvent, extra: { moduleState?: Record<string, unknown> } = {}) =>
-    deps.store.tx(async (tx) => transition(tx, ws, key, await loadScope(tx, ws, key, { lock: true }), e, { decl: src.decl, now: deps.now(), ...extra }));
+    passTx(deps, async (tx) => transition(tx, ws, key, await loadScope(tx, ws, key, { lock: true }), e, { decl: src.decl, now: deps.now(), ...extra }));
   const fail = async (error: string, retryAfterMs?: number) => {
     await apply({ kind: "failed", run: ctx.runId, error, ...(retryAfterMs === undefined ? {} : { retryAfterMs }) });
     return stop;
@@ -434,7 +446,7 @@ async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: L
       const history = s.historyDays > 0 ? await leased(ctx, () => startCursor(deps, src, key, new Date(liveSince.getTime() - s.historyDays * DAY), historyMs, liveSince), historyMs) : null;
       // The live cursor and, when the vendor lists only from `earliest`, the uncovered range commit together.
       const expired = history && "windowExpired" in history ? history.windowExpired.earliest : undefined;
-      const r = await deps.store.tx(async (tx) => {
+      const r = await passTx(deps, async (tx) => {
         const started = await transition(tx, ws, key, await loadScope(tx, ws, key, { lock: true }), { kind: "started", run: ctx.runId, live, history: history && !("windowExpired" in history) ? history : null, liveSince }, { decl: src.decl, now: deps.now() });
         if ("kind" in started || expired === undefined) return started;
         return transition(tx, ws, key, await loadScope(tx, ws, key, { lock: true }), { kind: "expired", run: ctx.runId, from: expired, to: liveSince.toISOString(), why: "the vendor can no longer list the history window" }, { decl: src.decl, now: deps.now() });
@@ -463,7 +475,7 @@ async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: L
       for (const k of page.state.del ?? []) delete merged[k];
       if (Buffer.byteLength(JSON.stringify(merged)) > STATE_MAX) {
         // Recorded only while this pass still owns the scope.
-        await deps.store.tx(async (tx) => {
+        await passTx(deps, async (tx) => {
           const cur = await loadScope(tx, ws, key, { lock: true });
           if (cur?.liveRun === ctx.runId) await disposition(tx, ws, subjectOf(key), { outcome: "too_large", why: "the scope's module state would exceed 8 MiB", detail: {} }, { key });
         });
@@ -475,7 +487,7 @@ async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: L
     for (let i = 0; i === 0 || i < items.length; i += CHUNK) {
       const last = i + CHUNK >= items.length;
       const chunk = items.slice(i, i + CHUNK);
-      const out = await deps.store.tx(async (tx) => {
+      const out = await passTx(deps, async (tx) => {
         const writes = await writesOf(deps, tx, ws, src);
         const cur = await loadScope(tx, ws, key, { lock: false });
         const guardCursor = walk === "live" ? (cur?.live ?? null) : (cur?.history ?? null);
@@ -485,7 +497,7 @@ async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: L
       });
       if ("kind" in out) {
         if (out.code === "too_large") {
-          await deps.store.tx((tx) => disposition(tx, ws, subjectOf(key), { outcome: "too_large", why: out.why, detail: {} }, { key }));
+          await passTx(deps, (tx) => disposition(tx, ws, subjectOf(key), { outcome: "too_large", why: out.why, detail: {} }, { key }));
           return fail(out.why);
         }
         return stop;
