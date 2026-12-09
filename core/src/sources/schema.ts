@@ -140,7 +140,7 @@ export async function applySchema(d: SchemaDeps, ws: WorkspaceId, module: string
       await owner.query(`create schema if not exists ${ident(schema)} authorization ${ident(role)}`);
       await owner.query(`revoke all on schema ${ident(schema)} from public`);
       await owner.query(`grant usage on schema src_meta to ${ident(role)}`);
-      await asSchemaRole(d.databaseUrl, role, password, schema, decl, statements);
+      await asSchemaRole(d.databaseUrl, { ws, role, password, schema }, decl, statements);
       await owner.query(`grant usage on schema ${ident(schema)} to aidenhq_app, agents_open`);
       // The writer gets the tables only: it never reads a module's view, whose functions would run with its rights.
       const tables = [...HOST_TABLES, ...decl.tables.map((t) => t.name)].map((t) => `${ident(schema)}.${ident(t)}`);
@@ -160,7 +160,8 @@ export async function applySchema(d: SchemaDeps, ws: WorkspaceId, module: string
   return decl;
 }
 
-async function asSchemaRole(databaseUrl: string, role: string, password: string, schema: string, decl: ParsedSourceDecl, statements: string[]) {
+async function asSchemaRole(databaseUrl: string, as: { ws: WorkspaceId; role: string; password: string; schema: string }, decl: ParsedSourceDecl, statements: string[]) {
+  const { ws, role, password, schema } = as;
   const pool = await loginPool(databaseUrl, role, password, 1);
   const c = await pool.connect();
   const run = (text: string, values: unknown[] = []) => {
@@ -193,6 +194,8 @@ async function asSchemaRole(databaseUrl: string, role: string, password: string,
       } catch (e) {
         if (!(e instanceof pg.DatabaseError) || e.code !== "42P16") throw e;
         await c.query("rollback to savepoint view_replace");
+        // The apps' grant reconcile holds this lock, so no grant lands on the old view between the read below and the drop.
+        await c.query("select pg_advisory_xact_lock(hashtext('core.apps.reconcile:' || $1))", [ws]);
         const readers = await run(
           `select distinct a.grantee::regrole::text as role from pg_class c, aclexplode(c.relacl) a
            where c.oid = $1::regclass and a.privilege_type = 'SELECT' and a.grantee <> c.relowner and a.grantee <> 0`,
