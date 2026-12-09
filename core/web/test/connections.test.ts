@@ -531,6 +531,26 @@ describe("a paste step needed only while unsaved", () => {
     });
 });
 
+describe("reopening a finished setup to pair again", () => {
+  // An install set up before (its bot and app tokens saved, the one-off setup token never kept) opens at the pairing, never at step one.
+  it("opens at the pairing step past a one-off token left unsaved", async () => {
+    const flows = { module: "slack", flows: [{ id: "slack", label: "Connect Slack", steps: [
+      { id: "slack_config_token", kind: "paste", secret: "slack_config_token", title: "Make your Slack app" },
+      { id: "create_app", kind: "action", title: "Create the app" },
+      { id: "slack_live_bot_token", kind: "paste", secret: "slack_live_bot_token", title: "Bot token", if_unsaved: true, saved: true },
+      { id: "slack_live_app_token", kind: "paste", secret: "slack_live_app_token", title: "App-level token", saved: true },
+      { id: "pair", kind: "wait", pairs: "slack", title: "Pair with the bot" },
+    ] }] };
+    const { el } = await mount(createElement(SetupFlow, { module: "slack", onDone: () => {}, onSignIn: () => {} }), {
+      "GET /api/connections": () => ({ ...list, tiles: [tile("slack", { state: "connected", label: "Connected" }, { pairing: { connection: "slack", paired: false } })] }),
+      "GET /api/connections/setup/slack": () => flows,
+      "GET /api/connections/slack/owner-pairing": () => ({ paired: false }),
+      "POST /api/connections/slack/owner-pairing": () => ({ code: "c0de-c0de", expires_at: new Date(Date.now() + 900_000).toISOString() }),
+    });
+    expect(el.querySelector(".setup-step.open h2")?.textContent).toContain("Pair with the bot");
+  });
+});
+
 describe("a step that waits for the sign-in", () => {
   // The module's own Connect is right on the step, so the setup page stays open while the vendor's tab signs in.
   it("offers the module's Connect in place", async () => {

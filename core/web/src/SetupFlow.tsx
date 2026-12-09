@@ -90,10 +90,12 @@ function Ways({ module, flows, connect, done, pairings, inline, onDone, onSignIn
     addEventListener("hashchange", go);
     return () => removeEventListener("hashchange", go);
   }, [flows, way]);
-  // The connection works, so the page opens at its pairing step (to finish pairing, or to pair again), or at the first secret still to be saved before it.
+  // The connection works, so the page opens at its pairing step (to finish pairing, or to pair again), or at the first secret still
+  // to be saved after the last one saved before it: an earlier one-off left unsaved (Slack's 12-hour setup token) is behind the owner.
   const resume = (f: Flow) => {
     const at = f.steps.findIndex((s) => s.pairs !== undefined && s.pairs === pairing?.connection);
-    const unsaved = f.steps.findIndex((s) => s.kind === "paste" && !s.saved);
+    const last = f.steps.findLastIndex((s, i) => i < at && s.kind === "paste" && s.saved);
+    const unsaved = f.steps.findIndex((s, i) => i > last && s.kind === "paste" && !s.saved);
     return at < 0 ? 0 : unsaved >= 0 && unsaved < at ? unsaved : at;
   };
   const [finished, setFinished] = useState<Record<string, number>>(() => (pairing ? Object.fromEntries(flows.map((f) => [f.id, resume(f)])) : {}));
