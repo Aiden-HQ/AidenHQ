@@ -52,6 +52,10 @@ worker: { entry: src/main.ts }`,
   pr_state: async (a, ctx) => {
     await ctx.db.query("insert into asked (args) values ($1)", [JSON.stringify(a)]);
     const f = (await ctx.db.query("select f from facts")).rows[0].f;
+    if (f.readFails) {
+      await ctx.db.query("update facts set f = jsonb_set(f, '{readFails}', to_jsonb(($1::int) - 1))", [f.readFails]);
+      throw new Error("the read failed: a transient outage");
+    }
     const names = f.failingNames ?? Array.from({ length: f.checks.failing }, (_, i) => "ci" + i);
     const base = f.checks.state === "red" ? names.map((name) => ({ name, status: "failure" })) : [{ name: "ci", status: f.checks.state === "pending" ? "in_progress" : "success" }];
     // The approval check, as the code host lists it: the required context, or its neutral observe twin.
@@ -90,7 +94,7 @@ worker: { entry: src/main.ts }`,
 /** The facts a test sets: the reduced shape the stand-in turns into pr_state. `failingNames` names the red checks. */
 type WorldFacts = {
   state: "open" | "closed" | "merged"; head: string; headRef: string; title?: string; author?: string; draft: boolean; fork: boolean; canModify?: boolean; labels: string[];
-  task: string | null; published?: boolean; dirty: boolean; behind?: boolean; retarget?: boolean; queue?: boolean; reviewRequested?: boolean; changesRequested?: boolean; checks: { state: "green" | "red" | "pending"; failing: number }; failingNames?: string[]; checksPages?: { name: string; status: string; required?: boolean }[][]; checksCut?: boolean; checksCutAt?: number; checksStuck?: boolean; checksPagesMove?: boolean;
+  task: string | null; published?: boolean; dirty: boolean; behind?: boolean; retarget?: boolean; queue?: boolean; reviewRequested?: boolean; changesRequested?: boolean; checks: { state: "green" | "red" | "pending"; failing: number }; failingNames?: string[]; checksPages?: { name: string; status: string; required?: boolean }[][]; checksCut?: boolean; checksCutAt?: number; checksStuck?: boolean; checksPagesMove?: boolean; readFails?: number;
   tier: "skip" | "trivial" | "standard" | "sensitive" | null; review: { passed: boolean; open_findings: number }; member_comments: number; approved?: boolean; needsApproval?: boolean; staleApproval?: boolean; appApproved?: boolean; threads?: { id: string; comment: number; path?: string; canResolve?: boolean }[]; holds?: "pass" | "fail" | "pending" | "observe"; regenRun?: "none" | "running" | "done" | "failed";
 };
 const FACTS_OK: WorldFacts = { task: null, headRef: "agent/1/x", state: "open", head: "h1", draft: false, fork: false, labels: [], dirty: false, checks: { state: "green", failing: 0 }, tier: "standard", review: { passed: true, open_findings: 0 }, member_comments: 0 };

@@ -773,8 +773,8 @@ export async function drainPending(q: Query, ctx: HostApi, position: string, cfg
       stuck.add(key);
       pass.failed = true;
       // The item's count is kept outside the pass's transaction (`ctx.db.query` commits on its own), so it holds even when the
-      // failure was the database's and the pass must end: a third failure drops the event, as the kernel poisons an event a
-      // handler fails three times, so the PR's later events and every other PR go on.
+      // failure was the database's and the pass must end: a database failure is dropped on its third, so the PR's later events and
+      // every other PR go on, while a read failure waits and is retried.
       const why = err instanceof Error ? err.message.slice(0, 300) : String(err);
       const at = [r.position, repo, n];
       // GitHub's budget is used up until a known reset: the event waits for it, and no try is counted (as the kernel parks a subscription).
@@ -784,12 +784,14 @@ export async function drainPending(q: Query, ctx: HostApi, position: string, cfg
         break;
       }
       const left = await ctx.db.query("update pending set tries = tries + 1, ready_at = now() + interval '1 minute' where position = $1 and repo = $2 and number = $3 returning tries", at);
-      if (Number(left.rows[0]?.tries) >= PENDING_TRIES) {
+      // A failure the database raised leaves the pass's transaction unusable: it ends the pass, and a third drops the event so
+      // the pass goes on. A read failure is retried: it may be a transient outage, and the event is not in the log a replay reads.
+      const aborted = !(await q("select 1").then(() => true, () => false));
+      if (aborted && Number(left.rows[0]?.tries) >= PENDING_TRIES) {
         await ctx.db.query("delete from pending where position = $1 and repo = $2 and number = $3", at);
         console.error(`ship: pending ${r.kind} ${String(r.position)} on ${key} failed ${PENDING_TRIES} times and is dropped: ${why}`);
       } else console.error(`ship: pending ${r.kind} ${String(r.position)} on ${key} failed and waits a minute: ${why}`);
-      // A failure the database raised leaves the pass's transaction unusable: the pass ends and runs again with that item counted.
-      if (!(await q("select 1").then(() => true, () => false))) throw err;
+      if (aborted) throw err;
     }
   }
   return out;
