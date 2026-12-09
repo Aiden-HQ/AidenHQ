@@ -6,6 +6,10 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   tests and the harness live in `test/` and import modules through their entries only.
 - `bun run check` is the fast rung (typecheck). `bun run db` starts Postgres 18 (`compose.dev.yaml`); `bun run test` runs
   the flow tests on real Postgres through `DATABASE_URL` (default `postgres://postgres:postgres@127.0.0.1:54318/postgres`).
+  `node scripts/ci-local.ts` (repo root) runs only the flow tests your diff affects; `bun run test:sandbox`, `test:image`,
+  `test:restart` and `bench` are the slow tiers (nightly, their paths, every release cut). Tests are flows through real entries
+  on one shared world per file (`test/shared-world.ts`), driven by the injected clock: [R:code.seam-tests],
+  [R:code.test-world], [R:code.test-determinism], [R:code.test-budget], [R:code.test-tiers].
 - Lint and boundaries are the repo root's: `bun run lint` (oxlint bans of `any`, `as`, suppressions) and
   `bun run boundaries` (dependency-cruiser). The pre-commit hook runs the staged `core/` checks.
 - Rules: [R:code.module-entries], [R:code.tests-through-entries] and `docs/conventions-core.md`; the conventions and the core design hold the rest.
