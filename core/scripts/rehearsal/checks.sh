@@ -84,7 +84,7 @@ core() {
 }
 
 addresses() {
-  local lmode emode host origin old oldhost key routes cb code p U_DIR=/var/lib/aidenhq/updater
+  local lmode emode host origin old oldhost admin key routes cb code p U_DIR=/var/lib/aidenhq/updater
   lmode="$(cat "/home/$U/aidenhq/config/exposure" 2>/dev/null)"
   case "$lmode" in
     tailscale|public) ;;
@@ -110,6 +110,12 @@ addresses() {
       [ "$code" = 400 ] && pass "addresses: an OAuth callback answers at the origin ($cb)" || bad "addresses: the OAuth callback $origin$cb answered $code (400 expected)"
     fi
   else bad "addresses: the kernel did not list its sign-in callbacks"; fi
+  # Legacy's admin listener on this host, read from its own .env (not from what the cutover recorded): it must redirect to the board.
+  admin="$(grep -E '^AIDENHQ_ADMIN_URL=' "/home/$U/aidenhq/.env" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d "\"'" | sed 's#/*$##')"
+  if [ "${admin:0:8}" = https:// ] && [ "$(sed -E 's#^https://([^:/]+).*#\1#' <<<"$admin")" = "$host" ] && [ "$admin" != "$origin" ]; then
+    code="$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 15 "$admin/ready")"
+    [ "$code" = "308 $origin/ready" ] && pass "addresses: legacy's admin address $admin redirects to the board" || bad "addresses: legacy's admin address $admin answered '$code' (308 to $origin expected)"
+  fi
   if [ ! -f "$U_DIR/kept.json" ]; then info "addresses: nothing kept beyond 443 (no kept.json)"; return; fi
   for p in $(jq -r '((if (.port // 443) != 443 then [443] else [] end) + .redirect) | unique | .[]' "$U_DIR/kept.json"); do
     local at="https://$host"; [ "$p" = 443 ] || at="https://$host:$p"

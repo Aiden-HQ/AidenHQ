@@ -101,8 +101,8 @@ test("a settings push or a switch away and back resolves to the same kept addres
 });
 
 // What the host serves at the cutover: legacy's rules, an owner's own one on 9000, and one on 8447 that is not legacy's gate.
-const RULES = [...OLD_LAYOUT.served, web(8443, "http://127.0.0.1:3121", "/old"), web(9000, "http://127.0.0.1:8080")];
-function carry(o: { current?: Exposure; mode?: string | null; kept?: Kept | null; addresses?: typeof OLD_LAYOUT; ok?: boolean } = {}) {
+const RULES = [...OLD_LAYOUT.served, web(8443, "http://127.0.0.1:3121", "/old"), web(9000, "http://127.0.0.1:8080"), web(8447, "http://10.0.0.5:3130", "/x")];
+function carry(o: { current?: Exposure; mode?: string | null; kept?: Kept | null; addresses?: typeof OLD_LAYOUT; ok?: boolean; notes?: string[] } = {}) {
   const log: string[] = [];
   let record = o.kept ?? null;
   const switched: Exposure[] = [];
@@ -113,7 +113,7 @@ function carry(o: { current?: Exposure; mode?: string | null; kept?: Kept | null
     resolve: async (mode: string) => (mode === "public" ? pub : ts),
     kept: { read: () => record, write: (k: Kept) => void ((record = k), log.push("keep")) },
     retire: async (pick: (r: Served) => boolean) => void log.push(`retire ${RULES.filter(pick).map((r) => `${r.port}${r.path}`).join(",")}`),
-    switch: async (_p: Exposure, next: Exposure) => (switched.push(next), o.ok === false ? { ok: false as const, hop: "tailscale: did not answer", restored: true } : { ok: true as const, url: originOf(next), notes: [] }),
+    switch: async (_p: Exposure, next: Exposure) => (switched.push(next), o.ok === false ? { ok: false as const, hop: "tailscale: did not answer", restored: true } : { ok: true as const, url: originOf(next), notes: o.notes ?? [] }),
   };
   return { deps, log, switched, record: () => record };
 }
@@ -121,7 +121,7 @@ function carry(o: { current?: Exposure; mode?: string | null; kept?: Kept | null
 test("the bridge records the addresses before touching serve, turns off only the rules Caddy takes over, and switches to the kept origin", async () => {
   const c = carry();
   await carryExposure(c.deps);
-  // Grafana's 8444 and the owner's 9000 stay; legacy's door on 8447 goes (Caddy serves the door when there is one).
+  // Grafana's 8444, the owner's 9000 and a non-legacy mount on 8447 stay; legacy's door on 8447 goes (Caddy serves the door when there is one).
   expect(c.log).toEqual(["addresses", "keep", "retire 443/,8443/,8446/,8447/,8443/old"]);
   expect(c.switched).toEqual([{ ...ts, port: 8443, redirect: [8446] }]);
   // A resume after serve was cleared reads the record, never the (now empty) rules.
@@ -142,6 +142,8 @@ test("the carry is a no-op once the core has its route, or for a mode it does no
   expect(pubCarry.log).toEqual(["addresses", "keep"]);
   expect(pubCarry.switched[0]).toEqual({ ...pub, redirect: [8446] });
   await expect(carryExposure(carry({ ok: false }).deps)).rejects.toThrow(/did not verify .*--exposure tailscale/);
+  // An old address that does not redirect is answered to the caller (which tells the owner), not a failed carry.
+  expect(await carryExposure(carry({ notes: ["the old address https://x:8446 did not answer"] }).deps)).toEqual(["the old address https://x:8446 did not answer"]);
 });
 
 const READY: Reply = { status: 200, body: "aidenhq-ready core-2026.12.20" };

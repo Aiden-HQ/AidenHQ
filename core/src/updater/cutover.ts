@@ -469,8 +469,8 @@ export async function cutoverCli(o: { root: string; release: string; owner?: str
         await replaceBinary({ source, release: release.release, sha256: want, bin: BIN, stateDir: STATE_DIR });
       },
       // Legacy's tailscale or public board, with the addresses it had (kept-addresses.ts): its serve rules go only where Caddy takes over.
-      exposure: async () =>
-        carryExposure({
+      exposure: async () => {
+        const notes = await carryExposure({
           mode: await legacy.exposureMode(),
           current: w.expo.read(),
           addresses: () => legacy.addresses(),
@@ -478,7 +478,9 @@ export async function cutoverCli(o: { root: string; release: string; owner?: str
           kept: w.kept,
           retire: (ports) => legacy.retireServe(ports),
           switch: (previous, next) => install.exposure.switch(previous, next),
-        }),
+        });
+        if (notes.length) await w.store.alert("cutover:addresses", `Your board kept its address, but ${notes.join("; ")}.`);
+      },
     });
     const store = cutoverStore(STATE_DIR);
     if (o.dryRun) return (await cutoverDryRun({ legacy, core, store, say }, root, (await verified()).manifest)).length ? 1 : 0;

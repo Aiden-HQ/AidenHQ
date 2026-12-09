@@ -115,12 +115,13 @@ type CarryDeps = {
  * Legacy's tailscale or public exposure carried onto the core with the addresses it had. The record is written before any serve rule
  * is touched, so a resume (whose `tailscale serve` is already cleared) keeps exactly what the first run read. Only the rules on ports
  * the core's Caddy now binds are turned off; a rule on any other port (an owner's own, or Grafana's, which the monitoring site adopts)
- * stays. Throws when the route does not verify (the board is then on local and the caller tells the owner).
+ * stays. Throws when the route does not verify (the board is then on local and the caller tells the owner); answers the route's
+ * notes (an old address that does not redirect), which the caller tells too.
  */
-export async function carryExposure(d: CarryDeps): Promise<void> {
+export async function carryExposure(d: CarryDeps): Promise<string[]> {
   const mode = d.mode;
   // The guard comes first: a resume after the switch must not touch the new core's routes.
-  if ((mode !== "tailscale" && mode !== "public") || d.current.mode !== "local") return;
+  if ((mode !== "tailscale" && mode !== "public") || d.current.mode !== "local") return [];
   const fresh = await d.resolve(mode);
   const host = fresh.mode === "tailscale" ? fresh.name : fresh.mode === "public" ? fresh.ip : "";
   let k = d.kept.read();
@@ -130,9 +131,11 @@ export async function carryExposure(d: CarryDeps): Promise<void> {
   }
   const next = checked(withKept(fresh, k));
   // Caddy binds 443 and the kept ports; the module door's 8447 only while a door exists, so a rule there goes only if it was legacy's
-  // own door (to the gate on 3130), never an owner's.
+  // own door (scripts/host-serve.ts: https, mounted at /, to the gate on loopback), never another.
   const taken = new Set([443, ...keptPorts(next)]);
-  if (mode === "tailscale") await d.retire((r) => taken.has(r.port) || (r.port === DOOR_PORT && r.proxy !== null && /:3130\/?$/.test(r.proxy)));
+  const legacyDoor = (r: Served) => r.port === DOOR_PORT && r.listen === "https" && r.path === "/" && r.proxy === "http://127.0.0.1:3130";
+  if (mode === "tailscale") await d.retire((r) => taken.has(r.port) || legacyDoor(r));
   const r = await d.switch(d.current, next);
   if (!r.ok) throw new Error(`the board's ${mode} route did not verify (${r.hop}); it stays on local: run the installer with --exposure ${mode}`);
+  return r.notes;
 }
