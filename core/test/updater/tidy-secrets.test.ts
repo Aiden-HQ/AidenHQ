@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { dockerHost, type Exec, type Paths } from "../../src/updater/index.ts";
 import { manifest } from "./world.ts";
 
-function world(o: { table?: boolean; provisionFails?: boolean } = {}) {
+function world(o: { table?: boolean; provisionFails?: boolean; unmounted?: boolean } = {}) {
   const tmp = mkdtempSync(join(tmpdir(), "tidy-"));
   const paths: Paths = { opt: join(tmp, "opt"), data: join(tmp, "data"), secrets: join(tmp, "data/secrets"), dumps: join(tmp, "data/dumps"), run: join(tmp, "run") };
   const etc = join(tmp, "etc");
@@ -17,7 +17,7 @@ function world(o: { table?: boolean; provisionFails?: boolean } = {}) {
   writeFileSync(join(paths.data, "master.key"), "k");
   const files = { unit: join(etc, "systemd/system/aidenhq-core-vault.service"), dropIn: join(etc, "systemd/system/docker.service.d/aidenhq-core-vault.conf"), sealed: join(etc, "credstore.encrypted/aidenhq-core-vault"), recovery: join(home, "aidenhq-core-vault-recovery.txt") };
   for (const f of Object.values(files)) writeFileSync(f, "x");
-  let mounted = true;
+  let mounted = !o.unmounted;
   const log: string[] = [];
   const exec: Exec = async (argv) => {
     const line = argv.join(" ");
@@ -66,6 +66,11 @@ test("the old vault goes only after the release runs again on the database vault
   w.log.length = 0;
   expect(await w.host.tidySecrets(backup)).toBeNull();
   expect(w.log).toEqual([]);
+  // A run cut short after the unmount has its dump: it starts the services again without making another.
+  const resumed = world({ unmounted: true });
+  expect(await resumed.host.tidySecrets(async () => void resumed.log.push("backup"))).toContain("removed");
+  expect(resumed.log).not.toContain("backup");
+  expect(resumed.log).toContain("compose up -d --remove-orphans vault.enc=true");
 });
 
 test("a vault that cannot be opened, or a release without the table, leaves everything as it was", async () => {
