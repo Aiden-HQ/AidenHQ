@@ -338,9 +338,10 @@ test("tier 1 pushes go to the reviewer", async () => {
   expect(await tip(r, branch)).toBeNull();
 }, 60_000);
 
-for (const off of [false, true])
-test(`security work publishes only where security fixes open PRs${off ? ", also while the module that declared the rule is off" : ""}`, async () => {
-  const r = await setup({ securityPrs: (repo) => (repo === "local/instance" ? true : false), ...(off ? { holders: [] } : {}) });
+// The refusal names which it is: the repo's setting says no, or the repo is in no Maintainer entry at all.
+for (const [off, listed, refused] of [[false, false, "security_prs_off"], [true, false, "security_prs_off"], [false, undefined, "repo_not_maintained"]] as const)
+test(`security work publishes only where security fixes open PRs${off ? ", also while the module that declared the rule is off" : ""}${listed === undefined ? ", and an unlisted repo is told apart" : ""}`, async () => {
+  const r = await setup({ securityPrs: (repo) => (repo === "local/instance" ? true : listed), ...(off ? { holders: [] } : {}) });
   const sec = await r.x.agent("security-watch");
   // The rule as the security module declared it when it last loaded; off, no loaded module names it and its grant is retracted.
   if (off) await r.x.db.owner.pool.query("insert into core.publish_scopes (workspace_id, module, holder_tool) values ($1, 'security', 'security.finding_verdict')", [r.x.ws]);
@@ -352,7 +353,8 @@ test(`security work publishes only where security fixes open PRs${off ? ", also 
   await r.x.db.owner.tx((t) => t.query("update core.tasks set parent_id = $1 where id = $2", [parent, p.task]));
   await session(r, { id: "sbx_sec", task: p.task, agent: p.agent, branch: `agent/${p.number}/fix` });
   await p.push({ name: "p1", session: "sbx_sec" });
-  expect(code(p.got.get("p1"))).toBe("security_prs_off");
+  expect(code(p.got.get("p1"))).toBe(refused);
+  expect(p.got.get("p1")).toMatchObject({ why: expect.stringContaining(listed === undefined ? "not one of the Maintainer's repositories" : "\"Security fixes open PRs\" is off") });
   expect(await tip(r, `agent/${p.number}/fix`)).toBeNull();
 }, 60_000);
 
