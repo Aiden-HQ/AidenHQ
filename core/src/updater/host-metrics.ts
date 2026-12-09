@@ -93,8 +93,9 @@ export function renderContainers(inspected: unknown): string {
 }
 
 /** `docker system df` runs off the 30 s write, on its own cadence: a host with a large image set takes longer than a scrape, and
- *  walking Docker every 30 s would stall every other textfile behind it. A failure is held off for the same few minutes. */
-const DOCKER_DF_REFRESH_MS = 4 * 60_000;
+ *  walking Docker every 30 s would stall every other textfile behind it. A failure is held off for the same few minutes. The
+ *  refresh, the 30 s poll and the 60 s cap stay inside the freshness window below, so a slow successful read leaves no gap. */
+const DOCKER_DF_REFRESH_MS = 3 * 60_000;
 /** Rows older than this are unknown: `collect_ok` is 0 and no size is written, so a stale size never sits behind a 1. */
 const DOCKER_DF_FRESH_MS = 5 * 60_000;
 /** Generous enough for a large image and build-cache set, and still far below the background cadence it no longer blocks. */
