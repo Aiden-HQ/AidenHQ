@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import PostalMime from "postal-mime";
 import type { Seen } from "../fakes/http-vendor.ts";
 import { CONN, googleWorld, type GoogleWorld } from "../google-world.ts";
@@ -8,11 +8,22 @@ import { until } from "../until.ts";
 // invocation's own account, a search with no account runs in every account, and each write reaches Google as the named
 // account exactly as signed and checked. Synthetic data only.
 
-let g: GoogleWorld | undefined;
-afterEach(async () => {
-  await g?.close();
-  g = undefined;
+// Two worlds for the file, each booted once: the default one account, and two accounts for the tests that name them. A test
+// starts from a clean vendor (no requests seen, the default answer) and reads only what its own calls sent.
+let one: GoogleWorld;
+let two: GoogleWorld;
+let g: GoogleWorld;
+beforeAll(async () => {
+  [one, two] = await Promise.all([googleWorld(), googleWorld({ accounts: ["work", "home"] })]);
+}, 120_000);
+afterAll(async () => {
+  await Promise.all([one?.close(), two?.close()]);
 }, 30_000);
+const fresh = (w: GoogleWorld) => {
+  w.vendor.seen.length = 0;
+  w.vendor.state.answer = () => ({ status: 200, body: {} });
+  return w;
+};
 
 const SIGNATURE = "Sent by assistant from [AidenHQ](https://aidenhq.ai)";
 const path = (r: Seen) => r.path.split("?")[0] ?? "";
@@ -21,7 +32,7 @@ const writes = (gw: GoogleWorld) => gw.vendor.seen.filter((r) => r.method !== "G
 const thread = { id: "t-0001", messages: [{ id: "m1", threadId: "t-0001" }, { id: "m2", threadId: "t-0001" }] };
 
 test("every tool is described with its input schema, and every write declares a checked send", async () => {
-  g = await googleWorld();
+  g = fresh(one);
   const rows = await g.h.q("select tool, access, input_schema, sends from core.tools where connection = $1", [CONN]);
   expect(rows.map((r) => r.tool)).toEqual(expect.arrayContaining(["gmail_search", "gmail_send"]));
   for (const r of rows) {
@@ -31,7 +42,7 @@ test("every tool is described with its input schema, and every write declares a 
 }, 60_000);
 
 test("a search with no account runs in every account with its own credential; one lapsed account is a labelled error", async () => {
-  g = await googleWorld({ accounts: ["work", "home"] });
+  g = fresh(two);
   g.vendor.state.answer = (r) => {
     if (r.headers.authorization !== "Bearer token-work") return { status: 401, body: { error: "expired" } };
     if (path(r).endsWith("/messages")) return { status: 200, body: { messages: [{ id: "m1", threadId: "t-0001" }] } };
@@ -46,7 +57,7 @@ test("a search with no account runs in every account with its own credential; on
 }, 60_000);
 
 test("google sends as the named account, signed, exactly as checked", async () => {
-  g = await googleWorld({ accounts: ["work", "home"] });
+  g = fresh(two);
   g.vendor.state.answer = () => ({ status: 200, body: { id: "s1", threadId: "t-9" } });
   // The owner's own task under the default autonomy (full): the send needs no decision card, only the kernel's checks.
   const { h, agent } = g;
@@ -63,7 +74,7 @@ test("google sends as the named account, signed, exactly as checked", async () =
 }, 60_000);
 
 test("a calendar move with no description sends none and is bound to the event as read", async () => {
-  g = await googleWorld();
+  g = fresh(one);
   const event = { id: "ev1", etag: '"e-7"', summary: "Sync", description: "Agenda: roadmap", start: { dateTime: "2026-12-10T10:00:00Z" }, end: { dateTime: "2026-12-10T10:30:00Z" } };
   g.vendor.state.answer = (r) => {
     if (r.method === "GET" && path(r).endsWith("/events")) return { status: 200, body: { items: [], timeZone: "UTC" } };
@@ -78,7 +89,7 @@ test("a calendar move with no description sends none and is bound to the event a
 }, 60_000);
 
 test("a notified title change with no description is refused with nothing sent", async () => {
-  g = await googleWorld();
+  g = fresh(one);
   const event = { id: "ev1", etag: '"e-7"', summary: "Sync", description: "Agenda: roadmap", start: { dateTime: "2026-12-10T10:00:00Z" }, end: { dateTime: "2026-12-10T10:30:00Z" } };
   g.vendor.state.answer = () => ({ status: 200, body: event });
   const r = await g.call("calendar_update_event", { id: "ev1", title: "Roadmap sync", send_updates: "all" });
@@ -87,7 +98,7 @@ test("a notified title change with no description is refused with nothing sent",
 }, 60_000);
 
 test("archive acts on exactly the messages read, and a thread that changed since is refused with nothing sent", async () => {
-  g = await googleWorld();
+  g = fresh(one);
   let current = thread;
   g.vendor.state.answer = (r) => {
     if (path(r).endsWith("/messages") && r.method === "GET") return { status: 200, body: { messages: current.messages } };
@@ -105,7 +116,7 @@ test("archive acts on exactly the messages read, and a thread that changed since
 }, 60_000);
 
 test("restore-to-Inbox adds INBOX to exactly the messages read, reads one of them back, and only a message gone since is refused", async () => {
-  g = await googleWorld();
+  g = fresh(one);
   let current = thread;
   // The labels each message holds after the write; Gmail leaves out the labels of a message that has none.
   let labels: Record<string, string[]> = { m1: ["INBOX"] };
@@ -137,7 +148,7 @@ test("restore-to-Inbox adds INBOX to exactly the messages read, reads one of the
 }, 60_000);
 
 test("untrash restores exactly the messages read; a reply that arrived since refuses nothing, a message gone since is refused", async () => {
-  g = await googleWorld();
+  g = fresh(one);
   let current = { ...thread, messages: [...thread.messages, { id: "m3", threadId: "t-0001" }] };
   g.vendor.state.answer = (r) => {
     if (path(r).endsWith("/messages") && r.method === "GET") return { status: 200, body: { messages: current.messages } };
@@ -155,7 +166,7 @@ test("untrash restores exactly the messages read; a reply that arrived since ref
 }, 60_000);
 
 test("a batch restore verifies each thread: one left archived fails naming that thread, not the batch's first id", async () => {
-  g = await googleWorld();
+  g = fresh(one);
   // Two archived threads. Gmail's batchModify reports 200, but only t-a's message is back in the Inbox; t-b's is still archived.
   const threads: Record<string, { id: string; messages: { id: string; threadId: string }[] }> = {
     "t-aaa": { id: "t-aaa", messages: [{ id: "ma1", threadId: "t-aaa" }] },
@@ -179,7 +190,7 @@ test("a batch restore verifies each thread: one left archived fails naming that 
 }, 60_000);
 
 test("a batch restore leaves out a thread that lost a message you read and says so in its result; the rest is restored", async () => {
-  g = await googleWorld();
+  g = fresh(one);
   const threads: Record<string, { id: string; messages: { id: string; threadId: string }[] }> = {
     "t-aaa": { id: "t-aaa", messages: [{ id: "ma1", threadId: "t-aaa" }] },
     "t-bbb": { id: "t-bbb", messages: [{ id: "mb1", threadId: "t-bbb" }] },
@@ -203,7 +214,7 @@ test("a batch restore leaves out a thread that lost a message you read and says 
 }, 60_000);
 
 test("restore-to-Inbox fails when Gmail's 200 left the thread archived, never reporting success", async () => {
-  g = await googleWorld();
+  g = fresh(one);
   g.vendor.state.answer = (r) => {
     if (path(r).endsWith("/messages") && r.method === "GET") return { status: 200, body: { messages: thread.messages } };
     // The message read back is still archived, with only its other labels.
@@ -217,7 +228,7 @@ test("restore-to-Inbox fails when Gmail's 200 left the thread archived, never re
 }, 60_000);
 
 test("a share mails no one: a person's grant carries sendNotificationEmail=false", async () => {
-  g = await googleWorld();
+  g = fresh(one);
   g.vendor.state.answer = () => ({ status: 200, body: { id: "p1", role: "reader" } });
   expect(await g.call("sheets_share", { file: "https://docs.google.com/spreadsheets/d/sheet123/edit", role: "reader", type: "user", emails: ["ann@example.test"] })).toMatchObject({ kind: "ok" });
   const [grant] = writes(g);
@@ -226,7 +237,7 @@ test("a share mails no one: a person's grant carries sendNotificationEmail=false
 }, 60_000);
 
 test("a new Doc keeps the Markdown's hyphens and list items", async () => {
-  g = await googleWorld();
+  g = fresh(one);
   g.vendor.state.answer = (r) => ({ status: 200, body: r.path.endsWith("/v1/documents") ? { documentId: "doc1" } : {} });
   expect(await g.call("docs_write", { change: { op: "create", title: "Plan", markdown: "Plan\n- well-known risk, due 2026-12-02" } })).toMatchObject({ kind: "ok" });
   const fill = writes(g).at(-1);
@@ -237,7 +248,7 @@ test("a new Doc keeps the Markdown's hyphens and list items", async () => {
 }, 60_000);
 
 test("a whole tab read by name continues where its page stopped", async () => {
-  g = await googleWorld();
+  g = fresh(one);
   const rows = Array.from({ length: 3000 }, (_, i) => [`row ${i + 1}`, "x".repeat(20)]);
   g.vendor.state.answer = (r) => (r.path.includes("/values/") ? { status: 200, body: { range: "'Pricing'!A1:B3000", values: rows } } : { status: 200, body: { spreadsheetId: "s1", sheets: [] } });
   const r = await g.call("sheets_read", { spreadsheet: "sheet-0001", range: "'Pricing'" });
@@ -248,7 +259,7 @@ test("a whole tab read by name continues where its page stopped", async () => {
 }, 60_000);
 
 test("restore-to-Inbox stays unknown when its read-back answers nothing readable: an answer that proves nothing is not a failure", async () => {
-  g = await googleWorld();
+  g = fresh(one);
   g.vendor.state.answer = (r) => {
     if (path(r).endsWith("/messages") && r.method === "GET") return { status: 200, body: { messages: thread.messages } };
     if (r.method === "GET" && r.path.includes("format=minimal")) return { status: 200, body: {} };
@@ -256,10 +267,12 @@ test("restore-to-Inbox stays unknown when its read-back answers nothing readable
     return { status: 204 };
   };
   const gw = g;
+  const before = (await gw.h.q("select 1 from core.writes where tool = 'gmail_restore_to_inbox'")).length;
   gw.h.bodies.set(gw.agent, async (a) => (await a.tool("restore", { connection: "google_workspace", tool: "gmail_restore_to_inbox", args: { thread_id: "t-0001", message_ids: ["m1", "m2"] } }), {}));
   await gw.h.task(gw.agent);
   const row = await until("the write to settle", async () => {
-    const state = (await gw.h.q("select state from core.writes where tool = 'gmail_restore_to_inbox'"))[0]?.state;
+    const rows = await gw.h.q("select state from core.writes where tool = 'gmail_restore_to_inbox' order by created_at");
+    const state = rows.length > before ? rows[rows.length - 1]?.state : undefined;
     return typeof state === "string" && ["unknown", "delivered", "failed"].includes(state) ? state : undefined;
   });
   expect(row).toBe("unknown");
