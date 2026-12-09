@@ -124,7 +124,7 @@ const Row = z.object({ row: z.string() });
  * Stages each named legacy warehouse table that exists as a read-only file in the module's slot (`<dir>/warehouse/<table>`: one
  * JSON row a line in a SQLite table `rows`, times in ISO and UTC), so no row travels in the worker call. A table the new core also
  * has is the warehouse copy's (`warehouseTail`), never handed over. Answers each staged table's path as the worker sees it, and
- * the tables missing from a schema legacy's warehouse has (its source was set up, and the table is gone).
+ * the tables missing from a schema that holds other tables in legacy's warehouse.
  */
 async function stageWarehouse(owner: StepCtx["owner"], url: string, tables: readonly string[], dir: string, at: string): Promise<{ staged: Record<string, string>; absent: string[] }> {
   const out: Record<string, string> = {};
@@ -139,8 +139,9 @@ async function stageWarehouse(owner: StepCtx["owner"], url: string, tables: read
       const qual = `${pg.escapeIdentifier(schema)}.${pg.escapeIdentifier(name)}`;
       const [has] = await wh.rows(z.object({ ok: z.boolean() }), "select to_regclass($1) is not null as ok", [qual]);
       if (!has?.ok) {
-        const [schemaHas] = await wh.rows(z.object({ ok: z.boolean() }), "select to_regnamespace($1) is not null as ok", [pg.escapeIdentifier(schema)]);
-        if (schemaHas?.ok) absent.push(t);
+        // Its schema holds other tables: the source was set up (its writer makes its tables together), and this one is gone.
+        const [set] = await wh.rows(z.object({ ok: z.boolean() }), "select exists (select 1 from pg_tables where schemaname = $1) as ok", [schema]);
+        if (set?.ok) absent.push(t);
         continue;
       }
       mkdirSync(join(dir, "warehouse"), { recursive: true });
@@ -213,9 +214,11 @@ export async function importModuleStores(ctx: StepCtx): Promise<Counts> {
         return { rel: s.rel, path: `${stage.at}/${module}/${s.rel}` };
       });
       const { staged: warehouse, absent } = await stageWarehouse(ctx.owner, ctx.src.warehouseUrl, tables, dir, `${stage.at}/${module}`);
-      // A table missing from a source schema legacy set up: its rows went somewhere the import cannot see, so the import stops
-      // rather than carry nothing and call it done. An install that never set the source up has no schema, and nothing to carry.
-      if (absent.length) throw new Error(`module ${module}'s legacy source ${absent.join(", ")} is missing from legacy's warehouse, whose ${absent.map((t) => t.split(".")[0]).join(", ")} schema exists: nothing of it can be carried`);
+      // A table of the module's own source missing from a source legacy set up: its rows went somewhere the import cannot see, so
+      // the import stops rather than carry nothing and call it done. A source never set up (no schema, or an empty one) has none.
+      const own = new Set((await ctx.owner.pool.query("select schema from core.source_schemas where workspace_id = $1 and module = $2", [ctx.ws, module])).rows.map((r) => String(r.schema)));
+      const lost = absent.filter((t) => own.has(t.split(".")[0] ?? ""));
+      if (lost.length) throw new Error(`module ${module}'s legacy source ${lost.join(", ")} is missing from legacy's warehouse, whose ${lost.map((t) => t.split(".")[0]).join(", ")} schema holds the source's other tables: nothing of it can be carried`);
       const out = await port.invoke(module, { files, idmap: maps, warehouse });
       if (!("ok" in out)) throw new Error(`module ${module}'s legacy import failed (${out.error}): ${out.why}`);
       const r = Result.parse(out.value);

@@ -136,13 +136,17 @@ describe("cutover module imports", () => {
     expect(seenIdx).toEqual(["notes_n"]);
   });
 
-  test("a legacy warehouse table a module claims is missing: the import stops when legacy set its source up, and not when it never did", async () => {
+  test("a legacy warehouse table a module claims is missing: the import stops when legacy's source was set up, and not when it never was", async () => {
     const s = await setup(RESULT);
     s.ctx.modules = { ...s.ctx.modules!, warehouse: () => ({ intake: ["src_gone.verdict"] }) };
     // Legacy never set the source up: there is nothing to have lost.
     await importModuleStores(s.ctx);
+    await s.w.q("insert into core.source_schemas (workspace_id, source, module, schema, applied_at) values ($1, 'gone', 'intake', 'src_gone', now())", [s.w.ws]);
+    // A schema provisioned before the source's writer ever ran is empty: nothing to have lost either.
     await s.w.db.owner.pool.query("create schema src_gone");
-    await expect(importModuleStores(s.ctx)).rejects.toThrow("module intake's legacy source src_gone.verdict is missing from legacy's warehouse, whose src_gone schema exists");
+    await importModuleStores(s.ctx);
+    await s.w.db.owner.pool.query("create table src_gone.finding (id text primary key)");
+    await expect(importModuleStores(s.ctx)).rejects.toThrow("module intake's legacy source src_gone.verdict is missing from legacy's warehouse, whose src_gone schema holds the source's other tables");
   });
 
   test("module stores with no module host stop the import", async () => {
