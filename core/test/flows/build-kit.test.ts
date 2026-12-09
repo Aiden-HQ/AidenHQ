@@ -126,7 +126,7 @@ test("every kit, as served and proposed unchanged, passes the proposal's own che
     expect(JSON.stringify(files)).not.toMatch(/(?<![A-Za-z0-9_])kit(?![A-Za-z0-9_]|:(?:css|js)\*\/)/);
     if (kind === "feature") {
       expect(files["src/main.ts"]).toContain("ui://my-mod/page");
-      expect(files["src/main.ts"]).toContain("<script>/*kit:js*/</script>");
+      expect(files["src/main.ts"]).toContain('<script>/*kit:js*/\nstart("my-mod", () => {});</script>');
     }
   }
 });
