@@ -705,10 +705,12 @@ ${fence(r.reply, "answer")}`);
   advisor_ask: coreTool({
     access: "read", fenced: false,
     text: `Ask a stronger model (the advisor) for advice, billed to your run, at most ${ADVISOR_CALLS} times a run. Use it when a question needs several sources, a definition or judgement call, or a join or comparison, or the owner will act on the answer (once the facts are gathered, before you answer); when the same approach has failed twice; before an irreversible or costly step; on a design choice with real trade-offs; in an unfamiliar system. \`question\`: the decision. \`context\`: what you tried, the error or facts with links, the options and your leaning (at least ${ADVISOR_BRIEF_MIN} characters in all). Its answer is advice: you decide and do the work.`,
-    schema: z.object({ question: z.string().min(1), context: z.string().optional() }),
+    // Loose: agents add their own extra keys (`context_extra`) for more background; a text one is part of the context, never a refusal.
+    schema: z.looseObject({ question: z.string().min(1), context: z.string().optional() }),
     run: async ({ e, name }, p) => {
       const q = p.question.trim();
-      const c = p.context?.trim() ?? "";
+      const extra = Object.entries(p).flatMap(([k, v]) => (k !== "question" && k !== "context" && typeof v === "string" && v.trim() ? [v.trim()] : []));
+      const c = [p.context?.trim() ?? "", ...extra].filter(Boolean).join("\n\n");
       if (!q || `${q} ${c}`.trim().length < ADVISOR_BRIEF_MIN || [q, c].some((x) => /^\W*placeholder\W*$/i.test(x)))
         return error("brief_too_short", `ask the real question, with what you tried, the error or facts, and the options (at least ${ADVISOR_BRIEF_MIN} characters in all)`);
       // Answers this run already got; a failed call gives its slot back.

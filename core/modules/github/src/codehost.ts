@@ -63,6 +63,14 @@ export async function reviewOf(ctx: HostApi, repo: string, number: number, head:
 }
 const HostRefusal = z.object({ kind: z.literal("refused"), why: z.string() });
 
+/** Whether the call's own task is a fix task Ship filed on this PR's adoption (the kernel asks the modules that track adoptions). */
+async function filedFix(gh: GitHub, ctx: HostApi, owner: string, name: string, number: number): Promise<boolean> {
+  // A PR that can't be read has no fix task: the caller refuses as for any task that did not open it.
+  const pr = z.looseObject({ head: z.looseObject({ ref: z.string() }) }).safeParse(await gh.get(`/repos/${owner}/${name}/pulls/${number}`).catch(() => undefined));
+  if (!pr.success) return false;
+  return z.object({ filed: z.boolean() }).parse(await ctx.host("codehost.filed_on", { repo: `${owner}/${name}`, number, branch: pr.data.head.ref })).filed;
+}
+
 /** The kernel's verdict on the call's own task changing `repo` (opening a PR from `branch`, when given): refused with its words, or nothing. */
 export async function publishable(ctx: HostApi, repo: string, branch?: string): Promise<void> {
   const r = await ctx.host("codehost.publish_check", { repo, ...(branch === undefined ? {} : { branch }) });
@@ -498,7 +506,8 @@ export const codehostWrites: Record<string, Write> = {
       const task = ctx.call.ref?.task;
       if (task) {
         const { rows } = await ctx.db.query("select 1 from pr_tasks where repo = $1 and number = $2 and task_id::text = $3", [repo.toLowerCase(), a.number, task]);
-        if (!rows.length) throw new Refused(`${repo}#${a.number} isn't a pull request this task opened: comment on it instead`);
+        // Or one Ship filed a fix task for: that task works on the PR, so it keeps the PR's title and description true (a base change stays the opener's).
+        if (!rows.length && !(a.base === undefined && (await filedFix(gh, ctx, owner, name, a.number)))) throw new Refused(`${repo}#${a.number} isn't a pull request this task opened or fixes: comment on it instead`);
       }
       return { ...(await cleanText(ctx, repo, a)), repo };
     },
