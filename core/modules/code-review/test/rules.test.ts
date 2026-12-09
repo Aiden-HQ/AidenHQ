@@ -96,3 +96,12 @@ test("a review of an earlier head still unposted holds the head the PR moved on 
   expect(codes(facts({ tier: standing, head: "c".repeat(40), seen: "c".repeat(40), rounds: 1, runs: [run(), earlier] }))).toEqual(["running"]);
   expect(verdict(facts({ tier: standing, head: "c".repeat(40), seen: "c".repeat(40), rounds: 1, runs: [run(), { ...earlier, posted: "posted" }] })).verdict).toBe("pass");
 });
+
+test("an opening review refused at an earlier head is missing, never replaced by an older posted one", () => {
+  const A = "1".repeat(40), B = "2".repeat(40);
+  // Push rounds used up, so the opening review stands for the head: the newest one was never seen.
+  const standing = { rounds: 1 };
+  expect(codes(facts({ ...standing, runs: [run({ head: A, created: 1 }), run({ head: B, posted: "refused", why: "moved", created: 2 })] }))).toEqual(["not_started"]);
+  // Refused at this head, it says so: it runs again by itself.
+  expect(codes(facts({ ...standing, runs: [run({ head: A, created: 1 }), run({ posted: "refused", why: "moved", created: 2 })] }))).toEqual(["not_posted"]);
+});

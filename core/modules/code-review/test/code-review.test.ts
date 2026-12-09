@@ -468,8 +468,13 @@ test("a mandatory review that failed runs again by itself: at once, then after a
   await tick(h);
   const [retry] = await started(h);
   expect((await rows(h, `select moment, head from ${T}.runs where id = '${retry}'`))[0]).toEqual({ moment: "open", head: B });
+  // B's push review posted after A failed, so this is the first failure since a review landed: tried again at once.
   await finishCheck(h, retry!, {}, { verdict: "fail" });
-  // A second failure waits: the next tick queues nothing until its backoff passes.
+  await tick(h);
+  const [second] = await started(h);
+  expect(second).toBeDefined();
+  // A second failure in a row waits: the next tick queues nothing until its backoff passes.
+  await finishCheck(h, second!, {}, { verdict: "fail" });
   await tick(h);
   expect(await started(h)).toEqual([]);
   await h.db.owner.pool.query(`update ${T}.runs set ended_at = now() - interval '6 minutes' where status = 'failed'`);
@@ -478,7 +483,7 @@ test("a mandatory review that failed runs again by itself: at once, then after a
   expect(third).toBeDefined();
   await finish(h, third!, []);
   expect((await gate(h, B)).ok).toMatchObject({ verdict: "pass" });
-  expect(await runIds(h, B)).toHaveLength(3);
+  expect(await runIds(h, B)).toHaveLength(4);
 });
 
 test("a push review that failed and passed on its retry spends the round, so later heads stand on the opening review", async () => {

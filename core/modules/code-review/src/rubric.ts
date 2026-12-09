@@ -52,7 +52,10 @@ export function waitsOn(cfg: TierCfg, rounds: number, runs: Run[], head: string)
   const standing = openOnlyPr(cfg, rounds);
   const atHead = newest(runs.filter((r) => r.head === head));
   // An opening review whose post GitHub refused at an earlier head was never seen: it is missing, and is queued again at this head.
-  const open = opening.map((c) => ({ c, r: newest(runs.filter((r) => r.moment === "open" && sameCombo(r, c) && !(r.posted === "refused" && r.head !== head)))[0] }));
+  const open = opening.map((c) => {
+    const r = newest(runs.filter((x) => x.moment === "open" && sameCombo(x, c)))[0];
+    return { c, r: r && r.posted === "refused" && r.head !== head ? undefined : r };
+  });
   // An opening review still running or being posted holds the head even when push rounds remain: its findings gate once posted.
   const unsettled = (r: Run) => r.status === "queued" || r.status === "running" || (r.status === "done" && r.posted !== "posted");
   const kept = open.flatMap((o) => (o.r && (standing || unsettled(o.r)) ? [o.r] : []));

@@ -105,7 +105,12 @@ async function carry(tx: Tx, p: Pr, from: string): Promise<boolean> {
  */
 async function owed(tx: Tx, cfg: TierCfg, p: Pr, moment: Moment): Promise<{ combo: Combo; moment: Moment }[]> {
   // An opening review whose post GitHub refused at an earlier head was never seen: it is owed again at this one (legacy).
-  const had = (await tx.query("select engine, model, effort, mandatory from runs where repo = $1 and number = $2 and moment = 'open' and kind <> 'oneoff' and status <> 'skipped' and (posted is distinct from 'refused' or head = $3)", [p.repo, p.number, p.head])).rows;
+  const had = (await tx.query(
+    `select engine, model, effort, mandatory from (select distinct on (engine, model, effort, mandatory) engine, model, effort, mandatory, head, posted from runs
+       where repo = $1 and number = $2 and moment = 'open' and kind <> 'oneoff' and status <> 'skipped' order by engine, model, effort, mandatory, created_at desc) n
+     where posted is distinct from 'refused' or head = $3`,
+    [p.repo, p.number, p.head],
+  )).rows;
   const never = cfg.on_open.filter((c) => !had.some((h) => h.engine === c.engine && h.model === c.model && h.effort === c.effort && (h.mandatory === true || !c.mandatory)));
   const opening = never.map((combo) => ({ combo, moment: "open" as const }));
   // A PR's first review is its opening one whichever event brings it (its opening head may have been overtaken in the batch).
@@ -509,15 +514,23 @@ async function heal(tx: Tx, entry: Entry, at: { repo: string; number: number; he
   await queueOwedOpening(tx, entry, at);
   const v = verdict(await factsFor(tx, entry, at, at.head));
   const found = v.tier ? tierOf(entry, v.tier) : undefined;
-  const unconfirmed = (await tx.query("select 1 from runs where repo = $1 and number = $2 and head = $3 and posted = 'refused' and why = $4 limit 1", [at.repo, at.number, at.head, UNCONFIRMED])).rowCount > 0;
+  // Only a combo's newest attempt at the head counts: an unconfirmed post a later attempt replaced holds nothing.
+  const unconfirmed = (await tx.query(
+    `select 1 from (select distinct on (moment, engine, model, effort) posted, why from runs where repo = $1 and number = $2 and head = $3 and mandatory and kind <> 'oneoff'
+       order by moment, engine, model, effort, created_at desc) n where posted = 'refused' and why = $4 limit 1`,
+    [at.repo, at.number, at.head, UNCONFIRMED],
+  )).rowCount > 0;
   if (found && !unconfirmed && v.reasons.some((r) => r.code === "failed" || r.code === "not_posted")) {
     const t = (await tx.query(
-      "select count(*)::int as n, extract(epoch from now() - max(coalesce(ended_at, created_at))) * 1000 as age from runs where repo = $1 and number = $2 and mandatory and kind <> 'oneoff' and (status = 'failed' or posted = 'refused')",
+      // The failures since the PR's last posted mandatory review: one that landed starts the backoff over.
+      `select count(*)::int as n, extract(epoch from now() - max(coalesce(ended_at, created_at))) * 1000 as age,
+         (select count(*)::int from runs a where a.repo = $1 and a.number = $2 and a.mandatory and a.kind <> 'oneoff' and (a.status = 'failed' or a.posted = 'refused')) as ever
+       from runs r where repo = $1 and number = $2 and mandatory and kind <> 'oneoff' and (status = 'failed' or posted = 'refused')
+         and created_at > coalesce((select max(created_at) from runs d where d.repo = r.repo and d.number = r.number and d.mandatory and d.kind <> 'oneoff' and d.status = 'done' and d.posted = 'posted'), '-infinity')`,
       [at.repo, at.number],
     )).rows[0];
-    const n = Number(t?.n ?? 0);
-    // The attempt number names the run, so a replayed tick queues nothing twice.
-    if (Number(t?.age ?? 0) >= retryAfterMs(n)) await queueRuns(tx, at, await rerunsOf(tx, found.cfg, at), `command:retry-${n}`);
+    // The PR's failure count names the run, so a replayed tick queues nothing twice and each new failure gets a new attempt.
+    if (Number(t?.age ?? 0) >= retryAfterMs(Number(t?.n ?? 0))) await queueRuns(tx, at, await rerunsOf(tx, found.cfg, at), `command:retry-${Number(t?.ever ?? 0)}`);
   }
   return (await queued()) > before;
 }
