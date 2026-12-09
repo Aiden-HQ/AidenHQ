@@ -11,7 +11,7 @@ import { adapterClient, detectSandbox, fileVault, isolatedRunner, markSignedOut,
 import { keyCheck, providerReadiness, providerSignin } from "../board/index.ts";
 import { activeFromSettings, createChatGPT, EMBEDDING_MODEL, createClaude, createModels, createOpenRouter, launcherClaudeBox, PROVIDER_CONNECTIONS } from "../models/index.ts";
 import type { SettingsView } from "../settings/index.ts";
-import { computersOpts, installApps, listedRepos, provisionInstanceRepo, repoSettings, launcherApps, launcherClient, launcherJobs, startCore } from "../runtime/index.ts";
+import { computersOpts, installApps, listedRepos, provisionInstanceRepo, repoSettings, launcherApps, launcherClient, launcherJobs, configuredModels, mountCanary, reviewModelsFrom, runCanary, startCanary, startCore } from "../runtime/index.ts";
 import { MIGRATION_FILE, migrate, openStore, type Store } from "../store/index.ts";
 import { controlSocket, cutoverPart, hostCredentials, hostImports, kernelRunDir, serveCutover } from "../cutover/index.ts";
 import { adapterAt } from "./adapters.ts";
@@ -236,6 +236,26 @@ export async function runKernel(env: Env): Promise<void> {
   });
   if (!core.http) throw new Error("kernel: the listener did not start");
   mountLifecycle(core.http, lifecycle, { install: ws });
+  // Once this release is open (an update's reopen, or any restart), one small request per configured model goes the way an agent's does;
+  // the updater's health loop reads what failed and tells the owner once.
+  let canary: ReturnType<typeof startCanary> | undefined;
+  mountCanary(core.http, { probeKey: env.AIDENHQ_PROBE_KEY, report: () => canary?.report() });
+  const gateway = core.gateway;
+  if (gateway) {
+    const log = (m: string, f?: Record<string, unknown>) => console.error(`kernel: ${m}`, f ?? "");
+    void gate.whenOpen().then(() => {
+      canary = startCanary({
+        log,
+        run: async () => {
+          const provider = models.provider();
+          const review = core.modules ? reviewModelsFrom(core.modules, gateway.resolve) : undefined;
+          const list = await configuredModels({ store: core.store, ws, models, ...(review ? { review } : {}) });
+          // The Claude plan's agents call Anthropic themselves, never through the gateway.
+          return runCanary({ store: core.store, ws, gateway, release, log, provider: () => (provider === "claude" ? undefined : provider) }, list);
+        },
+      });
+    });
+  }
   // The cutover's control (an import stage, the sign-in check), for `aidenhq` run in this container only.
   const cutoverOwner = openStore(cfg, { role: "owner" });
   const host = core.modules;
