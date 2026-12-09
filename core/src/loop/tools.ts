@@ -8,8 +8,7 @@ import { forget, note, read as memoryRead, rewrite, view as memoryView } from ".
 import { NOTICE_CURSOR, NOTIFY_LIMIT, notifyBrake, recentNotices } from "../notify/index.ts";
 import { ModelError, type Role, type TurnRequest } from "../models/index.ts";
 import { holds, TASK_USD } from "../policy/index.ts";
-import { setBySql } from "../settings/set-by.ts";
-import type { Store, Tx } from "../store/index.ts";
+import { setBySql, type Store, type Tx } from "../store/index.ts";
 import { agentReview, assign, comment, fleetStatus, PRIORITIES, reopen, startsWork, type AttemptCtx } from "../work/index.ts";
 import { ownerHolder, resolveHolder } from "./assignee.ts";
 import { toolView } from "./context.ts";

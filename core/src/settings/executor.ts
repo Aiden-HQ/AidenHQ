@@ -263,7 +263,8 @@ export function coreTools(store: Store, ports: SettingsPorts, now: () => Date) {
     if (unpausable) return unpausable;
     const foreign = await foreignResume(tx, ws, agent, r.effective);
     if (foreign) return foreign;
-    const theirs = tool === "self_change" || ownerAsked ? undefined : await ownerSet(tx, ws, r.effective);
+    // An owner-only change reaches the owner's own approval card as it is; the others wait on the owner's words.
+    const theirs = tool === "self_change" || r.rating === "owner_only" ? undefined : await ownerSet(tx, ws, r.effective, ownerAsked);
     if (theirs) return theirs;
     if (tool === "change_settings" && r.rating !== "plain") return refuse("needs_change_authority", `this change rates ${r.rating}: use core.change_authority, which the AI reviewer reads${r.rating === "owner_only" ? " and the owner decides" : ""}`);
     return r;
@@ -310,7 +311,8 @@ export function coreTools(store: Store, ports: SettingsPorts, now: () => Date) {
 
   // An agent never undoes the owner's own settings change: a subject whose newest revision is a person's (the owner's account,
   // or their attested channel) changes only on the owner's own words (`quote`). Read under the same locks at prepare and execute.
-  async function ownerSet(tx: Tx, ws: WorkspaceId, effective: { key: string }[]): Promise<Refusal | undefined> {
+  async function ownerSet(tx: Tx, ws: WorkspaceId, effective: { key: string }[], asked: boolean): Promise<Refusal | undefined> {
+    const theirs: { key: string; via: string; at: Date }[] = [];
     for (const e of effective) {
       const { rows } = await tx.query(
         "select r.by, r.via, r.at from core.revision_changes c join core.revisions r on r.workspace_id = c.workspace_id and r.id = c.revision_id where c.workspace_id = $1 and c.subject_key = $2 order by c.rev desc limit 1",
@@ -318,9 +320,12 @@ export function coreTools(store: Store, ports: SettingsPorts, now: () => Date) {
       );
       const last = z.object({ by: Actor, via: z.string(), at: z.date() }).safeParse(rows[0]);
       if (!last.success || !(last.data.by.kind === "user" || (last.data.by.kind === "connector" && last.data.by.attestedOwner))) continue;
-      return refuse("owner_set", `${e.key} was set by the owner (via ${last.data.via}, ${last.data.at.toISOString()}): ask the owner instead of changing it; only their own words asking for this change (\`quote\`, copied exactly from their message this run answers) let you`);
+      theirs.push({ key: e.key, via: last.data.via, at: last.data.at });
     }
-    return undefined;
+    // The owner's words lift the guard for one subject: a quote about one change never covers several the owner set.
+    const [first] = theirs;
+    if (!first || (asked && theirs.length === 1)) return undefined;
+    return refuse("owner_set", `${theirs.map((t) => t.key).join(", ")} ${theirs.length > 1 ? "were" : "was"} set by the owner (via ${first.via}, ${first.at.toISOString()}): ask the owner instead of changing ${theirs.length > 1 ? "them" : "it"}; only their own words asking for one such change (\`quote\`, copied exactly from their message this run answers) let you`);
   }
 
   async function claimantRefusal(tx: Tx, ws: WorkspaceId, attempt: string, tool: string): Promise<string | undefined> {

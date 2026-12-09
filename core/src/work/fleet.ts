@@ -1,6 +1,5 @@
 import { z } from "zod";
-import { setBySql } from "../settings/set-by.ts";
-import type { Tx } from "../store/index.ts";
+import { setBySql, type Tx } from "../store/index.ts";
 import { detectorLists, type DetectorLists } from "./fleet-detector.ts";
 
 // The fleet read the settler (the agent of the module providing `fleet_ops`) works from: what the core's leases, journal and
@@ -325,7 +324,7 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
   };
 }
 
-const Profile = z.object({ id: z.string(), key: z.string(), name: z.string(), enabled: z.boolean(), handbook: z.string(), skills: z.array(z.string()), description: z.string() });
+const Profile = z.object({ id: z.string(), key: z.string(), name: z.string(), enabled: z.boolean(), enabled_by: z.string(), handbook: z.string(), skills: z.array(z.string()), description: z.string() });
 const Run = z.object({ number: z.coerce.number(), state: z.string(), why: z.string().nullable(), ended_at: z.date().nullable() });
 /** The review read stays inside one tool reply: the handbook comes a page at a time from `from`, and says where the next starts. */
 const HANDBOOK_PAGE = 6_000;
@@ -342,7 +341,7 @@ const page = (s: string, from: number) => {
  * pages the handbook (its first page by default); the memory comes whole (it is kept under its own limit). */
 export async function agentReview(tx: Tx, ws: string, key: string, o: { memory: (agent: string) => Promise<string>; from?: number; now?: Date }) {
   const from = o.from ?? 0;
-  const row = (await tx.query("select id, key, name, enabled, handbook, skills, description from core.agents where workspace_id = $1 and key = $2", [ws, key])).rows[0];
+  const row = (await tx.query(`select a.id, a.key, a.name, a.enabled, ${setBySql("a.workspace_id", "'agent:' || a.id::text || ':enabled'")} as enabled_by, a.handbook, a.skills, a.description from core.agents a where a.workspace_id = $1 and a.key = $2`, [ws, key])).rows[0];
   if (!row) return undefined;
   const a = Profile.parse(row);
   const grants = (await tx.query("select connection || '.' || tool as t from core.grants where workspace_id = $1 and agent_id = $2 order by 1", [ws, a.id])).rows.map((r) => String(r.t));
@@ -359,7 +358,7 @@ export async function agentReview(tx: Tx, ws: string, key: string, o: { memory: 
     key: a.key,
     name: a.name,
     enabled: a.enabled,
-    enabled_by: z.string().parse((await tx.query(`select ${setBySql("$1::uuid", "'agent:' || $2::text || ':enabled'")} as by`, [ws, a.id.toLowerCase()])).rows[0]?.by),
+    enabled_by: a.enabled_by,
     description: a.description,
     handbook: page(a.handbook, from),
     handbook_chars: a.handbook.length,

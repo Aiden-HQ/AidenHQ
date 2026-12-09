@@ -623,10 +623,19 @@ test("an agent never changes a subject the owner set, unless the owner's own wor
   const asked = await callOn(x, agent, "change_settings", { changes: [set("summon", "on", 1)], quote: said }, said);
   expect(asked.results[0]).toMatchObject({ kind: "ok" });
   expect(await x.value("summon")).toBe("on");
+  // One quote asks for one change: a batch of two owner-set subjects needs the owner for each.
+  const blurb = { kind: "agent" as const, agent, field: "description" as const };
+  await x.s.ownerSave(x.ws, x.ownerId, [{ subject: blurb, value: "Owner's words.", base: 0 }, set("summon", "off", 2)], "mcp");
+  const both = "Describe the agent as it is.";
+  const two = await callOn(x, agent, "change_settings", { changes: [{ subject: blurb, value: "Mine.", base: 1 }, set("summon", "on", 3)], quote: both }, both);
+  expect(two.results[0]).toMatchObject({ kind: "refused", code: "owner_set" });
   // The agent's own change is now the newest: another agent changes it without a quote.
-  const again = await call(x, agent, "change_settings", { changes: [set("summon", "off", 2)] });
-  await x.settled(again.task);
+  await x.s.ownerSave(x.ws, x.ownerId, [set("summon", "on", 3)], "mcp");
+  const again = await callOn(x, agent, "change_settings", { changes: [set("summon", "off", 4)], quote: "Turn summon off, please." }, "Turn summon off, please.");
   expect(again.results[0]).toMatchObject({ kind: "ok" });
+  const mine = await call(x, agent, "change_settings", { changes: [set("summon", "on", 5)] });
+  await x.settled(mine.task);
+  expect(mine.results[0]).toMatchObject({ kind: "ok" });
 });
 
 test("the fleet reads show who set a routine's pause and an agent's enabled state", async () => {
