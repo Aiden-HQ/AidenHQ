@@ -54,6 +54,7 @@ function legacyFake(): LegacyHost {
     dumpAppSchemas: nothing,
     archiveWarehouse: async () => [{ name: "odd", file: "odd.dump", size: 2048 }],
     localRepos: async () => [],
+    leftovers: async () => ({ home: "/home/u", root: "/home/u/aidenhq", scratch: [], rollback: [], volumes: [], images: [], protect: [] }),
     exposureMode: async () => "tailscale",
     archiveVault: nothing,
     lockApply: nothing,
