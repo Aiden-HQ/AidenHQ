@@ -1,5 +1,7 @@
 import { retryAtOf, type HostApi } from "@aidenhq/core-sdk";
 import { parseEvent, prsOf } from "./events.ts";
+import { effective } from "./settings.ts";
+import { readConfig } from "./subscriber.ts";
 
 // Ship's own health (legacy loop.ts healthOf): degraded while some repo's scan or PR's pass, keyed by repo or
 // `repo#number`, has failed every time it was tried for 15 minutes. The kernel's `module.health` carries it to the fleet's
@@ -35,9 +37,11 @@ export class Health {
     return { state: "degraded", what, detail: `${stuck.length} failing for 15+ min; ${what}: ${f.count} passes failed since ${new Date(f.since).toISOString()}, the latest: ${f.err}`.slice(0, 300) };
   }
 
-  /** Tells the kernel when the state, or the pass it names, changed (and once after a start). Never fails the pass it follows. */
-  async report(ctx: HostApi, now = Date.now()): Promise<void> {
-    const s = this.state(now);
+  /** Tells the kernel when the state, or the pass it names, changed (and once after a start). Never fails the pass it follows.
+   *  `refused`: the PRs whose merge GitHub refuses (`refusedMerges`), degraded while any is. */
+  async report(ctx: HostApi, now = Date.now(), refused?: State): Promise<void> {
+    const mine = this.state(now);
+    const s = mine.state === "ok" && refused ? refused : mine;
     const said = s.state === "ok" ? "ok" : `degraded ${s.what}`;
     if (said === this.told) return;
     try {
@@ -50,6 +54,21 @@ export class Health {
 }
 
 export const health = new Health();
+
+/** The PRs whose merge GitHub refuses (a missing App permission, a branch rule: subscriber.ts `onOutcome`), as Ship's degraded state:
+ *  the fleet's settler reads it (fleet_status `degraded_modules`) and sees to the cause while Ship asks again hourly. Read from Ship's
+ *  rows, so it holds across restarts, names GitHub's latest words, and ends once each merges, moves on or leaves Ship. */
+async function refusedMerges(ctx: HostApi): Promise<State | undefined> {
+  // Only what Ship still asks: none while it is paused, none of a repo it is off for.
+  const cfg = await readConfig(ctx);
+  if (cfg.paused) return undefined;
+  const { rows: all } = await ctx.db.query("select repo, number, refused from adoptions where state = 'active' and refused is not null order by refused_at desc nulls last, number");
+  const rows = all.filter((r) => effective(cfg.raw, String(r.repo), cfg.fleet)?.enabled);
+  const first = rows[0];
+  if (!first) return undefined;
+  const detail = `${rows.length} PR merge${rows.length === 1 ? "" : "s"} refused by GitHub (asked again hourly); ${String(first.repo)}#${String(first.number)}: ${String(first.refused)}`.slice(0, 300);
+  return { state: "degraded", what: detail, detail };
+}
 
 /** What a pass is about: a PR (`repo#number`) or a repo. */
 export function passKey(item: unknown): string {
@@ -82,6 +101,6 @@ export async function tracked<T>(handler: string, input: unknown, ctx: HostApi, 
     if (retryAtOf(err) === undefined) for (const k of keys) h.failed(k, err);
     throw err;
   } finally {
-    await h.report(ctx);
+    await h.report(ctx, Date.now(), await refusedMerges(ctx).catch(() => undefined));
   }
 }

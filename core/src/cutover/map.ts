@@ -18,6 +18,8 @@ export const LEGACY_RELEASE: { name?: string; sha: string } = { sha: /^[0-9a-f]{
  */
 export const VAULT_NAMES: Record<string, string> = {
   openrouter_key: "openrouter_key",
+  // The tunnel credentials legacy's cloudflare exposure wrote at the vault's root.
+  "cloudflared_credentials.json": "cloudflared_credentials.json",
   // The GitHub App legacy's admin page made into the github module's vault dir: the new core's mint reads it at the root.
   "modules/github/github-app/app_id": "github-app/app_id",
   "modules/github/github-app/key.pem": "github-app/key.pem",

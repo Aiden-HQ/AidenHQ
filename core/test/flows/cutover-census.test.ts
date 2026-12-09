@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { z } from "zod";
-import { DRAINED, JSON_STATE, STORE_PREFIXES, STORES, storeCensus } from "../../src/cutover/index.ts";
+import { DRAINED, JSON_STATE, STORE_PREFIXES, STORES, VAULT_NAMES, storeCensus } from "../../src/cutover/index.ts";
 import { deriveOfficial } from "../fixtures/legacy-official/derive.ts";
 import { buildLegacyMini, type LegacyMini } from "../fixtures/legacy-mini/index.ts";
 
@@ -79,6 +79,10 @@ test("every module the map hands a legacy store to is a core module", () => {
   const fates = [...Object.values(STORES).flatMap((t) => Object.values(t)), ...Object.values(JSON_STATE), ...STORE_PREFIXES.map((p) => p.fate)];
   const owners = new Set(fates.flatMap((f) => (f.fate === "module" ? [f.module] : [])));
   expect([...owners].filter((m) => !declared.has(m))).toEqual([]);
+});
+
+test("legacy's cloudflared tunnel credentials keep their name in the new vault", () => {
+  expect(VAULT_NAMES["cloudflared_credentials.json"]).toBe("cloudflared_credentials.json");
 });
 
 test("a queue of events legacy has not delivered stops the census until it is empty", () => {

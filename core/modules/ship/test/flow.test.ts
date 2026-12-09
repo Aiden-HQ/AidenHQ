@@ -118,7 +118,7 @@ test("a red check is re-run once at its head, then becomes the Engineer's fix ta
   expect(sent(w, /rerun-failed-jobs$/)).toHaveLength(1);
 }, 180_000);
 
-test("a merge GitHub refuses holds the PR, said on it, and wakes nobody: the open fix task's agent gets no comment and no run", async () => {
+test("a merge GitHub refuses is said on the PR and wakes nobody: the open fix task's agent gets no comment and no run", async () => {
   let ci = "FAILURE";
   const w = await shipWorld(() => ci);
   await feed(w, "pull_request.labeled", { number: 9, label: "ship", actor: "maya", head: HEAD });
@@ -140,8 +140,8 @@ test("a merge GitHub refuses holds the PR, said on it, and wakes nobody: the ope
   ci = "SUCCESS";
   await feed(w, "check_run.completed", { head: HEAD, prs: [9] });
   await until("the refused merge", async () => ((await w.h.q("select 1 from core.writes where tool = 'pr_merge' and state = 'failed'")).length ? true : undefined), 60_000);
-  await until("the hold", async () => ((await w.h.db.owner.pool.query("select 1 from mod_ship.adoptions where number = 9 and state = 'held'")).rows.length ? true : undefined), 60_000);
-  const note = await until("the hold note", async () => sent(w, /\/issues\/9\/comments$/).find((r) => String(json(r).body).includes("GitHub refused the merge")), 60_000);
+  await until("the refusal kept", async () => ((await w.h.db.owner.pool.query("select 1 from mod_ship.adoptions where number = 9 and state = 'active' and refused is not null")).rows.length ? true : undefined), 60_000);
+  const note = await until("the refusal note", async () => sent(w, /\/issues\/9\/comments$/).find((r) => String(json(r).body).includes("GitHub refused Ship's merge")), 60_000);
   expect(String(json(note).body)).toContain("Required status check");
   // The write was Ship's own (no task): its outcome reached Ship alone, and the fix task's agent was not woken.
   expect(await w.h.q("select task_id from core.writes where tool = 'pr_merge'")).toEqual([{ task_id: null }]);

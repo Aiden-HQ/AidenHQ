@@ -5,7 +5,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { checkedProblems, CLAIMED_MS, DRAIN_MS, KEPT_UNITS, Paths, cutoverPaths, LEGACY_UNITS, Refused, afterGood, cutover, cutoverDryRun, cutoverResume, cutoverStore, fileStore, hasWarehouse, isWarehouse, legacyHost, unknownUnits, type Exec, type CoreSide, type CutoverDeps, type CutoverState, type LegacyContainer, type LegacyHost, type LegacyUnit } from "../../src/updater/index.ts";
+import { checkedProblems, CLAIMED_MS, DRAIN_MS, KEPT_UNITS, Paths, cutoverPaths, LEGACY_UNITS, Refused, afterGood, cutover, cutoverDryRun, cutoverResume, cutoverStore, fileStore, hasWarehouse, isWarehouse, legacyHost, unknownUnits, type Exec, type CoreSide, type CutoverDeps, type CutoverState, type Exposure, type LegacyContainer, type LegacyHost, type LegacyUnit } from "../../src/updater/index.ts";
 import { bundledManifests, connectionsPlan, modulesDir } from "../../src/cutover/index.ts";
 import { ciRunnerCounts, ciRunnersValue } from "../../src/updater/index.ts";
 import { TARGET, h, manifest, memFs } from "./world.ts";
@@ -130,6 +130,7 @@ function hosts(w: World): { legacy: LegacyHost; core: CoreSide } {
     addresses: async () => ({ served: [] }),
     tunnel: async () => { throw new Error("no tunnel"); },
     appsNode: async () => null,
+    exposureDomain: async () => null,
     archiveVault: () => call("legacy.archiveVault", () => undefined),
     lockApply: () => call("legacy.lockApply", () => void (L.locked = true)),
     authSecret: () => call("legacy.authSecret", () => SECRET),

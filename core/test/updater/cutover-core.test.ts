@@ -59,6 +59,7 @@ function legacyFake(): LegacyHost {
     addresses: async () => ({ served: [] }),
     tunnel: async () => { throw new Error("no tunnel"); },
     appsNode: async () => null,
+    exposureDomain: async () => null,
     archiveVault: nothing,
     lockApply: nothing,
     authSecret: async () => "legacy-secret",

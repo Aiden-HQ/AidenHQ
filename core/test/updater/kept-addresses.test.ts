@@ -108,7 +108,8 @@ function carry(o: { current?: Exposure; mode?: string | null; kept?: Kept | null
   const log: string[] = [];
   let record = o.kept ?? null;
   const switched: Exposure[] = [];
-  const vault = new Map<string, string>();
+  const held = new Map<string, string>([["cloudflared_credentials.json", JSON.stringify({ TunnelID: "7c1f0a52-0d7e-4a0e-9d3a-5b2c8f6e1a90" })]]);
+  const vault = { get: (n: string) => held.get(n), put: (n: string, v: string) => void held.set(n, v) };
   const deps = {
     mode: o.mode === undefined ? "tailscale" : o.mode,
     current: o.current ?? ({ mode: "local", lan: false } as Exposure),
@@ -119,8 +120,9 @@ function carry(o: { current?: Exposure; mode?: string | null; kept?: Kept | null
       log.push(`node ${n.name} ${n.ports.map((p) => p.port).join(",")}`);
       if (o.nodeFails) throw new Error("tailscaled would not start");
     },
-    tunnel: async () => ({ yaml: o.tunnel ?? "", base: D, credentials: async () => (log.push("credentials"), '{"TunnelID":"x"}') }),
-    vault: { get: (n: string) => vault.get(n), put: (n: string, v: string) => void (vault.set(n, v), log.push(`vault ${n}`)) },
+    domain: async () => D,
+    tunnel: async () => o.tunnel ?? "",
+    vault,
     kept: { read: () => record, write: (k: Kept) => void ((record = k), log.push("keep")) },
     retire: async (pick: (r: Served) => boolean) => void log.push(`retire ${RULES.filter(pick).map((r) => `${r.port}${r.path}`).join(",")}`),
     switch: async (_p: Exposure, next: Exposure) => (switched.push(next), o.ok === false ? { ok: false as const, hop: "tailscale: did not answer", restored: true } : { ok: true as const, url: originOf(next), notes: o.notes ?? [] }),
@@ -225,19 +227,13 @@ test("legacy's tunnel is read from its compiled config: the zone, the board, the
   expect(() => legacyTunnel(standardTunnel().replace("http://127.0.0.1:3121", "http://127.0.0.1:9"), D)).toThrow(/no board hostname/);
 });
 
-test("a standard cloudflare install carries by its domain and credentials alone: same tunnel, same names, no kept record", async () => {
+test("a standard cloudflare install carries by its domain alone: same tunnel (its credentials came with the import), same names, no kept record", async () => {
   const c = carry({ mode: "cloudflare", tunnel: standardTunnel() });
   await carryExposure(c.deps);
-  expect(c.log).toEqual(["credentials", "vault cloudflared_credentials.json"]);
+  expect(c.log).toEqual([]);
   expect(c.record()).toBeNull();
   expect(c.switched).toEqual([cf()]);
   expect(originOf(cf())).toBe(`https://board.${D}`);
-  // A rerun with the credentials already in the core's vault (a resume, or an owner who linked the tunnel) reads legacy's vault no more.
-  const again = carry({ mode: "cloudflare", tunnel: standardTunnel() });
-  again.deps.vault.put("cloudflared_credentials.json", JSON.stringify({ TunnelID: TUNNEL }));
-  again.log.length = 0;
-  await carryExposure(again.deps);
-  expect(again.log).toEqual([]);
 });
 
 test("an install with its own board and sign-in hostnames keeps them: the board's origin, a redirect from the old sign-in name, every route", async () => {
@@ -275,6 +271,10 @@ test("an install with its own board and sign-in hostnames keeps them: the board'
 });
 
 test("what the carry refuses is told before anything is switched", async () => {
+  // No credentials in the vault: the import did not carry them, so the owner links the tunnel.
+  const bare = carry({ mode: "cloudflare", tunnel: standardTunnel() });
+  bare.deps.vault = { get: () => undefined, put: () => undefined } as never;
+  await expect(carryExposure(bare.deps)).rejects.toThrow(/no cloudflared_credentials/);
   // Credentials of another tunnel are never run with legacy's routes, and never overwritten.
   const other = carry({ mode: "cloudflare", tunnel: standardTunnel() });
   other.deps.vault.put("cloudflared_credentials.json", JSON.stringify({ TunnelID: "11111111-2222-3333-4444-555555555555" }));
