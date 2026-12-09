@@ -14,7 +14,13 @@ import { ctxOf, read, save } from "./revisions.ts";
 // owner decisions and its effect keys with every other write.
 export const CORE_CONNECTION = "core";
 
-const ChangeIn = z.object({ subject: Subject, value: z.unknown(), base: z.number().int().min(0) });
+// A settings value is any JSON value: the explicit union keeps `z.unknown()`'s "anything" while giving a strict client a usable type.
+const ChangeValue = z.union([z.string(), z.number(), z.boolean(), z.array(z.unknown()), z.record(z.string(), z.unknown()), z.null()]);
+const ChangeIn = z.object({
+  subject: Subject.meta({ description: "{ kind: setting, key } | { kind: agent, agent, field } | { kind: grant, agent, connection } | { kind: schedule, schedule, field } | { kind: module, module } | { kind: marketplace, name }" }),
+  value: ChangeValue.meta({ description: "the new value; null resets the subject to its default" }),
+  base: z.number().int().min(0).meta({ description: "the subject's revision you read" }),
+});
 // Stripping, not strict: anything else the agent sends (a `bound` of its own, a made-up flag) is dropped before binding.
 const ChangesIn = z.object({ changes: z.array(ChangeIn).min(1).max(50) });
 // One plain line each, so a decision can never add lines or headings to the profile.
@@ -30,24 +36,11 @@ const SelfIn = z.object({
 const Bound = z.object({ rating: z.enum(["plain", "authority", "owner_only"]), actor: AgentId, effective: z.unknown() });
 const Prepared = ChangesIn.extend({ bound: Bound });
 
-const changesSchema = {
-  type: "object",
-  required: ["changes"],
-  properties: {
-    changes: {
-      type: "array",
-      items: {
-        type: "object",
-        required: ["subject", "value", "base"],
-        properties: {
-          subject: { type: "object", description: "{ kind: setting, key } | { kind: agent, agent, field } | { kind: grant, agent, connection } | { kind: schedule, schedule, field } | { kind: module, module } | { kind: marketplace, name }" },
-          value: { description: "the new value; null resets the subject to its default" },
-          base: { type: "integer", description: "the subject's revision you read" },
-        },
-      },
-    },
-  },
-};
+// Derived from the same zod schema the handler validates, so the declared `subject` is the discriminated union a strict client needs.
+const changesSchema = (() => {
+  const { $schema: _drop, ...rest } = z.toJSONSchema(ChangesIn);
+  return rest;
+})();
 
 // Compared with runs of white space ignored, so a quote survives the model's re-spacing but never its rewording or recasing
 // (what is saved is the agent's copy, so it must be theirs letter for letter).

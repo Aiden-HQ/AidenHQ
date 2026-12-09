@@ -56,6 +56,42 @@ const decide = (x: SettingsWorld, dec: { id: string; digest: string }, decision:
   x.tx((t) => x.core.writes.decide(t.tx, t.ws, dec.id, { digest: dec.digest, decision, by: { user: x.ownerId }, via: "board" }));
 const set = (key: string, value: unknown, base = 0) => ({ subject: { kind: "setting" as const, key }, value, base });
 
+const Branch = z.object({
+  type: z.literal("object"),
+  properties: z.object({ kind: z.object({ const: z.string() }) }),
+  required: z.array(z.string()),
+  additionalProperties: z.literal(false),
+});
+const DeclaredChanges = z.object({
+  properties: z.object({
+    changes: z.object({
+      items: z.object({
+        properties: z.object({
+          subject: z.object({ oneOf: z.array(Branch) }),
+          value: z.object({ anyOf: z.array(z.object({ type: z.string() })) }),
+        }),
+      }),
+    }),
+  }),
+});
+
+test("change_settings and change_authority declare a strict-client subject union and a typed value", async () => {
+  const { x } = await open();
+  const rows = await x.q("select tool, input_schema from core.tools where workspace_id = $1 and connection = 'core' and tool = any($2) order by tool", [x.ws, ["change_settings", "change_authority"]]);
+  expect(rows.map((r) => r.tool)).toEqual(["change_authority", "change_settings"]);
+  for (const row of rows) {
+    const declared = DeclaredChanges.parse(row.input_schema);
+    const { subject, value } = declared.properties.changes.items.properties;
+    expect(subject.oneOf.map((b) => b.properties.kind.const)).toEqual(["setting", "agent", "grant", "schedule", "module", "marketplace"]);
+    for (const branch of subject.oneOf) {
+      expect(branch.additionalProperties).toBe(false);
+      expect(branch.required).toContain("kind");
+      expect(branch.required.length).toBeGreaterThan(1);
+    }
+    expect(value.anyOf.map((b) => b.type)).toEqual(expect.arrayContaining(["string", "number", "boolean", "array", "object", "null"]));
+  }
+});
+
 test("owner session save applies at once", async () => {
   const { x } = await open();
   const agent = await x.agent("eng");
