@@ -56,6 +56,7 @@ function legacyFake(): LegacyHost {
     localRepos: async () => [],
     leftovers: async () => ({ home: "/home/u", root: "/home/u/aidenhq", scratch: [], rollback: [], volumes: [], images: [], protect: [] }),
     exposureMode: async () => "tailscale",
+    exposureDomain: async () => null,
     archiveVault: nothing,
     lockApply: nothing,
     authSecret: async () => "legacy-secret",
