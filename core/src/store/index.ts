@@ -170,3 +170,4 @@ export async function migrate(store: Store, dir: URL): Promise<{ applied: string
     return { applied: pending.map((m) => m.name) };
   });
 }
+// ci timing probe
