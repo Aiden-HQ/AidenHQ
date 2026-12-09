@@ -10,11 +10,11 @@ import { client, signIn } from "../../../test/board-signin.ts";
 import { until } from "../../../test/until.ts";
 import { suggest, teamDomainOf } from "../src/prefill.ts";
 import { DEFAULTS, KEYS, problem, problems } from "../src/settings.ts";
-import { resetSettings, sharedWorld, truncateModules } from "../../../test/shared-world.ts";
+import { sharedWorld } from "../../../test/shared-world.ts";
 import { ariaWorld } from "./world.ts";
 
 // One world for the file, emptied before each journey; journeys use their own ids and read only theirs.
-const fresh = sharedWorld(() => ariaWorld(), async (w) => (await truncateModules(w, "aria"), await resetSettings(w)));
+const fresh = sharedWorld(() => ariaWorld());
 let h: HostWorld;
 // The Board journey needs its own world (a listener); it is closed after the file.
 let boardWorld: HostWorld | undefined;

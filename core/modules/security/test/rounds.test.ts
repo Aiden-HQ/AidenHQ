@@ -8,20 +8,13 @@ import type { HostWorld } from "../../../test/modhost-world.ts";
 import { packResult } from "../recipe/scan.ts";
 import { advance, recordRound } from "../src/rounds.ts";
 import { seedRows, seedState, seedStep } from "../src/seed.ts";
-import { resetSettings, sharedWorld, truncateModules } from "../../../test/shared-world.ts";
+import { sharedWorld } from "../../../test/shared-world.ts";
 import { securityWorld } from "./world.ts";
 import { legacyInvoke } from "../../../test/legacy-stage.ts";
 
 // One world for the file, emptied before each journey; journeys use their own ids and read only theirs.
-const fresh = sharedWorld(
-  () => securityWorld(),
-  async (w) => {
-    await truncateModules(w, "security", "src_security");
-    // `seq` is a standalone sequence, which truncation does not restart: a fresh module starts it at 1.
-    await w.db.owner.pool.query("select setval('mod_security.seq', 1, false)");
-    await resetSettings(w);
-  },
-);
+// The module's boot has seeded its legacy state; these journeys start before it did.
+const fresh = sharedWorld(() => securityWorld(), async (w) => void (await w.db.owner.pool.query("delete from mod_security.seeded")));
 let h: HostWorld;
 
 type Row = Record<string, unknown>;

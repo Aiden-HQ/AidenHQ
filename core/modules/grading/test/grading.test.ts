@@ -5,11 +5,11 @@ import { parse } from "yaml";
 import { randomUUID } from "node:crypto";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { until } from "../../../test/until.ts";
-import { resetSettings, sharedWorld, truncateModules } from "../../../test/shared-world.ts";
+import { sharedWorld } from "../../../test/shared-world.ts";
 import { gradingWorld } from "./world.ts";
 
 // One world for the file, emptied before each journey; journeys use their own ids and read only theirs.
-const fresh = sharedWorld(() => gradingWorld(), async (w) => (await truncateModules(w, "grading"), await resetSettings(w)));
+const fresh = sharedWorld(() => gradingWorld());
 let h: HostWorld;
 
 async function tool(x: HostWorld, name: string, args: unknown, agent = false) {

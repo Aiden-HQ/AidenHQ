@@ -9,7 +9,7 @@ import type { HostWorld } from "../../../test/modhost-world.ts";
 import { routineDue } from "../../../src/runtime/index.ts";
 import { until } from "../../../test/until.ts";
 import { DECLARED } from "../src/worker.ts";
-import { resetSettings, sharedWorld, truncateModules } from "../../../test/shared-world.ts";
+import { sharedWorld } from "../../../test/shared-world.ts";
 import { meetingsWorld } from "./world.ts";
 
 // One world for the file, emptied before each journey; journeys use their own ids and read only theirs. The journeys that run the
@@ -23,11 +23,7 @@ const alone = async () => {
   own.push(w);
   return w;
 };
-const fresh = sharedWorld(() => meetingsWorld(), async (w) => {
-  await truncateModules(w, "meetings", "src_meetings");
-  await resetSettings(w);
-  await w.db.owner.pool.query("delete from events.log where source = 'meetings'");
-});
+const fresh = sharedWorld(() => meetingsWorld());
 let h: HostWorld;
 
 type Dict = Record<string, unknown>;

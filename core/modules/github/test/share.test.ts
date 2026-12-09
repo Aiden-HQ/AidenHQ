@@ -1,5 +1,5 @@
-import { afterAll, expect, test } from "bun:test";
-import { CONN, githubPool, type GithubWorld } from "../../../test/github-world.ts";
+import { expect, test } from "bun:test";
+import { sharedGithub, CONN, type GithubWorld } from "../../../test/github-world.ts";
 import type { Seen } from "../../../test/fakes/http-vendor.ts";
 import { until } from "../../../test/until.ts";
 import { upsertMarketplace } from "../src/share.ts";
@@ -10,8 +10,7 @@ import { upsertMarketplace } from "../src/share.ts";
 
 let g: GithubWorld | undefined;
 // One world per configuration, reset between tests (a boot is a second): each test owns its tasks, repos and branches.
-const pool = githubPool();
-afterAll(() => pool.closeAll(), 30_000);
+const pool = sharedGithub();
 
 const path = (r: Seen) => r.path.split("?")[0] ?? "";
 const json = (r: Seen | undefined): Record<string, unknown> => JSON.parse(r?.body.toString("utf8") || "null") as Record<string, unknown>;
@@ -22,7 +21,7 @@ const sent = (w: GithubWorld) => w.vendor.seen.filter((r) => r.method !== "GET")
 
 type Dest = { tip?: string; tree?: { path: string; type: string }[]; market?: string };
 async function world(d: Dest = {}) {
-  const w = await pool.get("w7d3ebc", { publish: { instanceRepo: "me/instance" } });
+  const w = await pool("w7d3ebc", { publish: { instanceRepo: "me/instance" } });
   await w.setting("github_product_repo", "acme/product");
   w.vendor.state.answer = (r) => {
     const p = path(r);
