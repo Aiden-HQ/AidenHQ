@@ -536,6 +536,28 @@ test("a task updates only a PR it opened", async () => {
   expect(sent(w).filter((r) => r.method === "PATCH")).toHaveLength(1);
 }, 60_000);
 
+test("a Ship fix task edits the text of the PR it fixes, though another task opened it; any other task may not", async () => {
+  g = await githubWorld({
+    publish: {},
+    stubs: { ship: { manifest: "provides: [publish_facts]\nworker: { entry: src/main.ts }", main: `export default { ops: { codehost: (rest, input) => input.branch === "agent/9/fix" ? { ship: { number: 7, generation: 1, expected: "e", current: 1, filedOn: [input.task] } } : {} } };` } },
+  });
+  const w = g;
+  let branch = "agent/9/fix";
+  w.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/repos/acme/api/pulls/7" && r.method === "GET") return { status: 200, body: { title: "t", head: { ref: branch } } };
+    if (p === "/repos/acme/api/pulls/7" && r.method === "PATCH") return { status: 200, body: { number: 7 } };
+    return { status: 404 };
+  };
+  expect((await callIn(w, "pr_update", () => ({ repo: "acme/api", number: 7, body: "Now says what the PR does." }))).result).toMatchObject({ kind: "ok" });
+  expect(sent(w).filter((r) => r.method === "PATCH")).toHaveLength(1);
+  // Its base stays the opener's to change.
+  expect((await callIn(w, "pr_update", () => ({ repo: "acme/api", number: 7, base: "other" }))).result).toMatchObject({ kind: "refused" });
+  branch = "agent/9/elsewhere";
+  expect((await callIn(w, "pr_update", () => ({ repo: "acme/api", number: 7, body: "Taken over." }))).result).toMatchObject({ kind: "refused", why: expect.stringContaining("isn't a pull request this task opened") });
+  expect(sent(w).filter((r) => r.method === "PATCH")).toHaveLength(1);
+}, 60_000);
+
 test("a task holds only its own PR: the label goes on, a queued PR leaves the queue first, and a lift takes off only the label this tool put on", async () => {
   g = await githubWorld({ publish: {} });
   const w = g;
