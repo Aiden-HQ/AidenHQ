@@ -245,107 +245,13 @@ jobs:
           path: ${{ runner.temp }}/core-timings.json
           retention-days: 30
 
-  # The sandbox launcher's tests on real Docker (runc) and the host firewall (core/launcher/computer-net.sh, applied with sudo), for
-  # a change under the sandbox tier's paths and in the nightly. Five legs, each one share of core/test/sandbox by measured time,
-  # one file at a time (they share the host's Docker and firewall). The network test fails, never skips, on Linux without nft or
-  # sudo. Runs PR code with no token or secret, like `suites`.
-  core-sandbox:
-    name: core-sandbox (${{ matrix.leg }}/5)
-    runs-on: ubuntu-latest
-    timeout-minutes: 15
-    permissions:
-      contents: read
-    strategy:
-      fail-fast: false
-      matrix:
-        leg: [1, 2, 3, 4, 5]
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 2
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24.x
-      - id: tier
-        run: |
-          BASE=$(bash .github/ci/base.sh); export BASE
-          run=$(node .github/ci/select.ts tier sandbox)
-          case "$run" in yes) echo "run=1" >> "$GITHUB_OUTPUT" ;; no) echo "No change under the sandbox tier's paths." ;; *) exit 1 ;; esac
-      # code_session end to end runs the kernel too, on Postgres: it starts with nftables, in the background.
-      - if: steps.tier.outputs.run
-        run: |
-          { if docker compose -f core/compose.dev.yaml up -d --wait; then s=0; else s=1; fi; echo $s > "$RUNNER_TEMP/pg.st"; mv "$RUNNER_TEMP/pg.st" "$RUNNER_TEMP/pg.done"; } > "$RUNNER_TEMP/pg.log" 2>&1 &
-          sudo apt-get install -y -qq --no-install-recommends nftables || { sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends nftables; }
-          sudo bash core/launcher/computer-net.sh
-      - id: bun
-        if: steps.tier.outputs.run
-        uses: ./.github/actions/bun
-        with:
-          cache: core-sandbox
-      - if: steps.tier.outputs.run
-        env:
-          # The launcher's host scan (syft over /) reads this runner's ~40 GB of preinstalled toolchains and runs past the job's
-          # limit; the tests need its shape and the OS package list (/var/lib/dpkg, /etc), so the runner's trees are left out.
-          LAUNCHER_HOST_SKIP: /usr,/opt,/snap,/mnt,/srv,/boot,/var/lib/snapd,/var/log,/var/cache,/var/lib/apt,/var/lib/mysql,/var/lib/postgresql
-          LEG: ${{ matrix.leg }}
-        run: |
-          cd core && bun install --frozen-lockfile --ignore-scripts --silent
-          until [ -f "$RUNNER_TEMP/pg.done" ]; do sleep 0.5; done
-          [ "$(cat "$RUNNER_TEMP/pg.done")" = 0 ] || { cat "$RUNNER_TEMP/pg.log"; exit 1; }
-          bun test --timeout 180000 --timings test/timings.json --shard="$LEG/5" ./test/sandbox/
-      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.leg == 1 && steps.bun.outcome == 'success' && steps.bun.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.bun/install/cache
-          key: ${{ steps.bun.outputs.key }}
-
-  # The release image's worker boundary (core/test/image): builds core/Dockerfile, loads the kernel's AppArmor and seccomp profiles and
-  # runs the compose topology on real Docker, as root like the updater (it writes /etc/apparmor.d). For a change under the image
-  # tier's paths and in the nightly. Runs PR code with no token or secret, like `suites`. It fails, never skips, without AppArmor.
-  core-image:
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    permissions:
-      contents: read
-    steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 2
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24.x
-      - id: tier
-        run: |
-          BASE=$(bash .github/ci/base.sh); export BASE
-          run=$(node .github/ci/select.ts tier image)
-          case "$run" in yes) echo "run=1" >> "$GITHUB_OUTPUT" ;; no) echo "No change under the image tier's paths." ;; *) exit 1 ;; esac
-      # The image is built here, with buildx's GitHub Actions layer cache (written by pushes to main, read by pull requests), and
-      # the test uses it (AIDENHQ_TEST_IMAGE) instead of building it again: a cache hit is seconds, not a minute.
-      - if: steps.tier.outputs.run
-        uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - if: steps.tier.outputs.run
-        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
-        with:
-          context: .
-          file: core/Dockerfile
-          tags: aidenhq-boundary:test
-          load: true
-          cache-from: type=gha
-          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'type=gha,mode=max' || '' }}
-      - id: bun
-        if: steps.tier.outputs.run
-        uses: ./.github/actions/bun
-        with:
-          cache: core-image
-      - if: steps.tier.outputs.run
-        run: cd core && bun install --frozen-lockfile --ignore-scripts && sudo env "PATH=$PATH" AIDENHQ_TEST_IMAGE=aidenhq-boundary:test bun test --timeout 900000 ./test/image/
-      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.bun.outcome == 'success' && steps.bun.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.bun/install/cache
-          key: ${{ steps.bun.outputs.key }}
+  # The release tiers (.github/workflows/tiers.yml: the sandbox on real Docker and the release image), for a change under their
+  # paths and in the nightly. The release cut in aidenhq-distro calls the same workflow on the sha it releases.
+  tiers:
+    uses: ./.github/workflows/tiers.yml
+    with:
+      sha: ${{ github.sha }}
+      changed-only: ${{ github.event_name != 'schedule' && github.event_name != 'workflow_dispatch' }}
 
   # The restart tests (a killed kernel resumes) and the bench, on real Postgres: for a change under their own paths and in the
   # nightly. Runs PR code with no token or secret, like `suites`.
@@ -642,7 +548,7 @@ jobs:
     # No check from a run that judged nothing: a cancelled run's jobs are `cancelled`, not failed, and its aggregate would turn
     # that into a red check on the head. A run with a failed job is not cancelled and still posts `failure`.
     if: ${{ !cancelled() }}
-    needs: [images, policy, suites, core-pg, core-sandbox, core-image, core-tier, image-scan]
+    needs: [images, policy, suites, core-pg, tiers, core-tier, image-scan]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -671,7 +577,7 @@ jobs:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
-          echo "$RESULTS" | jq -e '(.images.result == "success") and (.policy.result == "success") and ([.suites, .["core-pg"], .["core-sandbox"], .["core-image"], .["core-tier"], .["image-scan"]] | all(.result | IN("success", "skipped")))' >/dev/null
+          echo "$RESULTS" | jq -e '(.images.result == "success") and (.policy.result == "success") and ([.suites, .["core-pg"], .tiers, .["core-tier"], .["image-scan"]] | all(.result | IN("success", "skipped")))' >/dev/null
 
   # A red nightly (or any red full run of main) is loud: one open issue labelled nightly-ci collects the failures.
   nightly-alert:
