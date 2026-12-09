@@ -61,6 +61,8 @@ async function setup(launcher: ReturnType<typeof stubLauncher>) {
       backstopMs: 60_000,
     },
   });
+  // The scheduler's first pass runs retention once, whenever it lands: after a test inserted aged rows it would reclaim them early.
+  await w.core.pass();
   return w;
 }
 

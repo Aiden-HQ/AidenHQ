@@ -1,9 +1,9 @@
 import { toolsOf, type Connection } from "@aidenhq/core-sdk";
 import { z } from "zod";
-import { type AttemptRef, errText, inputValidator, isMap, type Refusal, refuse, TOOL_RESULT_MAX, toolUnavailable, type WorkspaceId } from "../kinds/index.ts";
+import { type AttemptRef, errText, GOAL_ARG, inputValidator, isMap, type Refusal, refuse, TOOL_RESULT_MAX, toolUnavailable, wantsGoalArg, type WorkspaceId } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { ToolPorts, ToolResult } from "../writes/index.ts";
-import { appAccount, lacks, planNeed, type AppMints } from "./app-account.ts";
+import { appAccount, planNeed, type AppMints } from "./app-account.ts";
 import type { CredentialStore } from "./credentials.ts";
 import type { Credentials } from "./host-api.ts";
 import type { Mcp } from "./mcp.ts";
@@ -235,6 +235,12 @@ export function createToolHost(d: Deps): ToolHost {
     }
     // A vendor MCP server knows nothing of the kernel's accounts: the selector the catalog added is taken off.
     if (o.c.accounts === "many" && o.c.transport.kind === "mcp" && isMap(args) && isSelector(row.input_schema)) args = Object.fromEntries(Object.entries(args).filter(([k]) => k !== "account"));
+    // A vendor tool that wants the user's goal (Glean's `_user_goal`) gets the call's own first text argument (its query, already on its
+    // way to that vendor): no model is asked for it, and nothing else of the task leaves.
+    if (o.c.transport.kind === "mcp" && wantsGoalArg(row.input_schema) && isMap(args) && !(typeof args[GOAL_ARG] === "string" && args[GOAL_ARG].trim())) {
+      const asked = Object.entries(args).find(([k, v]) => k !== GOAL_ARG && typeof v === "string" && v.trim());
+      args = { ...args, [GOAL_ARG]: typeof asked?.[1] === "string" ? asked[1].trim().slice(0, 300) : "A request from the owner's AidenHQ" };
+    }
     const bad = argsError(row.input_schema, args);
     if (bad) return refuse("bad_args", bad);
     if (o.m.bundle) {
@@ -407,8 +413,6 @@ export function createToolHost(d: Deps): ToolHost {
       const only = o.c.app?.only === true;
       if (only && !need) return refuse("app_required", `${c.connection} is its App's alone, and this write is not a repository request that App can send`);
       if (!need || !mint) return only ? refuse("app_required", `${c.connection}'s ${need?.identity ?? "install"} App is not set up, so nothing was filed`) : { rendered: { requests, ...report } };
-      // GitHub already refused this App this permission on this target: nothing is sent again until the owner has had time to grant it.
-      if (mint.lacks?.(need.target, need.permissions)) return refuse("app_lacks", lacks(need));
       let minted: { app: string } | undefined;
       try {
         minted = await mint.token(need.target, need.permissions, { fresh: true });

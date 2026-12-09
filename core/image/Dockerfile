@@ -196,11 +196,18 @@ WORKDIR /workspace
 # ui-review: the UI review engine (core/image/ui-review; its job tools are the design module's box ops).
 COPY core/image/ui-review/package.json core/image/ui-review/bun.lock core/image/ui-review/bunfig.toml /opt/aidenhq/ui-review/
 RUN cd /opt/aidenhq/ui-review && bun install --frozen-lockfile --ignore-scripts && bun pm cache rm
+# The app starter's dependencies (core/modules/apps-platform/starter, shadcn/ui on Vite + React), so a mockup or a review's
+# `cp -r /opt/aidenhq/app-starter ...` carries node_modules and builds at once. Its Playwright Test drives the image's pinned Chrome.
+COPY core/modules/apps-platform/starter/package.json core/modules/apps-platform/starter/bun.lock core/modules/apps-platform/starter/bunfig.toml /opt/aidenhq/app-starter/
+RUN cd /opt/aidenhq/app-starter && bun install --frozen-lockfile --ignore-scripts && bun pm cache rm
 # The runner's one dependency, zod: /opt/aidenhq mirrors core/ (image/runner, launcher/protocol.ts), so the runner's imports resolve unchanged.
 COPY core/image/runtime/package.json core/image/runtime/bun.lock core/image/runtime/bunfig.toml /opt/aidenhq/
 RUN cd /opt/aidenhq && bun install --frozen-lockfile --ignore-scripts && bun pm cache rm
 # ---- The files that change often ----
 COPY core/image/ui-review /opt/aidenhq/ui-review
+# The design system as the review reference, and the app starter's sources to scaffold apps and mockups from and to serve /catalog.
+COPY core/modules/apps-platform/design-system /opt/aidenhq/design-system
+COPY core/modules/apps-platform/starter /opt/aidenhq/app-starter
 COPY --chmod=755 core/image/bin/sleep core/image/bin/aidenhq-browse /opt/aidenhq/bin/
 COPY --chmod=755 core/image/bin/gh /usr/local/bin/gh
 # An agent run publishes a branch with it (bin/aidenhq: the bundle to the kernel, then its code.publish).
@@ -233,7 +240,8 @@ RUN export PATH="/opt/aidenhq/bin:$PATH" && for c in git jq yq rg fdfind psql sq
       command -v "$c" >/dev/null || { echo "$c isn't installed" >&2; exit 1; }; \
     done \
  && node -e 'require("/opt/aidenhq/ui-review/node_modules/playwright-core").chromium.launch({ executablePath: process.env.AGENT_BROWSER_EXECUTABLE_PATH }).then((b) => b.close())' \
- && ui-review --help >/dev/null
+ && ui-review --help >/dev/null \
+ && test -f /opt/aidenhq/design-system/guidelines.md && test -f /opt/aidenhq/app-starter/README.md && test -d /opt/aidenhq/app-starter/node_modules
 RUN rm -rf /tmp/* /root/.cache
 # The launcher passes no command: the runner is the default.
 CMD ["aidenhq-session"]

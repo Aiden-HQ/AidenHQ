@@ -77,7 +77,9 @@ function classifyOpenRouter(status: number, text: string): Classified {
     return { kind: "quota", message: said || "the key has no credit left", ...(typeof e.reset_at === "string" ? { resetAt: e.reset_at } : {}) };
   }
   if (at === 401) return { kind: "auth", message };
-  if (at < 400 || at === 408 || at === 429 || at >= 500) return { kind: "transient", message };
+  // A rate limit by status, or by its code in a stream's failure event (`rate_limit_exceeded`, which rides a 200).
+  if (at === 429 || e.code === "rate_limit_exceeded") return { kind: "transient", message, limited: true };
+  if (at < 400 || at === 408 || at >= 500) return { kind: "transient", message };
   return { kind: "refused", message: typeof e.param === "string" ? `${message} (param ${e.param})` : message };
 }
 

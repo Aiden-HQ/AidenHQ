@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, describe, expect, test } from "bun:test";
 import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,12 +10,6 @@ import { hostWorld, type HostWorld } from "../modhost-world.ts";
 // the owner's own back. Nothing here is a fixture of a client value: the catalogue file is the shipped one.
 
 const real = new URL("../../modules/", import.meta.url).pathname;
-let h: HostWorld | undefined;
-afterEach(async () => {
-  await h?.close();
-  h = undefined;
-});
-
 const officialWith = (modules: string[], catalogue?: unknown) => {
   const dir = mkdtempSync(join(tmpdir(), "ahq-org-"));
   for (const m of modules) cpSync(join(real, m), join(dir, m), { recursive: true, filter: (p) => !p.includes("node_modules") });
@@ -29,28 +23,13 @@ const choose = async (w: HostWorld, value: string) => {
   return w.core.settings.save(w.ws, { changes: [{ subject: { kind: "setting", key: "organisation" }, value, base: cur?.rev ?? 0 }], by: { kind: "system" }, authority: "owner", via: "import" });
 };
 
-test("the shipped catalogue resolves against the real modules, and choosing Polygon swaps in its clients", async () => {
-  h = await hostWorld({ dirs: { official: officialWith(["google", "slack"]) } });
-  const vault = h.vault.vault;
-  expect(h.host.organisations().map((o) => ({ id: o.id, clients: o.clients.map((c) => `${c.module}/${c.secret}`).sort() }))).toEqual([{ id: "polygon", clients: ["google/google_client_id", "google/google_client_secret", "slack/slack_client_id"] }]);
-  // The owner's own apps before the choice.
-  vault.put("secrets/google/google_client_id", "999-own.apps.googleusercontent.com");
-  vault.put("secrets/slack/slack_client_id", "111111.222222");
-
-  expect(await choose(h, "polygon")).not.toHaveProperty("kind");
-  expect(vault.get("secrets/google/google_client_id")).toBe(POLYGON.google_client_id);
-  expect(vault.get("secrets/slack/slack_client_id")).toBe(POLYGON.slack_client_id);
-  expect(vault.get("secrets/google/google_client_secret")).toMatch(/^GOCSPX-/);
-
-  // An organisation the catalogue lacks is refused and changes nothing.
-  expect(await choose(h, "nobody")).toMatchObject({ kind: "refused", code: "not_found" });
-  expect(vault.get("secrets/slack/slack_client_id")).toBe(POLYGON.slack_client_id);
-
-  // Back to your own apps.
-  expect(await choose(h, "")).not.toHaveProperty("kind");
-  expect(vault.get("secrets/google/google_client_id")).toBe("999-own.apps.googleusercontent.com");
-  expect(vault.get("secrets/slack/slack_client_id")).toBe("111111.222222");
-}, 120_000);
+// One boot of the real google and slack modules serves every host-backed test; each starts from "no organisation" and its own vault values.
+const BOARD = "https://board.example";
+let booted: HostWorld | undefined;
+const host = () => {
+  if (!booted) throw new Error("the world did not boot");
+  return booted;
+};
 
 test("a client whose official module isn't loaded is left out, a malformed entry hides no other, and only sign-in clients are carried", () => {
   const file = join(officialWith(["slack"], { organisations: [{ id: "BAD ID", name: "x", clients: { slack_client_id: "1.2" } }, { id: "acme", name: "Acme", domains: ["acme.test"], clients: { slack_client_id: "123456.654321", google_client_id: "g", slack_signing_secret: "s" } }, { id: "none", name: "None", clients: { google_client_id: "g" } }] }), "organisations.json");
@@ -62,7 +41,6 @@ test("a client whose official module isn't loaded is left out, a malformed entry
   expect(readOrganisations(join(tmpdir(), "no-such-catalogue.json"), [])).toEqual([]);
 });
 
-const BOARD = "https://board.example";
 const query = (url: string) => new URL(url).searchParams;
 async function start(w: HostWorld, connection: string, groups?: string[]) {
   const r = await w.host.signin.start(connection, { host: "board.example", ...(groups ? { groups } : {}) });
@@ -70,35 +48,71 @@ async function start(w: HostWorld, connection: string, groups?: string[]) {
   return r;
 }
 
-test("Polygon's Desktop Google client takes the paste-back path on an https Board, your own client the board's callback", async () => {
-  h = await hostWorld({ board: BOARD, dirs: { official: officialWith(["google", "slack"]) } });
-  const vault = h.vault.vault;
-  vault.put("secrets/google/google_client_id", "999-own.apps.googleusercontent.com");
-  vault.put("secrets/google/google_client_secret", `GOCSPX-own${"0".repeat(19)}`); // built, so the secret scan sees no literal
-  const own = await start(h, "google_workspace");
-  expect(own.route.via).toBe("callback");
-  expect(query(own.url).get("redirect_uri")).toStartWith(BOARD);
+describe("against the real modules, booted once", () => {
+  beforeAll(async () => {
+    booted = await hostWorld({ board: BOARD, dirs: { official: officialWith(["google", "slack"]) } });
+  }, 120_000);
+  afterAll(async () => {
+    await booted?.close();
+  });
+  beforeEach(async () => {
+    await choose(host(), "");
+  });
 
-  expect(await choose(h, "polygon")).not.toHaveProperty("kind");
-  const shared = await start(h, "google_workspace");
-  expect(shared.route.via).toBe("loopback");
-  expect(query(shared.url).get("client_id")).toBe(POLYGON.google_client_id);
-  expect(query(shared.url).get("redirect_uri")).toStartWith("http://localhost:3121");
+  test("the shipped catalogue resolves against the real modules, and choosing Polygon swaps in its clients", async () => {
+    const h = host();
+    const vault = h.vault.vault;
+    expect(h.host.organisations().map((o) => ({ id: o.id, clients: o.clients.map((c) => `${c.module}/${c.secret}`).sort() }))).toEqual([{ id: "polygon", clients: ["google/google_client_id", "google/google_client_secret", "slack/slack_client_id"] }]);
+    // The owner's own apps before the choice.
+    vault.put("secrets/google/google_client_id", "999-own.apps.googleusercontent.com");
+    vault.put("secrets/slack/slack_client_id", "111111.222222");
 
-  // An own app pasted over the organisation's is the owner's again: the board's callback.
-  vault.put("secrets/google/google_client_id", "999-own.apps.googleusercontent.com");
-  expect((await start(h, "google_workspace")).route.via).toBe("callback");
-}, 120_000);
+    expect(await choose(h, "polygon")).not.toHaveProperty("kind");
+    expect(vault.get("secrets/google/google_client_id")).toBe(POLYGON.google_client_id);
+    expect(vault.get("secrets/slack/slack_client_id")).toBe(POLYGON.slack_client_id);
+    expect(vault.get("secrets/google/google_client_secret")).toMatch(/^GOCSPX-/);
 
-test("Polygon's read-only Slack app offers no write scope group, your own app does", async () => {
-  h = await hostWorld({ board: BOARD, dirs: { official: officialWith(["google", "slack"]) } });
-  const vault = h.vault.vault;
-  vault.put("secrets/slack/slack_client_id", "111111.222222");
-  const scopes = (url: string) => (query(url).get("user_scope") ?? query(url).get("scope") ?? "").split(/[ ,]/);
-  expect(scopes((await start(h, "slack", ["post", "react"])).url)).toEqual(expect.arrayContaining(["chat:write", "reactions:write"]));
+    // An organisation the catalogue lacks is refused and changes nothing.
+    expect(await choose(h, "nobody")).toMatchObject({ kind: "refused", code: "not_found" });
+    expect(vault.get("secrets/slack/slack_client_id")).toBe(POLYGON.slack_client_id);
 
-  expect(await choose(h, "polygon")).not.toHaveProperty("kind");
-  const shared = scopes((await start(h, "slack", ["post", "react"])).url);
-  expect(shared.length).toBeGreaterThan(1);
-  expect(shared.filter((s) => /:write$/.test(s))).toEqual([]);
-}, 120_000);
+    // Back to your own apps.
+    expect(await choose(h, "")).not.toHaveProperty("kind");
+    expect(vault.get("secrets/google/google_client_id")).toBe("999-own.apps.googleusercontent.com");
+    expect(vault.get("secrets/slack/slack_client_id")).toBe("111111.222222");
+  }, 120_000);
+
+
+  test("Polygon's Desktop Google client takes the paste-back path on an https Board, your own client the board's callback", async () => {
+    const h = host();
+    const vault = h.vault.vault;
+    vault.put("secrets/google/google_client_id", "999-own.apps.googleusercontent.com");
+    vault.put("secrets/google/google_client_secret", `GOCSPX-own${"0".repeat(19)}`); // built, so the secret scan sees no literal
+    const own = await start(h, "google_workspace");
+    expect(own.route.via).toBe("callback");
+    expect(query(own.url).get("redirect_uri")).toStartWith(BOARD);
+
+    expect(await choose(h, "polygon")).not.toHaveProperty("kind");
+    const shared = await start(h, "google_workspace");
+    expect(shared.route.via).toBe("loopback");
+    expect(query(shared.url).get("client_id")).toBe(POLYGON.google_client_id);
+    expect(query(shared.url).get("redirect_uri")).toStartWith("http://localhost:3121");
+
+    // An own app pasted over the organisation's is the owner's again: the board's callback.
+    vault.put("secrets/google/google_client_id", "999-own.apps.googleusercontent.com");
+    expect((await start(h, "google_workspace")).route.via).toBe("callback");
+  }, 120_000);
+
+  test("Polygon's read-only Slack app offers no write scope group, your own app does", async () => {
+    const h = host();
+    const vault = h.vault.vault;
+    vault.put("secrets/slack/slack_client_id", "111111.222222");
+    const scopes = (url: string) => (query(url).get("user_scope") ?? query(url).get("scope") ?? "").split(/[ ,]/);
+    expect(scopes((await start(h, "slack", ["post", "react"])).url)).toEqual(expect.arrayContaining(["chat:write", "reactions:write"]));
+
+    expect(await choose(h, "polygon")).not.toHaveProperty("kind");
+    const shared = scopes((await start(h, "slack", ["post", "react"])).url);
+    expect(shared.length).toBeGreaterThan(1);
+    expect(shared.filter((s) => /:write$/.test(s))).toEqual([]);
+  }, 120_000);
+});

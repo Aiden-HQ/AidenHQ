@@ -12,7 +12,7 @@ import type { TaskWaits } from "../writes/index.ts";
 import { routeTo } from "./teams.ts";
 import { pendingStep, taskStep, type Assignee, type Filer, type PendingEvent, type PendingState, type Requester, type TaskEffect, type TaskEvent, type TaskState, type WaitOn } from "./decide.ts";
 import { requesterOf } from "./requester.ts";
-import { issueRefs } from "@aidenhq/core-sdk";
+import { issueRefs, type OnlyIf } from "@aidenhq/core-sdk";
 
 export const ATTEMPT_CONTRACT = 1;
 export type WorkDeps = {
@@ -23,6 +23,9 @@ export type WorkDeps = {
   failedReply?(tx: Tx, ref: AttemptRef): Promise<string | undefined>;
   // A task's page on the Board (its number), for a notice that points there; absent, notices say "on the Board".
   taskLink?(number: number): string;
+  // A scheduled slot's pre-check (`only_if: { tool, nonempty }`), made as the routine's agent: whether the routine has anything to do.
+  // False only when the tool answered, and every key it names is empty; any failure files the run. Absent, every slot files.
+  due?(agent: AgentId, check: Exclude<OnlyIf, "open_work">): Promise<boolean>;
 };
 export type W = WorkDeps & { tx: Tx; ws: WorkspaceId };
 export const AttemptInput = z.object({ ws: WorkspaceId, agent: AgentId, task: TaskId, item: z.string() });
@@ -776,12 +779,14 @@ export async function wake(w: W, o: { agent: AgentId; task: TaskId; due: Date; n
   const same = await w.tx.query("select 1 from core.wakes where workspace_id = $1 and task_id = $2 and agent_id = $3 and (key = $4 or date_trunc('minute', due_at) = date_trunc('minute', $5::timestamptz))", [w.ws, o.task, o.agent, o.key, o.due]);
   if (same.rowCount) return false;
   const tools = await scopeOfActor(w, o.sender);
-  await w.tx.query(
+  const ins = await w.tx.query(
     `insert into core.wakes (workspace_id, key, agent_id, task_id, due_at, sender, authority, note, tools, chat, kind)
      values ($1, $2, $3, $4, $5, $6, $7, $8, $9, exists (select 1 from core.agents where workspace_id = $1 and id = $3 and chat_task = $4), $10)
      on conflict (workspace_id, key) do nothing`,
     [w.ws, o.key, o.agent, o.task, o.due, JSON.stringify(o.sender), o.authority, o.note, tools, o.kind ?? "reminder"],
   );
+  // A wake's life is in the log (set, fired, dropped), so an audit sees whether one was armed and what became of it.
+  if (ins.rowCount) await emit(w, "wake.set", { actor: o.sender, task: o.task, body: { key: o.key, agent: o.agent, due: o.due.toISOString(), kind: o.kind ?? "reminder" } });
   return true;
 }
 
@@ -804,7 +809,13 @@ export async function fireWake(w: W, key: string, now: Date): Promise<void> {
     // The task lock first (the order every task transition takes), so a close or reassignment can't slip in between.
     const open = await w.tx.query("select assignee_agent_id, status from core.tasks where workspace_id = $1 and id = $2 for no key update", [w.ws, task]);
     const t = open.rows[0];
-    if (!t || t.assignee_agent_id !== r.agent_id || t.status === "done" || t.status === "cancelled") continue;
+    const gone = !t ? "task_gone" : t.assignee_agent_id !== r.agent_id ? "reassigned" : t.status === "done" || t.status === "cancelled" ? "task_closed" : undefined;
+    const said = { key: r.key, agent: r.agent_id, kind: r.kind };
+    if (gone) {
+      await emit(w, "wake.dropped", { task, body: { ...said, why: gone } });
+      continue;
+    }
+    await emit(w, "wake.fired", { task, body: said });
     const sender = ActorSchema.parse(r.sender);
     // The wake keeps the scope it was set with; `null` narrows nothing, so it is left out and the sender's scope applies.
     await enqueue(w, { agent: r.agent_id, task, key: `wake:${r.key}`, ...(r.tools ? { tools: r.tools } : {}), input: { sender, authority: r.authority, body: r.kind === "retry" ? { kind: "retry" } : { kind: "reminder", note: r.note } } });
@@ -1156,9 +1167,10 @@ export async function tellRequester(
   task: TaskId,
   // `notice`: what the owner reads when the notice reaches them (the `notice.owner` body's kind and text).
   // `ownerNever`: the owner is never noticed, even as the last-resort requester (a refusal is no page).
-  o: { key: string; item: string; title: string; body: Record<string, unknown>; notice: { kind: "decision" | "alert"; text: string }; by: Actor; authority: Authority; noticeDirectOwner: boolean; ownerNever?: boolean },
+  // `ownerCall`: a question's (questionRoute): false sends one that is no owner call to the settler, never the owner.
+  o: { key: string; item: string; title: string; body: Record<string, unknown>; notice: { kind: "decision" | "alert"; text: string; subject?: string }; by: Actor; authority: Authority; noticeDirectOwner: boolean; ownerNever?: boolean; ownerCall?: boolean },
 ): Promise<Requester> {
-  const r = await requesterOf(w, task, { told: true });
+  const r = await requesterOf(w, task, { told: true, ...(o.ownerCall === undefined ? {} : { ownerCall: o.ownerCall }) });
   const input = { sender: o.by, authority: o.authority, body: o.body };
   switch (r.kind) {
     case "agent":
