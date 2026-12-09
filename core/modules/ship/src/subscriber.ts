@@ -125,7 +125,7 @@ async function adopt(q: Query, e: Ev, n: number, via: string, by: string | null,
   await q(
     `insert into adoptions (repo, number, state, via, head, handed_by, author, fork, can_modify, head_repo) values ($1, $2, 'active', $3, $4, $5, $6, $7, $8, $9)
      on conflict (repo, number) do update set state = 'active', via = excluded.via, handed_by = excluded.handed_by, generation = adoptions.generation + 1, head = excluded.head, regen = false, carry_head = null, held_for = null,
-       wakes = 0, rounds = 0, merge_asked = null, refused = null, held_why = null, held_kind = null, said = null, saying = null, saying_ref = null, saying_at = null, at = now(), fork = excluded.fork or adoptions.fork,
+       wakes = 0, rounds = 0, merge_asked = null, refused = null, refused_at = null, held_why = null, held_kind = null, said = null, saying = null, saying_ref = null, saying_at = null, at = now(), fork = excluded.fork or adoptions.fork,
        can_modify = excluded.can_modify, head_repo = coalesce(excluded.head_repo, adoptions.head_repo), author = coalesce(excluded.author, adoptions.author)`,
     [e.repo.toLowerCase(), n, via, e.data.head ?? "", by, author, pr?.fork === true, pr?.fork === true && pr.canModify, pr?.fork ? pr.headRepo : null],
   );  // A new hand-off tries again each code-made write a hold may have come from (one that did not land); the head's one re-run stays spent, and so does a landed fork review (the head has been reviewed).
@@ -307,7 +307,7 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
       )).rowCount > 0;
     if (r.fork && r.head !== "" && r.state === "active" && f.state === "open") return hold(q, e, n, r, { kind: "hold", hold: "fork", why: "a new commit came from the fork, so it needs a new hand-off" }, out);
     // A new head starts its own counters, and resumes a PR held by a cap or a stalled fix; a retargeted PR's new head has its base.
-    await q("update adoptions set head = $3, head_at = now(), regen = $4, retargeted = false, wakes = 0, merge_asked = null, merge_asked_at = null, refused = null, state = case when state = 'held' and held_kind in ('cap', 'stall') and held_for is distinct from 'reapprove' then 'active' else state end, held_kind = case when state = 'held' and held_kind in ('cap', 'stall') and held_for is distinct from 'reapprove' then null else held_kind end where repo = $1 and number = $2", [repo, n, f.head, regen]);
+    await q("update adoptions set head = $3, head_at = now(), regen = $4, retargeted = false, wakes = 0, merge_asked = null, merge_asked_at = null, refused = null, refused_at = null, state = case when state = 'held' and held_kind in ('cap', 'stall') and held_for is distinct from 'reapprove' then 'active' else state end, held_kind = case when state = 'held' and held_kind in ('cap', 'stall') and held_for is distinct from 'reapprove' then null else held_kind end where repo = $1 and number = $2", [repo, n, f.head, regen]);
     r = (await adoption(q, repo, n)) ?? r;
   }
   // A fork whose author stopped letting maintainers push: Ship can't work it.
@@ -616,7 +616,7 @@ export async function onOutcome(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg):
   // changed): the PR stays Ship's, its merge is asked again in an hour (an ask counts as recent until then), and the fleet hears
   // of it while it lasts (health.ts). Its words are said on the PR once each.
   if (!asStack && !stacked) {
-    await q(`update adoptions set refused = $3, merge_asks = 0, merge_asked_at = now() + interval '${REFUSED_WAIT}' - interval '${MERGE_WAIT}' where repo = $1 and number = $2`, [repo.toLowerCase(), n, why]);
+    await q(`update adoptions set refused = $3, refused_at = now(), merge_asks = 0, merge_asked_at = now() + interval '${REFUSED_WAIT}' - interval '${MERGE_WAIT}' where repo = $1 and number = $2`, [repo.toLowerCase(), n, why]);
     return note(q, e, n, row, { kind: "refused", why });
   }
   return hold(q, e, n, row, { kind: "hold", hold: "stall", why: stacked ? `it is part of a stack, and GitHub refused to queue it through its stack API too (${why.slice(0, 120)}): a person queues it` : `GitHub refused the merge: ${why}`, quiet: true }, []);

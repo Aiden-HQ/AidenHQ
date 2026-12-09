@@ -597,6 +597,28 @@ test("a merge GitHub refused is asked again hourly, said on the PR once per reas
   expect(await health()).toBeUndefined();
 });
 
+test("the fleet hears the latest refusal, whichever PR it is on", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ task: "t1" });
+  expect(await feed(h, event("pull_request.opened", { number: 24, head: "h1" }, { author: "aidenhq" }))).toEqual([merge(24, "h1")]);
+  expect(await feed(h, event("pull_request.opened", { number: 30, head: "h1" }, { author: "aidenhq" }))).toEqual([merge(30, "h1")]);
+  const health = async () => (await rows(h, "select detail from core.module_health where module = 'ship'"))[0]?.detail;
+  const refuse = (n: number, why: string) => outcome(h, "pr_merge", { repo: REPO, number: n, head: "h1" }, "failed", `failed: the vendor refused the write: ${why}`);
+  expect(await refuse(24, "403 older permission")).toEqual([]);
+  expect(await health()).toEqual(expect.stringContaining(`${REPO}#24: 403 older permission`));
+  expect(await rows(h, "select count(*)::int as n from mod_ship.adoptions where refused_at is not null")).toEqual([{ n: 1 }]);
+  // The lower-numbered PR's refusal is older: the higher-numbered PR's is what the fleet hears, at any order of arrival.
+  await rows(h, "update mod_ship.adoptions set refused_at = now() - interval '2 hours' where number = 24");
+  expect(await refuse(30, "405 newer rule")).toEqual([]);
+  expect(await health()).toEqual(expect.stringContaining(`${REPO}#30: 405 newer rule`));
+  // And a new refusal on the first PR becomes the latest again, with its new words.
+  await rows(h, "update mod_ship.adoptions set refused_at = now() - interval '1 hour' where number = 30");
+  expect(await refuse(24, "403 changed permission")).toEqual([]);
+  expect(await health()).toEqual(expect.stringContaining(`${REPO}#24: 403 changed permission`));
+  expect(await rows(h, "select count(*)::int as n from mod_ship.adoptions where refused_at is not null")).toEqual([{ n: 2 }]);
+});
+
 test("a member's PR is told GitHub's refusal once, and a new head clears it", async () => {
   h = await fresh();
   await h.setting("ship", ship);
@@ -612,7 +634,7 @@ test("a member's PR is told GitHub's refusal once, and a new head clears it", as
   expect(calls(await refuse(), "pr_note")).toEqual([]);
   await h.facts({ head: "h2" });
   expect(calls(await feed(h, event("pull_request.synchronize", { number: 224, head: "h2" })), "pr_merge")).toHaveLength(1);
-  expect((await rows(h, "select refused from mod_ship.adoptions where number = 224"))[0]).toEqual({ refused: null });
+  expect((await rows(h, "select refused, refused_at from mod_ship.adoptions where number = 224"))[0]).toEqual({ refused: null, refused_at: null });
 });
 
 test("every wait Ship makes is bounded: an update that never lands, wedged checks that stay running and a retarget that never takes hold the PR", async () => {

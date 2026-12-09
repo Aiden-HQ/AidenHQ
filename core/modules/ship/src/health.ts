@@ -62,7 +62,7 @@ async function refusedMerges(ctx: HostApi): Promise<State | undefined> {
   // Only what Ship still asks: none while it is paused, none of a repo it is off for.
   const cfg = await readConfig(ctx);
   if (cfg.paused) return undefined;
-  const { rows: all } = await ctx.db.query("select repo, number, refused from adoptions where state = 'active' and refused is not null order by number");
+  const { rows: all } = await ctx.db.query("select repo, number, refused from adoptions where state = 'active' and refused is not null order by refused_at desc nulls last, number");
   const rows = all.filter((r) => effective(cfg.raw, String(r.repo), cfg.fleet)?.enabled);
   const first = rows[0];
   if (!first) return undefined;
