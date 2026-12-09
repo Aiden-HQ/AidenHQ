@@ -560,7 +560,19 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       const attested: string[] = [];
       for (const r of rows) {
         const name = z.string().parse(r.name);
-        if ((await this.check(name)).ok) attested.push(name);
+        const a = adapterPair(name);
+        if ("kind" in a) continue;
+        // Only a positive answer is applied, and only to a row still signed out when it lands: a pairing finished or a disconnect made meanwhile is never overwritten by this sweep.
+        const seen = await a.pair.status(name).catch(() => undefined);
+        if (!seen || !("state" in seen) || seen.state !== "linked" || !seen.account) continue;
+        const account = seen.account;
+        const done = await d.store.tx(async (tx) => {
+          const cur = await tx.query("select 1 from core.connections where workspace_id = $1 and name = $2 and status = 'needs_connect' for update", [d.ws, name]);
+          if (!cur.rowCount) return false;
+          await reportStatus(tx, d.ws, name, { status: "connected", account });
+          return true;
+        });
+        if (done) attested.push(name);
       }
       return attested;
     },

@@ -216,9 +216,11 @@ export function createIngest(o: { td: TdClient; store: Store; feed: Feed; me: ()
 
   /** The chats seen before whose newest message is above the newest seen: what arrived while the adapter was down, read back from history. */
   async function reconcile(): Promise<void> {
+    // The positions are read before anything awaits: a live message stored while the lists load must not raise the floor past one that arrived while the adapter was down.
+    const seen = q.seen.all() as { chat_id: number; last: number }[]; // as: the columns selected
     // A fresh start has no chat loaded, and getChat refuses every one ("Chat not found"): the lists are loaded first, so what arrived while the adapter was down is found.
     for (const list of [{ _: "chatListMain" }, { _: "chatListArchive" }]) await loadChatList(td, list).catch((err: unknown) => o.log.warn({ err: String(err).slice(0, 200) }, "loading the chat list before the read-back failed; chats not loaded are skipped"));
-    for (const { chat_id, last } of q.seen.all() as { chat_id: number; last: number }[]) await recover(chat_id, last); // as: the columns selected
+    for (const { chat_id, last } of seen) await recover(chat_id, last);
   }
 
   /** One chat's messages above `last` (up to `upTo`), read back from history and queued in order. */

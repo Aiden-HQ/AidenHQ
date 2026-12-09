@@ -5,6 +5,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
+import { PROVIDER_CONNECTIONS } from "./connections.ts";
 import { AgentState, Bucket, DecisionState, Explanation, Lane, NotifyTestResult as NotifyTestOut, Priority, SettingsSave, Teammates as TeammatesOut, WriteState } from "./contract.ts";
 import { type Actor, errText, type Refusal, refuse, type UserId, type WorkspaceId } from "../kinds/index.ts";
 import { FENCE_CLOSE, FENCE_OPEN } from "../loop/index.ts";
@@ -284,13 +285,15 @@ function boardTools(): OwnerTool[] {
         const h = z.object({ needs: z.object({ total: z.number() }), waiting: z.object({ total: z.number() }) }).loose().parse(home);
         // Each connection that needs the owner, with its one link: the ones that worked and stopped first, then those never set up.
         const down = (await (c.ports.connect?.tiles(c.ws) ?? [])).flatMap((t) => {
-          if (t.status !== "needs_connect" && t.status !== "problem") return [];
+          // A model provider is set on Model settings, not on a Connect page.
+          if ((t.status !== "needs_connect" && t.status !== "problem") || PROVIDER_CONNECTIONS.some((p) => p === t.connection)) return [];
           const state = t.status === "problem" ? "not_working" : t.since ? "needs_reconnect" : "not_set_up";
           return [{ connection: t.connection, title: t.title, state, ...(t.problem ? { problem: t.problem } : {}), ...(t.since ? { since: t.since } : {}), link: `${c.origin}/#/settings/connections?connect=${encodeURIComponent(t.connection)}` }];
         });
         const connections = [...down.filter((d) => d.state !== "not_set_up"), ...down.filter((d) => d.state === "not_set_up")];
         const stopped = connections.filter((d) => d.state !== "not_set_up");
-        const words = [stopped.length ? ` ${stopped.length} connection${stopped.length === 1 ? "" : "s"} stopped working (${stopped.map((d) => d.title).join(", ")}): reconnect from the links in \`connections\`.` : "", connections.length > stopped.length ? ` ${connections.length - stopped.length} still to set up.` : ""].join("");
+        // Counts only: a module's own titles stay in the fenced data.
+        const words = [stopped.length ? ` ${stopped.length} connection${stopped.length === 1 ? "" : "s"} stopped working: reconnect from the links in \`connections\`.` : "", connections.length > stopped.length ? ` ${connections.length - stopped.length} still to set up.` : ""].join("");
         return { text: `${h.needs.total} need you, ${h.waiting.total} waiting on others.${words}`, data: { ...Obj.parse(home), connections } };
       },
     }),
