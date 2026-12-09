@@ -2,6 +2,7 @@
 // (granted to the PR reviewer), an answer to a finding, and the owner's dismissal.
 import { text, type HostApi, isMap, Refused } from "@aidenhq/core-sdk";
 import { authorKind, classify, factsOf, tooMany, TOO_MANY_FILES, type FileChange } from "../recipe/tiers.ts";
+import { auditRunnable } from "./audit.ts";
 import { CATALOG, described, detect, whyNot, type Mode } from "./catalog.ts";
 import { ENGINES, entryOf, label, readConfig, type Entry } from "./config.ts";
 import { answer, dismiss, FINDING_ID, SLUG } from "./findings.ts";
@@ -78,6 +79,27 @@ export async function reviewModels(ctx: HostApi): Promise<string[]> {
 
 /** Every ready-made reviewer a repo review may tick, in the board's words. */
 export const codeReviewCatalog = async () => ({ options: CATALOG.map(described) });
+
+/**
+ * What the Check a repo form needs for one repository: its head commit (the default branch's, or the full sha asked for), and every catalog option with whether it
+ * fits the repo's files and whether an audit can run it (code_review_audit refuses the whole ask when one ticked option can't).
+ */
+export const codeReviewRepoOptions = async (a: unknown, ctx: HostApi) => {
+  const repo = isMap(a) ? text(a.repo).toLowerCase() : "";
+  const ref = isMap(a) && typeof a.commit === "string" && a.commit ? a.commit : undefined;
+  if (!SLUG.test(repo)) throw new Refused("a repository is owner/name");
+  if (ref !== undefined && !/^[0-9a-f]{40}$/.test(ref)) throw new Refused("a commit is the full 40-character sha");
+  const got = await ctx.tools.call("github", "repo_head", { repo, ...(ref ? { ref } : {}) });
+  const head = isMap(got) && got.kind === "ok" && isMap(got.result) ? got.result : undefined;
+  if (!head || typeof head.sha !== "string" || !Array.isArray(head.paths)) throw new Refused(`that repository can't be read: ${JSON.stringify(got).slice(0, 200)}`);
+  const paths = head.paths.filter((p): p is string => typeof p === "string");
+  const fit = detect(paths, CATALOG, "one_off");
+  const ticked = new Set(fit.recommended);
+  return {
+    repo, branch: text(head.branch), sha: head.sha, truncated: head.truncated === true,
+    options: CATALOG.map((o) => ({ ...described(o), runnable: auditRunnable(o), ticked: ticked.has(o.id) && auditRunnable(o), unavailable: whyNot(o, paths, "one_off") ?? (auditRunnable(o) ? null : "A repository audit can't run this yet") })),
+  };
+};
 
 /** The options a repo's paths fit, which are ticked by default and why each other one cannot run. */
 export const codeReviewAvailable = async (a: unknown) => {

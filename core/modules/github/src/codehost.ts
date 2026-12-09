@@ -347,6 +347,18 @@ export const codehostReads: Record<string, Read> = {
       }
     },
   ),
+  repo_head: read(
+    "A repository's default branch and its head commit now (or the commit `ref` names, a full sha), with the file paths at that commit (capped; `truncated` says whether the cap cut the list): what a whole-repo code review is asked for. Reads any repository the sign-in can read.",
+    z.object({ repo: repoArg, ref: z.string().regex(SHA).optional() }),
+    async (a, { gh }) => {
+      const { owner, name } = splitRepo(a.repo);
+      const info = z.looseObject({ default_branch: z.string() }).parse(await gh.get(`/repos/${owner}/${name}`));
+      const sha = z.looseObject({ sha: z.string().regex(SHA) }).parse(await gh.get(`/repos/${owner}/${name}/commits/${a.ref ?? encodeURIComponent(info.default_branch)}`)).sha;
+      const tree = z.looseObject({ tree: z.array(z.looseObject({ path: z.string(), type: z.string() })).optional(), truncated: z.boolean().optional() }).parse(await gh.get(`/repos/${owner}/${name}/git/trees/${sha}`, { recursive: 1 }));
+      const all = (tree.tree ?? []).filter((e) => e.type === "blob");
+      return { repo: `${owner}/${name}`, branch: info.default_branch, sha, truncated: tree.truncated === true || all.length > 20_000, paths: all.slice(0, 20_000).map((e) => e.path) };
+    },
+  ),
   branch_sweep: read(
     "The branches of a repository the sweep may delete, a page at a time by name (ask again with `after: next` for the rest): each a closed or merged pull request's head branch still at that PR's head, in this repository, not the default branch, used by no open pull request, in a repository that deletes head branches on merge. Delete each with branch_delete at its `tip`.",
     z.object({ repo: repoArg, after: z.string().max(255).optional().describe("The `next` of the previous page") }),
