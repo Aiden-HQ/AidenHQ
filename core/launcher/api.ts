@@ -935,6 +935,11 @@ export function controlServer(cfg: Config, runtime: string) {
     const m = req.method ?? "GET", p = url.pathname;
     if (m === "GET" && p === "/health") return json(res, 200, { ok: true });
     if (!authorized(req)) throw new Problem(401, "unauthorized");
+    // The disk the launcher's state (and with it Docker's volumes: the updater measures the same folder) sits on.
+    if (m === "GET" && p === "/disk") {
+      const s = statfsSync(cfg.state);
+      return json(res, 200, { free: Number(s.bavail) * Number(s.bsize), total: Number(s.blocks) * Number(s.bsize) });
+    }
     if (m === "GET" && p === "/runs") {
       const by = new Map<string, Box[]>();
       // Apps are listed through their own port (status per app), so a sandbox reconciler never sees one.
@@ -1096,7 +1101,7 @@ export function controlServer(cfg: Config, runtime: string) {
   const done = (r: { exitCode: number | null; stderr: string }, code: string) => {
     if (r.exitCode !== 0 && !r.stderr.includes("No such container")) throw new Problem(500, code, r.stderr.trim());
   };
-  const stopBox = async (name: string) => done(await docker(["stop", "-t", "10", name], { timeoutMs: 30_000 }), "docker_stop_failed");
+  const stopBox = async (name: string) => done(await docker(["stop", "-t", String(cfg.stopGraceS), name], { timeoutMs: (cfg.stopGraceS + 20) * 1000 }), "docker_stop_failed");
   const rmBox = async (name: string) => done(await removeBox(name), "docker_rm_failed");
 
   // Stop keeps the exited containers and the folder, so the result is still there to collect; remove takes the containers

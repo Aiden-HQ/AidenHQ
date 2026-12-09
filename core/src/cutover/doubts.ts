@@ -1,8 +1,9 @@
 import { z } from "zod";
-import { WorkspaceId } from "../kinds/index.ts";
-import type { Store } from "../store/index.ts";
-import { close, type WorkDeps } from "../work/index.ts";
+import { TaskId, UserId, WorkspaceId, type Actor } from "../kinds/index.ts";
+import type { Store, Tx } from "../store/index.ts";
+import { close, createTask, type WorkDeps } from "../work/index.ts";
 import type { Writes } from "../writes/index.ts";
+import { listed } from "./idmap.ts";
 
 // A write that may have been sent before the cutover is imported `unknown` and listed for the owner (one item, or a self-task in
 // an older import). The owner cannot know either, so each is settled here from the system of record, keyed by the legacy kind the
@@ -21,12 +22,20 @@ export type DoubtFacts = {
 };
 
 const Row = z.object({ id: z.string(), workspace_id: z.string(), task_id: z.string().nullable(), created_at: z.coerce.date(), kind: z.string(), args: z.unknown(), status: z.string().nullable() });
+const Remaining = z.object({ workspace_id: z.string(), id: z.string(), connection: z.string(), tool: z.string(), task_number: z.coerce.number().nullable(), kind: z.string(), legacy: z.string() });
 const Finish = z.object({ issue: z.string().optional(), comment: z.string().optional() });
 const SetStatus = z.object({ issue: z.string().optional(), status: z.string().min(1) });
 const Comment = z.object({ issue: z.string().optional(), body: z.string(), reopen: z.boolean().optional() });
 const Delegate = z.object({ parent: z.string().optional(), title: z.string().min(1), agent: z.string().min(1), wait: z.boolean().optional() });
 /** A comment this long, at least, is distinctive enough to stand for itself anywhere (a short one counts only on its named task). */
 const COMMENT_PROOF_MIN = 40;
+const SYSTEM: Actor = { kind: "system" };
+const UNCERTAIN_MARKER = "import:uncertain";
+const UNCERTAIN_TITLE = "Move to the new core: writes with an unknown outcome";
+const UNCERTAIN_TASK = "import:uncertain-task";
+const KERNEL = "data/kernel/kernel.db";
+const BEGIN = "<!-- import:uncertain:begin -->";
+const END = "<!-- import:uncertain:end -->";
 
 /** The imported tasks as their writes named them: a legacy identifier by the number the import kept, Paperclip's id by the import's map. */
 type Tasks = {
@@ -135,15 +144,126 @@ async function judge(r: z.infer<typeof Row>, facts: DoubtFacts, tasks: Tasks): P
   }
 }
 
+const uncertainBody = (rows: z.infer<typeof Remaining>[]): string => {
+  const lines = rows.map((r) => `- \`${r.connection}.${r.tool}\` (${r.kind}, legacy record ${r.legacy})${r.task_number === null ? "" : ` on T-${r.task_number}`}: its outcome is unknown — [open the exact request and record whether it arrived](#/approvals/${r.id})`);
+  return [BEGIN,
+    `${rows.length} write${rows.length === 1 ? "" : "s"} made before the move to the new core may or may not have reached ${rows.length === 1 ? "its vendor" : "their vendors"}. None of them was sent again, and none will be.`,
+    "",
+    "Each is recorded as unknown. Open its card to see the exact stored request (whatever its place in Agents › Decisions) and record whether it arrived. Nothing is re-sent automatically: if one did not arrive, ask for it again on its task. This item closes when every write has an outcome; closed before then, it returns while any is still unknown.",
+    "",
+    ...lines,
+    END,
+  ].join("\n");
+};
+
+/** Replace only the generated list, keeping notes the owner wrote outside it; a deleted end marker still leaves one list. */
+const refreshedBody = (current: string, rows: z.infer<typeof Remaining>[]): string => {
+  const body = uncertainBody(rows);
+  const begin = current.indexOf(BEGIN);
+  if (begin < 0) return `${current}\n\n${body}`;
+  const end = current.indexOf(END);
+  return `${current.slice(0, begin)}${body}${end > begin ? current.slice(end + END.length) : ""}`;
+};
+
+type Query = (sql: string, args: unknown[]) => Promise<{ rows: unknown[] }>;
+
+/** The imported writes still unknown: durable provenance, never a self-task, because an import files none. A resumed imported send is a new one. */
+async function remaining(query: Query, ws: WorkspaceId): Promise<z.infer<typeof Remaining>[]> {
+  const { rows } = await query(
+    `select w.workspace_id, w.id, w.connection, w.tool, t.number as task_number,
+            w.origin->'request'->>'kind' as kind, w.origin->>'legacy' as legacy
+     from core.writes w left join core.tasks t on t.workspace_id = w.workspace_id and t.id = w.task_id
+     where w.workspace_id = $1 and w.state = 'unknown' and w.origin->>'kind' = 'import' and w.origin->'request'->>'plan' = 'delivery' and w.effect_key like 'import:write:%'
+     order by w.created_at, w.id`,
+    [ws],
+  );
+  return rows.map((r) => Remaining.parse(r));
+}
+
+async function syncUncertain(d: { store: Store; work: WorkDeps }, tx: Tx, ws: WorkspaceId, rows: z.infer<typeof Remaining>[]): Promise<void> {
+  const open = await tx.query(
+    `select t.id, t.body from core.tasks t join core.task_markers m on m.workspace_id = t.workspace_id and m.task_id = t.id
+       join cutover.obligations o on o.workspace_id = t.workspace_id and o.task_id = t.id and o.disposition = 'imported' and o.key like $3
+    where t.workspace_id = $1 and m.marker = $2 and t.status not in ('done', 'cancelled') order by t.number desc limit 1 for no key update of t`,
+    [ws, UNCERTAIN_MARKER, `${UNCERTAIN_TASK}%`],
+  );
+  const current = open.rows[0] ? z.object({ id: TaskId, body: z.string().nullable() }).parse(open.rows[0]) : undefined;
+  if (!rows.length) {
+    if (current) await close({ ...d.work, tx, ws }, current.id, "done", SYSTEM);
+    return;
+  }
+  const body = uncertainBody(rows);
+  if (current) {
+    const next = refreshedBody(current.body ?? "", rows);
+    if (next !== current.body) await tx.query("update core.tasks set body = $3, updated_at = now() where workspace_id = $1 and id = $2", [ws, current.id, next]);
+    return;
+  }
+  const owner = UserId.optional().parse((await tx.query("select id from core.users where workspace_id = $1 and role = 'owner' order by created_at limit 1", [ws])).rows[0]?.id);
+  // Without an owner there is no one to file the item with: the import report still lists every record.
+  if (!owner) return void (await listed(tx, ws, "tail", { kind: "uncertain-writes", ref: "no-owner", why: `${rows.length} uncertain writes listed in the import report: no owner to file one item with` }));
+  // The generation's key is its oldest unproven write, so an item closed after an earlier set never swallows a later one.
+  const oldest = rows[0];
+  if (!oldest) return;
+  // A generation the owner closed while a doubt remained is not reused: the next one files under a new key.
+  const filed = await tx.query(
+    "select count(*)::int as n from cutover.obligations where workspace_id = $1 and key like $2",
+    [ws, `${UNCERTAIN_TASK}%`],
+  );
+  const generation = z.coerce.number().int().parse(filed.rows[0]?.n) + 1;
+  const task = await createTask({ ...d.work, tx, ws }, {
+    title: UNCERTAIN_TITLE,
+    body,
+    assignee: { user: owner },
+    markers: [UNCERTAIN_MARKER],
+    by: SYSTEM,
+    authority: "owner",
+    effect: { key: `${UNCERTAIN_MARKER}:${oldest.id}:${generation}`, item: UNCERTAIN_MARKER },
+  });
+  await tx.query("update core.tasks set labels = array_append(labels, 'needs-response') where workspace_id = $1 and id = $2 and not ('needs-response' = any(labels))", [ws, task]);
+  await tx.query(
+    "insert into cutover.obligations (workspace_id, key, store, legacy_state, disposition, task_id, payload) values ($1, $2, $3, $4, 'imported', $5, $6) on conflict do nothing",
+    [ws, `${UNCERTAIN_TASK}:${oldest.id}:${generation}`, KERNEL, "records.uncertain", task, "{}"],
+  );
+}
+
+/** One owner item per workspace, built from what no proof settled; an open one is refreshed, and one with nothing left is closed. */
+async function syncUncertainItems(d: { store: Store; work: WorkDeps }): Promise<void> {
+  // Which workspaces to visit: those with an open item and those with an unproven write. The item's own list is read inside its transaction.
+  const pending = await d.store.pool.query(
+    `select distinct w.workspace_id::text as workspace_id from core.writes w
+     where w.state = 'unknown' and w.origin->>'kind' = 'import' and w.origin->'request'->>'plan' = 'delivery' and w.effect_key like 'import:write:%'`,
+  );
+  const open = await d.store.pool.query(
+    `select distinct t.workspace_id::text as workspace_id from core.tasks t join core.task_markers m on m.workspace_id = t.workspace_id and m.task_id = t.id
+       join cutover.obligations o on o.workspace_id = t.workspace_id and o.task_id = t.id and o.disposition = 'imported' and o.key like $2
+     where m.marker = $1 and t.status not in ('done', 'cancelled')`,
+    [UNCERTAIN_MARKER, `${UNCERTAIN_TASK}%`],
+  );
+  const workspaces = new Set([...pending.rows, ...open.rows].map((r) => z.string().parse(r.workspace_id)));
+  for (const raw of workspaces) {
+    const ws = WorkspaceId.parse(raw);
+    try {
+      await d.store.tx(async (tx) => {
+        const rows = await remaining((sql, args) => tx.query(sql, args), ws);
+        await syncUncertain(d, tx, ws, rows);
+      });
+    } catch (err) {
+      // One workspace's failure never stops another's item from being refreshed or closed; the next pass retries this one.
+      console.error(`cutover: syncing uncertain writes for ${ws} failed`, err);
+    }
+  }
+}
+
 /**
  * Settles each imported write whose delivery is unknown that the system of record proves, closing the self-task that held it when
- * one does. One that cannot be read (a vendor down, no code host) stays unknown and is tried again by the next pass.
+ * one does. One that cannot be read (a vendor down, no code host) stays unknown and is tried again by the next pass. After the
+ * pass, the single owner item lists exactly what remains.
  */
 export async function settleDoubts(d: { store: Store; writes: Writes; work: WorkDeps; facts: DoubtFacts }): Promise<{ settled: number; kept: number }> {
   const { rows } = await d.store.pool.query(
     `select w.workspace_id, w.id, w.task_id::text as task_id, w.created_at, w.args, w.origin->'request'->>'kind' as kind, t.status
      from core.writes w left join core.tasks t on t.workspace_id = w.workspace_id and t.id = w.task_id
-     where w.state = 'unknown' and w.origin->>'kind' = 'import' order by w.created_at`,
+     where w.state = 'unknown' and w.origin->>'kind' = 'import' and w.origin->'request'->>'plan' = 'delivery' and w.effect_key like 'import:write:%' order by w.created_at`,
   );
   const tasks = storeTasks(d.store);
   let settled = 0;
@@ -170,6 +290,7 @@ export async function settleDoubts(d: { store: Store; writes: Writes; work: Work
       kept++;
     }
   }
+  await syncUncertainItems(d);
   return { settled, kept };
 }
 

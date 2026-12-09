@@ -27,6 +27,7 @@ vendor.calls.fetch = async (...a) => {
 const ws = WorkspaceId.parse(env.WS);
 const stopPing = pingParent();
 const core = await startCore(loadConfig({ DATABASE_URL: env.DATABASE_URL }), {
+  parts: {},
   body: async () => ({}),
   secret: () => "test-secret-0123456789-0123456789-0123456789",
   now,

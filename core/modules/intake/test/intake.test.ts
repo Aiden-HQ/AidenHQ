@@ -3,11 +3,11 @@
 import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import type { HostWorld } from "../../../test/modhost-world.ts";
-import { resetSettings, sharedWorld, truncateModules } from "../../../test/shared-world.ts";
+import { sharedWorld } from "../../../test/shared-world.ts";
 import { intakeWorld, rows } from "./world.ts";
 
 // One world for the file, emptied before each journey.
-const fresh = sharedWorld(() => intakeWorld(), async (w) => (await truncateModules(w, "intake"), await resetSettings(w)));
+const fresh = sharedWorld(() => intakeWorld());
 let h: HostWorld;
 
 const T0 = "2026-12-06T10:00:00.000Z";

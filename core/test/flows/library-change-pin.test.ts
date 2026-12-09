@@ -93,3 +93,19 @@ test("a library change already landed is pinned when executed again or read by s
   expect(failed).toMatchObject({ outcome: "delivered", result: { not_applied: expect.stringContaining("the module did not load") } });
   expect(await bad.status?.({ ws: r.x.ws, connection: "code", effectKey: row.effect_key })).toMatchObject({ state: "delivered", result: { not_applied: expect.stringContaining("the module did not load") } });
 }, 60_000);
+
+test("two git caches over one directory never fetch the same repository together", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "lcp-"));
+  cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
+  const remotes = join(dir, "codehost-local");
+  mkdirSync(remotes);
+  const seed = join(dir, "seed");
+  await git(dir, "init", "-q", "-b", "main", seed);
+  await Bun.write(join(seed, "VERSION"), "v0\n");
+  await git(seed, "add", "-A");
+  await git(seed, "commit", "-q", "-m", "base");
+  await git(dir, "clone", "-q", "--bare", seed, join(remotes, "instance.git"));
+  const caches = [0, 1].map(() => gitCache(dir, codeHostFor({ local: localCodeHost(remotes) })));
+  const fetched = await Promise.all(Array.from({ length: 12 }, (_, i) => caches[i % 2]!.fetch("local/instance")));
+  expect(fetched.every((f) => f.defaultBranch === "main")).toBe(true);
+});

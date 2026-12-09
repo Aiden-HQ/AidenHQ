@@ -160,7 +160,7 @@ test("max_parallel holds admission and a raised cap starts the held row", async 
 
 // An attempt the owned loop left suspended on its own write's decision is resumed by the box body through the write record:
 // a delivered send is its result, and an unknown one goes to a self-task, as a detached call's does.
-for (const lost of [false]) { // the unknown-delivery case timed out on CI (flaky: removed, never re-run)
+for (const lost of [false, true]) {
   test(`an attempt's own approved write resumes through the write record${lost ? ", its unknown delivery held by a self-task" : ""}`, async () => {
     const calls: unknown[] = [];
     const executor: Executor = { execute: async (c) => (calls.push(c.args), lost ? { outcome: "unknown", why: "socket hang up" } : { outcome: "delivered", result: { ok: true } }) };
@@ -181,6 +181,8 @@ for (const lost of [false]) { // the unknown-delivery case timed out on CI (flak
     const [held] = await x.q("select id, wait_task from core.writes where task_id = $1", [task]);
     expect(held?.wait_task).toBeNull();
     id = WriteId.parse(held?.id);
+    // The attempt is parked on the decision before it is approved: it then resumes through the write record, never past it.
+    await until("the attempt is parked on the decision", async () => (await x.q("select 1 from absurd.t_runs where state = 'sleeping'")).length > 0 || undefined);
     await x.tx((t) => x.core.writes.decide(t.tx, t.ws, dec.id, { digest: dec.digest, decision: "approve", by: { user: x.ownerId }, via: "board" }));
     await x.settled(task);
     expect(calls).toHaveLength(1);

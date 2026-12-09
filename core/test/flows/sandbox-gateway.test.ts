@@ -280,6 +280,12 @@ test("an upstream that drops a tool call's required arguments is asked around on
     [0.01, "gen-bad1"],
     [0.01, "gen-good1"],
   ]);
+  // The loss is counted: one event with the agent, model, tool and tool count, never the arguments.
+  const lost = await until("the lost call is recorded", async () => {
+    const r = (await w.db.store.pool.query("select body from events.log where workspace_id = $1 and kind = 'tool.args_lost'", [w.ws])).rows;
+    return r.length ? r : undefined;
+  });
+  expect(lost.map((r) => r.body)).toEqual([{ agent: "a", model: MODEL, tool: "slack_read", offered: 2 }]);
 
   // The run's next call avoids the upstream; an empty call to a tool that requires nothing is passed on as it is.
   w.or.reply(reply("gen-exec", "{}", "exec"));
@@ -1452,6 +1458,18 @@ test("an agent run's `aidenhq apply` stages the instance repository's branch onl
   expect(called).toEqual([{ name: "code__apply", args: { repo: "acme/inst", branch: "fleet/kit", head: sha } }]);
   expect(await sh(dir, "git", "--git-dir", join(w.dir, "git", "acme", "inst.git"), "rev-parse", stagedRef(w.sbx, "fleet/kit"))).toBe(sha);
 }, 60_000);
+
+test("a model no upstream serves with the deferral protocol is asked again without it, and never asked again", async () => {
+  const OTHER = "openai/gpt-nodefer";
+  const w = await world({ spec: { models: [MODEL, OTHER] }, price: (m) => (m === OTHER ? PRICE : "unlisted") });
+  const tools = [{ type: "function", name: "exec_command" }];
+  w.or.reply({ status: 400, body: JSON.stringify({ error: { code: 400, message: "No endpoint supports deferred tools for this model." } }) }, { events: answer("fine") }, { events: answer("ok") }, { events: answer("ok") });
+  expect(await (await w.post("/api/v1/responses", { model: OTHER, input: "a", stream: true, tools })).text()).toContain("fine");
+  await (await w.post("/api/v1/responses", { model: OTHER, input: "b", stream: true, tools })).text();
+  // Another model still asks.
+  await (await w.post("/api/v1/responses", { model: MODEL, input: "c", stream: true, tools })).text();
+  expect(w.or.requests.map((r) => r.body["deferred_tools"] !== undefined)).toEqual([true, false, false, true]);
+});
 
 // Last in the file: an account that refuses the protocol is remembered for the process.
 test("OpenRouter is asked to defer none of a run's tools, unless there are too many or its account refuses the ask", async () => {

@@ -124,7 +124,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
         return asOwner(ctx, async (tx, o) => {
           const agent = i.assignee === "me" ? undefined : AgentId.safeParse(i.assignee);
           if (agent) {
-            const ok = agent.success && (await tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and enabled", [ctx.ws, agent.data])).rowCount;
+            const ok = agent.success && (await tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and enabled and not internal", [ctx.ws, agent.data])).rowCount;
             if (!agent.success || !ok) return refuse("unknown_agent", "no such teammate");
           }
           const parent = i.parent === undefined ? undefined : await taskIn(tx, ctx.ws, i.parent);
@@ -209,7 +209,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
           const was = (await tx.query("select assignee_agent_id, bucket, bucket_rank, labels, priority, bucket_since::text, plan_on::text from core.tasks where workspace_id = $1 and id = $2", [ctx.ws, t.id])).rows[0];
           const held = z.object({ assignee_agent_id: z.string().nullable(), bucket: Bucket.nullable(), plan_on: z.string().nullable(), bucket_rank: z.coerce.number().nullable(), labels: z.array(z.string()), priority: Priority, bucket_since: z.string().nullable() }).parse(was);
           const agent = ctx.input.to === "me" ? undefined : AgentId.safeParse(ctx.input.to);
-          if (agent && !(agent.success && (await tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and enabled", [ctx.ws, agent.data])).rowCount)) return refuse("unknown_agent", "no such teammate");
+          if (agent && !(agent.success && (await tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and enabled and not internal", [ctx.ws, agent.data])).rowCount)) return refuse("unknown_agent", "no such teammate");
           const x = w(tx, ctx.ws);
           // A conversation is one chat per agent: a chat for a Slack thread cannot move to an agent that already has that
           // thread's chat, so the request is refused as it stands rather than aborting on the unique index.
@@ -575,7 +575,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       // A new chat with Aiden (or the named teammate), alongside its others: the owner's own words are its first message, and its answer the thread.
       handle: (ctx) =>
         asOwner(ctx, async (tx, o) => {
-          const { rows: found } = await tx.query("select id from core.agents where workspace_id = $1 and key = $2 and enabled", [ctx.ws, ctx.input.agent ?? "chief-of-staff"]);
+          const { rows: found } = await tx.query("select id from core.agents where workspace_id = $1 and key = $2 and enabled and not internal", [ctx.ws, ctx.input.agent ?? "chief-of-staff"]);
           const agent = AgentId.safeParse(found[0]?.id);
           if (!agent.success) return refuse("unknown_agent", "no such teammate");
           const said = await startChat(w(tx, ctx.ws), agent.data, o.by, ctx.input.text, ctx.input.request);

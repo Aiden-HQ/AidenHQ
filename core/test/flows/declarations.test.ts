@@ -540,7 +540,20 @@ test("a local module's agent_skills reach another module's agent and go when it 
   expect(await skills()).toEqual(["kit.kit-howto", "library.owner-taste"]);
 }, 120_000);
 
-
+test("a module agent's internal flag is written from its declaration and cleared when the declaration drops it", async () => {
+  const x = await world({ local: root({ kit, peer: join(decl, "peer") }) });
+  try {
+    const peer = mod(x, "peer");
+    const bot = peer.manifest.agents?.["peer-bot"] ?? fail("no agent");
+    const internal = async () => (await x.q("select internal from core.agents where key = 'peer-bot'"))[0]?.internal;
+    expect(await x.host.publish({ ...peer, manifest: { ...peer.manifest, agents: { "peer-bot": { ...bot, internal: true } } } })).toEqual({ ok: true });
+    expect(await internal()).toBe(true);
+    expect(await x.host.publish({ ...peer, manifest: peer.manifest })).toEqual({ ok: true });
+    expect(await internal()).toBe(false);
+  } finally {
+    await x.close();
+  }
+}, 60_000);
 
 test("a saved grant list keeps its owner's decisions and still gets a tool the manifest adds later", async () => {
   h = await world({ local: root({ kit }) });

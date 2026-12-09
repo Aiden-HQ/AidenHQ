@@ -6,10 +6,10 @@ import { parseManifest } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import type { AppPort, AppSpec, AppStatus } from "../../launcher/protocol.ts";
 import { appTokenSecret, identityKeys } from "../../src/modhost/index.ts";
-import { BuildFailed, retireApps, type AppImages } from "../../src/runtime/index.ts";
+import { appsPart, BuildFailed, retireApps, type AppImages } from "../../src/apps/index.ts";
 import type { ReviewHook } from "../../src/writes/index.ts";
 import { fixtures, hostWorld } from "../modhost-world.ts";
-import { eventsMark, moduleTables, sharedWorld, snapshotTables } from "../shared-flow-world.ts";
+import { eventsBase, sharedWorld } from "../shared-world.ts";
 import { until } from "../until.ts";
 
 // Phase 3b Task 9, the run path: the real apps-platform module deploys, restarts and rolls back a local module's app on
@@ -24,7 +24,7 @@ const waitedDeploys = (a: { q: (sql: string, params?: unknown[]) => Promise<{ st
     return rows.length >= n && rows.every((r) => r.state !== "intent" && r.state !== "sending") ? true : undefined;
   }, 30_000);
 // Writes filed in the background (a build watch's deploy, the pass's) that have not ended yet.
-const filing = (a: { q: (sql: string) => Promise<unknown[]> }) => until("the writes filed in the background have ended", async () => (await a.q("select 1 from core.writes where state in ('intent', 'sending')")).length === 0 || undefined, 30_000);
+const filing = (a: { backgroundFilings(): Promise<void> }) => a.backgroundFilings();
 // The build watch's poll in these worlds.
 const WATCH_MS = 100;
 const digest = (n: number) => `example.test/dash@sha256:${String(n).repeat(64).slice(0, 64)}`;
@@ -35,6 +35,8 @@ function fakePort() {
   const starts: { name: string; gen: number; spec: AppSpec }[] = [];
   const stops: [string, number][] = [];
   const bad = new Set<string>();
+  // An image in `crashing` starts and exits at once, over and over: the deploy sees a crash loop, without waiting out its grace.
+  const crashing = new Set<string>();
   const refused = new Set<string>();
   const lost = new Set<string>();
   const now = new Map<string, AppStatus>();
@@ -50,7 +52,8 @@ function fakePort() {
         throw new Error(`docker refused ${spec.image}`);
       }
       starts.push({ name, gen, spec });
-      const s: AppStatus = { gen, state: "running", healthy: !bad.has(spec.image), restarts: 0, exitCode: null, oom: false, address: `10.232.0.2:${spec.port}`, startedAt: new Date().toISOString() };
+      const crash = crashing.has(spec.image);
+      const s: AppStatus = { gen, state: crash ? "exited" : "running", healthy: !bad.has(spec.image) && !crash, restarts: crash ? 4 : 0, exitCode: crash ? 1 : null, oom: false, address: `10.232.0.2:${spec.port}`, startedAt: new Date().toISOString() };
       now.set(name, s);
       if (lost.has(spec.image)) throw new Error("the launcher's answer was lost");
       return s;
@@ -71,10 +74,10 @@ function fakePort() {
   };
   const reset = () => {
     for (const x of [starts, stops]) x.length = 0;
-    for (const x of [bad, refused, lost, now, used]) x.clear();
+    for (const x of [bad, crashing, refused, lost, now, used]) x.clear();
     down.on = false;
   };
-  return { port, starts, stops, bad, refused, lost, now, down, used, reset };
+  return { port, starts, stops, bad, crashing, refused, lost, now, down, used, reset };
 }
 
 // The fakes' branch head: a push moves it (as the code host's branch moves before it announces the move).
@@ -96,7 +99,7 @@ function defaultImages(): AppImages {
   };
 }
 
-async function makeWorld(o: { launcher?: boolean; review?: boolean }) {
+async function makeWorld(o: { launcher?: boolean }) {
   branch.head = "a".repeat(40);
   const use: Use = { images: defaultImages(), review: undefined };
   const official = mkdtempSync(join(tmpdir(), "ahq-apps-run-"));
@@ -116,8 +119,15 @@ async function makeWorld(o: { launcher?: boolean; review?: boolean }) {
       return use.images.noAutoRollback?.bind(use.images);
     },
   } as AppImages;
-  const review: ReviewHook = (...a) => (use.review ?? (() => { throw new Error("no review hook for this test"); }))(...a);
-  const w = await hostWorld({ ...(o.review ? { review } : {}), livenessMs: 30_000, dirs: { official, local: join(RUN, "local") }, ...(o.launcher === false ? {} : { apps: { port: fake.port, images, toolsUrl: "http://gate:3130/apps/v1", watchMs: WATCH_MS } }) });
+  // With none chosen, the reviewer answers as the kernel's own default does when none is wired in.
+  const review: ReviewHook = (...a) => (use.review ?? (async () => ({ decision: "escalate" as const, reason: "no reviewer is wired in this build" })))(...a);
+  // The writes the kernel files for the platform in the background, until they end.
+  const filings = new Set<Promise<unknown>>();
+  const onFiling = (p: Promise<unknown>) => {
+    const ended = p.then(() => undefined, () => undefined).finally(() => filings.delete(ended));
+    filings.add(ended);
+  };
+  const w = await hostWorld({ review, livenessMs: 30_000, dirs: { official, local: join(RUN, "local") }, ...(o.launcher === false ? {} : { parts: { apps: appsPart }, apps: { port: fake.port, images, toolsUrl: "http://gate:3130/apps/v1", watchMs: WATCH_MS, onFiling } }) });
   const refused = [...w.host.registry.refused.entries()];
   if (refused.length) throw new Error(`refused: ${JSON.stringify(refused)}`);
   w.vault.put("apps/dash/DASH_SALT", "salt-value");
@@ -143,38 +153,40 @@ async function makeWorld(o: { launcher?: boolean; review?: boolean }) {
     if (!("ok" in r)) throw new Error(`tick: ${JSON.stringify(r)}`);
     return r.value as { kind: string; connection: string; tool: string; args: Record<string, unknown> }[];
   };
-  // Each test starts from the setup's state: its own images and review, the launcher as it began, the module's rows, no run left
-  // waiting from an earlier test, and events counted from here.
-  const restore = o.launcher === false ? undefined : await snapshotTables(w.db.owner.pool, [...(await moduleTables(w.db.owner.pool, "apps-platform")), "core.apps", "core.app_access"]);
+  // Each test starts from the setup's state: its own images and review, the launcher as it began, and no run left waiting from an earlier test.
   const autonomy0 = JSON.stringify(w.core.view.get(w.ws, "autonomy"));
-  const mark = await eventsMark(w.db.owner.pool);
   const reset = async () => {
     branch.head = "a".repeat(40);
     use.images = defaultImages();
     use.review = undefined;
-    await filing(w);
     fake.reset();
     w.bodies.clear();
-    const open = await w.q("select task_id, task_name, state from absurd.t_runs where state not in ('completed', 'failed', 'cancelled')");
-    for (const r of open) await w.core.store.tx((tx) => w.core.engine.cancel(tx, String(r.task_id)));
-    await restore?.();
     await w.db.owner.pool.query("update core.modules set enabled = true where workspace_id = $1 and name in ('dash', 'pad')", [w.ws]);
-    await mark.rewind();
     w.vault.put("apps/dash/DASH_SALT", "salt-value");
     await w.db.owner.pool.query("delete from core.settings where workspace_id = $1 and key = 'autonomy'", [w.ws]);
     await w.db.owner.pool.query("select pg_notify('core_settings', $1)", [w.ws]);
     await until("the autonomy setting is back to its default", async () => JSON.stringify(w.core.view.get(w.ws, "autonomy")) === autonomy0);
   };
-  const events = (kind: string) => w.q("select * from events.log where kind = $1 and position > $2 order by position", [kind, mark.base]);
-  return { ...w, fake, write, read, tick, events, reset, use };
+  const events = (kind: string) => w.q("select * from events.log where kind = $1 and position > $2 order by position", [kind, eventsBase(self)]);
+  const backgroundFilings = async () => {
+    while (filings.size) await Promise.all([...filings]);
+  };
+  const self = { ...w, fake, write, read, tick, events, reset, use, backgroundFilings };
+  return self;
 }
+const tables = () => ["core.apps", "core.app_access"];
+// No run left waiting from an earlier test.
+const settle = async (w: Awaited<ReturnType<typeof makeWorld>>) => {
+  await filing(w);
+  const open = await w.q("select task_id, task_name, state from absurd.t_runs where state not in ('completed', 'failed', 'cancelled')");
+  for (const r of open) await w.core.store.tx((tx) => w.core.engine.cancel(tx, String(r.task_id)));
+};
 const worlds = {
-  plain: sharedWorld(() => makeWorld({}), (w) => w.reset()),
-  review: sharedWorld(() => makeWorld({ review: true }), (w) => w.reset(), { single: true }),
-  bare: sharedWorld(() => makeWorld({ launcher: false }), (w) => w.reset(), { single: true }),
+  plain: sharedWorld(() => makeWorld({}), (w) => w.reset(), { tables, settle }),
+  bare: sharedWorld(() => makeWorld({ launcher: false }), (w) => w.reset(), { single: true, tables, settle }),
 };
 async function runWorld(o: RunOpts = {}) {
-  const w = await (o.launcher === false ? worlds.bare : o.review ? worlds.review : worlds.plain)();
+  const w = await (o.launcher === false ? worlds.bare : worlds.plain)();
   if (o.images) w.use.images = o.images;
   if (o.review) w.use.review = o.review;
   return w;
@@ -348,10 +360,10 @@ test("a deploy that never answers healthy rolls back to the last healthy image, 
   expect(await a.write("app_restart", { name: "dash" })).toEqual({ ok: true, app: "dash", gen: 6 });
   expect(a.fake.starts.slice(4).map((s) => [s.gen, s.spec.image, s.spec.command])).toEqual([[5, digest(1), ["serve", "1"]], [6, digest(1), ["serve", "1"]]]);
   // A pinned image deploys as given; one that fails with nothing healthy before it raises an incident.
-  a.fake.bad.add(digest(1));
-  a.fake.bad.add(digest(2));
+  a.fake.crashing.add(digest(1));
+  a.fake.crashing.add(digest(2));
   const pinned = `example.test/dash@sha256:${"f".repeat(64)}`;
-  a.fake.bad.add(pinned);
+  a.fake.crashing.add(pinned);
   expect(await a.write("app_deploy", { name: "dash", image: pinned, grace_sec: 1 })).toMatchObject({ ok: false, rolled_back: { healthy: false } });
   expect(await a.events("app.incident")).toHaveLength(1);
 }, 60_000);
@@ -385,7 +397,7 @@ test("a multi-service app starts every service with its image and settings, is p
     ],
   });
   await a.write("app_deploy", { name: "dash" });
-  a.fake.bad.add(local("a", 3));
+  a.fake.crashing.add(local("a", 3));
   expect(await a.write("app_deploy", { name: "dash", grace_sec: 1 })).toMatchObject({ ok: false, gen: 3, rolled_back: { gen: 4, to: 2, healthy: true } });
   expect(await a.write("app_rollback", { name: "dash" })).toEqual({ ok: true, app: "dash", gen: 5, image: local("a", 1) });
   expect(await a.write("app_restart", { name: "dash" })).toEqual({ ok: true, app: "dash", gen: 6 });
@@ -404,7 +416,7 @@ test("a failed generation keeps the serving credential and route, and a second o
   const a = await runWorld();
   await a.write("app_deploy", { name: "dash" });
   const serving = a.vault.vault.get(appTokenSecret("dash")) ?? "";
-  a.fake.bad.add(digest(2));
+  a.fake.crashing.add(digest(2));
   a.fake.refused.add(digest(1));
   expect(await a.write("app_deploy", { name: "dash", grace_sec: 1 })).toMatchObject({ ok: false, gen: 2, rolled_back: { gen: 3, healthy: false } });
   // Generation 2 replaced generation 1, so gen 1's credential went with it; the failed generation's and the refused
@@ -593,16 +605,9 @@ async function healthTicks(a: Awaited<ReturnType<typeof runWorld>>) {
     if (!("ok" in r)) throw new Error(JSON.stringify(r));
     const calls = z.array(z.object({ kind: z.string(), tool: z.string().optional(), args: z.record(z.string(), z.unknown()).optional() }).loose()).parse(r.value).filter((c) => c.kind === "call");
     for (const c of calls) await a.write(c.tool ?? "", c.args ?? {});
-    // The background filings: settled once none is under way and none has appeared for a while.
-    let last = -1;
-    let rows: Record<string, unknown>[] = [];
-    for (let stable = 0; stable < 4; ) {
-      await Bun.sleep(50);
-      rows = (await filings()).filter((w) => !seen.has(String(w.id)));
-      const open = rows.some((w) => ["intent", "sending"].includes(String(w.state)));
-      stable = !open && rows.length === last ? stable + 1 : 0;
-      last = rows.length;
-    }
+    // The background filings: each is started before the module's call returns, so waiting for the ones under way is all there is.
+    await a.backgroundFilings();
+    const rows = (await filings()).filter((w) => !seen.has(String(w.id)));
     for (const w of rows) seen.add(String(w.id));
     // The pass's ask token is its own secret: shown here only as present.
     return [...calls.map((c) => ({ tool: c.tool, args: c.args })), ...rows.map((w) => ({ tool: String(w.tool), args: w.args as Record<string, unknown> }))].map((c) =>

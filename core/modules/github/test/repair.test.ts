@@ -1,10 +1,10 @@
-import { afterAll, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Seen } from "../../../test/fakes/http-vendor.ts";
-import { githubPool, type GithubWorld } from "../../../test/github-world.ts";
+import { sharedGithub, type GithubWorld } from "../../../test/github-world.ts";
 import { until } from "../../../test/until.ts";
 
 // Ship's conflict repair on the code host, end to end through the real github module and the kernel's git cache: a module
@@ -14,8 +14,7 @@ import { until } from "../../../test/until.ts";
 // The repository is a real local one (org `local`, the kernel's git cache fetches it). Synthetic data only.
 
 // One world per stub (the repair's arguments are in the stub's code), reset between tests: a boot is a second.
-const pool = githubPool();
-afterAll(() => pool.closeAll(), 30_000);
+const pool = sharedGithub();
 
 const path = (r: Seen) => r.path.split("?")[0] ?? "";
 const json = (r: Seen | undefined): Record<string, unknown> => JSON.parse(r?.body.toString("utf8") || "null") as Record<string, unknown>;
@@ -93,7 +92,7 @@ async function repairFrom(r: ReturnType<typeof conflicted>, o: { listed?: boolea
   let reviews = 0;
   const args = { repo: "local/api", number: 7, head: r.head, base: r.base, base_ref: "main", globs: ["gen/**", "**/bun.lock"], entries: o.entries ?? keptOf(r) };
   const stub = { repairer: repairer(o.listed ?? true, args) };
-  const w = await pool.get(o.key, { publish: { repos: r.repos }, ...(o.local ? { localStubs: stub } : { stubs: stub }) });
+  const w = await pool(o.key, { publish: { repos: r.repos }, ...(o.local ? { localStubs: stub } : { stubs: stub }) });
   w.hooks.review = async () => void reviews++;
   let reads = 0;
   w.vendor.state.answer = (req) => {

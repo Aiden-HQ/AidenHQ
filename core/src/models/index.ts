@@ -30,7 +30,7 @@ export { launcherClaudeBox } from "./providers/claude-box.ts";
 export { activeFromSettings, ModelPicksSetting } from "./live.ts";
 export { MAX_OUTPUT } from "./prices.ts";
 export { GENERATION, refusalStatus, refusedInBand } from "./stream.ts";
-export { AgentModels, ModelError, ModelErrorKind, ROLES, Turn } from "./types.ts";
+export { AgentModels, ModelError, ModelErrorKind, PROVIDER_CONNECTIONS, ROLES, Turn } from "./types.ts";
 export type {
   CatalogModel,
   Classified,

@@ -1,19 +1,18 @@
-import { afterAll, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import type { Seen } from "../../../test/fakes/http-vendor.ts";
 import { fileDeploySettled } from "../../../src/events/index.ts";
 import { TaskId } from "../../../src/kinds/index.ts";
 import type { HostPorts } from "../../../src/loop/index.ts";
 import { Selector, syncModuleSubscriptions } from "../../../src/work/index.ts";
 import { until } from "../../../test/until.ts";
-import { githubPool, type GithubWorld } from "../../../test/github-world.ts";
+import { sharedGithub, type GithubWorld } from "../../../test/github-world.ts";
 
 // A task waits for a PR or issue to close (`github_wait`): an open one arms the wait, a closed one answers at once, and the
 // feed's close ends the wait with a comment effect on that task, once, however often the event is delivered. Synthetic data.
 
 let g: GithubWorld | undefined;
 // One world per configuration, reset between tests (a boot is a second): each test owns its tasks, repos and branches.
-const pool = githubPool();
-afterAll(() => pool.closeAll(), 30_000);
+const pool = sharedGithub();
 
 const path = (r: Seen) => r.path.split("?")[0] ?? "";
 type Effect = { position: string; kind: string; task: string; body: string };
@@ -34,7 +33,7 @@ async function settled(w: GithubWorld, position: string, release: string, produc
 test("an open PR arms the wait, its merge comments on the waiting task once, and a closed one answers at once", async () => {
   // The runtime's ports for the loop, kept while the loop stays the world's scripted bodies.
   const ports: { host?: HostPorts | undefined } = {};
-  g = await pool.get("w4cf349", { loop: (x) => ((ports.host = x.host), { body: (a) => (g?.h.bodies.get(a.agent) ?? (async () => ({})))(a) }) });
+  g = await pool("w4cf349", { loop: (x) => ((ports.host = x.host), { body: (a) => (g?.h.bodies.get(a.agent) ?? (async () => ({})))(a) }) });
   const w = g;
   await w.setting("github_repos", ["acme/api"]);
   let state = "open";
@@ -76,7 +75,7 @@ test("an open PR arms the wait, its merge comments on the waiting task once, and
 }, 120_000);
 
 test("an unmerged close and the code host's own close end a wait too", async () => {
-  g = await pool.get("bare");
+  g = await pool("bare");
   const w = g;
   await w.setting("github_repos", ["acme/api"]);
   w.vendor.state.answer = (r) => (path(r) === "/repos/acme/api/issues/9" ? { status: 200, body: { state: "open" } } : { status: 404, body: {} });
@@ -86,7 +85,7 @@ test("an unmerged close and the code host's own close end a wait too", async () 
 }, 120_000);
 
 test("a commit not yet on the default branch arms the wait; the branch move that brings it ends it once, and one already there answers at once", async () => {
-  g = await pool.get("bare");
+  g = await pool("bare");
   const w = g;
   await w.setting("github_repos", ["acme/api"]);
   const SHA = "abc1234def5678abc1234def5678abc1234def56";
@@ -120,7 +119,7 @@ test("a commit not yet on the default branch arms the wait; the branch move that
 }, 120_000);
 
 test("a commit the live deploy carries answers at once; one it does not arms the wait, a settled deploy wakes it once with the release, and asking again is exact", async () => {
-  g = await pool.get("bare");
+  g = await pool("bare");
   const w = g;
   await w.setting("github_repos", ["acme/api"]);
   const SHA = "abc1234def5678abc1234def5678abc1234def56";
@@ -171,7 +170,7 @@ test("a commit the live deploy carries answers at once; one it does not arms the
 }, 120_000);
 
 test("a PR waited on for its deploy wakes after it merges, and a deployed wait on another repo is refused naming the one that deploys", async () => {
-  g = await pool.get("bare");
+  g = await pool("bare");
   const w = g;
   await w.setting("github_repos", ["acme/api"]);
   const MERGE = "9999999999999999999999999999999999999999";
@@ -199,7 +198,7 @@ test("a PR waited on for its deploy wakes after it merges, and a deployed wait o
 }, 120_000);
 
 test("a PR that merges between the wait's read and its row is ready for the next deploy", async () => {
-  g = await pool.get("bare");
+  g = await pool("bare");
   const w = g;
   await w.setting("github_repos", ["acme/api"]);
   // The first read finds it open; by the read after the row, it has merged (the feed's close found no row to mark).
@@ -218,7 +217,7 @@ test("a PR that merges between the wait's read and its row is ready for the next
 }, 120_000);
 
 test("with no deploy known yet a deployed wait is refused; once one settles, the push that lands the commit wakes the wait; the live deploy is read from the retained event when the module starts late", async () => {
-  g = await pool.get("bare");
+  g = await pool("bare");
   const w = g;
   await w.setting("github_repos", ["acme/api"]);
   const SHA = "abc1234def5678abc1234def5678abc1234def56";
@@ -250,7 +249,7 @@ test("with no deploy known yet a deployed wait is refused; once one settles, the
 }, 120_000);
 
 test("a repo the feed does not watch is refused, and a late close from before the wait does not end it", async () => {
-  g = await pool.get("unwatched");
+  g = await pool("unwatched");
   const w = g;
   w.vendor.state.answer = (r) => (path(r) === "/repos/acme/api/issues/5" ? { status: 200, body: { state: "open" } } : { status: 404, body: {} });
   expect(await w.call("github_wait", { repo: "acme/api", number: 5 })).toMatchObject({ kind: "failed", error: expect.stringContaining("does not watch") });

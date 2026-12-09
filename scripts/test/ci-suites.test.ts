@@ -23,7 +23,9 @@ test("a docs-only change runs lint alone and no core flow test; CI itself runs e
 });
 
 test("shared roots run every core flow test; a diff that can't be computed does too", () => {
-  for (const f of ["core/src/store/index.ts", "core/sdk/src/adapter.ts", "core/migrations/202612090000_x.sql", "core/bun.lock", "core/modules/defaults.json", "core/test/fixtures/a.json"]) assert.equal(coreScope(map, [f]), "all", f);
+  for (const f of ["core/src/store/index.ts", "core/src/kinds/index.ts", "core/src/updater/profiles/kernel.seccomp", "core/sdk/src/adapter.ts", "core/migrations/202612090000_x.sql", "core/bun.lock", "core/modules/defaults.json", "core/test/fixtures/a.json"]) assert.equal(coreScope(map, [f]), "all", f);
+  // Any other kernel source runs what imports it.
+  assert.equal(coreScope(map, ["core/src/work/loop.ts"]), "some");
   assert.equal(coreScope(map, null), "all");
   assert.ok(all.includes("test/schedule.test.ts") && all.includes("test/flows/phase5-gate.test.ts"));
   assert.ok(!all.some((f) => f.startsWith("test/sandbox/") || f.startsWith("test/restart/") || f.startsWith("modules/apps-platform/starter/")));

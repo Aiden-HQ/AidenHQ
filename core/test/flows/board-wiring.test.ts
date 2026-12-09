@@ -16,6 +16,7 @@ import { hostWorld } from "../modhost-world.ts";
 import { fakeVendor } from "../fixtures/fake-source.ts";
 import { memVault, testDecl } from "../sources-fixture.ts";
 import { until } from "../until.ts";
+import { boardPart } from "../../src/board/index.ts";
 
 // The kernel-side wiring of the Board: each route answers through the real composition, over HTTP, as a signed-in owner.
 setDefaultTimeout(60_000);
@@ -26,7 +27,7 @@ afterEach(async () => {
 
 test("the kernel's Library is mounted: /api/modules answers with the installed modules", async () => {
   const library = { root: mkdtempSync(join(tmpdir(), "ahq-lib-")), fetch: { cacheDir: mkdtempSync(join(tmpdir(), "ahq-cache-")) } };
-  const h = await hostWorld({ withBoard: { listen: { port: 0, hostname: "127.0.0.1" }, library } });
+  const h = await hostWorld({ parts: { board: boardPart }, withBoard: { listen: { port: 0, hostname: "127.0.0.1" }, library } });
   cleanups.push(() => h.close());
   const http = h.core.http;
   if (!http) throw new Error("the board option starts the listener");
@@ -41,6 +42,7 @@ test("Why, Replay and a subscription's Resync answer through the mounted Board, 
   const handled: number[] = [];
   const base = fakeVendor({ cursor: "time", overlapMs: 0, pageSize: 10, now: () => new Date() });
   const w = await world({
+    parts: { board: boardPart },
     board: { listen: { port: 0, hostname: "127.0.0.1" } },
     sources: { loaded: [{ module: "watcher", connection: "attesting", decl: testDecl(), reads: ["history"] }], calls: base.calls, vault: memVault() },
     consumer: {

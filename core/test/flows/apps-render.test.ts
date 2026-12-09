@@ -4,11 +4,12 @@ import { cpSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AppPort, AppStatus } from "../../launcher/protocol.ts";
-import type { AppImages } from "../../src/runtime/index.ts";
+import { appsPart } from "../../src/apps/index.ts";
+import type { AppImages } from "../../src/apps/index.ts";
 import type { JobOutcome, JobPort, JobRun } from "../../src/sandbox/index.ts";
 import { identityProbes } from "../../modules/apps-platform/src/checks.ts";
 import { fixtures, hostWorld } from "../modhost-world.ts";
-import { eventsMark, moduleTables, sharedWorld, snapshotTables } from "../shared-flow-world.ts";
+import { eventsBase, sharedWorld } from "../shared-world.ts";
 import { until } from "../until.ts";
 
 // Phase 3b Task 9, the page tools: app_view, web_view and app_check through the real apps-platform module and the
@@ -117,7 +118,7 @@ async function makeWorld(o: { image?: boolean } = {}) {
   const w = await hostWorld({
     livenessMs: 30_000,
     dirs: { official, local: join(RENDER, "local") },
-    apps: { port: launcher.port, images, toolsUrl: "http://gate:3131/apps/v1", jobs: fake.jobs, ...(o.image === false ? {} : { renderImage: IMAGE }), lookup: async (host) => (dns[host] ?? []).map((address) => ({ address })) },
+    parts: { apps: appsPart }, apps: { port: launcher.port, images, toolsUrl: "http://gate:3131/apps/v1", jobs: fake.jobs, ...(o.image === false ? {} : { renderImage: IMAGE }), lookup: async (host) => (dns[host] ?? []).map((address) => ({ address })) },
   });
   const refused = [...w.host.registry.refused.entries()];
   if (refused.length) throw new Error(`refused: ${JSON.stringify(refused)}`);
@@ -128,8 +129,6 @@ async function makeWorld(o: { image?: boolean } = {}) {
   asked.length = 0;
   launcher.keep();
   // The file's worlds: each test starts from the app as the setup deployed it, with the launcher and renderer as they were.
-  const restore = await snapshotTables(w.db.owner.pool, [...(await moduleTables(w.db.owner.pool, "apps-platform")), "core.apps", "core.app_access"]);
-  const mark = await eventsMark(w.db.owner.pool);
   const reset = async () => {
     asked.length = 0;
     ops.length = 0;
@@ -138,11 +137,9 @@ async function makeWorld(o: { image?: boolean } = {}) {
     reply = () => ({ status: 200, body: '{"tools":[]}' });
     fake.reset();
     launcher.reset();
-    await restore();
-    await mark.rewind();
   };
   // Events since the test began (the world is shared, so earlier tests' are not this one's).
-  const events = (kind: string) => w.q("select * from events.log where kind = $1 and position > $2 order by position", [kind, mark.base]);
+  const events = (kind: string) => w.q("select * from events.log where kind = $1 and position > $2 order by position", [kind, eventsBase(self)]);
   const read = (tool: string, args: Record<string, unknown>, agent = "scout") => w.host.readAs({ module: "viewer", agent }, { connection: "apps", tool, args }, "external");
   const ok = async (tool: string, args: Record<string, unknown>, agent = "scout") => {
     const r = await read(tool, args, agent);
@@ -158,10 +155,12 @@ async function makeWorld(o: { image?: boolean } = {}) {
     if (r.kind !== "ok") throw new Error(`${tool}: ${JSON.stringify(r)}`);
     return r.result;
   };
-  return { ...w, fake, read, ok, write, events, reset };
+  const self = { ...w, fake, read, ok, write, events, reset };
+  return self;
 }
-const world = sharedWorld(() => makeWorld(), (w) => w.reset());
-const bareWorld = sharedWorld(() => makeWorld({ image: false }), (w) => w.reset());
+const tables = () => ["core.apps", "core.app_access"];
+const world = sharedWorld(() => makeWorld(), (w) => w.reset(), { tables });
+const bareWorld = sharedWorld(() => makeWorld({ image: false }), (w) => w.reset(), { tables });
 
 const claims = (token: string) => JSON.parse(Buffer.from(token.split(".")[1] ?? "", "base64url").toString());
 

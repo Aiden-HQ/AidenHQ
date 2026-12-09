@@ -117,7 +117,8 @@ cite them) for any change under `core/`.
   input items. Enforced by: `core/test/flows/context.test.ts`.
 - **[R:core.context-per-item]** A work item's rendered context is written once, by its first attempt (`core.contexts`,
   its prefix stored once per distinct text in `core.context_prefixes`), and every later attempt of the item sends those
-  bytes: a changed handbook, prompt, grant or memory never alters a retried item. Grants are rechecked when a tool runs.
+  bytes: a changed handbook, prompt, grant or memory never alters a retried item. Grants are rechecked when a tool runs, and the
+  tools offered are the persisted list less those of a connection that needs connecting or is disabled at that read, so a reconnect brings them back.
   Enforced by: `core/test/flows/context.test.ts`.
 - **[R:core.fence-untrusted]** Only the owner principal's words reach the model as user turns. Everything else goes in
   a labelled `fence` block: an agent's comment (whatever authority it carries), a notice, connector input, a fenced
@@ -208,7 +209,7 @@ cite them) for any change under `core/`.
   A CI runner (the launcher's `runner` kind) is handed one org's one-hour runner registration token, minted by the kernel as the
   owner, as a file copied into the fresh container before it starts and deleted by its entrypoint before it registers: never in
   argv, env, a label or a mount, and never to a box (legacy ci-runner parity).
-  Enforced by: `core/test/flows/sandbox-gateway.test.ts`, `core/test/flows/code-push.test.ts`, `core/test/sandbox/tools.test.ts`, `core/test/sandbox/launcher-runner.test.ts`,
+  Enforced by: `core/test/flows/sandbox-gateway.test.ts`, `core/test/flows/code-push.test.ts`, `core/test/sandbox/runner.test.ts`, `core/test/sandbox/launcher-runner.test.ts`,
   `core/test/flows/claude-argv.test.ts`, `core/test/flows/plan-session.test.ts`, `core/test/sandbox/launcher.test.ts`,
   `core/image/claude-check.ts`, `core/modules/design/test/design.test.ts`. See ADR 0022.
 - **[R:core.repo-declares-computer]** A repo's coding environment and evidence are declared in its own

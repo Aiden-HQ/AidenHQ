@@ -2,9 +2,12 @@ import { afterAll, afterEach, describe, expect, setDefaultTimeout, test } from "
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { accountsLive, askKernel, LEGACY_VAPID, postReport, runStage, serveCutover, signinCheck, stageCopy, type ControlDeps } from "../../src/cutover/index.ts";
+import { DatabaseSync } from "node:sqlite";
+import pg from "pg";
+import { accountsLive, askKernel, LEGACY_VAPID, postReport, runStage, serveCutover, signinCheck, stageCopy, type ControlDeps, type ModuleImports } from "../../src/cutover/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
-import { connectionStatusPort, PROVIDER_CONNECTIONS, providerSignin } from "../../src/board/index.ts";
+import { connectionStatusPort, providerSignin } from "../../src/board/index.ts";
+import { PROVIDER_CONNECTIONS } from "../../src/models/index.ts";
 import { seedProviders } from "../../src/runtime/index.ts";
 import { AUTH, CONN, dropImportedTemplate, importedWorld, KERNEL, LEGACY_SHA, type Imported } from "../cutover-world.ts";
 
@@ -72,6 +75,41 @@ describe("the cutover's kernel verbs", () => {
     stop();
     stop = serveCutover(sock, { ...deps, isOpen: () => true }).stop;
     await expect(askKernel(sock, "/import", { ...req, legacyVault: undefined, stage: "final" })).rejects.toThrow("the kernel is open");
+  });
+
+  test("an open kernel runs a module's warehouse import again over the socket, from a copy of legacy's warehouse, and only that kind", async () => {
+    open = await importedWorld();
+    const legacy = new pg.Client({ connectionString: open.src.warehouseUrl });
+    await legacy.connect();
+    await legacy.query("create schema src_sec; create table src_sec.verdict (finding_id text, verdict text); insert into src_sec.verdict values ('f1', 'confirmed'), ('f2', 'not-affected')");
+    await legacy.end();
+    const dir = mkdtempSync(join(tmpdir(), "legacy-stage-"));
+    let value: unknown = { counts: { verdict: 2 }, notes: ["2 applied"], dropped: [{ table: "x", why: "derived" }] };
+    const seen: unknown[] = [];
+    const modules: ModuleImports = {
+      files: (m) => (m === "files" ? ["data/x.db"] : undefined),
+      warehouse: () => ({ sec: ["src_sec.verdict"], files: ["src_sec.verdict"] }),
+      stage: (m) => (m === "sec" || m === "files" ? { dir, at: "/legacy" } : undefined),
+      invoke: async (_m, input) => {
+        const i = input as { files: unknown[]; warehouse: Record<string, string> };
+        // The worker reads the table staged in its slot, as at the cutover.
+        const db = new DatabaseSync(join(dir, "sec", "warehouse", "src_sec.verdict"), { readOnly: true });
+        seen.push({ files: i.files, at: i.warehouse["src_sec.verdict"], rows: db.prepare("select row from rows").all().map((r) => JSON.parse(String(r.row))) });
+        db.close();
+        return { ok: true, value };
+      },
+    };
+    const sock = join(mkdtempSync(join(tmpdir(), "ctl-")), "cutover.sock");
+    stop = serveCutover(sock, { ...control(open, { isOpen: true }), modules }).stop;
+    const ask = (module: string) => askKernel(sock, "/reimport", { module, warehouseUrl: open?.src.warehouseUrl });
+    expect(await ask("sec")).toEqual({ ok: true, counts: { verdict: 2 }, notes: ["2 applied", "dropped x: derived"] });
+    expect(seen).toEqual([{ files: [], at: "/legacy/sec/warehouse/src_sec.verdict", rows: [{ finding_id: "f1", verdict: "confirmed" }, { finding_id: "f2", verdict: "not-affected" }] }]);
+    expect(existsSync(join(dir, "sec"))).toBe(false);
+    // What only the cutover carries stops the run by name, as does a module that also reads legacy files or claims no table.
+    value = { counts: {}, cursors: [{ source: "mail", account: "a", scope: "inbox", cursor: { kind: "token", token: "1" }, liveSince: "2026-11-01T00:00:00Z", everyMs: 1, historyDays: 0, retire: "keep" }] };
+    await expect(ask("sec")).rejects.toThrow(/returned source cursors, which only the cutover carries/);
+    await expect(ask("files")).rejects.toThrow(/also reads legacy files/);
+    await expect(ask("intake")).rejects.toThrow(/declares no legacy warehouse tables/);
   });
 
   test("the report asked over the socket is posted by the kernel and closes the move's gate", async () => {

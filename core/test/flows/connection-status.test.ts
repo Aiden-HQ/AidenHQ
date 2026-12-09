@@ -24,7 +24,7 @@ import {
   type StatusPort,
 } from "../../src/board/index.ts";
 import { append } from "../../src/events/index.ts";
-import { declsOf } from "../../src/runtime/index.ts";
+import { declsOf } from "../../src/board/index.ts";
 import { refuse, type UserId } from "../../src/kinds/index.ts";
 import { reportStatus, type Signin } from "../../src/modhost/index.ts";
 import { createChatGPT, createClaude, createModels, createOpenRouter, type Provider } from "../../src/models/index.ts";

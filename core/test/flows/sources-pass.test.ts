@@ -5,6 +5,7 @@ import { world, type World } from "../fixture.ts";
 import { fakeVendor, type FakeVendor } from "../fixtures/fake-source.ts";
 import { memVault, testDecl } from "../sources-fixture.ts";
 import { until } from "../until.ts";
+import { boardPart } from "../../src/board/index.ts";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -26,7 +27,7 @@ async function setup(o: Opts = {}) {
       vault: memVault(),
     },
     sourceNeeds: { bulkIngest: async () => needs.bulk, enabled: async () => ({ features: [...needs.features], appSources: needs.appSources }) },
-    ...(o.origin ? { board: { listen: { port: 0, hostname: "127.0.0.1" }, origin: o.origin } } : {}),
+    ...(o.origin ? { parts: { board: boardPart }, board: { listen: { port: 0, hostname: "127.0.0.1" }, origin: o.origin } } : {}),
   });
   ref.w = w;
   await w.db.owner.tx(async (tx) => {
@@ -49,6 +50,7 @@ async function setup(o: Opts = {}) {
     await idle(name);
     const before = Number((await scope(name)).runs);
     w.clock.offsetMs += 2 * MIN;
+    await api.due();
     await until(`another pass of ${name}`, async () => {
       const s = await scope(name);
       return Number(s.runs) > before && s.live_run === null;
@@ -367,6 +369,7 @@ test("consecutive authorization refusals back off into one needs-authorization s
       const s0 = await s.scope();
       const due = new Date(s0.next_at).getTime();
       if (due > s.now().getTime()) s.w.clock.offsetMs += due - s.now().getTime() + 1000;
+      await s.api.due();
       const before = Number(s0.runs);
       await until("the due pass runs", async () => {
         const cur = await s.scope();

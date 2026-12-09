@@ -42,20 +42,29 @@ export async function seedRows(q: Query, rows: Record<string, unknown>[]): Promi
      on conflict do nothing`,
     [JSON.stringify(usable)],
   );
-  // Legacy's verdicts (imported at the cutover) stand as its `findings` view showed them: while the finding still matches what the verdict
-  // saw, and a not-affected one for 30 days. Only rows without a verdict of their own, so a later verdict is never overwritten. An
-  // applied verdict is news to the source mirror (it fetches `seq > cursor`), so the row moves; a row with no verdict keeps its seq.
-  // Its change time stays legacy's, so the mirror carries it as history rather than announcing a finding already judged.
-  await q(
+  await applyLegacyVerdicts(q, usable.map((x) => String(x.finding_id)));
+  return r.rowCount;
+}
+
+/**
+ * Applies legacy's verdicts (imported at the cutover, `legacy_verdicts`) as its `findings` view showed them: while the finding still
+ * matches what the verdict saw, and a not-affected one for 30 days. Only rows without a verdict of their own, so a later verdict is
+ * never overwritten; `ids` limits it to those findings (a seed page), else every finding the store holds (an import run after the
+ * seed). An applied verdict is news to the source mirror (it fetches `seq > cursor`), so the row moves; its change time stays
+ * legacy's, so the mirror carries it as history rather than announcing a finding already judged. Answers how many it applied.
+ */
+export async function applyLegacyVerdicts(q: Query, ids?: string[]): Promise<number> {
+  await q("select pg_advisory_xact_lock(hashtext('security.seq'))");
+  const r = await q(
     `update findings f set verdict = d.verdict, verdict_reason = d.reason, verdict_by = d.by_agent, verdict_at = d.decided_at,
        at_severity = f.severity, at_fixed_version = f.fixed_version, at_fix_state = f.fix_state, at_present = f.present,
        seq = nextval('seq')
      from legacy_verdicts d
-     where d.finding_id = f.finding_id and f.verdict is null and f.finding_id = any($1::text[])
+     where d.finding_id = f.finding_id and f.verdict is null and ($1::text[] is null or f.finding_id = any($1::text[]))
        and d.at_severity is not distinct from f.severity and d.at_fixed_version is not distinct from f.fixed_version
        and d.at_fix_state is not distinct from f.fix_state and d.at_present is not distinct from f.present
        and (d.verdict <> 'not-affected' or d.decided_at > now() - interval '30 days')`,
-    [usable.map((x) => x.finding_id)],
+    [ids ?? null],
   );
   return r.rowCount;
 }
@@ -66,8 +75,8 @@ async function seedZerowire(q: Query, rows: Record<string, unknown>[]): Promise<
   if (!usable.length) return 0;
   await q("select pg_advisory_xact_lock(hashtext('security.seq'))");
   const r = await q(
-    `insert into zerowire (guid, title, url, published, summary, cves, exploitation, seq)
-     select guid, title, url, published, summary, coalesce(cves, '{}'), exploitation, 0
+    `insert into zerowire (guid, title, url, published, summary, cves, exploitation, ingested_at, seq)
+     select guid, title, url, published, summary, coalesce(cves, '{}'), exploitation, now(), 0
      from jsonb_to_recordset($1::jsonb) as x(guid text, title text, url text, published timestamptz, summary text, cves text[], exploitation text) on conflict do nothing`,
     [JSON.stringify(usable)],
   );
