@@ -59,7 +59,7 @@ test("a re-run asks only the newest red run of each workflow at the head, and no
   ];
   g = await pool("publish", { publish: {} });
   const w = g;
-  w.vendor.state.answer = (r) => (path(r) === "/repos/acme/api/pulls/7" ? { status: 200, body: pull() } : path(r) === "/repos/acme/api/actions/runs" ? { status: 200, body: { workflow_runs: runs } } : path(r).endsWith("/check-runs") ? { status: 200, body: { check_runs: [] } } : { status: 201, body: {} });
+  w.vendor.state.answer = (r) => (path(r) === "/repos/acme/api/pulls/7" ? { status: 200, body: pull() } : path(r) === "/repos/acme/api/actions/runs" ? { status: 200, body: { workflow_runs: runs } } : path(r).endsWith("/check-runs") ? { status: 200, body: { check_runs: [] } } : path(r).endsWith("/jobs") ? { status: 200, body: { jobs: [] } } : { status: 201, body: {} });
   expect(await w.call("pr_rerun", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "ok" });
   expect(sent(w).map((r) => path(r))).toEqual(["/repos/acme/api/actions/runs/12/rerun-failed-jobs", "/repos/acme/api/actions/runs/31/rerun-failed-jobs", "/repos/acme/api/actions/runs/41/rerun-failed-jobs"]);
   const answer = w.vendor.state.answer;
@@ -69,6 +69,12 @@ test("a re-run asks only the newest red run of each workflow at the head, and no
   v.vendor.state.answer = answer;
   expect(await v.call("pr_rerun", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "failed", error: expect.stringContaining("changed") });
   expect(sent(v)).toHaveLength(0);
+  // A token short of the Actions permission refuses in the words of the identity that lacks it, never as "no red run".
+  g = await pool("publish", { publish: {} });
+  const x = g;
+  x.vendor.state.answer = (r) => (path(r) === "/repos/acme/api/pulls/7" ? { status: 200, body: pull() } : path(r) === "/repos/acme/api/actions/runs" ? { status: 403, body: { message: "Resource not accessible by integration" } } : { status: 200, body: { check_runs: [] } });
+  expect(await x.call("pr_rerun", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "refused", why: expect.stringContaining("Actions permission") });
+  expect(sent(x)).toHaveLength(0);
 }, 90_000);
 
 test("a note is a new comment every time, opening with its marker and signed, never an edit; an assignment names its login", async () => {
@@ -201,3 +207,97 @@ test("a job that finished while its check still reads as running is re-run once,
   expect(await w.call("pr_rerun", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "ok" });
   expect(sent(w).map((r) => path(r))).toEqual(["/repos/acme/api/actions/jobs/601/rerun"]);
 }, 60_000);
+
+test("a PR run whose job stayed queued past five minutes is cancelled and re-run whole at the same head; a recent queue, a push run and another PR's run are not", async () => {
+  const long = new Date(Date.now() - 10 * 60_000).toISOString();
+  const now = new Date().toISOString();
+  const runs = [
+    { id: 71, workflow_id: 1, event: "pull_request", pull_requests: [{ number: 7 }], status: "in_progress", conclusion: null, created_at: long, head_sha: HEAD },
+    // A run that already completed is never probed, whatever its trigger.
+    { id: 72, workflow_id: 1, event: "push", pull_requests: [{ number: 7 }], status: "completed", conclusion: "success", created_at: long, head_sha: HEAD },
+    // A queued job younger than the threshold is a runner still picking it up.
+    { id: 73, workflow_id: 2, event: "pull_request", pull_requests: [{ number: 7 }], status: "in_progress", conclusion: null, created_at: now, head_sha: HEAD },
+    // Another PR at the same head is not this PR's.
+    { id: 74, workflow_id: 3, event: "pull_request", pull_requests: [{ number: 8 }], status: "in_progress", conclusion: null, created_at: long, head_sha: HEAD },
+    // A job waiting on an environment's approval is a person's decision, not a runner queue.
+    { id: 75, workflow_id: 4, event: "pull_request", pull_requests: [{ number: 7 }], status: "in_progress", conclusion: null, created_at: long, head_sha: HEAD },
+    // A run held by its concurrency group (`pending`) is GitHub's own queue, not a stuck job.
+    { id: 76, workflow_id: 5, event: "pull_request", pull_requests: [{ number: 7 }], status: "pending", conclusion: null, created_at: long, head_sha: HEAD },
+    // A push run at the same head (naming the PR) is another trigger's: cancelling it would not clear the PR's check.
+    { id: 77, workflow_id: 6, event: "push", pull_requests: [{ number: 7 }], status: "in_progress", conclusion: null, created_at: long, head_sha: HEAD },
+  ];
+  const jobs: Record<string, unknown> = {
+    "71": [{ id: 801, status: "queued", created_at: long, head_sha: HEAD }, { id: 802, status: "in_progress", created_at: long, head_sha: HEAD }],
+    "73": [{ id: 803, status: "queued", created_at: now, head_sha: HEAD }],
+    "74": [{ id: 804, status: "queued", created_at: long, head_sha: HEAD }],
+    "75": [{ id: 805, status: "waiting", created_at: long, head_sha: HEAD }],
+    "76": [{ id: 806, status: "queued", created_at: long, head_sha: HEAD }],
+    "77": [{ id: 807, status: "queued", created_at: long, head_sha: HEAD }],
+  };
+  const answer = (r: Seen) => {
+    const p = path(r);
+    if (p === "/repos/acme/api/pulls/7") return { status: 200, body: pull() };
+    if (p === "/repos/acme/api/actions/runs") return { status: 200, body: { workflow_runs: runs } };
+    if (p === `/repos/acme/api/commits/${HEAD}/check-runs`) return { status: 200, body: { check_runs: [] } };
+    const run = /^\/repos\/acme\/api\/actions\/runs\/(\d+)\/jobs$/.exec(p);
+    if (run && r.method === "GET") return { status: 200, body: { jobs: jobs[run[1] ?? ""] ?? [] } };
+    return { status: 201, body: {} };
+  };
+  g = await pool("publish", { publish: {} });
+  const w = g;
+  w.vendor.state.answer = answer;
+  expect(await w.call("pr_rerun", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "ok" });
+  // The cancel lands at once; the re-run waits for the module's tick, once GitHub finished cancelling the run.
+  expect(sent(w).map((r) => [r.method, path(r)])).toEqual([["POST", "/repos/acme/api/actions/runs/71/cancel"]]);
+  expect((await w.h.db.owner.pool.query('select repo, number, head, run from "mod_github".rerun_queue')).rows).toEqual([{ repo: "acme/api", number: 7, head: HEAD, run: "71" }]);
+  // GitHub changed the queue between the decision and the send: nothing is sent.
+  g = await pool("publish", { publish: {} });
+  const v = g;
+  v.hooks.review = async () => void (jobs["71"] = [{ id: 801, status: "completed", created_at: long, head_sha: HEAD }]);
+  v.vendor.state.answer = answer;
+  expect(await v.call("pr_rerun", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "failed", error: expect.stringContaining("changed") });
+  expect(sent(v)).toHaveLength(0);
+}, 90_000);
+
+test("the tick re-runs a cancelled run only after GitHub finished cancelling it, and drops the row once the attempt is the later one", async () => {
+  const long = new Date(Date.now() - 10 * 60_000).toISOString();
+  const run = { id: 71, workflow_id: 1, event: "pull_request", pull_requests: [{ number: 7 }], status: "in_progress", conclusion: null as string | null, run_attempt: 1, created_at: long, head_sha: HEAD };
+  const answer = (r: Seen) => {
+    const p = path(r);
+    if (p === "/repos/acme/api/pulls/7") return { status: 200, body: pull() };
+    if (p === "/repos/acme/api/actions/runs") return { status: 200, body: { workflow_runs: [run] } };
+    if (p === `/repos/acme/api/commits/${HEAD}/check-runs`) return { status: 200, body: { check_runs: [] } };
+    if (p === "/repos/acme/api/actions/runs/71/jobs") return { status: 200, body: { jobs: [{ id: 801, status: "queued", created_at: long, head_sha: HEAD }] } };
+    if (p === "/repos/acme/api/actions/runs/71") return { status: 200, body: run };
+    return { status: 201, body: {} };
+  };
+  g = await pool("publish", { publish: {} });
+  const w = g;
+  w.vendor.state.answer = answer;
+  expect(await w.call("pr_rerun", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "ok" });
+  const due = () => w.h.db.owner.pool.query('update "mod_github".rerun_queue set retry_at = now()');
+  const rows = async () => (await w.h.db.owner.pool.query('select run from "mod_github".rerun_queue')).rows;
+  const tick = async (position: string) => {
+    const r = await w.h.host.workers.invoke("github", "subscriber:github.on_wait", { events: [{ position, kind: "github.tick", body: { name: "churn", slot: position } }] }, 20_000, {});
+    if (!("ok" in r)) throw new Error(`on_wait: ${r.why}`);
+    return r.value as { position: string; kind: string; connection?: string; tool?: string; args?: Record<string, unknown> }[];
+  };
+  // Still running: the cancel has not finished, so nothing is re-run and the row waits a minute.
+  await due();
+  expect(await tick("1")).toEqual([]);
+  expect(await rows()).toHaveLength(1);
+  // Cancelled at the head: the module's own call re-runs that run.
+  run.status = "completed";
+  run.conclusion = "cancelled";
+  await due();
+  expect(await tick("2")).toEqual([{ position: "2", kind: "call", connection: "github", tool: "github_rerun_run", args: { repo: "acme/api", number: 7, head: HEAD, run: 71 } }]);
+  expect(await w.call("github_rerun_run", { repo: "acme/api", number: 7, head: HEAD, run: 71 })).toMatchObject({ kind: "ok" });
+  expect(sent(w).map((r) => path(r))).toContain("/repos/acme/api/actions/runs/71/rerun");
+  // A re-run keeps the run id and adds an attempt: the next tick sees it landed and drops the row without another call.
+  run.status = "in_progress";
+  run.conclusion = null;
+  run.run_attempt = 2;
+  await due();
+  expect(await tick("3")).toEqual([]);
+  expect(await rows()).toEqual([]);
+}, 90_000);
