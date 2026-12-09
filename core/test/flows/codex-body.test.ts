@@ -1,10 +1,11 @@
 import { afterEach, expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
 import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { SessionSpec } from "../../launcher/protocol.ts";
-import { SandboxId, WorkspaceId, type TaskId } from "../../src/kinds/index.ts";
+import { AttemptId, SandboxId, WorkspaceId, type TaskId } from "../../src/kinds/index.ts";
 import { codexOutcome, madeNoCall, madeNoChange } from "../../src/loop/index.ts";
 import type { ProviderId } from "../../src/models/index.ts";
 import { answer } from "../fake-openrouter.ts";
@@ -597,6 +598,21 @@ test("a launch that open reservations crowd out waits for them and tries again; 
   const over = await l.task(agent, { title: "Over the limit" });
   await until("refused", async () => (await l.q("select 1 from core.attempts where task_id = $1 and state = 'refused' and why = 'spend_limit'", [over])).length > 0);
   expect(await l.q("select 1 from core.sandboxes where task_id = $1", [over])).toEqual([]);
+}, 30_000);
+
+test("a delegated task refused at the install's spend limit still pages the owner", async () => {
+  const l = await codexWorld();
+  const agent = await l.agent("aiden");
+  const steward = await l.agent("steward");
+  // A delegated child under an open parent: the failure goes to the parent agent, so the owner must hear from the core.
+  const parent = await l.tx((t) => createTask(t, { title: "Fleet work", assignee: { agent: steward }, by: { kind: "system" }, authority: "owner", hold: true }));
+  await l.q("insert into core.spend (workspace_id, effect_key, step, try, status, reserved_usd, cost_usd, component) values ($1, 'spent', 'spent', 1, 'settled', 0, 1000000, 'sandbox')", [l.ws]);
+  const child = await l.tx((t) => createTask(t, { title: "Over the limit", assignee: { agent }, parent, by: { kind: "agent", agent: steward, attempt: AttemptId.parse(randomUUID()) }, authority: "owner" }));
+  await until("refused", async () => (await l.q("select 1 from core.attempts where task_id = $1 and state = 'refused' and why = 'spend_limit'", [child])).length > 0);
+  const told = await l.events("notice.owner");
+  expect(told.length).toBe(1);
+  expect(told[0]?.task_id).toBe(child);
+  expect(z.object({ text: z.string() }).parse(told[0]?.body).text).toContain("the install's spend limit is reached");
 }, 30_000);
 
 test("a launch refused at the task's cap fails the attempt with its item kept, so the task runs again once there is room", async () => {
