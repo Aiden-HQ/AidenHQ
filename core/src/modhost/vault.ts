@@ -6,7 +6,7 @@
 // place (a rename would leave the container holding the old file), and `project` makes one. A file there whose name has no
 // row is taken in at open: a secret written before the database existed (the installer's, a cutover's).
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
-import { closeSync, constants, existsSync, fstatSync, ftruncateSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, fsyncSync, ftruncateSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import pg from "pg";
 import type { WorkspaceId } from "../kinds/index.ts";
@@ -19,6 +19,8 @@ export const MASTER_KEY_FILE = "/var/lib/aidenhq/master.key";
 const CHANNEL = "aidenhq_secrets";
 /** Legacy's vault in transit during a cutover, read as files by the tail stage: never taken in. */
 const STAGED = "cutover-legacy";
+/** Names deleted on purpose, kept so a file a crash or an old projection left behind is never taken in again. */
+const GONE = ".gone";
 const NAME = /^[A-Za-z0-9_][A-Za-z0-9_./-]*$/;
 
 export type DbVault = Vault & {
@@ -74,7 +76,7 @@ function filesIn(dir: string): [string, string][] {
   const walk = (rel: string) => {
     for (const e of readdirSync(join(dir, rel), { withFileTypes: true })) {
       const name = rel ? `${rel}/${e.name}` : e.name;
-      if (name === STAGED) continue;
+      if (name === STAGED || name === GONE) continue;
       if (e.isDirectory()) walk(name);
       else if (e.isFile() && NAME.test(name)) out.push([name, readFileSync(join(dir, name), "utf8")]);
     }
@@ -93,6 +95,31 @@ export function secretPath(dir: string, name: string): string {
   }
   return join(dir, name);
 }
+
+/** A durable marker that the name was deleted: written before its row goes, so a file left after a crash is not a new secret. */
+function markGone(dir: string, name: string) {
+  const path = join(dir, GONE, name);
+  mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const fd = openSync(path, constants.O_WRONLY | constants.O_CREAT | constants.O_NOFOLLOW, 0o600);
+  try {
+    ftruncateSync(fd, 0);
+    writeSync(fd, "gone\n");
+    fsyncSync(fd);
+  } finally {
+    closeSync(fd);
+  }
+  // Every folder between the marker and the vault folder, so the marker outlives a power loss that keeps the delete.
+  for (let d = dirname(path); ; d = dirname(d)) {
+    const dfd = openSync(d, "r");
+    try {
+      fsyncSync(dfd);
+    } finally {
+      closeSync(dfd);
+    }
+    if (d === dir) break;
+  }
+}
+const unmarkGone = (dir: string, name: string) => rmSync(join(dir, GONE, name), { force: true });
 
 /** In place and only into a regular file: a link in the name's place is never followed. */
 function writeFile(path: string, value: string, create: boolean) {
@@ -179,8 +206,23 @@ export async function openVault(o: { store: Pick<Store, "pool" | "listen">; ws: 
   try {
     // Every row is decrypted before anything is written, so a wrong key fails the open and leaves the table as it was.
     for (const row of (await pool.query<Row>(ROWS, [o.ws])).rows) cache.set(row.name, unseal(o.key, o.ws, row));
+    // A name deleted on purpose is never taken in again from a file left behind: its row gone, its file is cleared here.
+    // A row under it means the name was written again, so the marker goes.
+    const gone = new Set(filesIn(join(o.dir, GONE)).map(([name]) => name));
+    for (const name of gone) {
+      if (cache.has(name)) {
+        unmarkGone(o.dir, name);
+        continue;
+      }
+      try {
+        const path = secretPath(o.dir, name);
+        if (lstatSync(path, { throwIfNoEntry: false })?.isFile()) writeFile(path, "", false);
+      } catch (e) {
+        log(`vault: clearing deleted secret ${name}'s file failed (${errText(e)}); it is not taken in`);
+      }
+    }
     // Then a file with no row is taken in, all in one statement: a value the vault holds is never replaced by a file.
-    const adopt = filesIn(o.dir).filter(([name, value]) => !cache.has(name) && value.trim() !== "");
+    const adopt = filesIn(o.dir).filter(([name, value]) => !gone.has(name) && !cache.has(name) && value.trim() !== "");
     if (adopt.length) {
       const taken = await pool.query<{ name: string }>(
         `with w as (insert into core.secrets (workspace_id, name, key_version, box) select $1, n, $2, b from unnest($3::text[], $4::bytea[]) as t(n, b)
@@ -215,17 +257,31 @@ export async function openVault(o: { store: Pick<Store, "pool" | "listen">; ws: 
       const path = fileOf(name);
       // An empty value unsets it; a container's file stays, empty, for its single-file mount.
       const unset = value.trim() === "";
+      const before = cache.get(name);
       if (unset) cache.delete(name);
       else cache.set(name, value);
+      // The marker goes in before the row: a delete that commits can never leave a populated file that reads as a new secret.
+      if (unset) markGone(o.dir, name);
       // The file follows the commit: a projection can never write a value under it that the database does not hold.
       return commit(name, unset ? undefined : value, () => {
         if (isFile(path)) writeFile(path, unset ? "" : value, false);
+        if (!unset) unmarkGone(o.dir, name);
+      }).catch((e: unknown) => {
+        // A refused write leaves the stored value in place: this vault reads it again rather than a value it no longer holds.
+        if (before !== undefined) cache.set(name, before);
+        else cache.delete(name);
+        throw e;
       });
     },
     remove(name) {
       const path = fileOf(name);
+      const before = cache.get(name);
+      markGone(o.dir, name);
       cache.delete(name);
-      return commit(name, undefined, () => rmSync(path, { force: true }));
+      return commit(name, undefined, () => rmSync(path, { force: true })).catch((e: unknown) => {
+        if (before !== undefined) cache.set(name, before);
+        throw e;
+      });
     },
     async project(name) {
       const path = fileOf(name);

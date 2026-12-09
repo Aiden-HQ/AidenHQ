@@ -88,6 +88,16 @@ test("a file with no row is taken in at open, a row is never replaced by a file,
   await expect(v.project("linkdir/x")).rejects.toThrow("is not a folder");
   expect(() => v.remove("linkdir/x")).toThrow("is not a folder");
   await v.close();
+  // A file a crash or an old projection left after a delete is never taken in again as a new secret; a put makes the name live
+  // again, and the file follows the row.
+  writeFileSync(join(files, "gate/secret"), "revoked-value");
+  const afterDelete = await openVault({ store: db.store, ws, key, dir: files });
+  expect(afterDelete.get("gate/secret")).toBeUndefined();
+  expect(readFileSync(join(files, "gate/secret"), "utf8")).toBe("");
+  await afterDelete.put("gate/secret", "gate-value-again");
+  expect(afterDelete.get("gate/secret")).toBe("gate-value-again");
+  expect(readFileSync(join(files, "gate/secret"), "utf8")).toBe("gate-value-again");
+  await afterDelete.close();
   const reopened = await openVault({ store: db.store, ws, key, dir: files });
   expect(reopened.get("linkdir/x")).toBeUndefined();
   expect(readFileSync(join(away, "x"), "utf8")).toBe("keep");

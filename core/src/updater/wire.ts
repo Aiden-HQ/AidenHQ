@@ -129,7 +129,8 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     const from = of ?? (s && settled(s) ? runningOf(s) : (s?.from ?? null));
     const keyFile = masterKeyFile(paths);
     const key = existsSync(keyFile) ? keyFingerprint(readFileSync(keyFile, "utf8")) : undefined;
-    writeFileSync(join(paths.dumps, "pre-upgrade.dump.release"), `${JSON.stringify({ from, sha256: await sha256File(join(paths.dumps, "pre-upgrade.dump")), roles: await sha256File(rolesOf(paths)), key })}\n`, { mode: 0o600 });
+    // Whole or absent: a record cut short would make every restore refuse a dump that is whole.
+    writeWhole(join(paths.dumps, "pre-upgrade.dump.release"), `${JSON.stringify({ from, sha256: await sha256File(join(paths.dumps, "pre-upgrade.dump")), roles: await sha256File(rolesOf(paths)), key })}\n`, 0o600);
   };
   const ops: ExposureOps = {
     paths,

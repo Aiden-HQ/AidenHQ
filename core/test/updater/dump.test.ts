@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -47,6 +48,7 @@ const hostFor = (run: Exec = exec): Host & { restoreRoles(): Promise<void> } =>
     selfReplace: async () => undefined,
   });
 const listable = async () => (await exec([...compose, "exec", "-T", "postgres", "pg_restore", "--list"], { stdinFile: join(dumps, "pre-upgrade.dump") })).code === 0;
+const sha = (path: string) => createHash("sha256").update(readFileSync(path)).digest("hex");
 
 beforeEach(async () => {
   db = `dump_t_${crypto.randomUUID().replaceAll("-", "").slice(0, 10)}`;
@@ -101,6 +103,8 @@ devPgTest("restore undoes a migration", async () => {
   const before = await host.installedSchema();
   expect(before).toBe(Number(await psql("select count(*) from core_meta.migrations")));
   await host.dump();
+  // The release record binds the dump to its roles; restore checks both before it applies either.
+  writeFileSync(join(dumps, "pre-upgrade.dump.release"), JSON.stringify({ from: null, sha256: sha(join(dumps, "pre-upgrade.dump")), roles: sha(join(dumps, "pre-upgrade.roles.sql")) }));
   expect(await migrateWith({ AIDENHQ_MIGRATIONS_EXTRA: extra })).toEqual(["0100_upgrade_probe.sql"]);
   expect(await host.installedSchema()).toBe(before + 1);
   await psql("delete from public.probe where id = 2");
@@ -113,6 +117,26 @@ devPgTest("restore undoes a migration", async () => {
   expect(await migrateWith({ AIDENHQ_MIGRATIONS_EXTRA: extra })).toEqual(["0100_upgrade_probe.sql"]);
   expect(await host.dbBytes()).toBeGreaterThan(0);
 }, 90_000);
+
+test("a restore refuses a dump and roles from different backups before it touches the database", async () => {
+  dumps = mkdtempSync(join(tmpdir(), "ahq-dumps-"));
+  writeFileSync(join(dumps, "pre-upgrade.dump"), "dump-a");
+  writeFileSync(join(dumps, "pre-upgrade.roles.sql"), "CREATE ROLE b;");
+  const ran: string[] = [];
+  const fake: Exec = async (argv) => {
+    ran.push(argv.join(" "));
+    return { code: 0, out: "", err: "" };
+  };
+  const record = join(dumps, "pre-upgrade.dump.release");
+  // A dump replaced after its record (the backup was cut short).
+  writeFileSync(record, JSON.stringify({ from: null, sha256: "dump-hash", roles: "roles-hash" }));
+  await expect(hostFor(fake).restoreDump()).rejects.toThrow("the dump on disk is not the one its release record was written for");
+  expect(ran).toEqual([]);
+  // Roles replaced after the record, beside the dump it names.
+  writeFileSync(record, JSON.stringify({ from: null, sha256: sha(join(dumps, "pre-upgrade.dump")), roles: "roles-hash" }));
+  await expect(hostFor(fake).restoreDump()).rejects.toThrow("the roles file on disk is not the one the dump's release record was written for");
+  expect(ran).toEqual([]);
+});
 
 devPgTest("a table never migrated reads as schema 0", async () => {
   await psql("drop schema core_meta cascade");

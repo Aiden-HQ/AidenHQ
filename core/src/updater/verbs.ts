@@ -111,7 +111,7 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
         await withLock(w.dir, async () => {
           const s = await w.store.read();
           const running = s && settled(s) ? runningOf(s) : null;
-          if (running?.release !== dumped.release) throw new Error(`the dump is ${dumped.release}'s database: install that release on this server first (aidenhq-updater install --release ${dumped.release}), then restore`);
+          if (!running || running.release !== dumped.release) throw new Error(`the dump is ${dumped.release}'s database: install that release on this server first (aidenhq-updater install --release ${dumped.release}), then restore`);
           // Every service but Postgres stops: nothing holds this server's own secret files while they are replaced by the backup's.
           await w.host.stopServices();
           for (const f of ["dump", "roles", "record"] as const) copyFileSync(join(from, files[f]), f === "roles" ? rolesOf(w.paths) : join(w.paths.dumps, files[f]));
@@ -121,7 +121,9 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
           if (process.getuid?.() === 0) chownSync(masterKeyFile(w.paths), 0, UID);
           // This server's own container files go; the release's start writes each one again from the restored vault.
           clearFolder(w.paths.secrets);
-          await w.host.up(dumped);
+          // The installed manifest, not the record's copy: the record names the release, and the server's own files describe it.
+          // Every container is recreated, so none keeps a single-file mount of the old vault after the files and key changed.
+          await w.host.up(running, { force: true });
           await w.host.ready(180_000);
         });
         console.log(`restored ${dumped.release}'s database and secrets; the board is up`);

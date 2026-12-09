@@ -176,6 +176,14 @@ export function writeWhole(path: string, text: string, mode = 0o644) {
 
 const Services = z.object({ services: z.object({ kernel: z.object({ image: z.string(), environment: z.object({ AIDENHQ_RELEASE: z.string() }) }) }) });
 const ImageRow = z.object({ ID: z.string(), Digest: z.string() });
+/** What `pre-upgrade.dump.release` must say for a restore: the dump and its roles file are the pair it was written for. */
+const DumpHashes = z.object({ sha256: z.string(), roles: z.string().optional() });
+/** sha256 hex of a file, streamed (a dump can be large). */
+async function hashFile(path: string): Promise<string> {
+  const h = createHash("sha256");
+  for await (const chunk of Bun.file(path).stream()) h.update(chunk);
+  return h.digest("hex");
+}
 
 /** The Host, plus `installProfiles` (what `up` does first), which the worker-boundary test calls on its own. */
 export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<void>; stopServices(): Promise<void>; installProfiles(): Promise<void>; render(release: CoreManifest, x?: { provision?: boolean }): Promise<void>; bootstrap(release: CoreManifest): Promise<void>; networkUp(): Promise<{ ci: boolean }>; rerender(e: Exposure, foreignEnabled?: string[], foreignEnv?: Record<string, Record<string, string>>, moduleServices?: ModuleServiceSpec[]): Promise<void>; joinModuleNetworks(): Promise<void>; reconcilePlacement(): Promise<void>; applyDaemonConfig(runscPath: string): Promise<boolean> } {
@@ -612,6 +620,19 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
     // Into an empty database, never a `--clean` restore: that would leave the migration's new objects behind.
     async restoreDump() {
       if (!existsSync(dumpFile)) throw new Error(`there is no dump at ${dumpFile} to restore`);
+      // A backup cut short can leave a new roles file beside the old dump (or the other way round). Neither is applied unless
+      // the release record names both: a rollback then fails loudly instead of restoring one backup's database under another's roles.
+      const recordFile = join(paths.dumps, "pre-upgrade.dump.release");
+      if (existsSync(recordFile)) {
+        let rec: z.infer<typeof DumpHashes>;
+        try {
+          rec = DumpHashes.parse(JSON.parse(readFileSync(recordFile, "utf8")));
+        } catch (e) {
+          throw new Error(`the release record ${recordFile} cannot be read (${e instanceof Error ? e.message : String(e)}); refusing to restore a dump whose roles cannot be checked`);
+        }
+        if ((await hashFile(dumpFile)) !== rec.sha256) throw new Error("the dump on disk is not the one its release record was written for (a backup was cut short): nothing is restored");
+        if (rec.roles !== undefined && (!existsSync(rolesFile) || (await hashFile(rolesFile)) !== rec.roles)) throw new Error("the roles file on disk is not the one the dump's release record was written for (the dump and its roles are from different backups): neither is restored");
+      }
       // The roles the dump's owners and grants name, as they were (a migration since may have renamed or dropped one).
       if (existsSync(rolesFile)) await inPg(`psql -v ON_ERROR_STOP=1 -q -U ${USER} -d postgres`, "restoring the roles", { stdinFile: rolesFile });
       await inPg(`dropdb -U ${USER} --force --if-exists ${DB}`, "dropping the database");
@@ -641,12 +662,13 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
       return n;
     },
 
-    async up(release: CoreManifest) {
+    async up(release: CoreManifest, opts: { force?: boolean } = {}) {
       const s = await o.state();
       await render(release, s.exposure, s.foreignEnabled ?? [], s.launcher, s.front, s.foreignEnv ?? {}, s.moduleServices ?? []);
       await loadProfiles();
       if (s.launcher) await networkUp();
-      await ok([...compose, "up", "-d", "--remove-orphans"], `starting ${release.release}`);
+      // A restore replaces the master key and the secret files: a container that kept its single-file mount would read the old one.
+      await ok([...compose, "up", "-d", "--remove-orphans", ...(opts.force ? ["--force-recreate"] : [])], `starting ${release.release}`);
       // The health tick joins again within a minute, so an upgrade is not held on it.
       await joinModuleNetworks().catch((e: unknown) => console.error("updater: joining the kernel to the module networks failed", e));
     },

@@ -23,8 +23,8 @@ export interface Host {
   migrationEnded(): Promise<void>;
   /** How many migrations core_meta.migrations holds (0 when the table is absent). */
   installedSchema(): Promise<number>;
-  /** Render compose with this release's digests and start it. */
-  up(release: CoreManifest): Promise<void>;
+  /** Render compose with this release's digests and start it; `force` recreates every container (a restore replaced its files). */
+  up(release: CoreManifest, o?: { force?: boolean }): Promise<void>;
   /** The held kernel passed its gate (`aidenhq prepared`) within the time. */
   prepared(timeoutMs: number): Promise<void>;
   /** `aidenhq open --release <r>` on the target image: inserts its reopen row (idempotent). */
