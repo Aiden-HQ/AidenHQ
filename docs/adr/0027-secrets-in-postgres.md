@@ -10,11 +10,13 @@ together, and the sealed password tied them to one machine. Owner, 2026-12-09: t
 ## Decision
 
 - Every secret is a row of `core.secrets`, AES-256-GCM under one 32-byte master key (`/var/lib/aidenhq/master.key`), with
-  the workspace, name and key version bound in. The installer makes the key and shows it once, to be saved in a password manager.
+  the workspace, name and key version bound in. The installer makes the key and shows it once on a terminal (a piped install prints only its path), to be saved in a password manager.
 - The `Vault` interface is the only way to a secret. The updater reaches it through the kernel image (`aidenhq secret`).
 - The files folder keeps only what containers mount, written from the vault. A file with no row is taken in when the vault
-  opens: the installer's and a cutover's, and on an install that had the old vault, all of its files once.
-- A backup is the pre-upgrade dump, the cluster's roles beside it, and the master key (`docs/operations/restore.md`).
+  opens: the installer's and a cutover's, and on an install that had the old vault, all of its files once. Every row is
+  decrypted first, so a wrong key changes nothing. The old vault is deleted only after a dump holding the imported rows.
+- A backup is the pre-upgrade dump, the cluster's roles beside it, and the master key (`docs/operations/restore.md`). The
+  dump's record holds a fingerprint of the key, so a restore refuses a key that does not belong to it.
 
 ## Consequences
 

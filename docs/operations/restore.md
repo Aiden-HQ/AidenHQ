@@ -20,7 +20,11 @@ Every update with migrations makes one. To make one now:
 sudo aidenhq-updater backup
 ```
 
-Copy the three files and the master key off the server.
+Copy the three files and the master key off the server. `backup` refuses while a failed rollback awaits repair: the dump on
+disk is then the good one.
+
+On an install that had the old encrypted vault folder, the first update that moves its secrets into the database makes a new
+dump holding them before it deletes that folder, so `restore-dump` never returns to a database without its secrets.
 
 ## Restore onto a new server
 
@@ -29,7 +33,8 @@ Copy the three files and the master key off the server.
 2. Copy the three files and `master.key` into one folder on the new server.
 3. Run `sudo aidenhq-updater restore <folder>`.
 
-The restore checks the dump and the roles file against their record, then stops every service except Postgres. It puts
+The restore checks the dump and the roles file against their record, and the key against the fingerprint the record holds
+(a key from another install is refused before anything changes). Then it stops every service except Postgres. It puts
 the master key in place, applies the roles, restores the database, and starts the release again. Each container's secret
 file is written again from the restored vault. The board comes back with the old install's data, accounts and connections.
 

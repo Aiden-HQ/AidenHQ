@@ -254,10 +254,10 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   workspace, name and key version bound in. Every row decrypts at open (a wrong key stops the open, never reads as unset); reads
   come from memory and a write is committed in order, with a notification another process's vault reloads the name from. The
   files folder (`/var/lib/aidenhq/secrets`) holds only what containers mount: `aidenhq provision` writes each from the vault before
-  every `up` and, with `--prune`, removes the folder's other files the vault holds; a file with no row is taken in at open (the
-  installer's `auth_secret` and model key, a cutover's files). The updater holds no key: it reads and writes a secret through
+  every `up` and, with `--prune`, removes the folder's other files the vault holds; a file with no row is taken in at open, after
+  every row has decrypted (the installer's `auth_secret` and model key, a cutover's files); a link is never followed out of the folder. The updater holds no key: it reads and writes a secret through
   `aidenhq secret get|put` (`compose run` of the kernel's own definition). An install that had the gocryptfs vault is moved once,
-  after its first good update (`tidySecrets`). Backup and restore: `docs/operations/restore.md`.
+  after its first good update (`tidySecrets`), which first dumps the database with the imported rows. Backup and restore: `docs/operations/restore.md`.
 - The release image and the kernel's lifecycle (phase 7): `Dockerfile` (build context: the repository root; `bun run build:image`) holds the
   kernel, the module host, the Board web and the launcher entry behind `ENTRYPOINT aidenhq` (`bin/aidenhq.ts`: `kernel`, `migrate`,
   `schema --packaged`, `prepared`, `open --release <r>`, `ready`, `sandbox-args`, `launcher`). `src/lifecycle/` is the reopen gate (a kernel
