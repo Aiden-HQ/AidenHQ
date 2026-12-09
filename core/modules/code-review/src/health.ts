@@ -1,7 +1,7 @@
 import type { HostApi } from "@aidenhq/core-sdk";
 
 // Code review's own health: degraded while its newest finished runs all failed to run (the check never started, ended with no
-// receipt, or its receipt was refused), across at least two pull requests, so one broken PR is not an outage of the module. The
+// receipt, or its receipt was refused), across at least two pull requests (a repository audit is not one), so one broken PR is not an outage of the module. The
 // kernel's `module.health` carries it to the fleet's settler (fleet_status `degraded_modules`, incident `module:code-review`),
 // with the newest run's own reason; a review that ran (a done run, or one that withheld findings) clears it. It is read from
 // the runs table, so a restarted worker agrees with the last one.
@@ -24,11 +24,17 @@ export function stateOf(ended: Ended[]): { state: "ok" } | { state: "degraded"; 
 }
 
 let told: string | undefined;
+let queue: Promise<void> = Promise.resolve();
 
-/** Tells the kernel when the state changed (and once after a start). Never fails the pass it follows. */
-export async function reportHealth(ctx: HostApi): Promise<void> {
+/** Tells the kernel when the state changed (and once after a start). One at a time, so an older read never publishes after a newer one. Never fails the pass it follows. */
+export function reportHealth(ctx: HostApi): Promise<void> {
+  queue = queue.then(() => report(ctx));
+  return queue;
+}
+
+async function report(ctx: HostApi): Promise<void> {
   try {
-    const rows = (await ctx.db.tx((tx) => tx.query("select status, receipt is null as bare, why, repo || '#' || number as pr, ended_at from runs where ended_at is not null and status in ('done', 'failed') order by ended_at desc limit $1", [OUTAGE_RUNS]))).rows;
+    const rows = (await ctx.db.tx((tx) => tx.query("select status, receipt is null as bare, why, repo || '#' || number as pr, ended_at from runs where ended_at is not null and number > 0 and status in ('done', 'failed') order by ended_at desc limit $1", [OUTAGE_RUNS]))).rows;
     const s = stateOf(rows.map((r) => ({ status: String(r.status), bare: r.bare === true, why: typeof r.why === "string" ? r.why : null, pr: String(r.pr), at: r.ended_at instanceof Date ? r.ended_at : new Date(String(r.ended_at)) })));
     const said = s.state === "ok" ? "ok" : `degraded ${s.detail}`;
     if (said === told) return;

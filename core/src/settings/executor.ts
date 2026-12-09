@@ -401,6 +401,12 @@ const Claimant = z.object({ agent_id: AgentId, task_id: z.uuid().brand<"TaskId">
           if (bad) return { outcome: "failed" as const, error: bad };
           if ("kind" in now$) return { outcome: "failed" as const, error: `${now$.code}: ${now$.why}` };
           if (now$.rating !== args.bound.rating || canonicalJson(now$.effective) !== canonicalJson(args.bound.effective)) {
+            // A subject that moved on since the caller read it is the likelier cause: say so, with what to send.
+            const moved = (await read(tx, ws, args.changes.map((x) => x.subject), ctxOf(ws, ports, now()))).flatMap((r) => {
+              const x = args.changes.find((c) => subjectKey(c.subject) === r.key);
+              return x && r.rev !== x.base ? [staleWords(r.key, x.base, r, x.value)] : [];
+            });
+            if (moved.length) return { outcome: "failed" as const, error: `stale_base: ${moved.join("; ")}` };
             return { outcome: "failed" as const, error: `rating_changed: ${args.changes.map((ch) => JSON.stringify(ch.subject)).join(", ")} changed since it was reviewed (now ${now$.rating}): file the change again` };
           }
           const saved = await save(

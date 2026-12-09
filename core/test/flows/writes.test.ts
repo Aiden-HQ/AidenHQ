@@ -450,10 +450,16 @@ test("a write left in intent after its run ended is refused once it has sat an h
     );
     return String(row.id);
   };
+  // The hour runs from the end of the run: a just-ended run keeps its writes.
+  const early = await put("early");
+  await w.core.writes.reconcileSends();
+  expect(String((await w.q("select state from core.writes where id = $1", [early]))[0]?.state)).toBe("intent");
+  await w.q("update core.attempts set ended_at = now() - interval '2 hours' where id = $1", [ended.id]);
   const [old, fresh, held, decided] = [await put("old"), await put("fresh", { age: "10 minutes" }), await put("held", { held: true }), await put("decided")];
   await w.q("insert into core.decisions (workspace_id, id, task_id, write_id, origin_key, digest, reason, expires_at) values ($1, $2, $3, $4, 'k', 'decided', 'r', now() + interval '1 day')", [w.ws, crypto.randomUUID(), task, decided]);
   await w.core.writes.reconcileSends();
   const state = async (id: string) => String((await w.q("select state from core.writes where id = $1", [id]))[0]?.state);
+  expect(await state(early)).toBe("refused");
   expect([await state(old), await state(fresh), await state(held), await state(decided)]).toEqual(["refused", "intent", "intent", "intent"]);
   expect(String((await w.q("select outcome from core.writes where id = $1", [old]))[0]?.outcome)).toContain("abandoned");
   // A run of its item still live keeps it.

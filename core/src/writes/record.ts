@@ -486,7 +486,7 @@ export function createWrites(d: WriteDeps) {
             await store.tx(async (tx) => {
               await lockTask(tx, a.ws, a.task);
               const now = await loadWrite(tx, a.ws, id);
-              if (now.state === "intent") await move(tx, a.ws, now, { kind: "refuse" }, agent, err.message);
+              if (now.state === "intent" && (await holds(tx, ref))) await move(tx, a.ws, now, { kind: "refuse" }, agent, err.message);
             });
           }
           throw err;
@@ -1067,7 +1067,7 @@ export function createWrites(d: WriteDeps) {
     const { rows } = await store.pool.query(
       `select w.workspace_id, w.id, w.task_id from core.writes w join core.attempts a on a.workspace_id = w.workspace_id and a.id = w.attempt_id
        where w.state = 'intent' and w.origin is null and w.wait_task is null and w.task_id is not null and a.state <> 'running'
-         and w.updated_at < now() - make_interval(secs => $1)
+         and a.ended_at < now() - make_interval(secs => $1) and w.updated_at < now() - make_interval(secs => $1)
          and not exists (select 1 from core.decisions x where x.workspace_id = w.workspace_id and x.write_id = w.id)
          and not exists (select 1 from core.pending p where p.workspace_id = w.workspace_id and p.item = a.work_item and p.live_run is not null)`,
       [INTENT_ABANDONED_MS / 1000],
@@ -1078,7 +1078,11 @@ export function createWrites(d: WriteDeps) {
         await store.tx(async (tx) => {
           await lockTask(tx, ws, TaskId.parse(r.task_id));
           const w = await loadWrite(tx, ws, z.string().parse(r.id));
-          if (w.state === "intent") await move(tx, ws, w, { kind: "refuse" }, { kind: "system" }, "abandoned: the run that made this write ended before its review answered");
+          const live = await tx.query(
+            "select 1 from core.attempts a join core.pending p on p.workspace_id = a.workspace_id and p.item = a.work_item and p.live_run is not null where a.workspace_id = $1 and a.id = $2",
+            [ws, w.attempt_id],
+          );
+          if (w.state === "intent" && !live.rowCount) await move(tx, ws, w, { kind: "refuse" }, { kind: "system" }, "abandoned: the run that made this write ended before its review answered");
         });
       } catch (err) {
         console.error(`writes: refusing the abandoned intent ${String(r.id)} failed`, err);
