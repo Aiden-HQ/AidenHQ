@@ -7,6 +7,7 @@ import { buildLegacyMini } from "../../../test/fixtures/legacy-mini/index.ts";
 import { legacyInvoke } from "../../../test/legacy-stage.ts";
 import { fixtures, hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
 import { ACCOUNTS_DB, APPS_DB } from "../src/legacy-import.ts";
+import { appsPart } from "../../../src/apps/index.ts";
 
 // What the import makes live rather than only owed: each open access request and unread feedback item under its legacy id, and
 // a deploy ask at the commit each running stateful app served (it gets no first deploy of its own; `pad`, stateless, does).
@@ -26,7 +27,7 @@ test("open requests and the running commits carry as live rows, once", async () 
   cpSync(join(fixtures, "apps-run", "official"), official, { recursive: true });
   cpSync(join(import.meta.dir, ".."), join(official, "apps-platform"), { recursive: true });
   const port: AppPort = { start: async () => Promise.reject(new Error("no start")), stop: async () => undefined, status: async () => null, logs: async () => "" };
-  h = await hostWorld({ livenessMs: 5_000, dirs: { official, local: join(fixtures, "apps-run", "local") }, apps: { port, images: { state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? "a".repeat(40), image: async () => Promise.reject(new Error("no build")) } } });
+  h = await hostWorld({ livenessMs: 5_000, dirs: { official, local: join(fixtures, "apps-run", "local") }, parts: { apps: appsPart }, apps: { port, images: { state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? "a".repeat(40), image: async () => Promise.reject(new Error("no build")) } } });
   const mini = buildLegacyMini({ stores: [ACCOUNTS_DB, APPS_DB] });
   close = () => mini.close();
   for (const [id, app, kind, status, context] of [

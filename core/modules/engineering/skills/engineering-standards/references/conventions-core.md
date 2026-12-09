@@ -244,3 +244,6 @@ cite them) for any change under `core/`.
   `core/migrations/YYYYMMDDHHMM_name.sql` (UTC, when you create the file), so two lanes never take the same name; the
   `NNNN_` files stop at 0096 and sort first. A migration that needs another of yours takes a later minute than it. The ledger is keyed by file name. Enforced by:
   `core/test/flows/store.test.ts`, `core/test/flows/migrations.test.ts`.
+- **[R:core.parts-opt-in]** The Board, the apps and the cutover are optional parts, handed to the runtime as values
+  (`parts: { board, apps, cutover }`); `core/src/runtime/index.ts` and `core/test/fixture.ts` import them as types only, so a
+  flow's import graph reaches only the parts it boots. Enforced by: dependency-cruiser `parts-opt-in`.

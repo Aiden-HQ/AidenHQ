@@ -8,6 +8,7 @@ import { buildLegacyMini } from "../../../test/fixtures/legacy-mini/index.ts";
 import { fixtures, hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
 import { legacyInvoke } from "../../../test/legacy-stage.ts";
 import { ACCOUNTS_DB, APPS_DB } from "../src/legacy-import.ts";
+import { appsPart } from "../../../src/apps/index.ts";
 
 // A local module declaring apps `dash` (calls connections, owned by dash-bot) and `pad` (no calls), beside the real apps platform.
 let h: HostWorld | undefined;
@@ -27,7 +28,7 @@ async function world() {
   cpSync(join(fixtures, "apps-run", "official"), official, { recursive: true });
   cpSync(join(import.meta.dir, ".."), join(official, "apps-platform"), { recursive: true });
   const port: AppPort = { start: async () => Promise.reject(new Error("no start")), stop: async () => undefined, status: async () => null, logs: async () => "" };
-  const w = await hostWorld({ livenessMs: 5_000, dirs: { official, local: join(fixtures, "apps-run", "local") }, apps: { port, images: { state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? "a".repeat(40), image: async () => Promise.reject(new Error("no build")) } } });
+  const w = await hostWorld({ livenessMs: 5_000, dirs: { official, local: join(fixtures, "apps-run", "local") }, parts: { apps: appsPart }, apps: { port, images: { state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? "a".repeat(40), image: async () => Promise.reject(new Error("no build")) } } });
   const refused = [...w.host.registry.refused.entries()];
   if (refused.length) throw new Error(`refused: ${JSON.stringify(refused)}`);
   return w;

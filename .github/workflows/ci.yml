@@ -62,9 +62,6 @@ jobs:
           persist-credentials: false
           # A pull request's merge commit and its first parent (main now): the diff base, and the lint suite judges only the lines this PR adds (scripts/lint/new-code-bans.ts).
           fetch-depth: 2
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24.x
       - id: plan
         env:
           GROUP: ${{ matrix.group }}
@@ -115,9 +112,9 @@ jobs:
   # (core/test/harness.ts). Postgres and the apt packages start first, in the background, so they overlap the install.
   # Runs PR code with no token or secret, like `suites`. Each leg measures its files (`--update-timings`) and the `timings` job
   # publishes the merged file as the `core-timings` artifact: copy main's over core/test/timings.json to rebalance the legs.
-  # Legs: 8 on a pull request, 12 on main (every file); the count is written in `name`, `matrix` and `LEGS`.
+  # Legs: 12 on a pull request (a wide selection spreads thin; a narrow one leaves legs empty, which end in seconds), 16 on main (every file); the count is written in `name`, `matrix` and `LEGS`.
   core-pg:
-    name: core-pg (${{ matrix.leg }}/${{ github.event_name == 'pull_request' && 8 || 12 }})
+    name: core-pg (${{ matrix.leg }}/${{ github.event_name == 'pull_request' && 12 || 16 }})
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -125,19 +122,16 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        leg: ${{ fromJSON(github.event_name == 'pull_request' && '[1,2,3,4,5,6,7,8]' || '[1,2,3,4,5,6,7,8,9,10,11,12]') }}
+        leg: ${{ fromJSON(github.event_name == 'pull_request' && '[1,2,3,4,5,6,7,8,9,10,11,12]' || '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]') }}
     env:
       LEG: ${{ matrix.leg }}
-      LEGS: ${{ github.event_name == 'pull_request' && 8 || 12 }}
+      LEGS: ${{ github.event_name == 'pull_request' && 12 || 16 }}
       DATABASE_URL: postgres://postgres:postgres@127.0.0.1:54318/postgres
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 2
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24.x
       - id: scope
         run: |
           BASE=$(bash .github/ci/base.sh); export BASE
@@ -197,7 +191,7 @@ jobs:
           cp test/timings.json "$RUNNER_TEMP/timings.json"
           bun test --parallel=4 --timeout 30000 --timings "$RUNNER_TEMP/timings.json" --update-timings --shard="$LEG/$LEGS" $(cat "$RUNNER_TEMP/files")
           mkdir -p "$RUNNER_TEMP/measured" && cp "$RUNNER_TEMP/timings.json" "$RUNNER_TEMP/measured/" # only a finished run's numbers
-      - if: steps.files.outputs.run
+      - if: steps.files.outputs.run && github.event_name != 'pull_request'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: core-timings-${{ matrix.leg }}
@@ -217,7 +211,7 @@ jobs:
   # The legs' measured durations, merged over the committed core/test/timings.json (files the run did not run keep theirs),
   # published as the `core-timings` artifact (main's run every file). Not part of ci-required.
   timings:
-    if: ${{ !cancelled() && needs.core-pg.result != 'skipped' }}
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.core-pg.result != 'skipped' }}
     needs: core-pg
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -272,9 +266,6 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24.x
       - id: tier
         env:
           TIER: ${{ matrix.tier }}

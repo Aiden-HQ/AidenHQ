@@ -1,7 +1,8 @@
 // The cutover's pure decisions (plan p8 Task 9 and "Cutover state machine"): the state file's shape, the step reducer, resume,
 // the legacy unit table and the `checked` rules. The shell (cutover.ts) records the state, calls the hosts and feeds results back.
 import { z } from "zod";
-import { CoreManifest, reserveBytes } from "./decide.ts";
+import { reserveBytes } from "../kinds/index.ts";
+import { CoreManifest } from "./decide.ts";
 
 // Before the commit point: a failure rolls legacy back. From `reopening` on: only forward.
 const Before = z.enum(["checked", "installed", "precopied", "frozen", "imported", "ingress_stopped", "verified"]);
