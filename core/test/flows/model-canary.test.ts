@@ -22,7 +22,7 @@ afterEach(async () => {
 // One database for the file; each test has its own workspace.
 let db: Awaited<ReturnType<typeof withDb>>;
 beforeAll(async () => void (db = await withDb()), 120_000);
-afterAll(async () => void (await db.drop()), 60_000);
+afterAll(async () => void (await db?.drop()), 60_000);
 const on = (model: string, provider: "openrouter" | "chatgpt" = "openrouter") => ({ model, provider });
 
 async function world(o: { dayUsd?: number } = {}) {

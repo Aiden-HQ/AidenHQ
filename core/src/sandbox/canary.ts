@@ -1,8 +1,8 @@
 import { refusedInBand, refusalStatus } from "../models/index.ts";
 import { closeEnvelope, reserveEnvelope } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
-import { errText, type WorkspaceId } from "../kinds/index.ts";
-import { forwardModel, type BoxProvider, type GatewayDeps } from "./gateway.ts";
+import { errText, isMap, type WorkspaceId } from "../kinds/index.ts";
+import { emitted, forwardModel, type BoxProvider, type GatewayDeps } from "./gateway.ts";
 
 // The post-update model canary: one minimal request per configured model, sent through `forwardModel`, the very path an agent's
 // box takes (the body rewrite, the spend envelope, the upstream call), so a release that breaks calls to one model is told at
@@ -22,13 +22,21 @@ const BODY = {
   stream: true,
   max_output_tokens: 256,
 };
-const OUTPUT = /"type"\s*:\s*"response\.output/;
 const ENVELOPE_USD = 0.5;
-// How long a probe's upstream may stay silent before the gateway cuts it, and so how long the run waits for any answer.
+// How long a probe's upstream may stay silent before the gateway cuts it; a probe still open after twice that is given up on.
 const PROBE_IDLE_MS = 60_000;
 const MESSAGE_MAX = 300;
 
 type Answer = { status: number; text: string };
+
+const producedOutput = (data: string): boolean => {
+  try {
+    const j: unknown = JSON.parse(data);
+    return isMap(j) && emitted(j);
+  } catch {
+    return false;
+  }
+};
 
 /** The problem a probe's answer shows, or undefined when the model took the request or the answer says nothing about it. */
 export function problemOf(model: string, provider: BoxProvider, a: Answer, classify: GatewayDeps["classify"]): CanaryProblem | undefined {
@@ -37,8 +45,10 @@ export function problemOf(model: string, provider: BoxProvider, a: Answer, class
     // A failed stream rides a 200: its failure event, when it is the vendor refusing a call it never ran (output before it means it ran).
     for (const line of a.text.split("\n")) {
       const data = line.startsWith("data:") ? line.slice(5).trim() : "";
-      if (OUTPUT.test(data)) return undefined;
-      if (!data || !refusedInBand(data)) continue;
+      if (!data) continue;
+      // The gateway's own reading of an event that carries output: a stream that produced some ran, whatever failed after it.
+      if (producedOutput(data)) return undefined;
+      if (!refusedInBand(data)) continue;
       const c = read(a.status, data);
       if (!c || c.kind === "refused") return { model, status: a.status, error: (c?.message ?? data).slice(0, MESSAGE_MAX) };
     }
@@ -76,14 +86,21 @@ export async function runCanary(d: CanaryDeps, targets: CanaryTarget[]): Promise
   const gateway = { ...d.gateway, idleMs: d.idleMs ?? PROBE_IDLE_MS };
   const probe = async ({ model, provider }: CanaryTarget): Promise<CanaryProblem | undefined | "skipped"> => {
     const req = new Request("http://gateway.invalid/v1/responses", { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ ...BODY, model }) });
+    let timer: ReturnType<typeof setTimeout> | undefined;
     try {
-      const res = await forwardModel({ env: ref, models: null, route: "responses", req, token: "", provider, affinity: `${d.ws}:canary` }, gateway);
-      // Read to its end: the call settles on its usage.
-      return problemOf(model, provider, { status: res.status, text: await res.text() }, gateway.classify);
+      const asked = (async () => {
+        const res = await forwardModel({ env: ref, models: null, route: "responses", req, token: "", provider, affinity: `${d.ws}:canary` }, gateway);
+        // Read to its end: the call settles on its usage.
+        return problemOf(model, provider, { status: res.status, text: await res.text() }, gateway.classify);
+      })();
+      // An upstream that keeps the stream alive without finishing holds no other model's answer back; its call is settled by the close below.
+      return await Promise.race([asked, new Promise<"skipped">((r) => (timer = setTimeout(() => r("skipped"), 2 * gateway.idleMs)))]);
     } catch (e) {
       // A stream cut off, or a call that could not run: nothing to say about the model.
       d.log("model canary: the probe failed to run", { model, err: errText(e).slice(0, 200) });
       return "skipped";
+    } finally {
+      clearTimeout(timer);
     }
   };
   const results = await Promise.all(distinct.map(probe));
