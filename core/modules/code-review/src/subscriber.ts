@@ -217,6 +217,10 @@ async function onComment(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Deli
     const answered = await onReply(ctx, tx, entry, { repo, number: d.number, root: d.in_reply_to, author: text(b.author), body: text(b.text) }, e.position);
     if (answered) return answered;
   }
+  if (entry && entry.repo === repo && onPr && e.kind === "issue_comment.created" && typeof d.number === "number") {
+    const answered = await onAnswer(ctx, tx, entry, { repo, number: d.number, author: text(b.author), body: text(b.text) }, e.position);
+    if (answered) return answered;
+  }
   if (!entry || entry.repo !== repo || !onPr || d.author_kind !== "owner" || typeof d.number !== "number") return [];
   if (WHY.test(first)) return [{ position: e.position, kind: "create_task", agent: AGENT, markers: [`why:${e.position}`], title: `Code review question: ${repo}#${d.number}`.slice(0, 200), body: `A member asked about a review on ${repo}#${d.number} (${text(b.url)}). Read the question with github_pr_threads or github_issue_read, answer it in one short comment as your handbook says, and finish.` }];
   if (!COMMAND.test(first)) return [];
@@ -249,6 +253,8 @@ async function writer(ctx: HostApi, repo: string, login: string): Promise<boolea
   return isMap(got) && got.member === true;
 }
 
+// A top-level answer's reason starts with the finding id it answers.
+const NAMED = /^(`?)([A-Za-z0-9_-]{1,64})\1(?![\w-])[\s:,.;–—]*([\s\S]*)$/;
 const RUN_MARK = /<!-- aidenhq-review-run: ([\w-]{1,80}) -->/;
 
 /**
@@ -259,13 +265,8 @@ const RUN_MARK = /<!-- aidenhq-review-run: ([\w-]{1,80}) -->/;
  */
 async function onReply(ctx: HostApi, tx: Tx, entry: Entry, r: { repo: string; number: number; root: number; author: string; body: string }, position: string): Promise<CallEffect[] | undefined> {
   const said = answerOf(r.body);
-  if (!said || !r.author) return undefined;
-  const pr = (await tx.query("select head, open, author, fork from prs where repo = $1 and number = $2", [r.repo, r.number])).rows[0];
-  if (pr?.open !== true || typeof pr.head !== "string") return undefined;
-  // Only a PR with an open finding costs a read of its threads.
-  if (!(await tx.query("select 1 from findings where repo = $1 and number = $2 and outcome is null limit 1", [r.repo, r.number])).rowCount) return undefined;
-  const author = pr.fork !== true && text(pr.author).toLowerCase() === r.author.toLowerCase();
-  if (!author && !(await writer(ctx, r.repo, r.author))) return undefined;
+  const pr = said && r.author ? await answerable(ctx, tx, r) : undefined;
+  if (!said || !pr) return undefined;
   let thread: Record<string, unknown> | undefined;
   for (let offset = 0, page = 0; !thread && page < 20; page++) {
     const got = await readTool(ctx, "github", "github_pr_threads", { repo: r.repo, number: r.number, include_resolved: true, offset });
@@ -278,8 +279,39 @@ async function onReply(ctx: HostApi, tx: Tx, entry: Entry, r: { repo: string; nu
   const run = RUN_MARK.exec(text(thread?.first))?.[1];
   if (!finding || !run) return undefined;
   if (!(await tx.query("select 1 from runs where id = $1 and repo = $2 and number = $3 and posted = 'posted'", [run, r.repo, r.number])).rowCount) return undefined;
-  const closed = await answer(tx, { repo: r.repo, number: r.number, id: finding }, { word: said.word, reason: said.reason.slice(0, 1400) }, `reply:${r.author}`).catch(() => false);
-  return closed ? statusCall(tx, entry, { repo: r.repo, number: r.number, head: pr.head }, position) : [];
+  return close(tx, entry, { ...r, head: pr.head }, finding, said, position);
+}
+
+/** The open PR an answer from this author may close findings of: one with an open finding, the answerer being the PR's author (not a fork's) or someone with write access. */
+async function answerable(ctx: HostApi, tx: Tx, r: { repo: string; number: number; author: string }): Promise<{ head: string } | undefined> {
+  const pr = (await tx.query("select head, open, author, fork from prs where repo = $1 and number = $2", [r.repo, r.number])).rows[0];
+  if (pr?.open !== true || typeof pr.head !== "string") return undefined;
+  // Only a PR with an open finding costs a read of its threads or of the answerer's permission.
+  if (!(await tx.query("select 1 from findings where repo = $1 and number = $2 and outcome is null limit 1", [r.repo, r.number])).rowCount) return undefined;
+  const author = pr.fork !== true && text(pr.author).toLowerCase() === r.author.toLowerCase();
+  return author || (await writer(ctx, r.repo, r.author)) ? { head: pr.head } : undefined;
+}
+
+/** An answer closes the finding and the head's status follows; an answer to a closed finding changes nothing. */
+async function close(tx: Tx, entry: Entry, r: { repo: string; number: number; author: string; head: string }, id: string, said: { word: string; reason: string }, position: string): Promise<CallEffect[]> {
+  const closed = await answer(tx, { repo: r.repo, number: r.number, id }, { word: said.word, reason: said.reason.slice(0, 1400) }, `reply:${r.author}`).catch(() => false);
+  return closed ? statusCall(tx, entry, { repo: r.repo, number: r.number, head: r.head }, position) : [];
+}
+
+/**
+ * A top-level PR comment that answers a finding by naming it: `fixed: <finding id> what changed` (or disputed, by design, won't
+ * fix), from the PR's author or someone with write access. It is the one way to answer a finding the review posted in its body,
+ * which has no thread of its own (the review body shows each one's id and this form). The id must be an open finding of this
+ * PR whose review was posted, so a comment that merely starts with `fixed` closes nothing. Undefined when it is no such answer.
+ */
+async function onAnswer(ctx: HostApi, tx: Tx, entry: Entry, r: { repo: string; number: number; author: string; body: string }, position: string): Promise<CallEffect[] | undefined> {
+  const said = answerOf(r.body);
+  const named = said ? NAMED.exec(said.reason) : null;
+  if (!said || !named?.[2] || !r.author) return undefined;
+  const f = (await tx.query("select f.id from findings f join runs x on x.id = f.run where f.repo = $1 and f.number = $2 and f.id = $3 and f.outcome is null and x.posted = 'posted'", [r.repo, r.number, named[2]])).rows[0];
+  const pr = f ? await answerable(ctx, tx, r) : undefined;
+  if (!pr) return undefined;
+  return close(tx, entry, { ...r, head: pr.head }, named[2], { word: said.word, reason: named[3] ?? "" }, position);
 }
 
 const asEffect = (x: unknown): (Effect | CallEffect)[] =>

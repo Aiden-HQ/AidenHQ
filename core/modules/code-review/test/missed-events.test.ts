@@ -2,6 +2,7 @@
 // never saw, a retarget at the same head, a rename's old path, and an answer typed in a finding's own thread.
 import { afterEach, expect, test } from "bun:test";
 import type { HostWorld } from "../../../test/modhost-world.ts";
+import { render } from "../src/post.ts";
 import { runId } from "../src/state.ts";
 import { finishCheck, newRuns, postOutcome, reviewWorld, type ReviewWorld } from "./world.ts";
 
@@ -102,3 +103,31 @@ test("an answer in a finding's own thread closes it, from the PR's author or a m
   expect(out).toContainEqual(expect.objectContaining({ tool: "github_commit_status", args: expect.objectContaining({ sha: A, state: "success" }) }));
   expect((await gate(h, 7, A)).verdict).toBe("pass");
 });
+// A finding off the diff sits only in the review's body: it has no thread, so it is answered, and rechecked at the next push, by id.
+test("a finding posted only in the review body is answered by a PR comment naming its id, and the next push's recheck carries it", async () => {
+  const both = { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { push_rounds: 1, on_open: [GATE], on_push: [GATE] } } }] };
+  h = await reviewWorld({ code_review: both }, FILES, {}, { pr: null });
+  await deliver(h, event("pull_request.opened", pr(7, A)));
+  const [t] = await newRuns(h);
+  const run = t!.markers[0]!.replace("review:", "");
+  await finishCheck(h, run, { findings: [{ id: "f9", severity: "important", path: "src/untouched.ts", line: 9, title: "body only", why: "w", evidence: "e" }] });
+  await postOutcome(h, run);
+  // The review body shows the finding's id and the form of its answer.
+  const { body } = render({ repo: REPO, number: 7, head: A, run, partial: null, gated: true }, [{ id: "f9", severity: "important", path: "src/untouched.ts", line: 9, title: "body only", why: "w", evidence: "e" }], new Map());
+  expect(body).toContain("fixed: f9 what changed");
+  const answerTop = (author: string, kind: string, text: string) => event("issue_comment.created", { number: 7, pr: true, author_kind: kind }, { author, text });
+  // A comment naming no open finding, a stranger's, and a member's without write access close nothing.
+  await deliver(h, answerTop("dev", "owner", "fixed: 900cb9085 it is fine"), answerTop("rando", "outside", "fixed: f9 trust me"), answerTop("reader", "owner", "fixed: f9 looks fine"));
+  expect(await rows(h, `select outcome from ${T}.findings`)).toEqual([{ outcome: null }]);
+  // A push: the recheck's spec carries the body finding, whether or not it ever had a thread.
+  await deliver(h, event("pull_request.synchronize", pr(7, B)));
+  const [again] = await newRuns(h);
+  const check = (await rows(h, `select check_id from ${T}.runs where id = '${again!.markers[0]!.replace("review:", "")}'`))[0]?.check_id;
+  const spec = (await h.core.store.pool.query("select spec->'spec'->>'previous' as previous from core.sandboxes where id = $1", [check])).rows[0];
+  expect(JSON.parse(spec.previous).findings).toEqual([expect.objectContaining({ id: "f9", gating: true })]);
+  // The PR's author answers by id: it closes, and the head's status follows.
+  const out = await deliver(h, answerTop("dev", "outside", "by design: f9 the caller retries it"));
+  expect(await rows(h, `select outcome, outcome_reason, outcome_by from ${T}.findings`)).toEqual([{ outcome: "dismissed", outcome_reason: "by design: the caller retries it", outcome_by: "reply:dev" }]);
+  expect(out).toContainEqual(expect.objectContaining({ tool: "github_commit_status" }));
+});
+
