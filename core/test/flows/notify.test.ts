@@ -203,10 +203,10 @@ test("the digest says each line once, and leaves out what an alert already told 
   await x.db.owner.pool.query("insert into core.settings (workspace_id, key, value) values ($1, 'timezone', '\"UTC\"') on conflict (workspace_id, key) do update set value = excluded.value", [x.ws]);
   await x.db.owner.pool.query("insert into core.notice_cursor (workspace_id, digest_date) values ($1, to_char(now() at time zone 'utc', 'YYYY-MM-DD')) on conflict (workspace_id) do update set digest_date = excluded.digest_date", [x.ws]);
   // A connection's need raised on two days (the same words), news, and a need on another connection that an alert covered.
-  await notice(x, { kind: "info", text: "GitHub: the agglayer organization needs single sign-on.", subject: "connection:github" });
+  await notice(x, { kind: "info", text: "GitHub: the agglayer organization needs single sign-on.", subject: "connection:github:sso:agglayer" });
   await pass(x);
   await x.q("update core.notices set created_at = created_at - interval '1 hour' where workspace_id = $1", [x.ws]);
-  await notice(x, { kind: "info", text: "GitHub: the agglayer organization needs single sign-on.", subject: "connection:github" });
+  await notice(x, { kind: "info", text: "GitHub: the agglayer organization needs single sign-on.", subject: "connection:github:sso:agglayer" });
   await notice(x, { kind: "info", text: "A new release is out." });
   await notice(x, { kind: "info", text: "Slack needs connecting again.", subject: "connection:slack" });
   await notice(x, { kind: "alert", text: "Slack lost its credential: reconnect it in Settings.", subject: "connection:slack" });

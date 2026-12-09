@@ -173,6 +173,8 @@ test("an owner call reaches the owner only while live state backs it", async () 
         alert("n4", "Slack lost its credential: reconnect it.", { class: "access", connection: "slack" }),
         alert("n5", "agglayer needs SSO authorized.", { class: "access", connection: "github", need: "sso:agglayer" }),
         call("n6", "core__ask", { question: "Raise task_usd so #1 can publish?", owner: { class: "limit", setting: "task_usd", task: 1 } }),
+        // One-tap answers ask something, whatever the kind says.
+        call("n7", "core__notify", { kind: "info", text: "Add the legacy label to #3668?", actions: ["Add it", "Leave it"] }),
       ),
     },
     { events: answer("Done.") },
@@ -187,10 +189,11 @@ test("an owner call reaches the owner only while live state backs it", async () 
   expect(said[4]).toContain("queued for the owner");
   // Task #1 (this run's own) has spent nothing: its cap is not what holds it.
   expect(said[5]).toContain("not at the cap");
+  expect(said[6]).toContain("not_owner_only");
   const told = (await l.events("notice.owner")).map((e) => z.object({ text: z.string(), subject: z.string().optional() }).parse(e.body));
   expect(told).toEqual([
     { text: "Slack lost its credential: reconnect it.", subject: "connection:slack" },
-    { text: "agglayer needs SSO authorized.", subject: "connection:github" },
+    { text: "agglayer needs SSO authorized.", subject: "connection:github:sso:agglayer" },
   ]);
 }, 30_000);
 

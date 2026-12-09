@@ -255,20 +255,14 @@ export function createNotices(d: Deps) {
       const c = await tx.query("select digest_date, last_channel from core.notice_cursor where workspace_id = $1 for update", [d.ws]);
       if (!c.rowCount || c.rows[0]?.digest_date === local.date) return;
       // Each line once (the same words held twice, e.g. a need raised on two days), and none whose subject an alert or decision
-      // already told the owner about (from a day before the line on).
+      // already told the owner about (delivered, from a day before the line on).
       const held = await tx.query(
-        `select n.id, n.text, n.dedupe_key, exists (select 1 from core.notices a where a.workspace_id = n.workspace_id and a.subject = n.subject
-           and a.kind not in ('done', 'info') and a.state in ('queued', 'delivered', 'unknown') and a.created_at > n.created_at - interval '1 day') as told
-         from core.notices n where n.workspace_id = $1 and n.state = 'digest' order by n.created_at for update`,
+        `select n.id, n.text, exists (select 1 from core.notices a where a.workspace_id = n.workspace_id and a.subject = n.subject
+           and a.kind not in ('done', 'info') and a.state = 'delivered' and a.created_at > n.created_at - interval '1 day') as told
+         from core.notices n where n.workspace_id = $1 and n.state = 'digest' order by n.created_at for update of n`,
         [d.ws],
       );
-      const keys = new Set<string>();
-      const lines = held.rows.flatMap((r) => {
-        const k = String(r.dedupe_key);
-        if (keys.has(k) || r.told === true) return [];
-        keys.add(k);
-        return [`- ${clip(String(r.text).replace(/\s+/g, " ").trim(), LINE_MAX)}`];
-      });
+      const lines = [...new Set(held.rows.flatMap((r) => (r.told === true ? [] : [`- ${clip(String(r.text).replace(/\s+/g, " ").trim(), LINE_MAX)}`])))];
       const batches: string[][] = [];
       for (const l of lines) {
         const b = batches.at(-1);

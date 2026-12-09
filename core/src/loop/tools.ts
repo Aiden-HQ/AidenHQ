@@ -269,13 +269,14 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
           if (about === undefined) return { code: "not_your_task", why: `task #${p.task} is not an open task assigned to you: pass this task or one of yours that the message is about` };
           const task = TaskId.parse(about);
           // The fleet's operator and the work it files tell the owner something now only when the owner alone can act on it.
-          if (kind === "decision" || kind === "alert") {
+          // Answer buttons ask something whatever the kind says, so they count as a decision here.
+          if (kind === "decision" || kind === "alert" || notice.questions) {
             const fleet = await tx.query(
               `select 1 from core.agents s where s.workspace_id = $1 and s.settler and (s.id = $2 or s.id::text = (select created_by->>'agent' from core.tasks where workspace_id = $1 and id = $3))`,
               [ws, a.agent, task],
             );
             if (fleet.rowCount) {
-              const bad = p.owner?.class === "security" && kind === "decision" ? { code: "alert_only", why: "a security signal is an alert (`kind: alert`), never a decision" } : p.owner ? await checkOwnerCall(tx, ws, p.owner) : { code: "not_owner_only", why: "the owner hears from the fleet only what they alone can do (`owner` names it); decide this yourself from the owner's decisions (owner_profile) and act, or hand it to the agent that can" };
+              const bad = p.owner?.class === "security" && kind !== "alert" ? { code: "alert_only", why: "a security signal is an alert (`kind: alert`), never a decision" } : p.owner ? await checkOwnerCall(tx, ws, p.owner) : { code: "not_owner_only", why: "the owner hears from the fleet only what they alone can do (`owner` names it); decide this yourself from the owner's decisions (owner_profile) and act, or hand it to the agent that can" };
               if (bad) return { code: bad.code, why: bad.why };
             }
           }

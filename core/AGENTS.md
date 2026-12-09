@@ -147,11 +147,12 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   lock): a destructive write the AI reviewer reads, checked for the settler at prepare and again at execute. Rollback is no op: a failed update rolls back by itself and a
   healthy release is never downgraded. Fleet work (the settler's task or one it filed) reaches the owner only as a typed owner
   call (`owner` on `ask`, `task_handoff` and `notify`; `src/work/owner-call.ts`), checked against live state when sent: `access`
-  (the connection is not connected, reports the named need, or the named failing write is still its latest word: no later
-  success on that target and no release settled since), `limit` (an owner money limit; a named task must really be at its
-  cap) or, on an alert, `security`. Without one, a question goes to the settler (`questionRoute` in `src/work/requester.ts`)
-  and the settler's own is refused, so it decides and acts; a dropped call is logged. The digest says each line once and leaves
-  out a line whose subject (`connection:<name>`) an alert already told. Every run carries the owner's decisions (`ownerDecisionsBlock` in `src/kinds`: the profile's "Owner decisions" lines, the newest kept past 6,000 characters), and `core.owner_profile` reads the whole profile.
+  (the connection is not connected, reports the named need, or the named write the vendor failed is still its latest word: no
+  later success on that repository and no release settled since), `limit` (an owner money limit; a named task must really be
+  near its cap) or, on an alert, `security`; one-tap answers count as a decision. Without one, a question goes to the settler
+  (`questionRoute` in `src/work/requester.ts`) and the settler's own is refused, so it decides and acts; a dropped call is
+  logged. The digest says each line once and leaves out a line whose subject (`connection:<name>[:<need>]`) a delivered alert
+  already told. Every run carries the owner's decisions (`ownerDecisionsBlock` in `src/kinds`: the profile's "Owner decisions" lines, the newest kept past 6,000 characters), and `core.owner_profile` reads the whole profile.
 - Core task tools (`src/loop/tools.ts`, `src/loop/task-tools.ts`): every run has the task basics plus `task_update`, `task_schedule`,
   the files (`task_files`, `task_file_read`: text, a PDF as its text (poppler's pdftotext, run in the module workers' bwrap sandbox: no network, no vault, no kernel env), or a PNG/JPEG/GIF/WebP up to 5 MB the model sees as an `input_image` part after the call batch; `task_file_upload`), `task_block` (first-class blockers, `core.task_blockers`: the
   blocked task's agent runs again when the last one closes), `task_handoff`, `task_join` and `task_approvals`. The rest are granted

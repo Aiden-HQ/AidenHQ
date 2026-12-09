@@ -3,6 +3,7 @@ import { z } from "zod";
 import { append, recordNotice } from "../events/index.ts";
 import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
+import { needSubject } from "../work/index.ts";
 
 // One connection-status record (Decision 11, [R:core.connection-status]): `reportStatus` is the only writer of a
 // connection's status in `core.connections`; every surface reads that row.
@@ -89,6 +90,6 @@ export async function reportNeed(tx: Tx, ws: WorkspaceId, connection: string, ke
   const r = await reportStatus(tx, ws, connection, { status: was.status, ...(was.problem ? { problem: was.problem } : {}), lines: next.length ? next : null, ...(was.last_ok_at ? { at: was.last_ok_at } : {}) });
   if ("kind" in r) return r;
   // Once a day at most per need, however often it comes and goes (a public repo's answer clears what a private one raised).
-  if (need && !had) await recordNotice(tx, ws, { source: "connections", key: `need:${connection}:${key}:${new Date().toISOString().slice(0, 10)}`, actor: { kind: "system" }, notice: { kind: "info", text: `${need.value}${need.hint ? `: ${need.hint}` : ""}`, subject: `connection:${connection}` } });
+  if (need && !had) await recordNotice(tx, ws, { source: "connections", key: `need:${connection}:${key}:${new Date().toISOString().slice(0, 10)}`, actor: { kind: "system" }, notice: { kind: "info", text: `${need.value}${need.hint ? `: ${need.hint}` : ""}`, subject: needSubject(connection, key) } });
   return { keys };
 }
