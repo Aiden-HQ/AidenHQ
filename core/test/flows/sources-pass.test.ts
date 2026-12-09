@@ -622,6 +622,19 @@ test("a resync on a scope retired by bulk restores the connection's bulk intent 
     expect(await s.w.q("select user_id, baseline from src_test.users")).toEqual([{ user_id: "u-old", baseline: true }]);
   }), 30_000);
 
+test("a resync on an empty live scope keeps its news boundary, so an item after the last poll is announced", () =>
+  run({ cursor: "time", overlapMs: 0 }, async (s, v) => {
+    await s.connect();
+    await s.idle("c1");
+    expect(await s.events()).toEqual([]);
+    // The item arrives after the poll but before the owner presses Resync: a fresh cursor from now would pass over it.
+    v.add("c1", "m-late", s.now().getTime() + 1000);
+    s.w.clock.offsetMs += 2000;
+    expect(await s.api.resync(s.w.ws, "test", "acct", "c1")).toBeUndefined();
+    await s.api.due();
+    await until("the late item's event", async () => (await s.events()).includes("acct/message:c1/m-late"));
+  }), 30_000);
+
 test("retention keeps a scope's retirement record, so its reason and bulk intent stay readable", () =>
   run({}, async (s) => {
     const old = new Date(s.now().getTime() - 63 * DAY);
