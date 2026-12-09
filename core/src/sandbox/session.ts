@@ -454,7 +454,7 @@ export function codeSession(d: SessionDeps): CodeSession {
       );
       const code: CodeResult = {
         session: id, status, repo: spec.repo, branch: spec.branch, base: spec.base, head: done?.head ?? null, commits: done?.commits ?? 0,
-        diffstat: done?.diffstat ?? { files: 0, added: 0, removed: 0 }, summary: (done?.final || done?.why || ("why" in result ? (whyText(result) ?? "") : "")).slice(0, SUMMARY_MAX),
+        diffstat: done?.diffstat ?? { files: 0, added: 0, removed: 0 }, summary: [done?.final, done ? done.why : "why" in result ? whyText(result) : null].filter((t, i, all): t is string => !!t && all.indexOf(t) === i).join("; ").slice(0, SUMMARY_MAX),
         evidence: (done?.evidence ?? []).map((e) => ({ name: e.name, ok: e.exitCode === 0 && e.at === done?.head, ms: e.ms, attachment: logOf(e.name) })),
         screenshots: files.flatMap((f, i) => (f.shot && ids[i] ? [ids[i]] : [])),
         costUsd: Number(cost.rows[0]?.usd ?? 0), relaunches: row.relaunches, steered: done?.steered ?? [], provider: row.provider,
