@@ -10,7 +10,7 @@ const fresh = sharedWorld(bootReviewWorld, resetReviewWorld);
 let h: ReviewWorld;
 
 const REPO = "acme/app";
-const T = '"mod_code-review"';
+const T = '"mod_code_review"';
 const event = (pos: number) => ({
   position: String(pos), kind: "pull_request.opened",
   body: { resource: REPO, author: "dev", data: { number: 7, head: "a".repeat(40), base: "e".repeat(40), base_ref: "main", author_kind: "owner", draft: false, fork: false } },

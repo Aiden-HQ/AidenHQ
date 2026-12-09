@@ -165,7 +165,7 @@ async function readModule(dir: string, tier: Tier, b: Bundles, sandbox: Sandbox 
   if (!p.ok) return { refused: p.errors.join("; ") };
   const graphql = graphqlOf(dir, p.manifest);
   if ("refused" in graphql) return graphql;
-  const base = { name: p.manifest.name, tier, dir, digest, manifest: p.manifest, later: p.later, graphql };
+  const base = { name: p.manifest.name, tier, dir, digest, manifest: p.manifest, graphql };
   if (!p.manifest.worker) return base;
   const bundle = await bundleOf({ name: base.name, tier, dir, digest, entry: p.manifest.worker.entry }, b, sandbox);
   return typeof bundle === "string" ? { ...base, bundle } : bundle;
@@ -235,7 +235,7 @@ function publishTx(store: Store, ws: WorkspaceId, m: LoadedModule, o: PublishOpt
     if (builtIn) return { refused: `connection ${builtIn} is the core's own` };
     const taken = await tx.query("select name, module from core.connections where workspace_id = $1 and name = any($2) and module <> $3", [ws, names, m.name]);
     if (taken.rows[0]) return { refused: `connection ${String(taken.rows[0].name)} belongs to module ${String(taken.rows[0].module)}` };
-    await upsertModule(tx, ws, m.name, { tier: m.tier, digest: m.digest, why: null, later: m.later, services: m.manifest.services ?? {} });
+    await upsertModule(tx, ws, m.name, { tier: m.tier, version: m.manifest.version, digest: m.digest, why: null, services: m.manifest.services ?? {} });
     if (m.manifest.publish_scope) await tx.query("insert into core.publish_scopes (workspace_id, module, holder_tool) values ($1, $2, $3) on conflict do nothing", [ws, m.name, m.manifest.publish_scope.holder_tool]);
     // Every row this revision may report on is locked before the first status event takes the event head.
     await tx.query(`select 1 from core.connections where workspace_id = $1 and name = any($2) order by name collate "C" for update`, [ws, names]);
@@ -292,12 +292,12 @@ async function upsertTool(tx: Tx, ws: WorkspaceId, connection: string, c: Connec
   );
 }
 
-async function upsertModule(tx: Tx, ws: WorkspaceId, name: string, r: { tier: Tier; digest: string; why: string | null; later: Record<string, unknown>; services: Record<string, unknown> }) {
+async function upsertModule(tx: Tx, ws: WorkspaceId, name: string, r: { tier: Tier; version: string | null; digest: string; why: string | null; services: Record<string, unknown> }) {
   await tx.query(
-    `insert into core.modules (workspace_id, name, tier, digest, state, why, later, services) values ($1, $2, $3, $4, $5, $6, $7, $8)
-     on conflict (workspace_id, name) do update set tier = excluded.tier, digest = excluded.digest, state = excluded.state, why = excluded.why, later = excluded.later,
+    `insert into core.modules (workspace_id, name, tier, version, digest, state, why, services) values ($1, $2, $3, $4, $5, $6, $7, $8)
+     on conflict (workspace_id, name) do update set tier = excluded.tier, version = excluded.version, digest = excluded.digest, state = excluded.state, why = excluded.why,
        services = excluded.services, loaded_at = now()`,
-    [ws, name, r.tier, r.digest, r.why === null ? "loaded" : "refused", r.why, JSON.stringify(r.later), JSON.stringify(r.services)],
+    [ws, name, r.tier, r.version, r.digest, r.why === null ? "loaded" : "refused", r.why, JSON.stringify(r.services)],
   );
 }
 
@@ -307,7 +307,7 @@ async function upsertModule(tx: Tx, ws: WorkspaceId, name: string, r: { tier: Ti
 // apps read as unavailable (app_list names them), while only the module leaving or a revision dropping an app disables it.
 export async function refuseModule(store: Store, ws: WorkspaceId, name: string, tier: Tier, why: string, digest = "") {
   await store.tx(async (tx) => {
-    await upsertModule(tx, ws, name, { tier, digest, why, later: {}, services: {} });
+    await upsertModule(tx, ws, name, { tier, version: null, digest, why, services: {} });
     await reportModuleStatus(tx, ws, name, { status: "problem", problem: `module refused: ${why}` });
     await tx.query("delete from core.tools t using core.connections c where c.workspace_id = $1 and c.module = $2 and t.workspace_id = c.workspace_id and t.connection = c.name", [ws, name]);
     // Its subscriptions go with its declarations; where they stood is kept, so what was logged meanwhile is delivered when it loads.
@@ -481,10 +481,19 @@ export async function loadModules(store: Store, ws: WorkspaceId, dirs: ModuleDir
     // The kernel's row keeps its connections: the refusal is only reported.
     if (!kernel.has(name)) await refuseModule(store, ws, name, tier, why, digest);
   };
+  const official = new Map<string, string>();
   for (const f of folders(dirs)) {
     const { name, tier, digest, module, why } = await readFolder(f, o, kernel);
-    // A later folder claiming a name already taken, readable or not, is skipped: the first (official before local before
-    // third-party) keeps it.
+    if (tier === "official") official.set(name, digest);
+    // Official names are reserved: a local or third-party module using one refuses the name, the official module with it,
+    // so neither runs on the other's schema, grants or ledger until the owner renames theirs.
+    const reserved = official.get(name);
+    if (tier !== "official" && reserved !== undefined) {
+      await refuse(name, "official", `${name} is an official module's name, and the ${tier} module at ${f.dir || name} uses it too: official names are reserved, so rename that module`, reserved);
+      continue;
+    }
+    // Otherwise a later folder claiming a name already taken, readable or not, is skipped: the first (a pin before a local
+    // folder before a third-party one) keeps it.
     if (read.has(name) || refused.has(name)) {
       console.error(`modhost: ${f.dir} is not loaded: another module is already named ${name}`);
       continue;

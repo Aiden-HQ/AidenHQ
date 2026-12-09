@@ -10,6 +10,26 @@ export type Access = "read" | "write" | "destructive";
 export const DESTRUCTIVE_NAME = /delete|trash|remove|purge/i;
 
 const name = z.string().regex(/^[a-z0-9][a-z0-9_-]*$/, "use lowercase letters, digits, - and _");
+// A module's own name: no `_`, so its `mod_<name>` schema and roles (each `-` written `_`) name one module only.
+const moduleName = z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "a module name is lowercase letters, digits and -");
+
+/**
+ * The module API this SDK provides (SemVer, `core/sdk/package.json`'s version): the manifest schema, `HostApi`, the
+ * helpers and the zod major the SDK re-exports. A manifest's `core:` range must cover it (docs/modules.md "Stability").
+ */
+export const MODULE_API = "1.0.0";
+const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z.-]+)?$/;
+// One or more caret ranges (`^1.2.0`, or `^1.4.0 || ^2.0.0` across a deprecation window): a major from a minimum version.
+const CORE_RANGE = /^\^\d+\.\d+\.\d+( \|\| \^\d+\.\d+\.\d+)*$/;
+const nums = (v: string) => v.split(/[.-]/).slice(0, 3).map(Number) as [number, number, number];
+/** Whether a `core:` range covers a module API version: some caret term has its major and is at or below it. */
+export function coreCovers(range: string, api: string = MODULE_API): boolean {
+  const [M, m, p] = nums(api);
+  return range.split(" || ").some((term) => {
+    const [tM, tm, tp] = nums(term.slice(1));
+    return tM === M && (tm < m || (tm === m && tp <= p));
+  });
+}
 /** The Board's own page names under its agent paths: an agent (teammate) key can't be one. */
 const RESERVED_AGENT_KEYS = new Set(["agents", "all", "library", "costs", "flow", "decisions", "hire", "modules", "m"]);
 
@@ -499,8 +519,17 @@ const Agent = z.strictObject({
   enabled: z.boolean().optional(),
   // A module's own identity (its `calls.as`): enabled so its calls run, but never listed or assigned as a work target.
   internal: z.boolean().optional(),
-  // Phase 5's teammate card.
-  teammate: z.record(z.string(), z.unknown()).optional(),
+  // What the owner meets the agent as (the Board's teammate card): a one-line job, a sample of its work, a face-kit spec,
+  // the agents it brings along (`key?` when optional) and its place in the hiring list. Hidden staff have none.
+  teammate: z
+    .strictObject({
+      job: text,
+      sample: z.string().optional(),
+      face: z.record(z.string(), z.union([z.string(), z.number()])).optional(),
+      staff: z.array(z.string()).optional(),
+      first: z.number().int().optional(),
+    })
+    .optional(),
 });
 export type AgentDecl = z.infer<typeof Agent>;
 
@@ -709,9 +738,51 @@ export const NATIVE_APPS_PAGE = "apps";
 export const PAGE_ID = /^[a-z][a-z0-9-]{0,30}$/;
 const Pages = z.record(z.string().regex(PAGE_ID, "a page id: lowercase letters, digits and -, starting with a letter"), PageEntry);
 
-// Keys a later phase owns: accepted typed-loose until its owner replaces each with a strict schema.
-const Later = z.union([z.record(z.string(), z.unknown()), z.array(z.unknown()), z.string(), z.number(), z.boolean()]).optional();
-const laterShape = { teammate: Later, subscribes: Later, summon: Later };
+// The one event selector of the log's readers (a module's `subscribes:`, a routine's `event:`): `connection` is a name or
+// "*"; `resource` "*" or a list (case-insensitive); every other set key must hold: a list is any of its values, `contains` a
+// case-insensitive substring, `data` equality on flat keys.
+const SelectorValue = z.union([z.string(), z.number(), z.boolean(), z.null()]);
+export const Selector = z.strictObject({
+  connection: z.string().min(1),
+  resource: z.union([z.literal("*"), z.array(z.string())]).default("*"),
+  kind: z.array(z.string()).optional(),
+  author: z.array(z.string()).optional(),
+  label: z.array(z.string()).optional(),
+  contains: z.array(z.string()).optional(),
+  bot: z.boolean().optional(),
+  data: z.record(z.string(), SelectorValue).optional(),
+});
+export type Selector = z.infer<typeof Selector>;
+// `subscribes: { <connection>: { handler, filter } }`: the worker handler the connection's events matching `filter` are
+// handed to (the connection is the key; `name?` is optional), `history` to start from the log's start rather than its head.
+const Subscribes = z
+  .record(z.string().regex(/^([a-z0-9][a-z0-9_-]*\??|\*)$/, "a connection name, with ? when optional"), z.strictObject({ handler: z.string().regex(/^[a-z][a-z0-9_]{0,62}$/, "a handler name: lowercase letters, digits and _"), filter: Selector.omit({ connection: true }), history: z.boolean().optional() }))
+  .refine((s) => new Set(Object.values(s).map((e) => e.handler)).size === Object.keys(s).length, "one handler per connection: two connections naming one handler would overwrite each other's selector");
+/**
+ * `journeys:` (the Board's Flow): per journey, the event kind that starts it and the one that ends it, among the events the
+ * module and its own connections record. `phases` split it into steps: a step runs from the first event of its kinds to
+ * the next step's first event (or to an `until` event). `waits` are spans where the item waits on something (`reason`),
+ * from one event kind to another. A step or wait with `where` takes only start events whose body holds those values at
+ * those dotted paths; with `by` (a body path) its end pairs with the start that has the same value there. `subjects` names
+ * where a kind that does not carry its subject in its id finds it: a template over the event body (`{resource}#{data.number}`;
+ * a `[]` fans out over a list), or the subject of an earlier event of another kind with the same value at `by`. `reopen`
+ * lists the kinds that bring a finished item back to in progress. `author_kind` is the body path that says an author is an agent.
+ */
+const kinds = z.array(z.string()).min(1);
+const where = z.record(z.string(), z.string()).default({});
+export const Journeys = z.record(
+  name,
+  z.strictObject({
+    label: text,
+    start: text,
+    end: text,
+    reopen: z.array(z.string()).default([]),
+    phases: z.array(z.strictObject({ name: text, label: text, from: kinds, until: z.array(z.string()).default([]), where, by: z.string().nullable().default(null) })).default([]),
+    waits: z.array(z.strictObject({ reason: text, label: text, from: kinds, to: z.array(z.string()).default([]), where, end_where: where, by: z.string().nullable().default(null) })).default([]),
+    subjects: z.record(z.string(), z.union([z.string(), z.strictObject({ from: z.string(), by: z.string() })])).default({}),
+    author_kind: z.string().optional(),
+  }),
+);
 // What a module answers for the kernel (product-only): `publish_facts` is the op `codehost:facts`, who owns a branch's open
 // PRs, which the push gate reads; `review_gate` is the op `review:gate`, code review's verdict on a PR's head, which the
 // code host's merge rule reads; `security_prs` is the op `maintained:security_prs`; `fleet_ops` makes the module's one agent
@@ -724,9 +795,6 @@ const Provides = z.array(z.enum(["publish_facts", "review_gate", "security_prs",
 // Who may publish where, enforced by the kernel over its own tables: work created or held (itself or an ancestor) by an
 // agent granted `holder_tool` publishes only where the install's security fix PRs may go (product-only).
 const PublishScope = z.strictObject({ holder_tool: z.string().regex(/^[a-z0-9][a-z0-9_-]*\.\S+$/, "connection.tool") });
-// Keys the module ports (phase 3b) carry until their owners (the code host, the service placement) replace them. `journeys` is read by the Board's Flow (board/reads/flow.ts, which skips a malformed one).
-const portShape = { journeys: Later, codehost: Later, isolation: Later };
-const LATER_KEYS = Object.keys({ pages: Pages, ...laterShape, ...portShape });
 
 // How a check's spec field is written (legacy `checkjobs.ts` KINDS): a commit, a repo, a policy hash, a folder in the
 // workspace, a whole number, dollars, short text, a JSON object, an uploaded input's sha256. `merge_base`: a commit the head
@@ -763,7 +831,10 @@ const Checks = z.record(name, CheckRecipe).superRefine((cs, ctx) => {
 
 export const Manifest = z.strictObject({
   protocol: z.literal(2, { error: "set protocol: 2 (a legacy module.yaml is not a protocol 2 manifest)" }),
-  name,
+  name: moduleName,
+  // The module's own release (SemVer), and the module API versions it works with (`core:`, caret ranges over MODULE_API).
+  version: z.string().regex(SEMVER, "a SemVer version, such as 1.0.0"),
+  core: z.string().regex(CORE_RANGE, `the module API versions this module works with, as a caret range such as "^${MODULE_API}"`),
   title: text,
   description: text,
   requires: z.array(text).optional(),
@@ -820,8 +891,8 @@ export const Manifest = z.strictObject({
   checks: Checks.optional(),
   // The local code host's powers: create repos of org `local` and open and merge their change requests (product-only).
   local_repos: z.literal(true).optional(),
-  ...laterShape,
-  ...portShape,
+  subscribes: Subscribes.optional(),
+  journeys: Journeys.optional(),
 }).superRefine((m, ctx) => {
   const fail = (path: (string | number)[], message: string) => ctx.addIssue({ code: "custom", path, message });
   const pausedBy = m.calls?.paused_by;
@@ -970,6 +1041,8 @@ export const PRODUCT_ONLY = [
   "apps_host: true",
   "owner_words: true",
   "local_repos: true",
+  "adapter_env",
+  "legacy_import",
   "checks.<name>.images: true",
   "prompts and default_grants entries that reach other modules' agents (open: when.fields.module is the module's own name)",
 ] as const;
@@ -993,6 +1066,8 @@ function productOnlyUses(m: Manifest): string[] {
   if (m.apps_host) out.push("apps_host: true");
   if (m.owner_words) out.push("owner_words: true");
   if (m.local_repos) out.push("local_repos: true");
+  if (m.adapter_env !== undefined) out.push("adapter_env");
+  if (m.legacy_import !== undefined) out.push("legacy_import");
   for (const [id, c] of Object.entries(m.checks ?? {})) if (c.images) out.push(`checks.${id}.images: true`);
   const own = (e: unknown) => isMap(e) && isMap(e.when) && isMap(e.when.fields) && e.when.fields.module === m.name;
   for (const k of ["prompts", "default_grants"] as const) {
@@ -1035,7 +1110,7 @@ export const KEY_HOMES: Record<string, Home> = {
   // Owned by Task 7b, phase 4, phase 5 and the apps-platform port; stored in `later`.
   agents: { to: "agents" }, routines: { to: "routines" }, ticks: { to: "ticks" }, prompts: { to: "prompts" }, default_grants: { to: "default_grants" }, agent_skills: { to: "agent_skills" },
   labels: { to: "labels" }, kind: { to: "kind" }, needs: { to: "needs" }, uses: { to: "uses" }, web_search: { to: "web_search" },
-  group: { to: "group" }, sample: { to: "sample" }, subscribes: { to: "subscribes" }, summon: { to: "summon" }, apps: { to: "apps" },
+  group: { to: "group" }, sample: { to: "sample" }, subscribes: { to: "subscribes" }, summon: { to: "sources.<name>.summon" }, apps: { to: "apps" },
   provides: { to: "provides (product-only, feeds a push gate)" },
   // Renamed or folded into another key.
   data_version: { to: "migrations: true" },
@@ -1048,12 +1123,12 @@ export const KEY_HOMES: Record<string, Home> = {
   kernel: { to: "core ReviewHook (phase 2)" },
   // Core providers and the dev-fleet ports (phase 2, phase 6), product-only as today.
   providers: { to: "core providers (phase 2)" },
-  codehost: { to: "codehost (the code host tools phase 3b task 5 grants)" },
+  codehost: { retired: "the code host's tools are granted like any connection's" },
   check_jobs: { to: "checks (the check recipes phase 6's runCheck runs)" },
   checks: { to: "checks is now the recipe map: a write.filed or task.rubric hook becomes a merge rule or an event routine" },
   jobtools: { to: "phase 6 dev-fleet port (product-only)" },
   engines: { to: "phase 6 harness (product-only)" },
-  isolation: { to: "isolation (the grant ceiling phase 6 reads)" },
+  isolation: { retired: "the grant ceiling follows the module's tier" },
   // Retired with the trust model or their consumer.
   jobcaps: { retired: "phase 1 trust model" },
   model_as_caller: { retired: "phase 1 trust model" },
@@ -1063,7 +1138,7 @@ export const KEY_HOMES: Record<string, Home> = {
   writes: { retired: "write kinds (floor, panel, card, filer, stale, binds): phase 1 Task 8's not-ported list" },
   facts: { retired: "Flow's Stages tab (roadmap R14)" },
   stages: { retired: "Flow's Stages tab (roadmap R14)" },
-  journeys: { to: "journeys (Flow's typed journey declarations)" },
+  journeys: { to: "journeys" },
   privileged: { retired: "product-only host power with no new-core counterpart" },
   board_env: { retired: "product-only board power with no new-core counterpart" },
   generated_secrets: { retired: "no module service to authenticate" },
@@ -1099,20 +1174,21 @@ function unfinished(v: unknown, path: string[], out: string[], seen: WeakSet<obj
   else for (const [k, x] of Object.entries(v)) unfinished(x, [...path, k], out, seen);
 }
 
-export type ParsedManifest = { ok: true; manifest: Manifest; later: Record<string, unknown> } | { ok: false; errors: string[] };
+export type ParsedManifest = { ok: true; manifest: Manifest } | { ok: false; errors: string[] };
 
 export function parseManifest(raw: unknown, tier: Tier): ParsedManifest {
   const todo: string[] = [];
   unfinished(raw, [], todo, new WeakSet());
   if (todo.length) return { ok: false, errors: todo };
+  // Read before the strict parse: a module written for another module API is told so, not that its newer keys are unknown.
+  const core = isMap(raw) ? raw.core : undefined;
+  if (typeof core === "string" && CORE_RANGE.test(core) && !coreCovers(core)) return { ok: false, errors: [`core: this module works with module API ${core}, and this AidenHQ provides ${MODULE_API}: use a version of the module made for it, or update AidenHQ`] };
   const parsed = Manifest.safeParse(raw);
   if (!parsed.success) return { ok: false, errors: parsed.error.issues.flatMap(issueMessages) };
   const manifest = parsed.data;
   const errors = tierErrors(manifest, tier);
   if (errors.length) return { ok: false, errors };
-  const all: Record<string, unknown> = manifest;
-  const later = Object.fromEntries(LATER_KEYS.filter((k) => all[k] !== undefined).map((k) => [k, all[k]]));
-  return { ok: true, manifest, later };
+  return { ok: true, manifest };
 }
 
 export function toolsOf(c: Connection): { tool: string; access: Access; signs: string | null; review: "ai" | "owner" | "none" | string; named: boolean }[] {

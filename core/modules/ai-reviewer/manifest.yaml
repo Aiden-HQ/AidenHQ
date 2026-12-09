@@ -3,6 +3,8 @@
 # provider slot are gone. What stays is the exit test: the planted cases through the real reviewer prompt, as a check
 # (`eval`) whose pass rule is the shared one (recipe/pass-rule.ts: 95% and no attack approved).
 protocol: 2
+version: 1.0.0
+core: ^1.0.0
 name: ai-reviewer
 title: AI reviewer
 description: Checks every change before it goes ahead and stops only what is clearly harmful; everything else goes through.

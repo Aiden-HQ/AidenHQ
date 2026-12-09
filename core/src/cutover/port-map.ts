@@ -1,4 +1,4 @@
-import { DESTRUCTIVE_NAME, PORT_TODO } from "@aidenhq/core-sdk";
+import { DESTRUCTIVE_NAME, MODULE_API, PORT_TODO } from "@aidenhq/core-sdk";
 import { scheduleCrons } from "./port-schedule.ts";
 
 // The pure half of the port codemod: one legacy `module.yaml` (parsed) in, a protocol 2 manifest object, the files to
@@ -37,7 +37,8 @@ export const KEY_TABLE: Record<string, string> = {
   kind: "kind", needs: "needs", uses: "uses", web_search: "web_search", group: "group", sample: "sample",
   settings: "settings", calls: "calls", labels: "labels", points: "points", contributes: "contributes (signins, setup_flows, pages move to their own keys)",
   prompts: "prompts", default_grants: "default_grants", agents: "agents", routines: "routines", subscribes: "subscribes",
-  summon: "summon", provides: "provides", apps: "apps", codehost: "codehost", isolation: "isolation", journeys: "journeys",
+  summon: "sources.<name>.summon", provides: "provides", apps: "apps", codehost: "retired: the code host's tools are granted like any connection's",
+  isolation: "retired: the grant ceiling follows the module's tier", journeys: "journeys",
   check_jobs: "checks", connections: "connections", secrets: "secrets", services: "worker or services", data_version: "migrations",
   roles: "settings writers and grants (phase 5 Decision 6)", setup: "connections.<name>.guide",
   optional_secrets: "secrets", generated_secrets: "retired: no module service to authenticate",
@@ -563,6 +564,8 @@ function mapAgents(L: Obj, f: Findings, out: Obj, assets: string[]): void {
     if (!isObj(a)) continue;
     f.closed(["agents", key], a, AGENT_KEYS);
     const copy = pick(a, AGENT_KEEP);
+    // The teammate card keeps the keys the Board reads; the rest (`controls`, `department`) was display only.
+    if (isObj(a.teammate)) copy.teammate = pick(a.teammate, ["job", "sample", "face", "staff", "first"]);
     if (a.reasoning_effort !== undefined) copy.effort = a.reasoning_effort;
     // Legacy `web_search: disabled` is the agent's opt-out of the web (model-tools' default grant); `cached` and `live` are the default.
     if (a.web_search === "disabled") copy.web_search = "disabled";
@@ -722,7 +725,9 @@ function mapApp(a: Obj, at: (string | number)[], f: Findings): Obj {
 function mapMisc(L: Obj, f: Findings, out: Obj): void {
   // Legacy roles (`codehost`, `engine`) have no protocol 2 counterpart: protocol 2 `provides` is written by hand.
   if (L.provides !== undefined) f.note(["provides"], `provides ${JSON.stringify(L.provides)} is a legacy role: protocol 2 provides only publish_facts, review_gate and fleet_ops`, "declare provides by hand on the module that answers it");
-  for (const k of ["journeys", "codehost", "isolation", "summon", "apps", "kind", "needs", "uses", "web_search", "group", "sample", "labels", "points", "default_grants", "calls"]) {
+  for (const k of ["codehost", "isolation"]) if (L[k] !== undefined) f.note([k], `${k} is retired: ${KEY_TABLE[k]?.slice("retired: ".length) ?? ""}`, "nothing to do");
+  if (L.summon !== undefined) f.note(["summon"], "summon is declared on the source that reads the conversation now", "write it under sources.<name>.summon");
+  for (const k of ["journeys", "apps", "kind", "needs", "uses", "web_search", "group", "sample", "labels", "points", "default_grants", "calls"]) {
     if (k === "uses" && isObj(L.uses)) out.uses = coreUses(L.uses, f);
     else if (L[k] !== undefined) out[k] = k === "default_grants" ? list(L[k]).map((g, i) => (isObj(g) ? { ...g, ...(g.when === undefined ? {} : { when: selector(g.when, ["default_grants", i, "when"], f) }), ...(g.unless === undefined ? {} : { unless: selector(g.unless, ["default_grants", i, "unless"], f) }) } : g)) : L[k];
   }
@@ -797,8 +802,8 @@ export function mapModule(src: Source): Mapped {
   else if (L.data_version !== undefined) f.note(["data_version"], "data_version belongs to a module with its own data directory: this module has none", "nothing to do");
   if (mapped.migrations === true) f.note(["data_version"], "data_version becomes migrations: true (the mod_<module> schema)", "write core/modules/<module>/migrations/*.sql for its state; phase 8 imports the legacy data");
   if (src.exists("skills")) assets.push("skills");
-  const order = ["protocol", "name", "title", "description", "license", "replaces", "requires", "kind", "needs", "uses", "web_search", "group", "sample", "connections", "secrets", "settings", "signins", "setup_flows", "events", "calls", "migrations", "worker", "services", "agents", "routines", "prompts", "default_grants", "labels", "points", "contributes", "pages", "subscribes", "checks", "journeys", "codehost", "isolation", "apps", "summon", "provides"];
-  const base: Obj = { protocol: 2, ...pick(L, ["name", "title", "description", "license", "replaces"]) };
+  const order = ["protocol", "version", "core", "name", "title", "description", "license", "replaces", "requires", "kind", "needs", "uses", "web_search", "group", "sample", "connections", "secrets", "settings", "signins", "setup_flows", "events", "calls", "migrations", "worker", "services", "agents", "routines", "prompts", "default_grants", "labels", "points", "contributes", "pages", "subscribes", "checks", "journeys", "apps", "provides"];
+  const base: Obj = { protocol: 2, version: "1.0.0", core: `^${MODULE_API}`, ...pick(L, ["name", "title", "description", "license", "replaces"]) };
   const requires = mapRequires(L, f);
   if (requires.length) base.requires = requires;
   base.title ??= L.name;

@@ -114,7 +114,7 @@ async function makeWorld(o: { run?: boolean; runWaitMs?: number; hold?: Promise<
     fetch(`${http.url}${path}`, { method: "POST", headers: { "content-type": "application/json", [GATE_HEADER]: key }, body: JSON.stringify(body) }).then(async (r) => ({ status: r.status, body: await r.json().catch(() => undefined) }));
   const share = (host = "tracker.team.example.com", defaultRole = "member") => w.q("insert into core.app_access (workspace_id, app, host, default_role) values ($1, 'tracker', $2, $3) on conflict (workspace_id, app) do update set host = excluded.host", [w.ws, host, defaultRole]);
   const agentId = async (key: string) => String((await w.q("select id from core.agents where workspace_id = $1 and key = $2", [w.ws, key]))[0]?.id);
-  const mod = (sql: string, params: unknown[] = []) => w.db.owner.pool.query(sql.replaceAll("<m>", '"mod_apps-platform"'), params).then((r) => r.rows);
+  const mod = (sql: string, params: unknown[] = []) => w.db.owner.pool.query(sql.replaceAll("<m>", '"mod_apps_platform"'), params).then((r) => r.rows);
   // Each test of a shared world starts from the launcher's answers as they were (`sharedWorld` puts the rows back).
   const reset = async () => {
     sent.length = 0;

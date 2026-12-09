@@ -22,7 +22,7 @@ test("a skill, the skill list and a routine make a manifest the module checks ac
   // A second change builds on the first: the list drops one skill, the routine goes.
   const next = applyLibrary(built.files, caller, args([{ kind: "skills", remove: ["library.owner-taste"] }, { kind: "routine_def", key: "taste-review", delete: true }]));
   if ("kind" in next) throw new Error(next.why);
-  expect(Bun.YAML.parse(next.files["manifest.yaml"] ?? "")).toEqual({ protocol: 2, name: "library", title: "Library", description: "The agents' own skills and routines.", requires: ["design"] });
+  expect(Bun.YAML.parse(next.files["manifest.yaml"] ?? "")).toEqual({ protocol: 2, version: "1.0.0", core: "^1.0.0", name: "library", title: "Library", description: "The agents' own skills and routines.", requires: ["design"] });
 });
 
 test("a routine key with `_` (the seed compile's shape) is accepted, and another agent's is still theirs", () => {
@@ -58,7 +58,7 @@ test("only the caller's own key, a skill the library has and a valid skill file 
 test("a routine the caller's own module declares is edited there, not duplicated in the library", () => {
   // The seeded "Improve <name>": the agent's local module `design` declares `<key>-improve_note`, so the change targets it.
   const caller = { key: "ui-reviewer", module: "design" };
-  const designManifest = "protocol: 2\nname: design\ntitle: Design\ndescription: Design module\nagents:\n  ui-reviewer: { name: UI Reviewer, description: d }\nroutines:\n  ui-reviewer-improve_note: { title: Improve UI Reviewer, agent: ui-reviewer, description: d, schedules: [{ schedule: '0 9 * * 1' }] }\n";
+  const designManifest = "protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: design\ntitle: Design\ndescription: Design module\nagents:\n  ui-reviewer: { name: UI Reviewer, description: d }\nroutines:\n  ui-reviewer-improve_note: { title: Improve UI Reviewer, agent: ui-reviewer, description: d, schedules: [{ schedule: '0 9 * * 1' }] }\n";
   expect(routineModule(caller, "improve_note", designManifest)).toBe("design");
   // A key the module does not declare is a new library routine.
   expect(routineModule(caller, "improve", designManifest)).toBe("library");

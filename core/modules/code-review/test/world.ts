@@ -86,7 +86,7 @@ export async function bootReviewWorld(): Promise<ReviewWorld> {
       mkdirSync(join(dir, name, "migrations"), { recursive: true });
       writeFileSync(join(dir, name, "migrations", "0001_stub.sql"), "create table answers (f jsonb not null);\n");
     }
-    writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${s.manifest}\n`);
+    writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${s.manifest}\n`);
     writeFileSync(join(dir, name, "src", "main.ts"), (s.main ?? "export default { tools: {} };\n"));
     if (s.agent) {
       mkdirSync(join(dir, name, "agents", s.agent), { recursive: true });
@@ -119,8 +119,8 @@ export async function newRuns(h: HostWorld): Promise<{ kind: "create_task"; mark
   const s = seen.get(h) ?? new Set<string>();
   seen.set(h, s);
   // Another handler (the head's status subscriber, the gate) may be starting a run this moment: wait for it to have its check.
-  await until("claimed runs to get their checks", async () => (await h.db.owner.pool.query(`select 1 from "mod_code-review".runs where status = 'running' and check_id is null`)).rowCount === 0 || undefined, 20_000);
-  const { rows } = await h.db.owner.pool.query(`select id from "mod_code-review".runs where check_id is not null order by created_at, id`);
+  await until("claimed runs to get their checks", async () => (await h.db.owner.pool.query(`select 1 from "mod_code_review".runs where status = 'running' and check_id is null`)).rowCount === 0 || undefined, 20_000);
+  const { rows } = await h.db.owner.pool.query(`select id from "mod_code_review".runs where check_id is not null order by created_at, id`);
   const fresh = rows.map((r) => String(r.id)).filter((id) => !s.has(id));
   for (const id of fresh) s.add(id);
   return fresh.map((id) => ({ kind: "create_task", markers: [`review:${id}`] }));
@@ -132,7 +132,7 @@ let outcomes = 0;
 /** Ends a run's check as the kernel's reconciler does (the row's record and a receipt signed with the test key, or another key
  *  when `forged`), then delivers its `check.finished` to the module. Returns what the module filed. */
 export async function finishCheck(h: HostWorld, run: string, review: unknown, o: { verdict?: "pass" | "fail"; forged?: boolean; summary?: string } = {}): Promise<unknown> {
-  const r = (await h.db.owner.pool.query(`select check_id, repo, head from "mod_code-review".runs where id = $1`, [run])).rows[0];
+  const r = (await h.db.owner.pool.query(`select check_id, repo, head from "mod_code_review".runs where id = $1`, [run])).rows[0];
   if (!r?.check_id) throw new Error(`run ${run} has no check`);
   const spec = z.object({ recipe: z.object({ hash: z.string() }) }).parse((await h.core.store.pool.query("select spec from core.sandboxes where id = $1", [r.check_id])).rows[0]?.spec);
   const text = JSON.stringify(review);
@@ -150,5 +150,5 @@ export async function finishCheck(h: HostWorld, run: string, review: unknown, o:
 export async function postOutcome(h: HostWorld, run: string, outcome: "delivered" | "failed" | "refused" | "unknown" = "delivered", why?: string): Promise<void> {
   const body = { position: "0", ref: run, connection: "github", tool: "github_pr_review", outcome, ...(why ? { why } : {}) };
   await h.tx((w) => append(w.tx, w.ws, { source: "code-review", sourceId: `sub:test:${run}:${outcomes++}:call.outcome`, kind: "call.outcome", actor: { kind: "system" }, body }));
-  await until("the run's post to be settled", async () => (await h.db.owner.pool.query(`select 1 from "mod_code-review".runs where id = $1 and posted <> 'pending'`, [run])).rowCount === 1 || undefined, 20_000);
+  await until("the run's post to be settled", async () => (await h.db.owner.pool.query(`select 1 from "mod_code_review".runs where id = $1 and posted <> 'pending'`, [run])).rowCount === 1 || undefined, 20_000);
 }

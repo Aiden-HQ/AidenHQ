@@ -1,4 +1,6 @@
 protocol: 2
+version: 1.0.0
+core: ^1.0.0
 name: apps-platform
 title: Apps platform
 description: Builds, runs and updates the small apps your agents make for you. Always on.
@@ -113,7 +115,6 @@ agents:
       job: App builder
       sample: Hiring pipeline board, fed by recruiter emails.
       staff: [engineer?, ui-designer?, ui-reviewer?]
-      controls: [apps-platform, design?]
       face: { hair: curly, accessory: earrings, body: none, skin: 6, hair_color: 6, palette: 6 }
 routines:
   app-maintainer-check-in:

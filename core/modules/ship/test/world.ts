@@ -118,7 +118,7 @@ export async function shipWorld(o: { carry?: boolean } = {}): Promise<ShipWorld>
   cpSync(here, join(dir, "ship"), { recursive: true, filter: (p) => !p.includes("/test") });
   for (const [name, s] of Object.entries({ ...stubs(), ...(o.carry ? { "approval-carry": CARRY_STUB } : {}) })) {
     mkdirSync(join(dir, name, "src"), { recursive: true });
-    writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${s.manifest}\n`);
+    writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${s.manifest}\n`);
     writeFileSync(join(dir, name, "src", "main.ts"), s.main ?? "export default { tools: {} };\n");
     if (s.agent) {
       mkdirSync(join(dir, name, "agents", s.agent), { recursive: true });
@@ -153,11 +153,11 @@ export async function shipWorld(o: { carry?: boolean } = {}): Promise<ShipWorld>
   h.host.registerHostFn("checks.verify", z.unknown(), async () => ({ ok: true }), declared);
   return Object.assign(h, {
     async carry(c: Carry) {
-      await h.db.owner.pool.query(`update "mod_approval-carry".answers set f = $1`, [JSON.stringify(c)]);
+      await h.db.owner.pool.query(`update "mod_approval_carry".answers set f = $1`, [JSON.stringify(c)]);
     },
     carried: async () => ({
-      verifies: (await h.db.owner.pool.query(`select args from "mod_approval-carry".verifies`)).rows.map((r): Record<string, unknown> => r.args),
-      dismissals: (await h.db.owner.pool.query(`select args from "mod_approval-carry".dismissals`)).rows.map((r): Record<string, unknown> => r.args),
+      verifies: (await h.db.owner.pool.query(`select args from "mod_approval_carry".verifies`)).rows.map((r): Record<string, unknown> => r.args),
+      dismissals: (await h.db.owner.pool.query(`select args from "mod_approval_carry".dismissals`)).rows.map((r): Record<string, unknown> => r.args),
     }),
     resolved: async () => (await h.db.owner.pool.query("select args from mod_github.resolves")).rows.map((r): Record<string, unknown> => r.args),
     facts: setFacts,

@@ -29,7 +29,7 @@ async function op(x: HostWorld, name: string, input: unknown) {
   if (!("ok" in r)) throw new Error(`${name}: ${r.why}`);
   return r.value;
 }
-const T = '"mod_code-review"';
+const T = '"mod_code_review"';
 const rows = async (x: HostWorld, sql: string) => (await x.db.owner.pool.query(sql)).rows;
 
 let pos = 100;

@@ -145,7 +145,7 @@ test("a task's title, description, project and model are edited from the Board",
 
 test("a module's declared journey reads as subjects in progress and finished, over the ids the GitHub feed emits", async () => {
   const manifest = { journeys: { pull_request: { label: "Pull request", start: "pull_request.opened", end: "pull_request.closed" } }, connections: { github: {} } };
-  const mods = new Map([["ghfeed", { name: "ghfeed", tier: "official", dir: "/nonexistent", digest: "d", manifest, later: {}, graphql: new Map() }], ["bad", { name: "bad", tier: "official", dir: "/nonexistent", digest: "d", manifest: { journeys: "later" }, later: {}, graphql: new Map() }], ["gitlab", { name: "gitlab", tier: "official", dir: "/nonexistent", digest: "d", manifest: { journeys: { pull_request: { label: "Merge request", start: "merge_request.opened", end: "merge_request.closed" } }, connections: { gitlab: {} } }, later: {}, graphql: new Map() }]]);
+  const mods = new Map([["ghfeed", { name: "ghfeed", tier: "official", dir: "/nonexistent", digest: "d", manifest, graphql: new Map() }], ["bad", { name: "bad", tier: "official", dir: "/nonexistent", digest: "d", manifest: { journeys: "later" }, graphql: new Map() }], ["gitlab", { name: "gitlab", tier: "official", dir: "/nonexistent", digest: "d", manifest: { journeys: { pull_request: { label: "Merge request", start: "merge_request.opened", end: "merge_request.closed" } }, connections: { gitlab: {} } }, graphql: new Map() }]]);
   let reg: Registry | undefined;
   const x = await open({ ports: { modules: { registry: () => reg } } });
   reg = { ws: x.ws, modules: mods as unknown as Registry["modules"], refused: new Map(), attests: () => false, ownerOf: () => undefined };

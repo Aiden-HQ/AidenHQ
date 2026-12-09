@@ -209,6 +209,8 @@ test("a module's setup flow and a pasted secret go through the mounted Board to 
   writeFileSync(
     join(root, "kit", "manifest.yaml"),
     `protocol: 2
+version: 1.0.0
+core: ^1.0.0
 name: kit
 title: Kit
 description: A setup flow written by a test.
@@ -360,6 +362,8 @@ test("Get started reads reach from a loaded owner channel and the model step fro
   writeFileSync(
     join(root, "chan", "manifest.yaml"),
     `protocol: 2
+version: 1.0.0
+core: ^1.0.0
 name: chan
 title: Owner channel
 description: Tells the owner things.
@@ -428,6 +432,8 @@ test("the Agents sidebar lists an enabled module's pages, and a module turned of
   writeFileSync(
     join(root, "paged", "manifest.yaml"),
     `protocol: 2
+version: 1.0.0
+core: ^1.0.0
 name: paged
 title: Paged
 description: A module with one page.

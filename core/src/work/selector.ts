@@ -1,20 +1,7 @@
-import { z } from "zod";
+import { Selector } from "@aidenhq/core-sdk";
 
-// The one event selector of the log's readers (a module's `subscribes:`, a routine's `event:`), ported from the legacy
-// SDK unchanged in behaviour: `connection` is a name or "*"; `resource` "*" or a list (case-insensitive); every other
-// set key must hold: a list is any of its values, `contains` a case-insensitive substring, `data` equality on flat keys.
-const Value = z.union([z.string(), z.number(), z.boolean(), z.null()]);
-export const Selector = z.strictObject({
-  connection: z.string().min(1),
-  resource: z.union([z.literal("*"), z.array(z.string())]).default("*"),
-  kind: z.array(z.string()).optional(),
-  author: z.array(z.string()).optional(),
-  label: z.array(z.string()).optional(),
-  contains: z.array(z.string()).optional(),
-  bot: z.boolean().optional(),
-  data: z.record(z.string(), Value).optional(),
-});
-export type Selector = z.infer<typeof Selector>;
+// The one event selector of the log's readers (its schema is the manifest's, `Selector` in the SDK).
+export { Selector };
 
 export type SelectedEvent = {
   connection: string;

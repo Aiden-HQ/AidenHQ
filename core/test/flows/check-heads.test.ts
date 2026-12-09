@@ -22,7 +22,7 @@ function stub(root: string) {
   mkdirSync(join(dir, "src"), { recursive: true });
   mkdirSync(join(dir, "recipe"), { recursive: true });
   writeFileSync(join(dir, "recipe", "run.sh"), "true\n");
-  writeFileSync(join(dir, "manifest.yaml"), `protocol: 2\nname: scanner\ntitle: scanner\ndescription: A module written by a test.\nworker: { entry: src/main.ts }\nconnections:\n  scanner:\n    transport: { kind: worker }\n    tools: { read: [heads, apps] }\nchecks:\n  scan: { recipe: recipe, argv: [sh, /aidenhq-judge/run.sh], timeout_min: 5, title: scan }\n`);
+  writeFileSync(join(dir, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: scanner\ntitle: scanner\ndescription: A module written by a test.\nworker: { entry: src/main.ts }\nconnections:\n  scanner:\n    transport: { kind: worker }\n    tools: { read: [heads, apps] }\nchecks:\n  scan: { recipe: recipe, argv: [sh, /aidenhq-judge/run.sh], timeout_min: 5, title: scan }\n`);
   writeFileSync(join(dir, "src", "main.ts"), `export default { tools: { scanner: { heads: (input, ctx) => ctx.host("checks.heads", input), apps: (input, ctx) => ctx.host("checks.app_repos", input) } } };\n`);
 }
 

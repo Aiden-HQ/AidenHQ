@@ -55,7 +55,9 @@ function leadingWords(sql: string): string {
   return words.join(" ");
 }
 const ident = pg.escapeIdentifier;
-const schemaOf = (module: string) => `mod_${module}`;
+// A module name's `-` is `_` in its schema and role names (module names hold no `_`), so none needs quoting.
+const sqlName = (module: string) => module.replaceAll("-", "_");
+const schemaOf = (module: string) => `mod_${sqlName(module)}`;
 
 class Expired extends Error {
   constructor() {
@@ -76,7 +78,7 @@ export function modDb(o: { databaseUrl: string; admin: () => Store; store: Store
       const { rows } = await o.store.pool.query("select current_database() as db");
       tag = createHash("sha256").update(String(rows[0]?.db)).digest("hex").slice(0, 8);
     }
-    return { runtime: `mod_${tag}_r_${module}`, migrator: `mod_${tag}_m_${module}` };
+    return { runtime: `mod_${tag}_r_${sqlName(module)}`, migrator: `mod_${tag}_m_${sqlName(module)}` };
   };
   const password = (key: string) => {
     let p = o.vault.get(key);

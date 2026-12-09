@@ -37,7 +37,7 @@ const Flow = z.object({
 });
 
 test("a pull request's journey shows its steps, rounds, waits and author; checks and queue groups pair by id, from the feed's events and the kernel's check events", async () => {
-  const mods = new Map(["github"].map((name) => [name, { name, tier: "official", dir: "/nonexistent", digest: "d", manifest: declared(name), later: {}, graphql: new Map() }]));
+  const mods = new Map(["github"].map((name) => [name, { name, tier: "official", dir: "/nonexistent", digest: "d", manifest: declared(name), graphql: new Map() }]));
   let reg: Registry | undefined;
   w = await boardWorld({ ports: { modules: { registry: () => reg } } });
   const x = w;

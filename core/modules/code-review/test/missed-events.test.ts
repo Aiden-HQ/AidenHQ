@@ -13,7 +13,7 @@ let h: ReviewWorld;
 
 const [A, B] = ["a", "b"].map((x) => x.repeat(40)) as [string, string];
 const REPO = "acme/app";
-const T = '"mod_code-review"';
+const T = '"mod_code_review"';
 const FILES = [{ filename: "src/a.ts", additions: 20, deletions: 5 }];
 const GATE = { engine: "codex", model: "m/gate", effort: "low", mandatory: true };
 const WATCHED = { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { push_rounds: 1, on_open: [GATE] } } }] };

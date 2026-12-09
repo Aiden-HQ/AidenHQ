@@ -44,7 +44,7 @@ const share = (w: GithubWorld, over: Record<string, unknown> = {}) =>
   w.h.core.writes.ownerWrite(w.h.ws, {
     connection: CONN,
     tool: "publish_module",
-    args: { repo: "me/market", ref: "main", base: TIP, source: SOURCE, module: "notes", files: [{ path: "manifest.yaml", text: "protocol: 2\n" }, { path: "agents/a/AGENTS.md", text: "hi\n" }], ...over },
+    args: { repo: "me/market", ref: "main", base: TIP, source: SOURCE, module: "notes", files: [{ path: "manifest.yaml", text: "protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\n" }, { path: "agents/a/AGENTS.md", text: "hi\n" }], ...over },
     user: w.h.ownerId,
     key: `t:${Math.random()}`,
   });
@@ -58,7 +58,7 @@ test("the previewed files and a marketplace entry become one GitHub-made commit 
   // Compare-and-swap, and signed where the branch's rules require it: GitHub makes the commit, only while the branch is at the previewed tip.
   expect(input).toMatchObject({ branch: { repositoryNameWithOwner: "me/market", branchName: "main" }, expectedHeadOid: TIP });
   const changes = input.fileChanges as { additions: { path: string; contents: string }[]; deletions: { path: string }[] };
-  expect(changes.additions.map((f) => [f.path, Buffer.from(f.contents, "base64").toString()])).toEqual([["notes/manifest.yaml", "protocol: 2\n"], ["notes/agents/a/AGENTS.md", "hi\n"]]);
+  expect(changes.additions.map((f) => [f.path, Buffer.from(f.contents, "base64").toString()])).toEqual([["notes/manifest.yaml", "protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\n"], ["notes/agents/a/AGENTS.md", "hi\n"]]);
   expect(changes.deletions).toEqual([{ path: "notes/old.md" }]);
 }, 90_000);
 

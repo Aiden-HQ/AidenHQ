@@ -1,3 +1,4 @@
+import { MODULE_API } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { isMap, type Refusal, refuse, type TreeEntry } from "../kinds/index.ts";
 
@@ -52,7 +53,7 @@ export function applyLibrary(existing: Record<string, string> | undefined, calle
   }
   // Only the library may be created here: a local module already exists (its manifest declares the routine being edited).
   if (!isMap(parsed) && module !== LIBRARY) return refuse("bad_module", `modules/${module}/manifest.yaml is missing: fix it in the instance repository first`);
-  manifest = isMap(parsed) ? parsed : { protocol: 2, name: LIBRARY, title: "Library", description: "The agents' own skills and routines." };
+  manifest = isMap(parsed) ? parsed : { protocol: 2, version: "1.0.0", core: `^${MODULE_API}`, name: LIBRARY, title: "Library", description: "The agents' own skills and routines." };
   const routines = isMap(manifest.routines) ? { ...manifest.routines } : {};
   const added = isMap(manifest.agent_skills) ? { ...manifest.agent_skills } : {};
   const lines: string[] = [];

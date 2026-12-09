@@ -75,7 +75,7 @@
     },
     "sdk": {
       "name": "@aidenhq/core-sdk",
-      "version": "0.1.0",
+      "version": "1.0.0",
       "dependencies": {
         "canonicalize": "5.1.0",
         "zod": "4.6.7",

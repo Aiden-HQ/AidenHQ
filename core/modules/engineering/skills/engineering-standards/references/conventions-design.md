@@ -9,6 +9,17 @@ them), `conventions-safety-delivery.md` follows.
     names). A half-finished migration gets finished, not left beside the old path.
   - Variation lives in a module behind one interface, never in a branch in core.
   - Before adding a path, grep the concern and extend the existing one. If there are two, collapse them first.
+  - The one exception is the public module API: [R:design.module-api].
+- **[R:design.module-api]** The public module API (the manifest schema, the SDK's `HostApi` and helpers, and the zod
+  major the SDK re-exports) is SemVer, `MODULE_API` in `core/sdk/src/manifest.ts` and `core/sdk/package.json`.
+  - Within a major, changes are additive: a new optional key, export or host function. A minor or patch bump never
+    refuses a manifest or breaks module code that worked before.
+  - A breaking change waits for the next major. The old form keeps working, marked deprecated, for one deprecation
+    window (one major), and the major ships a codemod that rewrites modules to the new form (as `core/scripts/port-module.ts`).
+  - Bumping zod's major, or any SDK dependency whose types modules see, is a breaking change.
+  - Every manifest names its `version` and the `core` range it works with; `core/sdk/manifest.schema.json` is regenerated
+    with the schema (`bun core/scripts/manifest-schema.ts --write`). Product-only keys stay on `PRODUCT_ONLY`, outside the contract.
+  - Enforced by: `core/sdk/test/manifest.test.ts`.
 - **[R:design.simplest]** Build the least code and fewest moving parts that meet the need.
   - Handle the main path and let rare cases fail loudly; add no speculative hardening or config knobs.
   - Check what the system already records before building diagnostics or new records.

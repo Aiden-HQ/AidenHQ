@@ -88,7 +88,7 @@ test("legacy state imports and re-imports idempotently", async () => {
     previews: { carried: 1 },
   } } });
   // A preview's PR note carries (its comment and head), so the next pass rewrites legacy's comment; the removed app's does not.
-  expect((await h.db.owner.pool.query('select name, app, pr, repo, said, comment from "mod_apps-platform".previews order by name')).rows).toEqual([{ name: "dash-pr-3", app: "dash", pr: 3, repo: null, said: `${"d".repeat(40)}:carried`, comment: "4242" }]);
+  expect((await h.db.owner.pool.query('select name, app, pr, repo, said, comment from "mod_apps_platform".previews order by name')).rows).toEqual([{ name: "dash-pr-3", app: "dash", pr: 3, repo: null, said: `${"d".repeat(40)}:carried`, comment: "4242" }]);
   const value = (first as { value: { obligations: { key: string; state: string; file: string }[]; dropped: { table: string; why: string }[] } }).value;
   // Roles are live where the gate reads them: addresses lowercased, a bad address or role name refused, a custom role and default
   // carried as they are (the gate admits any role but blocked and the app decides), the removed app's rows not written.
@@ -178,7 +178,7 @@ test("the warehouse's people and identity links carry as legacy holds them, and 
       link("github", "g2", 40, "proposed", null),
     ],
   };
-  const mod = (sql: string) => h!.db.owner.pool.query(sql.replaceAll("<m>", '"mod_apps-platform"')).then((r) => r.rows);
+  const mod = (sql: string) => h!.db.owner.pool.query(sql.replaceAll("<m>", '"mod_apps_platform"')).then((r) => r.rows);
   const rows = () => mod("select i.source, i.source_user_id, i.person_id::int, i.status, i.decided_by, i.decision_reason, i.decided_at is not null as decided, p.email from <m>.person_identity i join <m>.person p using (person_id) order by i.source, i.source_user_id");
   const want = [
     { source: "github", source_user_id: "g2", person_id: 40, status: "proposed", decided_by: null, decision_reason: null, decided: false, email: "bob@example.test" },

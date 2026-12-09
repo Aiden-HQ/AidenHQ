@@ -377,10 +377,10 @@ test("a fork PR is reviewed by code review before Ship does anything else with i
   expect(calls(second, "pr_merge")).toEqual([]);
   expect(await rows(h, "select kind, tries, landed from mod_ship.asks")).toEqual([{ kind: "fork_review", tries: 2, landed: false }]);
   // A delivered call whose runs none could start is no review: not landed, asked again.
-  await h.db.owner.pool.query(`update "mod_code-review".answers set f = '{"runs":[{"head":"h1","status":"failed"}]}'`);
+  await h.db.owner.pool.query(`update "mod_code_review".answers set f = '{"runs":[{"head":"h1","status":"failed"}]}'`);
   expect(await said(h, ref, "code_review_run", "delivered")).toEqual([]);
   expect(await rows(h, "select kind, landed from mod_ship.asks")).toEqual([{ kind: "fork_review", landed: false }]);
-  await h.db.owner.pool.query(`update "mod_code-review".answers set f = '{"runs":[{"head":"h1","status":"running"}]}'`);
+  await h.db.owner.pool.query(`update "mod_code_review".answers set f = '{"runs":[{"head":"h1","status":"running"}]}'`);
   // Once the ask delivered, the PR is rounded at once and goes on as any other: the merge, asked at its head.
   const landed = await said(h, ref, "code_review_run", "delivered");
   expect(landed).toEqual(expect.arrayContaining([merge(22, "h1")]));

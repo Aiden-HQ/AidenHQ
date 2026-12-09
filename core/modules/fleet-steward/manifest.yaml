@@ -3,6 +3,8 @@
 # Alertmanager webhook, Coach, scorecard, MCP) is gone: the agent reads the core's own state with `core.fleet_status`, which
 # the core offers only to the agent of the module providing `fleet_ops`.
 protocol: 2
+version: 1.0.0
+core: ^1.0.0
 name: fleet-steward
 title: Fleet Steward
 description: "Keeps your agents running: answers their questions from your past decisions, unblocks stuck work, looks after each incident until it is fixed, and keeps notes and memory tidy."

@@ -260,7 +260,7 @@ test("a deploy whose image is still building deploys by itself once built, a new
   await until("the built image deployed", async () => a.fake.starts.length === 1 && (await a.events("app.deployed")).length === 1, 30_000);
   expect(a.fake.starts[0]?.spec.image).toBe(LOCAL);
   expect(kept).toEqual([[LOCAL]]);
-  expect((await a.db.owner.pool.query('select app from "mod_apps-platform".pending_deploys')).rows).toEqual([]);
+  expect((await a.db.owner.pool.query('select app from "mod_apps_platform".pending_deploys')).rows).toEqual([]);
 
   // An older ask whose build ends after a newer deploy never deploys over it.
   phase = "building";
@@ -293,14 +293,14 @@ test("a built deploy that finds the app busy waits for the next tick, then deplo
   const since = new Date();
   expect(await a.write("app_deploy", { name: "dash" })).toMatchObject({ building: true });
   // Another operation holds the app.
-  await a.db.owner.pool.query("insert into \"mod_apps-platform\".ops (app) values ('dash')");
+  await a.db.owner.pool.query("insert into \"mod_apps_platform\".ops (app) values ('dash')");
   phase = "ready";
-  await until("the busy deploy re-armed for the tick", async () => ((await a.db.owner.pool.query('select tries from "mod_apps-platform".pending_deploys')).rows[0]?.tries === 2 ? true : undefined), 30_000);
+  await until("the busy deploy re-armed for the tick", async () => ((await a.db.owner.pool.query('select tries from "mod_apps_platform".pending_deploys')).rows[0]?.tries === 2 ? true : undefined), 30_000);
   // Not filed again until a tick: no loop while the app stays busy (a loop would file again within a few watch periods).
   await waitedDeploys(a, 1, since);
   await Bun.sleep(5 * WATCH_MS);
-  expect((await a.db.owner.pool.query('select tries from "mod_apps-platform".pending_deploys')).rows).toEqual([{ tries: 2 }]);
-  await a.db.owner.pool.query("delete from \"mod_apps-platform\".ops where app = 'dash'");
+  expect((await a.db.owner.pool.query('select tries from "mod_apps_platform".pending_deploys')).rows).toEqual([{ tries: 2 }]);
+  await a.db.owner.pool.query("delete from \"mod_apps_platform\".ops where app = 'dash'");
   await a.tick();
   await until("the deploy once the app is free", async () => (a.fake.starts.length === 1 ? true : undefined), 30_000);
   expect(a.fake.starts[0]?.spec.image).toBe(LOCAL);
@@ -318,7 +318,7 @@ test("a pinned deploy a restart cut off before its hand-off is handed by the tic
   // Autonomy off: the ask itself went through it; its continuation is not held again.
   await a.db.owner.pool.query("insert into core.settings (workspace_id, key, value) values ($1, 'autonomy', $2) on conflict (workspace_id, key) do update set value = excluded.value", [a.ws, JSON.stringify("off")]);
   // As the call left it: the commit pinned, never handed, its call long over.
-  await a.db.owner.pool.query("insert into \"mod_apps-platform\".pending_deploys (app, req, sha, since) values ('dash', $2, $1, now() - interval '7 minutes')", ["d".repeat(40), crypto.randomUUID()]);
+  await a.db.owner.pool.query("insert into \"mod_apps_platform\".pending_deploys (app, req, sha, since) values ('dash', $2, $1, now() - interval '7 minutes')", ["d".repeat(40), crypto.randomUUID()]);
   await a.tick();
   await until("the cut-off deploy once built", async () => (a.fake.starts.length === 1 ? true : undefined), 30_000);
   expect(a.fake.starts[0]?.spec.image).toBe(LOCAL);
@@ -328,11 +328,11 @@ test("an agent that may not act on an app never touches its waiting deploy", asy
   const images: AppImages = { image: async (_app, sha) => ({ building: true, sha: sha ?? "c".repeat(40) }), commit: async (_app, sha) => sha ?? "c".repeat(40), state: async () => ({ state: "building" }), keep: async () => undefined };
   const a = await runWorld({ images });
   expect(await a.write("app_deploy", { name: "dash" })).toMatchObject({ building: true });
-  const asked = (await a.db.owner.pool.query('select req from "mod_apps-platform".pending_deploys')).rows;
+  const asked = (await a.db.owner.pool.query('select req from "mod_apps_platform".pending_deploys')).rows;
   expect(asked).toHaveLength(1);
   const r = await a.core.writes.moduleWrite(a.ws, { module: "pad", agent: "pad-bot", authority: "external", key: "intruder", connection: "apps", tool: "app_deploy", args: { name: "dash" } });
   expect(JSON.stringify(r)).toMatch(/owner|refus|grant/);
-  expect((await a.db.owner.pool.query('select req from "mod_apps-platform".pending_deploys')).rows).toEqual(asked);
+  expect((await a.db.owner.pool.query('select req from "mod_apps_platform".pending_deploys')).rows).toEqual(asked);
 }, 60_000);
 
 test("a deploy that never answers healthy rolls back to the last healthy image, and rollback runs the one before, each with the compose settings it was built with", async () => {
@@ -447,7 +447,7 @@ test("a failed generation keeps the serving credential and route, and a second o
   expect(await a.host.apps.caller(undefined, gen4)).toBeUndefined();
   expect(a.fake.stops).toEqual([["dash", 2]]);
   // An operation already running on the app (its claim is fresh) turns the next one away before anything starts.
-  await a.db.owner.pool.query("insert into \"mod_apps-platform\".ops (app) values ('dash')");
+  await a.db.owner.pool.query("insert into \"mod_apps_platform\".ops (app) values ('dash')");
   const starts = a.fake.starts.length;
   expect(await a.write("app_restart", { name: "dash" })).toEqual({ ok: false, error: expect.stringMatching(/^another deploy, restart or rollback of dash is running.*"busy":true/) });
   expect(a.fake.starts).toHaveLength(starts);
@@ -471,7 +471,7 @@ test("a missing secret or a disabled app starts nothing, a switched-off app stop
   expect(a.fake.stops).toEqual([["dash", 2]]);
   expect(await a.q("select address from core.apps where workspace_id = $1 and name = 'dash'", [a.ws])).toEqual([{ address: null }]);
   // apps_host is product-only.
-  const r = parseManifest({ protocol: 2, name: "m", title: "M", description: "A module.", apps_host: true }, "local");
+  const r = parseManifest({ protocol: 2, version: "1.0.0", core: "^1.0.0", name: "m", title: "M", description: "A module.", apps_host: true }, "local");
   expect(r.ok ? [] : r.errors).toEqual(["apps_host: true is on the product-only list (PRODUCT_ONLY): only an official module may declare it, so remove it"]);
 }, 60_000);
 
@@ -536,8 +536,8 @@ test("the health tick opens one incident per outage, closes it when the app answ
     return owed;
   };
   let n = 0;
-  const incidents = async () => (await a.db.owner.pool.query('select kind, closed_at is not null as closed from "mod_apps-platform".incidents order by id')).rows;
-  const ago = (minutes: number) => a.db.owner.pool.query(`update "mod_apps-platform".deploys set at = now() - interval '${minutes} minutes'`);
+  const incidents = async () => (await a.db.owner.pool.query('select kind, closed_at is not null as closed from "mod_apps_platform".incidents order by id')).rows;
+  const ago = (minutes: number) => a.db.owner.pool.query(`update "mod_apps_platform".deploys set at = now() - interval '${minutes} minutes'`);
   const status = () => a.fake.now.get("dash") ?? (() => { throw new Error("dash is not running"); })();
   const set = (change: Partial<AppStatus>) => a.fake.now.set("dash", { ...status(), ...change });
   // Inside its grace the app is not judged.
@@ -619,7 +619,7 @@ const pushed = async (a: Awaited<ReturnType<typeof runWorld>>, position: number,
   const r = await a.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_github", { events: [{ position: String(position), kind: "push", body: { resource: "Example-Org/Dash", data: { ref, before: "0".repeat(40), after: sha } } }] }, 30_000);
   if (!("ok" in r)) throw new Error(`push: ${JSON.stringify(r)}`);
 };
-const mod = (a: Awaited<ReturnType<typeof runWorld>>, sql: string, params: unknown[] = []) => a.db.owner.pool.query(sql.replaceAll("<m>", '"mod_apps-platform"'), params).then((r) => r.rows);
+const mod = (a: Awaited<ReturnType<typeof runWorld>>, sql: string, params: unknown[] = []) => a.db.owner.pool.query(sql.replaceAll("<m>", '"mod_apps_platform"'), params).then((r) => r.rows);
 
 test("an app deploys itself once declared and whenever its branch moves; a commit that never gets running is tried three times, then raised once and left until a new commit", async () => {
   const failing = new Set<string>();
@@ -829,7 +829,7 @@ test("a healthy auto-deploy that fails three looks over five minutes is rolled b
 test("an incident open half an hour, or an app's third in a day, and an app near its memory limit each become one task for the chief of staff", async () => {
   const a = await runWorld();
   await a.write("app_deploy", { name: "dash" });
-  await a.db.owner.pool.query("update \"mod_apps-platform\".deploys set at = now() - interval '10 minutes'");
+  await a.db.owner.pool.query("update \"mod_apps_platform\".deploys set at = now() - interval '10 minutes'");
   let n = 100;
   const tick = async () => {
     const r = await a.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_previews", { events: [{ position: String(++n), kind: "apps-platform.tick", body: { name: "health" } }] }, 30_000);
@@ -847,7 +847,7 @@ test("an incident open half an hour, or an app's third in a day, and an app near
   a.fake.now.set("dash", { ...dash, healthy: false });
   expect(await tick()).toEqual([]);
   // Open half an hour: one task, once.
-  await a.db.owner.pool.query("update \"mod_apps-platform\".incidents set opened_at = now() - interval '31 minutes'");
+  await a.db.owner.pool.query("update \"mod_apps_platform\".incidents set opened_at = now() - interval '31 minutes'");
   const filed = await tick();
   expect(filed).toEqual([expect.objectContaining({ agent: "chief-of-staff", title: "App incident: dash (unhealthy)", body: expect.stringContaining("open 31 minutes") })]);
   expect(await tick()).toEqual([]);
@@ -871,27 +871,27 @@ test("an incident open half an hour, or an app's third in a day, and an app near
 test("an outage seen before a redeploy, or one whose event was never published, is handled as the app now stands", async () => {
   const a = await runWorld();
   await a.write("app_deploy", { name: "dash" });
-  await a.db.owner.pool.query("update \"mod_apps-platform\".deploys set at = now() - interval '10 minutes'");
-  const incidents = async () => (await a.db.owner.pool.query('select kind, published, closed_at is not null as closed from "mod_apps-platform".incidents order by id')).rows;
+  await a.db.owner.pool.query("update \"mod_apps_platform\".deploys set at = now() - interval '10 minutes'");
+  const incidents = async () => (await a.db.owner.pool.query('select kind, published, closed_at is not null as closed from "mod_apps_platform".incidents order by id')).rows;
   // The write the tick queued for generation 1 runs after the app was redeployed (generation 2): that look is stale, nothing opens.
   await a.write("app_deploy", { name: "dash" });
   expect(await a.write("app_incident", { app: "dash", kind: "unhealthy", detail: "health check failing", gen: 1 })).toEqual({ opened: false });
   expect(await incidents()).toEqual([]);
   // A deploy claim that is fresh keeps the app out of the look; one that is long stale does not.
-  await a.db.owner.pool.query("insert into \"mod_apps-platform\".ops (app, since) values ('dash', now())");
+  await a.db.owner.pool.query("insert into \"mod_apps_platform\".ops (app, since) values ('dash', now())");
   expect(await a.write("app_incident", { app: "dash", kind: "unhealthy", detail: "x", gen: 2 })).toEqual({ opened: false });
-  await a.db.owner.pool.query("update \"mod_apps-platform\".ops set since = now() - interval '1 hour'");
+  await a.db.owner.pool.query("update \"mod_apps_platform\".ops set since = now() - interval '1 hour'");
   expect(await a.write("app_incident", { app: "dash", kind: "unhealthy", detail: "health check failing", gen: 2 })).toEqual({ opened: true });
   expect(await incidents()).toEqual([{ kind: "unhealthy", published: true, closed: false }]);
   // An incident row whose event was never appended is published by the next look, once, under the same event id.
-  await a.db.owner.pool.query("update \"mod_apps-platform\".incidents set published = false");
+  await a.db.owner.pool.query("update \"mod_apps_platform\".incidents set published = false");
   expect(await a.write("app_incident", { app: "dash", kind: "unhealthy", detail: "again", gen: 2 })).toEqual({ opened: false });
   expect(await a.events("app.incident")).toHaveLength(1);
   expect(await incidents()).toEqual([{ kind: "unhealthy", published: true, closed: false }]);
   // A restart that proves healthy ends a failed deploy's incident, so the next outage wakes the maintainer again.
-  await a.db.owner.pool.query("update \"mod_apps-platform\".incidents set kind = 'deploy_failed'");
+  await a.db.owner.pool.query("update \"mod_apps_platform\".incidents set kind = 'deploy_failed'");
   await a.write("app_restart", { name: "dash" });
-  await a.db.owner.pool.query("update \"mod_apps-platform\".deploys set at = now() - interval '10 minutes'");
+  await a.db.owner.pool.query("update \"mod_apps_platform\".deploys set at = now() - interval '10 minutes'");
   const r = await a.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_previews", { events: [{ position: "90", kind: "apps-platform.tick", body: { name: "health" } }] }, 30_000);
   expect("ok" in r && r.value).toEqual([]);
   expect((await incidents()).map((i) => i.closed)).toEqual([true]);
@@ -900,20 +900,20 @@ test("an outage seen before a redeploy, or one whose event was never published, 
 test("a platform fault with no incident open opens none: every app reads unknown", async () => {
   const a = await runWorld();
   await a.write("app_deploy", { name: "dash" });
-  await a.db.owner.pool.query("update \"mod_apps-platform\".deploys set at = now() - interval '10 minutes'");
+  await a.db.owner.pool.query("update \"mod_apps_platform\".deploys set at = now() - interval '10 minutes'");
   a.fake.down.on = true;
   for (let i = 1; i <= 2; i++) {
     const r = await a.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_previews", { events: [{ position: String(i), kind: "apps-platform.tick", body: { name: "health" } }] }, 30_000);
     expect("ok" in r && r.value).toEqual([]);
   }
-  expect((await a.db.owner.pool.query('select 1 from "mod_apps-platform".incidents')).rowCount).toBe(0);
+  expect((await a.db.owner.pool.query('select 1 from "mod_apps_platform".incidents')).rowCount).toBe(0);
   expect(await a.events("app.incident")).toHaveLength(0);
 }, 60_000);
 
 test("a health tick delivered again answers with the calls it first owed, not a list shrunk by what already ran", async () => {
   const a = await runWorld();
   await a.write("app_deploy", { name: "dash" });
-  await a.db.owner.pool.query("update \"mod_apps-platform\".deploys set at = now() - interval '10 minutes'");
+  await a.db.owner.pool.query("update \"mod_apps_platform\".deploys set at = now() - interval '10 minutes'");
   const dash = a.fake.now.get("dash");
   if (!dash) throw new Error("dash is not running");
   a.fake.now.set("dash", { ...dash, healthy: false });
@@ -931,7 +931,7 @@ test("a health tick delivered again answers with the calls it first owed, not a 
 test("an app with no health path is judged by staying up: restarted between two looks is a crash loop, and the incident shows on app_list", async () => {
   const a = await runWorld();
   await a.write("app_deploy", { name: "pad", grace_sec: 1 });
-  await a.db.owner.pool.query("update \"mod_apps-platform\".deploys set at = now() - interval '10 minutes'");
+  await a.db.owner.pool.query("update \"mod_apps_platform\".deploys set at = now() - interval '10 minutes'");
   let n = 0;
   const tick = async () => {
     const r = await a.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_previews", { events: [{ position: String(++n), kind: "apps-platform.tick", body: { name: "health" } }] }, 30_000);
@@ -949,7 +949,7 @@ test("an app with no health path is judged by staying up: restarted between two 
   expect(listed.find((x) => x.name === "dash")?.incident).toBeUndefined();
   // No further restarts: the next look finds it steady, and the incident closes.
   await tick();
-  expect((await a.db.owner.pool.query('select closed_at is not null as closed from "mod_apps-platform".incidents')).rows).toEqual([{ closed: true }]);
+  expect((await a.db.owner.pool.query('select closed_at is not null as closed from "mod_apps_platform".incidents')).rows).toEqual([{ closed: true }]);
 }, 60_000);
 
 test("after a refused deploy the generation still in service is the one judged", async () => {
@@ -958,8 +958,8 @@ test("after a refused deploy the generation still in service is the one judged",
   const serving = a.fake.now.get("dash");
   if (!serving) throw new Error("dash is not running");
   // Generation 2 is recorded failed (its image never started) while generation 1 keeps serving.
-  await a.db.owner.pool.query("insert into \"mod_apps-platform\".deploys (app, gen, image, kind, state) values ('dash', 2, 'x', 'deploy', 'failed')");
-  await a.db.owner.pool.query("update \"mod_apps-platform\".deploys set at = now() - interval '10 minutes'");
+  await a.db.owner.pool.query("insert into \"mod_apps_platform\".deploys (app, gen, image, kind, state) values ('dash', 2, 'x', 'deploy', 'failed')");
+  await a.db.owner.pool.query("update \"mod_apps_platform\".deploys set at = now() - interval '10 minutes'");
   a.fake.now.set("dash", { ...serving, healthy: false });
   const r = await a.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_previews", { events: [{ position: "5", kind: "apps-platform.tick", body: { name: "health" } }] }, 30_000);
   expect("ok" in r && Array.isArray(r.value) ? r.value.length : -1).toBe(1);

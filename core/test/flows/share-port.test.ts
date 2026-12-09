@@ -11,7 +11,7 @@ import type { ToolResult } from "../../src/writes/index.ts";
 const SHA = "a".repeat(40);
 const TIP = "b".repeat(40);
 const DIGEST = `sha256:${"c".repeat(64)}`;
-const FILES = [{ path: "manifest.yaml", bytes: 12, text: "protocol: 2\n" }, { path: "agents/a/AGENTS.md", bytes: 3, text: "hi\n" }];
+const FILES = [{ path: "manifest.yaml", bytes: 12, text: "protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\n" }, { path: "agents/a/AGENTS.md", bytes: 3, text: "hi\n" }];
 const ws = "ws" as WorkspaceId, user = "u" as UserId;
 
 type Call = { connection: string; tool: string; args: Record<string, unknown> };
@@ -51,7 +51,7 @@ test("Save files the owner's own publish_module with the files read again at the
   const s = setup();
   expect(await s.port.publish(ws, user, save)).toEqual({ commit: "d".repeat(40) });
   expect(s.writes).toHaveLength(1);
-  expect(s.writes[0]).toMatchObject({ connection: "github", tool: "publish_module", user, args: { repo: "me/market", ref: "main", base: TIP, source: SHA, module: "notes", files: [{ path: "manifest.yaml", text: "protocol: 2\n" }, { path: "agents/a/AGENTS.md", text: "hi\n" }] } });
+  expect(s.writes[0]).toMatchObject({ connection: "github", tool: "publish_module", user, args: { repo: "me/market", ref: "main", base: TIP, source: SHA, module: "notes", files: [{ path: "manifest.yaml", text: "protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\n" }, { path: "agents/a/AGENTS.md", text: "hi\n" }] } });
   await s.port.publish(ws, user, save);
   expect(s.writes[1]?.key).toBe(s.writes[0]?.key);
   // A save after a known failure (a permission fixed since) is a new write; one whose delivery is unknown is not sent again.

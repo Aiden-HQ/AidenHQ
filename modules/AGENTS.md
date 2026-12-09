@@ -143,6 +143,13 @@ A tool's description and replies land in the agent's context, every turn. Keep t
 The rebuilt core loads `core/modules/<m>/manifest.yaml` (`protocol: 2`, schema `core/sdk/src/manifest.ts`) beside the
 legacy `module.yaml`; `bun core/scripts/port-module.ts <m>` writes one ([core/AGENTS.md](../core/AGENTS.md)).
 
+- **The contract is versioned** ([R:design.module-api], ADR 0026). Every manifest starts `protocol: 2`, `version: <its own
+  SemVer>`, `core: ^1.0.0` (caret ranges of the module API, `MODULE_API`); a module whose range misses the running API is
+  refused with a line saying so. The published JSON Schema is `core/sdk/manifest.schema.json`. A module name is lowercase
+  letters, digits and `-`; official names are reserved, and a local or third-party module using one refuses that name
+  until it is renamed. A module's data lives in `mod_<name>` with each `-` written `_` (`mod_code_review`), with no
+  `workspace_id` (ADR 0025).
+
 - **Agent modules** (agents, skills, routines, prompts, labels, recipes): the same keys as today. Task tools, `notify`,
   memory, the advisor and fan-out are core tools every run has, so no agent is granted `paperclip_tasks` or
   `owner_channel` (the settings tools stay grants: `core?: [change_settings]`); a recipe lists the ones its run calls under

@@ -31,7 +31,7 @@ test("share.export answers a pinned local module whose files are the pinned ones
   const work = temp("ahq-work-");
   sh(work, "git", "init", "-q", "-b", "main");
   const files: Record<string, string> = {
-    "modules/kit/manifest.yaml": "protocol: 2\nname: kit\ntitle: Kit\ndescription: A test module.\nagents:\n  kit-bot: { name: Kit Bot }\n",
+    "modules/kit/manifest.yaml": "protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: kit\ntitle: Kit\ndescription: A test module.\nagents:\n  kit-bot: { name: Kit Bot }\n",
     "modules/kit/agents/kit-bot/AGENTS.md": "Handbook.",
     "modules/kit/skills/hello/SKILL.md": "# hello\n",
     "agents/kit-bot.md": "Instance rules for Kit Bot.",
