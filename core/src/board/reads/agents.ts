@@ -316,7 +316,14 @@ const TIER_ORDER = { official: 0, local: 1, "third-party": 2 } as const;
 /** Every teammate the loaded modules declare, official first; `first` follows Get started's recommendation. */
 /** Each teammate's staff by key, from the loaded modules' manifests. */
 export function teammateStaff(reg: Registry | undefined): Map<string, string[]> {
-  return new Map([...(reg?.modules.values() ?? [])].flatMap((m) => Object.entries(m.manifest.agents ?? {}).flatMap(([key, a]) => { const t = teammateOf(a.teammate); return t ? [[key, t.staff] as [string, string[]]] : []; })));
+  const out = new Map<string, string[]>();
+  for (const m of reg?.modules.values() ?? []) {
+    for (const [key, a] of Object.entries(m.manifest.agents ?? {})) {
+      const t = teammateOf(a.teammate);
+      if (t) out.set(key, t.staff);
+    }
+  }
+  return out;
 }
 
 export async function teammates(tx: Tx, ws: WorkspaceId, reg: Registry | undefined, shipped: readonly Facts[] = []): Promise<Teammates> {

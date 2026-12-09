@@ -131,7 +131,8 @@ function useStart(row: TeammateRow | null, reload: () => Promise<unknown>, onSig
     setError("");
     setNoModel(false);
     try {
-      await go(row.ref);
+      const r = await go(row.ref);
+      if (r && typeof r === "object" && "retried" in r && !r.retried) throw new Error(`${row.name}'s first look couldn't start again: check that what it reads is still connected.`);
       setStarted(true);
       await reload();
     } catch (e) {
