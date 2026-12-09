@@ -238,8 +238,12 @@ export function bindCheckFns(host: ModuleHost, d: { store: Store; ws: WorkspaceI
     VerifyArgs,
     async (call, args) => {
       const a = VerifyArgs.parse(args);
-      // The hash must be the caller's recipe as installed now: a receipt of an older recipe, or of another module's, never passes.
-      if (recipeOf(call.module, a.binding.run).hash !== a.binding.hash) return { ok: false, stale: true, why: "it was checked by another version of the recipe" };
+      // The hash must be the recipe the check ran: the one the kernel recorded in the check's own row when it launched it (the box cannot write the row, and a
+      // release landing while it ran changes nothing), or, with no check named, the caller's recipe as installed now. A receipt of another recipe or module never passes.
+      const ran = a.id === undefined
+        ? recipeOf(call.module, a.binding.run).hash
+        : (await d.store.pool.query("select spec->'recipe'->>'hash' as hash from core.sandboxes where workspace_id = $1 and id = $2 and kind = 'check' and spec->>'module' = $3 and spec->>'run' = $4", [d.ws, a.id, call.module.name, a.binding.run])).rows[0]?.hash;
+      if (ran !== a.binding.hash) return { ok: false, why: "it was checked by another version of the recipe" };
       if (a.id !== undefined && z.looseObject({ check: z.string() }).safeParse(a.receipt).data?.check !== a.id) return { ok: false, why: "it is another check's receipt" };
       return d.checks.verify(a.receipt, a.binding);
     },
