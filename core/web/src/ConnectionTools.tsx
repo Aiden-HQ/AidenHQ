@@ -27,6 +27,8 @@ export function ConnectionTools({ connection, title }: { connection: string; tit
   useEffect(() => {
     if (!open) return;
     let live = true;
+    setError("");
+    setTools(null);
     accessOf(connection).then((a) => live && setTools(toolsOf(a)), (e: unknown) => live && setError(e instanceof HttpStatusError ? e.body.why : e instanceof Error ? e.message : String(e)));
     return () => void (live = false);
   }, [open, connection]);

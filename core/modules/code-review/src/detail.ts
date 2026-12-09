@@ -54,7 +54,7 @@ export async function runDetail(input: unknown, ctx: HostApi) {
   }
   const cov = coverageOf(rev);
   const w = rev && isMap(rev.withheld) ? rev.withheld : undefined;
-  const review = rev ? { cost_usd: typeof rev.cost_usd === "number" ? rev.cost_usd : null, ...(w ? { withheld: { important: num(w.important), nit: num(w.nit), pre_existing: num(w.pre_existing) } } : {}), coverage: { incomplete: cov.incomplete, ...(cov.counts ? { counts: cov.counts } : {}), failed: cov.failed, excluded: cov.excluded }, stored_chars: JSON.stringify(rev).length, more: "run detail with review_from reads the stored review itself, a page at a time" } : null;
+  const review = rev ? { cost_usd: typeof rev.cost_usd === "number" ? rev.cost_usd : null, ...(w ? { withheld: { important: num(w.important), nit: num(w.nit), pre_existing: num(w.pre_existing) } } : {}), coverage: { incomplete: cov.incomplete, ...(cov.counts ? { counts: cov.counts } : {}), failed: cov.failed, excluded: cov.excluded, excluded_total: cov.excluded_total }, stored_chars: JSON.stringify(rev).length, more: "run detail with review_from reads the stored review itself, a page at a time" } : null;
   return { run: { ...run, ...(pr ? { pr_open: pr.open === true, pr_merged: pr.merged === true, author: text(pr.author), title: text(pr.title).slice(0, 200) } : {}), ...(typeof rev?.cost_usd === "number" ? { cost_usd: rev.cost_usd } : {}) }, review, findings, gate };
 }
 
@@ -80,7 +80,7 @@ const uiOf = (f: Record<string, unknown>): Ui | undefined => {
 };
 type Found = { id: string; severity: (typeof SEVERITIES)[number]; path: string; line: number; end_line: number; title: string; why: string; evidence: string; fix_brief: string; option: string; lens: string; ui?: Ui };
 const EXCLUDED_MAX = 200;
-type Cov = { incomplete: string | null; counts?: { eligible: number; reviewed: number }; failed: { id: string; why: string }[]; excluded: string[] };
+type Cov = { incomplete: string | null; counts?: { eligible: number; reviewed: number }; failed: { id: string; why: string }[]; excluded: string[]; excluded_total: number };
 type Why = { id: string; why: string };
 type Verdict = "blocked" | "concerns" | "incomplete" | "clean";
 
@@ -101,9 +101,9 @@ const coverageOf = (rev: Record<string, unknown> | undefined): Cov => {
   const c = rev && isMap(rev.coverage) ? rev.coverage : {};
   const counts = isMap(c.counts) && num(c.counts.eligible) ? { eligible: num(c.counts.eligible), reviewed: num(c.counts.reviewed) } : undefined;
   const failed = (Array.isArray(c.failed) ? c.failed : []).flatMap((f) => (isMap(f) ? [{ id: text(f.id), why: text(f.why) }] : []));
-  // The files the review left out (ignored, binary, lockfiles, generated), each with why; the first EXCLUDED_MAX of them.
-  const excluded = (Array.isArray(c.excluded) ? c.excluded : []).filter((x): x is string => typeof x === "string").slice(0, EXCLUDED_MAX);
-  return { incomplete: typeof c.incomplete === "string" && c.incomplete ? c.incomplete : null, ...(counts ? { counts } : {}), failed, excluded };
+  // The files the review left out (ignored, binary, lockfiles, generated), each with why: the first EXCLUDED_MAX, and how many in all.
+  const all = (Array.isArray(c.excluded) ? c.excluded : []).filter((x): x is string => typeof x === "string");
+  return { incomplete: typeof c.incomplete === "string" && c.incomplete ? c.incomplete : null, ...(counts ? { counts } : {}), failed, excluded: all.slice(0, EXCLUDED_MAX), excluded_total: all.length };
 };
 
 /** A review's findings with the fields its result carries (an end line, a fix brief, the finding option's lens, a UI finding's place); a run with no stored review has its filed rows. */

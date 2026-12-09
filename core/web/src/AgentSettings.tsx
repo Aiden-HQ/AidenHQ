@@ -246,7 +246,7 @@ export function RoutineModel({ s, live, done }: { s: ScheduledRow; live: ReturnT
   return (
     <div className="agp-routine-time">
       <Disclosure summary={s.model ? `Runs on ${s.model}` : "Runs on the agent's model"}>
-        <ModelPicker label={`${s.title}: model`} value={model} onChange={setModel} catalog={catalog} recommended={[]} none="The agent's model" onOpen={refreshCatalog} />
+        <ModelPicker label={`${s.title}: model`} value={model} onChange={setModel} catalog={catalog} recommended={[]} none={s.modelDefault ? `The module's model (${s.modelDefault})` : "The agent's model"} onOpen={refreshCatalog} />
         <Button size="sm" variant="primary" disabled={live.busy || model.trim() === (s.model ?? "")} onClick={() => save(model.trim() || null)}>Save model</Button>
         {s.model !== s.modelDefault && <Button size="sm" variant="quiet" disabled={live.busy} onClick={() => save(null)}>{s.modelDefault ? `Reset to ${s.modelDefault}` : "Reset to the agent's model"}</Button>}
       </Disclosure>

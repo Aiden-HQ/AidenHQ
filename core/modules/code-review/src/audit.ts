@@ -2,7 +2,7 @@
 // nothing and gates nothing; the PR number is 0 and the runs are `oneoff`, so the merge rubric never reads them.
 import type { HostApi } from "@aidenhq/core-sdk";
 import { LENSES } from "../recipe/catalog.ts";
-import { DEFAULT_MODEL, ENGINES, type Engine, type RunEngine } from "./config.ts";
+import { DEFAULT_MODEL, ENGINES, MODEL, RUN_EFFORTS, type RunEngine } from "./config.ts";
 import { startQueued } from "./runs.ts";
 import { runId } from "./state.ts";
 import { SLUG } from "./findings.ts";
@@ -47,10 +47,11 @@ export async function audit(input: unknown, ctx: HostApi) {
     if (ctx.call.ref) throw new Error("combo is the owner's to choose from the board: an agent's audit runs each option's own model");
     const model = isMap(pick) ? text(pick.model) : "";
     const effort = isMap(pick) ? text(pick.effort) : "";
-    if (!/^\S{1,200}$/.test(model)) throw new Error("combo.model is a model id with no spaces");
+    if (!MODEL.test(model)) throw new Error("combo.model is a model id (e.g. ~deepseek/deepseek-flash-latest) or a role (role:checker)");
+    // Every target is checked before any run is queued, so a refused override leaves nothing half asked.
     for (const t of targets) {
-      const efforts: readonly string[] | undefined = Object.hasOwn(ENGINES, t.combo.engine) ? ENGINES[t.combo.engine as Engine].efforts : undefined; // as: hasOwn just checked it is an ENGINES key
-      if (efforts && !efforts.includes(effort)) throw new Error(`${t.key} runs on ${t.combo.engine}, whose efforts are ${efforts.join(", ")}: combo.effort ${effort || "(empty)"} is none of them; nothing was queued`);
+      const efforts = RUN_EFFORTS[t.combo.engine];
+      if (!efforts.includes(effort)) throw new Error(`${t.key} runs on ${t.combo.engine}, whose efforts are ${efforts.join(", ")}: combo.effort ${effort || "(empty)"} is none of them; nothing was queued`);
       t.combo = { ...t.combo, model, effort };
     }
   }
