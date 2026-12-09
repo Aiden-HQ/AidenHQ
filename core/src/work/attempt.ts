@@ -8,6 +8,7 @@ import type { ToolAttempt, ToolResult, ToolStep } from "../writes/index.ts";
 import { requesterOf } from "./requester.ts";
 import { annotateClosedTasks } from "./stale-refs.ts";
 import { recordNotice } from "../events/index.ts";
+import { spendLimitNotice } from "./owner-call.ts";
 import {
   applyPending,
   applyTask,
@@ -161,7 +162,7 @@ const WHY = new Map([
 const OWNER_REFUSALS = new Set(["spend_limit"]);
 /** What the requester reads when a run fails or is refused: which task, whose run, and why, never a bare code. */
 const failedNotice = (number: number, agent: string, state: "refused" | "failed", why: string): string =>
-  `Task #${number}: ${agent.slice(0, 80)}'s run ${state === "refused" ? "was refused" : "failed"}: ${(WHY.get(why) ?? why).slice(0, 1000)}`;
+  why === "spend_limit" ? spendLimitNotice(number, agent) : `Task #${number}: ${agent.slice(0, 80)}'s run ${state === "refused" ? "was refused" : "failed"}: ${(WHY.get(why) ?? why).slice(0, 1000)}`;
 
 // A4 and A6, then P4: the item stays retryable, and the requester hears once when this run still owned the row.
 export async function end(w: W, ref: AttemptRef, o: { state: "refused" | "failed"; why: string; actor: Actor }): Promise<Outcome> {
@@ -544,6 +545,10 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
   // the gate, so a connection reconnected since the first attempt cannot turn a filed task into a false refusal.
   const file = (name: string, { priority, labels, parent, dedupe, ...b }: Omit<NewTask, "parent"> & { priority?: Priority; labels?: string[]; parent?: TaskId; dedupe?: { marker: string; related: string[]; closed: boolean } }, check?: (w: W) => Promise<Refusal | undefined>): Promise<Filed | Refusal> =>
     local(`createTask:${name}`, async (w): Promise<Filed | Refusal> => {
+      // Take the numbering lock first, in both paths: `priorFiling` and `createTask` take it, and the gate's sign-in lock must
+      // never be held while waiting for it (an unmarked filing checks the gate before it inserts), or two concurrent filings
+      // for one outage deadlock against each other.
+      await w.tx.query("select pg_advisory_xact_lock(hashtext('core.tasks.number:' || $1))", [w.ws]);
       if (dedupe) {
         const prior = await priorFiling(w, dedupe, actor);
         if (prior) return { id: prior.id, prior: { number: prior.number, status: prior.status, recorded: prior.recorded } };

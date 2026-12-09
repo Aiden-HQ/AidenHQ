@@ -1,5 +1,6 @@
 import { z } from "zod";
 import type { AttemptCtx } from "../work/index.ts";
+import { pageSpendLimit } from "../work/index.ts";
 import type { CodeSession } from "../sandbox/index.ts";
 import type { ToolResult } from "../writes/index.ts";
 import { cap, fence } from "./fence.ts";
@@ -116,5 +117,8 @@ export async function runCall(env: ToolEnv, d: DispatchDeps, c: { name: string; 
   const use = () => d.beating(() => a.tool(name, { connection: tool.connection, tool: tool.tool, args, ...(c.detach ? { detachDelivery: true } : {}) }));
   // A write may wait on the owner's decision or its delivery; that wait is not idle time.
   const r = await (tool.access === "read" ? use() : d.waiting(use));
+  // An install limit refuses the call before it runs, and the answer alone never ends the attempt: page the owner here,
+  // where the refusal surfaces, as an attempt ending at the limit would.
+  if ("kind" in r && r.kind === "refused" && r.code === "spend_limit") await env.store.tx((tx) => pageSpendLimit(tx, env.a.ws, env.a));
   return { output: resultText(r, tool), moved: r.kind === "ok" || r.kind === "unknown", ...(r.kind === "ok" && armedBy(r.result) ? { armed: true as const } : {}) };
 }

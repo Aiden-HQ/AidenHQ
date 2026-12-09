@@ -2,7 +2,8 @@ import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { errText, inputValidator, modelToolName, type AttemptRef } from "../kinds/index.ts";
 import { catalogDigest, type AgentCalls, type AgentTool } from "../sandbox/index.ts";
-import { OwnerCall, questionRoute, subjectOf, type AttemptCtx } from "../work/index.ts";
+import { PolicyRefused } from "../policy/index.ts";
+import { OwnerCall, pageSpendLimit, questionRoute, subjectOf, type AttemptCtx } from "../work/index.ts";
 import { readContext } from "./context.ts";
 import { callKind, runCall } from "./dispatch.ts";
 import { runEnv, type EnvDeps } from "./env.ts";
@@ -228,6 +229,9 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
     } catch (e) {
       // The attempt lost the task (fenced, reassigned, closed) or a step failed: the call is answered, never left hanging.
       const why = errText(e);
+      // A spend limit hit inside a tool call (a write's review, a billed call a tool makes) is answered here, so it never
+      // ends the attempt: the owner is paged here instead.
+      if (e instanceof PolicyRefused && e.code === "spend_limit") await store.tx((tx) => pageSpendLimit(tx, a.ws, a));
       return /stale_authority|no longer holds/.test(why) ? STALE : { text: `error: failed: ${why.slice(0, 500)}`, isError: true };
     }
     const counted = await store.tx(async (tx) => {

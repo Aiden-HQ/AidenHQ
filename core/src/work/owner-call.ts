@@ -1,6 +1,6 @@
 import { z } from "zod";
-import { pagedSince } from "../events/index.ts";
-import { refuse, type AgentId, type Refusal, type TaskId, type WorkspaceId } from "../kinds/index.ts";
+import { pagedSince, recordNotice } from "../events/index.ts";
+import { refuse, type AgentId, type AttemptId, type Refusal, type TaskId, type WorkspaceId } from "../kinds/index.ts";
 import { taskSpentUsd, TASK_USD } from "../policy/index.ts";
 import type { Tx } from "../store/index.ts";
 
@@ -34,6 +34,28 @@ export const subjectOf = (call: OwnerCall | undefined): string | undefined => {
 };
 /** The subject of a connection's need notice (or of the connection as a whole). */
 export const needSubject = (connection: string, need?: string): string => `connection:${connection}${need ? `:${need}` : ""}`;
+
+/** What a run refused at the install's spend limit tells the owner: the install's own cap is theirs to raise. */
+export const spendLimitNotice = (number: number, agent: string): string =>
+  `Task #${number}: ${agent.slice(0, 80)}'s run was refused: the install's spend limit is reached (raise it in Settings to go on)`;
+
+/**
+ * The owner page a run refused at the install's spend limit records: once per attempt, under a key of its own, so a later
+ * failure of the same attempt is still told (its own key is `requester:failed:<attempt>`).
+ */
+export async function pageSpendLimit(tx: Tx, ws: WorkspaceId, run: { task: TaskId; agent: AgentId; attempt: AttemptId }): Promise<void> {
+  const { rows } = await tx.query(
+    "select (select number from core.tasks where workspace_id = $1 and id = $2) as number, (select name from core.agents where workspace_id = $1 and id = $3) as agent",
+    [ws, run.task, run.agent],
+  );
+  await recordNotice(tx, ws, {
+    source: "core",
+    key: `spend-limit:${run.attempt}`,
+    actor: { kind: "agent", agent: run.agent, attempt: run.attempt },
+    task: run.task,
+    notice: { kind: "alert", text: spendLimitNotice(Number(rows[0]?.number), String(rows[0]?.agent ?? "its agent")) },
+  });
+}
 /**
  * The advisory-lock key that serialises a page about one sign-in across producers: the check and the record are one
  * transaction, so whichever gets there first is the one page the other sees.
