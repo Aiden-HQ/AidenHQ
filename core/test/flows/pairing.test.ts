@@ -10,7 +10,7 @@ import { adapterClient, type AdapterCall, type AdapterClient } from "../../src/m
 import { AgentId, AttemptId, TaskId } from "../../src/kinds/index.ts";
 import { grant } from "../../src/work/index.ts";
 import { accountsSynced, hostWorld, type HostWorld } from "../modhost-world.ts";
-import { snapshotTables } from "../shared-world.ts";
+import { snapshotTables } from "../shared-flow-world.ts";
 import { until } from "../until.ts";
 
 // One world for the file: its module worker takes seconds to start, so each test starts from a reset of the two connections and the scripted adapter.

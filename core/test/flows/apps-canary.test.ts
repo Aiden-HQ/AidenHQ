@@ -8,7 +8,7 @@ import type { AppImages } from "../../src/runtime/index.ts";
 import type { JobOutcome, JobPort, JobRun } from "../../src/sandbox/index.ts";
 import { until } from "../until.ts";
 import { fixtures, hostWorld } from "../modhost-world.ts";
-import { eventsMark, moduleTables, sharedWorld, snapshotTables } from "../shared-world.ts";
+import { eventsMark, moduleTables, sharedWorld, snapshotTables } from "../shared-flow-world.ts";
 
 // app_page_canary (legacy apps-mcp canary.ts, kernel test-session.ts): the kernel mints a test-user session for the calling
 // agent's own open task, runs its own renderer on the canary's network with the one-time handoff code only in the job's

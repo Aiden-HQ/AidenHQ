@@ -1,93 +1,38 @@
-import { afterAll, afterEach, beforeEach } from "bun:test";
-import type pg from "pg";
+import { afterAll, beforeAll } from "bun:test";
 
-// One world for a test file, booted by the first test that asks for it and put back to a known state before each later test.
-// A world's module worker takes seconds to start, so a file of N tests pays for it once instead of N times. Call it at the top
-// level of the test file; `get()` is the world, `reset` brings it back to what the first test saw.
-export function sharedWorld<W extends { close(): Promise<void> }>(make: () => Promise<W>, reset: (w: W) => Promise<void> = async () => undefined, o: { single?: boolean } = {}) {
-  let world: Promise<W> | undefined;
-  let used = false;
+// One world for a whole test file: booted once in `beforeAll`, closed in `afterAll`, and put back to its starting state by
+// `reset` before each test that asks for it (`fresh()`). A world costs 0.4-1 s to boot and as much to close; a file of many
+// journeys that each used its own paid that many times over.
+export function sharedWorld<W extends { close(): Promise<void> }, A extends unknown[] = []>(make: () => Promise<W>, reset: (w: W, ...args: A) => Promise<void>) {
+  let w: W | undefined;
+  beforeAll(async () => {
+    w = await make();
+  });
   afterAll(async () => {
-    await (await world)?.close();
-  }, 60_000);
-  // A world one test uses is closed with it: every open world holds database connections, and the server's are few.
-  afterEach(async () => {
-    if (!o.single || !world) return;
-    const w = world;
-    world = undefined;
-    await (await w).close();
-  }, 60_000);
-  beforeEach(async () => {
-    if (!world || !used) return;
-    used = false;
-    await reset(await world);
-  }, 60_000);
-  return async (): Promise<W> => {
-    world ??= make();
-    const w = await world;
-    used = true;
+    await w?.close();
+    w = undefined;
+  });
+  return async (...args: A): Promise<W> => {
+    if (!w) throw new Error("the shared world is not booted");
+    await reset(w, ...args);
     return w;
   };
 }
 
-type Pool = Pick<pg.Pool, "query" | "connect">;
-
-// A copy of some tables' rows now, put back later. Rows are replaced with the foreign keys and triggers switched off (a
-// restore is not a write the system would see), so only list tables nothing in memory mirrors.
-export async function snapshotTables(pool: Pool, tables: string[]) {
-  const schema = `snap_${Math.random().toString(36).slice(2, 10)}`;
-  await pool.query(`create schema ${schema}`);
-  // Stored generated columns are computed again on insert, so they are left out.
-  const columns: string[] = [];
-  for (const [i, t] of tables.entries()) {
-    const { rows } = await pool.query("select string_agg(quote_ident(attname), ', ' order by attnum) as cols from pg_attribute where attrelid = $1::regclass and attnum > 0 and not attisdropped and attgenerated = ''", [t]);
-    columns.push(String(rows[0]?.cols));
-    await pool.query(`create table ${schema}.t${i} as select ${columns[i]} from ${t}`);
-  }
-  return async () => {
-    const c = await pool.connect();
-    try {
-      await c.query("begin");
-      await c.query("set local session_replication_role = replica");
-      for (const [i, t] of tables.entries()) {
-        await c.query(`delete from ${t}`);
-        await c.query(`insert into ${t} (${columns[i]}) overriding system value select ${columns[i]} from ${schema}.t${i}`);
-      }
-      await c.query("commit");
-    } catch (err) {
-      await c.query("rollback").catch(() => undefined);
-      throw err;
-    } finally {
-      c.release();
-    }
-  };
+/** Puts every setting in the workspace back to its declared default (a saved row and its revision counter are what a save writes). */
+export async function resetSettings(h: { db: { owner: { pool: { query(sql: string, p?: unknown[]): Promise<unknown> } } }; ws: string }) {
+  await h.db.owner.pool.query("delete from core.settings where workspace_id = $1", [h.ws]);
+  await h.db.owner.pool.query("delete from core.subject_revs where workspace_id = $1 and subject_key like 'setting:%'", [h.ws]);
 }
 
-// Every table of a module's database schema, as `snapshotTables` wants them.
-export async function moduleTables(pool: Pool, module: string): Promise<string[]> {
-  const { rows } = await pool.query("select quote_ident(schemaname) || '.' || quote_ident(tablename) as t from pg_tables where schemaname = $1 order by 1", [`mod_${module}`]);
-  return rows.map((r) => String(r.t));
+/** Empties every table of the named modules' schemas (`mod_<name>`; a name that starts `src_` is a source's own schema): a module keeps its state only there, and none of its migrations seed rows. */
+export async function truncateModules(h: { db: { owner: { pool: { query(sql: string, p?: unknown[]): Promise<{ rows: Record<string, unknown>[] }> } } } }, ...names: string[]) {
+  const { rows } = await h.db.owner.pool.query("select format('%I.%I', schemaname, tablename) as t from pg_tables where schemaname = any($1)", [names.map((n) => (n.startsWith("src_") ? n : `mod_${n}`))]);
+  if (rows.length) await h.db.owner.pool.query(`truncate table ${rows.map((r) => String(r.t)).join(", ")} restart identity cascade`);
 }
 
-// The event log as it stands now, and a way back to it: events a test appended are forgotten, so a later test's events carry
-// the idempotent keys it would have had in a fresh world. Consumers have already read what they will read.
-export async function eventsMark(pool: Pool) {
-  const base = Number((await pool.query("select coalesce(max(position), 0) as p from events.log")).rows[0]?.p);
-  return {
-    base,
-    async rewind() {
-      const c = await pool.connect();
-      try {
-        await c.query("begin");
-        await c.query("set local session_replication_role = replica");
-        await c.query("delete from events.log where position > $1", [base]);
-        await c.query("commit");
-      } catch (err) {
-        await c.query("rollback").catch(() => undefined);
-        throw err;
-      } finally {
-        c.release();
-      }
-    },
-  };
+/** Forgets the checks a journey started and what they cost: the install's day limit sums core.spend, and a shared world would reach it. */
+export async function resetChecks(h: { core: { store: { pool: { query(sql: string, p?: unknown[]): Promise<unknown> } } } }) {
+  await h.core.store.pool.query("delete from core.sandboxes where kind = 'check'");
+  await h.core.store.pool.query("delete from core.spend");
 }

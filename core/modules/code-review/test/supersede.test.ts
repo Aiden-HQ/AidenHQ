@@ -1,14 +1,13 @@
-import { afterEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import type { HostWorld } from "../../../test/modhost-world.ts";
-import { finishCheck, newRuns, postOutcome, reviewWorld, type ReviewWorld } from "./world.ts";
+import { sharedWorld } from "../../../test/shared-world.ts";
+import { finishCheck, newRuns, postOutcome, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
 
 // A new head supersedes the reviews of older heads (legacy), and one head gets one review.
 
-let h: ReviewWorld | undefined;
-afterEach(async () => {
-  await h?.close();
-  h = undefined;
-});
+// One world for the file, emptied before each journey; journeys use their own PRs and filter what they read.
+const fresh = sharedWorld(bootReviewWorld, resetReviewWorld);
+let h: ReviewWorld;
 
 const [A, B, C] = ["a", "b", "c"].map((x) => x.repeat(40)) as [string, string, string];
 const REPO = "acme/app";
@@ -33,7 +32,7 @@ const gate = async (x: HostWorld, head: string) => {
 };
 
 test("a push supersedes the review of the head it replaced: it posts nothing, and the newest head gets the push round", async () => {
-  h = await reviewWorld(watched({ push_rounds: 1 }), FILES);
+  h = await fresh(watched({ push_rounds: 1 }), FILES);
   const [open] = await deliver(h, event("pull_request.opened", A));
   await finishCheck(h, open!, { findings: [] });
   await postOutcome(h, open!);
@@ -60,16 +59,15 @@ test("a push supersedes the review of the head it replaced: it posts nothing, an
 });
 
 test("an opening review the new head's tier still opens with runs on; one it doesn't is superseded and the new head gets its own", async () => {
-  h = await reviewWorld(watched({ push_rounds: 1 }), FILES);
+  h = await fresh(watched({ push_rounds: 1 }), FILES);
   await deliver(h, event("pull_request.opened", A));
   // The push round is left: the opening review stands for the PR and B gets the push review.
   await deliver(h, event("pull_request.synchronize", B));
   expect(await runs(h)).toEqual([{ head: A, moment: "open", status: "running", why: null }, { head: B, moment: "push", status: "running", why: null }]);
   // The opening review that stands keeps its box.
   expect((await h.core.store.pool.query("select stop_reason from core.sandboxes where kind = 'check'")).rows).toEqual([{ stop_reason: null }, { stop_reason: null }]);
-  await h.close();
   // With no push review to follow it (push_rounds 0), the opening review is superseded and B is reviewed whole.
-  h = await reviewWorld(watched({ push_rounds: 0 }), FILES);
+  h = await fresh(watched({ push_rounds: 0 }), FILES);
   await deliver(h, event("pull_request.opened", A));
   await deliver(h, event("pull_request.synchronize", B));
   expect(await runs(h)).toEqual([{ head: A, moment: "open", status: "skipped", why: "superseded: a newer head is being reviewed" }, { head: B, moment: "open", status: "running", why: null }]);
@@ -81,11 +79,9 @@ test("an opening review the new head's tier still opens with runs on; one it doe
 
 test("a draft marked ready with a new push gets one review on that head, whichever event comes first", async () => {
   for (const order of [["pull_request.synchronize", "pull_request.ready_for_review"], ["pull_request.ready_for_review", "pull_request.synchronize"]]) {
-    h = await reviewWorld(watched({ push_rounds: 1 }), FILES);
+    h = await fresh(watched({ push_rounds: 1 }), FILES);
     expect(await deliver(h, event("pull_request.opened", A, { draft: true }))).toEqual([]);
     expect(await deliver(h, ...order.map((k) => event(k, B)))).toHaveLength(1);
     expect(await runs(h)).toEqual([{ head: B, moment: "open", status: "running", why: null }]);
-    await h.close();
-    h = undefined;
   }
 });

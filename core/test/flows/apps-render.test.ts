@@ -8,7 +8,7 @@ import type { AppImages } from "../../src/runtime/index.ts";
 import type { JobOutcome, JobPort, JobRun } from "../../src/sandbox/index.ts";
 import { identityProbes } from "../../modules/apps-platform/src/checks.ts";
 import { fixtures, hostWorld } from "../modhost-world.ts";
-import { eventsMark, moduleTables, sharedWorld, snapshotTables } from "../shared-world.ts";
+import { eventsMark, moduleTables, sharedWorld, snapshotTables } from "../shared-flow-world.ts";
 import { until } from "../until.ts";
 
 // Phase 3b Task 9, the page tools: app_view, web_view and app_check through the real apps-platform module and the

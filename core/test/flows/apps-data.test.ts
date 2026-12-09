@@ -10,7 +10,7 @@ import { GATE_HEADER, appTokenSecret, gateSecret, identityKeys, refuseModule } f
 import type { AppImages } from "../../src/runtime/index.ts";
 import { external } from "../fixture.ts";
 import { fixtures, hostWorld } from "../modhost-world.ts";
-import { eventsMark, sharedWorld, snapshotTables } from "../shared-world.ts";
+import { eventsMark, sharedWorld, snapshotTables } from "../shared-flow-world.ts";
 import { memVault, testDecl } from "../sources-fixture.ts";
 import { USERS } from "@aidenhq/core-sdk";
 import { USERS as GITHUB_USERS } from "../../modules/github/src/decl.ts";

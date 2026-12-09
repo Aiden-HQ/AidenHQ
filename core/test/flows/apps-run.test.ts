@@ -9,7 +9,7 @@ import { appTokenSecret, identityKeys } from "../../src/modhost/index.ts";
 import { BuildFailed, retireApps, type AppImages } from "../../src/runtime/index.ts";
 import type { ReviewHook } from "../../src/writes/index.ts";
 import { fixtures, hostWorld } from "../modhost-world.ts";
-import { eventsMark, moduleTables, sharedWorld, snapshotTables } from "../shared-world.ts";
+import { eventsMark, moduleTables, sharedWorld, snapshotTables } from "../shared-flow-world.ts";
 import { until } from "../until.ts";
 
 // Phase 3b Task 9, the run path: the real apps-platform module deploys, restarts and rolls back a local module's app on
