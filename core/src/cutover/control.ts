@@ -198,7 +198,7 @@ export async function signinCheck(d: Pick<ControlDeps, "ws" | "store" | "signin"
       const slow = failed.filter((f) => f.waiting === true);
       const parts = [
         needs.length ? `${needs.length === 1 ? "one connection needs" : `${needs.length} connections need`} connecting again in Settings → Connections: ${needs.map((f) => f.connection).join(", ")}` : "",
-        slow.length ? `${slow.length === 1 ? "one connection" : `${slow.length} connections`} could not be verified yet (still reconnecting): ${slow.map((f) => f.connection).join(", ")}` : "",
+        slow.length ? `${slow.length === 1 ? "one connection" : `${slow.length} connections`} could not be verified yet: ${slow.map((f) => `${f.connection} (${f.problem})`).join(", ")}` : "",
       ].filter(Boolean);
       return recordNotice(tx, d.ws, {
         source: "import",

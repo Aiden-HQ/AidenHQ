@@ -241,7 +241,9 @@ describe("the cutover's kernel verbs", () => {
     expect(await signinCheck(still, { ownWaitMs: 50, pollMs: 10 })).toEqual([{ connection: "chat", problem: "chat's adapter is reconnecting", waiting: true }]);
     expect(calls).toBeGreaterThan(1);
     const [told] = await open.q("select body from events.log where source = 'import' and source_id = 'signin-check'");
-    expect(told?.body).toMatchObject({ text: expect.stringContaining("still reconnecting") });
-    expect(told?.body).not.toMatchObject({ text: expect.stringContaining("need connecting again") });
+    const notice = String((told?.body as { text?: string })?.text ?? "");
+    expect(notice).toContain("could not be verified");
+    expect(notice).toContain("chat's adapter is reconnecting");
+    expect(notice).not.toContain("need connecting again");
   });
 });
