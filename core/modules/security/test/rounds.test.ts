@@ -3,7 +3,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import type { HostApi } from "@aidenhq/core-sdk";
+import { isMap, parseManifest, type HostApi } from "@aidenhq/core-sdk";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { packResult } from "../recipe/scan.ts";
 import { advance, recordRound } from "../src/rounds.ts";
@@ -51,9 +51,10 @@ const FRESH = new Date().toISOString();
 /** What a scan check kept for one target, packed as the recipe packs it. */
 const kept = (targets: unknown[], over: Row = {}) => packResult({ finishedAt: FRESH, imagesComplete: true, targets, zerowire: [], ...over } as never);
 
-type Script = { started: { check: string; repo: string; spec: Row }[]; events: unknown[]; failing: Set<string> };
+type Script = { started: { check: string; repo: string; spec: Row }[]; events: unknown[]; failing: Set<string>; appendFails?: number };
 function hostFor(x: { db: HostApi["db"] }, script: Script, over: { apps?: Row[] } = {}): HostApi {
   const checks = new Map<string, { target: string; check: string }>();
+  const seen = new Set<string>();
   const host = async (fn: string, args: unknown): Promise<unknown> => {
     const a = args as Row;
     if (fn === "settings.read") return { instance_repo: { value: "fleet/inst" }, github_product_repo: { value: "fleet/prod" } };
@@ -82,7 +83,18 @@ function hostFor(x: { db: HostApi["db"] }, script: Script, over: { apps?: Row[] 
     }
     throw new Error(`unscripted ${fn}`);
   };
-  return { db: x.db, host, events: { append: async (e: unknown) => (script.events.push(e), { position: "1" }) } } as unknown as HostApi;
+  const append = async (e: unknown) => {
+    if (script.appendFails && script.appendFails > 0) {
+      script.appendFails -= 1;
+      throw new Error("append down");
+    }
+    const sourceId = isMap(e) && typeof e.sourceId === "string" ? e.sourceId : "";
+    if (seen.has(sourceId)) return { duplicate: true as const };
+    seen.add(sourceId);
+    script.events.push(e);
+    return { position: String(script.events.length) };
+  };
+  return { db: x.db, host, events: { append } } as unknown as HostApi;
 }
 
 test("nothing starts before legacy's findings are carried in; then one check per target runs and the round is one pass", async () => {
@@ -106,6 +118,104 @@ test("nothing starts before legacy's findings are carried in; then one check per
   const passes = await s.query("select written, failure from passes");
   expect(passes.rows).toEqual([{ written: 4, failure: null }]);
   expect((await s.query("select target from findings order by target")).rows.map((r) => r.target)).toEqual(["app:notes", "host", "repo:instance", "repo:product"]);
+  s.release();
+});
+
+test("the settle effect's tool is in the module's calls and held by its calls.as identity", async () => {
+  h = await fresh();
+  const s = await store(h);
+  await s.query("insert into seeded (id, done) values (1, true) on conflict (id) do update set done = true");
+  const owed = await advance(hostFor(s, { started: [], events: [], failing: new Set() }), "50");
+  const settle = owed[0];
+  expect(settle).toMatchObject({ kind: "call", connection: "security", tool: "security_record_scan" });
+  const parsed = parseManifest(Bun.YAML.parse(readFileSync(new URL("../manifest.yaml", import.meta.url), "utf8")), "official");
+  if (!parsed.ok) throw new Error(parsed.errors.join("; "));
+  const manifest = parsed.manifest;
+  const listed = manifest.calls?.["security"];
+  expect(Array.isArray(listed) ? listed : []).toContain(settle?.kind === "call" ? settle.tool : "");
+  const as = manifest.calls?.["as"];
+  expect(as).toBe("security-status");
+  const granted = typeof as === "string" ? manifest.agents?.[as]?.connections?.["security"] : undefined;
+  expect(Array.isArray(granted) ? granted : []).toContain("security_record_scan");
+  s.release();
+});
+
+test("a settle whose record throws is recorded failed and the next round can start", async () => {
+  h = await fresh();
+  const s = await store(h);
+  await s.query("insert into seeded (id, done) values (1, true) on conflict (id) do update set done = true");
+  const script: Script = { started: [], events: [], failing: new Set() };
+  const ctx = hostFor(s, script);
+  await advance(ctx, "60");
+  const failing: HostApi = {
+    ...ctx,
+    db: {
+      ...s.db,
+      tx: (fn) => s.db.tx((q) => fn({ query: (sql, params) => (/security\.seq/.test(sql) ? Promise.reject(new Error("injected record failure")) : q.query(sql, params)) })),
+    },
+  };
+  expect(await recordRound(failing, 1)).toMatchObject({ round: 1, written: 0, failure: expect.stringContaining("could not be recorded") });
+  expect((await s.query("select recorded_at is not null as over from rounds where id = 1")).rows).toEqual([{ over: true }]);
+  expect((await s.query("select written, failure is not null as failed, cardinality(notes) as n from passes order by id desc limit 1")).rows).toEqual([{ written: 0, failed: true, n: 0 }]);
+  // The round is over; once its day has passed a later tick lays the next one.
+  await s.query("update rounds set started_at = now() - interval '21 hours' where id = 1");
+  expect(await advance(ctx, "61")).toMatchObject([{ args: { round: 2 } }]);
+  expect((await s.query("select count(*)::int as n from rounds")).rows).toEqual([{ n: 2 }]);
+  s.release();
+});
+
+test("a settle owing past its bounded wait is a failed pass, and the next round can start", async () => {
+  h = await fresh();
+  const s = await store(h);
+  await s.query("insert into seeded (id, done) values (1, true) on conflict (id) do update set done = true");
+  const script: Script = { started: [], events: [], failing: new Set() };
+  const ctx = hostFor(s, script);
+  expect(await advance(ctx, "70")).toMatchObject([{ args: { round: 1 } }]);
+  await s.query("update rounds set settle_owed_at = now() - interval '91 minutes' where id = 1");
+  expect(await advance(ctx, "71")).toEqual([]);
+  expect((await s.query("select failure from passes order by id desc limit 1")).rows).toEqual([{ failure: expect.stringContaining("not settled within") }]);
+  expect((await s.query("select recorded_at is not null as over from rounds where id = 1")).rows).toEqual([{ over: true }]);
+  await s.query("update rounds set started_at = now() - interval '21 hours' where id = 1");
+  expect(await advance(ctx, "72")).toMatchObject([{ args: { round: 2 } }]);
+  s.release();
+});
+
+test("a completion event lost after the round is recorded is retried once by its stable source id", async () => {
+  h = await fresh();
+  const s = await store(h);
+  await s.query("insert into seeded (id, done) values (1, true) on conflict (id) do update set done = true");
+  const script: Script = { started: [], events: [], failing: new Set(), appendFails: 1 };
+  const ctx = hostFor(s, script);
+  await advance(ctx, "80");
+  // The record commits, but its announcement is lost before it lands: the marker keeps the round owing it.
+  await expect(recordRound(ctx, 1)).rejects.toThrow("append down");
+  expect((await s.query("select recorded_at is not null as recorded, scan_done_pending from rounds where id = 1")).rows).toEqual([{ recorded: true, scan_done_pending: true }]);
+  expect(script.events).toEqual([]);
+  // An acknowledgement lost after the append landed leaves the marker set; the retry sees the duplicate and clears it.
+  let clearFails = 1;
+  const lossy: HostApi = {
+    ...ctx,
+    db: {
+      ...s.db,
+      query: (sql: string, params?: unknown[]) => {
+        if (clearFails > 0 && /scan_done_pending = false/.test(sql)) {
+          clearFails -= 1;
+          return Promise.reject(new Error("clear down"));
+        }
+        return s.db.query(sql, params);
+      },
+    },
+  };
+  await expect(recordRound(lossy, 1)).rejects.toThrow("clear down");
+  expect((await s.query("select scan_done_pending from rounds where id = 1")).rows).toEqual([{ scan_done_pending: true }]);
+  // The next tick still offers the same call, and running it appends no second event before clearing the marker.
+  expect(await advance(ctx, "81")).toContainEqual({ position: "81", kind: "call", connection: "security", tool: "security_record_scan", ref: "scan-done:1", args: { round: 1 } });
+  expect(await recordRound(ctx, 1)).toEqual({ round: 1, already: true });
+  expect(script.events).toHaveLength(1);
+  expect(script.events[0]).toMatchObject({ kind: "security.scan_done", sourceId: "scan:round:1", body: expect.objectContaining({ written: 4 }) });
+  expect((await s.query("select scan_done_pending from rounds where id = 1")).rows).toEqual([{ scan_done_pending: false }]);
+  expect(await advance(ctx, "82")).toEqual([]);
+  expect(script.events).toHaveLength(1);
   s.release();
 });
 

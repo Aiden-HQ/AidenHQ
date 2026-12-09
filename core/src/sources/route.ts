@@ -266,7 +266,7 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
 }
 
 async function rosterOf(tx: Tx, ws: WorkspaceId): Promise<Teammate[]> {
-  const { rows } = await tx.query("select id, key, name from core.agents where workspace_id = $1 and enabled order by key", [ws]);
+  const { rows } = await tx.query("select id, key, name from core.agents where workspace_id = $1 and enabled and not internal order by key", [ws]);
   return rows.map((r) => z.object({ id: z.uuid(), key: z.string(), name: z.string() }).parse(r));
 }
 

@@ -15,7 +15,7 @@ export type Said = { task: TaskId; comment: string };
  * chat and message it already made.
  */
 export async function startChat(w: W, agent: AgentId, by: Actor, first: string, request?: string): Promise<Said | Refusal> {
-  const { rows } = await w.tx.query("select name from core.agents where workspace_id = $1 and id = $2 and enabled", [w.ws, agent]);
+  const { rows } = await w.tx.query("select name from core.agents where workspace_id = $1 and id = $2 and enabled and not internal", [w.ws, agent]);
   if (!rows[0]) return refuse("agent_off", "this teammate is turned off");
   // Masked before the title is cut, so a key straddling the cut is never half posted.
   const line = (by.kind === "user" || by.kind === "connector" ? maskSecrets(first) : first).split("\n")[0]?.trim() || `Chat with ${z.string().parse(rows[0].name)}`;
