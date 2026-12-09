@@ -216,6 +216,8 @@ function decide(ev: Ev, ctx: Ctx): Settled {
   for (const o of ["module", "learned", "builtin"] as const) {
     for (const r of byOrigin(o)) {
       if (!hit(r.match, ev)) continue;
+      // A learned drop is taught by low-value items (see `decide` in tools.ts): a DM, a mention or a reply to the owner still gets judged.
+      if (o === "learned" && r.action === "drop" && !lowValue(ev)) continue;
       const s = act(r, ev, ctx, c);
       if (s) return s;
     }

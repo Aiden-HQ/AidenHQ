@@ -115,3 +115,13 @@ test("a Linear issue assigned to the owner routes to the owner through linear's 
   const ev: Ev = { connection: "linear", resource: "ENG", id: "ENG:issue-1:assigned", kind: "issue_assigned", text: "Fix the build" };
   expect(settle(ev, c)).toMatchObject({ action: "route", target: "owner", rule: "module:linear:route-owner" });
 });
+
+test("a learned drop on an author applies to low-value items only: a DM or a mention is still judged", () => {
+  const learned: Rule = { origin: "learned", match: { connection: "slack", author: ["U_GB"] }, action: "drop", key: "slack|author|U_GB", source: "learned:slack|author|U_GB" };
+  const msg = (labels: string[], id: string): Ev => ({ connection: "slack", resource: "C1", id: `C1:${id}`, kind: "message", author: "U_GB", labels });
+  expect(settle(msg(["channel"], "1.1"), ctx({ rules: [learned] })).action).toBe("drop");
+  expect(settle(msg(["group"], "1.2"), ctx({ rules: [learned] })).action).toBe("drop");
+  expect(settle(msg([], "1.3"), ctx({ rules: [learned] })).action).toBe("judge");
+  expect(settle(msg(["channel", "mentions_me"], "1.4"), ctx({ rules: [learned] })).action).toBe("judge");
+  expect(settle(msg(["group", "replies_to_me"], "1.5"), ctx({ rules: [learned] })).action).toBe("judge");
+});
