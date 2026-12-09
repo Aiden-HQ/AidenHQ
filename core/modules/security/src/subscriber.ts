@@ -26,9 +26,9 @@ function sourceOf(d: Record<string, unknown>): { name: string; version: string }
   return { name: name || text(d.package), version: version || text(d.version) };
 }
 // Keyed by ecosystem too (two ecosystems can share a name and version). A finding with no version (an App Auditor row) names no
-// upgrade, so it stays its own group, by vulnerability.
+// upgrade, so it is its own group.
 const groupOf = (d: Record<string, unknown>, s: { name: string; version: string }): string =>
-  createHash("sha256").update(s.version ? `${text(d.pkg_type)}|${s.name}|${s.version}` : `${text(d.package)}||${text(d.vuln_id)}`).digest("hex").slice(0, 16);
+  createHash("sha256").update(s.version ? `${text(d.pkg_type)}|${s.name}|${s.version}` : `finding|${text(d.finding_id)}`).digest("hex").slice(0, 16);
 
 type Delivered = { position: string; body: unknown };
 const isDelivered = (v: unknown): v is Delivered => isMap(v) && typeof v.position === "string";
@@ -39,12 +39,14 @@ function taskFor(d: Record<string, unknown>, src: { name: string; version: strin
   const where = `${text(d.package)} ${text(d.version)} in ${text(d.target)}`;
   const fix = text(d.fixed_version) ? `Fixed in ${text(d.fixed_version)}.` : `No fix is published (${text(d.fix_state) || "unknown"}).`;
   return {
-    title: `Security: ${text(d.severity)} ${text(d.vuln_id)} in ${src.name} ${src.version} (${text(d.target)})`.slice(0, 200),
+    title: `Security: ${text(d.severity)} ${text(d.vuln_id)} in ${[src.name, src.version].filter(Boolean).join(" ")} (${text(d.target)})`.slice(0, 200),
     body: [
       `${text(d.severity)} finding ${text(d.vuln_id)} (finding ${text(d.finding_id)}): ${where}. ${fix}`,
       text(d.url) ? `Advisory: ${text(d.url)}` : "",
       text(d.target).startsWith("image:") ? imageNote(text(d.target), true) : "",
-      `This task stands for every critical or high finding of ${src.name} ${src.version}, on any package built from it and any target: no other is filed. Query src_security.findings for the present ones (package ${text(d.package)} version ${text(d.version)}, and every package whose purl names upstream=${src.name} at ${src.version}) and file one fix task for the upgrade that clears them.`,
+      src.version
+        ? `This task stands for every critical or high finding of ${src.name} ${src.version}${text(d.pkg_type) ? ` (${text(d.pkg_type)})` : ""}, on any package built from it and any target: no other is filed. Query src_security.findings for the present ones (${text(d.pkg_type) ? `pkg_type ${text(d.pkg_type)}: ` : ""}package ${text(d.package)} version ${text(d.version)}, and every package whose purl names upstream=${src.name} at ${src.version}) and file one fix task for the upgrade that clears them.`
+        : "",
       "Verify it as your handbook's \"Each run\" says, record the verdict with finding_verdict, and file one fix task for the remediation. Close this task with the outcome.",
     ].filter(Boolean).join("\n\n"),
   };
