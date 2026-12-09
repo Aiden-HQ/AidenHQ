@@ -155,6 +155,7 @@ describe("discovery: the stable channel decides what an install takes", () => {
     const empty = updater(undefined, "core-2026.12.13");
     await empty.ready;
     expect(await empty.w.api.check()).toBeNull();
+    expect(await updater({ newest: NEWEST.release, stops: [STOP.release] }).w.api.check()).toBeNull();
     await expect(updater({ newest: null, stops: [] }).w.newest(true)).rejects.toThrow(/name one with --release/);
     expect((await updater({ newest: NEWEST.release, stops: [STOP.release] }).w.newest(true)).manifest.release).toBe("core-2026.12.20");
   });

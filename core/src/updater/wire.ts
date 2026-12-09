@@ -213,7 +213,8 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     },
     check: async () => {
       available = null;
-      const got = await choose(false);
+      // Only a host that runs a release has an update; a fresh one installs through the installer.
+      const got = (await running()) ? await choose(false) : null;
       if (got) available = { release: got.manifest.release, kernel: got.manifest.kernel, manifest_sha256: got.sha256, upgrade: got.manifest.upgrade, notes: got.manifest.notes, manifest: z.record(z.string(), z.unknown()).parse(JSON.parse(JSON.stringify(got.manifest))) };
       return available;
     },
