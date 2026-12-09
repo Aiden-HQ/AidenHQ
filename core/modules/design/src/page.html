@@ -82,7 +82,7 @@
   .rec { padding: 10px 14px; border-top: 1px solid var(--line); display: grid; gap: 6px; } .rec video { width: 100%; max-width: 960px; border-radius: var(--r); border: 1px solid var(--line); background: #000; }
   .notes { padding: 8px 14px 12px; border-top: 1px solid var(--line); color: var(--soft); font-size: 12.5px; } .notes ul { margin: 0; padding-left: 18px; }
   .issues { display: flex; flex-wrap: wrap; gap: 4px 16px; padding: 8px 14px; border-top: 1px solid var(--line); font-size: 12.5px; }
-  .zoom { position: fixed; inset: 0; z-index: 20; display: grid; place-items: center; padding: 16px; background: rgb(0 0 0 / .72); cursor: zoom-out; } .zoom img { max-width: 100%; max-height: 100%; border-radius: var(--r); box-shadow: 0 10px 40px rgb(0 0 0 / .5); }
+  .zoom { position: fixed; left: 0; right: 0; top: 0; bottom: 0; z-index: 20; display: grid; place-items: center; padding: 16px; background: rgb(0 0 0 / .72); cursor: zoom-out; } .zoom img { max-width: 100%; max-height: 100%; border-radius: var(--r); box-shadow: 0 10px 40px rgb(0 0 0 / .5); }
   .head2 { display: flex; align-items: center; gap: 8px 12px; flex-wrap: wrap; } .head2 h2 { margin: 0; font-size: 16px; font-weight: 620; }
   .capd { font-size: 12.5px; font-weight: 560; color: var(--bad); }
   .hist { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 10px; font-size: 12.5px; padding: 10px 14px; border-top: 1px solid var(--line); cursor: pointer; width: 100%; height: auto; border-radius: 0; background: none; box-shadow: none; text-align: left; border-left: 0; border-right: 0; border-bottom: 0; }
@@ -237,7 +237,9 @@
   const imageOf = (run, name) => (images.has(`${run}/${name}`) ? images : images.set(`${run}/${name}`, fetchImage(run, name))).get(`${run}/${name}`);
   // A screenshot opens full-size over the page on a click; a click or Escape closes it.
   function zoomable(img) {
-    img.addEventListener("click", () => { const z = h("div", { className: "zoom", role: "dialog", ariaLabel: img.alt }, h("img", { src: img.src, alt: img.alt })); const done = () => { z.remove(); removeEventListener("keydown", esc); }; const esc = (e) => e.key === "Escape" && done(); z.addEventListener("click", done); addEventListener("keydown", esc); document.body.append(z); });
+    img.addEventListener("click", () => { const z = h("div", { className: "zoom", role: "dialog", ariaLabel: img.alt }, h("img", { src: img.src, alt: img.alt })); const done = () => { z.remove(); removeEventListener("keydown", esc); removeEventListener("message", place); };
+      // The board shows this frame inline in its own scrolling page: the overlay covers the part the host shows (frameViewport), kept there as the host scrolls.
+      const place = () => { const v = frameViewport ?? { top: 0, height: innerHeight }; z.style.top = `${v.top}px`; z.style.height = `${v.height}px`; z.style.bottom = "auto"; }; place(); addEventListener("message", place); const esc = (e) => e.key === "Escape" && done(); z.addEventListener("click", done); addEventListener("keydown", esc); document.body.append(z); });
     return img;
   }
   function shot(run, name) {
@@ -269,7 +271,7 @@
         return b;
       })(), detail(r)));
     return h("div", { className: "card" }, h("div", { className: "head" }, h("b", { textContent: "Recent runs" }), h("small", { textContent: runs.length ? `Newest ${runs.length}` : "" })),
-      ...(rows.length ? rows : [h("div", { className: "empty", textContent: "No runs yet. Press Run now on an app to start the first pass." })]));
+      findRun(), ...(rows.length ? rows : [h("div", { className: "empty", textContent: "No runs yet. Press Run now on an app to start the first pass." })]));
   }
 
   // ---- A run in full: tiles, ranked improvements with before|after, verified bugs, motion, recordings, notes and issue links.
@@ -290,7 +292,7 @@
           h("dl", { className: "kv" }, t("dt", "", "Weak"), t("dd", "", m.weak ?? ""), t("dt", "", "Why"), t("dd", "", m.why ?? ""), ...(m.best ? [t("dt", "", "Best"), t("dd", "", m.best)] : [])),
           ...(fix.before && fix.after ? [h("div", { className: "pair" }, h("div", { className: "shot" }, t("small", "", "Before"), shot(r.id, fix.before)), h("div", { className: "shot after" }, t("small", "", "After"), shot(r.id, fix.after)))]
             : (m.captures ?? []).length ? [shots(r.id, m.captures)] : []),
-          ...(fix.status ? [h("div", {}, t("span", `fixst ${fix.status}`, fix.status === "shown" ? `Fix rendered${Array.isArray(fix.wins) ? ` · preferred ${fix.wins[0]} of ${fix.wins[0] + fix.wins[1]}` : ""}` : `Fix ${fix.status}${fix.why ? `: ${fix.why}` : ""}`))] : []),
+          ...(fix.status ? [h("div", {}, t("span", `fixst ${fix.status}`, fix.status === "shown" ? `Fix rendered${Array.isArray(fix.wins) && fix.wins.length === 2 ? ` · preferred in ${fix.wins[0]} of 3 and ${fix.wins[1]} of 3 comparisons` : ""}` : `Fix ${fix.status}${fix.why ? `: ${fix.why}` : ""}`))] : []),
           ...(fix.diff ? [h("details", {}, h("summary", {}, "The fix (diff)"), t("pre", "diff", fix.diff))] : [])));
     };
     const bugEl = (b) => h("div", { className: "bugr" }, t("h4", "", b.title ?? ""), t("span", "soft", `${b.page ?? ""} · ${b.width ?? ""}px · ${b.theme ?? ""}${b.kind ? ` · ${b.kind}` : ""}`), t("p", "", b.evidence ?? ""),
@@ -321,11 +323,15 @@
     box.append(h("div", { className: "head2" }, t("span", "mono grow", name), play));
     return box;
   };
+  // One lookup form, reused by the main page and the app page: a redraw while a pass runs keeps what is typed.
+  let findForm = null;
   function findRun() {
+    if (findForm) return findForm;
     const inp = h("input", { type: "text", placeholder: "Run id from an issue (r-…)", ariaLabel: "Run id", autocomplete: "off", spellcheck: false, className: "mono" });
-    const f = h("form", { className: "findrun" }, inp, h("button", { type: "submit", className: "sm", textContent: "Open" }));
-    f.addEventListener("submit", (e) => { e.preventDefault(); const id = inp.value.trim(); if (!RUN_ID.test(id)) return say("A run id looks like r-mf3k2x9a-1a2b3c4d (an issue names it).", true); nav(`r/${id}`); });
-    return f;
+    inp.dataset.f = "findrun";
+    findForm = h("form", { className: "findrun" }, inp, h("button", { type: "submit", className: "sm", textContent: "Open" }));
+    findForm.addEventListener("submit", (e) => { e.preventDefault(); const id = inp.value.trim(); if (!RUN_ID.test(id)) return say("A run id looks like r-mf3k2x9a-1a2b3c4d (an issue names it).", true); nav(`r/${id}`); });
+    return findForm;
   }
   const backBtn = (text, to) => { const b = h("button", { type: "button", textContent: text }); b.addEventListener("click", () => nav(to)); return b; };
   function historyCard(rs) {
