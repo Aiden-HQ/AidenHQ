@@ -790,5 +790,8 @@ export async function handle(handler: string, input: unknown, ctx: HostApi, extr
   // The work pass (the tick, `ship.due`, and the outcomes riding its subscription) reads GitHub: each event commits on its own and a
   // batch past the event budget hands the rest back (deliverEach). The event handlers are database work only: one transaction.
   const out = handler === "on_ship" ? await deliverEach(ctx, events, stored, run) : await deliverBatch(ctx, events, stored, run);
-  return [...out, ...(await wake(ctx.db.query, events.at(-1)?.position))];
+  // The work pass asks for another only when it ran out of room or an outcome it heard put a PR off; else the tick takes what is
+  // left (a PR put off in a repo Ship no longer works, or while it is paused, would otherwise ask again at once, forever).
+  const asks = handler !== "on_ship" || !roomFor(ctx) || events.some((e) => z.object({ kind: z.literal("call.outcome") }).loose().safeParse(e.raw).success);
+  return asks ? [...out, ...(await wake(ctx.db.query, events.at(-1)?.position))] : out;
 }
