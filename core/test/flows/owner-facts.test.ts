@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { kernelFacts } from "../../src/lifecycle/index.ts";
 import { fitResult, fitText, resultText } from "../../src/loop/index.ts";
-import { close, namedOpen } from "../../src/work/index.ts";
+import { close, namedTasks } from "../../src/work/index.ts";
 import { answer, calls, fnCall, loopWorld, type LoopWorld } from "../loop-world.ts";
 
 // What the owner reads: the owner's name and clock in every prompt, tool answers cut at whole rows, and published text that
@@ -58,10 +58,8 @@ test("a module tool's result over the cap reaches the agent cut at a row, fenced
   expect(text).not.toMatch(/\(cut \d+ chars\)/);
 });
 
-test("only a task named as open is read as a claim: not a neutral mention, another system's number, or a closed one beside it", () => {
-  expect(namedOpen("- #22970: both stay paused until you decide\n- PR #3656 is still waiting\n- Closed #22490 with the link\n- details in T-7 and #8.")).toEqual([22970]);
-  expect(namedOpen("#42 is still waiting; #43 is done, #44 stays open")).toEqual([42, 44]);
-  expect(namedOpen("#42 is still waiting, #43 is done")).toEqual([42]);
+test("every task a text names is found, except another system's number and one already annotated", () => {
+  expect(namedTasks("- #22970 and T-7\n- PR #3656, issue #12, #5 (done), #8.")).toEqual([22970, 7, 8]);
 });
 
 let w: LoopWorld | undefined;
@@ -71,30 +69,28 @@ afterEach(async () => {
 });
 const call = (id: string, name: string, args: unknown) => fnCall(id, name, JSON.stringify(args));
 
-test("a notice or an owner task that lists a closed task as open is refused with its state; saying it is closed goes out", async () => {
+test("a notice or an owner task that names a closed task carries its status; open tasks and other numbers are left as written", async () => {
   w = await loopWorld();
   const agent = await w.agent("briefer");
   const old = await w.task(agent, { title: "Old decision" });
   await w.settled(old);
   await w.tx((x) => close(x, old, "done", w!.owner));
+  const live = await w.task(agent, { title: "Still going" });
   const number = Number((await w.q("select number from core.tasks where id = $1", [old]))[0]?.number);
+  const openNumber = Number((await w.q("select number from core.tasks where id = $1", [live]))[0]?.number);
   w.replyAs(
     agent,
     {
       events: calls(
-        call("n1", "core__notify", { kind: "info", text: `Waiting on you: #${number} (both stay paused until you decide)` }),
-        call("n2", "core__task_create", { title: "Daily brief", body: `Needs you:\n- #${number} still waiting on your decision` }),
-        call("n3", "core__notify", { kind: "info", text: `Settled: #${number} was decided and closed` }),
+        call("n1", "core__notify", { kind: "info", text: `Waiting on you: #${number}, and #${openNumber}; see PR #${number}` }),
+        call("n2", "core__task_create", { title: `Brief for #${number}`, body: `- #${number} still waiting on your decision` }),
       ),
     },
     { events: answer("NO_REPLY") },
   );
   const task = await w.task(agent, { title: "brief" });
   await w.settled(task);
-  const sent = w.calls(agent).map((c) => c.text);
-  expect(sent[0]).toStartWith("error: stale_task: Nothing was sent");
-  expect(sent[0]).toContain(`#${number} is done`);
-  expect(sent[1]).toStartWith("error: stale_task:");
-  expect(sent[2]).toContain("queued");
-  expect((await w.events("notice.owner")).map((e) => (e.body as { text: string }).text)).toEqual([`Settled: #${number} was decided and closed`]);
+  expect((await w.events("notice.owner")).map((e) => (e.body as { text: string }).text)).toEqual([`Waiting on you: #${number} (done), and #${openNumber}; see PR #${number}`]);
+  const brief = await w.q("select title, body from core.tasks where title like 'Brief for%'");
+  expect(brief).toEqual([{ title: `Brief for #${number} (done)`, body: `- #${number} (done) still waiting on your decision` }]);
 });

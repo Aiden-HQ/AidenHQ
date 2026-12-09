@@ -9,7 +9,7 @@ import { NOTICE_CURSOR, NOTIFY_LIMIT, notifyBrake, recentNotices } from "../noti
 import { ModelError, type Role, type TurnRequest } from "../models/index.ts";
 import { holds, TASK_USD } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
-import { agentReview, assign, comment, fleetStatus, PRIORITIES, reopen, staleTaskRefs, startsWork, type AttemptCtx } from "../work/index.ts";
+import { agentReview, annotateClosedTasks, assign, comment, fleetStatus, PRIORITIES, reopen, startsWork, type AttemptCtx } from "../work/index.ts";
 import { ownerHolder, resolveHolder } from "./assignee.ts";
 import { toolView } from "./context.ts";
 import { cap, fence, head, stripHidden } from "./fence.ts";
@@ -134,12 +134,11 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
       const held = named === undefined ? await ownerHolder(store, ws) : await resolveHolder(store, ws, named, a.agent);
       if (!("found" in held)) return error(held.code, held.error);
       const assignee = held.found;
-      // A task the owner holds is what they read (the daily brief is one): its words are checked against the tasks as they stand now.
-      if ("user" in assignee) {
-        const stalled = await store.tx((tx) => staleTaskRefs(tx, ws, `${p.title}\n${p.body ?? ""}`));
-        if (stalled) return error("stale_task", stalled);
-      }
-      const fields = { title: p.title, needsRequest: true as const, ...(p.body ? { body: p.body } : {}), assignee, ...(p.project ? { project: p.project } : {}), ...(p.markers ? { markers: p.markers } : {}), ...(p.priority ? { priority: p.priority } : {}), ...(p.labels?.length ? { labels: p.labels } : {}), ...(parent ? { parent } : {}) };
+      // A task the owner holds is what they read (the daily brief is one): a closed task it names carries its status now.
+      const owned = "user" in assignee;
+      const title = owned ? await store.tx((tx) => annotateClosedTasks(tx, ws, p.title)) : p.title;
+      const body = owned && p.body ? await store.tx((tx) => annotateClosedTasks(tx, ws, p.body ?? "")) : p.body;
+      const fields = { title, needsRequest: true as const, ...(body ? { body } : {}), assignee, ...(p.project ? { project: p.project } : {}), ...(p.markers ? { markers: p.markers } : {}), ...(p.priority ? { priority: p.priority } : {}), ...(p.labels?.length ? { labels: p.labels } : {}), ...(parent ? { parent } : {}) };
       // Idempotent per `marker`, as legacy: under the numbering lock, the task already carrying it comes back unchanged.
       let id: TaskId;
       if (p.marker) {
@@ -228,14 +227,14 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
     schema: NotifyArgs,
     run: async ({ e, a, store, ws, name }, p) => {
       const kind = asked(p.questions)?.length ? "decision" : p.kind;
-      const notice = noticeOf(p, kind);
+      // A closed task the message names carries its status now.
+      const [text, detail] = await store.tx(async (tx) => [await annotateClosedTasks(tx, ws, p.text), p.detail ? await annotateClosedTasks(tx, ws, p.detail) : undefined] as const);
+      const notice = noticeOf({ ...p, text, ...(detail ? { detail } : {}) }, kind);
       if ("tooLong" in notice) return error("too_long", `the message with its detail and questions is ${notice.tooLong} characters, over ${NOTICE_TEXT}: shorten the text or the detail`);
       // The brake is checked inside the step, so a replay of a notice already recorded is not counted against itself.
       const held = await a.step(name, () =>
         store.tx(async (tx) => {
           if (!(await holds(tx, refOf(a)))) throw stale();
-          const stalled = await staleTaskRefs(tx, ws, notice.text);
-          if (stalled) return { code: "stale_task", why: stalled };
           // Legacy's `task`: this task, or another open one assigned to the caller that the message is about.
           const about = p.task === undefined ? a.task : (await tx.query("select id from core.tasks where workspace_id = $1 and number = $2 and assignee_agent_id = $3 and status not in ('done', 'cancelled')", [ws, p.task, a.agent])).rows[0]?.id;
           if (about === undefined) return { code: "not_your_task", why: `task #${p.task} is not an open task assigned to you: pass this task or one of yours that the message is about` };

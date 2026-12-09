@@ -186,20 +186,17 @@ test("a reply the reviewer rejects goes back to the agent with the reason, and t
   expect(s.sent).toHaveLength(1);
 });
 
-test("a reply that names a closed task as still open goes back with the task's state before anything is sent, and the corrected one is posted", async () => {
+test("a reply that names a closed task is posted with the task's status after it", async () => {
   const s = await setup();
   const old = await s.lw.task(s.ada, { title: "Pick the vendor" });
   await s.lw.settled(old);
   await s.lw.tx((x) => close(x, old, "done", s.lw.owner));
   const n = Number((await s.lw.q("select number from core.tasks where id = $1", [old]))[0]?.["number"]);
-  s.lw.replyAs(s.ada, { events: answer(`#${n} is still waiting on your pick.`) }, { events: answer(`#${n} was settled and closed.`) });
+  s.lw.replyAs(s.ada, { events: answer(`#${n} is still waiting on your pick.`) });
   await s.post({ connection: "telegram_account", id: "-1001:80", resource: "-1001", text: "cc Ada what is open?", owner: true });
   const task = await s.filed();
   await s.lw.settled(task);
-  expect(replyOf(await s.writes("telegram_summon_reply")).text).toBe(signed(`#${n} was settled and closed.`));
-  const back = JSON.stringify((await s.lw.specs(s.ada)).at(-1));
-  expect(back).toContain("Your reply was not posted in the conversation");
-  expect(back).toContain(`#${n} is done`);
+  expect(replyOf(await s.writes("telegram_summon_reply")).text).toBe(signed(`#${n} (done) is still waiting on your pick.`));
   expect(s.sent).toHaveLength(1);
 });
 
