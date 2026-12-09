@@ -121,7 +121,7 @@ The board's `/mcp` (bearer-only, never cookies) lets an admin's own Claude or Co
 
 - **Token type.** The kernel is the OAuth authorization server on the admin origin: `/oauth2/{authorize,token,register,revoke}`,
   the consent page `/oauth/consent` and `/.well-known/oauth-authorization-server` (clients register by dynamic
-  registration or a client ID metadata document). The board serves `/mcp` and `/.well-known/oauth-protected-resource`.
+  registration or a client ID metadata document). The board serves `/mcp` and `/.well-known/oauth-protected-resource`. These addresses and the vendor callback paths are a frozen public contract ([public-contract](public-contract.md)).
   A token is bound to the board's `/mcp` audience and to an admin account; the board asks the kernel to verify it on
   each call (writes bypass the cache). Disabling or resetting the account, or Revoke on the Accounts page, ends it.
 - **Open routes.** `/oauth2/*`, `/oauth/consent` and the well-known path are the exception to "every admin-listener
