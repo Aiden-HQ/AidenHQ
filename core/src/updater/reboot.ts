@@ -1,6 +1,7 @@
 // The host reboots itself when it needs one and is idle (owner, 2026-12-09). A package that needs a reboot (a kernel, libc) leaves
-// `/var/run/reboot-required`, the standard flag; its mtime says since when. The health loop's tick asks `step` once a minute:
-//   - nothing to do unless the flag exists;
+// `/var/run/reboot-required`, the standard flag; its mtime says since when. A Debian or Ubuntu kernel install normally leaves no
+// flag, so a running kernel older than the newest installed one is the other signal (`newerKernel`); the health loop's tick asks `step` once a minute:
+//   - nothing to do unless a reboot is pending (the flag, or a kernel newer than the running one);
 //   - never while an update, an apply or a package run (apt, the kernel-updates timer) is going;
 //   - only in the quiet window (03:00-05:00 in the owner's timezone, `WINDOW`), and only when nothing runs: the kernel's
 //     `GET /v1/busy` (agent attempts that are not parked, live sandboxes) and no CI runner holding a job;
@@ -56,6 +57,25 @@ export function flagSince(file = REBOOT_FLAG): number | null {
   }
 }
 
+/**
+ * The newest installed kernel that is newer than the running one, or null. Debian and Ubuntu install a kernel without writing
+ * the reboot flag, so the running version is the only other signal. `compare` orders two versions as the distro does.
+ */
+export function newerKernel(running: string, installed: { version: string; since: number }[], compare: (a: string, b: string) => number): { version: string; since: number } | null {
+  let newest: { version: string; since: number } | null = null;
+  for (const kernel of installed) {
+    if (compare(kernel.version, running) <= 0) continue;
+    if (newest === null || compare(kernel.version, newest.version) > 0) newest = kernel;
+  }
+  return newest;
+}
+
+/** Whether `lslocks` names a held dpkg lock. apt and dpkg take POSIX record locks, which a `flock` probe cannot see. */
+export function packageLocked(lslocksOut: string): boolean {
+  const paths = new Set(lslocksOut.split("\n").map((line) => line.trim().replace(/ \(deleted\)$/, "")).filter((line) => line !== "" && line !== "PATH"));
+  return paths.has("/var/lib/dpkg/lock-frontend") || paths.has("/var/lib/dpkg/lock");
+}
+
 export type RebootDeps = {
   store: StateStore;
   now(): number;
@@ -70,8 +90,10 @@ export type RebootDeps = {
   drain(): Promise<void>;
   /** The kernel works again (a restart: a pause lasts until the kernel restarts). */
   resume(): Promise<void>;
+  /** The boot the updater runs on: a drain marker written under another boot is a reboot that happened, not a drain left behind. */
+  boot(): string;
   /** When the drain began, kept across an updater restart; null when none is on. */
-  mark: { read(): number | null; write(at: number | null): void };
+  mark: { read(): { at: number; boot: string } | null; write(at: number | null): void };
   /** Runs `fn` holding the updater lock; "busy" when an update or an apply holds it. */
   locked(fn: () => Promise<void>): Promise<"busy" | "ran">;
   /** Queues the reboot (systemctl returns before the host goes down). */
@@ -84,8 +106,15 @@ export type RebootDeps = {
 export function createReboot(d: RebootDeps) {
   return {
     async step(): Promise<string> {
+      const mark = d.mark.read();
+      // The host went down during the drain and came back up: its kernel was restarted by the boot, so the pause is gone with it.
+      const rebooted = mark !== null && mark.boot !== "" && d.boot() !== "" && mark.boot !== d.boot();
+      if (rebooted) {
+        d.log("the host rebooted while the drain was on: the kernel is fresh and the marker goes");
+        d.mark.write(null);
+      }
       const since = d.needed();
-      const drainStarted = d.mark.read();
+      const drainStarted = rebooted ? null : mark?.at ?? null;
       if (since === null && drainStarted === null) return "none";
       const t = d.now();
       let action: RebootAction = "wait";

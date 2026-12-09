@@ -1,6 +1,6 @@
 // The idle reboot's decision (needs a reboot x idle x window x blocked too long) and its steps: what it records and what it never does.
 import { expect, test } from "bun:test";
-import { BLOCKED_MS, REBOOT_DRAIN_MS, createReboot, decideReboot, fileStore, inWindow, type RebootDeps } from "../../src/updater/index.ts";
+import { BLOCKED_MS, REBOOT_DRAIN_MS, createReboot, decideReboot, fileStore, inWindow, newerKernel, packageLocked, type RebootDeps } from "../../src/updater/index.ts";
 import { memFs } from "./world.ts";
 
 const base = { needed: true, updating: false, inWindow: true, busy: 0 as number | undefined, neededFor: 1000, drainedFor: null as number | null };
@@ -42,18 +42,48 @@ test("the window is 03:00-05:00 in the owner's timezone, and an unknown zone rea
   expect(inWindow(Date.UTC(2026, 11, 9, 4, 59), "Not/AZone")).toBe(true);
 });
 
-function world(o: { busy?: number | undefined; since?: number | null; locked?: boolean; rebootFails?: boolean; packages?: boolean; mark?: number | null } = {}) {
+test("a kernel newer than the running one is a pending reboot (Debian installs one without writing the flag)", () => {
+  const order = (a: string, b: string) => {
+    const pa = a.split(".").map(Number);
+    const pb = b.split(".").map(Number);
+    for (let i = 0; i < Math.max(pa.length, pb.length); i++) {
+      const d = (pa[i] ?? 0) - (pb[i] ?? 0);
+      if (d !== 0) return d;
+    }
+    return 0;
+  };
+  const installed = [
+    { version: "6.8.0.50", since: 100 },
+    { version: "6.8.0.51", since: 200 },
+    { version: "6.8.0.52", since: 300 },
+  ];
+  expect(newerKernel("6.8.0.51", installed, order)).toEqual({ version: "6.8.0.52", since: 300 });
+  expect(newerKernel("6.8.0.52", installed, order)).toBeNull();
+  expect(newerKernel("6.8.0.49", installed, order)).toEqual({ version: "6.8.0.52", since: 300 });
+});
+
+test("a dpkg lock held as a POSIX record lock is found, though a flock probe cannot see it", () => {
+  expect(packageLocked("PATH\n/var/lib/dpkg/lock-frontend\n")).toBe(true);
+  expect(packageLocked("/var/lib/dpkg/lock\n")).toBe(true);
+  expect(packageLocked("PATH\n/var/lib/dpkg/lock-frontend (deleted)\n")).toBe(true);
+  expect(packageLocked("PATH\n/var/lib/apt/lists/lock\n")).toBe(false);
+  expect(packageLocked("")).toBe(false);
+});
+
+function world(o: { busy?: number | undefined; since?: number | null; locked?: boolean; rebootFails?: boolean; packages?: boolean; mark?: number | null; markBoot?: string; boot?: string } = {}) {
   const store = fileStore("/var/lib/aidenhq/updater", memFs([]));
   const calls: string[] = [];
   const clock = { t: Date.UTC(2026, 11, 10, 3, 30) };
-  const w = { busy: "busy" in o ? o.busy : 0, since: o.since === undefined ? clock.t - 60_000 : o.since, locked: o.locked ?? false, mark: o.mark ?? null };
+  const w = { busy: "busy" in o ? o.busy : 0, since: o.since === undefined ? clock.t - 60_000 : o.since, locked: o.locked ?? false, boot: o.boot ?? "boot-a", mark: null as { at: number; boot: string } | null };
+  w.mark = o.mark == null ? null : { at: o.mark, boot: o.markBoot ?? w.boot };
   const deps: RebootDeps = {
     store, now: () => clock.t, zone: () => "UTC", needed: () => w.since,
     busy: async () => w.busy,
     packages: async () => o.packages ?? false,
     drain: async () => void calls.push("drain"),
     resume: async () => void calls.push("resume"),
-    mark: { read: () => w.mark, write: (at) => void (w.mark = at) },
+    boot: () => w.boot,
+    mark: { read: () => w.mark, write: (at) => void (w.mark = at === null ? null : { at, boot: w.boot }) },
     locked: async (fn) => {
       if (w.locked) return "busy";
       await fn();
@@ -94,7 +124,7 @@ test("a host blocked for 24 h drains at the next window, then reboots when idle 
   const x = world({ busy: 3, since: Date.UTC(2026, 11, 9, 3, 0) });
   expect(await x.reboot.step()).toBe("drain");
   expect(x.calls).toEqual(["drain"]);
-  expect(x.w.mark).toBe(x.clock.t);
+  expect(x.w.mark).toEqual({ at: x.clock.t, boot: "boot-a" });
   x.clock.t += 60_000;
   expect(await x.reboot.step()).toBe("wait");
   x.w.busy = 0;
@@ -116,6 +146,18 @@ test("a drain left behind (the window closed, the flag gone, or the updater rest
   const gone = world({ since: null, mark: Date.UTC(2026, 11, 10, 3, 29) });
   expect(await gone.reboot.step()).toBe("abandon");
   expect(gone.calls).toEqual(["resume"]);
+});
+
+test("a drain marker written under a previous boot is the reboot that happened, not an abandoned drain", async () => {
+  const x = world({ since: null, mark: Date.UTC(2026, 11, 10, 3, 29), markBoot: "boot-before" });
+  expect(await x.reboot.step()).toBe("none");
+  expect(x.calls).toEqual([]);
+  expect(x.w.mark).toBeNull();
+  // The same marker on this boot is an abandoned drain: the kernel is given its work back.
+  const same = world({ since: null, mark: Date.UTC(2026, 11, 10, 3, 29) });
+  expect(await same.reboot.step()).toBe("abandon");
+  expect(same.calls).toEqual(["resume"]);
+  expect(same.w.mark).toBeNull();
 });
 
 test("a reboot that fails is not told, and gives a drained kernel its work back", async () => {

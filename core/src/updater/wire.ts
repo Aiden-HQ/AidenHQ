@@ -3,8 +3,9 @@
 import { createHash } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { z } from "zod";
-import { existsSync, readFileSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
-import { hostname } from "node:os";
+import { spawnSync } from "node:child_process";
+import { existsSync, readFileSync, readdirSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
+import { hostname, release } from "node:os";
 import { join } from "node:path";
 import { reserveBytes, type ModuleServiceSpec } from "../kinds/index.ts";
 import { type Exposure, type Front, PROJECT, Paths, RESERVED } from "./compose.ts";
@@ -13,7 +14,7 @@ import { applyConfig, configStore } from "./config.ts";
 import { ancestorSshSession, applyExposure, applyRoutes, chooseDefault, exposureStore, sshTunnel, switchExposure, syncFirewall, type ExposureOps, type HostFacts } from "./exposure.ts";
 import { publicIPv4Problem } from "./caddy.ts";
 import { CanaryReport, composeServices, createHealth, publicPing } from "./health.ts";
-import { createReboot, flagSince } from "./reboot.ts";
+import { createReboot, flagSince, newerKernel, packageLocked } from "./reboot.ts";
 import { textfileDir, writeAtomic, writeHostMetrics } from "./host-metrics.ts";
 import { CommandFailed, dockerHost, exec, writeWhole } from "./host.ts";
 import type { InstallDeps } from "./install.ts";
@@ -287,11 +288,56 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
 
   const probeKey = () => envValue(join(paths.opt, "kernel.env"), "AIDENHQ_PROBE_KEY");
   const kernelCall = (path: string, method: "GET" | "POST") => fetch(`http://127.0.0.1:3121${path}`, { method, redirect: "manual", signal: AbortSignal.timeout(10_000), headers: probeKey() ? { "x-aidenhq-probe": probeKey() ?? "" } : {} });
+  const bootId = (): string => {
+    try {
+      return readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim();
+    } catch {
+      return "";
+    }
+  };
+  // A Debian or Ubuntu kernel install leaves no reboot flag: the newest installed kernel newer than the running one is the signal.
+  const kernelSince = (): number | null => {
+    let names: string[];
+    try {
+      names = readdirSync("/boot").filter((name) => name.startsWith("vmlinuz-"));
+    } catch {
+      return null;
+    }
+    const installed = names.map((name) => {
+      const version = name.slice("vmlinuz-".length);
+      let since = Date.now();
+      try {
+        since = statSync(`/var/lib/dpkg/info/linux-image-${version}.list`).mtimeMs;
+      } catch {
+        try {
+          since = statSync(join("/boot", name)).mtimeMs;
+        } catch {
+          // Keep "now": the package's build time would make a just-installed kernel look a day old and force a drain.
+        }
+      }
+      return { version, since };
+    });
+    // dpkg's own ordering, so kernel names compare as the distro compares them: the newest installed one wins.
+    const compare = (a: string, b: string): number => {
+      for (const [op, result] of [["gt", 1], ["eq", 0]] as const) {
+        const r = spawnSync("dpkg", ["--compare-versions", a, op, b], { encoding: "utf8", timeout: 5_000 });
+        if (r.status === 0) return result;
+      }
+      return -1;
+    };
+    return newerKernel(release(), installed, compare)?.since ?? null;
+  };
   const reboot = createReboot({
     store,
     now: () => Date.now(),
     zone: () => cfg.read().timezone,
-    needed: () => flagSince(),
+    needed: () => {
+      const flag = flagSince();
+      const kernel = kernelSince();
+      if (flag === null) return kernel;
+      if (kernel === null) return flag;
+      return Math.min(flag, kernel);
+    },
     // The kernel's running work, and the self-hosted CI runners holding a job (the launcher's own test: only a job starts Runner.Worker;
     // a runner Docker cannot read counts as busy). The kernel unreadable is unknown, never idle.
     busy: async () => {
@@ -312,15 +358,20 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
         const r = await exec(["systemctl", "is-active", unit], { timeoutMs: 15_000 });
         if (r.out.trim() === "active" || r.out.trim() === "activating") return true;
       }
-      // An operator's own apt or dpkg run holds dpkg's frontend lock; a lock that cannot be taken at once is a run going.
+      // apt and dpkg take POSIX record locks, which `flock` cannot see: lslocks reads every lock's path from /proc/locks.
+      const locks = await exec(["lslocks", "--noheadings", "--output", "PATH"], { timeoutMs: 15_000 });
+      if (locks.code === 0) return packageLocked(locks.out);
+      // Without lslocks, the old flock probe still catches a holder that used flock.
       return (await exec(["flock", "-n", "/var/lib/dpkg/lock-frontend", "true"], { timeoutMs: 15_000 })).code !== 0;
     },
     mark: {
       read: () => {
-        const text = existsSync(join(dir, "reboot-drain")) ? readFileSync(join(dir, "reboot-drain"), "utf8").trim() : "";
-        return /^\d+$/.test(text) ? Number(text) : null;
+        const file = join(dir, "reboot-drain");
+        const text = existsSync(file) ? readFileSync(file, "utf8").trim() : "";
+        const [at, boot = ""] = text.split(/\s+/);
+        return at !== undefined && /^\d+$/.test(at) ? { at: Number(at), boot } : null;
       },
-      write: (at) => (at === null ? rmSync(join(dir, "reboot-drain"), { force: true }) : writeWhole(join(dir, "reboot-drain"), `${at}\n`, 0o600)),
+      write: (at) => (at === null ? rmSync(join(dir, "reboot-drain"), { force: true }) : writeWhole(join(dir, "reboot-drain"), `${at} ${bootId()}\n`, 0o600)),
     },
     // Held for the minutes the queued shutdown takes to arrive: an update never starts under it.
     hold: () => Bun.sleep(5 * 60_000),
@@ -343,6 +394,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       if (r.code !== 0) throw new Error((r.err || r.out).trim().slice(0, 300));
     },
     resume: () => apiDeps.restart("kernel"),
+    boot: () => bootId(),
     log: (m) => console.error(`updater: ${m}`),
   });
 
