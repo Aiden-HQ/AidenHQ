@@ -117,12 +117,13 @@ async function mergeFrom(o: { listed: boolean; state: () => unknown; paused?: bo
   // Both mergers are paused where the world boots, so no other test's tasks reach them; this one runs its own.
   if (!o.paused) await w.setting(`${name}_paused`, false);
   const at = async () => Number((await w.h.q("select position from core.subscriptions where module = $1", [name]))[0]?.position ?? 0);
-  const before = await at();
   // The merges of the tests before this one stay in the world: `earlier` is how many writes to skip.
   const earlier = Number((await w.h.q("select count(*)::int as n from core.writes where tool = 'pr_merge'"))[0]?.n);
   w.h.bodies.set(w.agent, async () => ({}));
   await w.h.task(w.agent);
-  await until("the subscriber to take the task", async () => ((await at()) > before ? true : undefined), 30_000);
+  // The subscriber's cursor also passes events its filter drops (the unpause's settings event): wait for it to reach this task's own.
+  const created = Number((await w.h.q("select max(position) as p from events.log where kind = 'task.created'"))[0]?.p);
+  await until("the subscriber to take the task", async () => ((await at()) >= created ? true : undefined), 30_000);
   const attempts = await w.h.q("select count(*)::int as n from core.attempts a join core.agents g on g.workspace_id = a.workspace_id and g.id = a.agent_id where g.key = $1", [name]);
   return { w, earlier, reviews, puts: sent(w).filter((r) => path(r) === "/repos/acme/api/pulls/7/merge"), attempts: Number(attempts[0]?.n) };
 }

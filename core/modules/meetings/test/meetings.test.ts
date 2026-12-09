@@ -12,12 +12,12 @@ import { DECLARED } from "../src/worker.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
 import { meetingsWorld } from "./world.ts";
 
-// One world per group of journeys, emptied before each; journeys use their own ids and read only theirs. The journeys that run the
-// source's passes move the world's clock (put back before each) and share one world, listed first.
+// One world for the journeys that only call tools, emptied before each; they use their own ids and read only theirs. A journey that runs
+// the source's passes moves the world's clock and the source's jobs, which a restore does not rewind: each boots a world of its own (listed first).
 const fresh = sharedWorld<HostWorld, [group?: string]>(
   () => meetingsWorld(),
-  async (w) => void (w.clock.offsetMs = 0),
-  { key: (group = "") => group, tables: () => ["core.source_accounts", "core.source_scopes"] },
+  undefined,
+  { key: (group = "") => group },
 );
 let h: HostWorld;
 
@@ -92,7 +92,7 @@ test("every declared input schema is one the kernel checks arguments against", (
 });
 
 test("the meetings source is connected when the module loads, with nothing to sign in to", async () => {
-  h = await fresh("pass");
+  h = await fresh("connected");
   const pass = await connect(h);
   const [scope] = await pass("the source's scope starts", async () => {
     const r = await h?.q("select account, scope, state from core.source_scopes where source = 'meetings'");
@@ -102,7 +102,7 @@ test("the meetings source is connected when the module loads, with nothing to si
 }, 60_000);
 
 test("with bulk ingest off, a Meet transcript read in pages becomes one note, one src_meetings row and one routine run", async () => {
-  h = await fresh("pass");
+  h = await fresh("bulk-off");
   const [reg] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-1" } }]);
   expect(reg).toMatchObject({ created: true, status: "pending", title_hint: "Launch review", date_hint: "2026-12-07", drive_file_id: "doc-1" });
   const id = String(reg?.source_id);
@@ -148,7 +148,7 @@ test("with bulk ingest off, a Meet transcript read in pages becomes one note, on
 }, 60_000);
 
 test("registering and publishing again changes nothing, and announces nothing new", async () => {
-  h = await fresh("pass");
+  h = await fresh("republish");
   const [reg] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-1" } }]);
   const id = String(reg?.source_id);
   await run(h, [
@@ -172,7 +172,7 @@ test("registering and publishing again changes nothing, and announces nothing ne
 }, 60_000);
 
 test("a new revision of a document replaces the old one on the same meeting, and its new action is announced", async () => {
-  h = await fresh("pass");
+  h = await fresh("revision");
   const [first] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-rev" } }]);
   const v1 = String(first?.source_id);
   await run(h, [
