@@ -365,10 +365,10 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     const canRead = new Map<string, boolean>();
     const out: { position: bigint; agent: AgentId; input: { sender: Actor; authority: Authority; body: unknown }; due?: Date; tools?: string[] }[] = [];
     for (const e of rows) {
-      // Attempt and work bookkeeping reaches only a subscription that names it, or two wildcard subscribers wake each other forever.
+      // Attempt, work and wake bookkeeping reaches only a subscription that names it, or two wildcard subscribers wake each other forever.
       // Its standing task's own lifecycle is bookkeeping too (a routine reading task.created would wake on its own filing).
       if (receipt(e)) continue;
-      if ((s.routine !== null && e.source === "core" && e.taskId !== undefined && e.taskId === s.task_id) || (e.actor.kind === "agent" && e.actor.agent === s.agent_id) || (!s.kinds.length && e.source === "core" && (e.kind.startsWith("attempt.") || e.kind.startsWith("work.")))) continue;
+      if ((s.routine !== null && e.source === "core" && e.taskId !== undefined && e.taskId === s.task_id) || (e.actor.kind === "agent" && e.actor.agent === s.agent_id) || (!s.kinds.length && e.source === "core" && (e.kind.startsWith("attempt.") || e.kind.startsWith("work.") || e.kind.startsWith("wake.")))) continue;
       const route = routes.get(e.position);
       // A summoned conversation's messages are its task's: routines never see them, only the hand-back.
       if (route === "held" || route === "pending") continue;

@@ -6,9 +6,9 @@ import { canonicalJson } from "@aidenhq/core-sdk";
 import { FENCE_CLOSE, FENCE_OPEN } from "@aidenhq/core-sdk/fence";
 import type { Executor, ToolCall, ToolPorts } from "../writes/index.ts";
 import { ownerSet, rate, validateSettings } from "./authority.ts";
-import { Subject, withDecision } from "./decide.ts";
+import { Subject, subjectKey, withDecision } from "./decide.ts";
 import type { SettingsPorts } from "./kinds.ts";
-import { ctxOf, read, save } from "./revisions.ts";
+import { ctxOf, read, save, type SaveRefusal } from "./revisions.ts";
 
 // The `core` connection: settings changes an agent makes through the write record, so they share its review, its
 // owner decisions and its effect keys with every other write.
@@ -38,6 +38,26 @@ const Bound = z.object({ rating: z.enum(["plain", "authority", "owner_only"]), a
 const Prepared = ChangesIn.extend({ bound: Bound });
 
 const changesSchema = inputSchema(ChangesIn);
+
+const STALE_VALUE_CHARS = 400;
+
+/**
+ * A change whose base is not the subject's revision now, in the words the caller can act on: the current revision to send
+ * and the current value, or that the subject already holds what was asked (the other writer did the same change).
+ */
+function staleWords(key: string, sent: number, now: { rev: number; value: unknown }, wanted: unknown): string {
+  const shown = JSON.stringify(now.value ?? null) ?? "null";
+  const same = wanted !== null && canonicalJson(now.value ?? null) === canonicalJson(wanted);
+  const tail = same ? "it already holds the value you asked for: nothing to change" : `send base ${now.rev} if the change still stands`;
+  return `${key} is at revision ${now.rev} now, not ${sent} (its value: ${shown.length > STALE_VALUE_CHARS ? `${shown.slice(0, STALE_VALUE_CHARS)}…` : shown}): ${tail}`;
+}
+
+/** The first refusal of a save that lost to a newer revision, with the current revision and value, for the failed write's error. */
+function staleFailure(saved: SaveRefusal, changes: z.infer<typeof ChangesIn>["changes"]): string | undefined {
+  if (saved.code !== "stale_base" || saved.subject === undefined || saved.rev === undefined) return undefined;
+  const c = changes.find((x) => subjectKey(x.subject) === saved.subject);
+  return c ? `stale_base: ${staleWords(saved.subject, c.base, { rev: saved.rev, value: saved.value }, c.value)}` : undefined;
+}
 
 // Compared with runs of white space ignored, so a quote survives the model's re-spacing but never its rewording or recasing
 // (what is saved is the agent's copy, so it must be theirs letter for letter).
@@ -270,7 +290,21 @@ export function coreTools(store: Store, ports: SettingsPorts, now: () => Date) {
     if ("kind" in out) return out;
     const changes = Prepared.parse(out.args).changes;
     const bad = await validateSettings(ref.ws, changes, ctx);
-    return bad ?? out;
+    if (bad) return bad;
+    // A base that is not the subject's revision now is refused here, before the reviewer reads the change (every other refusal
+    // that would apply comes first): the answer names each such subject's current revision and value, and the same locks `save`
+    // compares under decide it again when the change applies.
+    if (c.tool === "change_settings" || c.tool === "change_authority") {
+      const stale = await store.tx(async (tx) => {
+        const now = new Map((await read(tx, ref.ws, changes.map((x) => x.subject), ctx)).map((r) => [r.key, r]));
+        return changes.flatMap((x) => {
+          const r = now.get(subjectKey(x.subject));
+          return r && r.rev !== x.base ? [staleWords(r.key, x.base, r, x.value)] : [];
+        });
+      });
+      if (stale.length) return refuse("stale_base", stale.join("; "));
+    }
+    return out;
   }
 
   // The rating rules per tool: change_settings only for plain changes; record_decision only for the owner profile.
@@ -375,7 +409,7 @@ const Claimant = z.object({ agent_id: AgentId, task_id: z.uuid().brand<"TaskId">
             { changes: args.changes, by: { kind: "agent", agent: row.agent_id, attempt: z.string().min(1).brand<"AttemptId">().parse(row.attempt_id) }, authority: row.authority, via: "agent", effectKey: w.effectKey },
             ctxOf(ws, ports, now()),
           );
-          if ("kind" in saved) throw new SaveFailed(`${saved.code}: ${saved.why}`);
+          if ("kind" in saved) throw new SaveFailed(staleFailure(saved, args.changes) ?? `${saved.code}: ${saved.why}`);
           return { outcome: "delivered" as const, result: saved };
         });
       } catch (err) {

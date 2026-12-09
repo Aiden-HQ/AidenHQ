@@ -9,6 +9,7 @@ import { entryOf } from "./config.ts";
 import { loadConfig } from "./settings.ts";
 import { LINE, postOf } from "./post.ts";
 import { isCall, statusCall, type CallEffect } from "./status.ts";
+import { reportHealth } from "./health.ts";
 import { failRun, recordReview, type Tx } from "./state.ts";
 import { toldAsks, type Comment } from "./asks.ts";
 import { CATALOG } from "./catalog.ts";
@@ -123,6 +124,7 @@ export async function startQueued(ctx: HostApi, position?: string): Promise<{ he
       heads.push(r);
     }
   }
+  await reportHealth(ctx);
   return { heads, posts };
 }
 
