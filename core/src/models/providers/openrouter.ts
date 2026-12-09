@@ -86,12 +86,14 @@ const ServedBy = z.looseObject({ data: z.looseObject({ provider_name: z.string()
 
 /**
  * The upstream that served a generation, by the name OpenRouter's `provider.ignore` takes (its Responses answers carry none).
- * Its record appears a few seconds after the answer ends, so a missing one is asked again; undefined when it never says.
+ * Its record appears a few seconds after the answer ends, so a missing one is asked again until `deadlineMs` passes or
+ * `signal` aborts; undefined when it never says.
  */
-export async function servedBy(o: { upstream: string; key: string; generation: string; tries?: number; waitMs?: number }): Promise<string | undefined> {
-  for (let i = 0; i < (o.tries ?? 10); i++) {
-    if (i) await Bun.sleep(o.waitMs ?? 1000);
-    const res = await fetch(`${o.upstream}/generation?id=${encodeURIComponent(o.generation)}`, { headers: { authorization: `Bearer ${o.key}` }, signal: AbortSignal.timeout(15_000) }).catch(() => undefined);
+export async function servedBy(o: { upstream: string; key: string; generation: string; deadlineMs?: number; waitMs?: number; signal?: AbortSignal }): Promise<string | undefined> {
+  const signal = AbortSignal.any([AbortSignal.timeout(o.deadlineMs ?? 15_000), ...(o.signal ? [o.signal] : [])]);
+  for (let first = true; !signal.aborted; first = false) {
+    if (!first) await Bun.sleep(o.waitMs ?? 1000);
+    const res = await fetch(`${o.upstream}/generation?id=${encodeURIComponent(o.generation)}`, { headers: { authorization: `Bearer ${o.key}` }, signal }).catch(() => undefined);
     if (!res || res.status === 404) continue;
     if (!res.ok) return undefined;
     const g = ServedBy.safeParse(await res.json().catch(() => undefined));

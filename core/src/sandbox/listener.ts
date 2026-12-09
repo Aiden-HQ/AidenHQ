@@ -92,13 +92,13 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
         return { c, spec: undefined, model: spec.success && spec.data.recipe.model === true, module: spec.success ? spec.data.module : undefined };
       }
       if (c.kind !== "session") return { c, spec: undefined };
-      const { rows } = await tx.query("select spec, provider from core.sandboxes where workspace_id = $1 and id = $2", [c.ws, c.sandbox]);
+      const { rows } = await tx.query("select spec, provider, agent_id::text as agent_id from core.sandboxes where workspace_id = $1 and id = $2", [c.ws, c.sandbox]);
       const spec = SessionSpec.safeParse(rows[0]?.spec);
       // A session whose record does not parse speaks for nothing.
-      return spec.success ? { c, spec: spec.data, provider: String(rows[0]?.provider) } : undefined;
+      return spec.success ? { c, spec: spec.data, provider: String(rows[0]?.provider), agentId: typeof rows[0]?.agent_id === "string" ? rows[0].agent_id : undefined } : undefined;
     });
   };
-  type Who = { c: SandboxCaller; spec: SessionSpec | undefined; provider?: string; model?: boolean; module?: string | undefined };
+  type Who = { c: SandboxCaller; spec: SessionSpec | undefined; provider?: string; model?: boolean; module?: string | undefined; agentId?: string | undefined };
   const box = (h: (who: Who, req: Request, params: Record<string, string>) => Promise<Response>) => async (req: Request, params: Record<string, string>) => {
     if (!fromLauncher(req)) return status(403, "forbidden");
     const who = await caller(req);
@@ -108,7 +108,7 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
   // An agent run on a plan calls its box tools' models (self-review) on that plan; a coding session on the Claude plan calls none here.
   const boxProvider = (s: { spec: SessionSpec; provider?: string | undefined }): BoxProvider | undefined =>
     s.provider === "openrouter" ? "openrouter" : (s.provider === "chatgpt" || s.provider === "claude") && s.spec.mode === "agent" ? s.provider : undefined;
-  const session = (who: Who) => (who.c.kind === "session" && who.spec ? { c: who.c, spec: who.spec, provider: who.provider } : undefined);
+  const session = (who: Who) => (who.c.kind === "session" && who.spec ? { c: who.c, spec: who.spec, provider: who.provider, agentId: who.agentId } : undefined);
 
   const models: SandboxRoute[] = MODEL_ROUTES.map((route) => ({
     method: "POST",
@@ -133,7 +133,7 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
       // An agent run waits out a provider pause (its plan limit, a lost sign-in): its box's run state says so, for this generation.
       const box = { ws: s.c.ws, id: s.c.sandbox, gen: s.c.gen };
       const paused = s.spec.mode === "agent" ? (p: Pause) => store.tx(async (tx) => void (await tx.query("update core.sandboxes set run_state = coalesce(run_state, '{}'::jsonb) || jsonb_build_object('paused', $4::jsonb) where workspace_id = $1 and id = $2 and gen = $3", [box.ws, box.id, box.gen, JSON.stringify(p)]))) : undefined;
-      return forwardModel({ env: { ws: s.c.ws, id: s.c.envelope }, models: s.spec.models, route, req, web, provider, affinity: `${s.c.ws}:agent:${s.spec.agent}`, ...(paused ? { paused } : {}) }, { ...d.gateway, store });
+      return forwardModel({ env: { ws: s.c.ws, id: s.c.envelope }, models: s.spec.models, route, req, web, provider, ...(s.agentId ? { affinity: `agent:${s.agentId}` } : {}), ...(paused ? { paused } : {}) }, { ...d.gateway, store });
     }),
   }));
 

@@ -270,7 +270,7 @@ test("an upstream that drops a tool call's required arguments is asked around on
   expect(text).not.toContain('"arguments":"{}"');
   expect(w.or.requests.map((q) => q.body["provider"])).toEqual([{ zdr: true }, { zdr: true, ignore: ["Flaky Host"] }]);
   // Each call keeps the agent on one upstream host for its prompt cache, as legacy's adapter did.
-  expect(w.or.requests.map((q) => q.headers.get("x-session-id"))).toEqual([`aidenhq:${w.ws}:agent:A`, `aidenhq:${w.ws}:agent:A`]);
+  expect(w.or.requests.map((q) => q.headers.get("x-session-id"))).toEqual([`aidenhq:agent:${w.agent}`, `aidenhq:agent:${w.agent}`]);
   // Both answers ran, so both are billed.
   const kids = await until("both answers settled", async () => {
     const k = await w.children();
@@ -300,6 +300,21 @@ test("an upstream that drops a tool call's required arguments is asked around on
   w.or.reply(reply("gen-bad4", "{}"));
   expect(await (await w.post("/api/v1/responses", { model: MODEL, input: "d", tools })).text()).toContain('"arguments":"{}"');
   expect(w.or.requests).toHaveLength(6);
+
+  // No other upstream takes the call: the first answer goes on, and the run's routing stays as it was.
+  w.or.served("gen-bad5", "Only Host");
+  w.or.reply(reply("gen-bad5", "{}"), { status: 404, body: JSON.stringify({ error: { message: "No allowed providers are available for the selected model." } }) });
+  expect(await (await w.post("/api/v1/responses", { model: MODEL, input: "e", stream: true, tools })).text()).toContain('"arguments":"{}"');
+  w.or.reply(reply("gen-next", '{"ch":"C2"}'));
+  await (await w.post("/api/v1/responses", { model: MODEL, input: "f", stream: true, tools })).text();
+  expect(w.or.requests.at(-1)?.body["provider"]).toEqual({ zdr: true, ignore: ["Flaky Host", "Other Host"] });
+
+  // Text the model writes for a reader goes on as it comes: that answer is not held, so it is not asked again.
+  w.or.served("gen-said", "Chatty Host");
+  w.or.reply({ events: answer("hello", { items: [call("{}")] }), headers: { "x-generation-id": "gen-said" } });
+  const before = w.or.requests.length;
+  expect(await (await w.post("/api/v1/responses", { model: MODEL, input: "g", stream: true, tools })).text()).toContain('"delta":"hello"');
+  expect(w.or.requests).toHaveLength(before + 1);
 }, 60_000);
 
 test("every call is bounded by what it reserved", async () => {

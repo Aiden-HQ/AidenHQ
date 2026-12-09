@@ -217,18 +217,25 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
   const held = await hold(first.res.body, d.holdMs ?? HOLD_MS);
   if (!held.whole || !droppedArguments(new TextDecoder().decode(Buffer.concat(held.chunks)), (first.res.headers.get("content-type") ?? "").includes("text/event-stream"), needs)) return replay(first.res, held);
   const generation = first.generation();
-  const upstream = generation && key ? await servedBy({ upstream: d.upstream ?? OPENROUTER, key, generation }) : undefined;
+  const upstream = generation && key ? await servedBy({ upstream: d.upstream ?? OPENROUTER, key, generation, signal: req.signal }) : undefined;
   if (!upstream) {
     console.error("sandbox gateway: an answer called a tool without its required arguments, and OpenRouter did not say which upstream served it: passed on as it came");
     return replay(first.res, held);
   }
   if (req.signal.aborted) return replay(first.res, held);
   const avoid = [...new Set([...(AVOIDED.get(avoidKey) ?? []), upstream])];
+  const second = await attempt(avoid);
+  // No other upstream would take it (or the retry failed): the first answer goes on, and the run keeps its routing.
+  if (!second.res.ok) {
+    await second.res.body?.cancel();
+    console.error(`sandbox gateway: ${upstream} answered a tool call without its required arguments, and asking again without it failed (${second.res.status}): passed on as it came`);
+    return replay(first.res, held);
+  }
   AVOIDED.delete(avoidKey);
   AVOIDED.set(avoidKey, avoid);
   if (AVOIDED.size > AVOIDED_MAX) AVOIDED.delete(AVOIDED.keys().next().value ?? "");
-  console.warn(`sandbox gateway: ${upstream} answered a tool call without its required arguments; asking again without it, and this run avoids it from now on`);
-  return (await attempt(avoid)).res;
+  console.warn(`sandbox gateway: ${upstream} answered a tool call without its required arguments; asked again without it, and this run avoids it from now on`);
+  return second.res;
 
   // One upstream call, billed as its own child of the envelope; `avoid`: the upstreams OpenRouter may not route it to.
   async function attempt(avoid: readonly string[]): Promise<{ res: Response; generation(): string | undefined }> {
@@ -430,12 +437,15 @@ function droppedArguments(text: string, sse: boolean, needs: Set<string>): boole
 }
 
 // An answer read ahead before any of it goes on: `whole` when it ended inside the bound, else what is left to read (`pending`:
-// the read in flight when the time ran out; `failed`: the stream broke).
+// the read in flight when the time ran out; `failed`: the stream broke). Text the model writes for a reader ends the hold
+// at once (its harness shows it live): that answer goes on unjudged.
+const VISIBLE_TEXT = '"response.output_text.delta"';
 type Held = { chunks: Uint8Array[]; whole: boolean; reader: ReadableStreamDefaultReader<Uint8Array>; pending?: ReturnType<ReadableStreamDefaultReader<Uint8Array>["read"]> | undefined; failed?: unknown };
 async function hold(body: ReadableStream<Uint8Array>, ms: number): Promise<Held> {
   const reader = body.getReader();
   const chunks: Uint8Array[] = [];
   const deadline = Date.now() + ms;
+  const dec = new TextDecoder();
   let size = 0;
   let pending: ReturnType<ReadableStreamDefaultReader<Uint8Array>["read"]> | undefined;
   try {
@@ -450,6 +460,7 @@ async function hold(body: ReadableStream<Uint8Array>, ms: number): Promise<Held>
       if (r.done) return { chunks, whole: true, reader };
       chunks.push(r.value);
       size += r.value.byteLength;
+      if (dec.decode(r.value, { stream: true }).includes(VISIBLE_TEXT)) return { chunks, whole: false, reader };
     }
     return { chunks, whole: false, reader };
   } catch (failed) {
