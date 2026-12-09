@@ -919,6 +919,7 @@ export async function startCore(
     async quiet<T>(f: () => Promise<T>): Promise<T> {
       const release = await holdAll([writers?.consumer, writers?.scheduler, reconciler, runners, prebuilder, notices]);
       try {
+        await sourcesReconciling;
         return await f();
       } finally {
         release();

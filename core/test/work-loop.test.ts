@@ -19,12 +19,15 @@ test("hold waits out a pass in flight, keeps kicks until the release, then runs 
   open();
   const release = await held;
   expect(log).toEqual(["start 1", "end 1"]); // the pass in flight ended, the kicked one did not start
-  loop.kick();
-  await Bun.sleep(20);
+  loop.kick(); // a kick starts its pass synchronously unless held
   expect(passes).toBe(1);
+  let ran = false;
+  const asked = loop.run().then(() => (ran = true)); // an explicit pass waits for the release too
+  await Promise.resolve();
+  expect(ran).toBe(false);
   release();
-  while (passes < 2 || log.length < 4) await Bun.sleep(1);
-  expect(log).toEqual(["start 1", "end 1", "start 2", "end 2"]);
+  await asked;
+  expect(log.slice(0, 4)).toEqual(["start 1", "end 1", "start 2", "end 2"]);
   await loop.close();
 });
 
@@ -38,11 +41,11 @@ test("holdAll holds every loop and one release lets them all run again", async (
   const release = await holdAll([a, undefined, b]);
   a.kick();
   b.kick();
-  await Bun.sleep(20);
   expect(ran).toEqual([]);
   release();
-  while (ran.length < 2) await Bun.sleep(1);
-  expect(ran.sort()).toEqual(["a", "b"]);
+  await a.run();
+  await b.run();
+  expect([...new Set(ran)].sort()).toEqual(["a", "b"]);
   await a.close();
   await b.close();
 });

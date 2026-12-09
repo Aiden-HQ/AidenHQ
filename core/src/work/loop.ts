@@ -5,6 +5,7 @@ export function serialPass(name: string, pass: () => Promise<void>, backstopMs: 
   let running: Promise<void> | undefined;
   let again = false;
   let held = 0;
+  const free: (() => void)[] = [];
   const kick = () => {
     if (running || held) {
       again = true;
@@ -22,7 +23,9 @@ export function serialPass(name: string, pass: () => Promise<void>, backstopMs: 
   kick();
   return {
     kick,
+    // Resolves once a pass that began after the call has ended (after the release, when held).
     async run() {
+      while (held) await new Promise<void>((r) => free.push(r));
       kick();
       while (running) await running;
     },
@@ -33,12 +36,15 @@ export function serialPass(name: string, pass: () => Promise<void>, backstopMs: 
       return () => {
         if (released) return;
         released = true;
-        if (--held === 0 && again) kick();
+        if (--held > 0) return;
+        if (again) kick();
+        free.splice(0).forEach((r) => r());
       };
     },
     async close() {
       clearInterval(timer);
       held = 0;
+      free.splice(0).forEach((r) => r());
       while (running) await running;
     },
   };
