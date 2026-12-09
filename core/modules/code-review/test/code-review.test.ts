@@ -355,6 +355,20 @@ test("a review GitHub refuses is refused, never resent", async () => {
   expect(await rows(h, `select posted from ${T}.runs where id = '${run}'`)).toEqual([{ posted: "refused" }]);
 });
 
+test("a failed review's whole cause is posted once, not once per status write", async () => {
+  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const run = (await deliver(h, event("pull_request.opened", A)))[0]!.markers[0]!.replace("review:", "");
+  const filed = (await finishCheck(h, run, { findings: [] }, { verdict: "fail" })) as { tool?: string; args?: { body: string } }[];
+  const causes = filed.filter((e) => e.tool === "github_issue_comment");
+  expect(causes).toHaveLength(1);
+  expect(causes[0]!.args!.body).toContain("no finder finished");
+  expect(causes[0]!.args!.body).toContain(run);
+  // Another status write at the same head names the same failed run: its cause stays one comment.
+  const later = (await op(h, "subscriber:code-review.on_head_changed", { events: [{ position: String(pos++), kind: "code_review.head_changed", body: { resource: REPO, data: { repo: REPO, number: 7, head: A } } }] })) as { tool?: string; args?: { state: string } }[];
+  expect(later.filter((e) => e.tool === "github_issue_comment")).toEqual([]);
+  expect(later.find((e) => e.tool === "github_commit_status")?.args?.state).toBe("failure");
+});
+
 test("the reviewer reads the PR's title and description as data", async () => {
   h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
   const e = event("pull_request.opened", A);

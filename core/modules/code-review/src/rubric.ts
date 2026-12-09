@@ -3,10 +3,10 @@
 // engine's verdict(): pass once the mandatory reviewers are done and no important finding of a mandatory run is open;
 // else wait, naming each reason and how it unblocks. There is no fail: the merge rule asks again.
 import type { Tier } from "../recipe/tiers.ts";
-import { gated, openOnly, sameCombo, type Combo, type TierCfg } from "./config.ts";
+import { gated, label, openOnly, sameCombo, type Combo, type TierCfg } from "./config.ts";
 
 export type Reason = { code: string; text: string; unblock?: string };
-export type Run = { engine: Combo["engine"]; model: string; effort: string; moment: "open" | "push"; head: string; status: "queued" | "running" | "done" | "failed" | "skipped"; posted: "pending" | "posted" | "refused" | null; why: string | null;
+export type Run = { id: string; engine: Combo["engine"]; model: string; effort: string; moment: "open" | "push"; head: string; status: "queued" | "running" | "done" | "failed" | "skipped"; posted: "pending" | "posted" | "refused" | null; why: string | null;
   /** What a finished review left unread: the head still passes, said as partial coverage. */
   partial?: string | null; created: number };
 export type OpenFinding = { id: string; title: string; path: string; line: number };
@@ -27,7 +27,9 @@ export type Facts = {
   /** Important findings still open that a mandatory, posted run found. */
   open: OpenFinding[];
 };
-export type Verdict = { verdict: "pass" | "wait"; reasons: Reason[]; requires_review: boolean; tier?: Tier; open_important: number; partial?: true };
+/** A failed mandatory run's whole cause: the status description is capped at 140 characters, so it is said on the PR instead. */
+export type FailureCause = { run: string; label: string; head: string; why: string };
+export type Verdict = { verdict: "pass" | "wait"; reasons: Reason[]; requires_review: boolean; tier?: Tier; open_important: number; partial?: true; causes?: FailureCause[] };
 
 /** A run its model call was refused by the install's spend limit (the gateway's words). */
 const SPEND_LIMIT = /spend limit (?:was )?reached|spend cap reached|cap_reached/i;
@@ -36,29 +38,32 @@ export const capped = (cfg: Pick<TierCfg, "push_rounds">, rounds: number) => cfg
 /** The PR's later heads are gated by the opening review and the findings still open: no mandatory on_push, or the rounds are used up. */
 export const openOnlyPr = (cfg: TierCfg, rounds: number) => openOnly(cfg) || (gated(cfg) && capped(cfg, rounds));
 
-const key = (r: Pick<Run, "engine" | "model" | "effort" | "moment">) => `${r.engine}|${r.model}|${r.effort}|${r.moment}`;
-const newest = (runs: Run[]) => {
+const comboKey = (r: Pick<Run, "engine" | "model" | "effort">) => `${r.engine}|${r.model}|${r.effort}`;
+const newestCombo = (runs: Run[]) => {
   const seen = new Set<string>();
-  return [...runs].sort((x, y) => y.created - x.created).filter((r) => !seen.has(key(r)) && !!seen.add(key(r)));
+  return [...runs].sort((x, y) => y.created - x.created).filter((r) => !seen.has(comboKey(r)) && !!seen.add(comboKey(r)));
 };
 
 /**
- * What a head's verdict waits on: each mandatory reviewer's newest run at the head (a push review exists only once a push
- * queued it), and the opening review of every mandatory opening combo (the PR's first, at any head, which stands for later
- * heads when the opening review is all the PR gets). An opening combo the PR never had is `missing`: the subscriber queues it.
+ * What a head's verdict waits on: each mandatory reviewer's newest attempt at the head (any moment), and the opening review
+ * of every mandatory opening combo (the PR's first, at any head, which stands for later heads when the opening review is all
+ * the PR gets). An opening combo the PR never had is `missing`: the subscriber queues it.
  */
 export function waitsOn(cfg: TierCfg, rounds: number, runs: Run[], head: string): { runs: Run[]; missing: Combo[] } {
   const opening = cfg.on_open.filter((c) => c.mandatory);
   const standing = openOnlyPr(cfg, rounds);
-  const atHead = newest(runs.filter((r) => r.head === head));
-  const open = opening.map((c) => ({ c, r: newest(runs.filter((r) => r.moment === "open" && sameCombo(r, c)))[0] }));
+  // A later attempt at the head decides over an earlier one whichever moment it ran at: an opening combo does not outrank a push.
+  const atHead = newestCombo(runs.filter((r) => r.head === head));
+  const open = opening.map((c) => ({ c, r: newestCombo(runs.filter((r) => r.moment === "open" && sameCombo(r, c)))[0] }));
   // An opening review still running or being posted holds the head even when push rounds remain: its findings gate once posted.
   const unsettled = (r: Run) => r.status === "queued" || r.status === "running" || (r.status === "done" && r.posted !== "posted");
-  const kept = open.flatMap((o) => (o.r && (standing || unsettled(o.r)) ? [o.r] : []));
+  // A newer attempt of the same combo at this head decides it: an older opening run does not also get a reason.
+  const newerAtHead = (r: Run) => atHead.some((n) => sameCombo(n, r) && n.created > r.created);
+  const kept = open.flatMap((o) => (o.r && (standing || unsettled(o.r)) && !newerAtHead(o.r) ? [o.r] : []));
   // Any review of an earlier head still running or being posted holds the head too: its findings gate once posted.
   // A post GitHub refused on an earlier head holds nothing: it is said on that head, and a review of this one replaces it.
-  const holding = newest(runs.filter((r) => r.head !== head && unsettled(r) && r.posted !== "refused"));
-  const out = [...kept, ...atHead.filter((r) => !kept.includes(r)), ...holding.filter((r) => !kept.includes(r))];
+  const holding = newestCombo(runs.filter((r) => r.head !== head && unsettled(r) && r.posted !== "refused")).filter((r) => !newerAtHead(r));
+  const out = [...atHead, ...kept.filter((r) => !atHead.includes(r)), ...holding.filter((r) => !atHead.includes(r) && !kept.includes(r))];
   // Without a standing opening review, the opening combos count only where they ran (at this head) or never ran at all.
   return { runs: out, missing: open.filter((o) => !o.r).map((o) => o.c) };
 }
@@ -66,7 +71,8 @@ export function waitsOn(cfg: TierCfg, rounds: number, runs: Run[], head: string)
 const short = (sha: string) => sha.slice(0, 7);
 
 export function verdict(f: Facts): Verdict {
-  const wait = (reasons: Reason[], requires_review = true): Verdict => ({ verdict: "wait", reasons, requires_review, ...(f.tier ? { tier: f.tier.name } : {}), open_important: f.open.length });
+  const causes: FailureCause[] = [];
+  const wait = (reasons: Reason[], requires_review = true): Verdict => ({ verdict: "wait", reasons, requires_review, ...(f.tier ? { tier: f.tier.name } : {}), open_important: f.open.length, ...(causes.length ? { causes } : {}) });
   if (!f.watched) {
     if (!f.configErrors?.length) return { verdict: "pass", reasons: [], requires_review: false, open_important: 0 };
     return wait([{ code: "config", text: `settings.code_review has errors, so this repo may be a watched one whose entry was dropped: ${f.configErrors.join("; ").slice(0, 300)}`, unblock: "fix settings.code_review" }], false);
@@ -91,14 +97,26 @@ export function verdict(f: Facts): Verdict {
   const { runs, missing } = waitsOn(cfg, f.rounds, f.runs, f.head);
   for (const c of missing) reasons.push({ code: "not_started", text: `the opening review by ${c.engine} · ${c.model} hasn't started`, unblock: "it starts by itself within a minute or two" });
   if (!runs.length && !missing.length) reasons.push({ code: "not_started", text: `the review of ${short(f.head)} hasn't started`, unblock: "it starts by itself within a minute or two" });
+  const caused = (r: Run) => causes.push({ run: r.id, label: label(r), head: r.head, why: r.why ?? "" });
   for (const r of runs) {
     const spend = SPEND_LIMIT.test(r.why ?? "");
-    if (r.status === "queued" || r.status === "running") reasons.push({ code: spend ? "spend_limit" : "running", text: spend ? `install spend limit reached: the mandatory review of ${short(f.head)} can't run` : `the mandatory review of ${short(f.head)} is ${r.status}`, unblock: spend ? "raise the spend limit in Settings, or wait for it to reset" : "it resumes by itself when the review finishes" });
-    else if (r.status === "done" && r.posted !== "posted") reasons.push(r.posted === "refused"
-      ? { code: "not_posted", text: `the mandatory review of ${short(f.head)} finished but wasn't posted (${(r.why ?? "refused").slice(0, 200)})`, unblock: "comment `aiden review` on the pull request to run it again" }
-      : { code: "running", text: `the mandatory review of ${short(f.head)} is being posted to GitHub`, unblock: "it resumes by itself once the post lands" });
-    else if (r.status === "failed") reasons.push({ code: "failed", text: `the mandatory review of ${short(f.head)} failed past its retries (${(r.why ?? "").slice(0, 200)})`, unblock: "comment `aiden review` on the pull request to run it again" });
-    else if (r.status === "skipped") reasons.push({ code: "not_reviewed", text: `${short(f.head)} hasn't been reviewed by every mandatory reviewer (${(r.why ?? "").slice(0, 200)})`, unblock: "say `aiden review` on the pull request" });
+    if (r.status === "queued" || r.status === "running") {
+      if (spend) {
+        reasons.push({ code: "spend_limit", text: `install spend limit reached: the mandatory review of ${short(f.head)} can't run`, unblock: "raise the spend limit in Settings, or wait for it to reset" });
+        caused(r);
+      } else reasons.push({ code: "running", text: `the mandatory review of ${short(f.head)} is ${r.status}`, unblock: "it resumes by itself when the review finishes" });
+    } else if (r.status === "done" && r.posted !== "posted") {
+      if (r.posted === "refused") {
+        reasons.push({ code: "not_posted", text: `the mandatory review of ${short(f.head)} finished but wasn't posted (${(r.why ?? "refused").slice(0, 200)})`, unblock: "comment `aiden review` on the pull request to run it again" });
+        caused(r);
+      } else reasons.push({ code: "running", text: `the mandatory review of ${short(f.head)} is being posted to GitHub`, unblock: "it resumes by itself once the post lands" });
+    } else if (r.status === "failed") {
+      reasons.push({ code: "failed", text: `the mandatory review of ${short(f.head)} failed past its retries (${(r.why ?? "").slice(0, 200)})`, unblock: "comment `aiden review` on the pull request to run it again" });
+      caused(r);
+    } else if (r.status === "skipped") {
+      reasons.push({ code: "not_reviewed", text: `${short(f.head)} hasn't been reviewed by every mandatory reviewer (${(r.why ?? "").slice(0, 200)})`, unblock: "say `aiden review` on the pull request" });
+      caused(r);
+    }
   }
   if (f.open.length) findings();
   // Partial coverage is said, never waited on (legacy finalOf): never presented as clean.

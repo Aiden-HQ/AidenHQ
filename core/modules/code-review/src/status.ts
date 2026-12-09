@@ -2,8 +2,9 @@
 // failed, a finding answered, a push) announces the head with a module event; this subscriber turns each announced head into
 // one `github_commit_status` call effect.
 import { text, type HostApi, isMap } from "@aidenhq/core-sdk";
+import { plain } from "./comment-text.ts";
 import { gatesAny, readConfig, type Entry } from "./config.ts";
-import { statusOf, verdict } from "./rubric.ts";
+import { statusOf, verdict, type FailureCause } from "./rubric.ts";
 import { readSetting } from "./settings.ts";
 import { factsFor, type Ref, type Tx } from "./state.ts";
 
@@ -24,11 +25,33 @@ export async function headOf(tx: Tx, at: Ref): Promise<string | undefined> {
   return typeof h === "string" ? h : undefined;
 }
 
+/** The whole cause of a failed mandatory review, as one PR comment: the commit status it pairs with cuts its description at 140 characters. */
+export function causeBody(c: FailureCause): string {
+  const why = plain(c.why, 500) || "the review recorded no cause";
+  return [
+    "### Aiden review: a mandatory review failed",
+    "",
+    `\`${c.head.slice(0, 7)}\` · ${plain(c.label, 200)} · run \`${plain(c.run, 80)}\``,
+    "",
+    why,
+    "",
+    "The `aidenhq/review` status shows a shortened reason; this is its whole cause. Comment `aiden review` on the pull request to try the review again.",
+  ].join("\n");
+}
+
 /** The status call a head's verdict owes now: none when the repo is not gated or nothing is known. Every state change asks again, so a write GitHub refused is repaired by the next one. */
 export async function statusCall(tx: Tx, entry: Entry | undefined, at: Ref & { head: string }, position: string): Promise<CallEffect[]> {
-  const status = entry && gatesAny(entry) ? statusOf(verdict(await factsFor(tx, entry, at, at.head))) : undefined;
+  if (!(entry && gatesAny(entry))) return [];
+  const v = verdict(await factsFor(tx, entry, at, at.head));
+  const status = statusOf(v);
   if (!status) return [];
-  return [{ position, kind: "call", connection: "github", tool: "github_commit_status", args: { repo: at.repo, sha: at.head, context: CONTEXT, state: status.state, description: status.description } }];
+  const out: CallEffect[] = [{ position, kind: "call", connection: "github", tool: "github_commit_status", args: { repo: at.repo, sha: at.head, context: CONTEXT, state: status.state, description: status.description } }];
+  // The status carries 140 characters, so each failed run's whole cause is posted once, whatever number of status writes follow.
+  for (const cause of v.causes ?? []) {
+    const claimed = (await tx.query("update runs set cause_position = $2 where id = $1 and cause_position is null returning cause_position", [cause.run, position])).rows[0]?.cause_position;
+    if (claimed === position) out.push({ position, kind: "call", connection: "github", tool: "github_issue_comment", ref: `cause:${cause.run}`, args: { repo: at.repo, number: at.number, body: causeBody(cause) } });
+  }
+  return out;
 }
 
 export const isCall = (x: unknown): x is CallEffect => isMap(x) && x.kind === "call" && (x.tool === "github_commit_status" || x.tool === "github_pr_review" || x.tool === "github_pr_line_comment" || x.tool === "github_issue_comment" || x.tool === "pr_setup");

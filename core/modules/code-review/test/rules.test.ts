@@ -2,10 +2,11 @@ import { expect, test } from "bun:test";
 import { readConfig, PRESETS } from "../src/config.ts";
 import { answerOf, wordOf } from "../src/findings.ts";
 import { statusOf, verdict, type Facts, type Run } from "../src/rubric.ts";
+import { causeBody } from "../src/status.ts";
 
 const HEAD = "a".repeat(40);
 const entry = readConfig({ repos: [{ repo: "acme/app" }] }).repos[0]!;
-const run = (over: Partial<Run> = {}): Run => ({ engine: "codex", model: "~deepseek/deepseek-flash-latest", effort: "medium", moment: "open", head: HEAD, status: "done", posted: "posted", why: null, created: 1, ...over });
+const run = (over: Partial<Run> = {}): Run => ({ id: "cr-test", engine: "codex", model: "~deepseek/deepseek-flash-latest", effort: "medium", moment: "open", head: HEAD, status: "done", posted: "posted", why: null, created: 1, ...over });
 const facts = (over: Partial<Facts> = {}): Facts => ({ watched: true, seen: HEAD, head: HEAD, tier: { name: "standard", cfg: entry.tiers.standard }, rounds: 0, runs: [run()], open: [], ...over });
 const codes = (f: Facts) => verdict(f).reasons.map((r) => r.code);
 
@@ -95,4 +96,33 @@ test("a review of an earlier head still unposted holds the head the PR moved on 
   const standing = { name: "standard" as const, cfg: { ...entry.tiers.standard, push_rounds: 1 } };
   expect(codes(facts({ tier: standing, head: "c".repeat(40), seen: "c".repeat(40), rounds: 1, runs: [run(), earlier] }))).toEqual(["running"]);
   expect(verdict(facts({ tier: standing, head: "c".repeat(40), seen: "c".repeat(40), rounds: 1, runs: [run(), { ...earlier, posted: "posted" }] })).verdict).toBe("pass");
+});
+
+test("the newest attempt of a reviewer combo at a head decides, not an older opening run", () => {
+  const combo = { engine: "codex" as const, model: "~deepseek/deepseek-flash-latest", effort: "medium", mandatory: true };
+  const tier = { name: "standard" as const, cfg: { on_open: [combo], on_push: [combo], push_rounds: 1 } };
+  const failed = run({ id: "cr-failed", status: "failed", posted: null, why: "no finder finished", created: 1 });
+  const clean = run({ id: "cr-clean", moment: "push", status: "done", posted: "posted", created: 2 });
+  // Rounds used up: the opening run would stand; the newer posted attempt at the head decides it instead.
+  expect(verdict(facts({ tier, rounds: 1, runs: [failed, clean] }))).toMatchObject({ verdict: "pass", open_important: 0 });
+  // The newest attempt still running: wait, never the older attempt's failure.
+  const running = run({ id: "cr-running", moment: "push", status: "running", posted: null, created: 3 });
+  expect(codes(facts({ tier, rounds: 1, runs: [failed, clean, running] }))).toEqual(["running"]);
+  // The newest attempt failed: the existing failure reason, and its own cause.
+  const newest = run({ id: "cr-newest", moment: "push", status: "failed", posted: null, why: "the provider timed out", created: 4 });
+  expect(codes(facts({ tier, rounds: 1, runs: [failed, clean, newest] }))).toEqual(["failed"]);
+  expect(verdict(facts({ tier, rounds: 1, runs: [failed, clean, newest] })).causes?.[0]).toMatchObject({ run: "cr-newest", label: "codex · ~deepseek/deepseek-flash-latest · medium" });
+});
+
+test("a failed run's whole cause is readable in the PR output, past the 140-char status", () => {
+  const why = "the review check failed: code-review failed (exit 1): no finder finished; the provider timed out after three attempts, then the diff could not be read because the base commit was missing";
+  const f = facts({ runs: [run({ id: "cr-long", status: "failed", posted: null, why })] });
+  const cause = verdict(f).causes?.[0];
+  expect(cause).toEqual({ run: "cr-long", label: "codex · ~deepseek/deepseek-flash-latest · medium", head: HEAD, why });
+  const body = causeBody(cause!);
+  expect(body).toContain(why);
+  expect(body.length).toBeGreaterThan(140);
+  expect(body).toContain("cr-long");
+  // The status keeps its short description.
+  expect(statusOf(verdict(f))!.description.length).toBeLessThanOrEqual(140);
 });

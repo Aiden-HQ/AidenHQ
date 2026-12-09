@@ -174,7 +174,7 @@ async function queue(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Delivere
   // A head the batch's later event has already replaced is neither classified nor reviewed (and takes no push round): the later event is the PR's head.
   if (overtaken) return [];
   // A PR reopened at the head its close cut short gets those reviews again.
-  if (e.kind === "pull_request.reopened") await tx.query("update runs set status = 'queued', why = null, check_id = null, check_hash = null, receipt = null, posted = null, partial = null, post_position = null, started_at = null, ended_at = null, created_at = now() where repo = $1 and number = $2 and head = $3 and kind <> 'oneoff' and status = 'skipped' and why in ('the PR was closed', 'the PR was merged')", [p.repo, p.number, p.head]);
+  if (e.kind === "pull_request.reopened") await tx.query("update runs set status = 'queued', why = null, check_id = null, check_hash = null, receipt = null, posted = null, partial = null, post_position = null, cause_position = null, started_at = null, ended_at = null, created_at = now() where repo = $1 and number = $2 and head = $3 and kind <> 'oneoff' and status = 'skipped' and why in ('the PR was closed', 'the PR was merged')", [p.repo, p.number, p.head]);
   await classifyHead(ctx, tx, entry, p, retargeted);
   const tier = (await tx.query("select tier from prs where repo = $1 and number = $2", [p.repo, p.number])).rows[0]?.tier;
   const found = tierOf(entry, typeof tier === "string" ? tier : "");
@@ -207,7 +207,7 @@ async function queueRuns(tx: Tx, p: { repo: string; number: number; head: string
     const id = runId({ repo: p.repo, number: p.number, head: p.head, moment: o.moment, kind }, o.combo);
     await tx.query(
       `insert into runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'queued')
-       on conflict (id) do update set status = 'queued', why = null, check_id = null, check_hash = null, receipt = null, posted = null, partial = null, post_position = null, started_at = null, ended_at = null, created_at = now() where runs.status = 'skipped'`,
+       on conflict (id) do update set status = 'queued', why = null, check_id = null, check_hash = null, receipt = null, posted = null, partial = null, post_position = null, cause_position = null, started_at = null, ended_at = null, created_at = now() where runs.status = 'skipped'`,
       [id, p.repo, p.number, p.head, o.moment, kind.split(":")[0], o.combo.engine, o.combo.model, o.combo.effort, o.combo.mandatory],
     );
   }
