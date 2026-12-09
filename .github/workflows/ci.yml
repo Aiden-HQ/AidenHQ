@@ -112,9 +112,9 @@ jobs:
   # core's flow tests (package.json's `test` roots) on real Postgres 18 (core/compose.dev.yaml, the one image pin). Every leg
   # computes the same file list (select.ts core) and runs its share (`--shard=k/N`, balanced by the committed core/test/timings.json,
   # so every leg deals the same way), four files at a time, each on its own database cloned from the migrated template
-  # (core/test/harness.ts). Postgres and the apt packages start first, in the background, so they overlap the checkout and install.
-  # Runs PR code with no token or secret, like `suites`. A push to main also measures each file (`--update-timings`) and the
-  # `timings` job publishes the merged file as the `core-timings` artifact: copy it over core/test/timings.json to rebalance.
+  # (core/test/harness.ts). Postgres and the apt packages start first, in the background, so they overlap the install.
+  # Runs PR code with no token or secret, like `suites`. Each leg measures its files (`--update-timings`) and the `timings` job
+  # publishes the merged file as the `core-timings` artifact: copy main's over core/test/timings.json to rebalance the legs.
   # Legs: 8 on a pull request, 16 on main (every file, inside two minutes); the count is written in `name`, `matrix` and `LEGS`.
   core-pg:
     name: core-pg (${{ matrix.leg }}/${{ github.event_name == 'pull_request' && 8 || 16 }})
@@ -135,26 +135,29 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.x
       - id: scope
         run: |
           BASE=$(bash .github/ci/base.sh); export BASE
           echo "base=$BASE" >> "$GITHUB_OUTPUT"
           scope=$(node .github/ci/select.ts core-scope)
           echo "Core's flow tests: $scope"
-          [ "$scope" = none ] || echo "run=1" >> "$GITHUB_OUTPUT"
+          case "$scope" in none) ;; some|all) echo "run=1" >> "$GITHUB_OUTPUT" ;; *) exit 1 ;; esac
       # Postgres pulls and starts, and bubblewrap and poppler install, while the job goes on; the test step waits for both. The module
       # sandbox tests fail, never skip, on Linux without bubblewrap; hosted Ubuntu restricts unprivileged user namespaces through
       # AppArmor, so bwrap gets a profile that lets it create them.
       - if: steps.scope.outputs.run
         run: |
-          ( docker compose -f core/compose.dev.yaml up -d --wait; echo $? > "$RUNNER_TEMP/pg.done" ) > "$RUNNER_TEMP/pg.log" 2>&1 &
-          (
+          { if docker compose -f core/compose.dev.yaml up -d --wait; then echo 0; else echo 1; fi > "$RUNNER_TEMP/pg.done"; } > "$RUNNER_TEMP/pg.log" 2>&1 &
+          bwrap_setup() {
             # The runner image's package lists are fresh enough to install from (the update is ~8 s); refresh them only if that fails.
-            sudo apt-get install -y -qq --no-install-recommends bubblewrap poppler-utils || { sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends bubblewrap poppler-utils; }
-            printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile bwrap /usr/bin/bwrap flags=(unconfined) {\n  userns,\n}\n' | sudo tee /etc/apparmor.d/bwrap
-            sudo apparmor_parser -r /etc/apparmor.d/bwrap
-            echo $? > "$RUNNER_TEMP/apt.done"
-          ) > "$RUNNER_TEMP/apt.log" 2>&1 &
+            { sudo apt-get install -y -qq --no-install-recommends bubblewrap poppler-utils || { sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends bubblewrap poppler-utils; }; } &&
+              printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile bwrap /usr/bin/bwrap flags=(unconfined) {\n  userns,\n}\n' | sudo tee /etc/apparmor.d/bwrap &&
+              sudo apparmor_parser -r /etc/apparmor.d/bwrap
+          }
+          { if bwrap_setup; then echo 0; else echo 1; fi > "$RUNNER_TEMP/apt.done"; } > "$RUNNER_TEMP/apt.log" 2>&1 &
       - id: bun
         if: steps.scope.outputs.run
         uses: ./.github/actions/bun
@@ -183,19 +186,17 @@ jobs:
         run: cd core && bunx playwright-core install chromium-headless-shell
       - name: Test
         if: steps.files.outputs.run
-        env:
-          MEASURE: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && '1' || '' }}
         run: |
           for w in pg apt; do
             until [ -f "$RUNNER_TEMP/$w.done" ]; do sleep 0.5; done
             [ "$(cat "$RUNNER_TEMP/$w.done")" = 0 ] || { cat "$RUNNER_TEMP/$w.log"; exit 1; }
           done
           cd core
-          # main measures: --update-timings writes this shard's durations into the first --timings file (a copy).
-          t=(--timings test/timings.json)
-          [ -z "$MEASURE" ] || { cp test/timings.json "$RUNNER_TEMP/timings.json"; t=(--timings "$RUNNER_TEMP/timings.json" --update-timings); }
-          bun test --parallel=4 --timeout 30000 "${t[@]}" --shard="$LEG/$LEGS" $(cat "$RUNNER_TEMP/files")
-      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.files.outputs.run
+          # Every leg deals from the committed timings and measures its own share into a copy (--update-timings writes the first
+          # --timings file: this shard's files only), for the `timings` job.
+          cp test/timings.json "$RUNNER_TEMP/timings.json"
+          bun test --parallel=4 --timeout 30000 --timings "$RUNNER_TEMP/timings.json" --update-timings --shard="$LEG/$LEGS" $(cat "$RUNNER_TEMP/files")
+      - if: ${{ !cancelled() && steps.files.outputs.run }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: core-timings-${{ matrix.leg }}
@@ -212,10 +213,10 @@ jobs:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('core/bun.lock') }}
 
-  # main's measured durations, merged over the committed core/test/timings.json (files main did not run keep theirs), published
-  # as the `core-timings` artifact. Not part of ci-required.
+  # The legs' measured durations, merged over the committed core/test/timings.json (files the run did not run keep theirs),
+  # published as the `core-timings` artifact (main's run every file). Not part of ci-required.
   timings:
-    if: ${{ !cancelled() && github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+    if: ${{ !cancelled() && needs.core-pg.result != 'skipped' }}
     needs: core-pg
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -232,11 +233,13 @@ jobs:
           pattern: core-timings-*
           path: ${{ runner.temp }}/legs
       - run: |
+          ls "$RUNNER_TEMP"/legs/*/timings.json > /dev/null 2>&1 || { echo "No leg ran a file."; exit 0; }
           jq -s '{version: .[0].version, files: (reduce .[] as $t ({}; . + $t.files) | to_entries | sort_by(.key) | from_entries)}' \
             core/test/timings.json "$RUNNER_TEMP"/legs/*/timings.json > "$RUNNER_TEMP/core-timings.json"
           echo "$(jq '.files | length' "$RUNNER_TEMP/core-timings.json") files measured" >> "$GITHUB_STEP_SUMMARY"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
+          if-no-files-found: ignore
           name: core-timings
           path: ${{ runner.temp }}/core-timings.json
           retention-days: 30
@@ -260,14 +263,18 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.x
       - id: tier
         run: |
           BASE=$(bash .github/ci/base.sh); export BASE
-          [ "$(node .github/ci/select.ts tier sandbox)" = yes ] && echo "run=1" >> "$GITHUB_OUTPUT" || echo "No change under the sandbox tier's paths."
+          run=$(node .github/ci/select.ts tier sandbox)
+          case "$run" in yes) echo "run=1" >> "$GITHUB_OUTPUT" ;; no) echo "No change under the sandbox tier's paths." ;; *) exit 1 ;; esac
       # code_session end to end runs the kernel too, on Postgres: it starts with nftables, in the background.
       - if: steps.tier.outputs.run
         run: |
-          ( docker compose -f core/compose.dev.yaml up -d --wait; echo $? > "$RUNNER_TEMP/pg.done" ) > "$RUNNER_TEMP/pg.log" 2>&1 &
+          { if docker compose -f core/compose.dev.yaml up -d --wait; then echo 0; else echo 1; fi > "$RUNNER_TEMP/pg.done"; } > "$RUNNER_TEMP/pg.log" 2>&1 &
           sudo apt-get install -y -qq --no-install-recommends nftables || { sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends nftables; }
           sudo bash core/launcher/computer-net.sh
       - id: bun
@@ -305,10 +312,14 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.x
       - id: tier
         run: |
           BASE=$(bash .github/ci/base.sh); export BASE
-          [ "$(node .github/ci/select.ts tier image)" = yes ] && echo "run=1" >> "$GITHUB_OUTPUT" || echo "No change under the image tier's paths."
+          run=$(node .github/ci/select.ts tier image)
+          case "$run" in yes) echo "run=1" >> "$GITHUB_OUTPUT" ;; no) echo "No change under the image tier's paths." ;; *) exit 1 ;; esac
       # The image is built here, with buildx's GitHub Actions layer cache (written by pushes to main, read by pull requests), and
       # the test uses it (AIDENHQ_TEST_IMAGE) instead of building it again: a cache hit is seconds, not a minute.
       - if: steps.tier.outputs.run
@@ -354,14 +365,19 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.x
       - id: tier
         env:
           TIER: ${{ matrix.tier }}
         run: |
           BASE=$(bash .github/ci/base.sh); export BASE
-          [ "$(node .github/ci/select.ts tier "$TIER")" = yes ] && echo "run=1" >> "$GITHUB_OUTPUT" || echo "No change under the $TIER tier's paths."
+          run=$(node .github/ci/select.ts tier "$TIER")
+          case "$run" in yes) echo "run=1" >> "$GITHUB_OUTPUT" ;; no) echo "No change under the $TIER tier's paths." ;; *) exit 1 ;; esac
       - if: steps.tier.outputs.run
-        run: ( docker compose -f core/compose.dev.yaml up -d --wait; echo $? > "$RUNNER_TEMP/pg.done" ) > "$RUNNER_TEMP/pg.log" 2>&1 &
+        run: |
+          { if docker compose -f core/compose.dev.yaml up -d --wait; then echo 0; else echo 1; fi > "$RUNNER_TEMP/pg.done"; } > "$RUNNER_TEMP/pg.log" 2>&1 &
       - id: bun
         if: steps.tier.outputs.run
         uses: ./.github/actions/bun

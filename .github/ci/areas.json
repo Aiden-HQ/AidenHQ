@@ -1,7 +1,7 @@
 {
   "everything": [".github"],
   "retired": ["kernel", "modules", "services", "scripts", "ops", "fixtures", "deploy", "config", "data", "compose.yaml", "compose.base.yaml", ".env.example"],
-  "tiers": {"sandbox": ["core/src/sandbox", "core/src/runtime/app-images.ts", "core/launcher", "core/image", "core/test/sandbox"], "image": ["core/Dockerfile", "core/Dockerfile.dockerignore", "core/release-pins.json", "core/image", "core/src/updater/profiles", "core/test/image"], "restart": ["core/test/restart"], "bench": ["core/test/bench"]},
+  "tiers": {"sandbox": ["core/src/sandbox", "core/src/runtime/app-images.ts", "core/launcher", "core/image", "core/test/sandbox"], "image": ["core/Dockerfile", "core/Dockerfile.dockerignore", "core/release-pins.json", "core/bin", "core/package.json", "core/bun.lock", "core/image", "core/src/updater/profiles", "core/test/image"], "restart": ["core/test/restart"], "bench": ["core/test/bench"]},
   "markdown": ["SETUP.md", "docs/setup.md", ".claude", "scripts/test/fixtures", "docs", "CLAUDE.md", "AGENTS.md", "CONTRIBUTING.md", "GLOSSARY.md", "README.md", "SECURITY.md"],
   "suites": [
     {"name": "scripts/supply-chain", "dir": "scripts", "secs": 5, "run": "bun test --parallel=2 --timeout=60000 ./test/image-scan.test.ts ./test/pins.test.ts ./test/supply-chain.test.ts", "paths": ["modules/ci/template/.github/supply-chain", "scripts/package.json", "scripts/bun.lock"]},
