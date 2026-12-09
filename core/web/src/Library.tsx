@@ -36,7 +36,9 @@ export function LibraryView({ onSignIn, entry }: { onSignIn: () => void; entry?:
   const [search, setSearch] = useState("");
   const [kind, setKind] = useState<"all" | "recipes" | "modules">("all");
   const [gone, setGone] = useState<string | null>(null);
-  const tiles = useQuery(QUERIES.connections, onSignIn).data?.tiles;
+  const conn = useQuery(QUERIES.connections, onSignIn).data;
+  // Custom connections the owner added are listed apart from the module tiles: both count as connected.
+  const tiles = conn && [...conn.tiles, ...conn.added];
   const [open, setOpen] = useState<string | null>(entry ?? null);
   const [installing, setInstalling] = useState(false);
   const [problem, setProblem] = useState("");

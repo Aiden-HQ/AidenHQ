@@ -16,7 +16,7 @@ import { BUILDER_KEYS } from "./modules/apps-platform/data";
 import { QUERIES, useQuery } from "./queries";
 import { titleOf } from "./shared/library-title";
 import { SkeletonLines } from "./Skeleton";
-import { ConnectButton } from "./Connect";
+import { actionOf } from "./Connections";
 import { BuildCard } from "./modules/apps-platform/BuildCard";
 import { needsYou, openBuilds } from "./modules/apps-platform/apps-model";
 import { APP_QUERIES, usePoll } from "./modules/apps-platform/hooks";
@@ -32,22 +32,23 @@ export function Hire({ setup, install, onSignIn }: { setup?: string; install?: s
   const q = useQuery(QUERIES.modules, onSignIn);
   const roster = useQuery(QUERIES.roster, onSignIn);
   const session = useQuery(QUERIES.session, onSignIn).data;
-  const conns = useQuery(QUERIES.connections, onSignIn).data;
+  const connQ = useQuery(QUERIES.connections, onSignIn);
+  const conns = connQ.data;
   const hires = useQuery(APP_QUERIES.teammateBuilds, onSignIn);
   usePoll(hires.reload, 10_000);
   const [market, setMarket] = useState("all");
   // The pane open on one teammate (by ref) or one module (by name); `named` is the hire whose name step is up.
   const [pane, setPane] = useState<{ mate: string } | { module: string } | null>(null);
   const [named, setNamed] = useState<string | null>(null);
-  const [awaiting, setAwaiting] = useState<string | null>(null);
+  const [awaiting, setAwaiting] = useState<{ module: string; had: string[] } | null>(null);
   const [mates, setMates] = useState<TeammateRow[] | null>(null);
   const loadMates = useCallback(() => agentsApi.teammates().then((t) => setMates(t.rows), (e) => (e instanceof SignInRequired ? onSignIn() : setMates([]))), [onSignIn]);
   useEffect(() => void loadMates(), [loadMates]);
-  useEvents(["settings", "fleet"], () => (void q.reload(), void loadMates(), void roster.reload()));
+  useEvents(["settings", "fleet", "connections"], () => (void q.reload(), void loadMates(), void roster.reload(), void connQ.reload()));
   const sw = useModuleSwitch(() => Promise.all([q.reload(), loadMates()]), onSignIn);
   // The hire's name step: once the teammate just added shows on the team and the roster, the owner may name it before the first chat.
   useEffect(() => {
-    const row = awaiting ? mates?.find((r) => r.ref === awaiting && r.onTeam) : undefined;
+    const row = awaiting ? mates?.find((r) => r.module === awaiting.module && r.onTeam && !awaiting.had.includes(r.ref)) : undefined;
     if (row && roster.data?.roster.some((a) => a.key === row.key)) (setNamed(row.key), setAwaiting(null));
   }, [awaiting, mates, roster.data]);
   // `?install=<module>` opens that module's pane once the lists are in (a marketplace entry goes to its Library dialog).
@@ -84,9 +85,8 @@ export function Hire({ setup, install, onSignIn }: { setup?: string; install?: s
   const add = async (m: ModuleRow) => {
     if (await sw.live.save([{ subject: { kind: "module", module: m.name }, value: { on: true, ...(m.source ? { source: m.source } : {}) }, base: m.rev }])) {
       setAdded(m.title);
-      // The hire's name step waits for its agent to be on the roster, then asks (see the effect below).
-      const first = (mates ?? []).find((r) => r.module === m.name && !r.onTeam);
-      if (first) setAwaiting(first.ref);
+      // The hire's name step waits for the module's teammate to show on the refreshed team and roster, then asks (see the effect above).
+      setAwaiting({ module: m.name, had: (mates ?? []).filter((r) => r.module === m.name && r.onTeam).map((r) => r.ref) });
     }
   };
   const building = openBuilds((roster.data?.roster ?? []).map((a) => ({ name: a.key })), hires.data?.builds ?? []).sort((x, y) => Number(!!needsYou(y)) - Number(!!needsYou(x)) || y.updated_at - x.updated_at);
@@ -148,7 +148,8 @@ export function Hire({ setup, install, onSignIn }: { setup?: string; install?: s
         pane={pane}
         mates={mates ?? []}
         mods={mods}
-        tiles={conns?.tiles ?? []}
+        tiles={conns ? [...conns.tiles, ...conns.added] : []}
+        library={q.data?.library ?? []}
         owner={session?.role !== "member"}
         onClose={() => setPane(null)}
         onAdd={(m) => void add(m)}
@@ -285,11 +286,14 @@ function TeammateCard({ row, i, marked, mod, onAdd, onOpen, onSignIn }: { row: T
  * connected, then the one action. A connection with a sign-in connects here; any other opens its page on Connections.
  * Only the owner hires; the pane says so rather than offering a button that would be refused.
  */
-function HirePane({ pane, mates, mods, tiles, owner, onClose, onAdd }: { pane: { mate: string } | { module: string } | null; mates: TeammateRow[]; mods: ModuleRow[]; tiles: ConnectionTile[]; owner: boolean; onClose: () => void; onAdd: (m: ModuleRow) => void }) {
+function HirePane({ pane, mates, mods, tiles, library, owner, onClose, onAdd }: { pane: { mate: string } | { module: string } | null; mates: TeammateRow[]; mods: ModuleRow[]; tiles: ConnectionTile[]; library: Listing[]; owner: boolean; onClose: () => void; onAdd: (m: ModuleRow) => void }) {
   const row = pane && "mate" in pane ? mates.find((r) => r.ref === pane.mate) : undefined;
   const mod = pane ? mods.find((m) => m.name === ("mate" in pane ? row?.module : pane.module)) : undefined;
   const title = row ? `${row.name} · ${row.job}` : mod?.title ?? "";
-  const needs = row?.onTeam ? row.connections : [];
+  // A module that is off declares no teammate yet: what its marketplace listing says it does and needs stands in.
+  const listed = !row && mod ? library.find((l) => l.name === mod.name) : undefined;
+  const connected = new Set(tiles.filter((t) => t.view.state === "connected").map((t) => t.name));
+  const needs = row?.onTeam ? row.connections : listed ? listed.consent.needs.filter((n) => !connected.has(n)) : [];
   return (
     <Dialog
       open={!!pane && !!(row || mod)}
@@ -308,7 +312,7 @@ function HirePane({ pane, mates, mods, tiles, owner, onClose, onAdd }: { pane: {
           <p>{row.sample || mod?.description}</p>
         </div>
       )}
-      {!row && mod && <p>{mod.description}</p>}
+      {!row && mod && <p>{listed?.consent.sample || mod.description}</p>}
       {mod && mod.requires.length > 0 && <p className="hire-pane-note">Needs {mod.requires.join(", ")} turned on too.</p>}
       {row && row.staff.length > 0 && <p className="hire-pane-note">Behind the scenes: {row.staff.join(", ")}.</p>}
       {needs.length > 0 && (
@@ -320,7 +324,7 @@ function HirePane({ pane, mates, mods, tiles, owner, onClose, onAdd }: { pane: {
               return (
                 <li key={n}>
                   <span>{t?.title ?? n}</span>
-                  {t && t.signin && t.signin.mode !== "none" ? <ConnectButton c={{ id: t.name, label: t.title, signin: t.signin }} size="sm" /> : <LinkButton size="sm" href="#/connections">Set up</LinkButton>}
+                  {(t && actionOf(t)) ?? <LinkButton size="sm" href="#/connections">Set up</LinkButton>}
                 </li>
               );
             })}

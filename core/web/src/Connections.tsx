@@ -22,7 +22,7 @@ import "./connections.css";
 const message = (e: unknown) => (e instanceof HttpStatusError ? e.body.why : e instanceof Error ? e.message : String(e));
 
 /** The tile's one action: the kernel's own (Connect, Reconnect, Change access, Set up); none leaves the tile without a footer. */
-function actionOf(t: ConnectionTile, primary?: boolean) {
+export function actionOf(t: ConnectionTile, primary?: boolean) {
   const a = t.view.action;
   if (!a) return undefined;
   if (a.kind === "setup" || a.kind === "link") return <a className={`btn sm${primary ? " primary" : ""}`} href={a.href ?? `#/connections/setup/${t.module}`}>{a.label}</a>;

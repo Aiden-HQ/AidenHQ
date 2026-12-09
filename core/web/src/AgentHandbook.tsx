@@ -69,7 +69,7 @@ function History({ page, live }: { page: AgentPage; live: ReturnType<typeof useL
   // Restore puts one change's text back as a new save on the revision this page shows, so Undo and the stale check apply.
   const restore = async (field: "rules" | "handbook", after: unknown) => {
     try {
-      await live.save([agentChange(agentId, field, typeof after === "string" ? after : null, agentRev(page, field))]);
+      await live.save([agentChange(agentId, field, after, agentRev(page, field))]);
     } catch (e) {
       live.fail(e);
     }
@@ -91,9 +91,9 @@ function History({ page, live }: { page: AgentPage; live: ReturnType<typeof useL
           <ul className="mod-changes">
             {rows.map((r) => (
               <li key={r.id}>
-                <span className="mod-change-what">{r.changes.filter((c) => mine.has(c.subject)).map((c) => (c.subject.endsWith(":rules") ? "Rules" : "Handbook")).join(", ")} {r.undoes ? "restored" : "changed"}</span>
+                <span className="mod-change-what">{r.changes.filter((c) => mine.has(c.subject)).map((c) => (c.subject.endsWith(":rules") ? "Rules" : "Handbook")).join(", ")} {r.undoes ? "restored" : r.changes.some((c) => mine.has(c.subject) && c.after === null) ? "reset to the default" : "changed"}</span>
                 <span className="mod-change-who">{r.by.name}, {ago(r.at)}</span>
-                {r.changes.filter((c) => mine.has(c.subject)).map((c) => (current.get(c.subject) === r.seq ? null : <Button key={c.subject} size="sm" variant="quiet" disabled={live.busy} title="Put this version back as a new change" onClick={() => void restore(c.subject.endsWith(":rules") ? "rules" : "handbook", c.after)}>Restore this version</Button>))}
+                {r.changes.filter((c) => mine.has(c.subject)).map((c) => (current.get(c.subject) === r.seq || typeof c.after !== "string" ? null : <Button key={c.subject} size="sm" variant="quiet" disabled={live.busy} title="Put this version back as a new change" onClick={() => void restore(c.subject.endsWith(":rules") ? "rules" : "handbook", c.after)}>Restore this version</Button>))}
               </li>
             ))}
           </ul>

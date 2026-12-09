@@ -115,6 +115,8 @@ export function CrewView({ onSignIn }: { onSignIn: () => void }) {
     }
   };
   const needsOf = (key: string) => home?.needs.rows.filter((n) => n.agent?.key === key) ?? [];
+  // Home carries only the newest Needs-you rows: an agent's count from them is a floor, and none found proves nothing.
+  const needsPartial = !home || home.needs.total > home.needs.rows.length;
   const platform = roster.filter((a) => !a.own);
   const mine = roster.filter((a) => a.own);
   const table = (label: string, agents: RosterAgent[]) => (
@@ -129,7 +131,7 @@ export function CrewView({ onSignIn }: { onSignIn: () => void }) {
           <span>Last result</span>
           <span />
         </li>
-        {orgTree(agents).map(({ a, depth }) => <AgentRow key={a.id} a={a} depth={depth} now={now} open={open.has(a.id)} toggle={() => toggle(a.id)} needs={needsOf(a.key)} />)}
+        {orgTree(agents).map(({ a, depth }) => <AgentRow key={a.id} a={a} depth={depth} now={now} open={open.has(a.id)} toggle={() => toggle(a.id)} needs={needsOf(a.key)} partial={needsPartial} />)}
       </ul>
     </section>
   );
@@ -205,7 +207,7 @@ function FleetAttention({ attention, onChange, onSignIn }: { attention: { failed
 
 const taskLink = (t: TaskRef) => <a key={t.id} href={`#/t/${t.id}`} title={t.title}>{t.identifier} {t.title}</a>;
 
-function AgentRow({ a, depth, now, open, toggle, needs }: { a: RosterAgent; depth: number; now: number; open: boolean; toggle: () => void; needs: { task: TaskRef | null }[] }) {
+function AgentRow({ a, depth, now, open, toggle, needs, partial }: { a: RosterAgent; depth: number; now: number; open: boolean; toggle: () => void; needs: { task: TaskRef | null }[]; partial: boolean }) {
   const st = standing(a, now);
   const next = nextRun(a);
   const last = a.lastRunStatus ? outcome(a.lastRunStatus) : null;
@@ -279,8 +281,8 @@ function AgentRow({ a, depth, now, open, toggle, needs }: { a: RosterAgent; dept
               )}
             </dl>
             {needs.length > 0 ? (
-              <p className="fleet-route"><b>{needs.length} need{needs.length === 1 ? "s" : ""} you{needs[0]!.task ? ":" : ""}</b> {needs[0]!.task && taskLink(needs[0]!.task)}</p>
-            ) : (
+              <p className="fleet-route"><b>{partial ? "At least " : ""}{needs.length} need{needs.length === 1 && !partial ? "s" : ""} you{needs[0]!.task ? ":" : ""}</b> {needs[0]!.task && taskLink(needs[0]!.task)}</p>
+            ) : partial ? null : (
               <p className="fleet-empty">Nothing needs you.</p>
             )}
             <div className="ap-bar">

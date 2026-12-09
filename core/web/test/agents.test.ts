@@ -239,4 +239,23 @@ describe("All agents", () => {
     expect(el.textContent).toContain("Keeps my notes");
     expect(el.querySelector(".page-head a.btn.primary")?.textContent).toBe("New agent");
   });
+
+  it("says nothing needs the owner only when Home showed every Needs-you row", async () => {
+    const roster = { roster: [agent("mine", "Mira", { title: "Keeps my notes" })], attention: none };
+    const withNeeds = (total: number) => kernel((p) => (p === "/api/agents" ? roster : p === "/api/home" ? { ...home, needs: { total, rows: [] } } : undefined));
+    withNeeds(0);
+    let el = await mount(createElement(CrewView, { onSignIn: () => {} }));
+    await act(async () => (el.querySelector(".fleet button, .fleet [role=button]") as HTMLElement | null)?.click());
+    const open = () => el.textContent!.includes("Nothing needs you.");
+    const full = open();
+    act(() => root?.unmount());
+    root = undefined;
+    document.body.innerHTML = "";
+    clearCache();
+    withNeeds(12);
+    el = await mount(createElement(CrewView, { onSignIn: () => {} }));
+    await act(async () => (el.querySelector(".fleet button, .fleet [role=button]") as HTMLElement | null)?.click());
+    expect(full).toBe(true);
+    expect(open()).toBe(false);
+  });
 });

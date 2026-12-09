@@ -178,6 +178,18 @@ describe("Agents › Modules", () => {
 
 });
 
+describe("Library readiness", () => {
+  it("counts a connection the owner added as connected", async () => {
+    const sha = "a".repeat(40);
+    const listing = { name: "recipe", marketplace: "acme", title: "Recipe", description: "d", sha, from: { url: "https://github.com/acme/m", path: "recipe" }, consent: { lines: [], needs: ["mine"], settings: [], sample: "", recipe: true } };
+    const tile = { name: "mine", module: "local", title: "Mine", view: { state: "connected" } };
+    kernel((p) => (p === "/api/modules" ? { modules: [], library: [listing], problems: [] } : p === "/api/marketplaces" ? { marketplaces: [] } : p === "/api/connections" ? { tiles: [], added: [tile], groups: [] } : undefined));
+    const el = await mount(createElement(LibraryView, { onSignIn: () => {} }));
+    await settle();
+    expect(el.textContent).not.toContain("not connected");
+  });
+});
+
 describe("Library sources", () => {
   const sha = "a".repeat(40);
   const market = { name: "acme-market", url: "https://github.com/acme/mods", sha, rev: 3, usedBy: ["extra"] };
