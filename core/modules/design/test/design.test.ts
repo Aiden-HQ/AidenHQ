@@ -1,4 +1,4 @@
-import { afterAll, expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -11,13 +11,12 @@ import type { HostWorld } from "../../../test/modhost-world.ts";
 import { resetSettings, sharedWorld, truncateModules } from "../../../test/shared-world.ts";
 import { designWorld } from "./world.ts";
 
-// Shared worlds, emptied before each journey: one plain, one with computers wired. A journey that needs its own wiring (jobs, an edited manifest) boots one and closes it after the file.
+// One world for the plain journeys, emptied before each one. A journey that wires computers or jobs, edits the manifest or changes grants boots its own, closed after it.
 const reset = async (w: HostWorld) => (await truncateModules(w, "design"), await resetSettings(w));
 const fresh = sharedWorld(() => designWorld(), reset);
-const freshCode = sharedWorld(() => designWorld({ code: computers() }), reset);
 const owned: HostWorld[] = [];
-afterAll(async () => {
-  for (const w of owned) await w.close();
+afterEach(async () => {
+  for (const w of owned.splice(0)) await w.close();
 });
 const own = async (o: Parameters<typeof designWorld>[0]) => {
   const w = await designWorld(o);
@@ -171,7 +170,7 @@ async function heldTask(x: HostWorld, agent: string, by: unknown, markers: strin
 }
 
 test("with computers wired, the UI Reviewer opens coding sessions from the first start", async () => {
-  h = await freshCode();
+  h = await own({ code: computers() });
   const got = await rows(h, "select g.tool from core.grants g join core.agents a on a.id = g.agent_id where a.key = 'ui-reviewer' and g.connection = 'code'");
   expect(got.map((r) => r.tool)).toEqual(["code_session"]);
 });
@@ -383,7 +382,7 @@ test("an AidenHQ app's pass gets a read-only session for its box, never a suppli
 });
 
 test("the box puts its own run's files and reads any run's, as bytes", async () => {
-  h = await freshCode();
+  h = await own({ code: computers() });
   const x = h;
   const reviewer = String((await rows(x, "select id from core.agents where key = 'ui-reviewer'"))[0]?.id);
   const pass = await heldTask(x, reviewer, { kind: "system" }, []);

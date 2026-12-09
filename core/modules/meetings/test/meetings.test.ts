@@ -458,7 +458,7 @@ test("a file reused later the same day asks for the calendar around its edit, an
 }, 90_000);
 
 test("a note attached to a recurring event, saved the next day while a vacation block covers the edit, matches the event it is attached to", async () => {
-  h = await meetingsWorld();
+  h = await fresh();
   const bd = { ...EVENT, id: "evt-bd_20261206", series_id: "evt-bd", title: "Global BD Priority", start: "2026-12-06T11:00:00Z", end: "2026-12-06T12:00:00Z", attachments: attachedTo("doc-recurring") };
   const vacation = { ...EVENT, id: "evt-vac", title: "Sandeep [vacation]", start: "2026-12-07T06:00:00Z", end: "2026-12-07T10:00:00Z", attendees: [dana] };
   const [d] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-recurring" } }]);
@@ -471,7 +471,7 @@ test("a note attached to a recurring event, saved the next day while a vacation 
 }, 60_000);
 
 test("a review lists at most three candidates, so the owner's question with its two escapes fits core__ask's five options", async () => {
-  h = await meetingsWorld();
+  h = await fresh();
   const many = Array.from({ length: 6 }, (_, i) => ({ ...EVENT, id: `evt-m${i}`, title: `Launch review ${i}`, attendees: [dana] }));
   const [d] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-1" } }]);
   const [m] = await run(h, [{ tool: "meeting_match", args: { source_id: String(d?.source_id), calendar_status: "ok", events: many } }]);
@@ -480,7 +480,7 @@ test("a review lists at most three candidates, so the owner's question with its 
 }, 60_000);
 
 test("a revision given up after three tries is done: its next step is none, and matching it again changes nothing", async () => {
-  h = await meetingsWorld();
+  h = await fresh();
   const [d] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-empty" } }]);
   const id = String(d?.source_id);
   for (let i = 0; i < 3; i++) await run(h, [{ tool: "meeting_match", args: { source_id: id, calendar_status: "ok", events: [] } }]);
@@ -494,7 +494,7 @@ test("a revision given up after three tries is done: its next step is none, and 
 }, 60_000);
 
 test("the scan's pre-check: due while Drive lists a document not registered at its latest change or a source waits, nothing once all is registered and settled", async () => {
-  h = await meetingsWorld();
+  h = await fresh();
   const check = { tool: "meetings.meetings_due", nonempty: ["files", "work"] };
   const due = routineDue(h.host, h.core.store, h.ws);
   const agent = await noraId(h);

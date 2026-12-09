@@ -343,7 +343,7 @@ test("a repeat alert from an unthreaded chat counts over the chat, though each m
 }, 60_000);
 
 test("intake_decisions_recent lists what the agent decided and what the rules settled, newest first, whatever the order they arrived in", async () => {
-  h = await intakeWorld();
+  h = await fresh();
   const ev = (id: string, at: string, over: Record<string, unknown> = {}) => ({ connection: "google_workspace", resource: "owner@example.com", id, kind: "message", thread: id, author: "dana@acme.com", author_name: "Dana", text: `Words of ${id}`, at, ...over });
   // The first item arrived first and is decided last: the newest decision is the one decided last, not the one that arrived last.
   await seedItem(h, "google_workspace:old", ev("old", "2026-12-06T02:47:00.000Z"), "gmail:old");
