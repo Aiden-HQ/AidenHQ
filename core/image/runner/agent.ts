@@ -258,7 +258,6 @@ export async function runAgent(spec: AgentSessionSpec, o: AgentRunOpts): Promise
     const trimmed = join(o.ws, TRIM_MARKER);
     if (existsSync(trimmed)) {
       notes.push("Dependencies, package caches and build output were removed from this workspace when the task closed; install them again with the repo's package manager before building or testing.");
-      rmSync(trimmed, { force: true });
     }
     for (const repo of spec.repos) {
       o.progress(`bringing ${repo}`);
@@ -286,6 +285,7 @@ export async function runAgent(spec: AgentSessionSpec, o: AgentRunOpts): Promise
       });
     };
     harness = await attempt(resume, resume ? withNotes(spec.prompt) : full);
+    rmSync(trimmed, { force: true });
     const stale = (r: HarnessResult) => STALE_SESSION.test(r.final) || diagnostics(tail).some((l) => STALE_SESSION.test(l));
     if (resume && harness.exit === "failed" && !o.abort.aborted && stale(harness)) {
       o.progress("thread not found: the turn runs again on a fresh thread");

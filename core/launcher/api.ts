@@ -974,7 +974,10 @@ export function controlServer(cfg: Config, runtime: string) {
     if (m === "POST" && tv) {
       const image = url.searchParams.get("image") ?? "";
       if (!/^[a-z0-9][a-z0-9._/:@-]*$/.test(image) || (await docker(["image", "inspect", image])).exitCode !== 0) throw new Problem(400, "no_image", `${image} is not in Docker`);
-      const r = await docker(["run", "--rm", "--network", "none", `--runtime=${runtime}`, "--user", ctx().user, "-v", `${tv[1]}:/workspace`, "--entrypoint", "sh", image, "-c", TRIM_SCRIPT], { timeoutMs: 10 * 60_000 });
+      const name = `aidenhq-trim-${tv[1]}`;
+      const r = await docker(["run", "--rm", "--name", name, "--network", "none", `--runtime=${runtime}`, "--user", ctx().user, "-v", `${tv[1]}:/workspace`, "--entrypoint", "sh", image, "-c", TRIM_SCRIPT], { timeoutMs: 10 * 60_000 });
+      // A trim cut off at its limit leaves its container deleting: stopped before the volume is answered for.
+      if (r.timedOut) await docker(["rm", "-f", name]);
       if (r.exitCode !== 0) throw new Problem(500, "trim_failed", r.stderr.trim().slice(0, 300));
       return json(res, 200, { trimmed: tv[1] });
     }

@@ -17,7 +17,7 @@ export const outRoot = (state: string, id: string) => join(runDir(state, id), "o
 export const outDir = (state: string, id: string, gen: number) => join(outRoot(state, id), `g${gen}`);
 export const inDir = (state: string, id: string) => join(runDir(state, id), "in");
 export const loginDir = (state: string) => join(state, "claude-login");
-// One package-manager cache for every session (bun and npm), a named volume Docker makes on first use: a workspace volume holds no
+// One package-manager cache for the sessions without the owner's login (bun and npm), a named volume Docker makes on first use: a workspace volume holds no
 // download cache of its own (bun's was ~350 MB per task). A different filesystem from the workspace, so installs copy out of it.
 export const PKG_CACHE_VOLUME = "aidenhq-pkg-cache";
 const PKG_CACHE = "/aidenhq-cache";
@@ -83,9 +83,11 @@ export function runArgs(id: string, gen: number, spec: LaunchSpec, c: Ctx): stri
   const v = (...m: string[]) => m.flatMap((x) => ["-v", x]);
 
   if (spec.kind === "session") {
+    // A session holding the owner's Claude login keeps its own package cache: it never installs what another box could have written.
+    const shared = !spec.sessionJson.plan;
     const env = {
       AIDENHQ_GATEWAY_URL: c.boxUrl, OPENROUTER_BASE_URL: `${c.boxUrl}/api/v1`, HOME: "/workspace/.aidenhq/home", GIT_TERMINAL_PROMPT: "0",
-      BUN_INSTALL_CACHE_DIR: `${PKG_CACHE}/bun`, npm_config_cache: `${PKG_CACHE}/npm`,
+      ...(shared ? { BUN_INSTALL_CACHE_DIR: `${PKG_CACHE}/bun`, npm_config_cache: `${PKG_CACHE}/npm` } : {}),
     };
     // A session on the owner's Claude plan gets the claude box's login folder, read-write: the unmodified CLI refreshes the
     // login by replacing the file in place (rotating its refresh token), which a read-only or single-file mount would break,
@@ -94,7 +96,7 @@ export function runArgs(id: string, gen: number, spec: LaunchSpec, c: Ctx): stri
     const plan = spec.sessionJson.plan ? [`${planLogin(c.state)}:${PLAN_LOGIN}`] : [];
     return [
       ...head(spec.limits), ...(c.envFile ? ["--env-file", c.envFile] : []), ...Object.entries(env).flatMap(([k, x]) => ["-e", `${k}=${x}`]), "-w", "/workspace",
-      ...v(resolv, `${out}:/aidenhq-out`, `${inn}:/aidenhq-in:ro`, ...(spec.volume ? [`${spec.volume}:/workspace`] : []), `${PKG_CACHE_VOLUME}:${PKG_CACHE}`, ...plan),
+      ...v(resolv, `${out}:/aidenhq-out`, `${inn}:/aidenhq-in:ro`, ...(spec.volume ? [`${spec.volume}:/workspace`] : []), ...(shared ? [`${PKG_CACHE_VOLUME}:${PKG_CACHE}`] : []), ...plan),
       spec.image,
     ];
   }
@@ -227,7 +229,8 @@ export function serviceArgs(id: string, gen: number, spec: AppSpecOf & { one: Ap
 // next run on the volume (runner agent.ts) that dependencies must be installed again.
 const REGENERABLE = ["node_modules", ".next", ".nuxt", ".turbo", ".cache", "dist", "build", "out", "coverage", "target"];
 export const TRIM_SCRIPT = [
-  `for d in /workspace/*/; do [ -e "$d.git" ] && git -c safe.directory='*' -C "$d" clean -fdXq -- ${REGENERABLE.map((n) => `':(glob)**/${n}'`).join(" ")}; done`,
-  "rm -rf /workspace/.aidenhq/home/.bun /workspace/.aidenhq/home/.npm /workspace/.aidenhq/home/.cache",
+  "set -e",
+  `for d in /workspace/*/; do [ -e "$d.git" ] || continue; git -c safe.directory='*' -C "$d" clean -fdXq -- ${REGENERABLE.flatMap((n) => [`':(glob)**/${n}'`, `':(glob)**/${n}/**'`]).join(" ")}; done`,
+  "rm -rf /workspace/.aidenhq/home/.bun/install/cache /workspace/.aidenhq/home/.npm /workspace/.aidenhq/home/.cache",
   `mkdir -p /workspace/.aidenhq && : > /workspace/${TRIM_MARKER}`,
-].join("; ");
+].join("\n");

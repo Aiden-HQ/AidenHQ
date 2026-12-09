@@ -240,13 +240,18 @@ test("every session shares one package cache volume, and no bun or npm cache liv
   expect(args).toContain("ws-0123456789ab:/workspace");
   expect(args).toContain("BUN_INSTALL_CACHE_DIR=/aidenhq-cache/bun");
   expect(args).toContain("npm_config_cache=/aidenhq-cache/npm");
+  // A session with the owner's Claude login keeps its own cache.
+  mkdirSync(join(tmp, "claude-login"), { recursive: true });
+  writeFileSync(join(tmp, "claude-login", ".credentials.json"), "{}");
+  const plan = runArgs("a1", 1, spec, { state: tmp, runtime: "runc", network: "n", boxUrl: "http://box", user: "1000:1000", now: 0 });
+  expect(plan.some((x) => x.includes("aidenhq-cache") || x.startsWith("BUN_INSTALL_CACHE_DIR"))).toBe(false);
 });
 
 // The trim script run for real on a workspace: ignored dependencies and build output and the home's caches go; tracked files,
 // uncommitted changes, an ignored .env and the thread's home stay; the marker is left for the next run.
 test("a closed task's trim drops regenerable files and keeps the checkout and its changes", () => {
   const ws = join(tmp, "trim-ws"), repo = join(ws, "repo");
-  const sh = (cmd: string, cwd = repo) => { const r = spawnSync("sh", ["-c", cmd], { cwd, encoding: "utf8" }); expect(r.status, r.stderr).toBe(0); };
+  const sh = (cmd: string, cwd = repo) => { const r = spawnSync("sh", ["-c", cmd], { cwd, encoding: "utf8", env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" } }); expect(r.status, r.stderr).toBe(0); };
   mkdirSync(repo, { recursive: true });
   sh("git init -q . && printf 'node_modules\ndist\n.env\n' > .gitignore && mkdir -p src dist packages/a/node_modules/x node_modules/y && echo c > src/a.ts && echo b > dist/tracked-not && echo n > packages/a/node_modules/x/i.js && echo n > node_modules/y/i.js && echo S=1 > .env && git add .gitignore src && git -c user.email=a@b -c user.name=n commit -qm c && echo wip >> src/a.ts && echo new > src/new.ts");
   sh("mkdir -p .aidenhq/home/.bun/install/cache .aidenhq/home/.npm .aidenhq/codex && echo z > .aidenhq/home/.bun/install/cache/p && echo t > .aidenhq/codex/thread", ws);
