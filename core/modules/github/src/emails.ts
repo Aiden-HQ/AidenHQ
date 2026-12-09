@@ -19,6 +19,10 @@ const skipped = (status: number) => status >= 300 && status < 500;
 
 /** The people of the source still without an email, after `after` (a numeric user id), oldest id first. */
 type NoEmail = (after: string) => Promise<{ user_id: string; handle: string }[]>;
+// GitHub's search API allows 30 reads a minute, and one pass may spend up to a batch of 40 back to back: past this many
+// commit searches a pass stops at its place, so the next one (15 minutes on) spends the rest instead of tripping the
+// secondary limit that the pass would then hit on every retry.
+const SEARCH_PER_MINUTE = 30;
 
 export async function emailsFetch(org: string, r: Read, people: NoEmail, deadline = Date.now() + BUDGET_MS): Promise<FetchResult> {
   const cur = "token" in r.from ? r.from.token : "";
@@ -30,9 +34,10 @@ export async function emailsFetch(org: string, r: Read, people: NoEmail, deadlin
   const at = new Date(r.now).toISOString();
   const items: { at: string; table: string; row: { user_id: string; email: string } }[] = [];
   let done = after;
+  let searches = 0;
   for (const { user_id, handle } of rows) {
-    // Out of time: the people left stay due for the next pass, from this round's place.
-    if (Date.now() >= deadline) break;
+    // Out of time, or the search budget spent: the people left stay due for the next pass, from this round's place.
+    if (Date.now() >= deadline || searches >= SEARCH_PER_MINUTE) break;
     const u = await r.gh.read(`/users/${encodeURIComponent(handle)}`);
     if (u.status >= 500) throw new Error(`GitHub GET /users/${handle}: ${u.status}`);
     if (skipped(u.status) || String(dig(u.body, "id")) !== user_id) {
@@ -42,6 +47,7 @@ export async function emailsFetch(org: string, r: Read, people: NoEmail, deadlin
     }
     let email = realEmail(dig(u.body, "email"));
     if (!email) {
+      searches += 1;
       const s = await r.gh.read(`/search/commits?q=${encodeURIComponent(`${COMMIT_TEXT} author:${handle} user:${org}`)}&sort=author-date&order=desc&per_page=10`);
       if (s.status >= 500) throw new Error(`GitHub commit search for ${handle}: ${s.status}`);
       // GitHub drops an author: it can't resolve and lists everyone's commits, so only this person's own count.
@@ -51,7 +57,7 @@ export async function emailsFetch(org: string, r: Read, people: NoEmail, deadlin
     if (email) items.push({ at, table: "users", row: { user_id, email } });
     done = user_id;
   }
-  // A round that ran out of time or filled a batch resumes at its place; only an exhausted list ends it.
-  const token = Date.now() >= deadline || rows.length === EMAILS_BATCH ? `after:${done}` : `done:${at}`;
+  // A round that ran out of time, filled a batch or spent its searches resumes at its place; only an exhausted list ends it.
+  const token = Date.now() >= deadline || rows.length === EMAILS_BATCH || searches >= SEARCH_PER_MINUTE ? `after:${done}` : `done:${at}`;
   return { page: { items, next: { kind: "token", token }, done: true } };
 }

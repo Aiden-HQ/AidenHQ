@@ -1,6 +1,6 @@
 import type { ScopeDecl, SourceDecl } from "@aidenhq/core-sdk";
 import { expect, test } from "bun:test";
-import { backoff } from "../../src/sources/index.ts";
+import { backoff, rateLimitedBackoff } from "../../src/sources/index.ts";
 import { world, type World } from "../fixture.ts";
 import { fakeVendor, type FakeVendor } from "../fixtures/fake-source.ts";
 import { memVault, testDecl } from "../sources-fixture.ts";
@@ -310,6 +310,31 @@ test("rate limit honours Retry-After, errors back off to 1 h", () =>
     expect(backoff(30, 60_000)).toBe(HOUR);
     expect(backoff(1, 60_000)).toBe(60_000);
     expect(backoff(3, 60_000, 1000)).toBe(240_000);
+    // A rate limit takes the vendor's own short deadline, not the generic exponential floor: a 30-second secondary limit
+    // must clear in 30 seconds, not the scope's 15-minute cadence that re-runs the same burst every hour.
+    expect(rateLimitedBackoff(4, 30_000)).toBe(30_000);
+    expect(rateLimitedBackoff(1)).toBe(60_000);
+    expect(rateLimitedBackoff(3)).toBe(4 * MIN);
+    expect(rateLimitedBackoff(30)).toBe(HOUR);
+    // A deadline the vendor names is never shortened.
+    expect(rateLimitedBackoff(1, 3 * HOUR)).toBe(3 * HOUR);
+  }), 30_000);
+
+test("a rate limit without a vendor deadline retries on the short default, not the scope's exponential", () =>
+  run({}, async (s, v) => {
+    await s.connect();
+    await s.idle();
+    v.script.push(() => ({ rateLimited: {} }));
+    await s.nextPass();
+    const sc = await s.scope();
+    const wait = new Date(sc.next_at).getTime() - s.now().getTime();
+    expect(sc.last_error).toBe("rate limited");
+    expect(wait).toBeLessThanOrEqual(MIN);
+    // The short default lets the next pass run at once, and a repeated limit still doubles to a minute, never the hour.
+    v.script.push(() => ({ rateLimited: {} }));
+    await s.nextPass();
+    expect((await s.scope()).fails).toBe(2);
+    expect(new Date((await s.scope()).next_at).getTime() - s.now().getTime()).toBeLessThanOrEqual(2 * MIN);
   }), 30_000);
 
 test("consecutive authorization refusals back off into one needs-authorization state; a good pass or a reconnect resumes", () =>

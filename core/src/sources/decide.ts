@@ -46,6 +46,15 @@ export function backoff(fails: number, everyMs: number, retryAfterMs?: number): 
   return Math.max(retryAfterMs ?? 0, exp);
 }
 
+// A vendor's own rate-limit wait: its deadline when it names one (even below the generic exponential, so a 30-second
+// secondary limit is not floored to the scope's 15-minute cadence), else a short default that doubles per refusal up to
+// an hour. The deadline is never shortened, only raised to a second floor.
+const RATE_LIMIT_DEFAULT_MS = 60_000;
+export function rateLimitedBackoff(fails: number, retryAfterMs?: number): number {
+  if (retryAfterMs !== undefined) return Math.max(retryAfterMs, 1000);
+  return Math.min(RATE_LIMIT_DEFAULT_MS * 2 ** Math.max(0, fails - 1), HOUR);
+}
+
 // A scope whose only outcome is an authorization refusal (a sign-in that expired or was revoked, an org's SAML SSO, an OAuth
 // app an org restricts, a GitHub App not installed) cannot recover by polling: after this many refusals in a row, with no
 // successful pass between, it stops running at its normal cadence and retries on a backoff that doubles to a day. One owner
@@ -132,7 +141,8 @@ export type ScopeEvent =
   // S4: a dead cursor was replaced (a live replacement from `start`, or a history listing restarted).
   | { kind: "repaired"; run: string; walk: Walk; cursor: Cursor }
   // S5: an error, a rate limit or a deadline.
-  | { kind: "failed"; run: string; error: string; retryAfterMs?: number }
+  // `rateLimited`: the vendor refused for its rate limit (not an ordinary failure), so its own short deadline applies.
+  | { kind: "failed"; run: string; error: string; retryAfterMs?: number; rateLimited?: true }
   // S5b: the vendor refused for authorization only; `url` is where the owner fixes it (the provider's page, or the board's
   // connect page the kernel fills in when the provider names none), and `walk` which read it refused.
   | { kind: "auth"; run: string; need: AuthNeed & { url: string }; walk: Walk }
@@ -220,7 +230,7 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       const effects: ScopeEffect[] = [{ kind: "ingest_run", status: null, error: e.error.slice(0, 500) }];
       // A transient failure (a timeout, a 5xx, a rate limit) never starts or deepens an authorization backoff: a scope already
       // waiting for the owner keeps that state and its next try, and one that is healthy backs off as it always has.
-      const retry = new Date(now.getTime() + backoff(fails, s.everyMs, e.retryAfterMs));
+      const retry = new Date(now.getTime() + (e.rateLimited ? rateLimitedBackoff(fails, e.retryAfterMs) : backoff(fails, s.everyMs, e.retryAfterMs)));
       // A scope past the bound never shortens its wait on a transient failure: the last authorization delay is a floor, so a
       // 502 on the retry does not drop it back to the ordinary cadence. A due one keeps that same delay for its next try.
       if (s.state === "needs_authorization" || backedOff(s)) {

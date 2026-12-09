@@ -72,6 +72,11 @@ All writers share one `SourceStore` (a byte-identical copy lives in each connect
   one successful pass, a reconnect or an explicit reset returns the scope to its normal cadence at once. The github source
   reports the refusal as a typed need from its fetch (the kernel fills in the connect link); every other source keeps the
   failed-pass behaviour until it reports the same.
+- **Rate limits.** A vendor's rate limit (a 429, or the vendor's own refusal for its limit) waits for the deadline the
+  vendor names, even when that is shorter than the scope's next pass: a 30-second secondary limit clears in 30 seconds,
+  never on the ordinary `everyMs`/exponential backoff that would replay the same burst an hour later. A rate limit with no
+  deadline waits a minute, doubling per refusal to an hour. Other transient failures keep the exponential backoff, and a
+  vendor whose budget is spent before a read (`Yield`) ends the pass with that same wait, no failed pass logged.
 - **An absent warehouse.** `SourceStore` treats a connection-level failure (the name does not resolve, or the port refuses) as
   the warehouse not being deployed yet, not a failed pass: the first one warns once and the store backs off for a minute, so a
   feed's polls neither attempt a connection nor log a failure until then; one probe after each minute retries, so the writer
