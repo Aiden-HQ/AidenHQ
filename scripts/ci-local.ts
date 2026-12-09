@@ -46,8 +46,10 @@ async function main() {
     execFileSync("bun", ["install", "--frozen-lockfile", "--ignore-scripts", "--silent"], { cwd: resolve(root, d), stdio: "inherit" });
   };
   // Bun's import graph needs core's dependencies to list the affected flows, as CI installs them before selecting.
-  if (!list && !existsSync(join(root, "core/node_modules"))) install("core");
-  const flows = lines(execFileSync("node", [".github/ci/select.ts", "core"], { cwd: root, encoding: "utf8", env: { ...process.env, BASE: mergeBase } }));
+  const selectCore = (cmd: string) => execFileSync("node", [".github/ci/select.ts", cmd], { cwd: root, encoding: "utf8", env: { ...process.env, BASE: mergeBase } }).trim();
+  const scope = selectCore("core-scope");
+  if (!list && scope !== "none" && !existsSync(join(root, "core/node_modules"))) install("core");
+  const flows = scope === "none" ? [] : lines(selectCore("core"));
   for (const f of flows) console.log(`  core flow ${f}`);
   console.log("  supply-chain (always): npm-age.ts, pins.ts");
   if (list) return;

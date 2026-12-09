@@ -50,7 +50,7 @@ text (`[R:design.rules-once]`). `bun run lint` fails on an unknown id, a duplica
     named flows); a change to `core/src`, `core/sdk`, migrations, lockfiles or CI itself runs every flow test. Locally:
     `node scripts/ci-local.ts` (`--list` shows the selection; core flows need `cd core && bun run db`).
   - Main: every core flow test (`cd core && bun run test`) plus the small suites, in balanced legs.
-  - Nightly, a push touching their paths (`.github/ci/areas.json` `tiers`) and every release cut, on the exact sha released:
+  - Nightly, a PR or main push touching their paths (`.github/ci/areas.json` `tiers`) and every release cut, on the exact sha released:
     `cd core && bun run test:sandbox` (gVisor sandbox), `bun run test:image` (the release image), `bun run test:restart`
     and `bun run bench`. Run the one your change touches before pushing it.
 - **[R:code.corrections-become-checks]** A correction made twice (by the owner or a reviewer) becomes a lint rule, type,

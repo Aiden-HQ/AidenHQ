@@ -65,7 +65,7 @@ Tests are end-to-end flows with almost no unit tests ([R:code.seam-tests]); they
 |---|---|---|
 | Every push (CI and `ci-local.ts`) | lint, typecheck, the suites and core flow tests the diff affects | `node scripts/ci-local.ts` |
 | Main | every core flow test and small suite | `cd core && bun run test` |
-| Nightly, PRs touching their paths, every release cut | sandbox, release image, restart, bench | `cd core && bun run test:sandbox` / `test:image` / `test:restart` / `bench` |
+| Nightly, a PR or main push touching their paths, every release cut | sandbox, release image, restart, bench | `cd core && bun run test:sandbox` / `test:image` / `test:restart` / `bench` |
 | Board web changes | its own package | `cd core/web && bun run typecheck && bun run lint && bun run test` |
 
 - **Static checks.** `bun run lint` (Oxlint, project rules, dead exports, rule ids, boundaries) and `bun run typecheck`
