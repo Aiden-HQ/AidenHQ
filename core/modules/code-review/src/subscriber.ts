@@ -542,7 +542,7 @@ async function onTick(ctx: HostApi, position: string): Promise<CallEffect[]> {
     const prior = (await tx.query("select effects from deliveries where position = $1", [position])).rows[0];
     if (prior) return Array.isArray(prior.effects) ? prior.effects.filter(isCall) : [];
     const mine: CallEffect[] = [];
-    // A bounded sample each minute, so a large fleet stays within one transaction and every PR is reached in turn.
+    // A bounded random sample each minute, so a large fleet stays within one transaction and any PR is reached within a few ticks.
     const prs = (await tx.query("select repo, number, head, draft, fork from prs where open and number > 0 and tier_head = head order by random() limit 100")).rows;
     for (const r of prs) {
       const entry = entryOf(cfg, text(r.repo));
