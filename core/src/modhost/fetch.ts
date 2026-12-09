@@ -147,11 +147,14 @@ export function marketplaceEntries(json: unknown, where: string): { name: string
   return json.plugins.flatMap((p) => (isMap(p) && typeof p.name === "string" && NAME.test(p.name) ? [{ name: p.name, source: p.source }] : []));
 }
 
-const cacheRepo = (url: string, f: FetchOpts) => join(f.cacheDir, "git", `${short(url)}.git`);
+// Objects fetched under the install's credential live apart from those any source may read, so an unowned source never reads a
+// private repository out of the cache a credentialed fetch filled.
+const trust = (owned: boolean) => (owned ? "owned" : "public");
+const cacheRepo = (url: string, owned: boolean, f: FetchOpts) => join(f.cacheDir, "git", trust(owned), `${short(url)}.git`);
 
-// The bare cache repository of `url`; one cut off mid-init has no HEAD and is initialised again.
-async function bareRepo(url: string, f: FetchOpts): Promise<string> {
-  const repo = cacheRepo(url, f);
+// The bare cache repository of `url` for a fetch of this trust; one cut off mid-init has no HEAD and is initialised again.
+async function bareRepo(url: string, owned: boolean, f: FetchOpts): Promise<string> {
+  const repo = cacheRepo(url, owned, f);
   if (!existsSync(join(repo, "HEAD"))) {
     mkdirSync(repo, { recursive: true });
     await (f.run ?? spawnRun)(["git", "init", "-q", "--bare", repo], { timeoutMs: 30_000, env: gitEnv() });
@@ -159,10 +162,11 @@ async function bareRepo(url: string, f: FetchOpts): Promise<string> {
   return repo;
 }
 
-/** The bare cache repository of `w.url`, holding `w.sha` (fetched by sha, else every branch) and checked to be that commit. */
+/** The bare cache repository of `w.url` for `w`'s trust, holding `w.sha` (fetched by sha, else every branch) and checked to be that commit. */
 async function repoAt(w: Where, f: FetchOpts, deadline?: number): Promise<string> {
   if (!SHA.test(w.sha)) throw new Error(`${w.url}: ${JSON.stringify(w.sha)} is not a 40-character sha (a ref is refused)`);
-  const repo = await bareRepo(w.url, f);
+  const owned = w.owned === true;
+  const repo = await bareRepo(w.url, owned, f);
   if (!(await has(f, repo, w.sha))) {
     const net = () => ({ owned: w.owned === true, timeoutMs: netMs(deadline), url: w.url });
     try {
@@ -185,7 +189,7 @@ const MIN_PIN_AGE_MS = 7 * 24 * 3600_000;
  */
 export async function resolveRef(f: FetchOpts, url: string, ref: string, now: () => number = Date.now): Promise<{ sha: string; date: string } | Refused> {
   try {
-    const repo = await bareRepo(url, f);
+    const repo = await bareRepo(url, true, f);
     // Into a ref of its own: FETCH_HEAD is shared by every fetch into this cache.
     const tmp = `refs/resolve/${randomBytes(8).toString("hex")}`;
     try {
@@ -259,7 +263,7 @@ async function staged(dest: string, fill: (tmp: string) => Promise<void>): Promi
 
 /** The tree at `w` in the cache, extracted once per sha and path: marketplace indexes and listed modules. */
 async function cachedTree(w: Where, f: FetchOpts, deadline?: number): Promise<string> {
-  const dest = join(f.cacheDir, "trees", `${w.sha}-${short(`${w.url}\0${w.path}`)}`);
+  const dest = join(f.cacheDir, "trees", trust(w.owned === true), `${w.sha}-${short(`${w.url}\0${w.path}`)}`);
   if (!existsSync(dest)) await staged(dest, (tmp) => extract(w, f, tmp, deadline));
   return dest;
 }

@@ -485,6 +485,76 @@ test("the credential helper and local paths reach only a repository the owner na
   expect(existsSync(join(w.root, "third-party", "other"))).toBe(false);
 });
 
+test("a fetchLocal of an owned instance repository carries the credential", async () => {
+  const w = await modulesWorld();
+  const repo = fakeRepo();
+  const sha = repo.commit({ "modules/kit/manifest.yaml": manifest("kit") });
+  const seen: string[][] = [];
+  const tokens: string[] = [];
+  const record = (argv: string[], env: Record<string, string>) => {
+    seen.push(argv);
+    if (argv.includes("fetch")) tokens.push(env.AIDENHQ_GIT_TOKEN ?? "");
+  };
+  // Serves the instance repository from the local one; a network fetch fails here instead of leaving the machine.
+  const served: Run = async (argv, o) => {
+    record(argv, o.env);
+    if (argv.includes("fetch") && argv.some((a) => a.startsWith("https://"))) throw new Error("offline");
+    const p = Bun.spawnSync(argv, { env: o.env, stdin: "ignore" });
+    if (p.exitCode !== 0) throw new Error(p.stderr.toString());
+    return Buffer.from(p.stdout);
+  };
+  const f: FetchOpts = { ...w.fetch, credential: async () => "owner-token", run: served };
+  const fetches = () => seen.filter((a) => a.includes("fetch"));
+
+  // The instance repository is the owner's own: the fetch keeps the file protocol and the credential helper open.
+  expect(await fetchLocal(f, w.root, { url: repo.dir }, "kit", sha)).toMatchObject({ dir: expect.stringContaining(join(w.root, "local", "kit")) });
+  expect(fetches().length).toBeGreaterThan(0);
+  for (const a of fetches()) {
+    expect(a).toContain("protocol.file.allow=always");
+    expect(a).toContain("protocol.allow=never");
+    expect(a).toContain("protocol.https.allow=always");
+    expect(a).toContain("credential.helper=");
+  }
+  expect(tokens.length).toBeGreaterThan(0);
+  expect(tokens.every((t) => t === "owner-token")).toBe(true);
+  expect(seen.flat().some((a) => a.includes("owner-token"))).toBe(false);
+
+  // At the https address the install's credential travels in the environment, never on argv.
+  seen.length = 0;
+  tokens.length = 0;
+  const url = "https://github.com/acme/instance";
+  const local: Run = async (argv, o) => {
+    record(argv, o.env);
+    const p = Bun.spawnSync(argv.map((a) => (a === url ? repo.dir : a)), { env: o.env, stdin: "ignore" });
+    if (p.exitCode !== 0) throw new Error(p.stderr.toString());
+    return Buffer.from(p.stdout);
+  };
+  expect(await fetchLocal({ ...f, run: local }, w.root, { url }, "kit", sha)).toMatchObject({ dir: expect.any(String) });
+  expect(tokens.length).toBeGreaterThan(0);
+  expect(tokens.every((t) => t === "owner-token")).toBe(true);
+  expect(seen.flat().some((a) => a.includes("owner-token"))).toBe(false);
+});
+
+test("an unowned source never reads objects a credentialed fetch cached", async () => {
+  const w = await modulesWorld();
+  const repo = fakeRepo();
+  const sha = repo.commit({ "manifest.yaml": manifest("probe"), "copy/manifest.yaml": manifest("copy") });
+  const url = "https://github.com/acme/private";
+  // GitHub serves the private repository only to the install's credential: an uncredentialed fetch fails as it would for real.
+  const served: Run = async (argv, o) => {
+    if (argv.includes("fetch") && argv.some((a) => a === url) && !o.env.AIDENHQ_GIT_TOKEN) throw new Error("offline");
+    const p = Bun.spawnSync(argv.map((a) => (a === url ? repo.dir : a)), { env: o.env, stdin: "ignore" });
+    if (p.exitCode !== 0) throw new Error(p.stderr.toString());
+    return Buffer.from(p.stdout);
+  };
+  const f: FetchOpts = { ...w.fetch, credential: async () => "owner-token", run: served };
+  expect(await fetchThirdParty(f, w.root, "probe", { url, path: "", sha, owned: true })).toMatchObject({ dir: expect.any(String) });
+
+  // The same URL at the same sha from a source nobody named the owner: refused, never served out of the owned cache.
+  expect(await fetchThirdParty(f, w.root, "copy", { url, path: "copy", sha })).toMatchObject({ refused: expect.any(String) });
+  expect(existsSync(join(w.root, "third-party", "copy"))).toBe(false);
+});
+
 test("an agent turning on an installed third-party module waits for the owner, before the host has loaded it", async () => {
   const w = await modulesWorld();
   const mkt = fakeMarketplace();

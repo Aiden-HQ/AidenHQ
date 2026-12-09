@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { append, prune } from "../../src/events/index.ts";
 import { WriteId } from "../../src/kinds/index.ts";
+import { libraryCredential, libraryFetch } from "../../src/lifecycle/index.ts";
 import { syncModuleSubscriptions } from "../../src/work/index.ts";
 import { boardWorld } from "../board-fixture.ts";
 import { client, signIn } from "../board-signin.ts";
@@ -144,4 +145,19 @@ test("a reassignment answers who held the task and where it sat, so Undo needs n
   expect(back.body).toMatchObject({ ok: true, undo: { to: agent, plan: null } });
   // Reading nothing first: neither hand-over wrote a plan event.
   expect(await planned()).toBe(before);
+});
+
+test("the kernel builds the Library fetch with the install's credential, not only a cache dir", async () => {
+  const dataDir = mkdtempSync(join(tmpdir(), "ahq-data-"));
+  // The install's code host: the read credential is the App's token for the repository the URL names.
+  const asked: string[] = [];
+  const codeHost = { as: async (repo: string, access: "read") => (asked.push(`${repo}:${access}`), { token: "install-token" }) };
+  const fetch = libraryFetch(dataDir, libraryCredential(codeHost));
+  expect(fetch.cacheDir).toBe(join(dataDir, "modules-cache"));
+  if (!fetch.credential) throw new Error("the Library fetch has no credential: a private pin would fetch anonymously");
+  expect(await fetch.credential("https://github.com/acme/instance.git")).toBe("install-token");
+  expect(asked).toEqual(["acme/instance:read"]);
+  // Without a code host the fetch still lists and installs public sources, with no credential spread.
+  const bare = libraryFetch(dataDir);
+  expect(bare).toEqual({ cacheDir: join(dataDir, "modules-cache") });
 });
