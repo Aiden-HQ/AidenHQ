@@ -97,7 +97,8 @@ const DOCKER_AREAS: Record<string, string> = { Images: "images", "Build Cache": 
 export async function diskUsage(run: Run, folders: Record<string, string>, used: number): Promise<string> {
   const areas: [string, number][] = [];
   for (const [name, path] of Object.entries(folders)) {
-    const r = await run(["du", "-sb", path], { timeoutMs: 5 * 60_000 });
+    // Allocated bytes on this filesystem only, as the disk counts them.
+    const r = await run(["du", "-sxB1", path], { timeoutMs: 60_000 });
     const n = r.code === 0 ? Number(/^\d+/.exec(r.out)?.[0]) : NaN;
     if (Number.isFinite(n)) areas.push([name, n]);
   }

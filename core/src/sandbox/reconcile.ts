@@ -468,7 +468,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
   }
 
   // A finished run's containers go at once (collect reads only its row and folder). A check's or build's folder goes an hour
-  // after that (PURGE_AFTER_MS): the kernel read its result when it exited, and a check's kept file is stored on its row first,
+  // after that (PURGE_AFTER_MS), a few per pass so a backlog never holds up launches: the kernel read its result when it exited, and a check's kept file is stored on its row first,
   // where `checks.kept` finds it once the folder is gone. A session's folder stays for `continue` and push until retention.
   async function removeFinished() {
     const { rows } = await store.pool.query("select workspace_id, id, gen from core.sandboxes where state in ('exited', 'collected') and removed_at is null limit 50");
@@ -481,13 +481,14 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
       }
     }
     const done = await store.pool.query(
-      "select workspace_id, id, kind, gen from core.sandboxes where kind in ('check', 'build') and state = 'exited' and purged_at is null and removed_at < $1 limit 50",
+      "select workspace_id, id, kind, gen, receipt is not null as served from core.sandboxes where kind in ('check', 'build') and state = 'exited' and purged_at is null and removed_at < $1 limit 10",
       [new Date(d.now().getTime() - PURGE_AFTER_MS)],
     );
     for (const r of done.rows) {
       const id = z.string().parse(r.id);
       try {
-        const kept = r.kind === "check" ? await d.launcher.file(id, "keep", KEPT_MAX) : undefined;
+        // Only a check with a receipt has its kept file served (`checks.kept`).
+        const kept = r.served === true ? await d.launcher.file(id, "keep", KEPT_MAX) : undefined;
         if (kept) await store.pool.query("update core.sandboxes set kept = $3 where workspace_id = $1 and id = $2", [r.workspace_id, id, Buffer.from(kept)]);
         await d.launcher.stop(id, z.number().parse(r.gen), "purge");
         await store.pool.query("update core.sandboxes set purged_at = now() where workspace_id = $1 and id = $2", [r.workspace_id, id]);

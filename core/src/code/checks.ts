@@ -219,11 +219,13 @@ export function bindCheckFns(host: ModuleHost, d: { store: Store; ws: WorkspaceI
       if (call.module.manifest.checks?.[row.run]?.keep !== true) throw new HostRefused(`check ${row.run} keeps no file (its recipe declares no keep)`);
       // Only a run that ended with its receipt: while the box runs, its out folder is still its own to change.
       if (!row.view?.receipt) throw new HostRefused(`check ${id} has not finished with a receipt, so what it kept is not served`);
-      // From the run folder while it is there, else the copy stored on the row before the folder was purged.
-      const got =
-        (await d.checks.kept(id, KEPT_MAX).catch((e: unknown) => {
-          throw new HostRefused(`check ${id}'s kept file could not be read: ${e instanceof Error ? e.message.slice(0, 200) : String(e)}`);
-        })) ?? (await storedKept(d.store, d.ws, id));
+      // The copy stored on the row once the run folder was purged, else the folder's own file.
+      const stored = await storedKept(d.store, d.ws, id);
+      const got = stored
+        ? stored.kept
+        : await d.checks.kept(id, KEPT_MAX).catch((e: unknown) => {
+            throw new HostRefused(`check ${id}'s kept file could not be read: ${e instanceof Error ? e.message.slice(0, 200) : String(e)}`);
+          });
       if (got === undefined) return { none: true };
       try {
         const kept = utf8.decode(got);

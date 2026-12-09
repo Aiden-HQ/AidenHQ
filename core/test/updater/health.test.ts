@@ -107,8 +107,8 @@ test("a service stopped for 5 minutes alerts once per episode, a core one apart 
 test("a disk alert names where the disk goes, by product area, largest first; an area that cannot be read counts as other", async () => {
   const run = async (argv: string[]) => {
     const at = argv.join(" ");
-    if (at === "du -sb /var/lib/aidenhq/launcher/runs") return { code: 0, out: "130000000000\t/var/lib/aidenhq/launcher/runs\n", err: "" };
-    if (at === "du -sb /var/lib/aidenhq/postgres") return { code: 0, out: "4000000000\t/var/lib/aidenhq/postgres\n", err: "" };
+    if (at === "du -sxB1 /var/lib/aidenhq/launcher/runs") return { code: 0, out: "130000000000\t/var/lib/aidenhq/launcher/runs\n", err: "" };
+    if (at === "du -sxB1 /var/lib/aidenhq/postgres") return { code: 0, out: "4000000000\t/var/lib/aidenhq/postgres\n", err: "" };
     if (at.startsWith("du ")) return { code: 1, out: "", err: "du: cannot access" };
     return { code: 0, out: [{ Type: "Images", Size: "50GB" }, { Type: "Build Cache", Size: "20.5GB" }, { Type: "Local Volumes", Size: "40GB" }, { Type: "Containers", Size: "1.5GB" }].map((r) => JSON.stringify(r)).join("\n"), err: "" };
   };

@@ -343,14 +343,17 @@ test("a finished check's and build's run folders are purged an hour after their 
     ] as const)
       await t.query("insert into core.sandboxes (workspace_id, id, kind, state, spec, gen, ended_at, removed_at) values ($1, $2, $3, $4, '{}', 1, now(), now() - make_interval(mins => $5::int))", [x.ws, id, kind, state, removed]);
   });
+  // Only a check that ended with its receipt has its kept file served, so only its file is stored.
+  await x.q("update core.sandboxes set receipt = '{}' where id = 'chk-old'");
+  launcher.files.set("/runs/chk-bare/files/keep", "no receipt, never served");
   launcher.calls.length = 0;
   await x.core.sandbox?.pass();
   const deletes = launcher.calls.filter((c) => c.call.startsWith("DELETE /runs/")).map((c) => c.call).sort();
   expect(deletes).toEqual(["DELETE /runs/bld-old?gen=1&purge=1", "DELETE /runs/chk-bare?gen=1&purge=1", "DELETE /runs/chk-new?gen=1&remove=1", "DELETE /runs/chk-old?gen=1&purge=1"]);
   // The launcher no longer has the folder: the kept file is served from the row, and a check that kept none has none.
   launcher.files.clear();
-  expect(new TextDecoder().decode(await storedKept(x.core.store, x.ws, SandboxId.parse("chk-old")))).toBe("the pass");
-  expect(await storedKept(x.core.store, x.ws, SandboxId.parse("chk-bare"))).toBeUndefined();
+  expect(new TextDecoder().decode((await storedKept(x.core.store, x.ws, SandboxId.parse("chk-old")))?.kept)).toBe("the pass");
+  expect(await storedKept(x.core.store, x.ws, SandboxId.parse("chk-bare"))).toEqual({ kept: undefined });
   // Each folder is purged once.
   launcher.calls.length = 0;
   await x.core.sandbox?.pass();
