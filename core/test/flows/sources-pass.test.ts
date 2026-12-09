@@ -49,6 +49,7 @@ async function setup(o: Opts = {}) {
     await idle(name);
     const before = Number((await scope(name)).runs);
     w.clock.offsetMs += 2 * MIN;
+    await api.due();
     await until(`another pass of ${name}`, async () => {
       const s = await scope(name);
       return Number(s.runs) > before && s.live_run === null;
@@ -367,6 +368,7 @@ test("consecutive authorization refusals back off into one needs-authorization s
       const s0 = await s.scope();
       const due = new Date(s0.next_at).getTime();
       if (due > s.now().getTime()) s.w.clock.offsetMs += due - s.now().getTime() + 1000;
+      await s.api.due();
       const before = Number(s0.runs);
       await until("the due pass runs", async () => {
         const cur = await s.scope();
