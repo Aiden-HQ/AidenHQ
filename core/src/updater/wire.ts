@@ -10,6 +10,7 @@ import { reserveBytes, type ModuleServiceSpec } from "../kinds/index.ts";
 import { type Exposure, type Front, PROJECT, Paths, RESERVED } from "./compose.ts";
 import { CoreManifest, chooseRelease, compareCore, runningOf } from "./decide.ts";
 import { applyConfig, configStore } from "./config.ts";
+import { trustedOf } from "./trusted-web.ts";
 import { ancestorSshSession, applyExposure, applyRoutes, chooseDefault, exposureStore, sshTunnel, switchExposure, syncFirewall, type ExposureOps, type HostFacts } from "./exposure.ts";
 import { publicIPv4Problem } from "./caddy.ts";
 import { CanaryReport, composeServices, createHealth, publicPing } from "./health.ts";
@@ -25,6 +26,7 @@ import { Busy, STATE_DIR, cutoverStore, fileStore, withLock } from "./state.ts";
 import { legacyHost } from "./legacy-host.ts";
 import { reclaimLegacy } from "./legacy-reclaim.ts";
 import { hostProbe, verifyRoute } from "./route.ts";
+import { keptStore, withKept } from "./kept-addresses.ts";
 import { RestartUnknown, type ApiDeps, type Available, type Config, type ConfigResult } from "./api.ts";
 
 const RESTART_MS = 5 * 60_000;
@@ -55,6 +57,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   const store = fileStore(dir);
   const expo = exposureStore(dir);
   const cfg = configStore(dir);
+  const kept = keptStore(dir);
   const compose = ["docker", "compose", "-p", PROJECT, "-f", join(paths.opt, "compose.yaml")];
   const probe = () => hostProbe(exec, (k => (k ? { probeKey: k } : {}))(envValue(join(paths.opt, "kernel.env"), "AIDENHQ_PROBE_KEY")));
   const shipsGate = () => {
@@ -100,7 +103,16 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     compose,
     rerender: (e) => host.rerender(e),
     door: () => staged?.door ?? cfg.read().module_door,
+    enabled: () => staged?.enabled ?? cfg.read().foreign_enabled,
+    published: () => host.published(),
     vault: (name) => (existsSync(join(paths.secrets, name)) ? readFileSync(join(paths.secrets, name), "utf8").trim() : undefined),
+  };
+
+  // A release can publish a port the last one did not (a module's own web service): the host firewall follows every start, not only a settings push.
+  const baseUp = host.up.bind(host);
+  host.up = async (release) => {
+    await baseUp(release);
+    await syncFirewall(ops, expo.read()).catch((e: unknown) => console.error("updater: syncing the firewall after the start failed", e));
   };
 
   async function facts(): Promise<HostFacts> {
@@ -110,7 +122,12 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     const ip = /src (\d+\.\d+\.\d+\.\d+)/.exec(r.out)?.[1] ?? null;
     return { tailnet, publicIPv4: ip && publicIPv4Problem(ip) === null ? ip : null };
   }
+  /** The Exposure for a mode on this host, with the addresses a migrated install kept there (kept-addresses.ts). A front door's
+   * ports are not silently freed here: a settings push refuses one that would move the board's kept origin (config.ts). */
   async function resolve(mode: string, domain: string | undefined): Promise<Exposure> {
+    return withKept(await resolveFresh(mode, domain), kept.read());
+  }
+  async function resolveFresh(mode: string, domain: string | undefined): Promise<Exposure> {
     const f = await facts();
     switch (mode) {
       case "local":
@@ -233,12 +250,13 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       routes: (e) => applyRoutes(ops, e),
       foreign: async (enabled, env, services, door) => {
         const was = staged?.door ?? cfg.read().module_door;
+        const wasEnabled = staged?.enabled ?? cfg.read().foreign_enabled;
         staged = { enabled, env, services, door };
         await host.rerender(expo.read(), enabled, env, services);
         const r = await exec([...compose, "up", "-d", "--remove-orphans"]);
         if (r.code !== 0) throw new Error(`starting the foreign modules failed: ${(r.err || r.out).trim().slice(0, 300)}`);
-        // 8447 opens and closes with the door: compose republished Caddy's ports above, and the host firewall follows.
-        if (door !== was) await syncFirewall(ops, expo.read());
+        // 8447 opens and closes with the door, and a trusted web service's port with its module: compose republished Caddy's ports above, and the host firewall follows.
+        if (door !== was || JSON.stringify(trustedOf(enabled)) !== JSON.stringify(trustedOf(wasEnabled))) await syncFirewall(ops, expo.read());
       },
       front: async (front) => {
         stagedFront = { front };
@@ -246,6 +264,8 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
         // The front door's own Caddy: created, recreated for a new address, or removed when unset.
         const f = await exec([...compose, "up", "-d", "--remove-orphans"]);
         if (f.code !== 0) throw new Error(`starting the front door's listener failed: ${(f.err || f.out).trim().slice(0, 300)}`);
+        // A front door on a trusted service's port takes that site down (and gives it back): the firewall follows what was published.
+        await syncFirewall(ops, expo.read());
         if (!front) return;
         // Up only once the gate answers through it, on the address the front door uses.
         const url = `http://${front.address}:${front.port}/.aidenhq/live`;
@@ -260,9 +280,10 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       },
       alert: (id, text) => store.alert(id, text),
     })),
+    usedBy: () => health.usedBy(),
     disk: async () => {
       const d = await host.disk();
-      return { free: d.free, reserve: reserveBytes(d.total) };
+      return { free: d.free, reserve: reserveBytes(d.total), total: d.total };
     },
     // A module's own services are every compose service the release does not reserve, as the health loop tells them apart. Calls
     // that arrive together share one listing.
@@ -412,7 +433,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   const dockerDf: DockerDfCache = {};
   const hostMetrics = () => writeHostMetrics({ run: exec, dir: textfileDir(exec), write: writeAtomic, cache: dockerDf, prune: () => readBuildCachePrune(buildCachePruneFile(paths)), reclaim: () => reclaimState(dir) });
 
-  return { paths, dir, store, expo, cfg, host, ops, api: apiDeps, health, hostMetrics, kernel, installDeps, facts, newest, verified, running, verifyExposure, compose };
+  return { paths, dir, store, expo, cfg, kept, resolve, host, ops, api: apiDeps, health, hostMetrics, kernel, installDeps, facts, newest, verified, running, verifyExposure, compose };
 }
 
 export { applyExposure, chooseDefault };

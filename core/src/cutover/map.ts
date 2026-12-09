@@ -18,6 +18,8 @@ export const LEGACY_RELEASE: { name?: string; sha: string } = { sha: /^[0-9a-f]{
  */
 export const VAULT_NAMES: Record<string, string> = {
   openrouter_key: "openrouter_key",
+  // The tunnel credentials legacy's cloudflare exposure wrote at the vault's root.
+  "cloudflared_credentials.json": "cloudflared_credentials.json",
   // The GitHub App legacy's admin page made into the github module's vault dir: the new core's mint reads it at the root.
   "modules/github/github-app/app_id": "github-app/app_id",
   "modules/github/github-app/key.pem": "github-app/key.pem",
@@ -104,7 +106,8 @@ export const STORES: Record<string, Record<string, Fate>> = {
     // The first grader's tables, unread since grading moved to its own store (grades.sqlite) on 2026-11-16.
     ...allOf(["grades", "grade_resubmits"], drop("the first grader's rubric checks, unread by legacy since grading moved to its own store: history")),
     ...allOf(["approval_batches", "approvals", "authored", "repeats", "stale_mentions"], CACHE),
-    // Of its keys only `organisation` (the chosen organisation, whose shared clients the vault holds) is carried, as the `organisation` setting.
+    // Of its keys `organisation` (the chosen organisation, whose shared clients the vault holds) is carried, as the `organisation` setting,
+    // and the sign-ins' redirect memory (`signin_redirect:*`, `google_client:*`), as `core.signin_redirects` (the credentials step).
     meta: imp("settings"),
   },
   "data/modules/chat-lane/lane/lane.sqlite": { lane_owed: imp("obligations"), lane_wakes: imp("obligations"), lane_turns: HISTORY, kv: CACHE },

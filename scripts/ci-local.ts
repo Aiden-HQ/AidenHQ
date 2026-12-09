@@ -11,6 +11,7 @@ import { suitesFor, type AreaMap, type Suite } from "../.github/ci/select.ts";
 const root = resolve(dirname(fileURLToPath(import.meta.url)), "..");
 const args = process.argv.slice(2);
 const list = args.includes("--list");
+const HEARTBEAT_MS = 60_000;
 const base = args.includes("--base") ? args[args.indexOf("--base") + 1]! : "origin/main";
 
 const git = (...a: string[]) => execFileSync("git", a, { cwd: root, encoding: "utf8", maxBuffer: 64 << 20 }).trim();
@@ -91,9 +92,15 @@ async function main() {
     const t0 = Date.now();
     const out: Buffer[] = [];
     const p = spawn("bash", ["-eo", "pipefail", "-c", j.cmd], { cwd: j.cwd, env });
-    p.stdout.on("data", (d) => out.push(d));
-    p.stderr.on("data", (d) => out.push(d));
+    // A job's output is held for its end, so a quiet terminal alone cannot tell a long suite from a hung one: every minute each
+    // running job says how long it has run and how long since it last printed, which is the hang to look for.
+    let last = t0;
+    const note = (d: Buffer) => { out.push(d); last = Date.now(); };
+    p.stdout.on("data", note);
+    p.stderr.on("data", note);
+    const beat = setInterval(() => console.log(`...  ${j.name} running ${((Date.now() - t0) / 60_000).toFixed(0)} min, last output ${((Date.now() - last) / 60_000).toFixed(0)} min ago`), HEARTBEAT_MS);
     p.on("close", (code) => {
+      clearInterval(beat);
       const text = Buffer.concat(out).toString();
       writeFileSync(log, text);
       const secs = ((Date.now() - t0) / 1000).toFixed(0);

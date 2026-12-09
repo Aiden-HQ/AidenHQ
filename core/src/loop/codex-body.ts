@@ -177,14 +177,18 @@ export function madeNoCall(end: Pick<AgentRunEnd, "exit" | "final" | "steps">, s
 // `scheduled`: a schedule started the run, so its record, when it closed its task and changed nothing else, lists the reads behind it.
 export function codexOutcome(end: Pick<AgentRunEnd, "exit" | "final" | "why" | "stopReason">, state: RunState, scheduled = false): { reply?: string; notice?: string; failed?: string; close?: "done" | "cancelled" } {
   const close = state.close ? { close: state.close } : {};
-  if (end.stopReason && QUIET_STOPS.has(end.stopReason)) return {};
+  // A quiet stop posts no notice, but a tool's own note (a `task_block` comment, a report) was meant to be said: keep it.
+  if (end.stopReason && QUIET_STOPS.has(end.stopReason)) return state.reported ? { notice: state.reported } : {};
   const final = end.final.trim();
   // A run that ended on its words after its tool calls kept failing did not do its work, whatever it says: it fails, so the
   // fleet's failing agents list it. A run that closed its task stands.
   const broken = end.exit === "done" && !state.close ? toolsFailed(state) : undefined;
   // What it reported or said goes with the failure, as the record of what it found.
   const words = [state.reported, final === NO_REPLY ? "" : final].filter(Boolean).join("\n\n");
-  if (broken) return { notice: `**Failed:** ${broken}.${words ? ` The agent said: ${head(words, 1500)}` : ""} ${AGAIN}`, failed: broken };
+  // A tool's note (a `task_block` comment, a report) is part of this run's one post even when the notice replaces its reply.
+  // A tool's note is this run's record, so it is kept whole; only the agent's own final words are bounded.
+  const withNote = words ? ` The agent said: ${state.reported ? words : head(words, 1500)}` : "";
+  if (broken) return { notice: `**Failed:** ${broken}.${withNote} ${AGAIN}`, failed: broken };
   if (end.exit === "done" && (final || state.close || state.reported)) {
     // Legacy's silent reply: words ending in a NO_REPLY line are a note on the task, never a reply anyone is told of.
     const silent = SILENT.exec(final);
@@ -200,14 +204,14 @@ export function codexOutcome(end: Pick<AgentRunEnd, "exit" | "final" | "why" | "
     return { ...(reply ? { reply } : {}), ...(notice ? { notice } : {}), ...close };
   }
   // Legacy's progress judge: the run was stopped for making none, and the notice says what it last did.
-  if (end.stopReason === "progress" && end.exit !== "done") return { notice: `**Stopped:** ${state.stalled ?? "the run made no progress"}. Rethink the approach, or ${AGAIN.charAt(0).toLowerCase()}${AGAIN.slice(1)}`, failed: stalledWhy(state) };
-  if (end.exit === "timeout" || end.stopReason === "deadline") return { notice: `**Timed out.** ${AGAIN}`, failed: "timed out" };
+  if (end.stopReason === "progress" && end.exit !== "done") return { notice: `**Stopped:** ${state.stalled ?? "the run made no progress"}.${withNote} Rethink the approach, or ${AGAIN.charAt(0).toLowerCase()}${AGAIN.slice(1)}`, failed: stalledWhy(state) };
+  if (end.exit === "timeout" || end.stopReason === "deadline") return { notice: `**Timed out.**${withNote} ${AGAIN}`, failed: "timed out" };
   const failure = end.why === null ? undefined : head(end.why.split("\n")[0] ?? "", 300);
-  if (end.exit === "harness_failed") return { notice: `**Failed**${failure ? `: ${failure}` : "."} ${AGAIN}`, failed: `the harness failed${failure ? `: ${failure}` : ""}` };
-  if (end.exit === "lost" && end.why === "no_computer") return { notice: `**Couldn't start:** no computer could be started for this run. ${AGAIN}`, failed: "no computer could be started" };
-  if (end.exit === "lost" && end.why === "claude_signed_out") return { notice: `**Couldn't start:** Claude isn't signed in on this server: sign in again on the model step. ${AGAIN}`, failed: "Claude isn't signed in" };
-  if (end.exit === "lost" && end.why === "untrusted") return { notice: "**Couldn't start:** this task holds code from outside its repositories, and the Claude plan's login never goes to such a computer.", failed: "untrusted code on the Claude plan" };
-  return { notice: `**Stopped before finishing:** the agent ended without a reply. ${AGAIN}`, failed: end.exit === "done" ? "ended without a reply" : `ended ${end.exit}${end.why ? `: ${head(end.why, 300)}` : ""}` };
+  if (end.exit === "harness_failed") return { notice: `**Failed**${failure ? `: ${failure}` : "."}${withNote} ${AGAIN}`, failed: `the harness failed${failure ? `: ${failure}` : ""}` };
+  if (end.exit === "lost" && end.why === "no_computer") return { notice: `**Couldn't start:** no computer could be started for this run.${withNote} ${AGAIN}`, failed: "no computer could be started" };
+  if (end.exit === "lost" && end.why === "claude_signed_out") return { notice: `**Couldn't start:** Claude isn't signed in on this server: sign in again on the model step.${withNote} ${AGAIN}`, failed: "Claude isn't signed in" };
+  if (end.exit === "lost" && end.why === "untrusted") return { notice: `**Couldn't start:** this task holds code from outside its repositories, and the Claude plan's login never goes to such a computer.${withNote}`, failed: "untrusted code on the Claude plan" };
+  return { notice: `**Stopped before finishing:** the agent ended without a reply.${withNote} ${AGAIN}`, failed: end.exit === "done" ? "ended without a reply" : `ended ${end.exit}${end.why ? `: ${head(end.why, 300)}` : ""}` };
 }
 
 export function createCodexBody(d: CodexBodyDeps): AttemptBody {
@@ -328,7 +332,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
             );
             return true;
           });
-          if (pause.kind === "auth") return { reply: AUTH_STOPPED, ...(state.close ? { close: state.close } : {}), unfinished: "the model provider refused its key or sign-in" };
+          if (pause.kind === "auth") return { reply: [AUTH_STOPPED, state.reported].filter(Boolean).join("\n\n"), ...(state.close ? { close: state.close } : {}), unfinished: "the model provider refused its key or sign-in" };
           // Until the vendor's reset time when it names one, else PAUSE_MS.
           const at = z.number().parse(
             await a.step(`codex:${turn}:paused`, async () => {
@@ -402,7 +406,11 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
           return { unfinished: engineer ? "only wrote a message, with no code change" : "only wrote a message, with no tool call" };
         }
         // A run the progress watchdog stopped comes back later, as legacy's scheduled retry did, and says nothing until the last try.
-        if (end.stopReason === "progress" && end.exit !== "done" && !state.close && (await retryLater(a, turn))) return { unfinished: stalledWhy(state) };
+        if (end.stopReason === "progress" && end.exit !== "done" && !state.close && (await retryLater(a, turn))) {
+          // The note a tool made (a `task_block` comment) would otherwise go with the reply this run never gave.
+          if (state.reported) await a.notice(`codex:${turn}:note`, state.reported);
+          return { unfinished: stalledWhy(state) };
+        }
         const out = codexOutcome(end, state, scheduled(a.inputs));
         // What the turns read of the comments that arrived while they ran is answered by this run, once the run finished: no second
         // run starts for them. A run that failed leaves them owed.

@@ -17,7 +17,7 @@ import { shareReads, shareWrites } from "./share.ts";
 import { statusWrites } from "./status.ts";
 import type { Ctx, Read, Write } from "./tool.ts";
 import { sourceOp } from "./source-op.ts";
-import { upkeepReads, upkeepWrites } from "./upkeep.ts";
+import { reconcileRerunQueue, recordRerunQueued, rerunTick, upkeepReads, upkeepWrites } from "./upkeep.ts";
 import { onDeploy } from "./deploys.ts";
 import { onProblems } from "./upgrade.ts";
 import { armedFor, onWait, waitReads } from "./waits.ts";
@@ -88,8 +88,10 @@ export function github(api: Api, rates: Rates = shared): ModuleDef {
         await queueMerges(events, ctx);
         const out = await onWait(input, ctx);
         // A tick counts a few merges within a short budget (churn-pass.ts), after the waits' own work; a queue behind a busy feed would never drain if ticks were skipped.
-        if (events.some((e) => z.object({ kind: z.literal("github.tick") }).safeParse(e).success)) await churnTick(ctx);
-        return out;
+        const tick = events.map((e) => z.object({ kind: z.literal("github.tick"), position: z.string() }).safeParse(e)).find((p) => p.success)?.data;
+        if (tick) await churnTick(ctx);
+        // Runs `pr_rerun` cancelled for a job stuck queued are re-run as calls of the module's own (upkeep.ts `rerunTick`).
+        return [...out, ...(tick ? await rerunTick(ctxOf(ctx), tick.position) : [])];
       },
       codehost: (rest, input, ctx) => {
         if (rest === "published") return recordPublication(input, ctx);
@@ -111,12 +113,17 @@ export function github(api: Api, rates: Rates = shared): ModuleDef {
       status: async (input, ctx) => {
         const c = z.object({ connection: z.string(), tool: z.string(), args: z.unknown() }).safeParse(input);
         if (!c.success || c.data.connection !== CONNECTION) return { state: "unknown" };
-        return c.data.tool === "pr_apply_repair" ? proveRepair(c.data.args, ctxOf(ctx)) : proveWrite(c.data.tool, c.data.args, ctxOf(ctx));
+        const call = ctxOf(ctx);
+        // A lost answer may leave a cancellation that landed unrecorded; its row is reconciled before the proof is read.
+        if (c.data.tool === "pr_rerun") await reconcileRerunQueue(c.data.args, call).catch((err: unknown) => console.error(`github: ${c.data.tool}'s cancellations were not reconciled: ${err instanceof Error ? err.message.slice(0, 300) : String(err)}`));
+        return c.data.tool === "pr_apply_repair" ? proveRepair(c.data.args, call) : proveWrite(c.data.tool, c.data.args, call);
       },
       // A write GitHub confirmed: a PR it opened is recorded with its number.
       delivered: async (input, ctx) => {
         const c = z.object({ connection: z.string(), tool: z.string(), args: z.unknown(), result: z.unknown(), task: z.string().nullable() }).safeParse(input);
-        if (c.success && (c.data.connection === CONNECTION || c.data.connection === APPROVE)) await recordDelivered(c.data.tool, c.data.args, c.data.result, c.data.task, ctx);
+        if (!c.success) return {};
+        if (c.data.connection === CONNECTION || c.data.connection === APPROVE) await recordDelivered(c.data.tool, c.data.args, c.data.result, c.data.task, ctx);
+        if (c.data.connection === CONNECTION && c.data.tool === "pr_rerun") await recordRerunQueued(c.data.args, ctx);
         return {};
       },
       // GitHub's answer to a write sent with the sign-in: an organization's single sign-on or app restriction is a need the
