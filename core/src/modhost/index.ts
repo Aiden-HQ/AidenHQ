@@ -22,7 +22,7 @@ import { tooShort } from "./redact.ts";
 import { loadSkills, type SkillIndex } from "../loop/index.ts";
 import { pointEntries, rezoneRoutines, type Seed } from "./declarations.ts";
 import { codeRefused, KERNEL_DIGEST, loadModules, lockDeclarations, publishOrder, readNamed, refuseModule, publishModule, retractModule, seedKernelModule, settleDeclarations, type LoadedModule, type ModuleDirs, type PinnedDir, type Registry, type SettingsView } from "./registry.ts";
-import { fetchLocal, marketplacesOf, pinnedRoots, savedMarketplaces, type FetchOpts, type Instance, type Marketplace } from "./fetch.ts";
+import { fetchLocal, marketplacesOf, pinnedRoots, savedMarketplaces, type FetchOpts, type InstanceAt, type Marketplace } from "./fetch.ts";
 import type { AdapterPairing } from "./adapter-client.ts";
 import { detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
 import { defaultServiceUrl, ownServiceUrl, serviceFns } from "./services.ts";
@@ -101,7 +101,7 @@ export type ModuleHostOpts = {
   instance?: { agentRules: Record<string, string> };
   // Where pinned modules are fetched to (`data/modules`) and how: each enabled module with a saved source loads from its
   // pin, or is refused, never from an unpinned folder of the same name. Absent, saved pins are not resolved here.
-  pins?: { root: string; fetch: FetchOpts; instance?: Instance };
+  pins?: { root: string; fetch: FetchOpts; instance?: InstanceAt };
   now?(): Date;
   // Where the kernel reaches a module's own service; default its container on the module's network (phase 7 joins it).
   serviceUrl?(module: string, service: string, port: number): string;

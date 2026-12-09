@@ -381,6 +381,9 @@ function digestOf(dir: string): string {
 
 /** The instance repository the local modules come from: the owner's own, so the install's credential applies. */
 export type Instance = { url: string };
+/** Where a local pin's repository (`<owner>/<repo>`, the pin's own) is fetched from: GitHub, unless an install says otherwise. */
+export type InstanceAt = (repo: string) => Instance;
+const onGitHub: InstanceAt = (repo) => ({ url: `https://github.com/${repo}.git` });
 
 /**
  * A local module from the instance repository at `sha`: its `modules/<name>/` folder (in `module/`) and the
@@ -462,7 +465,7 @@ const PinRow = z.object({ name: z.string().regex(NAME), tier: z.enum(["official"
  * (recomputed, never trusted from the folder name), a third-party one at its sha. `loadModules` reads the result as
  * `pinned`; a source that can't be had is refused there, so the module stays off with the reason on its row.
  */
-export async function pinnedRoots(store: Store, ws: WorkspaceId, o: { root: string; fetch: FetchOpts; instance?: Instance; marketplaces: Marketplace[] }): Promise<PinnedDir[]> {
+export async function pinnedRoots(store: Store, ws: WorkspaceId, o: { root: string; fetch: FetchOpts; instance?: InstanceAt; marketplaces: Marketplace[] }): Promise<PinnedDir[]> {
   const { rows } = await store.pool.query("select name, tier, source from core.modules where workspace_id = $1 and enabled and source is not null order by name", [ws]);
   const out: PinnedDir[] = [];
   for (const raw of rows) {
@@ -479,8 +482,8 @@ export async function pinnedRoots(store: Store, ws: WorkspaceId, o: { root: stri
         if (s.path !== `modules/${name}`) return { refused: `${name}: its pin names ${s.path}, not modules/${name}` };
         const at = join(o.root, "local", name, s.digest.slice("sha256:".length));
         if (!existsSync(at)) {
-          if (!o.instance) return { refused: `${name}: no instance repository to fetch it from` };
-          const fetched = await fetchLocal(o.fetch, o.root, o.instance, name, s.sha);
+          // The repository the pin itself names: a re-pin of a module never placed here (an agent's library commit) needs no other source.
+          const fetched = await fetchLocal(o.fetch, o.root, (o.instance ?? onGitHub)(s.repo), name, s.sha);
           if ("refused" in fetched) return fetched;
         }
         const have = existsSync(at) ? (() => { try { return digestOf(at); } catch (e) { return errText(e); } })() : "missing";
