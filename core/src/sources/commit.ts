@@ -114,10 +114,21 @@ export async function applyEffects(tx: Tx, ws: WorkspaceId, k: SourceKey, effect
       const id = `${e.event}:${subject}:${String(e.body.from ?? "")}:${String(e.body.to ?? "")}`;
       await append(tx, ws, { source: "core", sourceId: id, kind: e.event, actor: { kind: "system" }, body: { source: k.source, account: k.account, scope: k.scope, ...e.body }, at: ctx.now });
     } else if (e.kind === "ingest_run") {
+      const startedAt = ctx.startedAt ?? ctx.now;
+      const values = [ws, k.source, `${k.account}/${k.scope}`, startedAt, ctx.now, ctx.rows ?? 0, e.error ?? null, e.status, e.error ? null : (ctx.measured?.total ?? null), e.error ? null : (ctx.measured?.fetched ?? null), e.finished ?? null, e.detail ?? null, ctx.nextAt ?? null];
+      // A pass's finish retires its own start marker instead of leaving it behind as a running row.
+      if (e.status === null && ctx.startedAt !== undefined) {
+        const retired = await tx.query(
+          `update src_meta.ingest_run set finished_at = $5, rows = $6, error = $7, status = $8, total = $9, fetched = $10, finished = $11, detail = $12, next_at = $13
+           where workspace_id = $1 and source = $2 and scope = $3 and started_at = $4 and status = 'running'`,
+          values,
+        );
+        if (retired.rowCount) continue;
+      }
       await tx.query(
         `insert into src_meta.ingest_run (workspace_id, source, scope, started_at, finished_at, rows, error, status, total, fetched, finished, detail, next_at)
          values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)`,
-        [ws, k.source, `${k.account}/${k.scope}`, ctx.startedAt ?? ctx.now, ctx.now, ctx.rows ?? 0, e.error ?? null, e.status, e.error ? null : (ctx.measured?.total ?? null), e.error ? null : (ctx.measured?.fetched ?? null), e.finished ?? null, e.detail ?? null, ctx.nextAt ?? null],
+        values,
       );
     } else if (e.kind === "purge") {
       // Warehouse rows carry the scope, not the account: another account still reading the same scope keeps them.
@@ -140,6 +151,11 @@ export async function applyEffects(tx: Tx, ws: WorkspaceId, k: SourceKey, effect
 
 // `key`, when the disposition is about one scope: recovery and Board find it by that key, never by its subject text.
 export async function disposition(tx: Tx, ws: WorkspaceId, subject: string, d: Disposition | { outcome: "too_large" | "invalid_item" | "refused"; why: string; detail: Record<string, Json> }, o: { sourceId?: string; kind?: "source" | "event"; key?: Pick<SourceKey, "source" | "account" | "scope"> } = {}) {
+  // A scope's retirement record is the latest one: an older one answers no board or resync read, and keeping each cycle
+  // would accumulate them forever (retention keeps every `retired` row).
+  if (d.outcome === "retired" && o.key) {
+    await tx.query("delete from core.dispositions where workspace_id = $1 and source = $2 and account = $3 and scope = $4 and outcome = 'retired'", [ws, o.key.source, o.key.account, o.key.scope]);
+  }
   await tx.query("insert into core.dispositions (workspace_id, subject_kind, subject, source_id, outcome, why, detail, source, account, scope) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10)", [
     ws, o.kind ?? "source", subject, o.sourceId ?? null, d.outcome, d.why, JSON.stringify(d.detail), o.key?.source ?? null, o.key?.account ?? null, o.key?.scope ?? null,
   ]);

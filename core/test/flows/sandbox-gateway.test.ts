@@ -8,11 +8,11 @@ import { StreamableHTTPClientTransport } from "@modelcontextprotocol/sdk/client/
 import { LAUNCHER_HEADER, type CodeSessionSpec, type SessionSpec } from "../../launcher/protocol.ts";
 import { startHttp, type Http } from "../../src/http/index.ts";
 import { createIdentity } from "../../src/identity/index.ts";
-import { resultText } from "../../src/loop/index.ts";
+import { resultText } from "../../src/tool-text/index.ts";
 import { AgentId, AttemptId, SandboxId, TaskId, WorkspaceId, type AttemptRef } from "../../src/kinds/index.ts";
 import { OPENROUTER_WEB_SEARCH_TOKENS, OPENROUTER_WEB_SEARCH_USD, ZDR_ROUTING, type CatalogModel } from "../../src/models/index.ts";
-import { reserveEnvelope } from "../../src/policy/index.ts";
-import { boxAppSessions } from "../../src/runtime/index.ts";
+import { reserveEnvelope, taskSpentUsd } from "../../src/policy/index.ts";
+import { boxAppSessions } from "../../src/code/index.ts";
 import { agentRuns, gitTokenGate, codeHostFor, gitCache, githubCodeHost, localCodeHost, readTools, repoScope, sandboxRoutes, stagedRef, type AgentCalls, type CodeHost } from "../../src/sandbox/index.ts";
 import { autonomyIn, catalogOf, type Catalog } from "../../src/settings/index.ts";
 import { boxServer } from "../../launcher/forward.ts";
@@ -57,7 +57,7 @@ async function makeRepo(bare: string, n: number): Promise<string[]> {
 }
 
 // A session sandbox on work item w1, held live by run-1, with a $5 envelope; its repos served by `codeHost`.
-async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpec>; agent?: { repos?: string[]; web?: boolean }; codeHost?: CodeHost; listed?: (repo: string) => boolean; clone?: (repo: string) => boolean; catalog?: (ws: WorkspaceId) => Catalog; reads?: (ref: AttemptRef, c: ToolCall) => unknown | Promise<unknown>; upstream?: string; instanceRepo?: string; price?: (m: string) => CatalogModel | "unlisted"; provider?: "chatgpt" | "claude"; chatgpt?: (body: Record<string, unknown>) => Response; claude?: (body: Record<string, unknown>) => Response; stream?: (ref: AttemptRef, delta: string) => void } = {}) {
+async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpec>; agent?: { repos?: string[]; web?: boolean }; codeHost?: CodeHost; listed?: (repo: string) => boolean; clone?: (repo: string) => boolean; catalog?: (ws: WorkspaceId) => Catalog; reads?: (ref: AttemptRef, c: ToolCall) => unknown | Promise<unknown>; upstream?: string; trueUp?: (generation: string) => Promise<number | undefined>; instanceRepo?: string; price?: (m: string) => CatalogModel | "unlisted"; provider?: "chatgpt" | "claude"; chatgpt?: (body: Record<string, unknown>) => Response; claude?: (body: Record<string, unknown>) => Response; stream?: (ref: AttemptRef, delta: string) => void } = {}) {
   const db = await withDb();
   cleanup.push(() => db.drop());
   const ws = WorkspaceId.parse(crypto.randomUUID());
@@ -152,7 +152,7 @@ async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpe
       price: (m, provider = "openrouter") => (provider === "claude" ? (m === MODEL ? { ...PRICE, in: 2 } : "unlisted") : provider === "chatgpt" ? (m === MODEL ? { ...PRICE, in: 3 } : "unlisted") : m === MODEL ? PRICE : (o.price?.(m) ?? "unlisted")),
       openrouterKey: () => "or-key",
       upstream: o.upstream ?? or.url,
-      trueUp: async () => 0.25,
+      trueUp: o.trueUp ?? (async () => 0.25),
       ...(o.chatgpt ? { chatgpt: { send: async (body: Record<string, unknown>) => o.chatgpt!(body) } } : {}),
       ...(o.claude ? { claude: { send: async (body: Record<string, unknown>) => o.claude!(body) } } : {}),
       classify: (_p, _status, text) => (text.includes("usage_limit_reached") ? { kind: "quota" as const, message: "the plan's limit is reached", resetAt: new Date(2_000_000_000_000).toISOString() } : { kind: "transient" as const, message: text }),
@@ -280,6 +280,12 @@ test("an upstream that drops a tool call's required arguments is asked around on
     [0.01, "gen-bad1"],
     [0.01, "gen-good1"],
   ]);
+  // The loss is counted: one event with the agent, model, tool and tool count, never the arguments.
+  const lost = await until("the lost call is recorded", async () => {
+    const r = (await w.db.store.pool.query("select body from events.log where workspace_id = $1 and kind = 'tool.args_lost'", [w.ws])).rows;
+    return r.length ? r : undefined;
+  });
+  expect(lost.map((r) => r.body)).toEqual([{ agent: "a", model: MODEL, tool: "slack_read", offered: 2 }]);
 
   // The run's next call avoids the upstream; an empty call to a tool that requires nothing is passed on as it is.
   w.or.reply(reply("gen-exec", "{}", "exec"));
@@ -437,7 +443,7 @@ test("a refused or unreachable upstream holds nothing", async () => {
   const w = await world();
   w.or.reply({ status: 400, body: JSON.stringify({ error: { message: "bad request" } }) });
   expect((await w.post("/api/v1/responses", { model: MODEL, input: "a" })).status).toBe(400);
-  // A refusal that named a generation ran nothing either; a 5xx that named one keeps its hold.
+  // A refusal that named a generation ran nothing either; a 5xx that named one is over but unpriced.
   w.or.reply({ status: 429, headers: { "x-generation-id": "gen-429" }, body: JSON.stringify({ error: { message: "temporarily rate-limited upstream", code: 429 } }) });
   expect((await w.post("/api/v1/responses", { model: MODEL, input: "b" })).status).toBe(429);
   w.or.reply({ status: 503, headers: { "x-generation-id": "gen-503" }, body: JSON.stringify({ error: { message: "overloaded", code: 503 } }) });
@@ -445,7 +451,7 @@ test("a refused or unreachable upstream holds nothing", async () => {
   expect(await w.children()).toEqual([
     { status: "settled", cost: 0, generation_id: null },
     { status: "settled", cost: 0, generation_id: "gen-429" },
-    { status: "reserved", cost: null, generation_id: "gen-503" },
+    { status: "estimated", cost: expect.any(Number), generation_id: "gen-503" },
   ]);
 });
 
@@ -469,8 +475,10 @@ test("a 402 costs nothing in every shape the vendor sends it: an answer, a typed
   ]);
 });
 
-test("a stream that fails before any output costs nothing; one that fails after output is trued up", async () => {
-  const w = await world();
+test("a stream that fails before any output costs nothing; one that fails after output is trued up, and one the vendor cannot price yet stops holding its worst case", async () => {
+  const w = await world({ trueUp: async (g) => (g === "gen-lag" ? undefined : 0.25) });
+  const spent = () => w.db.store.tx((tx) => taskSpentUsd(tx, w.ws, w.ref.task));
+  const before = await spent();
   // An upstream's rate limit, reported in the stream after the generation was named: nothing ran, so nothing is owed.
   w.or.reply(sse({ type: "response.created", response: { id: "gen-rl" } }, { type: "response.failed", response: { id: "gen-rl", status: "failed", error: { code: 429, message: "temporarily rate-limited upstream" } } }));
   expect(await (await w.post("/api/v1/responses", { model: MODEL, input: "a", stream: true })).text()).toContain("response.failed");
@@ -480,14 +488,21 @@ test("a stream that fails before any output costs nothing; one that fails after 
   expect(await (await w.post("/api/v1/responses", { model: MODEL, input: "b", stream: true })).text()).toContain("response.failed");
   w.or.reply(sse({ type: "response.created", response: { id: "gen-5xx" } }, { type: "error", code: 502, message: "upstream went away" }));
   expect(await (await w.post("/api/v1/responses", { model: MODEL, input: "c", stream: true })).text()).toContain("went away");
-  expect(await until("all settled", async () => {
+  // The vendor's record is not there yet: the ended call is closed at its estimate, which no limit counts, before the box sees its end.
+  w.or.reply(sse({ type: "response.created", response: { id: "gen-lag" } }, { type: "error", code: 502, message: "upstream went away" }));
+  expect(await (await w.post("/api/v1/responses", { model: MODEL, input: "d", stream: true })).text()).toContain("went away");
+  expect((await w.children())[3]).toMatchObject({ status: "estimated", generation_id: "gen-lag" });
+  expect(await until("all closed", async () => {
     const k = await w.children();
-    return k.every((c) => c.status === "settled") && k.length === 3 ? k : undefined;
+    return k.every((c) => c.status !== "reserved") && k.length === 4 ? k : undefined;
   })).toEqual([
     { status: "settled", cost: 0, generation_id: "gen-rl" },
     { status: "settled", cost: 0.25, generation_id: "gen-mid" },
     { status: "settled", cost: 0.25, generation_id: "gen-5xx" },
+    { status: "estimated", cost: expect.any(Number), generation_id: "gen-lag" },
   ]);
+  // Its estimate counts nowhere: the envelope's room shrank by it, and nothing else grew.
+  expect(await spent()).toBeCloseTo(before - ((await w.children())[3]?.cost ?? 0), 6);
 });
 
 test("the box's own token never reaches the model, wherever it shows up in the call", async () => {
@@ -1093,6 +1108,8 @@ test("an agent box's MCP is its run's: every tool it offers, as the item's owner
   ];
   const calls: AgentCalls = {
     tools: async (c) => (c.untrusted ? tools.filter((t) => t.name.startsWith("core__")) : tools),
+    listed: async () => {},
+    offers: async (c, name) => (c.untrusted ? tools.filter((t) => t.name.startsWith("core__")) : tools).some((t) => t.name === name),
     async call(c, name, args) {
       as.push(`${c.ref.attempt} ${c.item}${c.untrusted ? " untrusted" : ""}`);
       order.push(`start ${name}`);
@@ -1143,6 +1160,8 @@ test("a mark that lands during an agent run's call withholds a connection tool's
     agent: {},
     agentCalls: {
       tools: async (c) => (c.untrusted ? [] : [{ name: "gh__pr_read", description: "", inputSchema: {}, ack: false }]),
+      listed: async () => {},
+      offers: async (c, name) => !c.untrusted && name === "gh__pr_read",
       call: async () => (started(), await held, { text: "SECRET-DATA", isError: false }),
     },
   });
@@ -1157,14 +1176,14 @@ test("a mark that lands during an agent run's call withholds a connection tool's
 });
 
 test("an agent box whose attempt does not wait on it is told to ask again", async () => {
-  const w = await world({ agent: {}, agentCalls: { tools: async () => undefined, call: async () => ({ text: "", isError: true }) } });
+  const w = await world({ agent: {}, agentCalls: { tools: async () => undefined, listed: async () => {}, offers: async () => false, call: async () => ({ text: "", isError: true }) } });
   const r = await fetch(`${w.http.url}/sandbox/mcp`, { method: "POST", headers: { ...w.headers(), "content-type": "application/json", accept: "application/json, text/event-stream" }, body: "{}" });
   expect(r.status).toBe(503);
 });
 
 test("a coding session's box is never served as an agent run", async () => {
   let asked = 0;
-  const w = await world({ agentCalls: { tools: async () => (asked++, []), call: async () => (asked++, { text: "", isError: false }) } });
+  const w = await world({ agentCalls: { tools: async () => (asked++, []), listed: async () => {}, offers: async () => false, call: async () => (asked++, { text: "", isError: false }) } });
   await (await w.mcp()).listTools();
   expect(asked).toBe(0);
 });
@@ -1179,6 +1198,8 @@ test("an agent run's `aidenhq publish` uploads its branch through the box listen
   const tools = ["code__publish", "code__publish_reviewed"].map((name) => ({ name, description: name, inputSchema: { type: "object" }, ack: false }));
   const agentCalls: AgentCalls = {
     tools: async () => tools,
+    listed: async () => {},
+    offers: async (_c, name) => tools.some((t) => t.name === name),
     call: async (_c, name, args) => (called.push({ name, args }), name === "code__publish" ? { text: "error: needs_review:\nthis push needs review", isError: true } : { text: "{\"repo\":\"acme/app\"}", isError: false }),
   };
   const w = await world({ agent: { repos: ["acme/app"] }, codeHost: codeHostFor({ local: localCodeHost(dir), github: fake }), agentCalls, listed: (r) => r === "acme/app" });
@@ -1380,7 +1401,7 @@ test("an agent box's gateway allows the code-review models the module names, bil
   const SOL = "openai/gpt-6.2-sol";
   const w = await world({ agent: {}, price: (m) => (m === SOL ? { ...PRICE, id: SOL } : "unlisted") });
   const at = { ws: w.ws, agent: w.agent, task: w.task, attempt: w.ref.attempt, fence: 1, item: "w1", authority: "owner" as const, origKey: "o" } as never;
-  const ask = { prompt: "p", fullPrompt: "p", handbook: "", model: MODEL, effort: "high", skills: [], repos: ["acme/app"], notes: [], tools: [], web: false, agentName: "A", provider: "openrouter" as const };
+  const ask = { prompt: "p", fullPrompt: "p", handbook: "", model: MODEL, effort: "high", skills: [], repos: ["acme/app"], notes: [], tools: [], catalog: { all: [], core: [] }, web: false, agentName: "A", provider: "openrouter" as const };
   const runs = agentRuns({ store: w.db.store, limits: async () => limits, boxUrl: "http://10.0.0.1:8200", now: () => new Date(), reviewModels: async () => [SOL] });
   const launched = await runs.launch(at, ask, "codex:1");
   if ("kind" in launched) throw new Error(launched.why);
@@ -1410,7 +1431,7 @@ test("an agent run's `aidenhq apply` stages the instance repository's branch onl
   await makeRepo(join(dir, "acme", "inst.git"), 1);
   const fake: CodeHost = { reach: async () => true, reachable: async () => true, as: async () => ({ token: "t0k", as: "app" }), defaultBranch: async () => "main", token: async () => ({ token: "t0k", expiresAt: new Date(Date.now() + 3_600_000) }), remote: (r) => join(dir, `${r}.git`), openPulls: async () => [] };
   const called: { name: string; args: unknown }[] = [];
-  const agentCalls: AgentCalls = { tools: async () => [], call: async (_c, name, args) => (called.push({ name, args }), { text: "{\"landed\":true}", isError: false }) };
+  const agentCalls: AgentCalls = { tools: async () => [], listed: async () => {}, offers: async () => false, call: async (_c, name, args) => (called.push({ name, args }), { text: "{\"landed\":true}", isError: false }) };
   // The instance repository is outside every list a publish reaches (`listed`).
   const w = await world({ agent: {}, codeHost: codeHostFor({ local: localCodeHost(dir), github: fake }), agentCalls, listed: () => false, instanceRepo: "acme/inst" });
   const grant = (tool: string) =>
@@ -1426,7 +1447,7 @@ test("an agent run's `aidenhq apply` stages the instance repository's branch onl
   await sh(dir, "git", "clone", "-q", join(dir, "acme", "inst.git"), join(ws, "inst"));
   await sh(join(ws, "inst"), "git", "remote", "set-url", "origin", "aidenhq://acme/inst");
   await sh(join(ws, "inst"), "git", "checkout", "-q", "-b", "fleet/kit");
-  await Bun.write(join(ws, "inst", "modules", "kit", "manifest.yaml"), "protocol: 2\n");
+  await Bun.write(join(ws, "inst", "modules", "kit", "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\n");
   await sh(join(ws, "inst"), "git", "add", "-A");
   await sh(join(ws, "inst"), "git", "commit", "-q", "-m", "kit");
   const sha = await sh(join(ws, "inst"), "git", "rev-parse", "HEAD");
@@ -1453,6 +1474,18 @@ test("an agent run's `aidenhq apply` stages the instance repository's branch onl
   expect(await sh(dir, "git", "--git-dir", join(w.dir, "git", "acme", "inst.git"), "rev-parse", stagedRef(w.sbx, "fleet/kit"))).toBe(sha);
 }, 60_000);
 
+test("a model no upstream serves with the deferral protocol is asked again without it, and never asked again", async () => {
+  const OTHER = "openai/gpt-nodefer";
+  const w = await world({ spec: { models: [MODEL, OTHER] }, price: (m) => (m === OTHER ? PRICE : "unlisted") });
+  const tools = [{ type: "function", name: "exec_command" }];
+  w.or.reply({ status: 400, body: JSON.stringify({ error: { code: 400, message: "No endpoint supports deferred tools for this model." } }) }, { events: answer("fine") }, { events: answer("ok") }, { events: answer("ok") });
+  expect(await (await w.post("/api/v1/responses", { model: OTHER, input: "a", stream: true, tools })).text()).toContain("fine");
+  await (await w.post("/api/v1/responses", { model: OTHER, input: "b", stream: true, tools })).text();
+  // Another model still asks.
+  await (await w.post("/api/v1/responses", { model: MODEL, input: "c", stream: true, tools })).text();
+  expect(w.or.requests.map((r) => r.body["deferred_tools"] !== undefined)).toEqual([true, false, false, true]);
+});
+
 // Last in the file: an account that refuses the protocol is remembered for the process.
 test("OpenRouter is asked to defer none of a run's tools, unless there are too many or its account refuses the ask", async () => {
   const w = await world();
@@ -1464,13 +1497,14 @@ test("OpenRouter is asked to defer none of a run's tools, unless there are too m
   await (await w.post("/api/v1/responses", { model: MODEL, input: "b", stream: true, tools: [{ type: "function", name: "exec_command" }, ns(99)] })).text();
   await (await w.post("/api/v1/responses", { model: MODEL, input: "c", stream: true })).text();
   expect(w.or.requests.map((r) => r.body["deferred_tools"])).toEqual([ask, undefined, undefined]);
-  // The agent at the limit is told to the owner once, and its request still went up whole.
+  // The agent at the limit is recorded once as an event (never an owner notice), and its request still went up whole.
   const told = await until("the agent at the limit is reported", async () => {
-    const r = await w.db.owner.tx((tx) => tx.query("select body->>'text' as text from events.log where workspace_id = $1 and source = 'tool-limit'", [w.ws]));
+    const r = await w.db.owner.tx((tx) => tx.query("select body->>'offered' as offered from events.log where workspace_id = $1 and kind = 'tool.over_limit'", [w.ws]));
     return r.rows.length ? r.rows : undefined;
   });
   expect(told.length).toBe(1);
-  expect(String(told[0]?.text)).toContain("request of 100 tools");
+  expect(told[0]?.offered).toBe("100");
+  expect((await w.db.owner.tx((tx) => tx.query("select 1 from events.log where workspace_id = $1 and source = 'tool-limit'", [w.ws]))).rows).toEqual([]);
   // An account the protocol is not open to: asked again without it, and never asked again.
   w.or.reply({ status: 403, body: JSON.stringify({ error: { code: 403, message: "Deferred-tool protocol is unavailable for this workspace." } }) }, { events: answer("fine") }, { events: answer("ok") });
   expect(await (await w.post("/api/v1/responses", { model: MODEL, input: "d", stream: true, tools: [ns(3)] })).text()).toContain("fine");

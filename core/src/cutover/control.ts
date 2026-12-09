@@ -8,13 +8,14 @@ import type { Settings } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
 import type { WorkDeps } from "../work/index.ts";
 import type { Writes } from "../writes/index.ts";
-import { connectionDir, reportStatus, type SigninCheck } from "../modhost/index.ts";
+import { connectionDir, legacySignedOut, reportStatus, type SigninCheck } from "../modhost/index.ts";
 import { connectionsFor, legacyRelease } from "./check.ts";
 import { readConnections } from "./connections.ts";
 import { AppHost, appsPlan, legacyApps, loadedApps, type AppPlan } from "./apps.ts";
-import { carriedStates, legacySignedOut, type CarriedState } from "./credentials.ts";
+import { carriedStates, type CarriedState } from "./credentials.ts";
 import { checkRelease } from "./decide.ts";
 import { importLegacy } from "./import.ts";
+import { reimportModuleWarehouse } from "./modules.ts";
 import { postReport } from "./finish.ts";
 import { CI_RUNNERS } from "./settings.ts";
 import { LEGACY_RELEASE } from "./map.ts";
@@ -37,7 +38,8 @@ export const ImportRequest = z.object({
   stage: z.enum(["pre", "final", "tail"]),
   from: z.string().min(1),
   pcSchema: z.string().default("cutover_pc"),
-  warehouseUrl: z.string().min(1),
+  // Null: legacy has no warehouse (the cutover passed `--no-warehouse`).
+  warehouseUrl: z.string().min(1).nullable(),
   ddl: z.string().optional(),
   runnerLogs: z.string().optional(),
   connections: z.string().optional(),
@@ -52,6 +54,9 @@ export const ImportRequest = z.object({
 export type ImportRequest = z.infer<typeof ImportRequest>;
 /** `/apps`: each legacy app of the staged root and what carries into the apps the held kernel loaded. */
 export const AppsRequest = z.object({ from: z.string().min(1), appHost: AppHost.default({ secrets: [], volumes: [] }) });
+
+/** `/reimport`: one module's import of its declared legacy warehouse tables, again, from a copy of legacy's warehouse (`reimportModuleWarehouse`). */
+export const ReimportRequest = z.object({ module: z.string().min(1), warehouseUrl: z.string().min(1), pcSchema: z.string().default("cutover_pc") });
 
 /** The held kernel's apps plan: the one the tail writes by and the cutover verb copies volumes by. */
 export async function heldAppsPlan(d: Pick<ControlDeps, "ws" | "store">, r: z.infer<typeof AppsRequest>): Promise<AppPlan[]> {
@@ -235,6 +240,11 @@ export function serveCutover(path: string, d: ControlDeps): { stop(): void } {
           const r = ImportRequest.parse(await req.json());
           return json(200, { ok: true, report: await serial(() => runStage(d, r)) });
         }
+        // Unlike a stage, it runs on an open kernel too: it writes only the module's own store, through its own op.
+        if (url.pathname === "/reimport") {
+          const r = ReimportRequest.parse(await req.json());
+          return json(200, { ok: true, ...(await serial(() => reimportModuleWarehouse({ owner: d.owner, ws: d.ws, src: { pcSchema: r.pcSchema }, modules: d.modules, warehouseUrl: r.warehouseUrl }, r.module))) });
+        }
         if (url.pathname === "/signin-check") return json(200, { ok: true, failed: await serial(() => signinCheck(d)) });
         // The report ends the move (it closes the gate agents wait on, which wakes them): only the kernel's own engine may do that.
         if (url.pathname === "/report") return json(200, { ok: true, text: await serial(() => postReport(d.store, d.work)) });
@@ -255,7 +265,7 @@ export function serveCutover(path: string, d: ControlDeps): { stop(): void } {
 }
 
 /** The CLI's side: one control request to the held kernel, waiting as long as the stage takes. */
-export async function askKernel(path: string, control: "/import" | "/signin-check" | "/credentials" | "/apps" | "/report", body: unknown): Promise<unknown> {
+export async function askKernel(path: string, control: "/import" | "/reimport" | "/signin-check" | "/credentials" | "/apps" | "/report", body: unknown): Promise<unknown> {
   // as: Bun's own fetch options (a Unix socket, no timeout), which the DOM type does not name.
   const res = await fetch(`http://kernel${control}`, { method: "POST", body: JSON.stringify(body), headers: { "content-type": "application/json" }, unix: path, timeout: false } as RequestInit);
   const out = z.object({ ok: z.boolean().optional(), error: z.string().optional() }).loose().parse(await res.json());

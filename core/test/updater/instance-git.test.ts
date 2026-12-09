@@ -51,7 +51,7 @@ function setup() {
   const root = temp("legacy-");
   write(root, { ".env": `AIDENHQ_INSTANCE_DIR=${instance}\n` });
   const port = temp("port-");
-  write(port, { "modules/notes/manifest.yaml": "protocol: 2\nname: notes\n", "modules/kept/manifest.yaml": "protocol: 2\nname: kept\n" });
+  write(port, { "modules/notes/manifest.yaml": "protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: notes\n", "modules/kept/manifest.yaml": "protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: kept\n" });
   return { remote, instance, port, host: legacyHost({ root, exec: asOwner }) };
 }
 const FILES = ["modules/notes/manifest.yaml", "modules/kept/manifest.yaml"];
@@ -72,7 +72,7 @@ test("the generated manifests are one commit, found again on a resume, and pushe
 
 test("an owner's uncommitted manifest is kept as it is, and anything else staged stays out of both commits", async () => {
   const t = setup();
-  write(t.instance, { "modules/kept/manifest.yaml": "protocol: 2\nname: kept\ndescription: the owner's own, not committed\n", "instance.yaml": "settings: { x: 1 }\n" });
+  write(t.instance, { "modules/kept/manifest.yaml": "protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: kept\ndescription: the owner's own, not committed\n", "instance.yaml": "settings: { x: 1 }\n" });
   git(t.instance, "add", "instance.yaml");
   const g = (await t.host.instanceGit())!;
   await g.commit(t.port, FILES, "feat(modules): ports", "attempt-2");

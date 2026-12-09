@@ -6,7 +6,7 @@ import { Rates, type Tier } from "./rate.ts";
 // injected so a test serves recorded or synthetic answers.
 export type Http = (req: HttpRequest) => Promise<HttpResponse>;
 // `rates`: the worker's shared record of GitHub's budgets (rate.ts `rates`); a test leaves it out for one of its own.
-export type Deps = { http: Http; now(): number; config: Config; warn?: (message: string) => void; rates?: Rates };
+export type Deps = { http: Http; now(): number; config: Config; /** The bot login of the App the install writes as (the host's `app.identity`); undefined when no App is set up. */ appLogin?(): Promise<string | undefined>; warn?: (message: string) => void; rates?: Rates };
 // What to cover. Read from the module's settings by the worker (settings.read); a test passes lists.
 export type Config = { orgs(): Promise<string[]>; coverage(): Promise<string[]>; repos(): Promise<string[]>; /** The fleet's GitHub org (`github_fleet_org`): every repo of it gets a feed, for code review's default reviews. */ fleetOrg?(): Promise<string>; /** The repos whose merge queue the feed reads (the ones approval-carry is on for), each with a key that changes when its settings do: the feed says so (a resync), so the module judges the repo's open PRs again. */ queued?(): Promise<Record<string, string>>; /** The branches auto-deploying apps build from (the kernel's `codehost.deploy_branches`): the feed announces their moves too. */ deployBranches?(): Promise<{ repo: string; branch: string }[]>; /** The source's people still without an email, after a user id (the declared read `no_email`), for the `emails` scope. */ noEmail?(after: string): Promise<{ user_id: string; handle: string }[]> };
 

@@ -8,6 +8,7 @@ import { codeHostFor, launcherClient, localCodeHost, markUntrusted, sandboxReten
 import { comment, grant, resumeWait, type AttemptCtx } from "../../src/work/index.ts";
 import { world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
+import { codePart } from "../../src/code/index.ts";
 
 // The launch step's refusals and provenance, on real Postgres and real git with no computer behind it: a stub launcher
 // records every call, so a refusal can be shown to have reached nothing. The sessions themselves run in
@@ -78,6 +79,7 @@ async function setup(o: { limits?: { dayUsd: number; monthUsd: number; taskUsd?:
   const shas = await repos(join(dir, "local"));
   const launcher = stubLauncher();
   w = await world({
+    parts: { code: codePart },
     ...(o.limits ? { limits: o.limits } : {}),
     sandbox: {
       launcher: { url: launcher.url, key: () => "launcher-key", boxUrl: "http://10.231.10.1:8200" },
@@ -228,9 +230,13 @@ test("a continuation stopped before it started still continues the chain", async
   await insert("sbx_a", { exit: "done", checkpoint: 3 }, spec("sbx_a"));
   await insert("sbx_s", { exit: "stopped", checkpoint: null }, spec("sbx_s", { sandbox: "sbx_a", checkpoint: 3 }));
   await insert("sbx_e", { exit: "stopped", checkpoint: null }, spec("sbx_e"));
+  // P saved checkpoint 2, but its folder was purged when its task closed earlier.
+  await insert("sbx_p", { exit: "done", checkpoint: 2 }, spec("sbx_p"));
+  await x.q("update core.sandboxes set purged_at = now() where id = 'sbx_p'");
   const got = caller(x, a, [
     { name: "c1", args: { repo: "local/demo", branch: "agent/t/chain", prompt: "p", continue: "sbx_s" } },
     { name: "c2", args: { repo: "local/demo", branch: "agent/t/chain", prompt: "p", continue: "sbx_e" } },
+    { name: "c3", args: { repo: "local/demo", branch: "agent/t/chain", prompt: "p", continue: "sbx_p" } },
   ]);
   await x.tx((t) => comment(t, task, { body: "go", by: x.owner }));
   await until("the continuation", async () => (await x.q("select 1 from core.sandboxes where task_id = $1 and state = 'launching'", [task])).length === 1 || undefined);
@@ -240,7 +246,7 @@ test("a continuation stopped before it started still continues the chain", async
   expect(row.spec.harness).toBe("claude");
   await exitByHand(x, task);
   await x.settled(task, 2);
-  expect(got.map((g) => ("kind" in g ? g.code : "ran"))).toEqual(["ran", "nothing_to_continue"]);
+  expect(got.map((g) => ("kind" in g ? g.code : "ran"))).toEqual(["ran", "nothing_to_continue", "nothing_to_continue"]);
 });
 
 // The box never comes: a test ends a launched session by hand, as the reconciler's exit transaction would.

@@ -1,0 +1,29 @@
+# One page of a pull request's head check contexts past the first page of merge_state, from a cursor. The head is read from
+# the pull request (so a fork's head works too) and isRequired is kept on every page, as the merge rule judges each name by it.
+query HeadChecks($owner: String!, $name: String!, $number: Int!, $headAfter: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      number
+      state
+      headRefOid
+      baseRefName
+      commits(last: 1) {
+        nodes {
+          commit {
+            oid
+            statusCheckRollup {
+              contexts(first: 100, after: $headAfter) {
+                pageInfo { hasNextPage endCursor }
+                nodes {
+                  __typename
+                  ... on CheckRun { databaseId name status conclusion startedAt completedAt isRequired(pullRequestNumber: $number) }
+                  ... on StatusContext { context state description createdAt isRequired(pullRequestNumber: $number) }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

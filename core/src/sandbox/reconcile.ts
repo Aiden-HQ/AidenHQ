@@ -6,14 +6,14 @@ import { z } from "zod";
 import { BuildResult, CheckResult, CodeSessionSpec, CONTEXT_MAX, redactTokens, SessionResult, SessionSpec, type LaunchSpec, type Limits, type RunView } from "../../launcher/protocol.ts";
 import type { Engine } from "../engine/index.ts";
 import { append } from "../events/index.ts";
-import { SandboxId, TaskId, WorkspaceId, checkInputKey } from "../kinds/index.ts";
+import { SandboxId, TaskId, WorkspaceId, checkInputKey, reserveBytes } from "../kinds/index.ts";
 import { claudeErrorKind } from "../models/index.ts";
 import { closeEnvelope, interruptChildren, recordPlanCost, type TrueUp } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { RECORD_DAYS, resumeWait, serialPass } from "../work/index.ts";
 import type { LauncherClient } from "./client.ts";
 import { BUILDKIT_IMAGE } from "../../launcher/protocol.ts";
-import { CheckSpec } from "./check.ts";
+import { CheckSpec, KEPT_MAX } from "./check.ts";
 import type { Pause } from "./gateway.ts";
 import { BUILD_MS, BuildSpec } from "./prebuild.ts";
 import { checkVerdict, desiredRun, queuedExpiryMs, sandboxStep, type Completion, type ItemOwner, type SandboxEffect, type SandboxState, type StopReason } from "./decide.ts";
@@ -60,6 +60,17 @@ const LOCK = "select pg_try_advisory_lock(hashtext('sandbox-reconciler')) as ok"
 const UNLOCK = "select pg_advisory_unlock(hashtext('sandbox-reconciler'))";
 const RETAIN_BATCH = 25;
 const RUN_DAYS = 14;
+const PURGE_AFTER_MS = 60 * 60_000;
+// One folder per pass: a launch queued behind a purge waits for one delete, never for a backlog. Two attempts let a
+// failed purge skip to the next due folder without holding launches for a long run of launcher timeouts.
+const PURGE_PER_PASS = 1;
+const PURGE_ATTEMPTS = 2;
+const PURGE_CANDIDATES = 10;
+// A finished run whose folder nothing reads again ($1: removed before this, and a coding session's task closed before it).
+const PURGE_DUE = `s.purged_done_at is null and s.removed_at < $1 and (
+  (s.kind in ('check', 'build') and s.state = 'exited')
+  or (s.kind = 'session' and s.state = 'collected' and (s.spec->>'mode' = 'agent'
+    or exists (select 1 from core.tasks t where t.workspace_id = s.workspace_id and t.id = s.task_id and t.status in ('done', 'cancelled') and t.updated_at < $1))))`;
 const DAY = 86_400_000;
 
 const Row = z.object({
@@ -279,10 +290,11 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     }
     // The repo image chosen at launch, else the computer image.
     const image = z.string().nullable().parse(rows[0].image) ?? d.image();
+    const untrusted = r.task_id && (await store.pool.query("select 1 from core.code_untrusted where workspace_id = $1 and task_id = $2", [r.workspace_id, r.task_id])).rowCount;
     await d.launcher.context(r.id, await contextTar(spec.skills, (id) => d.skillDir(r.workspace_id, id)));
     const launch: LaunchSpec = {
       kind: "session", image, token: d.mint(r.id, gen), limits: SESSION_LIMITS, deadlineAt: spec.deadlineAt, sessionJson: spec,
-      ...(r.volume ? { volume: r.volume } : {}),
+      ...(r.volume ? { volume: r.volume } : {}), ...(spec.plan || untrusted ? { ownCache: true as const } : {}),
     };
     const out = await d.launcher.put(r.id, { gen, spec: launch });
     // A repo image Docker no longer has: the session starts on the computer image, and the stale image row goes (the next
@@ -466,8 +478,11 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     await append(tx, r.workspace_id, { source: "core", sourceId: `${kind}:${r.id}:${String(body["gen"] ?? "")}`, kind, actor: { kind: "system" }, ...(r.task_id ? { taskId: r.task_id } : {}), body: { sandbox: r.id, ...body } });
   }
 
-  // A finished run's containers go at once (collect reads only its row and folder); the folder stays for `continue` and
-  // push until retention purges it.
+  // A finished run's containers go at once (collect reads only its row and folder). Its folder goes an hour after that
+  // (PURGE_AFTER_MS), one per pass so a launch never waits behind a backlog, once nothing reads it again: a check or build
+  // (the kernel read its result when it exited; a check's kept file is stored on its row first, where `checks.kept` finds
+  // it), an agent's collected run (its publish reads the uploaded branch and its next run the volume, never the folder), and
+  // a coding session's once its task closed (push and `continue` read its checkpoint until then; a later `continue` is refused).
   async function removeFinished() {
     const { rows } = await store.pool.query("select workspace_id, id, gen from core.sandboxes where state in ('exited', 'collected') and removed_at is null limit 50");
     for (const r of rows) {
@@ -478,10 +493,39 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
         console.error(`sandbox: ${String(r.id)}'s containers could not be removed`, e);
       }
     }
+    const cutoff = new Date(d.now().getTime() - PURGE_AFTER_MS);
+    const done = await store.pool.query(`select s.workspace_id, s.id, s.gen, s.purged_at, s.receipt is not null as served from core.sandboxes s where ${PURGE_DUE} order by s.removed_at, s.id limit ${PURGE_CANDIDATES}`, [cutoff]);
+    let purged = 0, attempts = 0;
+    for (const r of done.rows) {
+      if (purged >= PURGE_PER_PASS || attempts >= PURGE_ATTEMPTS) break;
+      const id = z.string().parse(r.id);
+      const claimedNow = r.purged_at === null;
+      try {
+        // Only a check with a receipt has its kept file served (`checks.kept`).
+        const kept = r.served === true ? await d.launcher.file(id, "keep", KEPT_MAX) : undefined;
+        if (kept) await store.pool.query("update core.sandboxes set kept = $3 where workspace_id = $1 and id = $2", [r.workspace_id, id, Buffer.from(kept)]);
+        // Claimed first (still due: a task reopened since is no longer due, and a `continue` after the claim is refused), so
+        // a restart mid-purge leaves the claim and the next pass retries the delete.
+        const marked = await store.pool.query(`update core.sandboxes s set purged_at = coalesce(s.purged_at, now()) where s.workspace_id = $2 and s.id = $3 and ${PURGE_DUE}`, [cutoff, r.workspace_id, id]);
+        if (!marked.rowCount) continue;
+        attempts++;
+        await d.launcher.stop(id, z.number().parse(r.gen), "purge").catch(async (e: unknown) => {
+          // A claim this pass made goes with the failed delete; one left by an interrupted earlier pass stands for its retry.
+          if (claimedNow) await store.pool.query("update core.sandboxes set purged_at = null where workspace_id = $1 and id = $2", [r.workspace_id, id]);
+          throw e;
+        });
+        await store.pool.query("update core.sandboxes set purged_done_at = now() where workspace_id = $1 and id = $2", [r.workspace_id, id]);
+        purged++;
+      } catch (e) {
+        console.error(`sandbox: ${id}'s run folder could not be purged`, e);
+      }
+    }
   }
 
   // Retention under the same gate and lock as every other launcher call.
   let sweeping: Promise<void> | undefined;
+  let trimming: Promise<void> | undefined;
+  let cappedAt = 0;
   async function retain() {
     if (!open || closed) return;
     const lock = await store.pool.connect();
@@ -498,6 +542,18 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
       }
     } finally {
       lock.release();
+    }
+    // Apart from the launcher lock too: a trim holds its volume's lock for a whole container run, and other volumes' stops and launches must not wait on it.
+    if (!trimming) {
+      trimming = trimClosedVolumes(store, d.launcher, d.image(), d.now())
+        .then(async () => {
+          const at = d.now().getTime();
+          // A cap a live session put off stays due: the next pass asks again, and only one that ran spends the hour.
+          if (at - cappedAt < CAP_EVERY_MS) return;
+          if (await capPackageCache(store, d.launcher, d.image())) cappedAt = at;
+        })
+        .catch((e: unknown) => console.error("sandbox: volumes could not be trimmed", e))
+        .finally(() => (trimming = undefined));
     }
     // Apart from the pass and the launcher lock: a repo's git queue may be slow, and nothing waits on it. One sweep at a time.
     if (!sweeping) {
@@ -526,8 +582,8 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
   };
 }
 
-// Retention (E7): a terminal work item's session rows go with its metadata (62 days), check and build rows after 14 days,
-// and the launcher purges their run folders first.
+// Retention (E7): a terminal work item's session rows go with its metadata (62 days), check and build rows after 14 days
+// (their folders went when they finished), and the launcher purges any run folder left first.
 export async function sandboxRetention(store: Store, launcher: LauncherClient, now: Date, batch = 500): Promise<void> {
   const { rows } = await store.pool.query(
     `select s.workspace_id, s.id, s.gen from core.sandboxes s left join core.work_items wi on wi.workspace_id = s.workspace_id and wi.id = s.work_item
@@ -546,15 +602,20 @@ export async function sandboxRetention(store: Store, launcher: LauncherClient, n
 // Agent volumes (legacy's engine homes, workspaces.ts): a task's volume goes 1 day after its task closed with no run started
 // since, or after 3 idle days (its last box's end) whatever the task's state. Never while any of its boxes is launching,
 // running or stopping: each is checked again under the volume's lock, which a launch on the volume takes too. The rows
-// then lose their `volume`, so the task's next run starts a fresh thread (agent-run.ts threadOf). Legacy's tighter limits
-// under disk pressure are the host's to do (Docker's own prune), not this pass's.
+// then lose their `volume`, so the task's next run starts a fresh thread (agent-run.ts threadOf).
+// Under disk pressure those days no longer wait: with less than the updater's reserve free (kinds reserveBytes), volumes go
+// at once, closed tasks first then the longest idle, until half the reserve more is free (so the pass does not run again
+// for the next few volumes), without the batch limit. Where there is room the days stand. The disk is the launcher's state
+// folder's, the one the updater measures.
 const VOLUME_IDLE_DAYS = 3;
 const VOLUME_CLOSED_DAYS = 1;
 const LIVE = "('launching', 'running', 'stopping')";
 export async function reclaimVolumes(store: Store, launcher: LauncherClient, now: Date, batch = 500): Promise<void> {
-  const idle = new Date(now.getTime() - VOLUME_IDLE_DAYS * DAY), closed = new Date(now.getTime() - VOLUME_CLOSED_DAYS * DAY);
-  // The volumes no box uses whose idle or closed time has passed: asked for the batch, and again for one volume under its lock.
-  const due = (db: Pick<Tx, "query">, volume?: string, limit = batch) =>
+  type Ages = { idleDays: number; closedDays: number };
+  const cutoff = (days: number) => new Date(now.getTime() - days * DAY);
+  // The volumes no box uses whose idle or closed time has passed, closed tasks first and then the longest idle: asked for the
+  // batch, and again for one volume under its lock.
+  const due = (db: Pick<Tx, "query">, ages: Ages, volume?: string, limit: number | null = batch) =>
     db.query(
       `select v.workspace_id, v.volume, v.task_id from (
          select workspace_id, volume, task_id, bool_or(state in ${LIVE}) as live, max(created_at) as started, max(coalesce(ended_at, updated_at)) as ended
@@ -563,26 +624,97 @@ export async function reclaimVolumes(store: Store, launcher: LauncherClient, now
        where not v.live and (
          v.ended < $1
          or (t.status in ('done', 'cancelled') and t.updated_at < $2 and v.started <= t.updated_at))
+       order by (t.status in ('done', 'cancelled') and v.started <= t.updated_at) desc, v.ended
        limit $3`,
-      [idle, closed, limit, volume ?? null],
+      [cutoff(ages.idleDays), cutoff(ages.closedDays), limit, volume ?? null],
     );
-  for (const r of (await due(store.pool)).rows) {
+  // One volume, if it is still due: a task reopened or a box queued since the batch was read keeps it. True when it went.
+  const reclaim = async (r: Record<string, unknown>, ages: Ages): Promise<boolean> => {
     const volume = z.string().parse(r.volume);
     try {
-      await store.tx(async (tx) => {
+      return await store.tx(async (tx) => {
         await tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [volume]);
         // The task row stays as read until the removal commits: a reopen waits for it, then finds the volume gone and starts afresh.
         if (r.task_id) await tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for share", [r.workspace_id, r.task_id]);
-        // A task reopened or a box queued since the batch was read keeps its volume.
-        if (!(await due(tx, volume, 1)).rowCount) return;
+        if (!(await due(tx, ages, volume, 1)).rowCount) return false;
         // Docker keeps a volume a container still mounts: left for the next pass.
-        if (!(await launcher.removeVolume(volume))) return;
+        if (!(await launcher.removeVolume(volume))) return false;
         await tx.query("update core.sandboxes set volume = null where volume = $1", [volume]);
+        return true;
       });
     } catch (e) {
       console.error(`sandbox: volume ${volume} could not be reclaimed`, e);
+      return false;
+    }
+  };
+  const days = { idleDays: VOLUME_IDLE_DAYS, closedDays: VOLUME_CLOSED_DAYS };
+  for (const r of (await due(store.pool, days)).rows) await reclaim(r, days);
+
+  try {
+    const left = async () => {
+      const d = await launcher.disk();
+      return { free: d.free, reserve: reserveBytes(d.total) };
+    };
+    const first = await left();
+    if (first.free >= first.reserve) return;
+    const pressed = { idleDays: 0, closedDays: 0 };
+    // Not in batches: this runs hourly, and a disk running out cannot wait 25 volumes an hour. A volume Docker keeps is passed over.
+    for (const r of (await due(store.pool, pressed, undefined, null)).rows) {
+      if (!(await reclaim(r, pressed))) continue;
+      const d = await left();
+      if (d.free >= d.reserve * 1.5) return;
+    }
+  } catch (e) {
+    // The days above ran; a launcher that cannot say how much room is left is the next pass's to ask again.
+    console.error("sandbox: the launcher's disk could not be read", e);
+  }
+}
+
+// A closed task's volume is trimmed once its boxes are done (reclaimVolumes removes it a day later): dependencies, package caches
+// and build output go, the checkouts and their changes stay. Each volume once per closing: a run started later (the task reopened)
+// leaves rows not yet trimmed, so the next closing trims again. Under the volume's lock, like a launch and a removal.
+export async function trimClosedVolumes(store: Store, launcher: LauncherClient, image: string, now: Date, batch = 5): Promise<void> {
+  // The closed volumes whose boxes are done and that no trim has covered since: asked for the batch, and again for one volume under its lock.
+  const due = (db: Pick<Tx, "query">, volume: string | null, limit: number) =>
+    db.query(
+      `select v.volume from (
+         select task_id, volume, workspace_id, bool_or(state in ${LIVE}) as live, max(created_at) as started, bool_or(volume_trimmed_at is null) as untrimmed
+         from core.sandboxes where volume is not null and volume = coalesce($2, volume) group by workspace_id, volume, task_id) v
+       join core.tasks t on t.workspace_id = v.workspace_id and t.id = v.task_id
+       where not v.live and v.untrimmed and t.status in ('done', 'cancelled') and v.started <= t.updated_at
+       order by v.started, v.volume
+       limit $1`,
+      [limit, volume],
+    );
+  for (const r of (await due(store.pool, null, batch)).rows) {
+    try {
+      const volume = z.string().parse(r.volume);
+      await store.tx(async (tx) => {
+        await tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [volume]);
+        // A task reopened or a box queued since the read keeps its dependencies. A run admitted after this check waits on the lock
+        // above and finds the volume trimmed, with the note to install again.
+        if (!(await due(tx, volume, 1)).rowCount) return;
+        await launcher.trimVolume(volume, image);
+        await tx.query("update core.sandboxes set volume_trimmed_at = $2 where volume = $1 and volume_trimmed_at is null", [volume, now]);
+      });
+    } catch (e) {
+      console.error(`sandbox: volume ${String(r.volume)} could not be trimmed`, e);
     }
   }
+}
+
+// The shared package cache is wiped once it passes this size: it only saves downloads, and holds every version any task installed.
+const PKG_CACHE_MAX_BYTES = 20e9;
+// The cap costs a container run, and the cache fills over hours: once an hour is enough, not every pass.
+const CAP_EVERY_MS = 60 * 60_000;
+// Only while no session runs on it: one installing from it would lose files mid-run. A session with its own cache (the plan
+// login, or untrusted code) does not hold the shared one back. True when the launcher was asked.
+export async function capPackageCache(store: Store, launcher: LauncherClient, image: string): Promise<boolean> {
+  const shared = `select 1 from core.sandboxes s where s.kind = 'session' and s.state in ${LIVE}
+    and not (s.spec ? 'plan' or exists (select 1 from core.code_untrusted u where u.workspace_id = s.workspace_id and u.task_id = s.task_id)) limit 1`;
+  if ((await store.pool.query(shared)).rowCount) return false;
+  await launcher.capPackageCache(image, PKG_CACHE_MAX_BYTES);
+  return true;
 }
 
 // The branches agent boxes uploaded for `code.publish` and left staged in the kernel's cache go with the box's volume (legacy's bundles lived

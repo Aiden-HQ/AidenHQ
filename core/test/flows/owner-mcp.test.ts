@@ -15,6 +15,7 @@ import { ownRepo } from "../../src/sandbox/index.ts";
 import { createTask, type AttemptCtx } from "../../src/work/index.ts";
 import type { Executor, ReviewHook, ToolResult } from "../../src/writes/index.ts";
 import { world } from "../fixture.ts";
+import { sharedWorld } from "../shared-world.ts";
 import { until } from "../until.ts";
 import { channelChat } from "../chat-fixture.ts";
 
@@ -31,18 +32,41 @@ afterEach(async () => {
   for (const c of cleanups.splice(0).reverse()) await c();
 });
 
-type Setup = { ports?: McpPorts; board?: BoardPorts; executor?: Executor; review?: ReviewHook; routes?: (r: Route[], store: Store) => Route[]; register?: (mcp: ReturnType<typeof ownerMcp>) => void | RawRoute[] };
+type Setup = { on?: { w: Awaited<ReturnType<typeof core>>; cookie: string }; ports?: McpPorts; board?: BoardPorts; routes?: (r: Route[], store: Store) => Route[]; register?: (mcp: ReturnType<typeof ownerMcp>) => void | RawRoute[] };
 
-// A running core with the Board's routes and the owner MCP on one real listener, and an owner who signs in for real.
-async function setup(o: Setup = {}) {
-  const w = await world({ ...(o.executor ? { executor: o.executor } : {}), ...(o.review ? { review: o.review } : {}) });
-  cleanups.push(() => w.close());
+// What the "decide" journey's core runs: a destructive send that reaches a reviewer who escalates it.
+const DECIDE: { executor: Executor; review: ReviewHook } = {
+  executor: { execute: async () => ({ outcome: "delivered", result: { id: "m1" } }) },
+  review: async () => ({ decision: "escalate", reason: "deletes data" }),
+};
+// One core per kind for the file, with its owner signed up and enrolled once (a password hash and a TOTP secret cost more than the rest
+// of a test's setup); each test restores the tables, builds its own Board listener and signs in on it.
+type Kind = "plain" | "decide";
+async function makeCore(kind: Kind) {
+  const w = await world(kind === "decide" ? DECIDE : {});
   await w.db.owner.tx((tx) => tx.query("delete from core.users where id = $1", [w.ownerId]));
   const signed = await w.core.identity.signUp(w.ws, owner);
   if (typeof signed !== "string") throw new Error(signed.why);
-  const user: UserId = signed;
   const enrolled = await w.core.identity.enrollTotp(owner);
   if (!("uri" in enrolled)) throw new Error(enrolled.why);
+  return Object.assign(w, { user: signed as UserId, uri: enrolled.uri, instanceName: w.core.view.get(w.ws, "instance_name") });
+}
+const core = sharedWorld<Awaited<ReturnType<typeof makeCore>>, [Kind]>(
+  makeCore,
+  // The settings view follows its rows by notification: the owner's save of a test is out of it before the next starts.
+  async (w) => {
+    await w.db.owner.pool.query("select pg_notify('core_settings', $1)", [w.ws]);
+    await until("the settings view is back to its boot values", async () => JSON.stringify(w.core.view.get(w.ws, "instance_name")) === JSON.stringify(w.instanceName) || undefined);
+  },
+  { key: (kind) => kind },
+);
+
+// A running core with the Board's routes and the owner MCP on one real listener, and an owner who signs in for real.
+async function setup(o: Setup = {}, kind: Kind = "plain") {
+  // `on`: a second listener on the core of the test's first (a restore would take the first one's state).
+  const w = o.on?.w ?? (await core(kind));
+  const user = w.user;
+  const enrolled = { uri: w.uri };
   const now = () => new Date(Date.now() + w.clock.offsetMs);
   const built = boardRoutes({ store: w.core.store, settings: w.core.settings, writes: w.core.writes, work: { engine: w.core.engine, now, attests: () => false }, ...(o.board ? { ports: o.board } : {}) });
   const routes = o.routes ? [...built.filter(isRaw), ...o.routes(built.filter((r): r is Route => !isRaw(r)), w.core.store)] : built;
@@ -60,7 +84,8 @@ async function setup(o: Setup = {}) {
     return r.headers.getSetCookie().map((c) => c.split(";")[0]).filter((c) => c && !c.endsWith("=")).join("; ");
   };
   const post = (path: string, cookie: string, body: unknown = {}, method = "POST") => at(path, { method, headers: { cookie, origin: base, "content-type": "application/json" }, body: JSON.stringify(body) });
-  const cookie = await signIn();
+  // A code signs in once in its 30 seconds: the second listener of a test carries the first one's session.
+  const cookie = o.on?.cookie ?? (await signIn());
   const token = await mcpToken(at, post, base, cookie);
   let id = 0;
   const rpc = (method: string, params: unknown, bearer = token) =>
@@ -139,7 +164,7 @@ function fakes() {
   };
   const board: BoardPorts = {
     // The agents door reads teammates from the loaded modules' manifests: `kit` declares the `helper` the team fixture makes live.
-    modules: { registry: (ws) => ({ ws, modules: new Map([["kit", { name: "kit", tier: "official", dir: "/nonexistent", digest: "d", manifest: { agents: { helper: { name: "Helper", teammate: { job: "Helps" } } } }, later: {}, graphql: new Map() } as never]]), refused: new Map(), attests: () => false, ownerOf: () => undefined }) },
+    modules: { registry: (ws) => ({ ws, modules: new Map([["kit", { name: "kit", tier: "official", dir: "/nonexistent", digest: "d", manifest: { agents: { helper: { name: "Helper", teammate: { job: "Helps" } } } }, graphql: new Map() } as never]]), refused: new Map(), attests: () => false, ownerOf: () => undefined }) },
     status: { facts: async () => ({ model: { ready: true, state: "ready" }, reach: { set: false, transports: [] }, connected: [] }) },
     // 3a's runAfterSetup, counted: each call would enqueue one run of each after_setup routine.
     afterSetup: {
@@ -165,9 +190,11 @@ async function team(x: Awaited<ReturnType<typeof setup>>) {
 test("each ported tool matches its route", async () => {
   const f = fakes();
   const tested: string[] = [];
-  const x = await setup({ ports: f.ports, board: f.board, routes: (r, store) => [...r, ...pushRoutes({ store, devices: { issueDevice: async () => ({ device: "", deviceKey: "" }) }, notices: { test: async (m) => (tested.push(m), { sent: true }) } }).filter((p): p is Route => !isRaw(p))] });
-  const { lead, helper } = await team(x);
+  const x = await setup({ ports: f.ports, board: f.board, routes: (r, store) => [...r, ...pushRoutes({ store, devices: { issueDevice: async () => ({ device: "", deviceKey: "" }) }, notices: { ready: async () => [], test: async (m) => (tested.push(m), { sent: true }) } }).filter((p): p is Route => !isRaw(p))] });
+  const { lead, helper, chat } = await team(x);
   x.w.bodies.set(lead, async () => ({ reply: "On it." }));
+  // The lead's chat run (woken by its creation) finishes before status is read twice, so its state and the event position hold still.
+  await x.w.settled(TaskId.parse(chat));
   const mine = z.object({ id: z.string(), identifier: z.string() }).parse(await x.direct("POST", "/api/tasks", { input: { title: "Book flights", assignee: "me", bucket: "today" } }));
   const work = TaskId.parse(z.object({ id: z.string() }).parse(await x.direct("POST", "/api/tasks", { input: { title: "Draft the agenda", body: "Draft it.", assignee: helper } })).id);
   await x.w.settled(work);
@@ -258,63 +285,6 @@ test("each ported tool matches its route", async () => {
   const listed = z.object({ result: z.object({ tools: z.array(z.object({ name: z.string(), _meta: z.unknown() }).loose()) }) }).parse(await (await x.rpc("tools/list", {})).json()).result.tools;
   expect(listed.map((t) => t.name).sort()).toEqual(["app_session", "approvals", "ask", "attach_file", "change_settings", "connect", "costs", "create_task", "decide", "finish_onboarding", "fleet", "get_task", "modules", "notify_test", "set_up_teammate", "status", "tasks", "teammates", "update", "update_task"]);
   expect(listed.every((t) => JSON.stringify(t._meta) === JSON.stringify({ ui: { visibility: ["model"] } }))).toBe(true);
-});
-
-test("decide through the owner MCP decides the card as the route does", async () => {
-  const executor: Executor = { execute: async () => ({ outcome: "delivered", result: { id: "m1" } }) };
-  const review: ReviewHook = async () => ({ decision: "escalate", reason: "deletes data" });
-  const x = await setup({ executor, review });
-  const agent = await x.w.agent("mailer");
-  await x.w.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'chat', 'send', 'destructive')", [x.w.ws]);
-  await x.w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'chat', 'send')", [x.w.ws, agent]);
-  x.w.bodies.set(agent, async (a: AttemptCtx) => {
-    await a.tool("send", { connection: "chat", tool: "send", args: { text: "hello" } });
-    return {};
-  });
-  await x.w.tx((t) => createTask(t, { title: "Send the note", assignee: { agent }, by: { kind: "user", user: x.user }, authority: "owner" }));
-  const d = await until("a pending decision", async () => (await x.w.q("select id, digest from core.decisions where state = 'pending'"))[0]);
-  // The id and digest the model passes back come back bare, as decide takes them.
-  const pending = z.object({ approvals: z.array(z.object({ id: z.string(), decision: z.object({ id: z.string(), digest: z.string() }) }).loose()) }).parse((await x.tool("approvals")).structuredContent);
-  expect(pending.approvals[0]?.decision).toMatchObject({ id: d.id, digest: d.digest });
-  // The exact request it asks about is the agent's words: fenced, as the model reads it right before deciding.
-  const explained = z.object({ explanation: z.object({ digest: z.string(), request: z.object({ args: z.object({ text: z.string() }) }) }) }).parse((await x.tool("approvals", { id: pending.approvals[0]?.id })).structuredContent);
-  expect(explained.explanation.digest).toBe(d.digest);
-  expect(explained.explanation.request.args.text).toMatch(/^<untrusted-data source="text">[\s\S]*"hello"[\s\S]*<\/untrusted-data>$/);
-  const out = (await x.tool("decide", { decisions: [{ id: d.id, digest: d.digest, decision: "approve" }, { id: d.id, digest: d.digest, decision: "approve" }] })).structuredContent;
-  // The second is refused alone: the decision is no longer pending.
-  expect(out).toMatchObject({ outcomes: [{ id: d.id, ok: true, state: "approved" }, { id: d.id, ok: false }] });
-  expect(unfence(out)).toMatchObject({ outcomes: [{}, { code: "not_pending" }] });
-  expect((await x.w.q("select state, decided_by, via from core.decisions where id = $1", [d.id]))[0]).toMatchObject({ state: "approved", decided_by: { user: x.user }, via: "mcp" });
-  // The card reads back through approvals with the channel it was decided on.
-  expect(unfence((await x.tool("approvals", { state: "recent" })).structuredContent)).toMatchObject({ approvals: [{ decision: { id: d.id, state: "approved" }, via: "mcp" }] });
-  // A stale reject clears a stale or duplicate card: recorded as stale, never the owner's veto; an approve can't be stale.
-  await x.w.tx((t) => createTask(t, { title: "Send it again", assignee: { agent }, by: { kind: "user", user: x.user }, authority: "owner" }));
-  const d2 = await until("a second pending decision", async () => (await x.w.q("select id, digest from core.decisions where state = 'pending'"))[0]);
-  expect(unfence((await x.tool("decide", { decisions: [{ id: d2.id, digest: d2.digest, decision: "approve", stale: true }] })).structuredContent)).toMatchObject({ outcomes: [{ ok: false, code: "invalid" }] });
-  expect((await x.tool("decide", { decisions: [{ id: d2.id, digest: d2.digest, decision: "reject", stale: true }] })).structuredContent).toMatchObject({ outcomes: [{ ok: true, state: "rejected" }] });
-  expect((await x.w.q("select state, stale from core.decisions where id = $1", [d2.id]))[0]).toEqual({ state: "rejected", stale: true });
-  expect((await x.w.q("select stale from core.decisions where id = $1", [d.id]))[0]).toEqual({ stale: false });
-  expect((await x.w.q("select body from events.log where kind = 'decision.made' order by position desc limit 1"))[0]?.body).toMatchObject({ decision: "reject", stale: true });
-  // The card reads back as stale and no one's call: not "you rejected it".
-  const cleared = z.object({ approvals: z.array(z.object({ decision: z.object({ id: z.string(), stale: z.boolean() }).nullable(), decidedBy: z.unknown() }).loose()) }).parse(unfence((await x.tool("approvals", { state: "recent" })).structuredContent));
-  expect(cleared.approvals.find((r) => r.decision?.id === d2.id)).toMatchObject({ decision: { stale: true }, decidedBy: null });
-  const w2 = (await x.w.q("select write_id from core.decisions where id = $1", [d2.id]))[0]?.write_id;
-  const why = z.object({ explanation: z.object({ path: z.array(z.string()) }) }).parse(unfence((await x.tool("approvals", { id: w2 })).structuredContent)).explanation.path.join(" | ");
-  expect([why.includes("cleared as a stale or duplicate card"), why.includes("You rejected")]).toEqual([true, false]);
-  // A long request is previewed, marked partial, and reads whole in parts.
-  const write = pending.approvals[0]?.id ?? "";
-  const long = "y".repeat(9000);
-  await x.w.q("update core.writes set args = $2 where id = $1", [write, JSON.stringify({ text: long })]);
-  const preview = await x.tool("approvals", { id: write });
-  expect(JSON.stringify(preview.structuredContent).length).toBeLessThan(8000);
-  expect(preview.structuredContent).toMatchObject({ explanation: { request: { partial: true } } });
-  let text = "";
-  for (let offset: number | null = 0; offset !== null; ) {
-    const p = z.object({ text: z.string(), next_offset: z.number().nullable() }).parse(unfence((await x.tool("approvals", { id: write, part: "args", offset })).structuredContent));
-    text += p.text;
-    offset = p.next_offset;
-  }
-  expect(JSON.parse(text)).toEqual({ text: long });
 });
 
 test("untrusted text comes back fenced", async () => {
@@ -567,7 +537,7 @@ test("app_session hands the owner's Claude a session, its relay and its header, 
   expect(minted).toEqual([{ user: x.user, app: "dash", role: "admin" }]);
   expect(r.structuredContent).toEqual({ token, app_origin: "https://dash.app-session.invalid", relay: `${x.base}/mcp/apps/dash`, header: "X-AidenHQ-App-Session", role: "admin", expiresAt: "2026-12-07T10:00:00.000Z" });
   expect((await x.tool("app_session", { app: "dash", role: "blocked" })).isError).toBe(true);
-  const bare = await setup();
+  const bare = await setup({ on: x });
   expect((await bare.tool("app_session", { app: "dash" })).structuredContent).toMatchObject({ code: "not_wired" });
 });
 
@@ -586,10 +556,10 @@ test("apps lists the apps and the builds through the apps page's app_list, as th
   expect(seen).toEqual([{ params: { id: "apps", tool: "app_list" }, input: { arguments: {} } }]);
   expect(r.content[0]?.text).toContain("1 apps, 0 builds under way.");
   expect(unfence(r.structuredContent)).toEqual({ apps, builds: [] });
-  const withBuilds = await setup({ routes: pageTools([...apps, { name: "tracker", status: null, last: null, build_only: true, build: { name: "tracker" } }]), register: (m) => appsOwnerTools({ dir: () => APPS_DIR }).forEach((t) => m.registerOwnerTool(t)) });
+  const withBuilds = await setup({ on: x, routes: pageTools([...apps, { name: "tracker", status: null, last: null, build_only: true, build: { name: "tracker" } }]), register: (m) => appsOwnerTools({ dir: () => APPS_DIR }).forEach((t) => m.registerOwnerTool(t)) });
   expect(unfence((await withBuilds.tool("apps")).structuredContent)).toEqual({ apps, builds: [{ name: "tracker" }] });
   // An answer that is no list is a refusal, never an empty list.
-  const odd = await setup({ routes: pageTools({ error: "x" }), register: (m) => appsOwnerTools({ dir: () => APPS_DIR }).forEach((t) => m.registerOwnerTool(t)) });
+  const odd = await setup({ on: x, routes: pageTools({ error: "x" }), register: (m) => appsOwnerTools({ dir: () => APPS_DIR }).forEach((t) => m.registerOwnerTool(t)) });
   expect((await odd.tool("apps")).isError).toBe(true);
 });
 
@@ -611,7 +581,7 @@ test("source_sample and app_build_update reach the apps platform's own tools as 
   // The module's own refusal comes back as one.
   answer = { kind: "ok", result: { ok: false, error: "tracker is already being built by the fleet: one builder per app" } };
   expect((await x.tool("app_build_update", { name: "tracker", stage: "live" })).structuredContent).toMatchObject({ code: "invalid_input", why: expect.stringContaining("one builder per app") });
-  const bare = await setup({ register: (m) => appsOwnerTools({ dir: () => APPS_DIR }).forEach((t) => m.registerOwnerTool(t)) });
+  const bare = await setup({ on: x, register: (m) => appsOwnerTools({ dir: () => APPS_DIR }).forEach((t) => m.registerOwnerTool(t)) });
   expect((await bare.tool("source_sample", {})).structuredContent).toMatchObject({ code: "not_wired" });
 });
 
@@ -659,7 +629,7 @@ test("build_guide serves the product's files in pages, then the instance's facts
   expect(joined).toContain("# Source: agent-anatomy.md");
   expect(joined).toContain("# Source: agent-builder/templates/README.md");
   // Without the apps platform the guide is not available.
-  const bare = await setup({ register: (m) => appsOwnerTools({ dir: () => undefined }).forEach((t) => m.registerOwnerTool(t)) });
+  const bare = await setup({ on: x, register: (m) => appsOwnerTools({ dir: () => undefined }).forEach((t) => m.registerOwnerTool(t)) });
   expect((await bare.tool("build_guide", { kind: "app" })).structuredContent).toMatchObject({ code: "not_wired" });
 });
 
@@ -777,7 +747,7 @@ test("build_kit refuses what has no kit, and an address serves no browser page, 
 });
 
 test("build_kit with a module hands down the instance's files at its commit, leaving out its plan", async () => {
-  const files = Object.entries({ "manifest.yaml": "protocol: 2\nname: mine\ntitle: M\ndescription: D.\n", "PLAN.md": "plan", "src/main.ts": "x", "agents/bot/AGENTS.md": "bot" }).map(([path, text]) => ({ path, data: Buffer.from(text) }));
+  const files = Object.entries({ "manifest.yaml": "protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: mine\ntitle: M\ndescription: D.\n", "PLAN.md": "plan", "src/main.ts": "x", "agents/bot/AGENTS.md": "bot" }).map(([path, text]) => ({ path, data: Buffer.from(text) }));
   const x = await setup({ register: kitTools({ existing: { mine: files, huge: [{ path: "manifest.yaml" }, { path: "src/big.js" }], bundled: [{ path: "dist/app.js" }, { path: "manifest.yaml", data: Buffer.from("m") }], keyed: [{ path: ".env", data: Buffer.from("S=1") }, { path: "manifest.yaml", data: Buffer.from("m") }], binary: [{ path: "logo.png", data: Buffer.from([0, 159, 146, 150]) }], many: Array.from({ length: 201 }, (_, i) => ({ path: `f${i}.md`, data: Buffer.from("x") })) }, notActivated: "pinning is off" }) });
   // A file too large to read, or one a folder never carries (the proposal would delete it), refuses the download.
   expect((await x.tool("build_kit", { module: "huge" })).structuredContent?.code).toBe("too_large");
@@ -848,7 +818,7 @@ test("build_kit hands an app's kit and starter down and proposes both, the app's
 
 test("build_kit with a module that names an app repository hands the repository's code down too", async () => {
   const seen: (string | undefined)[] = [];
-  const manifest = "protocol: 2\nname: mine\ntitle: M\ndescription: D.\napps:\n  - { name: mine, description: d, owner: bot, own_repo: acme-agents/mine }\n";
+  const manifest = "protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: mine\ntitle: M\ndescription: D.\napps:\n  - { name: mine, description: d, owner: bot, own_repo: acme-agents/mine }\n";
   const x = await setup({ register: kitTools({ existing: { mine: [{ path: "manifest.yaml", data: Buffer.from(manifest) }] }, appStart: async (repo?: string) => (seen.push(repo), { base: "9".repeat(40), files: [{ path: "a.txt", text: "a" }] }) }) });
   const r = await x.tool("build_kit", { module: "mine" });
   expect(r.isError ?? false).toBe(false);
@@ -868,11 +838,80 @@ test("build_kit with a module that names an app repository hands the repository'
 });
 
 test("build_kit with a module whose app is outside the agents org comes down without app/, and says so", async () => {
-  const manifest = "protocol: 2\nname: mine\ntitle: M\ndescription: D.\napps:\n  - { name: mine, description: d, owner: bot, own_repo: elsewhere/mine }\n";
+  const manifest = "protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: mine\ntitle: M\ndescription: D.\napps:\n  - { name: mine, description: d, owner: bot, own_repo: elsewhere/mine }\n";
   const x = await setup({ register: kitTools({ existing: { mine: [{ path: "manifest.yaml", data: Buffer.from(manifest) }] }, appStart: async () => refuse("app_out_of_scope", "elsewhere/mine is outside the agents org") }) });
   const r = await x.tool("build_kit", { module: "mine" });
   expect(r.isError ?? false).toBe(false);
   expect(r.structuredContent).not.toHaveProperty("app_base");
   expect(r.content[0]?.text).toContain("The app's code is not carried");
   expect(commands(r.content[0]?.text ?? "", "/tmp/x").up).not.toContain("module app");
+});
+
+test("build_kit and propose carry a local module written before manifests named their version", async () => {
+  const manifest = "protocol: 2\nname: mine\ntitle: M\ndescription: D.\n";
+  const proposed: Proposed[] = [];
+  const x = await setup({ register: kitTools({ existing: { mine: [{ path: "manifest.yaml", data: Buffer.from(manifest) }] }, proposed }) });
+  const r = await x.tool("build_kit", { module: "mine" });
+  expect(r.isError ?? false).toBe(false);
+  const folder = mkdtempSync(join(tmpdir(), "ahq-kit-dl-"));
+  const cmd = commands(r.content[0]?.text ?? "", folder);
+  expect((await sh(cmd.dl)).code).toBe(0);
+  const sent = JSON.parse((await sh(cmd.up)).out);
+  expect((await x.tool("propose_module", { name: "mine", base: "c".repeat(40), upload: sent.upload, plan: "p" })).isError ?? false).toBe(false);
+  expect(proposed.at(-1)?.files["manifest.yaml"]).toBe(manifest);
+});
+
+test("decide through the owner MCP decides the card as the route does", async () => {
+  const x = await setup({}, "decide");
+  const agent = await x.w.agent("mailer");
+  await x.w.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'chat', 'send', 'destructive')", [x.w.ws]);
+  await x.w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'chat', 'send')", [x.w.ws, agent]);
+  x.w.bodies.set(agent, async (a: AttemptCtx) => {
+    await a.tool("send", { connection: "chat", tool: "send", args: { text: "hello" } });
+    return {};
+  });
+  await x.w.tx((t) => createTask(t, { title: "Send the note", assignee: { agent }, by: { kind: "user", user: x.user }, authority: "owner" }));
+  const d = await until("a pending decision", async () => (await x.w.q("select id, digest from core.decisions where state = 'pending'"))[0]);
+  // The id and digest the model passes back come back bare, as decide takes them.
+  const pending = z.object({ approvals: z.array(z.object({ id: z.string(), decision: z.object({ id: z.string(), digest: z.string() }) }).loose()) }).parse((await x.tool("approvals")).structuredContent);
+  expect(pending.approvals[0]?.decision).toMatchObject({ id: d.id, digest: d.digest });
+  // The exact request it asks about is the agent's words: fenced, as the model reads it right before deciding.
+  const explained = z.object({ explanation: z.object({ digest: z.string(), request: z.object({ args: z.object({ text: z.string() }) }) }) }).parse((await x.tool("approvals", { id: pending.approvals[0]?.id })).structuredContent);
+  expect(explained.explanation.digest).toBe(d.digest);
+  expect(explained.explanation.request.args.text).toMatch(/^<untrusted-data source="text">[\s\S]*"hello"[\s\S]*<\/untrusted-data>$/);
+  const out = (await x.tool("decide", { decisions: [{ id: d.id, digest: d.digest, decision: "approve" }, { id: d.id, digest: d.digest, decision: "approve" }] })).structuredContent;
+  // The second is refused alone: the decision is no longer pending.
+  expect(out).toMatchObject({ outcomes: [{ id: d.id, ok: true, state: "approved" }, { id: d.id, ok: false }] });
+  expect(unfence(out)).toMatchObject({ outcomes: [{}, { code: "not_pending" }] });
+  expect((await x.w.q("select state, decided_by, via from core.decisions where id = $1", [d.id]))[0]).toMatchObject({ state: "approved", decided_by: { user: x.user }, via: "mcp" });
+  // The card reads back through approvals with the channel it was decided on.
+  expect(unfence((await x.tool("approvals", { state: "recent" })).structuredContent)).toMatchObject({ approvals: [{ decision: { id: d.id, state: "approved" }, via: "mcp" }] });
+  // A stale reject clears a stale or duplicate card: recorded as stale, never the owner's veto; an approve can't be stale.
+  await x.w.tx((t) => createTask(t, { title: "Send it again", assignee: { agent }, by: { kind: "user", user: x.user }, authority: "owner" }));
+  const d2 = await until("a second pending decision", async () => (await x.w.q("select id, digest from core.decisions where state = 'pending'"))[0]);
+  expect(unfence((await x.tool("decide", { decisions: [{ id: d2.id, digest: d2.digest, decision: "approve", stale: true }] })).structuredContent)).toMatchObject({ outcomes: [{ ok: false, code: "invalid" }] });
+  expect((await x.tool("decide", { decisions: [{ id: d2.id, digest: d2.digest, decision: "reject", stale: true }] })).structuredContent).toMatchObject({ outcomes: [{ ok: true, state: "rejected" }] });
+  expect((await x.w.q("select state, stale from core.decisions where id = $1", [d2.id]))[0]).toEqual({ state: "rejected", stale: true });
+  expect((await x.w.q("select stale from core.decisions where id = $1", [d.id]))[0]).toEqual({ stale: false });
+  expect((await x.w.q("select body from events.log where kind = 'decision.made' order by position desc limit 1"))[0]?.body).toMatchObject({ decision: "reject", stale: true });
+  // The card reads back as stale and no one's call: not "you rejected it".
+  const cleared = z.object({ approvals: z.array(z.object({ decision: z.object({ id: z.string(), stale: z.boolean() }).nullable(), decidedBy: z.unknown() }).loose()) }).parse(unfence((await x.tool("approvals", { state: "recent" })).structuredContent));
+  expect(cleared.approvals.find((r) => r.decision?.id === d2.id)).toMatchObject({ decision: { stale: true }, decidedBy: null });
+  const w2 = (await x.w.q("select write_id from core.decisions where id = $1", [d2.id]))[0]?.write_id;
+  const why = z.object({ explanation: z.object({ path: z.array(z.string()) }) }).parse(unfence((await x.tool("approvals", { id: w2 })).structuredContent)).explanation.path.join(" | ");
+  expect([why.includes("cleared as a stale or duplicate card"), why.includes("You rejected")]).toEqual([true, false]);
+  // A long request is previewed, marked partial, and reads whole in parts.
+  const write = pending.approvals[0]?.id ?? "";
+  const long = "y".repeat(9000);
+  await x.w.q("update core.writes set args = $2 where id = $1", [write, JSON.stringify({ text: long })]);
+  const preview = await x.tool("approvals", { id: write });
+  expect(JSON.stringify(preview.structuredContent).length).toBeLessThan(8000);
+  expect(preview.structuredContent).toMatchObject({ explanation: { request: { partial: true } } });
+  let text = "";
+  for (let offset: number | null = 0; offset !== null; ) {
+    const p = z.object({ text: z.string(), next_offset: z.number().nullable() }).parse(unfence((await x.tool("approvals", { id: write, part: "args", offset })).structuredContent));
+    text += p.text;
+    offset = p.next_offset;
+  }
+  expect(JSON.parse(text)).toEqual({ text: long });
 });

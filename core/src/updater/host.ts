@@ -3,11 +3,12 @@
 // throws on failure; the state machine (run.ts) decides what a failure means.
 import { createHash } from "node:crypto";
 import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
+import { totalmem } from "node:os";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { buildCacheCeilingGb, dataRootOf, diskBytesAt, mergeDaemon, replaceOldCap } from "./daemon.ts";
 import { CoreManifest } from "./decide.ts";
-import { serviceName, type ModuleServiceSpec } from "../kinds/index.ts";
+import { errText, serviceName, type ModuleServiceSpec } from "../kinds/index.ts";
 import { HEADER, PROJECT, Paths, UID, provisionPlan, renderCompose, type Exposure, type Front } from "./compose.ts";
 import { renderCaddy, renderFrontCaddy } from "./caddy.ts";
 import { PLACED_RESOLV, placedResolv, placeModuleServices, volumeOwners } from "./module-services.ts";
@@ -148,6 +149,20 @@ export function writeWhole(path: string, text: string, mode = 0o644) {
   fsyncPath(dirname(path));
 }
 
+const BuildCachePruneState = z.object({ last_run: z.number(), last_success: z.number().nullable() });
+export type BuildCachePrune = z.infer<typeof BuildCachePruneState>;
+
+/** Where `capBuildCache` records its outcome, which `docker.prom` reads (`aidenhq_docker_build_cache_prune_*`). */
+export const buildCachePruneFile = (paths: Pick<Paths, "data">) => join(paths.data, "updater", "build-cache-prune.json");
+
+export function readBuildCachePrune(path: string): BuildCachePrune | null {
+  try {
+    return BuildCachePruneState.parse(JSON.parse(readFileSync(path, "utf8")));
+  } catch {
+    return null;
+  }
+}
+
 const Services = z.object({ services: z.object({ kernel: z.object({ image: z.string(), environment: z.object({ AIDENHQ_RELEASE: z.string() }) }) }) });
 const ImageRow = z.object({ ID: z.string(), Digest: z.string() });
 
@@ -155,9 +170,21 @@ const ImageRow = z.object({ ID: z.string(), Digest: z.string() });
 export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promise<void>; render(release: CoreManifest): Promise<void>; bootstrap(release: CoreManifest): Promise<void>; networkUp(): Promise<{ ci: boolean }>; rerender(e: Exposure, foreignEnabled?: string[], foreignEnv?: Record<string, Record<string, string>>, moduleServices?: ModuleServiceSpec[]): Promise<void>; joinModuleNetworks(): Promise<void>; reconcilePlacement(): Promise<void>; applyDaemonConfig(runscPath: string): Promise<boolean> } {
   const paths = o.paths ?? Paths;
   const run = o.exec ?? exec;
+  const now = o.now ?? (() => Date.now());
   // The host daemon's build cache (app images build there, core/launcher/appbuild.ts), as legacy ops/prune-docker.sh: what no
   // build used for 7 days goes, then the cache is cut to its ceiling (daemon.ts buildCacheCeilingGb).
   const capBuildCache = async () => {
+    const startedAt = Math.floor(now() / 1000);
+    const file = buildCachePruneFile(paths);
+    const record = (lastSuccess: number | null) => {
+      try {
+        writeWhole(file, `${JSON.stringify({ last_run: startedAt, last_success: lastSuccess })}\n`);
+      } catch (e) {
+        console.error("updater: recording the build-cache prune failed:", errText(e));
+      }
+    };
+    // The attempt is recorded before the prune starts: a restart mid-prune must not hide that it ran.
+    record(readBuildCachePrune(file)?.last_success ?? null);
     // Bounded as legacy's (`timeout -k`): `timeout` kills its whole process group, the buildx plugin docker hands the prune to
     // included, so a daemon that stops answering never holds the updater's lock.
     const prune = (...a: string[]) => run(["timeout", "-k", "30s", "15m", "docker", "builder", "prune", "-af", ...a]);
@@ -169,6 +196,7 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
     if (capped.code !== 0) capped = await prune("--keep-storage", `${gb}GB`);
     for (const [what, r] of [["the week's unused build cache", aged], ["the build cache over its ceiling", capped]] as const)
       if (r.code !== 0) throw new Error(`pruning ${what} failed (${r.code}): ${r.err.trim().slice(0, 300)}`);
+    record(Math.floor(now() / 1000));
   };
   const composeFile = join(paths.opt, "compose.yaml");
   const project = o.project ?? PROJECT;
@@ -180,7 +208,6 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
   const dbName = o.pg?.db ? ident(o.pg.db) : undefined;
   const dumpFile = join(paths.dumps, "pre-upgrade.dump");
   const partial = `${dumpFile}.partial`;
-  const now = o.now ?? (() => Date.now());
   const backoff = o.pullBackoff ?? ((attempt: number) => new Promise<void>((r) => setTimeout(r, 2 ** (attempt - 1) * 1_000 * (1 + Math.random() * 0.5))));
 
   const ok = async (argv: string[], what: string, x: Parameters<Exec>[1] = {}) => {
@@ -273,7 +300,7 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
     const caddy = renderCaddy(exposure, door);
     const frontCaddy = front ? renderFrontCaddy(front) : undefined;
     const digest = (t: string) => createHash("sha256").update(t).digest("hex");
-    const compose_ = renderCompose(release, exposure, { launcher, moduleDoor: door, caddyfile: digest(caddy), ...(frontCaddy ? { frontCaddyfile: digest(frontCaddy) } : {}), foreignEnabled: enabled, foreignEnv: env, moduleServices: modules, runsc, ...(workspace ? { workspace } : {}), ...(front ? { front } : {}) }, paths);
+    const compose_ = renderCompose(release, exposure, { launcher, moduleDoor: door, caddyfile: digest(caddy), ...(frontCaddy ? { frontCaddyfile: digest(frontCaddy) } : {}), foreignEnabled: enabled, foreignEnv: env, moduleServices: modules, runsc, memoryBytes: totalmem(), ...(workspace ? { workspace } : {}), ...(front ? { front } : {}) }, paths);
     const current = join(paths.opt, "manifest.json");
     if (existsSync(current) && JSON.parse(readFileSync(current, "utf8")).release !== release.release) writeWhole(join(paths.opt, "manifest.prev.json"), readFileSync(current, "utf8"));
     writeWhole(join(paths.opt, "Caddyfile"), caddy);

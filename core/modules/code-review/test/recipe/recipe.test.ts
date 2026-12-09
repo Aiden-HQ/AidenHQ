@@ -5,14 +5,17 @@ import assert from "node:assert/strict";
 import { chmodSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { bound, checklistDiff, dedupe, history, review, unreadDiffs } from "../../recipe/review.ts";
+import { bound, checklistDiff, dedupe, history, review, unreadDiffs, writeFailure } from "../../recipe/review.ts";
 import { guidePaths } from "../../recipe/scope.ts";
 import { factsOf, INSTRUCTIONS, classify, DEFAULT_RULES, matches } from "../../recipe/tiers.ts";
 import { scrub } from "../../recipe/brief.ts";
+import { deepsec } from "../../recipe/deepsec.ts";
 
 import { page, tools } from "../../recipe/review-tools.ts";
 import { execFileSync, spawnSync } from "node:child_process";
 import { plan, runEngine } from "../../recipe/engines.ts";
+import { engineError } from "../../recipe/proc.ts";
+import { checkVerdict } from "../../../../src/sandbox/index.ts";
 
 const A = "a".repeat(40), B = "b".repeat(40), C = "c".repeat(40);
 const lay = (dir, files) => { for (const [f, t] of Object.entries(files)) (mkdirSync(dirname(join(dir, f)), { recursive: true }), writeFileSync(join(dir, f), t)); };
@@ -29,6 +32,89 @@ const combo = (p = {}) => JSON.stringify({ engine: "codex", model: "~deepseek/de
 const spec = (p = {}) => ({ repo: "acme/app", head: A, base: B, incremental_from: B, pr: "7", focus: "", combo: combo(), ...p });
 const F = (o) => ({ severity: "important", path: "src/pay.js", line: 2, title: "Refund adds instead of subtracting", failure_scenario: "refund(10, 5) returns 15", why: "w", evidence: "e", fix_brief: "f", ...o });
 
+test("a failed engine's error is kept whole, with its JSON code and request id", () => {
+  const requestId = `req_${"a".repeat(40)}`;
+  const body = JSON.stringify({ error: { message: `No endpoint supports deferred tools for this model. ${"detail ".repeat(50)}`, code: 400, metadata: { request_id: requestId, route: "/api/v1/responses" } } });
+  const said = `no finder finished: part 1 of 1 (src/a.js): the engine stopped (exit 1): ${body}`;
+  assert.ok(said.length > 300);
+  const line = engineError(new Error(`${said}\n  a second line`));
+  assert.ok(line.includes(said), "the whole message is kept");
+  assert.ok(line.startsWith(`[code 400, request_id ${requestId}]`), "the provider tag leads, where a cut tail cannot lose it");
+  assert.ok(line.includes(`request_id ${requestId}`));
+  assert.ok(line.includes("code 400"));
+  assert.doesNotMatch(line, /\n/);
+  const long = "x".repeat(600);
+  assert.equal(engineError(new Error(long)), long, "a long plain error is not cut");
+});
+
+test("joined provider errors are tagged one body at a time, not only the last", () => {
+  const body = (code: number, requestId: string) => JSON.stringify({ error: { message: `a ${code}-character group`, code, metadata: { request_id: requestId } } });
+  const line = engineError(new Error(`first group: ${body(400, "req_first")}; second group: ${body(502, "req_second")}`));
+  assert.ok(line.startsWith("[code 400, request_id req_first] [code 502, request_id req_second]"), "both bodies are read on their own, tags first");
+});
+
+test("a failed review's whole error reaches the check's verdict, past the log tail", () => {
+  const out = mkdtempSync(join(tmpdir(), "cr-fail-"));
+  const requestId = `req_${"b".repeat(40)}`;
+  const one = JSON.stringify({ error: { message: `first group ${"detail ".repeat(200)}`, code: 400, metadata: { request_id: requestId } } });
+  const two = JSON.stringify({ error: { message: `second group ${"detail ".repeat(200)}`, code: 502, metadata: { request_id: "req_second" } } });
+  const summary = writeFailure(out, new Error(`no finder finished: part 1 of 3: ${one}; part 2 of 3: ${two}`));
+  assert.ok(summary);
+  assert.ok(summary.length > 2_000, "longer than the check log's own tail");
+  const verdict = checkVerdict({ exitCode: 0, timedOut: false, verdict: readFileSync(join(out, "verdict.json"), "utf8"), result: null, log: "earlier output ".repeat(300) }, "code-review", 180 * 60_000);
+  assert.deepEqual(verdict, { verdict: "fail", ran: true, summary });
+  assert.ok(summary.includes(requestId), "the first group's request id survives");
+});
+
+test("a failure larger than the launcher's verdict read is cut to fit, its request id kept", () => {
+  const out = mkdtempSync(join(tmpdir(), "cr-big-"));
+  const requestId = `req_${"c".repeat(40)}`;
+  const body = JSON.stringify({ error: { message: `a huge provider error ${"detail ".repeat(9_000)}`, code: 400, metadata: { request_id: requestId } } });
+  const summary = writeFailure(out, new Error(`no finder finished: ${body}`));
+  assert.ok(summary);
+  const saved = readFileSync(join(out, "verdict.json"));
+  assert.ok(saved.byteLength < 64 * 1024, "the verdict stays inside the launcher's read cap");
+  assert.ok(summary.startsWith(`code-review: no review: [code 400, request_id ${requestId}]`), "the tag leads the cut summary");
+  const verdict = checkVerdict({ exitCode: 0, timedOut: false, verdict: saved.toString("utf8"), result: null, log: "" }, "code-review", 180 * 60_000);
+  assert.equal(verdict.summary, summary);
+  const carried = JSON.parse(readFileSync(join(out, "result.json"), "utf8")) as { failure: string };
+  assert.ok(carried.failure.startsWith(`code-review: no review: [code 400, request_id ${requestId}]`), "the result keeps the whole error, past the receipt's summary");
+  assert.ok(carried.failure.includes("detail detail"), "past the receipt's 12,000-character summary");
+});
+
+test("deepsec's whole error, its request id included, reaches the cause", async () => {
+  const bin = mkdtempSync(join(tmpdir(), "cr-deepsec-"));
+  const requestId = `req_${"d".repeat(40)}`;
+  const message = `No endpoint supports deferred tools for this model. ${"detail ".repeat(40)}${JSON.stringify({ error: { code: 400, metadata: { request_id: requestId } } })}`;
+  writeFileSync(join(bin, "deepsec"), `#!/bin/sh\necho '${JSON.stringify({ type: "failure", message })}'\nexit 1\n`);
+  chmodSync(join(bin, "deepsec"), 0o755);
+  const old = process.env.PATH;
+  process.env.PATH = `${bin}:${old ?? ""}`;
+  try {
+    await assert.rejects(deepsec({ root: mkdtempSync(join(tmpdir(), "cr-ds-root-")), target: "pr", base: A, model: "~deepseek/deepseek-flash-latest", scratch: mkdtempSync(join(tmpdir(), "cr-ds-s-")), minutes: 1 }), (e: unknown) => {
+      assert.ok(e instanceof Error);
+      assert.match(e.message, /it said «/);
+      assert.ok(e.message.includes(requestId), "the request id past 200 characters is kept");
+      return true;
+    });
+  } finally { process.env.PATH = old; }
+});
+
+test("a failed codex turn's cause carries its error event, request id included", async () => {
+  const bin = mkdtempSync(join(tmpdir(), "cr-codex-fail-"));
+  const requestId = `req_${"f".repeat(40)}`;
+  writeFileSync(join(bin, "codex"), `#!/bin/sh\necho '${JSON.stringify({ type: "turn.failed", message: `provider refused the call ${"detail ".repeat(20)} ${requestId}` })}'\nexit 1\n`);
+  chmodSync(join(bin, "codex"), 0o755);
+  const old = process.env.PATH;
+  process.env.PATH = `${bin}:${old ?? ""}`;
+  try {
+    const r = await runEngine("codex", { prompt: "Review", instructions: "brief", model: "~deepseek/deepseek-flash-latest", effort: "low", root: mkdtempSync(join(tmpdir(), "cr-codex-root-")), base: A, minutes: 1, scratch: mkdtempSync(join(tmpdir(), "cr-codex-s-")) });
+    assert.equal(r.read, false);
+    assert.match(String(r.cause), /the engine stopped \(exit 1\)/);
+    assert.ok(String(r.cause).includes(requestId), "the error event's request id reaches the cause");
+  } finally { process.env.PATH = old; }
+});
+
 test("guidePaths keeps the root's rules and conventions before the scoped handbooks the 80k budget can drop", () => {
   // Both loaders keep the first ~80k characters of guidance (review.ts guidance, self-review.ts guides). A change across many
   // agent folders must not spend that budget on scoped handbooks before the conventions every change is held to.
@@ -39,6 +125,12 @@ test("guidePaths keeps the root's rules and conventions before the scoped handbo
   assert.deepEqual(got.slice(6), ["modules/REVIEW.md", "modules/AGENTS.md", "modules/CLAUDE.md", "modules/agent-anatomy.md", "modules/teammates.md", "modules/a/REVIEW.md", "modules/a/AGENTS.md", "modules/a/CLAUDE.md", "modules/b/REVIEW.md", "modules/b/AGENTS.md", "modules/b/CLAUDE.md", "modules/c/REVIEW.md", "modules/c/AGENTS.md", "modules/c/CLAUDE.md", "modules/c/probes/REVIEW.md", "modules/c/probes/AGENTS.md", "modules/c/probes/CLAUDE.md", "modules/c/probes/deep/REVIEW.md", "modules/c/probes/deep/AGENTS.md", "modules/c/probes/deep/CLAUDE.md"]);
   assert.equal(new Set(got).size, got.length);
   assert.deepEqual(guidePaths(["README.md"]), ["REVIEW.md", "AGENTS.md", "CLAUDE.md", "docs/conventions-code.md", "docs/conventions-design.md", "docs/conventions-safety-delivery.md"]);
+});
+
+test("a tier's reason reads by a member and by an outsider", () => {
+  const facts = (author) => factsOf([{ path: "src/a.ts", additions: 2, deletions: 0 }], { author, base: "main", repo_class: "standard" });
+  assert.match(classify(facts("outsider"), DEFAULT_RULES).why, /by an outsider/);
+  assert.match(classify(facts("member"), DEFAULT_RULES).why, /by a member/);
 });
 
 test("a folder's linked rule files are instructions for the tier too: a small edit to one stays sensitive", () => {

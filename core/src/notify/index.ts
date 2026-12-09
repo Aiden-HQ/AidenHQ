@@ -419,6 +419,10 @@ export function createNotices(d: Deps) {
       if (r.kind === "unknown") return { sent: false, reason: "it may have been sent: check the channel before trying again" };
       return { sent: false, reason: r.kind === "refused" ? r.why : r.error };
     },
+    /** Every installed notice transport and whether its connection can send now: the Board's set-up dot. */
+    async ready(): Promise<{ module: string; up: boolean }[]> {
+      return (await d.channels()).map((c) => ({ module: c.module, up: c.up }));
+    },
     /** Takes in every new notice and delivers every due one; resolves when the pass is done. */
     pass: () => (loop ? loop.run() : pass()),
     start() {

@@ -12,7 +12,7 @@ import { until } from "../../../test/until.ts";
 import { chat } from "../src/chat.ts";
 import { sendNotice } from "../src/notice.ts";
 import { FILE_FAILED, FILE_TOO_BIG, IMAGE_FORMAT, NOT_HEARD, VOICE_OFF } from "../src/media.ts";
-import { declsOf } from "../../../src/runtime/board.ts";
+import { declsOf } from "../../../src/board/index.ts";
 import { botLink } from "../src/pair.ts";
 import { listen, type ListenHost } from "../src/updates.ts";
 
@@ -29,6 +29,8 @@ afterEach(async () => {
 function mailModule(dir: string): void {
   mkdirSync(join(dir, "mail", "src"), { recursive: true });
   writeFileSync(join(dir, "mail", "manifest.yaml"), `protocol: 2
+version: 1.0.0
+core: ^1.0.0
 name: mail
 title: Mail
 description: A destructive write written by a test.
@@ -48,7 +50,7 @@ function root(): string {
   cpSync(here, join(dir, "channel-telegram"), { recursive: true, filter: (p) => !p.includes("/test") });
   mailModule(dir);
   mkdirSync(join(dir, "board"));
-  writeFileSync(join(dir, "board", "manifest.yaml"), "protocol: 2\nname: board\ntitle: board\ndescription: A stand-in for the board module.\n");
+  writeFileSync(join(dir, "board", "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: board\ntitle: board\ndescription: A stand-in for the board module.\n");
   return dir;
 }
 

@@ -63,7 +63,7 @@ test("a change that is different fails with what needs a person, and nobody is a
   await push(x);
   const done = await x.finishJudge({ kind: "rated", rating: "different", reason: "new endpoint", change: "adds POST /export", model: "m" });
   expect(done).toEqual([check("failure", H, { title: "a change since maya's approval needs a person: adds POST /export" })]);
-  expect((await rows(x, `select reason, uncovered from "mod_approval-carry".verdicts order by at desc limit 1`))[0]).toMatchObject({ reason: "substantive", uncovered: ["1"] });
+  expect((await rows(x, `select reason, uncovered from "mod_approval_carry".verdicts order by at desc limit 1`))[0]).toMatchObject({ reason: "substantive", uncovered: ["1"] });
   expect(x.posts().filter((e) => e.tool === "checker_request_reviewers" || e.tool === "checker_dismiss_review")).toEqual([]);
 });
 
@@ -108,7 +108,7 @@ test("each approval keeps its own baseline, and the check passes only when every
   await x.compare({ [`main>${A2}`]: { status: "ahead", merge_base: M2 }, [`${A2}>${H}`]: { status: "ahead", merge_base: A2 } });
   await push(x);
   expect((await x.runs()).map((r) => r.spec.approved).sort()).toEqual([A, A2].sort());
-  expect((await rows(x, `select review_id, commit, approved_base from "mod_approval-carry".baseline order by review_id`)).map((r) => [r.commit, r.approved_base])).toEqual([[A, M], [A2, M2]]);
+  expect((await rows(x, `select review_id, commit, approved_base from "mod_approval_carry".baseline order by review_id`)).map((r) => [r.commit, r.approved_base])).toEqual([[A, M], [A2, M2]]);
   const first = await x.finishJudge({ kind: "rated", rating: "same_intent", reason: "r", model: "m" });
   expect(first).toEqual([check(null, H)]);
   expect(await x.finishJudge({ kind: "rated", rating: "trivial", reason: "r", model: "m" })).toEqual([check("success", H)]);
@@ -119,7 +119,7 @@ test("a judge outage is rated again at the same binding on the next resync", asy
   await push(x);
   await x.finishJudge({ kind: "error", why: "the model timed out" });
   expect(await x.github("github.resync", {})).toEqual([check(null, H)]);
-  expect((await rows(x, `select attempt, state from "mod_approval-carry".ratings order by attempt`)).map((r) => [r.attempt, r.state])).toEqual([[1, "failed"], [2, "running"]]);
+  expect((await rows(x, `select attempt, state from "mod_approval_carry".ratings order by attempt`)).map((r) => [r.attempt, r.state])).toEqual([[1, "failed"], [2, "running"]]);
   expect(await x.finishJudge({ kind: "rated", rating: "same_intent", reason: "r", model: "m" })).toEqual([check("success", H)]);
 });
 
@@ -140,7 +140,7 @@ test("observe mode posts a neutral check under its own context and changes nothi
   // The rating is kept with its model for tuning, beside what the approver did next.
   await x.reviews([{ id: 1, commit: A }, { id: 2, commit: H, state: "APPROVED", at: "2026-12-07T11:00:00Z" }]);
   await x.github("pull_request_review.submitted", { number: 7, state: "APPROVED", head: H }, { author: "maya" });
-  expect(await rows(x, `select r.result->>'rating' as rating, r.result->>'model' as model, o.next_state, o.by from "mod_approval-carry".outcomes o join "mod_approval-carry".ratings r on r.id = o.rating_id`)).toEqual([{ rating: "different", model: "judge-m", next_state: "re-approved", by: "maya" }]);
+  expect(await rows(x, `select r.result->>'rating' as rating, r.result->>'model' as model, o.next_state, o.by from "mod_approval_carry".outcomes o join "mod_approval_carry".ratings r on r.id = o.rating_id`)).toEqual([{ rating: "different", model: "judge-m", next_state: "re-approved", by: "maya" }]);
 });
 
 test("a replayed event returns the same effects", async () => {
@@ -302,8 +302,8 @@ test("a failure while checking a merge group stores no verdict, so the retry sti
   await x.db.owner.pool.query("delete from mod_github.answers where k = 'pr:8'");
   const event = () => x.github("pull_request_review.submitted", { number: 7, state: "CHANGES_REQUESTED", head: A }, { author: "lee" });
   await expect(event()).rejects.toThrow();
-  const before = (await rows(x, 'select 1 from "mod_approval-carry".verdicts where number = 7')).length;
+  const before = (await rows(x, 'select 1 from "mod_approval_carry".verdicts where number = 7')).length;
   await x.pr({ head: A8 }, 8);
   expect(await event()).toEqual([check("failure", A), check("failure", G)]);
-  expect((await rows(x, 'select 1 from "mod_approval-carry".verdicts where number = 7')).length).toBe(before + 1);
+  expect((await rows(x, 'select 1 from "mod_approval_carry".verdicts where number = 7')).length).toBe(before + 1);
 });

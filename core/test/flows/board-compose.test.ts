@@ -7,7 +7,7 @@ import { z } from "zod";
 import { join } from "node:path";
 import { netPolicy } from "../../src/modhost/index.ts";
 import { fakeMcp } from "../fakes/mcp-server.ts";
-import { boardEventOf, firstRunRoutes, issueSetupLink } from "../../src/board/index.ts";
+import { boardPart, boardEventOf, firstRunRoutes, issueSetupLink } from "../../src/board/index.ts";
 import { createModels, createOpenRouter } from "../../src/models/index.ts";
 import { fakeServer, listed } from "../fake-openrouter.ts";
 import { world } from "../fixture.ts";
@@ -21,7 +21,7 @@ afterEach(async () => {
 });
 
 test("startCore with the board serves sign-in, the session, Home, Settings and the live stream on its one listener", async () => {
-  const w = await world({ board: { listen: { port: 0, hostname: "127.0.0.1" }, pingMs: 50 } });
+  const w = await world({ parts: { board: boardPart }, board: { listen: { port: 0, hostname: "127.0.0.1" }, pingMs: 50 } });
   cleanups.push(() => w.close());
   const http = w.core.http;
   if (!http) throw new Error("the board option starts the listener");
@@ -77,7 +77,7 @@ test("startCore without the board starts no listener", async () => {
 });
 
 test("with the module host, 3a's sign-in routes and the Board answer on the same origin", async () => {
-  const h = await hostWorld({ withBoard: true });
+  const h = await hostWorld({ parts: { board: boardPart }, withBoard: true });
   cleanups.push(() => h.close());
   const http = h.core.http;
   if (!http) throw new Error("the board option starts the listener");
@@ -93,7 +93,7 @@ test("with the module host, 3a's sign-in routes and the Board answer on the same
 test("an owner-added connection saved through the mounted Board shows under Added by you", async () => {
   const vendor = await fakeMcp({ tools: [{ name: "search", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } }] });
   cleanups.push(() => vendor.close());
-  const h = await hostWorld({ withBoard: true, dirs: { official: "/nonexistent" }, net: netPolicy({ allow: [`127.0.0.1:${vendor.port}`], allowHttp: true }) });
+  const h = await hostWorld({ parts: { board: boardPart }, withBoard: true, dirs: { official: "/nonexistent" }, net: netPolicy({ allow: [`127.0.0.1:${vendor.port}`], allowHttp: true }) });
   cleanups.push(() => h.close());
   const http = h.core.http;
   if (!http) throw new Error("the board option starts the listener");
@@ -115,7 +115,7 @@ test("an added connection's key stays out of every read and log, its grants save
   const KEY = "Bearer sk-live-NEVER-STORED-IN-VIEWS";
   const vendor = await fakeMcp({ tools: [{ name: "search", inputSchema: { type: "object" }, annotations: { readOnlyHint: true } }, { name: "post", inputSchema: { type: "object" } }], headers: true });
   cleanups.push(() => vendor.close());
-  const h = await hostWorld({ withBoard: true, dirs: { official: "/nonexistent" }, net: netPolicy({ allow: [`127.0.0.1:${vendor.port}`], allowHttp: true }) });
+  const h = await hostWorld({ parts: { board: boardPart }, withBoard: true, dirs: { official: "/nonexistent" }, net: netPolicy({ allow: [`127.0.0.1:${vendor.port}`], allowHttp: true }) });
   cleanups.push(() => h.close());
   const http = h.core.http;
   if (!http) throw new Error("the board option starts the listener");
@@ -209,6 +209,8 @@ test("a module's setup flow and a pasted secret go through the mounted Board to 
   writeFileSync(
     join(root, "kit", "manifest.yaml"),
     `protocol: 2
+version: 1.0.0
+core: ^1.0.0
 name: kit
 title: Kit
 description: A setup flow written by a test.
@@ -232,10 +234,11 @@ setup_flows:
         secret: kit_client_id
         title: Register the app
         text: "1. {#client} Register this redirect: \`{redirect_url}\`, with the scopes {scopes}. When allowed, {callback_note}"
+      - { id: forget, kind: action, op: "setup:app.forget", forget: [kit_client_id] }
 `,
   );
-  writeFileSync(join(root, "kit", "src", "main.ts"), `import { defineModule } from "@aidenhq/core-sdk";\nexport default defineModule({ setup: { app: { way: (input) => ({ chose: input.way }) } } });\n`);
-  const h = await hostWorld({ withBoard: true, dirs: { official: root }, livenessMs: 10_000 });
+  writeFileSync(join(root, "kit", "src", "main.ts"), `import { defineModule } from "@aidenhq/core-sdk";\nexport default defineModule({ setup: { app: { way: (input) => ({ chose: input.way }), forget: () => ({ forgot: true }) } } });\n`);
+  const h = await hostWorld({ parts: { board: boardPart }, withBoard: true, dirs: { official: root }, livenessMs: 10_000 });
   cleanups.push(() => h.close());
   const http = h.core.http;
   if (!http) throw new Error("the board option starts the listener");
@@ -254,6 +257,7 @@ setup_flows:
         steps: [
           { id: "way", kind: "choose", values: ["own", "org"] },
           { id: "kit_client_id", kind: "paste", title: "Register the app", text: expect.stringMatching(/^1\. \{#client\} Register this redirect: `http:\/\/localhost:3121\/kit\/callback`, with the scopes `kit\.read`\n   `kit\.write`\. When allowed, the tab comes back to this board and connects by itself/), secret: "kit_client_id" },
+          { id: "forget", kind: "action" },
         ],
       },
     ],
@@ -305,11 +309,15 @@ setup_flows:
   expect((await post("/api/secrets", { module: "kit", secret: "kit_client_id", value: "mine-later" })).status).toBe(200);
   await h.host.shareSecrets([], [{ module: "kit", secret: "kit_client_id" }]);
   expect(own()).toBe("mine-later");
+  // An action's `forget` clears a secret the identity it replaced made stale, so its paste step asks again.
+  const forgot = await post("/api/connections/setup/kit", { flow: "app", step: "forget", input: {} });
+  expect(await forgot.json()).toEqual({ result: { forgot: true } });
+  expect(own()).toBeUndefined();
 }, 60_000);
 
 test("first run is mounted on the Board's listener: a setup link makes the owner, a session and the vault key", async () => {
   const vault = new Map<string, string>();
-  const w = await world({ board: { listen: { port: 0, hostname: "127.0.0.1" }, routes: (p) => firstRunRoutes({ store: p.store, identity: p.identity, ws: p.ws, vault: { put: (n, v) => void vault.set(n, v), get: (n) => vault.get(n) } }) } });
+  const w = await world({ parts: { board: boardPart }, board: { listen: { port: 0, hostname: "127.0.0.1" }, routes: (p) => firstRunRoutes({ store: p.store, identity: p.identity, ws: p.ws, vault: { put: (n, v) => void vault.set(n, v), get: (n) => vault.get(n) } }) } });
   cleanups.push(() => w.close());
   const http = w.core.http;
   if (!http) throw new Error("the board option starts the listener");
@@ -329,7 +337,7 @@ test("first run is mounted on the Board's listener: a setup link makes the owner
 });
 
 test("Ask Aiden starts a task for the chief of staff: the first message of a fresh install has somewhere to go", async () => {
-  const w = await world({ board: { listen: { port: 0, hostname: "127.0.0.1" } } });
+  const w = await world({ parts: { board: boardPart }, board: { listen: { port: 0, hostname: "127.0.0.1" } } });
   cleanups.push(() => w.close());
   const http = w.core.http;
   if (!http) throw new Error("the board option starts the listener");
@@ -360,6 +368,8 @@ test("Get started reads reach from a loaded owner channel and the model step fro
   writeFileSync(
     join(root, "chan", "manifest.yaml"),
     `protocol: 2
+version: 1.0.0
+core: ^1.0.0
 name: chan
 title: Owner channel
 description: Tells the owner things.
@@ -371,7 +381,7 @@ connections:
     channel: { send: send_notice }
 `,
   );
-  const h = await hostWorld({ withBoard: true, dirs: { official: root } });
+  const h = await hostWorld({ parts: { board: boardPart }, withBoard: true, dirs: { official: root } });
   cleanups.push(() => h.close());
   const http = h.core.http;
   if (!http) throw new Error("the board option starts the listener");
@@ -404,7 +414,7 @@ test("the Board lists the active provider's models from its catalog", async () =
     await or.stop();
   });
   await models.refresh();
-  const w = await world({ board: { listen: { port: 0, hostname: "127.0.0.1" }, models } });
+  const w = await world({ parts: { board: boardPart }, board: { listen: { port: 0, hostname: "127.0.0.1" }, models } });
   cleanups.push(() => w.close());
   const http = w.core.http;
   if (!http) throw new Error("the board option starts the listener");
@@ -428,6 +438,8 @@ test("the Agents sidebar lists an enabled module's pages, and a module turned of
   writeFileSync(
     join(root, "paged", "manifest.yaml"),
     `protocol: 2
+version: 1.0.0
+core: ^1.0.0
 name: paged
 title: Paged
 description: A module with one page.
@@ -439,7 +451,7 @@ pages:
   paged: { title: Paged view, icon: list, order: 30, connection: paged, tools: [look] }
 `,
   );
-  const h = await hostWorld({ withBoard: true, dirs: { official: root } });
+  const h = await hostWorld({ parts: { board: boardPart }, withBoard: true, dirs: { official: root } });
   cleanups.push(() => h.close());
   const http = h.core.http;
   if (!http) throw new Error("the board option starts the listener");
@@ -466,7 +478,7 @@ pages:
 test("an added connection listing a tool twice is refused, whatever the order of its classes", async () => {
   const vendor = await fakeMcp({ tools: [{ name: "search", inputSchema: { type: "object" } }] });
   cleanups.push(() => vendor.close());
-  const h = await hostWorld({ withBoard: true, dirs: { official: "/nonexistent" }, net: netPolicy({ allow: [`127.0.0.1:${vendor.port}`], allowHttp: true }) });
+  const h = await hostWorld({ parts: { board: boardPart }, withBoard: true, dirs: { official: "/nonexistent" }, net: netPolicy({ allow: [`127.0.0.1:${vendor.port}`], allowHttp: true }) });
   cleanups.push(() => h.close());
   const http = h.core.http;
   if (!http) throw new Error("the board option starts the listener");

@@ -1,4 +1,5 @@
 import { z } from "zod";
+import type { Manifest } from "@aidenhq/core-sdk";
 import type { WorkspaceId } from "../../kinds/index.ts";
 import type { Tx } from "../../store/index.ts";
 import type { Churn, Flow, Lifecycle } from "../contract.ts";
@@ -18,15 +19,7 @@ const Row = z.object({
   failed: Num,
 });
 
-/**
- * A module's declared journey (`journeys:` in its manifest): the event kind that starts it and the one that ends it, among the events the module
- * and its own connections record. `phases` split it into steps: a step runs from the first event of its kinds to the next step's first event (or
- * to an `until` event); a further event of the same step is another round. `waits` are spans where the item waits on something (`reason`), from one
- * event kind to another. A step or wait with `where` takes only start events whose body holds those values at those dotted paths (`run: code-review`);
- * with `by` (a body path) its end pairs with the start that has the same value there, so overlapping ones stay apart. `subjects` names where a kind
- * that does not carry its subject in its id finds it: a template over the event body (`{resource}#{data.number}`; a `[]` fans out over a list), or
- * the subject of an earlier event of another kind that has the same value at `by`. `reopen` lists the kinds that bring a finished item back to in progress. `author_kind` is the body path that says an author is an agent.
- */
+/** A module's declared journey (`journeys:` in its manifest, `Journeys` in the SDK), with the connections whose events it reads. */
 export type JourneyDecl = {
   module: string;
   name: string;
@@ -40,27 +33,11 @@ export type JourneyDecl = {
   subjects: Record<string, string | { from: string; by: string }>;
   authorKind: string | null;
 };
-const kinds = z.array(z.string()).min(1);
-const where = z.record(z.string(), z.string()).default({});
-const Decl = z.record(
-  z.string(),
-  z.object({
-    label: z.string(),
-    start: z.string(),
-    end: z.string(),
-    reopen: z.array(z.string()).default([]),
-    phases: z.array(z.object({ name: z.string(), label: z.string(), from: kinds, until: z.array(z.string()).default([]), where, by: z.string().nullable().default(null) })).default([]),
-    waits: z.array(z.object({ reason: z.string(), label: z.string(), from: kinds, to: z.array(z.string()).default([]), where, end_where: where, by: z.string().nullable().default(null) })).default([]),
-    subjects: z.record(z.string(), z.union([z.string(), z.object({ from: z.string(), by: z.string() })])).default({}),
-    author_kind: z.string().optional(),
-  }),
-);
-/** The journeys the loaded modules declare (a malformed or foreign `journeys:` is left out). */
-export function declaredJourneys(modules: Iterable<{ name: string; manifest: { journeys?: unknown; connections?: Record<string, unknown> | undefined } }>): JourneyDecl[] {
+/** The journeys the loaded modules declare. */
+export function declaredJourneys(modules: Iterable<{ name: string; manifest: Pick<Manifest, "journeys" | "connections"> }>): JourneyDecl[] {
   const out = new Map<string, JourneyDecl>();
   for (const { name: module, manifest: m } of modules) {
-    const d = Decl.safeParse(m.journeys);
-    if (d.success) for (const [name, j] of Object.entries(d.data)) out.set(`${module}\0${name}`, { module, name, label: j.label, start: j.start, end: j.end, reopen: j.reopen, sources: [module, ...Object.keys(m.connections ?? {})], phases: j.phases, waits: j.waits.map(({ end_where, ...w }) => ({ ...w, endWhere: end_where })), subjects: j.subjects, authorKind: j.author_kind ?? null });
+    for (const [name, j] of Object.entries(m.journeys ?? {})) out.set(`${module}\0${name}`, { module, name, label: j.label, start: j.start, end: j.end, reopen: j.reopen, sources: [module, ...Object.keys(m.connections ?? {})], phases: j.phases, waits: j.waits.map(({ end_where, ...w }) => ({ ...w, endWhere: end_where })), subjects: j.subjects, authorKind: j.author_kind ?? null });
   }
   return [...out.values()];
 }

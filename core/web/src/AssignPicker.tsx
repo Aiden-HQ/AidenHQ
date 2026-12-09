@@ -11,6 +11,21 @@ import { shortName } from "./own-tasks";
 import { Button, Kbd } from "./ui";
 import { Icon } from "./ui/icons";
 
+const STOP = new Set(["the", "and", "for", "with", "that", "this", "your", "from", "into", "agent", "agents", "task", "tasks", "work", "after", "about", "when", "what", "then", "have", "will", "make", "each", "every", "other"]);
+const stem = (w: string) => (w.length > 4 ? w.replace(/(ing|es|ed|s)$/, "") : w);
+const wordsOf = (s: string) => new Set((s.toLowerCase().match(/[a-z][a-z0-9]{3,}/g) ?? []).filter((w) => !STOP.has(w)).map(stem));
+
+/** The agent whose routing description shares the most words with the task's title: a hint, never a decision. */
+export function suggestFor(title: string, agents: Assignee[]): Assignee | undefined {
+  const t = wordsOf(title);
+  let best: { agent: Assignee; n: number } | undefined;
+  for (const agent of agents) {
+    const n = [...wordsOf(agent.role ?? "")].filter((w) => t.has(w)).length;
+    if (n && (!best || n > best.n)) best = { agent, n };
+  }
+  return best?.agent;
+}
+
 interface Opt { key: string; who: Assignee; active: number; current: boolean }
 
 export function AssignPicker({ card, anchor, board, mobile, onAssign, onClose }: {
@@ -41,12 +56,15 @@ export function AssignPicker({ card, anchor, board, mobile, onAssign, onClose }:
     for (const c of board.work) if (c.assignee && c.lane === "working") active.set(c.assignee, (active.get(c.assignee) ?? 0) + 1);
     const q = query.trim().toLowerCase();
     const opt = (a: Assignee): Opt => ({ key: a.key, who: a, active: active.get(a.key) ?? 0, current: a.key === card.assignee });
+    const found = (a: Assignee) => !q || a.name.toLowerCase().includes(q) || (a.role ?? "").toLowerCase().includes(q);
+    const hint = q ? undefined : suggestFor(card.title, agents.filter((a) => a.key !== card.assignee));
     return {
+      suggested: hint ? [opt(hint)] : [],
       you: me && card.assignee !== "me" && (!q || "you".includes(q) || "back on your list".includes(q)) ? [opt(me)] : [],
-      agents: agents.filter((a) => !q || a.name.toLowerCase().includes(q)).map((a) => opt(a)),
+      agents: agents.filter((a) => found(a) && a.key !== hint?.key).map((a) => opt(a)),
     };
   }, [board.work, board.assignees, card.assignee, query]);
-  const flat = [...sections.you, ...sections.agents];
+  const flat = [...sections.suggested, ...sections.you, ...sections.agents];
   const pickable = flat.filter((o) => !o.current);
   const at = Math.min(hi, pickable.length - 1);
   useEffect(() => void list.current?.querySelector("[data-hi]")?.scrollIntoView({ block: "nearest" }), [at, query]);
@@ -64,7 +82,7 @@ export function AssignPicker({ card, anchor, board, mobile, onAssign, onClose }:
     return (
       <button key={o.key} type="button" role="menuitem" className="ap-opt" disabled={o.current} data-hi={on || undefined} onMouseMove={() => !o.current && setHi(pickable.indexOf(o))} onClick={() => pick(o)}>
         <Person who={o.who} size={22} />
-        <span className="ap-line"><b>{shortName(o.who)}</b>{o.who.kind === "me" && <small>Back on your list</small>}</span>
+        <span className="ap-line"><b>{shortName(o.who)}</b>{o.who.kind === "me" ? <small>Back on your list</small> : o.who.role && <small>{o.who.role}</small>}</span>
         {o.current ? <span className="ap-tick" aria-label="Current assignee"><Icon name="check" size={14} /></span> : o.active > 0 ? <span className="ap-meta">{o.active} active</span> : <span />}
       </button>
     );
@@ -103,6 +121,7 @@ export function AssignPicker({ card, anchor, board, mobile, onAssign, onClose }:
         {!mobile && <Kbd>esc</Kbd>}
       </label>
       <div className="ap-list" ref={list} data-kb={kb || undefined}>
+        {sections.suggested.length > 0 && <><div className="ap-sec">Suggested</div>{sections.suggested.map(row)}<div className="ap-rule" /></>}
         {sections.you.map(row)}
         {sections.you.length > 0 && sections.agents.length > 0 && <div className="ap-rule" />}
         {sections.agents.map(row)}

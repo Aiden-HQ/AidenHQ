@@ -6,11 +6,12 @@ import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { importLegacy, pgDumpSchema, warehouseDiff, type DumpSchema, type ModuleImports } from "../../src/cutover/index.ts";
+import { ImportRequest, importLegacy, pgDumpSchema, verifyImport, warehouseDiff, type DumpSchema, type ModuleImports } from "../../src/cutover/index.ts";
 import { WorkspaceId } from "../../src/kinds/index.ts";
 import { appLogin } from "../../src/modhost/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
 import { tableDdl } from "../../src/sources/index.ts";
+import { sourceEmpty } from "../../src/store/index.ts";
 import { emptyDb, withDb } from "../harness.ts";
 
 const run = promisify(execFile);
@@ -43,9 +44,133 @@ async function sides() {
   return { legacy, next, ws, src, stage };
 }
 
+// A module host with no files or warehouse tables; `schemas` stands in for the kernel applying each loaded module's source
+// declaration before the warehouse copy.
+const moduleHost = (schemas?: () => Promise<void>, sources?: () => Record<string, string>): ModuleImports => ({
+  modules: () => [],
+  files: () => undefined,
+  warehouse: () => ({}),
+  stage: () => undefined,
+  invoke: async () => ({ ok: true, value: {} }),
+  ...(schemas ? { schemas } : {}),
+  ...(sources ? { sources } : {}),
+});
+
 const rowsOf = async (s: { store: { pool: { query(q: string): Promise<{ rows: unknown[] }> } } }, q: string) => (await s.store.pool.query(q)).rows;
 
 describe("warehouse", () => {
+  test("a served source's rows are carried once its module applies the schema before the copy", async () => {
+    const { legacy, next, ws, src } = await sides();
+    await legacy.store.tx((tx) =>
+      tx.query(`create schema src_meta; create sequence src_meta.seq;
+        create schema src_tst; create table src_tst.item (id text primary key, body text, seq bigint not null default nextval('src_meta.seq'));
+        insert into src_tst.item (id, body, seq) values ('a', 'one', 1), ('b', 'two', 2); select setval('src_meta.seq', 2)`),
+    );
+    const schemas = async () => {
+      await next.owner.tx(async (tx) => {
+        await tx.query("insert into core.source_schemas (workspace_id, source, module, schema, applied_at) values ($1, 'tst', 'tst', 'src_tst', now())", [ws]);
+        await tx.query("create schema if not exists src_tst");
+        for (const sql of tableDdl("src_tst", { name: "item", cols: { id: "text", body: "text" }, key: ["id"], tracked: ["body"] })) await tx.query(sql);
+      });
+    };
+    await importLegacy(next.store, next.owner, src, "pre", { now: () => new Date(), settings: createSettings(next.store, NO_MODULES), dumpSchema: dockerDump, modules: moduleHost(schemas), only: ["warehouse"] });
+    expect(await rowsOf({ store: next.owner }, "select id, body from src_tst.item order by id")).toEqual([{ id: "a", body: "one" }, { id: "b", body: "two" }]);
+    expect((await rowsOf({ store: next.owner }, "select bool_and(baseline) b from src_tst.item"))[0]).toEqual({ b: true });
+  });
+
+  test("a served source's legacy table with rows and no new-core table refuses the copy instead of dropping it", async () => {
+    const { legacy, next, ws, src } = await sides();
+    await legacy.store.tx((tx) =>
+      tx.query(`create schema src_meta; create sequence src_meta.seq;
+        create schema src_tst; create table src_tst.item (id text primary key, seq bigint not null default nextval('src_meta.seq'));
+        insert into src_tst.item (id, seq) values ('a', 1), ('b', 2)`),
+    );
+    await next.owner.pool.query("insert into core.source_schemas (workspace_id, source, module, schema, applied_at) values ($1, 'tst', 'tst', 'src_tst', now())", [ws]);
+    const err = await importLegacy(next.store, next.owner, src, "pre", { now: () => new Date(), settings: createSettings(next.store, NO_MODULES), dumpSchema: dockerDump, modules: moduleHost(), only: ["warehouse"] }).then(() => undefined, (e: unknown) => String(e));
+    expect(err).toContain("src_tst.item holds 2 rows");
+    expect(err).toContain("module tst serves src_tst");
+  });
+
+  test("a connection whose legacy source schema held rows ends bulk-on; one that held none keeps the new default", async () => {
+    const { legacy, next, ws, src } = await sides();
+    await legacy.store.tx((tx) => tx.query("create schema src_tst; create table src_tst.item (id text primary key); insert into src_tst.item values ('a')"));
+    await next.owner.tx(async (tx) => {
+      await tx.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'tst', 'official', 'd', 'loaded')", [ws]);
+      await tx.query("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'test', 'tst', '{}', 'connected')", [ws]);
+    });
+    const o = { now: () => new Date(), settings: createSettings(next.store, NO_MODULES), dumpSchema: dockerDump, connections: { test: { source: "tst", account: "acct" } }, only: ["ingest"] };
+    expect((await importLegacy(next.store, next.owner, src, "tail", o)).counts.ingest).toEqual({ legacy: 1, imported: 1, dropped: {} });
+    expect((await rowsOf({ store: next.owner }, "select bulk_ingest from core.connections where name = 'test'"))[0]).toEqual({ bulk_ingest: true });
+
+    const empty = await sides();
+    await empty.legacy.store.tx((tx) => tx.query("create schema src_tst; create table src_tst.item (id text primary key)"));
+    await empty.next.owner.tx(async (tx) => {
+      await tx.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'tst', 'official', 'd', 'loaded')", [empty.ws]);
+      await tx.query("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'test', 'tst', '{}', 'connected')", [empty.ws]);
+    });
+    await importLegacy(empty.next.store, empty.next.owner, empty.src, "tail", { ...o, settings: createSettings(empty.next.store, NO_MODULES) });
+    expect((await rowsOf({ store: empty.next.owner }, "select bulk_ingest from core.connections where name = 'test'"))[0]).toEqual({ bulk_ingest: false });
+  });
+
+  test("a source declaration that fails stops the pre-copy instead of skipping its served rows", async () => {
+    const { legacy, next, ws, src } = await sides();
+    await legacy.store.tx((tx) => tx.query("create schema src_tst; create table src_tst.item (id text primary key); insert into src_tst.item values ('a')"));
+    await next.owner.pool.query("insert into core.source_schemas (workspace_id, source, module, schema) values ($1, 'tst', 'tst', 'src_tst')", [ws]);
+    const err = await importLegacy(next.store, next.owner, src, "pre", {
+      now: () => new Date(),
+      settings: createSettings(next.store, NO_MODULES),
+      dumpSchema: dockerDump,
+      modules: moduleHost(async () => {
+        throw new Error("source tst.decl timed out");
+      }),
+      only: ["warehouse"],
+    }).then(() => undefined, (e: unknown) => String(e));
+    expect(err).toContain("source tst.decl timed out");
+  });
+
+  test("a connection feeding several sources ends bulk-on when any of them held rows", async () => {
+    const { legacy, next, ws, src } = await sides();
+    await legacy.store.tx((tx) => tx.query("create schema src_gmail; create table src_gmail.scope (id text primary key); insert into src_gmail.scope values ('mail')"));
+    await legacy.store.tx((tx) => tx.query("create schema src_docs; create table src_docs.doc (id text primary key); insert into src_docs.doc values ('d1')"));
+    await next.owner.tx(async (tx) => {
+      await tx.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'google', 'official', 'd', 'loaded')", [ws]);
+      await tx.query("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'google_workspace', 'google', '{}', 'connected')", [ws]);
+    });
+    const o = {
+      now: () => new Date(),
+      settings: createSettings(next.store, NO_MODULES),
+      dumpSchema: dockerDump,
+      connections: { google_workspace: { source: "gmail", account: "acct" } },
+      modules: moduleHost(undefined, () => ({ gmail: "google_workspace", docs: "google_workspace" })),
+      only: ["ingest"],
+    };
+    expect((await importLegacy(next.store, next.owner, src, "tail", o)).counts.ingest).toEqual({ legacy: 1, imported: 1, dropped: {} });
+    expect((await rowsOf({ store: next.owner }, "select bulk_ingest from core.connections where name = 'google_workspace'"))[0]).toEqual({ bulk_ingest: true });
+  });
+
+  test("the legacy per-scope table alone does not turn bulk ingest on", async () => {
+    const { legacy, next, ws, src } = await sides();
+    await legacy.store.tx((tx) => tx.query("create schema src_tst; create table src_tst.scope (id text primary key); insert into src_tst.scope values ('issues')"));
+    await next.owner.tx(async (tx) => {
+      await tx.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'tst', 'official', 'd', 'loaded')", [ws]);
+      await tx.query("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'test', 'tst', '{}', 'connected')", [ws]);
+    });
+    await importLegacy(next.store, next.owner, src, "tail", { now: () => new Date(), settings: createSettings(next.store, NO_MODULES), dumpSchema: dockerDump, connections: { test: { source: "tst", account: "acct" } }, only: ["ingest"] });
+    expect((await rowsOf({ store: next.owner }, "select bulk_ingest from core.connections where name = 'test'"))[0]).toEqual({ bulk_ingest: false });
+  });
+
+  test("a feed with no data table is not empty, and a change log does not hide an emptied source", async () => {
+    const { next, ws } = await sides();
+    await next.owner.tx(async (tx) => {
+      await tx.query("insert into core.source_schemas (workspace_id, source, module, schema, applied_at) values ($1, 'feed', 'm', 'src_feed', now())", [ws]);
+      await tx.query("create schema src_feed; create table src_feed.change (seq bigint); insert into src_feed.change values (1)");
+      await tx.query("insert into core.source_schemas (workspace_id, source, module, schema, applied_at) values ($1, 'log', 'm', 'src_log', now())", [ws]);
+      await tx.query("create schema src_log; create table src_log.change (seq bigint); create table src_log.item (id text); insert into src_log.change values (1)");
+    });
+    expect(await sourceEmpty(next.owner.pool, ws, "feed")).toEqual({ applied: true, empty: false });
+    expect(await sourceEmpty(next.owner.pool, ws, "log")).toEqual({ applied: true, empty: true });
+  });
+
   test("warehouse reconciliation catches late and deleted rows", async () => {
     const { legacy, next, ws, src, stage } = await sides();
     await legacy.store.tx((tx) =>
@@ -103,6 +228,7 @@ describe("warehouse", () => {
     const seen: Record<string, Record<string, unknown>[]> = {};
     const dir = mkdtempSync(join(tmpdir(), "legacy-stage-"));
     const modules: ModuleImports = {
+      modules: () => [],
       files: () => undefined,
       warehouse: () => ({ "apps-platform": ["src_meta.person", "src_meta.person_identity", "src_meta.absent"] }),
       stage: () => ({ dir, at: "/legacy" }),
@@ -115,7 +241,7 @@ describe("warehouse", () => {
           seen[t] = db.prepare("select row from rows").all().map((r) => JSON.parse(String(r.row)));
           db.close();
         }
-        return { ok: true, value: { counts: { person: 1, person_identity: 2 } } };
+        return { ok: true, value: { counts: { person: { read: 1, carried: 1 }, person_identity: { read: 2, carried: 2 } } } };
       },
     };
     const report = await importLegacy(next.store, next.owner, src, "tail", { now: () => new Date(), settings: createSettings(next.store, NO_MODULES), dumpSchema: dockerDump, modules, only: ["warehouse", "modules"] });
@@ -125,7 +251,9 @@ describe("warehouse", () => {
       { kind: "warehouse_table", ref: "src_meta.person", why: "carried by module apps-platform's legacy_import" },
       { kind: "warehouse_table", ref: "src_meta.person_identity", why: "carried by module apps-platform's legacy_import" },
     ]);
-    expect(report.counts.modules).toEqual({ legacy: 3, imported: 3, dropped: {} });
+    expect(report.counts.modules).toEqual({ legacy: 3, imported: 3, dropped: {}, kinds: { "apps-platform.person": { legacy: 1, imported: 1, dropped: {} }, "apps-platform.person_identity": { legacy: 2, imported: 2, dropped: {} } } });
+    // A declared table legacy's warehouse lacks is listed, so it never passes in silence.
+    expect(report.listed.filter((l) => l.kind === "source-absent")).toEqual([{ kind: "source-absent", ref: "src_meta.absent", why: "module apps-platform declares it; legacy has no data for it, so nothing was imported" }]);
     // The module is handed each table's rows as JSON (times in UTC ISO); a table legacy never had is absent.
     expect(handed[0]?.files).toEqual([]);
     expect(handed[0]?.warehouse).toEqual({ "src_meta.person": "/legacy/apps-platform/warehouse/src_meta.person", "src_meta.person_identity": "/legacy/apps-platform/warehouse/src_meta.person_identity" });
@@ -189,5 +317,44 @@ describe("warehouse", () => {
     const [nextId] = await rowsOf({ store: next.owner }, `insert into ${app}.feedback (note) values ('new core') returning id::int`);
     expect(nextId).toEqual({ id: 32 });
     expect(await warehouseDiff(next.owner, ws, src.warehouseUrl)).toEqual([{ table: `${app}.feedback`, missing: 0, changed: 0, extra: 1 }]);
+  });
+
+  test("a legacy install with no warehouse: both warehouse steps read nothing, say so once, and verification finds nothing to compare", async () => {
+    const next = await withDb();
+    cleanups.push(() => next.drop());
+    const ws = WorkspaceId.parse(randomUUID());
+    await next.owner.tx((tx) => tx.query("insert into core.workspaces (id) values ($1)", [ws]));
+    // Its warehouse app was declared and never deployed: the cutover passes no URL, and says so.
+    const src = { root: mkdtempSync(join(tmpdir(), "legacy-")), pcSchema: "cutover_pc", warehouseUrl: null };
+    const handed: Record<string, string>[] = [];
+    const modules: ModuleImports = {
+      modules: () => [],
+      files: () => undefined,
+      warehouse: () => ({ "apps-platform": ["src_meta.person"] }),
+      stage: () => ({ dir: mkdtempSync(join(tmpdir(), "legacy-stage-")), at: "/legacy" }),
+      invoke: async (_m, input) => (handed.push((input as { warehouse: Record<string, string> }).warehouse), { ok: true, value: { counts: {} } }),
+    };
+    const stage = (s: "pre" | "tail") => importLegacy(next.store, next.owner, src, s, { now: () => new Date(), settings: createSettings(next.store, NO_MODULES), dumpSchema: dockerDump, modules, only: ["warehouse", "modules", "ingest"] });
+    const none = { kind: "warehouse", ref: "legacy warehouse", why: "legacy had no warehouse Postgres container or data at the cutover: there were no warehouse rows to carry" };
+    const pre = await stage("pre");
+    expect(pre.counts.warehouse).toEqual({ legacy: 0, imported: 0, dropped: {} });
+    expect(pre.listed).toEqual([none]);
+    const tail = await stage("tail");
+    expect(tail.counts.warehouse).toEqual({ legacy: 0, imported: 0, dropped: {} });
+    // With no warehouse no legacy source schema can hold rows, so no connection ends bulk-on.
+    expect(tail.counts.ingest).toEqual({ legacy: 0, imported: 0, dropped: {} });
+    // A table a module declares is one legacy has no data for, listed as such; the module is handed none.
+    expect(tail.counts.modules).toMatchObject({ legacy: 0, imported: 0, dropped: {} });
+    expect(handed).toEqual([{}]);
+    expect(tail.listed.filter((l) => l.kind === "source-absent")).toEqual([{ kind: "source-absent", ref: "src_meta.person", why: "module apps-platform declares it; legacy has no data for it, so nothing was imported" }]);
+    // One row for the whole warehouse, however often the steps run.
+    expect(await rowsOf({ store: next.owner }, "select kind, ref from cutover.report where kind = 'warehouse'")).toEqual([{ kind: "warehouse", ref: "legacy warehouse" }]);
+    // Verification compares nothing and counts no warehouse row lost (the other checks need a whole legacy install).
+    expect(await warehouseDiff(next.owner, ws, null)).toEqual([]);
+    const checks = new Map((await verifyImport(next.owner, src)).checks.map((c) => [c.name, c.detail]));
+    expect(checks.get("warehouse")).toBe("ok");
+    // The stage request carries "none" as null, never as a missing URL.
+    expect(ImportRequest.parse({ stage: "tail", from: src.root, warehouseUrl: null }).warehouseUrl).toBeNull();
+    expect(() => ImportRequest.parse({ stage: "tail", from: src.root })).toThrow();
   });
 });

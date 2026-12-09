@@ -13,7 +13,7 @@ let h: ReviewWorld;
 
 const A = "a".repeat(40);
 const URL = "https://github.com/acme/app/pull/7";
-const T = '"mod_code-review"';
+const T = '"mod_code_review"';
 const OPEN = { state: "open", pull_request: { head_sha: A, base: "main", merged: false } };
 
 // The tool is invoked from inside a live attempt, with that attempt's ref, so the module's GitHub read runs under a task that holds.

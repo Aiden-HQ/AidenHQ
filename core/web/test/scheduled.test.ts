@@ -39,7 +39,9 @@ const row: ScheduledRow = {
   paused: false,
   waiting: [],
   task: null,
-  revs: { paused: 3, cron: 0, tz: 0 },
+  model: null,
+  modelDefault: null,
+  revs: { paused: 3, cron: 0, tz: 0, model: 0 },
 };
 const board = { buckets: { triage: [], today: [], tomorrow: [], later: [], backlog: [] }, work: [], done: [], schedules: [row], assignees: [], labels: [], projects: [], asOf: "2026-12-07T08:00:00Z", timezone: "UTC", timeFormat: "24h", appHosts: {}, agentsActive: 0, spend: null };
 const reply = (status: number, body: unknown) => ({ ok: status < 400, status, text: async () => JSON.stringify(body) });
@@ -112,7 +114,7 @@ describe("Scheduled", () => {
     expect(posts).toEqual([{ path: "/api/settings", body: { changes: [{ subject: { kind: "schedule", schedule: row.id, field: "cron" }, value: "0 9 * * *", base: 7 }] } }]);
   });
 
-  it("previews what the SDK can read, says so when it can't, and leaves the decision to the server", async () => {
+  it("reads plain English into the one cron line it saves, and refuses what it can't read with examples that work", async () => {
     const { el, posts } = await mount(() => reply(400, { code: "invalid", why: "not a cron expression" }));
     await act(async () => button(el, "Change time").click());
     const box = el.querySelector<HTMLInputElement>(".sched-change input")!;
@@ -121,16 +123,20 @@ describe("Scheduled", () => {
       Object.getOwnPropertyDescriptor(Object.getPrototypeOf(box), "value")!.set!.call(box, v);
       await act(async () => box.dispatchEvent(new Event("input", { bubbles: true })));
     };
-    await type("every day at 9am");
-    expect(el.querySelector(".sched-preview")?.textContent).toContain("No preview for this line");
+    await type("blorp o'clock");
+    expect(el.querySelector(".sched-preview")?.textContent).toContain("Try");
+    expect(button(el, "Save").disabled).toBe(true);
+    await type("every weekday at 9am");
+    expect(el.querySelector(".sched-preview")?.textContent).toContain("next:");
     await act(async () => button(el, "Save").click());
     await settle();
-    expect(posts.map((p) => (p.body as { changes: { value: string }[] }).changes[0]!.value)).toEqual(["every day at 9am"]);
+    // What is saved is the parsed line, never the typed words; the server's refusal still shows.
+    expect(posts.map((p) => (p.body as { changes: { value: string }[] }).changes[0]!.value)).toEqual(["0 9 * * 1-5"]);
     expect(el.textContent).toContain("not a cron expression");
     await type("0  8 * * 1-5");
     expect(el.querySelector(".sched-preview")?.textContent).toContain("next:");
-    await type("0 0 29 2 *");
-    expect(el.querySelector(".sched-preview")?.textContent).not.toContain("No preview");
+    // The kernel's own aliases still save, as the line they stand for.
+    await type("@daily");
+    expect(button(el, "Save").disabled).toBe(false);
   });
-
 });

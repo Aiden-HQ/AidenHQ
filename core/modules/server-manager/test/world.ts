@@ -26,7 +26,7 @@ function root(): string {
   cpSync(here, join(dir, "server-manager"), { recursive: true, filter: (p) => !p.includes("/test") });
   for (const [name, s] of Object.entries(STUBS)) {
     mkdirSync(join(dir, name), { recursive: true });
-    writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${s.manifest}\n`);
+    writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${s.manifest}\n`);
     if (s.agent) {
       mkdirSync(join(dir, name, "agents", s.agent), { recursive: true });
       writeFileSync(join(dir, name, "agents", s.agent, "AGENTS.md"), "A stand-in agent.\n");
@@ -62,6 +62,7 @@ async function hostWorld(o: { dirs: { official: string }; livenessMs: number; se
   // A second core on the same database and module dirs: what a restart loads. The caller closes it.
   const restart = () =>
     startCore(loadConfig({ DATABASE_URL: w.db.url }), {
+      parts: {},
       body: async () => ({}),
       secret: () => "test-secret-0123456789-0123456789-0123456789",
       modules: { ...modules, runDir: mkdtempSync(join(tmpdir(), "ahq-run-")), ws: w.ws },
@@ -70,13 +71,13 @@ async function hostWorld(o: { dirs: { official: string }; livenessMs: number; se
   return { ...w, host, vault: { dir: vaultDir, vault: fileVault(vaultDir), put: () => undefined }, runDir: modules.runDir, restart };
 }
 
+export const KEY_MAP_FILE = "secrets/server-manager/servers_keys";
 export type Seen = { method: string; path: string; fields: string[] };
 
 export async function serversWorld(o: { host?: Parameters<typeof fakeHost>[0]; machines?: Record<string, unknown>[]; settings?: SettingsView } = {}) {
   const host = fakeHost(o.host);
   const stateDir = join(host.root, "data");
   const keys = new KeyFiles(stateDir);
-  keys.set("vm-one-key", KEY);
   let machines = o.machines ?? [{ name: "vm-one", address: "vm-one", user: "user", key: "vm-one-key", quiet_start: "00:00", quiet_end: "00:00" }];
   const api = createApi({ machines: () => JSON.stringify(machines), timeZone: () => "UTC", keys, transport: host.transport, stateDir, log: () => undefined });
   const seen: Seen[] = [];
@@ -99,6 +100,9 @@ export async function serversWorld(o: { host?: Parameters<typeof fakeHost>[0]; m
     },
   });
   const h = await hostWorld({ dirs: { official: root() }, livenessMs: 5_000, serviceUrl: () => server.url.href, ...(o.settings ? { settings: o.settings } : {}) });
+  // The owner's key, typed into the Sign-ins panel: it reaches the service only through the kernel's `services.call` body.
+  const typed = KEY;
+  h.vault.vault.put(KEY_MAP_FILE, JSON.stringify({ "vm-one-key": { private_key: typed } }));
   const refused = h.host.registry.refused.get("server-manager");
   if (refused || h.host.registry.refused.size || !h.host.registry.modules.has("server-manager")) throw new Error(`server-manager did not load: ${refused ?? "absent"}; ${JSON.stringify([...h.host.registry.refused])}`);
   const close = async () => {
@@ -110,5 +114,5 @@ export async function serversWorld(o: { host?: Parameters<typeof fakeHost>[0]; m
 }
 export type ServersWorld = Awaited<ReturnType<typeof serversWorld>>;
 
-/** The module's own rows, read as the owner of the database: write `sm.<table>` for its schema (mod_server-manager). */
-export const rows = async (h: HostWorld, sql: string, params: unknown[] = []) => (await h.db.owner.pool.query(sql.replaceAll("sm.", '"mod_server-manager".'), params)).rows;
+/** The module's own rows, read as the owner of the database: write `sm.<table>` for its schema (mod_server_manager). */
+export const rows = async (h: HostWorld, sql: string, params: unknown[] = []) => (await h.db.owner.pool.query(sql.replaceAll("sm.", '"mod_server_manager".'), params)).rows;

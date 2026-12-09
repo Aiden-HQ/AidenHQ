@@ -9,7 +9,7 @@ import { SavedReceipt, useLiveSave } from "./live-save";
 import { QUERIES, useQuery } from "./queries";
 import { QueryPage } from "./QueryPage";
 import { titleOf } from "./shared/library-title";
-import { Banner, Button, Dialog, EmptyState, Input, PageHeader, safeHref, Section, Tag, Tile, TileGrid } from "./ui";
+import { Banner, Button, Dialog, EmptyState, Input, PageHeader, safeHref, Section, Segmented, Tag, Tile, TileGrid } from "./ui";
 import "./modules.css";
 import "./library.css";
 
@@ -34,6 +34,11 @@ export function LibraryView({ onSignIn, entry }: { onSignIn: () => void; entry?:
   // The install, and a source's add, move or removal, are settings revisions: the receipt's Undo takes them back.
   const live = useLiveSave(reload, onSignIn);
   const [search, setSearch] = useState("");
+  const [kind, setKind] = useState<"all" | "recipes" | "modules">("all");
+  const [gone, setGone] = useState<string | null>(null);
+  const conn = useQuery(QUERIES.connections, onSignIn).data;
+  // Custom connections the owner added are listed apart from the module tiles: both count as connected.
+  const tiles = conn && [...conn.tiles, ...conn.added];
   const [open, setOpen] = useState<string | null>(entry ?? null);
   const [installing, setInstalling] = useState(false);
   const [problem, setProblem] = useState("");
@@ -64,29 +69,37 @@ export function LibraryView({ onSignIn, entry }: { onSignIn: () => void; entry?:
     <QueryPage q={q} what="the library" label="Library" className="mods lib" header={header}>
       {({ library: listings, problems }) => {
         const needle = search.trim().toLowerCase();
-        const shown = listings.filter((l) => !needle || `${l.name} ${l.title} ${l.description}`.toLowerCase().includes(needle));
+        const shown = listings.filter((l) => (!needle || `${l.name} ${l.title} ${l.description}`.toLowerCase().includes(needle)) && (kind === "all" || (kind === "recipes") === l.consent.recipe));
         const target = open ? listings.find((l) => isEntry(l, open)) : undefined;
+        // What each listing waits on: the connections it needs that aren't connected yet (unknown until the connections have loaded).
+        const connected = new Set((tiles ?? []).filter((t) => t.view.state === "connected").map((t) => t.name));
+        const waiting = (l: Listing) => (tiles ? l.consent.needs.filter((n) => !connected.has(n)) : []);
+        const ready = shown.filter((l) => !waiting(l).length);
+        const blocked = shown.filter((l) => waiting(l).length);
+        const missing = entry && !listings.some((l) => isEntry(l, entry)) && gone !== entry ? entry : null;
+        const card = (l: Listing) => (
+          <Tile key={`${l.marketplace}/${l.name}`} onOpen={() => setOpen(`${l.name}@${l.marketplace}`)} name={l.title} title={l.title} foot={`${market(l.marketplace)} marketplace`} facts={l.consent.needs.length ? <div className="lib-needs">{l.consent.needs.map((n) => <Tag key={n} tone={tiles && !connected.has(n) ? "needs" : "ok"}>{n}{tiles && !connected.has(n) ? ": not connected" : ""}</Tag>)}</div> : undefined} action={<Button size="sm" onClick={() => setOpen(`${l.name}@${l.marketplace}`)}>Install</Button>}>
+            {l.description}
+          </Tile>
+        );
         // A marketplace is a source the owner added, so nothing in it is AidenHQ's own: the serious things it can do are acknowledged.
         const needsBox = !!target && target.consent.lines.some((l) => l.class === "serious");
         return (
           <>
             {problems.map((p) => <Banner key={p} tone="warn">{p}</Banner>)}
+            {missing && <Banner tone="warn" action={<Button size="sm" variant="quiet" onClick={() => setGone(missing)}>Dismiss</Button>}>The library has no entry called {missing}.</Banner>}
             <div className="mods-bar">
               <input className="mods-search" type="search" placeholder="Search the library" aria-label="Search the library" value={search} onChange={(e) => setSearch(e.target.value)} />
+              {listings.some((l) => l.consent.recipe) && <Segmented label="Show" value={kind} onChange={setKind} options={[["all", "All"], ["recipes", "Recipes"], ["modules", "Modules"]]} />}
               <SavedReceipt live={live} />
             </div>
             {shown.length ? (
-              <Section title="Available to add" count={shown.length}>
-                <TileGrid>
-                  {shown.map((l) => (
-                    <Tile key={`${l.marketplace}/${l.name}`} onOpen={() => setOpen(`${l.name}@${l.marketplace}`)} name={l.title} title={l.title} foot={`${market(l.marketplace)} marketplace${l.consent.needs.length ? ` · needs ${l.consent.needs.join(", ")}` : ""}`} action={<Button size="sm" onClick={() => setOpen(`${l.name}@${l.marketplace}`)}>Install</Button>}>
-                      {l.description}
-                    </Tile>
-                  ))}
-                </TileGrid>
-              </Section>
+              <>
+                {ready.length > 0 && <Section title={blocked.length ? "Ready to use" : "Available to add"} count={ready.length}><TileGrid>{ready.map(card)}</TileGrid></Section>}
+                {blocked.length > 0 && <Section title="Needs a connection" count={blocked.length}><TileGrid>{blocked.map(card)}</TileGrid></Section>}
+              </>
             ) : (
-              <EmptyState action={<a className="btn" href="#/agents/modules">Back to Modules</a>}>{needle ? <><strong>Nothing matches "{search.trim()}".</strong></> : <><strong>Everything listed is installed.</strong> New listings show here when a marketplace adds one.</>}</EmptyState>
+              <EmptyState action={needle || kind !== "all" ? <Button onClick={() => (setSearch(""), setKind("all"))}>Clear filters</Button> : <a className="btn" href="#/agents/modules">Back to Modules</a>}>{needle ? <><strong>Nothing matches "{search.trim()}".</strong></> : <><strong>Everything listed is installed.</strong> New listings show here when a marketplace adds one.</>}</EmptyState>
             )}
             <Sources rows={sources.data?.marketplaces} error={sources.error} live={live} onSignIn={onSignIn} />
             <Dialog
@@ -121,7 +134,11 @@ export function LibraryView({ onSignIn, entry }: { onSignIn: () => void; entry?:
                   </ul>
                 </section>
                 <div className="lib-facts">
-                    {target.consent.needs.length > 0 && <p className="mod-none">Needs {target.consent.needs.join(", ")} connected: you connect {target.consent.needs.length > 1 ? "them" : "it"} on Connections after installing.</p>}
+                    {target.consent.needs.length > 0 && (
+                      <p className="mod-none">
+                        Needs {target.consent.needs.join(", ")} connected{waiting(target).length ? <>; {waiting(target).join(", ")} {waiting(target).length > 1 ? "are" : "is"} not connected yet. Install it first, then connect {waiting(target).length > 1 ? "them" : "it"} on <a href="#/connections">Connections</a>.</> : "."}
+                      </p>
+                    )}
                     {target.consent.settings.length > 0 && <p className="mod-none">You set {target.consent.settings.map((x) => x.title).join(", ")} after installing.</p>}
                     <p className="mod-none">From the {market(target.marketplace)} marketplace, at commit <code>{target.sha.slice(0, 10)}</code>. You can undo the install for 30 seconds.</p>
                   </div>

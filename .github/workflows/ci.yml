@@ -62,9 +62,6 @@ jobs:
           persist-credentials: false
           # A pull request's merge commit and its first parent (main now): the diff base, and the lint suite judges only the lines this PR adds (scripts/lint/new-code-bans.ts).
           fetch-depth: 2
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24.x
       - id: plan
         env:
           GROUP: ${{ matrix.group }}
@@ -99,7 +96,7 @@ jobs:
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.bun.outcome == 'success' && steps.bun.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.bun/install/cache
+          path: ${{ steps.bun.outputs.paths }}
           key: ${{ steps.bun.outputs.key }}
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.go.outcome == 'success' && steps.go.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -115,9 +112,9 @@ jobs:
   # (core/test/harness.ts). Postgres and the apt packages start first, in the background, so they overlap the install.
   # Runs PR code with no token or secret, like `suites`. Each leg measures its files (`--update-timings`) and the `timings` job
   # publishes the merged file as the `core-timings` artifact: copy main's over core/test/timings.json to rebalance the legs.
-  # Legs: 8 on a pull request, 12 on main (every file); the count is written in `name`, `matrix` and `LEGS`.
+  # Legs: 24 on a pull request (a wide selection spreads thin; a narrow one leaves legs empty, which end in seconds), 16 on main (every file); the count is written in `name`, `matrix` and `LEGS`.
   core-pg:
-    name: core-pg (${{ matrix.leg }}/${{ github.event_name == 'pull_request' && 8 || 12 }})
+    name: core-pg (${{ matrix.leg }}/${{ github.event_name == 'pull_request' && 24 || 16 }})
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -125,19 +122,47 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        leg: ${{ fromJSON(github.event_name == 'pull_request' && '[1,2,3,4,5,6,7,8]' || '[1,2,3,4,5,6,7,8,9,10,11,12]') }}
+        leg: ${{ fromJSON(github.event_name == 'pull_request' && '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24]' || '[1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16]') }}
     env:
       LEG: ${{ matrix.leg }}
-      LEGS: ${{ github.event_name == 'pull_request' && 8 || 12 }}
+      LEGS: ${{ github.event_name == 'pull_request' && 24 || 16 }}
       DATABASE_URL: postgres://postgres:postgres@127.0.0.1:54318/postgres
     steps:
-      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-        with:
-          persist-credentials: false
-          fetch-depth: 2
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24.x
+      # The apt packages install in the background from the first second (they need nothing from the tree, and this step has no
+      # token); the test step waits. The module sandbox tests fail, never skip, on Linux without bubblewrap; hosted Ubuntu restricts
+      # unprivileged user namespaces through AppArmor, so bwrap gets a profile that lets it create them.
+      - run: |
+          bwrap_setup() {
+            # The runner image's package lists are usually fresh enough to install from. On a few runners `apt-get update` fetches
+            # only packages.microsoft.com: the image's Ubuntu source (`mirror+file:` over /etc/apt/apt-mirrors.txt) yields nothing, so
+            # retrying the same update can't help. A failed install shows that state and moves the Ubuntu source to the archive
+            # itself, then refreshes the lists, up to 3 tries.
+            for i in 1 2 3; do
+              sudo apt-get install -y -qq --no-install-recommends bubblewrap poppler-utils && break
+              [ "$i" -lt 3 ] || return 1
+              echo "install failed (try $i): $(ls /var/lib/apt/lists | wc -l) list files; apt-mirrors.txt:"; cat /etc/apt/apt-mirrors.txt || true
+              sudo sed -i 's|mirror+file:/etc/apt/apt-mirrors.txt|http://archive.ubuntu.com/ubuntu/|' /etc/apt/sources.list.d/ubuntu.sources || true
+              sudo apt-get update || true; sleep $((i * 5))
+            done &&
+              printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile bwrap /usr/bin/bwrap flags=(unconfined) {\n  userns,\n}\n' | sudo tee /etc/apparmor.d/bwrap &&
+              sudo apparmor_parser -r /etc/apparmor.d/bwrap
+          }
+          { if bwrap_setup; then s=0; else s=1; fi; echo $s > "$RUNNER_TEMP/apt.st"; mv "$RUNNER_TEMP/apt.st" "$RUNNER_TEMP/apt.done"; } > "$RUNNER_TEMP/apt.log" 2>&1 &
+      # The checkout, in shell: actions/checkout is a Node action whose start-up costs ~4 s around a 1 s fetch, and it is the first
+      # thing every leg waits for. The same depth-2 fetch of the tested commit (a PR's merge commit and both parents, as base.sh
+      # reads them), the token on that one command line only and nothing persisted (the images job's base fetch does the same).
+      - name: Checkout
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          git init -q .
+          git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
+          git -c "http.extraheader=Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" fetch -q --no-tags --depth=2 origin "$GITHUB_SHA"
+          git checkout -q --detach FETCH_HEAD
+      # Postgres pulls and starts in the background from the first second the tree exists, before the scope is known (a leg with
+      # nothing to run ends at once and abandons it); the test step waits for it and for the apt packages.
+      - run: |
+          { if docker compose -f core/compose.dev.yaml up -d --wait; then s=0; else s=1; fi; echo $s > "$RUNNER_TEMP/pg.st"; mv "$RUNNER_TEMP/pg.st" "$RUNNER_TEMP/pg.done"; } > "$RUNNER_TEMP/pg.log" 2>&1 &
       - id: scope
         run: |
           BASE=$(bash .github/ci/base.sh); export BASE
@@ -145,19 +170,6 @@ jobs:
           scope=$(node .github/ci/select.ts core-scope)
           echo "Core's flow tests: $scope"
           case "$scope" in none) ;; some|all) echo "run=1" >> "$GITHUB_OUTPUT" ;; *) exit 1 ;; esac
-      # Postgres pulls and starts, and bubblewrap and poppler install, while the job goes on; the test step waits for both. The module
-      # sandbox tests fail, never skip, on Linux without bubblewrap; hosted Ubuntu restricts unprivileged user namespaces through
-      # AppArmor, so bwrap gets a profile that lets it create them.
-      - if: steps.scope.outputs.run
-        run: |
-          { if docker compose -f core/compose.dev.yaml up -d --wait; then s=0; else s=1; fi; echo $s > "$RUNNER_TEMP/pg.st"; mv "$RUNNER_TEMP/pg.st" "$RUNNER_TEMP/pg.done"; } > "$RUNNER_TEMP/pg.log" 2>&1 &
-          bwrap_setup() {
-            # The runner image's package lists are fresh enough to install from (the update is ~8 s); refresh them only if that fails.
-            { sudo apt-get install -y -qq --no-install-recommends bubblewrap poppler-utils || { sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends bubblewrap poppler-utils; }; } &&
-              printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile bwrap /usr/bin/bwrap flags=(unconfined) {\n  userns,\n}\n' | sudo tee /etc/apparmor.d/bwrap &&
-              sudo apparmor_parser -r /etc/apparmor.d/bwrap
-          }
-          { if bwrap_setup; then s=0; else s=1; fi; echo $s > "$RUNNER_TEMP/apt.st"; mv "$RUNNER_TEMP/apt.st" "$RUNNER_TEMP/apt.done"; } > "$RUNNER_TEMP/apt.log" 2>&1 &
       - id: bun
         if: steps.scope.outputs.run
         uses: ./.github/actions/bun
@@ -191,13 +203,15 @@ jobs:
             until [ -f "$RUNNER_TEMP/$w.done" ]; do sleep 0.5; done
             [ "$(cat "$RUNNER_TEMP/$w.done")" = 0 ] || { cat "$RUNNER_TEMP/$w.log"; exit 1; }
           done
+          # A retried install passed, but its mirror diagnostics are the only clue to the intermittent failure: show them.
+          if grep -q '^install failed' "$RUNNER_TEMP/apt.log"; then cat "$RUNNER_TEMP/apt.log"; fi
           cd core
           # Every leg deals from the committed timings and measures its own share into a copy (--update-timings writes the first
           # --timings file: this shard's files only), for the `timings` job.
           cp test/timings.json "$RUNNER_TEMP/timings.json"
           bun test --parallel=4 --timeout 30000 --timings "$RUNNER_TEMP/timings.json" --update-timings --shard="$LEG/$LEGS" $(cat "$RUNNER_TEMP/files")
           mkdir -p "$RUNNER_TEMP/measured" && cp "$RUNNER_TEMP/timings.json" "$RUNNER_TEMP/measured/" # only a finished run's numbers
-      - if: steps.files.outputs.run
+      - if: steps.files.outputs.run && github.event_name != 'pull_request'
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: core-timings-${{ matrix.leg }}
@@ -206,7 +220,7 @@ jobs:
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.leg == 1 && steps.bun.outcome == 'success' && steps.bun.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
-          path: ~/.bun/install/cache
+          path: ${{ steps.bun.outputs.paths }}
           key: ${{ steps.bun.outputs.key }}
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.leg == 1 && steps.pw.outcome == 'success' && steps.pw.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -217,7 +231,7 @@ jobs:
   # The legs' measured durations, merged over the committed core/test/timings.json (files the run did not run keep theirs),
   # published as the `core-timings` artifact (main's run every file). Not part of ci-required.
   timings:
-    if: ${{ !cancelled() && needs.core-pg.result != 'skipped' }}
+    if: ${{ !cancelled() && github.event_name != 'pull_request' && needs.core-pg.result != 'skipped' }}
     needs: core-pg
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -272,9 +286,6 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24.x
       - id: tier
         env:
           TIER: ${{ matrix.tier }}
@@ -360,25 +371,35 @@ jobs:
           node-version: 24.x
       # Secret scan over the commits a PR or push adds (this job already has the full history). The pinned gitleaks binary
       # (checksummed; release more than 7 days old), no action wrapper, so no licence key and it works on forks. Fake secrets in
-      # tests are allowlisted by exact value in .gitleaks.toml, read from the base so a PR cannot allowlist its own findings.
+      # tests are allowlisted by exact value in .gitleaks.toml. The base is the PR merge commit's first parent (main now), never
+      # the payload's base.sha, which stays at main's tip when the PR opened and would scan main's own commits since as if the PR
+      # added them; a push keeps its `before`. Both exception files, .gitleaks.toml and .gitleaksignore, are read from that base,
+      # and inline `gitleaks:allow` comments are off, so a PR can neither allowlist nor suppress a finding it introduces.
+      # `--diff-merges=first-parent` makes `git log -p` emit a merge commit's diff against its first parent, so a secret pasted
+      # in during conflict resolution is scanned.
       - name: Secret scan (gitleaks)
         if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.ref == 'refs/heads/main') }}
         env:
           GITLEAKS_VERSION: 8.30.1 # released 2026-03-21
           GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb # gitleaks_8.30.1_linux_x64.tar.gz
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           curl -sSfL -o "$RUNNER_TEMP/gl.tgz" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
           echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/gl.tgz" | sha256sum -c -
           tar xzf "$RUNNER_TEMP/gl.tgz" -C "$RUNNER_TEMP" gitleaks
+          [ "$GITHUB_EVENT_NAME" = pull_request ] && PR_BASE=$(git rev-parse HEAD^1)
           base="${PR_BASE:-$PUSH_BEFORE}"
           # a new branch (all-zero before) or a force push (before no longer exists) scans default branch..head
           if [ -z "$base" ] || [ "$base" = 0000000000000000000000000000000000000000 ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
             base="origin/${DEFAULT_BRANCH}"
           fi
           git show "${base}:.gitleaks.toml" > "$RUNNER_TEMP/gl.toml" 2>/dev/null || printf '[extend]\nuseDefault = true\n' > "$RUNNER_TEMP/gl.toml"
-          "$RUNNER_TEMP/gitleaks" git --redact --exit-code 1 --config "$RUNNER_TEMP/gl.toml" --log-opts "${base}..${HEAD_SHA}" .
+          # gitleaks always reads `.gitleaksignore` from the checkout (its --gitleaks-ignore-path is added, never replaced),
+          # so replace the checkout's copy with the base's, or an empty file when the base has none.
+          git show "${base}:.gitleaksignore" > "$RUNNER_TEMP/gl.ignore" 2>/dev/null || : > "$RUNNER_TEMP/gl.ignore"
+          mv "$RUNNER_TEMP/gl.ignore" .gitleaksignore
+          "$RUNNER_TEMP/gitleaks" git --redact --exit-code 1 --ignore-gitleaks-allow --config "$RUNNER_TEMP/gl.toml" \
+            --log-opts "${base}..${HEAD_SHA} --diff-merges=first-parent" .
       # The monitoring rules (core's), checked with the image core/modules/monitoring/prometheus/Dockerfile pins. The checker comes from the
       # commit the change is based on -- the PR's base, main for a merge train, or main's own tree on a push to main -- never
       # the head, like the suite map: this step runs code from the image, so a PR able to choose the

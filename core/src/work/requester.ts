@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { Actor, AgentId, refuse, TaskId, type Refusal, type WorkspaceId } from "../kinds/index.ts";
-import { checkOwnerCall, type OwnerCall } from "./owner-call.ts";
+import { checkOwnerCall, fleetWork, type OwnerCall } from "./owner-call.ts";
 import type { Requester } from "./decide.ts";
 import type { Tx } from "../store/index.ts";
 
@@ -22,7 +22,7 @@ const Row = z.object({
 // `fleet_ops`) when that requester is gone or nobody asked (a schedule's or the system's task); the owner when the owner or
 // a connector asked, on an agent's chat, and as the last resort. The settler's own tasks and those of the agent it reports to
 // (the one that brings the owner their calls) go to the owner, except fleet work's question that is no owner call
-// (`ownerCall: false` on the settler's task or one it filed): that one is the settler's to decide.
+// (`ownerCall: false` on fleetWork: the settler's task, one it filed, or one under those): that one is the settler's to decide.
 // `told`: a question or failure being told (tellRequester), which the settler's manager brings to the owner; a finished
 // child's answer still goes to whoever asked.
 export async function requesterOf(w: { tx: Tx; ws: WorkspaceId }, task: TaskId, o: { told?: boolean; ownerCall?: boolean } = {}): Promise<Route> {
@@ -39,7 +39,7 @@ export async function requesterOf(w: { tx: Tx; ws: WorkspaceId }, task: TaskId, 
   const r = Row.parse(rows[0]);
   if (r.chat || r.created_by.kind === "user" || r.created_by.kind === "connector") return { kind: "owner", fallthrough: false };
   const manager = r.assignee !== null && r.settler_reports_to === r.assignee;
-  const fleet = r.settler !== null && (r.assignee === r.settler || (r.created_by.kind === "agent" && r.created_by.agent === r.settler));
+  const fleet = r.settler !== null && (await fleetWork(w.tx, w.ws, task));
   const settles = o.ownerCall === false && fleet;
   // The agent the settler reports to brings the owner their calls: its questions are the owner's, even on a task the settler filed.
   if (o.told && manager && !settles) return { kind: "owner", fallthrough: true };
@@ -51,8 +51,8 @@ export async function requesterOf(w: { tx: Tx; ws: WorkspaceId }, task: TaskId, 
 }
 
 /**
- * Where an agent's question may go: with an owner call that holds now, as before; without one, fleet work (the settler's task
- * or one it filed) never reaches the owner: the settler decides it, and its own question is refused so it decides and acts.
+ * Where an agent's question may go: with an owner call that holds now, as before; without one, fleet work (fleetWork) never
+ * reaches the owner: the settler decides it, and its own question is refused so it decides and acts.
  * A wrong owner call is refused with why.
  */
 export async function questionRoute(w: { tx: Tx; ws: WorkspaceId }, task: TaskId, call: OwnerCall | undefined): Promise<{ ownerCall: boolean } | Refusal> {

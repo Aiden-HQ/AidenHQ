@@ -9,7 +9,7 @@ import { z } from "zod";
 import { loadConfig } from "../../launcher/config.ts";
 import { type AppSpec, Hint, LAUNCHER_HEADER, PutRun, RunResult, RunView } from "../../launcher/protocol.ts";
 import { sweepJobs } from "../../launcher/api.ts";
-import { inDir, outDir } from "../../launcher/kinds.ts";
+import { PKG_CACHE_VOLUME, inDir, outDir } from "../../launcher/kinds.ts";
 import { launcherApps, launcherClient, launcherJobs } from "../../src/sandbox/index.ts";
 import { type ClaudeRun, UserMessage } from "../../launcher/protocol.ts";
 import { createClaude, createModels, launcherClaudeBox } from "../../src/models/index.ts";
@@ -310,11 +310,15 @@ test("a claude-harness session and a model check hold no credential but their ow
   const login = join(state, "claude-login");
   mkdirSync(login, { recursive: true, mode: 0o700 });
   writeFileSync(join(login, ".credentials.json"), JSON.stringify({ claudeAiOauth: { accessToken: canary, refreshToken: canary } }));
-  // Each mount is exactly the one the launcher means, and nothing in it holds the login or the launcher's key.
+  // Each mount is exactly the one the launcher means, and nothing in it holds the login or the launcher's key. A named
+  // volume (the shared package cache) has no host path to resolve: its name is what Docker gives it.
+  const VOLUME = "volume:";
   const mounts = (id: string, want: Record<string, string>) => {
-    const got = sh("docker", ["inspect", "-f", "{{range .Mounts}}{{.Destination}}|{{.Source}}\n{{end}}", `aidenhq-sbx-${id}-g1`]).split("\n").filter(Boolean).map((l) => l.split("|") as [string, string]);
-    expect(Object.fromEntries(got.map(([d, src]) => [d, realpathSync(src)]))).toEqual(Object.fromEntries(Object.entries(want).map(([d, src]) => [d, realpathSync(src)])));
+    const got = sh("docker", ["inspect", "-f", "{{range .Mounts}}{{.Type}}|{{.Destination}}|{{.Source}}|{{.Name}}\n{{end}}", `aidenhq-sbx-${id}-g1`]).split("\n").filter(Boolean).map((l) => l.split("|") as [string, string, string, string]);
+    expect(Object.fromEntries(got.map(([type, d, src, name]) => [d, type === "volume" ? `${VOLUME}${name}` : realpathSync(src)])))
+      .toEqual(Object.fromEntries(Object.entries(want).map(([d, src]) => [d, src.startsWith(VOLUME) ? src : realpathSync(src)])));
     for (const src of Object.values(want)) {
+      if (src.startsWith(VOLUME)) continue;
       const files = statSync(src).isDirectory() ? readdirSync(src, { recursive: true, withFileTypes: true }).filter((f) => f.isFile()).map((f) => join(f.parentPath, f.name)) : [src];
       for (const f of files) expect(readFileSync(f, "utf8")).not.toMatch(new RegExp(`${canary}|${KEY}`));
     }
@@ -337,7 +341,7 @@ test("a claude-harness session and a model check hold no credential but their ow
   await put(id, { ...run, spec: { ...run.spec, sessionJson: { ...run.spec.sessionJson, harness: "claude", kernelUrl: loadConfig(env()).boxUrl } } });
   await until("the session's messages call", async () => (await file(id, "messages.json")).status === 200 || undefined, 60_000);
   clean(await (await file(id, "env.json")).json(), id);
-  mounts(id, { "/etc/resolv.conf": resolv, "/aidenhq-out": outDir(state, id, 1), "/aidenhq-in": inDir(state, id) });
+  mounts(id, { "/etc/resolv.conf": resolv, "/aidenhq-out": outDir(state, id, 1), "/aidenhq-in": inDir(state, id), "/aidenhq-cache": `${VOLUME}${PKG_CACHE_VOLUME}` });
   const calls = kernel.seen.slice(before).filter((x) => x.url === "/sandbox/api/v1/messages");
   expect(calls.map((x) => x.headers.authorization)).toEqual([`Bearer token-${id}`]);
 

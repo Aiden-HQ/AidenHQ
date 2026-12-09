@@ -1,5 +1,6 @@
 import { z } from "zod";
 import { OpenRouterModels, openRouterModel } from "../prices.ts";
+import { typedErrorStatus } from "../stream.ts";
 import type { CatalogModel, Classified, GenerationRecord, Picks, Provider, RequestBody, SecretPort } from "../types.ts";
 
 export const OPENROUTER = "https://openrouter.ai/api/v1";
@@ -17,7 +18,8 @@ export const OPENROUTER_WEB_SEARCH_TOKENS = OPENROUTER_WEB_SEARCH.parameters.max
 export const OPENROUTER_PICKS: Picks = {
   default: { model: "~deepseek/deepseek-flash-latest", effort: "high" },
   checker: { model: "~openai/gpt-luna-latest", effort: "" },
-  advisor: { model: "~openai/gpt-sol-latest", effort: "high" },
+  advisor: { model: "amazon/ergo-1.0", effort: "medium" },
+  vision: { model: "~openai/gpt-sol-latest", effort: "medium" },
   chat: { model: "~z-ai/glm-flash-latest", effort: "high" },
 };
 
@@ -49,6 +51,8 @@ const ErrorFields = z.looseObject({
   reset_at: z.unknown().optional(),
   metadata: z.looseObject({ limit_source: z.unknown().optional() }).nullish(),
   code: z.unknown().optional(),
+  type: z.unknown().optional(),
+  error_type: z.unknown().optional(),
   param: z.unknown().optional(),
 });
 const ErrorBody = z.looseObject({
@@ -69,7 +73,7 @@ function classifyOpenRouter(status: number, text: string): Classified {
   const top = ErrorFields.safeParse(raw);
   const e = (body.success ? (body.data.error ?? body.data.response?.error) : undefined) ?? (top.success ? top.data : {});
   const code = Number(e.code);
-  const at = Number.isFinite(code) && code >= 400 ? code : status;
+  const at = Number.isFinite(code) && code >= 400 ? code : typedErrorStatus(e.type) ?? typedErrorStatus(e.error_type) ?? status;
   const said = typeof e.message === "string" ? e.message.trim().slice(0, 300) : "";
   const message = said || `OpenRouter answered ${at}`;
   if (ONE_REQUEST.test(said) || e.metadata?.limit_source === "openrouter_in_flight_budget") return { kind: "transient", message };

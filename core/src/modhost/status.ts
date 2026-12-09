@@ -77,9 +77,10 @@ export async function reportModuleStatus(tx: Tx, ws: WorkspaceId, module: string
  * raised now.
  */
 export async function reportNeed(tx: Tx, ws: WorkspaceId, connection: string, key: string, need: { label: string; value: string; hint?: string; time?: string } | null): Promise<{ keys: string[] } | Refusal> {
-  const got = await tx.query(`select ${STATUS_COLS} from core.connections where workspace_id = $1 and name = $2 for update`, [ws, connection]);
+  const got = await tx.query(`select ${STATUS_COLS}, dismissed from core.connections where workspace_id = $1 and name = $2 for update`, [ws, connection]);
   if (!got.rows[0]) return refuse("unknown_connection", `no connection ${connection}`);
   const was = StatusRow.parse(got.rows[0]);
+  const dismissed = z.array(z.string()).parse(got.rows[0].dismissed);
   const lines = was.lines ?? [];
   const had = lines.find((l) => l.key === key);
   const next = need ? [...lines.filter((l) => l.key !== key), { label: need.label, value: need.value, ...(need.time ? { time: need.time } : {}), state: "warn" as const, ...(need.hint ? { hint: need.hint } : {}), key }] : lines.filter((l) => l.key !== key);
@@ -90,6 +91,35 @@ export async function reportNeed(tx: Tx, ws: WorkspaceId, connection: string, ke
   const r = await reportStatus(tx, ws, connection, { status: was.status, ...(was.problem ? { problem: was.problem } : {}), lines: next.length ? next : null, ...(was.last_ok_at ? { at: was.last_ok_at } : {}) });
   if ("kind" in r) return r;
   // Once a day at most per need, however often it comes and goes (a public repo's answer clears what a private one raised).
-  if (need && !had) await recordNotice(tx, ws, { source: "connections", key: `need:${connection}:${key}:${new Date().toISOString().slice(0, 10)}`, actor: { kind: "system" }, notice: { kind: "info", text: `${need.value}${need.hint ? `: ${need.hint}` : ""}`, subject: needSubject(connection, key) } });
+  // A need the owner dismissed stays on the row (the Board hides it) and never tells them again.
+  if (need && !had && !dismissed.includes(key)) await recordNotice(tx, ws, { source: "connections", key: `need:${connection}:${key}:${new Date().toISOString().slice(0, 10)}`, actor: { kind: "system" }, notice: { kind: "info", text: `${need.value}${need.hint ? `: ${need.hint}` : ""}`, subject: needSubject(connection, key) } });
   return { keys };
+}
+
+/** The import report's words for a sign-in legacy itself had signed out (its row: kind `connection`, ref `<connection>/<account>`). */
+export const LEGACY_SIGNED_OUT = "legacy itself had it signed out";
+
+/**
+ * The `<connection>/<account>` refs the import named as signed out in legacy, still holding the sign-in it carried: probing them only
+ * asks the vendor what legacy knew. An account the owner connected again since (its sign-in saved after the report named it) is not one.
+ */
+export async function legacySignedOut(db: Pick<Tx, "query">, ws: WorkspaceId): Promise<Set<string>> {
+  const { rows } = await db.query(
+    `select r.ref from cutover.report r where r.workspace_id = $1 and r.kind = 'connection' and starts_with(r.why, $2)
+       and not exists (select 1 from core.connection_accounts a where a.workspace_id = r.workspace_id and a.connection || '/' || a.account = r.ref and a.connected_at > r.at)`,
+    [ws, LEGACY_SIGNED_OUT],
+  );
+  return new Set(rows.map((r) => String(r.ref)));
+}
+
+/**
+ * A plan provider answered that its sign-in is no good: the connection reads as needing a reconnect, as a failed Test does.
+ * A call that began before the connection's latest sign-in says nothing about the new login and changes nothing.
+ */
+export async function markSignedOut(tx: Tx, ws: WorkspaceId, id: string, callStartedAt: number): Promise<void> {
+  // A check that passed since the call began (a replaced key's save, a Test) is newer than the call's failure: `last_ok_at` moves with every one.
+  const { rows } = await tx.query("select greatest(connected_at, last_ok_at) as at from core.connections where workspace_id = $1 and name = $2 for update", [ws, id]);
+  const at = rows[0]?.at;
+  if (at instanceof Date && at.getTime() > callStartedAt) return;
+  await reportStatus(tx, ws, id, { status: "needs_connect" });
 }

@@ -17,12 +17,20 @@ export type LegacyRecord = { units: LegacyUnit[]; containers: LegacyContainer[] 
  * store and file (the new core's uid cannot). `instance` is `AIDENHQ_INSTANCE_DIR` from legacy's `.env`; `logs` the runner's job logs;
  * `data` the target of a symlinked `<checkout>/data` (mounted at its own path, so the link resolves inside the container), else null;
  * `notes` the notes vault (`VAULT_DIR` in its `.env`), where the owner may have edited meeting notes by hand. */
+/** What a final cutover may remove of legacy (legacy-reclaim.ts decides which and when), as legacy's own settings place it: `scratch`
+ * no rollback needs, `rollback` the stores a rollback to legacy would need, and the paths nothing may touch. Unresolved settings
+ * stay as written (the guard refuses them). */
+export type Leftovers = { home: string; root: string; scratch: string[]; rollback: string[]; volumes: string[]; images: string[]; protect: string[] };
 /** A legacy bare repository of org `local` and the folder it is in. */
 export type LocalRepo = { name: string; dir: string };
 const REPO_NAME = /^[A-Za-z0-9][\w.-]*$/;
 export type LegacyMounts = { root: string; uid: number; gid: number; instance: string | null; logs: string | null; data: string | null; notes: string | null };
 /** How the held kernel reaches legacy's warehouse: the Docker network it joins and the URL (it carries the password: env only). */
 export type WarehouseAccess = { network: string; url: string };
+/** Legacy's warehouse Postgres container. A legacy install whose warehouse app was declared but never deployed has none. */
+export const isWarehouse = (c: LegacyContainer) => c.project === "app-warehouse" && c.service === "postgres";
+/** Whether `checked` found a warehouse: the record's warehouse steps go by it, and a live host that disagrees stops the cutover. */
+export const hasWarehouse = (rec: LegacyRecord) => rec.containers.some(isWarehouse);
 
 export interface LegacyHost {
   /** The checkout, its vault and its warehouse container, which the importer reads read-only. */
@@ -39,6 +47,9 @@ export interface LegacyHost {
   /** Legacy's containers: those of compose files under the checkout (the main project and the `app-*` ones) and the agent computers. */
   containers(): Promise<LegacyContainer[]>;
   sizes(): Promise<{ warehouse: number; paperclip: number; data: number; logs: number; volumes: number }>;
+  /** The Docker volumes of the warehouse's compose project, and its data volume by its own name even unlabelled (the data outlives
+   * a container taken down). */
+  warehouseVolumes(): Promise<string[]>;
   mounts(): Promise<LegacyMounts>;
   /** Legacy's exposure mode (`config/exposure`: local, tailscale, public or cloudflare), or null. */
   exposureMode(): Promise<string | null>;
@@ -46,12 +57,15 @@ export interface LegacyHost {
   retireServe(): Promise<void>;
   /** Legacy's vault as a tar archive written to `file`, read as the checkout's owner (never root: the vault path is in its `.env`). */
   archiveVault(file: string): Promise<void>;
-  warehouseAccess(): Promise<WarehouseAccess>;
+  /** Null when `checked` recorded no warehouse (the importer is then told there is none, `--no-warehouse`); a throw when the host
+   * no longer agrees with the record (a warehouse gone, or one come since), so a recorded warehouse is never read as none. */
+  warehouseAccess(rec: LegacyRecord): Promise<WarehouseAccess | null>;
   /** The DDL of every `app_*` schema of the warehouse, by the warehouse container's own pg_dump, into `<dir>/<schema>.sql` (the
-   * release image has no pg_dump; the importer creates an app schema the new core lacks from it). */
+   * release image has no pg_dump; the importer creates an app schema the new core lacks from it). With no warehouse, `dir` is left empty. */
   dumpAppSchemas(rec: LegacyRecord, dir: string): Promise<void>;
   /** What of the warehouse the import cannot carry (a schema neither `src_*` nor `app_*`, a `src_*` table with no primary key), each
-   * dumped whole (custom format) into `dir` as `<name>.dump` by the warehouse's own pg_dump. Answers each file and its size. */
+   * dumped whole (custom format) into `dir` as `<name>.dump` by the warehouse's own pg_dump. Answers each file and its size (none
+   * without a warehouse). */
   archiveWarehouse(rec: LegacyRecord, dir: string): Promise<{ name: string; file: string; size: number }[]>;
   /** Legacy's apply lock (`data/apply.lock`), taken without waiting and held for the life of this process. */
   lockApply(): Promise<void>;
@@ -85,7 +99,8 @@ export interface LegacyHost {
   /** With the legacy kernel stopped: ends every job still admitted or running whose process is still that job's run (its process
    * group, as the kernel does); returns their ids. */
   killJobs(): Promise<string[]>;
-  /** `default_transaction_read_only = on` for the warehouse database, every other backend ended, no transaction open but ours. */
+  /** `default_transaction_read_only = on` for the warehouse database, every other backend ended, no transaction open but ours; a
+   * no-op without a warehouse. */
   quiesceWarehouse(rec: LegacyRecord): Promise<void>;
   /** Undoes the quiesce (from a session that is not read-only); a no-op when it was never set. */
   resetWarehouse(rec: LegacyRecord): Promise<void>;
@@ -101,8 +116,9 @@ export interface LegacyHost {
   /** The local code host's bare repositories (org `local`), by name: `<data>/codehost/local/<name>.git`, and the local instance
    * repository legacy kept elsewhere (`AIDENHQ_INSTANCE_REMOTE` for a `local/<name>` `AIDENHQ_INSTANCE_REPO`). */
   localRepos(): Promise<LocalRepo[]>;
-  /** `good`: the unit files and the containers go; `data/` stays as the read-only archive. */
+  /** `good`: the unit files and the containers go; the data stays until legacy-reclaim.ts removes it. */
   delete(rec: LegacyRecord): Promise<void>;
+  leftovers(): Promise<Leftovers>;
   /** The instance checkout's git, as its owner: null when legacy has no instance checkout or it is not a git repository. */
   instanceGit(): Promise<InstanceGit | null>;
   /** Rollback: the units enabled and started, and the containers given back their restart policy and started, exactly as
@@ -129,7 +145,8 @@ type InstanceGit = {
 // The push transports keep running through the freeze (plan "Push sources across the freeze"): their envelopes land in the
 // legacy event log, which the tail import carries. Primer's event stream needs its own server and database.
 const INGRESS = new Set(["slack-live", "telegram-live", "channel-telegram-telegram", "whatsapp-live", "primer-server", "primer-db", "primer-mcp"]);
-const isWarehouse = (c: LegacyContainer) => c.project === "app-warehouse" && c.service === "postgres";
+// The warehouse's data volume as its compose file names it (modules/warehouse/apps/warehouse/compose.yaml `pgdata`).
+const WAREHOUSE_DATA = "app-warehouse_pgdata";
 const isPaperclip = (c: LegacyContainer) => c.project === "aidenhq" && c.service === "paperclip";
 const isComputer = (c: LegacyContainer) => c.project === "";
 
@@ -182,11 +199,11 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
   const dataDir = () => {
     const env = existsSync(join(root, ".env")) ? readFileSync(join(root, ".env"), "utf8") : "";
     const set = [...env.matchAll(/^\s*AIDENHQ_DATA_DIR=["']?([^"'\n]*)["']?\s*$/gm)].pop()?.[1]?.trim() || "data";
-    const path = isAbsolute(set) ? set : join(root, set);
-    // A symlinked data dir is where the data really is (its size and its place).
-    return existsSync(path) ? realpathSync(path) : path;
+    return isAbsolute(set) ? set : join(root, set);
   };
-  const data = dataDir();
+  // A symlinked data dir is where the data really is (its size and its place); the reclaim removes the setting's own path.
+  const dataSet = dataDir();
+  const data = existsSync(dataSet) ? realpathSync(dataSet) : dataSet;
   // The checkout's owner runs the legacy user units, the kernel and its stores.
   let name: string | null = null;
   const userName = async () => (name ??= (await ok(["id", "-nu", String(statSync(root).uid)], "reading the legacy user")).out.trim());
@@ -212,8 +229,8 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
   const scopes = ["user", "system"] as const;
   async function listNames(scope: LegacyUnit["scope"]): Promise<string[]> {
     const c = await ctl(scope);
-    const files = await ok([...c, "list-unit-files", "--no-legend", "--plain", "aidenhq*", "prune-docker*"], `listing ${scope} unit files`);
-    const loaded = await ok([...c, "list-units", "--all", "--no-legend", "--plain", "aidenhq*", "prune-docker*"], `listing ${scope} units`);
+    const files = await ok([...c, "list-unit-files", "--no-legend", "--plain", "aidenhq*", "prune-docker*", "prune-runs*"], `listing ${scope} unit files`);
+    const loaded = await ok([...c, "list-units", "--all", "--no-legend", "--plain", "aidenhq*", "prune-docker*", "prune-runs*"], `listing ${scope} units`);
     const names = [...files.out.split("\n"), ...loaded.out.split("\n")].map((l) => l.trim().split(/\s+/)[0] ?? "").filter(Boolean);
     return [...new Set(names)];
   }
@@ -290,13 +307,23 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
   const envValue = (key: string) => [...envOf().matchAll(new RegExp(`^\\s*${key}=["']?([^"'\\n]+)["']?\\s*$`, "gm"))].pop()?.[1]?.trim();
   // As the legacy runner resolves it: `state_dir` in config/runner.yaml, `~` against the user's home, its `logs` inside.
   const home = async () => (await ok(["getent", "passwd", await userName()], "reading the legacy user's home")).out.split(":")[5]?.trim() || join("/home", await userName());
-  const runnerLogs = async () => {
-    const file = join(root, "config", "runner.yaml");
-    const doc = existsSync(file) ? Bun.YAML.parse(readFileSync(file, "utf8")) : null;
-    const set = z.object({ state_dir: z.string().min(1).optional() }).nullable().parse(doc)?.state_dir ?? "~/.local/state/aidenhq-runner";
-    const dir = set.startsWith("~/") ? join(await home(), set.slice(2)) : isAbsolute(set) ? set : join(root, set);
-    return join(dir, "logs");
+  // A `.env` directory setting as legacy's scripts read it: `~` and `$HOME` are the user's home, a relative one is the checkout's.
+  const envDir = async (key: string, fallback: string) => {
+    const raw = envValue(key);
+    if (!raw) return fallback;
+    const dir = raw.replace(/^~(?=\/|$)/, await home()).replace(/\$\{HOME\}|\$HOME(?![A-Za-z0-9_])/g, await home());
+    return isAbsolute(dir) ? dir : join(root, dir);
   };
+  // As the legacy runner reads it (kernel/src/sandbox-config.ts): `runner.yaml` in `AIDENHQ_CONFIG_DIR`, a missing or null key its default.
+  const runnerDir = async (key: "state_dir" | "work_dir", fallback: string) => {
+    const file = join(await envDir("AIDENHQ_CONFIG_DIR", join(root, "config")), "runner.yaml");
+    const doc = z.record(z.string(), z.unknown()).safeParse(existsSync(file) ? Bun.YAML.parse(readFileSync(file, "utf8")) : null);
+    const value = doc.success ? doc.data[key] : undefined;
+    if (value !== undefined && value !== null && (typeof value !== "string" || !value)) throw new Error(`${file}: ${key} is not a folder path`);
+    const set = typeof value === "string" ? value : fallback;
+    return set.startsWith("~/") ? join(await home(), set.slice(2)) : isAbsolute(set) ? set : join(root, set);
+  };
+  const runnerLogs = async () => join(await runnerDir("state_dir", "~/.local/state/aidenhq-runner"), "logs");
   // As legacy's apply reads it (ops/setup.sh `vault_expand`): `~`, `$HOME` and `${HOME}` stand for the legacy user's home; the .env is
   // never executed, so any other expansion is not resolved (the folder is then not mounted).
   const notesVault = async (raw: string | undefined) => {
@@ -348,6 +375,11 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
     return out.sort((a, b) => (a.app === b.app ? (a.name < b.name ? -1 : 1) : a.app < b.app ? -1 : 1));
   }
 
+  const warehouseVolumes = async () => {
+    const r = await ok(["docker", "volume", "ls", "-q", "--filter", "label=com.docker.compose.project=app-warehouse"], "listing the warehouse's volumes");
+    const named = (await run(["docker", "volume", "inspect", "-f", "{{.Name}}", WAREHOUSE_DATA])).code === 0 ? [WAREHOUSE_DATA] : [];
+    return [...new Set([...r.out.split("\n").map((l) => l.trim()).filter(Boolean), ...named])].sort();
+  };
   const kernelRunning = async () => (await run(["pgrep", "-u", await userName(), "-f", join(root, "kernel", "src", "main.ts")])).code === 0;
 
   return {
@@ -360,7 +392,7 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
     // Read only: a stopped warehouse is reported (the query fails), never started.
     async warehouseReadOnly() {
       const rec = { units: [], containers: await containers() };
-      if (!rec.containers.some(isWarehouse)) return false;
+      if (!hasWarehouse(rec)) return false;
       return (await inWarehouse(rec, "show default_transaction_read_only", "reading the warehouse's read-only default")).out.trim() === "on";
     },
     async unitNames() {
@@ -383,7 +415,7 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
     containers,
     async sizes() {
       const rec = { units: [], containers: await containers() };
-      const wh = Number((await inWarehouse(rec, "select pg_database_size(current_database())", "reading the warehouse size")).out.trim());
+      const wh = hasWarehouse(rec) ? Number((await inWarehouse(rec, "select pg_database_size(current_database())", "reading the warehouse size")).out.trim()) : 0;
       const du = async (path: string) => (existsSync(path) ? Number((await ok(["du", "-sb", path], `sizing ${path}`)).out.split(/\s/)[0]) : 0);
       // `data/` includes Paperclip's files: counted twice, the estimate errs on the side of refusing.
       // The apps' Docker volumes are copied too (a kube install's folders are inside `data/` already).
@@ -391,6 +423,7 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
       for (const v of (await appVolumes()).filter((v) => v.kind === "volume")) volumes += await du((await ok(["docker", "volume", "inspect", "-f", "{{.Mountpoint}}", v.name], `finding ${v.name}`)).out.trim());
       return { warehouse: wh, paperclip: await du(join(data, "paperclip", "instances")), data: await du(data), logs: await du(await runnerLogs()), volumes };
     },
+    warehouseVolumes,
     async mounts() {
       const st = statSync(root);
       const set = envValue("AIDENHQ_INSTANCE_DIR");
@@ -414,6 +447,43 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
       const remote = envValue("AIDENHQ_INSTANCE_REMOTE");
       if (instance && REPO_NAME.test(instance) && remote && isAbsolute(remote) && bare(remote)) found.set(instance, remote);
       return [...found].map(([name, dir]) => ({ name, dir })).sort((a, b) => a.name.localeCompare(b.name));
+    },
+    async leftovers() {
+      const h = await home();
+      // Only legacy's generation archives: the folder is shared with the drill's own checkpoints.
+      const ckpt = await envDir("AIDENHQ_CHECKPOINT_DIR", join(h, "checkpoints"));
+      const gens = existsSync(ckpt) && lstatSync(ckpt).isDirectory() ? readdirSync(ckpt).filter((n) => /^gen-[0-9]+$/.test(n)).map((n) => join(ckpt, n)) : [];
+      // Legacy's computer images and instance images (keep-labelled, so no prune takes them), by tag.
+      const tags = (await ok(["docker", "image", "ls", "--format", "{{.Repository}}:{{.Tag}}"], "listing images")).out.split("\n").map((l) => l.trim());
+      const images = tags.filter((t) => (t.startsWith("aidenhq/computer:") || t.startsWith("aidenhq-local/")) && !t.endsWith(":<none>"));
+      const remote = envValue("AIDENHQ_INSTANCE_REMOTE");
+      return {
+        home: h,
+        root,
+        scratch: [
+          await runnerDir("work_dir", "~/aidenhq-work"),
+          await runnerDir("state_dir", "~/.local/state/aidenhq-runner"),
+          join(h, ".local", "state", "aidenhq-computers"),
+          await envDir("AIDENHQ_SOURCES_DIR", join(h, ".cache", "aidenhq", "sources")),
+          join(h, ".local", "bin", "aidenhq-apply"),
+          join(h, ".aidenhq", "bin", "disk-guard.sh"),
+        ],
+        rollback: [dataSet, await envDir("AIDENHQ_STATE_DIR", join(h, ".local", "state", "aidenhq")), ...gens],
+        volumes: await warehouseVolumes(),
+        images,
+        protect: [
+          await envDir("AIDENHQ_INSTANCE_DIR", join(h, "aidenhq-instance")),
+          join(h, "aidenhq-instance"),
+          join(h, "aidenhq-instance.git"),
+          ...(remote && isAbsolute(remote) ? [remote] : []),
+          await vaultDir(),
+          join(h, ".config", "aidenhq"),
+          join(h, ".local", "share", "aidenhq"),
+          ...[await notesVault(envValue("VAULT_DIR"))].filter((v): v is string => v !== null),
+          // A kube install's app folders: the cutover copies only some of them into the new core.
+          join(dataSet, "apps", ".volumes"),
+        ],
+      };
     },
     async exposureMode() {
       const file = join(root, "config", "exposure");
@@ -458,9 +528,13 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
         throw e;
       }
     },
-    async warehouseAccess() {
+    async warehouseAccess(rec) {
       const w = (await containers()).find(isWarehouse);
-      if (!w) throw new Error("legacy has no warehouse Postgres container");
+      if (!hasWarehouse(rec)) {
+        if (w) throw new Error("a legacy warehouse Postgres container appeared after checked found none: run the cutover again to copy it");
+        return null;
+      }
+      if (!w) throw new Error("legacy's warehouse Postgres container, found at checked, is gone");
       const r = await ok(["docker", "inspect", "--format", "{{json .Config.Env}}\t{{json .NetworkSettings.Networks}}", w.id], "reading the warehouse's access");
       const [envText = "[]", netText = "{}"] = r.out.trim().split("\t");
       const env = new Map(z.array(z.string()).parse(JSON.parse(envText)).map((e) => [e.slice(0, e.indexOf("=")), e.slice(e.indexOf("=") + 1)] as const));
@@ -478,6 +552,11 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
       return { network, url: `postgres://${e(user)}:${e(password)}@${w.name}:5432/${e(db)}` };
     },
     async dumpAppSchemas(rec, dir) {
+      if (!hasWarehouse(rec)) {
+        rmSync(dir, { recursive: true, force: true });
+        mkdirSync(dir, { recursive: true, mode: 0o700 });
+        return;
+      }
       const listed = await inWarehouse(rec, "select nspname from pg_namespace where nspname ~ '^app_[a-z0-9_]+$' order by 1", "listing the warehouse's app schemas");
       rmSync(dir, { recursive: true, force: true });
       mkdirSync(dir, { recursive: true, mode: 0o700 });
@@ -490,6 +569,7 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
       }
     },
     async archiveWarehouse(rec, dir) {
+      if (!hasWarehouse(rec)) return [];
       // Quoted as pg_dump's patterns take them: an identifier quoted is matched exactly, wildcards and case included.
       const schemas = await inWarehouse(rec, "select quote_ident(n.nspname) from pg_namespace n where n.nspname !~ '^(src|app)_[a-z0-9_]+$' and n.nspname !~ '^pg_' and n.nspname <> 'information_schema' and (n.nspname <> 'public' or exists (select 1 from pg_class c where c.relnamespace = n.oid)) order by 1", "listing the warehouse's other schemas");
       const keyless = await inWarehouse(
@@ -625,6 +705,7 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
       return all.map((j) => j.id);
     },
     async quiesceWarehouse(rec) {
+      if (!hasWarehouse(rec)) return;
       await warehouseUp(rec);
       await inWarehouse(rec, QUIESCE_SQL, "making the warehouse read-only", WRITABLE_SESSION);
       for (let i = 0; ; i++) {
@@ -634,8 +715,12 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
         await sleep(2_000);
       }
     },
-    async resetWarehouse(rec) {
-      if (!rec.containers.some(isWarehouse)) return;
+    async resetWarehouse(recorded) {
+      if (!hasWarehouse(recorded)) return;
+      // The recorded warehouse while it is there; else the one recreated from its kept volume since `checked` (another id), which rollback must still reach.
+      const live = (await containers()).filter(isWarehouse);
+      const now = live.find((c) => recorded.containers.some((r) => r.id === c.id)) ?? live[0];
+      const rec = now ? { ...recorded, containers: [now] } : recorded;
       await warehouseUp(rec);
       await inWarehouse(rec, RESET_SQL, "resetting the warehouse's read-only default", WRITABLE_SESSION);
     },
@@ -732,7 +817,7 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
         await ok([...c, "daemon-reload"], `reloading ${scope} units`);
         // A unit that was stopped while it failed (a runner killed mid-job) stays loaded as `not-found failed` once its file is gone, and every
         // health read of the host counts it: its failed state is cleared now that nothing can start it again, and one that stays failed is an error.
-        const retired = async () => (await ok([...c, "list-units", "--all", "--no-legend", "--plain", "aidenhq*", "prune-docker*"], `listing ${scope} units`)).out.split("\n").map((l) => l.trim().split(/\s+/)).filter(([n]) => n && isLegacyUnit(n));
+        const retired = async () => (await ok([...c, "list-units", "--all", "--no-legend", "--plain", "aidenhq*", "prune-docker*", "prune-runs*"], `listing ${scope} units`)).out.split("\n").map((l) => l.trim().split(/\s+/)).filter(([n]) => n && isLegacyUnit(n));
         const ghosts = await retired();
         if (ghosts.length) await run([...c, "reset-failed", ...ghosts.map(([n]) => n ?? "")]);
         const stuck = (await retired()).filter(([, , active]) => active === "failed").map(([n]) => n);

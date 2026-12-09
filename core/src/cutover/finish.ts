@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { taskIdentifier } from "../board/index.ts";
+import { taskIdentifier } from "../kinds/index.ts";
 import type { Engine } from "../engine/index.ts";
 import { recordNotice } from "../events/index.ts";
 import { TaskId, UserId, WorkspaceId } from "../kinds/index.ts";

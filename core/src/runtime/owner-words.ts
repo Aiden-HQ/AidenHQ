@@ -1,9 +1,8 @@
 import { z } from "zod";
 import { AgentId, TaskId, type WorkspaceId } from "../kinds/index.ts";
-import { myChat, ownerWords } from "../loop/index.ts";
 import { HostRefused, type ModuleHost } from "../modhost/index.ts";
 import type { Store } from "../store/index.ts";
-import type { WorkDeps } from "../work/index.ts";
+import { myChat, ownerWords, type WorkDeps } from "../work/index.ts";
 
 // `owner.words`: a module tool that carries the owner's own message (a request filed in their words) reads it here, never from the
 // agent's text. The comment is the owner's own on the call's task (or the task its write was filed on) or the agent's chat, under two hours old;

@@ -167,8 +167,10 @@ test("Home says a live provider plan limit is a quota pause, from the run's own 
 
 test("Get started: a step skipped and brought back, per user, and the teammate's first look", async () => {
   const x = await open({ ports: { status: { facts: async () => ({ model: { ready: true, state: "ready" }, reach: { set: false, transports: [] }, connected: ["gmail"] }) } } });
-  const mailer = await x.agent("mailer");
+  const mailer = await x.agent("mailer", false, "mail");
   await x.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'gmail', 'read')", [x.ws, mailer]);
+  // The routine whose trial run is its first look.
+  const routine = (await x.q("insert into core.schedules (workspace_id, agent_id, task_template, next_at, module, key, trial) values ($1, $2, '{\"title\":\"First look\"}', 'infinity', 'mail', 'mail.triage', true) returning id", [x.ws, mailer]))[0].id;
   const started = async () => z.object({ getStarted: z.object({ phase: z.string(), steps: z.array(z.object({ id: z.string(), state: z.string() })), teammate: z.object({ look: z.string() }).nullable() }) }).parse((await x.call("GET", "/api/home")).body).getStarted;
   expect((await started()).teammate?.look).toBe("none");
   expect((await x.call("POST", "/api/get-started/skip", { input: { step: "reach" } })).status).toBe(200);
@@ -193,7 +195,7 @@ test("Get started: a step skipped and brought back, per user, and the teammate's
     await g.promise;
     throw new Error("no inbox");
   });
-  const t = await x.tx((c) => createTask(c, { title: "First look", assignee: { agent: mailer }, by: x.owner, authority: "owner", markers: ["run:trial:mail.triage"] }));
+  const t = await x.tx((c) => createTask(c, { title: "First look", assignee: { agent: mailer }, by: { kind: "schedule", schedule: routine }, authority: "owner", markers: ["run:trial:mail.triage"] }));
   await until("running", async () => (await started()).teammate?.look === "running");
   g.resolve();
   await x.settled(t);
@@ -272,6 +274,12 @@ test("Not right files a correction tied to the reply, as the owner's word on the
   // The drawer marks the reply that was corrected, and only it.
   const view = z.object({ comments: z.array(z.object({ id: z.string(), corrected: z.boolean() })) }).parse((await x.call("GET", "/api/tasks/:id", { params: { id: task } })).body);
   expect(view.comments.filter((c) => c.corrected).map((c) => c.id)).toEqual([reply]);
+  // An agent's reply names the run it was written in, so the chat can link its trace.
+  // Its length rides on the reply itself, so the link survives the thread's 20-attempt cut.
+  const named = z.object({ comments: z.array(z.object({ id: z.string(), ran: z.object({ id: z.string(), seconds: z.number() }).optional() })), attempts: z.array(z.object({ id: z.string() })) }).parse((await x.call("GET", "/api/tasks/:id", { params: { id: task } })).body);
+  const ran = named.comments.find((c) => c.id === reply)?.ran;
+  expect(ran?.seconds).toBeGreaterThanOrEqual(0);
+  expect(named.attempts.map((a) => a.id)).toContain(ran!.id);
   // The owner's word is input: the agent runs again.
   await x.settled(task, 2);
   // A reply that isn't an agent's on this task is refused, and nothing is filed.

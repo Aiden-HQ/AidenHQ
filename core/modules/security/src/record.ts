@@ -103,8 +103,9 @@ async function retire(q: Query, r: { target: string; replacement: string | null;
 /** A verdict holds only while the finding it judged is unchanged, and a not-affected one for 30 days. */
 async function expireVerdicts(q: Query, now: Date): Promise<void> {
   await q(
-    `update findings set verdict=null, verdict_reason=null, verdict_by=null, verdict_at=null, at_severity=null, at_fixed_version=null, at_fix_state=null, at_present=null, seq=nextval('seq'), changed_at=now()
+    `update findings set verdict=null, verdict_reason=null, verdict_by=null, verdict_at=null, at_severity=null, at_fixed_version=null, at_fix_state=null, at_present=null, at_kev=null, at_kev_added=null, seq=nextval('seq'), changed_at=now()
      where verdict is not null and (severity is distinct from at_severity or fixed_version is distinct from at_fixed_version or fix_state is distinct from at_fix_state or present is distinct from at_present
+       or kev is distinct from at_kev or kev_added is distinct from at_kev_added
        or (verdict = 'not-affected' and verdict_at < $1::timestamptz - make_interval(days => ${VERDICT_DAYS})))`,
     [now],
   );
@@ -114,8 +115,8 @@ async function zerowire(q: Query, rows: ScanResult["zerowire"]): Promise<number>
   let written = 0;
   for (const b of rows) {
     const r = await q(
-      `insert into zerowire (guid, title, url, published, summary, cves, exploitation) values ($1,$2,$3,$4,$5,$6,$7)
-       on conflict (guid) do update set title=excluded.title, url=excluded.url, published=excluded.published, summary=excluded.summary, cves=excluded.cves, exploitation=excluded.exploitation, seq=nextval('seq')
+      `insert into zerowire (guid, title, url, published, summary, cves, exploitation, ingested_at) values ($1,$2,$3,$4,$5,$6,$7,now())
+       on conflict (guid) do update set title=excluded.title, url=excluded.url, published=excluded.published, summary=excluded.summary, cves=excluded.cves, exploitation=excluded.exploitation, ingested_at=now(), seq=nextval('seq')
        where (zerowire.title, zerowire.url, zerowire.published, zerowire.summary, zerowire.cves, zerowire.exploitation) is distinct from (excluded.title, excluded.url, excluded.published, excluded.summary, excluded.cves, excluded.exploitation)`,
       [b.guid, b.title, b.url, b.published, b.summary, b.cves, b.exploitation],
     );

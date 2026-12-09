@@ -53,11 +53,29 @@ export const GENERATION = /^gen-[\w-]{1,190}$/;
 
 
 const Code = z.union([z.number(), z.string()]).optional();
+const ErrorCode = z.looseObject({ code: Code, type: z.unknown().optional(), error_type: z.unknown().optional() });
 const Failed = z.looseObject({
   code: Code,
-  error: z.looseObject({ code: Code }).nullish().catch(undefined),
-  response: z.looseObject({ error: z.looseObject({ code: Code }).nullish(), usage: Usage.nullish() }).optional().catch(undefined),
+  error: ErrorCode.nullish().catch(undefined),
+  response: z.looseObject({ error: ErrorCode.nullish().catch(undefined), error_type: z.unknown().optional(), usage: Usage.nullish() }).optional().catch(undefined),
 });
+/**
+ * The status an Anthropic Messages error class stands for (OpenRouter's errors reference): the Messages skin reports a
+ * failure as Anthropic-native `error.type` strings, with the canonical `error_type` beside them, not a numeric code.
+ */
+const MESSAGES_STATUS: Record<string, number> = {
+  authentication_error: 401, authentication: 401,
+  permission_error: 403, permission_denied: 403,
+  billing_error: 402, payment_required: 402,
+  not_found_error: 404, not_found: 404, image_not_found: 404,
+  rate_limit_error: 429, rate_limit_exceeded: 429,
+  overloaded_error: 503, provider_overloaded: 503, timeout: 504,
+  invalid_request_error: 400, invalid_request: 400, invalid_prompt: 400, context_length_exceeded: 400,
+  precondition_failed: 412, payload_too_large: 413, unprocessable: 422,
+  refusal: 403, content_policy_violation: 403,
+  api_error: 502, server: 500, provider_unavailable: 502, unmapped: 500,
+};
+export const typedErrorStatus = (v: unknown): number | undefined => (typeof v === "string" ? MESSAGES_STATUS[v] : undefined);
 /**
  * Whether a stream's failure event is the vendor refusing the call it never ran: an error with a 4xx code other than a
  * timeout (an upstream's rate limit, no credit, a bad request) and no usage reported. The rule an HTTP refusal answers by;
@@ -74,7 +92,9 @@ export function refusedInBand(data: string): boolean {
   if (!f.success) return false;
   const u = f.data.response?.usage;
   if (u && ((u.input_tokens ?? 0) > 0 || (u.output_tokens ?? 0) > 0 || (u.cost ?? 0) > 0)) return false;
-  return refusalStatus(Number(f.data.error?.code ?? f.data.response?.error?.code ?? f.data.code));
+  const status = Number(f.data.error?.code ?? f.data.response?.error?.code ?? f.data.code);
+  const typed = typedErrorStatus(f.data.error?.type) ?? typedErrorStatus(f.data.error?.error_type) ?? typedErrorStatus(f.data.response?.error_type);
+  return refusalStatus(Number.isFinite(status) ? status : typed ?? NaN);
 }
 
 /** A status the vendor answers a call it refused, and never ran, with: a 4xx other than a timeout. */

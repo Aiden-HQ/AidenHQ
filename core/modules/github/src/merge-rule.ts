@@ -47,8 +47,8 @@ const Node = z.looseObject({
   isRequired: z.boolean().nullish(),
 });
 type Node = z.infer<typeof Node>;
-const Rollup = z.looseObject({ contexts: z.looseObject({ pageInfo: z.looseObject({ hasNextPage: z.boolean() }).optional(), nodes: z.array(Node) }) }).nullish();
-type Rollup = z.infer<typeof Rollup>;
+const Rollup = z.looseObject({ contexts: z.looseObject({ pageInfo: z.looseObject({ hasNextPage: z.boolean(), endCursor: z.string().nullish() }).optional(), nodes: z.array(Node) }) }).nullish();
+export type Rollup = z.infer<typeof Rollup>;
 
 export const MergeState = z.looseObject({
   repository: z
@@ -84,8 +84,8 @@ export const MergeState = z.looseObject({
           labels: z.looseObject({ pageInfo: z.looseObject({ hasNextPage: z.boolean() }).optional(), nodes: z.array(z.looseObject({ name: z.string() })) }).nullish(),
           latestOpinionatedReviews: z.looseObject({ pageInfo: z.looseObject({ hasNextPage: z.boolean(), endCursor: z.string().nullish() }).optional(), nodes: z.array(z.looseObject({ state: z.string(), author: z.looseObject({ login: z.string() }).nullish() })) }).nullish(),
           files: z.looseObject({ pageInfo: z.looseObject({ hasNextPage: z.boolean() }), nodes: z.array(z.looseObject({ path: z.string(), changeType: z.string().nullish() })) }).nullish(),
-          commits: z.looseObject({ nodes: z.array(z.looseObject({ commit: z.looseObject({ statusCheckRollup: Rollup }) })) }).nullish(),
-          baseRef: z.looseObject({ target: z.looseObject({ statusCheckRollup: Rollup.optional() }).nullish() }).nullish(),
+          commits: z.looseObject({ nodes: z.array(z.looseObject({ commit: z.looseObject({ oid: z.string().nullish(), statusCheckRollup: Rollup }) })) }).nullish(),
+          baseRef: z.looseObject({ target: z.looseObject({ oid: z.string().nullish(), statusCheckRollup: Rollup.optional() }).nullish() }).nullish(),
         })
         .nullish(),
     })
@@ -171,6 +171,9 @@ function skippedImageScan(pr: Pr): boolean {
 }
 
 const names = (r: Rollup) => (r?.contexts.nodes ?? []).map((n) => n.name ?? n.context);
+
+/** Whether a rollup carries the PR's aggregate gate: `decide` reads a base rollup only when the head lacks it. */
+export const hasPrGate = (r: Rollup): boolean => names(r).some((n) => isPrGateCheck(n));
 
 /** The merge method: squash, then merge commit, then rebase, as the repository allows. */
 function mergeMethod(s: MergeState): "squash" | "merge" | "rebase" | undefined {
@@ -258,12 +261,13 @@ export function decide(s: MergeState, head: string, now: number, review: Review,
   }
 }
 
-/** A PR head's checks by name as the merge rule judges them (each name's newest run that judged the head), as pr_state shows them; `required: false` marks an informational one (the base branch does not require it), which no merge waits on. The aggregate gate with no run that judged the head (its newest was skipped or cancelled, no run replacing it) is shown pending: `decide` waits on it, so a reader that only looks at `checks` (Ship's CI facts) must see a check still to finish, never a green head. */
-export function checksOf(pr: Pr): { name: string; status: string | null; required?: false }[] {
+/** A PR head's checks by name as the merge rule judges them (each name's newest run that judged the head), as pr_state shows them; `required: false` marks an informational one (the base branch does not require it), which no merge waits on. `key` names the entry across a check run and a status context of the same name, so a page cursor resumes after exactly the entry it names. The aggregate gate with no run that judged the head (its newest was skipped or cancelled, no run replacing it) is shown pending: `decide` waits on it, so a reader that only looks at `checks` (Ship's CI facts) must see a check still to finish, never a green head. */
+export type NamedCheck = { key: string; name: string; status: string | null; required?: false };
+export function checksOf(pr: Pr): NamedCheck[] {
   const all = contextChecks(rollupOf(pr)).filter((c) => !(c.name === REVIEW_STATUS && c.kind === "status"));
   const gates = new Set(gating(all));
-  const named: { name: string; status: string | null; required?: false }[] = latestChecks(judgedRuns(all)).map((c) => ({ name: c.name, status: c.status ?? null, ...(gates.has(c) ? {} : { required: false as const }) }));
+  const named: NamedCheck[] = latestChecks(judgedRuns(all)).map((c) => ({ key: `${c.kind}:${c.name}`, name: c.name, status: c.status ?? null, ...(gates.has(c) ? {} : { required: false as const }) }));
   // The aggregate is unsettled exactly when some spelling is on the head and no run of it survived judgement (judgedCheck's undefined).
-  if (all.some((c) => isGateCheck(c.name)) && !judgedCheck(all, GATE_CHECK)) named.push({ name: GATE_CHECK, status: "PENDING" });
+  if (all.some((c) => isGateCheck(c.name)) && !judgedCheck(all, GATE_CHECK)) named.push({ key: `run:${GATE_CHECK}`, name: GATE_CHECK, status: "PENDING" });
   return named;
 }

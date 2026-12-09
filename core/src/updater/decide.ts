@@ -1,6 +1,7 @@
 // The updater's pure decisions: the release manifest and state-file shapes, the upgrade reducer, resume, the release choice,
 // the dump rule, preflight and the night window. The shell (run.ts) records the state, calls the Host and feeds results back.
 import { z } from "zod";
+import { reserveBytes } from "../kinds/index.ts";
 
 // The new-core release line's names and manifest rules, as aidenhq-distro's .github/core/names.ts and manifest.ts define them.
 export const CORE_NAME = /^core-\d{4}\.\d{1,2}\.\d{1,2}(\.\d+)?$/;
@@ -41,10 +42,10 @@ export const CoreManifest = z
     /** How many migrations the release packages (applied out of number order, so a count rather than the highest id). */
     schema: z.number().int().nonnegative(),
     min_from: z.string().regex(CORE_NAME).nullable(),
+    /** The legacy product sha this release's importer reads (release-core's `legacy_sha`): only such a release carries a legacy install's cutover. */
+    legacy: z.string().regex(SHA40, "legacy is not a full 40-hex product sha").optional(),
     upgrade: z.enum(["auto", "manual"]),
     notes: z.array(z.string()),
-    // The release workflow's run URL, present only on the published asset.
-    tested: z.string().optional(),
   })
   .superRefine((m, ctx) => {
     const bad = (message: string) => ctx.addIssue({ code: "custom", message });
@@ -170,10 +171,10 @@ export function resumeAction(s: UpdaterState, installed: number): Phase {
   }
 }
 
-/** The release to take: the newest graduated one newer than the running release whose `min_from` the host has reached. A
+/** The release to take: the newest promoted one newer than the running release whose `min_from` the host has reached. A
  * `manual` release is returned for status only: the installer rerun performs it. */
-export function chooseRelease(graduated: CoreManifest[], running: { release: string }): CoreManifest | { manual: CoreManifest } | null {
-  const reachable = graduated
+export function chooseRelease(promoted: CoreManifest[], running: { release: string }): CoreManifest | { manual: CoreManifest } | null {
+  const reachable = promoted
     .filter((m) => compareCore(m.release, running.release) > 0 && (m.min_from === null || compareCore(running.release, m.min_from) >= 0))
     .sort((a, b) => compareCore(b.release, a.release));
   const pick = reachable[0];
@@ -185,9 +186,6 @@ export function chooseRelease(graduated: CoreManifest[], running: { release: str
 export const dumpDue = (target: CoreManifest, installed: number): boolean => target.schema > installed;
 
 export type Sizes = { free: number; total: number; missingImages: number; dbBytes: number; dumpDue: boolean };
-const RESERVE_MIN = 15_000_000_000;
-/** The disk every host step leaves free: max(15 GB, 10 % of the disk). */
-export const reserveBytes = (total: number): number => Math.max(RESERVE_MIN, Math.ceil(total / 10));
 
 export function preflight(z: Sizes): { ok: true } | { ok: false; why: string } {
   const reserve = reserveBytes(z.total);
@@ -197,6 +195,9 @@ export function preflight(z: Sizes): { ok: true } | { ok: false; why: string } {
   return { ok: false, why: `not enough disk: ${z.free} bytes free, ${need} needed (images ${z.missingImages} + dump ${dump} + reserve ${reserve})` };
 }
 
+/** The update night, in hours of the owner's day: from 02:00 up to 05:00. */
+export const NIGHT_WINDOW = { from: 2, to: 5 } as const;
+
 /** Whether `now` is in the update night, 02:00-05:00 in `tz` (an unknown zone reads as UTC). */
 export function inNightWindow(now: Date, tz: string): boolean {
   let hour: number;
@@ -205,5 +206,5 @@ export function inNightWindow(now: Date, tz: string): boolean {
   } catch {
     hour = now.getUTCHours();
   }
-  return hour >= 2 && hour < 5;
+  return hour >= NIGHT_WINDOW.from && hour < NIGHT_WINDOW.to;
 }

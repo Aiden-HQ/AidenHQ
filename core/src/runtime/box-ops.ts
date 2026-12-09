@@ -7,7 +7,7 @@ import { hiddenMatcher, reassembles, spellings } from "../text/index.ts";
 import type { JobPort } from "../sandbox/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { attach } from "../work/index.ts";
-import type { BoxAppSessions } from "./app-sessions.ts";
+import type { BoxAppSessions } from "../code/index.ts";
 import { isMap } from "../kinds/index.ts";
 
 // A module's box ops (legacy's job tools): a session's box asks its module for something bound to the work it runs, such as

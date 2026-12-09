@@ -173,7 +173,7 @@ export function shapeProblem(name: string, shape: SecretShape | undefined, value
 // ---- Subjects: what one change names.
 
 const AGENT_FIELDS = ["name", "models", "enabled", "handbook", "rules", "max_parallel", "title", "description"] as const;
-const SCHEDULE_FIELDS = ["cron", "tz", "paused"] as const;
+const SCHEDULE_FIELDS = ["cron", "tz", "paused", "model"] as const;
 export const Subject = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("setting"), key: z.string().regex(SETTING_KEY) }),
   z.strictObject({ kind: z.literal("agent"), agent: AgentId, field: z.enum(AGENT_FIELDS) }),
@@ -183,6 +183,16 @@ export const Subject = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("marketplace"), name: z.string().regex(NAME) }),
 ]);
 export type Subject = z.infer<typeof Subject>;
+// A subject as a caller writes it: an agent by its key or its id, read to its id before anything else sees it.
+const AgentRef = z.string().min(1).max(100).describe("the agent's key (as team or fleet_catalog lists it) or its id");
+export const SubjectIn = z.discriminatedUnion("kind", [
+  Subject.options[0],
+  z.strictObject({ kind: z.literal("agent"), agent: AgentRef, field: z.enum(AGENT_FIELDS) }),
+  z.strictObject({ kind: z.literal("grant"), agent: AgentRef, connection: z.string().regex(NAME) }),
+  Subject.options[3],
+  Subject.options[4],
+  Subject.options[5],
+]);
 
 export function subjectKey(s: Subject): string {
   switch (s.kind) {

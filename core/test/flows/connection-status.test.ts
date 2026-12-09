@@ -24,9 +24,9 @@ import {
   type StatusPort,
 } from "../../src/board/index.ts";
 import { append } from "../../src/events/index.ts";
-import { declsOf } from "../../src/runtime/index.ts";
+import { declsOf } from "../../src/board/index.ts";
 import { refuse, type UserId } from "../../src/kinds/index.ts";
-import { reportStatus, type Signin } from "../../src/modhost/index.ts";
+import { reportNeed, reportStatus, type Signin } from "../../src/modhost/index.ts";
 import { createChatGPT, createClaude, createModels, createOpenRouter, type Provider } from "../../src/models/index.ts";
 import { NO_MODULES, Subject } from "../../src/settings/index.ts";
 import { world } from "../fixture.ts";
@@ -393,6 +393,14 @@ describe("connectionView", () => {
     // Replaced before its first check ever passed: it still says why.
     expect(connectionView({ status: "needs_connect", lastOkAt: null, problem: "Your Microsoft 365 app changed since it was connected: Connect again" }, { signin: redirect })).toMatchObject({ state: "not_connected", why: "Your Microsoft 365 app changed since it was connected: Connect again" });
   });
+  // An extra the module works without (Slack's 12-hour app setup token, an agent's own app) never needs the owner, even once it lapsed.
+  test("an optional connection is Optional, not Needs you, whether or not it ever worked", () => {
+    const setup = { flow: "slack", done: false };
+    for (const ok of [null, at]) expect(v("needs_connect", ok, { optional: true, setup, module: "slack" })).toMatchObject({ state: "not_connected", label: "Optional", action: { kind: "setup" } });
+    expect(bannerRows([{ name: "slack_config", row: { status: "needs_connect", problem: null, account: null, lines: null, accounts: null, connected_at: null, last_ok_at: at }, decl: { name: "slack_config", module: "slack", title: "Slack (app setup)", kind: "connection", optional: true, setup } }])).toEqual([]);
+    // A real problem still shows.
+    expect(v("problem", at, { optional: true })).toMatchObject({ state: "problem" });
+  });
   test("never connected is Connect, never Reconnect; stopped is Reconnect", () => {
     expect(v("needs_connect", null, { signin: redirect })).toMatchObject({ state: "not_connected", action: { kind: "connect" } });
     expect(v("needs_connect", at, { signin: redirect })).toMatchObject({ state: "needs_reconnect", action: { kind: "reconnect" } });
@@ -427,7 +435,7 @@ describe("connectionView", () => {
     expect(v("problem", at, { signin: { ...redirect, mode: "none" } }, "401").action).toBeUndefined();
   });
   test("not set up yet asks for setup first; a declared note explains the absence", () => {
-    expect(v("needs_connect", null, { module: "slack", setup: { flow: "app", done: false }, signin: redirect, why: "Aiden's bot is a separate connection." })).toMatchObject({ state: "not_connected", label: "Not set up", why: "Aiden's bot is a separate connection.", action: { kind: "setup", href: "#/connections/setup/slack" } });
+    expect(v("needs_connect", null, { module: "slack", setup: { flow: "app", done: false }, signin: redirect, why: "Aiden's bot is a separate connection." })).toMatchObject({ state: "not_connected", label: "Not set up", why: "Aiden's bot is a separate connection.", action: { kind: "setup", href: "#/connections/setup/slack?flow=app" } });
     expect(v("needs_connect", null, { setup: { flow: "app", done: true }, signin: redirect }).state).toBe("not_connected");
     expect(v("disabled", null).state).toBe("disabled");
   });
@@ -739,6 +747,34 @@ describe("model provider sign-in", () => {
   });
 });
 
+test("a suggestion line is dismissed for good, and a module's setup is skipped and taken back", async () => {
+  const withSetup: ConnectionDecl = { ...glean, setup: { flow: "app", done: false } };
+  const c = await setup([withSetup, jira]);
+  const tile = async (name: string) => (await listed_(c)).tiles.find((t) => t.name === name);
+  await c.w.core.store.tx((tx) => reportStatus(tx, c.w.ws, "glean", { status: "connected", lines: [{ label: "Rate limit", value: "ok", state: "ok" }, { label: "Review as an App", value: "Not set up", state: "warn", hint: "post as its own App", key: "app-review" }] }));
+  expect((await tile("glean"))?.lines?.map((l) => l.label)).toEqual(["Rate limit", "Review as an App"]);
+  expect((await c.call("POST", "/api/connections/:id/dismiss", { params: { id: "glean" }, input: { key: "app-review" }, user: null })).status).toBe(403);
+  expect((await c.call("POST", "/api/connections/:id/dismiss", { params: { id: "nope" }, input: { key: "app-review" } })).status).toBe(404);
+  expect((await c.call("POST", "/api/connections/:id/dismiss", { params: { id: "glean" }, input: { key: "app-review" } })).status).toBe(200);
+  // The row stays for the next report, which raises the same line again: it stays dismissed.
+  await c.w.core.store.tx((tx) => reportStatus(tx, c.w.ws, "glean", { status: "connected", lines: [{ label: "Review as an App", value: "Not set up", state: "warn", key: "app-review" }] }));
+  expect((await tile("glean"))?.lines).toEqual([]);
+  // A dismissed need that clears and comes back raises no new notice for the owner.
+  const notices = async () => Number((await c.w.q("select count(*)::int as n from events.log where source = 'connections' and source_id like $1", ["need:glean:app-review:%"]))[0]?.n);
+  const need = (on: boolean) => c.w.core.store.tx((tx) => reportNeed(tx, c.w.ws, "glean", "app-review", on ? { label: "Review as an App", value: "Not set up" } : null));
+  await need(false);
+  await need(true);
+  expect(await notices()).toBe(0);
+
+  expect((await tile("glean"))?.setup).toEqual({ flow: "app", done: false, skipped: false });
+  expect((await c.call("POST", "/api/connections/setup/:module/skip", { params: { module: "glean" }, input: {}, user: null })).status).toBe(403);
+  expect((await c.call("POST", "/api/connections/setup/:module/skip", { params: { module: "zzz" }, input: {} })).status).toBe(404);
+  expect((await c.call("POST", "/api/connections/setup/:module/skip", { params: { module: "glean" }, input: {} })).status).toBe(200);
+  expect((await tile("glean"))?.setup).toEqual({ flow: "app", done: false, skipped: true });
+  expect((await c.call("POST", "/api/connections/setup/:module/skip", { params: { module: "glean" }, input: { skipped: false } })).status).toBe(200);
+  expect((await tile("glean"))?.setup?.skipped).toBe(false);
+});
+
 test("the list holds only connections a person can act on, each with its own name, a reason and an action", async () => {
   const dir = new URL("../../modules/", import.meta.url).pathname;
   const modules = readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).flatMap(({ name }) => {
@@ -759,11 +795,11 @@ test("the list holds only connections a person can act on, each with its own nam
     expect({ name: t.name, why: t.view.why ? "set" : "missing", action: t.view.action ? "set" : "missing" }).toEqual({ name: t.name, why: "set", action: "set" });
   }
   // A pasted-credential connection has a Set up tile whose flow is the module's and pastes that connection's secret.
-  for (const [name, flow] of [["slack_bot", "slack-bot"], ["app_auditor", "app-auditor"], ["telegram_bot", "phone"]] as const) {
+  for (const [name, flow] of [["slack_bot", "slack"], ["app_auditor", "app-auditor"], ["telegram_bot", "phone"]] as const) {
     const t = tiles.find((x) => x.name === name);
-    expect(t?.setup).toEqual({ flow, done: false });
-    // Never started is not "Needs you": the owner has not asked for it, and the tile only offers Set up.
-    expect(t?.view).toMatchObject({ state: "not_connected", label: "Not set up", action: { kind: "setup", href: `#/connections/setup/${t?.module}` } });
+    expect(t?.setup).toEqual({ flow, done: false, skipped: false });
+    // Never started is not "Needs you": the owner has not asked for it, and the tile only offers Set up, on its own flow.
+    expect(t?.view).toMatchObject({ state: "not_connected", label: "Not set up", action: { kind: "setup", href: `#/connections/setup/${t?.module}?flow=${flow}` } });
     const f = await c.call("GET", "/api/connections/setup/:module", { params: { module: t?.module ?? "" } });
     expect(f.status).toBe(200);
     expect(JSON.stringify(f.body)).toContain(`"id":"${flow}"`);
@@ -775,4 +811,15 @@ test("the list holds only connections a person can act on, each with its own nam
   // A row no manifest declares (an owner-added or leftover connection) stays listed.
   await c.w.db.owner.tx((tx) => tx.query("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'owner_added', 'slack', '{\"kind\":\"http\"}', 'needs_connect')", [c.w.ws]));
   expect((await listed_(c)).tiles.map((t) => t.name)).toContain("owner_added");
+});
+
+test("a connection's setup flow follows the setting that changes how it connects", () => {
+  const parsed = parseManifest(Bun.YAML.parse(readFileSync(new URL("../../modules/slack/manifest.yaml", import.meta.url), "utf8")), "official");
+  if (!parsed.ok) throw new Error(parsed.errors.join("; "));
+  const modules = [{ name: "slack", manifest: parsed.manifest }];
+  const at = (mode: string) => (module: string, key: string) => (module === "slack" && key === "slack_events" ? mode : undefined);
+  const bot = (mode: string) => declsOf(modules, undefined, at(mode)).find((d) => d.name === "slack_bot");
+  // Socket Mode's app-level token and the Events API's URLs are two ways to connect Slack, each with the bot.
+  expect(bot("socket")?.setup?.flow).toBe("slack");
+  expect(bot("http")?.setup?.flow).toBe("slack-http");
 });

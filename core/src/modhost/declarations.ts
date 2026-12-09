@@ -5,7 +5,8 @@ import { OnlyIf, toolsOf, type AgentDecl, type Manifest } from "@aidenhq/core-sd
 import { z } from "zod";
 import { AgentId, errText, type WorkspaceId } from "../kinds/index.ts";
 import { AgentModels } from "../models/index.ts";
-import { applies, loadSkills, type SkillIndex } from "../loop/index.ts";
+import { applies } from "../kinds/index.ts";
+import { loadSkills, type SkillIndex } from "./skills.ts";
 import type { Tx } from "../store/index.ts";
 import { readTeams, retractRoutineSubscriptions, type TeamMember, Selector, syncRoutineSubscription } from "../work/index.ts";
 import type { LoadedModule } from "./module.ts";
@@ -18,7 +19,7 @@ import { coincide, cronProblem, nextSlot, validZone } from "../schedule/index.ts
 export type Subject =
   | { kind: "agent"; agent: AgentId; field: "name" | "models" | "enabled" | "handbook" | "max_parallel" | "title" | "description" }
   | { kind: "grant"; agent: AgentId; connection: string }
-  | { kind: "schedule"; schedule: string; field: "cron" | "tz" | "paused" };
+  | { kind: "schedule"; schedule: string; field: "cron" | "tz" | "paused" | "model" };
 /** The loader's one way to write a manifest value: settings' `seedDefault`, which keeps a value the owner saved. */
 export type Seed = (tx: Tx, ws: WorkspaceId, subject: Subject, value: unknown) => Promise<"written" | "kept">;
 export type DeclOpts = {
@@ -146,6 +147,8 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
       [ws, key, a.name, a.model ?? "role:default", a.effort ?? null, [...new Set([...heldSkills(a.skills, skills), ...extraOf(key)])], m.name, a.description ?? ""],
     );
     const id = AgentId.parse(Row.parse(up.rows[0] ?? refuse(`agent ${key} belongs to another module`)).id);
+    // `internal` is the module's own routing declaration, not an owner-editable subject: it never takes a task.
+    await tx.query("update core.agents set internal = $3 where workspace_id = $1 and id = $2", [ws, id, a.internal === true]);
     const seeds: [Extract<Subject, { kind: "agent" }>["field"], unknown][] = [
       ["name", a.name],
       ["models", a.models ?? {}],
@@ -221,7 +224,7 @@ async function recipeNeeds({ admitted }: Load, man: Manifest): Promise<string[]>
   return out;
 }
 
-const Template = z.object({ title: z.string(), body: z.string(), tools: z.array(z.string()).optional(), model: z.string().optional(), settings: z.record(z.string(), z.unknown()).optional(), concurrency: z.enum(["skip_if_active", "coalesce_if_active", "always_enqueue"]).optional(), only_if: OnlyIf.optional() });
+const Template = z.object({ title: z.string(), body: z.string(), tools: z.array(z.string()).optional(), settings: z.record(z.string(), z.unknown()).optional(), concurrency: z.enum(["skip_if_active", "coalesce_if_active", "always_enqueue"]).optional(), only_if: OnlyIf.optional() });
 
 // Each of the module's own settings a routine's description names, with its declared default (the scheduler reads the
 // saved value). A key the module does not declare is never filled in: a routine reads only its own module's settings.
@@ -352,7 +355,7 @@ async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
     const agentId = Row.parse(agent.rows[0]).id;
     const tools = await recipeTools(c, man, agentId);
     const settings = settingDefaults(man, r.description);
-    const template = Template.parse({ title: r.title, body: r.description, ...(tools ? { tools } : {}), ...(r.model ? { model: r.model } : {}), ...(settings ? { settings } : {}), ...(r.concurrency ? { concurrency: r.concurrency } : {}), ...(r.only_if ? { only_if: r.only_if } : {}) });
+    const template = Template.parse({ title: r.title, body: r.description, ...(tools ? { tools } : {}), ...(settings ? { settings } : {}), ...(r.concurrency ? { concurrency: r.concurrency } : {}), ...(r.only_if ? { only_if: r.only_if } : {}) });
     // A routine runs in the install's timezone or a named one, never both: a timezone change moves all its lines or none.
     const inherited = (r.schedules ?? []).map((s) => s.timezone === undefined || s.timezone === "${settings.timezone}");
     if (inherited.includes(true) && inherited.includes(false)) refuse(`${at}: its schedules mix the install's timezone with a named one; give a routine one zone`);
@@ -379,16 +382,16 @@ async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
       const first = i === 0;
       const next = nextSlot(line.cron, line.tz, o.now());
       const up = await tx.query(
-        `insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at, module, key, needs, after_connect, after_setup, trial, model, paused)
-         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14)
+        `insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at, module, key, needs, after_connect, after_setup, trial, paused)
+         values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
          on conflict (workspace_id, key) do update set agent_id = excluded.agent_id, task_template = excluded.task_template, needs = excluded.needs,
-           after_connect = excluded.after_connect, after_setup = excluded.after_setup, trial = excluded.trial, model = excluded.model,
+           after_connect = excluded.after_connect, after_setup = excluded.after_setup, trial = excluded.trial,
            owed = array(select x from unnest(core.schedules.owed) x where (x <> 'after_connect' or excluded.after_connect is not distinct from core.schedules.after_connect)
              and (x <> 'after_setup' or excluded.after_setup) and (x <> 'trial' or excluded.trial))
          where core.schedules.module = excluded.module
          returning id, (xmax = 0) as created, cron, tz`,
         [ws, agentId, JSON.stringify(template), line.cron, line.tz, next, m.name, key, [...new Set([...(r.needs ?? []), ...needs])].sort(),
-          first ? (r.after_connect ?? null) : null, first && r.after_setup === true, first && r.trial === true, r.model ?? null, paused],
+          first ? (r.after_connect ?? null) : null, first && r.after_setup === true, first && r.trial === true, paused],
       );
       const row = z.object({ id: z.string(), created: z.boolean(), cron: z.string().nullable(), tz: z.string().nullable() }).parse(up.rows[0] ?? refuse(`schedule ${key} belongs to another module`));
       if (first && event) {
@@ -399,6 +402,8 @@ async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
       const rezoned = (await o.seed(tx, ws, { kind: "schedule", schedule: row.id, field: "tz" }, line.tz)) === "written" && row.tz !== line.tz;
       if (tools) await narrowOpen(c, row.id, tools);
       await o.seed(tx, ws, { kind: "schedule", schedule: row.id, field: "paused" }, paused);
+      // The routine's model is the manifest's default: an owner's saved pick is kept and Reset returns to this one.
+      await o.seed(tx, ws, { kind: "schedule", schedule: row.id, field: "model" }, r.model ?? null);
       // A changed cron or zone runs from now, from the pair stored after both seeds (an owner's saved one kept): missed
       // slots under the old one are not owed.
       if (!row.created && (moved || rezoned)) {
@@ -667,10 +672,21 @@ export async function seedGrants(l: Load, seed: Seed, publishing?: LoadedModule)
     z.object({ agent_id: AgentId, connection: z.string(), tools: z.array(z.string()) }).parse(r),
   );
   const before = new Map(seeded.map((s) => [`${s.agent_id}\0${s.connection}`, s.tools]));
+  // What seeding a grant would find already so (the same seeded value, nobody's save over it, the grants as listed) is not
+  // written again: every module's publish seeds every module agent, so a load of sixty modules would write each one sixty times.
+  const same = (a: unknown, b: string[]) => Array.isArray(a) && a.length === b.length && a.every((t, i) => t === b[i]);
+  const seededRevs = new Map((await tx.query("select subject_key, seeded, overridden from core.subject_revs where workspace_id = $1 and subject_key like 'grant:%'", [ws])).rows.map((r) => [String(r.subject_key), r]));
+  const heldNow = new Map<string, string[]>();
+  for (const r of (await tx.query("select agent_id, connection, tool from core.grants where workspace_id = $1", [ws])).rows) {
+    const k = `${String(r.agent_id)}\0${String(r.connection)}`;
+    heldNow.set(k, [...(heldNow.get(k) ?? []), String(r.tool)]);
+  }
   for (const [k, list] of desired) {
     // Seeded every load, so a default recorded before settings kept defaults is recorded now (seeding never bumps a revision).
     const [agent = "", connection = ""] = k.split("\0");
-    const kept = (await seed(tx, ws, { kind: "grant", agent: AgentId.parse(agent), connection }, list)) === "kept";
+    const rev = seededRevs.get(`grant:${agent.toLowerCase()}:${connection}`);
+    const settled = rev?.overridden === false && same(rev.seeded, list) && same(heldNow.get(k)?.sort(), list);
+    const kept = !settled && (await seed(tx, ws, { kind: "grant", agent: AgentId.parse(agent), connection }, list)) === "kept";
     if (kept) await restoreUnseen(tx, ws, AgentId.parse(agent), connection, list);
     if (JSON.stringify(before.get(k)) === JSON.stringify(list)) continue;
     await tx.query("insert into core.grant_seeds (workspace_id, agent_id, connection, tools) values ($1, $2, $3, $4) on conflict (workspace_id, agent_id, connection) do update set tools = excluded.tools", [ws, agent, connection, list]);

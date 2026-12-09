@@ -3,7 +3,7 @@
 import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { createHash } from "node:crypto";
-import type { HostApi } from "@aidenhq/core-sdk";
+import { isMap, parseManifest, type HostApi } from "@aidenhq/core-sdk";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { packResult } from "../recipe/scan.ts";
 import { advance, recordRound } from "../src/rounds.ts";
@@ -51,9 +51,10 @@ const FRESH = new Date().toISOString();
 /** What a scan check kept for one target, packed as the recipe packs it. */
 const kept = (targets: unknown[], over: Row = {}) => packResult({ finishedAt: FRESH, imagesComplete: true, targets, zerowire: [], ...over } as never);
 
-type Script = { started: { check: string; repo: string; spec: Row }[]; events: unknown[]; failing: Set<string> };
+type Script = { started: { check: string; repo: string; spec: Row }[]; events: unknown[]; failing: Set<string>; appendFails?: number };
 function hostFor(x: { db: HostApi["db"] }, script: Script, over: { apps?: Row[] } = {}): HostApi {
   const checks = new Map<string, { target: string; check: string }>();
+  const seen = new Set<string>();
   const host = async (fn: string, args: unknown): Promise<unknown> => {
     const a = args as Row;
     if (fn === "settings.read") return { instance_repo: { value: "fleet/inst" }, github_product_repo: { value: "fleet/prod" } };
@@ -82,7 +83,18 @@ function hostFor(x: { db: HostApi["db"] }, script: Script, over: { apps?: Row[] 
     }
     throw new Error(`unscripted ${fn}`);
   };
-  return { db: x.db, host, events: { append: async (e: unknown) => (script.events.push(e), { position: "1" }) } } as unknown as HostApi;
+  const append = async (e: unknown) => {
+    if (script.appendFails && script.appendFails > 0) {
+      script.appendFails -= 1;
+      throw new Error("append down");
+    }
+    const sourceId = isMap(e) && typeof e.sourceId === "string" ? e.sourceId : "";
+    if (seen.has(sourceId)) return { duplicate: true as const };
+    seen.add(sourceId);
+    script.events.push(e);
+    return { position: String(script.events.length) };
+  };
+  return { db: x.db, host, events: { append } } as unknown as HostApi;
 }
 
 test("nothing starts before legacy's findings are carried in; then one check per target runs and the round is one pass", async () => {
@@ -106,6 +118,104 @@ test("nothing starts before legacy's findings are carried in; then one check per
   const passes = await s.query("select written, failure from passes");
   expect(passes.rows).toEqual([{ written: 4, failure: null }]);
   expect((await s.query("select target from findings order by target")).rows.map((r) => r.target)).toEqual(["app:notes", "host", "repo:instance", "repo:product"]);
+  s.release();
+});
+
+test("the settle effect's tool is in the module's calls and held by its calls.as identity", async () => {
+  h = await fresh();
+  const s = await store(h);
+  await s.query("insert into seeded (id, done) values (1, true) on conflict (id) do update set done = true");
+  const owed = await advance(hostFor(s, { started: [], events: [], failing: new Set() }), "50");
+  const settle = owed[0];
+  expect(settle).toMatchObject({ kind: "call", connection: "security", tool: "security_record_scan" });
+  const parsed = parseManifest(Bun.YAML.parse(readFileSync(new URL("../manifest.yaml", import.meta.url), "utf8")), "official");
+  if (!parsed.ok) throw new Error(parsed.errors.join("; "));
+  const manifest = parsed.manifest;
+  const listed = manifest.calls?.["security"];
+  expect(Array.isArray(listed) ? listed : []).toContain(settle?.kind === "call" ? settle.tool : "");
+  const as = manifest.calls?.["as"];
+  expect(as).toBe("security-status");
+  const granted = typeof as === "string" ? manifest.agents?.[as]?.connections?.["security"] : undefined;
+  expect(Array.isArray(granted) ? granted : []).toContain("security_record_scan");
+  s.release();
+});
+
+test("a settle whose record throws is recorded failed and the next round can start", async () => {
+  h = await fresh();
+  const s = await store(h);
+  await s.query("insert into seeded (id, done) values (1, true) on conflict (id) do update set done = true");
+  const script: Script = { started: [], events: [], failing: new Set() };
+  const ctx = hostFor(s, script);
+  await advance(ctx, "60");
+  const failing: HostApi = {
+    ...ctx,
+    db: {
+      ...s.db,
+      tx: (fn) => s.db.tx((q) => fn({ query: (sql, params) => (/security\.seq/.test(sql) ? Promise.reject(new Error("injected record failure")) : q.query(sql, params)) })),
+    },
+  };
+  expect(await recordRound(failing, 1)).toMatchObject({ round: 1, written: 0, failure: expect.stringContaining("could not be recorded") });
+  expect((await s.query("select recorded_at is not null as over from rounds where id = 1")).rows).toEqual([{ over: true }]);
+  expect((await s.query("select written, failure is not null as failed, cardinality(notes) as n from passes order by id desc limit 1")).rows).toEqual([{ written: 0, failed: true, n: 0 }]);
+  // The round is over; once its day has passed a later tick lays the next one.
+  await s.query("update rounds set started_at = now() - interval '21 hours' where id = 1");
+  expect(await advance(ctx, "61")).toMatchObject([{ args: { round: 2 } }]);
+  expect((await s.query("select count(*)::int as n from rounds")).rows).toEqual([{ n: 2 }]);
+  s.release();
+});
+
+test("a settle owing past its bounded wait is a failed pass, and the next round can start", async () => {
+  h = await fresh();
+  const s = await store(h);
+  await s.query("insert into seeded (id, done) values (1, true) on conflict (id) do update set done = true");
+  const script: Script = { started: [], events: [], failing: new Set() };
+  const ctx = hostFor(s, script);
+  expect(await advance(ctx, "70")).toMatchObject([{ args: { round: 1 } }]);
+  await s.query("update rounds set settle_owed_at = now() - interval '91 minutes' where id = 1");
+  expect(await advance(ctx, "71")).toEqual([]);
+  expect((await s.query("select failure from passes order by id desc limit 1")).rows).toEqual([{ failure: expect.stringContaining("not settled within") }]);
+  expect((await s.query("select recorded_at is not null as over from rounds where id = 1")).rows).toEqual([{ over: true }]);
+  await s.query("update rounds set started_at = now() - interval '21 hours' where id = 1");
+  expect(await advance(ctx, "72")).toMatchObject([{ args: { round: 2 } }]);
+  s.release();
+});
+
+test("a completion event lost after the round is recorded is retried once by its stable source id", async () => {
+  h = await fresh();
+  const s = await store(h);
+  await s.query("insert into seeded (id, done) values (1, true) on conflict (id) do update set done = true");
+  const script: Script = { started: [], events: [], failing: new Set(), appendFails: 1 };
+  const ctx = hostFor(s, script);
+  await advance(ctx, "80");
+  // The record commits, but its announcement is lost before it lands: the marker keeps the round owing it.
+  await expect(recordRound(ctx, 1)).rejects.toThrow("append down");
+  expect((await s.query("select recorded_at is not null as recorded, scan_done_pending from rounds where id = 1")).rows).toEqual([{ recorded: true, scan_done_pending: true }]);
+  expect(script.events).toEqual([]);
+  // An acknowledgement lost after the append landed leaves the marker set; the retry sees the duplicate and clears it.
+  let clearFails = 1;
+  const lossy: HostApi = {
+    ...ctx,
+    db: {
+      ...s.db,
+      query: (sql: string, params?: unknown[]) => {
+        if (clearFails > 0 && /scan_done_pending = false/.test(sql)) {
+          clearFails -= 1;
+          return Promise.reject(new Error("clear down"));
+        }
+        return s.db.query(sql, params);
+      },
+    },
+  };
+  await expect(recordRound(lossy, 1)).rejects.toThrow("clear down");
+  expect((await s.query("select scan_done_pending from rounds where id = 1")).rows).toEqual([{ scan_done_pending: true }]);
+  // The next tick still offers the same call, and running it appends no second event before clearing the marker.
+  expect(await advance(ctx, "81")).toContainEqual({ position: "81", kind: "call", connection: "security", tool: "security_record_scan", ref: "scan-done:1", args: { round: 1 } });
+  expect(await recordRound(ctx, 1)).toEqual({ round: 1, already: true });
+  expect(script.events).toHaveLength(1);
+  expect(script.events[0]).toMatchObject({ kind: "security.scan_done", sourceId: "scan:round:1", body: expect.objectContaining({ written: 4 }) });
+  expect((await s.query("select scan_done_pending from rounds where id = 1")).rows).toEqual([{ scan_done_pending: false }]);
+  expect(await advance(ctx, "82")).toEqual([]);
+  expect(script.events).toHaveLength(1);
   s.release();
 });
 
@@ -179,11 +289,13 @@ test("legacy's findings are carried so the first scan is no news: ids, verdicts 
   expect(await seedStep(ctx, read)).toBe(true);
   expect((await seedState(s.query)).done).toBe(true);
   const got = (await s.query("select finding_id, seq, verdict, at_severity, changed_at from findings order by finding_id")).rows;
-  // The row carrying legacy's verdict is news to the mirror; the one without keeps sequence 0.
-  expect(got).toEqual([
-    { finding_id: "h1", seq: "0", verdict: null, at_severity: null, changed_at: old },
-    { finding_id: "image:a-f1", seq: "1", verdict: "not-affected", at_severity: "high", changed_at: old },
+  // Every seeded row moves so the mirror fills finding_seq; the verdict and legacy's change time stand.
+  expect(got.map(({ seq: _seq, ...rest }) => rest)).toEqual([
+    { finding_id: "h1", verdict: null, at_severity: null, changed_at: old },
+    { finding_id: "image:a-f1", verdict: "not-affected", at_severity: "high", changed_at: old },
   ]);
+  expect(got.every((r) => Number(r.seq) > 0)).toBe(true);
+  expect((await s.query("select high::text as high from republish")).rows).toEqual([{ high: String(Math.max(...got.map((r) => Number(r.seq)))) }]);
   // Again changes nothing; a second import of the same rows adds none.
   expect(await seedStep(ctx, read)).toBe(true);
   expect(await seedRows(s.query, legacy)).toBe(0);
@@ -193,6 +305,26 @@ test("legacy's findings are carried so the first scan is no news: ids, verdicts 
   const same = parseResult({ finishedAt: FRESH, imagesComplete: true, targets: [{ target: "image:a", findings: [finding("image:a")] }, { target: "host", findings: [finding("host", { finding_id: "h1", package: "glibc" })] }], zerowire: [] });
   expect((await record(s.query, same, new Date())).written).toBe(0);
   expect((await s.query("select verdict from findings where finding_id = 'image:a-f1'")).rows).toEqual([{ verdict: "not-affected" }]);
+  s.release();
+});
+
+test("legacy's briefings are carried with a sequence and marked for the mirror as history", async () => {
+  h = await fresh();
+  const s = await store(h);
+  const old = "2026-12-01T03:00:00.000Z";
+  const ingested = "2026-12-01T04:00:00.000Z";
+  const wire = [{ guid: "zw1", title: "CVE-2026-0001 exploited", published: old, summary: null, cves: ["CVE-2026-0001"], exploitation: "Exploitation observed.", ingested_at: ingested }];
+  const read = async (name: string): Promise<Row[]> => (name === "seed_zerowire" ? wire : []);
+  const ctx = { db: s.db } as unknown as HostApi;
+  expect(await seedStep(ctx, read)).toBe(true);
+  const got = (await s.query("select guid, seq::text as seq, republish_seq::text as republish_seq, ingested_at from zerowire")).rows;
+  expect(got).toHaveLength(1);
+  // A carried briefing gets a real sequence (not 0, which the source never fetches) and the republish mark that makes it history.
+  expect(Number(got[0]?.seq) > 0).toBe(true);
+  expect(got[0]?.republish_seq).toBe("0");
+  // The ingest time the guard's 30-day window reads is legacy's own, not the moment of the seed.
+  expect(new Date(String(got[0]?.ingested_at)).toISOString()).toBe(ingested);
+  expect((await s.query("select high::text as high from republish")).rows).toEqual([{ high: String(Number(got[0]?.seq)) }]);
   s.release();
 });
 
@@ -228,31 +360,33 @@ test("a legacy verdict that still stood is carried onto its finding, and a lapse
   s.release();
 });
 
-test("a legacy verdict the seed applies moves its row for the mirror; a row it does not apply keeps its place", async () => {
+test("a legacy verdict the seed applies is carried onto its row, and every seeded row is republished as history", async () => {
   h = await fresh();
   const s = await store(h);
   const old = "2026-12-01T03:00:00.000Z";
   const row = (id: string) => ({ finding_id: id, target: "image:a", package: id, version: "1", vuln_id: `CVE-${id}`, severity: "high", fixed_version: null, fix_state: null, present: true, ingested_at: old });
   await seedRows(s.query, [row("kept"), row("none")]);
-  // The mirror's cursor stands at the highest sequence it has fetched; the seed's rows arrived at 0.
+  // The mirror's cursor stands at the highest sequence it has fetched.
   await s.query("select setval('seq', 500)");
   await s.query("insert into legacy_verdicts (finding_id, verdict, reason, by_agent, decided_at, at_severity, at_present) values ('kept', 'not-affected', 'unreachable', 'security-watch', now(), 'high', true)");
   await seedRows(s.query, [row("kept"), row("none")]);
-  // Only the row that took the verdict moves; its change time stays legacy's, so the mirror carries it as history.
-  expect((await s.query("select finding_id, verdict, seq::text as seq, changed_at from findings order by finding_id")).rows).toEqual([
-    { finding_id: "kept", verdict: "not-affected", seq: "501", changed_at: old },
-    { finding_id: "none", verdict: null, seq: "0", changed_at: old },
+  // The verdict lands on the row it judged, and both rows get a sequence that republishes them as history.
+  const got = (await s.query("select finding_id, verdict, seq::text as seq, changed_at from findings order by finding_id")).rows;
+  expect(got.map(({ seq: _seq, ...rest }) => rest)).toEqual([
+    { finding_id: "kept", verdict: "not-affected", changed_at: old },
+    { finding_id: "none", verdict: null, changed_at: old },
   ]);
-  // A store seeded before that fix holds its verdicts at 0: the migration moves those, and only those, once.
+  expect(got.every((r) => Number(r.seq) > 0)).toBe(true);
+  expect((await s.query("select high::text as high from republish")).rows).toEqual([{ high: String(Math.max(...got.map((r) => Number(r.seq)))) }]);
+  // A store seeded before the verdict-sequence fix holds its verdicts at 0: that migration moves those, and only those, once.
   const migrate = () => s.query(readFileSync(new URL("../migrations/0007_seeded_verdict_seq.sql", import.meta.url), "utf8"));
   await s.query("update findings set seq = 0");
   await migrate();
-  expect((await s.query("select finding_id, seq::text as seq from findings order by finding_id")).rows).toEqual([
-    { finding_id: "kept", seq: "502" },
-    { finding_id: "none", seq: "0" },
-  ]);
+  const afterMigrate = (await s.query("select finding_id, seq::text as seq from findings order by finding_id")).rows;
+  expect(afterMigrate[1]).toEqual({ finding_id: "none", seq: "0" });
+  expect(Number(afterMigrate[0]?.seq)).toBeGreaterThan(500);
   await migrate();
-  expect((await s.query("select seq::text as seq from findings where finding_id = 'kept'")).rows).toEqual([{ seq: "502" }]);
+  expect((await s.query("select seq::text as seq from findings where finding_id = 'kept'")).rows).toEqual([{ seq: afterMigrate[0]?.seq }]);
   s.release();
 });
 
@@ -260,21 +394,90 @@ test("a verdict row with no legacy times keeps the verdict's time, so the mirror
   h = await fresh();
   const s = await store(h);
   const decided = "2026-11-20T03:00:00.000Z";
-  await seedRows(s.query, [{ finding_id: "inline", target: "image:a", package: "openssl", version: "1", vuln_id: "CVE-inline", severity: "high", verdict: "confirmed", verdict_at: decided }]);
-  expect((await s.query("select changed_at, seq::text as seq from findings where finding_id = 'inline'")).rows).toEqual([{ changed_at: decided, seq: "1" }]);
+  await seedRows(s.query, [{ finding_id: "inline", target: "image:a", package: "openssl", version: "1", vuln_id: "CVE-inline", severity: "high", kev: true, kev_added: "2026-12-01", verdict: "confirmed", verdict_at: decided }]);
+  // The listing was added after the verdict: it cannot claim to have judged it, so at_kev stays null and the sweep re-judges it.
+  expect((await s.query("select changed_at, seq::text as seq, at_kev, to_char(at_kev_added, 'YYYY-MM-DD') as at_kev_added from findings where finding_id = 'inline'")).rows).toEqual([{ changed_at: decided, seq: "1", at_kev: null, at_kev_added: null }]);
   s.release();
 });
 
-test("an install whose cutover did not stage src_security.verdict reports it, and a staged one imports its rows", async () => {
+test("a legacy verdict the seed applies to a KEV row carries no proven listing, so the next scan re-judges it", async () => {
   h = await fresh();
   const s = await store(h);
-  expect(await legacyInvoke(h, "security", "/nonexistent", [])).toMatchObject({
-    ok: true,
-    value: { counts: { verdict: 0 }, notes: [expect.stringContaining("not in the cutover copy")] },
-  });
+  await s.query("insert into legacy_verdicts (finding_id, verdict, reason, by_agent, decided_at, at_severity, at_present) values ('kev', 'confirmed', 'reachable', 'security-watch', now(), 'high', true)");
+  await seedRows(s.query, [{ finding_id: "kev", target: "image:a", package: "openssl", version: "1", vuln_id: "CVE-kev", target_kind: "repo", severity: "high", fixed_version: null, fix_state: null, present: true, kev: true, kev_added: "2026-12-01" }]);
+  // Legacy's verdict store never recorded the listing it judged, so the carried verdict does not claim one.
+  expect((await s.query("select verdict, at_kev, to_char(at_kev_added, 'YYYY-MM-DD') as at_kev_added from findings where finding_id = 'kev'")).rows).toEqual([{ verdict: "confirmed", at_kev: null, at_kev_added: null }]);
+  const { record } = await import("../src/record.ts");
+  const { parseResult } = await import("../src/result.ts");
+  const pass = parseResult({ finishedAt: FRESH, imagesComplete: true, targets: [{ target: "image:a", findings: [finding("image:a", { finding_id: "kev", version: "1", vuln_id: "CVE-kev", fixed_version: null, fix_state: null, kev: true, kev_added: "2026-12-01" })] }], zerowire: [] });
+  expect((await record(s.query, pass, new Date())).written).toBe(0);
+  expect((await s.query("select verdict, verdict_at from findings where finding_id = 'kev'")).rows).toEqual([{ verdict: null, verdict_at: null }]);
+  s.release();
+});
+
+test("a store upgraded with verdicts keeps a non-KEV one and reopens one whose KEV listing it cannot prove it judged", async () => {
+  h = await fresh();
+  const s = await store(h);
+  await s.query(`insert into findings (finding_id, target, package, version, vuln_id, target_kind, severity, fixed_version, fix_state, present, kev, kev_added, aliases, locations, verdict, verdict_reason, verdict_by, verdict_at, at_severity, at_fixed_version, at_fix_state, at_present)
+    values ('judged', 'image:a', 'openssl', '1', 'CVE-judged', 'repo', 'high', '3.0.2', 'fixed', true, null, null, '{}', '{}', 'confirmed', 'reachable', 'security-watch', now(), 'high', '3.0.2', 'fixed', true),
+           ('late', 'image:a', 'zlib', '1', 'CVE-late', 'repo', 'high', '3.0.2', 'fixed', true, true, '2026-12-01', '{}', '{}', 'confirmed', 'reachable', 'security-watch', now(), 'high', '3.0.2', 'fixed', true)`);
+  // The schema before this change had no KEV snapshot, so those columns arrive empty on every verdict already recorded.
+  await s.query("alter table findings drop column at_kev, drop column at_kev_added");
+  await s.query(readFileSync(new URL("../migrations/0007_verdict_kev.sql", import.meta.url), "utf8"));
+  // A non-KEV row proves the (absent) listing it judged; a KEV row's listing may have been recorded after the verdict, so
+  // its snapshot stays unproven and the sweep re-judges it.
+  expect((await s.query("select finding_id, at_kev from findings order by finding_id")).rows).toEqual([
+    { finding_id: "judged", at_kev: null },
+    { finding_id: "late", at_kev: null },
+  ]);
+  const before = (await s.query("select verdict, seq::text as seq from findings where finding_id = 'judged'")).rows;
+  const { record } = await import("../src/record.ts");
+  const { parseResult } = await import("../src/result.ts");
+  const pass = parseResult({ finishedAt: FRESH, imagesComplete: true, targets: [{ target: "image:a", findings: [finding("image:a", { finding_id: "judged", version: "1", vuln_id: "CVE-judged" }), finding("image:a", { finding_id: "late", package: "zlib", version: "1", vuln_id: "CVE-late", kev: true, kev_added: "2026-12-01" })] }], zerowire: [] });
+  expect((await record(s.query, pass, new Date())).written).toBe(0);
+  expect((await s.query("select finding_id, verdict, seq::text as seq from findings where finding_id = 'judged'")).rows).toEqual(before.map((r) => ({ finding_id: "judged", ...r })));
+  // The one it may not have judged is reopened, not silently kept.
+  expect((await s.query("select verdict, verdict_at from findings where finding_id = 'late'")).rows).toEqual([{ verdict: null, verdict_at: null }]);
+  s.release();
+});
+
+test("an install that never had src_security.verdict carries nothing, and a staged one imports its rows", async () => {
+  h = await fresh();
+  const s = await store(h);
+  expect(await legacyInvoke(h, "security", "/nonexistent", [])).toMatchObject({ ok: true, value: { counts: {} } });
   const verdict = { finding_id: "f1", verdict: "confirmed", reason: "reachable", by_agent: "security-watch", decided_at: "2026-12-01T00:00:00.000Z", at_severity: "high", at_fixed_version: null, at_fix_state: null, at_present: true };
-  expect(await legacyInvoke(h, "security", "/nonexistent", [], {}, { "src_security.verdict": [verdict] })).toMatchObject({ ok: true, value: { counts: { verdict: 1 } } });
+  const attempt = { target: "host", attempted_at: "2026-12-01T00:00:00.000Z" };
+  expect(await legacyInvoke(h, "security", "/nonexistent", [], {}, { "src_security.verdict": [verdict], "src_security.scan_attempt": [attempt] })).toMatchObject({
+    ok: true,
+    value: { counts: { verdict: { read: 1, carried: 1 }, scan_attempt: { read: 1, carried: 0, skipped: { "legacy's per-target retry clock: the new scanner keeps its own rounds": 1 } } } },
+  });
   expect((await s.query("select finding_id, verdict from legacy_verdicts")).rows).toEqual([{ finding_id: "f1", verdict: "confirmed" }]);
+  s.release();
+});
+
+test("an import run after the seed applies the verdicts that still stand to the findings carried, and moves only those rows", async () => {
+  h = await fresh();
+  const s = await store(h);
+  const old = "2026-12-01T03:00:00.000Z";
+  const row = (id: string, over: Row = {}) => ({ finding_id: id, target: "host", package: id, version: "1", vuln_id: `CVE-${id}`, severity: "high", fixed_version: null, fix_state: null, present: true, ingested_at: old, ...over });
+  await seedRows(s.query, [row("r-kept"), row("r-changed"), row("r-newer", { verdict: "not-affected", verdict_reason: "judged since", verdict_by: "security-watch", verdict_at: "2026-12-09T07:00:00.000Z" })]);
+  await s.query("select setval('seq', 900)");
+  // The seed is done: what the import applies now, it says.
+  await s.query("insert into seeded (id, done) values (1, true) on conflict (id) do update set done = true");
+  const newerSeq = (await s.query("select seq::text as seq from findings where finding_id = 'r-newer'")).rows[0]?.seq;
+  const changedSeq = (await s.query("select seq::text as seq from findings where finding_id = 'r-changed'")).rows[0]?.seq;
+  const v = (id: string, over: Row = {}) => ({ finding_id: id, verdict: "confirmed", reason: "reachable", by_agent: "security-watch", decided_at: "2026-12-07T00:00:00.000Z", at_severity: "high", at_fixed_version: null, at_fix_state: null, at_present: true, ...over });
+  const out = await legacyInvoke(h, "security", "/nonexistent", [], {}, { "src_security.verdict": [v("r-kept"), v("r-changed", { at_severity: "low" }), v("r-newer"), v("r-gone")] });
+  expect(out).toMatchObject({ ok: true, value: { counts: { verdict: { read: 4, carried: 4 } }, notes: [expect.stringContaining("1 of the 4 verdicts applied")] } });
+  // The verdict keeps legacy's author and time; the row moves for the mirror, its change time stays legacy's.
+  expect((await s.query("select finding_id, verdict, verdict_reason, verdict_by, verdict_at, seq::text as seq, changed_at from findings where finding_id like 'r-%' order by finding_id")).rows).toEqual([
+    { finding_id: "r-changed", verdict: null, verdict_reason: null, verdict_by: null, verdict_at: null, seq: changedSeq, changed_at: old },
+    { finding_id: "r-kept", verdict: "confirmed", verdict_reason: "reachable", verdict_by: "security-watch", verdict_at: "2026-12-07T00:00:00.000Z", seq: "901", changed_at: old },
+    { finding_id: "r-newer", verdict: "not-affected", verdict_reason: "judged since", verdict_by: "security-watch", verdict_at: "2026-12-09T07:00:00.000Z", seq: newerSeq, changed_at: old },
+  ]);
+  // Again: nothing left to apply, nothing moves.
+  expect(await legacyInvoke(h, "security", "/nonexistent", [], {}, { "src_security.verdict": [v("r-kept")] })).toMatchObject({ ok: true, value: { counts: { verdict: { read: 1, carried: 1 } }, notes: [expect.stringContaining("0 of the 1 verdicts applied")] } });
+  expect((await s.query("select seq::text as seq from findings where finding_id = 'r-kept'")).rows).toEqual([{ seq: "901" }]);
   s.release();
 });
 

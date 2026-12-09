@@ -2,7 +2,7 @@ import { z } from "zod";
 import { ComputerYaml, declaredEvidence, SessionResult, CodeSessionSpec } from "../../launcher/protocol.ts";
 import { append } from "../events/index.ts";
 import { effectKey } from "../engine/index.ts";
-import { SandboxId, inputSchema, refuse, type Actor, type AttemptRef, type Refusal, type TaskId, type WorkspaceId } from "../kinds/index.ts";
+import { CODE, SandboxId, inputSchema, refuse, type Actor, type AttemptRef, type Refusal, type TaskId, type WorkspaceId } from "../kinds/index.ts";
 import { AgentModels, CLAUDE_PICKS, OPENROUTER_PICKS } from "../models/index.ts";
 import { authorize, closeEnvelope, envelopeUsd, holds, reserveEnvelope, type LimitsOf, type TrueUp } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
@@ -16,7 +16,7 @@ import { SHA, type GitCache } from "./git.ts";
 // launch intent in one transaction (the reconciler starts the box); the wait costs nothing while the box works and
 // survives every restart; collect reads the result and evidence once, attaches them and returns a CodeResult.
 
-export const CODE = "code";
+export { CODE };
 const EXITED_MEANWHILE = Symbol("exited meanwhile");
 // Stable across retries, contract successors and every restart: it comes from the work item and the step, never the run.
 export const sandboxIdOf = (workItem: string, step: string): SandboxId => SandboxId.parse(`sbx_${effectKey(workItem, step).slice(0, 24)}`);
@@ -111,6 +111,7 @@ const Row = z.object({
   deadline_at: z.date().nullable(),
   provider: z.string(),
   stop_reason: z.string().nullable(),
+  purged_at: z.date().nullable(),
 });
 const Exited = z.object({ exited: z.literal(true) });
 const Launched = z.union([z.object({ id: SandboxId, deadline: z.string() }), z.object({ kind: z.literal("refused"), code: z.string(), why: z.string() })]);
@@ -127,7 +128,7 @@ export const branchName = (b: string) => b.length <= 200 && BRANCH.test(b) && b 
 const refOf = (a: AttemptCtx): AttemptRef => ({ ws: a.ws, agent: a.agent, task: a.task, attempt: a.attempt, fence: a.fence, authority: a.authority });
 const loadRow = async (tx: Tx, ws: WorkspaceId, id: string, lock = false) => {
   const { rows } = await tx.query(
-    `select id, state, task_id, agent_id, spec, untrusted, result, code_result, envelope::text as envelope, relaunches, deadline_at, provider, stop_reason
+    `select id, state, task_id, agent_id, spec, untrusted, result, code_result, envelope::text as envelope, relaunches, deadline_at, provider, stop_reason, purged_at
      from core.sandboxes where workspace_id = $1 and id = $2 and kind = 'session'${lock ? " for update" : ""}`,
     [ws, id],
   );
@@ -349,6 +350,8 @@ export function codeSession(d: SessionDeps): CodeSession {
         if (!prev || !spec.success || prev.task_id !== a.task || prev.agent_id !== a.agent || spec.data.repo !== args.repo || prev.state !== "collected") {
           return refuse("not_your_session", "continue names a finished session of this task, by this agent, on this repo");
         }
+        // Its folder went when its task closed (reconcile removeFinished): what it pushed is on the branch.
+        if (prev.purged_at) return refuse("nothing_to_continue", "that session's saved work was cleared when its task closed: start a new session on the branch");
         if (spec.data.branch !== args.branch) return refuse("continue_branch", `that session worked on \`${spec.data.branch}\`: continue it there`);
         prevUntrusted = prev.untrusted;
         continuedOn = spec.data.harness;
@@ -363,6 +366,9 @@ export function codeSession(d: SessionDeps): CodeSession {
         const chained = spec.data.resumeFrom && spec.data.resumeFrom.sandbox !== prev.id ? spec.data.resumeFrom : undefined;
         const from = own ?? chained;
         if (!from) return refuse("nothing_to_continue", "that session saved no work to continue: start a new session on the branch");
+        if (from.sandbox !== prev.id && (await tx.query("select 1 from core.sandboxes where workspace_id = $1 and id = $2 and purged_at is not null", [a.ws, from.sandbox])).rowCount) {
+          return refuse("nothing_to_continue", "that session's saved work was cleared when its task closed: start a new session on the branch");
+        }
         resumeFrom = from;
       }
       const marked = (await tx.query("select 1 from core.code_untrusted where workspace_id = $1 and task_id = $2", [a.ws, a.task])).rowCount === 1;

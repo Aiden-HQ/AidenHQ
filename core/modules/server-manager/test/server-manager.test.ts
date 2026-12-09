@@ -11,7 +11,7 @@ import { until } from "../../../test/until.ts";
 import { listHash } from "../service/src/apt.ts";
 import { pendingId } from "../service/src/reboot.ts";
 import { PIN, REBOOT_STATE } from "../service/test/host.ts";
-import { rows, serversWorld, type ServersWorld } from "./world.ts";
+import { KEY_MAP_FILE, rows, serversWorld, type ServersWorld } from "./world.ts";
 import { validateDecl } from "../../../src/sources/index.ts";
 
 setDefaultTimeout(400_000);
@@ -35,6 +35,10 @@ async function reset(machines: Record<string, unknown>[] = [VM]) {
   x.host.reset();
   x.seen.length = 0;
   x.setMachines(machines);
+  // The saved setting is what the service runs: a run is held only while the two differ.
+  const cur = (await x.h.core.settings.read(x.h.ws, [{ kind: "setting", key: "servers_machines" }]))[0];
+  const saved = await x.h.core.settings.save(x.h.ws, { changes: [{ subject: { kind: "setting", key: "servers_machines" }, value: machines, base: cur?.rev ?? 0 }], by: { kind: "system" }, authority: "owner", via: "board" });
+  if ("code" in saved) throw new Error(saved.why);
   review = undefined;
 }
 /** One named step of a journey: a failure says which. */
@@ -42,7 +46,7 @@ async function step(name: string, fn: () => Promise<void>): Promise<void> {
   try { await fn(); } catch (e) { if (e instanceof Error) e.message = `${name}: ${e.message}`; throw e; }
 }
 
-const TOOLS = ["server_manager_config", "server_manager_status", "server_manager_check", "server_manager_due", "maintenance_run", "server_manager_host_key_reset", "server_manager_key_set", "server_manager_key_clear"];
+const TOOLS = ["server_manager_config", "server_manager_status", "server_manager_check", "server_manager_due", "maintenance_run", "server_manager_host_key_reset"];
 async function setup(machines?: Record<string, unknown>[]) {
   await reset(machines);
   return { w: x.h, agent: rolf, x };
@@ -63,6 +67,8 @@ async function settled(w: HostWorld, agent: AgentId): Promise<void> {
   }
   throw new Error("a run never settled");
 }
+/** The service calls that read or act on a machine: each call's key sync (PUT /keys) is not one. */
+const reads = (s: ServersWorld) => s.seen.filter((c) => c.path !== "/keys").length;
 const writesOf = (w: HostWorld, task: TaskId) => w.q("select * from core.writes where task_id = $1", [task]);
 const installs = (s: ServersWorld) => s.host.read().filter((c) => /apt-get install /.test(c.cmd));
 const FIXED = [
@@ -106,12 +112,12 @@ test("a maintenance run runs only fixed steps, and asks once when the owner chos
   expect(await rows(w, "select pending is not null as pending from sm.reboots")).toEqual([{ pending: true }]);
 
   // A free-form command is refused before the service is reached.
-  const before = x.seen.length;
+  const before = reads(x);
   const forged = await call(w, agent, "maintenance_run", { ...patch, command: "rm -rf /" });
   expect(forged.result).toMatchObject({ kind: "refused", code: "bad_args" });
   const worse = await call(w, agent, "maintenance_run", { machine: "vm-one", action: "exec", command: "id" });
   expect(worse.result).toMatchObject({ kind: "refused", code: "bad_args" });
-  expect(x.seen.length).toBe(before);
+  expect(reads(x)).toBe(before);
   expect(installs(x)).toHaveLength(1);
 
   // With review `none` (the default) it runs without a card.
@@ -153,13 +159,49 @@ test("scheduling: a due slot is offered once and a stale one again, upkeep files
     const again = (await call(w, agent, "server_manager_due", {})).result as { result: Due["result"] };
     expect(again.result.due.map((i) => i.run.slot)).toContain(slotKey);
     // The owner's own tools refuse an agent's attempt, whatever it names.
-    const owned = (ref?: object) => w.host.workers.invoke("server-manager", "tool:server_manager.server_manager_key_clear", { key: "vm-one-key" }, 20_000, { bound: { connection: "server_manager", account: "default" }, ...(ref ? { ref: ref as never } : {}) });
+    const owned = (ref?: object) => w.host.workers.invoke("server-manager", "tool:server_manager.server_manager_host_key_reset", { machine: "vm-one", fingerprint: PIN }, 20_000, { bound: { connection: "server_manager", account: "default" }, ...(ref ? { ref: ref as never } : {}) });
     const attempt = { ws: w.ws, agent, task: first.task, attempt: "a1", fence: 1, authority: "owner" };
     expect(await owned(attempt)).toMatchObject({ why: expect.stringContaining("the owner's") });
-    // Without an attempt (the owner's own session) the call reaches the service, which refuses a key a machine still names.
-    expect(await owned()).toMatchObject({ why: expect.stringContaining("still used by vm-one") });
+    // Without an attempt (the owner's own session) the call reaches the service.
+    expect(await owned()).not.toMatchObject({ why: expect.stringContaining("the owner's") });
     const status = await call(w, agent, "server_manager_status", {});
     expect(status.result).toMatchObject({ kind: "ok", result: { servers: [{ name: "vm-one", state: "ok", pending: 3 }] } });
+  });
+
+  await step("the Servers page's draft is judged against the saved setting, not the running service", async () => {
+    const { w } = await setup([{ ...VM }]);
+    const edit = async (machines: unknown[], extra: object = {}) => {
+      const r = await w.host.workers.invoke("server-manager", "tool:server_manager.server_manager_config", { edits: { machines, ...extra } }, 20_000, { bound: { connection: "server_manager", account: "default" } });
+      if (!("ok" in r)) throw new Error(r.why);
+      return r.value as { changes: string[]; problems: unknown[] };
+    };
+    // The setting holds a server the running service has not loaded yet: the draft that keeps it adds nothing, and one that drops it names its removal.
+    const save = async (value: unknown[]) => {
+      const cur = (await w.core.settings.read(w.ws, [{ kind: "setting", key: "servers_machines" }]))[0];
+      const r = await w.core.settings.save(w.ws, { changes: [{ subject: { kind: "setting", key: "servers_machines" }, value, base: cur?.rev ?? 0 }], by: { kind: "system" }, authority: "owner", via: "board" });
+      if ("code" in r) throw new Error(r.why);
+    };
+    const newer = { name: "vm-new", address: "vm-new", user: "user", key: "k-new" };
+    await save([VM, newer]);
+    expect((await edit([VM, newer])).changes).toEqual([]);
+    expect((await edit([VM])).changes).toEqual(["vm-new removed"]);
+    // A saved entry the module refuses holds every edit until the owner chooses to remove it.
+    await save([VM, { name: "old-box", address: "Bad Address", user: "u", key: "k" }]);
+    expect((await edit([{ ...VM, user: "deploy" }])).problems).not.toEqual([]);
+    expect((await edit([VM], { discard_refused: true })).changes).toEqual(["old-box removed (it was refused)"]);
+  });
+
+  await step("a run waits while the saved entry differs from the one the service runs", async () => {
+    const { w } = await setup([{ ...VM }]);
+    const run = () => w.host.workers.invoke("server-manager", "tool:server_manager.maintenance_run", { machine: "vm-one", action: "reboot", pending_id: "p1", fingerprint: PIN }, 20_000, { bound: { connection: "server_manager", account: "default" } });
+    const cur = (await w.core.settings.read(w.ws, [{ kind: "setting", key: "servers_machines" }]))[0];
+    const r = await w.core.settings.save(w.ws, { changes: [{ subject: { kind: "setting", key: "servers_machines" }, value: [{ ...VM, address: "vm-replacement" }], base: cur?.rev ?? 0 }], by: { kind: "system" }, authority: "owner", via: "board" });
+    if ("code" in r) throw new Error(r.why);
+    const before = reads(x);
+    const held = await run();
+    expect("ok" in held).toBe(false);
+    if (!("ok" in held)) expect(held.why).toContain("not applied");
+    expect(reads(x)).toBe(before + 1);
   });
 
   await step("upkeep runs in code: a pass with nothing due files nothing, and a due run becomes one task for the agent", async () => {
@@ -232,4 +274,30 @@ test("run records and reboot guards: a submitted run is read as cut off only whe
     expect(asAgent).toMatchObject({ why: expect.stringContaining("asks before it reboots") });
     expect(await rows(w, "select count(*)::int as n from sm.runs")).toEqual([{ n: 0 }]);
   });
+});
+
+test("the owner's private key reaches the service from the vault alone: no write, event or row anywhere holds its text, a check uses it, and a clear is refused while a machine names it", async () => {
+  const { w, agent, x } = await setup();
+  const secret = { name: "servers_keys", key: "vm-one-key" } as const;
+  const check = async () => (await call(w, agent, "server_manager_check", {})).result;
+  // Typed into the Sign-ins panel: the kernel's own check of the pasted value, then the vault. A value that is no key is refused before it is stored.
+  expect(await w.core.settings.checkSecret(w.ws, { module: "server-manager", ...secret, op: "set", value: { private_key: "not a key" } })).toMatchObject({ code: "invalid" });
+  const pem = ["-----BEGIN", "OPENSSH", "PRIVATE KEY-----"].join(" ");
+  const typed = `${pem}\nUNIQUE-MARKER-${"b3BlbnNzaC1rZXk".repeat(4)}\n${pem.replace("BEGIN", "END")}\n`;
+  expect(await w.core.settings.checkSecret(w.ws, { module: "server-manager", ...secret, op: "set", value: { private_key: typed } })).toBeUndefined();
+  w.vault.vault.put(KEY_MAP_FILE, JSON.stringify({ "vm-one-key": { private_key: typed } }));
+  expect(await check()).toMatchObject({ kind: "ok", result: { checked: [{ name: "vm-one", state: "ok" }] } });
+  expect(x.seen.some((c) => c.method === "PUT" && c.path === "/keys")).toBe(true);
+  // Nothing durable holds the text: every table of the core and of the module is read for the marker.
+  const tables = await w.q("select table_schema as s, table_name as t from information_schema.tables where table_type = 'BASE TABLE' and (table_schema = 'core' or table_schema = 'mod_server_manager')");
+  for (const t of tables as { s: string; t: string }[]) {
+    const hit = await w.q(`select 1 from "${t.s}"."${t.t}" r where r::text like '%UNIQUE-MARKER%' limit 1`);
+    expect(hit, `${t.s}.${t.t} holds the key`).toHaveLength(0);
+  }
+  // A clear is refused while a saved machine names the key, and goes through once none does.
+  expect(await w.core.settings.checkSecret(w.ws, { module: "server-manager", ...secret, op: "clear" })).toMatchObject({ code: "invalid", why: expect.stringContaining("still used by vm-one") });
+  expect(await w.core.settings.checkSecret(w.ws, { module: "server-manager", name: "servers_keys", op: "clear" })).toMatchObject({ code: "invalid", why: expect.stringContaining("still used by vm-one") });
+  w.vault.vault.put(KEY_MAP_FILE, JSON.stringify({}));
+  await check();
+  expect(x.seen.filter((c) => c.method === "PUT" && c.path === "/keys").length).toBeGreaterThan(1);
 });

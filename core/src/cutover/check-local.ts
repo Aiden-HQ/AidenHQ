@@ -1,6 +1,6 @@
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { parseManifest, type Manifest } from "@aidenhq/core-sdk";
+import { parseManifest, withLegacyLocalHeader, type Manifest } from "@aidenhq/core-sdk";
 import { readRoutineEvent, readSkillTools } from "../modhost/index.ts";
 
 // Checks an instance's local modules (`<instance>/modules/<name>/manifest.yaml`) against the product's official ones
@@ -30,7 +30,7 @@ function load(dir: string, tier: "official" | "local", problems: string[]): Load
       problems.push(`${name}: manifest.yaml is not YAML (${e instanceof Error ? e.message : String(e)})`);
       continue;
     }
-    const parsed = parseManifest(raw, tier);
+    const parsed = parseManifest(tier === "local" ? withLegacyLocalHeader(raw) : raw, tier);
     if (!parsed.ok) {
       for (const e of parsed.errors) problems.push(`${name}: ${e}`);
       continue;

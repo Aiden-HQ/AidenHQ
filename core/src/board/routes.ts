@@ -4,14 +4,14 @@ import { AgentId, refuse, TaskId, type Actor, type Refusal, type UserId, type Wo
 import type { Tx } from "../store/index.ts";
 import { scheduleProblem } from "../settings/index.ts";
 import { facts } from "../memory/index.ts";
-import { assign, attach, authorityFor, chatTask, close, comment, correct, createTask, edit, markRead, merge, order, plan, RECORD_DAYS, recur, reopen, retry, runNow, runTrial, seen, settleChat, sideChat, skipStep, snooze, startChat, tips, stop, stopRun, type Plan, type W } from "../work/index.ts";
+import { assign, attach, authorityFor, chatTask, close, comment, correct, createTask, edit, markRead, merge, order, plan, RECORD_DAYS, recur, reopen, retry, runNow, retryTrial, runTrial, seen, settleChat, sideChat, skipStep, snooze, startChat, tips, stop, stopRecurring, stopRun, type Plan, type W } from "../work/index.ts";
 import {
-  Agents, AgentPage as AgentPageOut, Assigned, Board, Bucket, Priority, ChatMessage, GetStartedSkip, GetStartedTips, ModelCatalog, HomeSeen, Needs, NeedsPage, NotRight, Stopped, HomeSnooze, Planned, SearchQuery, SearchResult, TaskEdit, TaskMerge, TaskOrder, Ordered, TaskPlan, Chats, CostLedger, CostsWindow, CostTop, DecisionDecide, Decided, DecisionsList, ExplainQuery, Explanation, Flow, Home, IssueView, Ok, Posted, Refs, RefsQuery, RecurringSet, Replay, Resolved, RunStarted, RunTrace, ScheduleRun, TaskAssign,
+  Agents, AgentPage as AgentPageOut, Assigned, Board, Bucket, Priority, ChatMessage, GetStartedSkip, GetStartedTips, ModelCatalog, HomeSeen, Needs, NeedsPage, NotRight, Stopped, HomeSnooze, Planned, SearchQuery, SearchResult, TaskEdit, TaskMerge, TaskOrder, Ordered, TaskPlan, Chats, CostLedger, CostsWindow, CostTop, DecisionDecide, Decided, DecisionsList, ExplainQuery, Explanation, Flow, Home, IssueView, Ok, Posted, Refs, RefsQuery, RecurringSet, RecurringStopped, Replay, Resolved, RunStarted, RunTrace, ScheduleRun, TaskAssign,
   ChatsPage, ChatSettle, ChatSettled, NewChat, NewChatOut, SideChat, SideChatAsk, TaskAttach, TaskClose, TaskComment, TaskCreate, TaskCreated, TaskRecurring, Why, WhyInput, WriteResolve, type SettingRow,
-  AgentMemory, AgentStop, AgentStopped, ConnectionAccess, ModuleContents, Scorecard, Teammates, TeammateStarted,
+  AgentMemory, AgentStop, AgentStopped, ConnectionAccess, ModuleContents, Scorecard, Teammates, TeammateRetried, TeammateStarted, TeammateTrial,
 } from "./contract.ts";
 import type { BoardDeps } from "./ports.ts";
-import { agentPageRest, attention, chatsOf, connectionAccess, roster, scorecard, teammateOrder, teammates } from "./reads/agents.ts";
+import { agentPageRest, attention, chatsOf, connectionAccess, roster, scorecard, teammateOrder, teammateStaff, teammates, trialOf } from "./reads/agents.ts";
 import { moduleContents } from "./reads/contents.ts";
 import { Day, identifier, Num } from "./reads/common.ts";
 import { costLedger, costTop } from "./reads/ledger.ts";
@@ -124,7 +124,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
         return asOwner(ctx, async (tx, o) => {
           const agent = i.assignee === "me" ? undefined : AgentId.safeParse(i.assignee);
           if (agent) {
-            const ok = agent.success && (await tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and enabled", [ctx.ws, agent.data])).rowCount;
+            const ok = agent.success && (await tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and enabled and not internal", [ctx.ws, agent.data])).rowCount;
             if (!agent.success || !ok) return refuse("unknown_agent", "no such teammate");
           }
           const parent = i.parent === undefined ? undefined : await taskIn(tx, ctx.ws, i.parent);
@@ -209,7 +209,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
           const was = (await tx.query("select assignee_agent_id, bucket, bucket_rank, labels, priority, bucket_since::text, plan_on::text from core.tasks where workspace_id = $1 and id = $2", [ctx.ws, t.id])).rows[0];
           const held = z.object({ assignee_agent_id: z.string().nullable(), bucket: Bucket.nullable(), plan_on: z.string().nullable(), bucket_rank: z.coerce.number().nullable(), labels: z.array(z.string()), priority: Priority, bucket_since: z.string().nullable() }).parse(was);
           const agent = ctx.input.to === "me" ? undefined : AgentId.safeParse(ctx.input.to);
-          if (agent && !(agent.success && (await tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and enabled", [ctx.ws, agent.data])).rowCount)) return refuse("unknown_agent", "no such teammate");
+          if (agent && !(agent.success && (await tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and enabled and not internal", [ctx.ws, agent.data])).rowCount)) return refuse("unknown_agent", "no such teammate");
           const x = w(tx, ctx.ws);
           // A conversation is one chat per agent: a chat for a Slack thread cannot move to an agent that already has that
           // thread's chat, so the request is refused as it stands rather than aborting on the unique index.
@@ -427,9 +427,11 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
         const made = await asOwner(ctx, async (tx, o) => {
           const t = await taskIn(tx, ctx.ws, ctx.params.id);
           if (!t) return notFound("task");
-          if (!t.agent) return refuse("owner_task", "only a task an agent holds can repeat");
           if (t.schedule) return { existing: t.schedule };
-          const made = await recur(w(tx, ctx.ws), t.id, { cron, tz, by: o.by });
+          // A task the owner holds repeats through an agent that runs each copy; an agent's own task repeats with its holder.
+          const runner = t.agent ? undefined : AgentId.safeParse((await tx.query("select id from core.agents where workspace_id = $1 and id::text = $2 and enabled and not internal", [ctx.ws, ctx.input.agent ?? ""])).rows[0]?.id).data;
+          if (!t.agent && !runner) return refuse("owner_task", "name the teammate that runs each copy of a task you hold");
+          const made = await recur(w(tx, ctx.ws), t.id, { cron, tz, by: o.by, ...(runner ? { agent: runner } : {}) });
           return typeof made === "string" ? { schedule: made } : made;
         });
         if ("kind" in made) return made;
@@ -446,6 +448,20 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
         }
         return { schedule: id };
       },
+    }),
+    route({
+      method: "POST",
+      path: "/api/tasks/:id/recurring/stop",
+      auth: "session",
+      input: NoInput,
+      output: RecurringStopped,
+      // Only the schedule a task made for itself ends here; a module's routine is the module's to change (its settings).
+      handle: (ctx) =>
+        asOwner(ctx, async (tx, o) => {
+          const t = await taskIn(tx, ctx.ws, ctx.params.id);
+          if (!t) return notFound("task");
+          return { stopped: t.schedule ? await stopRecurring(w(tx, ctx.ws), t.id, o.by) : false };
+        }),
     }),
     route({
       method: "POST",
@@ -575,7 +591,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       // A new chat with Aiden (or the named teammate), alongside its others: the owner's own words are its first message, and its answer the thread.
       handle: (ctx) =>
         asOwner(ctx, async (tx, o) => {
-          const { rows: found } = await tx.query("select id from core.agents where workspace_id = $1 and key = $2 and enabled", [ctx.ws, ctx.input.agent ?? "chief-of-staff"]);
+          const { rows: found } = await tx.query("select id from core.agents where workspace_id = $1 and key = $2 and enabled and not internal", [ctx.ws, ctx.input.agent ?? "chief-of-staff"]);
           const agent = AgentId.safeParse(found[0]?.id);
           if (!agent.success) return refuse("unknown_agent", "no such teammate");
           const said = await startChat(w(tx, ctx.ws), agent.data, o.by, ctx.input.text, ctx.input.request);
@@ -678,7 +694,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       auth: "session",
       input: NoInput,
       output: Teammates,
-      handle: async (ctx) => (ctx.user ? store.tx((tx) => teammates(tx, ctx.ws, registry(ctx.ws))) : noOwner),
+      handle: async (ctx) => (ctx.user ? store.tx((tx) => teammates(tx, ctx.ws, registry(ctx.ws), ports?.modules?.catalogue?.())) : noOwner),
     }),
     // Setting a teammate up: once it is on the team, its own paused routines and its staff's in its module resume, as the
     // owner's one settings save (Undo pauses them again).
@@ -719,6 +735,39 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
         return { resumed: found.paused.length };
       },
     }),
+    // The first look of a teammate: where its trial stands and what it filed (the Board polls it while the look runs).
+    route({
+      method: "GET",
+      path: "/api/teammates/:ref/trial",
+      auth: "session",
+      input: NoInput,
+      output: TeammateTrial,
+      async handle(ctx): Promise<unknown> {
+        if (!ctx.user) return noOwner;
+        return store.tx(async (tx) => {
+          const row = (await teammates(tx, ctx.ws, registry(ctx.ws))).rows.find((r) => r.ref === ctx.params.ref);
+          return row ? trialOf(tx, ctx.ws, [row.key, ...row.staff], row.module) : notFound("teammate");
+        });
+      },
+    }),
+    // Retry of a first look that did not finish: its failed trial routines run again, once per press.
+    route({
+      method: "POST",
+      path: "/api/teammates/:ref/retry",
+      auth: "session",
+      input: NoInput,
+      output: TeammateRetried,
+      async handle(ctx): Promise<unknown> {
+        if (!ctx.user) return noOwner;
+        return store.tx(async (tx) => {
+          const row = (await teammates(tx, ctx.ws, registry(ctx.ws))).rows.find((r) => r.ref === ctx.params.ref);
+          if (!row) return notFound("teammate");
+          if (!row.onTeam) return refuse("not_on_team", `${row.name} isn't on the team yet: turn on ${row.module} first`);
+          const agents = (await tx.query("select id from core.agents where workspace_id = $1 and key = any($2)", [ctx.ws, [row.key, ...row.staff]])).rows.map((r) => AgentId.parse(r.id));
+          return { retried: await retryTrial(w(tx, ctx.ws), row.module, agents) };
+        });
+      },
+    }),
     route({
       method: "GET",
       path: "/api/modules/:name/contents",
@@ -746,7 +795,7 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
         const today = await ports?.today?.today(ctx.ws, i.user).catch(() => undefined);
         return store.tx(async (tx) => {
           await tx.query("set transaction isolation level repeatable read read only");
-          return homeRead(tx, { ws: ctx.ws, user: i.user, now: i.now, status, today, order: teammateOrder(registry(ctx.ws)) });
+          return homeRead(tx, { ws: ctx.ws, user: i.user, now: i.now, status, today, order: teammateOrder(registry(ctx.ws)), staff: teammateStaff(registry(ctx.ws)) });
         });
       },
     }),
@@ -838,8 +887,8 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
       async handle(ctx) {
         if (!ctx.user) return noOwner;
         const p = ports?.search;
-        const { q, limit } = ctx.input;
-        return p ? searchTasks(store, p, ctx.ws, q, { limit, requestId: randomUUID() }) : store.tx((tx) => search(tx, ctx.ws, q, { limit, vector: null, model: "" }));
+        const { q, limit, offset } = ctx.input;
+        return p ? searchTasks(store, p, ctx.ws, q, { limit, offset, requestId: randomUUID() }) : store.tx((tx) => search(tx, ctx.ws, q, { limit, offset, vector: null, model: "" }));
       },
     }),
     route({

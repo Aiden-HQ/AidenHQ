@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 
-import { checkAges, dateApt, scanFile, wanted } from "../../modules/ci/template/.github/supply-chain/pins.ts";
+import { checkAges, dateApt, scanFile, scanRef, wanted } from "../../modules/ci/template/.github/supply-chain/pins.ts";
 
 // Debian publishes its -updates/-security indexes as Packages.xz only, decoded by the system `xz` (no dependency). The
 // decoder check skips where it isn't installed, so the suite still runs on a bare Node.
@@ -173,6 +173,8 @@ test("pins: a module.yaml re-pin is dated at the head and not at the base", asyn
     const git = (...a: string[]) => execFileSync("git", a, { cwd: dir, env, encoding: "utf8" }).trim();
     const manifest = (c: string) => `name: primer\nservices:\n  run:\n    primer-db:\n      image: postgres:17.12@sha256:${c.repeat(64)}\n`;
     git("init", "-q", "-b", "main");
+    writeFileSync(join(dir, "a é.sh"), "echo ééé 日本語\n");
+    writeFileSync(join(dir, "b\nc.sh"), "echo newline in a name\n");
     mkdirSync(join(dir, "modules/primer"), { recursive: true });
     writeFileSync(join(dir, "modules/primer/module.yaml"), manifest("a"));
     git("add", "-A");
@@ -181,9 +183,9 @@ test("pins: a module.yaml re-pin is dated at the head and not at the base", asyn
     writeFileSync(join(dir, "modules/primer/module.yaml"), manifest("b"));
     git("commit", "-qam", "re-pin");
     const head = git("rev-parse", "HEAD");
-    // scanRef: every wanted path at the ref, read from the tree.
-    const ref = (r: string) => git("ls-tree", "-r", "--name-only", r).split("\n").filter((f) => wanted(f))
-      .flatMap((f) => scanFile(f, execFileSync("git", ["show", `${r}:${f}`], { cwd: dir, encoding: "utf8" })).pins);
+    // scanRef: every wanted path at the ref, read from the tree in one batch (the byte sizes of a file with multi-byte text, which sorts
+    // before the manifest, must not shift the manifest's text).
+    const ref = (r: string) => scanRef(r, dir).pins;
     assert.deepEqual(ref(base).map((p) => p.digest), [`sha256:${"a".repeat(64)}`]);
     assert.deepEqual(ref(head).map((p) => p.digest), [`sha256:${"b".repeat(64)}`]);
     // Only the re-pin is dated: the same pin at both refs is old, the head's new digest is not.

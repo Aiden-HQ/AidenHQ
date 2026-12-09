@@ -3,7 +3,8 @@ import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { applies, offeredCore, PromptApplies } from "../../src/loop/index.ts";
+import { offeredCore } from "../../src/loop/index.ts";
+import { applies, PromptApplies } from "../../src/kinds/index.ts";
 import { replyFor, validateDecl } from "../../src/sources/index.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
 import { expectOnlyOwed, importCheck } from "../upgrade-matrix.ts";
@@ -32,6 +33,21 @@ test("the default bundle boots on its own", async () => {
   expect(rows.length).toBe(bundle.length);
   // The Fleet Steward's `provides: [fleet_ops]` makes its agent the one settler.
   expect(await own.q("select key from core.agents where settler and enabled")).toEqual([{ key: "fleet-steward" }]);
+  // The Steward's monitor runs reach upstream state: model-tools' default web grant must reach its seeded grants, and
+  // github_official must seed only tools the core registered as reads. Assert the rows a boot leaves, so a seed that
+  // ignores the default grant fails here rather than in a second derivation of the manifests.
+  const steward = (await own.q("select id from core.agents where key = 'fleet-steward'"))[0]?.id;
+  expect(steward).toBeDefined();
+  const upstream = ["get_file_contents", "list_releases", "get_latest_release", "get_release_by_tag", "list_tags"];
+  const granted = (await own.q("select connection || '.' || tool as t from core.grants where workspace_id = $1 and agent_id = $2", [own.ws, steward])).map((r) => String(r.t));
+  expect(granted).toEqual(expect.arrayContaining(["web.search", "web.fetch", ...upstream.map((t) => `github_official.${t}`)]));
+  const registered = (await own.q("select tool, access from core.tools where workspace_id = $1 and connection = 'github_official' and tool = any($2) order by tool", [own.ws, upstream])).map((r) => ({ tool: String(r.tool), access: String(r.access) }));
+  expect(registered).toEqual([...upstream].sort().map((tool) => ({ tool, access: "read" })));
+  const writes = await own.q(
+    "select g.tool from core.grants g join core.tools t on t.workspace_id = g.workspace_id and t.connection = g.connection and t.tool = g.tool where g.workspace_id = $1 and g.agent_id = $2 and g.connection = 'github_official' and t.access <> 'read'",
+    [own.ws, steward],
+  );
+  expect(writes).toEqual([]);
   // The upgrade matrix's whole-bundle part (test/upgrade-matrix.ts): a legacy install of every bundled module moves to it as it ran.
   expectOnlyOwed(await importCheck(own, bundle));
 }, 120_000);

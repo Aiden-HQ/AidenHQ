@@ -2,6 +2,7 @@
 // (granted to the PR reviewer), an answer to a finding, and the owner's dismissal.
 import { text, type HostApi, isMap, Refused } from "@aidenhq/core-sdk";
 import { authorKind, classify, factsOf, tooMany, TOO_MANY_FILES, type FileChange } from "../recipe/tiers.ts";
+import { auditRunnable } from "./audit.ts";
 import { CATALOG, described, detect, whyNot, type Mode } from "./catalog.ts";
 import { ENGINES, entryOf, label, readConfig, type Entry } from "./config.ts";
 import { answer, dismiss, FINDING_ID, SLUG } from "./findings.ts";
@@ -76,8 +77,56 @@ export async function reviewModels(ctx: HostApi): Promise<string[]> {
   return [...out];
 }
 
+export type ReviewTarget = { engine: string; model: string; harness?: string | undefined };
+
+/** Every combo any watched repo or tier runs, mandatory or not, the default entry's too: what the model canary probes on each engine's route (the op `review:targets`). */
+export async function reviewTargets(ctx: HostApi): Promise<ReviewTarget[]> {
+  const cfg = await config(ctx);
+  const entries = [...cfg.repos, ...(readConfig({ repos: [{ repo: "owner/name" }] }).repos)];
+  const out = new Map<string, ReviewTarget>();
+  for (const e of entries) for (const t of Object.values(e.tiers)) for (const c of [...t.on_open, ...t.on_push]) {
+    const harness = c.engine.startsWith("skill:") ? c.harness : undefined;
+    out.set(`${c.engine}\u0000${c.model}`, { engine: c.engine, model: c.model, ...(harness ? { harness } : {}) });
+  }
+  return [...out.values()];
+}
+
 /** Every ready-made reviewer a repo review may tick, in the board's words. */
 export const codeReviewCatalog = async () => ({ options: CATALOG.map(described) });
+
+/** How many pages of paths (about 7 KB each) a repo's option detection reads. */
+const MAX_PATH_PAGES = 250;
+
+/**
+ * What the Check a repo form needs for one repository: its head commit (the default branch's, or the full sha asked for), and every catalog option with whether it
+ * fits the repo's files and whether an audit can run it (code_review_audit refuses the whole ask when one ticked option can't).
+ */
+export const codeReviewRepoOptions = async (a: unknown, ctx: HostApi) => {
+  const repo = isMap(a) ? text(a.repo).toLowerCase() : "";
+  const ref = isMap(a) && typeof a.commit === "string" && a.commit ? a.commit : undefined;
+  if (!SLUG.test(repo)) throw new Refused("a repository is owner/name");
+  if (ref !== undefined && !/^[0-9a-f]{40}$/.test(ref)) throw new Refused("a commit is the full 40-character sha");
+  // The repo's file paths come a page at a time (github repo_head), every page at the first one's commit.
+  const paths: string[] = [];
+  let sha = "", branch = "", truncated = false;
+  for (let from = 0, page = 0; ; page++) {
+    const got = await ctx.tools.call("github", "repo_head", { repo, ...((sha || ref) ? { ref: sha || ref } : {}), ...(from ? { from } : {}) });
+    const head = isMap(got) && got.kind === "ok" && isMap(got.result) ? got.result : undefined;
+    if (!head || typeof head.sha !== "string" || !Array.isArray(head.paths)) throw new Refused(`that repository can't be read: ${JSON.stringify(got).slice(0, 200)}`);
+    sha ||= head.sha; branch ||= text(head.branch); truncated ||= head.truncated === true;
+    paths.push(...head.paths.filter((p): p is string => typeof p === "string"));
+    if (typeof head.next_from !== "number" || head.next_from <= from) break;
+    // A tree this long is judged on the paths read so far, said truncated.
+    if (page + 1 >= MAX_PATH_PAGES) { truncated = true; break; }
+    from = head.next_from;
+  }
+  const fit = detect(paths, CATALOG, "one_off");
+  const ticked = new Set(fit.recommended);
+  return {
+    repo, branch, sha, truncated,
+    options: CATALOG.map((o) => ({ ...described(o), runnable: auditRunnable(o), ticked: ticked.has(o.id) && auditRunnable(o), unavailable: whyNot(o, paths, "one_off") ?? (auditRunnable(o) ? null : "A repository audit can't run this yet") })),
+  };
+};
 
 /** The options a repo's paths fit, which are ticked by default and why each other one cannot run. */
 export const codeReviewAvailable = async (a: unknown) => {

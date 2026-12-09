@@ -78,12 +78,20 @@ async function specOf(tx: Tx, ctx: HostApi, r: RunRow): Promise<Record<string, s
 
 type Head = { repo: string; number: number; head: string };
 
-/** The status calls the heads owe now (a subscriber's own effects: a subscriber call appends no events). */
-export async function statusFor(ctx: HostApi, heads: Head[], position: string | undefined): Promise<CallEffect[]> {
+/** The status calls the heads owe now (a subscriber's own effects). A caller that stores them in the event's deliveries row passes its own `tx`, so a claimed cause comment and that row commit together. */
+export async function statusFor(ctx: HostApi, heads: Head[], position: string | undefined, tx?: Tx): Promise<CallEffect[]> {
   const prs = heads.filter((x) => x.number > 0);
   if (!position || !prs.length) return [];
   const cfg = await loadConfig(ctx);
-  return ctx.db.tx(async (tx) => (await Promise.all(prs.map((x) => statusCall(tx, entryOf(cfg, x.repo), x, position)))).flat());
+  const calls = async (t: Tx) => (await Promise.all(prs.map((x) => statusCall(t, entryOf(cfg, x.repo), x, position)))).flat();
+  return tx ? calls(tx) : ctx.db.tx(calls);
+}
+
+/** Appends a batch's tail effects to the row they are returned at, in the same transaction that claims any cause comment:
+ *  the row then holds exactly what the handler returns, so a replay re-files every call under its first ordinal and key. */
+export async function storeTail(tx: Tx, position: string | undefined, effects: CallEffect[]): Promise<void> {
+  if (!position || !effects.length) return;
+  await tx.query("insert into deliveries (position, effects) values ($1, $2::jsonb) on conflict (position) do update set effects = deliveries.effects || $2::jsonb", [position, JSON.stringify(effects)]);
 }
 
 /** Starts every queued run as its check: claimed first, so two workers never start one twice; a run the kernel refuses fails with
@@ -137,14 +145,14 @@ async function settle(ctx: HostApi, run: { id: string; repo: string; number: num
   const result = isMap(view) && isMap(view.result) && typeof view.result.result === "string" ? view.result.result : undefined;
   // Only a run still waiting on its check fails: one the other path (the event, or the start after a late link) settled stays.
   const fail = async (why: string) => {
-    await ctx.db.tx((tx) => tx.query("update runs set status = 'failed', why = $2, ended_at = now() where id = $1 and status = 'running' and check_id = $3", [run.id, why.slice(0, 500), run.check]));
+    await ctx.db.tx((tx) => tx.query("update runs set status = 'failed', why = $2, ended_at = now() where id = $1 and status = 'running' and check_id = $3", [run.id, why, run.check]));
     return [];
   };
   if (!isMap(receipt)) return fail("the review check ended with no receipt");
   // deepsec's records are kept whatever the review came to (a failed or capped run still analysed files).
   const engine = (await ctx.db.tx((tx) => tx.query("select engine from runs where id = $1", [run.id]))).rows[0]?.engine;
   if (engine === "deepsec") await absorbDeepsec(ctx, run);
-  if (receipt.verdict !== "pass" || result === undefined) return fail(`the review check failed: ${text(receipt.summary).slice(0, 300)}`);
+  if (receipt.verdict !== "pass" || result === undefined) return fail(`the review check failed: ${failureText(result) ?? text(receipt.summary)}`);
   const binding = { repo: run.repo, head: run.head, run: CHECK, hash: run.hash, result: createHash("sha256").update(result).digest("hex") };
   const v = await ctx.host("checks.verify", { receipt, binding, id: run.check });
   if (!isMap(v) || v.ok !== true) return fail(`the review's receipt is refused: ${isMap(v) ? text(v.why) : "no answer"}`);
@@ -171,6 +179,15 @@ async function settle(ctx: HostApi, run: { id: string; repo: string; number: num
   return [...owed, ...setup];
 }
 
+/** A failed review's whole engine error: its result file carries it past the receipt's 12,000-character summary. */
+function failureText(result: string | undefined): string | undefined {
+  if (result === undefined) return undefined;
+  try {
+    const j: unknown = JSON.parse(result);
+    return isMap(j) && typeof j.failure === "string" && j.failure ? j.failure : undefined;
+  } catch { return undefined; }
+}
+
 /** The run's one post, owed to the first event that settles it (the claim); a later event, or a start with no event, owes none. */
 async function owedPost(ctx: HostApi, run: string, position: string): Promise<CallEffect[]> {
   if (!position) return [];
@@ -178,39 +195,85 @@ async function owedPost(ctx: HostApi, run: string, position: string): Promise<Ca
   return claim === position ? postOf(ctx, run, position) : [];
 }
 
+/** A post-like call a replay must not repeat once its outcome is known; a status or a cause comment is not one. */
+function isPost(x: CallEffect): boolean {
+  return x.tool === "github_pr_review" || x.tool === "github_pr_line_comment" || x.tool === "pr_setup";
+}
+
+/** Whether a post-like call already happened: a review or line comment whose run is no longer waiting to post, or an answered setup request. */
+async function settledPost(ctx: HostApi, x: CallEffect): Promise<boolean> {
+  const asked = x.tool === "pr_setup" && x.ref?.startsWith("setup:") ? x.ref.slice("setup:".length) : undefined;
+  if (asked !== undefined) return (await ctx.db.tx(async (tx) => (await tx.query("select 1 from setups where repo = $1 and answer <> 'asking'", [asked])).rowCount > 0));
+  const run = x.ref?.split(LINE)[0];
+  return (x.tool === "github_pr_review" || x.tool === "github_pr_line_comment") && run !== undefined && (await ctx.db.tx(async (tx) => (await tx.query("select 1 from runs where id = $1 and posted = 'pending'", [run])).rowCount === 0));
+}
+
 /** `check.finished` (the kernel's, a trigger only): each of this module's runs whose check it names is settled from the kernel's record. */
 export async function onCheckFinished(input: unknown, ctx: HostApi): Promise<(CallEffect | Comment)[]> {
   const events = isMap(input) && Array.isArray(input.events) ? input.events.filter(isMap) : [];
-  const out: (CallEffect | Comment)[] = [];
+  // Each position's statuses and causes come before its posts, so a replay that drops a settled post cannot shift a cause's ordinal.
+  type Bucket = { statuses: CallEffect[]; posts: CallEffect[]; tailPosts: CallEffect[]; stored: boolean; kept: CallEffect[] };
+  const buckets = new Map<string, Bucket>();
+  const order: string[] = [];
+  const bucket = (position: string): Bucket => {
+    let b = buckets.get(position);
+    if (!b) { b = { statuses: [], posts: [], tailPosts: [], stored: false, kept: [] }; buckets.set(position, b); order.push(position); }
+    return b;
+  };
+  let last: string | undefined;
   for (const e of events) {
     const position = text(e.position);
     const check = isMap(e.body) ? text(e.body.sandbox) : "";
     if (!position || !check) continue;
+    last = position;
     const prior = await ctx.db.tx(async (tx) => (await tx.query("select effects from deliveries where position = $1", [position])).rows[0]);
+    const b = bucket(position);
     if (prior) {
-      // A replay returns what the first delivery did, but never a post whose outcome is already recorded (no second review).
-      for (const x of Array.isArray(prior.effects) ? prior.effects.filter(isCall) : []) {
-        const run = x.ref?.split(LINE)[0];
-        // A setup request whose outcome the kernel already told (its slot is no longer `asking`) is not sent again.
-        const asked = x.tool === "pr_setup" && x.ref?.startsWith("setup:") ? x.ref.slice("setup:".length) : undefined;
-        const settled = asked !== undefined
-          ? await ctx.db.tx(async (tx) => (await tx.query("select 1 from setups where repo = $1 and answer <> 'asking'", [asked])).rowCount > 0)
-          : (x.tool === "github_pr_review" || x.tool === "github_pr_line_comment") && run !== undefined && (await ctx.db.tx(async (tx) => (await tx.query("select 1 from runs where id = $1 and posted = 'pending'", [run])).rowCount === 0));
-        if (!settled) out.push(x);
-      }
+      // A stored row defines its calls' ordinals, so it is returned in that order minus a post GitHub already settled; a
+      // manual replay files fresh keys, so returning a settled post would post it twice.
+      b.stored = true;
+      for (const x of Array.isArray(prior.effects) ? prior.effects.filter(isCall) : []) if (!(isPost(x) && (await settledPost(ctx, x)))) b.kept.push(x);
       continue;
     }
     const r = await ctx.db.tx(async (tx) => (await tx.query("select id, repo, number, head, check_hash, status, posted, receipt from runs where check_id = $1", [check])).rows[0]);
     const run = r ? { id: text(r.id), repo: text(r.repo), number: Number(r.number), head: text(r.head), check, hash: text(r.check_hash) } : undefined;
     // A run already settled from this check (a delivery replayed after its record) only owes its post again.
     const posts = !run ? [] : r?.status === "running" ? await settle(ctx, run, position) : r?.status === "done" && r.posted === "pending" && r.receipt ? await owedPost(ctx, run.id, position) : [];
-    // The head's status follows what the run came to.
-    const mine = [...posts, ...(run ? await statusFor(ctx, [run], position) : [])];
-    await ctx.db.tx((tx) => tx.query("insert into deliveries (position, effects) values ($1, $2) on conflict do nothing", [position, JSON.stringify(mine)]));
-    out.push(...mine);
+    // The claim and the row commit together, so a retried delivery replays this delivery's cause.
+    b.statuses.push(...(await ctx.db.tx(async (tx) => {
+      const statuses = run ? await statusFor(ctx, [run], position, tx) : [];
+      await tx.query("insert into deliveries (position, effects) values ($1, $2::jsonb) on conflict do nothing", [position, JSON.stringify([...statuses, ...posts])]);
+      return statuses;
+    })));
+    b.posts.push(...posts);
   }
-  const last = events.at(-1) ? text(events.at(-1)?.position) || undefined : undefined;
   const started = await startQueued(ctx, last);
-  out.push(...started.posts, ...(await statusFor(ctx, started.heads, last)), ...(await toldAsks(ctx, events.map((e) => text(e.position)).filter(Boolean))));
+  if (last) {
+    const b = buckets.get(last)!;
+    if (b.stored) {
+      // A replay normally starts nothing; when it does, its effects are appended where this order already holds them.
+      if (started.heads.length || started.posts.length) {
+        b.kept.push(...(await ctx.db.tx(async (tx) => {
+          const statuses = started.heads.length ? await statusFor(ctx, started.heads, last, tx) : [];
+          // The row holds exactly what is returned, so a replay re-files a tail post the kernel never recorded.
+          await storeTail(tx, last, [...statuses, ...started.posts]);
+          return [...statuses, ...started.posts];
+        })));
+      }
+    } else if (started.heads.length || started.posts.length) {
+      // The tail's causes go before this position's posts, and its row is rewritten in that order with the claims.
+      await ctx.db.tx(async (tx) => {
+        b.statuses.push(...(started.heads.length ? await statusFor(ctx, started.heads, last, tx) : []));
+        b.tailPosts.push(...started.posts);
+        await tx.query("update deliveries set effects = $2::jsonb where position = $1", [last, JSON.stringify([...b.statuses, ...b.posts, ...b.tailPosts])]);
+      });
+    }
+  }
+  const out: (CallEffect | Comment)[] = [];
+  for (const p of order) {
+    const b = buckets.get(p)!;
+    out.push(...(b.stored ? b.kept : [...b.statuses, ...b.posts, ...b.tailPosts]));
+  }
+  out.push(...(await toldAsks(ctx, events.map((e) => text(e.position)).filter(Boolean))));
   return out;
 }

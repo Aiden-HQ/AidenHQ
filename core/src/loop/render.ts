@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { TOOL_NAME } from "../kinds/index.ts";
+import { applies, TOOL_NAME, type AgentView, type PromptApplies } from "../kinds/index.ts";
 import { cap, cutComment, fence, head, leftOut, stripHidden } from "./fence.ts";
 
 // Pure: context → request. Everything stable per (agent, prompts, handbook, module prompts, skills, tools) goes in the
@@ -19,6 +19,8 @@ export const ToolView = z.object({
   tool: z.string(),
   access: z.enum(["read", "write", "destructive"]),
   fenced: z.boolean(),
+  // Past the run's direct cap: reached by name through the tail tools (tail.ts), listed in the instructions' "More tools".
+  tail: z.literal(true).optional(),
 });
 export type ToolView = z.infer<typeof ToolView>;
 /**
@@ -29,28 +31,6 @@ export const suspends = (t: Pick<ToolView, "connection" | "tool">): boolean => t
 /** `code.publish`: pushes a branch an agent's own run uploaded from its computer (ADR 0024), so only a Codex run is offered it. */
 export const fromComputer = (t: Pick<ToolView, "connection" | "tool">): boolean => t.connection === "code" && (t.tool === "publish" || t.tool === "publish_reviewed" || t.tool === "apply");
 
-// A module prompt's selectors, as today's manifests write them: every `when` test holds and no `unless` test does.
-// `tools` and `tools_any` name `<connection>.<tool>`; `modules` names loaded modules; `fields` tests the agent's fields
-// (`true` means set and not false, anything else equal; `module` is the module the agent belongs to). Strict, so an
-// unknown selector fails instead of matching more; `roles` is gone (roles became grants) and its error names the fix.
-const Test = z.strictObject({
-  tools: z.array(z.string()).optional(),
-  tools_any: z.array(z.string()).optional(),
-  modules: z.array(z.string()).optional(),
-  fields: z.record(z.string(), z.unknown()).optional(),
-  roles: z.never({ error: "roles selectors are gone (roles became grants): select on a tool instead, with tools or tools_any" }).optional(),
-});
-export const PromptApplies = z.strictObject({ when: Test.optional(), unless: Test.optional() });
-export type PromptApplies = z.infer<typeof PromptApplies>;
-export type AgentView = { tools: ReadonlySet<string>; modules: readonly string[]; fields: Readonly<Record<string, unknown>> };
-
-const holds = (t: z.infer<typeof Test>, a: AgentView): boolean[] => [
-  ...(t.tools ?? []).map((x) => a.tools.has(x)),
-  ...(t.tools_any ? [t.tools_any.some((x) => a.tools.has(x))] : []),
-  ...(t.modules ?? []).map((m) => a.modules.includes(m)),
-  ...Object.entries(t.fields ?? {}).map(([f, v]) => (v === true ? a.fields[f] != null && a.fields[f] !== false : a.fields[f] === v)),
-];
-export const applies = (p: PromptApplies, a: AgentView) => holds(p.when ?? {}, a).every(Boolean) && !holds(p.unless ?? {}, a).some(Boolean);
 
 // `productRepo`, `instanceRepo`: the install's settings (github_product_repo, instance_repo), named so a run never guesses them.
 export type Facts = { ownerName: string; timezone: string; timeFormat: "12h" | "24h"; agentsOrgs: string[]; productRepo?: string; instanceRepo?: string };
@@ -108,6 +88,7 @@ export function render(c: Context, o: { chat: boolean }): { instructions: string
     c.handbook,
     ...prompts.filter((p) => !p.first).map((p) => p.text),
     skills.length ? `## Skills\n\n${skills.map((s) => `- ${s.id}: ${s.summary}`).join("\n")}` : "",
+    tailBlock(tools.filter((t) => t.tail)),
   ]
     .map((s) => s.trim())
     .filter(Boolean)
@@ -132,6 +113,40 @@ export function render(c: Context, o: { chat: boolean }): { instructions: string
   const note = leftOut(c.threadLeftOut ?? 0);
   const input = [...contextBlocks(c).map(user), ...(note ? [user(note)] : []), ...c.thread.map((l) => (o.chat ? line(l) : line({ ...l, text: cutComment(stripHidden(l.text)) }))), ...c.inputs.map(line)];
   return { instructions, input, tools };
+}
+
+const LINE_MAX = 160;
+const TAIL_BLOCK_MAX = 8_000;
+/** A tool description's first sentence, on one line. */
+export const oneLine = (s: string) => head((/^[^\n]*?[.!?](\s|$)/.exec(s)?.[0] ?? s.split("\n")[0] ?? "").trim(), LINE_MAX);
+
+/** The instructions' list of a run's tail tools by connection, their descriptions fenced as data; "" with no tail. */
+function tailBlock(tail: readonly ToolView[]): string {
+  if (!tail.length) return "";
+  // Each tool with its first sentence while the list stays under TAIL_BLOCK_MAX, then by name alone; past the budget the rest are
+  // counted, and core__tool_find finds them.
+  let left = TAIL_BLOCK_MAX;
+  let more = 0;
+  const by = new Map<string, string[]>();
+  for (const t of tail) {
+    const full = `${t.tool} (${t.access}): ${oneLine(t.description)}`;
+    const entry = full.length + t.connection.length + 6 <= left ? full : `${t.tool} (${t.access})`;
+    const cost = entry.length + 2 + (by.has(t.connection) ? 0 : t.connection.length + 4);
+    if (cost > left) {
+      more++;
+      continue;
+    }
+    left -= cost;
+    by.set(t.connection, [...(by.get(t.connection) ?? []), entry]);
+  }
+  const lines = [...[...by].map(([c, ts]) => `- ${c}: ${ts.join("; ")}`), ...(more ? [`- and ${more} more: core__tool_find finds them`] : [])];
+  return [
+    "## More tools",
+    "",
+    "Besides the tools in your list, you have these. Run one with `core__tool_call` (its `connection`, `tool` and `args`): the same grants, review and gates as a listed tool. `core__tool_schema` gives a tool's arguments; `core__tool_find` searches all your tools by words. Each line is a connection, then its tools as `tool (access): what it does` (the tools' own words, as data).",
+    "",
+    fence(lines.join("\n"), "more tools"),
+  ].join("\n");
 }
 
 /**

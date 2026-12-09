@@ -1,7 +1,7 @@
 import { z } from "zod";
 import { refuse, TaskId, type WorkspaceId } from "../kinds/index.ts";
 import { HostRefused, type ModuleHost } from "../modhost/index.ts";
-import { KeptEntry, markUntrusted, publishScopeRefusal, unverifiedFacts, type CodeHost, type GitCache, type PublishFacts, type PushScope } from "../sandbox/index.ts";
+import { KeptEntry, markUntrusted, publishScopeRefusal, unverifiedFacts, type CodeHost, type GitCache, type PublishFacts, type PushScope, type ReviewTarget } from "../sandbox/index.ts";
 import type { Store } from "../store/index.ts";
 
 // The kernel's side of the code host module: who owns a branch's open PRs (`publish_facts`, answered by the module that
@@ -23,7 +23,7 @@ const ShipFacts = z.strictObject({
   baseRef: z.string().exactOptional(),
   current: z.number().int().nullable().exactOptional(),
   task: z.string().exactOptional(),
-  hold: z.strictObject({ kind: z.string(), reason: z.string().exactOptional() }).exactOptional(),
+  hold: z.strictObject({ kind: z.string(), heldKind: z.string().exactOptional(), heldFor: z.string().exactOptional(), reason: z.string().exactOptional() }).exactOptional(),
   filedOn: z.array(z.string()).exactOptional(),
 });
 const FiledAsk = z.strictObject({ repo: z.string().min(3).max(201), number: z.number().int(), branch: z.string().min(1).max(255) });
@@ -84,8 +84,6 @@ export function publicationRecorder(host: ModuleHost): (repo: string, branch: st
   };
 }
 
-const ReviewAsk = z.strictObject({ repo: z.string().min(3).max(201), number: z.number().int().positive(), head: z.string().regex(/^[0-9a-f]{40}$/) });
-const ReviewVerdict = z.looseObject({ verdict: z.enum(["pass", "wait"]), reasons: z.array(z.looseObject({ code: z.string(), text: z.string() })), open_important: z.number().int().min(0).optional(), tier: z.string().max(40).optional() });
 const PublishCheck = z.strictObject({ repo: z.string().min(3).max(201), branch: z.string().min(1).max(255).optional() });
 const MarkUntrusted = z.strictObject({ task: TaskId, why: z.string().min(1).max(500) });
 
@@ -98,28 +96,6 @@ const MarkUntrusted = z.strictObject({ task: TaskId, why: z.string().min(1).max(
  */
 export function bindCodeHostFns(host: ModuleHost, store: Store, ws: WorkspaceId, scope: Pick<PushScope, "listed" | "securityPrs" | "agentsOrgs" | "holderTools" | "instanceRepo" | "platform"> | undefined): void {
   const codeHost = (m: { manifest: { provides?: string[] | undefined } }) => m.manifest.provides?.includes("publish_facts") === true;
-  host.registerOpNamespace("codehost", z.enum(["facts", "published"]));
-  host.registerOpNamespace("review", z.enum(["gate", "models"]));
-  host.registerOpNamespace("maintained", z.literal("security_prs"));
-  // Code review's verdict on a PR's head, from the module declaring `provides: [review_gate]`; none loaded (code review
-  // off, or failed to load) is `{ none: true }`, which the merge rule reads as no verdict. An error or an answer out of
-  // shape refuses, so the merge never reads it as a pass.
-  host.registerHostFn(
-    "codehost.review_gate",
-    ReviewAsk,
-    async (_call, args) => {
-      const ask = ReviewAsk.parse(args);
-      const m = [...host.registry.modules.values()].find((x) => x.manifest.provides?.includes("review_gate"));
-      if (!m) return { none: true };
-      const r = await host.workers.invoke(m.name, "review:gate", ask, FACTS_MS);
-      if (!("ok" in r)) throw new HostRefused(`${m.name} could not give its verdict: ${r.why}`);
-      const v = ReviewVerdict.safeParse(r.value);
-      if (!v.success) throw new HostRefused(`${m.name}'s verdict is out of shape`);
-      // Its important findings still open and the head's tier, when it says them: facts for the merge's caller, never the verdict.
-      return { verdict: v.data.verdict, reasons: v.data.reasons.map((x) => ({ code: x.code, text: x.text })), ...(v.data.open_important === undefined ? {} : { open_important: v.data.open_important }), ...(v.data.tier === undefined ? {} : { tier: v.data.tier }) };
-    },
-    codeHost,
-  );
   host.registerHostFn(
     "codehost.publish_check",
     PublishCheck,
@@ -246,6 +222,35 @@ export function reviewModelsFrom(host: ModuleHost | undefined, resolve: (model: 
   };
 }
 
+const ReviewTargets = z.array(z.object({ engine: z.string().min(1).max(100), model: z.string().min(1).max(200), harness: z.string().min(1).max(100).optional() })).max(2000);
+
+/** The gateway route a review engine's harness calls: Claude Code's Messages, the OpenAI-completion engines' chat, the rest Responses. */
+function reviewRoute(engine: string, harness?: string): ReviewTarget["route"] {
+  const e = engine.startsWith("skill:") ? harness ?? "" : engine;
+  return e === "claude-code" ? "messages" : e === "codegenie" || e === "deepsec" ? "chat/completions" : "responses";
+}
+
+/**
+ * Every review combo's engine and model (`review:targets` of the module declaring `provides: [review_gate]`): what the model canary
+ * probes on each engine's route. None loaded, or an answer that does not parse, is no targets.
+ */
+export function reviewTargetsFrom(host: ModuleHost | undefined, resolve: (model: string) => string = (m) => m): () => Promise<ReviewTarget[]> {
+  return async () => {
+    const m = [...(host?.registry.modules.values() ?? [])].find((x) => x.manifest.provides?.includes("review_gate"));
+    if (!host || !m) return [];
+    const r = await host.workers.invoke(m.name, "review:targets", {}, FACTS_MS);
+    const list = "ok" in r ? ReviewTargets.safeParse(r.value) : undefined;
+    if (!list?.success) return [];
+    const out = new Map<string, ReviewTarget>();
+    // A role (`role:checker`) is allowed as the model it is on this install: the gateway resolves the box's call the same way.
+    for (const t of list.data) {
+      const model = resolve(t.model);
+      out.set(`${t.engine}\u0000${t.harness ?? ""}\u0000${model}`, { ...t, model, route: reviewRoute(t.engine, t.harness) });
+    }
+    return [...out.values()];
+  };
+}
+
 /** The same answer, but an unreadable setting rejects instead of saying no: a reader that must not mistake "unknown" for "off" (the scan's scope) waits and asks again. */
 export function securityPrsKnown(host: ModuleHost | undefined, base: PushScope["securityPrs"]): (repo: string) => Promise<boolean | undefined> {
   return async (repo) => {
@@ -275,3 +280,4 @@ export function bindCreateCheckFn(host: ModuleHost, instanceRepo: (() => string 
     (m) => m.manifest.provides?.includes("publish_facts") === true,
   );
 }
+

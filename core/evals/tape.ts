@@ -5,15 +5,19 @@ import pg from "pg";
 import { z } from "zod";
 import { loadConfig } from "../src/config/index.ts";
 import { AgentId, AttemptId, TaskId, UserId, WorkspaceId, type Actor } from "../src/kinds/index.ts";
-import { createLoop, loadPrompts, PROMPTS_DIR, type Deploy, type Prompts, type SkillIndex } from "../src/loop/index.ts";
+import { createLoop, loadPrompts, PROMPTS_DIR, type Deploy, type Prompts } from "../src/loop/index.ts";
+import type { SkillIndex } from "../src/modhost/index.ts";
 import { EMBEDDING_MODEL, type Models } from "../src/models/index.ts";
 import { startCore } from "../src/runtime/index.ts";
-import { indexTask, search } from "../src/board/index.ts";
+import { appsPart } from "../src/apps/index.ts";
+import { boardPart, indexTask, search } from "../src/board/index.ts";
+import { cutoverPart } from "../src/cutover/index.ts";
+import { codePart } from "../src/code/index.ts";
 import { migrate, openStore } from "../src/store/index.ts";
 import { assign, comment, createAgent, createTask, enqueue, type W } from "../src/work/index.ts";
 import type { Executor, ToolPorts, ToolResult } from "../src/writes/index.ts";
 import type { AgentCalls } from "../src/sandbox/index.ts";
-import { createdBy, legacyNumber, sized, tapeTasks, taskAt, type EvalCase, type Store, type StoreRead, type TapeCall, type TaskSeen } from "./cases.ts";
+import { createdBy, legacyNumber, sized, tapeTasks, taskAt, type EvalCase, type Store, type StoreRead, type TapeCall, type TaskSeen, type Use } from "./cases.ts";
 import type { ModuleTool, ShippedAgent } from "./schemas.ts";
 import { answers, callSubjects, GITHUB_CONNECTIONS, latestObject, latestSearch, recordedRead, sameObject, type StoredGithub, type Subject } from "./github.ts";
 import { action, canonical, readsOnly, sideEffect, toolMap, writes } from "./tool-map.ts";
@@ -102,6 +106,9 @@ export type Marked = { action: string; after: string[] };
 /** A Codex run's shell: its command lines (a recording of the same line, a skill read, run in the box; `missed`: lines with an
  * outside read no recording answered), and its outside reads (`gh`, `curl`, `wget`, `git`) by how each was answered. */
 export type ShellCounts = { lines: number; recorded: number; skill: number; box: number; missed: number; reads_served: number; reads_missed: number; reads_box: number };
+const TailVia = z.object({ connection: z.string(), tool: z.string(), args: z.record(z.string(), z.unknown()).optional() });
+type TailCounts = { calls: number; finds: number; schemas: number };
+const noTail = (): TailCounts => ({ calls: 0, finds: 0, schemas: 0 });
 const noShell = (): ShellCounts => ({ lines: 0, recorded: 0, skill: 0, box: 0, missed: 0, reads_served: 0, reads_missed: 0, reads_box: 0 });
 
 export type CaseRun = {
@@ -123,6 +130,8 @@ export type CaseRun = {
   failed?: string;
   // On the Codex runtime: its shell commands by how the replay answered them, and Codex's own time per tool call.
   shell?: ShellCounts;
+  // Its calls of the tail tools (the tools past its direct cap, by name: core__tool_call, _find, _schema).
+  tail?: TailCounts;
   toolMs?: number[];
   // Reads the replay could not answer, in order, and the side effects made after one.
   unanswered: Unanswered[];
@@ -133,6 +142,11 @@ export type CaseRun = {
 
 type ReplayDeps = {
   models: Models;
+  // Every agent's recorded calls per day (agent keys): a case's world counts those of the 30 days before its own as the core's
+  // `core.tool_use`, so its direct tools rank as they would live.
+  usage?: readonly Use[];
+  // The tools the agent's manifest grants one by one (`<connection>.<tool>`): the ranking's declared fallback.
+  named?: ReadonlySet<string>;
   databases: ReturnType<typeof evalDatabases>;
   skills: SkillIndex;
   // Agent keys seeded as the team (`core.team`).
@@ -391,7 +405,7 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
   // The case being replayed: its tape serves reads, and its writes are recorded against it.
   // A recorded call serves once, in tape order: a repeated read gets the next recording, then is a miss.
   // The agent's calls as the box made them (`calls`, with what was unanswered before each) and its shell's answers.
-  const current: { tape: TapeCall[]; uses: Map<string, number>; writes: Recorded[]; checked: Recorded[]; carried: Set<string>; misses: string[]; unanswered: Unanswered[]; batch: Batch; calls: string[]; marked: Marked[]; shell: ShellCounts; missedLines: Set<string>; skills: Set<string>; held: number } = { tape: [], uses: new Map(), writes: [], checked: [], carried: new Set(), misses: [], unanswered: [], batch: [], calls: [], marked: [], shell: noShell(), missedLines: new Set(), skills: new Set(), held: 0 };
+  const current: { tape: TapeCall[]; uses: Map<string, number>; writes: Recorded[]; checked: Recorded[]; carried: Set<string>; misses: string[]; unanswered: Unanswered[]; batch: Batch; calls: string[]; marked: Marked[]; shell: ShellCounts; tail: TailCounts; missedLines: Set<string>; skills: Set<string>; held: number } = { tape: [], uses: new Map(), writes: [], checked: [], carried: new Set(), misses: [], unanswered: [], batch: [], calls: [], marked: [], shell: noShell(), tail: noTail(), missedLines: new Set(), skills: new Set(), held: 0 };
   const unanswered = (tool: string, why: string) => {
     current.unanswered.push({ at: Date.now(), tool, why });
   };
@@ -567,12 +581,20 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
   // The box's MCP calls as the loop answers them, each recorded as the agent asked it; the shell's tool is answered here.
   const recording = (inner: AgentCalls): AgentCalls => ({
     tools: (caller) => inner.tools(caller),
+    listed: (caller, names) => inner.listed(caller, names),
+    offers: (caller, name) => inner.offers(caller, name),
     async call(caller, name, args) {
       const isShell = name === EVAL_SHELL;
-      const tool = isShell ? "shell" : name.replace("__", ".");
-      const a = action(tool, args);
+      // A tail call is recorded as the tool it names, as the core counts it.
+      const via = TailVia.safeParse(args);
+      if (name === "core__tool_call") current.tail.calls++;
+      if (name === "core__tool_find") current.tail.finds++;
+      if (name === "core__tool_schema") current.tail.schemas++;
+      const named = name === "core__tool_call" && via.success ? { tool: `${via.data.connection}.${via.data.tool}`, args: via.data.args ?? {} } : undefined;
+      const tool = isShell ? "shell" : (named?.tool ?? name.replace("__", "."));
+      const a = action(tool, named?.args ?? args);
       current.calls.push(a);
-      if (current.unanswered.length && sideEffect(tool, args)) current.marked.push({ action: a, after: [...new Set(current.unanswered.map((u) => `${u.tool} (${u.why})`))] });
+      if (current.unanswered.length && sideEffect(tool, named?.args ?? args)) current.marked.push({ action: a, after: [...new Set(current.unanswered.map((u) => `${u.tool} (${u.why})`))] });
       if (!isShell) return inner.call(caller, name, args);
       const a2 = ShellCall.parse(args);
       const counts = current.shell;
@@ -626,13 +648,15 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
   // set up, ends at once, so nothing outside a case spends or acts.
   const replayed = { id: "", armed: false };
   const core = await startCore(loadConfig({ DATABASE_URL: db.url }), {
+    // A replay composes what the kernel does.
+    parts: { board: boardPart, apps: appsPart, cutover: cutoverPart, code: codePart },
     loop: (x) => {
       // The live deploy is the legacy generation read nearest the case: its own tape's, else the store's in the hour before.
       // The follow-up check asks for waits a module holds (`host.waits`, as the runtime wires it): the replay's modules are its
       // recorded tools, so what answers is every wait armed so far in this case, by whichever attempt, never one the product re-arms.
       const built = loop.build({
         ...x,
-        host: { modules: () => [...(d.modules ?? [])], skills: () => d.skills, guides: () => new Map(), waits: async () => current.held > 0 },
+        host: { modules: () => [...(d.modules ?? [])], skills: () => d.skills, guides: () => new Map(), declared: () => new Map([[agentKey, d.named ?? new Set<string>()]]), waits: async () => current.held > 0 },
         deploy: async () => {
           const deploy = running();
           if (deploy) return deploy;
@@ -808,6 +832,7 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
     current.calls = [];
     current.marked = [];
     current.shell = noShell();
+    current.tail = noTail();
     current.missedLines = new Set();
     current.held = 0;
     // The skills the agent's box holds: its own, as seeded for this case.
@@ -848,6 +873,7 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
       marked: current.marked,
       stubs,
       shell: { ...current.shell },
+      tail: { ...current.tail },
       toolMs: [...new Set(boxes.flatMap((b) => (b.volume ? [b.volume] : [])))].flatMap((v) => box.toolTimes(v)),
       ...(failed ? { failed: String(failed.why ?? "failed").slice(0, 60) } : settled !== "settled" ? { failed: "unsettled" } : boxFailed ? { failed: `box_${boxFailed.exit ?? "unended"}` } : {}),
     };
@@ -863,6 +889,17 @@ async function seedAgent(w: World, c: Pick<EvalCase, "handbook" | "memory">, d: 
   await w.q("update core.agents set handbook = $2, skills = $3, models = $4, module = $5 where id = $1", [w.agent, shipped ? shipped.handbook : (c.handbook?.text ?? ""), ids, model ? { openrouter: model } : {}, shipped?.module ?? null]);
   await w.q("delete from core.memory where agent_id = $1", [w.agent]);
   for (const f of c.memory) await w.q("insert into core.memory (workspace_id, agent_id, fact, src, day) values ($1, $2, $3, $4, $5)", [w.ws, w.agent, f.fact.slice(0, 500), f.src.slice(0, 300), f.date.slice(0, 10)]);
+}
+
+/** The fleet's recorded calls of the 30 days before `day`, on the agents the world holds: the core's ranking input. */
+async function seedUsage(w: World, day: string, usage: readonly Use[]) {
+  const from = new Date(Date.parse(`${day}T00:00:00Z`) - 30 * 86_400_000).toISOString().slice(0, 10);
+  const ids = new Map((await w.q("select id, key from core.agents")).map((r) => [String(r.key), String(r.id)]));
+  for (const u of usage) {
+    const agent = ids.get(u.agent);
+    if (!agent || u.day < from || u.day >= day) continue;
+    await w.q("insert into core.tool_use (workspace_id, agent_id, connection, tool, day, calls) values ($1, $2, $3, $4, $5, $6) on conflict do nothing", [w.ws, agent, u.connection, u.tool, u.day, u.calls]);
+  }
 }
 
 // ---- Intake: one window, every batch in recorded order, on one shared task state -----------------------------------
@@ -972,6 +1009,7 @@ export async function replayAiden(d: ReplayDeps, c: EvalCase): Promise<AidenRepl
   const w = await world(d, c.agent, { ownerName: c.ownerName, clock: { at: c.at } });
   try {
     await seedAgent(w, c, d);
+    await seedUsage(w, c.day, d.usage ?? []);
     const ownerActor: Actor = { kind: "user", user: w.user };
     // Seeded on the owner, so the history wakes no one; the agent's earlier replies are its own (a finished attempt).
     const task = await w.tx((x) => createTask(x, { title: c.task.title || "Task", body: c.task.body, assignee: { user: w.user }, by: ownerActor, authority: "owner" }));

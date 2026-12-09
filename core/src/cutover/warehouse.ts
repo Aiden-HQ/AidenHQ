@@ -21,6 +21,12 @@ export const pgDumpSchema: DumpSchema = async (url, schema) =>
   (await run("pg_dump", ["--schema-only", "--no-owner", "--no-privileges", "--schema", schema, url], { maxBuffer: 64 * 1024 * 1024 })).stdout;
 
 const BATCH = 2_000;
+/** The one report row of a legacy install with no warehouse: both warehouse steps read nothing and say why. */
+const NO_WAREHOUSE = { kind: "warehouse", ref: "legacy warehouse", why: "legacy had no warehouse Postgres container or data at the cutover: there were no warehouse rows to carry" };
+async function noWarehouse(ctx: StepCtx): Promise<Counts> {
+  await ctx.owner.tx((tx) => listed(tx, ctx.ws, ctx.stage, NO_WAREHOUSE));
+  return { legacy: 0, imported: 0, dropped: {} };
+}
 // One text form on both sides, so a row hashes the same in the legacy and the new database.
 const SESSION = { timezone: "UTC", datestyle: "ISO", intervalstyle: "postgres", extra_float_digits: "1", bytea_output: "hex" };
 // Legacy rows the new tables cannot hold: a pass's start marker (`status = 'running'`); its finished row is carried.
@@ -209,18 +215,39 @@ async function restoreForeignKeys(owner: Store, ws: WorkspaceId) {
 
 /** `pre`: copies `src_*` rows up to the legacy `seq` watermark and every keyed `app_*` row, while legacy runs. */
 export async function warehousePre(ctx: StepCtx, dump: DumpSchema): Promise<Counts> {
-  const wh = readOnlyPg(ctx.src.warehouseUrl, SESSION);
+  const url = ctx.src.warehouseUrl;
+  if (url === null) return noWarehouse(ctx);
+  const wh = readOnlyPg(url, SESSION);
   try {
+    // The loaded modules' source declarations first: a served source's tables must exist before its legacy rows are copied,
+    // or the copy below would leave them behind.
+    await ctx.modules?.schemas?.();
     const mark = await watermark(wh);
     const tables = await legacyTables(wh);
     const apps = [...new Set(tables.filter((t) => APP.test(t.schema)).map((t) => t.schema))];
-    await ensureAppSchemas(ctx.owner, ctx.ws, ctx.src.warehouseUrl, apps, dump);
+    await ensureAppSchemas(ctx.owner, ctx.ws, url, apps, dump);
     await deferForeignKeys(ctx.owner, ctx.ws, apps);
+    const claimed = ctx.modules?.warehouse() ?? {};
+    // The source schemas the new core's modules serve, by schema: their legacy tables are those modules' data.
+    const served = new Map((await ctx.owner.pool.query("select schema, module from core.source_schemas where workspace_id = $1", [ctx.ws])).rows.map((r) => [String(r.schema), String(r.module)]));
     let legacy = 0;
     for (const t of tables) {
       if (!t.key.length || (SRC.test(t.schema) && !t.seq)) continue;
       const n = await ctx.owner.tx((tx) => targetOf(tx, t));
-      if (!n) continue;
+      if (!n) {
+        const ref = `${t.schema}.${t.name}`;
+        // A module's declared warehouse table is that module's to carry (the `modules` step counts it); the legacy writer's
+        // `scope` table is the new core's own per-scope state, and `tail` lists it.
+        const by = Object.entries(claimed).find(([, ts]) => ts.includes(ref))?.[0];
+        if (by || t.name === "scope" || !SRC.test(t.schema)) continue;
+        const owner = served.get(t.schema);
+        if (!owner) continue;
+        const [count] = await wh.rows(z.object({ n: z.coerce.number() }), `select count(*) as n from ${ident(t.schema)}.${ident(t.name)}`);
+        const rows = count?.n ?? 0;
+        // A served source's table with rows and no new-core table is a loss, not a skip: stop while legacy is still live.
+        if (rows > 0) throw new Error(`warehouse: ${ref} holds ${rows} row${rows === 1 ? "" : "s"} and module ${owner} serves ${t.schema}, but the new core has no table ${t.name}: its rows would be lost (apply the module's source schema and run pre again)`);
+        continue;
+      }
       const [where, params] = t.seq && SRC.test(t.schema) ? ["seq <= $1", [mark.toString()]] : ["true", []];
       for await (const page of pages(wh, t, { where, params, select: rowJson(t, "x"), size: BATCH })) {
         legacy += page.length;
@@ -344,23 +371,40 @@ async function refreshViews(owner: Store, wh: ReadOnlyPg) {
 
 /** `tail`, on the quiesced warehouse: every carried table made equal to legacy, the app keys restored, the sequences set. */
 export async function warehouseTail(ctx: StepCtx, dump: DumpSchema): Promise<Counts> {
-  const wh = readOnlyPg(ctx.src.warehouseUrl, SESSION);
+  const url = ctx.src.warehouseUrl;
+  if (url === null) return noWarehouse(ctx);
+  const wh = readOnlyPg(url, SESSION);
   try {
     const tables = await legacyTables(wh);
     const apps = [...new Set(tables.filter((t) => APP.test(t.schema)).map((t) => t.schema))];
-    await ensureAppSchemas(ctx.owner, ctx.ws, ctx.src.warehouseUrl, apps, dump);
+    await ensureAppSchemas(ctx.owner, ctx.ws, url, apps, dump);
     await deferForeignKeys(ctx.owner, ctx.ws, apps);
     const claimed = ctx.modules?.warehouse() ?? {};
+    // The source schemas the new core's modules serve, by schema: their legacy tables are those modules' data.
+    const served = new Map((await ctx.owner.pool.query("select schema, module from core.source_schemas where workspace_id = $1", [ctx.ws])).rows.map((r) => [String(r.schema), String(r.module)]));
     let missing = 0;
+    // Each table the new core has no table of, in rows: left out for a reason, or lost (verification fails on it).
+    const kinds: Record<string, Counts> = {};
     for (const t of tables) {
       const n = await ctx.owner.tx((tx) => targetOf(tx, t));
       // An app table made after the pre-copy has no DDL here yet; the cutover stops rather than leave its rows behind.
       if (!n && APP.test(t.schema)) throw new Error(`warehouse: ${t.schema}.${t.name} appeared after the pre-copy; drop the new core's ${t.schema} and run pre again`);
       if (!n) {
-        // A table a module declares (`legacy_import.warehouse`) is that module's to carry, in the modules step.
-        const by = Object.entries(claimed).find(([, ts]) => ts.includes(`${t.schema}.${t.name}`))?.[0];
-        if (!by) missing++;
-        await ctx.owner.tx((tx) => listed(tx, ctx.ws, ctx.stage, { kind: "warehouse_table", ref: `${t.schema}.${t.name}`, why: by ? `carried by module ${by}'s legacy_import` : "no table of that name in the new core" }));
+        const ref = `${t.schema}.${t.name}`;
+        // A table a module declares (`legacy_import.warehouse`) is that module's to carry, and to count, in the modules step.
+        const by = Object.entries(claimed).find(([, ts]) => ts.includes(ref))?.[0];
+        if (by) {
+          await ctx.owner.tx((tx) => listed(tx, ctx.ws, ctx.stage, { kind: "warehouse_table", ref, why: `carried by module ${by}'s legacy_import` }));
+          continue;
+        }
+        missing++;
+        const [count] = await wh.rows(z.object({ n: z.coerce.number() }), `select count(*) as n from ${ident(t.schema)}.${ident(t.name)}`);
+        const rows = count?.n ?? 0;
+        // A source's own sync position (the legacy writer's `scope`): the new core keeps its own per-scope state and reads the window again.
+        const owner = t.name === "scope" ? undefined : served.get(t.schema);
+        const why = owner ? `module ${owner} serves ${t.schema} and declares no legacy_import for this table: its rows are not carried` : t.name === "scope" ? "the legacy source writer's sync position: the new core keeps its own per-scope state" : "no table of that name in the new core";
+        kinds[ref] = { legacy: rows, imported: 0, dropped: owner || !rows ? {} : { [why]: rows } };
+        await ctx.owner.tx((tx) => listed(tx, ctx.ws, ctx.stage, { kind: "warehouse_table", ref, why: `${rows} row${rows === 1 ? "" : "s"}: ${why}` }));
         continue;
       }
       // An app's DDL came from `pre`; a column it added since would be left behind, so the cutover stops instead.
@@ -372,7 +416,7 @@ export async function warehouseTail(ctx: StepCtx, dump: DumpSchema): Promise<Cou
     await restoreForeignKeys(ctx.owner, ctx.ws);
     await sequences(ctx.owner, wh);
     await refreshViews(ctx.owner, wh);
-    return { legacy: tables.length, imported: tables.length - missing, dropped: missing ? { no_table: missing } : {} };
+    return { legacy: tables.length, imported: tables.length - missing, dropped: missing ? { no_table: missing } : {}, kinds };
   } finally {
     await wh.end();
   }
@@ -380,9 +424,11 @@ export async function warehouseTail(ctx: StepCtx, dump: DumpSchema): Promise<Cou
 
 /**
  * Verification's warehouse check (Task 8): every carried table whose rows differ from legacy over the shared columns,
- * and every legacy `app_*` table the new core lacks (a `src_*` one the new manifests dropped is listed at `tail`).
+ * and every legacy `app_*` table the new core lacks (a `src_*` one the new manifests dropped is listed at `tail`). A legacy
+ * install with no warehouse has nothing to compare.
  */
-export async function warehouseDiff(owner: Store, ws: WorkspaceId, warehouseUrl: string): Promise<Diff[]> {
+export async function warehouseDiff(owner: Store, ws: WorkspaceId, warehouseUrl: string | null): Promise<Diff[]> {
+  if (warehouseUrl === null) return [];
   const wh = readOnlyPg(warehouseUrl, SESSION);
   try {
     const out: Diff[] = [];

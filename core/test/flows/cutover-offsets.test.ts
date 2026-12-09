@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import pg from "pg";
-import { ADAPTER_ACCOUNT, pgDumpSchema, eventsTail, readerPositions, routingTail, sourceScopes, translateOffset, type StepCtx } from "../../src/cutover/index.ts";
+import { cutoverPart, ADAPTER_ACCOUNT, pgDumpSchema, eventsTail, readerPositions, routingTail, sourceScopes, translateOffset, type StepCtx } from "../../src/cutover/index.ts";
 import type { AgentId, TaskId } from "../../src/kinds/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
 import { syncModuleSubscriptions, syncRoutineSubscription, type Delivered } from "../../src/work/index.ts";
@@ -36,6 +36,7 @@ async function setup(): Promise<Setup> {
   let release: () => void = () => undefined;
   const gate = new Promise<void>((r) => (release = r));
   const w = await world({
+    parts: { cutover: cutoverPart },
     reopen: { whenOpen: () => gate, isOpen: () => opened },
     executor,
     sources: { loaded: [{ module: "watcher", connection: CONN, decl: testDecl(), reads: ["history"], summon: { react: "react" } }], calls: { ...base.calls, summonCheck: async () => "ok" }, vault: memVault() },
@@ -398,7 +399,7 @@ describe("cutover offsets", () => {
 
   // An adapter connection's account is the one that links after the cutover; legacy's warehouse names it by the owner's own messages.
   async function adapterScopes(s: Setup, messages: { sender_id: string; outgoing: boolean }[]) {
-    const wh = new pg.Client({ connectionString: s.ctx.src.warehouseUrl });
+    const wh = new pg.Client({ connectionString: s.ctx.src.warehouseUrl ?? undefined });
     await wh.connect();
     try {
       await wh.query("create schema if not exists src_telegram; create table if not exists src_telegram.messages (sender_id text, outgoing boolean)");

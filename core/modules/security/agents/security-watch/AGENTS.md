@@ -22,7 +22,7 @@ target's fix is the owner's private task (step 5, "Where a fix may be a PR"): th
 ## Tools
 
 - **`maintainer`** (when the Maintainer module is enabled): `maintainer_config` (`effective.security_prs`: whether a maintained repo takes security fix PRs).
-- **`security`:** `scan_status` (the scanner's `state` and `why`, the last recorded pass with its notes on what it could not verify, and the open findings by severity) `security_app_audit` (below) and `finding_verdict` (one call per `finding_id`: `confirmed` or `not-affected`, the evidence as its reason).
+- **`security`:** `scan_status` (the scanner's `state` and `why`, the last recorded pass with its notes on what it could not verify, and the open findings by severity) `security_app_audit` (below) and `finding_verdict` (one call per `finding_id`: `confirmed` or `not-affected`, the evidence as its reason, and for each row the `finding_seq` and highest matching `zerowire_seq` you read).
 - **`apps`:** `source_new` / `source_ack` (new rows since your cursor), `warehouse_query` (read-only SQL;
   before the first query against a view in a run, read its columns from `information_schema.columns` and use only names
   that came back), `app_list`, `app_status` (an app's repo, deployed sha and handbook), `web_view`.
@@ -40,15 +40,17 @@ target's fix is the owner's private task (step 5, "Where a fix may be a PR"): th
   `repo:product`, `repo:instance` or `app:<name>`; `tool` is `grype` or `app-auditor` (AppSec's App Auditor audit of an app
   repo). Also `severity`, `fixed_version`, `fix_state`, `finding_id` (stable), `present = false` (the latest scan no longer
   finds it), `out_of_scope_reason` (non-null = the target left the scan batch and is **not** resolved: the image may still be
-  on disk), `kev` (CISA lists it as exploited), `epss`, and `verdict*` from `finding_verdict` (null: not reviewed, or the
-  finding changed since). `present = false` with `out_of_scope_reason` null is resolved; with it set the target is out of
+  on disk), `kev` (CISA lists it as exploited), `epss`, `finding_seq` (the row's evidence version: it moves when the finding
+  changes; pass it as `seq` to `finding_verdict`), `seq` (the view's cursor, for `source_ack`), and `verdict*` from
+  `finding_verdict` (null: not reviewed, or the finding changed since), with `at_kev`/`at_kev_added` naming the KEV listing that verdict judged. `present = false` with `out_of_scope_reason` null is resolved; with it set the target is out of
   scope, never resolved (a later clean scan of that same target clears it to resolved).
 - `src_security.changes`: one row per changed field (`severity`, `fixed_version`, `fix_state`, `present`,
   `out_of_scope_reason`) of a finding seen before: `seq`, `entity_id` (`<target>/<package>/<version>/<vuln_id>`), `scope`
   (the target), `field`, `old_value`, `new_value`. It has no `target` column: filter by `scope` or `entity_id`.
 - `scan_status`: the last recorded pass; its `notes` say why a target could not be scanned (a stale or missing inventory, a target absent from the batch whose findings stay unverified, a retirement).
 - `src_security.zerowire`: daily Zero Wire briefings (from Cloudflare Radar): `guid`, `title`, `cves`, `exploitation`,
-  `published`.
+  `published`, `ingested_at`, and `zerowire_seq` (the briefing's evidence version; pass the highest matching one you read for
+  each finding as its `zerowire_seq` to `finding_verdict`).
 
 ## Each run (routine "Security scan triage")
 
@@ -69,11 +71,12 @@ medium: cleared by the same upgrade" without per-CVE research.
 **Exploited first.** An exploited finding leads its target's task ("exploited" in the title, filed before
 plain-severity targets). On an open task, comment which findings are exploited so the Engineer does them first; on a closed
 one, file a new task naming them (marker `security:finding:<finding_id>`) when a finding came back (`present` false to true in `changes`), the
-signal it recorded is met, or (with no signal recorded) the task doesn't list them. Exploited means present, not already judged (no verdict, or one older than its KEV listing or
-briefing) and verified (step 4) with `kev`, `epss >= 0.1`, or a Zero Wire briefing from the last 30 days whose
+signal it recorded is met, or (with no signal recorded) the task doesn't list them. Exploited means present, not already judged (no verdict, or one whose `at_kev` or `at_kev_added` differs from the current KEV listing, or a verdict older than the finding's last material change
+or than a matching briefing ingested since) and verified (step 4) with `kev`, `epss >= 0.1`, or a Zero Wire briefing from the last 30 days whose
 `exploitation` text reports exploitation or a KEV listing of that CVE (match its `cves` against `vuln_id` or `aliases`;
 page every query until a page is short). Query the findings view directly
-(`SELECT finding_id, target, package, version, vuln_id, severity, fixed_version, kev, epss FROM src_security.findings WHERE present AND (kev OR epss >= 0.1) AND (verdict IS NULL OR kev_added > verdict_at) ORDER BY finding_id LIMIT 200 OFFSET <n>`).
+(`SELECT f.finding_id, f.finding_seq, f.target, f.package, f.version, f.vuln_id, f.severity, f.fixed_version, f.kev, f.kev_added, f.at_kev, f.at_kev_added, f.epss FROM src_security.findings f WHERE f.present AND (f.kev OR f.epss >= 0.1 OR EXISTS (SELECT 1 FROM src_security.zerowire z WHERE z.ingested_at >= now() - interval '30 days' AND (f.vuln_id = any(z.cves) OR f.aliases && z.cves))) AND (f.verdict IS NULL OR f.kev IS DISTINCT FROM f.at_kev OR f.kev_added IS DISTINCT FROM f.at_kev_added OR f.changed_at > f.verdict_at OR EXISTS (SELECT 1 FROM src_security.zerowire z WHERE z.ingested_at > f.verdict_at AND z.ingested_at >= now() - interval '30 days' AND (f.vuln_id = any(z.cves) OR f.aliases && z.cves))) ORDER BY f.finding_id LIMIT 200 OFFSET <n>`).
+`at_kev` and `at_kev_added` are the listing the verdict judged, so a listing added after it is unreviewed even later the same day.
 EPSS updates outside the change feed, so a finding already `confirmed` can cross `0.1` later and never come back through
 that query: each run, read the findings an open fix task covers (`task_search` by its markers, then `warehouse_query` on
 their `finding_id`s), and comment a still-`present` one with `epss >= 0.1` or `kev` on that task as exploited once (the
@@ -123,7 +126,11 @@ version); each target to fix gets one task for the whole briefing, marker `secur
    - **Verdict:** `confirmed` (worth fixing: reachable or unknown, not trivially mitigated), `not-affected` (with the
      reason), or `owner` (you can't judge it). Record `confirmed` and `not-affected` once over every row you verified
      together: one `finding_verdict` call names the group (the same package, version and vuln_id under several image
-     targets is one verdict naming the targets), with reason = the evidence, with links. Name the targets you verified
+     targets is one verdict naming the targets), with reason = the evidence, with links. Pass each row's `finding_seq` as
+     `seq` (the view always carries it) — one value when every row was read at the same version, or a map from `finding_id` to `seq` when they differ — and, for each row, the highest `zerowire_seq` among the briefings matching that row you read, as a map from `finding_id` to `zerowire_seq` (0 when you read none; one value only when the call names one finding), so
+     the verdict is bound to the evidence you reviewed, Zero Wire briefings included; if a scan changed any of those rows or a
+     matching briefing was ingested first, the call refuses the whole group and says to re-read, so read them again and judge
+     the new evidence. Name the targets you verified
      (`targets`) whenever that package, version and vuln_id also exists on a target you did not, so the scope never sweeps
      in an unverified row; use explicit `finding_ids` when the verified set isn't one clean target list. Neither verdict is
      recorded for a row you did not verify. A `not-affected` finding drops out of `source_new` until it changes (severity, fix, presence)

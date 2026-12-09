@@ -43,12 +43,15 @@ const LABELS: Record<string, [string, string]> = {
   grant: ["tool grant not carried (grant it in Settings if the agent still needs it)", "tool grants not carried (grant them in Settings if the agents still need them)"],
   "module-store": ["module data store not imported", "module data stores not imported"],
   "module-table": ["module table dropped", "module tables dropped"],
+  "source-absent": ["module source legacy had no data for (nothing imported; expected if the module never ran)", "module sources legacy had no data for (nothing imported; expected if the modules never ran)"],
   "module-note": ["module import note", "module import notes"],
   "module-work": ["module work item not filed", "module work items not filed"],
+  warehouse: ["legacy warehouse that did not exist (no warehouse rows to carry)", "legacy warehouses that did not exist (no warehouse rows to carry)"],
   warehouse_table: ["warehouse table not carried as it was", "warehouse tables not carried as they were"],
   vault: ["vault secret kept as the new vault had it", "vault secrets kept as the new vault had them"],
   "archive-task": ["archive notice that could not be filed", "archive notices that could not be filed"],
   pairing: ["pairing carried as your identity on a connection", "pairings carried as your identity on a connection"],
+  skipped: ["step left legacy rows out for a reason (counted in the import report)", "steps left legacy rows out for a reason (counted in the import report)"],
   push_device: ["device carried as a web push subscription", "devices carried as web push subscriptions"],
 };
 

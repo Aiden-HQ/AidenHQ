@@ -57,8 +57,9 @@ export const InviteAccept = z.object({ code: z.string().min(1).max(1000), name: 
 export const Bucket = z.enum(["triage", "today", "tomorrow", "later", "backlog"]);
 export const Priority = z.enum(["none", "low", "medium", "high", "urgent"]);
 export const SearchHit = z.object({ id: z.string(), identifier: z.string(), title: z.string(), status: z.string() });
-export const SearchResult = z.object({ rows: z.array(SearchHit), semantic: z.boolean() });
-export const SearchQuery = z.object({ q: z.string().trim().min(1).max(200), limit: z.coerce.number().int().min(1).max(100).default(30) });
+/** `more`: matches rank past this page (ask again with `offset` = the rows held). */
+export const SearchResult = z.object({ rows: z.array(SearchHit), semantic: z.boolean(), more: z.boolean() });
+export const SearchQuery = z.object({ q: z.string().trim().min(1).max(200), limit: z.coerce.number().int().min(1).max(100).default(30), offset: z.coerce.number().int().min(0).max(500).default(0) });
 // Each field present is changed; `null` clears the bucket, the planned day or the rank.
 export const TaskPlan = z.object({
   bucket: Bucket.nullable().optional(),
@@ -103,11 +104,11 @@ export type TaskRef = z.infer<typeof TaskRef>;
 export const FaceRef = z.object({ key: z.string(), name: z.string() });
 export type FaceRef = z.infer<typeof FaceRef>;
 /** "me" is the owner; any other key is an agent id. */
-export const Assignee = z.object({ key: z.string(), kind: z.enum(["me", "agent"]), name: z.string(), model: z.string().optional() });
+export const Assignee = z.object({ key: z.string(), kind: z.enum(["me", "agent"]), name: z.string(), model: z.string().optional(), /** The agent's routing description (one line): what the assign picker shows under the name and matches a task's title against. */ role: z.string().optional() });
 export type Assignee = z.infer<typeof Assignee>;
 export const Working = z.object({ agent: z.string(), since: At.nullable(), queued: z.boolean() });
 export type Working = z.infer<typeof Working>;
-export const Recurring = z.object({ schedule: Id, cron: z.string(), tz: z.string(), nextRunAt: At.nullable(), paused: z.boolean() });
+export const Recurring = z.object({ schedule: Id, cron: z.string(), tz: z.string(), nextRunAt: At.nullable(), paused: z.boolean(), definition: z.boolean().optional() });
 export type Recurring = z.infer<typeof Recurring>;
 
 export const Card = z.object({
@@ -135,7 +136,14 @@ export const Card = z.object({
 });
 export type Card = z.infer<typeof Card>;
 /** One agent task in its lane; `failed` marks work that stopped on an error and waits for a retry. */
-export const WorkCard = Card.extend({ lane: Lane, failed: z.boolean(), openChildren: z.number(), closedAt: At.nullable() });
+export const WorkCard = Card.extend({
+  lane: Lane,
+  failed: z.boolean(),
+  openChildren: z.number(),
+  closedAt: At.nullable(),
+  /** What the card's one line points at: the write whose card waits on the owner, the run that failed, the task it is blocked on. */
+  attention: z.object({ approval: Id.optional(), run: Id.optional(), blocker: TaskRef.optional() }).optional(),
+});
 export type WorkCard = z.infer<typeof WorkCard>;
 /** `task`: the per-task cap (`task_usd`) and the open tasks that have spent the most against it. */
 export const SpendNow = z.object({
@@ -144,7 +152,7 @@ export const SpendNow = z.object({
   task: z.object({ cap: z.number(), tasks: z.array(z.object({ task: TaskRef, spent: z.number() })) }),
 });
 export type SpendNow = z.infer<typeof SpendNow>;
-export const ScheduledRow = z.object({ id: Id, agent: FaceRef, title: z.string(), cron: z.string(), tz: z.string(), nextRunAt: At.nullable(), lastRunAt: At.nullable(), /** How the latest run ended (`why` is the error text, shown as data); null before any run. */ last: z.object({ run: Id, state: z.string(), why: z.object({ text: z.string(), untrusted: z.boolean() }).nullable() }).nullable(), paused: z.boolean(), /** The connections it needs that are not connected: while any is, each due slot passes quietly. */ waiting: z.array(z.string()), task: Id.nullable(), revs: z.object({ paused: z.number(), cron: z.number(), tz: z.number() }) });
+export const ScheduledRow = z.object({ id: Id, agent: FaceRef, title: z.string(), cron: z.string(), tz: z.string(), nextRunAt: At.nullable(), lastRunAt: At.nullable(), /** How the latest run ended (`why` is the error text, shown as data); null before any run. */ last: z.object({ run: Id, state: z.string(), why: z.object({ text: z.string(), untrusted: z.boolean() }).nullable() }).nullable(), paused: z.boolean(), /** The connections it needs that are not connected: while any is, each due slot passes quietly. */ waiting: z.array(z.string()), task: Id.nullable(), /** The model its runs use in place of the agent's (null: the agent's), and the one its module declares; they differ once the owner picked one. */ model: z.string().nullable(), modelDefault: z.string().nullable(), revs: z.object({ paused: z.number(), cron: z.number(), tz: z.number(), model: z.number() }) });
 export type ScheduledRow = z.infer<typeof ScheduledRow>;
 export const Board = z.object({
   buckets: z.record(Bucket, z.array(Card)),
@@ -159,6 +167,8 @@ export const Board = z.object({
   timeFormat: z.enum(["12h", "24h"]),
   /** Per connection: web host → the vendor's id for it, as its connected accounts reported them. Links to those hosts open in the vendor's app. */
   appHosts: z.record(z.string(), z.record(z.string(), z.string())),
+  /** The read lists the newest tasks only and the board holds more than it listed. */
+  incomplete: z.boolean().optional(),
   agentsActive: z.number(),
   spend: SpendNow.nullable(),
 });
@@ -173,6 +183,8 @@ export const CommentView = z.object({
   untrusted: z.boolean(),
   /** An agent reply the owner marked "Not right". */
   corrected: z.boolean(),
+  /** The run an agent reply was written in (an attempt of this task) and how long it ran, once it has ended. */
+  ran: z.object({ id: Id, seconds: z.number() }).optional(),
   createdAt: At,
 });
 export type CommentView = z.infer<typeof CommentView>;
@@ -205,6 +217,29 @@ export const DecisionRow = z.object({
 });
 export type DecisionRow = z.infer<typeof DecisionRow>;
 
+/** One task in a family: who holds it, what it ran on and what it cost. `depth` 1 is a sub-task of the task asked about. */
+export const LineageRow = z.object({
+  task: TaskRef,
+  depth: z.number(),
+  parent: Id.nullable(),
+  agent: z.string().nullable(),
+  model: z.string().nullable(),
+  state: z.enum(["working", "needs_you", "blocked", "queued", "failed", "done", "cancelled"]),
+  /** How it ended, when it failed or was refused (the run's own words, shown as data). */
+  latest: Fenced.nullable(),
+  tokens: z.number(),
+  usd: z.number(),
+  startedAt: At.nullable(),
+  endedAt: At.nullable(),
+});
+export type LineageRow = z.infer<typeof LineageRow>;
+export const Lineage = z.object({
+  rows: z.array(LineageRow),
+  /** The task and every task under it: billed spend, runs, and the span from the first run's start to the last end (`running`: one is still going). */
+  total: z.object({ tasks: z.number(), usd: z.number(), tokens: z.number(), runs: z.number(), firstAt: At.nullable(), lastAt: At.nullable(), running: z.boolean(), /** The family is larger or deeper than a read walks: the totals leave some out. */ partial: z.boolean().optional() }),
+});
+export type Lineage = z.infer<typeof Lineage>;
+
 export const IssueView = Card.extend({
   description: z.string(),
   bucket: Bucket.nullable(),
@@ -216,6 +251,8 @@ export const IssueView = Card.extend({
   waiting: TaskWait.nullable(),
   /** Pending cards on this task. */
   decisions: z.array(DecisionRow),
+  /** The latest cards on this task that timed out or were replaced, newest first: a chat folds each to one line. */
+  expired: z.array(DecisionRow).optional(),
   attempts: z.array(AttemptRow),
   mergedInto: TaskRef.nullable(),
   /** An owner chat: the agent it is with and whether it is settled. */
@@ -230,6 +267,8 @@ export const IssueView = Card.extend({
   modelPaused: z.object({ state: z.enum(["quota", "auth"]), message: z.string() }).nullable(),
   /** One line per module read declared under `board.task_lines` that has something to say about this task. */
   lines: z.array(z.object({ id: z.string(), label: z.string(), text: z.string(), tone: z.enum(["ok", "bad", "warn"]).optional() })),
+  /** The work this task started: its sub-tasks and theirs, with what each cost, and the whole family's totals. Left out of a read that skips it. */
+  lineage: Lineage.optional(),
 });
 export type IssueView = z.infer<typeof IssueView>;
 
@@ -252,7 +291,8 @@ export const TaskComment = z.object({ body: z.string().trim().min(1).max(20_000)
 export const TaskAssign = z.object({ to: z.string(), note: z.string().trim().max(20_000).optional() });
 export const TaskClose = z.object({ as: z.enum(["done", "cancelled"]).default("done") });
 export const TaskAttach = z.object({ name: z.string().min(1).max(200), mime: z.string().min(1).max(100), data: z.string() });
-export const TaskRecurring = z.object({ cron: z.string().min(1).max(100), tz: z.string().min(1).max(60) });
+// `agent`: the agent that runs the copies of a task the owner holds (an agent's own task repeats with its holder).
+export const TaskRecurring = z.object({ cron: z.string().min(1).max(100), tz: z.string().min(1).max(60), agent: z.string().max(80).optional() });
 export const WriteResolve = z.object({ outcome: z.enum(["delivered", "failed"]) });
 export const ScheduleRun = z.object({ request: z.uuid() });
 // `request` is made once per send and resent on a retry: a repeat returns the message already posted.
@@ -275,6 +315,7 @@ export const RefsQuery = z.object({ ids: z.string().max(2000) });
 export const Resolved = z.object({ id: Id });
 export const RunStarted = z.object({ task: Id });
 export const RecurringSet = z.object({ schedule: Id });
+export const RecurringStopped = z.object({ stopped: z.boolean() });
 
 /** A multiple-choice question an agent asks (its recommended option first); the owner may always answer in their own words. */
 export const Question = z.object({ question: z.string(), options: z.array(z.string()), multi: z.boolean().optional() });
@@ -410,6 +451,15 @@ export const RosterAgent = z.object({
   lastRunAt: At.nullable(),
   lastRunStatus: z.string().nullable(),
   hasChat: z.boolean(),
+  /** The module that declared it (null: made by hand). `own`: not an official module's agent, so the owner's ("Your agents"; the rest is the platform's). */
+  module: z.string().nullable(),
+  own: z.boolean(),
+  /** Its title and one-line description, as its module or the owner wrote them (empty when none). */
+  title: z.string(),
+  description: z.string(),
+  /** The tasks its running attempts are on (three at most) and the task of its latest attempt. */
+  now: z.array(TaskRef),
+  lastTask: TaskRef.nullable(),
   /** Null for hidden staff, and when no module registry is wired. */
   teammate: TeammateCard.nullable(),
   revs: AgentRevs,
@@ -427,7 +477,8 @@ export type Attention = z.infer<typeof Attention>;
 export const Agents = z.object({ roster: z.array(RosterAgent), attention: Attention });
 export type Agents = z.infer<typeof Agents>;
 /** `rev`: the grant subject's revision, the `base` a save of it sends. */
-export const GrantConnection = z.object({ id: z.string(), rev: z.number(), tools: z.array(z.object({ name: z.string(), class: z.enum(["read", "write", "destructive"]), granted: z.boolean() })) });
+/** `defaults`: the tools its module granted at its last load (what Reset puts back), null when the module granted none on this connection. */
+export const GrantConnection = z.object({ id: z.string(), rev: z.number(), defaults: z.array(z.string()).nullable(), tools: z.array(z.object({ name: z.string(), class: z.enum(["read", "write", "destructive"]), granted: z.boolean() })) });
 export type GrantConnection = z.infer<typeof GrantConnection>;
 export const TaskRow = z.object({ task: TaskRef, status: TaskStatus, updatedAt: At });
 export type TaskRow = z.infer<typeof TaskRow>;
@@ -493,6 +544,12 @@ export const TeammateReach = z.object({
 export type Teammates = z.infer<typeof Teammates>;
 /** Setting a teammate up resumed this many paused routines (its own and its staff's in its module). */
 export const TeammateStarted = z.object({ resumed: z.number() });
+/** A teammate's first look: `state` of its trial runs (`none` before it is owed, `failed` when its latest run did not finish) and
+ * the tasks its agents filed since it began, newest first. */
+export const TeammateTrial = z.object({ state: z.enum(["none", "running", "done", "failed"]), found: z.array(z.object({ identifier: z.string(), title: z.string() })) });
+export type TeammateTrial = z.infer<typeof TeammateTrial>;
+/** Retry of a failed first look: how many runs were filed again. */
+export const TeammateRetried = z.object({ retried: z.number() });
 /** The agent's live memory, newest first; `updated`: its last change (a note or a forget). */
 export const AgentMemory = z.object({ facts: z.array(z.object({ date: z.string(), src: z.string(), fact: z.string(), ends: z.string() })), updated: At.nullable() });
 export type AgentMemory = z.infer<typeof AgentMemory>;
@@ -510,11 +567,14 @@ export type Scorecard = z.infer<typeof Scorecard>;
 export const AgentStop = z.object({ base: z.number().int().min(0) });
 /** The pause's settings revision (Undo resumes) and how many running attempts were stopped. */
 export const AgentStopped = z.object({ revision: z.string(), stopped: z.number() });
-const ContentsRoutine = z.object({ id: Id, key: z.string(), title: z.string(), agent: FaceRef.nullable(), cron: z.string().nullable(), tz: z.string().nullable(), paused: z.boolean(), nextRunAt: At.nullable(), /** The connections it needs that are not connected. */ waiting: z.array(z.string()), revs: z.object({ paused: z.number(), cron: z.number(), tz: z.number() }) });
+const ContentsRoutine = z.object({ id: Id, key: z.string(), title: z.string(), agent: FaceRef.nullable(), cron: z.string().nullable(), tz: z.string().nullable(), paused: z.boolean(), nextRunAt: At.nullable(), /** The connections it needs that are not connected. */ waiting: z.array(z.string()), revs: z.object({ paused: z.number(), cron: z.number(), tz: z.number(), model: z.number() }) });
 /** A module page's Contents: its connections, routines and README (null when the module isn't loaded or has none). */
 export const ModuleContents = z.object({
-  connections: z.array(z.object({ name: z.string(), status: z.enum(["connected", "needs_connect", "problem", "disabled"]), problem: z.string().nullable() })),
+  /** `optional`: an extra the module works without (not connected, it needs nothing). */
+  connections: z.array(z.object({ name: z.string(), status: z.enum(["connected", "needs_connect", "problem", "disabled"]), problem: z.string().nullable(), optional: z.boolean().optional() })),
   routines: z.array(ContentsRoutine),
+  /** The agents this module brings, as hired (`on`: it is on the team now). */
+  agents: z.array(z.object({ key: z.string(), name: z.string(), on: z.boolean() })),
   readme: z.string().nullable(),
 });
 export type ModuleContents = z.infer<typeof ModuleContents>;
@@ -711,7 +771,21 @@ export const UpdateRetried = z.object({ said: z.string() });
 export const SkillList = z.object({ skills: z.array(z.object({ id: z.string(), summary: z.string() })) });
 /** What runs, what the updater found and its last error; `null` when this build has no updater. */
 /** `settled`: no update step is under way (the last run finished, or failed). */
-export const UpdateStatus = z.object({ running: z.string().nullable(), available: z.object({ release: z.string(), notes: z.array(z.string()) }).nullable(), phase: z.string(), settled: z.boolean(), error: z.string().nullable() }).nullable();
+export const UpdateStatus = z
+  .object({
+    running: z.string().nullable(),
+    // `compare`: every change from the running release to this one.
+    available: z.object({ release: z.string(), notes: z.array(z.string()), compare: z.string() }).nullable(),
+    phase: z.string(),
+    settled: z.boolean(),
+    error: z.string().nullable(),
+    // The install night (`window`: hours of the day in `timezone`) and whether the setting lets the update wait for it.
+    auto: z.boolean(),
+    timezone: z.string(),
+    window: z.object({ from: z.number(), to: z.number() }),
+    last: z.object({ release: z.string(), outcome: z.enum(["installed", "failed"]), at: z.string().nullable(), why: z.string().nullable() }).nullable(),
+  })
+  .nullable();
 export type UpdateStatus = z.infer<typeof UpdateStatus>;
 
 // --- Phones and desktops that get notifications ---
@@ -726,6 +800,8 @@ const PushSubscription = z.object({
 export const PushAdd = z.object({ subscription: PushSubscription, label: PushLabel, rekey: z.string().optional() });
 export const PushRename = z.object({ label: PushLabel });
 export const NotifyTestInput = z.object({ transport: z.string().min(1).max(100) });
+// Every installed notice transport and whether it can send now (its connection is connected).
+export const NotifyChannels = z.object({ channels: z.array(z.object({ module: z.string(), up: z.boolean() })) });
 export const PushList = z.object({ key: z.string(), devices: z.array(PushDevice) });
 // `key`: the device's own paired-device key, shown once to the browser that enrolled: its worker decides a tap with it.
 export const PushAdded = z.object({ id: z.string(), key: z.string() });
@@ -868,7 +944,8 @@ const ConnectionAction = z.object({ kind: z.enum(["connect", "reconnect", "setup
 /** What a connection means for the owner, derived once on the server (`connectionView`). */
 export const ConnectionStateView = z.object({ state: ConnState, label: z.string(), why: z.string().optional(), action: ConnectionAction.optional(), since: z.string().optional() });
 export type ConnectionStateView = z.infer<typeof ConnectionStateView>;
-const ConnLine = z.object({ label: z.string(), value: z.string(), time: z.string().optional(), state: z.enum(["ok", "warn", "error"]), hint: z.string().optional() });
+/** `key`: a line a module raised as a need (a suggestion): the owner can dismiss it (`POST /api/connections/:id/dismiss`). */
+const ConnLine = z.object({ label: z.string(), value: z.string(), time: z.string().optional(), state: z.enum(["ok", "warn", "error"]), hint: z.string().optional(), key: z.string().optional() });
 const ConnAccount = z.object({ id: z.string(), label: z.string(), detail: z.string().optional(), state: z.enum(["ok", "expired", "unknown"]), primary: z.boolean().optional() });
 /** An optional scope group Connect may ask for: its words, the vendor scopes it adds, and whether the picker starts it ticked. */
 const ScopeGroupView = z.object({ id: z.string(), label: z.string(), scopes: z.array(z.string()), on: z.boolean() });
@@ -885,31 +962,39 @@ export const ConnectionTile = z.object({
   lastOkAt: z.string().nullable(),
   /** `groups`: optional scope groups Connect may ask for (`granted`: per account, the groups its grant holds, where it records them; `readOnly`: the organisation's read-only app is the client, so none is asked); `many`: Connect may name another account to add. */
   signin: z.object({ id: z.string(), mode: z.enum(["redirect", "device", "qr", "none"]), offer: z.boolean(), phone: z.boolean(), groups: z.array(ScopeGroupView), granted: z.record(z.string(), z.array(z.string())), readOnly: z.boolean(), many: z.boolean() }).nullable(),
-  setup: z.object({ flow: z.string(), done: z.boolean() }).nullable(),
+  /** `skipped`: the owner set the setup aside ("Skip this step"): it is theirs to come back to. */
+  setup: z.object({ flow: z.string(), done: z.boolean(), skipped: z.boolean() }).nullable(),
   /** Present when the connection works but a setup step still pairs the owner's own account on it: whether that pairing has landed on `connection`, the attesting one. */
   pairing: z.object({ paired: z.boolean(), connection: z.string() }).optional(),
   /** The "Ingest everything" toggle (phase 4 reads it). */
   bulkIngest: z.boolean(),
+  /** How many tools it offers: reads, and the ones that write (destructive ones included). */
+  tools: z.object({ read: z.number(), write: z.number() }),
   /** The agents holding any of its tools; `writes` when one of them writes. */
   usedBy: z.array(z.object({ agent: FaceRef, writes: z.boolean() })),
 });
 export type ConnectionTile = z.infer<typeof ConnectionTile>;
 /**
  * One warehouse source's scope as the owner reads it: what it last brought in (`polledAt`) and how it stands. `behind`: a live scope that
- * has not polled for much longer than its cadence; `gap`: a range the vendor no longer lists is unresolved; `resync`: the owner may press Resync
- * (it restarts a scope behind its cursor, walks a gap, or clears a refused authorisation). Messages from the vendor are data.
+ * has not polled for much longer than its cadence; `gap`: a range the vendor no longer lists is unresolved; `empty`: the source's tables
+ * hold no rows while a recent pass reported rows; `why`: why a retired scope was left out (`retired` only); `resync`: the owner may press
+ * Resync (it restarts a scope behind its cursor, walks a gap, clears a refused authorisation, or re-baselines a retired one or an empty
+ * one that walks history).
+ * Messages from the vendor are data.
  */
 export const SourceRow = z.object({
   source: z.string(),
   account: z.string(),
   scope: z.string(),
-  state: z.enum(["starting", "history", "live", "needs_resync", "needs_authorization"]),
+  state: z.enum(["starting", "history", "live", "needs_resync", "needs_authorization", "retired"]),
   polledAt: At.nullable(),
   fails: z.number(),
   error: Fenced.nullable(),
   auth: z.object({ cause: z.string(), message: Fenced, url: z.string().optional() }).nullable(),
   behind: z.boolean(),
   gap: z.boolean(),
+  empty: z.boolean(),
+  why: z.string().nullable(),
   resync: z.boolean(),
 });
 export type SourceRow = z.infer<typeof SourceRow>;
@@ -994,6 +1079,10 @@ export const PairSubmit = z.object({ value: z.string().min(1).max(256) });
 /** `code`: what the vendor showed after sign-in (Claude's paste-back); `url`: the address a loopback sign-in ended on. */
 /** `account`: the account a device sign-in was started for, so its dialog reads its own attempt. */
 export const ConnectionTestInput = z.object({ code: z.string().max(4096).optional(), url: z.string().max(8192).optional(), account: z.string().max(200).optional() });
+/** The key of a line the connection's sign-in report raised as a suggestion. */
+export const ConnectionDismiss = z.object({ key: z.string().min(1).max(120) });
+/** `skipped: false` takes the skip back. */
+export const SetupSkip = z.object({ skipped: z.boolean().default(true) });
 /** `account`: which account of a connection holding several; absent, the default one. */
 export const PrimaryInput = z.object({ account: z.string().min(1).max(200) });
 export const DisconnectInput = z.object({ account: z.string().max(200).optional() });
@@ -1012,11 +1101,11 @@ export const ConnectionTested = z.object({ state: z.enum(["pending", "connected"
 export const ConnectionSetupFlows = z.object({
   module: z.string(),
   redirect: z.object({ url: z.string(), via: z.enum(["callback", "loopback"]) }).optional(),
-  flows: z.array(z.object({ id: z.string(), label: z.string(), steps: z.array(z.object({ id: z.string(), kind: z.enum(["paste", "choose", "action", "wait"]), title: z.string().optional(), text: z.string().optional(), pairs: z.string().optional(), check: z.array(z.string()).optional(), ask: z.array(z.string()).optional(), secret: z.string().optional(), saved: z.boolean().optional(), values: z.array(z.string()).optional() })) })),
+  flows: z.array(z.object({ id: z.string(), label: z.string(), steps: z.array(z.object({ id: z.string(), kind: z.enum(["paste", "choose", "action", "wait"]), title: z.string().optional(), text: z.string().optional(), pairs: z.string().optional(), link: z.object({ label: z.string(), href: z.string() }).optional(), confirm: z.string().optional(), check: z.array(z.string()).optional(), ask: z.array(z.string()).optional(), secret: z.string().optional(), saved: z.boolean().optional(), if_unsaved: z.boolean().optional(), values: z.array(z.string()).optional() })) })),
 });
 /** `request`: this press's own id; an action sent again with it runs once. */
 export const ConnectionSetupStep = z.object({ flow: z.string().max(80), step: z.string().max(80), input: z.record(z.string(), z.unknown()).default({}), request: z.string().min(8).max(100).optional() });
-export const ConnectionSetupDone = z.object({ result: z.unknown() });
+export const ConnectionSetupDone = z.object({ result: z.unknown(), unsaved: z.array(z.object({ secret: z.string(), why: z.string() })).optional() });
 /** `id: null` returns to the owner's own apps. */
 export const OrganisationChoice = z.object({ id: z.string().regex(/^[a-z][a-z0-9-]{1,40}$/).nullable() });
 export const OrganisationApplied = z.object({ ok: z.boolean(), results: z.array(z.object({ module: z.string(), secret: z.string(), ok: z.boolean(), why: z.string().optional() })) });

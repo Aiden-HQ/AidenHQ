@@ -16,16 +16,30 @@ export type DumpSchema = (legacyUrl: string, schema: string) => Promise<string>;
  * worker reads read-only (`dir` on the host, `at` as the worker sees it) and the call into the module.
  */
 export type ModuleImports = {
+  /** Every loaded module that declares `legacy_import` files: the cutover reports each declared one legacy has no data for. */
+  modules(): readonly string[];
   files(module: string): readonly string[] | undefined;
   /** Each loaded module's declared legacy warehouse tables (`legacy_import.warehouse`), by module: the warehouse copy leaves them to it. */
   warehouse(): Record<string, readonly string[]>;
+  /** Each loaded source and the connection it reads through, by source: a connection may feed several sources (`gmail`, `docs`). */
+  sources?(): Record<string, string>;
   // Where the module's worker reads staged files read-only (`dir` on the host, `at` as the worker sees it); no other
   // module's worker sees it.
   stage(module: string): { dir: string; at: string } | undefined;
   invoke(module: string, input: unknown): Promise<{ ok: true; value: unknown } | { error: string; why: string }>;
+  /**
+   * Applies every loaded module's source declaration (`source:<name>.decl`) before the warehouse copy, so a served source's
+   * tables exist when `pre` copies the legacy rows that belong in them. Idempotent; a declaration that fails stops the copy
+   * (the kernel's own loader logs and leaves it out, so the copy would not know the source is served).
+   */
+  schemas?(): Promise<void>;
 };
 export type Stage = "pre" | "final" | "tail";
-export type Counts = { legacy: number; imported: number; dropped: Record<string, number> };
+/**
+ * What one step carried: `legacy` rows read, `imported` rows written or matched in the new core, `dropped` rows skipped by reason
+ * (each reason is listed in the report). Verification fails a step, and each of its `kinds`, that accounts for fewer rows than it read.
+ */
+export type Counts = { legacy: number; imported: number; dropped: Record<string, number>; kinds?: Record<string, Counts> };
 export type ImportReport = { stage: Stage; counts: Record<string, Counts>; listed: { kind: string; ref: string; why: string }[] };
 
 /**
@@ -60,6 +74,8 @@ export type CredentialsPort = {
   decl(connection: string): Connection | undefined;
   /** The destination a token for this connection is bound to (`credentials.put` stamps it). */
   binding(connection: string): Binding;
+  /** The folded binding an older sign-in saved (the borrower fingerprint hashed into the tenant), or none when it borrows nothing. */
+  folded(connection: string): Binding | undefined;
   /** The connection's own destination, without what its borrowers add (the tenant headers a legacy sign-in was made under). */
   destination(connection: string): Binding;
   put(connection: string, account: string, token: StoredToken): Promise<boolean>;
@@ -73,5 +89,5 @@ export type CredentialsPort = {
   /** The wait before the kernel's view of a saved setting is read again, and before a failed probe is retried (real time by default). */
   pause?(ms: number): Promise<void>;
 };
-export type Binding = Pick<StoredToken, "endpoint" | "resource" | "tenant" | "auth">;
+export type Binding = Pick<StoredToken, "endpoint" | "resource" | "tenant" | "auth" | "borrowers">;
 

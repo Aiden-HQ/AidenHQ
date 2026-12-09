@@ -9,7 +9,7 @@ import { z } from "zod";
 import type { Identity } from "../identity/index.ts";
 import { refuse, type WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
-import { NotifyTestInput, NotifyTestResult, Ok, PushAdd, PushAdded, PushList, PushRename } from "./contract.ts";
+import { NotifyChannels, NotifyTestInput, NotifyTestResult, Ok, PushAdd, PushAdded, PushList, PushRename } from "./contract.ts";
 import { NoInput, route, type AnyRoute } from "./route.ts";
 
 export type PushDeps = {
@@ -18,7 +18,7 @@ export type PushDeps = {
   // The vault's `vapid.json`; absent where no module host runs.
   vault?: { get(name: string): string | undefined; put(name: string, value: string): void };
   // One test message through one channel alone (the notice queue's `test`).
-  notices?: { test(module: string): Promise<{ sent: boolean; off?: true; reason?: string }> };
+  notices?: { test(module: string): Promise<{ sent: boolean; off?: true; reason?: string }>; ready(): Promise<{ module: string; up: boolean }[]> };
 };
 
 const Vapid = z.object({ subject: z.string().min(1), publicKey: z.string().min(1), privateKey: z.string().min(1) });
@@ -109,6 +109,17 @@ export function pushRoutes(d: PushDeps): AnyRoute[] {
         if (!user) return refuse("not_owner", "sign in as the owner");
         const r = await d.store.pool.query("delete from core.push_subscriptions where workspace_id = $1 and id = $2", [ws, params.id ?? ""]);
         return r.rowCount ? { ok: true } : refuse("not_found", "no such device");
+      },
+    }),
+    route({
+      method: "GET",
+      path: "/api/notify/channels",
+      auth: "session",
+      input: NoInput,
+      output: NotifyChannels,
+      async handle({ user }) {
+        if (!user) return refuse("not_owner", "sign in as the owner");
+        return { channels: d.notices ? await d.notices.ready() : [] };
       },
     }),
     route({

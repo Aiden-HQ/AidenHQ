@@ -388,7 +388,7 @@ test("every agent searches and reads the web unless its declaration turns it off
   const pair = mkdtempSync(join(tmpdir(), "ahq-web-"));
   writeFileSync(
     join(pair, "manifest.yaml"),
-    ["protocol: 2", "name: pair", "title: Pair", "description: One agent with the web, one without.", "agents:", "  open-bot: { name: Open }", "  closed-bot: { name: Closed, web_search: disabled }", ""].join("\n"),
+    ["protocol: 2", "version: 1.0.0", "core: ^1.0.0", "name: pair", "title: Pair", "description: One agent with the web, one without.", "agents:", "  open-bot: { name: Open }", "  closed-bot: { name: Closed, web_search: disabled }", ""].join("\n"),
   );
   for (const a of ["open-bot", "closed-bot"]) {
     mkdirSync(join(pair, "agents", a), { recursive: true });
@@ -401,35 +401,32 @@ test("every agent searches and reads the web unless its declaration turns it off
   expect((await h.q("select applies from core.module_prompts where module = 'model-tools' and id = 'web'"))[0]?.applies).toEqual({ when: { tools_any: ["web.search", "web.fetch"] } });
 }, 60_000);
 
-test("a subscribes block that stops parsing keeps its subscriptions and their checkpoints, loudly", async () => {
+test("a subscribes block that stops parsing refuses its module loudly, as any manifest error does", async () => {
   const dir = root({ kit });
   const file = join(dir, "kit", "manifest.yaml");
   const original = readFileSync(file, "utf8");
   writeFileSync(file, `${original}subscribes:\n  kit: { handler: on_note, filter: { resource: "*", kind: [note] } }\n  core: { handler: on_task, filter: { resource: "*", kind: [task.done] } }\n`);
   h = await world({ local: dir });
   const x = h;
-  const rows = () => x.q("select id, handler, filter, position, state from core.subscriptions where module = 'kit' order by handler");
+  const rows = () => x.q("select id, handler, filter, position from core.subscriptions where module = 'kit' order by handler");
   await x.q("update core.subscriptions set position = 42 where module = 'kit'");
   const before = await rows();
   expect(before.map((r) => [r.handler, r.filter])).toEqual([
     ["on_note", { connection: "kit", resource: "*", kind: ["note"] }],
     ["on_task", { connection: "core", resource: "*", kind: ["task.done"] }],
   ]);
-  // The next start reads a block with one entry that no longer parses (a filter value of the wrong type) beside a
-  // changed valid one: the whole block is left as it was.
+  // The next start reads a block with an entry that no longer parses (a filter value of the wrong type): the manifest is
+  // refused with its reason.
   writeFileSync(file, `${original}subscribes:\n  kit: { handler: on_note, filter: { resource: 5 } }\n  core: { handler: on_task, filter: { resource: "*", kind: [task.created] } }\n`);
-  const logged: string[] = [];
-  const error = console.error;
-  console.error = (...a: unknown[]) => void logged.push(a.map(String).join(" "));
-  const second = await x.restart().finally(() => (console.error = error));
+  const second = await x.restart();
   try {
-    expect(await rows()).toEqual(before);
-    expect(logged.some((l) => l.includes("module kit's subscribes block does not parse"))).toBe(true);
+    const [m] = await x.q("select state, why from core.modules where name = 'kit'");
+    expect(m?.state).toBe("refused");
+    expect(String(m?.why)).toContain("subscribes.kit.filter.resource");
   } finally {
     await second.close();
   }
 }, 60_000);
-
 
 test("a routine's event block is its agent's subscription (a bare resource is a one-item list), bound to its schedule and retracted with the routine", async () => {
   const dir = root({ kit });
@@ -485,7 +482,7 @@ test("a local module's agent_skills reach another module's agent and go when it 
   const commit = (listed: boolean, note = "") => {
     const base = "modules/library";
     mkdirSync(join(repoDir, base, "skills/owner-taste"), { recursive: true });
-    writeFileSync(join(repoDir, base, "manifest.yaml"), `protocol: 2\nname: library\ntitle: Library\ndescription: The agents' own skills.\n${listed ? "agent_skills:\n  kit-bot: [library.owner-taste]\n" : ""}`);
+    writeFileSync(join(repoDir, base, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: library\ntitle: Library\ndescription: The agents' own skills.\n${listed ? "agent_skills:\n  kit-bot: [library.owner-taste]\n" : ""}`);
     writeFileSync(join(repoDir, base, "skills/owner-taste/SKILL.md"), `---\nname: owner-taste\ndescription: What the owner likes.\n---\nPrefer calm colours.${note}\n`);
     git("add", "-A");
     git("commit", "-q", "--allow-empty", "-m", "library");
@@ -510,7 +507,7 @@ test("a local module's agent_skills reach another module's agent and go when it 
     mkdirSync(dirname(join(folder, "library", rel)), { recursive: true });
     writeFileSync(join(folder, "library", rel), text);
   };
-  const manifest = (listed: boolean) => `protocol: 2\nname: library\ntitle: Library\ndescription: The agents' own skills.\n${listed ? "agent_skills:\n  kit-bot: [library.owner-taste]\n" : ""}`;
+  const manifest = (listed: boolean) => `protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: library\ntitle: Library\ndescription: The agents' own skills.\n${listed ? "agent_skills:\n  kit-bot: [library.owner-taste]\n" : ""}`;
   write("manifest.yaml", manifest(true));
   write("skills/owner-taste/SKILL.md", "---\nname: owner-taste\ndescription: What the owner likes.\n---\nPrefer calm colours.\n");
   h = await hostWorld({ dirs: { official: root({ kit }), local: folder }, pins: { root: pins, fetch, instance: (repo) => (known && repo === "acme/instance" ? { url: repoDir } : undefined) } });
@@ -540,7 +537,20 @@ test("a local module's agent_skills reach another module's agent and go when it 
   expect(await skills()).toEqual(["kit.kit-howto", "library.owner-taste"]);
 }, 120_000);
 
-
+test("a module agent's internal flag is written from its declaration and cleared when the declaration drops it", async () => {
+  const x = await world({ local: root({ kit, peer: join(decl, "peer") }) });
+  try {
+    const peer = mod(x, "peer");
+    const bot = peer.manifest.agents?.["peer-bot"] ?? fail("no agent");
+    const internal = async () => (await x.q("select internal from core.agents where key = 'peer-bot'"))[0]?.internal;
+    expect(await x.host.publish({ ...peer, manifest: { ...peer.manifest, agents: { "peer-bot": { ...bot, internal: true } } } })).toEqual({ ok: true });
+    expect(await internal()).toBe(true);
+    expect(await x.host.publish({ ...peer, manifest: peer.manifest })).toEqual({ ok: true });
+    expect(await internal()).toBe(false);
+  } finally {
+    await x.close();
+  }
+}, 60_000);
 
 test("a saved grant list keeps its owner's decisions and still gets a tool the manifest adds later", async () => {
   h = await world({ local: root({ kit }) });

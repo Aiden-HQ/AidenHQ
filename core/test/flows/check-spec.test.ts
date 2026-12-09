@@ -3,7 +3,7 @@ import { afterEach, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { bindCheckFns } from "../../src/runtime/index.ts";
+import { bindCheckFns } from "../../src/code/index.ts";
 import { checkResult, CheckSpec, runCheck, verifyReceipt, type CodeHost } from "../../src/sandbox/index.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
 
@@ -39,7 +39,7 @@ function stub(root: string, name: string) {
   writeFileSync(join(dir, "recipe", "run.sh"), "true\n");
   writeFileSync(
     join(dir, "manifest.yaml"),
-    `protocol: 2\nname: ${name}\ntitle: ${name}\ndescription: A module written by a test.\nworker: { entry: src/main.ts }\nconnections:\n  ${name}:\n    transport: { kind: worker }\n    tools: { read: [upload, start] }\nchecks:\n  judge: { recipe: recipe, argv: ["true"], timeout_min: 1, title: judge, spec: { context: input }, result: true }\n`,
+    `protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: ${name}\ntitle: ${name}\ndescription: A module written by a test.\nworker: { entry: src/main.ts }\nconnections:\n  ${name}:\n    transport: { kind: worker }\n    tools: { read: [upload, start] }\nchecks:\n  judge: { recipe: recipe, argv: ["true"], timeout_min: 1, title: judge, spec: { context: input }, result: true }\n`,
   );
   writeFileSync(join(dir, "src", "main.ts"), `export default { tools: { ${name}: { upload: (input, ctx) => ctx.host("checks.input", input), start: (input, ctx) => ctx.host("checks.run", input) } } };\n`);
 }

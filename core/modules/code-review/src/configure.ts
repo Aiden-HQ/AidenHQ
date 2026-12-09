@@ -7,13 +7,17 @@ import { SLUG } from "./findings.ts";
 import { readSettingRow } from "./settings.ts";
 import { isMap } from "@aidenhq/core-sdk";
 
-const WATCH_FIELDS = ["repo", "preset", "repo_class", "drafts", "forks"];
+const WATCH_FIELDS = ["repo", "preset", "repo_class", "drafts", "forks", "rules", "by_tier", "ignore", "max_nits"];
 
 export async function configure(input: unknown, ctx: HostApi) {
   const watch = isMap(input) && Array.isArray(input.watch) ? input.watch : [];
   const unwatch = isMap(input) && Array.isArray(input.unwatch) ? input.unwatch : [];
-  if (!watch.length && !unwatch.length) throw new Error("say what to change: { watch: [{ repo, preset?, repo_class?, drafts?, forks? }], unwatch: [repo] }");
   const { value, rev } = await readSettingRow(ctx, "code_review");
+  // The owner's page asks for nothing to put its draft down: the proposal on the Save bar is cleared (an agent is told to say what to change).
+  if (!watch.length && !unwatch.length) {
+    if (!ctx.call.ref) return { changes: ["no changes"], _aidenhq: { settings_change: [] } };
+    throw new Error("say what to change: { watch: [{ repo, preset?, repo_class?, drafts?, forks?, rules?, by_tier?, ignore?, max_nits? }], unwatch: [repo] }");
+  }
   const doc = isMap(value) ? value : {};
   let repos = (Array.isArray(doc.repos) ? doc.repos : []).filter(isMap);
   for (const r of unwatch) {
@@ -24,11 +28,28 @@ export async function configure(input: unknown, ctx: HostApi) {
   for (const w of watch) {
     if (!isMap(w) || typeof w.repo !== "string" || !SLUG.test(w.repo)) throw new Error("watch names each repo as { repo: owner/name, … }");
     const extra = Object.keys(w).filter((k) => !WATCH_FIELDS.includes(k));
-    if (extra.length) throw new Error(`watch takes ${WATCH_FIELDS.join(", ")}, not ${extra.join(", ")} (rules and by_tier are changed in the setting itself)`);
+    if (extra.length) throw new Error(`watch takes ${WATCH_FIELDS.join(", ")}, not ${extra.join(", ")} `);
     const name = w.repo.toLowerCase();
     // A field left out keeps the repo's value, or the default for a repo not watched yet.
     const at = repos.findIndex((e) => String(e.repo).toLowerCase() === name);
-    const next = { ...(at >= 0 ? repos[at] : {}), ...w, repo: name };
+    const was: Record<string, unknown> = { ...(at >= 0 ? repos[at] : {}) };
+    const { by_tier, rules, ...rest } = w;
+    // by_tier merges per tier over what the entry has (a tier's given fields replace those, the others keep theirs; null drops the tier's own fields,
+    // the preset's again); rules null returns to the default rules.
+    if (by_tier !== undefined) {
+      if (!isMap(by_tier)) throw new Error("by_tier is a map of tier to { on_open?, on_push?, push_rounds? }");
+      const by: Record<string, unknown> = isMap(was.by_tier) ? { ...was.by_tier } : {};
+      for (const [t, v] of Object.entries(by_tier)) {
+        if (v === null) delete by[t];
+        else if (isMap(v)) by[t] = { ...(isMap(by[t]) ? by[t] : {}), ...v };
+        else throw new Error(`by_tier.${t} is { on_open?, on_push?, push_rounds? }, or null`);
+      }
+      if (Object.keys(by).length) was.by_tier = by;
+      else delete was.by_tier;
+    }
+    if (rules === null) delete was.rules;
+    else if (rules !== undefined) was.rules = rules;
+    const next = { ...was, ...rest, repo: name };
     if (at >= 0) repos[at] = next;
     else repos.push(next);
   }

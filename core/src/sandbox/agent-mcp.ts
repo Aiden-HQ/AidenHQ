@@ -14,9 +14,14 @@ export type AgentTool = { name: string; description: string; inputSchema: Record
 export type AgentCalls = {
   // Undefined while the attempt does not (yet, or any more) wait on this box: the box asks again.
   tools(caller: SandboxCaller & { ref: NonNullable<SandboxCaller["ref"]> }): Promise<AgentTool[] | undefined>;
+  // The harness asked for its tool list: these are the names Codex registers for the box's thread.
+  listed(caller: SandboxCaller & { ref: NonNullable<SandboxCaller["ref"]> }, names: string[]): Promise<void>;
   // `images`: data URLs a tool returned (a file read), shown to Codex beside its text.
   // `id`: the MCP request's id, so a transport retry of the same call is the same step (answered from its journal, never done twice).
-  call(caller: SandboxCaller & { ref: NonNullable<SandboxCaller["ref"]> }, name: string, args: Record<string, unknown>, id?: string): Promise<{ text: string; isError: boolean; images?: string[] }>;
+  // `as`, `ack`: the tool that answered and its `ack`, when it is not the one listed under `name` (a tail tool's call, by the name it gives).
+  call(caller: SandboxCaller & { ref: NonNullable<SandboxCaller["ref"]> }, name: string, args: Record<string, unknown>, id?: string): Promise<{ text: string; isError: boolean; images?: string[]; as?: string; ack?: boolean }>;
+  // Whether the run can call `name` now, listed or not.
+  offers(caller: SandboxCaller & { ref: NonNullable<SandboxCaller["ref"]> }, name: string): Promise<boolean>;
 };
 
 // One call at a time per box (per generation): the run's effects and its progress count follow the order Codex asked in.
@@ -52,7 +57,10 @@ export async function serveAgentMcp(caller: SandboxCaller, req: Request, o: { ca
   // The box started before its attempt began waiting on it (an early start), or after the attempt moved on: Codex asks again.
   if (!listed) return retry();
   const server = new Server({ name: "aidenhq", version: "1" }, { capabilities: { tools: {} } });
-  server.setRequestHandler(ListToolsRequestSchema, async () => ({ tools: listed.map((t) => ({ name: t.name, description: t.description, inputSchema: { type: "object", ...t.inputSchema } })) }));
+  server.setRequestHandler(ListToolsRequestSchema, async () => {
+    await o.calls.listed(who, listed.map((t) => t.name));
+    return { tools: listed.map((t) => ({ name: t.name, description: t.description, inputSchema: { type: "object", ...t.inputSchema } })) };
+  });
   server.setRequestHandler(CallToolRequestSchema, async (r, extra) => {
     const name = r.params.name;
     const out = await serial(`${caller.sandbox}:${caller.gen}`, async () => {
@@ -64,13 +72,15 @@ export async function serveAgentMcp(caller: SandboxCaller, req: Request, o: { ca
     // A result is released only while the token still resolves to the attempt that ran it, and a task marked untrusted while a
     // call ran gets nothing back from a tool an untrusted run is not offered. The core's acknowledgement of its own write always
     // is: it says what was done (a handoff that gave the task back ends this run's hold on it by design).
-    if ("at" in out && out.at && listed.find((t) => t.name === name)?.ack !== true) {
+    const real = ("as" in out && out.as) || name;
+    const ack = "ack" in out && out.ack !== undefined ? out.ack : listed.find((t) => t.name === name)?.ack === true;
+    if ("at" in out && out.at && !ack) {
       const after = await o.again();
       if (!after?.ref || after.gen !== out.at.gen || after.ref.attempt !== out.at.ref.attempt || after.ref.fence !== out.at.ref.fence) {
         return { content: [{ type: "text", text: "error: stale_authority: this run no longer holds its task" }], isError: true };
       }
-      if (!out.untrusted && after.untrusted && !((await o.calls.tools({ ...out.at, untrusted: true })) ?? []).some((t) => t.name === name)) {
-        return { content: [{ type: "text", text: `unknown tool ${name.slice(0, 80)}` }], isError: true };
+      if (!out.untrusted && after.untrusted && !(await o.calls.offers({ ...out.at, untrusted: true }, real))) {
+        return { content: [{ type: "text", text: `unknown tool ${real.slice(0, 80)}` }], isError: true };
       }
     }
     const images = "images" in out && out.images ? out.images.flatMap(imageBlock) : [];

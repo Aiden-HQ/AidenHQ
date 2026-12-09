@@ -18,7 +18,8 @@ const STATE: Record<"on" | "needs" | "off", { tone: StatusTone; word: string }> 
 export function TeammateReach({ agent, name }: { agent: string; name: string }) {
   const reach = useQuery(reachQuery(agent));
   const lines: Line[] = [
-    { id: "chats", icon: "chat", tone: 0, title: "Your chats", detail: `Write “cc ${name}” in a chat.`, state: { tone: "ok", word: "Always on" } },
+    { id: "chats", icon: "chat", tone: 0, title: "Your chats", detail: `Write “cc ${name}” in a chat${reach.data?.address ? ", or cc its address in an email" : ""}.`, state: { tone: "ok", word: "Always on" } },
+    ...(reach.data?.bot ? [{ id: "bot", icon: "agents" as IconName, tone: 6, title: "AidenHQ bot", detail: `Anyone can DM or @mention the Slack bot and name ${name}; it answers under ${name}'s name.`, state: { tone: "ok" as StatusTone, word: "On" } }] : []),
     ...(reach.data?.rows ?? []).map((r): Line => ({
       id: r.id,
       icon: r.kind === "app" ? "apps" : "chat",

@@ -14,6 +14,8 @@ export interface Flow {
   fields?: { secret: string }[];
   present?: Record<string, boolean>;
   signedIn?: boolean;
+  /** The sign-in it connects (board.signins id): the module's other connections are set up on its advanced path. */
+  signin?: string;
   /** Its optional second path (board.setup_flows `mode: advanced`): reached from the connection in Settings, Connections. */
   advanced?: { title: string };
 }
@@ -116,12 +118,14 @@ export function useFlows(): Flow[] | null {
   return useSyncExternalStore(watchFlows, () => snapshot, () => snapshot);
 }
 
-export function SetupButton({ module, primary, size, word }: { module: string; primary?: boolean; size?: "sm"; word?: string }) {
+/** `advanced`: the module's advanced page (its bot), which the basic flow's `done` says nothing about. */
+export function SetupButton({ module, primary, size, word, advanced }: { module: string; primary?: boolean; size?: "sm"; word?: string; advanced?: boolean }) {
   const flow = useFlows()?.find((f) => f.module === module);
   if (!flow) return null;
+  const done = !advanced && flow.done;
   return (
-    <a className={`btn${primary && !flow.done ? " primary" : ""}${size ? ` ${size}` : ""}`} href={`#/setup/${module}${flow.done ? "?change=1" : ""}`}>
-      {flow.done ? "Change setup" : (word ?? "Set up")}
+    <a className={`btn${primary && !done ? " primary" : ""}${size ? ` ${size}` : ""}`} href={`#/setup/${module}${advanced ? "?path=advanced" : done ? "?change=1" : ""}`}>
+      {done ? "Change setup" : (word ?? "Set up")}
     </a>
   );
 }

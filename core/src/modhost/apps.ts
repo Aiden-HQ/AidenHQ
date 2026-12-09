@@ -19,7 +19,7 @@ const PREFIX = "ahqa_";
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 const AppRow = z.object({ name: z.string(), module: z.string(), owner: z.string(), decl: z.record(z.string(), z.unknown()), enabled: z.boolean() });
 
-/** A pull request preview's name (`<app>-pr-<n>`, runtime/app-previews.ts): reserved, so no declared app shares its login. */
+/** A pull request preview's name (`<app>-pr-<n>`, apps/app-previews.ts): reserved, so no declared app shares its login. */
 export const PREVIEW = /^[a-z][a-z0-9-]*-pr-[1-9][0-9]*$/;
 /** The schema an app's own data lives in (the name phase 8 imports into): `app_` and its name with `_` for `-`. */
 export const appSchema = (app: string) => `app_${app.replaceAll("-", "_")}`;

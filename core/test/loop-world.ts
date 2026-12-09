@@ -3,7 +3,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { AgentId, SandboxId, TaskId, WorkspaceId } from "../src/kinds/index.ts";
-import { createLoop, loadPrompts, PROMPTS_DIR, type CodexPrompt, type DeployPort, type PageFetch, type SetupGuidePort, type SkillIndex, type TaskSearch, type TaskWaits, type StreamBus } from "../src/loop/index.ts";
+import { createLoop, loadPrompts, PROMPTS_DIR, type CodexPrompt, type DeployPort, type PageFetch, type SetupGuidePort, type TaskSearch, type TaskWaits, type StreamBus } from "../src/loop/index.ts";
+import type { SkillIndex } from "../src/modhost/index.ts";
 import { isolatedRunner } from "../src/modhost/index.ts";
 import { createModels, createOpenRouter, OPENROUTER_PICKS, type ProviderId } from "../src/models/index.ts";
 import { codeHostFor, localCodeHost, type FilingGate } from "../src/sandbox/index.ts";
@@ -12,6 +13,7 @@ import { closeEnvelope } from "../src/policy/index.ts";
 import type { Executor, ReviewHook, SendGate, ToolPorts, ToolResult } from "../src/writes/index.ts";
 import { answer, fakeServer, fnCall, type Reply } from "./fake-openrouter.ts";
 import { world, type World, type WorldOpts } from "./fixture.ts";
+import { codePart } from "../src/code/index.ts";
 
 // An agent's calls go out on its routing session (`aidenhq:<agent>`, or a side call's `aidenhq:<agent>:<…>`).
 const ofAgent = (session: string, agent: string) => session === `aidenhq:${agent}` || session.startsWith(`aidenhq:${agent}:`);
@@ -34,6 +36,10 @@ export type LoopWorld = World & {
   replyAs(agent: AgentId, ...r: Reply[]): void;
   /** Every call the scripted boxes made, in order; with an agent, only its. */
   calls(agent?: AgentId): BoxCall[];
+  /** Waits for the scripted box the driver is running to end its calls (before a shared world's tables go back). */
+  drain(): Promise<void>;
+  /** Forgets the scripts, the calls made, the requests the fake received and the clock's move: a shared world's next test starts with none. */
+  forget(): void;
   /** What each agent box was launched with (its turn prompt, handbook, model), oldest first; with an agent, only its. */
   specs(agent?: AgentId): Promise<BoxSpec[]>;
   stream: StreamBus;
@@ -140,7 +146,7 @@ export async function loopWorld(
     ...(o.gate ? { gate: o.gate } : {}),
     ...(o.attempts ? { attempts: o.attempts } : {}),
     ...(o.leaseSeconds ? { leaseSeconds: o.leaseSeconds } : {}),
-    ...(o.noComputers ? {} : { sandbox }),
+    ...(o.noComputers ? {} : { sandbox, parts: { code: codePart } }),
     ...(o.sources ? { sources: o.sources } : {}),
     ...(o.attests ? { attests: o.attests } : {}),
   });
@@ -149,6 +155,7 @@ export async function loopWorld(
   // The scripted boxes: each agent box its attempt waits on runs its agent's next script, once.
   const made: BoxCall[] = [];
   const done = new Set<string>();
+  const running = new Set<Promise<unknown>>();
   let stopped = false;
   const turnOf = (r: Reply): { calls: { name: string; args: Record<string, unknown> }[]; text?: string } => {
     const items = (r.events ?? []).flatMap((e) => (e["type"] === "response.output_item.done" ? [z.record(z.string(), z.unknown()).parse(e["item"])] : []));
@@ -156,11 +163,15 @@ export async function loopWorld(
     const text = items.filter((i) => i["type"] === "message").flatMap((i) => z.array(z.looseObject({ text: z.string().optional() })).catch([]).parse(i["content"]).map((c) => c.text ?? "")).join("");
     return calls.length ? { calls } : { calls, text };
   };
-  const runBox = async (b: { id: string; agent: string; item: string; wait: string; untrusted: boolean }) => {
+  const runBox = async (b: { id: string; agent: string; item: string; wait: string; untrusted: boolean; gen: number }) => {
     const owner = await w.core.store.tx((tx) => itemOwner(tx, WorkspaceId.parse(w.ws), b.item));
     const ac = w.core.agentCalls;
     if (!owner.ref || !ac) return;
-    const caller = { ws: WorkspaceId.parse(w.ws), sandbox: SandboxId.parse(b.id), gen: 1, kind: "session" as const, ref: owner.ref, item: b.item, untrusted: b.untrusted, envelope: null };
+    const caller = { ws: WorkspaceId.parse(w.ws), sandbox: SandboxId.parse(b.id), gen: b.gen, kind: "session" as const, ref: owner.ref, item: b.item, untrusted: b.untrusted, envelope: null };
+    // A box's harness lists the MCP tools when it starts or resumes its thread: a real box makes that request, so the
+    // scripted one does too, and the kernel records the catalog the thread registered.
+    const served = await ac.tools(caller);
+    if (served) await ac.listed(caller, served.map((t) => t.name));
     let final = "ok";
     for (;;) {
       // A box whose run no longer waits on it (superseded, ended) takes no further script: the kernel stops it.
@@ -190,14 +201,16 @@ export async function loopWorld(
     : (async () => {
         while (!stopped) {
           const rows = await w.q(
-            `select s.id, s.agent_id, s.work_item, s.wait, s.untrusted from core.sandboxes s join core.attempts a on a.task_id = s.task_id and a.waiting->>'name' = s.wait
+            `select s.id, s.agent_id, s.work_item, s.wait, s.untrusted, s.gen from core.sandboxes s join core.attempts a on a.task_id = s.task_id and a.waiting->>'name' = s.wait
              where s.spec->>'mode' = 'agent' and s.state in ('launching', 'running') order by s.created_at`,
           ).catch(() => []);
           for (const r of rows) {
             const id = String(r["id"]);
             if (done.has(id)) continue;
             done.add(id);
-            await runBox({ id, agent: String(r["agent_id"]), item: String(r["work_item"]), wait: String(r["wait"]), untrusted: r["untrusted"] === true }).catch((e: unknown) => o.logs?.push(`driver: ${String(e)}`));
+            const box = runBox({ id, agent: String(r["agent_id"]), item: String(r["work_item"]), wait: String(r["wait"]), untrusted: r["untrusted"] === true, gen: Number(r["gen"]) }).catch((e: unknown) => o.logs?.push(`driver: ${String(e)}`));
+            running.add(box);
+            await box.finally(() => running.delete(box));
           }
           await new Promise((ok) => setTimeout(ok, 25));
         }
@@ -206,6 +219,13 @@ export async function loopWorld(
     or,
     replyAs: (agent: AgentId, ...r: Reply[]) => void scripts.set(agent, [...(scripts.get(agent) ?? []), ...r]),
     calls: (agent?: AgentId) => made.filter((c) => !agent || c.agent === agent),
+    drain: async () => void (await Promise.all([...running])),
+    forget() {
+      scripts.clear();
+      made.length = 0;
+      or.requests.length = 0;
+      w.clock.offsetMs = 0;
+    },
     specs: async (agent?: AgentId) =>
       (await w.q("select id, agent_id, task_id, spec from core.sandboxes where spec->>'mode' = 'agent' and ($1::uuid is null or agent_id = $1) order by created_at", [agent ?? null])).map((r) => ({
         ...BoxSpecRow.parse(r["spec"]),

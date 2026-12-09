@@ -1,11 +1,10 @@
 import { z } from "zod";
 import { APP_BODY_CAP, AppRequestRefused, type AppPort, type AppResponse } from "../../launcher/protocol.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
-import { accessView, HostRefused, knownRoles, lockRole, setRole, type LiveCall, type LoadedModule, type ModuleHost, type Vault } from "../modhost/index.ts";
+import { agentSigner, accessView, HostRefused, knownRoles, lockRole, setRole, type LiveCall, type LoadedModule, type ModuleHost, type Vault } from "../modhost/index.ts";
 import type { warehouseReader } from "../sources/index.ts";
 import type { Store } from "../store/index.ts";
 import { agentProbes, authorize, checkRead, METHODS } from "./app-api.ts";
-import { agentSigner } from "./app-identity.ts";
 import { appGone, firstDeployPending } from "./app-gone.ts";
 import { errText } from "../kinds/index.ts";
 

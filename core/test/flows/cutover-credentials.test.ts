@@ -1,11 +1,13 @@
 import { afterAll, afterEach, describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { connectionsFor, credentialsCheck, importLegacy, verifyImport } from "../../src/cutover/index.ts";
 import { connectionDir, type NetPolicy } from "../../src/modhost/index.ts";
 import { createSettings, NO_MODULES, urlProblem } from "../../src/settings/index.ts";
-import { credentialsPort, manifestOf } from "../cutover-credentials.ts";
+import { credentialsPort, fullVault, manifestOf } from "../cutover-credentials.ts";
+import { world } from "../fixture.ts";
 import { EVENTS as KERNEL_EVENTS, dropImportedTemplate, importedWorld, KERNEL, type Imported } from "../cutover-world.ts";
 
 setDefaultTimeout(60_000);
@@ -18,6 +20,8 @@ const FAR = Date.now() + 30 * 86_400_000;
 
 const NOTION = manifestOf(`
 protocol: 2
+version: 1.0.0
+core: ^1.0.0
 name: notion
 title: Notion
 description: test
@@ -29,6 +33,8 @@ connections:
 `);
 const LINEAR = manifestOf(`
 protocol: 2
+version: 1.0.0
+core: ^1.0.0
 name: linear
 title: Linear
 description: test
@@ -39,6 +45,8 @@ connections:
 `);
 const GLEAN = manifestOf(`
 protocol: 2
+version: 1.0.0
+core: ^1.0.0
 name: glean
 title: Glean
 description: test
@@ -49,6 +57,8 @@ connections:
 `);
 const SLACK = manifestOf(`
 protocol: 2
+version: 1.0.0
+core: ^1.0.0
 name: slack
 title: Slack
 description: test
@@ -65,6 +75,8 @@ secrets:
 `);
 const GOOGLE = manifestOf(`
 protocol: 2
+version: 1.0.0
+core: ^1.0.0
 name: google
 title: Google
 description: test
@@ -206,6 +218,8 @@ describe("carrying legacy's sign-ins", () => {
 
 const AUDITOR = manifestOf(`
 protocol: 2
+version: 1.0.0
+core: ^1.0.0
 name: auditor
 title: Auditor
 description: test
@@ -241,6 +255,8 @@ describe("a pasted key whose connection's address and header are settings", () =
 
 const PRIMER = manifestOf(`
 protocol: 2
+version: 1.0.0
+core: ^1.0.0
 name: primer
 title: Primer
 description: test
@@ -253,6 +269,8 @@ settings:
 `);
 const JIRA = manifestOf(`
 protocol: 2
+version: 1.0.0
+core: ^1.0.0
 name: jira
 title: Jira
 description: test
@@ -267,6 +285,8 @@ settings:
 describe("a sign-in made at another address", () => {
   const CLICKHOUSE = manifestOf(`
 protocol: 2
+version: 1.0.0
+core: ^1.0.0
 name: clickhouse
 title: ClickHouse
 description: test
@@ -404,6 +424,40 @@ describe("verifying the carried sign-ins", () => {
     expect(port.probes).toEqual([]);
   });
 
+  test("a carried sign-in is checked against its borrowers' fingerprint, and the folded shape still names it", async () => {
+    open = await importedWorld();
+    const i = open;
+    const pair = (hosts: string[]) => manifestOf(`
+protocol: 2
+version: 1.0.0
+core: ^1.0.0
+name: pair
+title: Pair
+description: test
+connections:
+  pair_lend:
+    transport: { kind: mcp, url: "https://pair.example/mcp", auth: { oauth: { register: dynamic, scopes: { always: [] } } } }
+    tools: { read: [whoami], write: [], destructive: [] }
+    health: { tool: whoami }
+  pair_use:
+    transport: { kind: http, base: "https://pair.example/api", auth: { credential: pair_lend } }
+    tools: { read: [], write: [], destructive: [] }${hosts.length ? `\n    hosts: [${hosts.map((h) => JSON.stringify(h)).join(", ")}]` : ""}
+`);
+    const port = await credentialsPort({ store: i.w.core.store, ws: i.w.ws, vault: i.vault, manifests: [pair([])] });
+    await port.put("pair_lend", "default", { access_token: `at-${SECRET}`, expires_at: FAR });
+    await i.q("insert into cutover.idmap (workspace_id, kind, legacy_id, new_id) values ($1, 'credential', 'legacy-pair', 'pair_lend/default')", [i.w.ws]);
+    const carried = (p: typeof port) => credentialsCheck({ ws: i.w.ws, store: i.w.core.store, vault: i.vault, credentials: p, now: () => new Date() });
+    expect(await carried(port)).toEqual([{ connection: "pair_lend", account: "default", probe: "ok" }]);
+    // A borrower that moved or widened is a new destination: the token is not bound to it.
+    const wide = await credentialsPort({ store: i.w.core.store, ws: i.w.ws, vault: i.vault, manifests: [pair(["api.example"])] });
+    expect(await carried(wide)).toEqual([{ connection: "pair_lend", account: "default", problem: "its token is not bound to the connection's destination", probe: "skipped" }]);
+    // The folded shape the runtime restamps on read still names the destination it was saved under.
+    const saved = JSON.parse(i.vault.get(`${connectionDir(i.w.ws, "pair_lend")}/default.json`) ?? "null") as Record<string, unknown>;
+    const folded = createHash("sha256").update(JSON.stringify([saved.tenant ?? "", [["pair_use", "https://pair.example/api", ""]]])).digest("hex");
+    i.vault.put(`${connectionDir(i.w.ws, "pair_lend")}/default.json`, JSON.stringify({ ...saved, tenant: folded, borrowers: undefined }));
+    expect(await carried(port)).toEqual([{ connection: "pair_lend", account: "default", probe: "ok" }]);
+  });
+
   test("a probe that fails fails verification, unless the import already named the connection to connect again", async () => {
     const { i, port, run } = await carry({ probe: (c) => (c === "notion" || c === "google_workspace" ? { kind: "failed" as const, why: "401 unauthorized" } : { kind: "ok" as const }) });
     await run();
@@ -498,11 +552,96 @@ describe("Slack against the release's own manifest", () => {
   });
 });
 
+// A lender whose sign-in one borrowing connection sends, as `slack_user` borrows `slack`.
+function borrowing(o: { hosts?: string[]; second?: boolean; lendingUrl?: string } = {}) {
+  const hosts = o.hosts ? `\n    hosts: [${o.hosts.map((h) => `"${h}"`).join(", ")}]` : "";
+  return manifestOf(`
+protocol: 2
+version: 1.0.0
+core: ^1.0.0
+name: borrowing
+title: Borrowing
+description: test
+connections:
+  slack:
+    transport: { kind: mcp, url: "${o.lendingUrl ?? "https://mcp.example/mcp"}", auth: { oauth: { register: preregistered, client: { id_secret: lending_id }, scopes: { always: [] } } } }
+    tools: { read: [], write: [], destructive: [] }
+    accounts: many
+  slack_user:
+    transport: { kind: http, base: "https://api.example", auth: { credential: slack } }
+    tools: { read: [], write: [], destructive: [] }
+    accounts: many${hosts}${o.second ? `
+  slack_user_too:
+    transport: { kind: http, base: "https://other.example/api", auth: { credential: slack } }
+    tools: { read: [], write: [], destructive: [] }
+    accounts: many` : ""}
+`);
+}
+
+describe("a saved sign-in whose borrowing connections move", () => {
+  const closers: (() => Promise<void>)[] = [];
+  afterEach(async () => {
+    for (const c of closers.splice(0).reverse()) await c();
+  });
+  const fresh = async () => {
+    const w = await world();
+    closers.push(() => w.close());
+    return { w, vault: fullVault() };
+  };
+  const borrowed = (w: Awaited<ReturnType<typeof fresh>>["w"]) => `${connectionDir(w.ws, "slack")}/default.json`;
+  const save = (port: Awaited<ReturnType<typeof credentialsPort>>) =>
+    port.put("slack", "default", { access_token: "at-lending", refresh_token: "rt-lending", expires_at: FAR, client_id: "c1", token_endpoint: "https://t.example/token" });
+
+  test("a revision that adds a borrower's declared host asks for a sign-in instead of sending the saved grant there", async () => {
+    const { w, vault } = await fresh();
+    const port = await credentialsPort({ store: w.core.store, ws: w.ws, vault, manifests: [borrowing()] });
+    await save(port);
+    const widened = await credentialsPort({ store: w.core.store, ws: w.ws, vault, manifests: [borrowing({ hosts: ["api.example"] })] });
+    expect(await widened.get("slack")).toBeUndefined();
+    expect(await widened.unbound("slack")).toBe(true);
+    // A saved token whose borrower fingerprint is folded into the lender's tenant.
+    const legacy = createHash("sha256").update(JSON.stringify(["", [["slack_user", "https://api.example", ""]]])).digest("hex");
+    const token = JSON.parse(vault.get(borrowed(w)) ?? "null");
+    vault.put(borrowed(w), JSON.stringify({ ...token, tenant: legacy, borrowers: undefined }));
+    // A folded hash cannot prove only a host moved, so it is not reused for the widened destination either.
+    expect(await widened.get("slack")).toBeUndefined();
+    expect(await widened.unbound("slack")).toBe(true);
+  });
+
+  test("a new borrower destination, or a changed lender address, still asks for a sign-in", async () => {
+    const { w, vault } = await fresh();
+    const one = await credentialsPort({ store: w.core.store, ws: w.ws, vault, manifests: [borrowing()] });
+    await save(one);
+    const added = await credentialsPort({ store: w.core.store, ws: w.ws, vault, manifests: [borrowing({ second: true })] });
+    expect(await added.get("slack")).toBeUndefined();
+    expect(await added.unbound("slack")).toBe(true);
+    const elsewhere = await credentialsPort({ store: w.core.store, ws: w.ws, vault, manifests: [borrowing({ lendingUrl: "https://other.example/mcp" })] });
+    expect(await elsewhere.get("slack")).toBeUndefined();
+    expect(await elsewhere.unbound("slack")).toBe(true);
+  });
+
+  test("a token saved under the folded hash is restamped to the current shape when it is read", async () => {
+    const { w, vault } = await fresh();
+    const port = await credentialsPort({ store: w.core.store, ws: w.ws, vault, manifests: [borrowing()] });
+    await save(port);
+    const legacy = createHash("sha256").update(JSON.stringify(["", [["slack_user", "https://api.example", ""]]])).digest("hex");
+    const token = JSON.parse(vault.get(borrowed(w)) ?? "null");
+    vault.put(borrowed(w), JSON.stringify({ ...token, tenant: legacy, borrowers: undefined }));
+    const same = await credentialsPort({ store: w.core.store, ws: w.ws, vault, manifests: [borrowing()] });
+    expect(await same.get("slack")).toMatchObject({ value: "at-lending" });
+    const migrated = JSON.parse(vault.get(borrowed(w)) ?? "null");
+    expect(migrated.borrowers).toBe(same.binding("slack").borrowers);
+    expect(migrated.tenant).toBeUndefined();
+  });
+});
+
 describe("the connections map", () => {
   test("is derived from the manifests: the summoning source, `default` for a sign-in, `local` for a worker, an override wins", async () => {
     const m = new Map([
       ["google", manifestOf(`
 protocol: 2
+version: 1.0.0
+core: ^1.0.0
 name: google
 title: G
 description: t
@@ -516,6 +655,8 @@ sources:
 `)],
       ["intake", manifestOf(`
 protocol: 2
+version: 1.0.0
+core: ^1.0.0
 name: intake
 title: I
 description: t

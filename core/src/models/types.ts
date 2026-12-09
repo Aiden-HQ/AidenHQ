@@ -1,12 +1,14 @@
 import { z } from "zod";
 
-export const ROLES = ["default", "checker", "advisor", "chat"] as const;
+export const ROLES = ["default", "checker", "advisor", "vision", "chat"] as const;
 export type Role = (typeof ROLES)[number];
 export type ProviderId = "openrouter" | "chatgpt" | "claude";
+/** The model providers' connections, which belong to the kernel. */
+export const PROVIDER_CONNECTIONS: readonly ProviderId[] = ["openrouter", "chatgpt", "claude"];
 
 export type ModelPick = { model: string; effort: string };
 /** A provider's picks per role; a provider with no `chat` pick uses its `default` one for chat. */
-export type Picks = Record<"default" | "checker" | "advisor", ModelPick> & { chat?: ModelPick };
+export type Picks = Record<"default" | "checker" | "advisor" | "vision", ModelPick> & { chat?: ModelPick };
 
 /** A model a provider serves: prices in USD per million tokens (an estimate on a plan), `output` is its output ceiling. */
 export type CatalogModel = {

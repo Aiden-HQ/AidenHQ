@@ -20,7 +20,7 @@ let h: ReviewWorld;
 const A = "a".repeat(40);
 const B = "b".repeat(40);
 const REPO = "acme/app";
-const T = '"mod_code-review"';
+const T = '"mod_code_review"';
 const gz = (j: unknown) => gzipSync(JSON.stringify(j));
 const text = (j: unknown) => gz(j).toString("base64");
 const held = (b: Buffer) => JSON.parse(gunzipSync(b).toString("utf8"));

@@ -2,6 +2,7 @@ import { z } from "zod";
 import { WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import { importIdentity } from "./identity.ts";
+import { listed as listItem } from "./idmap.ts";
 import type { LegacySources } from "./legacy.ts";
 import type { Counts, DumpSchema, ExtraCtx, ImportReport, ImportStep, ModuleImports, Stage } from "./step.ts";
 import type { Settings } from "../settings/index.ts";
@@ -14,7 +15,7 @@ import { pgDumpSchema, warehousePre, warehouseTail } from "./warehouse.ts";
 import { TASK_STEPS } from "./tasks.ts";
 import { importObligations } from "./effects.ts";
 import { openGate } from "./finish.ts";
-import { readerPositions, sourceScopes } from "./cursors.ts";
+import { carryIngest, readerPositions, sourceScopes } from "./cursors.ts";
 import { importModuleStores } from "./modules.ts";
 import { localModulesFinal, localModulesTask } from "./local-modules.ts";
 import { importPairings } from "./pairings.ts";
@@ -73,6 +74,8 @@ export const STEPS: ImportStep[] = [
   { name: "readers", stage: "tail", run: readerPositions },
   { name: "scopes", stage: "tail", run: sourceScopes },
   { name: "modules", stage: "tail", run: importModuleStores },
+  // A connection whose legacy source schema held rows was ingesting: it ends bulk-on so its warehouse scopes run.
+  { name: "ingest", stage: "tail", run: carryIngest },
   { name: "runs", stage: "tail", run: importRuns },
   { name: "vault", stage: "tail", run: importVault },
   // The chosen organisation first: its shared clients go into the vault, then the credentials carry the owner's own over them.
@@ -111,6 +114,12 @@ export async function importLegacy(store: Store, owner: Store, src: LegacySource
     counts[step.name] = await step.run({ store, owner, ws, src, stage, now: o.now, dumpSchema: o.dumpSchema ?? pgDumpSchema, settings: o.settings, ...(o.ownerEmail === undefined ? {} : { ownerEmail: o.ownerEmail }), ...(o.work ? { work: o.work } : {}), ...(o.writes ? { writes: o.writes } : {}), ...(o.modules ? { modules: o.modules } : {}), ...(o.connections ? { connections: o.connections } : {}), ...(o.runnerLogs ? { runnerLogs: o.runnerLogs } : {}), ...(o.legacyVault ? { legacyVault: o.legacyVault } : {}), ...(o.vault ? { vault: o.vault } : {}), ...(o.credentials ? { credentials: o.credentials } : {}), ...(o.appHost ? { appHost: o.appHost } : {}), ...(o.ciRunners ? { ciRunners: o.ciRunners } : {}), ...(o.localPins ? { localPins: o.localPins } : {}), ...(o.archived ? { archived: o.archived } : {}) });
   return owner.tx(async (tx) => {
     await tx.query("update cutover.runs set ended_at = now(), counts = $3 where workspace_id = $1 and id = $2", [ws, run, JSON.stringify(counts)]);
+    // Every skip is in the report, with how many rows it left out, whether or not the step listed each row itself. A step run
+    // again replaces its own.
+    for (const [step, c] of Object.entries(counts)) {
+      await tx.query("delete from cutover.report where workspace_id = $1 and kind = 'skipped' and starts_with(ref, $2)", [ws, `${stage}.${step}: `]);
+      for (const [why, n] of Object.entries(c.dropped)) if (n > 0) await listItem(tx, ws, stage, { kind: "skipped", ref: `${stage}.${step}: ${why}`, why: `${n} legacy row${n === 1 ? "" : "s"} not carried` });
+    }
     const listed = (await tx.query("select kind, ref, why from cutover.report where workspace_id = $1 and stage = $2 and kind <> 'verify' order by kind, ref", [ws, stage])).rows.map((r) => Listed.parse(r));
     return { stage, counts, listed };
   });

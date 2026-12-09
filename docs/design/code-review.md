@@ -16,7 +16,7 @@ Rules that bind (owner and design):
 
 **New core (phase 3b):** `core/modules/code-review/` has no state service. Its subscriber queues each owed run and starts it as
 the module's `code-review` check through the kernel's `checks.run` (the PR's merge base laid at `/aidenhq-out/base`, a model token
-for that check alone). On `check.finished` the module reads the check from the kernel, verifies its receipt against its recipe,
+for that check alone). On `check.finished` the module reads the check from the kernel, verifies its receipt against its recipe (the recipe the check was launched with, as the kernel recorded it: an update landing while it ran invalidates nothing),
 the head and the result's bytes, then records the review and returns one `github_pr_review` call effect (`src/post.ts`: the run's own stored findings rendered
 in code, important ones as line comments on changed lines, the rest in the body; no agent run and no AI review). The kernel
 answers with a `call.outcome` receipt (the effect's `ref` is the run), and only that receipt settles the run `posted` or
@@ -140,7 +140,7 @@ code review's service and recipe, and the computer image.
   nothing): `lines` (additions plus deletions over every file but generated files and lockfiles; tests and docs count), `files`
   (how many count), `paths` (every changed path, a rename's old one and generated files included), `author`, `base` (the base
   branch) and `repo_class` (`critical`, `standard`, `sandbox`: only an input to the rules). `author` is `member` for the
-  instance's own App and for an `OWNER`, `MEMBER` or `COLLABORATOR` association (github-mcp raises a private-org member whose
+  instance's own App (the feed names its PRs `agent` by the App's bot login, read from the App's identity, never by name) and for an `OWNER`, `MEMBER` or `COLLABORATOR` association (github-mcp raises a private-org member whose
   association reads lower when write access shows it), `bot` for Dependabot and Renovate (never from a fork), else `outsider`.
 - **Snapshot.** github-mcp's `snapshot` reads the PR (head, base, author, `changed_files`), every page of its files, then the PR
   again; a moved head or base, or pages that don't hold `changed_files` files, drop it and the next poll tries again. Until a head
@@ -203,7 +203,9 @@ whose push review completed (a superseded one doesn't count); later heads are sk
 as a repo with no mandatory `on_push` (the findings still open decide); `aiden review` and `aiden review always` still run. One trigger is a batch: one run per combo, each posting its own review; its first mandatory run (else its first)
 rechecks the PR's still-open findings (whichever combo found them). A new head is a push once any review of the PR (but a one-off)
 completed, whole or partial, whatever became of its post; a PR pushed to before that gets its first review (`on_open`)
-at the newest head. A skipped or superseded run never counts, so the opening batch never runs twice for one PR. A failed run
+at the newest head. A skipped or superseded run never counts, so the opening batch never runs twice for one PR. At a head, each mandatory
+combo is judged by its newest attempt there, whichever moment it ran: a later clean post passes it, a newer failed or skipped
+attempt keeps its failure, and a newer queued, running or not-posted attempt waits. A failed run
 retries by itself a minute later (a mandatory one up to three times, any other once); a check that
 failed before it got a computer spent nothing. A run's model calls count against the install's spend limit like any call (the
 gateway's 402 past it: the run waits 30 minutes, its attempt not counted, and a mandatory run waiting on it shows "install spend
@@ -395,11 +397,16 @@ same `verdict()`, by one writer (`mirror()`), one verdict per commit:
 | reviewed, no important finding open | success "Reviewed" (with "partial coverage" when a reviewer didn't read it all) |
 | a tier with no mandatory reviewer (`not_required`) | success "No review needed" |
 | important findings open | failure, with the count and how to answer them |
-| a mandatory review failed past its retries (`failed`), wasn't posted (`not_posted`), hit the spend limit (`spend_limit`) or was skipped (`not_reviewed`) | failure naming the action: `aiden review`, or raise the limit |
+| a mandatory review failed (`failed`), wasn't posted (`not_posted`), hit the spend limit (`spend_limit`) or was skipped (`not_reviewed`) | failure naming the cause; a failed or unposted review runs again by itself (`aiden review` runs it now), the spend limit needs raising |
 | backlog: open when the repo was first watched, never asked for (`backlog`) | failure: comment `aiden review` (explicit, never a silent expected check) |
 | classifying, queued, running or being posted | nothing (expected) |
 | shown green, its verdict no longer final (a review asked again, a stricter tier, another PR at the commit) | pending "Being reviewed again" until the new verdict |
 
+- **Failure cause.** A mandatory run that failed past its retries has its whole `why` posted once as a PR comment naming the
+  combo and run id, up to one comment's length (it says so when it is longer): the status description is capped at 140
+  characters and keeps a short reason. `runs.cause_position` claims the one comment, and the caller that computes the trailing
+  status stores it in the position's `deliveries` row in the same transaction, so a retried delivery replays it rather than
+  recomputing under a spent claim.
 - **Per commit.** A status belongs to a commit, so the verdict does too: PRs at one head share one status, the worst of their
   verdicts (open findings, another failure, not final, success). Whatever changes a verdict without a new commit (a late post,
   an answer, a dismissal, a re-review, a setting) changes that commit's status on the next tick; a green is never left on a
@@ -463,8 +470,12 @@ A combo marked `mandatory` gates its repo's merges (the two compiled lists are u
   or answered). While a head's mandatory review is still being posted the verdict waits on the post, also while a post refused by
   something other than a decision (a rate limit, a restart, a failed call) is filed again 2, 4, 8, 16, then every 32 minutes while
   the PR is open; one refused for good (rejected, or out of tries) fails the head as not posted, its findings never gating, until a
-  mandatory review lands after it (`aiden review`). A failed mandatory run holds the head the same way; one by a reviewer the tier
-  no longer names holds nothing. A module's own write (the post, filed on the PR's review task) runs even when that task has
+  mandatory review lands after it. A failed mandatory run holds the head the same way; one by a reviewer the tier no longer names
+  holds nothing. Neither is a dead end: the module's minute tick runs the gate's failed or unposted mandatory reviews again at the
+  PR's current head, as `aiden review` would (the first failure at once, then 5 minutes doubling to an hour, for as long as the PR
+  is open), and queues any opening review the PR is owed without waiting for its next event. An opening review whose post GitHub
+  refused because the head moved was never seen: it counts as never had, so the current head gets the opening review whole
+  (core `rubric.ts` `waitsOn`, `subscriber.ts` `owed` and `heal`). A module's own write (the post, filed on the PR's review task) runs even when that task has
   closed meanwhile: the kernel's closed-task rule ends an agent's leftover request only.
 - **Findings.** A finding stays open (`findings.outcome` null) until a mandatory run's recheck confirms it fixed, it is answered
   on its thread, or the owner dismisses it on the board. Old and new findings gate alike. Every new head's first mandatory run gets
@@ -475,6 +486,7 @@ A combo marked `mandatory` gates its repo's merges (the two compiled lists are u
 - **Answers (owner, 2026-11-21).** A reply on Aiden's own thread (the service's record) for an open gating finding, from the PR's
   author (not a fork's) or someone with write access now, whose first word is `fixed`, `disputed`, `by design` or `won't fix`
   followed by a reason, closes it at once (`fixed`, else `dismissed`, keeping the answer as `claim`; owner, 2026-11-23: no recheck of a `fixed` claim). An agent records the same answer with the
+  A top-level PR comment answers by finding id (`fixed: <id> what changed`), one answer per line or paragraph, several to a comment; an answer whose first word is no id (a sha) names its finding by its exact full title, then a colon or dash and the reason, when exactly one open finding has it; fenced examples count for nothing.
   `code_review_resolve` tool (engine `resolve`, the same `answer` path, no GitHub write: a GitHub refusal never holds a merge);
   an important finding's answer is then replied on its thread by the service (the `code-review.reply` write, Tier 0, queued in
   the `replies` table and filed again later when refused; it never holds the outcome), a nit's is not. A human's thread reply
@@ -489,7 +501,7 @@ A combo marked `mandatory` gates its repo's merges (the two compiled lists are u
 - **Verdict.** `GET /v1/verdict?repo=&pr=&head=` (only the github module's own token, which the service checks with the kernel's
   `/v1/whoami`: no shared secret): `pass` once each mandatory reviewer that reviewed the head has a run there that is done
   (whole, partial or carried), and no gating finding is open; else `wait` with each reason and how it unblocks (not started, the
-  PR moved, queued or running, skipped, failed past its retries, not posted, spend limit, findings open). A mandatory review that
+  PR moved, queued or running, skipped, failed, not posted, spend limit, findings open). A mandatory review that
   can't run blocks until it is reviewed (owner, 2026-12-01). The status above is its final form.
 - **Merge gate.** The head's `aidenhq/review` status (above, Readers): a repo not on the gated list never needs it, so an install
   without code review merges as before. With the check required in the repo's ruleset, the owner's own merges on GitHub wait for

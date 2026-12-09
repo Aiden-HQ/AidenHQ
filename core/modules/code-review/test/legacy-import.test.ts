@@ -21,7 +21,7 @@ const REPO = "acme/app";
 const WATCHED = { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { push_rounds: 1 } } }] };
 const ENTRY = readConfig(WATCHED).repos[0]!;
 const [OPEN] = ENTRY.tiers.standard.on_open, [PUSH] = ENTRY.tiers.standard.on_push;
-const T = '"mod_code-review"';
+const T = '"mod_code_review"';
 const rows = async (x: HostWorld, sql: string) => (await x.db.owner.pool.query(sql)).rows;
 
 const AGENT_LEGACY = "legacy-agent-1", AGENT_NEW = randomUUID();
@@ -74,7 +74,7 @@ test("an open PR keeps its tier, its reviews, its push rounds and every finding'
   h = await reviewWorld({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
   mini = legacy();
   const run = () => legacyInvoke(h!, "code-review", mini!.root, [CODE_REVIEW_DB], { agents: { [AGENT_LEGACY]: AGENT_NEW } });
-  expect(await run()).toMatchObject({ ok: true, value: { counts: { prs: 1, runs: 5, findings: 3 } } });
+  expect(await run()).toMatchObject({ ok: true, value: { counts: { prs: { read: 1, carried: 1 }, runs: { carried: 5 }, findings: { carried: 3 } } } });
   expect(await rows(h, `select repo, number, head, base_ref, tier, tier_head, tier_config, base_sha, intent from ${T}.prs`)).toEqual([
     { repo: REPO, number: 7, head: A, base_ref: "main", tier: "standard", tier_head: A, tier_config: ENTRY.hash, base_sha: BASE, intent: "Add a thing" },
   ]);
@@ -100,5 +100,5 @@ test("an open PR keeps its tier, its reviews, its push rounds and every finding'
   await h.host.workers.invoke("code-review", "subscriber:code-review.on_pull_request", { events: [event("1", "pull_request.opened", A), event("2", "pull_request.synchronize", C)] }, 20_000, {});
   expect(await newRuns(h)).toEqual([]);
   // A second import changes nothing.
-  expect(await run()).toMatchObject({ ok: true, value: { counts: { prs: 0, runs: 0, findings: 0 } } });
+  expect(await run()).toMatchObject({ ok: true, value: { counts: { prs: { read: 1, carried: 1 }, runs: { carried: 5 }, findings: { carried: 3 } } } });
 });

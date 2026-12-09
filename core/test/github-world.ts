@@ -9,6 +9,7 @@ import type { WorldOpts } from "./fixture.ts";
 import { hostWorld } from "./modhost-world.ts";
 import { sharedWorld } from "./shared-world.ts";
 import { until } from "./until.ts";
+import { codePart } from "../src/code/index.ts";
 
 // The real github module (core/modules/github) with GitHub's REST and GraphQL API pointed at one fake vendor: a copy of
 // the module whose manifest names the fake as its base, GraphQL host and log host, and whose entry builds the module with
@@ -52,7 +53,7 @@ export async function githubWorld(o: { moduleTicks?: boolean; modules?: string[]
   for (const [at, stubs] of [[root, o.stubs ?? {}], [local, o.localStubs ?? {}]] as const) {
     for (const [name, stub] of Object.entries(stubs)) {
       mkdirSync(join(at, name, "src"), { recursive: true });
-      writeFileSync(join(at, name, "manifest.yaml"), `protocol: 2\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${stub.manifest}\n`);
+      writeFileSync(join(at, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${stub.manifest}\n`);
       if (stub.main) writeFileSync(join(at, name, "src", "main.ts"), stub.main);
       if (stub.agent) {
         mkdirSync(join(at, name, "agents", stub.agent), { recursive: true });
@@ -62,6 +63,8 @@ export async function githubWorld(o: { moduleTicks?: boolean; modules?: string[]
   }
   writeFileSync(join(dir, "src", "test-main.ts"), `import { github } from "./main.ts";\nexport default github({ rest: ${JSON.stringify(vendor.url)} });\n`);
   const h = await hostWorld({
+    // The code host's host functions (review gate, publish check) come with the code part.
+    parts: { code: codePart },
     ...(o.moduleTicks ? { moduleTicks: true } : {}),
     dirs: { official: root, ...(o.localStubs ? { local } : {}) },
     livenessMs: 10_000,
@@ -116,6 +119,7 @@ export async function githubWorld(o: { moduleTicks?: boolean; modules?: string[]
   return {
     h,
     db: h.db,
+    core: h.core,
     vendor,
     agent,
     hooks,
@@ -134,4 +138,4 @@ export type GithubWorld = Awaited<ReturnType<typeof githubWorld>>;
 
 // The world a github test file's tests share: `fresh(key, opts)` (see shared-world.ts) boots one per run of tests with the same key
 // (a test file lists its tests grouped by key), and each test names its own tasks, repos and branches.
-export const sharedGithub = () => sharedWorld<GithubWorld, [key: string, o?: Parameters<typeof githubWorld>[0]]>((...[, o]) => githubWorld(o), (w) => w.reset(), { key: (key) => key, tables: () => ["core.flow_churn"] });
+export const sharedGithub = () => sharedWorld<GithubWorld, [key: string, o?: Parameters<typeof githubWorld>[0]]>((...[, o]) => githubWorld(o), (w) => w.reset(), { key: (key) => key });

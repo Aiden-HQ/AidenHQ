@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AppPort, AppSpec, AppStatus } from "../../launcher/protocol.ts";
 import { appSchema, gateTable, identityKeys, myAppsFor, whoIs, type GateDeps } from "../../src/modhost/index.ts";
-import type { AppImages } from "../../src/runtime/index.ts";
+import { appsPart } from "../../src/apps/index.ts";
+import type { AppImages } from "../../src/apps/index.ts";
 import type { JobOutcome, JobPort, JobRun } from "../../src/sandbox/index.ts";
 import { fixtures, hostWorld, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
@@ -85,7 +86,7 @@ async function previewWorld(o: { render?: boolean } = {}) {
   };
   const jobs = fakeJobs();
   const render = o.render ? { jobs: jobs.jobs, renderImage: `example.test/computer@sha256:${"c".repeat(64)}` } : {};
-  const w = await hostWorld({ livenessMs: 30_000, dirs: { official, local: join(RUN, "local") }, apps: { port: fake.port, images, agentsOrgs: () => ["Example-Org"], toolsUrl: "http://gate:3131/apps/v1", ...render } });
+  const w = await hostWorld({ livenessMs: 30_000, dirs: { official, local: join(RUN, "local") }, parts: { apps: appsPart }, apps: { port: fake.port, images, agentsOrgs: () => ["Example-Org"], toolsUrl: "http://gate:3131/apps/v1", ...render } });
   const refused = [...w.host.registry.refused.entries()];
   if (refused.length) throw new Error(`refused: ${JSON.stringify(refused)}`);
   w.vault.put("apps/dash/DASH_SALT", "salt-value");
@@ -266,10 +267,10 @@ test("a note carried from legacy waits for its repository's baseline, then rewri
   await a.share("dash", "dash.example.com");
   await a.setting("app_previews", true);
   await a.setting("github_repos", ["example-org/dash"]);
-  await a.db.owner.pool.query(`insert into "mod_apps-platform".previews (name, app, pr, said, comment) values ('dash-pr-4', 'dash', 4, $1, 4242)`, [`${sha("4")}:carried`]);
+  await a.db.owner.pool.query(`insert into "mod_apps_platform".previews (name, app, pr, said, comment) values ('dash-pr-4', 'dash', 4, $1, 4242)`, [`${sha("4")}:carried`]);
   // Before the feed's first read nothing says PR 4 closed: the note stays.
   expect(await a.take()).toEqual([]);
-  expect((await a.db.owner.pool.query(`select name from "mod_apps-platform".previews`)).rows).toEqual([{ name: "dash-pr-4" }]);
+  expect((await a.db.owner.pool.query(`select name from "mod_apps_platform".previews`)).rows).toEqual([{ name: "dash-pr-4" }]);
   // The baseline has it closed: legacy's own comment says the preview is gone.
   await a.resync();
   const gone = await a.take();
@@ -280,7 +281,7 @@ test("a note carried from legacy waits for its repository's baseline, then rewri
   await outcome("refused");
   expect((await a.take()).map((x) => x.args.number)).toEqual([4]);
   await outcome("delivered");
-  expect((await a.db.owner.pool.query(`select name from "mod_apps-platform".previews`)).rows).toEqual([]);
+  expect((await a.db.owner.pool.query(`select name from "mod_apps_platform".previews`)).rows).toEqual([]);
 }, 60_000);
 
 test("a preview is routed only once it passes the identity gate: one serving without sign-in fails, one the platform couldn't check goes again", async () => {

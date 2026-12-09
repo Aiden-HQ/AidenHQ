@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import type { ReviewHook } from "../../../src/writes/index.ts";
 import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
+import { boardPart } from "../../../src/board/index.ts";
 
 const here = new URL("..", import.meta.url).pathname;
 
@@ -51,7 +52,7 @@ function root(): string {
   cpSync(here, join(dir, "aria"), { recursive: true, filter: (p) => !p.includes("/test") });
   for (const [name, s] of Object.entries(STUBS)) {
     mkdirSync(join(dir, name, "src"), { recursive: true });
-    writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${s.manifest}\n`);
+    writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${s.manifest}\n`);
     if (s.main) writeFileSync(join(dir, name, "src", "main.ts"), s.main);
     if (s.agent) {
       mkdirSync(join(dir, name, "agents", s.agent), { recursive: true });
@@ -66,7 +67,7 @@ function root(): string {
 }
 
 export async function ariaWorld(o: { review?: ReviewHook; board?: boolean } = {}): Promise<HostWorld> {
-  const h = await hostWorld({ dirs: { official: root() }, livenessMs: 30_000, ...(o.board ? { withBoard: { listen: { port: 0, hostname: "127.0.0.1" } } } : {}), review: o.review ?? (async () => ({ decision: "approve", reason: "test" })) });
+  const h = await hostWorld({ dirs: { official: root() }, livenessMs: 30_000, ...(o.board ? { parts: { board: boardPart }, withBoard: { listen: { port: 0, hostname: "127.0.0.1" } } } : {}), review: o.review ?? (async () => ({ decision: "approve", reason: "test" })) });
   const refused = h.host.registry.refused;
   if (refused.size || !h.host.registry.modules.has("aria")) throw new Error(`aria did not load: ${JSON.stringify([...refused])}`);
   // Phase 5 registers the page namespace with its frame route; the page is called the way it will call it.

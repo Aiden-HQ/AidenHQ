@@ -2,17 +2,19 @@ import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig, type Config } from "../config/index.ts";
-import { firstRunRoutes, search } from "../board/index.ts";
+import { appsPart } from "../apps/index.ts";
+import { boardPart, firstRunRoutes, search } from "../board/index.ts";
 import { WorkspaceId } from "../kinds/index.ts";
 import { kernelFacts } from "./facts.ts";
 import { createLoop, loadPrompts, PROMPTS_DIR } from "../loop/index.ts";
-import { adapterClient, detectSandbox, fileVault, isolatedRunner, netPolicy, ownServiceUrl, placeLocal, type FetchOpts, type Registry } from "../modhost/index.ts";
-import { keyCheck, markSignedOut, PROVIDER_CONNECTIONS, providerReadiness, providerSignin } from "../board/index.ts";
-import { activeFromSettings, createChatGPT, EMBEDDING_MODEL, createClaude, createModels, createOpenRouter, launcherClaudeBox } from "../models/index.ts";
+import { adapterClient, detectSandbox, fileVault, isolatedRunner, markSignedOut, netPolicy, ownServiceUrl, placeLocal, type FetchOpts, type Registry } from "../modhost/index.ts";
+import { keyCheck, providerReadiness, providerSignin } from "../board/index.ts";
+import { activeFromSettings, createChatGPT, EMBEDDING_MODEL, createClaude, createModels, createOpenRouter, launcherClaudeBox, PROVIDER_CONNECTIONS } from "../models/index.ts";
 import type { SettingsView } from "../settings/index.ts";
-import { computersOpts, installApps, listedRepos, provisionInstanceRepo, repoSettings, launcherApps, launcherClient, launcherJobs, startCore } from "../runtime/index.ts";
+import { catalogsLoaded, configuredModels, hostSources, mountCanary, startCanary, startCore } from "../runtime/index.ts";
+import { codePart, computersOpts, installApps, listedRepos, provisionInstanceRepo, repoSettings, launcherApps, launcherClient, launcherJobs, reviewTargetsFrom, runCanary } from "../code/index.ts";
 import { MIGRATION_FILE, migrate, openStore, type Store } from "../store/index.ts";
-import { controlSocket, hostCredentials, hostImports, kernelRunDir, serveCutover } from "../cutover/index.ts";
+import { controlSocket, cutoverPart, hostCredentials, hostImports, kernelRunDir, serveCutover } from "../cutover/index.ts";
 import { adapterAt } from "./adapters.ts";
 import { drain } from "./drain.ts";
 import { createLifecycle, mountLifecycle } from "./open.ts";
@@ -199,6 +201,8 @@ export async function runKernel(env: Env): Promise<void> {
       }
     : undefined;
   const core = await startCore(cfg, {
+    // The kernel composes every part.
+    parts: { board: boardPart, apps: appsPart, cutover: cutoverPart, code: codePart },
     // What a call really cost, read back from the gateway's generation, so a close or the gateway books the true figure and not an estimate.
     trueUp: (g) => models.trueUp(g).catch(() => undefined),
     generation: (g) => models.generation(g),
@@ -233,12 +237,40 @@ export async function runKernel(env: Env): Promise<void> {
   });
   if (!core.http) throw new Error("kernel: the listener did not start");
   mountLifecycle(core.http, lifecycle, { install: ws });
+  // Once this release is open (an update's reopen, or any restart), one small request per configured model goes the way an agent's does;
+  // the updater's health loop reads what failed and tells the owner once.
+  let canary: ReturnType<typeof startCanary> | undefined;
+  mountCanary(core.http, { probeKey: env.AIDENHQ_PROBE_KEY, report: () => canary?.report() });
+  const gateway = core.gateway;
+  if (gateway) {
+    const log = (m: string, f?: Record<string, unknown>) => console.error(`kernel: ${m}`, f ?? "");
+    void gate.whenOpen().then(() => {
+      canary = startCanary({
+        log,
+        run: async () => {
+          const review = core.modules ? reviewTargetsFrom(core.modules, gateway.resolve) : undefined;
+          const targets = await configuredModels({ store: core.store, ws, models, ...(review ? { review } : {}) });
+          // Code review's models are OpenRouter's whatever runs the agents: its list loads beside the active provider's.
+          await catalogsLoaded(models, [...new Set(targets.map((t) => t.provider))]);
+          return runCanary({ store: core.store, ws, gateway, release, log }, targets);
+        },
+      });
+    });
+  }
   // The cutover's control (an import stage, the sign-in check), for `aidenhq` run in this container only.
   const cutoverOwner = openStore(cfg, { role: "owner" });
   const host = core.modules;
   const control = host
     ? serveCutover(controlSocket(env), {
-        ws, store: core.store, owner: cutoverOwner, settings: core.settings, writes: core.writes, modules: hostImports(host), vault, vaultDir: env.AIDENHQ_SECRETS ?? "/var/lib/aidenhq/secrets",
+        ws, store: core.store, owner: cutoverOwner, settings: core.settings, writes: core.writes,
+        // A served source's schema exists before the warehouse pre-copy: the copy refuses a table it has no target for.
+        // A declaration that fails stops the copy, since an unapplied source would not be known to be served and its rows skipped.
+        modules: hostImports(host, async () => {
+          const failed = new Set<string>();
+          await hostSources(host, { databaseUrl: cfg.databaseUrl, admin: () => openStore(cfg, { role: "owner" }), store: core.store, vault }, ws, undefined, failed);
+          if (failed.size) throw new Error(`sources: ${[...failed].join(", ")} did not load; the warehouse copy stops so their legacy rows are not dropped`);
+        }),
+        vault, vaultDir: env.AIDENHQ_SECRETS ?? "/var/lib/aidenhq/secrets",
         credentials: hostCredentials(host),
         localPins: { place: (name, from) => placeLocal(library.root, name, from), load: () => host.converge() },
         signin: {
@@ -267,23 +299,47 @@ export async function runKernel(env: Env): Promise<void> {
   lifecycle.markPrepared();
   console.error(`kernel ${release}: prepared${lifecycle.isOpen() ? ", open" : ", held until reopened"}`);
   let updates: { stop(): void } | undefined;
-  if (updater) void lifecycle.whenOpen().then(() => void (updates = startUpdates({ store: core.store, ws, models, billing: core.billing, view: core.view, settings: core.settings, client: updater })));
-  // A carried adapter session (Telegram, WhatsApp) starts `needs_connect` and only the adapter knows it is signed in: asked every minute
-  // once the core is open, so the first update after a move reconnects it with no owner step. Never overlaps itself.
   let attesting: ReturnType<typeof setInterval> | undefined;
-  if (host) {
-    let busy = false;
-    const attest = () => {
-      if (busy) return;
-      busy = true;
-      void host.signin.attestAdapters().catch((err: unknown) => console.error("kernel: asking the adapters whether they are signed in failed", err)).finally(() => (busy = false));
-    };
-    void lifecycle.whenOpen().then(() => {
+  let stopping = false;
+  void lifecycle.whenOpen()
+    .then(async () => {
+      // A sign-in that was only expired while the kernel held refreshes now, before the upgrade check reads the rows. A
+      // vendor outage there is tried again on the minute pass while it lasts, never left signed out.
+      let outages: string[] = [];
+      let retryAll = false;
+      const resume = async () => {
+        if (!host) return;
+        try {
+          outages = (await host.signin.resumeSignins(outages.length ? { only: outages } : undefined)).retry;
+          retryAll = false;
+        } catch (err) {
+          // A pass that failed before naming its rows is tried again whole on the minute pass.
+          retryAll = true;
+          throw err;
+        }
+      };
+      if (host) await resume().catch((err: unknown) => console.error("kernel: re-checking the saved sign-ins failed", err));
+      if (stopping) return;
+      if (updater) updates = startUpdates({ store: core.store, ws, models, billing: core.billing, view: core.view, settings: core.settings, client: updater });
+      // A carried adapter session (Telegram, WhatsApp) starts `needs_connect` and only the adapter knows it is signed in: asked every minute
+      // once the core is open, so the first update after a move reconnects it with no owner step. Never overlaps itself.
+      if (!host) return;
+      let busy = false;
+      const attest = () => {
+        if (busy) return;
+        busy = true;
+        void (async () => {
+          if (outages.length || retryAll) await resume().catch((err: unknown) => console.error("kernel: re-checking a saved sign-in failed", err));
+          await host.signin.attestAdapters().catch((err: unknown) => console.error("kernel: asking the adapters whether they are signed in failed", err));
+        })().finally(() => (busy = false));
+      };
+      if (stopping) return;
       attest();
       attesting = setInterval(attest, 60_000);
-    });
-  }
+    })
+    .catch((err: unknown) => console.error("kernel: starting the open work failed", err));
   process.on("SIGTERM", () => {
+    stopping = true;
     clearInterval(attesting);
     updates?.stop();
     control?.stop();

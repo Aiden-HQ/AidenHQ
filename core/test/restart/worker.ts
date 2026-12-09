@@ -4,6 +4,7 @@ import { loadConfig } from "../../src/config/index.ts";
 import { pingParent } from "../../src/proc/index.ts";
 import { UserId, WorkspaceId } from "../../src/kinds/index.ts";
 import { adapterClient, fileVault } from "../../src/modhost/index.ts";
+import { cutoverPart } from "../../src/cutover/index.ts";
 import { startCore } from "../../src/runtime/index.ts";
 import { codeHostFor, localCodeHost } from "../../src/sandbox/index.ts";
 import type { AttemptBody } from "../../src/work/index.ts";
@@ -13,6 +14,7 @@ import { createModels, createOpenRouter } from "../../src/models/index.ts";
 import { openStore } from "../../src/store/index.ts";
 import type { Executor, ReviewHook, ToolPorts } from "../../src/writes/index.ts";
 import { inStep } from "./latch.ts";
+import { codePart } from "../../src/code/index.ts";
 
 // A worker process for the restart gate, started only through `startCore`. The scripted body picks its script from the
 // task title; every step bumps a counter, then waits at its latch, so a kill lands inside a step.
@@ -219,6 +221,8 @@ const sandbox = env.SANDBOX_LAUNCHER
 const stopPing = pingParent();
 const lifecycle = env.AIDENHQ_RELEASE ? createLifecycle(openStore(loadConfig({ DATABASE_URL: env.DATABASE_URL })), env.AIDENHQ_RELEASE, { backstopMs: 200 }) : undefined;
 const core = await startCore(loadConfig({ DATABASE_URL: env.DATABASE_URL }), {
+  // A kernel restart resumes carried (imported) work, as the kernel does.
+  parts: { cutover: cutoverPart, ...(sandbox ? { code: codePart } : {}) },
   body,
   ...(models ? { trueUp: (gen: string) => models.trueUp(gen) } : {}),
   secret: () => "test-secret-0123456789-0123456789-0123456789",

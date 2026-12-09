@@ -178,6 +178,20 @@ describe("Agents › Modules", () => {
 
 });
 
+describe("Library readiness", () => {
+  it("counts a connection the owner added as connected", async () => {
+    const sha = "a".repeat(40);
+    const listing = { name: "recipe", marketplace: "acme", title: "Recipe", description: "d", sha, from: { url: "https://github.com/acme/m", path: "recipe" }, consent: { lines: [], needs: ["mine"], settings: [], sample: "", recipe: true } };
+    const tile = { name: "mine", module: "local", title: "Mine", view: { state: "connected" } };
+    kernel((p) => (p === "/api/modules" ? { modules: [], library: [listing], problems: [] } : p === "/api/marketplaces" ? { marketplaces: [] } : p === "/api/connections" ? { tiles: [], added: [tile], groups: [] } : undefined));
+    const el = await mount(createElement(LibraryView, { onSignIn: () => {} }));
+    await settle();
+    const need = () => [...el.querySelectorAll(".lib-needs *")].map((n) => n.textContent);
+    // The listing shows its need, and the added connection settles it: not "not connected".
+    expect(need()).toEqual(["mine"]);
+  });
+});
+
 describe("Library sources", () => {
   const sha = "a".repeat(40);
   const market = { name: "acme-market", url: "https://github.com/acme/mods", sha, rev: 3, usedBy: ["extra"] };
@@ -222,7 +236,7 @@ describe("module page Contents", () => {
     const sent = kernel((p, m) => {
       if (p === "/api/modules") return { modules: [mod("github")], library: [], problems: [] };
       if (p === "/api/pages") return { pages: [] };
-      if (p === "/api/modules/github/contents") return { connections: [{ name: "github", status: "needs_connect", problem: null }], routines: [routine], readme: "# GitHub\nWatches your repos." };
+      if (p === "/api/modules/github/contents") return { connections: [{ name: "github", status: "needs_connect", problem: null }], routines: [routine], agents: [{ key: "watcher", name: "Watcher", on: true }], readme: "# GitHub\nWatches your repos." };
       if (p === "/api/settings" && m === "POST") return { revision: "rev-r", rev: {} };
       return undefined;
     });

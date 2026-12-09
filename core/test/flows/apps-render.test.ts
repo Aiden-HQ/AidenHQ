@@ -4,7 +4,8 @@ import { cpSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AppPort, AppStatus } from "../../launcher/protocol.ts";
-import type { AppImages } from "../../src/runtime/index.ts";
+import { appsPart } from "../../src/apps/index.ts";
+import type { AppImages } from "../../src/apps/index.ts";
 import type { JobOutcome, JobPort, JobRun } from "../../src/sandbox/index.ts";
 import { identityProbes } from "../../modules/apps-platform/src/checks.ts";
 import { fixtures, hostWorld } from "../modhost-world.ts";
@@ -117,7 +118,7 @@ async function makeWorld(o: { image?: boolean } = {}) {
   const w = await hostWorld({
     livenessMs: 30_000,
     dirs: { official, local: join(RENDER, "local") },
-    apps: { port: launcher.port, images, toolsUrl: "http://gate:3131/apps/v1", jobs: fake.jobs, ...(o.image === false ? {} : { renderImage: IMAGE }), lookup: async (host) => (dns[host] ?? []).map((address) => ({ address })) },
+    parts: { apps: appsPart }, apps: { port: launcher.port, images, toolsUrl: "http://gate:3131/apps/v1", jobs: fake.jobs, ...(o.image === false ? {} : { renderImage: IMAGE }), lookup: async (host) => (dns[host] ?? []).map((address) => ({ address })) },
   });
   const refused = [...w.host.registry.refused.entries()];
   if (refused.length) throw new Error(`refused: ${JSON.stringify(refused)}`);
@@ -157,9 +158,8 @@ async function makeWorld(o: { image?: boolean } = {}) {
   const self = { ...w, fake, read, ok, write, events, reset };
   return self;
 }
-const tables = () => ["core.apps", "core.app_access"];
-const world = sharedWorld(() => makeWorld(), (w) => w.reset(), { tables });
-const bareWorld = sharedWorld(() => makeWorld({ image: false }), (w) => w.reset(), { tables });
+const world = sharedWorld(() => makeWorld(), (w) => w.reset());
+const bareWorld = sharedWorld(() => makeWorld({ image: false }), (w) => w.reset());
 
 const claims = (token: string) => JSON.parse(Buffer.from(token.split(".")[1] ?? "", "base64url").toString());
 
@@ -348,7 +348,7 @@ test("app_check renders the declared pages and reads the declared agent paths, s
 // health, and a hard finding fails it into the rollback. A rollback target is judged by health and its identity gate alone.
 const IMG = (c: string) => `example.test/site@sha256:${c.repeat(64)}`;
 const refusing = (input: Record<string, unknown>, page: Record<string, unknown> = { path: "/", status: 200, contentType: "text/html" }) => ({ probes: (input.probes as unknown[]).map(() => ({ status: 401 })), quality: null, pages: [page] });
-const inDeploys = async (w: Awaited<ReturnType<typeof makeWorld>>, sql: string) => (await w.db.owner.pool.query(`select ${sql} from "mod_apps-platform".deploys where app = 'site' order by gen`)).rows;
+const inDeploys = async (w: Awaited<ReturnType<typeof makeWorld>>, sql: string) => (await w.db.owner.pool.query(`select ${sql} from "mod_apps_platform".deploys where app = 'site' order by gen`)).rows;
 const statuses = async (w: Awaited<ReturnType<typeof makeWorld>>) => (await inDeploys(w, "gen, kind, state, image")).map((r) => `${r.gen} ${r.kind} ${r.state} ${String(r.image).slice(-1)}`);
 
 test("a deploy whose page check finds a hard problem fails and rolls back; a warning passes, and the record carries only generated text", async () => {

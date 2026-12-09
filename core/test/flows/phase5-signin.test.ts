@@ -11,6 +11,7 @@ import { netPolicy, SIGNIN_LOOPBACK } from "../../src/modhost/index.ts";
 import { oauthServer } from "../fakes/oauth-server.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
+import { boardPart } from "../../src/board/index.ts";
 
 // Phase 5 sign-in proofs (Task 17 step 3): every provider that signs in through the Connections door runs its REAL
 // manifest declaration (auth block, scopes, dialect, signin route) through the real kernel routes against a fake vendor
@@ -78,7 +79,7 @@ function realModule(name: string, base: string): { root: string; connections: st
     }
     connections[c] = { transport: { kind: "mcp", url: `${base}/mcp`, auth }, accounts: obj(def).accounts ?? "one", tools: { read: ["ping"] } };
   }
-  const manifest = { protocol: 2, name, title: name, description: `The real ${name} sign-in declaration.`, connections, signins: real.signins, settings: real.settings, setup_flows: withoutPairing(real.setup_flows) };
+  const manifest = { protocol: 2, version: "1.0.0", core: "^1.0.0", name, title: name, description: `The real ${name} sign-in declaration.`, connections, signins: real.signins, settings: real.settings, ...(real.secrets ? { secrets: real.secrets } : {}), setup_flows: withoutPairing(real.setup_flows) };
   const root = mkdtempSync(join(tmpdir(), "ahq-p5signin-"));
   mkdirSync(join(root, name));
   writeFileSync(join(root, name, "manifest.yaml"), stringify(manifest));
@@ -111,6 +112,7 @@ async function setup(p: (typeof providers)[number], o: { expiresIn?: number; see
   const mod = realModule(p.module, v.base);
   h = await hostWorld({
     dirs: { official: mod.root },
+    parts: { board: boardPart },
     withBoard: true,
     net: netPolicy({ allow: [`127.0.0.1:${v.port}`], allowHttp: true, lookup: async () => [{ address: "127.0.0.1", family: 4 }] }),
   });
@@ -179,7 +181,8 @@ for (const p of providers) {
       expect(start.searchParams.get("state")).toBeTruthy();
       expect(start.searchParams.get("client_id")).toBe(mode === "preregistered" ? `${(s.mod.secrets[0] ?? "")}-value` : "client-1");
       // Every scope the real manifest always asks for is on the URL (in the vendor's own separator).
-      const asked = (start.searchParams.get("scope") ?? "").split(/[ ,]/);
+      const param = obj(obj(obj(obj(obj(s.mod.manifest.connections)[connection]).transport).auth).oauth).scope_param;
+      const asked = (start.searchParams.get(typeof param === "string" ? param : "scope") ?? "").split(/[ ,]/);
       for (const sc of scopesOf(s.mod.manifest, connection)) expect(asked).toContain(sc);
       // Exchange: the callback redeems the code with the PKCE verifier and saves the token.
       expect(back.searchParams.get("state")).toBe(start.searchParams.get("state"));
@@ -225,6 +228,17 @@ test("github_official borrows github's one device sign-in", async () => {
   expect((await s.w.host.credentials.get("github_official"))?.value).toBe((await s.w.host.credentials.get("github"))?.value);
 });
 
+test("closing the Connect dialog cancels a pending device code: approving it afterwards saves nothing", async () => {
+  const s = await setup({ module: "github", device: true });
+  const started = obj(await (await s.post("/api/connections/github/connect", { returnTo: "/#/connections" })).json());
+  const code = obj(started.device).code;
+  if (typeof code !== "string") throw new Error(`no device code: ${JSON.stringify(started)}`);
+  expect((await s.post("/api/connections/github/pair/cancel", {})).status).toBe(200);
+  s.v.approve(code);
+  await new Promise((r) => setTimeout(r, 400));
+  expect((await s.status("github"))?.status).not.toBe("connected");
+});
+
 test("a paste step's value is stored through the setup step route and reaches its connection", async () => {
   // HubSpot's own client id and secret are pasted by its setup flow, not seeded into the vault.
   const s = await setup({ module: "hubspot" }, { seed: false });
@@ -257,8 +271,8 @@ test("a paste step that declares a shape rejects a malformed value and stores a 
   const secrets = { tok: { header: "authorization", prefix: "Bearer ", hosts: ["example.test"], shape: { pattern: "^tok-[a-z]{8}$" } } };
   const connections = { pasty: { transport: { kind: "http", base: "https://example.test", auth: { header: "authorization", secret: "tok", prefix: "Bearer " } }, tools: { read: [] } } };
   const setup_flows = [{ id: "pasty", label: "Pasty", steps: [{ id: "tok", kind: "paste", secret: "tok" }] }];
-  writeFileSync(join(root, "pasty", "manifest.yaml"), stringify({ protocol: 2, name: "pasty", title: "Pasty", description: "A paste-only fixture.", connections, secrets, setup_flows }));
-  h = await hostWorld({ withBoard: true, dirs: { official: root } });
+  writeFileSync(join(root, "pasty", "manifest.yaml"), stringify({ protocol: 2, version: "1.0.0", core: "^1.0.0", name: "pasty", title: "Pasty", description: "A paste-only fixture.", connections, secrets, setup_flows }));
+  h = await hostWorld({ parts: { board: boardPart }, withBoard: true, dirs: { official: root } });
   const w = h;
   const http = w.core.http;
   if (!http) throw new Error("no http listener");

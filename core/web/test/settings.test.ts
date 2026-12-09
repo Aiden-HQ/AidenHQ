@@ -42,7 +42,10 @@ const body = (data: unknown, status = 200) => ({ ok: status < 400, status, text:
 const provider = (id: string, label: string, state: string, terms: string, action?: { kind: string; label: string }) => ({ id, label, terms, connection: id, account: state === "connected" ? `${id}@example.com` : null, view: { state, label: state === "connected" ? "Connected" : "Not connected", ...(action ? { action } : {}) } });
 
 /** What the updater reports: the test moves it as an update lands or fails. */
-const updater: { status: { running: string; available: { release: string; notes: string[] } | null; phase: string; settled: boolean; error: string | null } } = { status: { running: "core-2026.12.01", available: { release: "core-2026.12.05", notes: ["Faster boards"] }, phase: "good", settled: true, error: null } };
+type Status = { running: string; available: { release: string; notes: string[]; compare: string } | null; phase: string; settled: boolean; error: string | null; auto: boolean; timezone: string; window: { from: number; to: number }; last: { release: string; outcome: "installed" | "failed"; at: string | null; why: string | null } | null };
+const COMPARE = "https://github.com/Aiden-HQ/AidenHQ/compare/aaa...bbb";
+const status = (o: Partial<Status>): Status => ({ running: "core-2026.12.01", available: { release: "core-2026.12.05", notes: ["Faster boards"], compare: COMPARE }, phase: "good", settled: true, error: null, auto: true, timezone: "Asia/Dubai", window: { from: 2, to: 5 }, last: null, ...o });
+const updater: { status: Status } = { status: status({}) };
 
 /** The kernel: settings rows with revisions (stale bases refused, Undo restoring), the session, the board and the connections. */
 function kernel(initial: Row[], opts: { providers?: ReturnType<typeof provider>[] } = {}) {
@@ -82,6 +85,7 @@ function kernel(initial: Row[], opts: { providers?: ReturnType<typeof provider>[
     if (path === "/api/settings/updates/status") return body(updater.status);
     if (path === "/api/settings/updates/now" && method === "POST") return body({ said: "updating to core-2026.12.05" });
     if (path === "/api/settings/updates/refused") return body(null);
+    if (path === "/api/notify/channels") return body({ channels: [{ module: "slack", up: true }, { module: "channel-telegram", up: false }] });
     if (path === "/api/session") return body({ user: "u1", name: "Alex", role: "owner", ready: true, login: "password" });
     if (path === "/api/board") return body({ assignees: [{ key: "iris", kind: "agent", name: "Iris", model: "deepseek/flash" }], timezone: "UTC", spend: { day: { spent: 3.42, cap: 50 }, month: { spent: 80, cap: 1000 }, task: { cap: 20, tasks: SPEND_TASKS } } });
     if (path === "/api/connections") return body({ tiles: [], added: [], organisations: [], model: { active: String(rows.get("setting:model_provider")?.value ?? "openrouter"), providers: opts.providers ?? [] } });
@@ -171,19 +175,40 @@ describe("Settings", () => {
     expect(el.textContent).toContain("updating to core-2026.12.05");
   });
 
+  it("Updates says when the update installs, links every change since the running release and tells the last update", async () => {
+    updater.status = status({ last: { release: "core-2026.12.01", outcome: "installed", at: "2026-12-01T22:00:00Z", why: null } });
+    const el = await mount(kernel([row("auto_update", "on", { title: "Install updates automatically", values: ["on", "off"] }, { default: "on" })]), "updates");
+    expect(el.textContent).toMatch(/it installs overnight between 2:00.?AM and 5:00.?AM \(Asia\/Dubai\)/);
+    expect(el.querySelector<HTMLAnchorElement>('a[href="' + COMPARE + '"]')?.textContent).toBe("Every change since core-2026.12.01");
+    expect(el.textContent).toContain("core-2026.12.01 installed");
+    updater.status = status({ auto: false, last: { release: "core-2026.12.05", outcome: "failed", at: null, why: "the health check failed" } });
+    const off = await mount(kernel([row("auto_update", "off", { title: "Install updates automatically", values: ["on", "off"] }, { default: "on" })]), "updates");
+    expect(off.textContent).toContain("Automatic updates are off: install it when you are ready.");
+    expect(off.textContent).toContain("core-2026.12.05 did not finish installing: the health check failed");
+    updater.status = status({});
+  });
+
+  it("Notifications marks each channel set up or not from the kernel's read", async () => {
+    const el = await mount(kernel([row("channels", ["slack", "channel-telegram"], { title: "Channels", type: "array" }, { default: ["slack"] })]), "notifications");
+    const lines = [...el.querySelectorAll(".st-order li")].map((li) => li.textContent ?? "");
+    expect(lines[0]).toContain("set up");
+    expect(lines[0]).not.toContain("not set up");
+    expect(lines[1]).toContain("not set up");
+  });
+
   it("Update now keeps reading the updater until the release changes or it fails, then says the outcome", async () => {
-    updater.status = { running: "core-2026.12.01", available: { release: "core-2026.12.05", notes: [] }, phase: "good", settled: true, error: null };
+    updater.status = status({ available: { release: "core-2026.12.05", notes: [], compare: COMPARE } });
     const k = kernel([row("auto_update", "on", { title: "Install updates automatically", values: ["on", "off"] }, { default: "on" })]);
     const el = await mount(k, "updates");
     await click(button(el, "Update now"));
     expect(el.textContent).toContain("updating to core-2026.12.05");
     // The run is under way (the release name already moved): the acknowledgment stays until it settles.
-    updater.status = { running: "core-2026.12.05", available: null, phase: "reopening", settled: false, error: null };
+    updater.status = status({ running: "core-2026.12.05", available: null, phase: "reopening", settled: false });
     await wait(4_400);
     await settle(2);
     expect(el.textContent).toContain("updating to core-2026.12.05");
     // It settles: the next read shows the outcome and the acknowledgment gives way to it.
-    updater.status = { running: "core-2026.12.05", available: null, phase: "good", settled: true, error: null };
+    updater.status = status({ running: "core-2026.12.05", available: null });
     await wait(4_400);
     await settle(2);
     expect(el.textContent).toContain("core-2026.12.05");
@@ -234,5 +259,19 @@ describe("Model and provider", () => {
     expect(k.sent.find((x) => x.path === "/api/models/providers/openrouter/key")!.body).toEqual({ key: "sk-or-1" });
     expect(k.sent.some((x) => x.path === "/api/secrets")).toBe(false);
     expect(k.sent.filter((x) => x.path === "/api/connections").length).toBeGreaterThan(before);
+  });
+
+  it("saves a role's model pick in the kernel's { model, effort } shape", async () => {
+    const k = kernel(MODEL, { providers: PROVIDERS });
+    const el = await mount(k, "model");
+    const trigger = [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.getAttribute("aria-label")?.startsWith("Vision model:"));
+    await click(trigger);
+    const list = el.querySelector<HTMLElement>('[role="listbox"][aria-label="Vision model"]');
+    const pick = [...(list?.querySelectorAll<HTMLElement>('[role="option"]') ?? [])].find((o) => o.textContent?.includes("or-model"));
+    expect(pick).toBeDefined();
+    await act(async () => pick!.click());
+    await settle(3);
+    await click(button(el, "Save"));
+    expect(k.posts()[0]!.body.changes).toEqual([{ subject: { kind: "setting", key: "model_picks" }, value: { openrouter: { vision: { model: "or-model" } } }, base: 1 }]);
   });
 });

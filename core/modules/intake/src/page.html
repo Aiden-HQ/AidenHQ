@@ -1,7 +1,7 @@
 <!doctype html>
 <!-- Intake's page: an MCP Apps view (text/html;profile=mcp-app) the intake connection serves as ui://intake/page.
      Its own parts only: the shared kit is inlined where the markers sit (core/src/board/pages.ts).
-     Calls intake_rules (the queue and the rules), intake_rule_add ("Never show me this") and intake_rule_undo.
+     Calls intake_rules (the queue and the rules), intake_rule_add (the owner's ignore list) and intake_rule_undo.
      Item text never shows here: only who, where and when. -->
 <html lang="en">
 <head>
@@ -18,12 +18,14 @@
   .stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px 24px; padding: 8px 0 14px; }
   .stat b { display: block; font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
   .stat span { color: var(--soft); font-size: 13px; }
-  .srow { display: grid; grid-template-columns: minmax(0, 1fr) 140px 120px; gap: 6px 24px; align-items: center; padding: 10px 0; border-top: 1px solid color-mix(in srgb, var(--line) 60%, transparent); }
+  .srow { display: grid; grid-template-columns: minmax(0, 1fr) 140px max-content; gap: 6px 24px; align-items: center; padding: 10px 0; border-top: 1px solid color-mix(in srgb, var(--line) 60%, transparent); }
   .sech + .srow { border-top: 0; }
   .st { font-weight: 560; font-size: 13.5px; overflow-wrap: anywhere; }
   .sd { color: var(--soft); font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
   .n { color: var(--soft); font-size: 13px; font-variant-numeric: tabular-nums; }
   .act { justify-self: end; }
+  .ign { display: grid; grid-template-columns: 160px 160px minmax(0, 1fr) auto; gap: 8px; padding: 6px 0 14px; align-items: center; }
+  .ign input, .ign select { min-width: 0; }
   .none { color: var(--soft); font-size: 13px; padding: 4px 0 14px; }
   .explain { color: var(--soft); font-size: 13px; margin: -2px 0 0; }
   /* A row's title is its link, in the host's link colour (the board's text-info token; the system link colour without one). */
@@ -33,6 +35,7 @@
   button.quiet { height: auto; padding: 2px 0; border: 0; background: none; color: var(--soft); font-size: 13px; text-decoration: underline; text-underline-offset: 2px; }
   button.quiet:hover { color: var(--color-text-primary, CanvasText); }
   @media (max-width: 760px) { .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } .srow { grid-template-columns: minmax(0, 1fr) auto; } .srow .n { grid-column: 1; } .srow .act { grid-row: 1 / span 2; grid-column: 2; } }
+  @media (max-width: 760px) { .ign { grid-template-columns: 1fr 1fr; } .ign input { grid-column: 1 / -1; } .ign button { grid-column: 1 / -1; } }
   @media (max-width: 520px) { .sec { padding-left: 14px; padding-right: 14px; } .sech small { display: none; } }
 </style>
 </head>
@@ -67,6 +70,15 @@
   const row = (title, desc, n, act, url) => h("div", { className: "srow" }, h("div", {}, h("div", { className: "st" }, url ? link(url, title) : title), desc ? h("div", { className: "sd" }, desc) : null), h("div", { className: "n", textContent: n }), h("div", { className: "act" }, act ?? ""));
   const stat = (n, label) => h("div", { className: "stat" }, h("b", { textContent: String(n) }), h("span", { textContent: label }));
 
+  // Add a sender, channel or chat to the ignore list in one step: its source, what it is, and its id (the queue's buttons fill this in for what waits).
+  function ignoreForm() {
+    const source = h("select", { ariaLabel: "Source" }, ...Object.entries(SOURCES).map(([c, l]) => h("option", { value: c, textContent: l })));
+    const kind = h("select", { ariaLabel: "What to ignore" }, h("option", { value: "resource", textContent: "Channel or chat" }), h("option", { value: "author", textContent: "Sender" }));
+    const id = h("input", { type: "text", placeholder: "Its id, e.g. a Slack channel id or an email address", ariaLabel: "Id to ignore", autocomplete: "off", spellcheck: false });
+    const add = () => { const v = id.value.trim(); if (!v) { say("Type the id to ignore.", true); return id.focus(); } run("intake_rule_add", { key: `${source.value}|${kind.value}|${v}`, name: v }, `${v} is on your ignore list.`); };
+    id.addEventListener("keydown", (e) => { if (e.key === "Enter") add(); });
+    return h("div", { className: "ign" }, source, kind, id, btn("Ignore", add, "primary"));
+  }
   async function run(name, args, done) { try { await tool(name, args); say(done); await load(); } catch (e) { say(e.message, true); } }
 
   function draw(s) {
@@ -75,15 +87,15 @@
     const queue = h("div", { className: "card" },
       sec("Waiting for judgment", s.oldest_at ? `Oldest ${ago(s.oldest_at)}` : null,
         h("p", { className: "explain", textContent: "Set aside = dropped as noise by a rule; counts stay here." }),
-        h("div", { className: "stats" }, stat(s.pending, "waiting"), stat(s.today?.drop ?? 0, "set aside today")),
+        h("div", { className: "stats" }, stat(Math.max(0, s.pending - (s.deciding ?? 0)), "waiting"), stat(s.deciding ?? 0, "being decided"), stat(s.today?.drop ?? 0, "set aside today")),
         ...(items.length ? items.map((i) => row(`${src(i.connection)} from ${i.author_name ?? i.author ?? "someone"}${i.resource_name ? ` in ${i.resource_name}` : ""}`, null, ago(i.at),
-          i.author ? btn("Never show me this", () => run("intake_rule_add", { key: `${i.connection}|author|${i.author}`, ...(i.author_name ? { name: i.author_name } : {}) }, `Items from ${i.author_name ?? i.author} are set aside from now on. Undo it under Your rules.`), "quiet") : null, i.url))
+          h("span", {}, i.author ? btn("Ignore sender", () => run("intake_rule_add", { key: `${i.connection}|author|${i.author}`, ...(i.author_name ? { name: i.author_name } : {}) }, `${i.author_name ?? i.author} is on your ignore list. Remove it under Your ignore list.`), "quiet") : null, i.author && i.resource_name ? " · " : null, i.resource_name ? btn("Ignore channel", () => run("intake_rule_add", { key: `${i.connection}|resource|${i.resource}`, name: i.resource_name }, `${i.resource_name} is on your ignore list. Remove it under Your ignore list.`), "quiet") : null), i.url))
           : [h("div", { className: "none", textContent: "Nothing waits: every item so far was settled." })])));
-    const groups = [["owner", "Your rules", "From your corrections; Undo any"], ["learned", "Learned", "From Intake's repeated decisions, each checked by the AI reviewer"], ["module", "From other modules", "Items another module handles itself"], ["builtin", "Built in", null]];
+    const groups = [["owner", "Your ignore list", "Items from these are always set aside; Remove any"], ["module", "From other modules", "Items another module handles itself"], ["builtin", "Built in", null]];
     const rules = h("div", { className: "card" }, ...groups.map(([o, title, hint]) => {
       const rs = s.rules.filter((r) => r.origin === o);
-      return sec(title, hint, ...(rs.length ? rs.map((r) => row(covers(r.match, r.name), action(r.action), `${r.hits} matched`, o === "owner" || o === "learned" ? btn("Undo", () => run("intake_rule_undo", { id: r.id }, "Rule removed."), "quiet") : null))
-        : [h("div", { className: "none", textContent: o === "owner" ? "None yet. Cancel a task Intake filed, or move it to a teammate, and Intake makes it a rule." : "None." })]));
+      return sec(title, hint, ...(o === "owner" ? [ignoreForm()] : []), ...(rs.length ? rs.map((r) => row(covers(r.match, r.name), action(r.action), `${r.hits} matched`, o === "owner" ? btn("Remove", () => run("intake_rule_undo", { id: r.id }, "Removed from your ignore list."), "quiet") : null))
+        : [h("div", { className: "none", textContent: o === "owner" ? "Nothing ignored yet." : "None." })]));
     }));
     $("rows").replaceChildren(h("div", { className: "wrap" }, queue, rules));
   }

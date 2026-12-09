@@ -7,7 +7,7 @@ import { Bar, BarChart, CartesianGrid, ResponsiveContainer, Tooltip, XAxis, YAxi
 import { SignInRequired } from "./kernel";
 import { agentsApi, type CostLedger, type CostsQuery, type CostTop } from "./kernel-agents";
 import { Segmented } from "./ui";
-import { usdTotal as usd } from "./format";
+import { cap, usdTotal as usd } from "./format";
 
 type Period = CostLedger["overview"]["today"];
 const RANGES = [["24h", "24 hours"], ["7d", "7 days"], ["14d", "14 days"], ["30d", "30 days"], ["custom", "Custom"]] as const;
@@ -146,6 +146,7 @@ export function CostsView({ onSignIn }: { onSignIn: () => void }) {
           </section>
           <AgentTable d={d} focus={view.agent} onOpen={(agent) => open({ agent })} />
           <TaskTable d={d} />
+          <FeatureTable d={d} />
           <section ref={drill} className="cost-drill-anchor">
             {focus && <Drill key={JSON.stringify([focus, d.from, d.to])} query={{ from: d.from, to: d.to }} focus={focus} label={view.agent ? (d.agents.find((a) => a.agentId === view.agent)?.name ?? "This agent") : short(view.model!)} onClose={() => set({ agent: null, model: null })} onSignIn={onSignIn} />}
           </section>
@@ -272,6 +273,36 @@ function TimeChart({ d }: { d: CostLedger }) {
 /** An axis label: cents from $1, two significant figures under it, so neighbouring ticks stay distinct at any spend ($0.0165 and $0.022; $0.00015 and $0.0003). */
 const tick = (v: number) => (v === 0 ? "$0" : v < 1 ? `$${Number(v.toPrecision(2))}` : usd(v));
 
+/** Which part of AidenHQ spent the money: the agents themselves, the reviewers, search and the rest (the spend row's component). */
+function FeatureTable({ d }: { d: CostLedger }) {
+  const total = d.totals.usd;
+  return (
+    <section className="cost-card" aria-labelledby="cost-features">
+      <div className="cost-card-head">
+        <h2 id="cost-features">Features</h2>
+        <p className="muted">Which part of AidenHQ made the calls: your agents, the reviewers and the rest.</p>
+      </div>
+      <div className="ct ct-features" role="table" aria-label="Spend by feature">
+        <div className="ct-row ct-head" role="row">
+          <span role="columnheader" className="ct-name">Feature</span>
+          <span role="columnheader" className="ct-usd">Spend</span>
+          <span role="columnheader">Share</span>
+          <span role="columnheader">Calls</span>
+        </div>
+        {!d.features.length && <p className="cost-empty">No spend in this range.</p>}
+        {d.features.map((r) => (
+          <div key={r.feature} role="row" className="ct-row">
+            <span role="cell" className="ct-name"><span className="ct-strong">{cap(r.feature.replace(/[-_]/g, " "))}</span></span>
+            <span role="cell" className="ct-usd">{usd(r.usd)}</span>
+            <span role="cell">{total ? pct(r.usd / total) : "—"}</span>
+            <span role="cell">{compact(r.calls)}</span>
+          </div>
+        ))}
+      </div>
+    </section>
+  );
+}
+
 function TaskTable({ d }: { d: CostLedger }) {
   return (
     <section className="cost-card" aria-labelledby="cost-tasks">
@@ -300,26 +331,53 @@ function TaskTable({ d }: { d: CostLedger }) {
   );
 }
 
+type Sort<K extends string> = { key: K; desc: boolean };
+/** A table's sort: the first press on a column sorts it high to low (a name low to high), a second reverses it. */
+function useSort<K extends string>(init: K, text: readonly K[] = []): [Sort<K>, (k: K) => void] {
+  const [sort, set] = useState<Sort<K>>({ key: init, desc: true });
+  return [sort, (k) => set((s) => (s.key === k ? { key: k, desc: !s.desc } : { key: k, desc: !text.includes(k) }))];
+}
+const sorted = <T, K extends string>(rows: T[], sort: Sort<K>, by: Record<K, (r: T) => number | string>) =>
+  [...rows].sort((a, b) => {
+    const x = by[sort.key](a);
+    const y = by[sort.key](b);
+    const c = typeof x === "string" || typeof y === "string" ? String(x).localeCompare(String(y)) : x - y;
+    return sort.desc ? -c : c;
+  });
+function Head<K extends string>({ k, sort, onSort, className, title, children }: { k: K; sort: Sort<K>; onSort: (k: K) => void; className?: string; title?: string; children: React.ReactNode }) {
+  return (
+    <span role="columnheader" className={className} title={title} aria-sort={sort.key === k ? (sort.desc ? "descending" : "ascending") : "none"}>
+      <button type="button" className="ct-sort" onClick={() => onSort(k)}>{children}{sort.key === k && <span aria-hidden> {sort.desc ? "▾" : "▴"}</span>}</button>
+    </span>
+  );
+}
+
 const cacheHit = (m: { input: number; cached: number }) => (m.input + m.cached ? m.cached / (m.input + m.cached) : null);
 
 /** Each model's spend in the window, in the colour the chart gives it; picking one shows where its money went. */
+type ModelSort = "model" | "usd" | "calls" | "input" | "cached" | "output" | "hit";
+type AgentSort = "agent" | "usd" | "calls" | "per" | "today";
+
 function ModelTable({ d, focus, onOpen }: { d: CostLedger; focus: string | null; onOpen: (model: string) => void }) {
+  // The colours follow spend, whatever the table's order.
   const order = d.models.map((m) => m.model);
   const colour = colourOf(order);
   const total = d.totals.usd;
+  const [sort, onSort] = useSort<ModelSort>("usd", ["model"]);
+  const rows = sorted(d.models, sort, { model: (r) => short(r.model), usd: (r) => r.usd, calls: (r) => r.calls, input: (r) => r.input, cached: (r) => r.cached, output: (r) => r.output, hit: (r) => cacheHit(r) ?? -1 });
   return (
     <div className="ct ct-models" role="table" aria-label="Spend by model">
       <div className="ct-row ct-head" role="row">
-        <span role="columnheader" className="ct-name">Model</span>
-        <span role="columnheader" className="ct-usd">Spend</span>
+        <Head k="model" sort={sort} onSort={onSort} className="ct-name">Model</Head>
+        <Head k="usd" sort={sort} onSort={onSort} className="ct-usd">Spend</Head>
         <span role="columnheader">Share</span>
-        <span role="columnheader">Calls</span>
-        <span role="columnheader" className="ct-wide" title="Uncached input tokens">Input</span>
-        <span role="columnheader" className="ct-wide" title="Input tokens read from the cache">Cached</span>
-        <span role="columnheader" className="ct-wide" title="Output tokens, reasoning included">Output</span>
-        <span role="columnheader" title="Cached input over all input">Cache hit</span>
+        <Head k="calls" sort={sort} onSort={onSort}>Calls</Head>
+        <Head k="input" sort={sort} onSort={onSort} className="ct-wide" title="Uncached input tokens">Input</Head>
+        <Head k="cached" sort={sort} onSort={onSort} className="ct-wide" title="Input tokens read from the cache">Cached</Head>
+        <Head k="output" sort={sort} onSort={onSort} className="ct-wide" title="Output tokens, reasoning included">Output</Head>
+        <Head k="hit" sort={sort} onSort={onSort} title="Cached input over all input">Cache hit</Head>
       </div>
-      {d.models.map((r) => {
+      {rows.map((r) => {
         const hit = cacheHit(r);
         return (
           <button key={r.model} type="button" role="row" className={`ct-row ct-click${focus === r.model ? " on" : ""}`} onClick={() => onOpen(r.model)} aria-label={`${short(r.model)}: ${usd(r.usd)}; show where it went`}>
@@ -339,7 +397,8 @@ function ModelTable({ d, focus, onOpen }: { d: CostLedger; focus: string | null;
 }
 
 function AgentTable({ d, focus, onOpen }: { d: CostLedger; focus: string | null; onOpen: (agent: string) => void }) {
-  const rows = [...d.agents].sort((a, b) => b.usd - a.usd);
+  const [sort, onSort] = useSort<AgentSort>("usd", ["agent"]);
+  const rows = sorted(d.agents, sort, { agent: (r) => r.name, usd: (r) => r.usd, calls: (r) => r.calls, per: (r) => (r.calls ? r.usd / r.calls : 0), today: (r) => r.today });
   return (
     <section className="cost-card" aria-labelledby="cost-agents">
       <div className="cost-card-head">
@@ -348,11 +407,11 @@ function AgentTable({ d, focus, onOpen }: { d: CostLedger; focus: string | null;
       </div>
       <div className="ct ct-agents" role="table" aria-label="Spend by agent">
         <div className="ct-row ct-head" role="row">
-          <span role="columnheader" className="ct-name">Agent</span>
-          <span role="columnheader" className="ct-usd">Spend</span>
-          <span role="columnheader">Calls</span>
-          <span role="columnheader" className="ct-wide">$ / call</span>
-          <span role="columnheader" className="ct-usd">Today</span>
+          <Head k="agent" sort={sort} onSort={onSort} className="ct-name">Agent</Head>
+          <Head k="usd" sort={sort} onSort={onSort} className="ct-usd">Spend</Head>
+          <Head k="calls" sort={sort} onSort={onSort}>Calls</Head>
+          <Head k="per" sort={sort} onSort={onSort} className="ct-wide">$ / call</Head>
+          <Head k="today" sort={sort} onSort={onSort} className="ct-usd">Today</Head>
         </div>
         {!rows.length && <p className="cost-empty">No agent calls in this range.</p>}
         {rows.map((r) => (

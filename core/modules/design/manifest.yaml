@@ -2,6 +2,8 @@
 # is a keyed task for the UI Reviewer filed by the subscriber below, and the reviewer drives the live app from its own computer,
 # which asks the job tools `login` and `app-session` (src/box.ts). One pass runs per app at a time (a unique slot).
 protocol: 2
+version: 1.0.0
+core: ^1.0.0
 name: design
 title: Design
 description: "A designer for your agents' work: mockups the Engineer builds from, design advice, and a reviewer who checks pull requests and apps against the design system."
@@ -135,7 +137,7 @@ agents:
     name: UI Reviewer
     title: A professional product designer who reviews running apps, on request.
     description: "A professional product designer you ask to review an app or a pull request: design improvements ranked by impact, each shown as a rendered before|after when a fix can be proven, plus the bugs the checks confirm. Runs only on request."
-    model: role:advisor
+    model: role:vision
     reports_to: chief-of-staff
     skills:
       - design.ui-review

@@ -4,10 +4,8 @@
 import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { z } from "zod";
-import { bindCheckFns } from "../../../src/runtime/index.ts";
+import { bindCheckFns } from "../../../src/code/index.ts";
 import { checkResult, resultHash, runCheck, signReceipt, verifyReceipt, type CodeHost } from "../../../src/sandbox/index.ts";
-import { resetChecks } from "../../../test/shared-world.ts";
 import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
 
 const here = new URL("..", import.meta.url).pathname;
@@ -88,7 +86,7 @@ export async function approvalCarryWorld(): Promise<ApprovalCarryWorld> {
   cpSync(here, join(dir, "approval-carry"), { recursive: true, filter: (p) => !p.includes("/test") });
   for (const [name, s] of Object.entries(STUBS)) {
     mkdirSync(join(dir, name, "src"), { recursive: true });
-    writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${s.manifest}\n`);
+    writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${s.manifest}\n`);
     writeFileSync(join(dir, name, "src", "main.ts"), s.main ?? "export default { tools: {} };\n");
     if (s.migration) {
       mkdirSync(join(dir, name, "migrations"), { recursive: true });
@@ -108,7 +106,7 @@ export async function approvalCarryWorld(): Promise<ApprovalCarryWorld> {
   // The kernel re-syncs the module's rows in the background (the start-up retry of the stand-in github's undeclared source), a
   // transaction that locks them one by one in `subscribes:` order. One statement over all three took the locks in heap order and
   // deadlocked with it ("deadlock detected" on core.subscriptions, on main's CI): the park takes them in the same order.
-  const handlers = Object.values(z.record(z.string(), z.object({ handler: z.string() })).parse(h.host.registry.modules.get("approval-carry")?.later.subscribes ?? {})).map((s) => s.handler);
+  const handlers = Object.values(h.host.registry.modules.get("approval-carry")?.manifest.subscribes ?? {}).map((s) => s.handler);
   if (handlers.length !== 3) throw new Error(`approval-carry has ${handlers.length} subscriptions, not its three`);
   await h.core.store.tx(async (tx) => {
     for (const handler of handlers) {
@@ -136,7 +134,6 @@ export async function approvalCarryWorld(): Promise<ApprovalCarryWorld> {
   // delivery below would find nothing to do, so a regression fails the same way every run rather than once under load.
   return Object.assign(h, {
     async reset() {
-      await resetChecks(h);
       sent.length = 0;
     },
     pr: (f: Parameters<ApprovalCarryWorld["pr"]>[0], n = 7) => answer(`pr:${n}`, { state: "OPEN", base_ref: "main", title: "Add the export", body: "", ...f }).then(() => undefined),
@@ -163,10 +160,10 @@ export async function approvalCarryWorld(): Promise<ApprovalCarryWorld> {
       return r.value;
     },
     async finishJudge(result, o = {}) {
-      const r = (await h.db.owner.pool.query(`select check_id, repo, head from "mod_approval-carry".ratings where state = 'running' and check_id is not null order by id desc limit 1`)).rows[0];
+      const r = (await h.db.owner.pool.query(`select check_id, repo, head from "mod_approval_carry".ratings where state = 'running' and check_id is not null order by id desc limit 1`)).rows[0];
       if (!r) throw new Error("no judge run is running");
       const spec = (await h.core.store.pool.query("select spec from core.sandboxes where id = $1", [r.check_id])).rows[0]?.spec;
-      const bound = (await h.db.owner.pool.query(`select head, approved, base_merged, approved_base, model, context from "mod_approval-carry".ratings where check_id = $1`, [r.check_id])).rows[0];
+      const bound = (await h.db.owner.pool.query(`select head, approved, base_merged, approved_base, model, context from "mod_approval_carry".ratings where check_id = $1`, [r.check_id])).rows[0];
       const body = JSON.stringify(o.unbound ? result : { ...result, bound });
       const receipt = signReceipt(o.forged ? "not-the-kernels-key-0123456789" : SIGNER, {
         check: String(r.check_id), repo: String(r.repo), head: String(r.head), run: "approval-carry-judge", judge: null, policy: null, hash: String(spec.recipe.hash),

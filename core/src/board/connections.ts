@@ -6,15 +6,14 @@ import { append } from "../events/index.ts";
 import { AUTH_FAILS } from "../sources/index.ts";
 import { refuse, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
 import { reportStatus, STATUS_COLS, StatusRow as Row, type Added, type Pairing, type Signin, type Status } from "../modhost/index.ts";
-import type { ProviderId } from "../models/index.ts";
+import { PROVIDER_CONNECTIONS, type ProviderId } from "../models/index.ts";
 import type { Settings } from "../settings/index.ts";
-import type { Store, Tx } from "../store/index.ts";
+import { sourceEmpty, type Store, type Tx } from "../store/index.ts";
 import type { ConnectionStateView, ConnectionTile } from "./contract.ts";
-import { SourceRow, SourceRows, AddedRefreshed, AddedRemove, AddedSave, AddedSaved, AddedTried, AddedTry, ConnectInput, Connections, ConnectionSetupDone, ConnectionSetupFlows, ConnectionSetupStep, ConnectionTested, ConnectionTestInput, ConnectStarted, Disconnected, DisconnectInput, IngestInput, Ok, OrganisationApplied, OrganisationChoice, OwnerPaired, PairCode, PairState, PairSubmit, PrimaryInput, ProviderKeyInput, ReconnectBanner, SecretSave, SigninRoutes } from "./contract.ts";
+import { SourceRow, SourceRows, AddedRefreshed, AddedRemove, AddedSave, AddedSaved, AddedTried, AddedTry, ConnectInput, ConnectionDismiss, SetupSkip, Connections, ConnectionSetupDone, ConnectionSetupFlows, ConnectionSetupStep, ConnectionTested, ConnectionTestInput, ConnectStarted, Disconnected, DisconnectInput, IngestInput, Ok, OrganisationApplied, OrganisationChoice, OwnerPaired, PairCode, PairState, PairSubmit, PrimaryInput, ProviderKeyInput, ReconnectBanner, SecretSave, SigninRoutes } from "./contract.ts";
 import type { StatusFacts, StatusPort } from "./ports.ts";
 import { NoInput, route, type Ctx, type Route } from "./route.ts";
 
-export const PROVIDER_CONNECTIONS: readonly ProviderId[] = ["openrouter", "chatgpt", "claude"];
 const isProvider = (id: string): id is ProviderId => PROVIDER_CONNECTIONS.some((p) => p === id);
 
 type SigninRoute = { via: "callback" | "loopback" | "none"; origin?: string; why: string };
@@ -35,6 +34,8 @@ export type ConnectionDecl = {
   added?: boolean;
   /** What the owner should know while it isn't connected. */
   why?: string;
+  /** An extra the module works without: not connected, it never needs the owner. */
+  optional?: boolean;
   builtin?: boolean;
   /** Needs nothing from a person (no sign-in, no pasted credential): the module's own worker or a token the kernel holds. It gets no tile while it works. */
   internal?: boolean;
@@ -51,7 +52,7 @@ type ConnectionsPort = { decls(ws: WorkspaceId): ConnectionDecl[]; organisations
 export type SetupPort = {
   flows(ws: WorkspaceId, module: string): z.infer<typeof ConnectionSetupFlows>["flows"] | undefined;
   /** `press`: the owner's session and this press's own id, which keys an action's owner write so a retried press runs once. */
-  run(ws: WorkspaceId, module: string, flow: string, step: string, input: Record<string, unknown>, press: { user: UserId; request: string }): Promise<{ ok: true; value: unknown } | Refusal>;
+  run(ws: WorkspaceId, module: string, flow: string, step: string, input: Record<string, unknown>, press: { user: UserId; request: string }): Promise<{ ok: true; value: unknown; unsaved?: { secret: string; why: string }[] } | Refusal>;
 };
 /** A module's declared secret, written through 3a's credential store; a stored value is never read back. */
 /** An empty `value` clears the secret. */
@@ -70,7 +71,7 @@ export type ProviderSignin = {
 export type ProviderInfo = { id: ProviderId; label: string; terms: string; key?: boolean };
 
 export type StatusRow = { status: Status; problem: string | null; lastOkAt: Date | null };
-type ViewDecl = Partial<Pick<ConnectionDecl, "module" | "signin" | "setup" | "builtin" | "why">>;
+type ViewDecl = Partial<Pick<ConnectionDecl, "module" | "signin" | "setup" | "builtin" | "why" | "optional">>;
 
 /**
  * What a connection means for the owner, from its status and declaration alone. One that was never connected is "not
@@ -81,7 +82,7 @@ export function connectionView(s: StatusRow, d: ViewDecl = {}): ConnectionStateV
   // A working connection whose service has access to choose (its scope groups) offers "Change access"; one that stopped working says "Reconnect".
   const reconnect = si ? { action: { kind: "reconnect" as const, label: "Reconnect" } } : {};
   const change = si ? { action: { kind: "reconnect" as const, label: si.offer || (si.groups?.length ?? 0) > 0 ? "Change access" : "Reconnect" } } : {};
-  const setup = d.setup && !d.setup.done ? { action: { kind: "setup" as const, label: "Set up", href: `#/connections/setup/${d.module ?? ""}` } } : {};
+  const setup = d.setup && !d.setup.done ? { action: { kind: "setup" as const, label: "Set up", href: `#/connections/setup/${d.module ?? ""}?flow=${encodeURIComponent(d.setup.flow)}` } } : {};
   const since = s.lastOkAt ? { since: s.lastOkAt.toISOString() } : {};
   switch (s.status) {
     case "disabled":
@@ -93,6 +94,8 @@ export function connectionView(s: StatusRow, d: ViewDecl = {}): ConnectionStateV
     case "problem":
       return { state: "problem", label: "Not working", ...(s.problem ? { why: s.problem } : {}), ...(s.lastOkAt ? reconnect : {}), ...since };
     case "needs_connect":
+      // An optional extra asks nothing of the owner, even once it lapsed (Slack's 12-hour app setup token).
+      if (d.optional) return { state: "not_connected", label: "Optional", ...(d.why ? { why: d.why } : {}), ...(setup.action ? setup : si ? { action: { kind: "connect" as const, label: "Connect" } } : {}) };
       if (!s.lastOkAt) {
         // Never started: an optional thing the owner may set up (it asks nothing of them yet, so it is not "Needs you"). `needs_setup` is half done.
         if (setup.action) return { state: "not_connected", label: "Not set up", ...(d.why ? { why: d.why } : {}), ...setup };
@@ -126,9 +129,9 @@ export function bannerRows(rows: Joined[]): { connection: string; name: string }
   return dedupe(owed, (r) => r.name);
 }
 
-async function joined(tx: Tx, ws: WorkspaceId, decls: ConnectionDecl[]): Promise<(Joined & { bulk: boolean })[]> {
-  const { rows } = await tx.query(`select name, bulk_ingest, ${STATUS_COLS} from core.connections where workspace_id = $1 order by name`, [ws]);
-  return rows.map((r) => ({ name: z.string().parse(r.name), row: Row.parse(r), bulk: z.boolean().parse(r.bulk_ingest), decl: decls.find((d) => d.name === r.name) }));
+async function joined(tx: Tx, ws: WorkspaceId, decls: ConnectionDecl[]): Promise<(Joined & { bulk: boolean; dismissed: string[]; skipped: boolean })[]> {
+  const { rows } = await tx.query(`select name, bulk_ingest, dismissed, setup_skipped, ${STATUS_COLS} from core.connections where workspace_id = $1 order by name`, [ws]);
+  return rows.map((r) => ({ name: z.string().parse(r.name), row: Row.parse(r), bulk: z.boolean().parse(r.bulk_ingest), dismissed: z.array(z.string()).parse(r.dismissed), skipped: z.boolean().parse(r.setup_skipped), decl: decls.find((d) => d.name === r.name) }));
 }
 
 /**
@@ -141,18 +144,6 @@ export async function providerReadiness(store: Pick<Store, "pool">, ws: Workspac
   if (row?.status === "connected") return undefined;
   const v = connectionView(row ? { status: row.status, problem: row.problem, lastOkAt: row.last_ok_at } : { status: "needs_connect", problem: null, lastOkAt: null });
   return `${p.label} isn't ready: ${v.label.toLowerCase()}${v.why ? `. ${v.why}` : ""}`;
-}
-
-/**
- * A plan provider answered that its sign-in is no good: the connection reads as needing a reconnect, as a failed Test does.
- * A call that began before the connection's latest sign-in says nothing about the new login and changes nothing.
- */
-export async function markSignedOut(tx: Tx, ws: WorkspaceId, id: string, callStartedAt: number): Promise<void> {
-  // A check that passed since the call began (a replaced key's save, a Test) is newer than the call's failure: `last_ok_at` moves with every one.
-  const { rows } = await tx.query("select greatest(connected_at, last_ok_at) as at from core.connections where workspace_id = $1 and name = $2 for update", [ws, id]);
-  const at = rows[0]?.at;
-  if (at instanceof Date && at.getTime() > callStartedAt) return;
-  await reportStatus(tx, ws, id, { status: "needs_connect" });
 }
 
 // The provider the `model_provider` setting selects to run the agents.
@@ -259,17 +250,27 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     return out;
   }
 
-  const tile = (j: Joined & { bulk: boolean }, users: Map<string, ConnectionTile["usedBy"]>, access: Map<string, { readOnly: boolean; granted?: Record<string, string[]>; defaultAccount?: string; accounts?: string[] }>, paired: Set<string>): ConnectionTile => {
+  // How many tools each connection offers, read and write: one grouped read.
+  async function toolCounts(ws: WorkspaceId): Promise<Map<string, ConnectionTile["tools"]>> {
+    const { rows } = await store.pool.query("select connection, count(*) filter (where access = 'read') as reads, count(*) filter (where access <> 'read') as writes from core.tools where workspace_id = $1 group by connection", [ws]);
+    return new Map(rows.map((r) => [z.string().parse(r.connection), { read: Number(r.reads), write: Number(r.writes) }]));
+  }
+
+  const tile = (j: Joined & { bulk: boolean; dismissed: string[]; skipped: boolean }, users: Map<string, ConnectionTile["usedBy"]>, counts: Map<string, ConnectionTile["tools"]>, access: Map<string, { readOnly: boolean; granted?: Record<string, string[]>; defaultAccount?: string; accounts?: string[] }>, paired: Set<string>): ConnectionTile => {
     const decl = j.decl;
     const view = connectionView({ status: j.row.status, problem: j.row.problem, lastOkAt: j.row.last_ok_at }, decl ?? {});
     const held = access.get(j.name);
     // With the organisation's read-only app in place there is no access to change: it is a plain Reconnect. A grant that records its scopes starts the picker from them.
     const working = view.state === "connected" || view.state === "unchecked";
     const pairing = decl?.pairs !== undefined && working ? { paired: paired.has(decl.pairs), connection: decl.pairs } : undefined;
+    // A skipped setup is the owner's to return to: its pairing stays on the tile, quietly (still connected, not under "Needs you").
     const unpaired = pairing?.paired === false;
-    const shown: ConnectionStateView = unpaired
-      ? { state: "needs_setup", label: "Not paired yet", why: "Send the pairing code from your own account to finish.", action: { kind: "setup", label: "Finish pairing", href: `#/connections/setup/${decl?.module ?? ""}?pair=${pairing?.connection}` } }
-      : held?.readOnly && view.action?.label === "Change access" ? { ...view, action: { ...view.action, label: "Reconnect" } } : view;
+    const finish = { kind: "setup" as const, label: "Finish pairing", href: `#/connections/setup/${decl?.module ?? ""}?pair=${pairing?.connection}` };
+    const shown: ConnectionStateView = unpaired && j.skipped
+      ? { ...view, why: "Pairing skipped: your own account isn't linked yet.", action: finish }
+      : unpaired
+        ? { state: "needs_setup", label: "Not paired yet", why: "Send the pairing code from your own account to finish.", action: finish }
+        : held?.readOnly && view.action?.label === "Change access" ? { ...view, action: { ...view.action, label: "Reconnect" } } : view;
     // A saved account whose grant records no scopes is not a first connect: nothing is known to be held, so nothing starts
     // ticked (the picker must never add a group, now that Jira's write is recommended, that the grant may not hold).
     const start = held?.defaultAccount ? (held.granted?.[held.defaultAccount] ?? []) : undefined;
@@ -281,7 +282,8 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       kind: decl?.kind ?? "connection",
       view: shown,
       account: j.row.account,
-      lines: j.row.lines,
+      // A suggestion the owner dismissed stays gone (only a line with a `key` can be dismissed).
+      lines: j.row.lines && j.row.lines.filter((l) => !l.key || !j.dismissed.includes(l.key)),
       // The saved accounts are the kernel's: the one it holds as default is the main one (calls naming none use it), and a connection no module reported accounts for lists them as signed in.
       accounts: j.row.accounts?.length
         ? held?.defaultAccount ? j.row.accounts.map((a) => ({ ...a, primary: a.id === held.defaultAccount })) : j.row.accounts
@@ -289,9 +291,10 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       connectedAt: j.row.connected_at?.toISOString() ?? null,
       lastOkAt: j.row.last_ok_at?.toISOString() ?? null,
       signin: decl?.signin ? { id: decl.signin.id, mode: decl.signin.mode, offer: decl.signin.offer ?? false, phone: decl.signin.phone ?? false, groups, granted: held?.granted ?? {}, readOnly: held?.readOnly === true, many: decl.many === true } : null,
-      setup: decl?.setup ?? null,
+      setup: decl?.setup ? { ...decl.setup, skipped: j.skipped && !decl.setup.done } : null,
       ...(pairing ? { pairing } : {}),
       bulkIngest: j.bulk,
+      tools: counts.get(j.name) ?? { read: 0, write: 0 },
       usedBy: users.get(j.name) ?? [],
     };
   };
@@ -306,6 +309,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       const ds = decls(ctx.ws);
       const rows = await store.tx((tx) => joined(tx, ctx.ws, ds));
       const users = await usedBy(ctx.ws);
+      const counts = await toolCounts(ctx.ws);
       const paired = new Set((await store.pool.query("select connection from core.connection_owners where workspace_id = $1", [ctx.ws])).rows.map((r) => String(r.connection)));
       const defs = new Map((await (d.added?.list() ?? Promise.resolve([]))).map((r) => [r.name, r]));
       const mine = rows.filter((j) => !isProvider(j.name) && listed(j.decl, j.row.status));
@@ -317,11 +321,11 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       const picked = z.string().catch("").parse(chosen?.value);
       const domain = z.string().catch("").parse(email?.value).split("@")[1]?.toLowerCase() ?? "";
       return {
-        tiles: mine.filter((j) => !j.decl?.added).map((j) => tile(j, users, access, paired)),
+        tiles: mine.filter((j) => !j.decl?.added).map((j) => tile(j, users, counts, access, paired)),
         added: mine.flatMap((j) => {
           const r = defs.get(j.name);
           if (!j.decl?.added || !r) return [];
-          return [{ ...tile(j, users, access, paired), title: r.label || j.name, def: { label: r.label, kind: r.kind, url: r.url, auth: r.auth, tools: r.tools, guide: r.guide ?? null, reviewAll: r.reviewAll === true, testPath: r.testPath ?? null, revision: r.revision } }];
+          return [{ ...tile(j, users, counts, access, paired), title: r.label || j.name, def: { label: r.label, kind: r.kind, url: r.url, auth: r.auth, tools: r.tools, guide: r.guide ?? null, reviewAll: r.reviewAll === true, testPath: r.testPath ?? null, revision: r.revision } }];
         }),
         organisations: orgs.map((o) => ({ id: o.id, name: o.name, domains: o.domains, connections: [...new Set(o.clients.map((c) => c.module))] })),
         organisation: {
@@ -392,7 +396,8 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     },
   });
 
-  // What each warehouse source last brought in, and which ones the owner may resync: the scopes the source engine runs, none retired.
+  // What each warehouse source last brought in, and which ones the owner may resync: the scopes the source engine runs, plus a scope
+  // the bulk rule retired (it keeps its reason and can be re-baselined) and any source whose tables are empty while a pass reports rows.
   const sourceList = route({
     method: "GET",
     path: "/api/connections/sources",
@@ -401,20 +406,46 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     output: SourceRows,
     async handle(ctx) {
       if (!(await owner(ctx))) return noOwner;
-      const { rows } = await store.pool.query(
-        `select s.source, s.account, s.scope, s.state, s.polled_at, s.fails, s.last_error, s.auth,
-           (s.state = 'live' and s.every_ms > 0 and s.polled_at is not null and s.polled_at < now() - greatest(s.every_ms * 5, 900000) * interval '1 millisecond') as behind,
-           exists (select 1 from core.dispositions d where d.workspace_id = s.workspace_id and d.source = s.source and d.account = s.account and d.scope = s.scope and d.outcome = 'window_expired' and d.resolved_at is null) as gap
-         from core.source_scopes s where s.workspace_id = $1 and s.state <> 'retired' order by s.source, s.account, s.scope`,
-        [ctx.ws],
-      );
       const Auth = z.object({ cause: z.string(), message: z.string(), url: z.string().optional(), fails: z.number() });
-      return {
-        sources: rows.map((r) => {
-          const row = z.object({ source: z.string(), account: z.string(), scope: z.string(), state: SourceRow.shape.state, polled_at: z.date().nullable(), fails: z.number(), last_error: z.string().nullable(), auth: Auth.nullable(), behind: z.boolean(), gap: z.boolean() }).parse(r);
-          return { source: row.source, account: row.account, scope: row.scope, state: row.state, polledAt: row.polled_at?.toISOString() ?? null, fails: row.fails, error: row.last_error ? { text: row.last_error.slice(0, 500), untrusted: true } : null, auth: row.auth && row.auth.fails >= AUTH_FAILS ? { cause: row.auth.cause, message: { text: row.auth.message.slice(0, 500), untrusted: true }, ...(row.auth.url ? { url: row.auth.url } : {}) } : null, behind: row.behind, gap: row.gap, resync: row.state === "needs_resync" || row.auth !== null || row.gap };
-        }),
-      };
+      return store.tx(async (tx) => {
+        const { rows } = await tx.query(
+          `select s.source, s.account, s.scope, s.state, s.polled_at, s.fails, s.last_error, s.auth, s.history_days,
+             (s.state = 'live' and s.every_ms > 0 and s.polled_at is not null and s.polled_at < now() - greatest(s.every_ms * 5, 900000) * interval '1 millisecond') as behind,
+             exists (select 1 from core.dispositions d where d.workspace_id = s.workspace_id and d.source = s.source and d.account = s.account and d.scope = s.scope and d.outcome = 'window_expired' and d.resolved_at is null) as gap,
+             r.why as retired_why
+           from core.source_scopes s left join lateral (
+             select d.why, d.detail->>'bulk' as bulk from core.dispositions d
+             where d.workspace_id = s.workspace_id and d.source = s.source and d.account = s.account and d.scope = s.scope and d.outcome = 'retired'
+             order by d.at desc limit 1
+           ) r on true
+           where s.workspace_id = $1 and (s.state <> 'retired' or r.bulk = 'true') order by s.source, s.account, s.scope`,
+          [ctx.ws],
+        );
+        const parsed = rows.map((raw) => z.object({ source: z.string(), account: z.string(), scope: z.string(), state: SourceRow.shape.state, polled_at: z.date().nullable(), fails: z.number(), last_error: z.string().nullable(), auth: Auth.nullable(), history_days: z.number(), behind: z.boolean(), gap: z.boolean(), retired_why: z.string().nullable() }).parse(raw));
+        // "Empty" is a contradiction, not just a state: only a running scope whose source tables hold no data row while a
+        // finished pass this recent reported rows. A new connection with nothing yet, or one still starting, is not flagged.
+        const empty = new Map<string, boolean>();
+        for (const source of new Set(parsed.map((r) => r.source))) {
+          const running = parsed.some((r) => r.source === source && (r.state === "live" || r.state === "history"));
+          const probe = running ? await sourceEmpty(tx, ctx.ws, source) : { empty: false };
+          const reported = probe.empty && (await tx.query(
+            `select 1 from src_meta.ingest_run
+             where workspace_id = $1 and source = $2 and status is null and error is null and finished is true and rows > 0
+               and finished_at >= now() - interval '2 hours' limit 1`,
+            [ctx.ws, source],
+          )).rowCount !== 0;
+          empty.set(source, reported);
+        }
+        const sources: z.infer<typeof SourceRow>[] = parsed.map((row) => {
+          // A scope that is not running is not "Empty": the probe proves a running scope's tables lost the rows a pass reported.
+          const running = row.state === "live" || row.state === "history";
+          const isEmpty = running && empty.get(row.source) === true;
+          // An empty source is flagged on every row, but Resync is offered only on a scope that walks history: a feed scope
+          // with none writes no warehouse rows, so resyncing it would report success without repairing the empty tables.
+          return { source: row.source, account: row.account, scope: row.scope, state: row.state, polledAt: row.polled_at?.toISOString() ?? null, fails: row.fails, error: row.last_error ? { text: row.last_error.slice(0, 500), untrusted: true } : null, auth: row.auth && row.auth.fails >= AUTH_FAILS ? { cause: row.auth.cause, message: { text: row.auth.message.slice(0, 500), untrusted: true }, ...(row.auth.url ? { url: row.auth.url } : {}) } : null, behind: row.behind, gap: row.gap, empty: isEmpty, why: row.state === "retired" ? row.retired_why : null, resync: row.state === "needs_resync" || row.auth !== null || row.gap || row.state === "retired" || (isEmpty && row.history_days > 0) };
+        });
+        return { sources };
+      });
     },
   });
 
@@ -558,7 +589,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       const module = ctx.params.module ?? "";
       if (!d.setup.flows(ctx.ws, module)) return refuse("unknown_module", `no module ${module} with a setup`);
       const r = await d.setup.run(ctx.ws, module, ctx.input.flow, ctx.input.step, ctx.input.input, { user, request: ctx.input.request ?? randomUUID() });
-      return "ok" in r ? { result: r.value } : r;
+      return "ok" in r ? { result: r.value, ...(r.unsaved ? { unsaved: r.unsaved } : {}) } : r;
     },
   });
 
@@ -712,5 +743,45 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     },
   });
 
-  return [list, sourceList, banner, flows, step, secret, organisation, providerKey, addedTry, addedSave, addedRemove, addedRefresh, signins, connect, disconnect, primary, test, pairState, pairSubmit, pairCancel, ingest, pair, paired];
+  // Set aside, for good: one suggestion a connection's sign-in report makes (a line's `key`), or the connection's module's setup (the
+  // setup page's "Skip this step"; `skipped: false` takes it back). Neither changes what the connection does.
+  const dismiss = route({
+    method: "POST",
+    path: "/api/connections/:id/dismiss",
+    auth: "session",
+    input: ConnectionDismiss,
+    output: Ok,
+    async handle(ctx) {
+      if (!(await owner(ctx)) || !ctx.user) return noOwner;
+      const user = ctx.user;
+      const id = ctx.params.id ?? "";
+      return store.tx(async (tx) => {
+        const { rows } = await tx.query("update core.connections set dismissed = array(select distinct unnest(dismissed || $3::text)) where workspace_id = $1 and name = $2 returning module", [ctx.ws, id, ctx.input.key]);
+        if (!rows[0]) return refuse("unknown_connection", `no connection ${id}`);
+        await append(tx, ctx.ws, { source: "connections", sourceId: `${id}:dismiss:${randomUUID()}`, kind: "connection.status", actor: { kind: "user", user }, body: { connection: id, module: z.string().parse(rows[0].module) } });
+        return { ok: true as const };
+      });
+    },
+  });
+
+  const skipSetup = route({
+    method: "POST",
+    path: "/api/connections/setup/:module/skip",
+    auth: "session",
+    input: SetupSkip,
+    output: Ok,
+    async handle(ctx) {
+      if (!(await owner(ctx)) || !ctx.user) return noOwner;
+      const user = ctx.user;
+      const module = ctx.params.module ?? "";
+      return store.tx(async (tx) => {
+        const { rows } = await tx.query("update core.connections set setup_skipped = $3 where workspace_id = $1 and module = $2 returning name", [ctx.ws, module, ctx.input.skipped]);
+        if (rows.length === 0) return refuse("unknown_module", `no module ${module} with a connection`);
+        for (const r of rows) await append(tx, ctx.ws, { source: "connections", sourceId: `${z.string().parse(r.name)}:skip:${randomUUID()}`, kind: "connection.status", actor: { kind: "user", user }, body: { connection: z.string().parse(r.name), module } });
+        return { ok: true as const };
+      });
+    },
+  });
+
+  return [dismiss, skipSetup, list, sourceList, banner, flows, step, secret, organisation, providerKey, addedTry, addedSave, addedRemove, addedRefresh, signins, connect, disconnect, primary, test, pairState, pairSubmit, pairCancel, ingest, pair, paired];
 }

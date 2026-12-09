@@ -48,7 +48,7 @@ export function deployPort(client: Pick<FullClient, "state">): DeployPort {
   };
 }
 
-/** The updater could not check for updates because GitHub's API budget is spent: not a failure of the update line, retried at `retryAt` (epoch ms). */
+/** The updater could not check for updates because GitHub's rate limit is spent: not a failure of the update line, retried at `retryAt` (epoch ms). */
 export class CheckDeferred extends Error {
   retryAt: number;
   constructor(message: string, retryAt: number) {
@@ -127,6 +127,9 @@ export const socketCall = (path: string) => async (method: string, route: string
 
 /** The repository the product is built and deployed from: the compare links the update review reads and the `deploy.settled` event's `repo`. */
 export const PRODUCT_REPO = "Aiden-HQ/AidenHQ";
+
+/** Every change from the running kernel to `kernel` (the commit itself when nothing runs yet). */
+export const compareLink = (running: string | null, kernel: string) => (running ? `https://github.com/${PRODUCT_REPO}/compare/${running}...${kernel}` : `https://github.com/${PRODUCT_REPO}/commit/${kernel}`);
 export type Deployed = { release: string; product: string; previous: string | null; at: Date; repo: string };
 
 const HOUR_MS = 3_600_000;
@@ -136,7 +139,7 @@ type UpdateLoopDeps = {
   client: FullClient;
   review: UpdateReviewer;
   owner: OwnerNotice;
-  /** A stopped service, told to the fleet's operator (the `host.alert` event the monitoring module files a task from); answers whether a subscriber will file it. */
+  /** An updater alert, told to the fleet's operator (the `host.alert` event the monitoring module files a task from); answers whether a subscriber will file it. */
   host: { alert(id: string, text: string, core: boolean): Promise<boolean> };
   /** A release that is running, settled and healthy, told to the fleet as the `deploy.settled` event (once per release: a repeat is a no-op). */
   deployed(e: Deployed): Promise<void>;
@@ -153,10 +156,13 @@ type UpdateLoopDeps = {
  * night window with auto-update on (or on Update now) it has the reviewer read the update and asks for it only when approved. A
  * refused release is told once and not reviewed again.
  */
+/** The updater alerts (by id prefix) the fleet's operator can act on: a stopped service, a full disk, a model a release broke. */
+const FLEET_ALERTS = new Set(["service", "disk", "model"]);
+
 export function createUpdateLoop(d: UpdateLoopDeps) {
   const refused = new Set<string>();
   let lastCheck = Number.NEGATIVE_INFINITY;
-  const link = (running: string | null, kernel: string) => (running ? `https://github.com/${PRODUCT_REPO}/compare/${running}...${kernel}` : `https://github.com/${PRODUCT_REPO}/commit/${kernel}`);
+  const link = compareLink;
   // A spent GitHub budget is tried again when it resets, not an hour from now: the next hourly check falls due at the reset.
   const defer = (e: unknown): never => {
     if (e instanceof CheckDeferred) lastCheck = e.retryAt - HOUR_MS;
@@ -173,10 +179,14 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
   async function alerts(s: UpdaterStatus) {
     for (const a of s.alerts) {
       // Told once (the notice id is the alert's), then acknowledged so the updater stops listing it.
-      // A core service the owner hears of at once; any stopped service is also the operator's task, and one nobody files (no monitoring module) is the owner's too.
-      const service = /^service:(core|module):/.exec(a.id);
-      const filed = service ? await d.host.alert(a.id, a.text, service[1] === "core") : false;
-      if (service?.[1] === "core" || !filed) await d.owner.once(`updater:${a.id}`, a.text, a.kind);
+      // What the fleet can act on (a stopped service, a disk the prune could not free, a model a release broke) is first the fleet's
+      // operator's task, which acts or files the product bug and brings the owner only what is theirs (the owner gate). The owner
+      // hears it directly when nobody files it (no monitoring module), and at once for a stopped core service. Any other alert
+      // (a firewall that stopped the agents' computers, a host prerequisite) and news (`info`) are the owner's.
+      const core = a.id.startsWith("service:core:");
+      const fleet = a.kind === "alert" && FLEET_ALERTS.has(a.id.split(":")[0] ?? "");
+      const filed = fleet ? await d.host.alert(a.id, a.text, core) : false;
+      if (core || !filed) await d.owner.once(`updater:${a.id}`, a.text, a.kind);
       await d.client.ack([a.id]);
     }
   }

@@ -66,3 +66,4 @@
 .ap-sheet .ap-q input { font-size: var(--text-input); }
 .ap-sheet .ap-confirm textarea { font-size: var(--text-input); }
 @media (prefers-reduced-motion: reduce) { .ap-scrim, .ap-sheet { animation: none; } }
+.ap-sec { padding: 6px 12px 2px; color: var(--faint); font-size: var(--text-xs); font-weight: 600; text-transform: uppercase; letter-spacing: .04em; }

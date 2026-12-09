@@ -1,9 +1,10 @@
+import { randomUUID } from "node:crypto";
 import { createParser } from "eventsource-parser";
 import { z } from "zod";
 import { GENERATION, refusalStatus, refusedInBand, OPENROUTER, OPENROUTER_WEB_SEARCH_TOKENS, OPENROUTER_WEB_SEARCH_USD, servedBy, ZDR_ROUTING, type CatalogModel, type Classified, type Provider } from "../models/index.ts";
-import { chargeChild, releaseChild, settleChild, stampChild, type LimitsOf, type SpendRef, type TrueUp } from "../policy/index.ts";
+import { chargeChild, leaveUnpriced, releaseChild, settleChild, stampChild, type LimitsOf, type SpendRef, type TrueUp } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
-import { recordNotice } from "../events/index.ts";
+import { append } from "../events/index.ts";
 import { isMap, TOOL_SEARCH_LIMIT, type WorkspaceId } from "../kinds/index.ts";
 
 // A box's harness calls, passed through to the provider the session launched on and billed as children of its spend
@@ -75,8 +76,9 @@ const masked = (v: unknown, token: string): unknown =>
 const OUTPUT = /"(delta|item|content_block)"\s*:/;
 // Whether an event carries output: an item, a content block, or a delta with something in it (a chat chunk's role alone, an empty text, are none).
 const blank = (v: unknown): boolean => v === null || v === "" || (Array.isArray(v) && v.every(blank)) || (isMap(v) && Object.entries(v).every(([k, x]) => k === "role" || blank(x)));
-const emitted = (j: Record<string, unknown>): boolean =>
-  j["item"] !== undefined || j["content_block"] !== undefined || (j["delta"] !== undefined && !blank(j["delta"])) || (Array.isArray(j["choices"]) && j["choices"].some((c) => isMap(c) && !blank(c["delta"])));
+const blankText = (v: unknown): boolean => isMap(v) && (v["type"] === "text" || v["type"] === "text_delta") && (v["text"] === undefined || v["text"] === "");
+export const emitted = (j: Record<string, unknown>): boolean =>
+  j["item"] !== undefined || (j["content_block"] !== undefined && !blankText(j["content_block"])) || (j["delta"] !== undefined && !blank(j["delta"]) && !blankText(j["delta"])) || (Array.isArray(j["choices"]) && j["choices"].some((c) => isMap(c) && !blank(c["delta"]) && !blankText(c["delta"])));
 // `onFailed`: a stream's failure event (`error`, `response.failed`), which a 200 may carry for a plan limit.
 function usageTap(sse: boolean, onGeneration: (id: string) => Promise<void>, onFailed?: (data: string) => Promise<void>) {
   let gen: string | undefined;
@@ -156,6 +158,9 @@ function usageTap(sse: boolean, onGeneration: (id: string) => Promise<void>, onF
     end(): Promise<{ gen: string | undefined; usage: Usage | undefined; unbilled: boolean }> {
       return (ended ??= (async () => {
         if (!sse) await take(body + dec.decode(), true);
+        // A Messages call that failed before `message_delta` still reported its input at `message_start`: settle that
+        // usage rather than release billed work at zero.
+        if (usage === undefined && anthropic) usage = read(anthropic);
         return { gen, usage, unbilled: unbilled() };
       })());
     },
@@ -169,27 +174,51 @@ const NO_DEFERRAL = { profile: "universal", protocol: "v1", search: { type: "bm2
 // An account the protocol is not open to refuses it outright; such an account gets no managed search either, so it is not sent again.
 let deferralRefused = false;
 const DEFERRAL_REFUSED = /deferred-tool protocol is unavailable/i;
+// A model no upstream serves with the protocol (OpenRouter answers 400) has no managed search either: it is asked once, then never.
+const NO_DEFERRAL_MODELS = new Set<string>();
+const MODEL_REFUSES_DEFERRAL = /no endpoint supports deferred tools/i;
 // The functions a request offers, a namespace's members counted one by one.
 const functionCount = (tools: unknown): number => (Array.isArray(tools) ? tools.reduce<number>((n, t) => n + (isMap(t) && t["type"] === "namespace" && Array.isArray(t["tools"]) ? t["tools"].length : 1), 0) : 0);
 
-// The agents (this process) already told about a request at the limit: one info notice each, so a run that keeps its tools does not repeat it.
+// The agents (this process) already recorded at the limit: one event each, so a run that keeps its tools does not repeat it.
 const toldAtLimit = new Set<string>();
 /**
- * A request of an agent run at the limit goes up as it came (nothing is dropped from its tools), and the owner is told once which
- * agent and how many, so its grants can be narrowed. Never fails the call.
+ * A request of an agent run at the limit goes up as it came (nothing is dropped from its tools). A run lists at most DIRECT_TOOLS
+ * tools (loop/tail.ts), so one at the limit is an engineering defect, not something the owner can act on: it is one
+ * `tool.over_limit` event in the event log (agent and count) and a log line, never an owner notice. Never fails the call.
  */
 async function reportAtLimit(store: Store, ws: WorkspaceId, affinity: string | undefined, functions: number): Promise<void> {
   const agent = affinity?.startsWith("agent:") ? affinity.slice("agent:".length) : undefined;
   if (!agent || toldAtLimit.has(agent)) return;
   try {
-    const row = (await store.tx((tx) => tx.query("select name, key from core.agents where workspace_id = $1 and id = $2", [ws, agent]))).rows[0];
-    const who = row ? `${String(row.name).slice(0, 80)} (${String(row.key).slice(0, 80)})` : "An agent";
-    const text = `${who} sent a request of ${functions} tools, at or over the ${TOOL_SEARCH_LIMIT} OpenRouter can carry: it may lose the arguments of its tool calls. Narrow its grants to the tools it uses.`;
-    console.warn(`sandbox gateway: ${text}`);
-    await store.tx((tx) => recordNotice(tx, ws, { source: "tool-limit", key: `agent:${agent}`, actor: { kind: "system" }, notice: { kind: "info", text } }));
+    const row = (await store.tx((tx) => tx.query("select key from core.agents where workspace_id = $1 and id = $2", [ws, agent]))).rows[0];
+    const key = row ? String(row.key).slice(0, 80) : "unknown";
+    console.warn(`sandbox gateway: agent ${key} sent a request of ${functions} tools, at or over the ${TOOL_SEARCH_LIMIT} OpenRouter can carry`);
+    await store.tx((tx) => append(tx, ws, { source: "gateway", sourceId: `tool.over_limit:${agent}`, kind: "tool.over_limit", actor: { kind: "system" }, body: { agent: key, offered: functions } }));
     toldAtLimit.add(agent);
   } catch (e) {
-    console.error("sandbox gateway: reporting an agent at the tool limit failed", e);
+    console.error("sandbox gateway: recording an agent at the tool limit failed", e);
+  }
+}
+
+/**
+ * An answer called tools without the arguments their schemas require: one `tool.args_lost` event per call in the event log
+ * (its agent, model, tool and the request's tool count, never the arguments) and one log line. Count them per agent and model
+ * with `select body->>'agent', body->>'model', count(*) from events.log where kind = 'tool.args_lost' group by 1, 2`. Best
+ * effort: it never holds a call up.
+ */
+async function recordLostArguments(store: Store, ws: WorkspaceId, lost: { affinity: string | undefined; model: string; tools: string[]; offered: number }): Promise<void> {
+  const { model, tools, offered } = lost;
+  const agent = lost.affinity?.startsWith("agent:") ? lost.affinity.slice("agent:".length) : undefined;
+  try {
+    const row = agent ? (await store.tx((tx) => tx.query("select key from core.agents where workspace_id = $1 and id = $2", [ws, agent]))).rows[0] : undefined;
+    const key = row ? String(row.key).slice(0, 80) : "unknown";
+    for (const tool of tools) {
+      console.warn(`sandbox gateway: lost arguments: agent ${key} model ${model} tool ${tool.slice(0, 80)} (${offered} tools offered)`);
+      await store.tx((tx) => append(tx, ws, { source: "gateway", sourceId: `tool.args_lost:${randomUUID()}`, kind: "tool.args_lost", actor: { kind: "system" }, body: { agent: key, model, tool: tool.slice(0, 80), offered } }));
+    }
+  } catch (e) {
+    console.error("sandbox gateway: recording lost tool arguments failed", e);
   }
 }
 
@@ -271,6 +300,7 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
   if (prepared instanceof Response) return prepared;
   const { body, usd } = prepared;
   body["model"] = model;
+  if (NO_DEFERRAL_MODELS.has(model)) delete body["deferred_tools"];
   const sse = body["stream"] === true;
   const key = provider === "openrouter" ? d.openrouterKey() : undefined;
   const plan = provider === "chatgpt" ? d.chatgpt : provider === "claude" ? d.claude : undefined;
@@ -280,6 +310,10 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
     deferralRefused = true;
     delete body["deferred_tools"];
     first = await attempt(AVOIDED.get(avoidKey) ?? []);
+  } else if (first.res.status === 400 && body["deferred_tools"] !== undefined && MODEL_REFUSES_DEFERRAL.test(await first.res.clone().text())) {
+    NO_DEFERRAL_MODELS.add(model);
+    delete body["deferred_tools"];
+    first = await attempt(AVOIDED.get(avoidKey) ?? []);
   }
   // Best effort, once the upstream took the request: a refused call never reached it, and the notice never holds a call up.
   if (route === "responses" && provider === "openrouter" && first.res.status < 400 && functionCount(body["tools"]) >= TOOL_SEARCH_LIMIT) void reportAtLimit(d.store, env.ws, call.affinity, functionCount(body["tools"]));
@@ -287,7 +321,9 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
   const needs = provider === "openrouter" && route === "responses" ? needsArguments(body["tools"]) : new Set<string>();
   if (!needs.size || !first.res.ok || !first.res.body) return first.res;
   const held = await hold(first.res.body, d.holdMs ?? HOLD_MS);
-  if (!held.whole || !droppedArguments(new TextDecoder().decode(Buffer.concat(held.chunks)), (first.res.headers.get("content-type") ?? "").includes("text/event-stream"), needs)) return replay(first.res, held);
+  const lost = held.whole ? droppedArguments(new TextDecoder().decode(Buffer.concat(held.chunks)), (first.res.headers.get("content-type") ?? "").includes("text/event-stream"), needs) : [];
+  if (!lost.length) return replay(first.res, held);
+  void recordLostArguments(d.store, env.ws, { affinity: call.affinity, model, tools: lost, offered: functionCount(body["tools"]) });
   const generation = first.generation();
   const upstream = generation && key ? await servedBy({ upstream: d.upstream ?? OPENROUTER, key, generation, signal: req.signal }) : undefined;
   if (!upstream) {
@@ -385,8 +421,9 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
       await tap.feed(new TextEncoder().encode(text));
       await tap.end();
       // Only a whole error answer naming no generation, or a whole refusal (a 4xx other than a timeout) whatever it named,
-      // proves nothing ran; a body cut off keeps the hold for the reconciler.
+      // proves nothing ran; any other is over but unpriced, left for the reconciler.
       if (whole && res.status >= 400 && (!generation || refusalStatus(res.status))) await releaseChild(d.store, c);
+      else await leaveUnpriced(d.store, c);
       const why = res.ok ? undefined : await pausedBy(res.status, text);
       if (why) return { res: error(400, why.kind === "quota" ? "provider_paused" : "provider_signed_out", `model calls are paused: ${why.message}`), generation: none };
       return { res: new Response(text, { status: res.ok ? 502 : res.status, headers: { "content-type": res.headers.get("content-type") ?? "application/json" } }), generation: none };
@@ -395,7 +432,11 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
     // The plan always streams, whatever the harness asked.
     const streamed = sse || (plan !== undefined && (res.headers.get("content-type") ?? "").includes("text/event-stream"));
     // A failure inside the stream (a 200) pauses the run as a refusal does; the event itself goes on, ending the turn.
-    const tap = usageTap(streamed, stamp, async (data) => void (await pausedBy(200, data)));
+    let failure: string | undefined;
+    const tap = usageTap(streamed, stamp, async (data) => {
+      failure = data.slice(0, 300);
+      await pausedBy(200, data);
+    });
     const finish = async () => {
       const { usage, unbilled } = await tap.end();
       if (usage) {
@@ -407,10 +448,17 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
       // The vendor refusing in the stream before any output (an upstream's rate limit) ran nothing: it cost nothing, though a
       // generation id was already named.
       if (unbilled) return void (await releaseChild(d.store, c));
-      // Cut off before its usage: OpenRouter's record of the generation says what it cost; without one the reconciler
-      // trues it up when the envelope closes.
-      const cost = generation && d.trueUp ? await d.trueUp(generation).catch(() => undefined) : undefined;
-      if (generation && cost !== undefined) await settleChild(d.store, c, { costUsd: cost, generationId: generation, tokens: {} });
+      // Cut off before its usage: the call is over, so it stops holding its worst case before the box sees the end; OpenRouter's
+      // record of the generation, when it already has one, then says what it cost (else `settleEstimates` asks later).
+      await leaveUnpriced(d.store, c);
+      console.warn(`sandbox gateway: a ${model} call ended without usage (${generation ?? "no generation"}): ${failure ?? "its stream just stopped"}`);
+      if (generation && d.trueUp) {
+        const gen = generation;
+        void d.trueUp(gen).then(
+          (cost) => (cost === undefined ? undefined : settleChild(d.store, c, { costUsd: cost, generationId: gen, tokens: {} })),
+          () => undefined,
+        ).catch((e) => console.error("sandbox gateway: pricing a cut-off call failed", e));
+      }
     };
     const reader = res.body.getReader();
     // One upstream read: the idle timer, the tap (the generation is stamped before the chunk that named it goes on), and
@@ -423,12 +471,10 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
         poke();
         const { done, value } = await reader.read();
         clearTimeout(idle);
-        // An answer that reported its usage is settled before the box sees its end, so its next call is judged on the real
-        // cost; one that did not settles beside it (a true-up may take a while).
+        // A call is settled (or, with no usage, closed unpriced) before the box sees its end, so its next call is judged on
+        // what the ledger holds now, never on the finished call's reservation.
         if (done) {
-          const reported = (await tap.end().catch(() => ({ usage: undefined }))).usage !== undefined;
-          const s = settle();
-          if (reported) await s;
+          await settle();
           return undefined;
         }
         await tap.feed(value);
@@ -436,7 +482,7 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
         if (streamed && tap.reported()) await settle();
         return value;
       } catch (e) {
-        void settle();
+        await settle();
         throw e;
       }
     };
@@ -508,9 +554,11 @@ function streamFailed(text: string): boolean {
   return failed;
 }
 
-// Whether a whole Responses answer (its SSE events, or its JSON body) calls one of `needs` with no arguments.
-function droppedArguments(text: string, sse: boolean, needs: Set<string>): boolean {
-  const items: unknown[] = [];
+// The tools a whole Responses answer (its SSE events, or its JSON body) calls with no arguments, of those in `needs`.
+function droppedArguments(text: string, sse: boolean, needs: Set<string>): string[] {
+  // A call can appear twice (its own item event and the final response's output): one per call id.
+  const items = new Map<string, unknown>();
+  const add = (it: unknown) => items.set(isMap(it) && typeof it["call_id"] === "string" ? it["call_id"] : `#${items.size}`, it);
   const collect = (data: string) => {
     let j: unknown;
     try {
@@ -519,13 +567,13 @@ function droppedArguments(text: string, sse: boolean, needs: Set<string>): boole
       return;
     }
     if (!isMap(j)) return;
-    if (j["type"] === "response.output_item.done") items.push(j["item"]);
+    if (j["type"] === "response.output_item.done") add(j["item"]);
     const out = isMap(j["response"]) ? j["response"]["output"] : j["output"];
-    if (Array.isArray(out)) items.push(...out);
+    if (Array.isArray(out)) out.forEach(add);
   };
   if (sse) createParser({ onEvent: (e) => collect(e.data) }).feed(text);
   else collect(text);
-  return items.some((it) => isMap(it) && it["type"] === "function_call" && needs.has(`${typeof it["namespace"] === "string" ? it["namespace"] : ""}/${String(it["name"])}`) && noArguments(it["arguments"]));
+  return [...items.values()].flatMap((it) => (isMap(it) && it["type"] === "function_call" && needs.has(`${typeof it["namespace"] === "string" ? it["namespace"] : ""}/${String(it["name"])}`) && noArguments(it["arguments"]) ? [String(it["name"])] : []));
 }
 
 // An answer read ahead before any of it goes on: `whole` when it ended inside the bound, else what is left to read (`pending`:

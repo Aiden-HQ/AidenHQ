@@ -24,11 +24,12 @@ function legacy() {
   close = () => mini.close();
   const at = Date.parse("2026-12-01T10:00:00Z");
   mini.insert(INTAKE_DB, "rules", { id: 1, origin: "owner", match: JSON.stringify({ connection: "slack", author: ["U1"] }), action: "drop", key: "slack|author|U1", name: "Dana", source: "owner:1", hits: 4, at });
+  mini.insert(INTAKE_DB, "rules", { id: 3, origin: "learned", match: JSON.stringify({ connection: "slack", author: ["U3"] }), action: "drop", key: "slack|author|U3", name: null, source: "learned:slack|author|U3", hits: 9, at });
   mini.insert(INTAKE_DB, "rules", { id: 2, origin: "builtin", match: "{}", action: "leave", key: null, name: null, source: "builtin:x", hits: 0, at });
   mini.insert(INTAKE_DB, "markers", { conv: "slack:C1:t1", task: "pc-1", at, key: "slack|author|U9", author: "U9", open: 1, account: null, name: "Dana" });
   mini.insert(INTAKE_DB, "markers", { conv: "slack:C1:t2", task: "pc-gone", at, key: null, author: null, open: 1, account: null, name: null });
-  mini.insert(INTAKE_DB, "proposals", { key: "slack|author|U2", state: "filed", record: "9", after: 0, at });
-  mini.insert(INTAKE_DB, "decisions", { key: "slack|author|U2", outcome: "nothing", at, item: "slack:a" });
+  mini.insert(INTAKE_DB, "proposals", { key: "slack|resource|C2", state: "filed", record: "9", after: 0, at });
+  mini.insert(INTAKE_DB, "decisions", { key: "slack|resource|C2", outcome: "nothing", at, item: "slack:a" });
   mini.insert(INTAKE_DB, "processed", { object: "slack:a", at });
   mini.insert(INTAKE_DB, "replies", { id: "slack:r", conv: "slack:C1:t1", refs: ev("r"), at });
   mini.insert(INTAKE_DB, "meta", { k: "day0:slack", v: JSON.stringify({ first: at, woke: at, done: at + 1000 }) });
@@ -42,15 +43,16 @@ function legacy() {
 
 const TASK = "6f1d2c3a-0000-4000-8000-000000000001";
 const run = (x: IW, root: string) => legacyInvoke(x, "intake", root, [INTAKE_DB], { tasks: { "pc-1": TASK }, numbers: { "pc-1": "7" } });
-const state = async (x: IW) => (await rows(x, "select (select count(*)::int from intake.rules) r, (select count(*)::int from intake.items) i, (select count(*)::int from intake.processed) p, (select count(*)::int from intake.decisions) d, (select count(*)::int from intake.proposals) pr, (select count(*)::int from intake.day0) d0, (select count(*)::int from intake.replies) rp, (select count(*)::int from intake.markers) m, (select count(*)::int from intake.tasks) t"))[0];
+const NOT = "Intake no longer learns rules: the owner's ignore list is the only drop";
+const state = async (x: IW) => (await rows(x, "select (select count(*)::int from intake.rules) r, (select count(*)::int from intake.items) i, (select count(*)::int from intake.processed) p, (select count(*)::int from intake.day0) d0, (select count(*)::int from intake.replies) rp, (select count(*)::int from intake.markers) m, (select count(*)::int from intake.tasks) t"))[0];
 
 test("legacy state imports and re-imports idempotently", async () => {
   h = await fresh();
   const mini = legacy();
   const first = await run(h, mini.root);
-  expect(first).toMatchObject({ ok: true, value: { counts: { rules: 1, proposals: 1, decisions: 1, processed: 1, replies: 1, markers: 1, day0: 1, pending: 2 } } });
+  expect(first).toMatchObject({ ok: true, value: { counts: { rules: { carried: 1, skipped: { [NOT]: 1 } }, proposals: { skipped: { [NOT]: 1 } }, decisions: { skipped: { [NOT]: 1 } }, processed: { carried: 1 }, replies: { carried: 1 }, markers: { carried: 1 }, day0: { carried: 1 }, pending: { carried: 2 } } } });
   const after = await state(h);
-  expect(after).toEqual({ r: 1, i: 2, p: 1, d: 1, pr: 1, d0: 1, rp: 1, m: 1, t: 1 });
+  expect(after).toEqual({ r: 1, i: 2, p: 1, d0: 1, rp: 1, m: 1, t: 1 });
   // Every queued and offered item and every outbox row is owed, once.
   const value = (first as { value: { obligations: { state: string }[] } }).value;
   expect(value.obligations.map((o) => o.state).sort()).toEqual(["outbox", "pending.offered", "pending.queued"]);
