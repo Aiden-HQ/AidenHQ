@@ -324,6 +324,13 @@ test("a run the progress watchdog stopped is a failed attempt whose retry is arm
   // The armed retry is its next run.
   expect((await l.pending(agent, task))?.failed_rev).toBeNull();
   expect(await l.comments(task)).toEqual([]);
+  // A note a tool made (`task_block`'s comment) is posted before the retry, not lost with the reply the run never gave.
+  const t2 = await l.task(agent, { title: "Blocked on two" });
+  const b2 = await box(l, t2, 1);
+  await l.q("update core.sandboxes set stop_reason = 'progress' where id = $1", [b2.id]);
+  await ends(l, b2, { exit: "stopped", final: "codex app-server exited (0)", harnessSession: "t" }, { stalled, worked: true, created: 0, reported: "needs both" });
+  await l.settled(t2);
+  expect((await l.comments(t2)).map((c) => c.body).join("\n")).toContain("needs both");
 }, 30_000);
 
 test("a chat whose run fails is told so in the chat, and an untrusted task's computer asks for no hosted search", async () => {
@@ -406,6 +413,13 @@ test("legacy's outcome: NO_REPLY posts nothing, a trailing NO_REPLY line is a no
   expect(codexOutcome(end("done", "Checked in: nothing moved."), quiet, true)).toEqual({ reply: "Checked in: nothing moved.\n\nChecked: task_list (mine), server_manager_status.", close: "done" });
   expect(codexOutcome(end("done", "", null), s).notice).toStartWith("**Stopped before finishing:**");
   expect(codexOutcome(end("harness_failed", "", "codex app-server exited (1)\nmore"), s).notice).toBe("**Failed**: codex app-server exited (1) Say **continue** to pick up where it stopped.");
+  // A tool's note (a `task_block` comment) is not lost when the run stops before its reply.
+  expect(codexOutcome(end("timeout", "", null), { ...s, reported: "needs both" }).notice).toContain("The agent said: needs both");
+  // A long tool note is kept whole: the tool does not post it itself.
+  const longNote = "x".repeat(2_000);
+  expect(codexOutcome(end("timeout", "", null), { ...s, reported: longNote }).notice).toContain(longNote);
+  // A quiet stop posts no notice, but still keeps the note the tool already made.
+  expect(codexOutcome(end("stopped", "", null, "stopped"), { ...s, reported: "needs both" })).toEqual({ notice: "needs both" });
   // A stop another actor made (the owner's Stop, a reassignment) is said where it happened.
   expect(codexOutcome(end("stopped", "", null, "stopped"), s)).toEqual({});
   // A run that ended on failing tool calls, or looped on one, failed whatever its words say; one that closed its task stands.

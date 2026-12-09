@@ -327,7 +327,7 @@ export const TASK_TOOLS = {
     text: "This task waits on other open tasks, so it isn't left idle: it is blocked on them (`blocked_by`, 1 to 10 task numbers, recorded as first-class blockers) and you run on it again by yourself once the last of them is done or cancelled. Use it on the tasks doing the work you delegated or depend on. End your turn after it. A pull request, issue or commit waits with `github_wait`, a question with `ask`, a time with `remind_at`.",
     schema: z.object({ blocked_by: z.array(Num).min(1).max(10), comment: z.string().max(4_000).optional() }),
     run: async ({ a, ws, act }, p) => {
-      return answer(
+      const out = await answer(
         act(async (w, by) => {
           const ids: TaskId[] = [];
           for (const n of p.blocked_by) {
@@ -337,10 +337,11 @@ export const TASK_TOOLS = {
           }
           const r = await block(w, a.task, ids, by);
           if (isRefusal(r)) return r;
-          if (p.comment) await comment(w, a.task, { body: p.comment, by: by.actor });
           return { text: `this task waits on ${p.blocked_by.map((n) => `#${n}`).join(", ")}: end your turn; you run again once they are all closed` };
         }),
       );
+      // One comment per run: the note is part of the run's reply (with its final words), never a post of its own.
+      return p.comment && !out.error ? { ...out, reply: p.comment } : out;
     },
   }),
   task_handoff: taskTool({
