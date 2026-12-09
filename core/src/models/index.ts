@@ -2,7 +2,7 @@ import { z } from "zod";
 import { COLD_PRICE, MIN_OUTPUT, createPriceCache, type PriceCache } from "./prices.ts";
 import { buildRequest } from "./request.ts";
 import { agentPick, resolveId } from "./roles.ts";
-import { GENERATION, StreamCut, StreamFailure, envelopeId, readStream } from "./stream.ts";
+import { GENERATION, StreamCut, StreamFailure, envelopeId, readStream, refusedInBand } from "./stream.ts";
 import {
   ModelError,
   type AgentModels,
@@ -28,7 +28,7 @@ export { createClaude, CLAUDE_PICKS, kindOf as claudeErrorKind, type BoxProcess 
 export { launcherClaudeBox } from "./providers/claude-box.ts";
 export { activeFromSettings, ModelPicksSetting } from "./live.ts";
 export { MAX_OUTPUT } from "./prices.ts";
-export { GENERATION } from "./stream.ts";
+export { GENERATION, refusedInBand } from "./stream.ts";
 export { AgentModels, ModelError, ModelErrorKind, ROLES, Turn } from "./types.ts";
 export type {
   CatalogModel,
@@ -66,7 +66,7 @@ type TurnPorts = {
   effectKey: string;
   /** Names the generation on this try's reservation, before the first delta. */
   stamp(gen: string): Promise<void>;
-  /** Settles this try's reservation at 0: only for a call that produced nothing billable (refused, unreachable, or failed before any output). */
+  /** Settles this try's reservation at 0: only for a call that produced nothing billable (refused, in its answer or its stream before any output, or unreachable). */
   release(): Promise<void>;
   onText?(d: string): void;
 };
@@ -244,9 +244,9 @@ export function createModels(o: ModelsOptions): Models {
       if (idle.signal.aborted && !x.signal.aborted) throw new ModelError("transient", "the model's stream went quiet");
       if (x.signal.aborted) throw e;
       if (e instanceof StreamFailure) {
-        // A failure the stream reported before any output is a call the vendor never ran (an upstream's rate limit): it
-        // cost nothing, though a generation id was already named. One after output keeps its hold for the true-up.
-        if (!e.produced) await x.release();
+        // The vendor refusing in the stream before any output (an upstream's rate limit) ran nothing: it cost nothing, though
+        // a generation id was already named. Any other failure keeps its hold for the true-up.
+        if (!e.produced && refusedInBand(e.data)) await x.release();
         throw await authError(p.id, startedAt, p.classify(200, e.data));
       }
       if (e instanceof StreamCut) throw new ModelError("transient", e.message);

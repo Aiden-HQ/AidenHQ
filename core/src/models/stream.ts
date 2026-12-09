@@ -52,6 +52,32 @@ type StreamResult = { turn: Turn; model: string; tokens: Tokens; costUsd?: numbe
 export const GENERATION = /^gen-[\w-]{1,190}$/;
 
 
+const Code = z.union([z.number(), z.string()]).optional();
+const Failed = z.looseObject({
+  code: Code,
+  error: z.looseObject({ code: Code }).nullish().catch(undefined),
+  response: z.looseObject({ error: z.looseObject({ code: Code }).nullish(), usage: Usage.nullish() }).optional().catch(undefined),
+});
+/**
+ * Whether a stream's failure event is the vendor refusing the call it never ran: an error with a 4xx code other than a
+ * timeout (an upstream's rate limit, no credit, a bad request) and no usage reported. The rule an HTTP refusal answers by;
+ * a 5xx, a timeout, a code that isn't a status (our own adapters' in-band failures) may follow billed work.
+ */
+export function refusedInBand(data: string): boolean {
+  let raw: unknown;
+  try {
+    raw = JSON.parse(data);
+  } catch {
+    return false;
+  }
+  const f = Failed.safeParse(raw);
+  if (!f.success) return false;
+  const u = f.data.response?.usage;
+  if (u && ((u.input_tokens ?? 0) > 0 || (u.output_tokens ?? 0) > 0 || (u.cost ?? 0) > 0)) return false;
+  const code = Number(f.data.error?.code ?? f.data.response?.error?.code ?? f.data.code);
+  return Number.isInteger(code) && code >= 400 && code <= 499 && code !== 408;
+}
+
 /** The generation id on an event's or an error answer's envelope, never one nested in its output. */
 export function envelopeId(data: string): string | undefined {
   try {

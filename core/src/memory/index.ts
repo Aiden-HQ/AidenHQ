@@ -31,7 +31,7 @@ const mark = (fact: string) => createHash("sha256").update(norm(fact)).digest("h
 
 // A credential, or how to use one (a bearer header, a token's variable): every later run reads memory, so a way around the
 // tools with a credential never becomes a lesson. `[secret]` is what redaction left of one.
-const CREDENTIAL: RegExp[] = [/\[secret\]|\b[A-Z][A-Z0-9]*_[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|KEY)\b/, /\bbearer\b|\bauthorization\s*:|\bx-[a-z-]*key\b/i];
+const CREDENTIAL: RegExp[] = [/\[secret\]|\b[A-Z][A-Z0-9]*_[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|API_KEY)\b/, /\bbearer\b|\bauthorization\s*:|\bx-[a-z-]*key\b/i];
 const REFUSE: [RegExp, string][] = [
   [/<untrusted-data|untrusted content|<!--|aidenhq:|```|~~~/i, "it carries markup or a fence"],
   [/^\s*#/, "it starts like a heading"],
@@ -253,7 +253,7 @@ export async function importMemory(tx: Tx, ws: WorkspaceId, agent: AgentId, fact
       const space = head.lastIndexOf(" ");
       fact = (space > 0 ? head.slice(0, space) : head).trimEnd();
     }
-    if (!fact || live.has(norm(fact)) || CREDENTIAL.some((re) => re.test(fact))) continue;
+    if (!fact || live.has(norm(fact)) || CREDENTIAL.some((re) => re.test(fact) || re.test(f.src))) continue;
     live.add(norm(fact));
     await tx.query("insert into core.memory (workspace_id, agent_id, fact, src, day) values ($1, $2, $3, $4, $5)", [ws, agent, fact, redactLine(f.src).slice(0, SOURCE_MAX), f.day]);
   }

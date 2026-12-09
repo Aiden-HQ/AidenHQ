@@ -239,8 +239,8 @@ export async function stampGeneration(tx: Tx, ws: WorkspaceId, reservationId: st
 }
 
 // A call that produced nothing billable cost nothing: refused before any generation started (402, 401, 4xx, connect error,
-// 5xx with no generation id), or failed in its stream before any output (its generation id named, but nothing generated),
-// even when a retry or the reconciler already closed its reservation at the estimate.
+// 5xx with no generation id), or refused in its stream before any output (a 4xx failure event after its generation id was
+// named), even when a retry or the reconciler already closed its reservation at the estimate.
 export async function releaseUnstarted(tx: Tx, ws: WorkspaceId, reservationId: string): Promise<void> {
   await tx.query(
     "update core.spend set status = 'settled', cost_usd = 0, tokens = '{}' where workspace_id = $1 and id = $2 and status in ('reserved', 'estimated')",

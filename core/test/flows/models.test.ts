@@ -143,13 +143,24 @@ describe("models: the OpenRouter provider", () => {
     expect(p.log).toEqual(["release", "release", "release", "release", "stamp:gen-9"]);
   });
 
-  test("an in-band failure after the answer opened is classified and never released", async () => {
+  test("an in-band refusal before any output is classified and costs nothing; any other in-band failure keeps its hold", async () => {
     const { or, models } = setup();
+    // The vendor refusing (a 4xx) after the answer opened, before any output: it ran nothing.
     or.reply({ headers: { "x-generation-id": "gen-7" }, events: [{ type: "response.created" }, { type: "error", code: 402, message: "Insufficient credits" }] });
     const p = ports();
     const e = await errorOf(models, req("~deepseek/deepseek-flash-latest"), p.x);
     expect(e instanceof ModelError ? e.kind : "none").toBe("quota");
-    expect(p.log).toEqual(["stamp:gen-7"]);
+    expect(p.log).toEqual(["stamp:gen-7", "release"]);
+    // A 5xx, or a refusal after some output, may follow billed work.
+    or.reply(
+      { headers: { "x-generation-id": "gen-8" }, events: [{ type: "response.created" }, { type: "error", code: 502, message: "upstream went away" }] },
+      { headers: { "x-generation-id": "gen-9" }, events: [{ type: "response.created" }, { type: "response.output_text.delta", delta: "hal" }, { type: "error", code: 429, message: "rate-limited" }] },
+    );
+    for (const gen of ["gen-8", "gen-9"]) {
+      const q = ports();
+      expect(await errorOf(models, req("~deepseek/deepseek-flash-latest"), q.x)).toBeInstanceOf(ModelError);
+      expect(q.log.filter((l) => !l.startsWith("text:"))).toEqual([`stamp:${gen}`]);
+    }
   });
 
   test("a generation id seen only in the stream is stamped before its text, and missing usage is no cost", async () => {
