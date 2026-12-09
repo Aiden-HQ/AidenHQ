@@ -7,7 +7,7 @@
 # that as "everything changed".
 set -euo pipefail
 case "${GITHUB_REF:-}" in
-  refs/heads/merge-train/*) base=$(git rev-parse origin/main) ;;
+  refs/heads/merge-train/*) base=$(git rev-parse -q --verify origin/main || true) ;;
   refs/heads/main) base="${PUSH_BEFORE:-}" ;;
   *) base=$(git rev-parse HEAD^1) ;;
 esac

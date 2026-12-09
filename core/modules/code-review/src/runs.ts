@@ -90,8 +90,10 @@ export async function statusFor(ctx: HostApi, heads: Head[], position: string | 
  *  why, and one whose check already ended (its `check.finished` came before the link, so it found no run) is settled here.
  *  Returns the heads whose status changed, and the review posts owed at `position` (an event's, when the caller has one). */
 export async function startQueued(ctx: HostApi, position?: string): Promise<{ heads: Head[]; posts: CallEffect[] }> {
-  const claimed = await ctx.db.tx(async (tx) =>
-    (
+  const claimed = await ctx.db.tx(async (tx) => {
+    // A review of a PR closed or merged since it was queued never starts (a one-off may name a merged PR, so it is left).
+    await tx.query("update runs set status = 'skipped', why = 'the PR was closed', ended_at = now() where check_id is null and status in ('queued', 'running') and kind <> 'oneoff' and exists (select 1 from prs p where p.repo = runs.repo and p.number = runs.number and not p.open)");
+    return (
       await tx.query(
         `update runs set status = 'running', started_at = now() where id in (
            select r.id from runs r where r.check_id is null and (r.status = 'queued' or (r.status = 'running' and r.started_at < now() - interval '${STRANDED}'))
@@ -100,8 +102,8 @@ export async function startQueued(ctx: HostApi, position?: string): Promise<{ he
            coalesce(runs.base_ref, (select base_ref from prs p where p.repo = runs.repo and p.number = runs.number)) as base_ref,
            (select intent from prs p where p.repo = runs.repo and p.number = runs.number) as intent`,
       )
-    ).rows.map((x): RunRow => ({ id: text(x.id), created_at: text(x.created_at), repo: text(x.repo), number: Number(x.number), head: text(x.head), kind: text(x.kind), engine: text(x.engine), model: text(x.model), effort: text(x.effort), mandatory: x.mandatory === true, why: typeof x.why === "string" ? x.why : null, base_sha: typeof x.base_sha === "string" ? x.base_sha : null, base_ref: text(x.base_ref), intent: typeof x.intent === "string" ? x.intent : "", focus: typeof x.focus === "string" ? x.focus : "" })),
-  );
+    ).rows.map((x): RunRow => ({ id: text(x.id), created_at: text(x.created_at), repo: text(x.repo), number: Number(x.number), head: text(x.head), kind: text(x.kind), engine: text(x.engine), model: text(x.model), effort: text(x.effort), mandatory: x.mandatory === true, why: typeof x.why === "string" ? x.why : null, base_sha: typeof x.base_sha === "string" ? x.base_sha : null, base_ref: text(x.base_ref), intent: typeof x.intent === "string" ? x.intent : "", focus: typeof x.focus === "string" ? x.focus : "" }));
+  });
   const heads: Head[] = [], posts: CallEffect[] = [];
   for (const r of claimed) {
     let check: { id: string; hash: string };
