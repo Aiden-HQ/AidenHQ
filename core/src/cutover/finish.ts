@@ -71,7 +71,7 @@ const boardLink = (number: number) => (process.env.AIDENHQ_BOARD_ORIGIN ? `${pro
 const GATE_MARKER = "import:cutover-gate";
 const GATE_TITLE = "The move to the new core is finishing";
 /** The gate's label: `task_list` with this label finds it, so an agent that must wait for the move finds the task to block on. */
-export const GATE_LABEL = "cutover";
+const GATE_LABEL = "cutover";
 const GATE_BODY = `Open while the move to the new core finishes; it closes by itself when the move is done. Block a task on this one to wait for that (task_list label "${GATE_LABEL}" finds it).`;
 
 /** Opens the cutover's gate (import step, tail): once by its effect key, a rerun reuses it. Held by the owner, whom it never asks for anything. */
