@@ -209,6 +209,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
       `select workspace_id, agent_id, task_id from core.pending
        where live_run is null and revision > acked and due_at <= $1 and (failed_rev is null or revision > failed_rev)
          -- Agents already at max_parallel are skipped here so they never crowd the batch; the spawn rechecks under lock.
+         and (select enabled from core.agents g where g.workspace_id = core.pending.workspace_id and g.id = core.pending.agent_id)
          and (select count(*) from core.pending q join core.engine_runs r on r.run = q.live_run
               where q.workspace_id = core.pending.workspace_id and q.agent_id = core.pending.agent_id and r.holds_slot)
              < (select max_parallel from core.agents g where g.workspace_id = core.pending.workspace_id and g.id = core.pending.agent_id)

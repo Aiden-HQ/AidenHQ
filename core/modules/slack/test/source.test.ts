@@ -139,6 +139,39 @@ test("live copy and gap copy of one message are one event", async () => {
   for (const e of gap) expect<unknown>(e).toEqual(liveEvents[0]);
 });
 
+test("a live message carries its author's name, its channel's and the text its thread began with, as the warehouse holds them", async () => {
+  const reply = { team_id: "T1", authorizations: [{ is_bot: false }], event: { type: "message", channel: "C7", channel_type: "channel", user: "UOTHER", text: "agreed", ts: "1701000900.000200", thread_ts: "1701000900.000100" } };
+  const asked: string[] = [];
+  const read: Push["read"] = async (name, params) => {
+    asked.push(`${name}:${params.join(",")}`);
+    return name === "user_name" ? [{ name: "Remi" }] : name === "channel_name" ? [{ name: "platform" }] : name === "message_text" ? [{ text: "x".repeat(900) }] : [];
+  };
+  const live = await webhook(pushOf({ read }), { type: "events_api", payload: reply });
+  if (!("items" in live)) throw new Error("the live copy was refused");
+  const e = live.items.flatMap((i) => i.events ?? [])[0];
+  expect(e).toMatchObject({ author: "UOTHER", author_name: "Remi", data: { resource_name: "#platform", thread_root: "x".repeat(500) } });
+  expect(asked.filter((a) => !a.startsWith("bots"))).toEqual(["user_name:T1,UOTHER", "channel_name:T1,C7", "message_text:T1,C7,1701000900.000100"]);
+  // A thread's own first message has no root to read, and a name the directory does not hold yet is left out.
+  asked.length = 0;
+  const top = { ...reply, event: { ...reply.event, thread_ts: reply.event.ts } };
+  const bare = await webhook(pushOf({ read: async (name) => (asked.push(name), []) }), { type: "events_api", payload: top });
+  if (!("items" in bare)) throw new Error("refused");
+  expect(bare.items.flatMap((i) => i.events ?? [])[0]).not.toHaveProperty("author_name");
+  expect(asked.filter((a) => a !== "bots")).toEqual(["user_name", "channel_name"]);
+});
+
+test("a gap-synced message carries the same names, each warehouse read asked once for the page", async () => {
+  const asked: string[] = [];
+  const env = { ...homeEnv(tapeEnv()), read: async (name: string, params: unknown[]): Promise<Obj[]> => {
+    asked.push(name);
+    return name === "user_name" ? [{ name: "Remi" }] : name === "channel_name" ? [{ name: "dm-room" }] : [];
+  } };
+  const events = (await walk(env, "D1")).items.flatMap((i) => i.events ?? []);
+  expect(events.length).toBeGreaterThan(1);
+  for (const e of events) expect(e).toMatchObject({ author_name: "Remi", data: { resource_name: "#dm-room" } });
+  expect(asked.filter((n) => n === "user_name").length).toBeLessThan(events.length);
+});
+
 // The envelopes as each transport hands them over: Socket Mode's frame body as parsed; the signed request's raw body as
 // the kernel's webhook route parses it (a JSON body, a form, or the `payload` field of a form).
 function envelope(name: string): Obj {
