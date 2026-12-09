@@ -24,16 +24,18 @@ host needs) and the **launcher HTTP protocol** (`launcher/protocol.ts`; the kern
 
 ## Decision: a Kubernetes host behind the same two seams
 
-The kernel stays unchanged but for one vault write-through (below). A new host program, `aidenhq kube` (`core/src/kube/`),
-runs as a **sidecar container of the kernel pod**:
+The kernel stays unchanged but for its vault's commit path (below). A new host program, `aidenhq kube` (`core/src/kube/`),
+runs as a **native sidecar of the kernel pod** (an init container with `restartPolicy: Always`, so it is up before the other
+init steps and the kernel):
 
 - it serves the updater protocol (`createApi` with a Kubernetes `ApiDeps`) on a socket in a shared `emptyDir`
   (`/run/aidenhq/updater`, owned by 10001), from its first second, removing a stale socket at start;
 - it serves the launcher protocol on loopback (`127.0.0.1:8201`) and the box listener on the pod's address (8200, Service
   `kernel-box`), forwarding box calls to the kernel as `launcher/forward.ts` does, and runs each box as a pod.
 
-Only the sidecar and the kernel's Secret write-through hold a Kubernetes credential (a projected token; the pod sets
-`automountServiceAccountToken: false`). One `aidenhq` image carries both programs, so the sidecar is always the kernel's
+Only the sidecar holds a Kubernetes credential (a projected token mounted into it alone; the pod sets
+`automountServiceAccountToken: false`). Tokens in one pod are one ServiceAccount, so a narrower kernel-only Role could not be
+enforced: the kernel asks the sidecar instead. One `aidenhq` image carries both programs, so the sidecar is always the kernel's
 release. Rejected:
 
 - **Docker in a pod** (dind, sysbox): a privileged or SYS_ADMIN pod, refused by Polygon's Pod Security baseline, with every
@@ -50,13 +52,13 @@ standing workspaces those pull apart:
 
 | Option | How | Cost | Speed | Code |
 | --- | --- | --- | --- | --- |
-| **A. Pin boxes to the person's node** (recommended) | Every box pod has required pod affinity to the kernel's node and mounts subPaths of the person's claim where Docker binds folders and volumes. | A person's boxes share one node with their core; when it is full a new box waits (no spill to another node); a node drain moves the whole person. Many people still share each node. | Same as a host: nothing copied. | Smallest: a pod spec per `docker run`; the box contract unchanged. |
-| B. Ship files per run (legacy hosted) | Boxes float on the sandboxed node pool with only empty folders; an init step pulls the workspace, `in` and engine home as tar from the box listener, and the run's end sends them back (legacy `files.ts`, `follow.ts`: checked unpack, swap-in commit, 2 GiB cap). | Best bin-packing; boxes use shared on-demand capacity as recorded. | Every turn copies the task workspace both ways: seconds for a chat turn, up to minutes for an Engineer's clones. | ~1k more lines and a second transfer path to keep correct; a refresh a run makes to a login is lost unless committed. |
-| C. Shared file storage (Filestore) | Workspaces on an RWX share mounted by floating box pods. | A Filestore instance per person or a shared one with per-namespace isolation (Filestore basic starts at 1 TiB, ~$200/month each). | No copy, network-disk speed. | Small, but a new storage dependency for Platform. |
+| **A. Pin boxes to the person's node** (recommended) | Every box pod has required pod affinity to the kernel's node and mounts subPaths of the person's claim where Docker binds folders and volumes. The claim's zone and the sandbox pool's taint bind every claim user (Postgres too) to that pool's nodes in one zone. | Stranded capacity: a person's boxes cannot spill to another node, so a full node leaves a new box Pending (the kernel counts it against `computers_max` while it waits) and nodes are sized for one person's peak; one disk's IOPS is shared by the person's core and boxes. A node drain stops every claim user, detaches the disk and starts them on one new node. | Same as a host: nothing copied. | Smallest: a pod spec per `docker run`; the box contract unchanged. |
+| B. Ship files per run (legacy hosted) | Boxes float on the sandboxed pool with only empty folders; an init step pulls the workspace, `in` and engine home as tar from the box listener, and the run's end sends them back (legacy `files.ts`, `follow.ts`: checked unpack, swap-in commit). | Best bin-packing on shared on-demand capacity, as recorded 2026-12-01. | Every turn copies the task workspace both ways (estimate: seconds for a chat turn, minutes for an Engineer's clones); a workspace over 2 GiB is refused. | ~1k more lines and a second transfer path: interrupted uploads, two runs writing one workspace or login, a login refresh lost unless committed. |
+| C. Shared file storage (Filestore) | Workspaces, `in`/`out` and logins on an RWX share mounted by floating box pods. | A share per person (Enterprise multishares, or Basic from 100 GiB on recent GKE); to be priced for the region. | No copy, network-disk speed. | Small, but a new storage dependency for Platform. |
 
-Recommendation **A**: the simplest code that lasts (one box contract on every host), no per-turn copy, and overcommit keeps
-the node cost in the same range; Platform sizes the ComputeClass's nodes for one person's peak (the kernel's
-`max_concurrent` caps boxes). It reverses "files via the launcher" from 2026-12-01, so it is the owner's call.
+Recommendation **A**: the simplest code that lasts (one box contract on every host) and no per-turn copy; the price is
+stranded node capacity and a shared disk per person, against B's transfer time and code. It reverses "files via the
+launcher" and "shared on-demand capacity" from 2026-12-01, so it is the owner's call.
 
 ## Shape (option A)
 
@@ -73,27 +75,32 @@ launcher.
   `pg_isready`. Runs under the default runtime (not gVisor).
 - **Kernel pod** (Deployment, Recreate, `runtimeClassName` gVisor: core's `bwrap` has a `gvisor` form,
   `src/modhost/sandbox.ts`, which needs no AppArmor, seccomp file or unmasked `/proc`, none of which GKE grants a runc pod):
-  - init `prepare` (folders), init `dump` (`pg_dump -Fc`, written beside and renamed over `dumps/pre-upgrade.dump`, only when
+  - native sidecar `host` first (below), then init `prepare` (folders), init `dump` (`pg_dump -Fc`, written beside and renamed over `dumps/pre-upgrade.dump`, only when
     the image's packaged schema count is ahead of the database's), init `migrate`, init `provision` (`seedSecrets`, then
-    `aidenhq provision --gate --identity-keys`; the static Secret's files copied into the vault, never replaced by a runtime one);
+    `aidenhq provision --gate --identity-keys`, committed through the sidecar);
   - `kernel`: compose's kernel environment made explicit (`DATABASE_URL`, `AIDENHQ_RELEASE`, the HTTPS Board origin, the run,
     data and vault folders, the four launcher variables); startup probe on `/live`, readiness `/ready` (no Host check, so the
     kubelet's pod-IP Host is answered: #3591);
   - `host` (`aidenhq kube`): serves the socket and the launcher at once, polls loopback `/ready` and runs `recordOpen` when it
-    answers `aidenhq-held prepared` (the updater's own `prepared`/`reopening` phases), then reconciles module services.
+    answers `aidenhq-held prepared` (the updater's own `prepared`/`reopening` phases). Module services are reconciled by the
+    kernel's own startup `PUT /config`, the one trigger; the last config result and the last good plan are kept on the claim,
+    so a kernel that lost a reply reads it and a failed apply restores the objects of the last good plan.
 - **Vault**: kept as the owner picked (2026-12-01, re-confirmed): KMS-encrypted Kubernetes Secrets. The vault folder is a
-  memory volume filled at start from the static Secret (ESO; wins) and the runtime Secret (the kernel's writes); the kernel's
-  `fileVault` gets a write-through (a patch of the runtime Secret, awaited, before the file write returns), ported from legacy
-  `kernel/src/kube/secrets.ts`. The kernel's Role patches that one Secret by name.
+  memory volume filled at start from the static Secret (ESO; wins everywhere, service mounts included) and the runtime Secret.
+  Every vault mutation commits through the sidecar (`PUT`/`DELETE /vault/<name>` on the socket, awaited) before the file
+  changes: the kernel's puts and removes (a disconnected credential stays removed after a pod replacement), and the init
+  steps' `seedSecrets` and `provision` keys, so they persist before the first open. Core's vault mutations return `void` today;
+  they become awaited at their callers. Legacy's per-module state Secrets carry over; Secrets' 1 MiB cap is checked per value.
 - **Gate**: Deployment, its two vault files projected from the runtime Secret, `GATE_KERNEL_URL`, `GATE_SECRET_FILE`,
   `GATE_KEY_FILE` as compose sets them.
 - **Ingress**: exposure `gateway` (already a core setting). The platform's HTTPRoute sends the instance host to `kernel:3000`
   and app hosts to `gate:3130`; origins from values. Contract change: legacy's one target was `gate:8080`.
-- **First start**: the host seeds the hosted settings once, behind a marker row, through the settings revision writer (`via:
-  "updater"`): `exposure: gateway`, `login: oidc`, `oidc_issuer`, `oidc_owner_subject`, `oidc_client_id`, `oidc_redirect_uri`,
+- **First start**: the host seeds the hosted settings once before the first open, through the settings revision writer (`via:
+  "updater"`, the writer's `effectKey` makes it once): `exposure: gateway`, `login: oidc`, `oidc_issuer`, `oidc_owner_subject`, `oidc_client_id`, `oidc_redirect_uri`,
   `owner_email`, and `bootstrap.settings`. `oidc_client_secret` and `relay_key` are required static keys.
 - **Releases**: Kargo promotes the release manifest (release, kernel sha, image digests, `foreign`) as one ConfigMap the
-  chart renders, so the sidecar has all three together. `/status` reports it (phase `good`, `settled` once open and the first
+  chart renders and the pod template hashes, so the sidecar has all three together and bound to the pod revision. The `dump`
+  step verifies the dump (`pg_restore --list`) before `migrate` runs. `/status` reports it (phase `good`, `settled` once open and the first
   module reconcile succeeded, `running_kernel` set, so `deploy.settled` fires); `/check` answers that status with `available:
   null`; `/update` refuses ("updated by its platform"). Rollback is the platform's and only to a release with the same schema
   count (an older image could otherwise reopen on a newer schema).
@@ -124,7 +131,8 @@ resolve a digest without a daemon; CI runners are pods of the release's runner i
 ## Network policy
 
 With `networkPolicies.enabled` (default) the chart denies the namespace all traffic but DNS, then allows compose's edges:
-kernel and Postgres, gate and kernel, the host sidecar and the API server, boxes and the box listener, the public Internet
+kernel and Postgres, gate and kernel, kernel and gate to module services, the host sidecar and the API server, boxes and the
+box listener (terminals included), the public Internet
 for kernel, services and boxes, the platform ingress namespace to `kernel:3000` and `gate:3130` (required value), the scraper
 namespace to `kernel:9464` when metrics are on. `false`: the platform owns isolation.
 
@@ -148,12 +156,19 @@ Kubernetes API. The second carries `check`, `job` and `claude`; the third `app` 
 previews, canary) and `runner`. Estimated 3.5 to 4.5k lines across the three. Until the third lands, `docs/design/hosted.md`
 and the chart's NOTES list the kinds not yet ported.
 
+Not yet assigned beyond the three PRs, each to be placed before the legacy chart is retired: the repo prebuild (`build`
+kind) through the broker; `paused`; the OpenRouter base-URL override; monitoring's host and container series (Alloy scrapes
+nodes, but the shipped rules read `units.prom` and cadvisor's series); the module door's route; the gate's app-pool check,
+which names the Docker pool for every app target, not only the canary; and a rehearsed import of a legacy hosted instance's
+data. The legacy chart stays in the repo until then.
+
 Gates before anyone deploys (milestone 1, on Polygon's cluster): the `bwrap` gvisor form inside GKE Sandbox (unit-tested
 with a stubbed probe only, `test/flows/modhost.test.ts`; no runsc run covers the kernel's workers), a worker that cannot reach
 the vault, socket, database or network; a Postgres pod replaced on the same claim; a fresh OIDC sign-in on the real route; a
 Kargo promotion. If GKE Sandbox refuses the `gvisor` form, the fallbacks are both owner calls: a runc kernel pod with
 Localhost seccomp and AppArmor profiles that Platform installs on the nodes (an unmasked `/proc` still needs user namespaces,
-`hostUsers: false`), or module workers without bwrap behind the pod's own gVisor boundary.
+`hostUsers: false`), or module workers without bwrap, which puts them inside the kernel's own boundary with its vault and
+sockets (a real weakening).
 
 ## Tests
 
