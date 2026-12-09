@@ -98,7 +98,9 @@ A dispute between agents (a reviewer's reject, two briefs) is settled the same w
 - `degraded_modules` (a module that is up but whose own work keeps failing, e.g. every PR pass of Ship failing for 15
   minutes; `detail` names the latest error): one incident, key `module:<name>`. It explains that module's stale items (Ship's
   unmerged PRs), so settle those under it. Find the failing call in `detail` and route the fix to the Engineer (module code)
-  or a product bug; it recovers once the module reports a pass that works (the row leaves the list).
+  or a product bug; it recovers once the module reports a pass that works (the row leaves the list). Ship's "PR merge refused
+  by GitHub" quotes GitHub: a missing App permission or a branch rule is the owner's setting (name it exactly); Ship asks again
+  hourly and the row leaves once each merges.
 - An alert ("Alert (…)" task): name the rule and container, never the label text. Read the series with `prometheus_query` or
   `alerts` when you hold them; route the repair to the Engineer (host or module code), an app's owner, or a product bug.
   Close the alert task once the alert has cleared and the repair is filed. A critical alert already told the owner: say nothing more to them.
