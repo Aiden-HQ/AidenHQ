@@ -255,6 +255,7 @@ test("publish rules refuse what legacy refuses", async () => {
   expect(rules(b("ship-pr-9", { ship: { ...ship, current: null } }))).toEqual([[2, "ship-generation"]]);
   const held = (heldKind: string) => ({ ...ship, task: "t1", filedOn: ["t1"], hold: { kind: "held", heldKind } });
   expect(rules(b("ship-pr-9", { ship: held("stall") }))).toEqual([[0, "product-push-branch"]]);
+  expect(rules(b("ship-pr-9", { ship: { ...held("stall"), hold: { kind: "held", heldKind: "stall", heldFor: "reapprove" } } }))).toEqual([[2, "ship-generation"]]);
   expect(rules(b("ship-pr-9", { ship: { ...ship, hold: { kind: "held", heldKind: "stall" } } }))).toEqual([[2, "ship-generation"]]);
   expect(rules(b("ship-pr-9", { ship: { number: 9, generation: 1, expected: head, head, headRef: "ship-pr-9", current: 1, task: "t1", filedOn: ["t1"], hold: { kind: "held", heldKind: "stall" } } }))).toEqual([[2, "ship-generation"]]);
   expect(rules(b("ship-pr-9", { ship: held("cap") }))).toEqual([[2, "ship-generation"]]);
@@ -286,8 +287,8 @@ test("an open PR inside the namespace needs a verified owner", async () => {
   expect(await tip(bound, `agent/${q.number}/topic`)).toBe(head);
 }, 60_000);
 
-test("a held stall admits the push that resumes it; cap, fork and stopped still refuse", async () => {
-  let hold: { kind: string; heldKind?: string; reason?: string } = { kind: "held", heldKind: "stall" };
+test("a held stall admits the push that resumes it; cap, fork, stopped and reapproval still refuse", async () => {
+  let hold: { kind: string; heldKind?: string; heldFor?: string; reason?: string } = { kind: "held", heldKind: "stall" };
   let task = "";
   let expected = "";
   const r = await setup({
@@ -311,6 +312,7 @@ test("a held stall admits the push that resumes it; cap, fork and stopped still 
   for (const [name, next] of [
     ["cap", { kind: "held", heldKind: "cap", reason: "cap" }],
     ["fork", { kind: "held", heldKind: "fork" }],
+    ["reapprove", { kind: "held", heldKind: "stall", heldFor: "reapprove" }],
     ["stopped", { kind: "stopped" }],
   ] as const) {
     hold = next;

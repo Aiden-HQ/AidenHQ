@@ -4,7 +4,7 @@
 // `code.push_reviewed`. PR opens, merges and the rest of the code host's kinds are 3b's.
 
 export type Part = { tier: 0 | 1 | 2; rule: string; reason: string; reject?: boolean };
-export type ShipHold = { kind: string; heldKind?: string; reason?: string };
+export type ShipHold = { kind: string; heldKind?: string; heldFor?: string; reason?: string };
 /** A push onto one adopted PR's branch, as the code host reads it now (legacy `Ship`, the push fields). */
 export type Ship = {
   number: number;
@@ -50,8 +50,8 @@ const GITHUB = /(^|\/)\.github\//;
 const SHIP_SCRATCH = /^ship-pr-\d+$/;
 const inAgentsOrg = (repo: unknown, s: PublishState) => s.agentsOrgs.some((o) => same(orgOf(repo), o));
 
-/** A stall is the one hold a new head can clear; `kind` keeps the adoption's real state, `heldKind` its reason. */
-const resumable = (hold: ShipHold) => hold.kind === "stalled" || (hold.kind === "held" && hold.heldKind === "stall");
+/** A plain stall is the one hold a new head can clear; a reapproval stall waits for a person's review instead. */
+const resumable = (hold: ShipHold) => hold.kind === "stalled" || (hold.kind === "held" && hold.heldKind === "stall" && !hold.heldFor);
 
 /** Whether a hold admits this write: a stall admits only the push that resumes the adoption. */
 export function holdAdmits(hold: ShipHold, w: { push: boolean; task?: string }): boolean {
