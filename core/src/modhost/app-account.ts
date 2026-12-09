@@ -49,6 +49,14 @@ export function appNeed(c: Connection, method: string, url: URL): AppNeed | unde
   return { target, permissions: Object.fromEntries([route.permission].flat().map((p) => [p, level])), identity: c.app.identity ?? "install" };
 }
 
+/** A request may need only some of its route's permissions (`permissions`): a merge's route names `contents` and `workflows`,
+ *  and the plan asks for `workflows` only when the PR's diff changes one. Names the route does not declare narrow nothing. */
+const narrowed = (route: Record<string, Level>, asked: unknown): Record<string, Level> => {
+  if (!Array.isArray(asked) || !asked.length || !asked.every((p) => typeof p === "string")) return route;
+  const kept = Object.fromEntries(Object.entries(route).filter(([p]) => asked.includes(p)));
+  return Object.keys(kept).length ? kept : route;
+};
+
 /** What a whole plan needs: every request on one target with a route, their permissions merged (write wins); else undefined. */
 export function planNeed(c: Connection, requests: readonly unknown[]): AppNeed | undefined {
   let need: AppNeed | undefined;
@@ -57,7 +65,7 @@ export function planNeed(c: Connection, requests: readonly unknown[]): AppNeed |
     const one = appNeed(c, q.method, new URL(q.path));
     if (!one || (need && need.target.toLowerCase() !== one.target.toLowerCase())) return undefined;
     const permissions: Record<string, Level> = { ...need?.permissions };
-    for (const [p, l] of Object.entries(one.permissions)) if (permissions[p] !== "write") permissions[p] = l;
+    for (const [p, l] of Object.entries(narrowed(one.permissions, "permissions" in q ? q.permissions : undefined))) if (permissions[p] !== "write") permissions[p] = l;
     need = { target: one.target, permissions, identity: one.identity };
   }
   return need;
