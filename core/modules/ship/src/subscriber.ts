@@ -515,10 +515,13 @@ export async function onOutcome(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg):
   // GitHub's own answer to the merge request; a recheck that stopped it before sending is asked again on the next round.
   const refused = /^the vendor refused the write(?: \(-?\d+\))?: /;
   if (!o.success) return [];
-  // A status note's post: delivered (or of unknown end, which a repeat could double) makes it said; a failed or refused one is cleared, so the next round sends it again.
+  // A status note's post: delivered (or of unknown end, which a repeat could double) makes it said; so does one the code host's own 4xx
+  // refused or the kernel refused when filed (a permission the App lacks): asking again changes nothing until the status does. Any
+  // other failure (a 5xx, a stop before sending) is cleared, so the next round sends it again.
   const nt = NoteRef.exec(o.data.body.ref);
   if (nt) {
-    const kept = o.data.body.outcome === "delivered" || o.data.body.outcome === "unknown";
+    const turned = (o.data.body.outcome === "failed" && /^the vendor refused the write(?: \(-?\d+\))?: 4(?!08\b|29\b)\d\d\b/.test(o.data.body.why)) || (o.data.body.outcome === "refused" && / App lacks /.test(o.data.body.why));
+    const kept = o.data.body.outcome === "delivered" || o.data.body.outcome === "unknown" || turned;
     await q(`update adoptions set ${kept ? "said = saying, " : ""}saying = null, saying_ref = null, saying_at = null where repo = $1 and number = $2 and saying_ref = $3`, [nt[1]!, Number(nt[2]), o.data.body.ref]);
     return [];
   }

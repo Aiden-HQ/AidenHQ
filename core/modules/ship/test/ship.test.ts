@@ -1098,6 +1098,16 @@ test("a status note counts as said only once its post is delivered: a failed pos
   expect((await rows(h, "select said from mod_ship.adoptions"))[0]?.said).toEqual(expect.stringContaining("taking this pull request"));
 });
 
+test("a status note the code host refused (a 4xx, or an App without the permission) is not posted again until the status changes", async () => {
+  h = await shipWorld();
+  await h.setting("ship", ship);
+  await h.facts({ checks: { state: "pending", failing: 0 } });
+  const handed = await feedRaw(h, event("pull_request.labeled", { number: 91, label: "ship", actor: "maya" }));
+  await said(h, String(handed.find((e) => e.tool === "pr_note")?.ref), "pr_note", "failed", 'the vendor refused the write: 403 {"message":"Resource not accessible by integration"}');
+  expect(await rows(h, "select said, saying from mod_ship.adoptions where number = 91")).toEqual([{ said: expect.stringContaining("taking this pull request"), saying: null }]);
+  for (let i = 0; i < 3; i++) expect(calls(await feedRaw(h, event("status", { head: "h1", prs: [91] })), "pr_note")).toEqual([]);
+});
+
 test("a hold's status note whose post failed is sent again while the PR is still held, and never once it is delivered", async () => {
   h = await shipWorld();
   await h.setting("ship", ship);

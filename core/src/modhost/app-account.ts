@@ -16,6 +16,9 @@ export type AppIdentity = { id: string; login: string };
 export type AppMint = {
   token(target: string, permissions: Record<string, Level>, o?: { fresh?: boolean }): Promise<{ token: string; app: string } | undefined>;
   forget(target: string): void;
+  /** A write GitHub refused for a permission the App's installation claims but the token lacked: remembered per target and permissions, so the next one is refused when filed (`lacks`) instead of sent again. */
+  refused?(target: string, permissions: Record<string, Level>): void;
+  lacks?(target: string, permissions: Record<string, Level>): boolean;
   /** The App's id and bot login, read once and cached; undefined when it is not set up, a throw when the read fails. */
   identity?(): Promise<AppIdentity | undefined>;
 };
@@ -23,6 +26,11 @@ export type AppMint = {
 export type GithubAppId = "install" | "checker";
 export type AppMints = Partial<Record<GithubAppId, AppMint>>;
 type AppNeed = { target: string; permissions: Record<string, Level>; identity: GithubAppId };
+
+/** GitHub's refusals of a token that lacks a permission: a 403 "not accessible by integration", or a pull request opened without the right to read refs. */
+export const LACKED = /^(?:403 [\s\S]*Resource not accessible by integration|422 [\s\S]*not all refs are readable)/;
+/** The one sentence for a write an App could not send: which App, what it lacks, on which target. */
+export const lacks = (n: AppNeed) => `the ${n.identity} App lacks ${Object.entries(n.permissions).map(([p, l]) => `${p} ${l}`).join(" and ")} on ${n.target}: the owner must grant it in GitHub`;
 
 const TARGET = /^(?!\.\.?\/)[A-Za-z0-9_.-]{1,100}\/(?!\.\.?$)[A-Za-z0-9_.-]{1,100}$/;
 const whole = (source: string) => new RegExp(`^(?:${source})$`);
