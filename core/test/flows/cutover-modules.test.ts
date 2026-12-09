@@ -4,7 +4,7 @@ import { existsSync, mkdtempSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { census, importModuleStores, pgDumpSchema, type ModuleImports, type StepCtx } from "../../src/cutover/index.ts";
+import { cutoverPart, census, importModuleStores, pgDumpSchema, type ModuleImports, type StepCtx } from "../../src/cutover/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
 import { syncRoutineSubscription, Selector } from "../../src/work/index.ts";
 import { world, type World } from "../fixture.ts";
@@ -24,7 +24,7 @@ type Call = { module: string; input: { files: { rel: string; path: string }[]; i
 
 // A module host that answers `legacy_import` with a scripted result, recording what the op was handed.
 async function setup(result: unknown, extra: string[] = []) {
-  const w = await world();
+  const w = await world({ parts: { cutover: cutoverPart } });
   const mini = buildLegacyMini({ stores: [INTAKE, ...extra] });
   mini.insert(INTAKE, "meta", { k: "cursor", v: "7" });
   open = { w, mini };
