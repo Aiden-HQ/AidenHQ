@@ -133,6 +133,16 @@ const paceUp = (deps: Pick<SourcesDeps, "store">, ws: WorkspaceId, key: SourceKe
     [ws, key.source, key.account, OPEN_PASSES, sentAt],
   );
 
+// Whether this scope's pass is past the account's bound: as many of the account's passes in flight sort before it as it allows.
+async function overBound(deps: Pick<SourcesDeps, "store">, ws: WorkspaceId, key: SourceKey): Promise<boolean> {
+  const { rows } = await deps.store.pool.query(
+    `select 1 from core.source_accounts a where a.workspace_id = $1 and a.source = $2 and a.account = $3 and a.max_passes is not null
+       and a.max_passes <= (select count(*) from core.source_scopes s where s.workspace_id = $1 and s.source = $2 and s.account = $3 and s.live_run is not null and s.scope < $4)`,
+    [ws, key.source, key.account, key.scope],
+  );
+  return rows.length > 0;
+}
+
 // When the account's pause ends, if it is paused now.
 async function pausedUntil(deps: Pick<SourcesDeps, "store" | "now">, ws: WorkspaceId, key: SourceKey): Promise<Date | undefined> {
   const { rows } = await deps.store.pool.query("select paused_until from core.source_accounts where workspace_id = $1 and source = $2 and account = $3 and paused_until > $4", [ws, key.source, key.account, deps.now()]);
@@ -275,6 +285,12 @@ async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: L
     // the pause ends. A run that has read nothing yet gives its scope back unrecorded, so the scheduler starts it after the
     // pause; one partway through waits it out like any pause the vendor asked for.
     const paused = await pausedUntil(deps, ws, key);
+    // A run queued before a limit narrowed the account starts only inside the bound: the account's passes in flight take its
+    // slots in scope order, and one past them gives its scope back for the scheduler to admit later.
+    if (!paused && first && (await overBound(deps, ws, key))) {
+      await apply({ kind: "released", run: ctx.runId });
+      return stop;
+    }
     if (paused) {
       if (first) {
         await apply({ kind: "released", run: ctx.runId });
@@ -354,7 +370,7 @@ async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: L
     else if (!page.unread) await paceUp(deps, ws, key, fetchedAt);
     const delay = page.retryAfterMs ?? page.yieldMs;
     const measured = page.measured ? { ...(page.measured.total === undefined ? {} : { total: page.measured.total }), ...(page.measured.fetched === undefined ? {} : { fetched: page.measured.fetched }) } : undefined;
-    return { walk, done: page.done, stop: false, rows, ...(delay === undefined ? {} : { delayMs: delay }), ...(measured ? { measured } : {}) };
+    return { walk, done: page.done, stop: false, rows, ...(delay === undefined ? {} : { delayMs: delay }), ...(page.retryAfterMs ? { account: true } : {}), ...(measured ? { measured } : {}) };
   } catch (err) {
     if (isEngineControl(err)) throw err;
     return fail(errText(err).slice(0, 500));

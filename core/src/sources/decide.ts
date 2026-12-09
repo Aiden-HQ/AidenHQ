@@ -64,7 +64,8 @@ export function accountLimit(a: AccountPace, o: { now: Date; retryAfterMs: numbe
   const wait = o.retryAfterMs ?? (counts ? Math.min(LIMIT_BACKOFF_MS * 2 ** Math.max(0, limits - 1), HOUR) : 0);
   const until = new Date(o.now.getTime() + Math.max(wait, RATE_LIMIT_MIN_MS));
   const pausedUntil = a.pausedUntil && a.pausedUntil > until ? a.pausedUntil : until;
-  const maxPasses = counts ? Math.max(1, Math.floor(Math.min(a.maxPasses ?? o.running, o.running) / 2)) : a.maxPasses;
+  // Never above half the open bound, so reopening always takes good pages.
+  const maxPasses = counts ? Math.max(1, Math.min(Math.floor(Math.min(a.maxPasses ?? o.running, o.running) / 2), OPEN_PASSES / 2)) : a.maxPasses;
   // A limit met inside the counted pause that extends the wait extends that same window: it is still one limit.
   const limitedUntil = counts ? until : o.slow && a.limitedUntil && until > a.limitedUntil ? until : a.limitedUntil;
   return { pausedUntil, limitedUntil, limits, maxPasses };
