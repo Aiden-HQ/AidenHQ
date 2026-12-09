@@ -194,7 +194,9 @@ export async function readFacts(ctx: HostApi, repo: string, number: number, comm
     let checks = first.checks;
     let after = first.next_checks_from;
     let moved = false;
-    // A repeated cursor ends the walk rather than looping on an answer that did not advance.
+    // A page that answered cut, a walk that stopped on a repeated cursor, and a page read at another head all leave the list
+    // incomplete: the rounds act only on a list that is whole.
+    let cut = first.checks_cut;
     const seen = new Set<string>();
     while (after !== undefined && !seen.has(after)) {
       seen.add(after);
@@ -203,10 +205,12 @@ export async function readFacts(ctx: HostApi, repo: string, number: number, comm
         moved = true;
         break;
       }
+      cut ||= more.checks_cut;
       checks = [...checks, ...more.checks];
       after = more.next_checks_from;
     }
-    if (!moved) return factsOf({ ...first, checks });
+    if (moved) continue;
+    return factsOf({ ...first, checks, checks_cut: cut || (after !== undefined && seen.has(after)) });
   }
   return factsOf({ ...last!, checks_cut: true });
 }
