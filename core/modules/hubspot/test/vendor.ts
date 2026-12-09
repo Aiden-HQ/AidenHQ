@@ -26,11 +26,15 @@ export function hubspotVendor() {
   const MODIFIED: Record<string, string> = { contacts: "lastmodifieddate" };
   const modOf = (type: string, r: Rec) => Date.parse(String(r.properties[MODIFIED[type] ?? "hs_lastmodifieddate"]));
   const withUrl = (rows: Rec[], type: string) => ({ results: rows, urlTemplate: `https://app.hubspot.com/contacts/1/${type}/{id}?utm=x` });
-  let tieRounds = 0;
-  return {
+  // `pageCap`/`tieCap` make a short page that still carries a continuation; `drift` changes a page's reported total.
+  const flags: { shortfall: boolean; hideFirstRound: number; pageCap?: number; tieCap?: number; drift?: (page: number, total: number) => number } = {
     shortfall: false,
-    // The index counts every record at a bulk-edit time but serves only some of them on the first walk by id.
     hideFirstRound: 0,
+  };
+  let tieRounds = 0;
+  let gtePages = 0;
+  return {
+    ...flags,
     answer(tool: string, args: Args): unknown {
       switch (tool) {
         case "search_crm_objects": {
@@ -47,8 +51,18 @@ export function hubspotVendor() {
           const total = list.length;
           if (t?.operator !== "GTE" && byId?.value === "0") tieRounds++;
           const served = t?.operator !== "GTE" && tieRounds === 1 && this.hideFirstRound > 0 ? list.filter((r) => r.id >= 1000 + this.hideFirstRound) : list;
-          const got = served.slice(0, Number(args.limit));
-          return { ...withUrl(got, type), total: this.shortfall ? total + 5 : total };
+          const limit = Number(args.limit);
+          const cap = t?.operator === "GTE" ? this.pageCap : this.tieCap;
+          const got = served.slice(0, Math.min(limit, cap ?? limit));
+          const next = got.length < served.length ? got.length : undefined;
+          const page = t?.operator === "GTE" ? gtePages++ : 0;
+          const reported = t?.operator === "GTE" && this.drift ? this.drift(page, total) : total;
+          return {
+            ...withUrl(got, type),
+            total: this.shortfall ? reported + 5 : reported,
+            offset: got.length,
+            ...(next === undefined ? {} : { paging: { next: { after: String(next) } } }),
+          };
         }
         case "search_owners": {
           const owners = [{ ownerId: 11, name: "Ann Lee", isActive: true }, { ownerId: 12, name: " Bo ", isActive: false }];
@@ -70,6 +84,10 @@ export function hubspotVendor() {
     // `n` contacts that share one modified time, more than a page.
     bulk(n: number) {
       data.contacts = Array.from({ length: n }, (_, k) => contact(1000 + k, -3 * 60 * MIN));
+    },
+    // `n` contacts spread over distinct modified times, so a time walk has a newer record to advance from.
+    spread(n: number) {
+      data.contacts = Array.from({ length: n }, (_, k) => contact(1000 + k, -3 * 60 * MIN + k * 1_000));
     },
   };
 }

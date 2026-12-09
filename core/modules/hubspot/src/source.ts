@@ -122,7 +122,7 @@ const scopeOf = (kind: string) => (isActivity(kind) ? `activity:${kind}` : kind)
 const call = async (ctx: HostApi, tool: string, args: Record<string, unknown>) => toolJson(tool, await readTool(ctx, CONNECTION, tool, args));
 // Where a walk is: the time it reads from, the id it is past inside one time (a bulk edit), the page size, and for an id walk the
 // total its first query counted, how many ids it has read and how many times it started over.
-const Packed = z.object({ s: z.number(), a: z.string().optional(), n: z.number().optional(), t: z.number().optional(), c: z.number().optional(), k: z.number().optional() });
+const Packed = z.object({ s: z.number(), a: z.string().optional(), n: z.number().optional(), t: z.number().optional(), d: z.number().optional(), c: z.number().optional(), k: z.number().optional(), f: z.number().optional(), r: z.number().optional(), b: z.array(z.string()).optional(), l: z.number().optional() });
 type Pack = z.infer<typeof Packed>;
 const pack = (p: Pack) => JSON.stringify(p);
 const MIN_LIMIT = 10;
@@ -132,29 +132,28 @@ export function hubspot(o: { now?: () => Date } = {}): SourceImpl {
   const now = o.now ?? callNow;
   const stamp = () => now().toISOString();
 
-  // A search that lists fewer than a page while its own `total` says more matched is an index still publishing a bulk edit: the page fails, the cursor holds,
-  // and the next pass reads the window again (the late-item overlap covers what the index published meanwhile).
-  const whole = (kind: string, s: Search, limit: number) => {
-    if (s.returned < limit && s.total !== null && s.total > s.returned) throw new Error(`search_crm_objects (${kind}) listed ${s.returned} of ${s.total}: HubSpot's index is behind, will read again`);
-    return s;
-  };
-
-  // One page of the records modified since the cursor, oldest first. A page that fills and moves on continues from its last time (rows at that time are read
-  // again, upserts are no-ops); a full page of one time (a bulk edit) is read by id instead, and the time is passed once its ids ran out and the count
-  // the index gave for it was read whole (a short count starts that time again). A page too large for one read is asked again at half the size.
+  // One page of the records modified since the cursor, oldest first: a continuation or a full page keeps the walk going, and only no continuation ends it
+  // (`total` is a diagnostic). The next page starts at the last record's own modified time, so positional offsets never skip rows as edits shift the set.
   async function records(ctx: HostApi, kind: string, from: FetchFrom, mode: "live" | "history"): Promise<Page> {
     const def = OBJECTS[kind];
     if (!def) throw new Error(`no object type ${kind}`);
     const at = "page" in from && from.page !== undefined ? Packed.parse(JSON.parse(from.page)) : undefined;
     const since = at?.s ?? ("since" in from ? Date.parse(from.since) : now().getTime());
     const limit = at?.n ?? SEARCH_LIMIT;
-    const here: Pack = { s: since, ...(at?.a === undefined ? {} : { a: at.a }), ...(at?.n === undefined ? {} : { n: at.n }), ...(at?.t === undefined ? {} : { t: at.t }), ...(at?.c === undefined ? {} : { c: at.c }), ...(at?.k === undefined ? {} : { k: at.k }) };
+    // Ids at `since` already counted by the previous time page: only the overlap at a page boundary can repeat.
+    const counted = new Set(at?.b ?? []);
+    const here: Pack = {
+      s: since, ...(at?.a === undefined ? {} : { a: at.a }), ...(at?.n === undefined ? {} : { n: at.n }), ...(at?.t === undefined ? {} : { t: at.t }),
+      ...(at?.c === undefined ? {} : { c: at.c }), ...(at?.k === undefined ? {} : { k: at.k }), ...(at?.d === undefined ? {} : { d: at.d }),
+      ...(at?.f === undefined ? {} : { f: at.f }), ...(at?.r === undefined ? {} : { r: at.r }), ...(at?.b === undefined ? {} : { b: at.b }),
+      ...(at?.l === undefined ? {} : { l: at.l }),
+    };
     const high = new Date("since" in from ? Date.parse(from.since) + (mode === "live" ? OVERLAP_MS : 0) : now().getTime()).toISOString();
-    const move = (items: Item[], p: Pack): Page => ({ items, done: false, next: { kind: "time", high, page: pack(p) } });
+    const move = (items: Item[], p: Pack, measured?: Page["measured"]): Page => ({ items, done: false, next: { kind: "time", high, page: pack(p) }, ...(measured === undefined ? {} : { measured }) });
     const args = { ...(at?.a === undefined ? searchArgs(def, since) : tieArgs(def, since, at.a)), limit };
     let search: Search;
     try {
-      search = whole(kind, parseSearch(await call(ctx, "search_crm_objects", args)), limit);
+      search = parseSearch(await call(ctx, "search_crm_objects", args));
     } catch (err) {
       if (!(err instanceof Error && /oversized/i.test(err.message)) || limit <= MIN_LIMIT) throw err;
       return move([], { ...here, n: Math.max(MIN_LIMIT, Math.floor(limit / 2)) });
@@ -162,11 +161,21 @@ export function hubspot(o: { now?: () => Date } = {}): SourceImpl {
     const until = "until" in from ? Date.parse(from.until) : undefined;
     const table = isActivity(kind) ? "activity" : kind === "contacts" ? "contact" : kind === "companies" ? "company" : "deal";
     const items: Item[] = [];
+    const atSince: string[] = [];
+    const times: (number | undefined)[] = [];
+    let added = 0;
     let last = since;
     let past = false;
     for (const r of search.records) {
       const row = isActivity(kind) ? activityRow(kind, r) : kind === "contacts" ? contactRow(r) : kind === "companies" ? companyRow(r) : dealRow(r);
       const when = typeof row.source_updated_at === "string" ? Date.parse(row.source_updated_at) : undefined;
+      times.push(when);
+      if (at?.a === undefined) {
+        if (when !== undefined && when === since) {
+          atSince.push(r.id);
+          if (!counted.has(r.id)) added++;
+        } else added++;
+      }
       // A history walk stops where the live feed starts.
       if (until !== undefined && when !== undefined && when >= until) {
         past = true;
@@ -176,23 +185,47 @@ export function hubspot(o: { now?: () => Date } = {}): SourceImpl {
       if (when !== undefined && when > last) last = when;
     }
     const carry = at?.n === undefined ? {} : { n: at.n };
-    if (past) return { items, done: true, ...(mode === "live" ? { next: { kind: "time" as const, high: stamp() } } : {}) };
+    const fetched = at?.a !== undefined ? (at?.f ?? 0) + search.records.length : (at?.f ?? 0) + added;
+    const lastSeen = Math.max(at?.l ?? since, last);
+    // Keep the first page's `total`: later time-based pages count only what remains, so it stays comparable with `fetched` for the shortfall check.
+    const seenTotal = at?.d ?? (search.total === null ? undefined : search.total);
+    const carryTotal = seenTotal === undefined ? {} : { d: seenTotal };
+    const measured = { ...(seenTotal === undefined ? {} : { total: seenTotal }), fetched };
+    // A finished live pass read the tail, so it advances to the poll time; the overlap still catches edits landing meanwhile.
+    const finish = (read: Item[]): Page => ({
+      items: read, done: true, measured,
+      ...(mode === "live" ? { next: { kind: "time" as const, high: new Date(Math.max(now().getTime(), lastSeen)).toISOString() } } : {}),
+    });
+    if (past) return finish(items);
     const lastId = search.records.at(-1)?.id;
     if (at?.a !== undefined) {
-      // By id: a full page goes on from its last id; a short one ended this time.
+      // By id: a continuation or a full page goes on from its last id; only a short page without either ended this time.
       const read = (at.c ?? 0) + search.records.length;
-      if (search.returned >= limit && lastId !== undefined) return move(items, { ...here, a: lastId, ...(at.a === "0" && search.total !== null ? { t: search.total } : {}), c: read });
+      if ((search.returned >= limit || search.continued) && lastId !== undefined) {
+        return move(items, { ...here, a: lastId, ...(at.a === "0" && search.total !== null ? { t: search.total } : {}), c: read, f: fetched, l: lastSeen }, measured);
+      }
       const total = at.a === "0" ? search.total : (at.t ?? null);
       // The index counted more ids at this time than were served: some are unpublished, so the time is read again from its first id, never passed.
       if (total !== null && read < total) {
         if ((at.k ?? 0) >= TIE_RETRIES) throw new Error(`search_crm_objects (${kind}) served ${read} of the ${total} records at one time: HubSpot's index is behind, will read again`);
-        return move(items, { s: since, a: "0", ...carry, k: (at.k ?? 0) + 1 });
+        // Restart this tie: drop the id pages read so far and count the tie again from its first id.
+        return move(items, { s: since, a: "0", ...carry, ...carryTotal, f: at.r ?? 0, r: at.r, k: (at.k ?? 0) + 1, l: lastSeen }, measured);
       }
-      return move(items, { s: since + 1, ...carry });
+      return move(items, { s: since + 1, ...carry, ...carryTotal, f: fetched, l: Math.max(lastSeen, since + 1) }, measured);
     }
-    if (search.returned < limit) return { items, done: true, ...(mode === "live" ? { next: { kind: "time" as const, high: stamp() } } : {}) };
-    // A full page of time order goes on from its last time, or by id when that time is the whole page.
-    return last > since ? move(items, { s: last, ...carry }) : move(items, { s: since, a: "0", ...carry });
+    // A continuation or a full page means more records remain: go on from the last record's time, or by id when that page shares one time.
+    if (search.continued || search.returned >= limit) {
+      if (lastSeen > since) {
+        // The next page re-reads the records at this boundary time; carry their ids so they are not counted twice.
+        const boundary = search.records.filter((_, i) => times[i] === lastSeen).map((r) => r.id);
+        return move(items, { s: lastSeen, ...carry, ...carryTotal, f: fetched, b: boundary, l: lastSeen }, measured);
+      }
+      // A whole page at one time switches to id paging; drop the time-page count for that tie and let the id walk count it exactly.
+      const base = fetched - new Set([...counted, ...atSince]).size;
+      return move(items, { s: since, a: "0", ...carry, ...carryTotal, f: base, r: base, l: lastSeen }, measured);
+    }
+    // No continuation token: this is the end of the search, whatever `total` says.
+    return finish(items);
   }
 
   return {
