@@ -40,17 +40,23 @@ export function tokensMatch(a: string, b: string): boolean {
   return short.length >= 5 && editDistanceAtMostOne(a, b);
 }
 
-export function titleSimilarity(hint: string[], target: string[]): number {
-  if (hint.length === 0 || target.length === 0) return 0;
+/** How many of `a`'s tokens match a distinct token in `b`. */
+export function sharedTokens(a: string[], b: string[]): number {
   const used = new Set<number>();
   let common = 0;
-  for (const h of hint) {
-    const idx = target.findIndex((t, i) => !used.has(i) && tokensMatch(h, t));
+  for (const x of a) {
+    const idx = b.findIndex((y, i) => !used.has(i) && tokensMatch(x, y));
     if (idx >= 0) {
       used.add(idx);
       common++;
     }
   }
+  return common;
+}
+
+export function titleSimilarity(hint: string[], target: string[]): number {
+  if (hint.length === 0 || target.length === 0) return 0;
+  const common = sharedTokens(hint, target);
   const dice = (2 * common) / (hint.length + target.length);
   const containment = common / hint.length;
   return Math.max(dice, containment);
