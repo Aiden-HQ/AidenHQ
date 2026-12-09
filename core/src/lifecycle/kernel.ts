@@ -2,17 +2,18 @@ import { copyFileSync, mkdirSync, mkdtempSync, readdirSync, readFileSync } from 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig, type Config } from "../config/index.ts";
-import { firstRunRoutes, search } from "../board/index.ts";
+import { appsPart } from "../apps/index.ts";
+import { boardPart, firstRunRoutes, search } from "../board/index.ts";
 import { WorkspaceId } from "../kinds/index.ts";
 import { kernelFacts } from "./facts.ts";
 import { createLoop, loadPrompts, PROMPTS_DIR } from "../loop/index.ts";
-import { adapterClient, detectSandbox, fileVault, isolatedRunner, netPolicy, ownServiceUrl, placeLocal, type FetchOpts, type Registry } from "../modhost/index.ts";
-import { keyCheck, markSignedOut, PROVIDER_CONNECTIONS, providerReadiness, providerSignin } from "../board/index.ts";
-import { activeFromSettings, createChatGPT, EMBEDDING_MODEL, createClaude, createModels, createOpenRouter, launcherClaudeBox } from "../models/index.ts";
+import { adapterClient, detectSandbox, fileVault, isolatedRunner, markSignedOut, netPolicy, ownServiceUrl, placeLocal, type FetchOpts, type Registry } from "../modhost/index.ts";
+import { keyCheck, providerReadiness, providerSignin } from "../board/index.ts";
+import { activeFromSettings, createChatGPT, EMBEDDING_MODEL, createClaude, createModels, createOpenRouter, launcherClaudeBox, PROVIDER_CONNECTIONS } from "../models/index.ts";
 import type { SettingsView } from "../settings/index.ts";
 import { computersOpts, installApps, listedRepos, provisionInstanceRepo, repoSettings, launcherApps, launcherClient, launcherJobs, startCore } from "../runtime/index.ts";
 import { MIGRATION_FILE, migrate, openStore, type Store } from "../store/index.ts";
-import { controlSocket, hostCredentials, hostImports, kernelRunDir, serveCutover } from "../cutover/index.ts";
+import { controlSocket, cutoverPart, hostCredentials, hostImports, kernelRunDir, serveCutover } from "../cutover/index.ts";
 import { adapterAt } from "./adapters.ts";
 import { drain } from "./drain.ts";
 import { createLifecycle, mountLifecycle } from "./open.ts";
@@ -199,6 +200,8 @@ export async function runKernel(env: Env): Promise<void> {
       }
     : undefined;
   const core = await startCore(cfg, {
+    // The kernel composes every part.
+    parts: { board: boardPart, apps: appsPart, cutover: cutoverPart },
     // What a call really cost, read back from the gateway's generation, so a close or the gateway books the true figure and not an estimate.
     trueUp: (g) => models.trueUp(g).catch(() => undefined),
     generation: (g) => models.generation(g),
@@ -247,8 +250,8 @@ export async function runKernel(env: Env): Promise<void> {
           ownService: (c) => {
             const m = host.registry.ownerOf(c);
             const t = m?.manifest.connections?.[c]?.transport;
-            // An adapter is placed once the core is open, and resumes its session after that: asked again until it answers.
-            return t?.kind === "adapter" || Boolean(m && t?.kind === "mcp" && ownServiceUrl(m.name, m.manifest.services, t.url));
+            // A module's own mcp service is placed once the core is open: asked again until its check stops waiting.
+            return Boolean(m && t?.kind === "mcp" && ownServiceUrl(m.name, m.manifest.services, t.url));
           },
         },
         // The model providers' own check: a carried key or sign-in reads connected once it passes.

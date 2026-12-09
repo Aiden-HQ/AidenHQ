@@ -1,15 +1,14 @@
-import { afterAll, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import type { Seen } from "../fakes/http-vendor.ts";
 import { normaliseFingerprint } from "../../modules/github/src/product.ts";
-import { CONN, githubPool, type GithubWorld } from "../github-world.ts";
+import { sharedGithub, CONN, type GithubWorld } from "../github-world.ts";
 
 // The github module on the new core, through its real worker code against a fake GitHub: reads use the connection's
 // credential, and each write reaches GitHub exactly as signed and checked. Synthetic data only.
 
 let g: GithubWorld | undefined;
 // One world per configuration, reset between tests (a boot is a second): each test owns its tasks, repos and branches.
-const pool = githubPool();
-afterAll(() => pool.closeAll(), 30_000);
+const pool = sharedGithub();
 
 const SIGNATURE = "Sent by assistant from [AidenHQ](https://aidenhq.ai)";
 const SHA = "a".repeat(40);
@@ -18,7 +17,7 @@ const json = (r: Seen | undefined): Record<string, unknown> => JSON.parse(r?.bod
 const writes = (w: GithubWorld) => w.vendor.seen.filter((r) => r.method !== "GET" && !(path(r) === "/graphql" && String(json(r).query).startsWith("query")));
 
 test("every tool is described, every write declares a checked send, and a Maintainer tool refuses a repo nobody listed", async () => {
-  g = await pool.get("bare");
+  g = await pool("bare");
   const rows = await g.h.q("select tool, access, sends from core.tools where connection = $1", [CONN]);
   expect(rows.map((r) => r.tool)).toEqual(expect.arrayContaining(["github_issue_read", "github_wait", "pr_merge"]));
   for (const r of rows) if (r.access !== "read") expect((r.sends as { verify?: unknown }).verify).toBeDefined();
@@ -31,7 +30,7 @@ test("every tool is described, every write declares a checked send, and a Mainta
 }, 60_000);
 
 test("a pull request reads with its checks and a cursor, with the connection's credential", async () => {
-  g = await pool.get("bare");
+  g = await pool("bare");
   g.vendor.state.answer = (r) => {
     const p = path(r);
     if (p === "/repos/acme/api/issues/7") return { status: 200, body: { number: 7, html_url: "https://github.com/acme/api/pull/7", repository_url: "x", title: "Fix", state: "open", labels: [{ name: "bug" }], created_at: "2026-12-01T10:00:00Z", updated_at: "2026-12-02T10:00:00Z", comments: 1, pull_request: {} } };
@@ -47,7 +46,7 @@ test("a pull request reads with its checks and a cursor, with the connection's c
 }, 60_000);
 
 test("a failed job's log comes through its download redirect, the failing step's tail", async () => {
-  g = await pool.get("bare");
+  g = await pool("bare");
   const log = "##[group]Setup\nok\n##[group]Run tests\nFAIL one\n##[error]Process completed with exit code 1.\n";
   const w = g;
   w.vendor.state.answer = (r) => {
@@ -60,7 +59,7 @@ test("a failed job's log comes through its download redirect, the failing step's
 }, 60_000);
 
 test("a new issue opens signed with the repository's own label names, then goes on the project with its status", async () => {
-  g = await pool.get("bare");
+  g = await pool("bare");
   g.vendor.state.answer = (r) => {
     const p = path(r);
     if (p === "/repos/acme/api/labels") return { status: 200, body: [{ name: "Bug" }, { name: "docs" }] };
@@ -85,7 +84,7 @@ test("a new issue opens signed with the repository's own label names, then goes 
 }, 60_000);
 
 test("a review is a comment, signed and pinned to the head commit read before review; a moved head is refused", async () => {
-  g = await pool.get("bare");
+  g = await pool("bare");
   g.vendor.state.answer = (r) => (r.method === "GET" ? { status: 200, body: { state: "open", head: { sha: SHA } } } : { status: 200, body: { id: 1, html_url: "u", state: "COMMENTED" } });
   expect(await g.call("github_pr_review", { url: "acme/api#7", event: "comment", body: "Old view.", commit_id: "b".repeat(40) })).toMatchObject({ kind: "refused", why: expect.stringContaining("moved") });
   expect(await g.call("github_pr_review", { url: "acme/api#7", event: "comment", body: "One nit.", comments: [{ path: "a.ts", line: 3, body: "rename" }] })).toMatchObject({ kind: "ok" });
@@ -95,7 +94,7 @@ test("a review is a comment, signed and pinned to the head commit read before re
 }, 60_000);
 
 test("a review posts on a merged pull request (a backtest) and is refused on one closed unmerged; a merged PR's read gives its base", async () => {
-  g = await pool.get("bare");
+  g = await pool("bare");
   const PARENT = "d".repeat(40);
   const MERGE = "c".repeat(40);
   let state: Record<string, unknown> = { state: "closed", merged: true, head: { sha: SHA } };
@@ -116,7 +115,7 @@ test("a review posts on a merged pull request (a backtest) and is refused on one
 }, 60_000);
 
 test("instance details are taken out of a review's text, its line comments and a thread reply before they are signed and sent", async () => {
-  g = await pool.get("bare");
+  g = await pool("bare");
   g.vendor.state.answer = (r) => {
     const p = path(r);
     if (p === "/repos/acme/api/pulls/7") return { status: 200, body: { state: "open", head: { sha: SHA }, url: "https://api.github.com/repos/acme/api/pulls/7" } };
@@ -132,7 +131,7 @@ test("instance details are taken out of a review's text, its line comments and a
 }, 60_000);
 
 test("posts that go with no AI review have the instance's details and any credential taken out, on any repository", async () => {
-  g = await pool.get("bare");
+  g = await pool("bare");
   g.vendor.state.answer = (r) => {
     const p = path(r);
     if (p === "/repos/other/lib/issues" && r.method === "POST") return { status: 201, body: { number: 9, node_id: "I_9", html_url: "u", labels: [] } };
@@ -165,7 +164,7 @@ test("posts that go with no AI review have the instance's details and any creden
 }, 60_000);
 
 test("an issue's body is replaced only on an AidenHQ issue with its marker; labels and state go in the same write", async () => {
-  g = await pool.get("bare");
+  g = await pool("bare");
   let body = "<!-- digest -->\nold text\n\nby a person";
   g.vendor.state.answer = (r) => {
     const p = path(r);
@@ -184,7 +183,7 @@ test("an issue's body is replaced only on an AidenHQ issue with its marker; labe
 }, 60_000);
 
 test("a product bug report has the instance's home paths taken out of its log and keeps the documentation addresses it reproduces with", async () => {
-  g = await pool.get("bare");
+  g = await pool("bare");
   await g.setting("github_product_repo", "acme/product");
   g.vendor.state.answer = (r) => (path(r) === "/search/issues" ? { status: 200, body: { items: [{ number: 40, html_url: "u", state: "open", body: "x\n\nproduct-bug:route" }] } } : { status: 201, body: { id: 77, html_url: "u" } });
   const evidence = { module: "kernel", version: "abc1234", reproduction: "1. route to 203.0.113.9", log: "cannot open /home/ann/app/run.log" };
@@ -196,7 +195,7 @@ test("a product bug report has the instance's home paths taken out of its log an
 }, 60_000);
 
 test("a product bug scrubs owner data out of the report, refuses what the rewrite cannot reach, and a known fingerprint becomes a comment on its issue", async () => {
-  g = await pool.get("bare");
+  g = await pool("bare");
   await g.setting("github_product_repo", "acme/product");
   await g.setting("github_owner_terms", ["acme-internal.example"]);
   const evidence = { module: "kernel", version: "abc1234", reproduction: "1. run it", log: "boom" };
@@ -229,7 +228,7 @@ test("a product bug scrubs owner data out of the report, refuses what the rewrit
 }, 60_000);
 
 test("a product bug normalises the fingerprint before it is filed and dedupes case and punctuation into one issue", async () => {
-  g = await pool.get("bare");
+  g = await pool("bare");
   await g.setting("github_product_repo", "acme/product");
   await g.setting("github_owner_terms", ["acme-internal.example", "Ada"]);
   const evidence = { module: "kernel", version: "abc1234", reproduction: "1. run it on acme-internal.example", log: "boom" };
@@ -264,7 +263,7 @@ test("a product bug normalises the fingerprint before it is filed and dedupes ca
 }, 60_000);
 
 test("two long fingerprints that normalise close together stay distinct, and a credential the rewrite can't reach is still refused", async () => {
-  g = await pool.get("bare");
+  g = await pool("bare");
   await g.setting("github_product_repo", "acme/product");
   const long = (tail: string) => `product-bug:${"x".repeat(90)}${tail}`;
   expect(normaliseFingerprint(long("a"))).not.toBe(normaliseFingerprint(long("b")));
@@ -278,7 +277,7 @@ test("two long fingerprints that normalise close together stay distinct, and a c
 }, 60_000);
 
 test("a thread is resolved by its GraphQL id, found from the comment the agent named", async () => {
-  g = await pool.get("bare");
+  g = await pool("bare");
   g.vendor.state.answer = (r) => {
     const p = path(r);
     if (p === "/repos/acme/api/pulls/7") return { status: 200, body: { url: "https://api.github.com/repos/acme/api/pulls/7" } };
@@ -292,7 +291,7 @@ test("a thread is resolved by its GraphQL id, found from the comment the agent n
 }, 60_000);
 
 test("the issue link works with GitHub signed out, and a large board reads page by page by its cursor", async () => {
-  g = await pool.get("bare");
+  g = await pool("bare");
   await g.setting("github_product_repo", "acme/product");
   await g.h.q("update core.connections set status = 'needs_connect' where name = 'github'");
   const evidence = { module: "kernel", version: "abc1234", reproduction: "1. run it", log: "boom" };
@@ -308,7 +307,7 @@ test("the issue link works with GitHub signed out, and a large board reads page 
 }, 60_000);
 
 test("a product bug whose signature would carry owner data is refused before anything is sent", async () => {
-  g = await pool.get("bare");
+  g = await pool("bare");
   await g.setting("github_product_repo", "acme/product");
   await g.setting("github_owner_terms", ["Signy McOwner"]);
   await g.setting("agent_signature", "Sent by {agent} for Signy McOwner");
@@ -319,7 +318,7 @@ test("a product bug whose signature would carry owner data is refused before any
 }, 60_000);
 
 test("a commit status is one POST to the commit, only for an aidenhq/<name> context", async () => {
-  g = await pool.get("bare");
+  g = await pool("bare");
   g.vendor.state.answer = () => ({ status: 201, body: { id: 1 } });
   const args = { repo: "acme/api", sha: SHA, context: "aidenhq/review", state: "failure", description: "2 important findings open" };
   expect(await g.call("github_commit_status", args)).toMatchObject({ kind: "ok" });

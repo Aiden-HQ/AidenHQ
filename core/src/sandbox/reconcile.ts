@@ -6,7 +6,7 @@ import { z } from "zod";
 import { BuildResult, CheckResult, CodeSessionSpec, CONTEXT_MAX, redactTokens, SessionResult, SessionSpec, type LaunchSpec, type Limits, type RunView } from "../../launcher/protocol.ts";
 import type { Engine } from "../engine/index.ts";
 import { append } from "../events/index.ts";
-import { SandboxId, TaskId, WorkspaceId, checkInputKey } from "../kinds/index.ts";
+import { SandboxId, TaskId, WorkspaceId, checkInputKey, reserveBytes } from "../kinds/index.ts";
 import { claudeErrorKind } from "../models/index.ts";
 import { closeEnvelope, interruptChildren, recordPlanCost, type TrueUp } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
@@ -546,15 +546,20 @@ export async function sandboxRetention(store: Store, launcher: LauncherClient, n
 // Agent volumes (legacy's engine homes, workspaces.ts): a task's volume goes 1 day after its task closed with no run started
 // since, or after 3 idle days (its last box's end) whatever the task's state. Never while any of its boxes is launching,
 // running or stopping: each is checked again under the volume's lock, which a launch on the volume takes too. The rows
-// then lose their `volume`, so the task's next run starts a fresh thread (agent-run.ts threadOf). Legacy's tighter limits
-// under disk pressure are the host's to do (Docker's own prune), not this pass's.
+// then lose their `volume`, so the task's next run starts a fresh thread (agent-run.ts threadOf).
+// Under disk pressure those days no longer wait: with less than the updater's reserve free (kinds reserveBytes), volumes go
+// at once, closed tasks first then the longest idle, until half the reserve more is free (so the pass does not run again
+// for the next few volumes), without the batch limit. Where there is room the days stand. The disk is the launcher's state
+// folder's, the one the updater measures.
 const VOLUME_IDLE_DAYS = 3;
 const VOLUME_CLOSED_DAYS = 1;
 const LIVE = "('launching', 'running', 'stopping')";
 export async function reclaimVolumes(store: Store, launcher: LauncherClient, now: Date, batch = 500): Promise<void> {
-  const idle = new Date(now.getTime() - VOLUME_IDLE_DAYS * DAY), closed = new Date(now.getTime() - VOLUME_CLOSED_DAYS * DAY);
-  // The volumes no box uses whose idle or closed time has passed: asked for the batch, and again for one volume under its lock.
-  const due = (db: Pick<Tx, "query">, volume?: string, limit = batch) =>
+  type Ages = { idleDays: number; closedDays: number };
+  const cutoff = (days: number) => new Date(now.getTime() - days * DAY);
+  // The volumes no box uses whose idle or closed time has passed, closed tasks first and then the longest idle: asked for the
+  // batch, and again for one volume under its lock.
+  const due = (db: Pick<Tx, "query">, ages: Ages, volume?: string, limit: number | null = batch) =>
     db.query(
       `select v.workspace_id, v.volume, v.task_id from (
          select workspace_id, volume, task_id, bool_or(state in ${LIVE}) as live, max(created_at) as started, max(coalesce(ended_at, updated_at)) as ended
@@ -563,25 +568,49 @@ export async function reclaimVolumes(store: Store, launcher: LauncherClient, now
        where not v.live and (
          v.ended < $1
          or (t.status in ('done', 'cancelled') and t.updated_at < $2 and v.started <= t.updated_at))
+       order by (t.status in ('done', 'cancelled') and v.started <= t.updated_at) desc, v.ended
        limit $3`,
-      [idle, closed, limit, volume ?? null],
+      [cutoff(ages.idleDays), cutoff(ages.closedDays), limit, volume ?? null],
     );
-  for (const r of (await due(store.pool)).rows) {
+  // One volume, if it is still due: a task reopened or a box queued since the batch was read keeps it. True when it went.
+  const reclaim = async (r: Record<string, unknown>, ages: Ages): Promise<boolean> => {
     const volume = z.string().parse(r.volume);
     try {
-      await store.tx(async (tx) => {
+      return await store.tx(async (tx) => {
         await tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [volume]);
         // The task row stays as read until the removal commits: a reopen waits for it, then finds the volume gone and starts afresh.
         if (r.task_id) await tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for share", [r.workspace_id, r.task_id]);
-        // A task reopened or a box queued since the batch was read keeps its volume.
-        if (!(await due(tx, volume, 1)).rowCount) return;
+        if (!(await due(tx, ages, volume, 1)).rowCount) return false;
         // Docker keeps a volume a container still mounts: left for the next pass.
-        if (!(await launcher.removeVolume(volume))) return;
+        if (!(await launcher.removeVolume(volume))) return false;
         await tx.query("update core.sandboxes set volume = null where volume = $1", [volume]);
+        return true;
       });
     } catch (e) {
       console.error(`sandbox: volume ${volume} could not be reclaimed`, e);
+      return false;
     }
+  };
+  const days = { idleDays: VOLUME_IDLE_DAYS, closedDays: VOLUME_CLOSED_DAYS };
+  for (const r of (await due(store.pool, days)).rows) await reclaim(r, days);
+
+  try {
+    const left = async () => {
+      const d = await launcher.disk();
+      return { free: d.free, reserve: reserveBytes(d.total) };
+    };
+    const first = await left();
+    if (first.free >= first.reserve) return;
+    const pressed = { idleDays: 0, closedDays: 0 };
+    // Not in batches: this runs hourly, and a disk running out cannot wait 25 volumes an hour. A volume Docker keeps is passed over.
+    for (const r of (await due(store.pool, pressed, undefined, null)).rows) {
+      if (!(await reclaim(r, pressed))) continue;
+      const d = await left();
+      if (d.free >= d.reserve * 1.5) return;
+    }
+  } catch (e) {
+    // The days above ran; a launcher that cannot say how much room is left is the next pass's to ask again.
+    console.error("sandbox: the launcher's disk could not be read", e);
   }
 }
 

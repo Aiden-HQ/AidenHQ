@@ -343,7 +343,11 @@ export async function contextStep(a: AttemptCtx, store: Store, d: ContextDeps): 
   return z.object({ prefixRev: z.string(), at: z.string() }).parse(out);
 }
 
-/** The persisted request parts of a work item: never changes once written. */
+/**
+ * What the item's first attempt persisted, with the tools of a connection that needs connecting or is disabled left out, read
+ * per call: their calls can only fail, each is a function in the model request (OpenRouter loses arguments from
+ * TOOL_SEARCH_LIMIT), and a reconnect brings them back on the next read. [R:core.context-per-item]
+ */
 export async function readContext(tx: Tx, ref: Ref): Promise<{ instructions: string; tools: ToolView[]; input: Item[]; at: Date }> {
   const workItem = (await itemOf(tx, ref)).work_item;
   const { rows } = await tx.query(
@@ -353,5 +357,6 @@ export async function readContext(tx: Tx, ref: Ref): Promise<{ instructions: str
   );
   if (!rows[0]) throw new Error(`no context for ${workItem}`);
   const r = Persisted.parse(rows[0]);
-  return { instructions: r.instructions, tools: r.tools, input: r.tail, at: r.at };
+  const offline = new Set((await tx.query("select name from core.connections where workspace_id = $1 and status in ('needs_connect', 'disabled')", [ref.ws])).rows.map((x) => z.string().parse(x.name)));
+  return { instructions: r.instructions, tools: r.tools.filter((t) => !offline.has(t.connection)), input: r.tail, at: r.at };
 }

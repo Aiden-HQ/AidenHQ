@@ -6,12 +6,13 @@ import { parse } from "yaml";
 import { validateDecl } from "../../../src/sources/index.ts";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { record } from "../src/record.ts";
+import { writeVerdict } from "../src/tools.ts";
 import { parseResult } from "../src/result.ts";
-import { resetSettings, sharedWorld, truncateModules } from "../../../test/shared-world.ts";
+import { sharedWorld } from "../../../test/shared-world.ts";
 import { securityWorld } from "./world.ts";
 
 // One world for the file, emptied before each journey; journeys use their own ids and read only theirs.
-const fresh = sharedWorld(() => securityWorld(), async (w) => (await truncateModules(w, "security", "src_security"), await resetSettings(w)));
+const fresh = sharedWorld(() => securityWorld());
 let h: HostWorld;
 
 const FRESH = new Date().toISOString();
@@ -196,6 +197,93 @@ test("finding_verdict refuses stale evidence, skips an identical resubmission, a
   const reviewedSeq = await seqs();
   expect(await verdict({ finding_id: "f2", seq: reviewedSeq.f2 })).toEqual({ ok: { finding_ids: ["f2"], count: 1, verdict: "confirmed" } });
   expect(await state()).toEqual(reviewed);
+});
+
+test("an identical finding_verdict rewrites nothing, while a changed finding records it again", async () => {
+  h = await fresh();
+  expect(await scanned(h, result([finding()]))).toEqual({ ok: { written: 1, failure: null, notes: 0 } });
+  const verdict = (reason = "reachable: the board terminates TLS with it") => tool(h, "finding_verdict", { finding_id: "f1", verdict: "confirmed", reason }, "security-watch");
+  const snapshot = async () => (await rows(h, "select verdict_reason, verdict_at, seq, changed_at from mod_security.findings where finding_id = 'f1'"))[0];
+  const first = await verdict();
+  expect(first).toEqual({ ok: { finding_ids: ["f1"], count: 1, verdict: "confirmed" } });
+  const before = await snapshot();
+  // The same call over the same finding moves no verdict_at, seq or changed_at, so the feed does not re-deliver it.
+  expect(await verdict()).toEqual(first);
+  expect(await snapshot()).toEqual(before);
+  // A new reason is evidence the row keeps, so it is a real change and moves the row.
+  expect(await verdict("reachable: the board terminates TLS with it and ships the vulnerable build")).toEqual(first);
+  const reasonChanged = await snapshot();
+  expect(reasonChanged?.verdict_reason).toBe("reachable: the board terminates TLS with it and ships the vulnerable build");
+  expect(BigInt(String(reasonChanged?.seq)) > BigInt(String(before?.seq))).toBe(true);
+  // A worse severity lapses the verdict; recording the same verdict again judges the new evidence, so it moves the row.
+  expect(await scanned(h, result([finding({ severity: "critical" })]))).toEqual({ ok: { written: 1, failure: null, notes: 0 } });
+  expect(await rows(h, "select verdict, verdict_at from mod_security.findings")).toEqual([{ verdict: null, verdict_at: null }]);
+  expect(await verdict()).toEqual(first);
+  const after = await snapshot();
+  expect(after?.verdict_at).not.toBeNull();
+  expect(BigInt(String(after?.seq)) > BigInt(String(reasonChanged?.seq))).toBe(true);
+  expect(await rows(h, "select verdict, at_severity from mod_security.findings")).toEqual([{ verdict: "confirmed", at_severity: "critical" }]);
+  // A KEV listing that lands after the verdict is new evidence: the sweep would return the row, so the re-verdict refreshes it once.
+  expect(await scanned(h, result([finding({ severity: "critical", kev: true, kev_added: "2026-12-01" })]))).toEqual({ ok: { written: 1, failure: null, notes: 0 } });
+  const kevBefore = await snapshot();
+  expect(await verdict()).toEqual(first);
+  const kevAfter = await snapshot();
+  expect(kevAfter?.verdict_at).not.toBeNull();
+  expect(BigInt(String(kevAfter?.seq)) > BigInt(String(kevBefore?.seq))).toBe(true);
+  expect(await verdict()).toEqual(first);
+  expect(await snapshot()).toEqual(kevAfter);
+  // A matching briefing ingested after the verdict is new evidence to review: it refreshes the row once, then stops.
+  const briefing = (guid: string, exploitation: string) => ({ guid, title: "CVE-2026-0001 briefing", cves: ["CVE-2026-0001"], exploitation, published: new Date().toISOString() });
+  expect(await scanned(h, result([finding({ severity: "critical", kev: true, kev_added: "2026-12-01" })], { zerowire: [briefing("zw-briefing", "No exploitation has been observed.")] }))).toEqual({ ok: { written: 1, failure: null, notes: 0 } });
+  const briefingBefore = await snapshot();
+  expect(await verdict()).toEqual(first);
+  const briefingAfter = await snapshot();
+  expect(BigInt(String(briefingAfter?.seq)) > BigInt(String(briefingBefore?.seq))).toBe(true);
+  expect(await verdict()).toEqual(first);
+  expect(await snapshot()).toEqual(briefingAfter);
+});
+
+test("a briefing published before the verdict but ingested after it is new evidence, and a scan that commits under the verdict keeps its later change_at", async () => {
+  h = await fresh();
+  expect(await scanned(h, result([finding()]))).toEqual({ ok: { written: 1, failure: null, notes: 0 } });
+  const verdict = (reason = "reachable: the board terminates TLS with it") => tool(h, "finding_verdict", { finding_id: "f1", verdict: "confirmed", reason }, "security-watch");
+  const snapshot = async () => (await rows(h, "select verdict_at, changed_at, seq from mod_security.findings where finding_id = 'f1'"))[0];
+  expect(await verdict()).toEqual({ ok: { finding_ids: ["f1"], count: 1, verdict: "confirmed" } });
+  const before = await snapshot();
+  // A briefing whose published date is before the verdict, ingested after it: the refresh compares ingest time, so it re-judges.
+  const published = new Date(Date.now() - 60 * 60 * 1000).toISOString();
+  expect(await scanned(h, result([finding()], { zerowire: [{ guid: "zw-late", title: "CVE-2026-0001 exploited", cves: ["CVE-2026-0001"], exploitation: "Exploitation observed.", published }] }))).toEqual({ ok: { written: 1, failure: null, notes: 0 } });
+  expect(await verdict()).toEqual({ ok: { finding_ids: ["f1"], count: 1, verdict: "confirmed" } });
+  const afterBriefing = await snapshot();
+  expect(BigInt(String(afterBriefing?.seq)) > BigInt(String(before?.seq))).toBe(true);
+  // Once judged again, the same call is a no-op.
+  expect(await verdict()).toEqual({ ok: { finding_ids: ["f1"], count: 1, verdict: "confirmed" } });
+  expect(await snapshot()).toEqual(afterBriefing);
+
+  // A scan that commits while a verdict transaction is open leaves a changed_at later than the verdict's own now(): the
+  // verdict keeps the later change_at (greatest), so the row stays in the sweep instead of the change being judged unseen.
+  const c = await h.db.owner.pool.connect();
+  try {
+    await c.query("set search_path to mod_security");
+    await c.query("begin");
+    // now() is the transaction's start; sleep so the scan's statement_timestamp() lands later.
+    await c.query("select now()");
+    await c.query("select pg_sleep(0.05)");
+    await c.query("update findings set severity='critical', seq=nextval('seq'), changed_at=statement_timestamp() where finding_id='f1'");
+    await writeVerdict((sql, params = []) => c.query(sql, params as unknown[]).then((r) => ({ rows: r.rows, rowCount: r.rowCount ?? 0 })), ["f1"], "confirmed", "reachable: the board terminates TLS with it", "security-watch");
+    await c.query("commit");
+  } finally {
+    c.release();
+  }
+  const raced = await snapshot();
+  expect(raced?.verdict_at).not.toBeNull();
+  // The scan's later change_at survives: the verdict did not date it back, so the sweep still returns the row to judge.
+  const ms = (v: unknown) => (v instanceof Date ? v.getTime() : new Date(String(v)).getTime());
+  expect(ms(raced?.changed_at) > ms(raced?.verdict_at)).toBe(true);
+  expect(await rows(h, "select severity, verdict from mod_security.findings where finding_id = 'f1' and changed_at > verdict_at")).toEqual([{ severity: "critical", verdict: "confirmed" }]);
+  // A resubmission now that the agent has read critical judges it: the row leaves the sweep.
+  expect(await verdict()).toEqual({ ok: { finding_ids: ["f1"], count: 1, verdict: "confirmed" } });
+  expect(await rows(h, "select finding_id from mod_security.findings where finding_id = 'f1' and changed_at > verdict_at")).toEqual([]);
 });
 
 test("a pass that scanned no target is recorded failed and keeps the findings it could not verify", async () => {

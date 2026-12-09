@@ -119,23 +119,34 @@ export async function findingVerdict(input: unknown, ctx: HostApi): Promise<{ fi
   const ids = await resolveFindings(a, ctx);
   const evidence = evidenceVersion(a, ids);
   const by = ctx.call.ref?.agent ?? "unknown";
-  // The evidence check and the all-or-nothing update share the scan's lock, so no scan commits between them.
-  // Only a row whose verdict or the snapshot it judged really changed moves (`seq`, `changed_at` included).
-  await ctx.db.tx(async ({ query }) => {
-    await query("select pg_advisory_xact_lock(hashtext('security.seq'))");
-    if (evidence) {
-      const rows = (await query("select finding_id, seq from findings where finding_id = any($1::text[])", [ids])).rows;
-      const stored = new Map(rows.map((r) => [String(r.finding_id), String(r.seq)]));
-      const stale = ids.filter((id) => stored.get(id) !== evidence.get(id));
-      if (stale.length) throw new Refused(`the evidence for ${stale.join(", ")} changed since it was read; nothing was written: re-read it from src_security.findings and record the verdict again`);
-    }
-    await query(
-    `update findings set verdict=$2, verdict_reason=$3, verdict_by=$4, verdict_at=now(), at_severity=severity, at_fixed_version=fixed_version, at_fix_state=fix_state, at_present=present, at_kev=kev, at_kev_added=kev_added, seq=nextval('seq'), changed_at=now() where finding_id = any($1::text[])
-         and (verdict, verdict_reason, verdict_by, at_severity, at_fixed_version, at_fix_state, at_present, at_kev, at_kev_added) is distinct from ($2, $3, $4, severity, fixed_version, fix_state, present, kev, kev_added)`,
-      [ids, verdict, reason, String(by)],
-    );
-  });
+  await ctx.db.tx(({ query }) => writeVerdict(query, ids, verdict, reason, String(by), evidence));
   return { finding_ids: ids, count: ids.length, verdict };
+}
+
+/**
+ * Writes one verdict over `ids` in the caller's transaction. The lock is its own statement, so the update sees a scan that
+ * committed before it took the lock; an `evidence` version read by the caller is checked under that same lock, so a scan
+ * that changed a row first refuses the whole call. `verdict_at` is the transaction's start (`now()`), the moment the caller
+ * began the verdict; a scan that committed after that start left a later `changed_at`, and `greatest` keeps it rather than
+ * dating the change back to the verdict, so the row stays in the sweep and a later verdict judges it. Rows whose verdict,
+ * judged snapshot and evidence are unchanged move nothing.
+ */
+export async function writeVerdict(query: HostApi["db"]["query"], ids: string[], verdict: string, reason: string, by: string, evidence?: Map<string, string>): Promise<void> {
+  await query("select pg_advisory_xact_lock(hashtext('security.seq'))");
+  if (evidence) {
+    const rows = (await query("select finding_id, seq from findings where finding_id = any($1::text[])", [ids])).rows;
+    const stored = new Map(rows.map((r) => [String(r.finding_id), String(r.seq)]));
+    const stale = ids.filter((id) => stored.get(id) !== evidence.get(id));
+    if (stale.length) throw new Refused(`the evidence for ${stale.join(", ")} changed since it was read; nothing was written: re-read it from src_security.findings and record the verdict again`);
+  }
+  await query(
+    `update findings set verdict=$2, verdict_reason=$3, verdict_by=$4, verdict_at=now(), at_severity=severity, at_fixed_version=fixed_version, at_fix_state=fix_state, at_present=present, at_kev=kev, at_kev_added=kev_added, seq=nextval('seq'), changed_at=greatest(changed_at, now()) where finding_id = any($1::text[])
+       and ((verdict, verdict_reason, verdict_by, at_severity, at_fixed_version, at_fix_state, at_present, at_kev, at_kev_added) is distinct from ($2, $3, $4, severity, fixed_version, fix_state, present, kev, kev_added)
+         or changed_at > verdict_at
+         or exists (select 1 from zerowire z where z.ingested_at > findings.verdict_at and z.ingested_at >= now() - interval '30 days'
+           and (findings.vuln_id = any(z.cves) or findings.aliases && z.cves)))`,
+    [ids, verdict, reason, by],
+  );
 }
 
 /** The Red Teamer's report: the finding and its proof of concept. It takes no patch and writes to no code. */

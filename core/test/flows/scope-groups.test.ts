@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseManifest } from "@aidenhq/core-sdk";
 import { parse } from "yaml";
-import { declsOf } from "../../src/runtime/index.ts";
+import { declsOf } from "../../src/board/index.ts";
 
 // What each shipped module's Connect offers the owner to pick (the picker reads these), from the real manifests.
 const decls = (module: string) => {

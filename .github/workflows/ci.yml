@@ -1,86 +1,102 @@
-# Tests and typechecks for every package, on pull requests and pushes to main. The test jobs run their suites side by side,
-# one per CPU (.github/ci/run-suites.sh), each with a timeout from its measured time (`secs` in .github/ci/areas.json), in
-# at most 7 shards (.github/ci/select.ts). Nothing is ever re-run: a flaky test is removed (owner, 2026-11-20). Offline: no
-# secrets are used. The retired legacy tree (kernel/, modules/, services/) has no suites here: areas.json `retired`. A pull request runs the
-# suites its change touches (the map is read from the tested tree: agents are trusted), and so does a push to main (the diff
-# of what it replaced) and a merge train (the diff from main); a diff that can't be computed runs every suite. The slow
-# end-to-end ones (areas.json `main: true`) run only on pushes to main.
-# Every job runs on GitHub-hosted runners (the organization's Team plan runs 60 at once).
+# Tests, typechecks and the supply-chain checks, on pull requests, pushes to main and the nightly. No planning job: every test job
+# picks its own share in its first seconds with .github/ci/select.ts (the one selector, over .github/ci/areas.json, both read from
+# the tested tree) and a job with nothing to do ends at once, passed. A pull request runs what its change can break: the small
+# suites whose paths it touches, and core's flow tests Bun's import graph links to it (`bun test --changed`) plus select.ts's
+# rules for what is no import (a module's manifest and handbooks, migrations, the SDK workspace, lockfiles, CI itself: those run
+# every flow test). A push to main runs every suite and flow test (the release cut reads its `ci-required`). The slow,
+# environment-heavy tiers (the sandbox on real Docker, the release image, restart, bench: areas.json `tiers`) run only for a
+# change under their own paths, in the nightly (which posts `nightly-required`) and in a manual run. A diff that can't be
+# computed runs everything.
+# Nothing is ever re-run: a flaky test is removed (owner, 2026-11-20). Offline: no secrets are used. The retired legacy tree
+# (kernel/, modules/, services/) has no suites here: areas.json `retired`. Every job runs on GitHub-hosted runners (the
+# organization's Team plan runs 60 at once).
 name: ci
 
 on:
   pull_request:
     # edited: a retarget changes what CI must test (the base), so it re-runs in full. The PR title is the `title` workflow's.
     types: [opened, synchronize, reopened, edited]
-  # The nightly full run (its ref is main, so it runs every test tier); a red one opens or updates an issue (`nightly-alert`).
+  # The nightly full run: every suite, flow test and tier; a red one opens or updates an issue (`nightly-alert`).
   schedule:
     - cron: "17 2 * * *"
+  # A full run by hand on main, tiers included, like the nightly.
+  workflow_dispatch:
   push:
-    # merge-train/<n>: the merge queue's trains (modules/github merge-gate.ts), main plus the PRs it tests together,
-    # made in one push at the finished commit (they are built on merge-build/<n>, which runs nothing).
+    # merge-train/<n>: the merge queue's trains (modules/github merge-gate.ts), main plus the PRs it tests together.
     branches: [main, "merge-train/**"]
 
 permissions:
   contents: read
 
 # A newer push to a PR cancels its older run. Every push to main and every merge train runs to the end (its own group:
-# GitHub drops a pending run when a newer one joins the group): the merge queue reads main's result, and a cancelled run
+# GitHub drops a pending run when a newer one joins the group): the release cut reads main's result, and a cancelled run
 # says nothing about it (nor does `ci-required` below, which posts no check for a cancelled run).
 concurrency:
   group: ci-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
+env:
+  # select.ts: a push to main, the nightly and a manual run test everything; the nightly and a manual run add every tier.
+  FULL: ${{ github.event_name != 'pull_request' && github.ref == 'refs/heads/main' && '1' || '' }}
+  NIGHTLY: ${{ (github.event_name == 'schedule' || github.event_name == 'workflow_dispatch') && '1' || '' }}
+  PUSH_BEFORE: ${{ github.event.before }}
+
 jobs:
-  # The suites this change needs tested (checks' `suites` step plans them): one job per shard, each running its suites side by
-  # side (.github/ci/run-suites.sh). A job's name is its matrix `label` (`packages (1)`).
+  # The small suites (areas.json `suites`) a change touches, side by side, one per CPU (.github/ci/run-suites.sh): `core-web` (the
+  # Board web: typecheck, lint, tests and build, the longest) and `suites` (the rest: core's typecheck and SDK tests, the module
+  # gate, the adapters, the apps gate and starter, the WhatsApp bridge's go test, lint, CI's own tests). Runs PR code with no token
+  # or secret: `contents: read`, no `${{ secrets.* }}`, no `GITHUB_TOKEN` in a step.
   suites:
-    name: ${{ matrix.label }}
-    needs: checks
-    if: needs.checks.outputs.suites != '[]'
+    name: ${{ matrix.group == 'web' && 'core-web' || 'suites' }}
     runs-on: ubuntu-latest
     timeout-minutes: 8
-    # This job runs the suites, so it runs PR code (`bun install`; dependency lifecycle scripts never run): read-only, no secret, and
-    # no `checks: write`.
     permissions:
       contents: read
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(needs.checks.outputs.suites) }}
+        group: [web, rest]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          # A pull request's merge commit and its first parent (main now): the lint suite judges only the lines this PR adds (scripts/lint/new-code-bans.ts).
+          # A pull request's merge commit and its first parent (main now): the diff base, and the lint suite judges only the lines this PR adds (scripts/lint/new-code-bans.ts).
           fetch-depth: 2
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24.x
+      - id: plan
+        env:
+          GROUP: ${{ matrix.group }}
+        run: |
+          BASE=$(bash .github/ci/base.sh); export BASE
+          entries=$(node .github/ci/select.ts suites "$GROUP")
+          echo "entries=$entries" >> "$GITHUB_OUTPUT"
+          jq -e 'length > 0' <<< "$entries" > /dev/null && echo "run=1" >> "$GITHUB_OUTPUT" || echo "Nothing to test here."
       - id: bun
+        if: steps.plan.outputs.run
         uses: ./.github/actions/bun
         with:
-          cache: ${{ matrix.name }}
-      # The Go build and module caches (the WhatsApp bridge's `go test` compiles a pure-Go SQLite: ~60 s cold), saved by pushes to main
-      # only, like the Bun cache; a shard without that suite skips both steps.
+          cache: suites-${{ matrix.group }}
+      # The Go build and module caches (the WhatsApp bridge's `go test` compiles a pure-Go SQLite: ~60 s cold), saved by pushes to main.
       - id: go
-        if: contains(toJSON(matrix.entries), '/whatsapp/adapter/wa')
+        if: contains(steps.plan.outputs.entries, '/whatsapp/adapter/wa')
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
             ~/.cache/go-build
             ~/go/pkg/mod
           key: go-${{ runner.os }}-${{ hashFiles('core/modules/whatsapp/adapter/wa/go.sum', 'core/modules/whatsapp/adapter/wa/go.mod') }}
-      - name: Git identity (the tests make commits)
-        run: git config --global user.name ci && git config --global user.email ci@example.com
+      - if: steps.plan.outputs.run
+        run: git config --global user.name ci && git config --global user.email ci@example.com # the tests make commits
       - name: Test
-        # Runs PR code (the installs and the suites). This workflow passes no token or secret to this step: no `${{ secrets.* }}`,
-        # no `GITHUB_TOKEN`, no `token:` input. The job's `permissions` are `contents: read`, so it cannot write a check.
+        if: steps.plan.outputs.run
         env:
-          ENTRIES: ${{ toJSON(matrix.entries) }}
+          ENTRIES: ${{ steps.plan.outputs.entries }}
           TESTED_SHA: ${{ github.sha }}
         run: bash .github/ci/run-suites.sh
       # The Bun install cache, saved by pushes to main only (.github/actions/bun): pull requests read it.
-      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.bun.outputs.cache-hit != 'true'
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.bun.outcome == 'success' && steps.bun.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.bun/install/cache
@@ -93,200 +109,199 @@ jobs:
             ~/go/pkg/mod
           key: go-${{ runner.os }}-${{ hashFiles('core/modules/whatsapp/adapter/wa/go.sum', 'core/modules/whatsapp/adapter/wa/go.mod') }}
 
-  # core's flow tests on real Postgres 18 (core/compose.dev.yaml, the one image pin), only when the plan selected the `core`
-  # suite. Runs PR code with no token or secret, like `suites`. Two tiers. A pull request (and a merge train) runs the fast tier:
-  # every test file whose measured time in core/test/timings.json is 3 s or less (the one list of what is slow; refresh it with
-  # `cd core && bun run test --update-timings --timings test/timings.json`), in four legs, plus the slow files the diff can break
-  # (.github/ci/select.ts `slowFor`: a slow file it touches, or any slow file of a module it touches): those join the four legs'
-  # one shard pool, so each runs once. A push to main and the nightly run (ref main) run everything, whatever the push changed
-  # (a break the PR tier skipped can't hide behind a later unrelated green): the same files in three legs, the restart tests, and
-  # the bench. Test files of a leg run four at a time, each on its own database cloned from the migrated template
-  # (core/test/harness.ts). The aggregate waits on every leg.
+  # core's flow tests (package.json's `test` roots) on real Postgres 18 (core/compose.dev.yaml, the one image pin). Every leg
+  # computes the same file list (select.ts core) and runs its share (`--shard=k/N`, balanced by the committed core/test/timings.json,
+  # so every leg deals the same way), four files at a time, each on its own database cloned from the migrated template
+  # (core/test/harness.ts). Postgres and the apt packages start first, in the background, so they overlap the install.
+  # Runs PR code with no token or secret, like `suites`. Each leg measures its files (`--update-timings`) and the `timings` job
+  # publishes the merged file as the `core-timings` artifact: copy main's over core/test/timings.json to rebalance the legs.
+  # Legs: 8 on a pull request, 12 on main (every file); the count is written in `name`, `matrix` and `LEGS`.
   core-pg:
-    needs: checks
-    # A PR leg whose diff adds a slow file is no longer the 10-minute fast tier: checks sets the ceiling as though one leg ran
-    # every added file and the heaviest one too (their recorded times summed, plus 12 minutes for setup and the fast tier). A leg
-    # killed by this timeout fails the job, so it can never read as green; no added file keeps today's 10.
-    timeout-minutes: ${{ fromJSON(needs.checks.outputs.slowtimeout || '10') }}
-    if: github.ref == 'refs/heads/main' || contains(needs.checks.outputs.suites, '"name":"core"')
+    name: core-pg (${{ matrix.leg }}/${{ github.event_name == 'pull_request' && 8 || 12 }})
     runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
     strategy:
       fail-fast: false
       matrix:
-        leg: ${{ fromJSON(github.ref == 'refs/heads/main' && '["all-1/3","all-2/3","all-3/3","restart","bench"]' || '["fast-1/4","fast-2/4","fast-3/4","fast-4/4"]') }}
-    permissions:
-      contents: read
+        leg: ${{ fromJSON(github.event_name == 'pull_request' && '[1,2,3,4,5,6,7,8]' || '[1,2,3,4,5,6,7,8,9,10,11,12]') }}
+    env:
+      LEG: ${{ matrix.leg }}
+      LEGS: ${{ github.event_name == 'pull_request' && 8 || 12 }}
+      DATABASE_URL: postgres://postgres:postgres@127.0.0.1:54318/postgres
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+          fetch-depth: 2
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.x
+      - id: scope
+        run: |
+          BASE=$(bash .github/ci/base.sh); export BASE
+          echo "base=$BASE" >> "$GITHUB_OUTPUT"
+          scope=$(node .github/ci/select.ts core-scope)
+          echo "Core's flow tests: $scope"
+          case "$scope" in none) ;; some|all) echo "run=1" >> "$GITHUB_OUTPUT" ;; *) exit 1 ;; esac
+      # Postgres pulls and starts, and bubblewrap and poppler install, while the job goes on; the test step waits for both. The module
+      # sandbox tests fail, never skip, on Linux without bubblewrap; hosted Ubuntu restricts unprivileged user namespaces through
+      # AppArmor, so bwrap gets a profile that lets it create them.
+      - if: steps.scope.outputs.run
+        run: |
+          { if docker compose -f core/compose.dev.yaml up -d --wait; then s=0; else s=1; fi; echo $s > "$RUNNER_TEMP/pg.st"; mv "$RUNNER_TEMP/pg.st" "$RUNNER_TEMP/pg.done"; } > "$RUNNER_TEMP/pg.log" 2>&1 &
+          bwrap_setup() {
+            # The runner image's package lists are fresh enough to install from (the update is ~8 s); refresh them only if that fails.
+            { sudo apt-get install -y -qq --no-install-recommends bubblewrap poppler-utils || { sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends bubblewrap poppler-utils; }; } &&
+              printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile bwrap /usr/bin/bwrap flags=(unconfined) {\n  userns,\n}\n' | sudo tee /etc/apparmor.d/bwrap &&
+              sudo apparmor_parser -r /etc/apparmor.d/bwrap
+          }
+          { if bwrap_setup; then s=0; else s=1; fi; echo $s > "$RUNNER_TEMP/apt.st"; mv "$RUNNER_TEMP/apt.st" "$RUNNER_TEMP/apt.done"; } > "$RUNNER_TEMP/apt.log" 2>&1 &
       - id: bun
+        if: steps.scope.outputs.run
         uses: ./.github/actions/bun
         with:
           cache: core-pg
-      # The slow files this change can break, from its base (base.sh; a base that can't be had adds every slow file). checks
-      # computes them once, so all four legs shard one pool: a leg that fetched main at a different moment (a merge train) could
-      # otherwise see a different base and drop a file the others expect it to run. A PR that touches no slow file and no module
-      # dir adds nothing, so the fast list is today's; a push to main runs the slow tier and adds nothing.
-      - name: Slow files this change can break
-        id: slow
+      - id: files
+        if: steps.scope.outputs.run
         env:
-          SLOW: ${{ needs.checks.outputs.slow }}
-          LEG: ${{ matrix.leg }}
+          BASE: ${{ steps.scope.outputs.base }}
         run: |
-          printf '%s' "$SLOW" > "$RUNNER_TEMP/slow-added"
-          echo "Added to a fast leg: $(tr '\n' ' ' < "$RUNNER_TEMP/slow-added")"
-          # The phase 5 gate needs the web's build and a Chromium. bun's --shard picks which leg carries it, so every leg installs the
-          # browser when a pool can carry it: an all-* leg, a diff that adds it, or a timings refresh that dropped it under 3 s
-          # (then the fast tier holds it). They run side by side, so it costs one install's wall time, not four.
-          gate=$(jq -r '.files["test/flows/phase5-gate.test.ts"] // 0' core/test/timings.json)
-          if [[ "$LEG" = all-* ]] || grep -qx './test/flows/phase5-gate.test.ts' "$RUNNER_TEMP/slow-added" || [ "$gate" -le 3000 ]; then echo "pw=1" >> "$GITHUB_OUTPUT"; fi
-      # Setup runs side by side: Postgres pulls and starts while bubblewrap installs and the packages install, then the
-      # step waits for its health check. The module sandbox tests fail, never skip, on Linux without bubblewrap. Hosted
-      # Ubuntu restricts unprivileged user namespaces through AppArmor, so bwrap gets a profile that lets it create them.
-      - name: Postgres, bubblewrap, packages
-        env:
-          LEG: ${{ matrix.leg }}
-          PW: ${{ steps.slow.outputs.pw }}
-        run: |
-          docker compose -f core/compose.dev.yaml up -d &
-          pg=$!
-          (
-            # The runner image's package lists are fresh enough to install from (the update is ~8 s); refresh them only if that fails.
-            sudo apt-get install -y -qq --no-install-recommends bubblewrap poppler-utils || { sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends bubblewrap poppler-utils; }
-            printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile bwrap /usr/bin/bwrap flags=(unconfined) {\n  userns,\n}\n' | sudo tee /etc/apparmor.d/bwrap
-            sudo apparmor_parser -r /etc/apparmor.d/bwrap
-          ) > "$RUNNER_TEMP/apt.log" 2>&1 &
-          apt=$!
-          (cd core && bun install --frozen-lockfile --ignore-scripts && { [ "$PW" != 1 ] || (cd web && bun install --frozen-lockfile --ignore-scripts); }) &
-          inst=$!
-          wait $pg && wait $inst || exit 1
-          wait $apt || { cat "$RUNNER_TEMP/apt.log"; exit 1; }
-          docker compose -f core/compose.dev.yaml up -d --wait
-      # Chromium for the tests that drive a page in a browser: the phase 5 gate (core/test/flows/phase5-gate.test.ts, which also builds
-      # core/web) and the module page tests such as Ship's (core/modules/ship/test/page.test.ts), which sit in the fast tier, so any
-      # fast or all leg can be dealt one (the restart and bench legs run none). On CI a missing browser fails them. Every leg restores the cache (main saves it), so the install is a
-      # check, not a download; the web's own packages stay with the legs the gate can land on.
+          (cd core && bun install --frozen-lockfile --ignore-scripts --silent)
+          node .github/ci/select.ts core > "$RUNNER_TEMP/files"
+          [ -s "$RUNNER_TEMP/files" ] || { echo "No flow test to run."; exit 0; }
+          echo "run=1" >> "$GITHUB_OUTPUT"
+          # A file that drives a page in Chromium (the phase 5 gate, which also builds core/web, and module page tests): bun's --shard
+          # picks the leg, so every leg installs the browser when the list has one (a cache restore and a check, not a download).
+          if (cd core && xargs grep -l 'playwright-core' < "$RUNNER_TEMP/files") > /dev/null 2>&1; then echo "pw=1" >> "$GITHUB_OUTPUT"; fi
+          if grep -qx './test/flows/phase5-gate.test.ts' "$RUNNER_TEMP/files"; then (cd core/web && bun install --frozen-lockfile --ignore-scripts --silent); fi
       - id: pw
-        if: startsWith(matrix.leg, 'fast-') || startsWith(matrix.leg, 'all-')
+        if: steps.files.outputs.pw
         uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('core/bun.lock') }}
-      - if: startsWith(matrix.leg, 'fast-') || startsWith(matrix.leg, 'all-')
+      - if: steps.files.outputs.pw
         run: cd core && bunx playwright-core install chromium-headless-shell
-      - run: |
+      - name: Test
+        if: steps.files.outputs.run
+        run: |
+          for w in pg apt; do
+            until [ -f "$RUNNER_TEMP/$w.done" ]; do sleep 0.5; done
+            [ "$(cat "$RUNNER_TEMP/$w.done")" = 0 ] || { cat "$RUNNER_TEMP/$w.log"; exit 1; }
+          done
           cd core
-          # the fast tier: package.json's `test` files (found, as bun would) minus those timings.json measures over 3 s, plus the
-          # slow files this change can break. One pool for the four legs: bun's --shard deals it out, so each added file still
-          # runs exactly once (a leg that gets none reports 0 files and exits 0).
-          fast() {
-            jq -r '.files | to_entries[] | select(.value > 3000) | "./" + .key' test/timings.json | sort > "$RUNNER_TEMP/slow"
-            # the paths come from package.json's test script, so a file or directory it adds is picked up here too
-            find $(jq -r '.scripts.test' package.json | tr ' ' '\n' | grep '^\./') -name '*.test.ts' -not -path '*/node_modules/*' -not -path './modules/apps-platform/starter/*' | sort | grep -vxFf "$RUNNER_TEMP/slow" > "$RUNNER_TEMP/fast"
-            # A file timings.json has not measured runs in the fast tier, whatever it costs: say how many, so a stale list shows up here
-            # (59 unmeasured files once hid 800 s of slow tests in the PR tier and left one leg three times longer than the rest).
-            jq -r '.files | keys[] | "./" + .' test/timings.json | sort > "$RUNNER_TEMP/known"
-            echo "::notice::$(grep -cvxFf "$RUNNER_TEMP/known" "$RUNNER_TEMP/fast") fast-tier test files are not in test/timings.json" >&2
-            cat "$RUNNER_TEMP/fast"
-            # a plain PR adds none; the step above writes this file (empty when there is nothing to add)
-            [ ! -f "$RUNNER_TEMP/slow-added" ] || cat "$RUNNER_TEMP/slow-added"
-          }
-          case "$LEG" in
-            fast-*) bun test --parallel=4 --timeout 30000 --timings test/timings.json --shard="${LEG#fast-}" $(fast) ;;
-            all-*) bun run test --parallel=4 --timings test/timings.json --shard="${LEG#all-}" ;;
-            restart) bun run test:restart --parallel=4 ;;
-            bench) bun run bench ;;
-          esac
-        env:
-          LEG: ${{ matrix.leg }}
-          DATABASE_URL: postgres://postgres:postgres@127.0.0.1:54318/postgres
-      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.leg == 'all-1/3' && steps.bun.outputs.cache-hit != 'true'
+          # Every leg deals from the committed timings and measures its own share into a copy (--update-timings writes the first
+          # --timings file: this shard's files only), for the `timings` job.
+          cp test/timings.json "$RUNNER_TEMP/timings.json"
+          bun test --parallel=4 --timeout 30000 --timings "$RUNNER_TEMP/timings.json" --update-timings --shard="$LEG/$LEGS" $(cat "$RUNNER_TEMP/files")
+          mkdir -p "$RUNNER_TEMP/measured" && cp "$RUNNER_TEMP/timings.json" "$RUNNER_TEMP/measured/" # only a finished run's numbers
+      - if: steps.files.outputs.run
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: core-timings-${{ matrix.leg }}
+          path: ${{ runner.temp }}/measured/timings.json
+          retention-days: 7
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.leg == 1 && steps.bun.outcome == 'success' && steps.bun.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.bun/install/cache
           key: ${{ steps.bun.outputs.key }}
-      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.leg == 'all-1/3' && steps.pw.outputs.cache-hit != 'true'
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.leg == 1 && steps.pw.outcome == 'success' && steps.pw.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ms-playwright
           key: playwright-${{ runner.os }}-${{ hashFiles('core/bun.lock') }}
 
-  # The sandbox launcher's tests on real Docker (runc) and the host firewall (core/launcher/computer-net.sh, applied with sudo),
-  # only when the plan selected the `core/sandbox` suite. Runs PR code with no token or secret, like `suites`. The network
-  # test fails, never skips, on Linux without nft or sudo.
-  core-sandbox:
-    needs: checks
-    if: github.ref == 'refs/heads/main'
+  # The legs' measured durations, merged over the committed core/test/timings.json (files the run did not run keep theirs),
+  # published as the `core-timings` artifact (main's run every file). Not part of ci-required.
+  timings:
+    if: ${{ !cancelled() && needs.core-pg.result != 'skipped' }}
+    needs: core-pg
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 5
     permissions:
       contents: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      - id: bun
-        uses: ./.github/actions/bun
+          sparse-checkout: core/test/timings.json
+          sparse-checkout-cone-mode: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
-          cache: core-sandbox
+          pattern: core-timings-*
+          path: ${{ runner.temp }}/legs
       - run: |
-          sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends nftables
-          sudo bash core/launcher/computer-net.sh
-      # code_session end to end runs the kernel too, on the core-pg job's Postgres.
-      - run: docker compose -f core/compose.dev.yaml up -d --wait
-      - run: cd core && bun install --frozen-lockfile --ignore-scripts && bun run test:sandbox
-        env:
-          # The launcher's host scan (syft over /) reads this runner's ~40 GB of preinstalled toolchains and runs past the job's
-          # limit; the tests need its shape and the OS package list (/var/lib/dpkg, /etc), so the runner's trees are left out.
-          LAUNCHER_HOST_SKIP: /usr,/opt,/snap,/mnt,/srv,/boot,/var/lib/snapd,/var/log,/var/cache,/var/lib/apt,/var/lib/mysql,/var/lib/postgresql
-      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.bun.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+          ls "$RUNNER_TEMP"/legs/*/timings.json > /dev/null 2>&1 || { echo "No leg ran a file."; exit 0; }
+          jq -s '{version: .[0].version, files: (reduce .[] as $t ({}; . + $t.files) | to_entries | sort_by(.key) | from_entries)}' \
+            core/test/timings.json "$RUNNER_TEMP"/legs/*/timings.json > "$RUNNER_TEMP/core-timings.json"
+          echo "$(jq '.files | length' "$RUNNER_TEMP/core-timings.json") files measured" >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          path: ~/.bun/install/cache
-          key: ${{ steps.bun.outputs.key }}
+          if-no-files-found: ignore
+          name: core-timings
+          path: ${{ runner.temp }}/core-timings.json
+          retention-days: 30
 
-  # The release image's worker boundary (core/test/image): builds core/Dockerfile, loads the kernel's AppArmor and seccomp profiles and
-  # runs the compose topology on real Docker, as root like the updater (it writes /etc/apparmor.d). Only when the plan selected
-  # the `core/image` suite. Runs PR code with no token or secret, like `suites`. It fails, never skips, without AppArmor.
-  core-image:
-    needs: checks
-    if: github.ref == 'refs/heads/main'
+  # The release tiers (.github/workflows/tiers.yml: the sandbox on real Docker and the release image), for a change under their
+  # paths and in the nightly. The release cut in aidenhq-distro calls the same workflow on the sha it releases.
+  tiers:
+    uses: ./.github/workflows/tiers.yml
+    with:
+      sha: ${{ github.sha }}
+      changed-only: ${{ github.event_name != 'schedule' && github.event_name != 'workflow_dispatch' }}
+
+  # The restart tests (a killed kernel resumes) and the bench, on real Postgres: for a change under their own paths and in the
+  # nightly. Runs PR code with no token or secret, like `suites`.
+  core-tier:
+    name: core-${{ matrix.tier }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 10
     permissions:
       contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        tier: [restart, bench]
+    env:
+      DATABASE_URL: postgres://postgres:postgres@127.0.0.1:54318/postgres
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-      # The image is built here, with buildx's GitHub Actions layer cache (written by pushes to main, read by pull requests), and
-      # the test uses it (AIDENHQ_TEST_IMAGE) instead of building it again: a cache hit is seconds, not a minute.
-      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
-      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+          fetch-depth: 2
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
-          context: .
-          file: core/Dockerfile
-          tags: aidenhq-boundary:test
-          load: true
-          cache-from: type=gha
-          cache-to: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' && 'type=gha,mode=max' || '' }}
+          node-version: 24.x
+      - id: tier
+        env:
+          TIER: ${{ matrix.tier }}
+        run: |
+          BASE=$(bash .github/ci/base.sh); export BASE
+          run=$(node .github/ci/select.ts tier "$TIER")
+          case "$run" in yes) echo "run=1" >> "$GITHUB_OUTPUT" ;; no) echo "No change under the $TIER tier's paths." ;; *) exit 1 ;; esac
+      - if: steps.tier.outputs.run
+        run: |
+          { if docker compose -f core/compose.dev.yaml up -d --wait; then s=0; else s=1; fi; echo $s > "$RUNNER_TEMP/pg.st"; mv "$RUNNER_TEMP/pg.st" "$RUNNER_TEMP/pg.done"; } > "$RUNNER_TEMP/pg.log" 2>&1 &
       - id: bun
+        if: steps.tier.outputs.run
         uses: ./.github/actions/bun
         with:
-          cache: core-image
-      - run: cd core && bun install --frozen-lockfile --ignore-scripts
-      - run: cd core && sudo env "PATH=$PATH" AIDENHQ_TEST_IMAGE=aidenhq-boundary:test bun test --timeout 900000 ./test/image/
-      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && steps.bun.outputs.cache-hit != 'true'
-        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
-        with:
-          path: ~/.bun/install/cache
-          key: ${{ steps.bun.outputs.key }}
+          cache: core-pg
+      - if: steps.tier.outputs.run
+        env:
+          TIER: ${{ matrix.tier }}
+        run: |
+          cd core && bun install --frozen-lockfile --ignore-scripts --silent
+          until [ -f "$RUNNER_TEMP/pg.done" ]; do sleep 0.5; done
+          [ "$(cat "$RUNNER_TEMP/pg.done")" = 0 ] || { cat "$RUNNER_TEMP/pg.log"; exit 1; }
+          if [ "$TIER" = restart ]; then bun run test:restart --parallel=4; else bun run bench; fi
 
-  # The plan the jobs below wait for, kept to fast steps (~10-15 s): the suites to test and the images to scan. Which images this change could alter: each Dockerfile it changes, or whose directory gets a changed
-  # dependency manifest or lockfile. Every one is listed, whatever its FROM: a FROM that can't be resolved fails the
-  # scan, never skips it.
-  checks:
+  # The images this change could alter, for image-scan: each Dockerfile it changes, or whose directory gets a changed dependency
+  # manifest or lockfile. Every one is listed, whatever its FROM: a FROM that can't be resolved fails the scan, never skips it.
+  images:
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -295,12 +310,7 @@ jobs:
       dockerfiles: ${{ steps.find.outputs.dockerfiles }}
       services: ${{ steps.find.outputs.services }}
       contexts: ${{ steps.find.outputs.contexts }}
-      suites: ${{ steps.tests.outputs.suites }}
-      slow: ${{ steps.tests.outputs.slow }}
-      slowtimeout: ${{ steps.tests.outputs.slowtimeout }}
     env:
-      PR_BASE: ${{ github.event.pull_request.base.sha }}
-      PUSH_BEFORE: ${{ github.event.before }}
       HEAD_SHA: ${{ github.sha }}
     steps:
       # Depth 2: a pull request's merge commit and both its parents (HEAD^1 is main now).
@@ -308,8 +318,8 @@ jobs:
         with:
           fetch-depth: 2
           persist-credentials: false
-      # The rest of the bases, each at depth 1 (a diff reads two trees, never the history between them): a push to main's is the
-      # commit it replaced (`before`; missing after a force push, which runs every suite), anything else's is main.
+      # The other bases, each at depth 1 (a diff reads two trees, never the history between them): a push to main's is the
+      # commit it replaced (`before`; missing after a force push, which scans every image), a merge train's is main.
       - name: Fetch the base
         env:
           GH_TOKEN: ${{ github.token }}
@@ -317,49 +327,20 @@ jobs:
           # The checkout keeps no credentials: pass the read-only token for these fetches.
           fetch() { git -c "http.extraheader=Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" fetch --no-tags --depth=1 origin "$@"; }
           if [ "$GITHUB_REF" = refs/heads/main ]; then
-            git cat-file -e "$PUSH_BEFORE^{commit}" 2>/dev/null || fetch "$PUSH_BEFORE" || echo "::warning::the commit this push replaced (${PUSH_BEFORE:0:12}) is gone: every suite runs"
-          else
+            git cat-file -e "$PUSH_BEFORE^{commit}" 2>/dev/null || fetch "$PUSH_BEFORE" || echo "::warning::the commit this push replaced (${PUSH_BEFORE:0:12}) is gone: every image is scanned"
+          elif [ "$GITHUB_EVENT_NAME" != pull_request ]; then
             fetch +refs/heads/main:refs/remotes/origin/main
           fi
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24.x
-      # The suites to test (.github/ci/select.ts over .github/ci/areas.json, both from the tested tree): those the change's
-      # changed files touch, from its base; every suite when the base can't be had (select.ts).
-      - id: tests
-        run: |
-          # the base (.github/ci/base.sh); the slow suites (areas.json `main: true`) run only on a push to main
-          BASE=$(bash .github/ci/base.sh)
-          export BASE HEAD="$HEAD_SHA"
-          [ "$GITHUB_REF" = refs/heads/main ] && export MAIN=1
-          out=$(node .github/ci/select.ts)
-          echo "Suites to test: $(jq -r '.tests | map(.name) | join(" ")' <<< "$out")"
-          # the jobs' shards, by the suites' measured times (select.ts plan)
-          echo "suites=$(jq -c .shards <<< "$out")" >> "$GITHUB_OUTPUT"
-          # core-pg's PR legs add the slow files this change can break. The shard deals them out, but a ceiling that assumed an
-          # even spread could be beaten when one leg got several: the timeout stands as if one leg ran every added file and the
-          # heaviest twice over (their recorded times summed, plus 12 minutes for setup, the fast tier and the gate's web build).
-          # A push to main runs the all-* slow tier, whose 10 minutes stay, and no added file keeps today's 10. The list goes to
-          # core-pg's legs (one pool), so it is computed here, once.
-          slow=""
-          [ "$GITHUB_REF" = refs/heads/main ] || slow=$(node .github/ci/select.ts slow)
-          {
-            echo "slow<<CI_SLOW"
-            printf '%s\n' "$slow"
-            echo "CI_SLOW"
-          } >> "$GITHUB_OUTPUT"
-          read -r minutes < <(printf '%s\n' "$slow" | jq -R -s --slurpfile t core/test/timings.json '
-            split("\n") | map(select(length > 0) | sub("^\\./"; "")) | map($t[0].files[.] // 0)
-            | if length == 0 then 10 else ((add + max + 59999) / 60000 | floor) + 12 end')
-          echo "slowtimeout=$minutes" >> "$GITHUB_OUTPUT"
-
       - id: find
         run: bash .github/ci/find-images.sh
 
   # The 7-day rule (lockfile entries, images, actions, apt packages and global installs this change adds or alters must be
   # 7+ days old, unless an owner-approved security exception in .github/supply-chain-exceptions.yaml (read from the head)
   # covers them, and every one is pinned: modules/ci/template/.github/supply-chain/pins.ts), the secret scan, the SDK version
-  # bump and the monitoring rules (promtool). Beside the plan, never before the tests: only ci-required waits for it.
+  # bump and the monitoring rules (promtool). Beside the tests: only ci-required waits for it.
   policy:
     runs-on: ubuntu-latest
     timeout-minutes: 5
@@ -495,15 +476,15 @@ jobs:
   # file) exits non-zero and fails the job, and that holds the merge through ci-required (owner, 2026-12-01: a broken scanner
   # let image changes merge unscanned for 9 hours).
   image-scan:
-    needs: checks
-    if: needs.checks.outputs.dockerfiles != '' || needs.checks.outputs.services != ''
+    needs: images
+    if: needs.images.outputs.dockerfiles != '' || needs.images.outputs.services != ''
     runs-on: ubuntu-latest
     timeout-minutes: 30
     env:
       PR_BASE: ${{ github.event.pull_request.base.sha }}
-      DOCKERFILES: ${{ needs.checks.outputs.dockerfiles }}
-      SERVICES: ${{ needs.checks.outputs.services }}
-      CONTEXTS: ${{ needs.checks.outputs.contexts }}
+      DOCKERFILES: ${{ needs.images.outputs.dockerfiles }}
+      SERVICES: ${{ needs.images.outputs.services }}
+      CONTEXTS: ${{ needs.images.outputs.contexts }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -556,18 +537,18 @@ jobs:
             "${service_args[@]}" \
             --local aidenhq/service-base=services/service-base/Dockerfile -- $DOCKERFILES
 
-  # The one result a merge waits for: every job above passed (suites may be skipped:
-  # the change doesn't touch them). image-scan fails only when it couldn't scan (its findings exit 0). Jobs that
-  # need another appear only once it finishes, so without this a PR can look all green for a moment before its tests
+  # The one result a merge waits for, and the one the release cut reads on main: every job above passed (a job with nothing to do
+  # passes; image-scan is skipped when no image could change, and fails only when it couldn't scan: its findings exit 0). Jobs
+  # that need another appear only once it finishes, so without this a PR can look all green for a moment before its tests
   # exist; the code host treats this check as required once the base branch has it (modules/github/service/src/merge-gate.ts withGate).
   ci-required:
-    # The nightly run posts `nightly-required`, never `ci-required`: the release judge trusts the newest `ci-required` on a sha,
-    # and the nightly has no push range for the secret scan.
+    # The nightly posts `nightly-required`, never `ci-required`: the release judge trusts the newest `ci-required` on a sha, and the
+    # nightly has no push range for the secret scan. core's merge rule matches this exact expression (the name a cancelled run leaves).
     name: ${{ github.event_name == 'schedule' && 'nightly-required' || 'ci-required' }}
     # No check from a run that judged nothing: a cancelled run's jobs are `cancelled`, not failed, and its aggregate would turn
     # that into a red check on the head. A run with a failed job is not cancelled and still posts `failure`.
     if: ${{ !cancelled() }}
-    needs: [checks, policy, suites, core-pg, core-sandbox, core-image, image-scan]
+    needs: [images, policy, suites, core-pg, tiers, core-tier, image-scan]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -596,7 +577,8 @@ jobs:
           RESULTS: ${{ toJSON(needs) }}
         run: |
           echo "$RESULTS" | jq -r 'to_entries[] | "\(.key): \(.value.result)"'
-          echo "$RESULTS" | jq -e '(.checks.result == "success") and (.policy.result == "success") and ([.suites, .["core-pg"], .["core-sandbox"], .["core-image"], .["image-scan"]] | all(.result | IN("success", "skipped")))' >/dev/null
+          echo "$RESULTS" | jq -e '(.images.result == "success") and (.policy.result == "success") and ([.suites, .["core-pg"], .tiers, .["core-tier"], .["image-scan"]] | all(.result | IN("success", "skipped")))' >/dev/null
+
   # A red nightly (or any red full run of main) is loud: one open issue labelled nightly-ci collects the failures.
   nightly-alert:
     if: ${{ always() && github.event_name == 'schedule' && needs.ci-required.result == 'failure' }}

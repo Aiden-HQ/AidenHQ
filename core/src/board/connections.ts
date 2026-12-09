@@ -6,7 +6,7 @@ import { append } from "../events/index.ts";
 import { AUTH_FAILS } from "../sources/index.ts";
 import { refuse, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
 import { reportStatus, STATUS_COLS, StatusRow as Row, type Added, type Pairing, type Signin, type Status } from "../modhost/index.ts";
-import type { ProviderId } from "../models/index.ts";
+import { PROVIDER_CONNECTIONS, type ProviderId } from "../models/index.ts";
 import type { Settings } from "../settings/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { ConnectionStateView, ConnectionTile } from "./contract.ts";
@@ -14,7 +14,6 @@ import { SourceRow, SourceRows, AddedRefreshed, AddedRemove, AddedSave, AddedSav
 import type { StatusFacts, StatusPort } from "./ports.ts";
 import { NoInput, route, type Ctx, type Route } from "./route.ts";
 
-export const PROVIDER_CONNECTIONS: readonly ProviderId[] = ["openrouter", "chatgpt", "claude"];
 const isProvider = (id: string): id is ProviderId => PROVIDER_CONNECTIONS.some((p) => p === id);
 
 type SigninRoute = { via: "callback" | "loopback" | "none"; origin?: string; why: string };
@@ -141,18 +140,6 @@ export async function providerReadiness(store: Pick<Store, "pool">, ws: Workspac
   if (row?.status === "connected") return undefined;
   const v = connectionView(row ? { status: row.status, problem: row.problem, lastOkAt: row.last_ok_at } : { status: "needs_connect", problem: null, lastOkAt: null });
   return `${p.label} isn't ready: ${v.label.toLowerCase()}${v.why ? `. ${v.why}` : ""}`;
-}
-
-/**
- * A plan provider answered that its sign-in is no good: the connection reads as needing a reconnect, as a failed Test does.
- * A call that began before the connection's latest sign-in says nothing about the new login and changes nothing.
- */
-export async function markSignedOut(tx: Tx, ws: WorkspaceId, id: string, callStartedAt: number): Promise<void> {
-  // A check that passed since the call began (a replaced key's save, a Test) is newer than the call's failure: `last_ok_at` moves with every one.
-  const { rows } = await tx.query("select greatest(connected_at, last_ok_at) as at from core.connections where workspace_id = $1 and name = $2 for update", [ws, id]);
-  const at = rows[0]?.at;
-  if (at instanceof Date && at.getTime() > callStartedAt) return;
-  await reportStatus(tx, ws, id, { status: "needs_connect" });
 }
 
 // The provider the `model_provider` setting selects to run the agents.
@@ -462,7 +449,9 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       const checked = await d.signin.check(id);
       const { rows } = await store.pool.query("select status, problem from core.connections where workspace_id = $1 and name = $2", [ctx.ws, id]);
       const row = z.object({ status: z.string(), problem: z.string().nullable() }).parse(rows[0]);
-      return { state: "checked" as const, status: row.status, problem: checked.ok || !checked.outage ? row.problem : checked.problem };
+      // The status is the row's ([R:core.connection-status]); the check's own problem goes beside it when it says more.
+      const live = !checked.ok && (checked.outage === true || checked.waiting === true || row.status === "connected" || row.status === "problem");
+      return { state: "checked" as const, status: row.status, problem: live ? checked.problem : row.problem };
     },
   });
 

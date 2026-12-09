@@ -4,11 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AppPort, AppStatus } from "../../launcher/protocol.ts";
 import { GATE_HEADER, gateSecret } from "../../src/modhost/index.ts";
-import type { AppImages } from "../../src/runtime/index.ts";
+import { appsPart } from "../../src/apps/index.ts";
+import type { AppImages } from "../../src/apps/index.ts";
 import type { JobOutcome, JobPort, JobRun } from "../../src/sandbox/index.ts";
 import { until } from "../until.ts";
 import { fixtures, hostWorld } from "../modhost-world.ts";
-import { eventsMark, moduleTables, sharedWorld, snapshotTables } from "../shared-flow-world.ts";
+import { eventsBase, sharedWorld } from "../shared-world.ts";
 
 // app_page_canary (legacy apps-mcp canary.ts, kernel test-session.ts): the kernel mints a test-user session for the calling
 // agent's own open task, runs its own renderer on the canary's network with the one-time handoff code only in the job's
@@ -62,7 +63,7 @@ async function makeWorld() {
   cpSync(join(MODULES, "apps-platform"), join(official, "apps-platform"), { recursive: true });
   const fake = fakeJobs();
   const images: AppImages = { state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? "a".repeat(40), image: async (_app, sha) => ({ image: `example.test/site@sha256:${"1".repeat(64)}`, sha: sha ?? "a".repeat(40) }) };
-  const w = await hostWorld({ http: true, livenessMs: 30_000, dirs: { official, local: join(RENDER, "local") }, apps: { port: fakePort(), images, toolsUrl: "http://gate:3131/apps/v1", jobs: fake.jobs, renderImage: IMAGE } });
+  const w = await hostWorld({ http: true, livenessMs: 30_000, dirs: { official, local: join(RENDER, "local") }, parts: { apps: appsPart }, apps: { port: fakePort(), images, toolsUrl: "http://gate:3131/apps/v1", jobs: fake.jobs, renderImage: IMAGE } });
   const refused = [...w.host.registry.refused.entries()];
   if (refused.length) throw new Error(`refused: ${JSON.stringify(refused)}`);
   const deployed = await w.core.writes.moduleWrite(w.ws, { module: "apps-platform", agent: "app-maintainer", authority: "external", key: "deploy-site", connection: "apps", tool: "app_deploy", args: { name: "site" } });
@@ -99,23 +100,19 @@ async function makeWorld() {
     w.host.workers.invoke("apps-platform", "tool:apps.app_page_canary", args, 60_000, { ref: ref as never, bound: { connection: "apps", account: "default" } });
   const sessions = () => w.q("select app, host, email, mode, revoked_at is not null as revoked, revoke_reason, token_hash is not null as redeemed, code_hash is null as spent from core.test_sessions where workspace_id = $1 order by created_at", [w.ws]);
   // The file's one world: each test starts from the deployed, shared app with no test user, no sessions and no signals before it.
-  const tables = [...(await moduleTables(w.db.owner.pool, "apps-platform")), "core.app_access", "core.test_sessions"];
-  const restore = await snapshotTables(w.db.owner.pool, tables);
   const setting0 = JSON.stringify(w.core.view.get(w.ws, "test_user"));
-  const mark = await eventsMark(w.db.owner.pool);
   const reset = async () => {
     fake.reset();
-    await restore();
     await w.db.owner.pool.query("delete from core.settings where workspace_id = $1 and key = 'test_user'", [w.ws]);
     await w.db.owner.pool.query("select pg_notify('core_settings', $1)", [w.ws]);
     await until("the test user setting is gone", async () => JSON.stringify(w.core.view.get(w.ws, "test_user")) === setting0);
-    await mark.rewind();
   };
   // Events since the test began (the world is shared, so earlier tests' are not this one's).
-  const events = (kind: string) => w.q("select * from events.log where kind = $1 and position > $2 order by position", [kind, mark.base]);
-  return { ...w, fake, gate, setting, held, canary, sessions, events, reset };
+  const events = (kind: string) => w.q("select * from events.log where kind = $1 and position > $2 order by position", [kind, eventsBase(self)]);
+  const self = { ...w, fake, gate, setting, held, canary, sessions, events, reset };
+  return self;
 }
-const world = sharedWorld(makeWorld, (w) => w.reset());
+const world = sharedWorld(makeWorld, (w) => w.reset(), { tables: () => ["core.app_access", "core.test_sessions"] });
 
 // The browser as the test door drives it: the handoff (spent once), a session check per request, and the page's feedback signal.
 const honestBrowser = (w: Awaited<ReturnType<typeof makeWorld>>, seen: { token?: string; code?: string; state?: string } = {}): Browser => async (_job, input) => {

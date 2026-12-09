@@ -220,7 +220,7 @@ outcomes:
   schema: a `module.yaml` may declare anything an official one may (settings, connections and `upstream:` remote MCP,
   services built from its own folders, apps, warehouse sources, engines, writes, roles it declares) except the product's
   control-plane powers (below); `skills/<name>/SKILL.md` is found by folder. Every agent's identity is its `module.yaml`
-  entry (`name`, `title`, default its `description`, `description` the routing contract, `reports_to`, `teammate`), in
+  entry (`name`, `title`, default its `description`, `description` the routing contract, `reports_to`, `teammate`, `internal` for a module's own `calls.as` identity that takes no task), in
   every module, and its handbook (`agents/<key>/AGENTS.md`) is plain Markdown with no frontmatter. Its agents may set any
   agent field; a routine names its `agent` (required), may have a `webhook` (secrets named from module and routine) or
   `when`, runs at most every 15 minutes (checked after `overrides.routines`, over all its schedules together) and starts

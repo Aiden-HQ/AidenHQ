@@ -98,6 +98,8 @@ const EMPTY_TREE = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 const GIT_MS = 10 * 60_000;
 const ASKPASS = `#!/bin/sh\ncase "$1" in Username*) echo x-access-token ;; *) printf '%s\\n' "$AIDENHQ_GIT_TOKEN" ;; esac\n`;
 
+const locksByRoot = new Map<string, Map<string, Promise<unknown>>>();
+
 export function gitCache(dir: string, codeHost: CodeHost): GitCache {
   const root = join(dir, "git");
   mkdirSync(root, { recursive: true, mode: 0o700 });
@@ -105,12 +107,20 @@ export function gitCache(dir: string, codeHost: CodeHost): GitCache {
   writeFileSync(askpass, ASKPASS, { mode: 0o700 });
   const tmp = join(root, ".tmp");
   mkdirSync(tmp, { recursive: true, mode: 0o700 });
-  // One fetch per repo at a time; bundles of the same repo wait for it.
-  const locks = new Map<string, Promise<unknown>>();
+  // One fetch per repo at a time; bundles of the same repo wait for it. The queue is per cache directory, not per cache object: two
+  // caches over one directory (a test's executor beside the kernel's) still never run git init or fetch on one bare repo together.
+  const locks = locksByRoot.get(root) ?? new Map<string, Promise<unknown>>();
+  locksByRoot.set(root, locks);
   const serial = <T>(repo: string, f: () => Promise<T>): Promise<T> => {
     const prev = locks.get(repo) ?? Promise.resolve();
     const next = prev.catch(() => undefined).then(f);
     locks.set(repo, next);
+    const idle = () => {
+      if (locks.get(repo) !== next) return;
+      locks.delete(repo);
+      if (locks.size === 0) locksByRoot.delete(root);
+    };
+    next.then(idle, idle);
     return next;
   };
   const pathOf = (repo: string) => {

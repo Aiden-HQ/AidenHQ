@@ -1,4 +1,4 @@
-import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { ACCOUNT_TOOL, PAIR_CANCEL_TOOL, PAIR_START_TOOL, PAIR_STATUS_TOOL, PAIR_SUBMIT_TOOL, UNPAIR_TOOL } from "@aidenhq/core-sdk/adapter";
 import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
@@ -9,30 +9,26 @@ import type { UserId } from "../../src/kinds/index.ts";
 import { adapterClient, type AdapterCall, type AdapterClient } from "../../src/modhost/index.ts";
 import { AgentId, AttemptId, TaskId } from "../../src/kinds/index.ts";
 import { grant } from "../../src/work/index.ts";
-import { accountsSynced, hostWorld, type HostWorld } from "../modhost-world.ts";
-import { snapshotTables } from "../shared-flow-world.ts";
+import { accountsSynced, hostWorld } from "../modhost-world.ts";
+import { sharedWorld } from "../shared-world.ts";
 import { until } from "../until.ts";
 
 // One world for the file: its module worker takes seconds to start, so each test starts from a reset of the two connections and the scripted adapter.
-let h: HostWorld | undefined;
-let env: Awaited<ReturnType<typeof setup>>;
-let restoreSources: () => Promise<void>;
-beforeAll(async () => {
-  env = await setup();
-  await accountsSynced(env.w);
-  restoreSources = await snapshotTables(env.w.db.owner.pool, ["core.source_accounts", "core.source_scopes"]);
-}, 120_000);
-afterAll(async () => {
-  await h?.close();
-  h = undefined;
-}, 60_000);
-beforeEach(async () => {
-  const { w, fake } = env;
-  await until("the account syncs the last test started have run", async () => (await w.q("select 1 from absurd.t_runs where state not in ('completed', 'failed', 'cancelled')")).length === 0 && true);
-  fake.reset();
-  await restoreSources();
-  await w.q("update core.connections set status = 'needs_connect', account = null, problem = null where workspace_id = $1 and name in ('pair_tg', 'pair_wa')", [w.ws]);
-});
+const world = sharedWorld(
+  async () => {
+    const e = await setup();
+    await accountsSynced(e.w);
+    return e;
+  },
+  async ({ w, fake }) => {
+    fake.reset();
+    await w.q("update core.connections set status = 'needs_connect', account = null, problem = null where workspace_id = $1 and name in ('pair_tg', 'pair_wa')", [w.ws]);
+  },
+  {
+    tables: () => ["core.source_accounts", "core.source_scopes"],
+    settle: async ({ w }) => void (await until("the account syncs the last test started have run", async () => (await w.q("select 1 from absurd.t_runs where state not in ('completed', 'failed', 'cancelled')")).length === 0 && true)),
+  },
+);
 
 // A module whose two connections are linked by an adapter: one by QR (and a two-step password), one by QR or a phone code.
 function pairModule(): string {
@@ -83,11 +79,14 @@ const WRONG = "wrong guess 12345";
 
 // A scripted adapter behind the kernel's real adapter client: one pairing in progress per service, Telegram-like (a QR
 // that moves to a password step) or WhatsApp-like (a QR, or a code for a number).
+type TgStep = "idle" | "qr" | "password" | "linked" | "reconnecting" | "failed";
+type WaStep = "idle" | "qr" | "code" | "linked" | "reconnecting" | "failed";
+type FakeState = { tg: { step: TgStep; why?: string; unreachable: boolean; missing: boolean }; wa: { step: WaStep; why?: string; unreachable: boolean; missing: boolean } };
 function fakeAdapters() {
   const log: { service: string; tool: string; args: unknown }[] = [];
-  const fresh = () => ({
-    tg: { step: "idle" as "idle" | "qr" | "password" | "linked" | "failed", why: undefined as string | undefined, unreachable: false },
-    wa: { step: "idle" as "idle" | "qr" | "code" | "linked" | "failed", why: undefined as string | undefined, unreachable: false },
+  const fresh = (): FakeState => ({
+    tg: { step: "idle", unreachable: false, missing: false },
+    wa: { step: "idle", unreachable: false, missing: false },
   });
   const s = fresh();
   const reset = () => {
@@ -110,6 +109,7 @@ function fakeAdapters() {
       case PAIR_STATUS_TOOL:
         if (a.step === "linked") return text({ state: "linked", account: service === "tg" ? "telegram:42" : "whatsapp:111" });
         if (a.step === "failed" || a.step === "idle") return text({ state: "failed", why: a.why ?? "No sign-in is in progress: press Connect." });
+        if (a.step === "reconnecting") return text({ state: "waiting" });
         if (a.step === "password") return text({ state: "waiting", step: { kind: "password_needed", label: "Two-step verification password" }, ...(a.why ? { why: a.why } : {}) });
         return text({ state: "waiting", step: a.step === "code" ? { kind: "code", value: "ABCD-EFGH" } : { kind: "qr", value: `${service}://login?token=2` } });
       case PAIR_SUBMIT_TOOL:
@@ -144,7 +144,7 @@ async function setup() {
     if (!client) throw new Error("the world is not up yet");
     return client;
   };
-  h = await hostWorld({
+  const w = await hostWorld({
     dirs: { official: pairModule() },
     adapter: {
       execute: (w) => lazy().execute(w),
@@ -153,8 +153,13 @@ async function setup() {
       pair: { start: (c, a) => lazy().pair.start(c, a), status: (c) => lazy().pair.status(c), submit: (c, v) => lazy().pair.submit(c, v), cancel: (c) => lazy().pair.cancel(c), unpair: (c) => lazy().pair.unpair(c) },
     },
   });
-  const w = h;
-  client = adapterClient({ store: w.core.store, ws: w.ws, vault: w.vault.vault, locate: (c) => (c === "pair_tg" ? { service: "tg-live", url: "http://adapter.test/tg" } : c === "pair_wa" ? { service: "wa-live", url: "http://adapter.test/wa" } : undefined), call: fake.call });
+  client = adapterClient({
+    store: w.core.store,
+    ws: w.ws,
+    vault: w.vault.vault,
+    locate: (c) => (c === "pair_tg" && !fake.s.tg.missing ? { service: "tg-live", url: "http://adapter.test/tg" } : c === "pair_wa" && !fake.s.wa.missing ? { service: "wa-live", url: "http://adapter.test/wa" } : undefined),
+    call: fake.call,
+  });
   const decl = (name: string, id: string, phone: boolean): ConnectionDecl => ({
     name,
     module: "pairvendor",
@@ -178,13 +183,13 @@ async function setup() {
     return { status: 200, body: r.output.parse(JSON.parse(JSON.stringify(out))) };
   };
   const row = async (name: string) => (await w.core.store.pool.query("select status, account from core.connections where workspace_id = $1 and name = $2", [w.ws, name])).rows[0] as { status: string; account: string | null };
-  return { w, fake, call, row };
+  return { w, fake, call, row, db: w.db, close: () => w.close() };
 }
 const CONNECT = "/api/connections/:id/connect";
 const PAIR = "/api/connections/:id/pair";
 
 test("a link starts the chat source's account and an unlink stops it", async () => {
-  const { w, fake, call } = env;
+  const { w, fake, call } = await world();
   const accounts = () => w.q("select account, disconnected_at is null as on from core.source_accounts where workspace_id = $1 and source = 'paired' order by account", [w.ws]);
   await w.core.pass();
   expect(await accounts()).toEqual([]);
@@ -208,7 +213,7 @@ test("a link starts the chat source's account and an unlink stops it", async () 
 });
 
 test("a Telegram link: the QR, then the two-step password, then linked and recorded under the account writes are bound to", async () => {
-  const { w, fake, call, row } = env;
+  const { w, fake, call, row } = await world();
   const connected = async () => (await w.core.store.pool.query("select 1 from events.log where kind = 'connection.status' and body->>'connection' = 'pair_tg' and body->>'status' = 'connected'")).rows.length;
   const had = await connected();
   const started = await call("POST", CONNECT, { id: "pair_tg", input: {} });
@@ -232,8 +237,8 @@ test("a Telegram link: the QR, then the two-step password, then linked and recor
   expect(await connected()).toBe(had + 1);
 });
 
-test("Test on a link that held but can't be proven now records the problem; a link never made stays not connected", async () => {
-  const { w, fake, call, row } = env;
+test("Test reports an adapter that can't be reached without downgrading a link that held; a link never made stays not connected", async () => {
+  const { w, fake, call, row } = await world();
   const TEST = "/api/connections/:id/test";
   fake.s.wa.unreachable = true;
   expect((await call("POST", TEST, { id: "pair_wa" })).body).toMatchObject({ state: "checked", status: "needs_connect" });
@@ -241,12 +246,22 @@ test("Test on a link that held but can't be proven now records the problem; a li
   await w.core.store.pool.query("update core.connections set status = 'connected' where workspace_id = $1 and name = 'pair_tg'", [w.ws]);
   fake.s.tg.unreachable = true;
   const out = await call("POST", TEST, { id: "pair_tg" });
-  expect(out.body).toMatchObject({ state: "checked", status: "problem", problem: expect.stringContaining("can't be verified") });
+  expect(out.body).toMatchObject({ state: "checked", status: "connected", problem: expect.stringContaining("not answering") });
+  expect((await row("pair_tg")).status).toBe("connected");
+});
+
+test("an adapter never placed is a definite failure, not a wait", async () => {
+  const { w, fake, call, row } = await world();
+  const TEST = "/api/connections/:id/test";
+  await w.core.store.pool.query("update core.connections set status = 'connected' where workspace_id = $1 and name = 'pair_tg'", [w.ws]);
+  fake.s.tg.missing = true;
+  const out = await call("POST", TEST, { id: "pair_tg" });
+  expect(out.body).toMatchObject({ state: "checked", status: "problem", problem: expect.stringContaining("not placed") });
   expect((await row("pair_tg")).status).toBe("problem");
 });
 
 test("a carried session: an adapter already signed in is attested by Test and the sign-in check, with no pairing started", async () => {
-  const { w, fake, call, row } = env;
+  const { w, fake, call, row } = await world();
   const TEST = "/api/connections/:id/test";
   fake.s.tg.step = "linked"; // the session came with the move: the row was never linked here, so it is needs_connect
   expect((await row("pair_tg")).status).toBe("needs_connect");
@@ -261,7 +276,7 @@ test("a carried session: an adapter already signed in is attested by Test and th
 });
 
 test("a carried session needs no owner visit: asking the adapters reads a signed-in one connected, starts its source's account, and leaves an unlinked one alone", async () => {
-  const { w, fake, row } = env;
+  const { w, fake, row } = await world();
   const accounts = () => w.q("select account, disconnected_at is null as on from core.source_accounts where workspace_id = $1 and source = 'paired' order by account", [w.ws]);
   fake.s.tg.step = "linked"; // the session came with the move; nothing on this core ever paired it
   expect((await row("pair_tg")).status).toBe("needs_connect");
@@ -282,8 +297,22 @@ test("a carried session needs no owner visit: asking the adapters reads a signed
   expect((await row("pair_tg")).status).toBe("connected");
 });
 
+test("a reconnecting adapter's check waits without downgrading a link that held", async () => {
+  const { w, fake, call, row } = await world();
+  const TEST = "/api/connections/:id/test";
+  fake.s.tg.step = "reconnecting"; // a carried session still reconnecting
+  await w.core.store.pool.query("update core.connections set status = 'connected' where workspace_id = $1 and name = 'pair_tg'", [w.ws]);
+  const out = await call("POST", TEST, { id: "pair_tg" });
+  expect(out.body).toMatchObject({ state: "checked", status: "connected", problem: expect.stringContaining("reconnecting") });
+  expect((await row("pair_tg")).status).toBe("connected");
+  fake.s.tg.step = "qr"; // the owner started pairing again over the link that held
+  const step = await call("POST", TEST, { id: "pair_tg" });
+  expect(step.body).toMatchObject({ state: "checked", status: "connected", problem: expect.stringContaining("waiting for its sign-in step") });
+  expect((await row("pair_tg")).status).toBe("connected");
+});
+
 test("a WhatsApp link by QR, and by a code typed in WhatsApp for a number", async () => {
-  const { fake, call, row } = env;
+  const { fake, call, row } = await world();
   expect((await call("POST", CONNECT, { id: "pair_wa", input: {} })).body).toMatchObject({ pair: { kind: "qr", value: "wa://login?token=1" } });
   const typed = await call("POST", CONNECT, { id: "pair_wa", input: { phone: "+447700900123" } });
   expect(typed.body).toMatchObject({ pair: { kind: "code", value: "ABCD-EFGH" } });
@@ -295,14 +324,14 @@ test("a WhatsApp link by QR, and by a code typed in WhatsApp for a number", asyn
 });
 
 test("a connection that links by QR only refuses a phone number before the adapter is asked", async () => {
-  const { fake, call } = env;
+  const { fake, call } = await world();
   const r = await call("POST", CONNECT, { id: "pair_tg", input: { phone: "+447700900123" } });
   expect(r).toMatchObject({ status: 422, body: { why: "pair_tg links by QR code only" } });
   expect(fake.log).toEqual([]);
 });
 
 test("a failed or expired link stays unconnected and says why; an adapter that can't be reached says so", async () => {
-  const { fake, call, row } = env;
+  const { fake, call, row } = await world();
   await call("POST", CONNECT, { id: "pair_wa", input: {} });
   fake.s.wa.step = "failed";
   fake.s.wa.why = "The sign-in took too long: press Connect again.";
@@ -315,7 +344,7 @@ test("a failed or expired link stays unconnected and says why; an adapter that c
 });
 
 test("cancel reaches the adapter, and disconnect signs the account out there before forgetting it", async () => {
-  const { fake, call, row } = env;
+  const { fake, call, row } = await world();
   await call("POST", CONNECT, { id: "pair_tg", input: {} });
   expect((await call("POST", `${PAIR}/cancel`, { id: "pair_tg" })).body).toEqual({ ok: true });
   expect(fake.log.at(-1)?.tool).toBe(PAIR_CANCEL_TOOL);
@@ -328,7 +357,7 @@ test("cancel reaches the adapter, and disconnect signs the account out there bef
 });
 
 test("only the owner pairs, and a connection with no pairing refuses", async () => {
-  const { call } = env;
+  const { call } = await world();
   expect((await call("POST", CONNECT, { id: "pair_tg", input: {}, user: null })).status).toBe(403);
   expect((await call("POST", `${PAIR}/submit`, { id: "pair_tg", input: { value: PASSWORD }, user: null })).status).toBe(403);
   expect((await call("GET", PAIR, { id: "nope" })).body).toMatchObject({ code: "no_pairing" });
@@ -339,7 +368,7 @@ test("a password or code is never logged, recorded in the event log, or kept in 
   const real = { log: console.log, info: console.info, warn: console.warn, error: console.error, debug: console.debug };
   for (const k of Object.keys(real) as (keyof typeof real)[]) console[k] = (...a: unknown[]) => void spoken.push(a.map(String).join(" "));
   try {
-    const { w, fake, call } = env;
+    const { w, fake, call } = await world();
     await call("POST", CONNECT, { id: "pair_tg", input: {} });
     fake.s.tg.step = "password";
     await call("POST", `${PAIR}/submit`, { id: "pair_tg", input: { value: WRONG } });
@@ -358,7 +387,7 @@ test("a password or code is never logged, recorded in the event log, or kept in 
 });
 
 test("a link finished after the Board stopped asking is recorded by the next Connect, which says it is linked already", async () => {
-  const { fake, call, row } = env;
+  const { fake, call, row } = await world();
   await call("POST", CONNECT, { id: "pair_tg", input: {} });
   fake.s.tg.step = "linked"; // approved on the phone; the tab had closed
   expect((await row("pair_tg")).status).toBe("needs_connect");
@@ -367,7 +396,7 @@ test("a link finished after the Board stopped asking is recorded by the next Con
 });
 
 test("a declared read of an adapter connection goes through the authenticated adapter client, not `not_wired`", async () => {
-  const { w, fake } = env;
+  const { w, fake } = await world();
   await w.core.store.pool.query("update core.connections set status = 'connected' where workspace_id = $1 and name = 'pair_tg'", [w.ws]);
   const agent = await w.agent("reader");
   await w.tx((x) => grant(x, agent, "pair_tg", "owner"));

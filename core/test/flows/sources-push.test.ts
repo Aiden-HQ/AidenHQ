@@ -392,6 +392,7 @@ test("one lease holder", async () => {
   const other = fakePusher();
   const clock = { offsetMs: 0 };
   const second = await startCore(loadConfig({ DATABASE_URL: s.w.db.url }), {
+    parts: {},
     body: async () => ({}),
     secret: () => "test-secret-0123456789-0123456789-0123456789",
     now: () => new Date(Date.now() + clock.offsetMs),

@@ -80,29 +80,34 @@ line here. Docs say how the product works now: no history notes; history goes to
 
 Everything runs offline; no live instance or paid key is needed. Node 24 runs the product; tests run on Bun 1.4.5 (`bun test --parallel`: every
 test file in its own process, so a suite has no shared state between files). Get Bun with `. ops/lib/bun.sh && ensureBun` in your shell (it fetches the pinned, checksummed binary once and puts it on that shell's PATH; add `~/.local/share/aidenhq/bun-1.4.5` to PATH to keep it). Install each package once with `bun install --frozen-lockfile --ignore-scripts`.
-Before pushing, run `node scripts/ci-local.ts`: it runs what CI would run for your diff.
+Before pushing, run `node scripts/ci-local.ts`: it runs what CI would run for your diff (the suites it touches and core's
+affected flow tests; `--list` shows the selection). Tests are flow-first with almost no unit tests, in tiers
+([R:code.seam-tests], [R:code.test-tiers]).
 
 ```sh
-bun install --frozen-lockfile --ignore-scripts && bun run hooks && bun run lint  # the pre-commit hook (.githooks) and the repo-wide rules (lint/aidenhq-plugin.mjs) plus the board's and the app starter's UI rules; errors fail CI, warnings (legacy names, more than 4 parameters) do not
-bun run typecheck  # each package's own typecheck, for the packages you installed
-cd scripts && bun run test && bun run typecheck  # compiler, setup, sync-shared drift; types of the converted scripts and modules
-cd services/computer && bun test --parallel=2 --timeout=60000 ./test/
-cd modules/apps-platform/gate && bun run test && bun run typecheck
-cd services/board && bun run test && bunx tsc -p tsconfig.build.json --noEmit && bun run typecheck && bun run lint && bun run build
-# kernel, modules/apps-platform/apps-mcp, modules/*/connections/*, modules/security/scanner:
-bun run test && bun run typecheck
+bun install --frozen-lockfile --ignore-scripts && bun run hooks && bun run lint  # pre-commit hook, repo-wide rules, dead exports, rule ids, boundaries
+bun run typecheck                      # each package's own typecheck, for the packages you installed
+cd core && bun run db && bun run check # Postgres 18 for the flow tests, then core's typecheck
+cd core && bun run test                # every core flow test (what main runs); ci-local runs only the affected ones
+cd core && bun run test:sandbox        # tiers: nightly, on their paths and in every release cut; run the one you touch
+cd core && bun run test:image && bun run test:restart && bun run bench
+cd core/web && bun run typecheck && bun run lint && bun run test  # the Board web
 ```
 
-The board's Docker build is stricter than the tests: always run `tsc -p tsconfig.build.json` for board changes. After
-editing any file `scripts/sync-shared.ts` lists (some SDK helpers, the design system's theme in the app starter, the page kit,
-the CI template's supply-chain scripts), run `node scripts/sync-shared.ts` (a test fails on drift, the copies under
-`modules/` included). The caller check, the fence, the vendor kit, the Paperclip client and the source-store writer are not copied: every service imports `@aidenhq/sdk` from npm at an exact pin (`kernel/sdk/README.md`: an SDK change bumps `kernel/sdk/package.json`'s version, which the merge publishes; the services' pins move in a later PR), so a service folder with its own `package.json` installs with `bun install --frozen-lockfile --ignore-scripts` before its suite runs. The official modules are this repo's `modules/` (MIT by folder:
-`modules/LICENSE`, `NOTICE`, `LICENSES/`), so a change across the kernel and a module is one PR. CI (`.github/workflows/ci.yml`)
-tests core and the CI's own tooling: it runs the suites a PR touches (map: `.github/ci/areas.json`; a path under no suite runs
-everything) and all of them on main. The legacy tree (`kernel/`, `modules/`, `services/`, `scripts/`, `ops/`: areas.json `retired`)
-has no suites of its own: a change there runs only the core suites that read it.
+After editing any file `scripts/sync-shared.ts` lists (the CI template's supply-chain scripts, the conventions copied into
+the engineering skills, a few shared helpers), run `node scripts/sync-shared.ts` (a test fails on drift). The official
+modules are `core/modules/` (MIT: `modules/LICENSE`, `NOTICE`, `LICENSES/`), so a change across the kernel and a
+module is one PR. CI (`.github/workflows/ci.yml`) picks each job's work with `.github/ci/select.ts`, the single selector
+(map: `.github/ci/areas.json`; a path under no suite runs everything): a PR runs the small suites it touches and core's flow
+tests Bun's import graph links to it (`bun test --changed`) plus its modules' tests and named flows; the true roots
+(core/src/kinds and store, core/sdk, migrations, lockfiles, CI itself) run every flow test, as main does. The slow tiers (sandbox, release image, restart,
+bench: areas.json `tiers`) run when a PR or main push touches their paths, nightly and in the release cut (the sandbox and
+image tiers are `.github/workflows/tiers.yml`, which the distro's release-core runs on the sha it releases).
+core-pg's legs are balanced by `core/test/timings.json`; main publishes fresh numbers as the `core-timings` artifact. The
+legacy tree (`kernel/`, `modules/`, `services/`, `scripts/`, `ops/`: areas.json `retired`) has no suites: a change there
+runs only the core suites that read it.
 
-The app starter (`modules/apps-platform/starter/`) is Vite + shadcn: `bun install --frozen-lockfile --ignore-scripts && bun run build` before serving it (apps-mcp's
+The app starter (`core/modules/apps-platform/starter/`) is Vite + shadcn: `bun install --frozen-lockfile --ignore-scripts && bun run build` before serving it (apps-mcp's
 render test skips without `dist/`). Copying files from macOS with `tar`, set `COPYFILE_DISABLE=1` (else `._*` files break
 the reviewer eval's case loader).
 

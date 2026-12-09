@@ -70,11 +70,11 @@ medium: cleared by the same upgrade" without per-CVE research.
 **Exploited first.** An exploited finding leads its target's task ("exploited" in the title, filed before
 plain-severity targets). On an open task, comment which findings are exploited so the Engineer does them first; on a closed
 one, file a new task naming them (marker `security:finding:<finding_id>`) when a finding came back (`present` false to true in `changes`), the
-signal it recorded is met, or (with no signal recorded) the task doesn't list them. Exploited means present, not already judged (no verdict, or one whose `at_kev` or `at_kev_added` differs from the current KEV listing, or one older than its
-briefing) and verified (step 4) with `kev`, `epss >= 0.1`, or a Zero Wire briefing from the last 30 days whose
+signal it recorded is met, or (with no signal recorded) the task doesn't list them. Exploited means present, not already judged (no verdict, or one whose `at_kev` or `at_kev_added` differs from the current KEV listing, or a verdict older than the finding's last material change
+or than a matching briefing ingested since) and verified (step 4) with `kev`, `epss >= 0.1`, or a Zero Wire briefing from the last 30 days whose
 `exploitation` text reports exploitation or a KEV listing of that CVE (match its `cves` against `vuln_id` or `aliases`;
 page every query until a page is short). Query the findings view directly
-(`SELECT finding_id, finding_seq, target, package, version, vuln_id, severity, fixed_version, kev, kev_added, at_kev, at_kev_added, epss FROM src_security.findings WHERE present AND (kev OR epss >= 0.1) AND (verdict IS NULL OR kev IS DISTINCT FROM at_kev OR kev_added IS DISTINCT FROM at_kev_added) ORDER BY finding_id LIMIT 200 OFFSET <n>`).
+(`SELECT f.finding_id, f.finding_seq, f.target, f.package, f.version, f.vuln_id, f.severity, f.fixed_version, f.kev, f.kev_added, f.at_kev, f.at_kev_added, f.epss FROM src_security.findings f WHERE f.present AND (f.kev OR f.epss >= 0.1 OR EXISTS (SELECT 1 FROM src_security.zerowire z WHERE z.ingested_at >= now() - interval '30 days' AND (f.vuln_id = any(z.cves) OR f.aliases && z.cves))) AND (f.verdict IS NULL OR f.kev IS DISTINCT FROM f.at_kev OR f.kev_added IS DISTINCT FROM f.at_kev_added OR f.changed_at > f.verdict_at OR EXISTS (SELECT 1 FROM src_security.zerowire z WHERE z.ingested_at > f.verdict_at AND z.ingested_at >= now() - interval '30 days' AND (f.vuln_id = any(z.cves) OR f.aliases && z.cves))) ORDER BY f.finding_id LIMIT 200 OFFSET <n>`).
 `at_kev` and `at_kev_added` are the listing the verdict judged, so a listing added after it is unreviewed even later the same day.
 EPSS updates outside the change feed, so a finding already `confirmed` can cross `0.1` later and never come back through
 that query: each run, read the findings an open fix task covers (`task_search` by its markers, then `warehouse_query` on

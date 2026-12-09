@@ -8,11 +8,11 @@ import { buildLegacyMini } from "../../../test/fixtures/legacy-mini/index.ts";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { EDITED_NOTES, MEETINGS_DB } from "../src/legacy-import.ts";
 import { meetingsWorld } from "./world.ts";
-import { resetSettings, sharedWorld, truncateModules } from "../../../test/shared-world.ts";
+import { sharedWorld } from "../../../test/shared-world.ts";
 import { legacyInvoke } from "../../../test/legacy-stage.ts";
 
 // One world for the file, emptied before each journey.
-const fresh = sharedWorld(() => meetingsWorld(), async (w) => (await truncateModules(w, "meetings", "src_meetings"), await resetSettings(w)));
+const fresh = sharedWorld(() => meetingsWorld());
 
 let h: HostWorld | undefined;
 let close: (() => void) | undefined;

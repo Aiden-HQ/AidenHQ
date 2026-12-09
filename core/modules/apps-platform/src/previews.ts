@@ -5,7 +5,7 @@ import { checkApp, NoRenderer } from "./render.ts";
 
 // Pull request previews (ported from legacy apps-mcp previews.ts): the newest PER_APP open PRs of each app that gets previews
 // (the kernel says which: `apps.previewable`) run at their heads; every other preview goes. Only same-repository PRs into the
-// app's deploy branch. The kernel runs each one in the background (core/src/runtime/app-previews.ts), so this subscriber only
+// app's deploy branch. The kernel runs each one in the background (core/src/apps/app-previews.ts), so this subscriber only
 // says what should run, and each PR gets one note with its preview's address, rewritten as it changes. A failed preview says
 // so on its PR; nothing waits on it, and the next push tries again.
 //   on_github     the change feed's PR events keep `prs` (the open PRs), then a pass
