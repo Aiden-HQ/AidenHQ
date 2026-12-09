@@ -84,12 +84,8 @@ const target = (m: SshMachine) => `${m.user}@${m.address.startsWith("[") && m.ad
 function runSsh(t: Transport, args: string[], timeoutMs: number): Promise<ExecResult> {
   return new Promise((resolve, reject) => {
     if (t.run) {
-      let done = false;
-      const timer = setTimeout(() => { done = true; reject(new Error(`timed out after ${Math.round(timeoutMs / 1000)} s`)); }, timeoutMs);
-      t.run("ssh", args).then(
-        (r) => { clearTimeout(timer); if (!done) { done = true; resolve(r); } },
-        (e: Error) => { clearTimeout(timer); if (!done) { done = true; reject(new Error(String(e.message))); } },
-      );
+      // A stand-in answers at once, so only the real process path needs the timer below.
+      Promise.resolve().then(() => t.run!("ssh", args)).then(resolve, (e: unknown) => reject(new Error(e instanceof Error ? e.message : String(e))));
       return;
     }
     const child = spawn(t.config.sshBin ?? "ssh", args, { stdio: ["pipe", "pipe", "pipe"], env: { ...(t.config.env ?? process.env), LC_ALL: "C" } });

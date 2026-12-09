@@ -30,11 +30,11 @@ function tmp() {
 }
 
 /** A stand-in ssh that is a real spawned binary (a shell script: the process boundary is what this proves, not a runtime's start-up). */
-function spawnedTransport(dir: string): { transport: Transport; calls: () => string[][] } {
+function spawnedTransport(dir: string, silent = false): { transport: Transport; calls: () => string[][] } {
   const log = join(dir, "calls.log");
   const bin = join(dir, "ssh");
-  writeFileSync(bin, `#!/bin/sh
-printf '%s\\037' "$@" >> '${log}'; printf '\\n' >> '${log}'
+  // A silent host never answers: the process only sleeps, so the real timer has to kill it.
+  writeFileSync(bin, silent ? "#!/bin/sh\nexec sleep 30\n" : `#!/bin/sh\nprintf '%s\\037' "$@" >> '${log}'; printf '\\n' >> '${log}'
 for a in "$@"; do case "$a" in UserKnownHostsFile=*) f="\${a#UserKnownHostsFile=}"; [ -e "$f" ] || printf '%s\\n' '${PIN_LINE.trim()}' > "$f";; esac; done
 for last; do :; done
 case "$last" in *os-release*) printf '%s' '${OS_RELEASE}';; esac
@@ -55,7 +55,7 @@ printf '256 ${PIN} host (ED25519)\\n'
 }
 
 /** The same stand-in answering in process (the transport's `run` seam), as `mode` says. */
-function fakeTransport(dir: string, mode: "ok" | "changed" | "denied" | "timeout" = "ok"): { transport: Transport; calls: string[][] } {
+function fakeTransport(dir: string, mode: "ok" | "changed" | "denied" = "ok"): { transport: Transport; calls: string[][] } {
   const calls: string[][] = [];
   const done = (code: number, stdout = "", stderr = ""): ExecResult => ({ code, stdout, stderr });
   const run = async (bin: "ssh" | "ssh-keygen", args: string[]): Promise<ExecResult> => {
@@ -72,7 +72,6 @@ function fakeTransport(dir: string, mode: "ok" | "changed" | "denied" | "timeout
     if (pinned && !existsSync(pinned)) writeFileSync(pinned, PIN_LINE);
     if (mode === "changed") return done(255, "", "@@@@@@ WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED! @@@@@@\n");
     if (mode === "denied") return done(255, "", "user@host: Permission denied (publickey).\n");
-    if (mode === "timeout") return new Promise<ExecResult>(() => {});
     return done(0, args[args.length - 1]!.includes("os-release") ? OS_RELEASE : "");
   };
   return { transport: { config: { stateDir: join(dir, "state"), tmpDir: join(dir, "tmp"), env: {} }, run }, calls };
@@ -174,11 +173,11 @@ test("a refusal says so in plain words and never echoes the key: a denied login,
   await assert.rejects(() => withConnection(bad.transport, machine, keys(), async (c) => c.exec(["apt-get", "install", "a;reboot"])), /outside the allowed characters/);
   assert.equal(bad.calls.length, 2);
 
-  // A connection that never answers is cut at the connect timeout.
+  // A connection that never answers is cut at the connect timeout, on the real process path, and the stalled child is killed.
   const connect = TIMEOUTS.connect;
   TIMEOUTS.connect = 0.02;
   try {
-    await assert.rejects(() => withConnection(fakeTransport(tmp(), "timeout").transport, machine, keys(), async () => "ran"), /timed out/);
+    await assert.rejects(() => withConnection(spawnedTransport(tmp(), true).transport, machine, keys(), async () => "ran"), /timed out/);
   } finally {
     TIMEOUTS.connect = connect;
   }
