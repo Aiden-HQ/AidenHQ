@@ -765,6 +765,11 @@ test("a resync on a scope retired by bulk restores the connection's bulk intent 
     await s.api.due();
     await until("the rebuild walk ends", async () => (await s.scope("opt"))?.state === "live" && (await s.scope("opt")).live_run === null);
     expect(await s.w.q("select user_id, baseline from src_test.users")).toEqual([{ user_id: "u-old", baseline: true }]);
+    // Retiring it again keeps the latest record alone: the earlier retirement is not left behind.
+    s.needs.bulk = false;
+    await s.api.reconcile(s.w.ws, "test", "acct");
+    expect((await s.scope("opt")).state).toBe("retired");
+    expect((await s.dispositions()).filter((d) => d.outcome === "retired").length).toBe(1);
   }), 30_000);
 
 test("a resync on an empty live scope keeps its news boundary, so an item after the last poll is announced", () =>

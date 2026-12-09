@@ -730,13 +730,10 @@ export async function resync(deps: SourcesDeps, ws: WorkspaceId, source: string,
     restoreBulk = why.rows[0]?.bulk === "true";
   }
   const now = deps.now();
-  // Keep the scope's own live position when it has one: the history walk fills the window, and a fresh cursor from now would
-  // silently skip anything that arrived since the last poll. Its `liveSince` and module state go with it, or that item is
-  // stored as baseline and never reaches its subscribers (or, for a branch tip the module tracked, read as a first sight).
-  const kept = s.live !== null;
-  const liveSince = kept ? (s.liveSince ?? now) : now;
-  const live = s.live ?? (await startCursor(deps, src, key, "now", CALL_MS, now));
-  if ("windowExpired" in live) return refuse("vendor_refused", "the vendor refused a cursor from now");
+  // A scope with no live cursor starts one from now; one that has a cursor keeps it under the row lock below. Reading the
+  // kept cursor there, not here, means a pass that commits a page during the vendor calls is not overwritten by a stale one.
+  const fresh = s.live === null ? await startCursor(deps, src, key, "now", CALL_MS, now) : null;
+  if (fresh && "windowExpired" in fresh) return refuse("vendor_refused", "the vendor refused a cursor from now");
   let from = new Date(now.getTime() - s.historyDays * DAY).toISOString();
   let history: Cursor | null = null;
   if (s.historyDays > 0) {
@@ -752,7 +749,15 @@ export async function resync(deps: SourcesDeps, ws: WorkspaceId, source: string,
   const r = await deps.store.tx(async (tx) => {
     // [R:core.page-transaction]: the event head is taken before the scope row, the order commitPage takes them in.
     if (restoreBulk) await lockHead(tx, ws);
-    const step = await transition(tx, ws, key, await loadScope(tx, ws, key, { lock: true }), { kind: "rebuild", live, history, liveSince, from, to: now.toISOString(), kept }, { decl: src.decl, now, ...(kept ? {} : { moduleState: {} }) });
+    // Keep the scope's own live position when it has one: the history walk fills the window, and a fresh cursor from now
+    // would silently skip anything that arrived since the last poll. Its `liveSince` and module state go with it, or that
+    // item is stored as baseline and never reaches its subscribers (or, for a branch tip the module tracked, read as a first sight).
+    const locked = await loadScope(tx, ws, key, { lock: true });
+    const kept = locked !== undefined && locked.live !== null;
+    const live = locked?.live ?? s.live ?? fresh;
+    if (!live) throw new Error(`resync ${source}/${account}/${scope}: no live cursor to rebuild from`);
+    const liveSince = kept ? (locked?.liveSince ?? now) : now;
+    const step = await transition(tx, ws, key, locked, { kind: "rebuild", live, history, liveSince, from, to: now.toISOString(), kept }, { decl: src.decl, now, ...(kept ? {} : { moduleState: {} }) });
     if ("kind" in step || !restoreBulk) return step;
     // The rebuild committed in this transaction: only now restore the bulk intent, and tell the Connections page as its own
     // toggle does, so the "Ingest everything" switch does not stay off while the connection is ingesting.

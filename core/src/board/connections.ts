@@ -433,7 +433,9 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
           empty.set(source, reported);
         }
         const sources: z.infer<typeof SourceRow>[] = parsed.map((row) => {
-          const isEmpty = empty.get(row.source) === true;
+          // A scope that is not running is not "Empty": the probe proves a running scope's tables lost the rows a pass reported.
+          const running = row.state === "live" || row.state === "history";
+          const isEmpty = running && empty.get(row.source) === true;
           // An empty source is flagged on every row, but Resync is offered only on a scope that walks history: a feed scope
           // with none writes no warehouse rows, so resyncing it would report success without repairing the empty tables.
           return { source: row.source, account: row.account, scope: row.scope, state: row.state, polledAt: row.polled_at?.toISOString() ?? null, fails: row.fails, error: row.last_error ? { text: row.last_error.slice(0, 500), untrusted: true } : null, auth: row.auth && row.auth.fails >= AUTH_FAILS ? { cause: row.auth.cause, message: { text: row.auth.message.slice(0, 500), untrusted: true }, ...(row.auth.url ? { url: row.auth.url } : {}) } : null, behind: row.behind, gap: row.gap, empty: isEmpty, why: row.state === "retired" ? row.retired_why : null, resync: row.state === "needs_resync" || row.auth !== null || row.gap || row.state === "retired" || (isEmpty && row.history_days > 0) };

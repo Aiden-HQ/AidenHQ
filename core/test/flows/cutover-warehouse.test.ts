@@ -334,13 +334,15 @@ describe("warehouse", () => {
       stage: () => ({ dir: mkdtempSync(join(tmpdir(), "legacy-stage-")), at: "/legacy" }),
       invoke: async (_m, input) => (handed.push((input as { warehouse: Record<string, string> }).warehouse), { ok: true, value: { counts: {} } }),
     };
-    const stage = (s: "pre" | "tail") => importLegacy(next.store, next.owner, src, s, { now: () => new Date(), settings: createSettings(next.store, NO_MODULES), dumpSchema: dockerDump, modules, only: ["warehouse", "modules"] });
+    const stage = (s: "pre" | "tail") => importLegacy(next.store, next.owner, src, s, { now: () => new Date(), settings: createSettings(next.store, NO_MODULES), dumpSchema: dockerDump, modules, only: ["warehouse", "modules", "ingest"] });
     const none = { kind: "warehouse", ref: "legacy warehouse", why: "legacy had no warehouse Postgres container or data at the cutover: there were no warehouse rows to carry" };
     const pre = await stage("pre");
     expect(pre.counts.warehouse).toEqual({ legacy: 0, imported: 0, dropped: {} });
     expect(pre.listed).toEqual([none]);
     const tail = await stage("tail");
     expect(tail.counts.warehouse).toEqual({ legacy: 0, imported: 0, dropped: {} });
+    // With no warehouse no legacy source schema can hold rows, so no connection ends bulk-on.
+    expect(tail.counts.ingest).toEqual({ legacy: 0, imported: 0, dropped: {} });
     // A table a module declares is one legacy has no data for, listed as such; the module is handed none.
     expect(tail.counts.modules).toMatchObject({ legacy: 0, imported: 0, dropped: {} });
     expect(handed).toEqual([{}]);

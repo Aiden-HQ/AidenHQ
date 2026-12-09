@@ -121,8 +121,10 @@ export async function importSourceState(tx: Tx, ws: WorkspaceId, s: SourceState,
      on conflict (workspace_id, source, account) do update set live_since = least(core.source_accounts.live_since, excluded.live_since), approved = coalesce(excluded.approved, core.source_accounts.approved)`,
     [ws, s.source, s.account, s.liveSince, s.approved ?? null],
   );
-  // A scope whose rows were not carried must not claim to be caught up: it starts over in history instead of live.
-  const carried = !(await sourceEmpty(tx, ws, s.source)).empty;
+  // A scope whose rows were not carried must not claim to be caught up: it starts over in history instead of live. A
+  // schema that was never applied has no tables to have carried rows, so it is not evidence either.
+  const probe = await sourceEmpty(tx, ws, s.source);
+  const carried = probe.applied && !probe.empty;
   for (const sc of s.scopes ?? []) {
     await tx.query(
       `insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live_since, live, history_days, every_ms, next_at)
@@ -142,6 +144,8 @@ export async function importSourceState(tx: Tx, ws: WorkspaceId, s: SourceState,
  */
 export async function carryIngest(ctx: StepCtx): Promise<Counts> {
   const counts: Counts = { legacy: 0, imported: 0, dropped: {} };
+  // A legacy install with no warehouse has no source schema to hold rows, so no connection was ingesting.
+  if (ctx.src.warehouseUrl === null) return counts;
   const bySource = new Map<string, Set<string>>();
   const add = (source: string, connection: string) => bySource.set(source, new Set([...(bySource.get(source) ?? []), connection]));
   for (const [connection, c] of Object.entries(ctx.connections ?? {})) add(c.source, connection);

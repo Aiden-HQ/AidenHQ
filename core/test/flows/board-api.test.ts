@@ -543,6 +543,8 @@ test("a source reads Empty only when a pass reported rows over no data table, an
   await x.q("insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live, live_since, history_days, every_ms, next_at) values ($1, 'fresh', 'acct', 'items', 'live', 'keep', '{}', now(), 7, 60000, now())", [x.ws]);
   // A feed scope on the same source: an event cursor with no history to walk, so it cannot repopulate the empty tables.
   await x.q("insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live, live_since, history_days, every_ms, next_at) values ($1, 'fresh', 'acct', 'mail', 'live', 'keep', '{}', now(), 0, 60000, now())", [x.ws]);
+  // A scope still starting: it reads no tables yet, so it is not Empty and its Resync would refuse.
+  await x.q("insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live, live_since, history_days, every_ms, next_at) values ($1, 'fresh', 'acct', 'prs', 'starting', 'keep', null, now(), 7, 60000, now())", [x.ws]);
   // The connections routes are wired by the module host, which this fixture omits: compose them over the same store.
   const routes = connectionRoutes({ store: x.core.store, settings: x.core.settings, connections: { decls: () => [], organisations: () => [] }, providers: [] });
   const sourcesRoute = routes.find((r): r is Route => !isRaw(r) && r.method === "GET" && r.path === "/api/connections/sources");
@@ -554,10 +556,10 @@ test("a source reads Empty only when a pass reported rows over no data table, an
   };
   const fresh = async () => (await read()).filter((r) => r.source === "fresh");
   // Nothing has run yet: an empty table is not evidence of a loss, and Resync would refuse.
-  expect(await fresh()).toEqual([expect.objectContaining({ scope: "items", empty: false, resync: false }), expect.objectContaining({ scope: "mail", empty: false, resync: false })]);
+  expect(await fresh()).toEqual([expect.objectContaining({ scope: "items", empty: false, resync: false }), expect.objectContaining({ scope: "mail", empty: false, resync: false }), expect.objectContaining({ scope: "prs", empty: false, resync: false })]);
   await x.q("insert into src_meta.ingest_run (workspace_id, source, scope, started_at, finished_at, rows, finished) values ($1, 'fresh', 'acct/items', now(), now(), 9, true)", [x.ws]);
-  // Empty is the source's, but only the scope with history can repair it: the feed's resync would read nothing.
-  expect(await fresh()).toEqual([expect.objectContaining({ scope: "items", empty: true, resync: true }), expect.objectContaining({ scope: "mail", empty: true, resync: false })]);
+  // Empty is a running scope's, but only the scope with history can repair it: the feed's and the starting scope's resync would read nothing.
+  expect(await fresh()).toEqual([expect.objectContaining({ scope: "items", empty: true, resync: true }), expect.objectContaining({ scope: "mail", empty: true, resync: false }), expect.objectContaining({ scope: "prs", empty: false, resync: false })]);
   // A feed with no data table is never empty, even after a pass reported events.
   await x.q("insert into core.source_schemas (workspace_id, source, module, schema, applied_at) values ($1, 'feed', 'feed', 'src_feed', now())", [x.ws]);
   await x.q("insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, 'feed', 'acct', now())", [x.ws]);
