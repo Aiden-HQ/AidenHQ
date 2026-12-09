@@ -53,7 +53,7 @@ async function onEvent(q: Query, ctx: HostApi, r: Repo, position: string, kind: 
   // they follow it (or rebase onto it) instead of briefing another. The text names refs only, never the PR's words.
   if (kind === "pull_request.opened" && data.fork !== true && data.author_kind !== "outside") {
     return closedIssues(body.text ?? "", r.repo).flatMap((n) =>
-      ["maintainer-issue", "maintainer-build", "maintainer-triage"].map((m): Effect => ({ position, kind: "comment_marked", marker: `${m}:${r.repo}#${n}`, body: `${ref} is open and says it closes ${r.repo}#${n}. Follow it (see its state and review) instead of briefing or building a second fix; a task of yours already on this fix stops or rebases onto it.` })),
+      [...["maintainer-issue", "maintainer-build", "maintainer-triage"].map((m) => `${m}:${r.repo}#${n}`), `issue:${r.repo.toLowerCase()}#${n}`].map((marker): Effect => ({ position, kind: "comment_marked", marker, body: `${ref} is open and says it closes ${r.repo}#${n}. Follow it (see its state and review) instead of briefing or building a second fix; a task of yours already on this fix stops or rebases onto it, unless this PR is your own.` })),
     );
   }
   // The tables key a repo in lower case (a listed repo's own spelling may differ from the feed's, and from the legacy store's).

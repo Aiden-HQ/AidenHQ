@@ -108,6 +108,17 @@ test("comment_marked words each open task carrying the marker, and no one when n
     expect(await s.w.q("select 1 from core.comments where body = 'nobody has it'")).toEqual([]);
   }));
 
+test("a task naming a GitHub issue carries its issue marker, found by a module's comment_marked", () =>
+  run(async (s) => {
+    const agent = await s.w.agent("worker");
+    const byUrl = await s.w.task(agent, { title: "Fix https://github.com/Acme/Api/issues/12 now" });
+    const byRef = await s.w.task(agent, { title: "Fix it", body: "see acme/api#12 and not-a-repo#5" });
+    const other = await s.w.task(agent, { title: "Unrelated acme/api#13" });
+    expect((await s.w.q("select task_id from core.task_markers where marker = 'issue:acme/api#12' order by task_id")).map((r) => r.task_id).sort()).toEqual([byUrl, byRef].sort());
+    expect(await s.w.q("select 1 from core.task_markers where marker like 'issue:not-a-repo%'")).toEqual([]);
+    expect(await s.w.q("select 1 from core.task_markers where marker = 'issue:acme/api#13' and task_id = $1", [other])).toHaveLength(1);
+  }));
+
 test("module effects commit with the checkpoint", () =>
   run(async (s) => {
     const agent = await s.w.agent("worker");
