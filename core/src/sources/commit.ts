@@ -367,8 +367,11 @@ async function upsertIn(tx: Tx, ws: WorkspaceId, schema: string, t: Table, given
   const used = [...changed, ...t.key];
   const sets = changed.map((k, i) => `${ident(k)} = $${i + 2}::${t.cols[k]}`).join(", ");
   const where = t.key.map((k, i) => `${ident(k)} = $${changed.length + i + 2}::${t.cols[k]}`).join(" AND ");
-  // A row that changes after its baseline is no longer baseline: it is a recent change.
-  await tx.query(`UPDATE ${s}.${name} SET ${sets},${o.baseline ? "" : " baseline = false,"} ingested_at = now(), seq = nextval('src_meta.seq') WHERE workspace_id = $1 AND ${where}`, [ws, ...used.map((k) => vals[cols.indexOf(k)])]);
+  // A live row that changes after first sight is a recent change: it leaves baseline and moves its news watermark
+  // (`seq`, `ingested_at`). A baseline write is history: it rewrites the row in place, so warehouse queries see it
+  // without `source_new` handing an already-read row back as new.
+  const recent = o.baseline ? "" : ", baseline = false, ingested_at = now(), seq = nextval('src_meta.seq')";
+  await tx.query(`UPDATE ${s}.${name} SET ${sets}${recent} WHERE workspace_id = $1 AND ${where}`, [ws, ...used.map((k) => vals[cols.indexOf(k)])]);
   // The legacy change-log id (`<key>/<key>`), which the ported views expose as is.
   const entityId = t.key.map((k) => String(row[k])).join("/");
   if (!o.baseline) {
