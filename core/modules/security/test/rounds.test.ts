@@ -308,6 +308,23 @@ test("legacy's findings are carried so the first scan is no news: ids, verdicts 
   s.release();
 });
 
+test("legacy's briefings are carried with a sequence and marked for the mirror as history", async () => {
+  h = await fresh();
+  const s = await store(h);
+  const old = "2026-12-01T03:00:00.000Z";
+  const wire = [{ guid: "zw1", title: "CVE-2026-0001 exploited", published: old, summary: null, cves: ["CVE-2026-0001"], exploitation: "Exploitation observed." }];
+  const read = async (name: string): Promise<Row[]> => (name === "seed_zerowire" ? wire : []);
+  const ctx = { db: s.db } as unknown as HostApi;
+  expect(await seedStep(ctx, read)).toBe(true);
+  const got = (await s.query("select guid, seq::text as seq, republish_seq::text as republish_seq from zerowire")).rows;
+  expect(got).toHaveLength(1);
+  // A carried briefing gets a real sequence (not 0, which the source never fetches) and the republish mark that makes it history.
+  expect(Number(got[0]?.seq) > 0).toBe(true);
+  expect(got[0]?.republish_seq).toBe("0");
+  expect((await s.query("select high::text as high from republish")).rows).toEqual([{ high: String(Number(got[0]?.seq)) }]);
+  s.release();
+});
+
 test("two names for one tree share one check, and each keeps its own findings", async () => {
   h = await fresh();
   const s = await store(h);

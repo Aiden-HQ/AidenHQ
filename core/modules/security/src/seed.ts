@@ -81,11 +81,13 @@ async function seedZerowire(q: Query, rows: Record<string, unknown>[]): Promise<
   if (!usable.length) return 0;
   await q("select pg_advisory_xact_lock(hashtext('security.seq'))");
   const r = await q(
-    `insert into zerowire (guid, title, url, published, summary, cves, exploitation, ingested_at, seq)
-     select guid, title, url, published, summary, coalesce(cves, '{}'), exploitation, now(), 0
+    `insert into zerowire (guid, title, url, published, summary, cves, exploitation, ingested_at, republish_seq, seq)
+     select guid, title, url, published, summary, coalesce(cves, '{}'), exploitation, now(), 0, nextval('seq')
      from jsonb_to_recordset($1::jsonb) as x(guid text, title text, url text, published timestamptz, summary text, cves text[], exploitation text) on conflict do nothing`,
     [JSON.stringify(usable)],
   );
+  // The rows are sent again so the mirror fills zerowire_seq; a mark makes the source treat them as history.
+  await q("insert into republish (id, high) select 1, max(seq) from zerowire where guid = any($1::text[]) having max(seq) > 0 on conflict (id) do update set high = greatest(republish.high, excluded.high)", [usable.map((x) => x.guid)]);
   return r.rowCount;
 }
 

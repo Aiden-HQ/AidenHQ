@@ -49,7 +49,7 @@ target's fix is the owner's private task (step 5, "Where a fix may be a PR"): th
   (the target), `field`, `old_value`, `new_value`. It has no `target` column: filter by `scope` or `entity_id`.
 - `scan_status`: the last recorded pass; its `notes` say why a target could not be scanned (a stale or missing inventory, a target absent from the batch whose findings stay unverified, a retirement).
 - `src_security.zerowire`: daily Zero Wire briefings (from Cloudflare Radar): `guid`, `title`, `cves`, `exploitation`,
-  `published`, `ingested_at`, and `zerowire_seq` (the briefing's evidence version; pass the highest one you read as
+  `published`, `ingested_at`, and `zerowire_seq` (the briefing's evidence version; pass the highest matching one you read as
   `zerowire_seq` to `finding_verdict`).
 
 ## Each run (routine "Security scan triage")
@@ -127,7 +127,7 @@ version); each target to fix gets one task for the whole briefing, marker `secur
      reason), or `owner` (you can't judge it). Record `confirmed` and `not-affected` once over every row you verified
      together: one `finding_verdict` call names the group (the same package, version and vuln_id under several image
      targets is one verdict naming the targets), with reason = the evidence, with links. Pass each row's `finding_seq` as
-     `seq` (the view always carries it) — one value when every row was read at the same version, or a map from `finding_id` to `seq` when they differ — and the highest `zerowire_seq` you read as `zerowire_seq` (0 when you read no briefing yet), so
+     `seq` (the view always carries it) — one value when every row was read at the same version, or a map from `finding_id` to `seq` when they differ — and the highest `zerowire_seq` among the matching briefings you read as `zerowire_seq` (0 when you read none), so
      the verdict is bound to the evidence you reviewed, Zero Wire briefings included; if a scan changed any of those rows or a
      matching briefing was ingested first, the call refuses the whole group and says to re-read, so read them again and judge
      the new evidence. Name the targets you verified
