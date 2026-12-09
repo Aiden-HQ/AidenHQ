@@ -13,7 +13,9 @@ export const ONEOFF_LABEL = "aidenhq.oneoff=1";
 export const ONEOFF_STOPPED_MS = 24 * 60 * 60_000;
 /** How long one sweep may take in all: the health loop holds its 4 h slot, not the updater lock. */
 const SWEEP_MS = 5 * 60_000;
-const IMAGE_PRUNE_ARGS = ["image", "prune", "-af", "--filter", "until=48h", "--filter", "label!=aidenhq.keep=true"] as const;
+// `label!=aidenhq.keep` keeps every image carrying the label whatever its value: the computer image's `=true` and an app
+// build's `=1` are both a rollback target (legacy's `label!=aidenhq.keep=true` missed the latter).
+const IMAGE_PRUNE_ARGS = ["image", "prune", "-af", "--filter", "until=48h", "--filter", "label!=aidenhq.keep"] as const;
 
 export const ReclaimState = z.object({
   last_run: z.number().int(),

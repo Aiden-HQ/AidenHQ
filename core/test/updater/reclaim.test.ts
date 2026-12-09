@@ -97,7 +97,8 @@ test("images unused for 48 h go, keeping aidenhq.keep, and no volume is ever pru
   const w = world([], { deleted: ["sha256:aaa", "sha256:bbb"] });
   const out = await w.run();
   const image = w.order().find((c) => c.includes("image prune"));
-  expect(image).toBe("timeout -k 30s 10m docker image prune -af --filter until=48h --filter label!=aidenhq.keep=true");
+  // `label!=<key>` matches images without the label at all, so `=true` and `=1` images both stay.
+  expect(image).toBe("timeout -k 30s 10m docker image prune -af --filter until=48h --filter label!=aidenhq.keep");
   expect(out.removed_images).toBe(2);
   expect(w.order().some((c) => /volume\s+prune|system\s+prune|container\s+prune/.test(c))).toBe(false);
   expect(w.order().some((c) => c.startsWith("docker rm") && / -[a-z]*[fv]/.test(c))).toBe(false);
