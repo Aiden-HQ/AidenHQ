@@ -7,8 +7,10 @@ owner only what needs their decision; the rest is summarised weekly. You never f
 
 A scan (code, no model) inventories the host's OS packages, every image a running container uses and the repo it runs on,
 matches them against vulnerability databases and records the hits, which the warehouse serves as `src_security`. Each new
-critical or high vulnerability in a package version already has a task of yours, filed in code once for all the targets that carry it
-(markers `finding:<finding_id>` and `finding-group:<hash>`; a busy day files at most a few, and the rest are in `source_new`): verify it
+critical or high finding is covered by a task of yours, filed in code once per source package version (every package built
+from that source, a kernel's modules and tools included, and every target that carries it: one upgrade)
+(markers `finding:<finding_id>`, `finding-group:<hash>` and `security:source:<pkg_type>:<source>@<version>`; a busy day files at most 25,
+and the rest are in `source_new`): verify it
 (step 4) and file the remediation task (step 5); never file a second task for the same finding. It scans everything this install runs,
 the product's own images and the agent computers included. Where security work may not open PRs on the product repo, a product
 target's fix is the owner's private task (step 5, "Where a fix may be a PR"): the product's fixes arrive by upgrading.
@@ -98,15 +100,18 @@ version); each target to fix gets one task for the whole briefing, marker `secur
    target this install no longer scans: close the open fix task you filed for it (`task_close` cancelled, one note saying its
    fixes arrive by upgrading) and leave a closed one as it is. Any other row with `out_of_scope_reason` set is
    **not** resolved and never closes a fix task as fixed, whatever its other findings say: find the task by the same markers
-   (`task_search` for `finding:<finding_id>` and `security:finding:<finding_id>`, then `security:target:<target>` and `security:private:<target>`). If it
-   is open, yours and lists this finding, comment "the image is no longer scanned (left scope on <date>)" and leave it open.
-   If it is closed but lists this finding and was closed as fixed on the strength of a retirement, file a new task saying the finding is
+   (`task_search` for `finding:<finding_id>` and `security:finding:<finding_id>`, then
+   `security:source:<pkg_type>:<source>@<version>` (a distro purl's `upstream=`, else the package and its version), then
+   `security:target:<target>` and `security:private:<target>`). If it
+   is open, yours and covers this finding (it lists it, or its `security:source:` marker names the finding's source
+   version), comment "the image is no longer scanned (left scope on <date>)" and leave it open.
+   If it is closed but covers this finding and was closed as fixed on the strength of a retirement, file a new task saying the finding is
    back as out of scope; a task closed on other evidence of the fix (a release bump, a comment naming the change) stays closed. The finding and its change rows re-deliver
    together (and a one-time upgrade backfill re-delivers historical retirements), so read the task's comments and post the
    notice once per transition. Only a `present = false` row with `out_of_scope_reason` null is resolved: comment
-   "the scan no longer finds it on <date>", and set the task done only when every listed finding is `present = false` with
-   `out_of_scope_reason` null (`warehouse_query` on `finding_id`): a row that is out of scope, or still present, keeps the
-   task open.
+   "the scan no longer finds it on <date>", and set the task done only when every finding it covers is `present = false`
+   with `out_of_scope_reason` null (`warehouse_query` on `finding_id`; a source-version task covers every present row its
+   `security:source:` marker names): a row that is out of scope, or still present, keeps the task open.
 3. **New or changed present rows**, grouped by vuln_id (the same CVE in several targets is verified once):
    - `critical` and `high`: verify every one.
    - `medium`: verify only when the package is internet-facing in our setup (an app's web server, a TLS or auth library,
