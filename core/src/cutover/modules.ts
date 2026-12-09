@@ -358,7 +358,8 @@ export function hostImports(host: { registry: { modules: Map<string, { tier: str
     files: (module) => host.registry.modules.get(module)?.manifest.legacy_import?.files,
     // Only an official module's claim counts: a legacy table's rows go to the release's own module, never one from elsewhere.
     warehouse: () => Object.fromEntries([...host.registry.modules].flatMap(([name, m]) => (m.tier === "official" && m.manifest.legacy_import?.warehouse?.length ? [[name, m.manifest.legacy_import.warehouse]] : []))),
-    sources: () => Object.fromEntries([...host.registry.modules.values()].flatMap((m) => Object.entries(m.manifest.sources ?? {}).map(([name, s]) => [name, s.connection]))),
+    // Only an official module's source declaration is applied: a local module cannot claim a schema the release serves.
+    sources: () => Object.fromEntries([...host.registry.modules.values()].flatMap((m) => (m.tier === "official" ? Object.entries(m.manifest.sources ?? {}).map(([name, s]) => [name, s.connection]) : []))),
     stage: (module) => host.workers.legacyFor(module),
     // A module's whole legacy store can take a while to carry.
     invoke: (module, input) => host.workers.invoke(module, legacyImportOp(module), input, 15 * 60_000),

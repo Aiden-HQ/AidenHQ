@@ -806,6 +806,32 @@ test("a resync on an empty live scope restores the writes its rebuild needs", ()
     expect(await s.w.q("select user_id from src_test.users")).toEqual([{ user_id: "u-old" }]);
   }), 30_000);
 
+test("a resync that walks an empty scope's gap restores the writes its history needs", () =>
+  run({ historyDays: 7 }, async (s) => {
+    await s.connect();
+    await s.idle("c1");
+    const from = new Date(s.now().getTime() - 60_000).toISOString();
+    const to = new Date(s.now().getTime()).toISOString();
+    await s.w.q(
+      `insert into core.dispositions (workspace_id, subject_kind, subject, outcome, why, detail, source, account, scope)
+       values ($1, 'source', 'test/acct/c1', 'window_expired', 'gone', $2, 'test', 'acct', 'c1')`,
+      [s.w.ws, JSON.stringify({ from, to })],
+    );
+    expect(await s.api.resync(s.w.ws, "test", "acct", "c1")).toBeUndefined();
+    // The gap walk writes the unrequired tables too, so the connection keeps bulk ingest on.
+    expect((await s.w.q("select bulk_ingest from core.connections where name = 'test'"))[0].bulk_ingest).toBe(true);
+    expect((await s.scope()).resync).toEqual({ from, to });
+  }), 30_000);
+
+test("a resync on a scope with a pass in flight is refused", () =>
+  run({ historyDays: 7 }, async (s) => {
+    await s.connect();
+    await s.idle("c1");
+    await s.w.q("update core.source_scopes set live_run = 'running' where source = 'test' and scope = 'c1'");
+    expect(await s.api.resync(s.w.ws, "test", "acct", "c1")).toMatchObject({ code: "superseded" });
+    await s.w.q("update core.source_scopes set live_run = null where source = 'test' and scope = 'c1'");
+  }), 30_000);
+
 test("a resync on a retired scope the source no longer declares leaves bulk ingest off", () =>
   run({ scopes: [{ scope: "c1", retire: "keep", requiredBy: ["intake"] }, { scope: "opt", retire: "purge", historyDays: 3 }] }, async (s, v) => {
     const t0 = s.now().getTime();
