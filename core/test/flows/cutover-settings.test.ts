@@ -143,7 +143,8 @@ test("an app_login legacy set is carried as it is, with no edge", async () => {
 });
 
 test("imported grants never widen: a tool beyond the manifest is listed, not carried", async () => {
-  const x = await open();
+  // The owner's own grants are the connections instance.yaml overrides name: only those are carried.
+  const x = await open({ instance: "overrides:\n  agents:\n    scout:\n      connections:\n        conn?: [read1]\n" });
   // Its module is loaded: the manifest's grants are what the import may narrow, never widen.
   await x.w.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'scouting', 'official', '', 'loaded')", [x.w.ws]);
   const a: AgentIdT = await x.w.agent("scout", false, "scouting");
@@ -181,6 +182,20 @@ test("imported grants never widen: a tool beyond the manifest is listed, not car
   const off = await x.run();
   expect(off.listed.find((l) => l.ref === "orphan")?.why).toContain("its module is not loaded");
   expect(await x.w.q("select 1 from core.grants g join core.agents a on a.id = g.agent_id where a.key = 'orphan'")).toEqual([]);
+});
+
+test("a legacy module's own default grant is not carried as the owner's: the manifest's tools reach the agent", async () => {
+  const x = await open();
+  await x.w.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'scouting', 'official', '', 'loaded')", [x.w.ws]);
+  const a: AgentIdT = await x.w.agent("scout", false, "scouting");
+  await x.w.tool("conn", "read1", "read");
+  await x.w.tool("conn", "write1", "write");
+  await x.w.grantTools(a, "conn", ["read1", "write1"]);
+  // Legacy never gave the agent write1 (its runner did that work), and the owner overrode nothing: the new manifest's grant stands.
+  write(join(x.root, "config/grants/grants.json"), JSON.stringify({ agents: { [randomUUID()]: { key: "scout", tools: { conn: ["read1"] } } }, routine_keys: {} }));
+  await x.run();
+  expect((await x.w.q("select tool from core.grants where agent_id = $1 order by tool", [a])).map((r) => r.tool)).toEqual(["read1", "write1"]);
+  expect((await x.w.q("select 1 from core.revisions")).length).toBe(0);
 });
 
 test("slots across the freeze fire exactly once", async () => {

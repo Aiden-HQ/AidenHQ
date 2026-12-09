@@ -165,7 +165,14 @@ export async function runKernel(env: Env): Promise<void> {
   const dataDir = env.AIDENHQ_DATA_DIR ?? join(tmpdir(), "aidenhq-data");
   const computers = computersOpts(env, { vault, models, chatgpt, ...(claude ? { claude } : {}), classify: (p, status, text) => (p === "chatgpt" ? chatgpt : p === "claude" && claude ? claude : openrouter).classify(status, text), dataDir, ...repos, owner: async () => (await startedCore?.modules?.credentials.get("github"))?.value, listed: () => (startedCore?.modules && startedCore.view ? listedRepos(startedCore.modules, (k) => startedCore?.view?.get(ws, k)) : []) });
   // Fetched third-party modules land in `<data>/modules` (its git cache beside it): the Library lists and installs from it and the module host loads each pin from it.
-  const library = { root: join(dataDir, "modules"), fetch: { cacheDir: join(dataDir, "modules-cache") } };
+  // A repository the owner named (the instance repository above all) is read with the install's own credential for it, as the kernel's other git reads are.
+  const credential = computers
+    ? async (url: string) => {
+        const repo = /^https:\/\/github\.com\/([^/]+\/[^/]+?)(?:\.git)?$/.exec(url)?.[1];
+        return repo ? (await computers.codeHost.as(repo, "read")).token || undefined : undefined;
+      }
+    : undefined;
+  const library = { root: join(dataDir, "modules"), fetch: { cacheDir: join(dataDir, "modules-cache"), ...(credential ? { credential } : {}) } };
   // The owner's Update now and Retry go through the same loop the hourly check does (a fresh one per call: it bills its own review).
   // The loop reads the billing and settings view from the core once it exists; the Board starts inside startCore.
   let startedCore: Awaited<ReturnType<typeof startCore>> | undefined;

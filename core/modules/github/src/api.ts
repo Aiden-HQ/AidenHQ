@@ -44,13 +44,21 @@ export class NeedsAuthorization extends Error {
 // pass reads it). Every other read is credential-level (a user/org/account, a search, a listing): a 403 there is the sign-in's.
 const REPO_PATH = /^\/repos\/[^/]+\/[^/]+(?:[/?#]|$)/;
 
+// GitHub's words for a refusal: a 422 says only "Validation Failed" at the top; its cause (an org blocked by SAML SSO) is in `errors[].message`.
+function said(body: unknown): string {
+  const top = str(dig(body, "message"));
+  const errors = dig(body, "errors");
+  const each = Array.isArray(errors) ? errors.map((e) => (typeof e === "string" ? e : str(dig(e, "message")))).filter(Boolean) : [];
+  return each.length ? each.join("; ") : top;
+}
+
 // The need a REST refusal means, or undefined when it is an ordinary error. A 401 is a sign-in the owner reconnects; an org's
 // SAML SSO (the 422 search refusal, or the `x-github-sso: required` header on a 403) and an OAuth app it restricts are their
 // own pages; a GitHub App not installed is a 404 on an org read. A generic 403 only counts on a credential-level read (any
 // path that is not one repository's): on one repository it is that repo's grant, which a backoff would not fix. GitHub's own
 // words travel in `message`.
 export function authNeed(status: number, headers: Record<string, string>, body: unknown, path: string): AuthNeed | undefined {
-  const message = str(dig(body, "message"));
+  const message = said(body);
   const sso = headers["x-github-sso"] ?? "";
   const ssoUrl = /\burl=(\S+)/.exec(sso)?.[1];
   const org = /\/orgs\/([^/]+)\/sso/.exec(ssoUrl ?? "")?.[1];
