@@ -251,11 +251,11 @@ test("a closed task's trim drops regenerable files and keeps the checkout and it
   const ws = join(tmp, "trim-ws"), repo = join(ws, "repo");
   const sh = (cmd: string, cwd = repo) => { const r = spawnSync("sh", ["-c", cmd], { cwd, encoding: "utf8", env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" } }); expect(r.status, r.stderr).toBe(0); };
   mkdirSync(repo, { recursive: true });
-  sh("git init -q . && printf 'node_modules\ndist\ncoverage\n.env\n' > .gitignore && mkdir -p src dist coverage packages/a/node_modules/x node_modules/y && echo c > src/a.ts && echo b > coverage/c.json && echo d > dist/keep.js && echo n > packages/a/node_modules/x/i.js && echo n > node_modules/y/i.js && echo S=1 > .env && git add .gitignore src && git -c user.email=a@b -c user.name=n commit -qm c && echo wip >> src/a.ts && echo new > src/new.ts");
+  sh("git init -q . && printf 'node_modules\ndist\ncoverage\ntarget\n.env\n' > .gitignore && mkdir -p src dist target coverage packages/a/node_modules/x node_modules/y && echo c > src/a.ts && echo b > coverage/c.json && echo d > dist/keep.js && echo S=2 > target/.env && echo n > packages/a/node_modules/x/i.js && echo n > node_modules/y/i.js && echo S=1 > .env && git add .gitignore src && git -c user.email=a@b -c user.name=n commit -qm c && echo wip >> src/a.ts && echo new > src/new.ts");
   sh("mkdir -p .aidenhq/home/.bun/install/cache .aidenhq/home/.npm .aidenhq/codex && echo z > .aidenhq/home/.bun/install/cache/p && echo t > .aidenhq/codex/thread", ws);
   sh(TRIM_SCRIPT.replaceAll("/workspace", ws), ws);
   const left = spawnSync("sh", ["-c", "find . -name .git -prune -o -type f -print | sort"], { cwd: ws, encoding: "utf8" }).stdout.trim().split("\n");
-  expect(left).toEqual(["./.aidenhq/codex/thread", "./.aidenhq/trimmed", "./repo/.env", "./repo/.gitignore", "./repo/dist/keep.js", "./repo/src/a.ts", "./repo/src/new.ts"]);
+  expect(left).toEqual(["./.aidenhq/codex/thread", "./.aidenhq/trimmed", "./repo/.env", "./repo/.gitignore", "./repo/dist/keep.js", "./repo/src/a.ts", "./repo/src/new.ts", "./repo/target/.env"]);
   expect(readFileSync(join(repo, "src/a.ts"), "utf8")).toBe("c\nwip\n");
 });
 
