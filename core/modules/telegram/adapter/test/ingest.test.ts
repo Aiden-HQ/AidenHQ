@@ -82,6 +82,25 @@ test("what arrived while the adapter was down is read back from history", async 
   expect(w.updates(1).map((u) => (u.kind === "message" ? u.message_id : u.kind))).toEqual(["6", "7", "8"]);
 });
 
+test("the read-back loads the chat lists first: a chat TDLib has not loaded is refused, as after every restart", async () => {
+  const w = world();
+  await w.emit({ _: "updateNewMessage", message: msg(5) });
+  w.feed.page(1, 100);
+  let loaded = false;
+  w.td.on("loadChats", () => {
+    if (loaded) throw new TdError(404, "Not Found");
+    loaded = true;
+    return {};
+  });
+  w.td.on("getChat", () => {
+    if (!loaded) throw new TdError(404, "Chat not found");
+    return chat(7, undefined, { last_message: { id: 6, date: T0 + 6 } });
+  });
+  w.td.on("getChatHistory", { messages: [msg(6), msg(5)] });
+  await w.ingest.reconcile();
+  expect(w.updates(1).map((u) => (u.kind === "message" ? u.message_id : u.kind))).toEqual(["6"]);
+});
+
 test("the backfill leaves channels and big groups, walks one chat a page at a time and keeps to its window", async () => {
   const w = world();
   const small = { _: "chatTypeSupergroup", supergroup_id: 2 };

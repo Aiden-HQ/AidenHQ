@@ -6,3 +6,9 @@
 **/node_modules
 core/image/Dockerfile*
 core/image/ui-review/test
+!core/modules/apps-platform/design-system
+!core/modules/apps-platform/starter
+core/modules/apps-platform/starter/node_modules
+core/modules/apps-platform/starter/dist
+core/modules/apps-platform/starter/.aidenhq
+core/modules/apps-platform/starter/test-results

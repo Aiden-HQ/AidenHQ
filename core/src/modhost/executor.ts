@@ -88,6 +88,10 @@ function encodeBody(req: PlanRequest, headers: Record<string, string>, fill: (v:
 
 const failed = (error: string): Outcome => ({ outcome: "failed", error });
 
+/** A 4xx answer to a write's first request is a definite refusal: the vendor read the request and declined it. Not 408 (the
+ *  request may still be in flight), 409 (a conflict with work that may be landing) or 429 (retry later). */
+const definiteRefusal = (status: number): boolean => status >= 400 && status < 500 && status !== 408 && status !== 409 && status !== 429;
+
 // A module's write tool answers `{ ok: false, ... }` when it did not do what was asked. Its words (`error`, `detail` or `why`)
 // matching a refusal its connection documents as changing nothing (`no_effect`: an app busy with another deploy, a path its API
 // does not grant) make the write `failed`, in those words; any other `ok: false` may have acted (a run still going) and stays
@@ -135,7 +139,7 @@ function classifyMcp(c: Connection, r: McpOutcome): Outcome {
     case "rpc_error":
       return r.code === -32602 || r.code === -32601 || noEffect(c, { error: r.message }) ? failed(`the vendor refused the write (${r.code}): ${r.message}`) : { outcome: "unknown", why: `the vendor answered ${r.code}: ${r.message}` };
     case "http":
-      return r.status === 401 || r.status === 403 || noEffect(c, { status: r.status, error: r.body }) ? failed(`the vendor refused the write: ${r.status}`) : { outcome: "unknown", why: `the vendor answered ${r.status}` };
+      return definiteRefusal(r.status) || noEffect(c, { status: r.status, error: r.body }) ? failed(`the vendor refused the write: ${r.status}`) : { outcome: "unknown", why: `the vendor answered ${r.status}` };
     case "too_big":
       return { outcome: "unknown", why: `the vendor's answer ran past ${r.bytes} bytes before it could be read` };
     case "session_ended":
@@ -246,7 +250,7 @@ export function createExecutor(d: Deps): Executor {
       execute: { effectKey: r.effect_key },
     });
     if (!("ok" in out)) {
-      // Refused before its handler started; anything after that (a throw, a timeout, a restart) may have acted.
+      // Refused before anything was sent (no handler, or the module threw the SDK's `Refused`); any other throw, a timeout or a restart may have acted.
       return out.error === "refused" || out.error === "no_handler" ? failed(out.why) : { outcome: "unknown", why: out.why };
     }
     const { rows } = await d.store.pool.query(
@@ -469,7 +473,7 @@ export function createExecutor(d: Deps): Executor {
           d.mints?.[app.identity]?.refused?.(app.target, app.permissions);
           return failed(`the vendor refused the write: ${res.status} ${shown} (${lacks(app)})`);
         }
-        if (i === 0 && (res.status === 401 || res.status === 403 || noEffect(c, { status: res.status, error: text }))) return failed(`the vendor refused the write: ${res.status} ${shown}`);
+        if (i === 0 && (definiteRefusal(res.status) || noEffect(c, { status: res.status, error: text }))) return failed(`the vendor refused the write: ${res.status} ${shown}`);
         return { outcome: "unknown", why: `the vendor answered ${res.status} to request ${i}: ${shown}`, sent };
       }
       // A refusal some vendors send with a success status: only a `no_effect` that names that status and its body's pattern.

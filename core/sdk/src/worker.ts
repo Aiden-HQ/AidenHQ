@@ -1,6 +1,8 @@
 import { connect } from "node:net";
 import { z } from "zod";
 import type { HostApi, ModuleDef } from "./module.ts";
+import { retryAtOf } from "./source-module.ts";
+import { isRefused } from "./util.ts";
 import { encode, ERR, HOOKS, KernelNotice, KernelRequest, lineReader, MAX_LINE, opParts, parseJson, Response, type CallId, type Invoke } from "./protocol.ts";
 
 export type LoadedModule = { name: string; def: ModuleDef } | { name: string; failed: string };
@@ -143,7 +145,7 @@ export async function runWorker(socketPath: string, cap: string, modules: Loaded
   };
 
   // An answer over the frame limit would drop the whole worker; this call alone gets a short error instead.
-  const answer = (id: number | string, body: { result: unknown } | { error: { code: number; message: string } }) => {
+  const answer = (id: number | string, body: { result: unknown } | { error: { code: number; message: string; data?: unknown } }) => {
     const line = encode({ jsonrpc: "2.0", id, ...body });
     if (Buffer.byteLength(line) - 1 > MAX_LINE) send({ jsonrpc: "2.0", id, error: { code: ERR.failed, message: "the answer is over the protocol's 16 MiB frame limit" } });
     else if (!socket.destroyed) socket.write(line);
@@ -158,7 +160,9 @@ export async function runWorker(socketPath: string, cap: string, modules: Loaded
       const result = await f(inv.input, api(inv, l));
       answer(id, { result: result === undefined ? null : result });
     } catch (err) {
-      answer(id, { error: { code: err instanceof HostError ? err.code : ERR.failed, message: err instanceof Error ? err.message : String(err) } });
+      const at = retryAtOf(err);
+      if (at !== undefined) answer(id, { error: { code: ERR.later, message: err instanceof Error ? err.message : String(err), data: { at } } });
+      else answer(id, { error: { code: isRefused(err) ? ERR.declined : err instanceof HostError ? err.code : ERR.failed, message: err instanceof Error ? err.message : String(err) } });
     } finally {
       live.delete(inv.call);
     }

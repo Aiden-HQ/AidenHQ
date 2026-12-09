@@ -4,7 +4,8 @@ import { createHash, randomBytes } from "node:crypto";
 // and RFC 8414 discovery, dynamic client registration, PKCE codes, refresh with rotation, revocation and the device
 // flow. It records what it was asked so tests can count vendor calls.
 // `openid`: the RFC 8414 address serves a catch-all HTML page and the metadata is only at the OpenID address.
-// `nested`: token answers nest the user's token under `authed_user`, as Slack's user sign-in does.
+// `nested`: the code exchange nests the user's token under `authed_user` and a refresh answers it at the top level, as
+// Slack's user sign-in (oauth.v2.user.access) does.
 // `sparse`: the authorization-server metadata omits response_types_supported (a field a sign-in never needs).
 // `noTokenType`: token answers omit token_type (what some vendors leave out).
 // `noRevoke`: the metadata advertises no revocation endpoint (a vendor that has none).
@@ -29,10 +30,11 @@ export function oauthServer(o: { expiresIn?: number; openid?: boolean; nested?: 
     refreshes.set(refresh, client);
     return { access_token: `at-${n}`, refresh_token: refresh, ...(o.noTokenType ? {} : { token_type: "Bearer" }), expires_in: cfg.expiresIn, scope: "read" };
   };
-  const issue = (client: string) => {
+  const issue = (client: string, grant?: string) => {
     const token = pair(client);
-    // Slack's dialect: the user's token nested under authed_user.
-    return o.nested ? { ok: true, authed_user: token } : token;
+    // Slack's dialect: a sign-in nests the user's token under authed_user; a refresh answers it flat.
+    if (!o.nested) return token;
+    return grant === "refresh_token" ? { ok: true, ...token, token_type: "user" } : { ok: true, authed_user: token };
   };
   const json = (body: unknown, status = 200) => Response.json(body, { status });
   const server = Bun.serve({
@@ -118,7 +120,7 @@ export function oauthServer(o: { expiresIn?: number; openid?: boolean; nested?: 
             const client = refreshes.get(rt);
             if (cfg.revoked || !client) return json({ error: "invalid_grant", error_description: "Token has been expired or revoked" }, o.revoked200 ? 200 : 400);
             refreshes.delete(rt);
-            return json(issue(client));
+            return json(issue(client, "refresh_token"));
           }
           if (grant === "urn:ietf:params:oauth:grant-type:device_code") {
             const d = devices.get(form?.get("device_code") ?? "");

@@ -135,7 +135,7 @@ function fakes() {
         { name: "notes", marketplace: "hub", title: "Notes", description: "Keeps notes", sha: "b".repeat(40) },
       ],
     },
-    connect: { tiles: async () => [{ module: "kit", connection: "kit-api", title: "Kit API", status: "needs_connect" }] },
+    connect: { tiles: async () => [{ module: "kit", connection: "kit-api", title: "Kit API", status: "needs_connect" }, { module: "kit", connection: "kit-old", title: "Kit Old", status: "needs_connect", since: "2026-12-08T19:17:43.644Z" }, { module: "kit", connection: "kit-fine", title: "Kit Fine", status: "connected", since: "2026-12-08T19:17:43.644Z" }] },
   };
   const board: BoardPorts = {
     // The agents door reads teammates from the loaded modules' manifests: `kit` declares the `helper` the team fixture makes live.
@@ -173,7 +173,14 @@ test("each ported tool matches its route", async () => {
   await x.w.settled(work);
 
   // Reads: the tool's data is the route's answer.
-  expect(steady(await x.data("status"))).toEqual(steady(await x.direct("GET", "/api/home")));
+  // The connections that need the owner ride along, the one that stopped first, each with its board link.
+  expect(steady(await x.data("status"))).toEqual({
+    ...Obj.parse(steady(await x.direct("GET", "/api/home"))),
+    connections: [
+      { connection: "kit-old", title: "Kit Old", state: "needs_reconnect", since: "2026-12-08T19:17:43.644Z", link: `${x.base}/#/settings/connections?connect=kit-old` },
+      { connection: "kit-api", title: "Kit API", state: "not_set_up", link: `${x.base}/#/settings/connections?connect=kit-api` },
+    ],
+  });
   const board = z.object({ buckets: z.record(z.string(), Rows), work: Rows }).loose().parse(await x.direct("GET", "/api/board"));
   expect(await x.data("tasks")).toEqual({ tasks: Object.entries(board.buckets).flatMap(([bucket, l]) => l.map((t) => ({ bucket, ...t }))), next_cursor: null });
   expect(await x.data("tasks", { agent: "helper" })).toEqual({ tasks: board.work.filter((t) => t.assignee === helper), next_cursor: null });
@@ -208,7 +215,14 @@ test("each ported tool matches its route", async () => {
   expect(unfence(await x.data("modules", { browse: "notes" }))).toMatchObject({ modules: [{ name: "notes", title: "Notes" }] });
   expect(await x.data("modules", { name: "core" })).toEqual({ settings: await x.direct("GET", "/api/settings", { input: { scope: "core" } }) });
   expect(await x.data("modules", { name: "kit" })).toMatchObject({ module: { name: "kit" }, settings: await x.direct("GET", "/api/settings", { input: { scope: "kit" } }) });
-  expect(await x.data("connect")).toEqual({ connections: [{ module: "kit", connection: "kit-api", title: "Kit API", status: "needs_connect", link: `${x.base}/#/settings/connections?connect=kit-api` }], add_connection: `${x.base}/#/settings/connections/add` });
+  expect(await x.data("connect")).toEqual({
+    connections: [
+      { module: "kit", connection: "kit-api", title: "Kit API", status: "needs_connect", link: `${x.base}/#/settings/connections?connect=kit-api` },
+      { module: "kit", connection: "kit-old", title: "Kit Old", status: "needs_connect", since: "2026-12-08T19:17:43.644Z", link: `${x.base}/#/settings/connections?connect=kit-old` },
+      { module: "kit", connection: "kit-fine", title: "Kit Fine", status: "connected", since: "2026-12-08T19:17:43.644Z", link: `${x.base}/#/settings/connections?connect=kit-fine` },
+    ],
+    add_connection: `${x.base}/#/settings/connections/add`,
+  });
   const teamRows = Obj.parse(await x.direct("GET", "/api/teammates"));
   expect(unfence(await x.data("teammates"))).toEqual({ teammates: teamRows.rows, first: teamRows.first });
   expect(unfence(await x.data("teammates"))).toMatchObject({ teammates: [expect.objectContaining({ ref: "kit:helper", name: "Helper", job: "Helps", module: "kit", onTeam: true })], first: null });
