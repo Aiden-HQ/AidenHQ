@@ -23,8 +23,18 @@ export const CONN = "github";
 // `review`: the AI reviewer, run between a destructive write's intent and its send (default: approve).
 // `modules`: other real official modules loaded beside it unchanged (their tests left out), such as ship and code-review.
 // `app`, `checker`: the install's GitHub App and the checker App, minted against the fake's address.
-export async function githubWorld(o: { moduleTicks?: boolean; modules?: string[]; stubs?: Record<string, { manifest: string; main?: string; agent?: string }>; localStubs?: Record<string, { manifest: string; main?: string; agent?: string }>; publish?: { instanceRepo?: string; listed?: (repo: string) => boolean; repos?: string }; review?: () => Promise<void>; app?: (api: string) => AppMint; checker?: (api: string) => AppMint; loop?: WorldOpts["loop"] } = {}) {
+const delegate = (get: () => AppMint | undefined): AppMint => ({
+  token: async (t, p, o) => get()?.token(t, p, o),
+  forget: (t) => get()?.forget(t),
+  refused: (t, p) => get()?.refused?.(t, p),
+  lacks: (t, p) => get()?.lacks?.(t, p) ?? false,
+  identity: async () => get()?.identity?.(),
+});
+
+export async function githubWorld(o: { moduleTicks?: boolean; modules?: string[]; stubs?: Record<string, { manifest: string; main?: string; agent?: string }>; localStubs?: Record<string, { manifest: string; main?: string; agent?: string }>; publish?: { instanceRepo?: string; listed?: (repo: string) => boolean; repos?: string }; review?: () => Promise<void>; app?: (api: string) => AppMint; checker?: (api: string) => AppMint; dynamicMints?: boolean; loop?: WorldOpts["loop"] } = {}) {
   const vendor = await fakeHttp();
+  // What a pooled world's tests vary without a new world: the review hook and the scope's `listed`.
+  const hooks: { review?: (() => Promise<void>) | undefined; listed?: ((repo: string) => boolean) | undefined; app?: AppMint | undefined; checker?: AppMint | undefined } = { review: o.review, listed: o.publish?.listed };
   const host = `127.0.0.1:${vendor.port}`;
   const root = mkdtempSync(join(tmpdir(), "ahq-github-"));
   const dir = join(root, "github");
@@ -56,17 +66,18 @@ export async function githubWorld(o: { moduleTicks?: boolean; modules?: string[]
     livenessMs: 10_000,
     ...(o.loop ? { loop: o.loop } : {}),
     // The AI reviewer approves every destructive write here: what reaches GitHub is under test, not the review.
-    review: async () => (await o.review?.(), { decision: "approve", reason: "test" }),
+    review: async () => (await hooks.review?.(), { decision: "approve", reason: "test" }),
     net: netPolicy({ allow: [host], allowHttp: true }),
     credentials: { [`${CONN}/default`]: { authorization: "Bearer token-gh" } },
-    ...(o.app || o.checker ? { mints: { ...(o.app ? { install: o.app(vendor.url) } : {}), ...(o.checker ? { checker: o.checker(vendor.url) } : {}) } } : {}),
+    // `dynamicMints`: both Apps are always there, as in production, and whichever a test sets (`useApp`, `useChecker`) is the one that answers.
+    ...(o.dynamicMints ? { mints: { install: delegate(() => hooks.app), checker: delegate(() => hooks.checker) } } : o.app || o.checker ? { mints: { ...(o.app ? { install: o.app(vendor.url) } : {}), ...(o.checker ? { checker: o.checker(vendor.url) } : {}) } } : {}),
     ...(o.publish
       ? {
           code: {
             launcher: { url: "http://127.0.0.1:9", key: () => "k", boxUrl: "http://127.0.0.1:9" },
             codeHost: localCodeHost(o.publish.repos ?? join(root, "repos")),
             dataDir: join(root, "data"),
-            scope: { listed: (repo: string) => o.publish?.listed?.(repo) ?? true, agentsOrgs: () => [] },
+            scope: { listed: (repo: string) => hooks.listed?.(repo) ?? true, agentsOrgs: () => [] },
             publish: { instanceRepo: () => o.publish?.instanceRepo, productRepo: () => undefined, platform: () => false, securityPrs: () => undefined },
             price: () => "unlisted" as const,
             openrouterKey: () => undefined,
@@ -87,16 +98,38 @@ export async function githubWorld(o: { moduleTicks?: boolean; modules?: string[]
     await h.task(agent);
     return until(`${tool} to answer`, async () => result, 20_000);
   };
+  const touched = new Set<string>();
   const setting = async (key: string, value: unknown) => {
+    touched.add(key);
     const subject = { kind: "setting" as const, key };
     const rev = (await h.core.settings.read(h.ws, [subject]))[0]?.rev ?? 0;
     const r = await h.core.settings.ownerSave(h.ws, h.ownerId, [{ subject, value, base: rev }], "board");
     if ("kind" in r && r.kind === "refused") throw new Error(`setting ${key}: ${JSON.stringify(r)}`);
   };
+  const initial = { ...hooks };
+  const defaultAnswer = vendor.state.answer;
+  // Back to a fresh world's state for the next test of a pool: the vendor's record and answers, the hooks, and the module's tables.
+  const reset = async () => {
+    vendor.seen.length = 0;
+    vendor.state.answer = defaultAnswer;
+    Object.assign(hooks, initial, { app: undefined, checker: undefined });
+    // What the module said on the feed: the feed dedupes by what happened to a PR, which tests reuse.
+    await h.db.owner.pool.query("delete from events.log where workspace_id = $1 and source = 'github'", [h.ws]);
+    await h.db.owner.pool.query("delete from core.flow_churn where workspace_id = $1", [h.ws]);
+    // A setting a test saved goes back to its default.
+    for (const key of touched) await setting(key, null);
+    touched.clear();
+    const tables = await h.q("select tablename from pg_tables where schemaname = 'mod_github' and tablename <> 'aidenhq_migrations'");
+    if (tables.length) await h.db.owner.pool.query(`truncate ${tables.map((t) => `mod_github.${String(t.tablename)}`).join(", ")}`);
+  };
   return {
     h,
     vendor,
     agent,
+    hooks,
+    reset,
+    useApp: (make: (api: string) => AppMint) => void (hooks.app = make(vendor.url)),
+    useChecker: (make: (api: string) => AppMint) => void (hooks.checker = make(vendor.url)),
     call,
     setting,
     async close() {
@@ -106,3 +139,27 @@ export async function githubWorld(o: { moduleTicks?: boolean; modules?: string[]
   };
 }
 export type GithubWorld = Awaited<ReturnType<typeof githubWorld>>;
+
+// The world a file's tests share: `get(key, opts)` builds it the first time a key is asked for and hands the same one back,
+// reset, for the next test with that key, so a file pays one boot per run of tests with the same configuration instead of one per
+// test (a test file lists its tests grouped by key). Asking for another key closes the world first: loops of idle worlds cost
+// CPU and database connections. Tests of a file run one at a time, and each names its own tasks, repos and branches.
+export function githubPool() {
+  let current: { key: string; w: GithubWorld } | undefined;
+  return {
+    async get(key: string, o: Parameters<typeof githubWorld>[0] = {}): Promise<GithubWorld> {
+      if (current?.key === key) {
+        await current.w.reset();
+        return current.w;
+      }
+      await this.closeAll();
+      current = { key, w: await githubWorld(o) };
+      return current.w;
+    },
+    async closeAll() {
+      const w = current?.w;
+      current = undefined;
+      await w?.close();
+    },
+  };
+}

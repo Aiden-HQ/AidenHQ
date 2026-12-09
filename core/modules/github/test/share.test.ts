@@ -1,5 +1,5 @@
-import { afterEach, expect, test } from "bun:test";
-import { CONN, githubWorld, type GithubWorld } from "../../../test/github-world.ts";
+import { afterAll, expect, test } from "bun:test";
+import { CONN, githubPool, type GithubWorld } from "../../../test/github-world.ts";
 import type { Seen } from "../../../test/fakes/http-vendor.ts";
 import { until } from "../../../test/until.ts";
 import { upsertMarketplace } from "../src/share.ts";
@@ -9,10 +9,9 @@ import { upsertMarketplace } from "../src/share.ts";
 // branch, someone else's folder or entry, or the product or instance repository. Filed by the owner's own save. Synthetic data only.
 
 let g: GithubWorld | undefined;
-afterEach(async () => {
-  await g?.close();
-  g = undefined;
-}, 30_000);
+// One world per configuration, reset between tests (a boot is a second): each test owns its tasks, repos and branches.
+const pool = githubPool();
+afterAll(() => pool.closeAll(), 30_000);
 
 const path = (r: Seen) => r.path.split("?")[0] ?? "";
 const json = (r: Seen | undefined): Record<string, unknown> => JSON.parse(r?.body.toString("utf8") || "null") as Record<string, unknown>;
@@ -23,7 +22,7 @@ const sent = (w: GithubWorld) => w.vendor.seen.filter((r) => r.method !== "GET")
 
 type Dest = { tip?: string; tree?: { path: string; type: string }[]; market?: string };
 async function world(d: Dest = {}) {
-  const w = await githubWorld({ publish: { instanceRepo: "me/instance" } });
+  const w = await pool.get("w7d3ebc", { publish: { instanceRepo: "me/instance" } });
   await w.setting("github_product_repo", "acme/product");
   w.vendor.state.answer = (r) => {
     const p = path(r);
@@ -67,7 +66,6 @@ test("the previewed files and a marketplace entry become one GitHub-made commit 
 test("a branch that moves after the check is a confirmed failure, never an unknown write, and an executable at a previewed path refuses", async () => {
   g = await world({ tree: [{ path: "notes/manifest.yaml", type: "blob", mode: "100755" } as { path: string; type: string }, { path: "marketplace.json", type: "blob" }], market: JSON.stringify({ plugins: [{ name: "notes", source: "./notes" }] }) });
   expect(await share(g)).toMatchObject({ kind: "refused", why: expect.stringContaining("executable file or link") });
-  await g.close();
   g = await world();
   const answer = g.vendor.state.answer;
   g.vendor.state.answer = (r, n) => (path(r) === "/graphql" ? { status: 200, body: '{"data":{"createCommitOnBranch":null},"errors":[{"message":"Expected branch to point to the head"}]}' } : answer(r, n));
@@ -91,16 +89,12 @@ test("nothing is shared over a moved branch, someone else's folder or entry, a m
   await refused({ repo: "local/x" }, "on this server");
   g.vendor.state.answer = ((prev) => (r: Seen, n: number) => (r.method === "GET" && path(r) === "/repos/me/market" ? { status: 200, body: { private: true } } : prev(r, n)))(g.vendor.state.answer);
   await refused({}, "not a public repository");
-  await g.close();
   g = await world({ tree: [{ path: "notes/a.md", type: "blob" }, { path: "marketplace.json", type: "blob" }], market: JSON.stringify({ plugins: [{ name: "other", source: "./other" }] }) });
   await refused({}, "doesn't list as this module");
-  await g.close();
   g = await world({ tree: [{ path: "marketplace.json", type: "tree" }] });
   await refused({}, "folder or submodule named marketplace.json");
-  await g.close();
   g = await world({ tree: [{ path: "notes", type: "commit" }] });
   await refused({}, "named notes where the module's folder goes");
-  await g.close();
   g = await world({ tree: [{ path: "marketplace.json", type: "blob" }], market: JSON.stringify({ plugins: [{ name: "notes", source: "./elsewhere" }] }) });
   await refused({}, "from another source");
   expect(sent(g)).toEqual([]);
