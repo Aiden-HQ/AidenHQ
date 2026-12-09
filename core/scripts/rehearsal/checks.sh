@@ -67,35 +67,10 @@ core() {
     [ -n "$gt" ] && pass "grafana: the Viewer token in the vault is accepted by Grafana" || bad "grafana: no Viewer token Grafana accepts after 5 minutes (journalctl -u aidenhq-updater | grep -i grafana)"
   else info "grafana: monitoring is not placed here, so no local Grafana"; fi
 
-  # Legacy's addresses still answer (kept-addresses.ts): its board URL is the board's origin and serves the board, its MCP endpoint
-  # and a sign-in callback; its admin listener's address redirects there. Meaningful only on a VM whose legacy board was on https
-  # (the tailnet layout with the board on 8443, or public); a local legacy board has none to keep.
-  local envf="/home/$U/aidenhq/.env" old admin origin key cb code
-  old="$(grep -E '^BOARD_LAN_URL=' "$envf" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d "\"'" | sed 's#/*$##')"
-  admin="$(grep -E '^AIDENHQ_ADMIN_URL=' "$envf" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d "\"'" | sed 's#/*$##')"
-  case "$old" in
-    https://*)
-      origin="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' aidenhq-kernel-1 | sed -n 's/^AIDENHQ_BOARD_ORIGIN=//p')"
-      [ "$origin" = "$old" ] && pass "the board's origin is legacy's: $old" || bad "the board's origin is ${origin:-unset}, legacy's was $old"
-      curl -fsS --max-time 15 "$old/ready" 2>/dev/null | grep -q aidenhq-ready && pass "the old board URL answers" || bad "the old board URL $old does not answer"
-      code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 -X POST -H 'content-type: application/json' -d '{}' "$old/mcp")"
-      [ "$code" = 401 ] && pass "the old MCP URL answers (401: it asks for sign-in)" || bad "the old MCP URL $old/mcp answered $code"
-      key="$(sed -n 's/^AIDENHQ_PROBE_KEY=//p' /opt/aidenhq/kernel.env)"
-      cb="$(curl -fsS --max-time 10 -H "x-aidenhq-probe: $key" http://127.0.0.1:3121/v1/signin/routes 2>/dev/null | jq -r '.callbacks[0] // empty')"
-      if [ -z "$cb" ]; then info "no sign-in declares a callback here"
-      else
-        code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "$old$cb?probe=1")"
-        [ "$code" = 400 ] && pass "an OAuth callback answers at the old address ($cb)" || bad "the OAuth callback $old$cb answered $code (400 expected)"
-      fi
-      case "$admin" in
-        https://*)
-          code="$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 15 "$admin/ready")"
-          [ "$code" = "308 $old/ready" ] && pass "the old admin address redirects to the board" || bad "the old admin address $admin answered '$code' (308 to $old expected)"
-          ;;
-      esac
-      ;;
-    *) info "legacy's board was not on https (${old:-unset}): no kept address to check" ;;
-  esac
+  # Legacy's addresses still answer (kept-addresses.ts): the board at its origin (legacy's when it was on this host), its MCP endpoint
+  # and a sign-in callback there, and each kept old address redirecting to it. Only a tailscale or public legacy is carried; the
+  # checks that the old URL is kept bite only on a VM set up in that layout (the board on 8443, serve rules on 443 and 8446).
+  addresses
 
   # The instance repo: a local remote only (nothing here can push to GitHub's instance repo).
   local d remotes
@@ -105,6 +80,41 @@ core() {
     remotes="$(awk '{print $2}' <<<"$remotes" | sort -u | tr '\n' ' ')"
     [ -n "${remotes// /}" ] || { bad "$d has no remote"; continue; }
     grep -q github.com <<<"$remotes" && bad "$d pushes to GitHub: $remotes" || pass "$d remote is local: $remotes"
+  done
+}
+
+addresses() {
+  local lmode emode host origin old oldhost key routes cb code p U_DIR=/var/lib/aidenhq/updater
+  lmode="$(cat "/home/$U/aidenhq/config/exposure" 2>/dev/null)"
+  case "$lmode" in
+    tailscale|public) ;;
+    *) info "addresses: legacy's exposure is ${lmode:-unset}; the cutover carries no address for it"; return ;;
+  esac
+  emode="$(jq -r .mode "$U_DIR/exposure.json" 2>/dev/null)"
+  [ "$emode" = "$lmode" ] && pass "addresses: the core is on legacy's $lmode exposure" || { bad "addresses: legacy was on $lmode, the core is on ${emode:-unknown}"; return; }
+  host="$(jq -r 'if .mode == "tailscale" then .name else .ip end' "$U_DIR/exposure.json")"
+  origin="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' aidenhq-kernel-1 | sed -n 's/^AIDENHQ_BOARD_ORIGIN=//p')"
+  old="$(grep -E '^BOARD_LAN_URL=' "/home/$U/aidenhq/.env" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d "\"'" | sed 's#/*$##')"
+  oldhost="$(sed -E 's#^https://([^:/]+).*#\1#' <<<"$old")"
+  if [ "${old:0:8}" = https:// ] && [ "$oldhost" = "$host" ]; then
+    [ "$origin" = "$old" ] && pass "addresses: the board's origin is legacy's $old" || bad "addresses: the board's origin is ${origin:-unset}, legacy's was $old"
+  else info "addresses: legacy's board URL (${old:-unset}) is not on this host ($host): its port is not kept here"; fi
+  curl -fsS --max-time 15 "$origin/ready" 2>/dev/null | grep -q aidenhq-ready && pass "addresses: the board answers at $origin" || bad "addresses: the board does not answer at $origin"
+  code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 -X POST -H 'content-type: application/json' -d '{}' "$origin/mcp")"
+  [ "$code" = 401 ] && pass "addresses: the MCP URL answers (401: it asks for sign-in)" || bad "addresses: $origin/mcp answered $code"
+  key="$(sed -n 's/^AIDENHQ_PROBE_KEY=//p' /opt/aidenhq/kernel.env)"
+  if routes="$(curl -fsS --max-time 10 -H "x-aidenhq-probe: $key" http://127.0.0.1:3121/v1/signin/routes)" && cb="$(jq -er '.callbacks | arrays | (.[0] // "")' <<<"$routes")"; then
+    if [ -z "$cb" ]; then info "addresses: no sign-in declares a callback here"
+    else
+      code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "$origin$cb?probe=1")"
+      [ "$code" = 400 ] && pass "addresses: an OAuth callback answers at the origin ($cb)" || bad "addresses: the OAuth callback $origin$cb answered $code (400 expected)"
+    fi
+  else bad "addresses: the kernel did not list its sign-in callbacks"; fi
+  if [ ! -f "$U_DIR/kept.json" ]; then info "addresses: nothing kept beyond 443 (no kept.json)"; return; fi
+  for p in $(jq -r '((if (.port // 443) != 443 then [443] else [] end) + .redirect) | unique | .[]' "$U_DIR/kept.json"); do
+    local at="https://$host"; [ "$p" = 443 ] || at="https://$host:$p"
+    code="$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 15 "$at/ready")"
+    [ "$code" = "308 $origin/ready" ] && pass "addresses: the old address $at redirects to the board" || bad "addresses: the old address $at answered '$code' (308 to $origin expected)"
   done
 }
 

@@ -35,12 +35,13 @@ export function withKept(e: Exposure, k: Kept | null): Exposure {
   return e;
 }
 
-/** One `tailscale serve` rule on this host: its port, and the upstream it proxies (null for a TCP forward or a text handler). */
-export type Served = { port: number; proxy: string | null; tcp: boolean };
+/** One `tailscale serve` rule on this host: its port, how it listens (https, plain http, or a TCP forward), the path it is mounted
+ * at, and the upstream it proxies (null for a TCP forward or a text handler). */
+export type Served = { port: number; listen: "https" | "http" | "tcp"; path: string; proxy: string | null };
 
 /** The rules in `tailscale serve status --json`; empty for anything unreadable (no tailscale, nothing served). */
 export function servedRules(json: string): Served[] {
-  const S = z.object({ TCP: z.record(z.string(), z.unknown()).optional(), Web: z.record(z.string(), z.object({ Handlers: z.record(z.string(), z.object({ Proxy: z.string().optional() }).loose()).optional() }).loose()).optional() }).loose();
+  const S = z.object({ TCP: z.record(z.string(), z.object({ HTTP: z.boolean().optional() }).loose()).optional(), Web: z.record(z.string(), z.object({ Handlers: z.record(z.string(), z.object({ Proxy: z.string().optional() }).loose()).optional() }).loose()).optional() }).loose();
   let s: z.infer<typeof S>;
   try {
     s = S.parse(JSON.parse(json || "{}"));
@@ -50,13 +51,17 @@ export function servedRules(json: string): Served[] {
   const out: Served[] = [];
   for (const [hostPort, w] of Object.entries(s.Web ?? {})) {
     const port = Number(hostPort.split(":").pop());
-    for (const h of Object.values(w.Handlers ?? {})) out.push({ port, proxy: h.Proxy?.replace(/\/$/, "") ?? null, tcp: false });
+    const listen = s.TCP?.[String(port)]?.HTTP ? "http" : "https";
+    for (const [path, h] of Object.entries(w.Handlers ?? {})) out.push({ port, listen, path, proxy: h.Proxy?.replace(/\/$/, "") ?? null });
   }
-  // A Web entry's port is also listed under TCP (HTTPS: true); only a bare forward is a TCP rule of its own.
+  // A Web entry's port is also listed under TCP (as HTTPS or HTTP); only a bare forward is a TCP rule of its own.
   const web = new Set(out.map((r) => r.port));
-  for (const p of Object.keys(s.TCP ?? {}).map(Number)) if (!web.has(p)) out.push({ port: p, proxy: null, tcp: true });
+  for (const p of Object.keys(s.TCP ?? {}).map(Number)) if (!web.has(p)) out.push({ port: p, listen: "tcp", path: "/", proxy: null });
   return out.filter((r) => Number.isInteger(r.port));
 }
+
+/** The `tailscale serve` arguments that turn one rule off: its own listener and, below `/`, its own mount path. */
+export const serveOff = (r: Served): string[] => ["serve", `--${r.listen}=${r.port}`, ...(r.listen !== "tcp" && r.path !== "/" ? [`--set-path=${r.path}`] : []), "off"];
 
 // What legacy served from loopback that the core no longer runs: Paperclip, the kernel's admin listener and the old board.
 const RETIRED = /^https?:\/\/(127\.0\.0\.1|localhost):(3100|3120|3121)\/?$/;
@@ -101,8 +106,8 @@ type CarryDeps = {
   /** The Exposure for a mode on this host (wire.ts resolve, which applies a kept record itself). */
   resolve(mode: string): Promise<Exposure>;
   kept: { read(): Kept | null; write(k: Kept): void };
-  /** Turns off legacy's `tailscale serve` rules on these ports, and only those. */
-  retire(ports: number[]): Promise<void>;
+  /** Turns off legacy's `tailscale serve` rules that `pick` names, and only those. */
+  retire(pick: (r: Served) => boolean): Promise<void>;
   switch(previous: Exposure, next: Exposure): Promise<Switch>;
 };
 
@@ -124,7 +129,10 @@ export async function carryExposure(d: CarryDeps): Promise<void> {
     if (k) d.kept.write(k);
   }
   const next = checked(withKept(fresh, k));
-  if (mode === "tailscale") await d.retire([...new Set([443, DOOR_PORT, ...keptPorts(next)])]);
+  // Caddy binds 443 and the kept ports; the module door's 8447 only while a door exists, so a rule there goes only if it was legacy's
+  // own door (to the gate on 3130), never an owner's.
+  const taken = new Set([443, ...keptPorts(next)]);
+  if (mode === "tailscale") await d.retire((r) => taken.has(r.port) || (r.port === DOOR_PORT && r.proxy !== null && /:3130\/?$/.test(r.proxy)));
   const r = await d.switch(d.current, next);
   if (!r.ok) throw new Error(`the board's ${mode} route did not verify (${r.hop}); it stays on local: run the installer with --exposure ${mode}`);
 }

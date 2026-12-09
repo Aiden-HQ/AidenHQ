@@ -2,13 +2,13 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { HEADER, Paths, applyExposure, carriedAddresses, carryExposure, checked, exposureStore, keptStore, originOf, renderCaddy, renderCompose, servedRules, verifyRoute, withKept, type Exec, type Exposure, type ExposureOps, type Kept, type Probe, type Reply } from "../../src/updater/index.ts";
+import { HEADER, Paths, applyExposure, carriedAddresses, carryExposure, checked, exposureStore, keptStore, originOf, renderCaddy, renderCompose, serveOff, servedRules, type Served, verifyRoute, withKept, type Exec, type Exposure, type ExposureOps, type Kept, type Probe, type Reply } from "../../src/updater/index.ts";
 import { manifest } from "./world.ts";
 
 const NAME = "agents.tail1234.ts.net";
 const ts: Exposure = { mode: "tailscale", name: NAME, ip: "100.64.0.7" };
 const pub: Exposure = { mode: "public", ip: "203.0.113.7" };
-const web = (port: number, proxy: string) => ({ port, proxy, tcp: false });
+const web = (port: number, proxy: string, path = "/") => ({ port, listen: "https" as const, path, proxy });
 // An install from before ops/setup.sh served the board on 443: Paperclip on 443, the board on 8443, the admin listener on 8446,
 // Grafana on 8444 by hand, and the module door on 8447.
 const OLD_LAYOUT = {
@@ -32,9 +32,14 @@ test("a legacy install keeps the board's own port, and its other addresses redir
   expect(carriedAddresses("tailscale", NAME, { board: `https://${NAME}:8447`, served: [] })).toBeNull();
 });
 
-test("tailscale serve's status is read as one rule per port, TCP forwards apart", () => {
-  const status = { TCP: { "443": { HTTPS: true }, "2222": { TCPForward: "127.0.0.1:22" } }, Web: { [`${NAME}:443`]: { Handlers: { "/": { Proxy: "http://127.0.0.1:3100/" } } } } };
-  expect(servedRules(JSON.stringify(status))).toEqual([web(443, "http://127.0.0.1:3100"), { port: 2222, proxy: null, tcp: true }]);
+test("tailscale serve's status is read as one rule per mount, each turned off by its own listener and path", () => {
+  const status = {
+    TCP: { "443": { HTTPS: true }, "8080": { HTTP: true }, "2222": { TCPForward: "127.0.0.1:22" } },
+    Web: { [`${NAME}:443`]: { Handlers: { "/": { Proxy: "http://127.0.0.1:3100/" }, "/grafana": { Proxy: "http://127.0.0.1:3131" } } }, [`${NAME}:8080`]: { Handlers: { "/": { Proxy: "http://127.0.0.1:3121" } } } },
+  };
+  const rules = servedRules(JSON.stringify(status));
+  expect(rules).toEqual([web(443, "http://127.0.0.1:3100"), web(443, "http://127.0.0.1:3131", "/grafana"), { port: 8080, listen: "http", path: "/", proxy: "http://127.0.0.1:3121" }, { port: 2222, listen: "tcp", path: "/", proxy: null }]);
+  expect(rules.map(serveOff)).toEqual([["serve", "--https=443", "off"], ["serve", "--https=443", "--set-path=/grafana", "off"], ["serve", "--http=8080", "off"], ["serve", "--tcp=2222", "off"]]);
   expect(servedRules("not json")).toEqual([]);
 });
 
@@ -95,6 +100,8 @@ test("a settings push or a switch away and back resolves to the same kept addres
   expect(withKept(pub, KEPT)).toEqual(pub);
 });
 
+// What the host serves at the cutover: legacy's rules, an owner's own one on 9000, and one on 8447 that is not legacy's gate.
+const RULES = [...OLD_LAYOUT.served, web(8443, "http://127.0.0.1:3121", "/old"), web(9000, "http://127.0.0.1:8080")];
 function carry(o: { current?: Exposure; mode?: string | null; kept?: Kept | null; addresses?: typeof OLD_LAYOUT; ok?: boolean } = {}) {
   const log: string[] = [];
   let record = o.kept ?? null;
@@ -105,7 +112,7 @@ function carry(o: { current?: Exposure; mode?: string | null; kept?: Kept | null
     addresses: async () => (log.push("addresses"), o.addresses ?? OLD_LAYOUT),
     resolve: async (mode: string) => (mode === "public" ? pub : ts),
     kept: { read: () => record, write: (k: Kept) => void ((record = k), log.push("keep")) },
-    retire: async (ports: number[]) => void log.push(`retire ${ports.join(",")}`),
+    retire: async (pick: (r: Served) => boolean) => void log.push(`retire ${RULES.filter(pick).map((r) => `${r.port}${r.path}`).join(",")}`),
     switch: async (_p: Exposure, next: Exposure) => (switched.push(next), o.ok === false ? { ok: false as const, hop: "tailscale: did not answer", restored: true } : { ok: true as const, url: originOf(next), notes: [] }),
   };
   return { deps, log, switched, record: () => record };
@@ -114,12 +121,13 @@ function carry(o: { current?: Exposure; mode?: string | null; kept?: Kept | null
 test("the bridge records the addresses before touching serve, turns off only the rules Caddy takes over, and switches to the kept origin", async () => {
   const c = carry();
   await carryExposure(c.deps);
-  expect(c.log).toEqual(["addresses", "keep", "retire 443,8447,8443,8446"]);
+  // Grafana's 8444 and the owner's 9000 stay; legacy's door on 8447 goes (Caddy serves the door when there is one).
+  expect(c.log).toEqual(["addresses", "keep", "retire 443/,8443/,8446/,8447/,8443/old"]);
   expect(c.switched).toEqual([{ ...ts, port: 8443, redirect: [8446] }]);
   // A resume after serve was cleared reads the record, never the (now empty) rules.
   const resumed = carry({ kept: KEPT, addresses: { board: undefined as unknown as string, admin: undefined as unknown as string, served: [] } });
   await carryExposure(resumed.deps);
-  expect(resumed.log).toEqual(["retire 443,8447,8443,8446"]);
+  expect(resumed.log).toEqual(["retire 443/,8443/,8446/,8447/,8443/old"]);
   expect(resumed.switched[0]).toEqual({ ...ts, port: 8443, redirect: [8446] });
 });
 
@@ -151,17 +159,17 @@ function probe(replies: Record<string, Reply>): Probe & { asked: string[] } {
   };
 }
 
-test("the route verifies the kept origin, its callbacks, and that each old address redirects there", async () => {
+test("the route verifies the kept origin and its callbacks; an old address that does not redirect is a note, not a failed route", async () => {
   const e = withKept(ts, KEPT);
   const to = (u: string): Reply => ({ status: 308, body: "", location: `https://${NAME}:8443${u}` });
   const good = probe({ [`https://${NAME}/ready`]: to("/ready"), [`https://${NAME}:8446/ready`]: to("/ready") });
-  const r = await verifyRoute(e, good, { waitMs: 0 });
-  expect(r).toEqual({ ok: true, url: `https://${NAME}:8443`, notes: [] });
+  expect(await verifyRoute(e, good, { waitMs: 0 })).toEqual({ ok: true, url: `https://${NAME}:8443`, notes: [] });
   expect(good.asked).toContain(`https://${NAME}:8443/google/callback?probe=1`);
-  const dark = await verifyRoute(e, probe({ [`https://${NAME}/ready`]: to("/ready") }), { waitMs: 0 });
-  expect(dark).toEqual({ ok: false, hop: `tailscale: the old address https://${NAME}:8446 did not answer (connect ECONNREFUSED)` });
-  const elsewhere = await verifyRoute(e, probe({ [`https://${NAME}/ready`]: to("/ready"), [`https://${NAME}:8446/ready`]: { status: 308, body: "", location: "https://evil.example/ready" } }), { waitMs: 0 });
-  expect(elsewhere.ok).toBe(false);
+  const dark = await verifyRoute(e, probe({ [`https://${NAME}/ready`]: { status: 308, body: "", location: "https://elsewhere.example/ready" } }), { waitMs: 0 });
+  expect(dark).toEqual({ ok: true, url: `https://${NAME}:8443`, notes: [`the old address https://${NAME} answered 308 to https://elsewhere.example/ready, not a redirect to https://${NAME}:8443`, `the old address https://${NAME}:8446 did not answer (connect ECONNREFUSED)`] });
+  // The kept origin itself not answering fails the route.
+  const down = await verifyRoute(e, probe({ [`https://${NAME}:8443/ready`]: { error: "connect ECONNREFUSED" } }), { waitMs: 0 });
+  expect(down.ok).toBe(false);
 });
 
 test("the stored exposure keeps the kept fields across a read", () => {

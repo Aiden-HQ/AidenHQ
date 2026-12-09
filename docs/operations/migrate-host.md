@@ -681,7 +681,8 @@ addresses it had, so nothing registered elsewhere breaks:
 6. The cutover turns off legacy's `tailscale serve` rules only on the ports the core's Caddy now binds: 443, the kept
    ports and the module door's 8447. Any other rule stays (an owner's own, or Grafana's 8444, which monitoring's own
    site takes over).
-7. The route check after the switch proves each address: the board, its sign-in callbacks, and every redirect.
+7. The route check after the switch proves the board and its sign-in callbacks at the kept origin. Each redirect is
+   probed too; a miss is a note, not a failed route.
 
 A new install has no record: its board is on 443, as before.
 
@@ -689,20 +690,20 @@ A new install has no record: its board is on 443, as before.
 
 | Legacy address | Legacy served | Core | Kept |
 |---|---|---|---|
-| `https://<name>:8443` (tailscale, installs from before the board moved to 443) | the board (3121), its `/mcp`, the sign-in callbacks | the board, its `/mcp`, the callbacks | yes: stays the board's origin |
+| `https://<name>:8443` (tailscale, installs from before the board moved to 443) | the board (3121), its `/mcp`, the sign-in callbacks | the board, its `/mcp`, the callbacks | yes: stays the board's origin (an MCP client signs in once more: legacy's MCP tokens are not carried) |
 | `https://<name>` (443) on those installs | Paperclip (3100) | 308 to the board; `/<prefix>/issues/<id>` opens the task | yes: redirect |
 | `https://<name>` (443) on `ops/setup.sh` installs | the board | the board | yes: same origin |
 | `https://<name>:8446`, `https://<ip>:8446` | the kernel's admin listener (sign-in, set-password and setup links, the owner MCP's OAuth issuer) | 308 to the board (sign-in lives on the board) | yes: redirect (public: published and opened in ufw by the updater) |
 | any other `tailscale serve` port to 3100, 3120 or 3121 | Paperclip, the admin listener or the board | 308 to the board | yes: redirect |
 | `https://<name>:8447`, `https://<ip>:8447` | the module door (3130) | the module door | yes: same address |
-| `https://<name>:8444` | Grafana (3131), by a hand-made serve rule | monitoring's own site | yes: monitoring's site (the serve rule is left for it to take over) |
+| `https://<name>:8444` | Grafana (3131), by a hand-made serve rule | the serve rule, left in place, to the core's Grafana on 3131 | yes: the cutover never touches it (monitoring's own site takes the port over once the release has one) |
 | `https://<ip>` (public) | the board | the board | yes: same origin |
 | `https://0-signin.<ip-dashes>.sslip.io` (public) | named-host sign-in callbacks | the same | yes: same address |
 | `https://<app>.<ip-dashes>.sslip.io` (public) | app doors | app doors | yes: same address |
 | `http://localhost:3121` (local, SSH tunnel) | the board | the board | yes: same address |
 | `http://localhost:3120` (local) | the admin listener | nothing | no: sign-in is on the board at 3121 |
-| `https://<user>-apps.<tailnet>:<port>` (tailscale apps node) | agent-built apps | nothing: the apps node is not carried | no: apps reach people through app doors or `app_front` |
-| `board_hostname`, `admin_hostname`, `door.<domain>`, `<app>.<domain>` (cloudflare) | the board, sign-in, the door, apps | the cutover does not carry cloudflare: the board stays on local | no: rerun the installer with `--exposure cloudflare --domain <domain>`; the board becomes `board.<domain>` |
+| `https://<user>-apps.<tailnet>:<port>` (tailscale apps node) | agent-built apps | nothing: the apps node is not carried | no (issue #3945): apps reach people through app doors or `app_front` |
+| `board_hostname`, `admin_hostname`, `door.<domain>`, `<app>.<domain>` (cloudflare) | the board, sign-in, the door, apps | the cutover does not carry cloudflare: the board stays on local | no (issue #3944): rerun the installer with `--exposure cloudflare --domain <domain>`; the board becomes `board.<domain>` |
 
 **What a moved install may still have to redo:**
 
