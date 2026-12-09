@@ -1,7 +1,6 @@
 #!/usr/bin/env node
 // Which version may we use? The newest one published at least N days ago (the 7-day rule), from the public registries.
-// No dependencies, Node 22+. Canonical here (the app CI template); scripts/sync-shared.ts copies it to the engineering skill
-// and the github service.
+// No dependencies, Node 22+. Canonical here (the app CI template); scripts/sync-shared.ts copies it to the engineering skill.
 //
 //   node best-version.ts npm <package>                     time[version] from the npm registry
 //   node best-version.ts pypi <package>                    earliest file upload_time on PyPI

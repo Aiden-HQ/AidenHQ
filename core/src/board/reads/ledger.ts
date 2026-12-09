@@ -7,7 +7,8 @@ import { validZone } from "../../settings/index.ts";
 import { Day, identifier, iso, Num } from "./common.ts";
 import { spendNow } from "./tasks.ts";
 
-const USD = "case when s.status = 'reserved' then s.reserved_usd else s.cost_usd end";
+// Only settled rows reach these sums (every query filters out a reservation); a call closed at its estimate was never priced, as the policy's `COUNTED` has it.
+const USD = "case when s.status = 'estimated' then 0 else s.cost_usd end";
 const TOK = (k: string) => `coalesce((s.tokens->>'${k}')::numeric, 0)`;
 const METRICS = `coalesce(sum(${USD}), 0) as usd, count(*) as calls, coalesce(sum(${TOK("input")}), 0) as input, coalesce(sum(${TOK("cached")}), 0) as cached, coalesce(sum(${TOK("output")}), 0) as output`;
 const M = z.object({ usd: Num, calls: Num, input: Num, cached: Num, output: Num });

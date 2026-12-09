@@ -125,18 +125,76 @@ test("an agent's question on a routine's task is answered by the settler from th
   expect((await l.events("notice.owner")).length).toBe(0);
 }, 30_000);
 
-test("the settler's own question and its manager's go to the owner", async () => {
+// Today's pages (2026-12-09): a reboot the standing rule allows, a cap raise for phantom spend and a label no agent could put
+// were asked of the owner because the Steward judged them "the owner's". Only a typed owner call, checked here, reaches them.
+test("a question that is no owner call never reaches the owner: the manager's goes to the settler, the settler's own is refused", async () => {
   l = await loopWorld();
   const chief = await l.agent("chief");
   const steward = await l.agent("steward", true);
   await l.q("update core.agents set reports_to = $2 where id = $1", [steward, chief]);
-  for (const agent of [steward, chief]) {
-    l.replyAs(agent, { events: calls(call("q1", "core__ask", { question: "Pay for more seats?" })) });
-    const t = await fromSchedule(l, agent, "a routine run");
-    const waiting = await until("the task waits for the owner", async () => (await l?.q("select waiting_on from core.tasks where id = $1 and status = 'waiting_owner'", [t]))?.[0]);
-    expect(waiting.waiting_on.requester).toEqual({ kind: "owner" });
-  }
-  expect((await l.q("select 1 from core.tasks where title like 'Answer a question%'")).length).toBe(0);
+  l.replyAs(steward, { events: calls(call("q1", "core__ask", { question: "Install kernel 7.0.0-48 and reboot?" })) }, { events: answer("Decided myself.") });
+  const own = await fromSchedule(l, steward, "Fleet Ops: check");
+  await l.settled(own);
+  expect(texts(l, steward)[0]).toContain("not_owner_only");
+  // The chief of staff's question on a task the Steward filed goes back to the Steward, which decides it.
+  await l.q("update core.tasks set status = 'open' where id = $1", [own]);
+  l.replyAs(chief, { events: calls(call("c1", "core__ask", { question: "Raise task_usd for #23380?" })) });
+  const filed = await l.tx((t) => createTask(t, { title: "Decide for the owner: #1 raise task_usd", assignee: { agent: chief }, parent: own, by: { kind: "agent", agent: steward, attempt: AttemptId.parse(randomUUID()) }, authority: "owner" }));
+  l.replyAs(steward, { events: answer("Answered.") });
+  await until("the question reaches the Steward", async () => (await l?.q("select 1 from core.inputs where task_id = $1 and body->>'kind' = 'child.needs'", [own]))?.length === 1);
+  expect((await l.q("select waiting_on from core.tasks where id = $1", [filed]))[0].waiting_on.requester).toMatchObject({ kind: "agent", agent: steward });
+  expect((await l.events("notice.owner")).length).toBe(0);
+}, 30_000);
+
+test("an owner call reaches the owner only while live state backs it", async () => {
+  l = await loopWorld();
+  const steward = await l.agent("steward", true);
+  await l.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'conn', 'official', 'd', 'loaded')", [l.ws]);
+  await l.q(
+    "insert into core.connections (workspace_id, name, module, transport, status, lines) values ($1, 'slack', 'conn', '{}', 'needs_connect', null), ($1, 'github', 'conn', '{}', 'connected', $2)",
+    [l.ws, JSON.stringify([{ key: "sso:agglayer", label: "agglayer", value: "needs SSO", state: "warn" }])],
+  );
+  // pr_open on velocity failed two hours ago, and a release settled since.
+  const write = randomUUID();
+  await l.q(
+    `insert into core.writes (workspace_id, id, origin, connection, tool, args, digest, effect_key, authority, state, updated_at)
+     values ($1, $2, '{"kind":"system","run":"t"}', 'github', 'pr_open', '{"repo":"o/velocity"}', 'd', $3, 'external', 'unknown', now() - interval '2 hours')`,
+    [l.ws, write, `test:${write}`],
+  );
+  await l.tx((t) => append(t.tx, t.ws, { source: "core", sourceId: "deploy.settled:r9", kind: "deploy.settled", actor: { kind: "system" }, body: { release: "r9", at: new Date().toISOString() } }));
+  const alert = (id: string, text: string, owner?: unknown) => call(id, "core__notify", { kind: "alert", text, ...(owner ? { owner } : {}) });
+  l.replyAs(
+    steward,
+    {
+      events: calls(
+        alert("n1", "Velocity's PR is parked on a GitHub App permission."),
+        alert("n2", "Velocity's PR needs the App's permission.", { class: "access", connection: "github" }),
+        alert("n3", "pr_open is refused on velocity.", { class: "access", connection: "github", write }),
+        alert("n4", "Slack lost its credential: reconnect it.", { class: "access", connection: "slack" }),
+        alert("n5", "agglayer needs SSO authorized.", { class: "access", connection: "github", need: "sso:agglayer" }),
+        call("n6", "core__ask", { question: "Raise task_usd so #1 can publish?", owner: { class: "limit", setting: "task_usd", task: 1 } }),
+        // One-tap answers ask something, whatever the kind says.
+        call("n7", "core__notify", { kind: "info", text: "Add the legacy label to #3668?", actions: ["Add it", "Leave it"] }),
+      ),
+    },
+    { events: answer("Done.") },
+  );
+  const run = await fromSchedule(l, steward, "Fleet Ops: check");
+  await l.settled(run);
+  const said = texts(l, steward);
+  expect(said[0]).toContain("not_owner_only");
+  expect(said[1]).toContain("reports nothing the owner must fix");
+  expect(said[2]).toContain("release r9 settled after that failure");
+  expect(said[3]).toContain("queued for the owner");
+  expect(said[4]).toContain("queued for the owner");
+  // Task #1 (this run's own) has spent nothing: its cap is not what holds it.
+  expect(said[5]).toContain("not at the cap");
+  expect(said[6]).toContain("not_owner_only");
+  const told = (await l.events("notice.owner")).map((e) => z.object({ text: z.string(), subject: z.string().optional() }).parse(e.body));
+  expect(told).toEqual([
+    { text: "Slack lost its credential: reconnect it.", subject: "connection:slack" },
+    { text: "agglayer needs SSO authorized.", subject: "connection:github:sso:agglayer" },
+  ]);
 }, 30_000);
 
 test("work the Steward files for the chief of staff that a decision settles goes back to the Steward and reaches the owner nowhere", async () => {
