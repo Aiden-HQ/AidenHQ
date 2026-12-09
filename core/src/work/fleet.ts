@@ -163,13 +163,24 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
        order by t.number`,
       [ws, before(OWNER_STALE_MS), ownerAfter, now],
     ),
-    // Ended runs only: a superseded or refused run is the core's own doing, never the agent's failure.
+    // An enabled agent whose last runs all failed (ended runs only: a superseded or refused run is the core's own doing), and an
+    // agent that cannot run at all (off, or its module refused at load) while work waits for it, with why.
     failing_agents: await list(
       tx,
       Failing,
-      `select a.key as name, left((array_agg(x.why order by x.ended_at desc))[1], 300) as last_why from core.agents a
-       join lateral (select state, why, ended_at from core.attempts x where x.workspace_id = a.workspace_id and x.agent_id = a.id and x.state in ('done', 'failed') order by x.ended_at desc limit ${FAILS}) x on true
-       where a.workspace_id = $1 and a.enabled group by a.key having count(*) = ${FAILS} and bool_and(x.state = 'failed') order by a.key`,
+      `select name, last_why from (
+         select a.key as name, left((array_agg(x.why order by x.ended_at desc))[1], 300) as last_why from core.agents a
+         join lateral (select state, why, ended_at from core.attempts x where x.workspace_id = a.workspace_id and x.agent_id = a.id and x.state in ('done', 'failed') order by x.ended_at desc limit ${FAILS}) x on true
+         where a.workspace_id = $1 and a.enabled group by a.key having count(*) = ${FAILS} and bool_and(x.state = 'failed')
+         union all
+         select a.key, left('cannot run: ' || case when m.state = 'refused' then 'its module ' || m.name || ' was refused at load: ' || coalesce(m.why, 'no reason recorded')
+                                                   when m.name is not null and not m.enabled then 'its module ' || m.name || ' is turned off' else 'the agent is disabled' end
+                            || ' (' || w.n || ' task' || case when w.n = 1 then '' else 's' end || ' waiting)', 300)
+         from core.agents a left join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module
+         join lateral (select count(*) as n from core.pending p join core.tasks t on t.workspace_id = p.workspace_id and t.id = p.task_id
+                       where p.workspace_id = a.workspace_id and p.agent_id = a.id and p.revision > p.acked and p.live_run is null and t.status not in ('done', 'cancelled')) w on w.n > 0
+         where a.workspace_id = $1 and not a.enabled
+       ) f order by name`,
       [ws],
     ),
     failing_routines: await list(

@@ -40,6 +40,7 @@ const PendingRow = z.object({
   to_rev: big.nullish().transform((v) => v ?? null),
   origin_key: z.string().nullish().transform((v) => v ?? null),
   at_cap: z.boolean(),
+  agent_off: z.boolean(),
 });
 export const RequesterRow = z.discriminatedUnion("kind", [z.object({ kind: z.literal("agent"), agent: AgentId, task: TaskId }), z.object({ kind: z.literal("owner") })]);
 const WaitOnRow = z.discriminatedUnion("kind", [
@@ -110,12 +111,13 @@ async function loadPending(w: W, agent: AgentId, task: TaskId): Promise<PendingS
   const cap = await w.tx.query(
     `select (select count(*) from core.pending p join core.engine_runs r on r.run = p.live_run
              where p.workspace_id = $1 and p.agent_id = $2 and p.task_id <> $3 and r.holds_slot)
-            >= (select max_parallel from core.agents where workspace_id = $1 and id = $2) as at_cap`,
+            >= (select max_parallel from core.agents where workspace_id = $1 and id = $2) as at_cap,
+           not coalesce((select enabled from core.agents where workspace_id = $1 and id = $2), false) as agent_off`,
     [w.ws, agent, task],
   );
   const r = PendingRow.parse({ ...locked.rows[0], ...held.rows[0], ...cap.rows[0] });
   const item = r.item && r.from_rev !== null && r.to_rev !== null && r.origin_key ? { id: r.item, fromRev: r.from_rev, toRev: r.to_rev, originKey: r.origin_key } : null;
-  return { agent, task, revision: r.revision, acked: r.acked, dueAt: r.due_at, liveRun: r.live_run, item, seq: r.seq, fails: r.fails, failedRev: r.failed_rev, atCap: r.at_cap };
+  return { agent, task, revision: r.revision, acked: r.acked, dueAt: r.due_at, liveRun: r.live_run, item, seq: r.seq, fails: r.fails, failedRev: r.failed_rev, atCap: r.at_cap, agentOff: r.agent_off };
 }
 
 // Applies one pending-work row (P1-P6) under the row lock; a spawn joins this transaction.

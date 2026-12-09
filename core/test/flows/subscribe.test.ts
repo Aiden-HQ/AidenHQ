@@ -1,11 +1,12 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { z } from "zod";
 import { append, prune } from "../../src/events/index.ts";
 import { TaskId, type AgentId, type WorkspaceId } from "../../src/kinds/index.ts";
 import type { Tx } from "../../src/store/index.ts";
 import { whyNot } from "../../src/sources/index.ts";
-import { assign, close, conversationChat, matches, resync, Selector, syncModuleSubscriptions, syncRoutineSubscription, type Delivered } from "../../src/work/index.ts";
+import { assign, close, enqueue, conversationChat, matches, parkSubscriptions, resync, Selector, syncModuleSubscriptions, syncRoutineSubscription, wake, type Delivered } from "../../src/work/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
 import { world } from "../fixture.ts";
 import { until } from "../until.ts";
@@ -842,4 +843,103 @@ test("a reply attaches the files its module staged for it, once; a say is a repl
     await drained(s, sub);
     expect((await s.w.q("select 1 from events.log where kind = 'notice.owner'")).length).toBe(2);
     expect((await s.w.q("select why from core.dispositions where outcome = 'refused' and why like '%say refused%'")).length).toBe(1);
+  }));
+
+test("a routine whose agent is off keeps what it has not read and runs on it once the agent is back", () =>
+  run(async (s) => {
+    const r = await routine(s, "away", "billing.away");
+    await s.w.q("update core.agents set enabled = false where id = $1", [r.agent]);
+    await s.post({ id: "o1", text: "invoice while off" });
+    await s.w.core.pass();
+    expect(await r.task()).toBeNull();
+    // An event older than the replay window is let go, not replayed.
+    await s.w.q("update events.log set at = now() - interval '8 days' where source_id = 'o1'");
+    await s.post({ id: "o2", text: "invoice later, still off" });
+    await s.w.core.pass();
+    await s.w.q("update core.agents set enabled = true where id = $1", [r.agent]);
+    await s.w.core.pass();
+    expect(await routineIds(s, await r.task())).toEqual(["o2"]);
+    // A routine the owner paused still starts with news when resumed: only an off agent keeps its backlog.
+    const paused = await routine(s, "napper", "billing.nap", { paused: true });
+    await s.post({ id: "o3", text: "invoice while paused" });
+    await s.w.core.pass();
+    await s.w.q("update core.schedules set paused = false where id = $1", [paused.sched]);
+    await s.post({ id: "o4", text: "invoice after the pause" });
+    await s.w.core.pass();
+    expect(await routineIds(s, await paused.task())).toEqual(["o4"]);
+  }));
+
+test("an agent's input stays owed while it is off, and its wake is delivered when it is back", () =>
+  run(async (s) => {
+    const agent = await s.w.agent("sleeper");
+    const task = await s.w.task(agent);
+    await s.w.settled(task);
+    const runs = (await s.w.attempts(task)).length;
+    await s.w.q("update core.agents set enabled = false where id = $1", [agent]);
+    await s.w.tx((x) => enqueue(x, { agent, task, key: "n1", input: { sender: { kind: "system" }, authority: "external", body: { kind: "note", text: "while off" } } }));
+    await s.w.tx((x) => wake(x, { agent, task, due: new Date(Date.now() - 1000), note: "follow up", key: "w1", sender: { kind: "system" }, authority: "external" }));
+    await s.w.core.pass();
+    // No run is started to be refused: the input and the wake's note wait, unfailed.
+    expect(await s.w.attempts(task)).toHaveLength(runs);
+    expect((await s.w.q("select 1 from core.inputs where task_id = $1 and key = 'wake:w1'", [task])).length).toBe(1);
+    const pending = await s.w.pending(agent, task);
+    expect(pending.failed_rev).toBeNull();
+    expect(BigInt(pending.revision) > BigInt(pending.acked)).toBe(true);
+    await s.w.q("update core.agents set enabled = true where id = $1", [agent]);
+    await until("the owed input to run", async () => (await s.w.attempts(task)).length > runs || (await s.w.core.pass(), false));
+  }));
+
+test("a refused module's subscriptions resume where they stood, within the replay window", () =>
+  run(async (s) => {
+    const sub = await s.sub();
+    const r = await routine(s, "watcher-agent", "watcher.sees");
+    await s.post({ id: "p1" });
+    await drained(s, sub);
+    const stood = (await s.subRow(sub)).position;
+    // The module is refused at load: its subscriptions go with its declarations, but where they stood is kept.
+    await s.w.tx((x) => parkSubscriptions(x.tx, x.ws, "watcher"));
+    await s.w.q("delete from core.subscriptions where module = 'watcher' or routine = 'watcher.sees'");
+    await s.post({ id: "p2", text: "invoice while refused" });
+    await s.post({ id: "p3", text: "invoice while refused too" });
+    // Loaded again: the same subscriptions are made again and read what was logged meanwhile, each once.
+    const again = await s.sub();
+    expect((await s.subRow(again)).position).toBe(stood);
+    await s.w.tx((x) => syncRoutineSubscription(x.tx, x.ws, { routine: "watcher.sees", agent: r.agent, filter, schedule: r.sched }));
+    s.handled.length = 0;
+    await drained(s, again);
+    expect(s.handled.flatMap(ids)).toEqual(["p2", "p3"]);
+    expect(await routineIds(s, await r.task())).toEqual(["p2", "p3"]);
+    // Parked once: a later sync (a restart) starts nothing over.
+    expect((await s.w.q("select count(*)::int as n from core.parked_cursors"))[0]?.n).toBe(0);
+    // A module that was off (nothing parked) starts at the head, with news only.
+    await s.w.q("delete from core.subscriptions where module = 'watcher'");
+    await s.post({ id: "p4" });
+    const fresh = await s.sub();
+    expect(BigInt((await s.subRow(fresh)).position)).toBe(await s.head());
+    // Parked longer ago than the replay window: only the window is replayed.
+    await s.w.tx((x) => parkSubscriptions(x.tx, x.ws, "watcher"));
+    await s.w.q("delete from core.subscriptions where module = 'watcher'");
+    await s.w.q("update core.parked_cursors set position = 1");
+    await s.w.q("update events.log set at = now() - interval '9 days' where source_id in ('p1', 'p2', 'p3')");
+    const windowed = await s.sub();
+    expect(BigInt((await s.subRow(windowed)).position)).toBe(await s.position("p3"));
+  }));
+
+test("the 2026-12-08 migration rewinds Intake's checkpoint to the gap, and never forward", () =>
+  run(async (s) => {
+    await s.post({ id: "g0" });
+    await s.w.q("update events.log set at = '2026-12-08 18:59:00+00' where source_id = 'g0'");
+    await s.post({ id: "g1" });
+    await s.post({ id: "g2" });
+    await s.w.q("update events.log set at = '2026-12-08 21:00:00+00' where source_id in ('g1', 'g2')");
+    await s.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "intake", [{ handler: "batch", filter: { connection: CONN, resource: "*" } }]));
+    const at = async () => BigInt((await s.w.q("select position from core.subscriptions where module = 'intake'"))[0]?.position);
+    const sql = readFileSync(new URL("../../migrations/202612090411_replay_intake_gap.sql", import.meta.url), "utf8");
+    expect(await at()).toBe(await s.head());
+    await s.w.q(sql);
+    expect(await at()).toBe(await s.position("g1") - 1n);
+    // Run again from a position already behind it: nothing moves forward.
+    await s.w.q("update core.subscriptions set position = 1 where module = 'intake'");
+    await s.w.q(sql);
+    expect(await at()).toBe(1n);
   }));

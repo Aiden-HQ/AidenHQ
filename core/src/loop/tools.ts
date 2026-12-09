@@ -654,8 +654,10 @@ ${fence(r.reply, "answer")}`);
       if (!e.agentSkills.includes(p.id)) return error("not_your_skill", `${p.id.slice(0, 80)} is not one of your skills`);
       const s = e.skills().get(p.id);
       if (!s) return error("unknown_skill", `skill ${p.id.slice(0, 80)} is not loaded`);
-      if (p.ref !== undefined && !s.refs.includes(p.ref)) return error("unknown_reference", `${p.id} has no reference ${p.ref.slice(0, 80)}`);
-      const file = p.ref === undefined ? s.file : join(dirname(s.file), "references", `${p.ref}.md`);
+      // A reference by the name it lists or the path its skill links (`references/slack.md`).
+      const ref = p.ref?.replace(/^(?:\.\/)?references\//, "").replace(/\.md$/, "");
+      if (ref !== undefined && !s.refs.includes(ref)) return error("unknown_reference", `${p.id} has no reference ${(p.ref ?? "").slice(0, 80)}`);
+      const file = ref === undefined ? s.file : join(dirname(s.file), "references", `${ref}.md`);
       const text = await read(async () => readFileSync(file, "utf8"));
       return ok(z.string().parse(text));
     },

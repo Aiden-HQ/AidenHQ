@@ -149,6 +149,8 @@ export type PendingState = {
   failedRev: bigint | null;
   // The agent already holds max_parallel active runs on its other tasks: this row may not spawn now (it stays eligible).
   atCap?: boolean;
+  // The agent is off: its input stays owed, and runs when it is back (an attempt it could not run would only be refused).
+  agentOff?: boolean;
 };
 export type PendingEvent =
   // `hold`: record the input without spawning; the caller sends `due` once its whole batch is in.
@@ -169,7 +171,7 @@ type PendingEffect =
 const spawnKey = (agent: AgentId, task: TaskId, seq: number) => `attempt:${agent}:${task}:${seq}`;
 
 const eligible = (p: PendingState, now: Date) =>
-  p.atCap !== true && p.liveRun === null && p.revision > p.acked && p.dueAt <= now && (p.failedRev === null || p.revision > p.failedRev);
+  p.atCap !== true && p.agentOff !== true && p.liveRun === null && p.revision > p.acked && p.dueAt <= now && (p.failedRev === null || p.revision > p.failedRev);
 
 // Spawns the next attempt (P2) when the row is eligible. `liveRun` holds the spawn key until the shell replaces it with
 // the engine's run id in the same transaction.

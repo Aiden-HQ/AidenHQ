@@ -16,6 +16,7 @@ import { loadDeclarations, Refused as DeclRefused, refreshRecipes, retractDeclar
 import { GIB, type Sandbox } from "./sandbox.ts";
 import { reportModuleStatus, reportStatus } from "./status.ts";
 import { errText } from "../kinds/index.ts";
+import { dropParked, parkSubscriptions } from "../work/index.ts";
 
 export type Registry = {
   ws: WorkspaceId;
@@ -304,6 +305,8 @@ export async function refuseModule(store: Store, ws: WorkspaceId, name: string, 
     await upsertModule(tx, ws, name, { tier, digest, why, later: {}, services: {} });
     await reportModuleStatus(tx, ws, name, { status: "problem", problem: `module refused: ${why}` });
     await tx.query("delete from core.tools t using core.connections c where c.workspace_id = $1 and c.module = $2 and t.workspace_id = c.workspace_id and t.connection = c.name", [ws, name]);
+    // Its subscriptions go with its declarations; where they stood is kept, so what was logged meanwhile is delivered when it loads.
+    await parkSubscriptions(tx, ws, name);
     await retractDeclarations(tx, ws, name);
   });
 }
@@ -457,6 +460,7 @@ export async function settleDeclarations(store: Store, ws: WorkspaceId, modules:
 export async function retractModule(tx: Tx, ws: WorkspaceId, name: string): Promise<void> {
   await tx.query("delete from core.tools t using core.connections c where c.workspace_id = $1 and c.module = $2 and t.workspace_id = c.workspace_id and t.connection = c.name", [ws, name]);
   await retractDeclarations(tx, ws, name);
+  await dropParked(tx, ws, name);
 }
 
 export async function loadModules(store: Store, ws: WorkspaceId, dirs: ModuleDirs, o: LoadOpts): Promise<Registry> {
