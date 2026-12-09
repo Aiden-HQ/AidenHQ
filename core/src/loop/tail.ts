@@ -28,7 +28,7 @@ const view = (tool: string, description: string, schema: z.ZodType): ToolView =>
 /** The tail tools as a run lists them. */
 export const TAIL_TOOLS: readonly ToolView[] = [
   view(TAIL_CALL, "Run one of your tools that is not in this list (\"More tools\" in your instructions names them): its `connection`, its `tool` name and its arguments as `args`. The same grants, review and gates as a listed tool; core__tool_schema gives its arguments.", TailCall),
-  view(TAIL_FIND, "Search all your tools by words (`query`): each match's connection, name, access and what it does. Use it when a tool you need is in neither your list nor \"More tools\".", TailFind),
+  view(TAIL_FIND, "Search all your tools by words (`query`): each match's connection, name, access and what it does. Your list and \"More tools\" in your instructions already name every tool you have (unless that list ends \"and N more\"), so a tool named in neither is one you do not have.", TailFind),
   view(TAIL_SCHEMA, "A tool's full description and the input schema of its arguments, by `connection` and `tool`.", TailSchema),
 ];
 const isTail = (t: Pick<ToolView, "connection" | "tool">) => t.connection === "core" && TAIL_NAMES.has(t.tool);
@@ -107,7 +107,7 @@ export function tailCall(offered: readonly ToolView[], listed: ReadonlySet<strin
     .filter((h) => h.n > 0)
     .sort((a, b) => b.n - a.n || (key(a.x) < key(b.x) ? -1 : 1))
     .slice(0, FIND_MAX);
-  if (!hits.length) return { answer: { text: "No tool of yours matches those words.", isError: false }, miss: p.data.query };
+  if (!hits.length) return { answer: { text: "No tool of yours matches those words: you have no such tool, and other words will not find one. Go on with the tools you have, or say what is missing in your reply.", isError: false }, miss: p.data.query };
   const text = hits.map(({ x }) => `${x.connection} ${x.tool} (${x.access})${listed.has(x.name) ? ` [in your list as ${x.name}]` : ""}: ${oneLine(x.description)}`).join("\n");
   return { answer: { text: fence(text, "tool find"), isError: false } };
 }
