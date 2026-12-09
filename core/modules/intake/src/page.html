@@ -95,7 +95,7 @@
     const rules = h("div", { className: "card" }, ...groups.map(([o, title, hint]) => {
       const rs = s.rules.filter((r) => r.origin === o);
       return sec(title, hint, ...(o === "owner" ? [ignoreForm()] : []), ...(rs.length ? rs.map((r) => row(covers(r.match, r.name), action(r.action), `${r.hits} matched`, o === "owner" ? btn("Remove", () => run("intake_rule_undo", { id: r.id }, "Removed from your ignore list."), "quiet") : null))
-        : [h("div", { className: "none", textContent: o === "owner" ? "Nothing ignored yet. Cancelling a task Intake just filed also adds its sender here." : "None." })]));
+        : [h("div", { className: "none", textContent: o === "owner" ? "Nothing ignored yet. Cancelling a sender's task within 48 hours of Intake filing it also adds that sender here." : "None." })]));
     }));
     $("rows").replaceChildren(h("div", { className: "wrap" }, queue, rules));
   }
