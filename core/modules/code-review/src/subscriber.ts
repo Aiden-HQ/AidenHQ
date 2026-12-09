@@ -2,14 +2,14 @@
 // tier (no model call), and queues the review runs the tier names for this moment, each started as the module's own
 // `code-review` check (runs.ts). One review per head, moment and combo: the run id makes a replay start nothing twice.
 import { createHash } from "node:crypto";
-import { deliverOnce, isMap, readTool, text, type HostApi } from "@aidenhq/core-sdk";
+import { deliverEach, isMap, readTool, text, type HostApi } from "@aidenhq/core-sdk";
 import { authorKind, classify, factsOf, tooMany, TOO_MANY_FILES, type FileChange } from "../recipe/tiers.ts";
 import { entryOf, tierOf, type Combo, type TierCfg, type Entry, type Moment } from "./config.ts";
 import { capped, openOnlyPr, verdict } from "./rubric.ts";
 import { loadConfig } from "./settings.ts";
 import { LINE, postOf, unplacedOf } from "./post.ts";
 import { announce, headOf, isCall, statusCall, type CallEffect } from "./status.ts";
-import { startQueued, statusFor } from "./runs.ts";
+import { eventRoom, startQueued, statusFor, storeTail, tickRoom } from "./runs.ts";
 import { toldAsks, type Comment } from "./asks.ts";
 import { answer, answerOf } from "./findings.ts";
 import { setupOutcome } from "./setup.ts";
@@ -180,7 +180,7 @@ async function queue(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Delivere
   // A head the batch's later event has already replaced is neither classified nor reviewed (and takes no push round): the later event is the PR's head.
   if (overtaken) return [];
   // A PR reopened at the head its close cut short gets those reviews again.
-  if (e.kind === "pull_request.reopened") await tx.query("update runs set status = 'queued', why = null, check_id = null, check_hash = null, receipt = null, posted = null, partial = null, post_position = null, started_at = null, ended_at = null, created_at = now() where repo = $1 and number = $2 and head = $3 and kind <> 'oneoff' and status = 'skipped' and why in ('the PR was closed', 'the PR was merged')", [p.repo, p.number, p.head]);
+  if (e.kind === "pull_request.reopened") await tx.query("update runs set status = 'queued', why = null, check_id = null, check_hash = null, receipt = null, posted = null, partial = null, post_position = null, cause_position = null, started_at = null, ended_at = null, created_at = now() where repo = $1 and number = $2 and head = $3 and kind <> 'oneoff' and status = 'skipped' and why in ('the PR was closed', 'the PR was merged')", [p.repo, p.number, p.head]);
   await classifyHead(ctx, tx, entry, p, retargeted);
   const tier = (await tx.query("select tier from prs where repo = $1 and number = $2", [p.repo, p.number])).rows[0]?.tier;
   const found = tierOf(entry, typeof tier === "string" ? tier : "");
@@ -213,7 +213,7 @@ async function queueRuns(tx: Tx, p: { repo: string; number: number; head: string
     const id = runId({ repo: p.repo, number: p.number, head: p.head, moment: o.moment, kind }, o.combo);
     await tx.query(
       `insert into runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'queued')
-       on conflict (id) do update set status = 'queued', why = null, check_id = null, check_hash = null, receipt = null, posted = null, partial = null, post_position = null, started_at = null, ended_at = null, created_at = now() where runs.status = 'skipped'`,
+       on conflict (id) do update set status = 'queued', why = null, check_id = null, check_hash = null, receipt = null, posted = null, partial = null, post_position = null, cause_position = null, started_at = null, ended_at = null, created_at = now() where runs.status = 'skipped'`,
       [id, p.repo, p.number, p.head, o.moment, kind.split(":")[0], o.combo.engine, o.combo.model, o.combo.effort, o.combo.mandatory],
     );
   }
@@ -465,26 +465,28 @@ export async function onPullRequest(input: unknown, ctx: HostApi): Promise<(Effe
   const delivered = isMap(input) && Array.isArray(input.events) ? input.events.filter(isDelivered) : [];
   const events = delivered.filter((e) => KINDS.has(e.kind) || e.kind === "github.resync");
   const cfg = await loadConfig(ctx);
-  const out = await ctx.db.tx(async (tx) => {
-    const out: (Effect | CallEffect)[] = [];
-    for (const e of events) {
-      const stored = (effects: unknown) => (Array.isArray(effects) ? effects.flatMap(asEffect) : []);
-      const mine = await deliverOnce(tx.query, e.position, stored, async () => {
-        const byResource = COMMENTS.has(e.kind) || e.kind === "github.resync";
-        const repo = byResource ? (isMap(e.body) ? text(e.body.resource).toLowerCase() : "") : prOf(e.body, e.kind)?.repo;
-        const entry = entryOf(cfg, repo ?? "");
-        if (e.kind === "github.resync") return onResync(ctx, tx, entry, e);
-        return COMMENTS.has(e.kind) ? onComment(ctx, tx, entry, e) : onEvent(ctx, tx, entry, e, overtaken(events, e));
-      });
-      out.push(...mine);
-    }
-    return out;
+  const begun = Date.now();
+  // Each event commits on its own; a batch past the event budget hands the rest back to the kernel (deliverEach).
+  const stored = (effects: unknown) => (Array.isArray(effects) ? effects.flatMap(asEffect) : []);
+  const out = await deliverEach(ctx, events, stored, async (e, tx) => {
+    const byResource = COMMENTS.has(e.kind) || e.kind === "github.resync";
+    const repo = byResource ? (isMap(e.body) ? text(e.body.resource).toLowerCase() : "") : prOf(e.body, e.kind)?.repo;
+    const entry = entryOf(cfg, repo ?? "");
+    if (e.kind === "github.resync") return onResync(ctx, tx, entry, e);
+    return COMMENTS.has(e.kind) ? onComment(ctx, tx, entry, e) : onEvent(ctx, tx, entry, e, overtaken(events, e));
   });
   // The batch's last position, a resync's too: the reviews it starts report their outcome on it.
   const last = delivered.at(-1)?.position;
-  const started = await startQueued(ctx, last);
+  const started = await startQueued(ctx, last, eventRoom(begun));
+  const tail = last && (started.posts.length || started.heads.length)
+    ? await ctx.db.tx(async (tx) => {
+        const statuses = started.heads.length ? await statusFor(ctx, started.heads, last, tx) : [];
+        if (statuses.length) await storeTail(tx, last, statuses);
+        return [...statuses, ...started.posts];
+      })
+    : started.posts;
   // A push superseded a one-off's run: its ask may have settled.
-  return [...out, ...started.posts, ...(await statusFor(ctx, started.heads, last)), ...(await toldAsks(ctx, delivered.map((e) => e.position)))];
+  return [...out, ...tail, ...(await toldAsks(ctx, delivered.map((e) => e.position)))];
 }
 
 /** The mandatory opening reviews this open head's tier names that the PR never had: a settings change adds them, and nothing else would queue them before the next push. */
@@ -555,8 +557,15 @@ async function onTick(ctx: HostApi, position: string): Promise<CallEffect[]> {
     if (mine.length) await tx.query("insert into deliveries (position, effects) values ($1, $2) on conflict do nothing", [position, JSON.stringify(mine)]);
     return mine;
   });
-  const started = await startQueued(ctx, position);
-  return [...out, ...started.posts, ...(await statusFor(ctx, started.heads, position))];
+  const started = await startQueued(ctx, position, tickRoom(ctx));
+  const tail = started.posts.length || started.heads.length
+    ? await ctx.db.tx(async (tx) => {
+        const statuses = started.heads.length ? await statusFor(ctx, started.heads, position, tx) : [];
+        if (statuses.length) await storeTail(tx, position, statuses);
+        return [...statuses, ...started.posts];
+      })
+    : started.posts;
+  return [...out, ...tail];
 }
 
 /** The module's own events: its tick (`onTick`), and the kernel's word on a review post (`call.outcome`, ref = the run): a delivered post marks the run posted, anything else marks it refused with why; the head's status follows. A line comment GitHub refused (422: its path or line isn't on the diff) leaves the review and the other comments standing and goes into a follow-up comment instead. */
@@ -582,18 +591,39 @@ export async function onPostOutcome(input: unknown, ctx: HostApi): Promise<(Call
       if (b.ref.startsWith("setup:")) await setupOutcome(ctx, b.ref.slice("setup:".length), b);
       continue;
     }
+    if (b.tool === "github_issue_comment" && b.ref.startsWith("cause:")) {
+      // A cause comment GitHub refused keeps no claim, so the next status write files it again; an unknown one may have landed.
+      if (b.outcome === "failed" || b.outcome === "refused") {
+        const run = b.ref.slice("cause:".length);
+        await ctx.db.tx((tx) => tx.query("update runs set cause_position = null where id = $1 and cause_position = $2", [run, text(b.position)]));
+      }
+      continue;
+    }
     if (b.tool !== "github_pr_review") continue;
     const ref = b.ref;
+    const position = text(e.position);
+    if (!position) continue;
     const posted = b.outcome === "delivered";
     const why = posted ? undefined : b.outcome === "unknown" ? UNCONFIRMED : text(b.why) || "GitHub refused the review";
-    const at = await ctx.db.tx(async (tx) => {
+    // Settling the post, the head's status and the whole-cause comment it may claim commit with this position's deliveries row,
+    // so a redelivery replays the stored calls instead of recomputing under a spent claim.
+    out.push(...(await ctx.db.tx(async (tx) => {
       await settlePost(tx, ref, posted ? "posted" : "refused", why);
-      return runHead(tx, ref);
-    });
-    // A refused post holds the head as not posted: its status follows what the run came to.
-    // The PR's current head too: the settled run may have been what its status waited on.
-    const current = at && at.number > 0 ? await ctx.db.tx((tx) => headOf(tx, at)) : undefined;
-    if (at && at.number > 0 && text(e.position)) out.push(...(await statusFor(ctx, current && current !== at.head ? [at, { ...at, head: current }] : [at], text(e.position))));
+      const at = await runHead(tx, ref);
+      if (!at || at.number <= 0) return [];
+      // Reserve the position first: a concurrent delivery of the same event waits here and then replays these effects.
+      const reserved = (await tx.query("insert into deliveries (position, effects) values ($1, '[]'::jsonb) on conflict (position) do nothing returning position", [position])).rowCount > 0;
+      if (!reserved) {
+        const prior = (await tx.query("select effects from deliveries where position = $1", [position])).rows[0];
+        return Array.isArray(prior?.effects) ? prior.effects.filter(isCall) : [];
+      }
+      // A refused post holds the head as not posted: its status follows what the run came to, and the current head's too.
+      const current = await headOf(tx, at);
+      const heads = current && current !== at.head ? [at, { ...at, head: current }] : [at];
+      const effects = await statusFor(ctx, heads, position, tx);
+      await tx.query("update deliveries set effects = $2::jsonb where position = $1", [position, JSON.stringify(effects)]);
+      return effects;
+    })));
   }
   // A one-off ask whose last run this settled tells its asker.
   out.push(...(await toldAsks(ctx, events.map((e) => (isMap(e) ? text(e.position) : "")).filter(Boolean))));
@@ -603,6 +633,7 @@ export async function onPostOutcome(input: unknown, ctx: HostApi): Promise<(Call
 export async function onHeadChanged(input: unknown, ctx: HostApi): Promise<(Effect | CallEffect)[]> {
   const events = isMap(input) && Array.isArray(input.events) ? input.events : [];
   const cfg = await loadConfig(ctx);
+  const begun = Date.now();
   const out = await ctx.db.tx(async (tx) => {
     const out: (Effect | CallEffect)[] = [];
     for (const e of events) {
@@ -623,7 +654,14 @@ export async function onHeadChanged(input: unknown, ctx: HostApi): Promise<(Effe
   });
   const last = events.at(-1);
   const position = isMap(last) ? text(last.position) || undefined : undefined;
-  const started = await startQueued(ctx, position);
-  out.push(...started.posts, ...(await statusFor(ctx, started.heads, position)));
+  const started = await startQueued(ctx, position, eventRoom(begun));
+  const tail = position && (started.posts.length || started.heads.length)
+    ? await ctx.db.tx(async (tx) => {
+        const statuses = started.heads.length ? await statusFor(ctx, started.heads, position, tx) : [];
+        if (statuses.length) await storeTail(tx, position, statuses);
+        return [...statuses, ...started.posts];
+      })
+    : started.posts;
+  out.push(...tail);
   return out;
 }

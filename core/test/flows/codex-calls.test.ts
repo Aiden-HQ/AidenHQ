@@ -1,6 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
+import { z } from "zod";
 import { AgentId, DIRECT_TOOLS, SandboxId, WorkspaceId, type TaskId } from "../../src/kinds/index.ts";
 import { REPEAT_MAX, RunState } from "../../src/loop/index.ts";
+import { PolicyRefused } from "../../src/policy/index.ts";
 import { agentReview, itemOwner } from "../../src/work/index.ts";
 import type { AgentCalls } from "../../src/sandbox/index.ts";
 import { loopWorld, type LoopWorld } from "../loop-world.ts";
@@ -332,4 +334,43 @@ test("past the direct cap a run lists its most used tools and reaches the rest b
     ].sort((a, b) => b.calls - a.calls || (a.tool < b.tool ? -1 : 1)),
     find_misses: [{ query: "zebra crossing", times: 1 }],
   });
+}, 60_000);
+
+test("a spend limit refused inside a box's write review pages the owner", async () => {
+  w = await loopWorld({
+    manualBoxes: true,
+    executor: { execute: async () => ({ outcome: "delivered", result: "ok" }) },
+    review: async () => {
+      throw new PolicyRefused("spend_limit", "the install's spend limit would be exceeded by this model call");
+    },
+  });
+  const l = w;
+  const { ac, caller, task } = await waiting(l, async (agent) => {
+    await l.tool(agent, "gh", "pr_merge", { access: "destructive" });
+  });
+  // The refusal is answered to the tool call, so the attempt never ends at the limit: the core pages the owner here.
+  const r = await ac.call(caller(), "gh__pr_merge", {});
+  expect(r.isError).toBe(true);
+  expect(r.text).toContain("spend limit");
+  const told = await l.events("notice.owner");
+  expect(told.length).toBe(1);
+  expect(told[0]?.task_id).toBe(task);
+  expect(z.object({ text: z.string() }).parse(told[0]?.body).text).toContain("the install's spend limit is reached");
+}, 60_000);
+
+test("a spend limit a box's tool call is refused at pages the owner too", async () => {
+  w = await loopWorld({ manualBoxes: true, executor: { execute: async () => ({ outcome: "delivered", result: "ok" }) } });
+  const l = w;
+  const { ac, caller, task } = await waiting(l, async (agent) => {
+    await l.tool(agent, "gh", "pr_comment", { access: "write", fenced: false });
+  });
+  // The install is over its day limit: the call itself is refused before it runs, as a return rather than an exception.
+  await l.q("insert into core.settings (workspace_id, key, value) values ($1, 'spend_day_usd', '0.5'::jsonb)", [l.ws]);
+  await l.q("insert into core.spend (workspace_id, effect_key, step, try, status, reserved_usd, cost_usd, component) values ($1, 'spent', 'spent', 1, 'settled', 0, 1, 'sandbox')", [l.ws]);
+  const r = await ac.call(caller(), "gh__pr_comment", { q: "hi" });
+  expect(r.isError).toBe(true);
+  expect(r.text).toContain("spend limit");
+  const told = await l.events("notice.owner");
+  expect(told.length).toBe(1);
+  expect(told[0]?.task_id).toBe(task);
 }, 60_000);

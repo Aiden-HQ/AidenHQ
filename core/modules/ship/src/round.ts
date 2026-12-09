@@ -44,10 +44,15 @@ export type Book = {
   regen: { workflow: string; run: "done" | "failed" | "running" | "none"; ageMs: number } | null;
   /** How long ago the current head was first seen. */
   headAgeMs: number;
+  /** The hold's `held_for`, and its reason: a `repair` hold releases itself once its blocker clears. */
+  heldFor: string | null;
+  heldWhy: string | null;
 };
 type HoldKind = "cap" | "stall" | "fork";
 export type Decision =
   | { kind: "idle"; why: string }
+  // A repair hold whose blocker is still there: the adoption stays held, and the next round reads it again.
+  | { kind: "repair"; why: string }
   | { kind: "done" }
   | { kind: "fix"; fixes: Fix[] }
   // The retry did not carry the approval: dismiss what could not be carried and ask a person to look again.
@@ -58,7 +63,7 @@ export type Decision =
   | { kind: "merge" }
   // `quiet`: a merge GitHub would not make waits for a person on the PR itself; its task's agent is not woken (its push
   // would cancel a person's approval).
-  | { kind: "hold"; hold: HoldKind; why: string; quiet?: true };
+  | { kind: "hold"; hold: HoldKind; why: string; quiet?: true; repair?: true };
 
 /** A re-run is given this long to start before the head's red is judged again. */
 const RERUN_GRACE_MS = 3 * 60_000;
@@ -114,7 +119,9 @@ export function decide(s: Settings, b: Book, f: Facts, paused: boolean): Decisio
   if (paused) return { kind: "idle", why: "ship is paused" };
   if (!s.enabled) return { kind: "idle", why: "ship is off for this repo" };
   if (b.state === "stopped" || f.draft || f.labels.includes(s.stop_label)) return { kind: "idle", why: "stopped: a draft or the stop label" };
-  if (b.state === "held") return { kind: "idle", why: "held for a person" };
+  if (b.state === "held" && b.heldFor !== "repair") return { kind: "idle", why: "held for a person" };
+  // A blocker outside the repo's fixes is Ship's own repair hold: it may clear without a push, so the next round reads it again.
+  const blocked = (why: string): Decision => (b.state === "held" && b.heldFor === "repair" && b.heldWhy === why ? { kind: "repair", why } : { kind: "hold", hold: "stall", why, repair: true });
   // The App's approval of an earlier commit may still count for GitHub's rules (whoever merges): dismissed first, whatever else is
   // being waited for, and before the PR is approved afresh or merges.
   if (f.staleApproval) return again(b, "unapprove", "dismissing the App's earlier approval", { kind: "ask", ask: "unapprove" }, "the App's earlier approval is being dismissed");
@@ -163,7 +170,7 @@ export function decide(s: Settings, b: Book, f: Facts, paused: boolean): Decisio
     const here = b.threads.here;
     if (here && f.threads.some((t) => here.ids.includes(t.comment))) return here.ended ? { kind: "hold", hold: "stall", why: "the review fix ended without a new commit" } : { kind: "idle", why: "waiting for the review fix" };
     const mine = f.threads.filter((t) => b.threads.before.includes(t.comment));
-    if (!mine.length) return { kind: "idle", why: "review threads are open and this repo's fixes don't cover them" };
+    if (!mine.length) return blocked("review threads are open and this repo's fixes don't cover them");
     const can = mine.filter((t) => t.canResolve);
     if (!can.length) return { kind: "hold", hold: "stall", why: "a review thread is open and Ship can't resolve it: a person resolves it" };
     if (b.asked.resolve === undefined) return { kind: "resolve", threads: can.map((t) => t.comment) };
@@ -178,7 +185,7 @@ export function decide(s: Settings, b: Book, f: Facts, paused: boolean): Decisio
     if (asked !== undefined && b.landed.unwedge && asked >= WEDGE_MS) return { kind: "hold", hold: "stall", why: "its checks still had not finished 20 minutes after their stuck jobs were re-run" };
     return b.headAgeMs >= WEDGE_MS && (asked === undefined || (!b.landed.unwedge && asked >= WEDGE_MS)) ? { kind: "ask", ask: "unwedge" } : { kind: "idle", why: "checks are still running" };
   }
-  if (f.checks.state !== "green") return { kind: "idle", why: "a check is red and this repo's fixes don't cover it" };
+  if (f.checks.state !== "green") return blocked("a check is red and this repo's fixes don't cover it");
   // Behind a branch that requires up-to-date PRs, or a repo that keeps every PR current: GitHub's update branch, once per head.
   if (f.behind) return behind();
   // After a person approved, no optional update: each push cancels an approval a repo's rules may count.
@@ -208,8 +215,10 @@ export const HELD = "Ship stopped working on this pull request: ";
 export const PAUSED = "Ship is paused on this pull request (a draft or the stop label). Take it off to resume.";
 
 /** The status note a person reads on the PR, in fixed words: what Ship is doing, coarsely, so it changes only with the state. */
-export function statusLine(d: Decision | { kind: "adopted" } | { kind: "stopped" }): string | undefined {
+export function statusLine(d: Decision | { kind: "adopted" } | { kind: "stopped" } | { kind: "refused"; why: string }): string | undefined {
   switch (d.kind) {
+    case "refused":
+      return `GitHub refused Ship's merge of this pull request: ${d.why}. Ship asks again every hour.`;
     case "adopted":
       return "Ship is taking this pull request to merge: it fixes conflicts, red checks and review comments, and merges once everything passes. Add the `ship:stop` label to stop it.";
     case "merge":
@@ -217,7 +226,7 @@ export function statusLine(d: Decision | { kind: "adopted" } | { kind: "stopped"
     case "reapprove":
       return "Ship asked for a fresh review of this pull request: the approval check could not carry the earlier approval to its current head. A person's new approval resumes it.";
     case "hold":
-      return `${HELD}${d.why}. A new commit or a new hand-off (the \`ship\` label or \`/ship\`) resumes it.`;
+      return `${HELD}${d.why}. ${d.hold === "cap" ? "A person lifts it, or a new hand-off (the `ship` label or `/ship`) resumes it." : "A new commit or a new hand-off (the `ship` label or `/ship`) resumes it."}`;
     case "stopped":
       return PAUSED;
     // The hand-off is acknowledged once (`adopted`); a later fix round has nothing of its own to say, so the last status stands.
@@ -225,6 +234,7 @@ export function statusLine(d: Decision | { kind: "adopted" } | { kind: "stopped"
     case "ask":
     case "resolve":
     case "idle":
+    case "repair":
     case "done":
       return undefined;
     default: {

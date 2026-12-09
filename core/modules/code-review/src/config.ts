@@ -56,7 +56,7 @@ export function entryOf(cfg: Config, repo: string): Entry | undefined {
 }
 
 export const DEFAULT_MODEL = "~deepseek/deepseek-flash-latest";
-const SOL = "openai/gpt-6.2-sol";
+const TERRA = "~openai/gpt-terra-latest";
 const m = (engine: Engine, model: string, effort: string): Combo => ({ engine, model, effort, mandatory: true });
 const NONE: TierCfg = { on_open: [], on_push: [], push_rounds: 0 };
 /** The presets a repo starts from (default standard): what each tier runs. Every combo is mandatory (ship approves only on a review that covers the head). */
@@ -65,19 +65,19 @@ export const PRESETS = {
     skip: NONE,
     trivial: { on_open: [m("codex", DEFAULT_MODEL, "low")], on_push: [], push_rounds: 0 },
     standard: { on_open: [m("codex", DEFAULT_MODEL, "medium")], on_push: [], push_rounds: 0 },
-    sensitive: { on_open: [m("codex-native", SOL, "medium")], on_push: [m("codex-native", SOL, "low")], push_rounds: 1 },
+    sensitive: { on_open: [m("codex-native", TERRA, "medium")], on_push: [m("codex-native", TERRA, "low")], push_rounds: 1 },
   },
   standard: {
     skip: NONE,
     trivial: { on_open: [m("codex", DEFAULT_MODEL, "medium")], on_push: [], push_rounds: 0 },
-    standard: { on_open: [m("codex", DEFAULT_MODEL, "medium")], on_push: [m("codex-native", SOL, "low")], push_rounds: 1 },
-    sensitive: { on_open: [m("codex-native", SOL, "medium")], on_push: [m("codex-native", SOL, "low")], push_rounds: 2 },
+    standard: { on_open: [m("codex", DEFAULT_MODEL, "medium")], on_push: [m("codex-native", TERRA, "low")], push_rounds: 1 },
+    sensitive: { on_open: [m("codex-native", TERRA, "medium")], on_push: [m("codex-native", TERRA, "low")], push_rounds: 2 },
   },
   thorough: {
     skip: NONE,
-    trivial: { on_open: [m("codex", DEFAULT_MODEL, "medium")], on_push: [m("codex-native", SOL, "low")], push_rounds: 1 },
-    standard: { on_open: [m("codex-native", SOL, "medium"), m("codex", DEFAULT_MODEL, "medium")], on_push: [m("codex-native", SOL, "low")], push_rounds: 2 },
-    sensitive: { on_open: [m("codex-native", SOL, "high"), m("claude-code", "anthropic/claude-sonnet-5.5", "high")], on_push: [m("codex-native", SOL, "medium")], push_rounds: 3 },
+    trivial: { on_open: [m("codex", DEFAULT_MODEL, "medium")], on_push: [m("codex-native", TERRA, "low")], push_rounds: 1 },
+    standard: { on_open: [m("codex-native", TERRA, "medium"), m("codex", DEFAULT_MODEL, "medium")], on_push: [m("codex-native", TERRA, "low")], push_rounds: 2 },
+    sensitive: { on_open: [m("codex-native", TERRA, "high"), m("claude-code", "anthropic/claude-sonnet-5.5", "high")], on_push: [m("codex-native", TERRA, "medium")], push_rounds: 3 },
   },
 } satisfies Record<string, Record<Tier, TierCfg>>;
 export type Preset = keyof typeof PRESETS;

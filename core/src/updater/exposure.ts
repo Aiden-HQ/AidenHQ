@@ -2,11 +2,12 @@
 // goes through the updater: the kernel only asks for a mode through the socket's `config` verb. The modes here are `local`,
 // `public`, `tailscale` and `cloudflare` (`gateway` runs on the hosted platform, which has no updater); the tailnet is optional,
 // and no mode depends on a hosted service.
-import { chmodSync, chownSync, existsSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, chownSync, existsSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { isIP, isIPv4 } from "node:net";
 import { join } from "node:path";
 import { z } from "zod";
-import { DOOR_PORT, Paths, type Exposure } from "./compose.ts";
+import { DOOR_PORT, Paths, keptPorts, type Exposure } from "./compose.ts";
+import { TRUSTED_WEB, trustedOf, type TrustedWeb } from "./trusted-web.ts";
 import { checked, publicIPv4Problem, renderCaddy, renderCloudflared } from "./caddy.ts";
 import { writeWhole, type Exec } from "./host.ts";
 import { errText } from "../kinds/index.ts";
@@ -50,12 +51,13 @@ export function chooseDefault(f: HostFacts): Exposure["mode"] {
   return "local";
 }
 
+const Ports = z.array(z.number().int()).optional();
 const Stored = z.union([
   z.object({ mode: z.literal("local"), lan: z.literal(false) }),
   z.object({ mode: z.literal("local"), lan: z.literal(true), ip: z.string() }),
-  z.object({ mode: z.literal("public"), ip: z.string() }),
-  z.object({ mode: z.literal("tailscale"), name: z.string(), ip: z.string() }),
-  z.object({ mode: z.literal("cloudflare"), domain: z.string(), hosts: z.array(z.string()).optional() }),
+  z.object({ mode: z.literal("public"), ip: z.string(), redirect: Ports }),
+  z.object({ mode: z.literal("tailscale"), name: z.string(), ip: z.string(), port: z.number().int().optional(), redirect: Ports }),
+  z.object({ mode: z.literal("cloudflare"), domain: z.string(), hosts: z.array(z.string()).optional(), apps: z.array(z.string()).optional() }),
 ]);
 
 const Switching = z.object({ previous: Stored, next: Stored });
@@ -104,6 +106,10 @@ export type ExposureOps = {
   rerender(e: Exposure): Promise<void>;
   /** A module door exists (the kernel said so): 8447 is routed, published and opened only then. */
   door(): boolean;
+  /** The enabled foreign modules (the kernel's last push): a module's own web service (monitoring's Grafana) is routed, published and opened only while it is on. */
+  enabled?(): string[];
+  /** The web services the last render published (a release without the module's service publishes none); default: those of `enabled`. */
+  published?(): TrustedWeb[];
   /** A vault secret by name (the cloudflared credentials). */
   vault(name: string): string | undefined;
 };
@@ -156,7 +162,7 @@ export async function applyExposure(ops: ExposureOps, e: Exposure): Promise<void
   const dir = join(paths.opt, "cloudflared");
   // Everything is checked before anything is written: a bad credential never leaves a copy behind.
   const tunnel = e.mode === "cloudflare" ? tunnelOf(ops, e) : undefined;
-  writeWhole(join(paths.opt, "Caddyfile"), renderCaddy(e, ops.door()));
+  writeWhole(join(paths.opt, "Caddyfile"), renderCaddy(e, ops.door(), trustedOf(ops.enabled?.())));
   if (e.mode === "cloudflare" && tunnel) {
     // The credential is readable by the updater and the cloudflared runtime's group only.
     writeWhole(join(dir, "credentials.json"), tunnel.creds, 0o640);
@@ -168,20 +174,29 @@ export async function applyExposure(ops: ExposureOps, e: Exposure): Promise<void
     rmSync(dir, { recursive: true, force: true });
   }
   await syncFirewall(ops, e);
+  const before = JSON.stringify(ops.published?.());
   await ops.rerender(e);
+  // What the render publishes is known only now: a port the new mode publishes (or no longer does) is opened (or closed) in ufw too.
+  if (JSON.stringify(ops.published?.()) !== before) await syncFirewall(ops, e);
   // The kernel's board origin is part of its environment: compose recreates it only when the new mode changed that. Caddy reads its
   // file once (admin is off), so it is always recreated: that is its reload.
   await must(ops, [...ops.compose, "up", "-d", "--remove-orphans"], "applying the new compose file");
   await must(ops, [...ops.compose, "up", "-d", "--force-recreate", "caddy", ...(e.mode === "cloudflare" ? ["cloudflared"] : [])], "starting Caddy");
 }
 
-// 443 and the module door's 8447 (only while a door exists) are opened in an active ufw only for public mode, and only by the updater: a marker per port records a
-// rule it added, so leaving public mode removes exactly those rules and never an operator's own. A host without ufw needs nothing.
+// 443, the module door's 8447 (only while a door exists), a migrated install's kept addresses and a trusted web service's port
+// (only while its module is on) are opened in an active ufw only for public mode, and only by the updater: a marker per port
+// records a rule it added, so leaving public mode (or dropping a kept port) removes exactly those rules and never an operator's own.
+// A host without ufw needs nothing.
 export async function syncFirewall(ops: ExposureOps, e: Exposure): Promise<void> {
   const paths = ops.paths ?? Paths;
   const status = await ops.run(["ufw", "status"]);
   const active = status.code === 0 && /^Status: active/m.test(status.out);
-  for (const port of [443, DOOR_PORT]) await firewallPort(ops, paths, e, port, status, active, port !== DOOR_PORT || ops.door());
+  const kept = keptPorts(e);
+  const web = (ops.published?.() ?? trustedOf(ops.enabled?.())).map((t) => t.port);
+  const marked = existsSync(paths.opt) ? readdirSync(paths.opt).flatMap((f) => /^ufw-(\d+)-added$/.exec(f)?.[1] ?? []).map(Number) : [];
+  for (const port of new Set([443, DOOR_PORT, ...kept, ...TRUSTED_WEB.map((t) => t.port), ...marked]))
+    await firewallPort(ops, paths, e, port, status, active, port === 443 || (port === DOOR_PORT ? ops.door() : kept.includes(port) || web.includes(port)));
 }
 
 async function firewallPort(ops: ExposureOps, paths: Paths, e: Exposure, port: number, status: { code: number; out: string }, active: boolean, wanted: boolean): Promise<void> {

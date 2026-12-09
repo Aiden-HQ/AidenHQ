@@ -11,13 +11,13 @@ groups:
         for: 15m
         labels: { severity: warning }
         annotations:
-          summary: "filesystem {{ $labels.mountpoint }} is over 80% full or on course to fill within 24 hours ({{ $value | humanize }})"
+          summary: "filesystem {{ $labels.mountpoint }} is over 80% full or on course to fill within 24 hours ({{ $value | humanize }}); inspect that mount (du -x), and for the data disk /var/lib/aidenhq fleet_status deploy.disk_used_by says where it goes"
       - alert: DiskNearlyFull
         expr: (1 - node_filesystem_avail_bytes{fstype!~"tmpfs|overlay|squashfs|fuse.*"} / node_filesystem_size_bytes) > 0.95
         for: 5m
         labels: { severity: warning }
         annotations:
-          summary: "filesystem {{ $labels.mountpoint }} is over 95% full"
+          summary: "filesystem {{ $labels.mountpoint }} is over 95% full; inspect that mount (du -x), and for the data disk /var/lib/aidenhq fleet_status deploy.disk_used_by says where it goes"
       - alert: MemoryPressure
         expr: |
           node_memory_MemAvailable_bytes / node_memory_MemTotal_bytes < 0.10

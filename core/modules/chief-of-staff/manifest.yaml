@@ -86,6 +86,7 @@ agents:
         - ship_configure
       core?:
         - change_settings
+        - change_authority
         - record_decision
         - fleet_status
         - fleet_costs

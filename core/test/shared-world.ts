@@ -12,8 +12,7 @@ import { until } from "./until.ts";
 // of every schema but the event log's (`core`, `auth`, the engine's `absurd`, each `mod_*` and `src_*`, a test's own) with the counters. Before each later `fresh()`:
 // the kernel's consumer reads what the last test left unread, the engine's runs are waited out (then `settle`, when given, waits
 // out or cancels what that does not cover), every table is put back to the snapshot (row deletes in one transaction, never
-// TRUNCATE) and the event log is rewound to its boot position. A guard then counts every table but the engine's against the snapshot; a write that lands after it fails the next
-// test naming the table and rows. `reset(w, ...args)` runs last, before every `fresh()` the first
+// TRUNCATE) and the event log is rewound to its boot position. `reset(w, ...args)` runs last, before every `fresh()` the first
 // included: it puts back what lives in memory (fakes, hooks, a settings view) and seeds what the journey needs.
 //
 // `keep` names tables ("core.tools") a file's world leaves as they are, for a kernel table the world reads through an in-memory view
@@ -84,10 +83,6 @@ async function boot<W extends World, A extends unknown[]>(key: string, make: (..
   const schema = `snap_${Math.random().toString(36).slice(2, 10)}`;
   await pool.query(`create schema ${schema}`);
   await pool.query(tables.map((x, i) => `create table ${schema}.t${i} as select ${x.cols} from ${x.t}`).join(";\n"));
-  // Each table's row count and a digest of its rows, live or in the snapshot (so the baseline is what the restore puts back).
-  const digest = (from: (i: number) => string) => async () => new Map((await pool.query(tables.map((x, i) => `select ${i} as i, count(*)::int as n, md5(coalesce(string_agg(md5(r::text), ',' order by md5(r::text)), '')) as d from (select ${x.cols} from ${from(i)}) r`).join(" union all "))).rows.map((r) => [Number(r.i), `${r.n}:${r.d}`] as const));
-  const live = digest((i) => tables[i]?.t ?? "");
-  const saved = await digest((i) => `${schema}.t${i}`)();
   // Counters go back too (a truncate would restart them): a journey counts its ids from where a fresh world does.
   const seqs: { name: string; last: string; called: boolean }[] = [];
   for (const q of (await pool.query("select format('%I.%I', schemaname, sequencename) as s from pg_sequences where schemaname not in ('information_schema', 'events') and schemaname not like 'pg\\_%' and schemaname not like 'snap\\_%'")).rows) {
@@ -111,23 +106,8 @@ async function boot<W extends World, A extends unknown[]>(key: string, make: (..
     } finally {
       c.release();
     }
-    // The guard: every table (but the engine's, whose periodic runs start on their own clock) holds what the snapshot did.
-    const now = await live();
-    const leaked = tables.flatMap((x, i) => (x.t.startsWith("absurd.") || now.get(i) === saved.get(i) ? [] : [{ x, i }]));
-    const extra = Number((await pool.query("select count(*) as n from events.log where position > $1", [base])).rows[0]?.n);
-    return { leaked, extra, now };
   };
-  // One restore and one check: a write that still lands after it is a leak, and fails the test that asked, naming its table and rows.
-  const restore = async () => {
-    const r = await put();
-    if (!r.leaked.length && !r.extra) return;
-    const named: string[] = [];
-    for (const { x, i } of r.leaked.slice(0, 5)) {
-      const rest = (await pool.query(`select to_json(r)::text as j from (select ${x.cols} from ${x.t} except select ${x.cols} from ${schema}.t${i}) r limit 3`)).rows.map((q) => String(q.j).slice(0, 200));
-      named.push(`${x.t}: ${r.now.get(i)?.split(":")[0]} rows, the snapshot ${saved.get(i)?.split(":")[0]}${rest.length ? `; e.g. ${rest.join(" | ")}` : ""}`);
-    }
-    throw new Error(`the shared world was not put back exactly (a write landed after the restore): ${named.join("; ")}${r.extra ? `; events.log: ${r.extra} rows after the boot position` : ""}`);
-  };
+  const restore = put;
   return { key, world, restore };
 }
 

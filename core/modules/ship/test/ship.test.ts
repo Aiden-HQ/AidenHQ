@@ -359,12 +359,77 @@ test("a fleet PR's hold comments on its own task, and a cap hold clears at a new
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { caps: { wakes_per_head: 0 } } } });
   await h.facts({ task: "t1", dirty: true });
   const out = await throughRepair(h, event("pull_request.opened", { number: 11, head: "h1" }, { author: "aidenhq" }));
-  expect(out).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "comment", task: "t1", body: expect.stringContaining("cap") }), expect.objectContaining({ tool: "pr_note" })]));
+  expect(out).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "comment", task: "t1", body: expect.stringContaining("A person lifts it") }), expect.objectContaining({ tool: "pr_note" })]));
   expect(calls(out, "pr_assign")).toEqual([]);
+  // Held, the opener may push to resume it; once Ship has filed a fix, only the fix tasks Ship files may push.
+  const pushes = () => op(h as ShipWorld, "codehost:facts", { repo: REPO, branch: "agent/1/x", task: "t1" });
+  expect(await pushes()).toMatchObject({ ship: { filedOn: ["t1"] } });
   await h.setting("ship", ship);
   await h.facts({ task: "t1", head: "h2", dirty: true });
   expect(tasks(await throughRepair(h, event("pull_request.synchronize", { number: 11 })))).toHaveLength(1);
   expect((await rows(h, "select state from mod_ship.adoptions"))[0]?.state).toBe("active");
+  // Until the filed task's `task.created` arrives the opener still pushes; once it does, only that task does.
+  expect(await pushes()).toMatchObject({ ship: { filedOn: ["t1"] } });
+  const marker = String((await rows(h, "select marker from mod_ship.fixes where number = 11"))[0]?.marker);
+  await taskEvent(h, "task.created", "fix11", [marker]);
+  expect(await pushes()).toMatchObject({ ship: { filedOn: ["fix11"] } });
+  // The PR ending ends its fix in code and tells the opener's task, once.
+  const ended = await feed(h, event("codehost.pr_changed", { number: 11, change: "merged" }));
+  expect(ended).toContainEqual(expect.objectContaining({ kind: "close_marked", markers: [marker], body: expect.stringContaining("was merged") }));
+  expect(ended.filter((x) => x.kind === "comment")).toEqual([expect.objectContaining({ task: "t1", body: expect.stringContaining("was merged") })]);
+});
+
+test("a fix row with no task never takes the opener's push, and a close without a merge does not tell it to close", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ task: "t1" });
+  await feed(h, event("pull_request.opened", { number: 14, head: "h1" }, { author: "aidenhq" }));
+  // A legacy import records a CI round with no task (its `:ci` count): no task could push under that row.
+  await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation) values ('ship:fix:acme/api#14:imported-1:g1:ci', 'acme/api', 14, 'imported-1', 1)");
+  const pushes = await op(h as ShipWorld, "codehost:facts", { repo: REPO, branch: "agent/1/x", task: "t1" });
+  expect(pushes).toMatchObject({ ship: { filedOn: ["t1"] } });
+  // The PR closed without merging: its fix ends in code, and the opener's change has not landed, so it is not told to close.
+  const ended = await feed(h, event("codehost.pr_changed", { number: 14, change: "closed" }));
+  expect(ended).toContainEqual(expect.objectContaining({ kind: "close_marked", markers: ["ship:fix:acme/api#14:imported-1:g1:ci"] }));
+  expect(ended.filter((x) => x.kind === "comment")).toEqual([expect.objectContaining({ task: "t1", body: expect.stringContaining("has not landed") })]);
+  expect(ended.some((x) => String(x.body).includes("Close this task"))).toBe(false);
+});
+
+test("a blocker outside the repo's fixes is a repair hold that admits the opener and clears itself", async () => {
+  h = await fresh();
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { fix: ["conflicts"] } } });
+  // A red check is outside this repo's fixes: Ship adopts the PR and holds it for the opener to repair.
+  await h.facts({ task: "t1", checks: { state: "red", failing: 1 } });
+  const opened = await feed(h, event("pull_request.opened", { number: 15, head: "h1" }, { author: "aidenhq" }));
+  expect(opened).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "comment", task: "t1", body: expect.stringContaining("fixes don't cover") })]));
+  expect((await rows(h, "select state, held_kind, held_for from mod_ship.adoptions where number = 15"))[0]).toEqual({ state: "held", held_kind: "stall", held_for: "repair" });
+  // Ship already filed a fix at this generation: while it is active only its task pushes, but a repair hold admits the opener.
+  await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation, task) values ('ship:fix:acme/api#15:h1:g1:review', 'acme/api', 15, 'h1', 1, 'fix15')");
+  const pushes = () => op(h as ShipWorld, "codehost:facts", { repo: REPO, branch: "agent/1/x", task: "t1" });
+  expect(await pushes()).toMatchObject({ ship: { filedOn: ["t1", "fix15"], hold: { heldKind: "stall", heldFor: "repair" } } });
+  // The red check is re-run green at the same head, and no PR event comes: the tick rechecks the repair hold and Ship merges.
+  await h.db.owner.pool.query("update mod_ship.adoptions set rounded_at = now() - interval '40 minutes' where number = 15");
+  await h.facts({ task: "t1", checks: { state: "green", failing: 0 } });
+  expect(calls(await tick(h), "pr_merge")).toHaveLength(1);
+  expect((await rows(h, "select state, held_for from mod_ship.adoptions where number = 15"))[0]).toEqual({ state: "active", held_for: null });
+  // A fix task that ended no longer takes the opener's push: only an open one does.
+  await h.db.owner.pool.query("update mod_ship.fixes set ended = true where number = 15");
+  expect(await pushes()).toMatchObject({ ship: { filedOn: ["t1"] } });
+});
+
+test("a repair hold survives a draft round trip: only a held adoption keeps its repair reason", async () => {
+  h = await fresh();
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { fix: ["conflicts"] } } });
+  await h.facts({ task: "t1", checks: { state: "red", failing: 1 } });
+  await feed(h, event("pull_request.opened", { number: 16, head: "h1" }, { author: "aidenhq" }));
+  expect((await rows(h, "select state, held_for from mod_ship.adoptions where number = 16"))[0]).toEqual({ state: "held", held_for: "repair" });
+  // A draft and back moves the adoption through stopped and active without clearing its repair reason; the blocker is still there.
+  await h.facts({ task: "t1", draft: true, checks: { state: "red", failing: 1 } });
+  await feed(h, event("pull_request.converted_to_draft", { number: 16 }));
+  await h.facts({ task: "t1", draft: false, checks: { state: "red", failing: 1 } });
+  await feed(h, event("pull_request.ready_for_review", { number: 16 }));
+  // The round puts the still-blocked PR back on its repair hold instead of leaving it active.
+  expect((await rows(h, "select state, held_for from mod_ship.adoptions where number = 16"))[0]).toEqual({ state: "held", held_for: "repair" });
 });
 
 test("a stacked PR moves onto the default branch, then takes it in once; a behind PR is updated; a queued merge is a wait", async () => {
@@ -586,7 +651,7 @@ const said = (x: ShipWorld, ref: string, tool: string, result: string, why = "")
 const outcome = (x: ShipWorld, tool: string, args: Out, result: string, why: string) =>
   op(x, "subscriber:ship.on_ship", { events: [{ position: String(pos++), source: "ship", kind: "call.outcome", actor: { kind: "system" }, body: { position: "1", ref: `merge:${String(args.repo).toLowerCase()}#${String(args.number)}@${String(args.head)}`, connection: "github", tool, outcome: result, why: why.replace(/^(failed|refused): /, "") } }] }) as Promise<Out[]>;
 
-test("a merge GitHub refused holds the PR at once, said on the PR; nothing wakes the PR's task or its agent", async () => {
+test("a merge GitHub refused is asked again hourly, said on the PR once per reason, and the fleet hears of it until it merges", async () => {
   h = await fresh();
   await h.setting("ship", ship);
   await h.facts({ task: "t1" });
@@ -595,11 +660,115 @@ test("a merge GitHub refused holds the PR at once, said on the PR; nothing wakes
   expect(await outcome(h, "pr_merge", { repo: REPO, number: 24, head: "h1" }, "refused", "refused (refused): not ready")).toEqual([]);
   expect(await outcome(h, "pr_merge", { repo: REPO, number: 24, head: "h0" }, "failed", "failed: the vendor refused the write: 405 no")).toEqual([]);
   expect(await outcome(h, "pr_merge", { repo: REPO, number: 24, head: "h1" }, "failed", "failed: no longer allowed, so nothing was sent: checks pending")).toEqual([]);
-  // GitHub's own no at the asked head: held, said on the PR; no comment, enqueue or task reaches an agent.
-  const held = await outcome(h, "pr_merge", { repo: REPO, number: 24, head: "h1" }, "failed", "failed: the vendor refused the write: 405 Required status check is expected");
-  expect(held.filter((e) => e.kind !== "call")).toEqual([]);
-  expect(calls(held, "pr_note")).toEqual([expect.objectContaining({ body: expect.stringContaining("GitHub refused the merge: 405 Required status check") })]);
-  expect((await rows(h, "select state, held_kind from mod_ship.adoptions"))[0]).toEqual({ state: "held", held_kind: "stall" });
+  // GitHub's own no at the asked head: the PR stays Ship's; no comment, enqueue or task reaches an agent (a fleet PR has no status note).
+  const why = 'failed: the vendor refused the write: 403 {"message":"refusing to allow a GitHub App to create or update workflow `.github/workflows/ci.yml` without `workflows` permission"}';
+  expect(await outcome(h, "pr_merge", { repo: REPO, number: 24, head: "h1" }, "failed", why)).toEqual([]);
+  expect((await rows(h, "select state from mod_ship.adoptions where number = 24"))[0]).toEqual({ state: "active" });
+  const health = async () => (await rows(h, "select detail from core.module_health where module = 'ship'"))[0]?.detail;
+  expect(await health()).toEqual(expect.stringContaining(`1 PR merge refused by GitHub (asked again hourly); ${REPO}#24: 403`));
+  // Within the hour nothing is asked, however often it is rounded; after it, the merge is asked again through the full round.
+  expect(calls(await feed(h, event("status", { head: "h1", prs: [24] })), "pr_merge")).toEqual([]);
+  expect(calls(await tick(h), "pr_merge")).toEqual([]);
+  await rows(h, "update mod_ship.adoptions set merge_asked_at = now() - interval '11 minutes' where number = 24");
+  expect((await tick(h)).filter((e) => e.tool === "pr_merge")).toEqual([merge(24, "h1")]);
+  // Refused again for another reason: the fleet hears GitHub's latest words; never held, so no cap is reached.
+  for (let i = 0; i < 4; i++) {
+    expect(await outcome(h, "pr_merge", { repo: REPO, number: 24, head: "h1" }, "failed", "failed: the vendor refused the write: 405 Required status check is expected")).toEqual([]);
+    await rows(h, "update mod_ship.adoptions set merge_asked_at = now() - interval '11 minutes' where number = 24");
+    expect(calls(await tick(h), "pr_merge")).toHaveLength(1);
+  }
+  expect(await health()).toEqual(expect.stringContaining("405 Required status check"));
+  // GitHub takes it: it merges, and Ship is healthy again.
+  await h.facts({ task: "t1", state: "merged" });
+  await feed(h, event("pull_request.closed", { number: 24, merged: true }));
+  expect(await health()).toBeUndefined();
+});
+
+test("the fleet hears the latest refusal, whichever PR it is on", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ task: "t1" });
+  expect(await feed(h, event("pull_request.opened", { number: 24, head: "h1" }, { author: "aidenhq" }))).toEqual([merge(24, "h1")]);
+  expect(await feed(h, event("pull_request.opened", { number: 30, head: "h1" }, { author: "aidenhq" }))).toEqual([merge(30, "h1")]);
+  const health = async () => (await rows(h, "select detail from core.module_health where module = 'ship'"))[0]?.detail;
+  const refuse = (n: number, why: string) => outcome(h, "pr_merge", { repo: REPO, number: n, head: "h1" }, "failed", `failed: the vendor refused the write: ${why}`);
+  expect(await refuse(24, "403 older permission")).toEqual([]);
+  expect(await health()).toEqual(expect.stringContaining(`${REPO}#24: 403 older permission`));
+  expect(await rows(h, "select count(*)::int as n from mod_ship.adoptions where refused_at is not null")).toEqual([{ n: 1 }]);
+  // The lower-numbered PR's refusal is older: the higher-numbered PR's is what the fleet hears, at any order of arrival.
+  await rows(h, "update mod_ship.adoptions set refused_at = now() - interval '2 hours' where number = 24");
+  expect(await refuse(30, "405 newer rule")).toEqual([]);
+  expect(await health()).toEqual(expect.stringContaining(`${REPO}#30: 405 newer rule`));
+  // And a new refusal on the first PR becomes the latest again, with its new words.
+  await rows(h, "update mod_ship.adoptions set refused_at = now() - interval '1 hour' where number = 30");
+  expect(await refuse(24, "403 changed permission")).toEqual([]);
+  expect(await health()).toEqual(expect.stringContaining(`${REPO}#24: 403 changed permission`));
+  expect(await rows(h, "select count(*)::int as n from mod_ship.adoptions where refused_at is not null")).toEqual([{ n: 2 }]);
+});
+
+test("a refusal ends when the repo's settings leave the merge to a person", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ task: "t1" });
+  expect(await feed(h, event("pull_request.opened", { number: 24, head: "h1" }, { author: "aidenhq" }))).toEqual([merge(24, "h1")]);
+  expect(await outcome(h, "pr_merge", { repo: REPO, number: 24, head: "h1" }, "failed", "failed: the vendor refused the write: 403 missing workflows permission")).toEqual([]);
+  const health = async () => (await rows(h, "select detail from core.module_health where module = 'ship'"))[0]?.detail;
+  expect(await health()).toEqual(expect.stringContaining("403 missing workflows permission"));
+  // The owner leaves merges to a person: the retry hour comes, Ship asks nothing, and the refusal and its health row end.
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { preset: "cautious", by_tier: { standard: { merge: "off" } } } } });
+  await rows(h, "update mod_ship.adoptions set merge_asked_at = now() - interval '11 minutes' where number = 24");
+  expect(calls(await tick(h), "pr_merge")).toEqual([]);
+  expect((await rows(h, "select refused, refused_at from mod_ship.adoptions where number = 24"))[0]).toEqual({ refused: null, refused_at: null });
+  expect(await health()).toBeUndefined();
+});
+
+test("a refusal's note that failed to post is sent again by a later round", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await feed(h, event("pull_request.labeled", { number: 224, label: "ship", actor: "maya" }));
+  const first = await outcome(h, "pr_merge", { repo: REPO, number: 224, head: "h1" }, "failed", "failed: the vendor refused the write: 405 Required status check is expected");
+  const note = first.find((e) => e.kind === "call" && e.tool === "pr_note");
+  expect(note?.ref).toEqual(expect.stringMatching(/^note:/));
+  await said(h, String(note?.ref), "pr_note", "failed");
+  // Past the note wait, an ordinary round (its checks are pending, so no merge is asked) posts the refusal's line again.
+  await h.facts({ checks: { state: "pending", failing: 0 } });
+  await rows(h, "update mod_ship.adoptions set saying_at = now() - interval '11 minutes' where number = 224");
+  const retry = await feed(h, event("status", { head: "h1", prs: [224] }));
+  expect(calls(retry, "pr_merge")).toEqual([]);
+  expect(calls(retry, "pr_note")).toEqual([expect.objectContaining({ body: expect.stringContaining("GitHub refused Ship's merge of this pull request: 405 Required status check is expected. Ship asks again every hour.") })]);
+  // Delivered this time, so another round says nothing.
+  expect(calls(await feed(h, event("status", { head: "h1", prs: [224] })), "pr_note")).toEqual([]);
+});
+
+test("a member's PR is told GitHub's refusal once, and a new head clears it", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await feed(h, event("pull_request.labeled", { number: 224, label: "ship", actor: "maya" }));
+  const refuse = () => outcome(h, "pr_merge", { repo: REPO, number: 224, head: "h1" }, "failed", "failed: the vendor refused the write: 405 Required status check is expected");
+  expect(calls(await delivered(h, await refuse()), "pr_note")).toEqual([expect.objectContaining({ body: expect.stringContaining("GitHub refused Ship's merge of this pull request: 405 Required status check is expected. Ship asks again every hour.") })]);
+  expect(calls(await refuse(), "pr_note")).toEqual([]);
+  // The hourly ask says nothing of its own, and the same refusal again is not said twice.
+  await rows(h, "update mod_ship.adoptions set merge_asked_at = now() - interval '11 minutes' where number = 224");
+  const retry = await delivered(h, await tick(h));
+  expect(calls(retry, "pr_merge")).toHaveLength(1);
+  expect(calls(retry, "pr_note")).toEqual([]);
+  expect(calls(await refuse(), "pr_note")).toEqual([]);
+  await h.facts({ head: "h2" });
+  expect(calls(await feed(h, event("pull_request.synchronize", { number: 224, head: "h2" })), "pr_merge")).toHaveLength(1);
+  expect((await rows(h, "select refused, refused_at from mod_ship.adoptions where number = 224"))[0]).toEqual({ refused: null, refused_at: null });
+});
+
+test("a closed PR's refusal does not come back when it is reopened", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await feed(h, event("pull_request.labeled", { number: 224, label: "ship", actor: "maya" }));
+  await outcome(h, "pr_merge", { repo: REPO, number: 224, head: "h1" }, "failed", "failed: the vendor refused the write: 405 Required status check is expected");
+  expect((await rows(h, "select refused from mod_ship.adoptions where number = 224"))[0]).toEqual({ refused: "405 Required status check is expected" });
+  await feed(h, event("pull_request.closed", { number: 224, merged: false }));
+  expect((await rows(h, "select state, refused, refused_at from mod_ship.adoptions where number = 224"))[0]).toEqual({ state: "closed", refused: null, refused_at: null });
+  await feed(h, event("pull_request.reopened", { number: 224, head: "h1" }));
+  expect((await rows(h, "select state, refused, refused_at from mod_ship.adoptions where number = 224"))[0]).toEqual({ state: "active", refused: null, refused_at: null });
+  expect((await rows(h, "select detail from core.module_health where module = 'ship'"))[0]?.detail).toBeUndefined();
 });
 
 test("every wait Ship makes is bounded: an update that never lands, wedged checks that stay running and a retarget that never takes hold the PR", async () => {
@@ -1197,7 +1366,9 @@ test("a hold's status note whose post failed is sent again while the PR is still
   await h.setting("ship", ship);
   await h.facts({ task: "t1" });
   await feed(h, event("pull_request.opened", { number: 26, head: "h1" }, { author: "aidenhq" }));
-  const held = await outcome(h, "pr_merge", { repo: REPO, number: 26, head: "h1" }, "failed", "failed: the vendor refused the write: 405 Required status check is expected");
+  // GitHub's no through the stack API holds it (a direct merge's no is asked again instead).
+  await rows(h, "update mod_ship.adoptions set stack_head = 'h1' where number = 26");
+  const held = await said(h, `merge-stack:${REPO}#26@h1`, "pr_merge", "failed", "the vendor refused the write: 405 Required status check is expected");
   const ref = String(held.find((e) => e.tool === "pr_note")?.ref);
   await said(h, ref, "pr_note", "failed", "the vendor refused the write: 502");
   await rows(h, "update mod_ship.adoptions set saying_at = now() - interval '11 minutes' returning 1");

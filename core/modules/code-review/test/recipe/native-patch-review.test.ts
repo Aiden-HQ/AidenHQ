@@ -38,7 +38,7 @@ test("a ship fix round reviews the push (on_push) over the commits on top of the
   const prHead = sh(repo, "rev-parse", "HEAD");
   sh(repo, "checkout", "-qb", "ship-pr-7"); sh(repo, "update-ref", "refs/ship/base/pr-7", prHead);
   writeFileSync(join(repo, "a.txt"), "fixed\n"); sh(repo, "commit", "-qam", "fix");
-  const model = await endpoint([], undefined, undefined, undefined, [{ engine: "codex-native", model: "~openai/gpt-sol-latest", effort: "low" }]);
+  const model = await endpoint([], undefined, undefined, undefined, [{ engine: "codex-native", model: "~openai/gpt-terra-latest", effort: "low" }]);
   try {
     const dir = codexDir();
     if (dir === null) return t.skip(`codex ${PIN} is not installed and could not be fetched`);
@@ -50,7 +50,7 @@ test("a ship fix round reviews the push (on_push) over the commits on top of the
     });
     assert.equal(out.status, 0, out.stdout);
     assert.ok(out.stdout.includes(`base ${prHead.slice(0, 12)} (the PR's head)`), out.stdout);
-    assert.match(out.stdout, /: clean \(~openai\/gpt-sol-latest, low\)/);
+    assert.match(out.stdout, /: clean \(~openai\/gpt-terra-latest, low\)/);
   } finally { model.close(); }
 });
 

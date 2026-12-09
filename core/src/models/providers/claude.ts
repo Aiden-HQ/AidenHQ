@@ -20,6 +20,7 @@ export const CLAUDE_PICKS: Picks = {
   default: { model: "sonnet", effort: "medium" },
   checker: { model: "sonnet", effort: "medium" },
   advisor: { model: "opus", effort: "high" },
+  vision: { model: "opus", effort: "medium" },
 };
 const TERMS = "Runs under your own plan's terms; zero data retention applies only to OpenRouter.";
 const EFFORTS = ["low", "medium", "high", "xhigh", "max"] as const;

@@ -301,23 +301,47 @@ export async function runKernel(env: Env): Promise<void> {
   lifecycle.markPrepared();
   console.error(`kernel ${release}: prepared${lifecycle.isOpen() ? ", open" : ", held until reopened"}`);
   let updates: { stop(): void } | undefined;
-  if (updater) void lifecycle.whenOpen().then(() => void (updates = startUpdates({ store: core.store, ws, models, billing: core.billing, view: core.view, settings: core.settings, client: updater })));
-  // A carried adapter session (Telegram, WhatsApp) starts `needs_connect` and only the adapter knows it is signed in: asked every minute
-  // once the core is open, so the first update after a move reconnects it with no owner step. Never overlaps itself.
   let attesting: ReturnType<typeof setInterval> | undefined;
-  if (host) {
-    let busy = false;
-    const attest = () => {
-      if (busy) return;
-      busy = true;
-      void host.signin.attestAdapters().catch((err: unknown) => console.error("kernel: asking the adapters whether they are signed in failed", err)).finally(() => (busy = false));
-    };
-    void lifecycle.whenOpen().then(() => {
+  let stopping = false;
+  void lifecycle.whenOpen()
+    .then(async () => {
+      // A sign-in that was only expired while the kernel held refreshes now, before the upgrade check reads the rows. A
+      // vendor outage there is tried again on the minute pass while it lasts, never left signed out.
+      let outages: string[] = [];
+      let retryAll = false;
+      const resume = async () => {
+        if (!host) return;
+        try {
+          outages = (await host.signin.resumeSignins(outages.length ? { only: outages } : undefined)).retry;
+          retryAll = false;
+        } catch (err) {
+          // A pass that failed before naming its rows is tried again whole on the minute pass.
+          retryAll = true;
+          throw err;
+        }
+      };
+      if (host) await resume().catch((err: unknown) => console.error("kernel: re-checking the saved sign-ins failed", err));
+      if (stopping) return;
+      if (updater) updates = startUpdates({ store: core.store, ws, models, billing: core.billing, view: core.view, settings: core.settings, client: updater });
+      // A carried adapter session (Telegram, WhatsApp) starts `needs_connect` and only the adapter knows it is signed in: asked every minute
+      // once the core is open, so the first update after a move reconnects it with no owner step. Never overlaps itself.
+      if (!host) return;
+      let busy = false;
+      const attest = () => {
+        if (busy) return;
+        busy = true;
+        void (async () => {
+          if (outages.length || retryAll) await resume().catch((err: unknown) => console.error("kernel: re-checking a saved sign-in failed", err));
+          await host.signin.attestAdapters().catch((err: unknown) => console.error("kernel: asking the adapters whether they are signed in failed", err));
+        })().finally(() => (busy = false));
+      };
+      if (stopping) return;
       attest();
       attesting = setInterval(attest, 60_000);
-    });
-  }
+    })
+    .catch((err: unknown) => console.error("kernel: starting the open work failed", err));
   process.on("SIGTERM", () => {
+    stopping = true;
     clearInterval(attesting);
     updates?.stop();
     control?.stop();
