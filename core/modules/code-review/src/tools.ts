@@ -80,8 +80,8 @@ export async function reviewModels(ctx: HostApi): Promise<string[]> {
 /** Every ready-made reviewer a repo review may tick, in the board's words. */
 export const codeReviewCatalog = async () => ({ options: CATALOG.map(described) });
 
-/** How many pages of paths (about 100 KB each) a repo's option detection reads. */
-const MAX_PATH_PAGES = 40;
+/** How many pages of paths (about 7 KB each) a repo's option detection reads. */
+const MAX_PATH_PAGES = 250;
 
 /**
  * What the Check a repo form needs for one repository: its head commit (the default branch's, or the full sha asked for), and every catalog option with whether it

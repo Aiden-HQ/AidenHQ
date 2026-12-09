@@ -218,6 +218,17 @@ const COMMAND = /^ {0,3}aiden (?:review|recheck)(?: (?:please|now))?[.!]?\s*$/i;
 // `aiden why …` in a review thread (or on the PR): a question on a review, answered by the PR reviewer. The question is the commenter's text and never enters a task.
 const WHY = /^ {0,3}aiden why\b/i;
 
+/** An open PR's row and its risk tier: a backlog PR (open at the repo's first look, recorded unclassified) waits for an ask (legacy), its head is classified now. */
+async function openPrTier(ctx: HostApi, tx: Tx, entry: Entry, repo: string, number: number): Promise<{ pr: { head: string; tier: string }; found: NonNullable<ReturnType<typeof tierOf>> } | undefined> {
+  let pr = (await tx.query("select head, open, tier, base_ref, draft, fork, author, association, own from prs where repo = $1 and number = $2", [repo, number])).rows[0];
+  if (pr?.open === true && typeof pr.head === "string" && pr.tier === null) {
+    await classifyHead(ctx, tx, entry, { repo, number, head: pr.head, base: null, base_ref: text(pr.base_ref), draft: pr.draft === true, fork: pr.fork === true, author: text(pr.author), association: text(pr.association), own: pr.own === true, open: true, merged: false }, false);
+    pr = (await tx.query("select head, open, tier from prs where repo = $1 and number = $2", [repo, number])).rows[0];
+  }
+  const found = pr && pr.open === true ? tierOf(entry, text(pr.tier)) : undefined;
+  return found && typeof pr?.head === "string" ? { pr: { head: pr.head, tier: text(pr.tier) }, found } : undefined;
+}
+
 /**
  * `aiden review` on a pull request from someone with write access (an owner, member or collaborator): the head's mandatory
  * reviews run again, once for this comment. It is what a fork PR under `forks: manual` waits for and how a failed or unposted
@@ -241,14 +252,9 @@ async function onComment(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Deli
   if (!entry || entry.repo !== repo || !onPr || d.author_kind !== "owner" || typeof d.number !== "number") return [];
   if (WHY.test(first)) return [{ position: e.position, kind: "create_task", agent: AGENT, markers: [`why:${e.position}`], title: `Code review question: ${repo}#${d.number}`.slice(0, 200), body: `A member asked about a review on ${repo}#${d.number} (${text(b.url)}). Read the question with github_pr_threads or github_issue_read, answer it in one short comment as your handbook says, and finish.` }];
   if (!COMMAND.test(first)) return [];
-  let pr = (await tx.query("select head, open, tier, base_ref, draft, fork, author, association, own from prs where repo = $1 and number = $2", [repo, d.number])).rows[0];
-  // A backlog PR (open at the repo's first look, recorded unclassified) waits for this command (legacy): its head is classified now.
-  if (pr?.open === true && typeof pr.head === "string" && pr.tier === null) {
-    await classifyHead(ctx, tx, entry, { repo, number: d.number, head: pr.head, base: null, base_ref: text(pr.base_ref), draft: pr.draft === true, fork: pr.fork === true, author: text(pr.author), association: text(pr.association), own: pr.own === true, open: true, merged: false }, false);
-    pr = (await tx.query("select head, open, tier from prs where repo = $1 and number = $2", [repo, d.number])).rows[0];
-  }
-  const found = pr && pr.open === true ? tierOf(entry, text(pr.tier)) : undefined;
-  if (!found || typeof pr?.head !== "string") return [];
+  const got = await openPrTier(ctx, tx, entry, repo, d.number);
+  if (!got) return [];
+  const { pr, found } = got;
   const at = { repo, number: d.number, head: pr.head };
   // What the gate waits on that failed or was refused at this head is tried again first; else the tier's opening reviews, and the push
   // reviews once the head has had its opening one.
@@ -273,12 +279,12 @@ export async function reviewFork(input: unknown, ctx: HostApi): Promise<{ queued
   const entry = entryOf(await loadConfig(ctx), repo);
   if (!entry) throw new Error(`${repo} isn't watched`);
   const out = await ctx.db.tx(async (tx) => {
-    const pr = (await tx.query("select head, open, tier from prs where repo = $1 and number = $2 for update", [repo, number])).rows[0];
-    if (!pr || pr.open !== true || typeof pr.head !== "string") throw new Error(`${repo}#${number} isn't an open pull request`);
-    const found = tierOf(entry, text(pr.tier));
-    if (!found) throw new Error(`${repo}#${number} has no risk tier yet`);
-    const at = { repo, number, head: pr.head, base: null, base_ref: "", draft: false, fork: false, author: "", association: "", own: false, open: true, merged: false };
-    const wanted = (await owed(tx, found.cfg, at, "open")).filter((o) => o.combo.mandatory);
+    const got = await openPrTier(ctx, tx, entry, repo, number);
+    if (!got) throw new Error(`${repo}#${number} isn't an open pull request with a risk tier`);
+    const at = { repo, number, head: got.pr.head };
+    // The head's required opening reviews it has no live run of yet (a failed or refused one is asked again, as the command does).
+    const had = (await tx.query("select engine, model, effort from runs where repo = $1 and number = $2 and head = $3 and kind <> 'oneoff' and moment = 'open' and mandatory and status <> 'skipped' and status <> 'failed' and posted is distinct from 'refused'", [repo, number, at.head])).rows;
+    const wanted = got.found.cfg.on_open.filter((c) => c.mandatory && !had.some((r) => r.engine === c.engine && r.model === c.model && r.effort === c.effort)).map((combo) => ({ combo, moment: "open" as const }));
     await queueRuns(tx, at, wanted, "command:board");
     return { at, queued: wanted.length };
   });
