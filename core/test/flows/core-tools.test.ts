@@ -1089,11 +1089,11 @@ test("a fact whose words name a task ends with it, a stored one by migration, an
   // The open ones end when their task closes.
   await l.tx((x) => close(x, open, "done", l.owner ?? external));
   const done = await factsNow();
-  expect(done.facts.map((f) => f.fact)).toEqual(["Nothing names a task here.", `See AidenHQ#${c} and https://x.test/issues/#${c} for the cause.`, "A lesson about a tool."]);
+  expect(done.facts.map((f) => f.fact)).toEqual(["A quirk with a closed source.", "A state tied to an open source.", "Nothing names a task here.", `See AidenHQ#${c} and https://x.test/issues/#${c} for the cause.`, "A lesson about a tool."]);
 
   // A rewrite that rewords every line reports the lines that remain, not the lines it changed.
   const reworded = done.facts.map((f) => ({ ...f, fact: `${f.fact} (reworded)` }));
-  expect(await l.tx((x) => rewrite(x.tx, l.ws, agent, { facts: reworded, digest: done.digest }, key()))).toMatchObject({ ok: true, lines: 3, before: 3 });
+  expect(await l.tx((x) => rewrite(x.tx, l.ws, agent, { facts: reworded, digest: done.digest }, key()))).toMatchObject({ ok: true, lines: 5, before: 5 });
 });
 
 test("task_comment with `note` is a line for the record: a scheduled run's note on its own task wakes no one, a plain comment does", async () => {
