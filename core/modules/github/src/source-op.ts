@@ -1,11 +1,10 @@
 import { readOwn, z, type HostApi } from "@aidenhq/core-sdk";
-import type { Config } from "./api.ts";
-import { HttpError, type GitHub } from "./client.ts";
-import { dig, str } from "./json.ts";
+import { client as sourceClient, type Config } from "./api.ts";
+import type { GitHub } from "./client.ts";
 import { entriesOf } from "./maintained.ts";
 import { watched } from "./needs.ts";
 import { rates } from "./rate.ts";
-import { githubSource, repoCovered } from "./source.ts";
+import { fleetRepoListed, githubSource } from "./source.ts";
 
 // The github source's ops (decl, scopes, start, fetch), answered from the source mapping over the host's http.fetch.
 // What to cover comes from the module's settings.
@@ -13,8 +12,8 @@ const list = (v: unknown): string[] => z.array(z.string()).catch([]).parse(v);
 const Row = z.object({ value: z.unknown() });
 
 // Whether the change feed reports a repository's events: one the settings name, or one the fleet org's feed lists — a live,
-// non-fork repo of that org. The fleet-org rule is read one repo at a time (`repoCovered`, the same rule the feed's scopes
-// list with) rather than enumerating the org on every call.
+// non-fork repo of that org. The fleet-org answer comes from the org listing the feed declares its scopes from (the owner's
+// sign-in), not from a repository read the App answers.
 export async function feedWatches(gh: GitHub, ctx: HostApi, full: string): Promise<boolean> {
   const cfg = configOf(ctx);
   const key = full.toLowerCase();
@@ -22,15 +21,8 @@ export async function feedWatches(gh: GitHub, ctx: HostApi, full: string): Promi
   const [owner = ""] = full.split("/");
   const fleetOrg = (await cfg.fleetOrg?.()) ?? "";
   if (!fleetOrg || owner.toLowerCase() !== fleetOrg.toLowerCase()) return false;
-  try {
-    const repo = await gh.get<unknown>(`/repos/${full}`);
-    return repoCovered(repo) && str(dig(repo, "full_name")).toLowerCase() === key && str(dig(repo, "owner", "login")).toLowerCase() === fleetOrg.toLowerCase();
-  } catch (err) {
-    // Not there (private, gone): the feed has no scope for it either, so it is not watched. Any other refusal is the read's
-    // own and travels as one: a lost grant is never reported as a repo the feed doesn't watch.
-    if (err instanceof HttpError && err.status === 404) return false;
-    throw err;
-  }
+  const source = sourceClient({ http: watched(ctx), now: () => Date.now() }, rates, "call", "tool", gh.api.rest);
+  return fleetRepoListed(source, fleetOrg, full);
 }
 
 // settings.read answers { key: { value, rev } } for the module's own keys (an unset one reads as its declared default).

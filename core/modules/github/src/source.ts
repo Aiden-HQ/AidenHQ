@@ -161,9 +161,8 @@ const json = (v: unknown): Json => JSON.parse(JSON.stringify(v));
 
 // Whether one repository read (a listing row, or one repo's own `/repos/owner/name`) is a repo a scope covers: never disabled;
 // a listing row never a fork or archived one, while `named` (an entry in `github_warehouse_coverage`) covers the exact repo it
-// names. The feed's fleet-org scopes list with no named coverage, so they cover only live, non-fork repos; `github_wait`
-// reads the same rule.
-export function repoCovered(r: unknown, named = false): boolean {
+// names. The feed's fleet-org scopes list with no named coverage, so they cover only live, non-fork repos.
+function repoCovered(r: unknown, named = false): boolean {
   return dig(r, "disabled") !== true && (named || (dig(r, "fork") !== true && dig(r, "archived") !== true));
 }
 
@@ -208,4 +207,10 @@ async function coveredRepos(gh: Gh, owner: string, coverage: string[]): Promise<
     add(r.body, true);
   }
   return [...repos.values()];
+}
+
+// Whether the fleet org's feed lists `full`: the same listing and rule `scopes()` declares the fleet-org `feed:` scopes from.
+// That listing goes as the owner's sign-in, so an App-covered repository read is no evidence the feed watches it.
+export async function fleetRepoListed(gh: Gh, fleetOrg: string, full: string): Promise<boolean> {
+  return (await coveredRepos(gh, fleetOrg, [])).some((repo) => repo.toLowerCase() === full.toLowerCase());
 }

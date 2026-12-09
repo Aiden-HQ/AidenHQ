@@ -84,14 +84,19 @@ test("an unmerged close and the code host's own close end a wait too", async () 
   expect(e?.body).toBe("GitHub: Acme/Api#9 closed without merging.");
 }, 120_000);
 
-test("a fleet-org repo the feed lists arms the wait and its close wakes it, while one the feed skips is refused", async () => {
+test("a fleet-org repo the feed lists arms the wait and its close wakes it, while one the feed skips or cannot list is refused", async () => {
   g = await pool("fleet");
   const w = g;
   await w.setting("github_fleet_org", "acme-agents");
   const liveRepo = { full_name: "acme-agents/app", fork: false, archived: false, disabled: false, owner: { login: "acme-agents" } };
   let repo: Record<string, unknown> = { ...liveRepo };
+  let listingRefused = false;
   w.vendor.state.answer = (r) => {
     const p = path(r);
+    // The feed's fleet-org discovery: the account is an org, and its listing page carries the repo rows.
+    if (p === "/users/acme-agents") return { status: 200, body: { type: "Organization" } };
+    if (p === "/orgs/acme-agents/repos") return listingRefused ? { status: 403, body: { message: "Resource not accessible by integration" } } : { status: 200, body: [repo] };
+    // The repository read the App answers is no coverage: this listing decides.
     if (p === "/repos/acme-agents/app") return { status: 200, body: repo };
     if (p === "/repos/acme-agents/app/issues/12") return { status: 200, body: { state: "open", pull_request: {} } };
     if (p === "/repos/acme-agents/app/pulls/14") return { status: 200, body: { state: "open", merged: false } };
@@ -111,8 +116,13 @@ test("a fleet-org repo the feed lists arms the wait and its close wakes it, whil
   // Another owner's repo is still refused from the settings alone, with no repo read.
   expect(await w.call("github_wait", { repo: "acme/other", number: 13 })).toMatchObject({ kind: "failed", error: expect.stringContaining("does not watch acme/other") });
   expect(w.vendor.seen.filter((r) => path(r) === "/repos/acme/other")).toEqual([]);
-  // A deployed wait on a fleet-org pull request becomes ready at its merge, not at the next deploy: the feed it gets is read.
+  // The sign-in cannot list the org, so no wait arms, however a repository read would answer.
   repo = { ...liveRepo };
+  listingRefused = true;
+  expect(await w.call("github_wait", { repo: "acme-agents/app", number: 13 })).toMatchObject({ kind: "failed" });
+  expect((await w.h.db.owner.pool.query('select task from "mod_github".task_waits where number = 13')).rows).toHaveLength(0);
+  // A deployed wait on a fleet-org pull request becomes ready at its merge, not at the next deploy: the feed it gets is read.
+  listingRefused = false;
   expect(await settled(w, "2", "core-2", "2222222222222222222222222222222222222222", "acme-agents/app")).toEqual([]);
   expect(await w.call("github_wait", { repo: "acme-agents/app", number: 14, until: "deployed" })).toMatchObject({ kind: "ok", result: { armed: true } });
   const deployTask = String((await w.h.db.owner.pool.query('select task from "mod_github".task_deploy_waits')).rows[0]?.task);
