@@ -10,7 +10,7 @@ const REFUSED = Symbol.for("aidenhq.refused");
 export class Refused extends Error {
   readonly [REFUSED] = true;
 }
-export const isRefused = (err: unknown): err is Error => err instanceof Error && (err as { [REFUSED]?: unknown })[REFUSED] === true;
+export const isRefused = (err: unknown): err is Refused => err instanceof Error && REFUSED in err && err[REFUSED] === true;
 
 /** A plain JSON object (not null, not an array). */
 export const isMap = (v: unknown): v is Record<string, unknown> => typeof v === "object" && v !== null && !Array.isArray(v);
