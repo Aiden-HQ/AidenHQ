@@ -1,5 +1,5 @@
 import { expect, spyOn, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync, statfsSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, statfsSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { buildCacheCeilingGb, buildCachePruneFile, CommandFailed, dockerHost, hostSetup, mergeDaemon, Paths, readBuildCachePrune, reason, type Exec } from "../../src/updater/index.ts";
@@ -69,6 +69,40 @@ test("the build-cache prune records its outcome for docker.prom", async () => {
   const host = dockerHost({ paths: { ...Paths, data }, now: () => 1_700_000_000_000, exec: async () => ({ code: 0, out: "", err: "" }), state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined });
   await host.prune([]);
   expect(readBuildCachePrune(buildCachePruneFile({ data }))).toEqual({ last_run: 1_700_000_000, last_success: 1_700_000_000 });
+});
+
+test("the build-cache prune records its attempt before the prune runs", async () => {
+  const data = mkdtempSync(join(tmpdir(), "ahq-docker-data-"));
+  const seen: ({ last_run: number; last_success: number | null } | null)[] = [];
+  let open!: () => void;
+  const held = new Promise<void>((resolve) => { open = resolve; });
+  let gated = false;
+  const exec: Exec = async (argv) => {
+    if (!gated && argv.includes("prune")) {
+      gated = true;
+      seen.push(readBuildCachePrune(buildCachePruneFile({ data })));
+      await held;
+    }
+    return { code: 0, out: "", err: "" };
+  };
+  const host = dockerHost({ paths: { ...Paths, data }, now: () => 1_700_000_000_000, exec, state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined });
+  const running = host.prune([]);
+  while (seen.length === 0) await new Promise((resolve) => setTimeout(resolve, 1));
+  expect(seen[0]).toEqual({ last_run: 1_700_000_000, last_success: null });
+  open();
+  await running;
+  expect(readBuildCachePrune(buildCachePruneFile({ data }))).toEqual({ last_run: 1_700_000_000, last_success: 1_700_000_000 });
+});
+
+test("a failed build-cache prune records the attempt and keeps the last success", async () => {
+  const data = mkdtempSync(join(tmpdir(), "ahq-docker-data-"));
+  const file = buildCachePruneFile({ data });
+  mkdirSync(dirname(file), { recursive: true });
+  writeFileSync(file, JSON.stringify({ last_run: 1_600_000_000, last_success: 1_600_000_000 }));
+  const exec: Exec = async (argv) => argv.includes("prune") ? { code: 1, out: "", err: "daemon busy" } : { code: 0, out: "", err: "" };
+  const host = dockerHost({ paths: { ...Paths, data }, now: () => 1_700_000_000_000, exec, state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined });
+  await expect(host.prune([])).rejects.toThrow("pruning the week's unused build cache failed (1): daemon busy");
+  expect(readBuildCachePrune(file)).toEqual({ last_run: 1_700_000_000, last_success: 1_600_000_000 });
 });
 
 test("a failed docker pull keeps the end of its output, marked as truncated, and the whole output in detail", async () => {

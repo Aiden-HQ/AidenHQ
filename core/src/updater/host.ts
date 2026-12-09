@@ -173,33 +173,29 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
   // The host daemon's build cache (app images build there, core/launcher/appbuild.ts), as legacy ops/prune-docker.sh: what no
   // build used for 7 days goes, then the cache is cut to its ceiling (daemon.ts buildCacheCeilingGb).
   const capBuildCache = async () => {
-    const at = Math.floor(now() / 1000);
-    const record = (success: boolean) => {
-      const file = buildCachePruneFile(paths);
+    const startedAt = Math.floor(now() / 1000);
+    const file = buildCachePruneFile(paths);
+    const record = (lastSuccess: number | null) => {
       try {
-        const previous = readBuildCachePrune(file);
-        writeWhole(file, `${JSON.stringify({ last_run: at, last_success: success ? at : (previous?.last_success ?? null) })}\n`);
+        writeWhole(file, `${JSON.stringify({ last_run: startedAt, last_success: lastSuccess })}\n`);
       } catch (e) {
         console.error("updater: recording the build-cache prune failed:", errText(e));
       }
     };
-    try {
-      // Bounded as legacy's (`timeout -k`): `timeout` kills its whole process group, the buildx plugin docker hands the prune to
-      // included, so a daemon that stops answering never holds the updater's lock.
-      const prune = (...a: string[]) => run(["timeout", "-k", "30s", "15m", "docker", "builder", "prune", "-af", ...a]);
-      const aged = await prune("--filter", "until=168h");
-      const root = await run(["docker", "info", "-f", "{{.DockerRootDir}}"], { timeoutMs: 15_000 });
-      const gb = buildCacheCeilingGb(root.code === 0 && root.out.trim() ? diskBytesAt(root.out.trim()) : undefined);
-      // `--max-used-space` is the current flag; an older daemon knows only `--keep-storage`.
-      let capped = await prune("--max-used-space", `${gb}GB`);
-      if (capped.code !== 0) capped = await prune("--keep-storage", `${gb}GB`);
-      for (const [what, r] of [["the week's unused build cache", aged], ["the build cache over its ceiling", capped]] as const)
-        if (r.code !== 0) throw new Error(`pruning ${what} failed (${r.code}): ${r.err.trim().slice(0, 300)}`);
-      record(true);
-    } catch (e) {
-      record(false);
-      throw e;
-    }
+    // The attempt is recorded before the prune starts: a restart mid-prune must not hide that it ran.
+    record(readBuildCachePrune(file)?.last_success ?? null);
+    // Bounded as legacy's (`timeout -k`): `timeout` kills its whole process group, the buildx plugin docker hands the prune to
+    // included, so a daemon that stops answering never holds the updater's lock.
+    const prune = (...a: string[]) => run(["timeout", "-k", "30s", "15m", "docker", "builder", "prune", "-af", ...a]);
+    const aged = await prune("--filter", "until=168h");
+    const root = await run(["docker", "info", "-f", "{{.DockerRootDir}}"], { timeoutMs: 15_000 });
+    const gb = buildCacheCeilingGb(root.code === 0 && root.out.trim() ? diskBytesAt(root.out.trim()) : undefined);
+    // `--max-used-space` is the current flag; an older daemon knows only `--keep-storage`.
+    let capped = await prune("--max-used-space", `${gb}GB`);
+    if (capped.code !== 0) capped = await prune("--keep-storage", `${gb}GB`);
+    for (const [what, r] of [["the week's unused build cache", aged], ["the build cache over its ceiling", capped]] as const)
+      if (r.code !== 0) throw new Error(`pruning ${what} failed (${r.code}): ${r.err.trim().slice(0, 300)}`);
+    record(Math.floor(now() / 1000));
   };
   const composeFile = join(paths.opt, "compose.yaml");
   const project = o.project ?? PROJECT;
