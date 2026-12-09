@@ -65,7 +65,10 @@ test("a scan files one fix task per new finding", async () => {
   const batch = page.items.map((i) => announced(i.row));
   const effects = (await op(h, "subscriber:security.on_security", { events: batch })) as Record<string, unknown>[];
   // The medium finding waits for the weekly summary; each of the others gets one task, marked by its finding.
-  expect(effects.map((e) => e.markers)).toEqual([[expect.stringMatching(/^finding-group:/), "finding:f1"], [expect.stringMatching(/^finding-group:/), "finding:f2"]]);
+  expect(effects.map((e) => e.markers)).toEqual([
+    [expect.stringMatching(/^finding-group:/), "finding:f1", "security:source::openssl@3.0.1"],
+    [expect.stringMatching(/^finding-group:/), "finding:f2", "security:source::zlib@3.0.1"],
+  ]);
   expect(effects[0]).toMatchObject({ kind: "create_task", agent: "security-watch", title: expect.stringContaining("openssl 3.0.1") });
   expect(String(effects[0]?.body)).toContain("Fixed in 3.0.2 for openssl 3.0.1");
   // A batch delivered again returns the same effects; a changed row or a repeat scan under new positions asks for nothing more:
@@ -100,6 +103,8 @@ test("one source package version files one fix task, whatever its vulnerabilitie
   ].map((f) => announced({ ...f, present: true }));
   const effects = (await op(h, "subscriber:security.on_security", { events: batch })) as Record<string, unknown>[];
   expect(effects.map((e) => (e.markers as string[])[1])).toEqual(["finding:k1", "finding:k4", "finding:n1", "finding:n2", "finding:n3", "finding:a1", "finding:a2"]);
+  // A later CVE in the opening source version finds this task by its source marker.
+  expect(effects[0]?.markers).toContain("security:source::linux@7.0.0-48.48");
   expect(effects[0]).toMatchObject({ title: expect.stringContaining("linux 7.0.0-48.48") });
   const body = String(effects[0]?.body);
   expect(body).toContain("package linux version 7.0.0-48.48");
@@ -113,23 +118,25 @@ test("a source package named only by another package's purl is in the task's que
   const curl = announced({ ...finding({ finding_id: "u2", package: "curl", version: "7.88.1-10", vuln_id: "CVE-2026-0402" }), present: true });
   const effects = (await op(h, "subscriber:security.on_security", { events: [libcurl, curl] })) as Record<string, unknown>[];
   expect(effects).toHaveLength(1);
+  expect(effects[0]?.markers).toContain("security:source::curl@7.88.1-10");
   const body = String(effects[0]?.body);
   expect(body).toContain("package curl version 7.88.1-10");
   expect(body).toContain("upstream=curl or upstream=curl%407.88.1-10");
 });
 
-test("a per-vulnerability claim from before the source key neither files again nor blocks a new CVE", async () => {
+test("a per-vulnerability claim from before the source key no longer blocks its source-version task", async () => {
   h = await fresh();
-  // What the pre-upgrade code recorded for this finding's task.
+  // The pre-upgrade code recorded this claim even when the day cap meant the finding never got a task.
   const legacy = createHash("sha256").update("libcurl4|7.88.1-10|CVE-2026-0501").digest("hex").slice(0, 16);
   await h.db.owner.pool.query("insert into mod_security.task_groups (grp) values ($1)", [legacy]);
   const again = announced({ ...finding({ finding_id: "v1", package: "libcurl4", version: "7.88.1-10", vuln_id: "CVE-2026-0501", purl: "pkg:deb/ubuntu/libcurl4@7.88.1-10?arch=amd64&upstream=curl" }), present: true });
-  expect(await op(h, "subscriber:security.on_security", { events: [again] })).toEqual([]);
-  // The source group was not claimed, so a new CVE in that source version still files its one task.
-  const next = announced({ ...finding({ finding_id: "v2", package: "libcurl4", version: "7.88.1-10", vuln_id: "CVE-2026-0502", purl: "pkg:deb/ubuntu/libcurl4@7.88.1-10?arch=amd64&upstream=curl" }), present: true });
-  const effects = (await op(h, "subscriber:security.on_security", { events: [next] })) as Record<string, unknown>[];
+  const effects = (await op(h, "subscriber:security.on_security", { events: [again] })) as Record<string, unknown>[];
   expect(effects).toHaveLength(1);
-  expect(effects[0]?.markers).toEqual([expect.stringMatching(/^finding-group:/), "finding:v2"]);
+  expect(effects[0]?.markers).toEqual([expect.stringMatching(/^finding-group:/), "finding:v1", "security:source::curl@7.88.1-10"]);
+  // The finding's own task marker is what the kernel's `once` uses, so a legacy task that does exist still files nothing twice.
+  // Another CVE in the same source version is covered by this one task.
+  const next = announced({ ...finding({ finding_id: "v2", package: "libcurl4", version: "7.88.1-10", vuln_id: "CVE-2026-0502", purl: "pkg:deb/ubuntu/libcurl4@7.88.1-10?arch=amd64&upstream=curl" }), present: true });
+  expect(await op(h, "subscriber:security.on_security", { events: [next] })).toEqual([]);
 });
 
 test("security replay twice changes nothing", async () => {
@@ -454,7 +461,7 @@ test("an image fix task names its build source; an image this release does not d
   const body = String(effects[0]?.body);
   expect(body).toContain("modules/monitoring/node-exporter/Dockerfile");
   expect(body).toContain("a Dockerfile edit alone changes nothing the host runs");
-  expect(effects[0]?.markers).toEqual([expect.any(String), "finding:w1"]);
+  expect(effects[0]?.markers).toEqual([expect.any(String), "finding:w1", "security:source::libc6@3.0.1"]);
   expect(await rows(h, "select finding_id, verdict, verdict_reason from mod_security.findings where finding_id in ('p1','w1') order by finding_id")).toEqual([
     { finding_id: "p1", verdict: "not-affected", verdict_reason: expect.stringContaining("Paperclip is retired") },
     { finding_id: "w1", verdict: null, verdict_reason: null },
