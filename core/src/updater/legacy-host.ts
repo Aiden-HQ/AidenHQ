@@ -714,6 +714,8 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
         const real = (p: string) => existsSync(p) && lstatSync(p).isDirectory();
         for (const t of templates) {
           rmSync(join(dir, t), { force: true });
+          // The drop-in folder of a retired template (`aidenhq-ci-runner@.service.d`) goes with it: a folder alone leaves the unit half-defined.
+          if (real(join(dir, `${t}.d`))) rmSync(join(dir, `${t}.d`), { recursive: true, force: true });
           // An enabled instance's link in a `.wants` folder would dangle once its template is gone.
           for (const wants of real(dir) ? readdirSync(dir).filter((d) => d.endsWith(".wants") && real(join(dir, d))) : []) {
             for (const link of readdirSync(join(dir, wants))) {
@@ -722,8 +724,15 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
             }
           }
         }
-        for (const n of names.filter((n) => !n.includes("@"))) rmSync(join(dir, n), { force: true });
+        for (const n of names.filter((n) => !n.includes("@"))) {
+          rmSync(join(dir, n), { force: true });
+          if (real(join(dir, `${n}.d`))) rmSync(join(dir, `${n}.d`), { recursive: true, force: true });
+        }
         await ok([...c, "daemon-reload"], `reloading ${scope} units`);
+        // A unit that was stopped while it failed (a runner killed mid-job) stays loaded as `not-found failed` once its file is gone, and every
+        // health read of the host counts it: its failed state is cleared now that nothing can start it again.
+        const ghosts = (await ok([...c, "list-units", "--all", "--no-legend", "--plain", "aidenhq*", "prune-docker*"], `listing ${scope} units`)).out.split("\n").map((l) => l.trim().split(/\s+/)[0] ?? "").filter((n) => n && isLegacyUnit(n));
+        if (ghosts.length) await run([...c, "reset-failed", ...ghosts]);
       }
       await onPresent(["docker", "rm", "-f"], (await containers()).map((c) => c.id), "removing legacy containers");
     },
