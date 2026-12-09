@@ -248,9 +248,15 @@ async function onPr(q: Query, ctx: HostApi, e: Ev, n: number, cfg: Cfg, later = 
   }
   row = await adoption(q, repo, n);
   if (cfg.paused || !row || row.state === "closed") return out;
-  // A check or status event changes nothing of its own: it only asks for a round. A later one of this batch about the same PR asks
-  // for the same round, which reads the PR as it is then, so a batch of a PR's checks makes one round.
-  if (later && (e.kind === "check_run.completed" || e.kind === "status")) return out;
+  // Each event's own change (a hand-off, a stop, a close) is made above; the round is the PR's, read as it is then. A later event of
+  // this batch about the same PR makes that round, so a batch makes one round per PR, whatever its events.
+  if (later) return out;
+  // A round started with too little of the call left could run the batch past the kernel's deadline (the whole batch then fails):
+  // the PR is due on the tick instead, first in line (a held one too: its round may resume it).
+  if (!roomFor(ctx)) {
+    await q(`update adoptions set rounded_at = ${PUT_OFF} where repo = $1 and number = $2`, [repo, n]);
+    return out;
+  }
   return [...out, ...(await round(q, ctx, e, n, s, cfg, row))];
 }
 
@@ -258,6 +264,14 @@ async function onPr(q: Query, ctx: HostApi, e: Ev, n: number, cfg: Cfg, later = 
 async function isStopped(q: Query, repo: string, n: number): Promise<boolean> {
   return (await q("select 1 from adoptions where repo = $1 and number = $2 and state = 'stopped'", [repo, n])).rowCount > 0;
 }
+
+/** The `rounded_at` of a PR whose round a call had no room for: older than any real round, so the tick takes it first (a held or
+ *  stopped one too, which the tick otherwise leaves alone). */
+export const PUT_OFF = "'epoch'::timestamptz";
+/** The part of a subscriber call a round may not start in: one round's reads fit in it, and so does the commit after the last. */
+const ROUND_RESERVE_MS = 15_000;
+/** Whether this call has room to start another round. */
+const roomFor = (ctx: HostApi) => ctx.call.deadline() - Date.now() > ROUND_RESERVE_MS;
 
 const member = (r: Row) => r.via === "label" || r.via === "comment";
 
@@ -490,11 +504,17 @@ async function onTask(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg): Promise<E
   return out;
 }
 
-/** A round of one adopted PR that no PR event of its own asked for (a task ended, a resync, the tick). */
-export async function again(q: Query, ctx: HostApi, position: string, pr: { repo: string; number: number }, cfg: Cfg): Promise<Effect[]> {
+/** A round of one adopted PR that no PR event of its own asked for (a task ended, a resync, the tick). `putOff`: a held or stopped
+ *  PR is rounded too (the tick's round of one whose event's round was put off: that event may resume it, or its stop is to be said). */
+export async function again(q: Query, ctx: HostApi, position: string, pr: { repo: string; number: number }, cfg: Cfg, putOff = false): Promise<Effect[]> {
   const s = effective(cfg.raw, pr.repo, cfg.fleet);
   const row = await adoption(q, pr.repo.toLowerCase(), pr.number);
-  if (!s?.enabled || cfg.paused || row?.state !== "active") return [];
+  if (!s?.enabled || cfg.paused || !row || !(row.state === "active" || (putOff && row.state !== "closed"))) return [];
+  // Out of room in this call: the PR is due on the next tick, first in line.
+  if (!roomFor(ctx)) {
+    await q(`update adoptions set rounded_at = ${PUT_OFF} where repo = $1 and number = $2`, [pr.repo.toLowerCase(), pr.number]);
+    return [];
+  }
   const e: Ev = { position, kind: "ship.again", repo: pr.repo, author: "", text: "", bot: false, data: {} };
   return round(q, ctx, e, pr.number, s, cfg, row);
 }
