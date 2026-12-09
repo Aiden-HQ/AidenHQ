@@ -146,3 +146,21 @@ test("an app login reads only its declared sources' views", () =>
     }
   }));
 
+
+test("a view that gains a column in the middle is replaced, and every role that read it still does", () =>
+  inDb(async (w) => {
+    await w.apply();
+    await w.db.owner.pool.query("create role app_probe nologin");
+    try {
+      await grant(w, ["test"]);
+      // Postgres's own replace refuses this (a new column before existing ones): the load drops and creates it instead.
+      await w.apply(testDecl({ views: [{ name: "messages", select: "SELECT channel_id, ts, sent_at, user_id, text, deleted, baseline, seq FROM src_test.message", comment: "Every message." }] }));
+      const cols = await w.db.owner.pool.query("select column_name from information_schema.columns where table_schema = 'src_test' and table_name = 'messages' order by ordinal_position");
+      expect(cols.rows.map((r) => r.column_name)).toEqual(["channel_id", "ts", "sent_at", "user_id", "text", "deleted", "baseline", "seq"]);
+      const can = async (role: string) => (await w.db.owner.pool.query("select has_table_privilege($1, 'src_test.messages', 'select') as ok", [role])).rows[0].ok;
+      expect(await can("app_probe")).toBe(true);
+      expect(await can("agents_open")).toBe(true);
+    } finally {
+      await w.db.owner.pool.query("drop owned by app_probe; drop role app_probe");
+    }
+  }));

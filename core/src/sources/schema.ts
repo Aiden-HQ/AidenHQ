@@ -183,7 +183,25 @@ async function asSchemaRole(databaseUrl: string, role: string, password: string,
     }
     for (const v of decl.views) {
       // The select goes last, after a newline, so a trailing comment in it can swallow nothing the kernel wrote.
-      await run(`CREATE OR REPLACE VIEW ${ident(schema)}.${ident(v.name)} AS\n${v.select}`);
+      const create = (verb: string) => run(`${verb} VIEW ${ident(schema)}.${ident(v.name)} AS\n${v.select}`);
+      // Postgres replaces a view only when its old columns keep their places: one that inserts, moves or drops a column is
+      // dropped and created again in this transaction, keeping every role's read of it (an app's included); a view that depends
+      // on it refuses the drop by name.
+      await c.query("savepoint view_replace");
+      try {
+        await create("CREATE OR REPLACE");
+      } catch (e) {
+        if (!(e instanceof pg.DatabaseError) || e.code !== "42P16") throw e;
+        await c.query("rollback to savepoint view_replace");
+        const readers = await run(
+          `select distinct a.grantee::regrole::text as role from pg_class c, aclexplode(c.relacl) a
+           where c.oid = $1::regclass and a.privilege_type = 'SELECT' and a.grantee <> c.relowner and a.grantee <> 0`,
+          [`${ident(schema)}.${ident(v.name)}`],
+        );
+        await run(`DROP VIEW ${ident(schema)}.${ident(v.name)}`);
+        await create("CREATE");
+        for (const r of readers.rows) await run(`GRANT SELECT ON ${ident(schema)}.${ident(v.name)} TO ${String(r.role)}`);
+      }
       if (v.comment !== undefined) await run(`COMMENT ON VIEW ${ident(schema)}.${ident(v.name)} IS ${lit(v.comment)}`);
     }
     // Nothing a module supplied may run later with another role's rights: no trigger, rule or function in the schema.
