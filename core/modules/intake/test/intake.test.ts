@@ -262,7 +262,7 @@ test("the agent's outcomes: a filed task becomes the conversation's, an answered
   expect(proposed).toMatchObject({ propose: expect.arrayContaining([{ key: "slack|author|U_BOT", action: "drop" }, { key: "slack|resource|C9", action: "drop" }]) });
   expect((await tool(h, "intake_rule_learn", { key: "slack|author|U_BOT", action: "route:owner" })).ok).toMatchObject({ ok: false });
   expect((await tool(h, "intake_rule_learn", { key: "slack|resource|C9", action: "drop" })).ok).toMatchObject({ ok: true });
-  expect((await tool(h, "intake_rules", {})).ok).toMatchObject({ rules: expect.arrayContaining([expect.objectContaining({ origin: "learned", action: "drop" })]) });
+  expect((await tool(h, "intake_rules", {})).ok).toMatchObject({ rules: expect.arrayContaining([expect.objectContaining({ origin: "learned", action: "drop" })]), oldest_items: expect.any(Array), sources: expect.any(Object) });
   // Twenty hand-offs of one sender to a teammate propose a learned route, checked against the directory before it activates.
   for (let i = 0; i < 20; i++) await seedItem(h, `slack:e${i}`, { connection: "slack", resource: "C8", id: `C8:${i}`, kind: "message", author: "U_REPORTER", at: T0 }, `slack:C8:${i}`);
   for (let i = 0; i < 20; i += 10) proposed = (await tool(h, "intake_decide", { decisions: Array.from({ length: 10 }, (_, j) => ({ item: `slack:e${i + j}`, outcome: "agent", agent: "engineer", task: 70 + i + j })) })).ok;
