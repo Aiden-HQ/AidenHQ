@@ -303,7 +303,7 @@ async function match(input: unknown, ctx: HostApi): Promise<Dict> {
     const s = await source(q, a.source_id);
     if (!s) refuse(`no source ${a.source_id}`);
     if (["processed", "ignored", "superseded"].includes(s.status)) return { source_id: s.id, status: s.status, note: "nothing to do for this source revision" };
-    if (s.status === "unmatched" && s.attempts >= MAX_ATTEMPTS) return { source_id: s.id, status: s.status, note: "given up after three tries: nothing to do for this source revision" };
+    if ((s.status === "unmatched" || s.status === "failed") && s.attempts >= MAX_ATTEMPTS) return { source_id: s.id, status: s.status, note: "given up after three tries: nothing to do for this source revision" };
     const prior = await decision(q, s.id);
     // The owner's choice, and a match already made, stand for this revision.
     if (prior && (prior.decided_by === "owner" || prior.status === "matched")) return { source_id: s.id, status: prior.status, event_id: prior.event_id, explanation: prior.explanation };
