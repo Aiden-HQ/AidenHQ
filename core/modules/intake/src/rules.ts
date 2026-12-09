@@ -138,6 +138,12 @@ export function lowValue(ev: Ev): boolean {
   return (labels.includes("group") || labels.includes("channel")) && !labels.includes("mentions_me") && !labels.includes("replies_to_me");
 }
 
+/** Written to the owner: a DM, a mention or a reply to them (Telegram's labels; Slack's `data.catch_up`: a DM or a mention of the owner). */
+export function addressed(ev: Ev): boolean {
+  const labels = ev.labels ?? [];
+  return ev.data?.catch_up === true || labels.includes("dm") || labels.includes("mentions_me") || labels.includes("replies_to_me");
+}
+
 export function hit(m: Match, ev: Ev): boolean {
   if (m.held && !ev.held) return false;
   if (m.present && !m.present.every((k) => Boolean(ev.data?.[k]))) return false;
@@ -216,8 +222,8 @@ function decide(ev: Ev, ctx: Ctx): Settled {
   for (const o of ["module", "learned", "builtin"] as const) {
     for (const r of byOrigin(o)) {
       if (!hit(r.match, ev)) continue;
-      // A learned drop is taught by low-value items (see `decide` in tools.ts): a DM, a mention or a reply to the owner still gets judged.
-      if (o === "learned" && r.action === "drop" && !lowValue(ev)) continue;
+      // A learned drop never takes an item addressed to the owner (see `decide` in tools.ts): it still gets judged.
+      if (o === "learned" && r.action === "drop" && addressed(ev)) continue;
       const s = act(r, ev, ctx, c);
       if (s) return s;
     }

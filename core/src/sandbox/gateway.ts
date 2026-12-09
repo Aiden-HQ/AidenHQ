@@ -194,7 +194,7 @@ async function reportAtLimit(store: Store, ws: WorkspaceId, affinity: string | u
     const row = (await store.tx((tx) => tx.query("select key from core.agents where workspace_id = $1 and id = $2", [ws, agent]))).rows[0];
     const key = row ? String(row.key).slice(0, 80) : "unknown";
     console.warn(`sandbox gateway: agent ${key} sent a request of ${functions} tools, at or over the ${TOOL_SEARCH_LIMIT} OpenRouter can carry`);
-    await store.tx((tx) => append(tx, ws, { source: "gateway", sourceId: `tool.over_limit:${randomUUID()}`, kind: "tool.over_limit", actor: { kind: "system" }, body: { agent: key, offered: functions } }));
+    await store.tx((tx) => append(tx, ws, { source: "gateway", sourceId: `tool.over_limit:${agent}`, kind: "tool.over_limit", actor: { kind: "system" }, body: { agent: key, offered: functions } }));
     toldAtLimit.add(agent);
   } catch (e) {
     console.error("sandbox gateway: recording an agent at the tool limit failed", e);

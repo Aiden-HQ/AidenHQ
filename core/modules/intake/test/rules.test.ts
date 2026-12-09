@@ -116,12 +116,14 @@ test("a Linear issue assigned to the owner routes to the owner through linear's 
   expect(settle(ev, c)).toMatchObject({ action: "route", target: "owner", rule: "module:linear:route-owner" });
 });
 
-test("a learned drop on an author applies to low-value items only: a DM or a mention is still judged", () => {
+test("a learned drop on an author never takes an item addressed to the owner: a DM or a mention is still judged", () => {
   const learned: Rule = { origin: "learned", match: { connection: "slack", author: ["U_GB"] }, action: "drop", key: "slack|author|U_GB", source: "learned:slack|author|U_GB" };
-  const msg = (labels: string[], id: string): Ev => ({ connection: "slack", resource: "C1", id: `C1:${id}`, kind: "message", author: "U_GB", labels });
-  expect(settle(msg(["channel"], "1.1"), ctx({ rules: [learned] })).action).toBe("drop");
-  expect(settle(msg(["group"], "1.2"), ctx({ rules: [learned] })).action).toBe("drop");
-  expect(settle(msg([], "1.3"), ctx({ rules: [learned] })).action).toBe("judge");
-  expect(settle(msg(["channel", "mentions_me"], "1.4"), ctx({ rules: [learned] })).action).toBe("judge");
-  expect(settle(msg(["group", "replies_to_me"], "1.5"), ctx({ rules: [learned] })).action).toBe("judge");
+  const msg = (over: Partial<Ev>, id: string): Ev => ({ connection: "slack", resource: "C1", id: `C1:${id}`, kind: "message", author: "U_GB", ...over });
+  expect(settle(msg({}, "1.1"), ctx({ rules: [learned] })).action).toBe("drop");
+  expect(settle(msg({ data: { catch_up: true } }, "1.2"), ctx({ rules: [learned] })).action).toBe("judge");
+  // Telegram's labels: a muted DM or a mention in a muted group still reaches judgment.
+  const tg: Rule = { ...learned, match: { connection: "telegram_account", author: ["7"] }, source: "learned:telegram_account|author|7" };
+  const t = (labels: string[]): Ev => ({ connection: "telegram_account", resource: "c1", id: "c1:1", kind: "message", author: "7", labels });
+  expect(settle(t(["group"]), ctx({ rules: [tg] })).action).toBe("drop");
+  for (const labels of [["dm", "muted"], ["group", "muted", "mentions_me"], ["group", "replies_to_me"]]) expect(settle(t(labels), ctx({ rules: [tg] })).action).toBe("judge");
 });
