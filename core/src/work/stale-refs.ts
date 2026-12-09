@@ -16,7 +16,7 @@ export function namedTasks(text: string): number[] {
   return [...out];
 }
 
-/** `text` with a status suffix, such as `#12 (done)`, after every reference to a closed task. */
+/** `text` with a status suffix, such as `(done)`, after every reference to a closed task. */
 export async function annotateClosedTasks(tx: Tx, ws: WorkspaceId, text: string): Promise<string> {
   const numbers = namedTasks(text);
   if (!numbers.length) return text;
