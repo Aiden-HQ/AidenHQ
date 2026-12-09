@@ -1096,7 +1096,7 @@ export function controlServer(cfg: Config, runtime: string) {
   const done = (r: { exitCode: number | null; stderr: string }, code: string) => {
     if (r.exitCode !== 0 && !r.stderr.includes("No such container")) throw new Problem(500, code, r.stderr.trim());
   };
-  const stopBox = async (name: string) => done(await docker(["stop", "-t", String(cfg.stopGraceS), name], { timeoutMs: 30_000 }), "docker_stop_failed");
+  const stopBox = async (name: string) => done(await docker(["stop", "-t", String(cfg.stopGraceS), name], { timeoutMs: (cfg.stopGraceS + 20) * 1000 }), "docker_stop_failed");
   const rmBox = async (name: string) => done(await removeBox(name), "docker_rm_failed");
 
   // Stop keeps the exited containers and the folder, so the result is still there to collect; remove takes the containers

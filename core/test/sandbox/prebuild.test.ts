@@ -88,11 +88,9 @@ beforeAll(async () => {
   makeRepo();
   proc = Bun.spawn(["bun", "launcher/main.ts"], { cwd: core, env: launcherEnv(), stdout: "ignore", stderr: "inherit" });
   await until("the launcher's health", async () => (await fetch(`http://127.0.0.1:${controlPort}/health`).catch(() => undefined))?.ok, 30_000);
-  x = await kernel();
 }, 300_000);
 
-afterAll(async () => {
-  await x?.close();
+afterAll(() => {
   proc?.kill();
   for (const n of sh("docker", ["ps", "-aq", "--filter", `ancestor=${IMAGE}`]).split("\n").filter(Boolean)) sh("docker", ["rm", "-f", "-v", n]);
   for (const i of sh("docker", ["images", "-q", "aidenhq-repo/local-demo"]).split("\n").filter(Boolean)) sh("docker", ["rmi", "-f", i]);
@@ -102,9 +100,6 @@ afterAll(async () => {
   rmSync(data, { recursive: true, force: true });
 });
 
-// One kernel for the file: the tests are one journey over the same repo and its images, each building on the last (a build is
-// seconds of BuildKit in a box, so a world per test would build the same images again).
-let x: World;
 const limit = { max: 4 };
 async function kernel() {
   const k = await world({
@@ -159,8 +154,25 @@ async function prebuild(x: World) {
   await until("no build is running", async () => ((await x.q("select 1 from core.repo_images where state = 'building'")).length === 0 ? true : undefined), 25 * 60_000);
 }
 
-test("a changed cache key builds once", async () => {
-  // One computer: a build that is staging its base holds it, and still starts on it once staged.
+// One journey over one repo and its images, each phase building on the last: a build is seconds of BuildKit in a box, so separate
+// tests would build the same images again.
+test("a repo image builds once per cache key, a failed setup keeps the previous image, retention keeps two and never a used one, and a lost image falls back", async () => {
+  const x = await kernel();
+  try {
+    await journey(x);
+  } finally {
+    await x.close();
+  }
+}, 90 * 60_000);
+
+async function journey(x: World) {
+  await buildsOncePerKey(x);
+  await failedSetupKeepsPrevious(x);
+  await retentionAndLostImage(x);
+}
+
+async function buildsOncePerKey(x: World) {
+  // A changed cache key builds once. One computer: a build that is staging its base holds it, and still starts on it once staged.
   limit.max = 1;
   await prebuild(x);
   await prebuild(x);
@@ -187,9 +199,10 @@ test("a changed cache key builds once", async () => {
   expect(row.image).toBe(newest);
   expect(await launcher().file(row.id, "setup.log", 1 << 20)).toBeUndefined();
   limit.max = 4;
-}, 60 * 60_000);
+}
 
-test("a failed setup is visible, and sessions keep the previous image", async () => {
+async function failedSetupKeepsPrevious(x: World) {
+  // A failed setup is visible, and sessions keep the previous image.
   const good = (await images(x)).filter((r) => r.state === "ready").at(-1);
   const builds = (await x.q("select 1 from core.sandboxes where kind = 'build'")).length;
   writeFileSync(join(work, ".aidenhq", "computer.yaml"), "setup: echo broken >&2; exit 3\ncache_key: [lock.txt]\nevidence:\n  test: \"true\"\n");
@@ -206,10 +219,10 @@ test("a failed setup is visible, and sessions keep the previous image", async ()
   const task = await x.task(agent);
   await settled(x, task);
   expect((await sessionOf(x, task)).image).toBe(good?.image);
-}, 60 * 60_000);
+}
 
-test("image retention keeps two and never a used one", async () => {
-  // A container (stopped) still uses the oldest of the two ready images: Docker keeps it, and so does the row, when a third is built.
+async function retentionAndLostImage(x: World) {
+  // Image retention keeps two and never a used one. A container (stopped) still uses the oldest of the two ready images: Docker keeps it, and so does the row, when a third is built.
   const oldest = z.string().parse((await images(x)).find((r) => r.state === "ready")?.image);
   const holder = `ahq-hold-${RUN}`;
   sh("docker", ["create", "--name", holder, oldest, "true"]);
@@ -238,4 +251,4 @@ test("image retention keeps two and never a used one", async () => {
   expect(statusOf(got.get("s1"))).toBe("done");
   expect((await sessionOf(x, task)).image).toBeNull();
   expect((await images(x)).filter((r) => r.state === "ready")).toHaveLength(1);
-}, 90 * 60_000);
+}
