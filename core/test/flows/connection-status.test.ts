@@ -393,6 +393,14 @@ describe("connectionView", () => {
     // Replaced before its first check ever passed: it still says why.
     expect(connectionView({ status: "needs_connect", lastOkAt: null, problem: "Your Microsoft 365 app changed since it was connected: Connect again" }, { signin: redirect })).toMatchObject({ state: "not_connected", why: "Your Microsoft 365 app changed since it was connected: Connect again" });
   });
+  // An extra the module works without (Slack's 12-hour app setup token, an agent's own app) never needs the owner, even once it lapsed.
+  test("an optional connection is Optional, not Needs you, whether or not it ever worked", () => {
+    const setup = { flow: "slack", done: false };
+    for (const ok of [null, at]) expect(v("needs_connect", ok, { optional: true, setup, module: "slack" })).toMatchObject({ state: "not_connected", label: "Optional", action: { kind: "setup" } });
+    expect(bannerRows([{ name: "slack_config", row: { status: "needs_connect", problem: null, last_ok_at: at } as never, decl: { name: "slack_config", module: "slack", title: "Slack (app setup)", kind: "connection", optional: true, setup } }])).toEqual([]);
+    // A real problem still shows.
+    expect(v("problem", at, { optional: true })).toMatchObject({ state: "problem" });
+  });
   test("never connected is Connect, never Reconnect; stopped is Reconnect", () => {
     expect(v("needs_connect", null, { signin: redirect })).toMatchObject({ state: "not_connected", action: { kind: "connect" } });
     expect(v("needs_connect", at, { signin: redirect })).toMatchObject({ state: "needs_reconnect", action: { kind: "reconnect" } });
@@ -787,7 +795,7 @@ test("the list holds only connections a person can act on, each with its own nam
     expect({ name: t.name, why: t.view.why ? "set" : "missing", action: t.view.action ? "set" : "missing" }).toEqual({ name: t.name, why: "set", action: "set" });
   }
   // A pasted-credential connection has a Set up tile whose flow is the module's and pastes that connection's secret.
-  for (const [name, flow] of [["slack_bot", "slack-bot"], ["app_auditor", "app-auditor"], ["telegram_bot", "phone"]] as const) {
+  for (const [name, flow] of [["slack_bot", "slack"], ["app_auditor", "app-auditor"], ["telegram_bot", "phone"]] as const) {
     const t = tiles.find((x) => x.name === name);
     expect(t?.setup).toEqual({ flow, done: false, skipped: false });
     // Never started is not "Needs you": the owner has not asked for it, and the tile only offers Set up, on its own flow.
@@ -811,7 +819,7 @@ test("a connection's setup flow follows the setting that changes how it connects
   const modules = [{ name: "slack", manifest: parsed.manifest }];
   const at = (mode: string) => (module: string, key: string) => (module === "slack" && key === "slack_events" ? mode : undefined);
   const bot = (mode: string) => declsOf(modules, undefined, at(mode)).find((d) => d.name === "slack_bot");
-  // Socket Mode's app token and the Events API's signing secret are two ways to set up the one bot connection.
-  expect(bot("socket")?.setup?.flow).toBe("slack-bot");
-  expect(bot("http")?.setup?.flow).toBe("slack-bot-http");
+  // Socket Mode's app-level token and the Events API's URLs are two ways to connect Slack, each with the bot.
+  expect(bot("socket")?.setup?.flow).toBe("slack");
+  expect(bot("http")?.setup?.flow).toBe("slack-http");
 });

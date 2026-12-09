@@ -36,11 +36,15 @@ export function SetupFlow({ module, inline, onDone, onSignIn }: { module: string
   const mine = [...(tile?.tiles ?? []), ...(tile?.added ?? [])].find((t) => t.module === module);
   useEffect(() => {
     let live = true;
-    connectionsApi.flows(module).then(
-      (r) => live && setFlows(r.flows),
-      (e) => live && (e instanceof SignInRequired ? onSignIn() : e instanceof HttpStatusError && e.code === "unknown_module" ? setFlows(null) : setError(message(e))),
-    );
-    return () => void (live = false);
+    const load = () =>
+      connectionsApi.flows(module).then(
+        (r) => live && setFlows(r.flows),
+        (e) => live && (e instanceof SignInRequired ? onSignIn() : e instanceof HttpStatusError && e.code === "unknown_module" ? setFlows(null) : setError(message(e))),
+      );
+    void load();
+    // A sign-in may save a step's secret too (Slack's Allow saves the bot token): read the steps again when a connection changes.
+    const off = subscribe(["connections"], () => void load());
+    return () => ((live = false), off());
   }, [module, onSignIn]);
   const body = !flows || !tile ? (
     <p className="setup-hint" role="status">{error || tiles.error ? `Couldn't load setup: ${error || tiles.error}` : flows === null ? "This module has no setup." : "Loading…"}</p>
@@ -89,7 +93,9 @@ function Ways({ module, flows, done, pairings, inline, onDone, onSignIn }: { mod
     return at < 0 ? 0 : unsaved >= 0 && unsaved < at ? unsaved : at;
   };
   const [finished, setFinished] = useState<Record<string, number>>(() => (pairing ? Object.fromEntries(flows.map((f) => [f.id, resume(f)])) : {}));
-  const n = finished[way] ?? 0;
+  // A paste needed only while its secret is unsaved is done once an earlier step saved it (an https Allow saved Slack's bot token).
+  let n = finished[way] ?? 0;
+  while (flow?.steps[n]?.if_unsaved && flow.steps[n]?.saved) n++;
   // Skipping is kept (the connection's tile reads "Skipped"), so the setup is the owner's to return to; it is not a failure.
   const [skipping, setSkipping] = useState(false);
   const [skipError, setSkipError] = useState("");
@@ -174,13 +180,13 @@ function StepCard({ module, flow, step, n, state, onDone, onSignIn }: { module: 
     },
     [module, flow, step, onDone, onSignIn],
   );
-  // The wait is over once one of this module's connections reads connected after a `connections` event (any event: a burst
-  // keeps only its last one, and a problem or another module's change must not count as a sign-in).
+  // The wait is over once this module's sign-in reads connected after a `connections` event (any event: a burst keeps only its
+  // last one, and a problem, a pasted key or another module's change must not count as a sign-in).
   useEffect(() => {
     // A pairing step ends when its own pairing lands: a connection event (the token just saved) must not end it.
     if (step.kind !== "wait" || step.pairs || step.confirm || state !== "open") return;
     return subscribe(["connections"], () =>
-      void connectionsApi.list().then((c) => c.tiles.some((t) => t.module === module && t.view.state === "connected") && onDone(), () => {}),
+      void connectionsApi.list().then((c) => c.tiles.some((t) => t.module === module && t.signin && t.view.state === "connected") && onDone(), () => {}),
     );
   }, [step.kind, step.pairs, step.confirm, state, module, onDone]);
   return (

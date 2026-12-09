@@ -1,7 +1,7 @@
 import { endsSigned, fieldAt, writeDigest, type Connection } from "@aidenhq/core-sdk";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
-import { AgentId, AttemptId, type AttemptRef, Authority, errText, isMap, TaskId, type WorkspaceId } from "../kinds/index.ts";
+import { AgentId, AttemptId, type AttemptRef, Authority, errText, isMap, type Refusal, TaskId, type WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import type { Executor } from "../writes/index.ts";
 import { appOf, LACKED, lacks, planNeed, type AppMints } from "./app-account.ts";
@@ -38,6 +38,8 @@ type Deps = {
   timeoutOf(connection: string): number;
   // Foreign-runtime adapters' client (Task 8); absent, an adapter write fails before anything is sent.
   adapter?: Executor;
+  // Saves a vendor-issued value as the module's secret (a send's `save`).
+  saveSecret?(module: string, name: string, value: string): Promise<{ ok: true } | Refusal>;
 };
 
 const ModuleOrigin = z.object({ kind: z.literal("module"), module: z.string(), agent: z.string(), app: z.string().optional() }).loose();
@@ -505,6 +507,13 @@ export function createExecutor(d: Deps): Executor {
     // A read-back's answer is proof for the verdict, not the write's result: the result is the last request that wrote.
     const wrote = requests.findLastIndex((q) => q.expect === undefined);
     const last = answers[wrote] ?? null;
+    // Fields the tool saves become the module's secrets (Slack's new app's credentials), on the owner's own press only.
+    const mod = d.registry.ownerOf(r.connection);
+    for (const [at, secret] of r.origin?.kind === "owner" && mod ? Object.entries(c.sends[r.tool]?.save ?? {}) : []) {
+      const value = pointerGet(last, at);
+      const saved = typeof value === "string" && value ? await d.saveSecret?.(mod?.name ?? "", secret, value) : undefined;
+      if (saved && "kind" in saved) console.error(`executor: ${r.connection}.${r.tool} could not save ${secret}: ${saved.why}`);
+    }
     const answer = keep.success ? Object.fromEntries(keep.data.flatMap((k) => (isMap(last) && Object.hasOwn(last, k) ? [[k, last[k]]] : []))) : last;
     // A plan's `report` joins the vendor's answer (an empty one, as Gmail's batchModify gives, is just the report).
     const report = rendered.data.report;

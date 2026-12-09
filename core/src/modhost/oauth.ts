@@ -222,7 +222,7 @@ export async function register(d: OAuthNet, ep: Endpoints, redirectUri: string):
 }
 
 /** The browser's sign-in address, with a fresh PKCE verifier and state for the caller to keep. */
-export async function authorize(ep: Endpoints, o: { client: string; redirectUri: string; resource?: string; scopes: string[]; separator?: string; params?: Record<string, string> }): Promise<{ url: string; verifier: string; state: string }> {
+export async function authorize(ep: Endpoints, o: { client: string; redirectUri: string; resource?: string; scopes: string[]; separator?: string; scopeParam?: string; params?: Record<string, string> }): Promise<{ url: string; verifier: string; state: string }> {
   const scopes = o.scopes.filter((s) => s !== "offline_access");
   // A declared offline_access is kept; discovery only adds it where the vendor offers it.
   const asked = o.scopes.includes("offline_access") ? o.scopes : scopes.length && ep.offline ? [...scopes, "offline_access"] : scopes;
@@ -239,6 +239,9 @@ export async function authorize(ep: Endpoints, o: { client: string; redirectUri:
     });
     // The SDK appends `prompt=consent` for offline_access; one space-separated prompt keeps an endpoint's own value too.
     const url = a.authorizationUrl;
+    // A vendor that takes the scopes under another name (Slack's `user_scope`) leaves `scope` to its own parameters.
+    const asScope = url.searchParams.get("scope");
+    if (o.scopeParam && asScope !== null) (url.searchParams.delete("scope"), url.searchParams.set(o.scopeParam, asScope));
     const prompts = url.searchParams.getAll("prompt");
     if (prompts.length > 1) url.searchParams.set("prompt", [...new Set(prompts.flatMap((p) => p.split(" ")).filter(Boolean))].join(" "));
     // A vendor's own parameters go on the endpoint, never replacing one the flow itself sets.
@@ -278,7 +281,8 @@ async function tokenRequest(d: OAuthNet, endpoint: string, form: URLSearchParams
   return { status: r.status, body: isMap(body) ? body : undefined };
 }
 
-export async function exchange(d: OAuthNet, tokenEndpoint: string, o: { code: string; verifier: string; redirectUri: string; client: Client; resource?: string; tokenIn?: "authed_user" }): Promise<Pair> {
+/** `answer`: the vendor's whole token answer, for fields a sign-in saves beside the pair (Slack's bot token). */
+export async function exchange(d: OAuthNet, tokenEndpoint: string, o: { code: string; verifier: string; redirectUri: string; client: Client; resource?: string; tokenIn?: "authed_user"; answer?: (raw: Record<string, unknown>) => void }): Promise<Pair> {
   const form = new URLSearchParams({ grant_type: "authorization_code", code: o.code, client_id: o.client.id, code_verifier: o.verifier, redirect_uri: o.redirectUri, ...(o.resource ? { resource: o.resource } : {}) });
   if (o.client.secret) form.set("client_secret", o.client.secret);
   const r = await tokenRequest(d, tokenEndpoint, form);
@@ -286,7 +290,9 @@ export async function exchange(d: OAuthNet, tokenEndpoint: string, o: { code: st
   if (said) throw new SignInError(`the vendor refused the sign-in: ${said}`);
   // A 4xx carrying no error field is still a refusal; any other non-2xx (a 5xx) may pass and is thrown with its status.
   if (r.status >= 400 && r.status < 500) throw new SignInError(`the vendor refused the sign-in (${r.status})`);
-  return parsePair(r.body, o.tokenIn);
+  const pair = parsePair(r.body, o.tokenIn);
+  if (r.body) o.answer?.(r.body);
+  return pair;
 }
 
 // A refresh: the new pair, `refused` when the vendor said the grant is dead (the owner must connect again), or a throw

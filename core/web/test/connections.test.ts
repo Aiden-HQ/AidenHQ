@@ -517,6 +517,20 @@ describe("the pairing step of a setup flow", () => {
 
 });
 
+describe("a paste step needed only while unsaved", () => {
+  // Slack's bot token: an https Allow saves it, so the page passes the step by; through localhost the owner pastes it.
+  const flows = (saved: boolean) => ({ module: "slack", flows: [{ id: "slack", label: "Connect Slack", steps: [{ id: "slack_live_bot_token", kind: "paste", secret: "slack_live_bot_token", title: "Bot token", if_unsaved: true, saved }, { id: "slack_live_app_token", kind: "paste", secret: "slack_live_app_token", title: "App-level token" }] }] });
+  const open = (el: HTMLElement) => el.querySelector(".setup-step.open h2")?.textContent;
+  for (const saved of [true, false])
+    it(saved ? "is done once an earlier step saved its secret" : "asks for the value when nothing saved it", async () => {
+      const { el } = await mount(createElement(SetupFlow, { module: "slack", onDone: () => {}, onSignIn: () => {} }), {
+        "GET /api/connections": () => ({ ...list, tiles: [tile("slack", { state: "not_connected", label: "Not connected" })] }),
+        "GET /api/connections/setup/slack": () => flows(saved),
+      });
+      expect(open(el)).toContain(saved ? "App-level token" : "Bot token");
+    });
+});
+
 describe("Connect dialog: paste way, device code", () => {
   it("restarts the sign-in on the paste way with the same account, and the return address names the connection", async () => {
     stubGlobal("open", () => null);

@@ -234,3 +234,40 @@ test("registration states its application_type, and a callback naming another is
   expect((await s.land(named)).status).toBe(200);
   expect(await s.status("sgn-dyn")).toEqual({ status: "connected", problem: null });
 });
+
+// Slack's one consent: the user token and, in the app AidenHQ made, the bot's install. The bot rides along only on an https
+// redirect (Slack refuses bot scopes on a localhost one for a PKCE app), and its token is the default account's alone.
+test("an install rides along an https sign-in of the module's own app and saves its token on the default account", async () => {
+  const BOT = `xoxb-${"1".repeat(12)}-${"a".repeat(24)}`;
+  const s = await setup({ nested: true, board: "https://127.0.0.1", settings: { install_app: "A0APP123" } });
+  s.v.cfg.bot = BOT;
+  const first = await s.authorize("sgn-install");
+  expect(first.start.searchParams.get("redirect_uri")).toBe("https://127.0.0.1/sgn-install/callback");
+  // The user's scopes go under `user_scope`; `scope` is the install's own (the bot's).
+  expect([first.start.searchParams.get("user_scope"), first.start.searchParams.get("scope")]).toEqual(["read,offline_access", "bot:a,bot:b"]);
+  expect((await s.land(first.back)).status).toBe(200);
+  expect((await s.w.host.credentials.get("sgn-install"))?.value).toBe("at-1");
+  expect(s.w.vault.vault.get("secrets/sgnvendor/bot_token")).toBe(BOT);
+  // A second workspace signs in too, and never replaces the default account's bot.
+  s.v.cfg.bot = `xoxb-${"2".repeat(12)}-${"b".repeat(24)}`;
+  const other = await s.authorize("sgn-install", { account: "other" });
+  expect((await s.land(other.back)).status).toBe(200);
+  expect(s.w.vault.vault.get("secrets/sgnvendor/bot_token")).toBe(BOT);
+});
+
+test("no install through the localhost address, nor before the module's app is known; a rotating bot token is never saved", async () => {
+  const s = await setup({ nested: true, settings: { install_app: "A0APP123" } });
+  s.v.cfg.bot = `xoxb-${"1".repeat(12)}-${"a".repeat(24)}`;
+  const local = await s.authorize("sgn-install");
+  expect(local.start.searchParams.get("redirect_uri")?.startsWith("http://localhost")).toBe(true);
+  expect([local.start.searchParams.get("user_scope"), local.start.searchParams.get("scope")]).toEqual(["read,offline_access", null]);
+  await closeSignin();
+  const t = await setup({ nested: true, board: "https://127.0.0.1" });
+  expect((await t.authorize("sgn-install")).start.searchParams.get("scope")).toBeNull();
+  await closeSignin();
+  // Token rotation on: Slack answers an expiring `xoxe.xoxb-`, which doesn't fit the lasting bot token's shape.
+  const r = await setup({ nested: true, board: "https://127.0.0.1", settings: { install_app: "A0APP123" } });
+  r.v.cfg.bot = `xoxe.xoxb-1-${"a".repeat(24)}`;
+  expect((await r.land((await r.authorize("sgn-install")).back)).status).toBe(200);
+  expect(r.w.vault.vault.get("secrets/sgnvendor/bot_token")).toBeUndefined();
+});

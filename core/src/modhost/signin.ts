@@ -9,6 +9,7 @@ import type { Store, Tx } from "../store/index.ts";
 import type { ToolResult } from "../writes/index.ts";
 import { ADDED_CALLBACK } from "./added.ts";
 import { ACCOUNT, connectionDir, type CredentialStore } from "./credentials.ts";
+import { pointerGet } from "./plan-check.ts";
 import type { AdapterPairing } from "./adapter-client.ts";
 import type { Vault } from "./moddb.ts";
 import type { NetPolicy } from "./netpolicy.ts";
@@ -73,7 +74,7 @@ const RETURN_TO = /^\/(?![/\\])[^\s\\]*$/;
 const StateRow = z.object({ connection: z.string(), account: z.string(), callback_path: z.string(), redirect_uri: z.string(), verifier: z.string(), client_id: z.string(), token_endpoint: z.string(), issuer: z.string(), binding: z.string(), return_to: z.string().nullable(), live: z.boolean() });
 const SavedClient = z.object({ client_id: z.string(), client_secret: z.string().optional(), redirect_uri: z.string(), issuer: z.string() });
 
-export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; registry: Registry; net: NetPolicy; creds: CredentialStore; board?: URL; pair?: AdapterPairing; probe(connection: string, tool: string, args: unknown): Promise<ToolResult>; shared?(module: string, idSecret: string): Promise<{ read_only: boolean; desktop: boolean } | undefined>; deviceWaitMs?(interval: number): number }): Signin {
+export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; registry: Registry; net: NetPolicy; creds: CredentialStore; board?: URL; pair?: AdapterPairing; probe(connection: string, tool: string, args: unknown): Promise<ToolResult>; shared?(module: string, idSecret: string): Promise<{ read_only: boolean; desktop: boolean } | undefined>; deviceWaitMs?(interval: number): number; /** A module's setting as saved, else its default (an `install`'s `when`). */ setting?(module: string, key: string): unknown; /** Saves a vendor-issued value as the module's secret (an `install`'s `save`). */ saveSecret?(module: string, name: string, value: string): Promise<{ ok: true } | Refusal> }): Signin {
   const net = { net: d.net };
   const devices = new Map<string, DeviceState & { cancel(): void }>();
 
@@ -124,6 +125,12 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
   };
   // The organisation's shared app, while it is this sign-in's client: a Desktop one takes loopback only, a read-only one asks no optional scopes.
   const sharedOf = async (t: Target) => (t.oauth.client?.id_secret ? d.shared?.(t.m.name, t.oauth.client.id_secret) : undefined);
+  // The install rides along only where the vendor takes it: an https redirect (Slack refuses bot scopes on a localhost one for a PKCE
+  // app), the module's own client (an organisation's shared app may have no bot) and the module's `when` setting set.
+  const installs = (t: Target, redirectUri: string, shared: Shared) => {
+    const when = t.oauth.install?.when;
+    return when !== undefined && redirectUri.startsWith("https:") && !shared && Boolean(d.setting?.(t.m.name, when));
+  };
   const redirectOf = (t: Target): Redirect => (t.decl.route.https_only ? "https" : t.decl.route.loopback_only ? "loopback" : t.oauth.register === "dynamic" ? "register" : "preregistered");
   const routeFor = async (t: Target, account: string, host: string, paste: boolean, shared: Shared): Promise<Route> => {
     const client = t.oauth.register === "preregistered" ? preregistered(t) : undefined;
@@ -316,7 +323,8 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
           ...(resource ? { resource } : {}),
           scopes: scopesOf(t, o.groups, shared),
           ...(t.oauth.scope_separator ? { separator: t.oauth.scope_separator } : {}),
-          ...(t.oauth.authorize_params ? { params: t.oauth.authorize_params } : {}),
+          ...(t.oauth.scope_param ? { scopeParam: t.oauth.scope_param } : {}),
+          params: { ...t.oauth.authorize_params, ...(installs(t, redirectUri, shared) ? t.oauth.install?.params : {}) },
         });
         await d.store.pool.query(
           `with gone as (delete from core.signin_states where workspace_id = $1 and expires_at < now() and (used_at is null or used_at < now() - interval '5 minutes'))
@@ -389,8 +397,9 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       }
       const resource = d.creds.binding(row.connection).resource;
       let pair: Pair;
+      let answer: Record<string, unknown> = {};
       try {
-        pair = await exchange(net, row.token_endpoint, { code, verifier: row.verifier, redirectUri: row.redirect_uri, client, ...(resource ? { resource } : {}), ...(t.oauth.token_in ? { tokenIn: t.oauth.token_in } : {}) });
+        pair = await exchange(net, row.token_endpoint, { code, verifier: row.verifier, redirectUri: row.redirect_uri, client, ...(resource ? { resource } : {}), ...(t.oauth.token_in ? { tokenIn: t.oauth.token_in } : {}), answer: (raw) => (answer = raw) });
       } catch (err) {
         await spend();
         return lost("vendor", `the vendor refused the sign-in: ${words(err)}`);
@@ -402,6 +411,13 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
          on conflict (workspace_id, connection, client_id) do update set origin = excluded.origin, landed_at = now()`,
         [d.ws, row.connection, row.client_id, new URL(row.redirect_uri).origin],
       );
+      // What the install added (Slack's bot token) belongs to the default account only: a second workspace never replaces it.
+      const isDefault = (await d.creds.accounts(row.connection)).some((a) => a.account === row.account && a.isDefault);
+      for (const [at, secret] of isDefault ? Object.entries(t.oauth.install?.save ?? {}) : []) {
+        const value = pointerGet(answer, at);
+        const r = typeof value === "string" && value ? await d.saveSecret?.(t.m.name, secret, value) : undefined;
+        if (r && "kind" in r) console.error(`signin: ${row.connection} could not save ${secret}: ${r.why}`);
+      }
       return { ok: true, connection: row.connection, account: row.account, ...(row.return_to ? { returnTo: row.return_to } : {}) };
     },
 

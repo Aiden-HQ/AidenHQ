@@ -43,7 +43,9 @@ connections:
   sgn-public: ${mcp("{ oauth: { register: preregistered, device: true, client: { id: \"${settings.public_client}\" }, scopes: { always: [read] } } }")}
   sgn-borrow: ${mcp("{ credential: sgn-public }")}
   sgn-dialect: ${mcp("{ oauth: { register: preregistered, client: { id_secret: google_id }, scope_separator: \",\", token_in: authed_user, authorize_params: { access_type: offline, state: forged }, scopes: { always: [read, more], optional: { write: [post] } } } }")}
+  sgn-install: ${mcp("{ oauth: { register: preregistered, client: { id_secret: google_id }, scope_separator: \",\", scope_param: user_scope, token_in: authed_user, install: { when: install_app, params: { scope: \"bot:a,bot:b\" }, save: { /access_token: bot_token } }, scopes: { always: [read] } } }", "many")}
 signins:
+  - { id: sgn-install, label: Install, connection: sgn-install, route: {}, missing: not connected, stopped: stopped }
   - { id: sgn-dialect, label: Dialect, connection: sgn-dialect, route: {}, missing: not connected, stopped: stopped }
   - { id: sgn-dyn, label: Dyn, connection: sgn-dyn, route: {}, missing: not connected, stopped: stopped }
   - { id: glean, label: Glean, connection: sgn-glean, route: {}, callback_path: /callback, missing: not connected, stopped: stopped }
@@ -53,6 +55,9 @@ signins:
   - { id: sgn-public, label: Public, connection: sgn-public, route: {}, missing: not connected, stopped: stopped }
 settings:
   public_client: { title: Public client, default: public-client }
+  install_app: { title: App made here, default: "" }
+secrets:
+  bot_token: { header: authorization, prefix: "Bearer ", hosts: [127.0.0.1], shape: { pattern: "^xoxb-[a-z0-9-]{20,}$" } }
 `,
   );
   return root;
@@ -60,13 +65,15 @@ settings:
 
 export const PROBE = "probe-key-0123456789-0123456789-0123456789";
 
-export async function setup(o: { probeKey?: string; expiresIn?: number; openid?: boolean; nested?: boolean; flatSignIn?: boolean; sparse?: boolean; noTokenType?: boolean; revoked200?: boolean } = {}) {
+export async function setup(o: { board?: string; settings?: Record<string, string>; probeKey?: string; expiresIn?: number; openid?: boolean; nested?: boolean; flatSignIn?: boolean; sparse?: boolean; noTokenType?: boolean; revoked200?: boolean } = {}) {
   vendor = oauthServer(o);
   const v = vendor;
   h = await hostWorld({
     dirs: { official: signinModule(v.base) },
     http: true,
     ...(o.probeKey ? { probeKey: o.probeKey } : {}),
+    ...(o.board ? { board: o.board } : {}),
+    ...(o.settings ? { settings: { get: (_m: string, key: string) => o.settings?.[key] } } : {}),
     net: netPolicy({ allow: [`127.0.0.1:${v.port}`], allowHttp: true, lookup: async () => [{ address: "127.0.0.1", family: 4 }] }),
   });
   const w = h;

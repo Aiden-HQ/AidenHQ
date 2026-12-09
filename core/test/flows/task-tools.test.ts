@@ -499,7 +499,7 @@ test("fleet_catalog reads a module's setup for chat: its ways first, one way's s
   expect(r.out[3]).toContain("unknown_module");
   expect(r.out[4]).toContain("need_module");
   // An action step is a button on the board's setup page, said so.
-  expect(r.out[5]).toContain("create_app (action, a button the owner presses on the board's setup page)");
+  expect(r.out[5]).toContain("Create the app (action, a button the owner presses on the board's setup page)");
 }, 30_000);
 
 test("task_list holds up to 200 tasks and pages with a cursor; task_get shows markers that task_search finds", async () => {

@@ -34,6 +34,8 @@ export type ConnectionDecl = {
   added?: boolean;
   /** What the owner should know while it isn't connected. */
   why?: string;
+  /** An extra the module works without: not connected, it never needs the owner. */
+  optional?: boolean;
   builtin?: boolean;
   /** Needs nothing from a person (no sign-in, no pasted credential): the module's own worker or a token the kernel holds. It gets no tile while it works. */
   internal?: boolean;
@@ -69,7 +71,7 @@ export type ProviderSignin = {
 export type ProviderInfo = { id: ProviderId; label: string; terms: string; key?: boolean };
 
 export type StatusRow = { status: Status; problem: string | null; lastOkAt: Date | null };
-type ViewDecl = Partial<Pick<ConnectionDecl, "module" | "signin" | "setup" | "builtin" | "why">>;
+type ViewDecl = Partial<Pick<ConnectionDecl, "module" | "signin" | "setup" | "builtin" | "why" | "optional">>;
 
 /**
  * What a connection means for the owner, from its status and declaration alone. One that was never connected is "not
@@ -92,6 +94,8 @@ export function connectionView(s: StatusRow, d: ViewDecl = {}): ConnectionStateV
     case "problem":
       return { state: "problem", label: "Not working", ...(s.problem ? { why: s.problem } : {}), ...(s.lastOkAt ? reconnect : {}), ...since };
     case "needs_connect":
+      // An optional extra asks nothing of the owner, even once it lapsed (Slack's 12-hour app setup token).
+      if (d.optional) return { state: "not_connected", label: "Optional", ...(d.why ? { why: d.why } : {}), ...(setup.action ? setup : si ? { action: { kind: "connect" as const, label: "Connect" } } : {}) };
       if (!s.lastOkAt) {
         // Never started: an optional thing the owner may set up (it asks nothing of them yet, so it is not "Needs you"). `needs_setup` is half done.
         if (setup.action) return { state: "not_connected", label: "Not set up", ...(d.why ? { why: d.why } : {}), ...setup };

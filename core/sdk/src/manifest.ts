@@ -17,9 +17,9 @@ const moduleName = z.string().regex(/^[a-z0-9][a-z0-9-]*$/, "a module name is lo
  * The module API this SDK provides (SemVer, `core/sdk/package.json`'s version): the manifest schema, `HostApi`, the
  * helpers and the zod major the SDK re-exports. A manifest's `core:` range must cover it (docs/modules.md "Stability").
  */
-export const MODULE_API = "1.0.0";
+export const MODULE_API = "1.1.0";
 /** The header a manifest the kernel writes for a new module starts with. */
-export const MANIFEST_HEADER = { protocol: 2, version: "1.0.0", core: `^${MODULE_API}` } as const;
+export const MANIFEST_HEADER = { protocol: 2, version: "1.0.0", core: "^1.0.0" } as const;
 // semver.org's grammar.
 const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(?:-((?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*)(?:\.(?:0|[1-9]\d*|\d*[a-zA-Z-][0-9a-zA-Z-]*))*))?(?:\+([0-9a-zA-Z-]+(?:\.[0-9a-zA-Z-]+)*))?$/;
 // One or more caret ranges (`^1.2.0`, or `^1.4.0 || ^2.0.0` across a deprecation window): a major from a minimum version.
@@ -42,6 +42,8 @@ const RESERVED_AGENT_KEYS = new Set(["agents", "all", "library", "costs", "flow"
 const text = z.string().min(1);
 const reason = z.string().min(10, "give a reason of at least 10 characters");
 const secretName = z.string().regex(/^[A-Za-z0-9_][A-Za-z0-9_-]*$/, "a plain secret name: letters, digits, _ and -");
+// Vendor-issued values saved as the module's own secrets: the JSON pointer of each field in the answer, and the secret it becomes.
+const Saves = z.record(z.string().regex(/^(\/[^/]+)+$/, "a JSON pointer such as /credentials/client_id"), secretName);
 const settingsRef = z.string().regex(/^\$\{settings\.[A-Za-z0-9_.-]+\}$/);
 
 const validRegex = (source: string): boolean => {
@@ -110,6 +112,12 @@ const Auth = z.union([
       scope_separator: z.enum([" ", ","]).optional(),
       authorize_params: z.record(z.string(), z.string()).optional(),
       token_in: z.literal("authed_user").optional(),
+      // The authorization parameter the scopes go in (Slack's `user_scope`; default `scope`).
+      scope_param: z.literal("user_scope").optional(),
+      // An install the same consent adds while the module's setting `when` is set (Slack's bot, in the app AidenHQ made): its
+      // `params` go on the authorization address, only for an https redirect and the module's own client, and the token answer's
+      // `save` fields become the module's secrets on the default account.
+      install: z.strictObject({ when: name, params: z.record(z.string(), z.string()), save: Saves }).optional(),
       // Fixed endpoints for a vendor that publishes no discovery metadata (GitHub's device flow, Google over http);
       // without them they are discovered from the MCP address (RFC 9728, then RFC 8414). `revoke` is where disconnect
       // revokes the grant for a vendor with no RFC 7009 metadata (Slack's auth.revoke); discovery reads the standard one.
@@ -197,6 +205,8 @@ const Send = z
     // The top-level fields of the vendor's answer the write keeps as its outcome; the rest (newly issued secrets) is
     // never stored.
     keep: z.array(text).min(1).optional(),
+    // Fields of the answer saved as the module's secrets, never recorded (Slack's new app's client id and signing secret).
+    save: Saves.optional(),
     recheck: z.literal(true).optional(),
     // The agent that made the write can read its effect back from the target (an app's own API), so a write whose delivery is
     // unknown returns to that agent to reconcile, and is never held for the owner.
@@ -237,6 +247,8 @@ const Connection = z
     title: z.string().min(1).max(60).optional(),
     // One line on what the connection is for while it is not set up.
     why: z.string().min(1).max(200).optional(),
+    // An extra the module works without (Slack's app setup token, an agent's own app): never set up, it asks nothing of the owner.
+    optional: z.literal(true).optional(),
     transport: Transport,
     // `compute`: a worker connection whose read tools only compute on what they are given, on this server, and keep
     // nothing (Voice notes' transcribe). Another official or local module's source may then call them, as itself, from
@@ -453,6 +465,10 @@ const SetupFlow = z.strictObject({
     confirm: text.max(60).optional(),
     // An action's inputs the owner types before pressing it (each sent as the press's input under that name).
     ask: z.array(name).max(4).optional(),
+    // An action's answer fields saved as the module's settings ({ app_id: slack_app_id }), as the owner's own change.
+    remember: z.record(name, name).optional(),
+    // A paste needed only while its secret is unsaved (Slack's bot token, which an https Allow saves): done once saved.
+    if_unsaved: z.literal(true).optional(),
     secret: text.optional(), values: z.array(z.string()).optional(), op: text.optional(), /** An action's fixed arguments; the press's own input adds to them. A string `{signin_url}` becomes the board's sign-in address (dropped when the board has no https address). */ args: z.record(z.string(), z.unknown()).optional() })).min(1),
 });
 
@@ -935,6 +951,8 @@ export const Manifest = z.strictObject({
       else if (d.values !== undefined && !d.values.some((v) => v === want)) fail(["setup_flows", fi, "when", k], `when ${k}: ${String(want)} is not one of its values (${d.values.map(String).join(", ")})`);
     }
     for (const [si, st] of f.steps.entries()) {
+      for (const k of Object.values(st.remember ?? {})) if (st.kind !== "action" || !m.settings?.[k]) fail(["setup_flows", fi, "steps", si, "remember"], `remember is an action's, into one of this module's settings: ${k}`);
+      if (st.if_unsaved && (st.kind !== "paste" || !st.secret)) fail(["setup_flows", fi, "steps", si, "if_unsaved"], "if_unsaved is for a paste step");
       if ((st.link !== undefined || st.confirm !== undefined) && (st.kind !== "wait" || st.pairs !== undefined)) fail(["setup_flows", fi, "steps", si], "link and confirm belong to a wait step that does not pair");
       if (st.pairs === undefined) {
         if (st.pending_on !== undefined || st.check !== undefined) fail(["setup_flows", fi, "steps", si], "pending_on and check belong to a step that pairs");
@@ -944,6 +962,18 @@ export const Manifest = z.strictObject({
       else if (m.connections?.[st.pairs]?.attests !== true) fail(["setup_flows", fi, "steps", si, "pairs"], `${st.pairs} must be one of this module's attesting connections`);
       if (st.pending_on !== undefined && !Object.hasOwn(m.connections ?? {}, st.pending_on)) fail(["setup_flows", fi, "steps", si, "pending_on"], `${st.pending_on} must be one of this module's connections`);
     }
+  }
+  // Saved values go only into secrets the module declares: host-bound ones or a sign-in client's.
+  const own = new Set([...Object.keys(m.secrets ?? {}), ...Object.values(m.connections ?? {}).flatMap((c) => {
+    const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : undefined;
+    return typeof auth === "object" && "oauth" in auth ? [auth.oauth.client?.id_secret, auth.oauth.client?.secret_secret] : [];
+  })]);
+  for (const [cn, c] of Object.entries(m.connections ?? {})) {
+    const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : undefined;
+    const install = typeof auth === "object" && "oauth" in auth ? auth.oauth.install : undefined;
+    if (install && !m.settings?.[install.when]) fail(["connections", cn, "transport", "auth", "oauth", "install", "when"], `${install.when} is not one of this module's settings`);
+    const saves = [...Object.values(install?.save ?? {}), ...Object.values(c.sends ?? {}).flatMap((x) => Object.values(x.save ?? {}))];
+    for (const k of saves) if (!own.has(k)) fail(["connections", cn], `${k} is saved but is not one of this module's secrets`);
   }
   for (const [name, c] of Object.entries(m.connections ?? {}))
     for (const k of ["pair_link", "pair_stalled"] as const) {

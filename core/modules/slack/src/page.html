@@ -33,7 +33,7 @@
   const val = (id) => document.getElementById(id).value.trim();
   const who = (a, n) => (val(a) ? { agent: { key: val(a), name: val(n) } } : { part: "advanced" });
   const run = (name, args) => tool(name, args).then(() => say("Done. Slack made the change."), (e) => say(e.message, true));
-  document.getElementById("create").addEventListener("click", () => run("create_app", who("agent", "name")));
+  document.getElementById("create").addEventListener("click", () => run(val("agent") ? "create_agent_app" : "create_app", who("agent", "name")));
   document.getElementById("update").addEventListener("click", () => run("update_app", { ...who("uagent", "uname"), app_id: val("app") }));
 </script>
 </body>

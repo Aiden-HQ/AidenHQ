@@ -1,14 +1,16 @@
 // The owner's Slack apps: what a create or an update asks Slack for, with the app's own manifest read for an update.
 import { expect, test } from "bun:test";
 import type { HostApi, PlanResult } from "@aidenhq/core-sdk";
-import { createApp, onto, updateApp } from "../src/slack-apps.ts";
+import { createAgentApp, createApp, onto, updateApp } from "../src/slack-apps.ts";
 
 const body = (r: PlanResult) => ("requests" in r ? r.requests[0]?.body : undefined) as Record<string, string>;
 const path = (r: PlanResult) => ("requests" in r ? r.requests[0]?.path : undefined);
 const exporting = (answer: unknown): HostApi => ({ http: { fetch: async (req: { url: string }) => ((req.url.endsWith("/apps.manifest.export") ? { status: 200, body: JSON.stringify(answer) } : { status: 404, body: "" })) } }) as unknown as HostApi;
 
 test("an agent's app is the advanced bot named for the agent, without the owner-only parts", () => {
-  const m = JSON.parse(body(createApp({ agent: { key: "aria", name: "Aria" } })).manifest ?? "{}");
+  // The instance's tool never makes an agent's app: its answer's credentials are saved as the instance's sign-in.
+  expect(() => createApp({ agent: { key: "aria", name: "Aria" } })).toThrow("create_agent_app");
+  const m = JSON.parse(body(createAgentApp({ agent: { key: "aria", name: "Aria" } })).manifest ?? "{}");
   expect(m.display_information.name).toBe("Aria · AidenHQ");
   expect(m.features.bot_user.display_name).toBe("Aria");
   expect(m.features.slash_commands).toBeUndefined();
