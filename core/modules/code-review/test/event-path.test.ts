@@ -1,0 +1,43 @@
+import { expect, test } from "bun:test";
+import { sharedWorld } from "../../../test/shared-world.ts";
+import { bootReviewWorld, resetReviewWorld, workPass, type ReviewWorld } from "./world.ts";
+
+// The event path is database work only: a burst of pull request events records each PR and marks it due, with no GitHub read or
+// host call, and the work pass then classifies each PR once at its newest head and queues and starts its reviews.
+
+const fresh = sharedWorld(bootReviewWorld, resetReviewWorld);
+let h: ReviewWorld;
+const T = '"mod_code_review"';
+const REPO = "acme/app";
+const PRS = 10;
+const PUSHES = 4;
+
+test("a burst of events across many PRs costs milliseconds each, and the work pass reviews each PR once at its newest head", async () => {
+  h = await fresh({ code_review: { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { push_rounds: 1 } } }] } }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const reads = async () => Number((await h.db.owner.pool.query('select count(*)::int as n from "mod_github".reads')).rows[0]?.n);
+  let pos = 5_000;
+  const head = (n: number, i: number) => `${n.toString(16)}${i}`.padEnd(40, "0");
+  const events = Array.from({ length: PRS }, (_, k) => k + 1).flatMap((n) => [0, ...Array.from({ length: PUSHES }, (_, i) => i + 1)].map((i) => ({
+    position: String(pos++), kind: i === 0 ? "pull_request.opened" : "pull_request.synchronize",
+    body: { resource: REPO, author: "dev", data: { number: n, head: head(n, i), base: "e".repeat(40), base_ref: "main", author_kind: "owner", draft: false, fork: false } },
+  })));
+  const before = await reads();
+  const started = performance.now();
+  const res = await h.host.workers.invoke("code-review", "subscriber:code-review.on_pull_request", { events }, 30_000, {});
+  const ms = performance.now() - started;
+  if (!("ok" in res)) throw new Error(res.why);
+  console.log(`code-review.on_pull_request: ${events.length} events across ${PRS} PRs in ${Math.round(ms)} ms (${(ms / events.length).toFixed(2)} ms/event)`);
+  expect(await reads()).toBe(before);
+  // One ask for the work pass, and nothing queued or started yet.
+  expect((Array.isArray(res.value) ? res.value : []).filter((e) => typeof e === "object" && e !== null && "kind" in e && e.kind === "emit")).toHaveLength(1);
+  expect((await h.db.owner.pool.query(`select count(*)::int as n from ${T}.due`)).rows[0]?.n).toBe(PRS);
+  expect((await h.db.owner.pool.query(`select count(*)::int as n from ${T}.runs`)).rows[0]?.n).toBe(0);
+  expect(ms / events.length).toBeLessThan(50);
+  await workPass(h);
+  expect((await h.db.owner.pool.query(`select count(*)::int as n from ${T}.due`)).rows[0]?.n).toBe(0);
+  // Each PR's events are one: its opening review at its newest head, started as a check.
+  const runs = (await h.db.owner.pool.query(`select number, head, moment, check_id is not null as started from ${T}.runs order by number`)).rows;
+  expect(runs).toEqual(Array.from({ length: PRS }, (_, k) => ({ number: k + 1, head: head(k + 1, PUSHES), moment: "open", started: true })));
+  // The files were read by the pass alone, once a PR for its tier and once for its patch print.
+  expect(await reads()).toBe(before + 2 * PRS);
+});

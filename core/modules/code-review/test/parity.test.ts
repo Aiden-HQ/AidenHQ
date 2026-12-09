@@ -4,7 +4,7 @@ import { randomUUID } from "node:crypto";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
 import { until } from "../../../test/until.ts";
-import { finishCheck, newRuns, postOutcome, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
+import { deliverPr, finishCheck, newRuns, postOutcome, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
 
 // One world for the file, emptied before each journey; journeys use their own PRs and filter what they read.
 const fresh = sharedWorld(bootReviewWorld, resetReviewWorld);
@@ -31,9 +31,7 @@ const event = (kind: string, head: string, over: Record<string, unknown> = {}) =
 });
 type Effect = { kind: string; markers: string[] };
 async function deliver(x: HostWorld, ...events: ReturnType<typeof event>[]): Promise<Effect[]> {
-  const r = await x.host.workers.invoke("code-review", "subscriber:code-review.on_pull_request", { events }, 20_000, {});
-  if (!("ok" in r)) throw new Error(r.why);
-  return [...(r.value as Effect[]).filter((e) => e.kind === "create_task"), ...(await newRuns(x))];
+  return [...((await deliverPr(x, events)) as Effect[]).filter((e) => e.kind === "create_task"), ...(await newRuns(x))];
 }
 const runOf = (t: Effect | undefined) => (t?.markers[0] ?? "").replace("review:", "");
 type Verdict = { verdict: string; reasons: { code: string }[]; open_important: number };

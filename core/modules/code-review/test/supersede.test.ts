@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
-import { finishCheck, newRuns, postOutcome, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
+import { deliverPr, finishCheck, newRuns, postOutcome, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
 
 // A new head supersedes the reviews of older heads (legacy), and one head gets one review.
 
@@ -20,8 +20,7 @@ const event = (kind: string, head: string, over: Record<string, unknown> = {}) =
   position: String(pos++), kind, body: { resource: REPO, author: "dev", data: { number: 7, head, base: "e".repeat(40), base_ref: "main", author_kind: "owner", draft: false, fork: false, ...over } },
 });
 async function deliver(x: HostWorld, ...events: ReturnType<typeof event>[]): Promise<string[]> {
-  const r = await x.host.workers.invoke("code-review", "subscriber:code-review.on_pull_request", { events }, 20_000, {});
-  if (!("ok" in r)) throw new Error(r.why);
+  await deliverPr(x, events);
   return (await newRuns(x)).map((e) => e.markers[0]!.replace("review:", ""));
 }
 const runs = async (x: HostWorld) => (await x.db.owner.pool.query(`select head, moment, status, why from ${T}.runs order by created_at, id`)).rows;

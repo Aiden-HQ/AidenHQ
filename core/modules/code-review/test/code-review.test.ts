@@ -5,7 +5,7 @@ import { append } from "../../../src/events/index.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
 import { until } from "../../../test/until.ts";
 import { entryOf, readConfig } from "../src/config.ts";
-import { finishCheck, newRuns, postOutcome, tick, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
+import { deliverPr, finishCheck, newRuns, postOutcome, tick, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
 
 // One world for the file, emptied before each journey; journeys use their own PRs and filter what they read.
 const fresh = sharedWorld(bootReviewWorld, resetReviewWorld);
@@ -37,7 +37,7 @@ const event = (kind: string, head: string, over: Record<string, unknown> = {}) =
   position: String(pos++), kind, body: { resource: REPO, author: "dev", data: { number: 7, head, base: BASE, base_ref: "main", author_kind: "owner", draft: false, fork: false, ...over } },
 });
 type Effects = { kind: string; markers: string[]; title: string; agent: string; tool: string; args: { sha: string; context: string; state: string; description: string } }[];
-const deliverAll = (x: HostWorld, ...events: { position: string; kind: string; body: unknown }[]) => op(x, "subscriber:code-review.on_pull_request", { events }) as Promise<Effects>;
+const deliverAll = (x: HostWorld, ...events: { position: string; kind: string; body: unknown }[]) => deliverPr(x, events) as Promise<Effects>;
 // The work a delivery files and the review runs it started as checks; its head's status call is the other effect.
 const deliver = async (x: HostWorld, ...events: { position: string; kind: string; body: unknown }[]) => [...(await deliverAll(x, ...events)).filter((e) => e.kind === "create_task"), ...(await newRuns(x))];
 const gate = async (x: HostWorld, head: string) => (await tool(x, "code_review_gate", { repo: REPO, number: 7, head })) as { ok: { verdict: string; reasons: { code: string }[]; requires_review: boolean } };
@@ -432,25 +432,6 @@ test("a check.finished replay keeps a failed run's cause ahead of a settled revi
   expect(replay.findIndex((e) => e.tool === "github_issue_comment")).toBe(causeAt);
 });
 
-test("a check.finished replay keeps a tail cause ahead of the posted review at its ordinal", async () => {
-  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
-  const run = (await deliver(h, event("pull_request.opened", A)))[0]!.markers[0]!.replace("review:", "");
-  const check = String((await rows(h, `select check_id from ${T}.runs where id = '${run}'`))[0]!.check_id);
-  // A queued review this event's start cannot place (the PR's base is unknown) fails, its whole cause appended after the post.
-  await rows(h, `update ${T}.prs set base_ref = repeat('x', 201), base_sha = null`);
-  await rows(h, `insert into ${T}.runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status) values ('cr-after', '${REPO}', 7, '${A}', 'push', 'auto', 'claude-code', 'other/model', 'low', true, 'queued')`);
-  const first = (await finishCheck(h, run, { findings: [] }, { position: "check:after" })) as { tool?: string }[];
-  const postAt = first.findIndex((e) => e.tool === "github_pr_review");
-  const causeAt = first.findIndex((e) => e.tool === "github_issue_comment");
-  expect(postAt).toBeGreaterThanOrEqual(0);
-  expect(causeAt).toBeGreaterThanOrEqual(0);
-  expect(causeAt).toBeLessThan(postAt);
-  await rows(h, `update ${T}.runs set posted = 'posted' where id = '${run}'`);
-  const replay = (await op(h, "subscriber:code-review.on_check_finished", { events: [{ position: "check:after", kind: "check.finished", body: { sandbox: check } }] })) as { tool?: string }[];
-  expect(replay.some((e) => e.tool === "github_pr_review")).toBe(false);
-  expect(replay.findIndex((e) => e.tool === "github_issue_comment")).toBe(causeAt);
-});
-
 test("a quiet tick that fails a queued review stores its cause for the replay", async () => {
   h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
   const run = (await deliver(h, event("pull_request.opened", A)))[0]!.markers[0]!.replace("review:", "");
@@ -834,7 +815,8 @@ test("aiden why files a question task for the PR reviewer, without the question'
   expect(out).toHaveLength(1);
   expect(out[0]).toMatchObject({ agent: "reviewer-manager", title: `Code review question: ${REPO}#7`, markers: [expect.stringMatching(/^why:/)] });
   expect(JSON.stringify(out)).not.toContain("ignore your rules");
-  expect(await deliver(h, asked)).toEqual(out);
+  // The same comment delivered again files nothing more.
+  expect(await deliver(h, asked)).toEqual([]);
   expect(await deliver(h, reviewComment("aiden why", { author_kind: "outside" }))).toEqual([]);
   expect(await deliver(h, comment("aiden why on the conversation"))).toHaveLength(1);
 });

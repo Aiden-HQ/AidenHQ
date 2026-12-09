@@ -89,9 +89,21 @@ export async function statusFor(ctx: HostApi, heads: Head[], position: string | 
 
 /** Appends a batch's tail effects to the row they are returned at, in the same transaction that claims any cause comment:
  *  the row then holds exactly what the handler returns, so a replay re-files every call under its first ordinal and key. */
-export async function storeTail(tx: Tx, position: string | undefined, effects: CallEffect[]): Promise<void> {
+export async function storeTail(tx: Tx, position: string | undefined, effects: readonly object[]): Promise<void> {
   if (!position || !effects.length) return;
   await tx.query("insert into deliveries (position, effects) values ($1, $2::jsonb) on conflict (position) do update set effects = deliveries.effects || $2::jsonb", [position, JSON.stringify(effects)]);
+}
+
+export const DUE = "code-review.due";
+export type Emit = { position: string; kind: "emit"; event: string; body: Record<string, never> };
+/** The module's own `code-review.due` event when the work pass has something to do now: the pass runs on its own subscription (`onPostOutcome`), never in the event path. */
+export async function wake(ctx: HostApi, position: string | undefined): Promise<Emit[]> {
+  if (!position) return [];
+  const owed = await ctx.db.query(
+    `select exists (select 1 from due where ready_at <= now()) or exists (select 1 from inbox where ready_at <= now()) or exists (select 1 from stops)
+       or exists (select 1 from runs where check_id is null and status = 'queued') as owed`,
+  );
+  return owed.rows[0]?.owed === true ? [{ position, kind: "emit", event: DUE, body: {} }] : [];
 }
 
 /** A handler's or tool's room to start reviews: the event budget from when its call began (the minute tick starts what is left). */
@@ -218,16 +230,15 @@ async function settledPost(ctx: HostApi, x: CallEffect): Promise<boolean> {
 }
 
 /** `check.finished` (the kernel's, a trigger only): each of this module's runs whose check it names is settled from the kernel's record. */
-export async function onCheckFinished(input: unknown, ctx: HostApi): Promise<(CallEffect | Comment)[]> {
+export async function onCheckFinished(input: unknown, ctx: HostApi): Promise<(CallEffect | Comment | Emit)[]> {
   const events = isMap(input) && Array.isArray(input.events) ? input.events.filter(isMap) : [];
-  const begun = Date.now();
   // Each position's statuses and causes come before its posts, so a replay that drops a settled post cannot shift a cause's ordinal.
-  type Bucket = { statuses: CallEffect[]; posts: CallEffect[]; tailPosts: CallEffect[]; stored: boolean; kept: CallEffect[] };
+  type Bucket = { statuses: CallEffect[]; posts: CallEffect[]; stored: boolean; kept: CallEffect[] };
   const buckets = new Map<string, Bucket>();
   const order: string[] = [];
   const bucket = (position: string): Bucket => {
     let b = buckets.get(position);
-    if (!b) { b = { statuses: [], posts: [], tailPosts: [], stored: false, kept: [] }; buckets.set(position, b); order.push(position); }
+    if (!b) { b = { statuses: [], posts: [], stored: false, kept: [] }; buckets.set(position, b); order.push(position); }
     return b;
   };
   let last: string | undefined;
@@ -257,33 +268,14 @@ export async function onCheckFinished(input: unknown, ctx: HostApi): Promise<(Ca
     })));
     b.posts.push(...posts);
   }
-  const started = await startQueued(ctx, last, eventRoom(begun));
-  if (last) {
-    const b = buckets.get(last)!;
-    if (b.stored) {
-      // A replay normally starts nothing; when it does, its effects are appended where this order already holds them.
-      if (started.heads.length || started.posts.length) {
-        b.kept.push(...(await ctx.db.tx(async (tx) => {
-          const statuses = started.heads.length ? await statusFor(ctx, started.heads, last, tx) : [];
-          // The row holds exactly what is returned, so a replay re-files a tail post the kernel never recorded.
-          await storeTail(tx, last, [...statuses, ...started.posts]);
-          return [...statuses, ...started.posts];
-        })));
-      }
-    } else if (started.heads.length || started.posts.length) {
-      // The tail's causes go before this position's posts, and its row is rewritten in that order with the claims.
-      await ctx.db.tx(async (tx) => {
-        b.statuses.push(...(started.heads.length ? await statusFor(ctx, started.heads, last, tx) : []));
-        b.tailPosts.push(...started.posts);
-        await tx.query("update deliveries set effects = $2::jsonb where position = $1", [last, JSON.stringify([...b.statuses, ...b.posts, ...b.tailPosts])]);
-      });
-    }
-  }
-  const out: (CallEffect | Comment)[] = [];
+  const out: (CallEffect | Comment | Emit)[] = [];
   for (const p of order) {
     const b = buckets.get(p)!;
-    out.push(...(b.stored ? b.kept : [...b.statuses, ...b.posts, ...b.tailPosts]));
+    out.push(...(b.stored ? b.kept : [...b.statuses, ...b.posts]));
   }
   out.push(...(await toldAsks(ctx, events.map((e) => text(e.position)).filter(Boolean))));
+  await reportHealth(ctx);
+  // Ending a check frees nothing to start here: the work pass starts what is queued.
+  out.push(...(await wake(ctx, last)));
   return out;
 }

@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
 import { OUTAGE_RUNS, stateOf } from "../src/health.ts";
-import { finishCheck, newRuns, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
+import { deliverPr, finishCheck, newRuns, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
 
 // A run of review checks that fail to run reaches the fleet's settler through `module.health` (fleet_status `degraded_modules`).
 
@@ -18,8 +18,7 @@ const opened = (number: number) => ({
   body: { resource: REPO, author: "dev", data: { number, head: String(number).padStart(40, "0"), base: "e".repeat(40), base_ref: "main", author_kind: "owner", draft: false, fork: false } },
 });
 async function open(x: HostWorld, number: number): Promise<string> {
-  const r = await x.host.workers.invoke("code-review", "subscriber:code-review.on_pull_request", { events: [opened(number)] }, 20_000, {});
-  if (!("ok" in r)) throw new Error(r.why);
+  await deliverPr(x, [opened(number)]);
   const [run] = await newRuns(x);
   return run!.markers[0]!.replace("review:", "");
 }
