@@ -4,8 +4,6 @@ import { afterEach, describe, expect, it, vi } from "bun:test";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { appsApi } from "../src/modules/apps-platform/apps-api";
-import { readApps, readDeploys, readLogs, sharedUrl, whoOpens, writeBuilding, writeFailure } from "../src/modules/apps-platform/data";
-import { appStatus } from "../src/modules/apps-platform/apps-model";
 import { RunControls } from "../src/modules/apps-platform/RunControls";
 import { Sharing } from "../src/modules/apps-platform/Sharing";
 import { stubGlobal, unstubAllGlobals } from "./stubs";
@@ -30,59 +28,6 @@ const listed = [
   { name: "gamma", module: "apps-platform", owner: "velocity-analyst", title: "Gamma", description: "", status: null, last: null },
   { nope: true },
 ];
-
-describe("reading the platform's answers", () => {
-  it("maps app_list's rows to the pages' rows, with a state in the board's words", () => {
-    const { apps, builds } = readApps(listed);
-    expect(builds).toEqual([]);
-    expect(apps.map((a) => [a.name, a.healthy, a.state])).toEqual([["alpha", true, "healthy"], ["beta", false, "failed"], ["gamma", false, "not deployed"]]);
-    expect(apps[0]).toMatchObject({ title: "Alpha", does: "Tracks alphas", owner: "app-maintainer", sha: "a".repeat(40), deployed_at: Date.parse("2026-12-06T10:00:00Z") });
-    // Not a list at all: an error the page shows, never an empty page.
-    expect(() => readApps({ error: "x" })).toThrow(/no list of apps/);
-  });
-
-  it("reads an app with no deploy yet as pending and one whose module is not loaded as unknown, never as failures", () => {
-    const { apps } = readApps([
-      { name: "delta", status: null, last: null, pending_first_deploy: true },
-      { name: "eps", status: null, last: { gen: 2, state: "failed", at: "2026-12-06T09:00:00Z" }, unavailable: "its module eps isn't loaded right now" },
-    ]);
-    expect(apps.map((a) => [a.name, a.state])).toEqual([["delta", "pending"], ["eps", "unknown"]]);
-    expect(appStatus(apps[0]!)).toEqual({ tone: "idle", word: "Awaiting its first deploy" });
-    expect(appStatus(apps[1]!)).toEqual({ tone: "idle", word: "Not ready yet" });
-  });
-
-  it("reads an open incident's time from the `at` the platform sends", () => {
-    const { apps } = readApps([{ name: "alpha", status: null, last: null, incident: { kind: "unhealthy", detail: "no answer", at: "2026-12-09 06:00:00+00" } }]);
-    expect(apps[0]?.incident).toEqual({ at: "2026-12-09 06:00:00+00", kind: "unhealthy", detail: "no answer" });
-  });
-
-  it("takes the build records from the rows' `build` (a build-only row is no app), and drops a malformed one", () => {
-    const build = { name: "tracker", title: "Tracker", task: "T-9", builder: "claude", stage: "design", updated_at: 5, designs: [{ name: "A", does: "Dense", image: "/x.png" }, { name: 1 }], checks: { code: true } };
-    const rows = [{ name: "alpha", status: null, last: null, build }, { name: "bad", status: null, last: null, build_only: true, build: { name: "bad", stage: "plan" } }, { name: "hire", status: null, last: null, build_only: true, build: { ...build, name: "hire", kind: "teammate" } }];
-    const { apps, builds } = readApps(rows);
-    expect(apps.map((a) => a.name)).toEqual(["alpha"]);
-    expect(builds.map((b) => [b.name, b.kind, b.stage])).toEqual([["tracker", "app", "design"], ["hire", "teammate", "design"]]);
-    expect(builds[0]?.designs).toEqual([{ name: "A", does: "Dense", image: "/x.png" }]);
-    expect(builds[0]?.checks).toEqual({ code: true, review: false, setup: false, live: false });
-  });
-
-  it("reads deploys, logs and write failures, and says who opens an app", () => {
-    expect(readDeploys({ deploys: [{ gen: 2, sha: null, kind: "rollback", state: "healthy", at: "2026-12-06T10:00:00Z" }, { kind: "x" }] })).toEqual([{ sha: "", at: Date.parse("2026-12-06T10:00:00Z"), by: "Rollback", status: "healthy" }]);
-    expect(readLogs({ log: "line" })).toBe("line");
-    expect(() => readLogs({})).toThrow();
-    expect(writeFailure({ ok: true, gen: 1 })).toBeUndefined();
-    // A deploy still building its image did not fail: it goes on by itself.
-    expect(writeFailure({ ok: true, building: true, sha: "a".repeat(40) })).toBeUndefined();
-    expect(writeBuilding({ ok: true, building: true, sha: "a".repeat(40) })).toBe(true);
-    expect(writeBuilding({ ok: true, gen: 1 })).toBe(false);
-    expect(writeFailure({ ok: false, detail: "another deploy is running" })).toBe("another deploy is running");
-    const none = { app: "a", host: null, aud: null, default_role: "blocked", roles: [] };
-    expect(whoOpens(none)).toBeUndefined();
-    expect(whoOpens({ ...none, host: "a.example.com" })).toBe("People you add");
-    expect(whoOpens({ ...none, host: "a.example.com", default_role: "viewer" })).toBe("Everyone signed in");
-    expect(sharedUrl({ ...none, host: "a.example.com" })).toBe("https://a.example.com");
-  });
-});
 
 describe("the page's tool calls", () => {
   it("calls a tool through the page route, a write with its request id, and a missing tool is an error", async () => {

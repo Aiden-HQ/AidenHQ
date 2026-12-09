@@ -32,3 +32,4 @@ export { instanceDir, legacyOffered, newInCore } from "./settings.ts";
 export { verifyImport, writeVerifyReport, type VerifyCheck, type VerifyDeps, type VerifyReport } from "./verify.ts";
 export { identityStep, importLegacy, pairingsStep, STEPS } from "./import.ts";
 export { connectionHostOf, connectionsPlan } from "./connections-plan.ts";
+export { repairOwnerProfile, type ProfileRepair } from "./profile-repair.ts";

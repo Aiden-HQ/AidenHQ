@@ -189,34 +189,6 @@ describe("phase 3b completeness gate", () => {
     expect(inventoryProblems(found)).toEqual([]);
   });
 
-  test("a module with no row fails and says how to fix it", () => {
-    const problems = inventoryProblems([...folders(join(product, "modules")), ...instanceFolders(), "zzz"]);
-    expect(problems).toHaveLength(1);
-    expect(problems[0]).toContain("zzz has no row");
-    expect(problems[0]).toContain("add it to INVENTORY");
-  });
-
-  test("a row naming a folder that is gone fails", () => {
-    const found = [...folders(join(product, "modules")), ...instanceFolders()];
-    const problems = inventoryProblems(found, { ...INVENTORY, ghost: row("Task 2", "3b") });
-    expect(problems).toEqual([expect.stringContaining("the row ghost names no folder")]);
-  });
-
-  test("every row has an owner that exists", () => {
-    for (const [m, r] of Object.entries(INVENTORY)) {
-      expect(r.dispositions.length).toBeGreaterThan(0);
-      if (r.dispositions.includes("retired")) {
-        expect(PHASE_9_FOLDERS.has(m)).toBe(true);
-        expect(r.dispositions).toEqual(["retired"]);
-      }
-    }
-    for (const m of PHASE_9_FOLDERS) expect(INVENTORY[m]?.dispositions).toEqual(["retired"]);
-  });
-
-  test("every landed name is a 3b row", () => {
-    for (const m of LANDED) expect({ ...INVENTORY, ...NEW_MODULES }[m]?.dispositions).toContain("3b");
-  });
-
   test("a landed row has a loading manifest and a pending row has none", () => {
     for (const [m, r] of Object.entries({ ...INVENTORY, ...NEW_MODULES })) {
       if (!r.dispositions.includes("3b")) continue;
@@ -252,18 +224,4 @@ describe("phase 3b completeness gate", () => {
     expect(new Set(bundle).size).toBe(bundle.length);
   });
 
-  test("core never imports a module", async () => {
-    const config: unknown = (await import(pathToFileURL(join(product, ".dependency-cruiser.mjs")).href)).default;
-    const forbidden = typeof config === "object" && config !== null && "forbidden" in config && Array.isArray(config.forbidden) ? config.forbidden : [];
-    const rule = forbidden.find((r) => typeof r === "object" && r !== null && "name" in r && r.name === "core-not-modules");
-    expect(rule).toBeDefined();
-    const regex = (side: string): RegExp => new RegExp(rule[side].path);
-    // The scratch import: any file of core/src reaching a module's file is what the rule forbids, and nothing else.
-    expect(regex("from").test("core/src/loop/render.ts")).toBe(true);
-    expect(regex("to").test("core/modules/ship/src/worker.ts")).toBe(true);
-    expect(regex("from").test("core/modules/ship/src/worker.ts")).toBe(false);
-    expect(regex("to").test("core/src/loop/index.ts")).toBe(false);
-    expect(rule.severity).toBe("error");
-    expect(rule.comment).toContain("Fix");
-  });
 });

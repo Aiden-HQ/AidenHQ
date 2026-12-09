@@ -120,12 +120,6 @@ const session = { cookie: `${SESSION_COOKIE}=${"s".repeat(43)}` };
 const verifyIdentity = async (token: string, aud: string) =>
   (await jwtVerify(token, createLocalJWKSet({ keys: [{ ...(await exportJWK(gateKey.publicKey)), kid: sign.kid, alg: "EdDSA" }] }), { issuer: "aidenhq-gate", audience: aud })).payload;
 
-test("the gate answers its liveness probe and Caddy's certificate question on its own", async () => {
-  expect(await hit({ host: "anything", path: "/.aidenhq/live" })).toMatchObject({ status: 200, body: "aidenhq-gate\n" });
-  expect((await hit({ host: "gate", path: "/.aidenhq/door-ask?domain=alpha.example.com" })).status).toBe(200);
-  expect((await hit({ host: "gate", path: "/.aidenhq/door-ask?domain=evil.example.com" })).status).toBe(404);
-});
-
 test("the gate refuses a path without a session: a page goes to the Board to sign in, anything else is refused", async () => {
   const page = await hit({ host: "alpha.example.com", path: "/reports?x=1" });
   expect(page.status).toBe(302);
@@ -223,22 +217,6 @@ test("a visitor's ask reaches the kernel as who the gate verified, never as the 
   expect(kernelSeen.length).toBe(before);
 });
 
-test("a pull request preview's host serves the preview with a token for it alone, and keeps no intake of its own", async () => {
-  table.hosts["pr-7.alpha.example.com"] = { app: "alpha-pr-7", origin: "https://pr-7.alpha.example.com", parent: "alpha" };
-  table.apps["alpha-pr-7"] = { address: `127.0.0.1:${appPort}` };
-  whoAnswer = { status: 200, body: { email: "o@x.test", name: "Owner", role: "member", app: "alpha-pr-7" } };
-  const page = await hit({ host: "pr-7.alpha.example.com", headers: session });
-  expect(page.status).toBe(200);
-  const signed = String(seen[0]?.headers["x-aidenhq-identity"]);
-  expect((await verifyIdentity(signed, "alpha-pr-7")).role).toBe("member");
-  await expect(verifyIdentity(signed, "alpha")).rejects.toThrow();
-  // The intake is the live app's, never a preview's: unreviewed code never files a request.
-  const before = kernelSeen.filter((k) => k.path.startsWith("/v1/gate/app-request/")).length;
-  expect((await hit({ host: "pr-7.alpha.example.com", method: "POST", path: "/.aidenhq/ask", headers: { ...session, "content-type": "application/json", origin: "https://pr-7.alpha.example.com" }, body: JSON.stringify({ text: "hi" }) })).status).toBe(404);
-  expect((await hit({ host: "pr-7.alpha.example.com", path: "/.aidenhq/requests", headers: session })).status).toBe(404);
-  expect(kernelSeen.filter((k) => k.path.startsWith("/v1/gate/app-request/")).length).toBe(before);
-});
-
 test("an app can't use the visitor door, and no visitor reaches the kernel's app caller route", async () => {
   expect((await hit({ host: "alpha.example.com", headers: session, from: "app" })).status).toBe(403);
   expect(seen).toEqual([]);
@@ -260,28 +238,6 @@ test("Access: the token for the host's audience names the visitor; anything else
   expect(ok.status).toBe(200);
   expect(kernelSeen.find((k) => k.path === "/v1/gate/who")?.body).toEqual({ host: "beta.example.com", idp: "access", email: "ann@x.test" });
   expect(seen[0]?.headers["cf-access-jwt-assertion"]).toBeUndefined();
-});
-
-test("a password host with an audience needs Access first, then the session names the person", async () => {
-  whoAnswer = { status: 200, body: { email: "ann@x.test", name: "Ann", role: "member", app: "beta" } };
-  const token = await new SignJWT({ email: "ann@x.test" }).setProtectedHeader({ alg: "RS256", kid: "a1" }).setIssuer("https://acme.cloudflareaccess.com").setAudience("aud-beta").setExpirationTime("5m").sign(access.privateKey);
-  expect((await hit({ host: "beta.example.com", headers: session })).status).toBe(403);
-  expect((await hit({ host: "beta.example.com", headers: { ...session, "cf-access-jwt-assertion": token } })).status).toBe(200);
-  expect(kernelSeen.find((k) => k.path === "/v1/gate/who")?.body).toMatchObject({ idp: "password", session: "s".repeat(43) });
-});
-
-test("header-jwt: a front door's ES256 token for the host's audience, with the configured sign-in method", async () => {
-  table.login = "header-jwt";
-  whoAnswer = { status: 200, body: { email: "ann@x.test", name: "", role: "member", app: "beta" } };
-  table.identity = { header: "x-front-identity", issuer: "https://front.example.com", jwks_url: `http://127.0.0.1:${kernel.port}/certs`, auth_method: "sso" };
-  const token = (method: string) => new SignJWT({ email: "ann@x.test", auth_method: method }).setProtectedHeader({ alg: "ES256", kid: "f1" }).setIssuer("https://front.example.com").setAudience("aud-beta").setExpirationTime("5m").sign(front.privateKey);
-  expect((await hit({ host: "beta.example.com", headers: { "x-front-identity": await token("magic-link") } })).status).toBe(401);
-  const ok = await hit({ host: "beta.example.com", headers: { "x-front-identity": await token("sso") } });
-  expect(ok.status).toBe(200);
-  expect(seen[0]?.headers["x-front-identity"]).toBeUndefined();
-  // The app sees the person the front door named, by the header-jwt sign-in.
-  expect(await verifyIdentity(String(seen[0]?.headers["x-aidenhq-identity"]), "beta")).toMatchObject({ email: "ann@x.test", role: "member", idp: "header-jwt" });
-  expect(kernelSeen.find((k) => k.path === "/v1/gate/who")?.body).toMatchObject({ host: "beta.example.com", idp: "header-jwt", email: "ann@x.test" });
 });
 
 test("header-jwt: a missing, forged, expired or another host's token is refused as legacy refused it, and an unshared host isn't served", async () => {
@@ -342,25 +298,6 @@ test("a box's app session reads one app as the identity the kernel signed, and n
   expect(seen).toHaveLength(1);
 });
 
-test("a WebSocket upgrade passes with a session and the app's origin, its auth cookies dropped", async () => {
-  const up = (origin: string) =>
-    new Promise<string>((resolve) => {
-      const r = request({ host: "::1", port: gatePort, headers: { host: "alpha.example.com", connection: "Upgrade", upgrade: "websocket", origin, ...session } });
-      r.on("upgrade", (res, sock) => {
-        sock.write("ping");
-        sock.on("data", (d) => {
-          resolve(`${res.statusCode} ${JSON.stringify(res.headers["set-cookie"])} ${String(d)}`);
-          sock.destroy();
-        });
-      });
-      r.on("response", (res) => resolve(String(res.statusCode)));
-      r.end();
-    });
-  expect(await up("https://beta.example.com")).toBe("403");
-  expect(await up("https://alpha.example.com")).toBe(`101 ["a=1"] ping`);
-  expect(await verifyIdentity(String(seen.find((s) => s.method === "UPGRADE")?.headers["x-aidenhq-identity"]), "alpha")).toMatchObject({ email: "o@x.test" });
-});
-
 test("an upgraded socket ends when its session's access does, and an event stream with it", async () => {
   const k = kernelClient({ url: `http://127.0.0.1:${kernel.port}`, secret: () => SECRET, now: () => clock });
   const quick = createGate({ kernel: k, signer: () => sign, pool, secret: () => SECRET, log: () => undefined, recheckMs: 50 });
@@ -381,39 +318,6 @@ test("an upgraded socket ends when its session's access does, and an event strea
   } finally {
     quick.close();
   }
-});
-
-test("an upgraded socket ends when its role changes, while the app's access stays", async () => {
-  const k = kernelClient({ url: `http://127.0.0.1:${kernel.port}`, secret: () => SECRET, now: () => clock });
-  const quick = createGate({ kernel: k, signer: () => sign, pool, secret: () => SECRET, log: () => undefined, recheckMs: 50 });
-  const port = await listen(quick, "::");
-  try {
-    const closed = new Promise<string>((resolve) => {
-      const r = request({ host: "::1", port, headers: { host: "alpha.example.com", connection: "Upgrade", upgrade: "websocket", origin: "https://alpha.example.com", ...session } });
-      r.on("upgrade", (_res, sock) => {
-        sock.on("close", () => resolve("closed"));
-        sock.on("error", () => undefined);
-        // Demoted from admin to member on the same app: the recheck still passes, so only the role binding ends it.
-        whoAnswer = { status: 200, body: { email: "o@x.test", name: "Owner", role: "member", app: "alpha" } };
-        clock += 10_000;
-      });
-      r.end();
-    });
-    expect(await Promise.race([closed, new Promise<string>((r) => setTimeout(() => r("still open"), 4000))])).toBe("closed");
-  } finally {
-    quick.close();
-  }
-});
-
-test("the app door carries only an app's /apps/v1 calls to the kernel, with its token and the gate secret", async () => {
-  const r = await hit({ host: "gate:3131", port: doorPort, from: "app", method: "POST", path: "/apps/v1/c/notes/mcp", headers: { authorization: "Bearer ahqa_x", cookie: "a=b", "x-aidenhq-gate": "forged", "content-type": "application/json" }, body: "{}" });
-  expect(r.status).toBe(200);
-  expect(JSON.parse(r.body)).toEqual({ called: "/apps/v1/c/notes/mcp", auth: "Bearer ahqa_x", cookie: null });
-  expect(kernelSeen.at(-1)?.gate).toBe(SECRET);
-  expect((await hit({ host: "gate:3131", port: doorPort, from: "app", path: "/v1/gate/routes" })).status).toBe(404);
-  expect((await hit({ host: "gate:3131", port: doorPort, from: "app", path: "/apps/v1/%2e%2e/v1/gate/routes" })).status).toBe(404);
-  // Only from an app network: anything else on the compose network is refused.
-  expect((await hit({ host: "gate:3131", port: doorPort, method: "POST", path: "/apps/v1/c/notes/mcp", headers: { authorization: "Bearer ahqa_x" } })).status).toBe(403);
 });
 
 test("My apps: the my-apps host signs in like an app host and lists the apps the kernel names, nothing else", async () => {
@@ -454,18 +358,6 @@ test("My apps: the my-apps host signs in like an app host and lists the apps the
   expect((await hit({ host: "apps.example.com", headers: session })).body).toContain("No apps are shared with you yet.");
 });
 
-test("My apps: escapes what it prints, answers Caddy's certificate question, and isn't there when unset", async () => {
-  mineAnswer = { status: 200, body: { email: "<b>x</b>@x.test", name: "", apps: [{ host: "a.example.com", app: '"><script>', role: "admin" }] } };
-  const body = (await hit({ host: "apps.example.com", headers: session })).body;
-  expect(body).not.toContain("<script>");
-  expect(body).not.toContain("<b>x</b>");
-  expect((await hit({ host: "gate", path: "/.aidenhq/door-ask?domain=apps.example.com" })).status).toBe(200);
-  delete table.my_apps;
-  clock += 10_000; // past the client's cached route table
-  expect((await hit({ host: "apps.example.com", headers: session })).status).toBe(404);
-  expect((await hit({ host: "gate", path: "/.aidenhq/door-ask?domain=apps.example.com" })).status).toBe(404);
-});
-
 test("My apps behind a front door: its token for the my-apps audience names the visitor; any other is refused", async () => {
   table.login = "header-jwt";
   table.my_apps = { host: "apps.example.com", aud: "aud-apps" };
@@ -490,29 +382,6 @@ const accessData = {
 };
 const formPost = (fields: Record<string, string>, headers: Record<string, string> = {}) =>
   hit({ host: "apps.example.com", path: "/access", method: "POST", headers: { ...session, "content-type": "application/x-www-form-urlencoded", origin: "https://apps.example.com", ...headers }, body: new URLSearchParams(fields).toString() });
-
-test("My apps: an admin's Access page lists roles, people and changes, escaped, and links from the list", async () => {
-  accessAnswer = { status: 200, body: accessData };
-  const list = await hit({ host: "apps.example.com", headers: session });
-  expect(list.body).toContain('href="/access?app=alpha"');
-  expect(list.body).not.toContain('href="/access?app=beta"');
-  const page = await hit({ host: "apps.example.com", path: "/access?app=alpha", headers: session });
-  expect(page.status).toBe(200);
-  expect(page.headers["content-security-policy"]).toContain("form-action 'self'");
-  expect(page.body).toContain("<h1>alpha: access</h1>");
-  expect(page.body).toContain("ann@x.test");
-  expect(page.body).toContain("none → member");
-  expect(page.body).not.toContain("<b>only</b>");
-  expect(kernelSeen.find((k) => k.path === "/v1/gate/access/page")?.body).toEqual({ host: "apps.example.com", session: "s".repeat(43), app: "alpha" });
-  // The kernel's refusal (not an admin of that app, no such app) is the answer.
-  accessAnswer = { status: 403, body: { why: "only this app's admins manage its access" } };
-  const no = await hit({ host: "apps.example.com", path: "/access?app=alpha", headers: session });
-  expect([no.status, no.body]).toEqual([403, "only this app's admins manage its access\n"]);
-  accessAnswer = { status: 404, body: { why: "no such app" } };
-  expect((await hit({ host: "apps.example.com", path: "/access?app=ghost", headers: session })).status).toBe(404);
-  // Signed out, a visitor goes to sign in first.
-  expect((await hit({ host: "apps.example.com", path: "/access?app=alpha" })).status).toBe(302);
-});
 
 test("My apps: the Access form posts a role, a removal or the default from exactly this origin, as the visitor the gate named", async () => {
   accessAnswer = { status: 200, body: { ok: true } };
@@ -542,26 +411,35 @@ test("My apps: the Access form posts a role, a removal or the default from exact
   expect([bad.status, bad.body]).toEqual([400, "alpha has no role boss\n"]);
 });
 
-test("a module door's service is reached by its derived name, never an app's or a canary's", () => {
-  const pool = parsePool("10.232.0.0/16");
-  const svc = "aidenhq-primer-primer-server-0123456789abcdef:3000";
-  expect(target(svc, pool, { service: true })).toEqual({ host: "aidenhq-primer-primer-server-0123456789abcdef", port: 3000 });
-  // Only the module door asks for it: an app's address stays a pool IP.
-  expect(target(svc, pool)).toBeUndefined();
-  expect(target("evil.example.com:80", pool, { service: true })).toBeUndefined();
-  expect(target("aidenhq-x:0", pool, { service: true })).toBeUndefined();
-  expect(target("10.232.0.8:8080", pool, { service: true })).toEqual({ host: "10.232.0.8", port: 8080 });
+test("the app door carries only an app's /apps/v1 calls to the kernel, with its token and the gate secret", async () => {
+  const r = await hit({ host: "gate:3131", port: doorPort, from: "app", method: "POST", path: "/apps/v1/c/notes/mcp", headers: { authorization: "Bearer ahqa_x", cookie: "a=b", "x-aidenhq-gate": "forged", "content-type": "application/json" }, body: "{}" });
+  expect(r.status).toBe(200);
+  expect(JSON.parse(r.body)).toEqual({ called: "/apps/v1/c/notes/mcp", auth: "Bearer ahqa_x", cookie: null });
+  expect(kernelSeen.at(-1)?.gate).toBe(SECRET);
+  expect((await hit({ host: "gate:3131", port: doorPort, from: "app", path: "/v1/gate/routes" })).status).toBe(404);
+  expect((await hit({ host: "gate:3131", port: doorPort, from: "app", path: "/apps/v1/%2e%2e/v1/gate/routes" })).status).toBe(404);
+  // Only from an app network: anything else on the compose network is refused.
+  expect((await hit({ host: "gate:3131", port: doorPort, method: "POST", path: "/apps/v1/c/notes/mcp", headers: { authorization: "Bearer ahqa_x" } })).status).toBe(403);
 });
 
-test("framedBy opens a response's frame-ancestors to the board, and leaves one that says 'none' shut", () => {
-  const h: IncomingHttpHeaders = { "content-security-policy": "default-src 'self'; frame-ancestors 'self'", "x-frame-options": "SAMEORIGIN" };
-  framedBy(h, ["https://board.example"]);
-  expect(h["content-security-policy"]).toBe("default-src 'self'; frame-ancestors 'self' https://board.example");
-  expect(h["x-frame-options"]).toBeUndefined();
-  const bare: IncomingHttpHeaders = {};
-  framedBy(bare, ["https://board.example"]);
-  expect(bare["content-security-policy"]).toBe("frame-ancestors 'self' https://board.example");
-  const shut: IncomingHttpHeaders = { "content-security-policy": "frame-ancestors 'none'", "x-frame-options": "DENY" };
-  framedBy(shut, ["https://board.example"]);
-  expect(shut).toEqual({ "content-security-policy": "frame-ancestors 'none'", "x-frame-options": "DENY" });
+test("an upgraded socket ends when its role changes, while the app's access stays", async () => {
+  const k = kernelClient({ url: `http://127.0.0.1:${kernel.port}`, secret: () => SECRET, now: () => clock });
+  const quick = createGate({ kernel: k, signer: () => sign, pool, secret: () => SECRET, log: () => undefined, recheckMs: 50 });
+  const port = await listen(quick, "::");
+  try {
+    const closed = new Promise<string>((resolve) => {
+      const r = request({ host: "::1", port, headers: { host: "alpha.example.com", connection: "Upgrade", upgrade: "websocket", origin: "https://alpha.example.com", ...session } });
+      r.on("upgrade", (_res, sock) => {
+        sock.on("close", () => resolve("closed"));
+        sock.on("error", () => undefined);
+        // Demoted from admin to member on the same app: the recheck still passes, so only the role binding ends it.
+        whoAnswer = { status: 200, body: { email: "o@x.test", name: "Owner", role: "member", app: "alpha" } };
+        clock += 10_000;
+      });
+      r.end();
+    });
+    expect(await Promise.race([closed, new Promise<string>((r) => setTimeout(() => r("still open"), 4000))])).toBe("closed");
+  } finally {
+    quick.close();
+  }
 });

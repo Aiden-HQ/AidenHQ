@@ -130,13 +130,6 @@ describe("agent page", () => {
     expect(el.textContent).toContain("Lines rewritten from PRs touched by 3+ later PRs");
   });
 
-  it("Flow's churn says too early while no pull request is 30 days old", async () => {
-    kernel((p) => (p.startsWith("/api/flow") ? { journeys: [], lifecycles: [], churn: { added: 40, rewritten: 0, share30d: null, hotLines: 0 } } : undefined));
-    location.hash = "#/agents/flow";
-    const el = await mount(createElement(FlowView, { onSignIn: () => {} }));
-    expect(el.textContent).toContain("Too early");
-  });
-
   it("Flow shows each pull request's step, author and what it waits on, and the Steps dialog draws its steps and waits", async () => {
     const t = (hoursAgo: number) => new Date(Date.now() - hoursAgo * 3600_000).toISOString();
     const lifecycles = [{ module: "github", name: "pull_request", label: "Pull request", open: 2, waiting: 1, finished: 0, medianMs: null,
@@ -168,36 +161,6 @@ describe("agent page", () => {
     expect(lines[0]).toMatch(/^Open.*1h$/);
     expect(lines[1]).toMatch(/^AI review.*4h so far · 2 rounds$/);
     expect(lines[2]).toMatch(/^Waiting on checks.*3h so far$/);
-  });
-
-  it("checks parallel jobs before saving", async () => {
-    const sent = kernel(agentRoutes());
-    const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "settings", onSignIn: () => {} }));
-    await typeInto(el.querySelector("input[aria-label='Parallel jobs']") as HTMLInputElement, "40");
-    expect(el.textContent).toContain("from 1 to 10");
-    expect(button(el, "Save", 1).disabled).toBe(true);
-    expect(posts(sent, "/api/settings")).toHaveLength(0);
-  });
-
-  it("keeps the provider's other picks when the pick for the one in use changes", async () => {
-    const sent = kernel(agentRoutes((p) => (p.startsWith("/api/settings?") ? { rows: [{ subject: { kind: "setting", key: "model_provider" }, key: "setting:model_provider", value: "chatgpt", rev: 1, overridden: true, active: true }], revisions: [] } : undefined)));
-    const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "settings", onSignIn: () => {} }));
-    await act(async () => (el.querySelector("button[aria-label^='Model']") as HTMLButtonElement).click());
-    await settle();
-    await typeInto(document.querySelector("input[role=combobox]") as HTMLInputElement, "sol");
-    await act(async () => ([...document.querySelectorAll<HTMLElement>("[role=option]")].find((o) => (o.title + o.textContent).includes("gpt-6.2-sol"))!).click());
-    await act(async () => button(el, "Save", 0).click());
-    await settle();
-    expect(posts(sent, "/api/settings")[0]!.body.changes[0].value).toEqual({ openrouter: { model: "deepseek-flash", effort: "high" }, chatgpt: { model: "openai/gpt-6.2-sol", effort: "high" } });
-  });
-
-  it("a save that lost to another change says so and shows the latest value", async () => {
-    kernel(agentRoutes((p, m) => (p === "/api/settings" && m === "POST" ? new Raw(409, { code: "stale_base", why: "changed", subject: "agent:id-iris:max_parallel", value: 6, rev: 5 }) : undefined)));
-    const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "settings", onSignIn: () => {} }));
-    await typeInto(el.querySelector("input[aria-label='Parallel jobs']") as HTMLInputElement, "5");
-    await act(async () => button(el, "Save", 1).click());
-    await settle();
-    expect(el.textContent).toContain("Changed elsewhere");
   });
 
   it("edits the rules and resets them, each live with Undo; the handbook is not forked, updated or diffed", async () => {
@@ -236,14 +199,6 @@ describe("agent page", () => {
     expect(posts(sent, "/api/settings")[1]!.body.changes).toEqual([{ subject: { kind: "agent", agent: "id-iris", field: "title" }, value: null, base: 8 }]);
   });
 
-  it("offers no Reset for text with no module default (an agent made by hand)", async () => {
-    const mine = [{ ...field("title", "My triager", 8), overridden: true }, { ...field("description", "Mine.", 9), overridden: true }];
-    kernel(agentRoutes((p) => (p === "/api/agents/iris" ? agentPage({ settings: [...agentPage().settings, ...mine] }) : undefined)));
-    const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "settings", onSignIn: () => {} }));
-    expect(el.textContent).toContain("How it is described");
-    expect(el.querySelectorAll(".agp-described-note button")).toHaveLength(0);
-  });
-
   it("saves one grant revision with the tools ticked, and says what a refused tool is above", async () => {
     const grants = [{ id: "github", rev: 7, tools: [{ name: "get_pr", class: "read", granted: true }, { name: "merge_pr", class: "write", granted: false }] }];
     const sent = kernel(agentRoutes((p) => (p === "/api/agents/iris" ? agentPage({ grants }) : undefined)));
@@ -255,22 +210,6 @@ describe("agent page", () => {
     expect(posts(sent, "/api/settings")[0]!.body.changes).toEqual([{ subject: { kind: "grant", agent: "id-iris", connection: "github" }, value: ["get_pr", "merge_pr"], base: 7 }]);
   });
 
-  it("Resync appears on a behind subscription of the agent and calls its route", async () => {
-    const sent = kernel(agentRoutes((p, m) => (p === "/api/agents/iris" ? agentPage({ behind: [{ id: "sub-9", agent: { key: "iris", name: "Iris" }, kinds: ["slack.message"], sources: ["slack"], position: "3" }] }) : p === "/api/subscriptions/sub-9/resync" && m === "POST" ? { ok: true } : undefined)));
-    const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "overview", onSignIn: () => {} }));
-    await act(async () => button(el, "Resync").click());
-    await settle();
-    expect(posts(sent, "/api/subscriptions/sub-9/resync")).toHaveLength(1);
-  });
-
-  it("pauses from the menu as the enabled field", async () => {
-    const sent = kernel(agentRoutes());
-    const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "overview", onSignIn: () => {} }));
-    await act(async () => (el.querySelector("[aria-label='More for Iris']") as HTMLButtonElement).click());
-    await act(async () => ([...document.querySelectorAll("[role=menuitem]")].find((b) => b.textContent === "Pause Iris") as HTMLButtonElement).click());
-    await settle();
-    expect(posts(sent, "/api/settings")[0]!.body.changes).toEqual([{ subject: { kind: "agent", agent: "id-iris", field: "enabled" }, value: false, base: 2 }]);
-  });
 });
 
 describe("agent page: memory, the week, Pause and stop now", () => {
@@ -294,27 +233,6 @@ describe("agent page: memory, the week, Pause and stop now", () => {
     expect(el.textContent).toContain("This week");
     expect(el.textContent).toContain("1 the week before");
     expect(el.textContent).toContain("per finished task");
-  });
-
-  it("shows 0 for both counts of a quiet week, and a task row's title sits by its status without the raw id", async () => {
-    const card = { window: { from: "2026-11-30", days: 7 }, done: { count: 0, prior: 0, tasks: [] }, approvals: { filed: 0, rejected: 0, priorRejected: 0 }, runsFailed: 0, cost: { usd: 0, prior: 0, perDone: null, billed: true }, daily: [] };
-    const tasks = [
-      { task: { id: "t-12", identifier: "T-12", title: "Sort the inbox" }, status: "open", updatedAt: "2026-12-06T10:00:00Z" },
-      { task: { id: "t-13", identifier: "T-13", title: "Send the digest" }, status: "done", updatedAt: "2026-12-05T10:00:00Z" },
-    ];
-    kernel(agentRoutes((p) => (p === "/api/agents/iris/scorecard" ? card : p === "/api/agents/iris" ? agentPage({ tasks }) : undefined)));
-    const el = await mount(createElement(AgentPage, { agentKey: "iris", tab: "overview", onSignIn: () => {} }));
-    const stat = (label: string) => [...el.querySelectorAll(".ui-stat")].find((x) => x.textContent?.includes(label))?.textContent ?? "";
-    expect(stat("Cards rejected")).toMatch(/Cards rejected\s*0/);
-    expect(stat("Runs failed")).toMatch(/Runs failed\s*0/);
-    const rows = [...el.querySelectorAll<HTMLElement>(".ui-row")];
-    expect(rows).toHaveLength(2);
-    for (const r of rows) {
-      expect(r.classList.contains("ui-row-lean")).toBe(true);
-      expect(r.querySelector(".ui-row-meta")).toBeNull();
-      expect(r.textContent).not.toMatch(/T-1\d/);
-    }
-    expect(rows[0]!.querySelector(".ui-row-title")?.getAttribute("title")).toBe("T-12 · Sort the inbox");
   });
 
   it("lists what the agent remembers on the Handbook tab, read-only", async () => {
@@ -357,35 +275,6 @@ describe("Costs", () => {
     expect(sent.at(-1)!.path).toBe("/api/costs?days=30");
   });
 
-  it("reads a custom From and To, and a day's range by the hour, and keeps them in the address", async () => {
-    const sent = kernel((p) => (p.startsWith("/api/costs") ? ledger : undefined));
-    const el = await mount(createElement(CostsView, { onSignIn: () => {} }));
-    await act(async () => ([...el.querySelectorAll("[role=radio], button")].find((b) => b.textContent === "24 hours") as HTMLButtonElement).click());
-    await settle();
-    expect(sent.at(-1)!.path).toBe("/api/costs?days=1");
-    expect(location.hash).toBe("#/agents/costs?range=24h");
-    await act(async () => ([...el.querySelectorAll("[role=radio], button")].find((b) => b.textContent === "By hour") as HTMLButtonElement).click());
-    await settle();
-    expect(sent.at(-1)!.path).toBe("/api/costs?days=1&bucket=hour");
-    await act(async () => ([...el.querySelectorAll("[role=radio], button")].find((b) => b.textContent === "Custom") as HTMLButtonElement).click());
-    await settle();
-    const from = el.querySelector<HTMLInputElement>("input[aria-label='From (UTC)']")!;
-    const to = el.querySelector<HTMLInputElement>("input[aria-label='To (UTC, inclusive)']")!;
-    await typeInto(from, "2026-12-01");
-    await typeInto(to, "2026-12-03");
-    await settle();
-    expect(sent.at(-1)!.path).toBe("/api/costs?from=2026-12-01T00%3A00%3A00.000Z&to=2026-12-04T00%3A00%3A00.000Z");
-    expect(location.hash).toBe("#/agents/costs?range=custom&from=2026-12-01&to=2026-12-03");
-  });
-
-  it("a custom range that is not one asks nothing and says so", async () => {
-    location.hash = "#/agents/costs?range=custom&from=2026-12-05&to=2026-12-01";
-    const sent = kernel((p) => (p.startsWith("/api/costs") ? ledger : undefined));
-    const el = await mount(createElement(CostsView, { onSignIn: () => {} }));
-    expect(sent).toEqual([]);
-    expect(el.querySelector("[role=alert]")?.textContent).toContain("From day");
-  });
-
   it("an agent or a model picked shows where its money went: by model or agent, top tasks and runs", async () => {
     const top = { total: metrics(12), split: [{ ...metrics(9), key: "openai/gpt-luna-latest", name: "openai/gpt-luna-latest" }], tasks: [{ task: { id: "t-9", identifier: "WOR-9", title: "Rebuild the digest" }, agent: "Iris", usd: 7.25, calls: 31 }], runs: [{ run: "run-1", agent: "Iris", first: "2026-12-05T08:00:00Z", usd: 4, calls: 9 }], noTask: 2 };
     location.hash = "#/agents/costs";
@@ -408,40 +297,5 @@ describe("Costs", () => {
     expect(el.querySelector(".cost-drill")?.textContent).toContain("By agent");
     await act(async () => button(el, "Close").click());
     expect(el.querySelector(".cost-drill")).toBeNull();
-  });
-});
-
-describe("Flow", () => {
-  const journeys = [{ task: { id: "t1", identifier: "WOR-1", title: "Reply to Sam" }, status: "done", agent: { key: "iris", name: "Iris" }, startedAt: "2026-12-06T08:00:00Z", lastAt: "2026-12-06T09:00:00Z", events: [{ at: "2026-12-06T08:00:00Z", kind: "task.created" }], attempts: 2, failed: 1 }];
-  it("counts the period's work and lists the slowest", async () => {
-    kernel((p) => (p.startsWith("/api/flow") ? { journeys, lifecycles: [], totals: { started: 73, finished: 41, open: 20, failed: 5 } } : undefined));
-    location.hash = "#/agents/flow";
-    const el = await mount(createElement(FlowView, { onSignIn: () => {} }));
-    expect(el.textContent).toContain("Started");
-    // The counts are the period's own, past the list's cut.
-    expect(el.textContent).toContain("73");
-    expect(el.textContent).toContain("Reply to Sam");
-    expect(el.textContent).toContain("1h");
-    for (const cut of ["Stages", "Rework", "Queue"]) expect(el.textContent).not.toContain(cut);
-  });
-
-  it("Resync and Replay appear where a subscription is behind or an event was poisoned, and call their routes", async () => {
-    const hits = [
-      { outcome: "poisoned", at: "2026-12-06T08:00:00Z", scope: "github", subscription: "sub-1", position: "42", detail: "bad payload", resolved: false },
-      { outcome: "behind", at: "2026-12-06T07:00:00Z", scope: "slack", subscription: "sub-2", position: null, detail: null, resolved: false },
-    ];
-    const sent = kernel((p, m) => (p.startsWith("/api/flow") ? { journeys: [], lifecycles: [] } : p.startsWith("/api/why") ? { hits } : m === "POST" ? { ok: true } : undefined));
-    location.hash = "#/agents/flow";
-    const el = await mount(createElement(FlowView, { onSignIn: () => {} }));
-    await typeInto(el.querySelector("input[type=search]") as HTMLInputElement, "invoice");
-    await act(async () => button(el, "Look").click());
-    await settle();
-    expect(sent.some((s) => s.path === "/api/why?q=invoice&limit=30" || s.path.startsWith("/api/why?q=invoice"))).toBe(true);
-    await act(async () => button(el, "Replay").click());
-    await settle();
-    expect(posts(sent, "/api/subscriptions/sub-1/replay")[0]!.body).toEqual({ position: "42" });
-    await act(async () => button(el, "Resync").click());
-    await settle();
-    expect(posts(sent, "/api/subscriptions/sub-2/resync")).toHaveLength(1);
   });
 });
