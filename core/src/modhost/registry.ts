@@ -149,7 +149,7 @@ async function bundleOf(m: { name: string; tier: Tier; dir: string; digest: stri
   }
 }
 
-const isLibrary = (raw: unknown): raw is Record<string, unknown> => typeof raw === "object" && raw !== null && !Array.isArray(raw) && "name" in raw && raw.name === "library";
+const isMap = (raw: unknown): raw is Record<string, unknown> => typeof raw === "object" && raw !== null && !Array.isArray(raw);
 
 // Reads one module folder: its manifest at the tier the loader assigns, its digest, its queries and its bundle.
 async function readModule(dir: string, tier: Tier, b: Bundles, sandbox: Sandbox | { unavailable: string }): Promise<LoadedModule | Refused> {
@@ -163,9 +163,10 @@ async function readModule(dir: string, tier: Tier, b: Bundles, sandbox: Sandbox 
   } catch (err) {
     return { refused: `manifest.yaml is not YAML: ${errText(err)}` };
   }
-  // The library (`library`, a local module) is the kernel's own file (sandbox/library.ts writes it): one written before
-  // manifests named their version reads with the header the kernel now writes.
-  if (tier === "local" && isLibrary(raw)) raw = { ...MANIFEST_HEADER, ...raw };
+  // A local module pinned before manifests named their version (module API 1.0.0) reads as 1.0.0 working with ^1.0.0, so
+  // an install's pinned modules keep loading across that upgrade; until their manifests name the keys. The window ends with
+  // module API 2.0.0 ([R:design.module-api]).
+  if (tier === "local" && isMap(raw) && raw.protocol === 2) raw = { version: MANIFEST_HEADER.version, core: MANIFEST_HEADER.core, ...raw };
   const p = parseManifest(raw, tier);
   if (!p.ok) return { refused: p.errors.join("; ") };
   const graphql = graphqlOf(dir, p.manifest);
