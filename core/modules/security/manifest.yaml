@@ -102,7 +102,7 @@ sources:
   security:
     connection: security
     reads: [scan_status]
-# A new or changed finding files its fix task in code (one per vulnerability in a package version, markers finding-group:<hash>
+# A new or changed finding files its fix task in code (one per source package version, markers finding-group:<hash>
 # and finding:<id>). The module's own tick starts a scan round and `check.finished` moves it on (src/rounds.ts).
 ticks:
   hourly:

@@ -42,6 +42,8 @@ connections:
   sgn-device: ${mcp("{ oauth: { register: preregistered, device: true, client: { id_secret: device_id }, scopes: { always: [read] } } }")}
   sgn-public: ${mcp("{ oauth: { register: preregistered, device: true, client: { id: \"${settings.public_client}\" }, scopes: { always: [read] } } }")}
   sgn-borrow: ${mcp("{ credential: sgn-public }")}
+  sgn-lend: ${mcp("{ oauth: { register: preregistered, client: { id_secret: lend_id }, scopes: { always: [read] } } }", "many")}
+  sgn-use: { transport: { kind: http, base: "${base}/api", auth: { credential: sgn-lend } }, accounts: many, tools: { read: [], write: [], destructive: [] } }
   sgn-dialect: ${mcp("{ oauth: { register: preregistered, client: { id_secret: google_id }, scope_separator: \",\", token_in: authed_user, authorize_params: { access_type: offline, state: forged }, scopes: { always: [read, more], optional: { write: [post] } } } }")}
   sgn-install: ${mcp("{ oauth: { register: preregistered, client_bound: true, client: { id_secret: google_id }, scope_separator: \",\", scope_param: user_scope, token_in: authed_user, install: { when: install_app, params: { scope: \"bot:a,bot:b\" }, save: { /access_token: bot_token } }, scopes: { always: [read] } } }", "many")}
 signins:
@@ -53,6 +55,7 @@ signins:
   - { id: sgn-bound, label: Bound, connection: sgn-bound, route: {}, missing: not connected, stopped: stopped }
   - { id: sgn-device, label: Device, connection: sgn-device, route: {}, missing: not connected, stopped: stopped }
   - { id: sgn-public, label: Public, connection: sgn-public, route: {}, missing: not connected, stopped: stopped }
+  - { id: sgn-lend, label: Lend, connection: sgn-lend, route: {}, missing: not connected, stopped: stopped }
 settings:
   public_client: { title: Public client, default: public-client }
   install_app: { title: App made here, default: "" }
@@ -81,6 +84,7 @@ export async function setup(o: { board?: string; settings?: Record<string, strin
   w.vault.put("secrets/sgnvendor/google_secret", "google-secret-value");
   w.vault.put("secrets/sgnvendor/device_id", "device-client");
   w.vault.put("secrets/sgnvendor/bound_id", "app-one");
+  w.vault.put("secrets/sgnvendor/lend_id", "lend-client");
   const http = w.core.http;
   if (!http) throw new Error("no http listener");
   // The kernel's identity on the same database and secret: the owner signs in for real (password and TOTP).

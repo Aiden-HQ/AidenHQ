@@ -29,12 +29,13 @@ export const alertKey = (a: Pick<Alert, "fingerprint" | "starts_at">): string =>
 export const isCritical = (a: Pick<Alert, "severity">): boolean => a.severity === "critical";
 
 
-export function taskFor(a: Alert): { title: string; body: string } {
+/** `resolves`: Alertmanager's own alert, whose task closes itself when it resolves (an updater alert's does not). */
+export function taskFor(a: Alert, resolves: boolean): { title: string; body: string } {
   const what = a.summary || a.alertname;
   const labels = Object.entries(a.labels).filter(([k]) => k !== "alertname" && k !== "severity").map(([k, v]) => `${k}=${v}`).join(", ");
   return {
     title: clip(`Alert (${a.severity}): ${what}`, 200),
-    body: [`${what}`, `Alert ${a.alertname}, severity ${a.severity}, firing since ${a.starts_at}.`, labels ? `Labels: ${labels}.` : "", "Find the cause with the host's metrics (prometheus_query), fix it or hand it to the agent that owns it, and close this task once the alert has cleared."].filter(Boolean).join("\n\n"),
+    body: [`${what}`, `Alert ${a.alertname}, severity ${a.severity}, firing since ${a.starts_at}.`, labels ? `Labels: ${labels}.` : "", `Find the cause with the host's metrics (prometheus_query), fix it or hand it to the agent that owns it. ${resolves ? "This task closes itself when Alertmanager reports the alert resolved: do not wait on it or check back." : "Close this task once it has cleared."}`].filter(Boolean).join("\n\n"),
   };
 }
 

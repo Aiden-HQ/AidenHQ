@@ -109,7 +109,7 @@ export interface CoreSide {
   legacyVault(archive: string): Promise<void>;
   /** The staged copies removed (and a vault archive an interrupted attempt left). */
   unstage(): Promise<void>;
-  /** After open: legacy's tailscale or public exposure carried into the new updater's, switched to and verified. */
+  /** After open: legacy's tailscale, public or cloudflare exposure carried into the new updater's, switched to and verified. */
   exposure(): Promise<void>;
   /** Paperclip's dump restored into the scratch schema `cutover_pc` (replaced whole, so a repeat converges). */
   restorePaperclip(file: string): Promise<void>;

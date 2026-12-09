@@ -3,7 +3,7 @@
 import type { HostApi } from "@aidenhq/core-sdk";
 import { LENSES } from "../recipe/catalog.ts";
 import { DEFAULT_MODEL, ENGINES, MODEL, RUN_EFFORTS, type RunEngine } from "./config.ts";
-import { startQueued } from "./runs.ts";
+import { eventRoom, startQueued } from "./runs.ts";
 import { runId } from "./state.ts";
 import { SLUG } from "./findings.ts";
 import { CATALOG, modelOf, whyNot } from "./catalog.ts";
@@ -83,7 +83,7 @@ export async function audit(input: unknown, ctx: HostApi) {
     }
     return { repo, commit, runs };
   });
-  await startQueued(ctx);
+  await startQueued(ctx, undefined, eventRoom(Date.now()));
   return out;
 }
 

@@ -75,7 +75,7 @@ export { mountSignin, probeAuthorized, signins, type Signin, type SigninCheck } 
 export { type Pairing } from "./pairing.ts";
 export { accountIdentityFns } from "./account-identity.ts";
 export { shareFns, type Finding, type MarketplaceHeads, type RepoTrees } from "./share.ts";
-export { markSignedOut, reportNeed, reportStatus, STATUS_COLS, StatusRow, type Status, type StatusReport } from "./status.ts";
+export { LEGACY_SIGNED_OUT, legacySignedOut, markSignedOut, reportNeed, reportStatus, STATUS_COLS, StatusRow, type Status, type StatusReport } from "./status.ts";
 export { loadSkills, type Skill, type SkillIndex } from "./skills.ts";
 export { oversized } from "./tools.ts";
 export { normaliseToolSchema } from "./tool-schema.ts";
@@ -413,6 +413,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       if (!("ok" in r)) return r;
       code.commit();
       registry.modules.set(m.name, m);
+      // A provider turned on, or one dropping its last connection, settles the optional needs of routines already declared.
+      await settleDeclarations(store, o.ws, registry.modules, decl.seed);
       skills = skillIndex();
       unfinished.add(m.name);
       await finish(m.name);

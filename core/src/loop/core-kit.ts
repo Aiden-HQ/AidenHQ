@@ -21,7 +21,8 @@ export type SetupGuidePort = (module: string) => Promise<SetupGuide | undefined>
 /** One GET of a public web page, refused for a private, local or metadata address (the module host's net policy); no redirect is followed. */
 export type PageFetch = (url: URL, o: { timeoutMs: number; maxBytes: number }) => Promise<{ status: number; headers: Record<string, string>; body: Buffer }>;
 /** The live deploy as the updater reports it: the release running, its product commit, whether it is healthy, the updater's
- * `phase`, when its last update run began, the release before it, a newer release waiting and the last update's error. */
+ * `phase`, when its last update run began, the release before it, a newer release waiting, the last update's error and, while the
+ * disk is over half full, where it goes by product area (`disk_used_by`). */
 export type Deploy = {
   release: string | null;
   product: string | null;
@@ -31,6 +32,7 @@ export type Deploy = {
   previous: string | null;
   update_waiting: { release: string; product: string } | null;
   last_error: string | null;
+  disk_used_by?: string | null;
 };
 export type DeployPort = () => Promise<Deploy>;
 /** A keyword search over tasks, best match first (`open`: only tasks not done or cancelled, before the limit applies), within the caller's transaction. */

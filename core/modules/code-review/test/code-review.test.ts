@@ -543,6 +543,20 @@ const startedSome = async (x: HostWorld) => {
   return got;
 };
 
+test("a tick with too little of its call left starts no review: the queued one waits unclaimed and the next tick starts it", async () => {
+  h = await fresh({ code_review: { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { push_rounds: 2 } } }] } }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const [open] = (await deliver(h, event("pull_request.opened", A))).map((e) => e.markers[0]!.replace("review:", ""));
+  const [push] = (await deliver(h, event("pull_request.synchronize", B))).map((e) => e.markers[0]!.replace("review:", ""));
+  await finishCheck(h, open!, { findings: [imp("f1")] });
+  await postOutcome(h, open!, "refused", `${REPO}#7 moved to ${B.slice(0, 7)} since ${A.slice(0, 7)}: read its new changes and review again`);
+  await finish(h, push!, []);
+  // The tick queues B's opening review but has no room to lay its check (its call ends inside the reserve).
+  await tick(h, 10_000);
+  expect(await rows(h, `select status, check_id from ${T}.runs where number = 7 and head = '${B}' and moment = 'open'`)).toEqual([{ status: "queued", check_id: null }]);
+  await tick(h);
+  expect(await startedSome(h)).toHaveLength(1);
+});
+
 test("an opening review whose post was refused because the head moved runs again at the new head by itself, and its findings gate", async () => {
   h = await fresh({ code_review: { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { push_rounds: 2 } } }] } }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
   // The opening review starts at A; a push to B while it runs keeps it running and gives B its push review.
