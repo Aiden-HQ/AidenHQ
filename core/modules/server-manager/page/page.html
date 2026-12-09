@@ -58,6 +58,7 @@
   <div class="card adder" id="adder" hidden></div>
   <div id="rows"><div class="card"><div class="empty">Loading the servers…</div></div></div>
   <div class="note" id="note" role="status"></div>
+  <button type="button" id="discardbtn" hidden>Remove the unlisted entries on Save</button>
 </div>
 <script>
 /*kit:js*/
@@ -66,7 +67,7 @@
   // module refused (never shown as machines, and never dropped by a Save unless the owner removes them).
   let cfg = { machines: [], defaults: null };
   // removing: a set of names on their way out; each removal stays until the owner keeps that server or the page starts over.
-  let proposedBefore = false, added = [], drafts = {}, lastGood = { drafts: {}, removing: new Set(), added: [] }, sentRev = 0, removing = new Set(), openName = null, drawn = false;
+  let discardRefused = false, proposedBefore = false, added = [], drafts = {}, lastGood = { drafts: {}, removing: new Set(), added: [] }, sentRev = 0, removing = new Set(), openName = null, drawn = false;
   // Each machine's last readout (server_manager_status), by name: the page shows its state, last check and counts, never a key.
   let stateOf = {};
   // A check in flight, by machine name: its button says so and is disabled until the read answers.
@@ -129,7 +130,7 @@
       say(`${local[0]}. ${live ? "" : "The last good draft is what Save carries; "}Fix it to update the proposal.${hint}`, true);
       return;
     }
-    const changed = removing.size || list.some((e) => added.includes(e.name) || dirty(e.name));
+    const changed = discardRefused || removing.size || list.some((e) => added.includes(e.name) || dirty(e.name));
     // Nothing differs from what is saved (an unfinished new server alone): no proposal, so the bar offers no Save.
     if (!changed && !proposedBefore) { say(hint.trim()); return; }
     // Set when a change is sent, not when it is acknowledged: a discard right after must still send the withdrawal.
@@ -137,7 +138,7 @@
     const sent = { drafts: structuredClone(drafts), removing: new Set(removing), added: [...added] }, rev = ++sentRev;
     inOrder(async () => {
       try {
-        const out = await tool("server_manager_config", { edits: { machines: list } });
+        const out = await tool("server_manager_config", { edits: { machines: list, ...(discardRefused ? { discard_refused: true } : {}) } });
         // A draft the module refuses comes back with its problems and no change: drop back to the last draft it accepted (so the
         // bar's proposal is what is on screen) and say what is wrong. Never claim a refused draft is proposed.
         if (out && Array.isArray(out.problems) && out.problems.length) {
@@ -365,6 +366,7 @@
     $("adder").hidden = false; $("addbtn").setAttribute("aria-expanded", "true"); check(); input.focus();
   }
   $("addbtn").addEventListener("click", openAdder);
+  $("discardbtn").addEventListener("click", () => { discardRefused = true; $("discardbtn").hidden = true; propose(false); });
 
   const redraw = () => keepFocus(draw);
   function draw() {
@@ -387,8 +389,9 @@
       try { status = await tool("server_manager_status", {}); } catch { /* the config still draws; a status read that fails says so below */ }
       stateOf = Object.fromEntries((status.servers ?? []).map((s) => [s.name, s]));
       $("addbtn").disabled = false;
-      drafts = {}; added = []; lastGood = { drafts: {}, removing: new Set(), added: [] }; removing = new Set(); proposedBefore = false; draw();
-      if (saved.length) say(`One saved server has a problem and isn't listed: ${saved[0].field} ${saved[0].message}. Fix it in the module's Settings tab, or remove it there; this page won't drop it.`, true);
+      drafts = {}; added = []; lastGood = { drafts: {}, removing: new Set(), added: [] }; removing = new Set(); proposedBefore = false; discardRefused = false; draw();
+      $("discardbtn").hidden = !saved.length;
+      if (saved.length) say(`A saved server has a problem and isn't listed: ${saved[0].field} ${saved[0].message}. Edits are held until you remove it: this page won't drop it unseen.`, true);
     } catch (e) { say(e.message, true); }
   }
   start("server-manager", load);

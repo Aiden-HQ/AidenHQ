@@ -162,6 +162,29 @@ test("scheduling: a due slot is offered once and a stale one again, upkeep files
     expect(status.result).toMatchObject({ kind: "ok", result: { servers: [{ name: "vm-one", state: "ok", pending: 3 }] } });
   });
 
+  await step("the Servers page's draft is judged against the saved setting, not the running service", async () => {
+    const { w } = await setup([{ ...VM }]);
+    const edit = async (machines: unknown[], extra: object = {}) => {
+      const r = await w.host.workers.invoke("server-manager", "tool:server_manager.server_manager_config", { edits: { machines, ...extra } }, 20_000, { bound: { connection: "server_manager", account: "default" } });
+      if (!("ok" in r)) throw new Error(r.why);
+      return r.value as { changes: string[]; problems: unknown[] };
+    };
+    // The setting holds a server the running service has not loaded yet: the draft that keeps it adds nothing, and one that drops it names its removal.
+    const save = async (value: unknown[]) => {
+      const cur = (await w.core.settings.read(w.ws, [{ kind: "setting", key: "servers_machines" }]))[0];
+      const r = await w.core.settings.save(w.ws, { changes: [{ subject: { kind: "setting", key: "servers_machines" }, value, base: cur?.rev ?? 0 }], by: { kind: "system" }, authority: "owner", via: "board" });
+      if ("code" in r) throw new Error(r.why);
+    };
+    const newer = { name: "vm-new", address: "vm-new", user: "user", key: "k-new" };
+    await save([VM, newer]);
+    expect((await edit([VM, newer])).changes).toEqual([]);
+    expect((await edit([VM])).changes).toEqual(["vm-new removed"]);
+    // A saved entry the module refuses holds every edit until the owner chooses to remove it.
+    await save([VM, { name: "old-box", address: "Bad Address", user: "u", key: "k" }]);
+    expect((await edit([{ ...VM, user: "deploy" }])).problems).not.toEqual([]);
+    expect((await edit([VM], { discard_refused: true })).changes).toEqual(["old-box removed (it was refused)"]);
+  });
+
   await step("upkeep runs in code: a pass with nothing due files nothing, and a due run becomes one task for the agent", async () => {
     const { w } = await setup([{ name: "vm-one", address: "vm-one", user: "user", key: "vm-one-key", quiet_start: "00:00", quiet_end: "00:00", security_minutes: 15, ...ahead() }]);
     const op = async (name: string, input: unknown, bound = true) => {

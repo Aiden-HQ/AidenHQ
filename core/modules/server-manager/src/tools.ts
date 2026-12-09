@@ -5,7 +5,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { isMap, z } from "@aidenhq/core-sdk";
 import type { HostApi } from "@aidenhq/core-sdk";
 import { inWindow } from "../service/src/clock.ts";
-import { DEFAULTS, MACHINE_FIELDS, type Machine } from "../service/src/config.ts";
+import { DEFAULTS, MACHINE_FIELDS, readMachines, type Machine } from "../service/src/config.ts";
 import { proposeMachines } from "./draft.ts";
 import { dueFor } from "./schedule.ts";
 import { expired, rebootDue } from "./reboots.ts";
@@ -94,6 +94,12 @@ async function syncRuns(ctx: HostApi): Promise<void> {
   }
 }
 
+/** The saved servers list (the revision the Board's save is based on), never the running service's copy, which lags a save. */
+async function savedList(ctx: HostApi): Promise<unknown> {
+  const got = z.record(z.string(), z.object({ value: z.unknown() }).optional()).parse(await ctx.host("settings.read", { keys: ["servers_machines"] }));
+  return got.servers_machines?.value ?? [];
+}
+
 const config = async (input: unknown, ctx: HostApi): Promise<Row> => {
   const edits = arg(input, "edits");
   const draft = isMap(edits) ? edits.machines : undefined;
@@ -101,13 +107,12 @@ const config = async (input: unknown, ctx: HostApi): Promise<Row> => {
   // one it refuses comes back with its problems and no change. An agent has no draft to send.
   if (draft !== undefined) {
     ownerOnly(ctx);
-    // Judged against the saved setting (the revision the Board's save is based on), never the running service, which lags a save.
-    const saved = z.record(z.string(), z.object({ value: z.unknown() }).optional()).parse(await ctx.host("settings.read", { keys: ["servers_machines"] }));
-    return proposeMachines(draft, saved.servers_machines?.value);
+    return proposeMachines(draft, await savedList(ctx), arg(edits, "discard_refused") === true);
   }
+  const saved = readMachines(JSON.stringify(await savedList(ctx)));
   const f = await fleet(ctx);
   return {
-    machines: f.machines.map((m) => ({
+    machines: saved.machines.map((m) => ({
       name: m.name,
       set: Object.fromEntries(Object.entries(m).filter(([k, v]) => k !== "name" && !(k in DEFAULTS && Reflect.get(DEFAULTS, k) === v))),
       effective: m,
@@ -116,7 +121,7 @@ const config = async (input: unknown, ctx: HostApi): Promise<Row> => {
     })),
     defaults: DEFAULTS,
     fields: [...MACHINE_FIELDS],
-    problems: f.problems,
+    problems: saved.problems,
     keys: f.keys,
     time_zone: f.timeZone,
   };
