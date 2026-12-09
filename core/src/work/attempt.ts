@@ -561,14 +561,6 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
   // the gate, so a connection reconnected since the first attempt cannot turn a filed task into a false refusal.
   const file = (name: string, { priority, labels, parent, dedupe, ...b }: Omit<NewTask, "parent"> & { priority?: Priority; labels?: string[]; parent?: TaskId; dedupe?: { marker: string; related: string[]; closed: boolean } }, check?: (w: W) => Promise<Refusal | undefined>, after?: (w: W, id: TaskId) => Promise<void>): Promise<Filed | Refusal> =>
     local(`createTask:${name}`, async (w): Promise<Filed | Refusal> => {
-      // Take the numbering lock first, in both paths: `priorFiling` and `createTask` take it, and the gate's sign-in lock must
-      // never be held while waiting for it (an unmarked filing checks the gate before it inserts), or two concurrent filings
-      // for one outage deadlock against each other.
-      await w.tx.query("select pg_advisory_xact_lock(hashtext('core.tasks.number:' || $1))", [w.ws]);
-      if (dedupe) {
-        const prior = await priorFiling(w, dedupe, actor);
-        if (prior) return { id: prior.id, prior: { number: prior.number, status: prior.status, recorded: prior.recorded } };
-      }
       // The tool checked the parent when it was named; held here, so the check governs the insert. Work filed under a
       // task asked of its agent from outside stays external: a check-in lends it no more authority.
       let authority = ref.authority;
@@ -576,6 +568,14 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
         const own = await w.tx.query("select created_authority from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id = $3 for share", [i.ws, parent, i.agent]);
         if (!own.rowCount) throw new Error(`task ${parent} is no longer assigned to this agent`);
         if (own.rows[0]?.created_authority === "external") authority = "external";
+      }
+      // Take the numbering lock after the parent's share lock (the order every filing has always used) and before the gate's
+      // sign-in lock: `priorFiling` and `createTask` take it too, and two concurrent filings for one outage must never hold the
+      // sign-in lock while waiting for it.
+      await w.tx.query("select pg_advisory_xact_lock(hashtext('core.tasks.number:' || $1))", [w.ws]);
+      if (dedupe) {
+        const prior = await priorFiling(w, dedupe, actor);
+        if (prior) return { id: prior.id, prior: { number: prior.number, status: prior.status, recorded: prior.recorded } };
       }
       const markers = dedupe ? [...new Set([...(b.markers ?? []), filingKey(dedupe.marker)])] : b.markers;
       const effect = key(`createTask:${name}`);
