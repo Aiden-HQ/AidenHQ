@@ -134,10 +134,10 @@ const reset = (w: DataWorld) => w.reset();
 // The file's worlds: most tests share one; each of these needs a world of its own configuration, or leaves one unfit to reuse.
 const worlds = {
   shared: sharedWorld(() => makeWorld(), reset),
-  refusing: sharedWorld(() => makeWorld(), reset),
-  slow: sharedWorld(() => makeWorld({ runWaitMs: 100 }), reset),
-  noRun: sharedWorld(() => makeWorld({ run: false }), reset),
-  late: sharedWorld(() => makeWorld({ answerAfterMs: 40 }), reset),
+  refusing: sharedWorld(() => makeWorld(), reset, { single: true }),
+  slow: sharedWorld(() => makeWorld({ runWaitMs: 100 }), reset, { single: true }),
+  noRun: sharedWorld(() => makeWorld({ run: false }), reset, { single: true }),
+  late: sharedWorld(() => makeWorld({ answerAfterMs: 40 }), reset, { single: true }),
 };
 const dataWorld = (which: keyof typeof worlds = "shared") => worlds[which]();
 

@@ -170,8 +170,8 @@ async function makeWorld(o: { launcher?: boolean; review?: boolean }) {
 }
 const worlds = {
   plain: sharedWorld(() => makeWorld({}), (w) => w.reset()),
-  review: sharedWorld(() => makeWorld({ review: true }), (w) => w.reset()),
-  bare: sharedWorld(() => makeWorld({ launcher: false }), (w) => w.reset()),
+  review: sharedWorld(() => makeWorld({ review: true }), (w) => w.reset(), { single: true }),
+  bare: sharedWorld(() => makeWorld({ launcher: false }), (w) => w.reset(), { single: true }),
 };
 async function runWorld(o: RunOpts = {}) {
   const w = await (o.launcher === false ? worlds.bare : o.review ? worlds.review : worlds.plain)();

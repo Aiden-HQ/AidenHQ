@@ -1,14 +1,21 @@
-import { afterAll, beforeEach } from "bun:test";
+import { afterAll, afterEach, beforeEach } from "bun:test";
 import type pg from "pg";
 
 // One world for a test file, booted by the first test that asks for it and put back to a known state before each later test.
 // A world's module worker takes seconds to start, so a file of N tests pays for it once instead of N times. Call it at the top
 // level of the test file; `get()` is the world, `reset` brings it back to what the first test saw.
-export function sharedWorld<W extends { close(): Promise<void> }>(make: () => Promise<W>, reset: (w: W) => Promise<void> = async () => undefined) {
+export function sharedWorld<W extends { close(): Promise<void> }>(make: () => Promise<W>, reset: (w: W) => Promise<void> = async () => undefined, o: { single?: boolean } = {}) {
   let world: Promise<W> | undefined;
   let used = false;
   afterAll(async () => {
     await (await world)?.close();
+  }, 60_000);
+  // A world one test uses is closed with it: every open world holds database connections, and the server's are few.
+  afterEach(async () => {
+    if (!o.single || !world) return;
+    const w = world;
+    world = undefined;
+    await (await w).close();
   }, 60_000);
   beforeEach(async () => {
     if (!world || !used) return;
