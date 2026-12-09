@@ -1084,9 +1084,11 @@ test("a status note counts as said only once its post is delivered: a failed pos
   // Not delivered yet: the same status is not sent twice, and nothing is recorded as said.
   expect(calls(await feedRaw(h, event("status", { head: "h1", prs: [90] })), "pr_note")).toEqual([]);
   expect(await rows(h, "select said, saying from mod_ship.adoptions")).toEqual([{ said: null, saying: expect.stringContaining("taking this pull request") }]);
-  // The post failed: nothing is said, so the next round sends it again.
+  // The post failed: nothing is said, the same status waits out NOTE_WAIT, and then the next round sends it again.
   await said(h, ref, "pr_note", "failed", "the vendor refused the write: 502");
-  expect(await rows(h, "select said, saying from mod_ship.adoptions")).toEqual([{ said: null, saying: null }]);
+  expect(await rows(h, "select said, saying from mod_ship.adoptions")).toEqual([{ said: null, saying: expect.stringContaining("taking this pull request") }]);
+  expect(calls(await feedRaw(h, event("status", { head: "h1", prs: [90] })), "pr_note")).toEqual([]);
+  await rows(h, "update mod_ship.adoptions set saying_at = now() - interval '11 minutes' returning 1");
   const retried = await feedRaw(h, event("status", { head: "h1", prs: [90] }));
   expect(calls(retried, "pr_note")).toEqual([expect.objectContaining({ body: expect.stringContaining("taking this pull request") })]);
   // Delivered: said, and never sent again.
@@ -1098,6 +1100,17 @@ test("a status note counts as said only once its post is delivered: a failed pos
   expect((await rows(h, "select said from mod_ship.adoptions"))[0]?.said).toEqual(expect.stringContaining("taking this pull request"));
 });
 
+test("a status note that failed is not posted again every round: it waits out the note window, then is asked once more", async () => {
+  h = await shipWorld();
+  await h.setting("ship", ship);
+  await h.facts({ checks: { state: "pending", failing: 0 } });
+  const handed = await feedRaw(h, event("pull_request.labeled", { number: 91, label: "ship", actor: "maya" }));
+  await said(h, String(handed.find((e) => e.tool === "pr_note")?.ref), "pr_note", "failed", 'the vendor refused the write: 403 {"message":"Resource not accessible by integration"}');
+  for (let i = 0; i < 3; i++) expect(calls(await feedRaw(h, event("status", { head: "h1", prs: [91] })), "pr_note")).toEqual([]);
+  await rows(h, "update mod_ship.adoptions set saying_at = now() - interval '11 minutes' returning 1");
+  expect(calls(await feedRaw(h, event("status", { head: "h1", prs: [91] })), "pr_note").length).toBe(1);
+});
+
 test("a hold's status note whose post failed is sent again while the PR is still held, and never once it is delivered", async () => {
   h = await shipWorld();
   await h.setting("ship", ship);
@@ -1106,6 +1119,7 @@ test("a hold's status note whose post failed is sent again while the PR is still
   const held = await outcome(h, "pr_merge", { repo: REPO, number: 26, head: "h1" }, "failed", "failed: the vendor refused the write: 405 Required status check is expected");
   const ref = String(held.find((e) => e.tool === "pr_note")?.ref);
   await said(h, ref, "pr_note", "failed", "the vendor refused the write: 502");
+  await rows(h, "update mod_ship.adoptions set saying_at = now() - interval '11 minutes' returning 1");
   const again = await feedRaw(h, event("status", { head: "h1", prs: [26] }));
   expect(calls(again, "pr_note")).toEqual([expect.objectContaining({ body: expect.stringContaining("GitHub refused the merge: 405 Required status check") })]);
   // The assignment and the task comment a hold makes are not repeated with it.

@@ -518,11 +518,14 @@ export async function onOutcome(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg):
   // GitHub's own answer to the merge request; a recheck that stopped it before sending is asked again on the next round.
   const refused = /^the vendor refused the write(?: \(-?\d+\))?: /;
   if (!o.success) return [];
-  // A status note's post: delivered (or of unknown end, which a repeat could double) makes it said; a failed or refused one is cleared, so the next round sends it again.
+  // A status note's post: delivered (or of unknown end, which a repeat could double) makes it said. Any other end keeps the line as
+  // said-in-flight, so the status is asked again only once NOTE_WAIT has passed (the next round inside it sends nothing).
   const nt = NoteRef.exec(o.data.body.ref);
   if (nt) {
     const kept = o.data.body.outcome === "delivered" || o.data.body.outcome === "unknown";
-    await q(`update adoptions set ${kept ? "said = saying, " : ""}saying = null, saying_ref = null, saying_at = null where repo = $1 and number = $2 and saying_ref = $3`, [nt[1]!, Number(nt[2]), o.data.body.ref]);
+    await q(kept
+      ? "update adoptions set said = saying, saying = null, saying_ref = null, saying_at = null where repo = $1 and number = $2 and saying_ref = $3"
+      : "update adoptions set saying_ref = null where repo = $1 and number = $2 and saying_ref = $3", [nt[1]!, Number(nt[2]), o.data.body.ref]);
     return [];
   }
   const k = AskRef.exec(o.data.body.ref);
