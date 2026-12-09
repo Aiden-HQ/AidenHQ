@@ -1,0 +1,186 @@
+// The scan's trigger and its pass. A round is one pass over every target: the product repo (else the instance repo, else the
+// first app) is the anchor, whose check also inventories the host and every running image; each other repo and each app is a
+// check of its own, run one after another. A round is recorded once, as one pass, when every check has ended, so `scan_done`
+// (and the triage run it wakes) comes once per round, and `settle` sees the whole inventory. Checks start from the hourly tick
+// (`ticks:`), and `check.finished` moves a round on at once. A check's result is read back from the kernel's record of it and
+// its receipt verified before it counts (as code review's runs are): nothing a worker says becomes a scan.
+import { createHash } from "node:crypto";
+import { gunzipSync } from "node:zlib";
+import { isMap, text, z, type HostApi } from "@aidenhq/core-sdk";
+import { record } from "./record.ts";
+import { parseResult } from "./result.ts";
+import { seedState } from "./seed.ts";
+
+const ANCHOR = "scan";
+const OTHER = "scan-repo";
+// A round starts once a day (legacy's inventory ran at 03:30; the tick is hourly so a missed one is made up).
+const EVERY_HOURS = 20;
+// A check's own deadline is the manifest's `timeout_min`; one still running well past it is stopped and its target left unverified.
+const RUNNING_HOURS = 4;
+const STRANDED = "15 minutes";
+
+export type CallEffect = { position: string; kind: "call"; connection: "security"; tool: "security_record_scan"; ref: string; args: { round: number } };
+type Target = { target: string; repo: string; branch?: string; anchor: boolean };
+type Query = HostApi["db"]["query"];
+
+const Settings = z.record(z.string(), z.object({ value: z.unknown() }).optional());
+const Heads = z.array(z.object({ repo: z.string(), sha: z.string().optional(), error: z.string().optional() }));
+const AppRepos = z.array(z.object({ app: z.string(), repo: z.string(), branch: z.string().optional() }));
+
+/** Every target a round scans, the anchor first: the product repo (else the instance repo, else the first app), the instance repo, each app's repo. */
+async function targetsOf(ctx: HostApi): Promise<Target[]> {
+  const set = Settings.parse(await ctx.host("settings.read", { keys: ["instance_repo", "github_product_repo"] }));
+  const repo = (k: string): string => {
+    const v = set[k]?.value;
+    return typeof v === "string" ? v.trim() : "";
+  };
+  const all: Omit<Target, "anchor">[] = [
+    ...(repo("github_product_repo") ? [{ target: "repo:product", repo: repo("github_product_repo") }] : []),
+    ...(repo("instance_repo") ? [{ target: "repo:instance", repo: repo("instance_repo") }] : []),
+    ...AppRepos.parse(await ctx.host("checks.app_repos", {})).map((a) => ({ target: `app:${a.app}`, repo: a.repo, ...(a.branch ? { branch: a.branch } : {}) })),
+  ];
+  // One repo reached through two names is scanned once, under the first.
+  const seen = new Set<string>();
+  const unique = all.filter((t) => !seen.has(t.repo.toLowerCase()) && (seen.add(t.repo.toLowerCase()), true));
+  return unique.map((t, i) => ({ ...t, anchor: i === 0 }));
+}
+
+/** Starts a round when none is open and the last began over `EVERY_HOURS` ago. A round that cannot be laid is recorded as a failed pass, with why. */
+async function maybeStart(ctx: HostApi): Promise<void> {
+  const due = async (q: Query) => (await q(`select 1 where not exists (select 1 from rounds where recorded_at is null) and not exists (select 1 from rounds where started_at > now() - interval '${EVERY_HOURS} hours')`)).rowCount > 0;
+  if (!(await due(ctx.db.query))) return;
+  const failed = async (why: string) => void (await ctx.db.query("insert into passes (finished_at, written, failure, notes) values (null, 0, $1, '{}')", [why.slice(0, 500)]));
+  let targets: Target[];
+  let heads: z.infer<typeof Heads>;
+  try {
+    targets = await targetsOf(ctx);
+    if (!targets.length) return await failed("no scan ran: this install has no product repo, instance repo or app to inventory the host and images from");
+    heads = Heads.parse(await ctx.host("checks.heads", { repos: targets.map((t) => ({ repo: t.repo, ...(t.branch ? { branch: t.branch } : {}) })) }));
+  } catch (e) {
+    return await failed(`no scan ran: the targets could not be listed (${e instanceof Error ? e.message : String(e)})`);
+  }
+  await ctx.db.tx(async ({ query }) => {
+    await query("select pg_advisory_xact_lock(hashtext('security.round'))");
+    if (!(await due(query))) return;
+    const id = Number((await query("insert into rounds default values returning id")).rows[0]?.id);
+    for (const t of targets) {
+      const head = heads.find((h) => h.repo === t.repo);
+      // A target whose head cannot be read is a failed scan of it, not a round that never starts.
+      await query("insert into scans (round, target, repo, sha, anchor, status, why) values ($1, $2, $3, $4, $5, $6, $7)", [id, t.target, t.repo, head?.sha ?? "", t.anchor, head?.sha ? "queued" : "failed", head?.sha ? null : `${t.repo}: ${head?.error ?? "no head"}`]);
+    }
+  });
+}
+
+type Scan = { id: number; round: number; target: string; repo: string; sha: string; anchor: boolean; check_id: string | null; check_hash: string | null };
+const scanOf = (r: Record<string, unknown>): Scan => ({ id: Number(r.id), round: Number(r.round), target: text(r.target), repo: text(r.repo), sha: text(r.sha), anchor: r.anchor === true, check_id: typeof r.check_id === "string" ? r.check_id : null, check_hash: typeof r.check_hash === "string" ? r.check_hash : null });
+const sha256 = (s: string): string => createHash("sha256").update(s).digest("hex");
+
+/** Moves the open round on: running checks that ended are settled, one queued check starts when none runs, and a round with every check ended is owed its record. */
+async function step(ctx: HostApi, round: number, position: string): Promise<CallEffect[]> {
+  for (;;) {
+    const state = await ctx.db.tx(async ({ query }) => {
+      await query("select 1 from rounds where id = $1 for update", [round]);
+      // A claim whose check never started (the worker stopped between the two) is queued again.
+      await query(`update scans set status = 'queued' where round = $1 and status = 'running' and check_id is null and started_at < now() - interval '${STRANDED}'`, [round]);
+      const running = (await query("select * from scans where round = $1 and status = 'running'", [round])).rows.map(scanOf);
+      return { running };
+    });
+    const running = state.running.find((s) => s.check_id);
+    if (running) {
+      const view = await ctx.host("checks.result", { id: running.check_id });
+      const ended = isMap(view) && view.state === "exited";
+      const late = (await ctx.db.query(`select 1 from scans where id = $1 and started_at < now() - interval '${RUNNING_HOURS} hours'`, [running.id])).rowCount > 0;
+      if (!ended && late) await ctx.host("checks.stop", { id: running.check_id });
+      if (!ended && !late) return [];
+      const receipt = isMap(view) && isMap(view.receipt) ? view.receipt : undefined;
+      const ok = ended && receipt?.verdict === "pass";
+      await ctx.db.query("update scans set status = $2, why = $3 where id = $1", [running.id, ok ? "done" : "failed", ok ? null : ended ? `the check failed: ${text(receipt?.summary || "it ended with no receipt").slice(0, 300)}` : `the check ran past ${RUNNING_HOURS} hours and was stopped`]);
+      continue;
+    }
+    if (state.running.length) return [];
+    const next = await ctx.db.tx(async ({ query }) => (await query("update scans set status = 'running', started_at = now() where id = (select id from scans where round = $1 and status = 'queued' order by anchor desc, id limit 1 for update skip locked) returning *", [round])).rows[0]);
+    if (!next) break;
+    const s = scanOf(next);
+    try {
+      const started = await ctx.host("checks.run", { check: s.anchor ? ANCHOR : OTHER, repo: s.repo, sha: s.sha, spec: { target: s.target }, key: `scan:${s.id}` });
+      if (!isMap(started) || typeof started.id !== "string" || typeof started.hash !== "string") throw new Error("the kernel did not start the check");
+      await ctx.db.query("update scans set check_id = $2, check_hash = $3 where id = $1", [s.id, started.id, started.hash]);
+    } catch (e) {
+      await ctx.db.query("update scans set status = 'failed', why = $2 where id = $1", [s.id, `the check could not start: ${e instanceof Error ? e.message : String(e)}`.slice(0, 500)]);
+    }
+    // The check just started may already have ended (its event came before the link): the loop reads it again.
+  }
+  // Every check has ended: the pass is owed. The tool settles it once, whoever asks first.
+  return [{ position, kind: "call", connection: "security", tool: "security_record_scan", ref: `round:${round}`, args: { round } }];
+}
+
+/** The tick and `check.finished`: starts a round when one is due, and moves the open one on. Nothing runs before the legacy findings are carried in. */
+export async function advance(ctx: HostApi, position: string): Promise<CallEffect[]> {
+  if (!(await seedState(ctx.db.query)).done) return [];
+  await maybeStart(ctx);
+  const open = (await ctx.db.query("select id from rounds where recorded_at is null order by id limit 1")).rows[0];
+  return open ? step(ctx, Number(open.id), position) : [];
+}
+
+type Part = Record<string, unknown>;
+
+/** One check's pass as the kernel records it: the receipt verified against this module's recipe, that head and the result's exact bytes, then the kept file against the digest the result holds. */
+async function loadPart(ctx: HostApi, s: Scan): Promise<Part> {
+  if (!s.check_id || !s.check_hash) throw new Error("the check never started");
+  const name = s.anchor ? ANCHOR : OTHER;
+  const view = await ctx.host("checks.result", { id: s.check_id });
+  const receipt = isMap(view) ? view.receipt : undefined;
+  const result = isMap(view) && isMap(view.result) && typeof view.result.result === "string" ? view.result.result : undefined;
+  if (!isMap(receipt)) throw new Error("the check ended with no receipt");
+  if (receipt.verdict !== "pass" || result === undefined) throw new Error(`the check failed: ${text(receipt.summary).slice(0, 300)}`);
+  const v = await ctx.host("checks.verify", { receipt, binding: { repo: s.repo, head: s.sha, run: name, hash: s.check_hash, result: sha256(result) }, id: s.check_id });
+  if (!isMap(v) || v.ok !== true) throw new Error(`the check's receipt is refused: ${isMap(v) ? text(v.why) : "no answer"}`);
+  const digest = z.object({ sha256: z.string() }).parse(JSON.parse(result)).sha256;
+  const kept = z.union([z.object({ kept: z.string() }), z.object({ none: z.literal(true) })]).parse(await ctx.host("checks.kept", { id: s.check_id }));
+  if ("none" in kept) throw new Error("the check kept no pass (it was over the size a pass may be)");
+  if (sha256(kept.kept) !== digest) throw new Error("the check's kept pass is not the one its result names");
+  const part: unknown = JSON.parse(gunzipSync(Buffer.from(kept.kept, "base64")).toString("utf8"));
+  if (!isMap(part)) throw new Error("the check's pass is not an object");
+  return part;
+}
+
+/** The round's parts as one inventory: the anchor's host, images and time (else the newest other's), every target once, a check that failed a target with its error. */
+export function merge(parts: { scan: Pick<Scan, "target" | "anchor">; part?: Part; error?: string }[]): unknown {
+  const stamp = (p?: Part) => (typeof p?.finishedAt === "string" ? p.finishedAt : null);
+  const anchor = parts.find((p) => p.scan.anchor);
+  const newest = parts.map((p) => stamp(p.part)).filter((t): t is string => t !== null).sort().pop() ?? null;
+  const targets = parts.flatMap((p) => (p.part && Array.isArray(p.part.targets) ? p.part.targets : [{ target: p.scan.target, error: p.error ?? "no result" }]));
+  const wires = new Map<string, unknown>();
+  for (const p of parts) for (const b of Array.isArray(p.part?.zerowire) ? p.part.zerowire : []) if (isMap(b) && typeof b.guid === "string") wires.set(b.guid, b);
+  return { finishedAt: stamp(anchor?.part) ?? newest, imagesComplete: anchor?.part?.imagesComplete === true, targets, zerowire: [...wires.values()] };
+}
+
+/** Records a round once: every check's pass verified and merged, settled against what is held, one `passes` row, one `security.scan_done`. */
+export async function recordRound(ctx: HostApi, round: number): Promise<{ round: number; written: number; failure: string | null; notes: number } | { round: number; already: true }> {
+  const rows = (await ctx.db.query("select s.*, r.recorded_at from scans s join rounds r on r.id = s.round where s.round = $1 order by s.id", [round])).rows;
+  if (!rows.length || rows[0]?.recorded_at) return { round, already: true };
+  const parts = [];
+  for (const row of rows) {
+    const scan = scanOf(row);
+    if (row.status !== "done") {
+      parts.push({ scan, error: text(row.why) || `the check ${text(row.status)}` });
+      continue;
+    }
+    try {
+      parts.push({ scan, part: await loadPart(ctx, scan) });
+    } catch (e) {
+      parts.push({ scan, error: `${e instanceof Error ? e.message : String(e)}`.slice(0, 300) });
+    }
+  }
+  const result = parseResult(merge(parts));
+  const now = new Date();
+  const r = await ctx.db.tx(async ({ query }) => {
+    if ((await query("select 1 from rounds where id = $1 and recorded_at is null for update", [round])).rowCount === 0) return undefined;
+    const recorded = await record(query, result, now);
+    await query("update rounds set recorded_at = now() where id = $1", [round]);
+    return recorded;
+  });
+  if (!r) return { round, already: true };
+  if (r.written > 0) await ctx.events.append({ kind: "security.scan_done", sourceId: `scan:round:${round}`, body: { resource: "scan", at: now.toISOString(), written: r.written } });
+  return { round, written: r.written, failure: r.failure, notes: r.plan.unverified.length + r.plan.skipped.length };
+}

@@ -831,6 +831,9 @@ settings:
   github_product_repo:
     title: Product repo for bug reports
     pattern: ^[A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100}$
+    # The security scan inventories it where this install may fix it.
+    read_by:
+      - security
     writers:
       - owner
   # Words that name the owner (hosts, org and account names) the public-text scrub refuses, beside owner_name and owner_email.

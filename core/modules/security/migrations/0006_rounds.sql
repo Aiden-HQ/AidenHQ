@@ -1,0 +1,35 @@
+-- One scan round: the pass over every target (the product or instance repo with the host and images, then each other repo and app).
+-- Each target is one check; the round is recorded once, as one pass, when every check has ended.
+create table rounds (
+  id bigserial primary key,
+  started_at timestamptz not null default now(),
+  recorded_at timestamptz
+);
+create table scans (
+  id bigserial primary key,
+  round bigint not null references rounds (id),
+  target text not null,
+  repo text not null,
+  sha text not null,
+  -- The first target's check also inventories the host and every running image.
+  anchor boolean not null default false,
+  status text not null default 'queued' check (status in ('queued', 'running', 'done', 'failed')),
+  check_id text,
+  check_hash text,
+  why text,
+  started_at timestamptz,
+  unique (round, target)
+);
+-- Where the legacy findings stand in being carried into this store (the cutover's import, or the source's own copy of an
+-- install that was cut over before it): no scan starts until `done`, so the first pass settles against what legacy knew.
+create table seeded (
+  id integer primary key default 1 check (id = 1),
+  after text not null default '',
+  rows integer not null default 0,
+  done boolean not null default false
+);
+-- The fix tasks a day has filed, so one pass never floods the fleet.
+create table task_days (
+  day date primary key,
+  n integer not null default 0
+);

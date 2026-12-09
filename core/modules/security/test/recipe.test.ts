@@ -143,3 +143,15 @@ test("a pass whose targets all failed names each cause once, whatever the target
   );
   expect(plan.failure).toBe("failed: no target scanned (4 targets: …db is corrupt, signal SIGKILL, no room)");
 });
+
+test("a pass names its repo target from the spec and is packed as a digest-checked kept file", async () => {
+  const { packResult, relabel } = await import("../recipe/scan.ts");
+  const { createHash } = await import("node:crypto");
+  const { gunzipSync } = await import("node:zlib");
+  const batch = { finishedAt: null, imagesComplete: true, targets: [{ target: "repo:fleet/prod", file: "a.json" }, { target: "host", file: "h.json" }, { target: "image:x", file: "i.json" }] };
+  expect(relabel(batch, "repo:product").targets.map((t) => t.target)).toEqual(["repo:product", "host", "image:x"]);
+  const result = { finishedAt: "2026-12-09T00:00:00.000Z", imagesComplete: true, targets: [{ target: "repo:product", findings: [] }], zerowire: [] };
+  const packed = packResult(result);
+  expect(packed.result).toMatchObject({ sha256: createHash("sha256").update(packed.keep).digest("hex"), bytes: packed.keep.length, targets: 1, imagesComplete: true });
+  expect(JSON.parse(gunzipSync(Buffer.from(packed.keep, "base64")).toString("utf8"))).toEqual(result);
+});

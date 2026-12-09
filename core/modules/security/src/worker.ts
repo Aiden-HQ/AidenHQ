@@ -1,17 +1,18 @@
-import { defineModule, objectSchema } from "@aidenhq/core-sdk";
+import { defineModule, isMap, objectSchema } from "@aidenhq/core-sdk";
 import { sourceOp } from "./source.ts";
+import { advance } from "./rounds.ts";
 import { onFinding } from "./subscriber.ts";
 import { findingVerdict, recordScan, scanStatus, securityAppAudit, securityAuditStarted, securityReport } from "./tools.ts";
 
 const DECLARED = {
   security: {
     scan_status: {
-      description: "When the security scanner's last pass was recorded and finished, how many rows it wrote, any failure and how many notes on what it could not verify, and the open findings by severity. Read the findings themselves with source_new.",
+      description: "The scanner's state and why ({ state: seeding | not_started | running | failed | idle, why }), when its last pass was recorded and finished, how many rows it wrote, any failure and how many notes on what it could not verify, and the open findings by severity. Read the findings themselves with source_new.",
       input_schema: objectSchema({}),
     },
     security_record_scan: {
-      description: "The scan recipe's one way in, for no agent: settles one pass of the scan into the module's findings and announces it once when it wrote anything. { result: the scan's result }.",
-      input_schema: objectSchema({ result: { type: "object", description: "the scan recipe's result" } }, ["result"]),
+      description: "The scan's one way in, for no agent: records a finished round (its checks' verified passes, merged) as one pass, once, and announces it when it wrote anything. { round }.",
+      input_schema: objectSchema({ round: { type: "integer", minimum: 1, description: "the round's number" } }, ["round"]),
     },
     finding_verdict: {
       description: "Record your verdict on a finding (from src_security.findings) or a verified group: not-affected (a false positive; drops out of source_new until the finding changes or 30 days pass) or confirmed. Name the rows with finding_id, finding_ids, or the exact package + version + vuln_id scope, optionally narrowed by targets: exact strings, at most 200 rows, an empty match errors. Each row keeps its own verdict and at_* snapshot; one reason (the evidence, with links) covers the group. Only `security-watch` holds this.",
@@ -46,9 +47,15 @@ export default defineModule({
   hooks: { tools: () => DECLARED },
   ops: {
     source: sourceOp,
-    subscriber: (rest, input, ctx) => {
-      if (rest !== "security.on_finding") throw new Error(`security has no subscriber ${rest}`);
-      return onFinding(input, ctx);
+    // `on_security`: the module's own events (a finding the mirror announced, the hourly tick); `on_check`: the kernel's `check.finished`.
+    subscriber: async (rest, input, ctx) => {
+      const events = isMap(input) && Array.isArray(input.events) ? input.events.filter(isMap) : [];
+      const position = String(events[events.length - 1]?.position ?? "");
+      if (rest === "security.on_check") return position ? advance(ctx, position) : [];
+      if (rest !== "security.on_security") throw new Error(`security has no subscriber ${rest}`);
+      const tick = events.some((e) => e.kind === "security.tick");
+      const findings = await onFinding({ ...(isMap(input) ? input : {}), events: events.filter((e) => e.kind === "security.finding") }, ctx);
+      return [...findings, ...(tick && position ? await advance(ctx, position) : [])];
     },
   },
 });

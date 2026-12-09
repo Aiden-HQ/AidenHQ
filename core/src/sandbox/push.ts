@@ -102,14 +102,22 @@ export async function publishScopeRefusal(tx: Tx, ws: WorkspaceId, task: TaskId,
   return refuse("security_prs_off", `Security fix PRs are off for ${repo} (its Maintainer setting "Security fixes open PRs" is off, or it isn't a maintained repo). Report the verified finding to the owner privately instead, with no branch or PR`);
 }
 
+/** The repos of `repos` whose security fix PRs are off, when `task` (or an ancestor) is security-scoped work; none otherwise. */
+export async function securityPrsOff(tx: Tx, at: { ws: WorkspaceId; task: TaskId }, repos: { repo: string; listed: boolean | undefined }[], scope: Pick<PushScope, "agentsOrgs" | "holderTools">): Promise<string[]> {
+  const off = [...new Set(repos.filter((r) => !securityPrsOpen(r.repo, r.listed, scope.agentsOrgs())).map((r) => r.repo))];
+  return off.length && (await scopedWork(tx, at.ws, at.task, scope)) === true ? off : [];
+}
+
+export const securityPrsWords = (off: string[]): string =>
+  `Security fix PRs are off for ${off.join(", ")} (its Maintainer setting "Security fixes open PRs" is off, or it isn't a maintained repo). For ${off.length === 1 ? "that repository" : "those repositories"}, report the verified finding to the owner privately instead, with no GitHub issue, comment, branch or PR; work in any other repository named by the task goes ahead as usual`;
+
 /**
  * Legacy's "Before you build" words for the repos a task names (security-prs.ts `refusal`): why a push or PR on any of them is
  * refused for this task's work, told before it builds. Undefined when none is, or when the task's chain can't be read.
  */
 export async function securityPrsNote(tx: Tx, at: { ws: WorkspaceId; task: TaskId }, repos: { repo: string; listed: boolean | undefined }[], scope: Pick<PushScope, "agentsOrgs" | "holderTools">): Promise<string | undefined> {
-  const off = [...new Set(repos.filter((r) => !securityPrsOpen(r.repo, r.listed, scope.agentsOrgs())).map((r) => r.repo))];
-  if (!off.length || (await scopedWork(tx, at.ws, at.task, scope)) !== true) return undefined;
-  return `Security fix PRs are off for ${off.join(", ")} (its Maintainer setting "Security fixes open PRs" is off, or it isn't a maintained repo). For ${off.length === 1 ? "that repository" : "those repositories"}, report the verified finding to the owner privately instead, with no GitHub issue, comment, branch or PR; work in any other repository named by the task goes ahead as usual`;
+  const off = await securityPrsOff(tx, at, repos, scope);
+  return off.length ? securityPrsWords(off) : undefined;
 }
 
 // Whether work on `task` is scoped: it, or an ancestor, was created or is held by an agent granted a holder tool. A chain too
