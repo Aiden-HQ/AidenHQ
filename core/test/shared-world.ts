@@ -85,8 +85,10 @@ async function boot<W extends World, A extends unknown[]>(key: string, make: (..
   const schema = `snap_${Math.random().toString(36).slice(2, 10)}`;
   await pool.query(`create schema ${schema}`);
   await pool.query(tables.map((x, i) => `create table ${schema}.t${i} as select ${x.cols} from ${x.t}`).join(";\n"));
-  const counts = async () => new Map((await pool.query(tables.map((x, i) => `select ${i} as i, count(*)::int as n from ${x.t}`).join(" union all "))).rows.map((r) => [Number(r.i), Number(r.n)] as const));
-  const counts0 = await counts();
+  // Each table's row count and a digest of its rows, live or in the snapshot (so the baseline is what the restore puts back).
+  const digest = (from: (i: number) => string) => async () => new Map((await pool.query(tables.map((x, i) => `select ${i} as i, count(*)::int as n, md5(coalesce(string_agg(md5(r::text), ',' order by md5(r::text)), '')) as d from (select ${x.cols} from ${from(i)}) r`).join(" union all "))).rows.map((r) => [Number(r.i), `${r.n}:${r.d}`] as const));
+  const live = digest((i) => tables[i]?.t ?? "");
+  const saved = await digest((i) => `${schema}.t${i}`)();
   // Counters go back too (a truncate would restart them): a journey counts its ids from where a fresh world does.
   const seqs: { name: string; last: string; called: boolean }[] = [];
   for (const q of (await pool.query("select format('%I.%I', schemaname, sequencename) as s from pg_sequences where schemaname in ('core', 'absurd') or schemaname like 'mod\\_%' or schemaname like 'src\\_%'")).rows) {
@@ -111,8 +113,8 @@ async function boot<W extends World, A extends unknown[]>(key: string, make: (..
       c.release();
     }
     // The guard: every table (but the engine's, whose periodic runs start on their own clock) holds what the snapshot did.
-    const now = await counts();
-    const leaked = tables.flatMap((x, i) => (x.t.startsWith("absurd.") || now.get(i) === counts0.get(i) ? [] : [{ x, i }]));
+    const now = await live();
+    const leaked = tables.flatMap((x, i) => (x.t.startsWith("absurd.") || now.get(i) === saved.get(i) ? [] : [{ x, i }]));
     const extra = Number((await pool.query("select count(*) as n from events.log where position > $1", [base])).rows[0]?.n);
     return { leaked, extra, now };
   };
@@ -125,7 +127,7 @@ async function boot<W extends World, A extends unknown[]>(key: string, make: (..
     const named: string[] = [];
     for (const { x, i } of r.leaked.slice(0, 5)) {
       const rest = (await pool.query(`select to_json(r)::text as j from (select ${x.cols} from ${x.t} except select ${x.cols} from ${schema}.t${i}) r limit 3`)).rows.map((q) => String(q.j).slice(0, 200));
-      named.push(`${x.t}: ${r.now.get(i)} rows, the snapshot ${counts0.get(i)}${rest.length ? `; e.g. ${rest.join(" | ")}` : ""}`);
+      named.push(`${x.t}: ${r.now.get(i)?.split(":")[0]} rows, the snapshot ${saved.get(i)?.split(":")[0]}${rest.length ? `; e.g. ${rest.join(" | ")}` : ""}`);
     }
     throw new Error(`the shared world was not put back exactly (a write landed after the restore): ${named.join("; ")}${r.extra ? `; events.log: ${r.extra} rows after the boot position` : ""}`);
   };

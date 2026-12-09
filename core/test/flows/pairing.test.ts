@@ -183,7 +183,7 @@ async function setup() {
     return { status: 200, body: r.output.parse(JSON.parse(JSON.stringify(out))) };
   };
   const row = async (name: string) => (await w.core.store.pool.query("select status, account from core.connections where workspace_id = $1 and name = $2", [w.ws, name])).rows[0] as { status: string; account: string | null };
-  return { w, fake, call, row, db: w.db, close: () => w.close() };
+  return { w, fake, call, row, db: w.db, core: w.core, close: () => w.close() };
 }
 const CONNECT = "/api/connections/:id/connect";
 const PAIR = "/api/connections/:id/pair";

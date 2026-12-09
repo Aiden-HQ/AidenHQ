@@ -116,6 +116,7 @@ export async function githubWorld(o: { moduleTicks?: boolean; modules?: string[]
   return {
     h,
     db: h.db,
+    core: h.core,
     vendor,
     agent,
     hooks,
