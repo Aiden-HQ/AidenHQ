@@ -78,8 +78,8 @@ export function namedIn(text: string, tools: readonly ToolView[]): Set<string> {
 /** A tail tool's call: `call`, the real tool and its arguments; `answer`, find's or schema's reply; undefined: not a tail tool. */
 export function tailCall(offered: readonly ToolView[], listed: ReadonlySet<string>, name: string, args: Record<string, unknown>): { call: { view: ToolView | undefined; connection: string; tool: string; args: Record<string, unknown> } } | { answer: { text: string; isError: boolean }; miss?: string } | undefined {
   const t = TAIL_TOOLS.find((x) => x.name === name);
-  // Only a run that lists them (one with a tail) has them.
-  if (!t || !listed.has(t.name)) return undefined;
+  // Answered whenever asked (they reach only the run's own tools): a run whose tail went offline still reads back its retries.
+  if (!t) return undefined;
   const bad = (e: z.ZodError) => ({ answer: { text: `error: schema: ${z.prettifyError(e).slice(0, 600)}`, isError: true } });
   if (t.tool === TAIL_CALL) {
     const p = TailCall.safeParse(args);

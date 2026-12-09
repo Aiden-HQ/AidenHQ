@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
-import { errText, inputValidator, type AttemptRef } from "../kinds/index.ts";
+import { errText, inputValidator, modelToolName, type AttemptRef } from "../kinds/index.ts";
 import type { AgentCalls, AgentTool } from "../sandbox/index.ts";
 import { OwnerCall, questionRoute, subjectOf, type AttemptCtx } from "../work/index.ts";
 import { readContext } from "./context.ts";
@@ -110,9 +110,14 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
       // below (the step, replay, repeats, schema, dispatch, gates, counts) sees that tool.
       const tail = tailCall(got.tools, new Set(listedTools(got.tools).map((t) => t.name)), asked, askedArgs);
       const signalStep = `mcp:${caller.sandbox}:${caller.gen}:${id ?? randomUUID()}:${hashOf([asked, askedArgs])}`;
-      // A retried request a tail tool already answered itself (a miss) reads that answer back, whatever resolves now.
-      const answered = tail && id !== undefined ? (await readState(caller.ws, caller.sandbox)).answers?.[signalStep] : undefined;
-      if (answered) return { text: answered.text, isError: answered.isError };
+      // A retried request reads its first answer back, whatever resolves now: the named tool's (journaled under its own step), else
+      // the tail tool's own (a miss).
+      if (tail && id !== undefined) {
+        const answers = (await readState(caller.ws, caller.sandbox)).answers ?? {};
+        const named = "call" in tail ? answers[`mcp:${caller.sandbox}:${caller.gen}:${id}:${hashOf([modelToolName(tail.call.connection, tail.call.tool), tail.call.args])}`] : undefined;
+        const answered = named ?? answers[signalStep];
+        if (answered) return { text: answered.text, isError: answered.isError };
+      }
       if (tail && ("answer" in tail || !tail.call.view)) {
         // Answered here (find, schema, a tail call naming no tool of the run's): journaled and counted as any call is, so a retried
         // request reads its first answer back and the same call repeated past the limit is refused.
