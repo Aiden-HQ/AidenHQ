@@ -96,7 +96,18 @@ async function boot<W extends World, A extends unknown[]>(key: string, make: (..
   }
   // Rows are replaced with the foreign keys and triggers switched off (a restore is not a write the system would see), by row
   // deletes in one transaction, never truncate: a worker still finishing the last test's write must not deadlock on a table lock.
-  const put = async () => {
+  // A writer of the world that is mid-statement when the deletes start (an attempt finishing its rows) can deadlock with them: the
+  // database picks a victim, and when it is the restore, the restore runs again (nothing of it committed).
+  const restoreRows = async () => {
+    for (let left = 3; ; left--) {
+      try {
+        return await restoreTx();
+      } catch (err) {
+        if (left === 1 || (err as { code?: string }).code !== "40P01") throw err;
+      }
+    }
+  };
+  const restoreTx = async () => {
     const c = await pool.connect();
     try {
       await c.query("begin");
@@ -111,7 +122,10 @@ async function boot<W extends World, A extends unknown[]>(key: string, make: (..
     } finally {
       c.release();
     }
-    // The guard: every table (but the engine's, whose periodic runs start on their own clock) holds what the snapshot did.
+  };
+  const put = async () => {
+    await restoreRows();
+    // The guard (once, outside the retry): every table (but the engine's, whose periodic runs start on their own clock) holds what the snapshot did.
     const now = await live();
     const leaked = tables.flatMap((x, i) => (x.t.startsWith("absurd.") || now.get(i) === saved.get(i) ? [] : [{ x, i }]));
     const extra = Number((await pool.query("select count(*) as n from events.log where position > $1", [base])).rows[0]?.n);
