@@ -1,16 +1,15 @@
-import { afterEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { legacyInvoke } from "../../../test/legacy-stage.ts";
 import { SHIP_STATE } from "../src/legacy-import.ts";
-import { shipWorld, type ShipWorld } from "./world.ts";
+import { sharedWorld } from "../../../test/shared-world.ts";
+import { resetShipWorld, shipWorld, type ShipWorld } from "./world.ts";
 
-let h: ShipWorld | undefined;
-afterEach(async () => {
-  await h?.close();
-  h = undefined;
-});
+// One world for the file, reset before each journey.
+const fresh = sharedWorld(() => shipWorld(), resetShipWorld);
+let h: ShipWorld;
 
 const SHA = (c: string) => c.repeat(40);
 const NOW = "2026-12-01T10:00:00.000Z";
@@ -34,7 +33,7 @@ function legacy(): string {
 const rows = async (x: ShipWorld, sql: string) => (await x.db.owner.pool.query(sql)).rows;
 
 test("each legacy record becomes an adoption with its hand-off, hold and counters, and the fixes asked at its head", async () => {
-  h = await shipWorld();
+  h = await fresh();
   const root = legacy();
   const first = await legacyInvoke(h, "ship", root, [SHIP_STATE], { tasks: { "pc-task-1": TASK_ID } });
   expect(first).toMatchObject({ ok: true, value: { counts: { adoptions: 4, fixes: 3 } } });
@@ -61,7 +60,7 @@ test("each legacy record becomes an adoption with its hand-off, hold and counter
 });
 
 test("an imported fix is not asked again at its head", async () => {
-  h = await shipWorld();
+  h = await fresh();
   await legacyInvoke(h, "ship", legacy(), [SHIP_STATE], { tasks: { "pc-task-1": TASK_ID } });
   // The imported #1 is at generation 2 with its ci fix asked at head a: a red round at the same head files nothing.
   await h.setting("ship_fleet", ["acme/api"]);

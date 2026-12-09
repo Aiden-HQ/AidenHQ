@@ -1,17 +1,16 @@
-import { afterEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { parseManifest } from "@aidenhq/core-sdk";
 import { parse } from "yaml";
 import { randomUUID } from "node:crypto";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { until } from "../../../test/until.ts";
+import { resetSettings, sharedWorld, truncateModules } from "../../../test/shared-world.ts";
 import { gradingWorld } from "./world.ts";
 
-let h: HostWorld | undefined;
-afterEach(async () => {
-  await h?.close();
-  h = undefined;
-});
+// One world for the file, emptied before each journey; journeys use their own ids and read only theirs.
+const fresh = sharedWorld(() => gradingWorld(), async (w) => (await truncateModules(w, "grading"), await resetSettings(w)));
+let h: HostWorld;
 
 async function tool(x: HostWorld, name: string, args: unknown, agent = false) {
   const ref = agent ? { ws: x.ws, agent: randomUUID(), task: randomUUID(), attempt: "a1", fence: 1, authority: "owner" } : undefined;
@@ -20,7 +19,7 @@ async function tool(x: HostWorld, name: string, args: unknown, agent = false) {
 }
 
 test("a closed task is graded once and its line shows", async () => {
-  h = await gradingWorld();
+  h = await fresh();
   expect(await tool(h, "grading_line", { task: 7 })).toEqual({ ok: null });
   expect(await tool(h, "grading_record", { task: 7, verdict: "unmet", reason: "The report says the migration was skipped." }, true)).toEqual({ ok: { task: 7, recorded: true } });
   // A replayed run, even with another verdict, changes nothing.
@@ -30,14 +29,14 @@ test("a closed task is graded once and its line shows", async () => {
 });
 
 test("a grade needs a number, a verdict and a short reason", async () => {
-  h = await gradingWorld();
+  h = await fresh();
   expect(await tool(h, "grading_record", { task: 0, verdict: "met", reason: "x" })).toEqual({ error: expect.stringContaining("task is") });
   expect(await tool(h, "grading_record", { task: 1, verdict: "held", reason: "x" })).toEqual({ error: expect.stringContaining("met or unmet") });
   expect(await tool(h, "grading_record", { task: 1, verdict: "met", reason: "" })).toEqual({ error: expect.stringContaining("reason") });
 });
 
 test("the grader's routine reads closed tasks and nothing is held or sent back", async () => {
-  h = await gradingWorld();
+  h = await fresh();
   const rows = (await h.db.owner.pool.query("select key, task_template from core.schedules where key like 'grading.%'")).rows;
   expect(rows.map((r) => r.key)).toContain("grading.grade");
   const granted = (await h.db.owner.pool.query("select g.tool from core.grants g join core.agents a on a.id = g.agent_id where a.key = 'grader'")).rows.map((r) => r.tool);
@@ -45,7 +44,7 @@ test("the grader's routine reads closed tasks and nothing is held or sent back",
 });
 
 test("the facts decide first: a task closed on a run that did not finish is unmet in code, and only a finished, reported one reaches the grader", async () => {
-  h = await gradingWorld();
+  h = await fresh();
   const x = h;
   const worker = await x.agent("worker");
   const number = async (t: string) => Number((await x.q("select number from core.tasks where id = $1", [t]))[0]?.number);

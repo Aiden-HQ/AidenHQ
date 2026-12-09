@@ -56,9 +56,9 @@ test("bucket only on owner tasks", async () => {
   w = await world();
   const agent = await w.agent("a");
   const t = await w.task(agent);
-  const before = (await w.q("select count(*)::int as n from events.log"))[0].n;
   expect(await w.tx((x) => plan(x, t, { bucket: "today" }, w.owner))).toMatchObject({ kind: "refused", code: "owner_task_only" });
-  expect((await w.q("select count(*)::int as n from events.log"))[0].n).toBe(before);
+  // Not a count of the whole log: the agent's own run appends events in the background.
+  expect(await w.events("task.planned")).toEqual([]);
   // The CHECK holds even for a write that skips the entry.
   await expect(w.q("update core.tasks set bucket = 'today' where id = $1", [t])).rejects.toThrow(/tasks_bucket_owner/);
 });

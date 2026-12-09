@@ -8,13 +8,22 @@ import { readFileSync } from "node:fs";
 import { parseManifest, z } from "@aidenhq/core-sdk";
 import { parse } from "yaml";
 import type { HostWorld } from "../../../test/modhost-world.ts";
+import { resetSettings, sharedWorld, truncateModules } from "../../../test/shared-world.ts";
 import { designWorld } from "./world.ts";
 
-let h: HostWorld | undefined;
+// One world for the plain journeys, emptied before each one. A journey that wires computers or jobs, edits the manifest or changes grants boots its own, closed after it.
+const reset = async (w: HostWorld) => (await truncateModules(w, "design"), await resetSettings(w));
+const fresh = sharedWorld(() => designWorld(), reset);
+const owned: HostWorld[] = [];
 afterEach(async () => {
-  await h?.close();
-  h = undefined;
+  for (const w of owned.splice(0)) await w.close();
 });
+const own = async (o: Parameters<typeof designWorld>[0]) => {
+  const w = await designWorld(o);
+  owned.push(w);
+  return w;
+};
+let h: HostWorld;
 
 const APP = { name: "acme", url: "https://acme.example.com", repo: "acme/web", schedule: "after-deploy" };
 
@@ -44,7 +53,7 @@ async function delivered(x: HostWorld, n: number) {
 }
 
 test("a deployed ui_testing app gets one review", async () => {
-  h = await designWorld();
+  h = await fresh();
   await setting(h, "ui_testing", { apps: [APP, { name: "other", url: "https://o.example.com", schedule: "on-request" }] });
   const first = event("app.deployed", "acme");
   const got = await deliver(h, "on_apps", [first, event("app.deployed", "other")]);
@@ -63,7 +72,7 @@ test("a deployed ui_testing app gets one review", async () => {
 });
 
 test("a push to an app's repo reviews it, a requested pass goes through the same slot, and a stop frees it", async () => {
-  h = await designWorld();
+  h = await fresh();
   await setting(h, "ui_testing", { apps: [APP] });
   expect(await deliver(h, "on_github", [event("push", "ACME/web", "github")])).toHaveLength(1);
   expect(await tool(h, "design_pass_start", { app: "acme" })).toEqual({ error: expect.stringContaining("already running") });
@@ -83,7 +92,7 @@ test("a push to an app's repo reviews it, a requested pass goes through the same
 });
 
 test("a secret's format is checked without the worker seeing it", async () => {
-  h = await designWorld();
+  h = await fresh();
   const x = h;
   const bad = await x.core.settings.checkSecret(x.ws, { module: "design", name: "ui_logins", key: "acme", op: "set", value: { login_url: "not a url", username: "u", password: "p" } });
   expect(bad).toMatchObject({ code: "invalid", errors: [{ field: "login_url" }] });
@@ -98,7 +107,7 @@ test("a secret's format is checked without the worker seeing it", async () => {
 });
 
 test("a ui_testing change is checked whole, and the page proposes it", async () => {
-  h = await designWorld();
+  h = await fresh();
   const x = h;
   const bad = await x.host.workers.invoke("design", "hook:validate", { settings: { ui_testing: { apps: [{ name: "A", url: "ftp://x" }] } } }, 10_000);
   expect(bad).toMatchObject({ ok: true, value: { ok: false, errors: [{ field: "ui_testing" }, { field: "ui_testing" }] } });
@@ -107,7 +116,7 @@ test("a ui_testing change is checked whole, and the page proposes it", async () 
 });
 
 test("evidence is stored for the run's own agent and read back in parts", async () => {
-  h = await designWorld();
+  h = await fresh();
   const x = h;
   const run = await x.db.owner.pool.query("insert into mod_design.runs (id, target, kind, agent, model, status) values ('r-1','t','review','nobody','m','running') returning id");
   expect(run.rowCount).toBe(1);
@@ -124,7 +133,7 @@ test("evidence is stored for the run's own agent and read back in parts", async 
 });
 
 test("design's agents hold only the tools they need", async () => {
-  h = await designWorld();
+  h = await fresh();
   const granted = async (key: string) => (await rows(h as HostWorld, `select g.connection || '.' || g.tool as t from core.grants g join core.agents a on a.id = g.agent_id where a.key = '${key}' and g.connection = 'design' order by 1`)).map((r) => r.t);
   expect(await granted("ui-designer")).toEqual([]);
   expect(await granted("ui-reviewer")).toContain("design.design_run_finish");
@@ -161,7 +170,7 @@ async function heldTask(x: HostWorld, agent: string, by: unknown, markers: strin
 }
 
 test("with computers wired, the UI Reviewer opens coding sessions from the first start", async () => {
-  h = await designWorld({ code: computers() });
+  h = await own({ code: computers() });
   const got = await rows(h, "select g.tool from core.grants g join core.agents a on a.id = g.agent_id where a.key = 'ui-reviewer' and g.connection = 'code'");
   expect(got.map((r) => r.tool)).toEqual(["code_session"]);
 });
@@ -208,7 +217,7 @@ test("a pass's session signs in through the kernel, which hands its box only the
   let reply: (i: Record<string, string>) => { output: unknown; log?: string } | Promise<{ output: unknown; log?: string }> = () => ({ output: signedInState(), log: `typed ${PASSWORD} into #password` });
   const fake = fakeJobs((i) => reply(i));
   try {
-    h = await designWorld({ code: computers(), jobs: fake.jobs });
+    h = await own({ code: computers(), jobs: fake.jobs });
     const x = h;
     const boxOp = x.core.boxOp;
     if (!boxOp) throw new Error("the kernel has no box ops");
@@ -346,7 +355,7 @@ test("a pass's session signs in through the kernel, which hands its box only the
 });
 
 test("an AidenHQ app's pass gets a read-only session for its box, never a supplied login", async () => {
-  h = await designWorld({ code: computers(), jobs: fakeJobs(() => ({ output: {} })).jobs });
+  h = await own({ code: computers(), jobs: fakeJobs(() => ({ output: {} })).jobs });
   const x = h;
   const boxOp = x.core.boxOp;
   if (!boxOp) throw new Error("the kernel has no box ops");
@@ -373,7 +382,7 @@ test("an AidenHQ app's pass gets a read-only session for its box, never a suppli
 });
 
 test("the box puts its own run's files and reads any run's, as bytes", async () => {
-  h = await designWorld({ code: computers() });
+  h = await own({ code: computers() });
   const x = h;
   const reviewer = String((await rows(x, "select id from core.agents where key = 'ui-reviewer'"))[0]?.id);
   const pass = await heldTask(x, reviewer, { kind: "system" }, []);
@@ -415,7 +424,7 @@ test("the box puts its own run's files and reads any run's, as bytes", async () 
 
 test("the kernel signs in only with a secret the module marks for boxes", async () => {
   const fake = fakeJobs(() => ({ output: signedInState() }));
-  h = await designWorld({ code: computers(), jobs: fake.jobs, edit: { "manifest.yaml": (t) => t.replace("    box: true\n", "") } });
+  h = await own({ code: computers(), jobs: fake.jobs, edit: { "manifest.yaml": (t) => t.replace("    box: true\n", "") } });
   const x = h;
   await setting(x, "ui_testing", { apps: [APP] });
   x.vault.put("secrets/design/ui_logins", JSON.stringify({ acme: { login_url: "https://acme.example.com/login", username: "u", password: "pw-unmarked" } }));
@@ -428,7 +437,7 @@ test("the kernel signs in only with a secret the module marks for boxes", async 
 });
 
 test("the UI testing page is a served view over tools Design declares, with the sign-ins its secret allows", async () => {
-  h = await designWorld();
+  h = await fresh();
   // The Board registers `page` with its page routes; this world has no Board.
   h.host.registerOpNamespace("page", z.string().regex(/^[a-z][a-z0-9-]{0,30}$/));
   const r = parseManifest(parse(readFileSync(new URL("../manifest.yaml", import.meta.url), "utf8")), "official");
