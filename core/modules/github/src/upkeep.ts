@@ -89,7 +89,7 @@ async function runsAt(gh: GitHub, owner: string, name: string, at: string): Prom
     const body = parse(got.body);
     // As the App where its installation claims the permission but the token lacks it: the identity that must be granted it is named.
     if (got.status === 403 && /Resource not accessible by integration/.test(got.body)) throw new Refused(`GitHub refused ${owner}/${name}'s Actions runs as the ${got.app ? "install's App" : "GitHub sign-in"} (403: that token lacks the Actions permission): ${got.app ? "grant the App's installation the Actions permission in GitHub" : "reconnect GitHub with the workflow scope"}; nothing was re-run`);
-    if (got.status >= 300) throw new HttpError(got.status, `GitHub ${got.status} for GET ${path}: ${errorDetail(body)}`);
+    if (got.status >= 300) throw new HttpError(got.status, `GitHub ${got.status} for GET ${path}${got.status === 404 ? " (not found, or the account has no access)" : ""}: ${errorDetail(body)}`);
     const rows = z.object({ workflow_runs: z.array(Run) }).parse(body).workflow_runs;
     out.push(...rows.filter((r) => r.head_sha === at));
     if (rows.length < 100) break;

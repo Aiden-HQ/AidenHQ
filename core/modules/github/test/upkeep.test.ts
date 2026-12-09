@@ -390,6 +390,19 @@ test("a job on a later page is inspected before a whole run is cancelled", async
   expect(sent(w)).toHaveLength(0);
 }, 90_000);
 
+test("a runs listing GitHub answers 404 names the missing access, never a bare not-found", async () => {
+  g = await pool("publish", { publish: {} });
+  const w = g;
+  w.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/repos/acme/api/pulls/7") return { status: 200, body: pull() };
+    if (p === "/repos/acme/api/actions/runs") return { status: 404, body: { message: "Not Found" } };
+    return { status: 200, body: { check_runs: [] } };
+  };
+  expect(await w.call("pr_rerun", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "refused", why: expect.stringContaining("no access") });
+  expect(sent(w)).toHaveLength(0);
+}, 90_000);
+
 test("after a full batch of cancellations drains, the tick asks for the stalled runs beyond it", async () => {
   const long = new Date(Date.now() - 10 * 60_000).toISOString();
   const runs = Array.from({ length: 5 }, (_, i) => ({ id: 100 + i, workflow_id: 1, event: "pull_request", pull_requests: [{ number: 7 }], status: "in_progress", conclusion: null as string | null, run_attempt: 1, created_at: long, head_sha: HEAD }));
