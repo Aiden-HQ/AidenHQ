@@ -3,7 +3,7 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { DecisionsView } from "../src/Decisions";
+import { DecisionsView, groupsIn, groupTries } from "../src/Decisions";
 import type { DecisionRow } from "../src/kernel-ops";
 import { stubGlobal, unstubAllGlobals } from "./stubs";
 
@@ -58,5 +58,14 @@ describe("Decisions", () => {
     expect(tabs.find((t) => t.getAttribute("aria-selected") === "true")?.textContent).toContain("All");
     expect(tabs.find((t) => t.textContent?.startsWith("Being reviewed"))?.textContent).toContain("0");
     expect(el.textContent).toContain("Waiting for you");
+  });
+});
+
+describe("try groups and filters", () => {
+  it("a retry that delivered is not listed as failed: the group is filtered by its newest try", () => {
+    const d = { ...decision("approved"), id: "33333333-3333-4333-8333-333333333333" };
+    const groups = groupTries([row("a", { decision: d, state: "delivered" }), row("b", { decision: d, state: "failed" })]);
+    expect(groupsIn(groups, "failed")).toHaveLength(0);
+    expect(groupsIn(groups, "all")).toHaveLength(1);
   });
 });

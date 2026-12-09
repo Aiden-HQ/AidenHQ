@@ -4,9 +4,9 @@ import { AgentId, refuse, TaskId, type Actor, type Refusal, type UserId, type Wo
 import type { Tx } from "../store/index.ts";
 import { scheduleProblem } from "../settings/index.ts";
 import { facts } from "../memory/index.ts";
-import { assign, attach, authorityFor, chatTask, close, comment, correct, createTask, edit, markRead, merge, order, plan, RECORD_DAYS, recur, reopen, retry, runNow, runTrial, seen, settleChat, sideChat, skipStep, snooze, startChat, tips, stop, stopRun, type Plan, type W } from "../work/index.ts";
+import { assign, attach, authorityFor, chatTask, close, comment, correct, createTask, edit, markRead, merge, order, plan, RECORD_DAYS, recur, reopen, retry, runNow, runTrial, seen, settleChat, sideChat, skipStep, snooze, startChat, tips, stop, stopRecurring, stopRun, type Plan, type W } from "../work/index.ts";
 import {
-  Agents, AgentPage as AgentPageOut, Assigned, Board, Bucket, Priority, ChatMessage, GetStartedSkip, GetStartedTips, ModelCatalog, HomeSeen, Needs, NeedsPage, NotRight, Stopped, HomeSnooze, Planned, SearchQuery, SearchResult, TaskEdit, TaskMerge, TaskOrder, Ordered, TaskPlan, Chats, CostLedger, CostsWindow, CostTop, DecisionDecide, Decided, DecisionsList, ExplainQuery, Explanation, Flow, Home, IssueView, Ok, Posted, Refs, RefsQuery, RecurringSet, Replay, Resolved, RunStarted, RunTrace, ScheduleRun, TaskAssign,
+  Agents, AgentPage as AgentPageOut, Assigned, Board, Bucket, Priority, ChatMessage, GetStartedSkip, GetStartedTips, ModelCatalog, HomeSeen, Needs, NeedsPage, NotRight, Stopped, HomeSnooze, Planned, SearchQuery, SearchResult, TaskEdit, TaskMerge, TaskOrder, Ordered, TaskPlan, Chats, CostLedger, CostsWindow, CostTop, DecisionDecide, Decided, DecisionsList, ExplainQuery, Explanation, Flow, Home, IssueView, Ok, Posted, Refs, RefsQuery, RecurringSet, RecurringStopped, Replay, Resolved, RunStarted, RunTrace, ScheduleRun, TaskAssign,
   ChatsPage, ChatSettle, ChatSettled, NewChat, NewChatOut, SideChat, SideChatAsk, TaskAttach, TaskClose, TaskComment, TaskCreate, TaskCreated, TaskRecurring, Why, WhyInput, WriteResolve, type SettingRow,
   AgentMemory, AgentStop, AgentStopped, ConnectionAccess, ModuleContents, Scorecard, Teammates, TeammateStarted,
 } from "./contract.ts";
@@ -427,9 +427,11 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
         const made = await asOwner(ctx, async (tx, o) => {
           const t = await taskIn(tx, ctx.ws, ctx.params.id);
           if (!t) return notFound("task");
-          if (!t.agent) return refuse("owner_task", "only a task an agent holds can repeat");
           if (t.schedule) return { existing: t.schedule };
-          const made = await recur(w(tx, ctx.ws), t.id, { cron, tz, by: o.by });
+          // A task the owner holds repeats through an agent that runs each copy; an agent's own task repeats with its holder.
+          const runner = t.agent ? undefined : AgentId.safeParse((await tx.query("select id from core.agents where workspace_id = $1 and id::text = $2 and enabled and not internal", [ctx.ws, ctx.input.agent ?? ""])).rows[0]?.id).data;
+          if (!t.agent && !runner) return refuse("owner_task", "name the teammate that runs each copy of a task you hold");
+          const made = await recur(w(tx, ctx.ws), t.id, { cron, tz, by: o.by, ...(runner ? { agent: runner } : {}) });
           return typeof made === "string" ? { schedule: made } : made;
         });
         if ("kind" in made) return made;
@@ -446,6 +448,20 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
         }
         return { schedule: id };
       },
+    }),
+    route({
+      method: "POST",
+      path: "/api/tasks/:id/recurring/stop",
+      auth: "session",
+      input: NoInput,
+      output: RecurringStopped,
+      // Only the schedule a task made for itself ends here; a module's routine is the module's to change (its settings).
+      handle: (ctx) =>
+        asOwner(ctx, async (tx, o) => {
+          const t = await taskIn(tx, ctx.ws, ctx.params.id);
+          if (!t) return notFound("task");
+          return { stopped: t.schedule ? await stopRecurring(w(tx, ctx.ws), t.id, o.by) : false };
+        }),
     }),
     route({
       method: "POST",

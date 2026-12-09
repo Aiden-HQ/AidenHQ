@@ -1133,6 +1133,22 @@ export async function recur(w: W, task: TaskId, b: { cron: string; tz: string; b
   return id;
 }
 
+/**
+ * Ends the schedule a task made for itself (`recur`): only the definition task's own, whose template names its number, so a copy
+ * the schedule filed (it carries the same `schedule_id`) and a module's routine (it has a key) are never stopped here.
+ * Answers whether a schedule ended.
+ */
+export async function stopRecurring(w: W, task: TaskId, by: Actor): Promise<boolean> {
+  const gone = await w.tx.query(
+    `delete from core.schedules s using core.tasks t where s.workspace_id = $1 and s.id = t.schedule_id and s.key is null and t.workspace_id = s.workspace_id and t.id = $2
+       and s.task_template->>'body' like 'Definition: task #' || t.number || E'.\n%' returning s.id`,
+    [w.ws, task],
+  );
+  if (!gone.rows[0]) return false;
+  await emit(w, "task.recurring_stopped", { actor: by, task, body: { schedule: z.string().parse(gone.rows[0].id) } });
+  return true;
+}
+
 /** A filing key as legacy stored it (`<!-- source:<key> -->`): one `source:` prefix, however many the caller wrote. */
 export const filingKey = (marker: string) => `source:${marker.trim().replace(/^(source:)+/, "")}`;
 

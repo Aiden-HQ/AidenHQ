@@ -263,7 +263,7 @@ const ledger = {
   overview: { today: { usd: 1.5, calls: 3, prev: 3 }, week: { usd: 12, calls: 40, prev: 6 }, month: { usd: 50, calls: 200, prev: null }, limits: { day: { spent: 1.5, cap: 100 }, month: { spent: 50, cap: 100 } }, todayByAgent: [] },
   totals: metrics(12), models: [{ ...metrics(12), model: "openai/gpt-luna-latest" }],
   agents: [{ ...metrics(12), agentId: "id-iris", name: "Iris", model: "openai/gpt-luna-latest", today: 1.5 }],
-  features: [], tasks: [{ task: { id: "t-9", identifier: "WOR-9", title: "Rebuild the digest" }, usd: 7.25, calls: 31 }], series: [{ t: "2026-12-05", model: "openai/gpt-luna-latest", usd: 5, calls: 4 }, { t: "2026-12-06", model: "openai/gpt-luna-latest", usd: 7, calls: 6 }],
+  features: [{ feature: "agents", usd: 9, calls: 40, input: 1000, cached: 500, output: 200 }], tasks: [{ task: { id: "t-9", identifier: "WOR-9", title: "Rebuild the digest" }, usd: 7.25, calls: 31 }], series: [{ t: "2026-12-05", model: "openai/gpt-luna-latest", usd: 5, calls: 4 }, { t: "2026-12-06", model: "openai/gpt-luna-latest", usd: 7, calls: 6 }],
 };
 
 describe("Costs", () => {
@@ -280,7 +280,9 @@ describe("Costs", () => {
     expect(el.querySelector("[aria-label='Costliest tasks']")?.textContent).toContain("$7.25");
     expect(el.querySelector("a[href='#/t/t-9']")?.textContent).toBe("Rebuild the digest");
     expect(el.textContent).not.toContain("Coming with the next update");
-    for (const cut of ["department", "Wasted", "Insight", "Features"]) expect(el.textContent).not.toContain(cut);
+    for (const cut of ["department", "Wasted", "Insight"]) expect(el.textContent).not.toContain(cut);
+    // The Features card: which part of the system spent it.
+    expect(el.querySelector("[aria-label='Spend by feature']")?.textContent).toContain("Agents");
     // The range follows the address and asks again.
     await act(async () => ([...el.querySelectorAll("[role=radio], button")].find((b) => b.textContent === "30 days") as HTMLButtonElement).click());
     await settle();
