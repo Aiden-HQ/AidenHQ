@@ -209,3 +209,15 @@ test("an input with no kind is a fenced notice, never an agent's request", () =>
   expect(fullPrompt).toContain("## A notice on this task");
   expect(outsideFences(fullPrompt)).not.toContain("do it");
 });
+
+test("owner comments that arrived together are numbered, so each is its own ask and none reads as a continuation", () => {
+  const c = ctx({ inputs: [owner("ASK-ONE: delegate to the Researcher"), owner("ASK-TWO: show the brief's data")] });
+  const { prompt, fullPrompt } = codexPrompt(c, { ...o, resumed: false });
+  for (const p of [prompt, fullPrompt]) {
+    expect(p).toContain("Their 2 newest comments, sent together: each is its own request, so answer every one of them");
+    expect(p).toContain("### Comment 1 of 2\n\nASK-ONE: delegate to the Researcher");
+    expect(p).toContain("### Comment 2 of 2\n\nASK-TWO: show the brief's data");
+  }
+  // One comment keeps the single form.
+  expect(codexPrompt(ctx({ inputs: [owner("ONLY")] }), { ...o, resumed: false }).fullPrompt).not.toContain("### Comment 1 of");
+});

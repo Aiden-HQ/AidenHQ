@@ -369,3 +369,36 @@ test("slack_post goes out exactly as signed, and a user id opens the DM when it 
   const signed = await x.q("select args->>'text' as text from core.writes where workspace_id = $1 and tool = 'slack_post' and args->>'channel' = 'U0PERSON1'", [x.ws]);
   expect(signed[0]?.text).toBe(bodies[2]?.[1].text);
 }, 60_000);
+
+test("the digest lists a notice once, and not at all when the owner was already told it as an alert", async () => {
+  const { x } = await world();
+  await x.db.owner.pool.query("insert into core.settings (workspace_id, key, value) values ($1, 'timezone', '\"UTC\"') on conflict (workspace_id, key) do update set value = excluded.value", [x.ws]);
+  await x.db.owner.pool.query("insert into core.notice_cursor (workspace_id, digest_date) values ($1, to_char(now() at time zone 'utc', 'YYYY-MM-DD')) on conflict (workspace_id) do update set digest_date = excluded.digest_date", [x.ws]);
+  // Each notice is recorded, then every row is aged an hour, so the next is past the 10 minutes a repeat is refused within.
+  const tell = async (n: OwnerNotice) => {
+    await notice(x, n);
+    await pass(x);
+    await x.q("update core.notices set created_at = created_at - interval '1 hour' where workspace_id = $1", [x.ws]);
+  };
+  // The same line twice, past the 10 minutes a repeat is refused within: one line of the digest. The same key worded anew
+  // replaces the earlier line.
+  await tell({ kind: "info", text: "GitHub org agglayer needs SSO.", dedupe_key: "sso:agglayer" });
+  await tell({ kind: "info", text: "GitHub org agglayer needs SSO.", dedupe_key: "sso:agglayer" });
+  await tell({ kind: "info", text: "Brief ready.", dedupe_key: "brief" });
+  await tell({ kind: "info", text: "Brief updated: two items settled.", dedupe_key: "brief" });
+  await tell({ kind: "info", text: "Nothing else repeats." });
+  // The owner was told this one as an alert, whatever its words.
+  await tell({ kind: "info", text: "Disk is nearly full.", dedupe_key: "disk" });
+  await tell({ kind: "alert", text: "Disk is full: free some space.", dedupe_key: "disk" });
+  // News after an alert of the same key is still news.
+  await tell({ kind: "info", text: "Disk space is back.", dedupe_key: "disk" });
+  const tomorrow = new Date();
+  tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
+  tomorrow.setUTCHours(10, 0, 0, 0);
+  x.clock.offsetMs = tomorrow.getTime() - Date.now();
+  await pass(x);
+  const rows = await notices(x);
+  const digest = rows.find((r) => r.kind === "report");
+  expect(String(digest?.text)).toBe("Digest: 4 updates\n\n- GitHub org agglayer needs SSO.\n- Brief updated: two items settled.\n- Nothing else repeats.\n- Disk space is back.");
+  expect(rows.filter((r) => r.state === "duplicate").length).toBe(3);
+}, 60_000);
