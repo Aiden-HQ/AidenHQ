@@ -78,12 +78,12 @@ const rowOf = (r: Row): DecisionRow =>
     createdAt: iso(r.created_at),
   });
 
-/** Writes newest first with their decision and outcome; `pending` keeps only those the owner has yet to decide. */
-export async function decisionRows(tx: Tx, ws: WorkspaceId, o: { task?: string; pending?: boolean; ids?: string[]; limit: number }): Promise<DecisionRow[]> {
+/** Writes newest first with their decision and outcome; `pending` keeps only those the owner has yet to decide, `expired` only those that timed out or were replaced. */
+export async function decisionRows(tx: Tx, ws: WorkspaceId, o: { task?: string; pending?: boolean; expired?: boolean; ids?: string[]; limit: number }): Promise<DecisionRow[]> {
   const { rows } = await tx.query(
-    `${SELECT} where w.workspace_id = $1 and ($2::uuid is null or coalesce(d.task_id, w.task_id) = $2) and (not $3 or (d.state = 'pending' and d.expires_at > now()))
+    `${SELECT} where w.workspace_id = $1 and ($2::uuid is null or coalesce(d.task_id, w.task_id) = $2) and (not $3 or (d.state = 'pending' and d.expires_at > now())) and (not $6 or d.state = 'expired')
        and ($4::uuid[] is null or w.id = any($4)) order by w.created_at desc limit $5`,
-    [ws, o.task ?? null, o.pending ?? false, o.ids ?? null, o.limit],
+    [ws, o.task ?? null, o.pending ?? false, o.ids ?? null, o.limit, o.expired ?? false],
   );
   return rows.map((r) => rowOf(Row.parse(r)));
 }

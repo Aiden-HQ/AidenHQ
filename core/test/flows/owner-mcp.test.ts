@@ -41,7 +41,6 @@ const DECIDE: { executor: Executor; review: ReviewHook } = {
 };
 // One core per kind for the file, with its owner signed up and enrolled once (a password hash and a TOTP secret cost more than the rest
 // of a test's setup); each test restores the tables, builds its own Board listener and signs in on it.
-let coreTables: string[] = [];
 type Kind = "plain" | "decide";
 async function makeCore(kind: Kind) {
   const w = await world(kind === "decide" ? DECIDE : {});
@@ -50,7 +49,6 @@ async function makeCore(kind: Kind) {
   if (typeof signed !== "string") throw new Error(signed.why);
   const enrolled = await w.core.identity.enrollTotp(owner);
   if (!("uri" in enrolled)) throw new Error(enrolled.why);
-  coreTables = (await w.q("select quote_ident(schemaname) || '.' || quote_ident(tablename) as t from pg_tables where (schemaname = 'auth' or (schemaname = 'core' and tablename not in ('settings', 'subject_revs'))) order by 1")).map((r) => String(r.t));
   return Object.assign(w, { user: signed as UserId, uri: enrolled.uri, instanceName: w.core.view.get(w.ws, "instance_name") });
 }
 const core = sharedWorld<Awaited<ReturnType<typeof makeCore>>, [Kind]>(
@@ -60,7 +58,7 @@ const core = sharedWorld<Awaited<ReturnType<typeof makeCore>>, [Kind]>(
     await w.db.owner.pool.query("select pg_notify('core_settings', $1)", [w.ws]);
     await until("the settings view is back to its boot values", async () => JSON.stringify(w.core.view.get(w.ws, "instance_name")) === JSON.stringify(w.instanceName) || undefined);
   },
-  { key: (kind) => kind, tables: () => coreTables },
+  { key: (kind) => kind },
 );
 
 // A running core with the Board's routes and the owner MCP on one real listener, and an owner who signs in for real.

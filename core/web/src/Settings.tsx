@@ -317,6 +317,7 @@ function VersionRow({ onSignIn }: { onSignIn: () => void }) {
     }
   };
   const help = error ?? said ?? (status?.error ? `The last update failed: ${status.error}` : status?.available ? `${status.available.release} is available${status.available.notes.length ? `: ${status.available.notes[0]}` : ""}.` : "You are up to date.");
+  const notes = status?.available?.notes ?? [];
   return (
     <section className="st-group">
       <header className="st-group-head"><h2>Version</h2></header>
@@ -324,6 +325,11 @@ function VersionRow({ onSignIn }: { onSignIn: () => void }) {
         <FieldRow title={status?.running ?? "Not known yet"} help={help}>
           <Button variant={status?.available ? "primary" : undefined} onClick={() => void go()} disabled={busy || !status}>{busy ? "Updating…" : "Update now"}</Button>
         </FieldRow>
+        {notes.length > 1 && (
+          <Disclosure summary={`What's in ${status?.available?.release}`}>
+            <ul className="st-notes">{notes.map((n) => <li key={n}>{n}</li>)}</ul>
+          </Disclosure>
+        )}
       </div>
     </section>
   );

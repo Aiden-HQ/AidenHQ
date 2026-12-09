@@ -109,7 +109,7 @@ async function onAlert(input: unknown, ctx: HostApi) {
   });
 }
 
-/** One task for the fleet's operator per stopped host service (the kernel's `host.alert`; it tells the owner of a core service itself). */
+/** One task for the fleet's operator per updater alert (the kernel's `host.alert`: a stopped service, a full disk, a model a release broke; it tells the owner of a core service itself). */
 async function onHostAlert(input: unknown, ctx: HostApi) {
   const events = isMap(input) && Array.isArray(input.events) ? input.events.filter(isDelivered) : [];
   return ctx.db.tx(async ({ query }) => {
@@ -121,7 +121,7 @@ async function onHostAlert(input: unknown, ctx: HostApi) {
         const text = str(body.text);
         const at = str(body.at) ?? e.position;
         if (!id || !text) return [];
-        const a: Alert = { fingerprint: id, starts_at: at, ends_at: null, status: "firing", alertname: "HostServiceDown", severity: body.severity === "critical" ? "critical" : "warning", summary: text, labels: {} };
+        const a: Alert = { fingerprint: id, starts_at: at, ends_at: null, status: "firing", alertname: id.startsWith("service:") ? "HostServiceDown" : `Updater ${id.split(":")[0]}`, severity: body.severity === "critical" ? "critical" : "warning", summary: text, labels: {} };
         const key = `host:${alertKey(a)}`;
         const claimed = await query("insert into filed (alert, critical) values ($1, $2) on conflict (alert) do nothing returning alert", [key, isCritical(a)]);
         if (!claimed.rowCount) return [];

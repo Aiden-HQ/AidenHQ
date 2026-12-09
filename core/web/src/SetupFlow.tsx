@@ -51,7 +51,7 @@ export function SetupFlow({ module, inline, onDone, onSignIn }: { module: string
   return (
     <div className="setup-overlay">
       <main className="st-page setup-page">
-        <PageHeader title={`Set up ${mine?.title ?? words(module)}`} />
+        <PageHeader title={`Set up ${mine?.title ?? words(module)}`} sub={mine?.view.why} />
         {body}
         {flows === null && <Button onClick={onDone}>Back</Button>}
       </main>
@@ -94,6 +94,7 @@ function Ways({ module, flows, done, pairings, inline, onDone, onSignIn }: { mod
   const complete = done || n >= flow.steps.length;
   return (
     <div className="setup-ways">
+      {done && new URLSearchParams(location.hash.split("?")[1] ?? "").get("change") === "1" && <Banner>Changing setup: your current choices are shown. Pasting a secret replaces the saved one (its value is never shown).</Banner>}
       {flows.length > 1 && <Segmented label="Way to set up" options={flows.map((f) => [f.id, f.label] as const)} value={way} onChange={setWay} />}
       {flow.steps.map((s, i) => (
         <StepCard key={`${flow.id}:${s.id}`} module={module} flow={flow.id} step={s} n={i + 1} state={complete || i < n ? "done" : i === n ? "open" : "wait"} onSignIn={onSignIn} onDone={() => setFinished((f) => ({ ...f, [way]: Math.max(f[way] ?? 0, i + 1) }))} />
@@ -105,6 +106,12 @@ function Ways({ module, flows, done, pairings, inline, onDone, onSignIn }: { mod
         </footer>
       )}
       {complete && inline && <p className="setup-ok-line">Set up.</p>}
+      {!complete && !inline && (
+        <footer className="setup-foot">
+          <span className="setup-hint">Not now? Close this and finish later from <a href="#/agents/modules">Modules</a>.</span>
+          <Button onClick={onDone}>Finish later</Button>
+        </footer>
+      )}
     </div>
   );
 }
