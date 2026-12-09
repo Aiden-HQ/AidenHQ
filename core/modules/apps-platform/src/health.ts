@@ -77,7 +77,10 @@ async function look(ctx: HostApi, position: string, now: number): Promise<{ call
       [l.name, CLAIM_STALE_S],
     );
     const last = rows[0];
-    if (last) await ctx.db.query("delete from pending_first_deploy where app = $1", [l.name]);
+    // The timer starts at the first look that saw the app pending. It is dropped once the app has a deploy, and also while it is no
+    // longer due an automatic first deploy (switched off, made stateful, module not loaded): such an app keeps its row in `looks` but
+    // would otherwise carry a timestamp from before that change, so a later switch-back would report a stall before its new window.
+    if (last || l.first !== true) await ctx.db.query("delete from pending_first_deploy where app = $1", [l.name]);
     // A declared app with no deploy on this core yet (a cutover starts a fresh history): it is unconfirmed, not down, but a
     // first deploy that never lands must not sit unmonitored. Past FIRST_DEPLOY_S it is raised once (`first_deploy_stalled`),
     // and a later first deploy's healthy look closes it like any other outage.
@@ -140,24 +143,26 @@ async function look(ctx: HostApi, position: string, now: number): Promise<{ call
       out.push({ position, kind: "call", connection: "apps", tool: "app_incident", args: { app: l.name, kind: seen.kind, detail: seen.why, gen: Number(last.gen) }, ref: `incident:${l.name}:${position}` });
     }
   }
-  // An app that is gone or no longer due a first deploy keeps no pending marker.
+  // An app that is gone keeps no pending marker (one no longer due a first deploy was dropped above, as the loop reached it).
   await ctx.db.query("delete from pending_first_deploy where app <> all($1::text[])", [looks.map((l) => l.name)]);
   return { calls: out, alerts: await alerts(ctx, position, looks, now) };
 }
 
 /**
  * Whether an app with no deploy row has waited past FIRST_DEPLOY_S for its first. The window starts at the first look that saw
- * it pending (pending_first_deploy). The incident row is the dedupe: an open `first_deploy_stalled` means one is already raised, and
- * its own insert (`incidents.ts`) rechecks the app is still due a first deploy before writing it — so a look queued before the first
- * deploy started opens nothing, and the next tick raises it again rather than recording it as filed. The first deploy's healthy look
- * closes the incident like any other.
+ * it pending (pending_first_deploy). A published `first_deploy_stalled` is the dedupe: an unpublished row is raised again so its event
+ * gets appended, and the row's own insert (`incidents.ts`) rechecks the deadline, that the app is still due a first deploy, and that no
+ * deploy is in progress — so a look queued before the first deploy started opens nothing, and the next tick raises it again rather than
+ * recording it as filed. The first deploy's healthy look closes the incident like any other.
  */
 async function firstDeployStalled(ctx: HostApi, name: string, now: number): Promise<boolean> {
   const { rows } = await ctx.db.query("insert into pending_first_deploy (app, since) values ($1, now()) on conflict (app) do update set since = pending_first_deploy.since returning since", [name]);
   const first = rows[0];
   const since = first?.since instanceof Date ? first.since.getTime() : typeof first?.since === "string" ? Date.parse(first.since) : Number(first?.since ?? now);
   if (!Number.isFinite(since) || now - since < FIRST_DEPLOY_S * 1000) return false;
-  return (await ctx.db.query("select 1 from incidents where app = $1 and kind = 'first_deploy_stalled' and closed_at is null", [name])).rowCount === 0;
+  // Only a *published* incident is the record that the routine was woken: a row the worker left unpublished (it stopped between the
+  // insert and the event) is raised again, so the next tick appends its event under the same id and publishes it.
+  return (await ctx.db.query("select 1 from incidents where app = $1 and kind = 'first_deploy_stalled' and closed_at is null and published", [name])).rowCount === 0;
 }
 
 // The post-deploy watch (legacy loops.ts watchRollback): a healthy auto-deploy that starts failing within WATCH_MS, with the app's own

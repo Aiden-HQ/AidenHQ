@@ -1,5 +1,5 @@
 import { CLAIM_STALE_S, close, raise } from "./incidents.ts";
-import { failedTry, isAuto, stillAuto } from "./reconcile.ts";
+import { BUILD_ATTEMPTS, failedTry, isAuto, stillAuto } from "./reconcile.ts";
 import type { HostApi } from "@aidenhq/core-sdk";
 import { LIVE_KEPT_MS } from "./builds.ts";
 import { summary } from "./checks.ts";
@@ -108,6 +108,17 @@ async function healthy(ctx: HostApi, name: string, before?: number, not?: { imag
   return rows[0] ? rowOf(rows[0]) : undefined;
 }
 
+/**
+ * The status of an app with no generation on this core, from its deploy asks: pending while one is still going, and the failure once
+ * its tries are spent (the reconcile pass has raised `build_failed`) — an exhausted first build is not "awaiting its first deploy".
+ */
+async function statusOfNoDeploy(ctx: HostApi, name: string): Promise<{ state: "pending" | "unknown"; detail: string }> {
+  const ask = (await ctx.db.query("select sha, tries from auto_deploys where app = $1", [name])).rows[0];
+  if (!ask || Number(ask.tries) < BUILD_ATTEMPTS) return awaiting(name);
+  const what = ask.sha === null ? "its first deploy" : `the deploy of ${String(ask.sha).slice(0, 12)}`;
+  return { state: "unknown" as const, detail: `app ${name} has no generation on this core yet: ${what} never got running after ${Number(ask.tries) || 1} tries (see app_deploy, or deploy a new commit)` };
+}
+
 export async function list(ctx: HostApi): Promise<unknown> {
   const apps = await ctx.host("apps.list", {});
   if (!Array.isArray(apps)) throw new Error("apps.list answered no list");
@@ -124,7 +135,7 @@ export async function list(ctx: HostApi): Promise<unknown> {
       const past = await history(ctx, name);
       // No generation on this core yet (a cutover starts a fresh deploy history): say pending, never `status: null`. An app
       // whose module is not loaded is listed with its reason (the kernel's `state`/`detail`), unknown rather than missing.
-      const now = isMap(a) && a.state === "unknown" ? { state: "unknown", detail: String(a.detail ?? "") } : past.length ? await status(ctx, name) : awaiting(name);
+      const now = isMap(a) && a.state === "unknown" ? { state: "unknown", detail: String(a.detail ?? "") } : past.length ? await status(ctx, name) : await statusOfNoDeploy(ctx, name);
       return { ...a, status: now, last: past[0] ?? null, ...(open ? { incident: { kind: String(open.kind), detail: String(open.detail), opened_at: String(open.opened_at) } } : {}), ...(build ? { build } : {}) };
     }),
   );
@@ -152,7 +163,7 @@ export async function show(input: unknown, ctx: HostApi): Promise<unknown> {
   const previews = (isMap(live) && Array.isArray(live.previews) ? live.previews : []).flatMap((p) => (isMap(p) && p.app === name ? [{ pr: p.pr, sha: p.sha, state: p.state, ...(p.url ? { url: p.url } : {}), ...(p.reason ? { reason: p.reason } : {}) }] : []));
   const deploys = await history(ctx, name);
   // An app the registry knows but with no generation here yet: pending first deploy, never `status: null` beside an empty history.
-  return { name, status: now ?? (deploys.length ? null : awaiting(name)), deploys, ...(previews.length ? { previews } : {}) };
+  return { name, status: now ?? (deploys.length ? null : await statusOfNoDeploy(ctx, name)), deploys, ...(previews.length ? { previews } : {}) };
 }
 
 // One service's newest lines, or every service's (legacy app_logs: `service`, `tail` 1-1000).

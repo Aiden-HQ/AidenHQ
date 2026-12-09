@@ -10,7 +10,7 @@ import { awaitingDetail, FIRST_DEPLOY_S } from "../src/unready.ts";
 // only what these paths read, so the assertions hold whatever the launcher would have said.
 
 type Query = { sql: string; rows: Record<string, unknown>[] };
-function host(answers: { status?: () => unknown; deploys?: Record<string, unknown>[]; facts?: () => unknown; list?: unknown }) {
+function host(answers: { status?: () => unknown; deploys?: Record<string, unknown>[]; facts?: () => unknown; list?: unknown; asks?: Record<string, unknown>[] }) {
   const queries: Query[] = [];
   const db: { query(sql: string, params?: unknown[]): Promise<{ rows: Record<string, unknown>[]; rowCount: number }>; tx<T>(fn: (q: { query: typeof db.query }) => Promise<T>): Promise<T> } = {
     async query(sql: string) {
@@ -18,6 +18,11 @@ function host(answers: { status?: () => unknown; deploys?: Record<string, unknow
       // `healthy()` asks only for healthy rows: the failed generation below is not one.
       if (sql.includes("from deploys")) {
         const rows = (answers.deploys ?? []).filter((d) => !sql.includes("state = 'healthy'") || d.state === "healthy");
+        return { rows, rowCount: rows.length };
+      }
+      // The deploy asks of an app with no generation (`statusOfNoDeploy`): none unless the test gives one.
+      if (sql.includes("from auto_deploys")) {
+        const rows = answers.asks ?? [];
         return { rows, rowCount: rows.length };
       }
       if (sql.includes("insert into ops")) return { rows: [{ app: "x" }], rowCount: 1 };
@@ -79,4 +84,18 @@ test("a deployed app whose route went away keeps app_view's refusal, not the pen
   // A deploy row exists, so the not-running refusal is a real failure of the app's route, not "awaiting its first deploy".
   const { ctx } = host({ status: () => null, deploys: [{ gen: 1, image: "x", sha: null, kind: "deploy", state: "healthy", detail: null, at: "now" }] });
   await expect(appView({ name: "pad" }, ctx)).rejects.toThrow("isn't running");
+});
+
+test("an exhausted first deploy reads as its failure, not as still awaiting one", async () => {
+  // The reconcile pass spent its tries and raised `build_failed`: `status` must not keep saying "awaiting its first deploy".
+  const { ctx } = host({ status: () => null, deploys: [], list: [{ name: "pad", module: "dash", owner: "pad-bot" }], asks: [{ sha: null, tries: 3 }] });
+  const failed = (await show({ name: "pad" }, ctx)) as { status: { state: string; detail: string } };
+  expect(failed.status.state).toBe("unknown");
+  expect(failed.status.detail).toContain("never got running after 3 tries");
+  expect(failed.status.detail).not.toContain("awaiting its first deploy");
+  const listed = (await list(ctx)) as { name: string; status: { state: string } }[];
+  expect(listed[0]?.status.state).toBe("unknown");
+  // One try in, the ask is still going: pending is right.
+  const { ctx: running } = host({ status: () => null, deploys: [], asks: [{ sha: null, tries: 1 }] });
+  expect(await show({ name: "pad" }, running)).toMatchObject({ status: { state: "pending" } });
 });

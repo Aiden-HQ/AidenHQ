@@ -137,12 +137,14 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
   add("apps.query", z.strictObject({ name: NAME, path: z.string().max(2000) }), async (call, a) => {
     const who = await whoOf(call);
     const app = await appOf(a.name);
+    // Readiness first: an app whose module is not loaded says that (which names the module), never the read paths its declaration
+    // would grant, so one refusal cannot disclose the other.
+    requireReady(app);
     try {
       checkRead({ name: app.name, ...(app.api ? { api: app.api } : {}) }, a.path);
     } catch (e) {
       throw new HostRefused(errText(e));
     }
-    requireReady(app);
     return deliver(app, who.key, { method: "GET", path: a.path, deadline: call.deadline }, "member");
   });
 

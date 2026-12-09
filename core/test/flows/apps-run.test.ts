@@ -1130,3 +1130,57 @@ test("a stalled first deploy raises nothing once the app no longer owes one, and
   expect(await look("h3")).toEqual([]);
   expect(await incidents()).toEqual([{ kind: "first_deploy_stalled", closed: false }]);
 }, 120_000);
+
+// The six review findings on the first-deploy state: a stall cannot be raised before its window, its timer restarts when the app stops
+// owing one, an incident left unpublished is raised again, and an app whose module is not loaded discloses neither its owner nor its
+// read paths to a caller that may not act on it.
+test("a first-deploy stall keeps its window, its timer and its publish retry", async () => {
+  const a = await runWorld();
+  h = a;
+  await a.q(`update core.apps set decl = decl || '{"own_repo":"example-org/pad","stateful":false}'::jsonb where workspace_id = $1 and name = 'pad'`, [a.ws]);
+  const incidents = async () => (await mod(a, "select kind, published, closed_at is not null as closed from <m>.incidents order by id")) as { kind: string; published: boolean; closed: boolean }[];
+  const look = async (position: string) => {
+    const r = await a.host.workers.invoke("apps-platform", "subscriber:apps-platform.on_previews", { events: [{ position, kind: "apps-platform.tick", body: { name: "health" } }] }, 30_000);
+    if (!("ok" in r)) throw new Error(JSON.stringify(r));
+    return (r.value as { tool?: string; args?: Record<string, unknown> }[]).filter((c) => c.tool === "app_incident" && c.args?.kind === "first_deploy_stalled");
+  };
+  // Nothing yet: the first look starts the app's window and owes nothing.
+  expect(await look("w1")).toEqual([]);
+  // A maintainer asking inside the window opens nothing: the insert holds the app's own pending window, not just the tick's check.
+  expect(await a.write("app_incident", { app: "pad", kind: "first_deploy_stalled", detail: "asked before the window ran out" })).toMatchObject({ opened: false });
+  expect(await incidents()).toEqual([]);
+  // Made stateful and switched back: the timer restarts, so the 11-minute-old window from before does not count.
+  await mod(a, "update <m>.pending_first_deploy set since = now() - interval '11 minutes' where app = 'pad'");
+  await a.q(`update core.apps set decl = decl || '{"stateful":true}'::jsonb where workspace_id = $1 and name = 'pad'`, [a.ws]);
+  expect(await look("w2")).toEqual([]);
+  expect(await mod(a, "select app from <m>.pending_first_deploy where app = 'pad'")).toEqual([]);
+  await a.q(`update core.apps set decl = decl - 'stateful' where workspace_id = $1 and name = 'pad'`, [a.ws]);
+  // Past the 10-minute window again the tick owes one raise.
+  await mod(a, "insert into <m>.pending_first_deploy (app, since) values ('pad', now() - interval '11 minutes') on conflict (app) do update set since = excluded.since");
+  const raised = await look("w3");
+  expect(raised).toHaveLength(1);
+  await a.write("app_incident", raised[0]?.args ?? {});
+  expect(await incidents()).toEqual([{ kind: "first_deploy_stalled", published: true, closed: false }]);
+  // A row the worker left unpublished (it stopped between the insert and the event) is raised again, so its event is appended.
+  await mod(a, "update <m>.incidents set published = false where kind = 'first_deploy_stalled'");
+  expect(await look("w4")).toHaveLength(1);
+}, 120_000);
+
+test("an app whose module is not loaded discloses neither its owner nor its read paths to a caller that may not act on it", async () => {
+  const a = await runWorld();
+  h = a;
+  // pad is pad-bot's, and its module is mid-rebuild. dash-bot may hold app_status but not act on pad.
+  await a.q(`update core.apps set decl = decl || '{"api":{"paths":["/api"],"callers":["pad-bot"],"reads":["/api/secret"]}}'::jsonb where workspace_id = $1 and name = 'pad'`, [a.ws]);
+  await a.q("update core.modules set state = 'refused', why = 'rebuilding' where workspace_id = $1 and name = 'dash'", [a.ws]);
+  const stranger = await a.host.readAs({ module: "dash", agent: "dash-bot" }, { connection: "apps", tool: "app_status", args: { name: "pad" } }, "external");
+  expect(stranger.kind).not.toBe("ok");
+  // Reads as if the app were not there: not the ownership line that names the owner, and not the module's name.
+  expect(JSON.stringify(stranger)).toContain("no enabled app pad");
+  expect(JSON.stringify(stranger)).not.toContain("pad-bot");
+  expect(JSON.stringify(stranger)).not.toContain("not loaded");
+  // app_query: the not-ready refusal, never the read path the declaration would grant.
+  const queried = await a.host.readAs({ module: "apps-platform", agent: "app-maintainer" }, { connection: "apps", tool: "app_query", args: { name: "pad", path: "/api/items" } }, "external");
+  expect(queried.kind).not.toBe("ok");
+  expect(JSON.stringify(queried)).toContain("its module dash is not loaded");
+  expect(JSON.stringify(queried)).not.toContain("/api/secret");
+}, 120_000);

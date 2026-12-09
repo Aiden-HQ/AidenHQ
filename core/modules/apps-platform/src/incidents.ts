@@ -1,4 +1,5 @@
 import { z, type HostApi } from "@aidenhq/core-sdk";
+import { FIRST_DEPLOY_S } from "./unready.ts";
 
 // An app's incidents (migration 0005): at most one open per app. An incident wakes the app-incident routine through the
 // event log with its kind; the maintainer reads the detail with `app_list`.
@@ -9,7 +10,9 @@ import { z, type HostApi } from "@aidenhq/core-sdk";
  * `seen`, a health look's generation: the row is written only while that is still the app's newest generation and no deploy claim is fresh,
  * in the one statement that inserts it (a look made before a redeploy never opens an incident for the healthy app).
  * `stillDue`, a stalled first deploy's own condition, checked in the same insert: the app is still enabled and still due an automatic
- * first deploy. A look queued before the app was switched off, made stateful, or began its first deploy opens nothing.
+ * first deploy. A look queued before the app was switched off, made stateful, or began its first deploy opens nothing. The insert also
+ * holds the app's own pending window (`pending_first_deploy.since`, FIRST_DEPLOY_S): a call made before the window has run out — a
+ * maintainer's app_incident, or a tick racing the app's first look — opens nothing.
  * Returns whether a new incident opened.
  */
 export async function raise(ctx: HostApi, app: string, kind: string, detail: string, seen?: number): Promise<boolean> {
@@ -25,9 +28,10 @@ export async function raise(ctx: HostApi, app: string, kind: string, detail: str
        and ($2 <> 'first_deploy_stalled' or not exists (select 1 from deploys where app = $1))
        and ($2 <> 'first_deploy_stalled' or not exists (select 1 from pending_deploys where app = $1))
        and ($2 <> 'first_deploy_stalled' or not exists (select 1 from ops where app = $1 and since > now() - make_interval(secs => $5)))
-       and ($2 <> 'first_deploy_stalled' or $6::boolean)
+       and ($2 <> 'first_deploy_stalled' or exists (select 1 from pending_first_deploy p where p.app = $1 and p.since <= now() - make_interval(secs => $6)))
+       and ($2 <> 'first_deploy_stalled' or $7::boolean)
      on conflict (app) where closed_at is null do nothing returning id`,
-    [app, kind, detail.slice(0, 200), seen ?? null, CLAIM_STALE_S, stillDue],
+    [app, kind, detail.slice(0, 200), seen ?? null, CLAIM_STALE_S, FIRST_DEPLOY_S, stillDue],
   );
   const open = rows[0] ?? (await ctx.db.query("select id, kind, detail from incidents where app = $1 and closed_at is null and not published", [app])).rows[0];
   if (!open) return false;
