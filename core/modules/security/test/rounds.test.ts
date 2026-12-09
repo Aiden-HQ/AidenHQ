@@ -312,15 +312,18 @@ test("legacy's briefings are carried with a sequence and marked for the mirror a
   h = await fresh();
   const s = await store(h);
   const old = "2026-12-01T03:00:00.000Z";
-  const wire = [{ guid: "zw1", title: "CVE-2026-0001 exploited", published: old, summary: null, cves: ["CVE-2026-0001"], exploitation: "Exploitation observed." }];
+  const ingested = "2026-12-01T04:00:00.000Z";
+  const wire = [{ guid: "zw1", title: "CVE-2026-0001 exploited", published: old, summary: null, cves: ["CVE-2026-0001"], exploitation: "Exploitation observed.", ingested_at: ingested }];
   const read = async (name: string): Promise<Row[]> => (name === "seed_zerowire" ? wire : []);
   const ctx = { db: s.db } as unknown as HostApi;
   expect(await seedStep(ctx, read)).toBe(true);
-  const got = (await s.query("select guid, seq::text as seq, republish_seq::text as republish_seq from zerowire")).rows;
+  const got = (await s.query("select guid, seq::text as seq, republish_seq::text as republish_seq, ingested_at from zerowire")).rows;
   expect(got).toHaveLength(1);
   // A carried briefing gets a real sequence (not 0, which the source never fetches) and the republish mark that makes it history.
   expect(Number(got[0]?.seq) > 0).toBe(true);
   expect(got[0]?.republish_seq).toBe("0");
+  // The ingest time the guard's 30-day window reads is legacy's own, not the moment of the seed.
+  expect(new Date(String(got[0]?.ingested_at)).toISOString()).toBe(ingested);
   expect((await s.query("select high::text as high from republish")).rows).toEqual([{ high: String(Number(got[0]?.seq)) }]);
   s.release();
 });

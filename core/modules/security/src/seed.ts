@@ -18,7 +18,7 @@ const DECLARE = COLS.map(([c, t]) => `${c} ${t}`).join(", ");
 
 /** The columns a legacy finding row is read with: the mirror's `finding` table, from `after` (a finding id), one page. */
 export const SEED_READ = `select ${COLS.map(([c]) => c).join(", ")} from src_security.finding where workspace_id = $1 and finding_id > $2 order by finding_id limit ${PAGE}`;
-export const SEED_ZEROWIRE_READ = "select guid, title, url, published, summary, cves, exploitation from src_security.zerowire_entry where workspace_id = $1 order by guid";
+export const SEED_ZEROWIRE_READ = "select guid, title, url, published, summary, cves, exploitation, ingested_at from src_security.zerowire_entry where workspace_id = $1 order by guid";
 
 /**
  * Writes legacy finding rows beside whatever the store holds (a row it already has is left). The rows keep their ids, first sight
@@ -82,8 +82,8 @@ async function seedZerowire(q: Query, rows: Record<string, unknown>[]): Promise<
   await q("select pg_advisory_xact_lock(hashtext('security.seq'))");
   const r = await q(
     `insert into zerowire (guid, title, url, published, summary, cves, exploitation, ingested_at, republish_seq, seq)
-     select guid, title, url, published, summary, coalesce(cves, '{}'), exploitation, now(), 0, nextval('seq')
-     from jsonb_to_recordset($1::jsonb) as x(guid text, title text, url text, published timestamptz, summary text, cves text[], exploitation text) on conflict do nothing`,
+     select guid, title, url, published, summary, coalesce(cves, '{}'), exploitation, coalesce(ingested_at, now()), 0, nextval('seq')
+     from jsonb_to_recordset($1::jsonb) as x(guid text, title text, url text, published timestamptz, summary text, cves text[], exploitation text, ingested_at timestamptz) on conflict do nothing`,
     [JSON.stringify(usable)],
   );
   // The rows are sent again so the mirror fills zerowire_seq; a mark makes the source treat them as history.
