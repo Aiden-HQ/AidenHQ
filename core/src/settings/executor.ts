@@ -31,9 +31,10 @@ const DecisionIn = z.object({ decision: Line.min(2), replaces: Line.optional() }
 const SelfIn = z.object({
   changes: z.array(z.object({ kind: z.literal("rules"), agent: z.string().optional(), text: z.string().max(120_000) })).min(1).max(1),
   why: z.string().min(1).max(1000),
+  quote: z.string().max(2_000).optional(),
 });
 // `ownerAsked`: the core read `quote` in the owner's own words this run answers, when the call was prepared.
-const Bound = z.object({ rating: z.enum(["plain", "authority", "owner_only"]), actor: AgentId, effective: z.unknown(), ownerAsked: z.boolean().default(false) });
+const Bound = z.object({ rating: z.enum(["plain", "authority", "owner_only"]), actor: AgentId, effective: z.unknown(), ownerAsked: z.boolean().default(false), quote: z.string().optional() });
 const Prepared = ChangesIn.extend({ bound: Bound });
 
 const changesSchema = inputSchema(ChangesIn);
@@ -103,6 +104,25 @@ function items(text: string): string[] {
   parts.push(run.join("\n"));
   return parts.filter((p) => p.trim() !== "");
 }
+/** What the owner calls a subject: a setting's key and its module, an agent or routine's key, a module's name. */
+async function names(tx: Tx, ws: WorkspaceId, key: string, ctx: ReturnType<typeof ctxOf>): Promise<string[]> {
+  const [kind = "", id = "", rest = ""] = key.split(":");
+  if (kind === "setting") {
+    const d = ctx.catalog.decl(key.slice(8));
+    return [key.slice(8), ...(d ? [d.module] : [])];
+  }
+  if (kind === "module" || kind === "marketplace") return [key.slice(kind.length + 1)];
+  const keyOf = async (sql: string) => z.array(z.object({ k: z.string() })).parse((await tx.query(sql, [ws, id])).rows).map((r) => r.k);
+  if (kind === "agent") return keyOf("select key as k from core.agents where workspace_id = $1 and id::text = $2");
+  if (kind === "grant") return [rest, ...(await keyOf("select key as k from core.agents where workspace_id = $1 and id::text = $2"))];
+  if (kind === "schedule") return keyOf("select s.key as k from core.schedules s where s.workspace_id = $1 and s.id::text = $2 union all select a.key from core.schedules s join core.agents a on a.workspace_id = s.workspace_id and a.id = s.agent_id where s.workspace_id = $1 and s.id::text = $2");
+  return [];
+}
+
+// A name as the owner writes it: case, spaces, hyphens and underscores alike.
+const wording = (s: string) => s.toLowerCase().replace(/[\s_-]+/g, " ").trim();
+const namesIn = (quote: string, ns: string[]) => ns.some((n) => wording(n).length > 0 && wording(quote).includes(wording(n)));
+
 /**
  * Whether the owner's own words that this attempt's work item received (a comment with owner authority from the owner's account
  * or an attested channel), or their answer to its question, contain `quote`: a standing decision rests on what the owner said
@@ -165,6 +185,7 @@ const CORE_TOOLS = [
       properties: {
         changes: { type: "array", minItems: 1, maxItems: 1, items: { type: "object", required: ["kind", "text"], properties: { kind: { type: "string", enum: ["rules"] }, agent: { type: "string", description: "your own key, or leave out" }, text: { type: "string" } } } },
         why: { type: "string" },
+        quote: { type: "string", description: "only to change rules the owner set: their own words asking for it, copied exactly, naming you" },
       },
     },
   },
@@ -228,7 +249,7 @@ export function coreTools(store: Store, ports: SettingsPorts, now: () => Date) {
     const was = z.string().nullable().catch(null).parse(row?.value ?? null) ?? "";
     if (!(field === "rules" && !text.trim()) && text.length * 2 < was.length)
       return refuse("bad_args", `the text is under half your current ${field === "rules" ? "rules" : "handbook"}'s ${was.length.toLocaleString("en-US")} characters: a rules change sends the whole file with the one line changed, never only the new section`);
-    return { changes: [{ subject, value: field === "rules" && !text.trim() ? null : text, base: row?.rev ?? 0 }] };
+    return { changes: [{ subject, value: field === "rules" && !text.trim() ? null : text, base: row?.rev ?? 0 }], ...(a.data.quote !== undefined ? { quote: a.data.quote } : {}) };
   }
 
   // Binds `{ rating, actor, effective }` into the args before the digest, so the reviewer and the owner decide this exact
@@ -241,9 +262,10 @@ export function coreTools(store: Store, ports: SettingsPorts, now: () => Date) {
       if ("kind" in parsed) return parsed;
       // The quote is read now, in this run's own input: the bound flag is all the execute step needs of it.
       const ownerAsked = c.tool !== "record_decision" && "quote" in parsed && parsed.quote !== undefined && (await ownerSaid(tx, ref, parsed.quote));
-      const r = await rateFor(tx, ref.ws, c.tool, parsed.changes, ref.agent, ownerAsked);
+      const quote = ownerAsked && "quote" in parsed ? parsed.quote : undefined;
+      const r = await rateFor(tx, ref.ws, c.tool, parsed.changes, ref.agent, quote);
       if ("kind" in r) return r;
-      return { args: { changes: parsed.changes, bound: { rating: r.rating, actor: ref.agent, effective: r.effective, ownerAsked } } };
+      return { args: { changes: parsed.changes, bound: { rating: r.rating, actor: ref.agent, effective: r.effective, ownerAsked, ...(quote ? { quote } : {}) } } };
     });
     if ("kind" in out) return out;
     const changes = Prepared.parse(out.args).changes;
@@ -252,7 +274,7 @@ export function coreTools(store: Store, ports: SettingsPorts, now: () => Date) {
   }
 
   // The rating rules per tool: change_settings only for plain changes; record_decision only for the owner profile.
-  async function rateFor(tx: Tx, ws: WorkspaceId, tool: string, changes: z.infer<typeof ChangesIn>["changes"], agent: AgentId, ownerAsked: boolean) {
+  async function rateFor(tx: Tx, ws: WorkspaceId, tool: string, changes: z.infer<typeof ChangesIn>["changes"], agent: AgentId, quote: string | undefined) {
     const ctx = ctxOf(ws, ports, now());
     // The profile's writer tool: plain, bound to the exact text and revision it merged into.
     if (tool === "record_decision") return { rating: "plain" as const, effective: changes };
@@ -264,7 +286,7 @@ export function coreTools(store: Store, ports: SettingsPorts, now: () => Date) {
     const foreign = await foreignResume(tx, ws, agent, r.effective);
     if (foreign) return foreign;
     // An owner-only change reaches the owner's own approval card as it is; the others wait on the owner's words.
-    const theirs = tool === "self_change" || r.rating === "owner_only" ? undefined : await ownerSet(tx, ws, r.effective, ownerAsked);
+    const theirs = r.rating === "owner_only" ? undefined : await ownerSet(tx, ws, r.effective, quote === undefined ? undefined : (key) => names(tx, ws, key, ctx).then((ns) => namesIn(quote, ns)));
     if (theirs) return theirs;
     if (tool === "change_settings" && r.rating !== "plain") return refuse("needs_change_authority", `this change rates ${r.rating}: use core.change_authority, which the AI reviewer reads${r.rating === "owner_only" ? " and the owner decides" : ""}`);
     return r;
@@ -339,7 +361,7 @@ const Claimant = z.object({ agent_id: AgentId, task_id: z.uuid().brand<"TaskId">
           const args = Prepared.parse(w.args);
           if (!row.agent_id || !row.attempt_id || row.agent_id !== args.bound.actor) return { outcome: "failed" as const, error: "rating_changed: this change was bound to another agent" };
           // The subject counters first (rateFor locks them), then the claimant's task and grant: the order a save takes.
-          const now$ = await rateFor(tx, ws, w.tool, args.changes, row.agent_id, args.bound.ownerAsked);
+          const now$ = await rateFor(tx, ws, w.tool, args.changes, row.agent_id, args.bound.ownerAsked ? args.bound.quote : undefined);
           // The claimant still holds its task and the tool's grant, checked in the transaction that saves.
           const bad = await claimantRefusal(tx, ws, row.claimed_by ?? row.attempt_id, w.tool);
           if (bad) return { outcome: "failed" as const, error: bad };

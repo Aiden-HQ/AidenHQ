@@ -605,7 +605,7 @@ test("an agent never pauses the chief of staff or the settler; the owner can", a
   expect(await x.s.ownerSave(x.ws, x.ownerId, off(steward, 0).changes, "board")).toMatchObject({ rev: { [`agent:${steward}:enabled`]: 1 } });
 }, 60_000);
 
-test("a module's writer tool never changes a setting the owner set", async () => {
+test("a module's writer tool changes a setting the owner set only in a run on the owner's own authority", async () => {
   const { x } = await open();
   const r = ROLES[0]!;
   const [connection = "", tool = ""] = r.tool.split(".");
@@ -621,11 +621,14 @@ test("a module's writer tool never changes a setting the owner set", async () =>
     out.push(await x.s.moduleSave(ctx.ws, { module: r.module, tool: r.tool, ref }, [set(r.key, "9-17", 1)]));
     return {};
   });
-  await x.settled(await x.task(holder));
+  await x.settled(await x.task(holder, { by: external, authority: "external" }));
   expect(out[0]).toMatchObject({ code: "owner_set" });
   expect(JSON.stringify(out[0])).toContain("set by the owner (via board");
   expect(JSON.stringify(out[0])).not.toContain("quote");
   expect(await x.q("select count(*)::int as n from core.revisions")).toEqual([{ n: 1 }]);
+  // The owner started this one: their task is their word for the change.
+  await x.settled(await x.task(holder, { authority: "owner" }));
+  expect(out[1]).toMatchObject({ rev: { [`setting:${r.key}`]: 2 } });
 });
 
 test("an agent never changes a subject the owner set, unless the owner's own words ask for it", async () => {
@@ -659,6 +662,22 @@ test("an agent never changes a subject the owner set, unless the owner's own wor
   const mine = await call(x, agent, "change_settings", { changes: [set("summon", "on", 5)] });
   await x.settled(mine.task);
   expect(mine.results[0]).toMatchObject({ kind: "ok" });
+});
+
+test("the owner's quote lifts the guard only for the subject it names, and self_change is guarded too", async () => {
+  const { x } = await open();
+  const agent = await agentWith(x);
+  await x.s.ownerSave(x.ws, x.ownerId, [set("summon", "off")], "mcp");
+  const unrelated = "Please tell me why it was paused.";
+  const offTopic = await callOn(x, agent, "change_settings", { changes: [set("summon", "on", 1)], quote: unrelated }, unrelated);
+  expect(offTopic.results[0]).toMatchObject({ kind: "refused", code: "owner_set" });
+  // The owner saved this agent's handbook: the agent's own change to it needs their words naming it.
+  await x.grantTools(agent, "core", ["self_change"]);
+  const field = (await x.q("select module from core.agents where id = $1", [agent]))[0]?.module === null ? ("handbook" as const) : ("rules" as const);
+  await x.s.ownerSave(x.ws, x.ownerId, [{ subject: { kind: "agent", agent, field }, value: "The owner's rules, long enough to keep.", base: 0 }], "mcp");
+  const mine = await call(x, agent, "self_change", { changes: [{ kind: "rules", text: "My own rules, long enough to keep as they stand." }], why: "x" });
+  await x.settled(mine.task);
+  expect(mine.results[0]).toMatchObject({ kind: "refused", code: "owner_set" });
 });
 
 test("the fleet reads show who set a routine's pause and an agent's enabled state", async () => {
