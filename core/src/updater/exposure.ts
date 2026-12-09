@@ -173,7 +173,10 @@ export async function applyExposure(ops: ExposureOps, e: Exposure): Promise<void
     rmSync(dir, { recursive: true, force: true });
   }
   await syncFirewall(ops, e);
+  const before = JSON.stringify(ops.published?.());
   await ops.rerender(e);
+  // What the render publishes is known only now: a port the new mode publishes (or no longer does) is opened (or closed) in ufw too.
+  if (JSON.stringify(ops.published?.()) !== before) await syncFirewall(ops, e);
   // The kernel's board origin is part of its environment: compose recreates it only when the new mode changed that. Caddy reads its
   // file once (admin is off), so it is always recreated: that is its reload.
   await must(ops, [...ops.compose, "up", "-d", "--remove-orphans"], "applying the new compose file");

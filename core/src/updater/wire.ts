@@ -257,6 +257,8 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
         // The front door's own Caddy: created, recreated for a new address, or removed when unset.
         const f = await exec([...compose, "up", "-d", "--remove-orphans"]);
         if (f.code !== 0) throw new Error(`starting the front door's listener failed: ${(f.err || f.out).trim().slice(0, 300)}`);
+        // A front door on a trusted service's port takes that site down (and gives it back): the firewall follows what was published.
+        await syncFirewall(ops, expo.read());
         if (!front) return;
         // Up only once the gate answers through it, on the address the front door uses.
         const url = `http://${front.address}:${front.port}/.aidenhq/live`;

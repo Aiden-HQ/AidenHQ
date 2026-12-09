@@ -279,7 +279,7 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
     for (const t of trustedOf(enabled).filter((t) => isModuleServices(release.foreign[t.module]))) {
       // The front door (app_front) binds a tailnet address and port of its own; that socket is not Caddy's to take.
       // (A public Caddy publishes the port on every address, the tailnet's included.)
-      if ((exposure.mode === "tailscale" || exposure.mode === "public") && front?.port === t.port) {
+      if (front?.port === t.port && (exposure.mode === "public" || (exposure.mode === "tailscale" && front.address === exposure.ip))) {
         await o.disabled?.(t.module, "web", `its address ${t.port} is the app front door's (app_front); change one of them`);
         continue;
       }
