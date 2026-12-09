@@ -824,3 +824,44 @@ test("a reaction of unknown outcome releases the summons to triage", () =>
     await claimIs(s, "released");
     expect((await s.dispositions()).some((d) => d.why.includes("the reaction was not delivered"))).toBe(true);
   }));
+
+// The router comments on a task (its lock, then the event head) while a filing holds that task and then appends (the same
+// order). A router that already held the head when it went for the task would wait on the filing, which waits on the head.
+test("routing lines to two tasks while another transaction holds one of them and appends never deadlocks", () =>
+  run({}, async (s) => {
+    const bob = await s.agent("bob", "Bob");
+    await s.post({ id: "m1", text: "cc Ada and cc Bob, both of you", owner: true });
+    await pass(s.w);
+    await claimIs(s, "filed", 2);
+    const [ta] = await s.tasksOf(s.ada);
+    const [tb] = await s.tasksOf(bob);
+    const deadlocks = async () => {
+      await s.w.db.owner.pool.query("select pg_stat_force_next_flush()");
+      return Number((await s.w.db.owner.pool.query("select deadlocks from pg_stat_database where datname = current_database()")).rows[0].deadlocks);
+    };
+    const before = await deadlocks();
+    // The filing's order: Bob's task locked, the routing waits for it, then an append.
+    const overlap = async (post: () => Promise<unknown>) => {
+      const waiting = Promise.withResolvers<void>();
+      const filing = s.w.tx(async (x) => {
+        await x.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [x.ws, tb.id]);
+        waiting.resolve();
+        await post();
+        await until("the routing waits for the task", async () => ((await s.w.db.owner.pool.query("select 1 from pg_stat_activity where wait_event_type = 'Lock' and query like '%from core.tasks%for no key update%'")).rowCount ? true : undefined));
+        await append(x.tx, x.ws, { source: "core", sourceId: `filing:${Math.random()}`, kind: "test.filing", actor: { kind: "system" }, body: {} });
+      });
+      await waiting.promise;
+      await filing;
+    };
+    // Two lines in one batch, each for one task: the routing takes the first, then waits for Bob's.
+    await overlap(() =>
+      s.w.tx(async (x) => {
+        for (const [id, resource] of [["a1", "D1"], ["b1", "D1"]] as const) await append(x.tx, x.ws, { source: CONN, sourceId: id, kind: "message", actor: { kind: "connector", connection: CONN, externalId: "UOWNER", attestedOwner: true }, body: { id, kind: "message", resource, text: `cc Ada and cc Bob ${id}`, author: "UOWNER", connection: CONN, account: "acct", from_owner: true } });
+      }),
+    );
+    for (const t of [ta, tb]) await until("the lines are routed", async () => (await s.comments(t.id)).length >= 3 || (await pass(s.w), false));
+    // One line for both tasks: both are locked before the first comment takes the head.
+    await overlap(() => s.post({ id: "c1", text: "cc Ada and cc Bob c1", owner: true }));
+    for (const t of [ta, tb]) await until("the line is routed", async () => (await s.comments(t.id)).length >= 4 || (await pass(s.w), false));
+    expect(await deadlocks()).toBe(before);
+  }));

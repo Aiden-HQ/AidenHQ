@@ -31,7 +31,6 @@ type SettleDeps = RouterDeps & {
   systemWrite(ws: WorkspaceId, w: { connection: string; tool: string; args: unknown; run: string; name: string }): Promise<ToolResult>;
 };
 
-const BATCH = 100;
 const RELEASE = "release:";
 // How long a summons waits for its source to say whether the chat is excluded before its lines go to triage.
 const REACT_WAIT_MS = 10 * 60_000;
@@ -216,6 +215,9 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
   // it lands there and its answer goes back in the thread rather than onto the timeline the claim was opened on.
   const tasks: TaskId[] = [];
   const chatty = d.summonOf(connection)?.src.chats === true;
+  // Every filed claim's task is locked, in id order, before the first comment takes the event head (a comment locks its task first).
+  const filedTasks = r.filed.flatMap((id) => claims.find((c) => c.id === id)?.task ?? []);
+  if (filedTasks.length) await tx.query("select 1 from core.tasks where workspace_id = $1 and id = any($2::uuid[]) order by id for no key update", [ws, filedTasks]);
   for (const id of r.filed) {
     const claim = claims.find((c) => c.id === id);
     const task = claim?.task;
@@ -340,13 +342,15 @@ export function startRouter(d: RouterDeps, o: { backstopMs?: number } = {}) {
       if (!locked.rowCount) return false;
       const after = z.coerce.bigint().parse(locked.rows[0]?.position);
       // The router routes what retention left: a gap is behind every reader too, and each reader records its own.
-      const { rows, prunedThrough } = await read(tx, ws, after, { limit: BATCH });
+      // One event per transaction: a comment takes its task's lock before the event head's, so a transaction that already holds
+      // the head (from an earlier event's comment) must not go on to lock another event's task.
+      const { rows, prunedThrough } = await read(tx, ws, after, { limit: 1 });
       const w: W = { ...d, tx, ws };
       for (const e of rows) await routeOne(d, w, e);
       // A backlog retention removed whole still moves the router to the watermark, so readers see their gap.
       const to = rows.at(-1)?.position ?? (prunedThrough > after ? prunedThrough : undefined);
       if (to !== undefined) await tx.query("update core.subscriptions set position = $2 where workspace_id = $1 and owner_kind = 'router'", [ws, to.toString()]);
-      return rows.length === BATCH;
+      return rows.length === 1;
     });
   const pass = async () => {
     const { rows } = await d.store.pool.query("select id from core.workspaces");

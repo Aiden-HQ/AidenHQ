@@ -1,5 +1,6 @@
 import type { ScopeDecl, SourceDecl } from "@aidenhq/core-sdk";
 import { expect, test } from "bun:test";
+import { loadScope, saveScope } from "../../src/sources/commit.ts";
 import { backoff } from "../../src/sources/index.ts";
 import { world, type World } from "../fixture.ts";
 import { fakeVendor, type FakeVendor } from "../fixtures/fake-source.ts";
@@ -604,4 +605,26 @@ test("two accounts on one scope keep their own cursors and uncovered ranges", ()
     );
     expect(await s.api.resync(s.w.ws, "test", "a", "b/c1")).toMatchObject({ code: "nothing_to_resync" });
     expect(await s.api.resync(s.w.ws, "test", "a/b", "c1")).toBeUndefined();
+  }), 30_000);
+
+// A pass holds its scope row and writes it twice in one transaction (the second write re-checks the row's foreign key to the
+// account); a reconcile holds the account row and then wants the scope row. The write must not need what the reconcile holds.
+test("a reconcile overlapping a pass's scope write never deadlocks", () =>
+  run({}, async (s) => {
+    await s.connect();
+    await s.idle();
+    const key = { source: "test", account: "acct", scope: "c1" };
+    const ws = s.w.ws;
+    let reconciled: ReturnType<S["api"]["reconcile"]> | undefined;
+    await s.w.core.store.tx(async (tx) => {
+      const scope = await loadScope(tx, ws, key, { lock: true });
+      if (!scope) throw new Error("no scope");
+      await saveScope(tx, ws, key, { ...scope, fails: scope.fails + 1 });
+      reconciled = s.api.reconcile(ws, "test", "acct");
+      // The reconcile holds the account row once the owner connection cannot take it.
+      await until("the reconcile holds the account", async () => ((await s.w.db.owner.pool.query("select 1 from core.source_accounts where source = 'test' and account = 'acct' for update nowait").then(() => false, () => true)) ? true : undefined));
+      await saveScope(tx, ws, key, { ...scope, fails: scope.fails + 2 });
+    });
+    expect(await reconciled).toBeUndefined();
+    expect(Number((await s.scope()).fails)).toBeGreaterThan(0);
   }), 30_000);
