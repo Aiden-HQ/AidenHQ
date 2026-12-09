@@ -338,8 +338,12 @@ export async function reimportModuleWarehouse(ctx: IdmapCtx & { modules: ModuleI
   }
 }
 
-/** The module host as the import uses it: each loaded module's declared legacy files, its worker's read-only slot and its op. */
-export function hostImports(host: { registry: { modules: Map<string, { tier: string; manifest: { legacy_import?: { files: string[]; warehouse?: string[] | undefined } | undefined } }> }; workers: { legacyFor(module: string): { dir: string; at: string } | undefined; invoke(module: string, op: string, input: unknown, deadlineMs: number): Promise<{ ok: true; value: unknown } | { error: string; why: string }> } }): ModuleImports {
+/**
+ * The module host as the import uses it: each loaded module's declared legacy files, its worker's read-only slot and its op.
+ * `schemas` applies the loaded modules' source declarations (the kernel's own `hostSources`) so the warehouse pre-copy finds
+ * the tables a served source's rows belong in.
+ */
+export function hostImports(host: { registry: { modules: Map<string, { tier: string; manifest: { legacy_import?: { files: string[]; warehouse?: string[] | undefined } | undefined } }> }; workers: { legacyFor(module: string): { dir: string; at: string } | undefined; invoke(module: string, op: string, input: unknown, deadlineMs: number): Promise<{ ok: true; value: unknown } | { error: string; why: string }> } }, schemas?: () => Promise<void>): ModuleImports {
   return {
     modules: () => [...host.registry.modules].flatMap(([name, m]) => (m.manifest.legacy_import?.files.length ? [name] : [])),
     files: (module) => host.registry.modules.get(module)?.manifest.legacy_import?.files,
@@ -348,5 +352,6 @@ export function hostImports(host: { registry: { modules: Map<string, { tier: str
     stage: (module) => host.workers.legacyFor(module),
     // A module's whole legacy store can take a while to carry.
     invoke: (module, input) => host.workers.invoke(module, legacyImportOp(module), input, 15 * 60_000),
+    ...(schemas ? { schemas } : {}),
   };
 }

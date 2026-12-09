@@ -8,7 +8,7 @@ import { refuse, type Refusal, type UserId, type WorkspaceId } from "../kinds/in
 import { reportStatus, STATUS_COLS, StatusRow as Row, type Added, type Pairing, type Signin, type Status } from "../modhost/index.ts";
 import { PROVIDER_CONNECTIONS, type ProviderId } from "../models/index.ts";
 import type { Settings } from "../settings/index.ts";
-import type { Store, Tx } from "../store/index.ts";
+import { sourceEmpty, type Store, type Tx } from "../store/index.ts";
 import type { ConnectionStateView, ConnectionTile } from "./contract.ts";
 import { SourceRow, SourceRows, AddedRefreshed, AddedRemove, AddedSave, AddedSaved, AddedTried, AddedTry, ConnectInput, Connections, ConnectionSetupDone, ConnectionSetupFlows, ConnectionSetupStep, ConnectionTested, ConnectionTestInput, ConnectStarted, Disconnected, DisconnectInput, IngestInput, Ok, OrganisationApplied, OrganisationChoice, OwnerPaired, PairCode, PairState, PairSubmit, PrimaryInput, ProviderKeyInput, ReconnectBanner, SecretSave, SigninRoutes } from "./contract.ts";
 import type { StatusFacts, StatusPort } from "./ports.ts";
@@ -379,7 +379,8 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     },
   });
 
-  // What each warehouse source last brought in, and which ones the owner may resync: the scopes the source engine runs, none retired.
+  // What each warehouse source last brought in, and which ones the owner may resync: the scopes the source engine runs, plus a scope
+  // the bulk rule retired (it keeps its reason and can be re-baselined) and any source whose tables are empty while a pass reports rows.
   const sourceList = route({
     method: "GET",
     path: "/api/connections/sources",
@@ -388,20 +389,31 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     output: SourceRows,
     async handle(ctx) {
       if (!(await owner(ctx))) return noOwner;
-      const { rows } = await store.pool.query(
-        `select s.source, s.account, s.scope, s.state, s.polled_at, s.fails, s.last_error, s.auth,
-           (s.state = 'live' and s.every_ms > 0 and s.polled_at is not null and s.polled_at < now() - greatest(s.every_ms * 5, 900000) * interval '1 millisecond') as behind,
-           exists (select 1 from core.dispositions d where d.workspace_id = s.workspace_id and d.source = s.source and d.account = s.account and d.scope = s.scope and d.outcome = 'window_expired' and d.resolved_at is null) as gap
-         from core.source_scopes s where s.workspace_id = $1 and s.state <> 'retired' order by s.source, s.account, s.scope`,
-        [ctx.ws],
-      );
       const Auth = z.object({ cause: z.string(), message: z.string(), url: z.string().optional(), fails: z.number() });
-      return {
-        sources: rows.map((r) => {
-          const row = z.object({ source: z.string(), account: z.string(), scope: z.string(), state: SourceRow.shape.state, polled_at: z.date().nullable(), fails: z.number(), last_error: z.string().nullable(), auth: Auth.nullable(), behind: z.boolean(), gap: z.boolean() }).parse(r);
-          return { source: row.source, account: row.account, scope: row.scope, state: row.state, polledAt: row.polled_at?.toISOString() ?? null, fails: row.fails, error: row.last_error ? { text: row.last_error.slice(0, 500), untrusted: true } : null, auth: row.auth && row.auth.fails >= AUTH_FAILS ? { cause: row.auth.cause, message: { text: row.auth.message.slice(0, 500), untrusted: true }, ...(row.auth.url ? { url: row.auth.url } : {}) } : null, behind: row.behind, gap: row.gap, resync: row.state === "needs_resync" || row.auth !== null || row.gap };
-        }),
-      };
+      return store.tx(async (tx) => {
+        const { rows } = await tx.query(
+          `select s.source, s.account, s.scope, s.state, s.polled_at, s.fails, s.last_error, s.auth,
+             (s.state = 'live' and s.every_ms > 0 and s.polled_at is not null and s.polled_at < now() - greatest(s.every_ms * 5, 900000) * interval '1 millisecond') as behind,
+             exists (select 1 from core.dispositions d where d.workspace_id = s.workspace_id and d.source = s.source and d.account = s.account and d.scope = s.scope and d.outcome = 'window_expired' and d.resolved_at is null) as gap,
+             r.why as retired_why
+           from core.source_scopes s left join lateral (
+             select d.why, d.detail->>'bulk' as bulk from core.dispositions d
+             where d.workspace_id = s.workspace_id and d.source = s.source and d.account = s.account and d.scope = s.scope and d.outcome = 'retired'
+             order by d.at desc limit 1
+           ) r on true
+           where s.workspace_id = $1 and (s.state <> 'retired' or r.bulk = 'true') order by s.source, s.account, s.scope`,
+          [ctx.ws],
+        );
+        const empty = new Map<string, boolean>();
+        const sources: z.infer<typeof SourceRow>[] = [];
+        for (const raw of rows) {
+          const row = z.object({ source: z.string(), account: z.string(), scope: z.string(), state: SourceRow.shape.state, polled_at: z.date().nullable(), fails: z.number(), last_error: z.string().nullable(), auth: Auth.nullable(), behind: z.boolean(), gap: z.boolean(), retired_why: z.string().nullable() }).parse(raw);
+          if (!empty.has(row.source)) empty.set(row.source, (await sourceEmpty(tx, ctx.ws, row.source)).empty);
+          const isEmpty = empty.get(row.source) === true;
+          sources.push({ source: row.source, account: row.account, scope: row.scope, state: row.state, polledAt: row.polled_at?.toISOString() ?? null, fails: row.fails, error: row.last_error ? { text: row.last_error.slice(0, 500), untrusted: true } : null, auth: row.auth && row.auth.fails >= AUTH_FAILS ? { cause: row.auth.cause, message: { text: row.auth.message.slice(0, 500), untrusted: true }, ...(row.auth.url ? { url: row.auth.url } : {}) } : null, behind: row.behind, gap: row.gap, empty: isEmpty, why: row.state === "retired" ? row.retired_why : null, resync: row.state === "needs_resync" || row.auth !== null || row.gap || row.state === "retired" || isEmpty });
+        }
+        return { sources };
+      });
     },
   });
 

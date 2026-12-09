@@ -251,6 +251,21 @@ test("expired window shows resync, not silence", () =>
     expect((await s.w.q("select baseline from src_test.message where ts = 'old'"))[0].baseline).toBe(true);
   }), 30_000);
 
+test("a resync on an empty live scope starts the history walk", () =>
+  run({ historyDays: 7 }, async (s, v) => {
+    await s.connect();
+    await s.idle();
+    expect((await s.scope()).state).toBe("live");
+    expect(Number((await s.w.q("select count(*) as n from src_test.message"))[0].n)).toBe(0);
+    const t0 = s.now().getTime();
+    for (let d = 1; d <= 3; d++) v.add("c1", `old${d}`, t0 - d * DAY);
+    expect(await s.api.resync(s.w.ws, "test", "acct", "c1")).toBeUndefined();
+    await s.api.due();
+    await until("the rebuild walk ends", async () => (await s.scope())?.state === "live" && (await s.scope()).live_run === null);
+    expect(Number((await s.w.q("select count(*) as n from src_test.message where baseline"))[0].n)).toBe(3);
+    expect(await s.events()).toEqual([]);
+  }), 30_000);
+
 test("connect, disconnect and reconnect run through the scheduler", () =>
   run({ scopes: [{ scope: "c1", retire: "keep", requiredBy: ["intake"] }, { scope: "c2", retire: "keep", requiredBy: ["intake"] }] }, async (s, v) => {
     await s.connect();
@@ -583,6 +598,28 @@ test("bulk ingest toggle", () =>
     s.needs.features.delete("intake");
     await s.api.reconcile(s.w.ws, "test", "acct");
     expect((await s.scope("c1")).state).toBe("retired");
+  }), 30_000);
+
+test("a resync on a scope retired by bulk restores the connection's bulk intent and re-baselines", () =>
+  run({ scopes: [{ scope: "c1", retire: "keep", requiredBy: ["intake"] }, { scope: "opt", retire: "purge", historyDays: 3 }] }, async (s, v) => {
+    const t0 = s.now().getTime();
+    v.add("opt", "u-old", t0 - DAY, "old");
+    s.needs.bulk = true;
+    await s.connect();
+    await s.idle("c1");
+    await until("the optional scope is walked", async () => (await s.scope("opt"))?.state === "live" && (await s.scope("opt")).live_run === null);
+    s.needs.bulk = false;
+    await s.api.reconcile(s.w.ws, "test", "acct");
+    expect((await s.scope("opt")).state).toBe("retired");
+    expect((await s.dispositions()).filter((d) => d.outcome === "retired").map((d) => d.detail)).toContainEqual({ purge: false, bulk: true });
+    await s.w.q("delete from src_test.users");
+    expect(await s.api.resync(s.w.ws, "test", "acct", "opt")).toBeUndefined();
+    expect((await s.w.q("select bulk_ingest from core.connections where name = 'test'"))[0].bulk_ingest).toBe(true);
+    // The fake source's own bulk answer stands in for the connection's column the rebuild just set.
+    s.needs.bulk = true;
+    await s.api.due();
+    await until("the rebuild walk ends", async () => (await s.scope("opt"))?.state === "live" && (await s.scope("opt")).live_run === null);
+    expect(await s.w.q("select user_id, baseline from src_test.users")).toEqual([{ user_id: "u-old", baseline: true }]);
   }), 30_000);
 
 test("two accounts on one scope keep their own cursors and uncovered ranges", () =>

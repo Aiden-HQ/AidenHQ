@@ -25,6 +25,12 @@ export type ModuleImports = {
   // module's worker sees it.
   stage(module: string): { dir: string; at: string } | undefined;
   invoke(module: string, input: unknown): Promise<{ ok: true; value: unknown } | { error: string; why: string }>;
+  /**
+   * Applies every loaded module's source declaration (`source:<name>.decl`) before the warehouse copy, so a served source's
+   * tables exist when `pre` copies the legacy rows that belong in them. Idempotent; a source that fails to load is logged
+   * and left out (the copy then refuses its tables by name rather than losing them silently).
+   */
+  schemas?(): Promise<void>;
 };
 export type Stage = "pre" | "final" | "tail";
 /**

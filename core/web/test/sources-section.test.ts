@@ -16,7 +16,7 @@ afterEach(() => {
   unstubAllGlobals();
   clearCache();
 });
-const row = (o: object) => ({ source: "github", account: "acme", scope: "issues", state: "live", polledAt: new Date().toISOString(), fails: 0, error: null, auth: null, behind: false, gap: false, resync: false, ...o });
+const row = (o: object) => ({ source: "github", account: "acme", scope: "issues", state: "live", polledAt: new Date().toISOString(), fails: 0, error: null, auth: null, behind: false, gap: false, empty: false, why: null, resync: false, ...o });
 const wait = () => act(async () => void (await new Promise((r) => setTimeout(r, 30))));
 
 describe("warehouse sources", () => {
@@ -28,6 +28,8 @@ describe("warehouse sources", () => {
       row({ source: "notion", state: "history", gap: true, resync: true, auth: { cause: "sso", message: { text: "Authorise SSO", untrusted: true }, url: "https://github.com/orgs/acme/sso" } }),
       row({ source: "jira", auth: { cause: "forbidden", message: { text: "Refused", untrusted: true }, url: "javascript:alert(1)" }, resync: true }),
       row({ source: "slack", scope: "a/b", account: "x/y", fails: 3, error: { text: "503", untrusted: true } }),
+      row({ source: "bitbucket", state: "retired", why: "bulk ingest is off: the connection keeps only what its features need", resync: true }),
+      row({ source: "gitlab", empty: true, resync: true }),
     ];
     stubGlobal("EventSource", class { addEventListener() {} close() {} });
     stubGlobal("fetch", vi.fn(async (path: string, init?: RequestInit) => {
@@ -48,6 +50,11 @@ describe("warehouse sources", () => {
     expect(li("notion").querySelector("a")?.getAttribute("href")).toBe("https://github.com/orgs/acme/sso");
     expect(li("jira").querySelector("a")).toBeNull();
     expect(li("slack").textContent).toContain("Last pass failed");
+    // A scope the bulk rule retired says why; an empty source says its passes report rows over no tables. Both offer Resync.
+    expect(li("bitbucket").textContent).toContain("Retired");
+    expect(li("bitbucket").textContent).toContain("bulk ingest is off");
+    expect(li("gitlab").textContent).toContain("Empty");
+    expect(li("gitlab").textContent).toContain("warehouse tables hold none");
     await act(async () => [...li("gmail").querySelectorAll("button")].find((b) => b.textContent === "Resync")!.click());
     await wait();
     expect(sent.some((s) => s.method === "POST" && s.path === "/api/sources/gmail/acme/issues/resync")).toBe(true);

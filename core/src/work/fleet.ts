@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { setBySql, type Tx } from "../store/index.ts";
+import { setBySql, sourceEmpty, type Tx } from "../store/index.ts";
 import { detectorLists, type DetectorLists } from "./fleet-detector.ts";
 
 // The fleet read the settler (the agent of the module providing `fleet_ops`) works from: what the core's leases, journal and
@@ -26,6 +26,8 @@ const INCOMPLETE_MS = 8 * 24 * HOUR;
 const SILENT_MS = 10 * 60_000;
 /** A closed gap stays listed this long so the hourly Steward can read it (the row then leaves the list). */
 const GAP_KEEP_MS = 2 * HOUR;
+/** A source whose tables hold no rows while a finished pass this recent reported rows: green passes over an empty warehouse. */
+const EMPTY_MS = 2 * HOUR;
 /** The owner's open tasks untouched this long (and not snoozed on Home) are rechecked against their sources. */
 const OWNER_STALE_MS = 48 * HOUR;
 /** The last this many ended runs all failed: an agent or a routine that keeps failing. */
@@ -76,6 +78,10 @@ const Incomplete = z.object({
 // A module that reports its own work failing while it stays up (`module.health`): its words, fenced by the tool.
 const Degraded = z.object({ module: z.string(), detail: z.string(), since: z.date() });
 
+// A source whose tables hold no rows while a recent finished pass reported rows: its passes are green but nothing is
+// readable. Independent of `last_ok`: the pass that reports rows is the evidence, not the failure flag.
+const Empty = z.object({ source: z.string(), last_rows: z.coerce.number(), last_finished_at: z.date(), why: z.string() });
+
 // No connected source finished a pass for 10 minutes. `since` is the last finished pass before the gap, `until` the first
 // one after it (null while the gap is still open); `expected` is true when the kernel's own heartbeat shows the host slept or
 // restarted instead of the fleet stalling (a boot or suspend mark, or the kernel/postgres starting inside the gap), so the
@@ -109,6 +115,7 @@ type FleetStatus = {
   held_routines: List<z.infer<typeof Held>>;
   failing_sources: List<z.infer<typeof Source>>;
   incomplete_sources: List<z.infer<typeof Incomplete>>;
+  empty_sources: List<z.infer<typeof Empty>>;
   all_sources_silent: List<z.infer<typeof Silent>>;
   degraded_modules: List<z.infer<typeof Degraded>>;
   ungranted_connections: List<z.infer<typeof Ungranted>>;
@@ -117,6 +124,33 @@ type FleetStatus = {
 async function list<T>(tx: Tx, schema: z.ZodType<T>, sql: string, params: unknown[]): Promise<List<T>> {
   const { rows } = await tx.query(`${sql} limit ${LIMIT + 1}`, params);
   return { items: rows.slice(0, LIMIT).map((r) => schema.parse(r)), more: rows.length > LIMIT };
+}
+
+// Sources whose tables hold no rows while a recent finished pass reported rows. The probe reads the source's own tables
+// (the views are granted only to readers); a source with no applied schema is not a candidate.
+async function emptySources(tx: Tx, ws: string, now: Date): Promise<List<z.infer<typeof Empty>>> {
+  const present = (await tx.query("select to_regclass('src_meta.ingest_run') is not null as present")).rows[0]?.present;
+  if (!present) return { items: [], more: false };
+  const { rows } = await tx.query(
+    `select distinct on (i.source) i.source, i.rows, i.finished_at
+     from src_meta.ingest_run i join core.source_schemas s on s.workspace_id = i.workspace_id and s.source = i.source and s.applied_at is not null
+     where i.workspace_id = $1 and i.status is null and i.error is null and i.finished is true and i.rows > 0 and i.finished_at >= $2
+     order by i.source, i.finished_at desc`,
+    [ws, new Date(now.getTime() - EMPTY_MS)],
+  );
+  const items: z.infer<typeof Empty>[] = [];
+  for (const r of rows) {
+    const source = z.string().parse(r.source);
+    if (!(await sourceEmpty(tx, ws, source)).empty) continue;
+    items.push({
+      source,
+      last_rows: z.coerce.number().parse(r.rows),
+      last_finished_at: z.date().parse(r.finished_at),
+      why: "its passes report rows but its tables hold none: the rows may not have been carried, or its warehouse scopes may be retired by bulk ingest",
+    });
+    if (items.length > LIMIT) break;
+  }
+  return { items: items.slice(0, LIMIT), more: items.length > LIMIT };
 }
 
 const ROUTINE_COLS = `s.key as routine, a.key as agent, s.id::text as schedule,
@@ -257,6 +291,7 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
        order by l.source, l.scope`,
       [ws, before(INCOMPLETE_MS)],
     ),
+    empty_sources: await emptySources(tx, ws, now),
     // One row per all-sources stop: no pass for ten minutes while a connected, enabled scope is ten minutes past the poll it
     // scheduled, or a failed pass's own scheduled retry is ten minutes overdue (so a vendor's rate-limit delay is not a stall);
     // and a gap that closed within two hours, for the hourly Steward to read. Each source's own scheduled poll decides a closed

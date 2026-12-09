@@ -17,6 +17,8 @@ function standingOf(s: SourceRow): Standing {
   if (s.auth !== null || s.state === "needs_authorization") return { tone: "needs", word: "Needs you", why: s.auth?.message.text ?? "The vendor refused the sign-in." };
   if (s.state === "needs_resync") return { tone: "failed", word: "Behind", why: `It fell behind what the vendor keeps: resync to start again from now, ${last}.` };
   if (s.gap) return { tone: "failed", word: "Gap", why: `A range the vendor no longer lists is missing; resync walks what is left, ${last}.` };
+  if (s.state === "retired") return { tone: "needs", word: "Retired", why: s.why ?? "The source no longer reads this scope; resync reads it again." };
+  if (s.empty) return { tone: "failed", word: "Empty", why: `Its passes report rows but the warehouse tables hold none; resync re-reads its history, ${last}.` };
   if (s.fails > 0) return { tone: "failed", word: "Last pass failed", why: `${s.error?.text ?? "No reason was given"}; ${last}.` };
   if (s.behind) return { tone: "failed", word: "Behind", why: `It has not run for a while, ${last}.` };
   if (s.state === "starting" || s.state === "history") return { tone: "busy", word: "Catching up", why: "Reading history; new items arrive meanwhile." };
