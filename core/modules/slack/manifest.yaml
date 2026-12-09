@@ -576,6 +576,8 @@ setup_flows:
         confirm: I reinstalled it
   - id: slack-bot
     label: Aiden's Slack bot
+    when:
+      slack_events: socket
     steps:
       - id: slack_live_bot_token
         kind: paste
@@ -611,6 +613,8 @@ setup_flows:
   # Secret of the Slack app (Basic Information) is what the webhook route verifies every delivery with.
   - id: slack-bot-http
     label: Aiden's Slack bot (public address)
+    when:
+      slack_events: http
     steps:
       - id: slack_live_bot_token
         kind: paste

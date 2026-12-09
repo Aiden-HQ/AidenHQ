@@ -3,8 +3,8 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseManifest } from "@aidenhq/core-sdk";
 import { parse } from "yaml";
-import { setupArgs } from "../../../src/board/index.ts";
-import { ownerAction } from "../../../src/modhost/index.ts";
+import { setupArgs, setupFlows } from "../../../src/board/index.ts";
+import { ownerAction, type ModuleHost } from "../../../src/modhost/index.ts";
 
 // An action step's op must name one of the module's own write tools, or the Board's press has nothing to run.
 test("every Slack setup action presses one of the module's own write tools", () => {
@@ -24,4 +24,14 @@ test("the Slack app steps ask for the board's sign-in address as the callback, a
   expect(setupArgs(steps[0]?.args, new URL("https://203.0.113.5"))).toEqual({ part: "basic", board_url: "https://0-signin.203-0-113-5.sslip.io" });
   expect(setupArgs(steps[0]?.args, new URL("https://board.example.com"))).toEqual({ part: "basic", board_url: "https://board.example.com" });
   expect(setupArgs(steps[0]?.args, undefined)).toEqual({ part: "basic" });
+});
+
+// The bot's way follows the install's events mode: Socket Mode's app token, or the signing secret the Events API verifies.
+test("the bot's setup way follows slack_events", () => {
+  const parsed = parseManifest(parse(readFileSync(join(import.meta.dir, "..", "manifest.yaml"), "utf8")), "official");
+  if (!parsed.ok) throw new Error(parsed.errors.join("; "));
+  const host = { registry: { modules: new Map([["slack", { name: "slack", manifest: parsed.manifest }]]) }, secretSaved: () => false } as unknown as ModuleHost;
+  const ways = (mode: string) => setupFlows(host, "slack", (module, key) => (module === "slack" && key === "slack_events" ? mode : undefined))?.map((f) => f.id);
+  expect(ways("socket")).toEqual(["slack", "slack-app-update", "slack-bot"]);
+  expect(ways("http")).toEqual(["slack", "slack-app-update", "slack-bot-http"]);
 });

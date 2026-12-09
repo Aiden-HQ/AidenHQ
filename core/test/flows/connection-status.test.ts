@@ -804,3 +804,14 @@ test("the list holds only connections a person can act on, each with its own nam
   await c.w.db.owner.tx((tx) => tx.query("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'owner_added', 'slack', '{\"kind\":\"http\"}', 'needs_connect')", [c.w.ws]));
   expect((await listed_(c)).tiles.map((t) => t.name)).toContain("owner_added");
 });
+
+test("a connection's setup flow follows the setting that changes how it connects", () => {
+  const parsed = parseManifest(Bun.YAML.parse(readFileSync(new URL("../../modules/slack/manifest.yaml", import.meta.url), "utf8")), "official");
+  if (!parsed.ok) throw new Error(parsed.errors.join("; "));
+  const modules = [{ name: "slack", manifest: parsed.manifest }];
+  const at = (mode: string) => (module: string, key: string) => (module === "slack" && key === "slack_events" ? mode : undefined);
+  const bot = (mode: string) => declsOf(modules, undefined, at(mode)).find((d) => d.name === "slack_bot");
+  // Socket Mode's app token and the Events API's signing secret are two ways to set up the one bot connection.
+  expect(bot("socket")?.setup?.flow).toBe("slack-bot");
+  expect(bot("http")?.setup?.flow).toBe("slack-bot-http");
+});
