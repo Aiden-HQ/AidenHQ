@@ -9,7 +9,7 @@ import type { Store, Tx } from "../store/index.ts";
 import { attachOnce, type AttemptCtx } from "../work/index.ts";
 import type { LauncherClient } from "./client.ts";
 import { repoParts, repoScope, type CodeHost } from "./codehost.ts";
-import { CODE_STATUSES, codeStatus, type Completion, type Synthesized } from "./decide.ts";
+import { CODE_STATUSES, codeStatus, type Completion, type Synthesized, whyText } from "./decide.ts";
 import { SHA, type GitCache } from "./git.ts";
 
 // The coding tool: one call, three journal steps. Launch authorizes, reserves the spend envelope and records the
@@ -454,7 +454,7 @@ export function codeSession(d: SessionDeps): CodeSession {
       );
       const code: CodeResult = {
         session: id, status, repo: spec.repo, branch: spec.branch, base: spec.base, head: done?.head ?? null, commits: done?.commits ?? 0,
-        diffstat: done?.diffstat ?? { files: 0, added: 0, removed: 0 }, summary: (done?.final || done?.why || ("why" in result ? (result.why ?? "") : "")).slice(0, SUMMARY_MAX),
+        diffstat: done?.diffstat ?? { files: 0, added: 0, removed: 0 }, summary: [done?.final, done ? done.why : "why" in result ? whyText(result) : null].filter((t, i, all): t is string => !!t && all.indexOf(t) === i).join("; ").slice(0, SUMMARY_MAX),
         evidence: (done?.evidence ?? []).map((e) => ({ name: e.name, ok: e.exitCode === 0 && e.at === done?.head, ms: e.ms, attachment: logOf(e.name) })),
         screenshots: files.flatMap((f, i) => (f.shot && ids[i] ? [ids[i]] : [])),
         costUsd: Number(cost.rows[0]?.usd ?? 0), relaunches: row.relaunches, steered: done?.steered ?? [], provider: row.provider,
@@ -523,7 +523,7 @@ function completionOf(raw: unknown): SessionResult | Synthesized {
   const s = z
     .union([
       z.object({ exit: z.literal("lost"), why: z.enum(["missing", "no_result", "no_computer", "unobserved", "claude_signed_out", "untrusted"]), checkpoint: z.number().nullable() }),
-      z.object({ exit: z.literal("harness_failed"), why: z.literal("oom"), checkpoint: z.number().nullable() }),
+      z.object({ exit: z.literal("harness_failed"), why: z.literal("oom"), checkpoint: z.number().nullable(), top: z.array(z.string()).optional() }),
       z.object({ exit: z.literal("stopped"), checkpoint: z.number().nullable() }),
     ])
     .safeParse(raw);

@@ -1,6 +1,5 @@
 import { z, type HostApi } from "@aidenhq/core-sdk";
 import { parseRef } from "./client.ts";
-import { entriesOf } from "./maintained.ts";
 import { configOf } from "./source-op.ts";
 
 // The repositories and organizations this install names in its settings: the product repo, the repos the feed and the
@@ -8,17 +7,15 @@ import { configOf } from "./source-op.ts";
 // name, so its error lists them.
 
 const Row = z.object({ value: z.unknown() }).optional();
-const KEYS = ["github_product_repo", "maintainer_repos", "github_orgs", "github_fleet_org"] as const;
+const KEYS = ["github_orgs", "github_fleet_org"] as const;
 const SLUG = /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/;
 const strings = (v: unknown): string[] => z.array(z.string()).catch([]).parse(v);
 
 async function knownRepos(ctx: HostApi): Promise<{ repos: string[]; orgs: string[] }> {
   const got = z.record(z.string(), Row).parse(await ctx.host("settings.read", { keys: [...KEYS] }));
   const v = (k: (typeof KEYS)[number]) => got[k]?.value;
-  const maintained = entriesOf(v("maintainer_repos")).map((e) => (typeof e === "string" ? e : z.object({ repo: z.string() }).catch({ repo: "" }).parse(e).repo));
-  const product = typeof v("github_product_repo") === "string" ? [String(v("github_product_repo")).trim()] : [];
-  // The feed's repos: github_repos and those approval-carry is on for.
-  const all = [...product, ...(await configOf(ctx).repos()), ...maintained].filter((r) => SLUG.test(r));
+  // The feed's repos: github_repos, the product repo, the Maintainer's and those code review, Ship and approval-carry name.
+  const all = (await configOf(ctx).repos()).filter((r) => SLUG.test(r));
   const fleet = typeof v("github_fleet_org") === "string" ? [String(v("github_fleet_org"))] : [];
   const dedupe = (xs: string[]) => [...new Map(xs.filter(Boolean).map((x) => [x.toLowerCase(), x])).values()];
   return { repos: dedupe(all), orgs: dedupe([...strings(v("github_orgs")), ...fleet]) };

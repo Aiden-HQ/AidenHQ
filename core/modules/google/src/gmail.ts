@@ -52,7 +52,20 @@ export async function threadMessageIds(g: Google, threadId: string): Promise<str
   return [...ids].sort();
 }
 
-const Search = z.object({ query: z.string().min(1).max(500), max_results: z.number().int().min(1).max(50).default(20), account });
+const Search = z.object({
+  query: z.string().min(1).max(500),
+  max_results: z.number().int().min(1).max(50).default(20),
+  page_token: z.string().min(1).max(500).optional().describe("Where to continue: the previous reply's next_page_token, with the same query and the account that reply names"),
+  account,
+});
+/** A search reply (rows and cursor) stays about this big; a page that would be longer ends early and its cursor continues at the next row. */
+const SEARCH_REPLY_CHARS = 7_000;
+/** A search cursor is `<id of the first message of Gmail's page not yet sent, or empty>:<Gmail's page token>`: the id, not a row count, so a message deleted in between cannot shift the page and skip one. */
+const searchCursor = (token: string | undefined): { first: string | undefined; token: string | undefined } => {
+  const m = /^([0-9a-zA-Z]*):(.*)$/s.exec(token ?? "");
+  if (token !== undefined && !m) throw new Error("page_token is not one this search gave: continue with a reply's next_page_token");
+  return { first: m?.[1] || undefined, token: m?.[2] || undefined };
+};
 const Thread = z.object({
   thread_id: z.string().min(5).max(200),
   cursor: z.string().min(1).max(400).optional().describe("Where to continue: the previous page's next_cursor; a thread changed since that page is refused, so re-read from the start"),
@@ -61,15 +74,25 @@ const Thread = z.object({
 
 export const gmailReads: Record<string, Read> = {
   gmail_search: read(
-    "Search Gmail (read-only) with Gmail query syntax, e.g. 'in:inbox newer_than:2d -category:promotions'. Searches every connected account unless one is given; each result has an 'account'. Read the full conversation with gmail_read_thread (pass the same account).",
+    "Search Gmail (read-only) with Gmail query syntax, e.g. 'in:inbox newer_than:2d -category:promotions'. Searches every connected account unless one is given; each result has an 'account'. A reply holds up to max_results messages and is cut shorter to stay small: while it has a next_page_token, pass it back as page_token with the same query and its account to read on, so a whole mailbox can be walked. Read the full conversation with gmail_read_thread (pass the same account).",
     Search,
     async (a, c) => {
-      const listed = await c.g.get(Listed, `${gmail(c.g)}/messages`, { q: a.query, maxResults: a.max_results });
-      const messages = [];
-      for (const { id } of listed.messages ?? []) {
+      const bound = c.ctx.call.bound?.account;
+      // A token belongs to the mailbox that issued it: a search over every account would hand it to the others.
+      if (a.page_token !== undefined && a.account === undefined) throw new Error("page_token continues one account's search: pass that account too");
+      const from = searchCursor(a.page_token);
+      const listed = await c.g.get(Listed, `${gmail(c.g)}/messages`, { q: a.query, maxResults: a.max_results, pageToken: from.token });
+      const all = listed.messages ?? [];
+      const at = from.first === undefined ? 0 : all.findIndex((m) => m.id === from.first);
+      if (at < 0) throw new Error("the search results changed since that page: start the search again without page_token");
+      const ids = all.slice(at);
+      const messages: unknown[] = [];
+      let size = REPLY_ENVELOPE;
+      let next: string | undefined;
+      for (const { id } of ids) {
         const full = await c.g.get(GmailMessage, `${gmail(c.g)}/messages/${encodeURIComponent(id)}`, { format: "metadata" });
-        messages.push({
-          account: c.ctx.call.bound?.account,
+        const row = {
+          account: bound,
           id: full.id,
           thread_id: full.threadId,
           from: header(full, "From"),
@@ -79,9 +102,16 @@ export const gmailReads: Record<string, Read> = {
           date: full.internalDate ? new Date(Number(full.internalDate)).toISOString() : header(full, "Date"),
           labels: full.labelIds ?? [],
           snippet: full.snippet,
-        });
+        };
+        size += JSON.stringify(row, null, 2).length;
+        if (messages.length && size > SEARCH_REPLY_CHARS) {
+          next = `${id}:${from.token ?? ""}`;
+          break;
+        }
+        messages.push(row);
       }
-      return { notice: UNTRUSTED, messages };
+      if (!next && listed.nextPageToken) next = `:${listed.nextPageToken}`;
+      return { notice: UNTRUSTED, account: bound, ...(next ? { next_page_token: next } : {}), messages };
     },
   ),
 

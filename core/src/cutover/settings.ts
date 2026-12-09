@@ -45,6 +45,23 @@ export function legacyConnections(root: string, legacy: z.infer<typeof GrantsJso
   const installed = z.object({ mcp_servers: z.record(z.string(), z.unknown()).optional() }).parse(existsSync(file) ? Bun.YAML.parse(readFileSync(file, "utf8")) : {});
   return new Set([...Object.keys(installed.mcp_servers ?? {}), ...Object.values(legacy.agents).flatMap((g) => Object.keys(g.tools))]);
 }
+const RENAMED_CONNECTIONS: Record<string, string> = { "server-manager": "server_manager" };
+/**
+ * The grants the owner made themselves: an agent's connection that `overrides.agents.<key>.connections` names (a `name?` key is
+ * the connection `name`). Everything else in legacy's compiled grants is the legacy modules' own default, which the new
+ * manifests replace, so a tool they give an agent that legacy never did (an Engineer's PR tools, which legacy ran through its
+ * runner) is not held back by a copy of the old default saved as the owner's.
+ */
+export function ownerGrants(root: string): Set<string> {
+  const agents = readInstance(root)?.overrides?.agents ?? {};
+  const out = new Set<string>();
+  for (const [key, o] of Object.entries(agents)) {
+    const c = o?.["connections"];
+    // The legacy compiler read an override under a renamed connection's new name (scripts/modules.ts RENAMED_CONNECTIONS).
+    if (c && typeof c === "object" && !Array.isArray(c)) for (const name of Object.keys(c)) out.add(`${key}\0${RENAMED_CONNECTIONS[name] ?? name.replace(/\?$/, "")}`);
+  }
+  return out;
+}
 /** The `ci_runners` value the cutover verb passes: space-separated `org:count` (the verb's own check is the same). */
 export const CI_RUNNERS = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}:[1-9][0-9]{0,2}( [A-Za-z0-9][A-Za-z0-9-]{0,38}:[1-9][0-9]{0,2})*$/;
 /** Legacy settings whose default the new core changed: an install that never set one ran legacy's default, which is carried. */
@@ -52,6 +69,19 @@ export const LEGACY_DEFAULTS: Record<string, unknown> = { primer_mode: "self-hos
 /** Legacy settings the new core declares under another name: the product repo is the github module's own (legacy's `@product`
  * runner grant and the product-bug destination alike). */
 const SETTING_RENAMES: Record<string, string> = { product_repo: "github_product_repo" };
+/** Legacy settings whose value changed shape in the new core: each converts legacy's value, and a value that is not legacy's shape
+ * passes through unchanged (the setting's own check then refuses it, listed in the report). The github module's `maintainer_repos`
+ * was a bare list of entries in legacy and is `{ repos: [...] }` now; the module's validate hook checks every entry on save. */
+const SETTING_SHAPES: Record<string, (v: unknown) => unknown> = {
+  maintainer_repos: (v) => (Array.isArray(v) ? { repos: v.map(legacyRepoEntry) } : v),
+};
+/** The forms legacy's parser read as the default or as text, which the new one refuses: a null `actions` or cap, a non-string `fix_label` (legacy took `String(value)`). */
+function legacyRepoEntry(e: unknown): unknown {
+  if (!e || typeof e !== "object" || Array.isArray(e)) return e;
+  // as: a legacy entry is a plain YAML mapping, checked above; its fields are only moved, never read as a type
+  const { actions, triage_cap_per_author_day: cap, fix_label: label, ...rest } = e as Record<string, unknown>;
+  return { ...rest, ...(actions == null ? {} : { actions }), ...(cap == null ? {} : { triage_cap_per_author_day: cap }), ...(label === undefined ? {} : { fix_label: String(label) }) };
+}
 /** Legacy `settings.edge` fields the new core keeps as settings of its own, each as that setting's value. */
 const EDGE_SETTINGS: Record<string, [string, (v: unknown) => unknown]> = {
   identity: ["app_identity", (v) => v],
@@ -237,7 +267,7 @@ export async function settingsFinal(ctx: StepCtx): Promise<Counts> {
       continue;
     }
     // Lists under a pattern hold text; legacy installs stored unquoted numeric chat ids there.
-    const was = HOST_CARRIED[key]?.(value) ?? value;
+    const was = HOST_CARRIED[key]?.(value) ?? SETTING_SHAPES[key]?.(value) ?? value;
     const carried = catalog.decl(key)?.decl.pattern !== undefined && Array.isArray(was) ? was.map((x) => (Number.isInteger(x) ? BigInt(x).toString() : x)) : was;
     const r = await saveIfDiffers(ctx, { kind: "setting", key }, carried);
     if (r === "saved") counts.imported++;
@@ -384,6 +414,7 @@ export async function grantsFinal(ctx: StepCtx): Promise<Counts> {
   // Legacy's installed connections (compiled `mcp_servers`): the compiler drops an agent's empty tool list, so the grants
   // alone cannot tell a connection with no grants from one legacy never had.
   const legacyConns = legacyConnections(ctx.src.root, legacy);
+  const owners = ownerGrants(ctx.src.root);
   for (const g of Object.values(legacy.agents)) {
     const found = agents.get(g.key);
     if (!found) {
@@ -401,6 +432,8 @@ export async function grantsFinal(ctx: StepCtx): Promise<Counts> {
     const agent = found.id;
     const mine = new Map<string, Set<string>>();
     for (const [connection, tools] of Object.entries(g.tools)) {
+      // The legacy modules' own default is not carried (see ownerGrants): the new manifests are the default.
+      if (!owners.has(`${g.key}\0${connection}`)) continue;
       for (const tool of tools) {
         counts.legacy++;
         const to = renamed(connection, tool, known);
@@ -414,7 +447,7 @@ export async function grantsFinal(ctx: StepCtx): Promise<Counts> {
     }
     for (const [k] of held) {
       const [a, connection = ""] = k.split("\0");
-      if (a === agent && legacyConns.has(connection) && !mine.has(connection)) mine.set(connection, new Set());
+      if (a === agent && legacyConns.has(connection) && owners.has(`${g.key}\0${connection}`) && !mine.has(connection)) mine.set(connection, new Set());
     }
     for (const [connection, all] of mine) {
       const has = held.get(`${agent}\0${connection}`) ?? new Set<string>();

@@ -82,7 +82,8 @@ All writers share one `SourceStore` (a byte-identical copy lives in each connect
 - **Ingest runs.** Each pass writes a `src_meta.ingest_run` row (source, scope, rows written, error, for a repo target the
   commit scanned, and `status` for a non-error marker such as a retired security target). apps-mcp reports each source's
   last good pass and whether the latest failed; the Fleet Steward's detector raises a stale or failing source, and a failing
-  pass is only an outage 30 minutes after the last good one (slack's is an hour).
+  pass is only an outage 30 minutes after the last good one (slack's is an hour). The board's Connections stale dot uses the
+  same allowance, so the two views agree on when a source is stale.
   The configured scope list is authoritative: a source that stops syncing a scope (an org dropped from its config) writes
   `status = 'retired'` for it, and `/internal/sources` leaves a scope out of both its failing and short lists while its newest
   pass is retired, so its detector key recovers within one tick instead of after the 8-day window.
@@ -94,6 +95,9 @@ All writers share one `SourceStore` (a byte-identical copy lives in each connect
   A pass also writes a start row before it runs, `status = 'running'` with no error: it is not a pass, so `/internal/sources` and
   the app-maintainer heartbeat leave it out of a scope's good pass and latest result, and a stuck source still reads stale while
   its pass runs. Neither leaves a gap row in `last_ok` either.
+  A warehouse whose provisioner has not added the pass counters (`finished`, `total`, `fetched`) or a cut pass's `detail` yet
+  answers the short-scope read with no short scopes rather than an error, so `/internal/sources` keeps serving the failing list
+  through that migration window.
   The security source is read from its CVE `pass` scope: a target's own row is that target's finding, not a failed pass, and a
   newer success in another scope of the source (the Zero Wire feed) never reads over a failed pass.
   `SourceStore.run` ends a pass that runs past its deadline (100 minutes by default; `deadlineMs` for a writer whose longest pass
