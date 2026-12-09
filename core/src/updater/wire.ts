@@ -16,7 +16,7 @@ import { ancestorSshSession, applyExposure, applyRoutes, chooseDefault, exposure
 import { publicIPv4Problem } from "./caddy.ts";
 import { CanaryReport, composeServices, createHealth, publicPing } from "./health.ts";
 import { createReboot, flagSince, kernelRebootTried, newerKernel, packageLocked } from "./reboot.ts";
-import { textfileDir, writeAtomic, writeHostMetrics, type DockerDfCache } from "./host-metrics.ts";
+import { startDockerDf, textfileDir, writeAtomic, writeHostMetrics, type DockerDfState } from "./host-metrics.ts";
 import { CommandFailed, buildCachePruneFile, dockerHost, exec, readBuildCachePrune, writeWhole } from "./host.ts";
 import type { InstallDeps } from "./install.ts";
 import { Refused, fetchPublished, github, readChannel, verifyManifest, type ReleaseSource } from "./manifest.ts";
@@ -587,11 +587,13 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     },
   });
 
-  // The host metrics monitoring's rules join on (host-metrics.ts): one round, run every 30 s by `serve`.
-  const dockerDf: DockerDfCache = {};
+  // The host metrics monitoring's rules join on (host-metrics.ts): one round, run every 30 s by `serve`, and `docker system df` read
+  // on its own slower loop so a large Docker store never holds the round.
+  const dockerDf: DockerDfState = {};
   const hostMetrics = () => writeHostMetrics({ run: exec, dir: textfileDir(exec), write: writeAtomic, cache: dockerDf, prune: () => readBuildCachePrune(buildCachePruneFile(paths)), reclaim: () => reclaimState(dir) });
+  const dockerDfReader = () => startDockerDf({ run: exec, state: dockerDf, enabled: async () => (await textfileDir(exec)()) !== null });
 
-  return { paths, dir, store, expo, cfg, kept, resolve, host, ops, api: apiDeps, health, hostMetrics, kernel, installDeps, facts, newest, verified, running, verifyExposure, compose };
+  return { paths, dir, store, expo, cfg, kept, resolve, host, ops, api: apiDeps, health, hostMetrics, dockerDfReader, kernel, installDeps, facts, newest, verified, running, verifyExposure, compose };
 }
 
 export { applyExposure, chooseDefault };

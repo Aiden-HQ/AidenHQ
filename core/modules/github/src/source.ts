@@ -159,6 +159,13 @@ async function branchFetch(name: string, r: Read): Promise<FetchResult> {
 // What a scope's module state holds is JSON by construction.
 const json = (v: unknown): Json => JSON.parse(JSON.stringify(v));
 
+// Whether one repository read (a listing row, or one repo's own `/repos/owner/name`) is a repo a scope covers: never disabled;
+// a listing row never a fork or archived one, while `named` (an entry in `github_warehouse_coverage`) covers the exact repo it
+// names. The feed's fleet-org scopes list with no named coverage, so they cover only live, non-fork repos.
+function repoCovered(r: unknown, named = false): boolean {
+  return dig(r, "disabled") !== true && (named || (dig(r, "fork") !== true && dig(r, "archived") !== true));
+}
+
 // The repos of `owner` the velocity data covers: no entry for it (or an empty setting) means all of its repos (forks and
 // archived ones apart); named `owner/repo` entries only those (legacy velocity.ts coveredRepos).
 async function coveredRepos(gh: Gh, owner: string, coverage: string[]): Promise<string[]> {
@@ -167,7 +174,7 @@ async function coveredRepos(gh: Gh, owner: string, coverage: string[]): Promise<
   const repos = new Map<string, string>();
   const add = (r: unknown, named = false) => {
     const full = str(dig(r, "full_name"));
-    if (!full || (dig(r, "archived") === true && !named) || dig(r, "disabled") === true) return;
+    if (!full || !repoCovered(r, named)) return;
     const [o, n] = full.split("/");
     if (o && n && NAME.test(o) && NAME.test(n)) repos.set(full.toLowerCase(), full);
   };
@@ -200,4 +207,10 @@ async function coveredRepos(gh: Gh, owner: string, coverage: string[]): Promise<
     add(r.body, true);
   }
   return [...repos.values()];
+}
+
+// Whether the fleet org's feed lists `full`: the same listing and rule `scopes()` declares the fleet-org `feed:` scopes from.
+// That listing goes as the owner's sign-in, so an App-covered repository read is no evidence the feed watches it.
+export async function fleetRepoListed(gh: Gh, fleetOrg: string, full: string): Promise<boolean> {
+  return (await coveredRepos(gh, fleetOrg, [])).some((repo) => repo.toLowerCase() === full.toLowerCase());
 }

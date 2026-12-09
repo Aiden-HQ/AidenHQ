@@ -4,7 +4,7 @@
 // hears one summary once every run of its ask has settled.
 import { randomBytes } from "node:crypto";
 import { text, type HostApi, isMap, REPO_NAME } from "@aidenhq/core-sdk";
-import { combos, label, entryOf, PRESETS, tierOf, type Combo } from "./config.ts";
+import { combos, label, entryOf, PRESETS, rowAuthorKind, tierOf, tierStamp, type Combo } from "./config.ts";
 import { loadConfig } from "./settings.ts";
 import { eventRoom, startQueued } from "./runs.ts";
 
@@ -64,8 +64,8 @@ export async function oneoff(input: unknown, ctx: HostApi) {
       [repo, number, pr.head, pr.base_ref, pr.open, pr.merged, entry !== undefined],
     );
     // Locked, so two identical asks at once find one run between them.
-    const row = (await tx.query("select tier, tier_head, tier_config from prs where repo = $1 and number = $2 for update", [repo, number])).rows[0];
-    const tier = entry && row?.tier_head === pr.head && row.tier_config === entry.hash ? tierOf(entry, text(row.tier)) : undefined;
+    const row = (await tx.query("select author, association, own, fork, tier, tier_head, tier_config from prs where repo = $1 and number = $2 for update", [repo, number])).rows[0];
+    const tier = entry && row?.tier_head === pr.head && row.tier_config === tierStamp(entry, rowAuthorKind(row)) ? tierOf(entry, text(row.tier)) : undefined;
     const list = (asked ?? (tier?.cfg.on_open.length ? tier.cfg.on_open : ADVICE)).map((c) => ({ ...c, mandatory: false }));
     const ids: string[] = [];
     for (const c of list) {
