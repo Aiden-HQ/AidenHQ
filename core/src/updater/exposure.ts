@@ -7,7 +7,7 @@ import { isIP, isIPv4 } from "node:net";
 import { join } from "node:path";
 import { z } from "zod";
 import { DOOR_PORT, Paths, type Exposure } from "./compose.ts";
-import { TRUSTED_WEB, trustedOf } from "./trusted-web.ts";
+import { TRUSTED_WEB, trustedOf, type TrustedWeb } from "./trusted-web.ts";
 import { checked, publicIPv4Problem, renderCaddy, renderCloudflared } from "./caddy.ts";
 import { writeWhole, type Exec } from "./host.ts";
 import { errText } from "../kinds/index.ts";
@@ -107,6 +107,8 @@ export type ExposureOps = {
   door(): boolean;
   /** The enabled foreign modules (the kernel's last push): a module's own web service (monitoring's Grafana) is routed, published and opened only while it is on. */
   enabled?(): string[];
+  /** The web services the last render published (a release without the module's service publishes none); default: those of `enabled`. */
+  published?(): TrustedWeb[];
   /** A vault secret by name (the cloudflared credentials). */
   vault(name: string): string | undefined;
 };
@@ -184,7 +186,7 @@ export async function syncFirewall(ops: ExposureOps, e: Exposure): Promise<void>
   const paths = ops.paths ?? Paths;
   const status = await ops.run(["ufw", "status"]);
   const active = status.code === 0 && /^Status: active/m.test(status.out);
-  const web = trustedOf(ops.enabled?.()).map((t) => t.port);
+  const web = (ops.published?.() ?? trustedOf(ops.enabled?.())).map((t) => t.port);
   for (const port of [443, DOOR_PORT, ...TRUSTED_WEB.map((t) => t.port)]) await firewallPort(ops, paths, e, port, status, active, port === 443 || (port === DOOR_PORT ? ops.door() : web.includes(port)));
 }
 

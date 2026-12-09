@@ -21,7 +21,7 @@ export const TRUSTED_WEB: TrustedWeb[] = [{ module: "monitoring", upstream: "mon
 export const trustedOf = (enabled: string[] = []): TrustedWeb[] => TRUSTED_WEB.filter((t) => enabled.includes(t.module));
 
 /** The loopback address legacy's `tailscale serve` proxied Grafana from (scripts/host-serve.ts): the one serve rule this updater may remove. */
-const LEGACY_PROXY = "http://127.0.0.1:3131";
+const LOOPBACK_GRAFANA = "http://127.0.0.1:3131";
 
 /**
  * Caddy binds `<tailnet address>:<port>`, which a `tailscale serve` on the same port already holds (legacy installs served Grafana
@@ -41,7 +41,7 @@ export async function freeTailscalePort(run: (argv: string[], o?: { timeoutMs?: 
   const webs = Object.entries(conf.Web ?? {}).filter(([host]) => host.endsWith(`:${port}`));
   const held = String(port) in (conf.TCP ?? {}) || webs.length > 0;
   if (!held) return true;
-  const ours = webs.length > 0 && webs.every(([, w]) => Object.values(w.Handlers ?? {}).every((h) => h.Proxy?.replace(/\/$/, "") === LEGACY_PROXY));
+  const ours = webs.length > 0 && webs.every(([, w]) => Object.values(w.Handlers ?? {}).every((h) => h.Proxy?.replace(/\/$/, "") === LOOPBACK_GRAFANA));
   if (!ours) return false;
   const off = await run(["tailscale", "serve", `--https=${port}`, "off"], { timeoutMs: 15_000 });
   return off.code === 0;

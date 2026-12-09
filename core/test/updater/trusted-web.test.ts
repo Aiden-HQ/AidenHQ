@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
-import { HEADER, Paths, freeTailscalePort, renderCaddy, renderCompose, syncFirewall, trustedOf, type Exec, type Exposure, type ExposureOps } from "../../src/updater/index.ts";
-import { mkdtempSync } from "node:fs";
+import { HEADER, Paths, dockerHost, freeTailscalePort, renderCaddy, renderCompose, syncFirewall, trustedOf, type Exec, type Exposure, type ExposureOps } from "../../src/updater/index.ts";
+import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { h, manifest } from "./world.ts";
@@ -78,4 +78,49 @@ test("a tailscale serve rule on 8444 that only proxies legacy's Grafana is remov
   expect(none.calls).toEqual(["tailscale serve status --json"]);
   // No tailscale CLI (a failed run): nothing holds the port.
   expect(await freeTailscalePort(async () => ({ code: 127, out: "", err: "not found" }), 8444)).toBe(true);
+});
+
+// The host renders for the running release: what it publishes follows the tailnet's serve rules and the app front door.
+function tailnetHost(serve: string, front?: { address: string; port: number }) {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-tw-host-"));
+  const paths = { ...Paths, opt: dir, data: join(dir, "data"), secrets: join(dir, "secrets"), dumps: join(dir, "dumps"), run: join(dir, "run") };
+  mkdirSync(paths.secrets, { recursive: true });
+  const calls: string[] = [];
+  const told: string[] = [];
+  const exec: Exec = async (argv) => (calls.push(argv.join(" ")), { code: 0, out: argv[0] === "tailscale" && argv[2] === "status" ? serve : argv[1] === "info" ? "{}" : "", err: "" });
+  const state = async () => ({ exposure: modes.tailscale!, launcher: false, foreignEnabled: ["monitoring"], ...(front ? { front } : {}) });
+  const h = dockerHost({ paths, exec, compose: ["docker", "compose"], state, disabled: async (module, service, reason) => void told.push(`${module}/${service}: ${reason}`), verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined });
+  writeFileSync(join(paths.opt, "manifest.json"), `${JSON.stringify(withMonitoring)}\n`);
+  return { h, calls, told, caddyfile: () => readFileSync(join(paths.opt, "Caddyfile"), "utf8"), compose: () => doc(readFileSync(join(paths.opt, "compose.yaml"), "utf8")) };
+}
+const serving = JSON.stringify({ TCP: { "8444": { HTTPS: true } }, Web: { "host.tailnet.ts.net:8444": { Handlers: { "/": { Proxy: "http://127.0.0.1:3131" } } } } });
+
+test("the host removes the old serve rule before Caddy binds 8444, never fails on a foreign holder, and leaves the app front door's port alone", async () => {
+  const mine = tailnetHost(serving);
+  await mine.h.rerender(modes.tailscale!, ["monitoring"]);
+  expect(mine.calls).toContain("tailscale serve --https=8444 off");
+  expect(mine.caddyfile()).toContain("https://host.tailnet.ts.net:8444 {");
+  expect(mine.compose().services.caddy?.ports).toContain("100.64.0.7:8444:8444");
+  expect(mine.h.published().map((t) => t.port)).toEqual([8444]);
+
+  const foreign = tailnetHost(JSON.stringify({ TCP: { "8444": { HTTPS: true } }, Web: { "host.tailnet.ts.net:8444": { Handlers: { "/": { Proxy: "http://127.0.0.1:9" } } } } }));
+  await foreign.h.rerender(modes.tailscale!, ["monitoring"]);
+  expect(foreign.calls).not.toContain("tailscale serve --https=8444 off");
+  expect(foreign.caddyfile()).not.toContain("8444");
+  expect(foreign.compose().services.caddy?.ports?.some((p) => p.includes("8444"))).toBe(false);
+  expect(foreign.told[0]).toContain("held by another tailscale serve rule");
+  expect(foreign.h.published()).toEqual([]);
+
+  const front = tailnetHost("{}", { address: "100.64.0.7", port: 8444 });
+  await front.h.rerender(modes.tailscale!, ["monitoring"], {}, []);
+  expect(front.caddyfile()).not.toContain("8444");
+  expect(front.told[0]).toContain("app front door");
+});
+
+test("the firewall follows what the render published, not what is enabled", async () => {
+  const calls: string[] = [];
+  const run: Exec = async (argv) => (calls.push(argv.join(" ")), argv[0] === "ufw" ? { code: 0, out: "Status: active\n", err: "" } : { code: 0, out: "", err: "" });
+  const ops: ExposureOps = { paths: { ...Paths, opt: mkdtempSync(join(tmpdir(), "ahq-tw-")) }, run, compose: [], rerender: async () => {}, door: () => false, enabled: () => ["monitoring"], published: () => [], vault: () => undefined };
+  await syncFirewall(ops, modes.public!);
+  expect(calls).not.toContain("ufw allow 8444/tcp");
 });

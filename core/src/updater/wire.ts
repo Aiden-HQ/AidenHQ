@@ -102,6 +102,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     rerender: (e) => host.rerender(e),
     door: () => staged?.door ?? cfg.read().module_door,
     enabled: () => staged?.enabled ?? cfg.read().foreign_enabled,
+    published: () => host.published(),
     vault: (name) => (existsSync(join(paths.secrets, name)) ? readFileSync(join(paths.secrets, name), "utf8").trim() : undefined),
   };
 
