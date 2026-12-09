@@ -12,6 +12,7 @@ import { ensureAppTasks, ensureChatTasks, ensureFleetIssues, ensureReviewLogs, h
 import { busyRemovedMembers, carryRetiredLogs, retireUnconfigured } from "./retire-agents.ts";
 import { resumeQuietStart, routinePlan, syncAgents, syncRoutines } from "./paperclip-diff.ts";
 import { ensureAgentKeys, ensureEventsPlugin } from "./paperclip-events.ts";
+import { engineTakesModel } from "./paperclip-model.ts";
 import { agentSkills, forRun, handbookParts, laneHandbook, publishHandbooks, readInstructions as readHandbook } from "./handbook.ts";
 import { recoverStalePid } from "./paperclip-recover.ts";
 
@@ -210,7 +211,7 @@ function agentBody(key: string, a: Obj) {
   if (!Array.isArray(models) || models.some((m: unknown) => typeof m !== "string")) fail(`agent ${key}: models must be a list of model ids`);
   // A kind whose models carry a prefix (a router's) takes only those ids.
   const prefix = ENGINES[a.engine]?.model_prefix;
-  if (prefix && a.profile === "engineer" && a.model && !a.model.startsWith(prefix)) fail(`agent ${key}: engine ${a.engine} needs model: ${prefix}<model>`);
+  if (prefix && a.profile === "engineer" && a.model && !engineTakesModel(a.model, prefix)) fail(`agent ${key}: engine ${a.engine} needs model: ${prefix}<model>`);
   const engineer = a.profile === "engineer";
   return {
     name: a.name,
