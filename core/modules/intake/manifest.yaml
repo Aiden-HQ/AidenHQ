@@ -5,8 +5,6 @@ name: intake
 title: Intake
 description: Turns what needs you in your inbox, Slack, Telegram, WhatsApp and Primer comments into tasks, without duplicates.
 requires:
-  - slack
-  - google
   - board
 connections:
   intake:
@@ -46,7 +44,7 @@ agents:
     description: Turns what needs the owner in Slack (asks, promises, pinned messages, the live feed), in Telegram and WhatsApp (the live feed of their chats) and in their inbox (each thread that needs them, and every thread they label Aiden) into deduplicated tasks, pages the owner only for urgent asks, places each new task in the owner's day and closes it once its source shows it answered or delivered.
     reports_to: chief-of-staff
     web_search: disabled # reads untrusted email, Slack and chats: no web out (owner, 2026-11-11)
-    skills: [intake.triage, intake.day0, primer.primer-digest, tasks.delegate-work, tasks.owner-triage]
+    skills: [intake.triage, intake.day0, primer.primer-digest?, tasks.delegate-work, tasks.owner-triage]
     effort: high
     # A judgment run never waits behind day 0 or the Primer digest.
     max_parallel: 3
@@ -54,14 +52,14 @@ agents:
       # No web: it reads untrusted email and Slack, so no outbound fetch (owner, 2026-11-11).
       apps?: [app_view, source_new, source_ack, warehouse_query]
       primer?: [primer_get_digest]
-      slack: read
+      slack?: read
       slack_live?: [slack_owner]
       telegram_account?: read
       whatsapp_account?: read
       notion?: [notion-get-comments]
       linear?: [get_issue, list_comments]
       # gmail_label: clears `Aiden` from a thread whose task is closed; the owner's own labels only, checked in code.
-      google_workspace: [gmail_search, gmail_read_thread, gmail_label]
+      google_workspace?: [gmail_search, gmail_read_thread, gmail_label]
       microsoft_365?: [outlook_search, outlook_read_thread]
       intake: [intake_items, intake_rules, intake_decide, intake_day0, intake_rule_learn]
 routines:
