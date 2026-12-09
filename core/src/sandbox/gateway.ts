@@ -231,13 +231,20 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
     console.error(`sandbox gateway: ${upstream} answered a tool call without its required arguments, and asking again without it failed (${second.res.status}): passed on as it came`);
     return replay(first.res, held);
   }
+  // A 200 can still be a failed stream: judged before the box is promised the fallback.
+  const retried = second.res.body ? await hold(second.res.body, d.holdMs ?? HOLD_MS) : undefined;
+  if (!retried || (retried.whole && streamFailed(new TextDecoder().decode(Buffer.concat(retried.chunks))))) {
+    await retried?.reader.cancel();
+    console.error(`sandbox gateway: ${upstream} answered a tool call without its required arguments, and asking again without it failed in its stream: passed on as it came`);
+    return replay(first.res, held);
+  }
   // Merged with what the run learned meanwhile (another call may have retried at the same time).
   const learned = [...new Set([...(AVOIDED.get(avoidKey) ?? []), upstream])];
   AVOIDED.delete(avoidKey);
   AVOIDED.set(avoidKey, learned);
   if (AVOIDED.size > AVOIDED_MAX) AVOIDED.delete(AVOIDED.keys().next().value ?? "");
   console.warn(`sandbox gateway: ${upstream} answered a tool call without its required arguments; asked again without it, and this run avoids it from now on`);
-  return second.res;
+  return replay(second.res, retried);
 
   // One upstream call, billed as its own child of the envelope; `avoid`: the upstreams OpenRouter may not route it to.
   async function attempt(avoid: readonly string[]): Promise<{ res: Response; generation(): string | undefined }> {
@@ -417,6 +424,13 @@ const noArguments = (a: unknown): boolean => {
     return false;
   }
 };
+
+// Whether a whole SSE answer carries a failure event (a `response.failed`, or an in-band `error`).
+function streamFailed(text: string): boolean {
+  let failed = false;
+  createParser({ onEvent: (e) => void (failed ||= e.event === "error" || e.event === "response.failed" || /"type":\s*"(error|response\.failed)"/.test(e.data)) }).feed(text);
+  return failed;
+}
 
 // Whether a whole Responses answer (its SSE events, or its JSON body) calls one of `needs` with no arguments.
 function droppedArguments(text: string, sse: boolean, needs: Set<string>): boolean {

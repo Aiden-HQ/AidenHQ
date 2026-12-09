@@ -46,6 +46,7 @@ export function fakeServer(o: { prefix?: string; models?: unknown; modelsMs?: nu
   const prefix = o.prefix ?? "/api/v1";
   const requests: Recorded[] = [];
   const served = new Map<string, { name: string; lag: number }>();
+  const slugs = new Map<string, string>();
   const script: Reply[] = [];
   const open: ReadableStreamDefaultController<Uint8Array>[] = [];
   const enc = new TextEncoder();
@@ -65,6 +66,7 @@ export function fakeServer(o: { prefix?: string; models?: unknown; modelsMs?: nu
         if (o.tokenFails) return Response.json(o.tokenFails.body, { status: o.tokenFails.status });
         return Response.json(o.token?.() ?? {}, { status: o.token ? 200 : 400 });
       }
+      if (req.method === "GET" && path === "/providers") return Response.json({ data: [...slugs].map(([name, slug]) => ({ name, slug })) });
       if (req.method === "GET" && path === "/generation") {
         // A generation's record names its upstream once it appears (`lag`: how many asks find none yet).
         const g = served.get(url.searchParams.get("id") ?? "");
@@ -96,8 +98,8 @@ export function fakeServer(o: { prefix?: string; models?: unknown; modelsMs?: nu
     url: `http://127.0.0.1:${server.port}${prefix}`,
     requests,
     reply: (...r: Reply[]) => void script.push(...r),
-    /** Which upstream OpenRouter's record of generation `id` names, after `lag` asks that find no record. */
-    served: (id: string, name: string, lag = 0) => void served.set(id, { name, lag }),
+    /** Which upstream OpenRouter's record of generation `id` names (a display name; its provider list gives `slug`), after `lag` asks that find no record. */
+    served: (id: string, name: string, slug: string, lag = 0) => void (served.set(id, { name, lag }), slugs.set(name, slug)),
     stop: async () => {
       for (const c of open) {
         try {

@@ -261,14 +261,14 @@ test("an upstream that drops a tool call's required arguments is asked around on
   const call = (args: string, name = "slack_read") => ({ ...fnCall("c1", name, args), ...(name === "slack_read" ? { namespace: "mcp__aidenhq" } : {}) });
   const reply = (gen: string, args: string, name?: string): Reply => ({ events: answer("", { items: [call(args, name)], cost: 0.01 }), headers: { "x-generation-id": gen } });
   // OpenRouter's Responses answers name no upstream: its generation record does, a moment after the answer ends.
-  w.or.served("gen-bad1", "Flaky Host", 1);
+  w.or.served("gen-bad1", "Flaky Host", "flaky", 1);
   w.or.reply(reply("gen-bad1", "{}"), reply("gen-good1", '{"ch":"C1"}'));
   const r = await w.post("/api/v1/responses", { model: MODEL, input: "a", stream: true, tools });
   const text = await r.text();
   // The box sees only the good answer.
   expect(text).toContain('{\\"ch\\":\\"C1\\"}');
   expect(text).not.toContain('"arguments":"{}"');
-  expect(w.or.requests.map((q) => q.body["provider"])).toEqual([{ zdr: true }, { zdr: true, ignore: ["Flaky Host"] }]);
+  expect(w.or.requests.map((q) => q.body["provider"])).toEqual([{ zdr: true }, { zdr: true, ignore: ["flaky"] }]);
   // Each call keeps the agent on one upstream host for its prompt cache, as legacy's adapter did.
   expect(w.or.requests.map((q) => q.headers.get("x-session-id"))).toEqual([`aidenhq:agent:${w.agent}`, `aidenhq:agent:${w.agent}`]);
   // Both answers ran, so both are billed.
@@ -284,15 +284,15 @@ test("an upstream that drops a tool call's required arguments is asked around on
   // The run's next call avoids the upstream; an empty call to a tool that requires nothing is passed on as it is.
   w.or.reply(reply("gen-exec", "{}", "exec"));
   expect(await (await w.post("/api/v1/responses", { model: MODEL, input: "b", stream: true, tools })).text()).toContain('"name":"exec"');
-  expect(w.or.requests[2]?.body["provider"]).toEqual({ zdr: true, ignore: ["Flaky Host"] });
+  expect(w.or.requests[2]?.body["provider"]).toEqual({ zdr: true, ignore: ["flaky"] });
 
   // Asked around once only: a second bad answer goes to the box.
-  w.or.served("gen-bad2", "Other Host");
+  w.or.served("gen-bad2", "Other Host", "other");
   w.or.reply(reply("gen-bad2", "{}"), reply("gen-bad3", "  "));
   expect(await (await w.post("/api/v1/responses", { model: MODEL, input: "c", stream: true, tools })).text()).toContain('"arguments":"  "');
   expect(w.or.requests.slice(3).map((q) => q.body["provider"])).toEqual([
-    { zdr: true, ignore: ["Flaky Host"] },
-    { zdr: true, ignore: ["Flaky Host", "Other Host"] },
+    { zdr: true, ignore: ["flaky"] },
+    { zdr: true, ignore: ["flaky", "other"] },
   ]);
   expect(w.or.requests).toHaveLength(5);
 
@@ -302,15 +302,23 @@ test("an upstream that drops a tool call's required arguments is asked around on
   expect(w.or.requests).toHaveLength(6);
 
   // No other upstream takes the call: the first answer goes on, and the run's routing stays as it was.
-  w.or.served("gen-bad5", "Only Host");
+  w.or.served("gen-bad5", "Only Host", "only");
   w.or.reply(reply("gen-bad5", "{}"), { status: 404, body: JSON.stringify({ error: { message: "No allowed providers are available for the selected model." } }) });
   expect(await (await w.post("/api/v1/responses", { model: MODEL, input: "e", stream: true, tools })).text()).toContain('"arguments":"{}"');
   w.or.reply(reply("gen-next", '{"ch":"C2"}'));
   await (await w.post("/api/v1/responses", { model: MODEL, input: "f", stream: true, tools })).text();
-  expect(w.or.requests.at(-1)?.body["provider"]).toEqual({ zdr: true, ignore: ["Flaky Host", "Other Host"] });
+  expect(w.or.requests.at(-1)?.body["provider"]).toEqual({ zdr: true, ignore: ["flaky", "other"] });
+
+  // The other upstream answers 200 and then fails in the stream: the first answer goes on, and the run avoids nothing new.
+  w.or.served("gen-bad6", "Third Host", "third");
+  w.or.reply(reply("gen-bad6", "{}"), { events: [{ type: "response.failed", response: { status: "failed", error: { code: "server_error", message: "upstream broke" } } }] });
+  expect(await (await w.post("/api/v1/responses", { model: MODEL, input: "h", stream: true, tools })).text()).toContain('"arguments":"{}"');
+  w.or.reply(reply("gen-after", '{"ch":"C3"}'));
+  await (await w.post("/api/v1/responses", { model: MODEL, input: "i", stream: true, tools })).text();
+  expect(w.or.requests.at(-1)?.body["provider"]).toEqual({ zdr: true, ignore: ["flaky", "other"] });
 
   // Text the model writes for a reader goes on as it comes: that answer is not held, so it is not asked again.
-  w.or.served("gen-said", "Chatty Host");
+  w.or.served("gen-said", "Chatty Host", "chatty");
   w.or.reply({ events: answer("hello", { items: [call("{}")] }), headers: { "x-generation-id": "gen-said" } });
   const before = w.or.requests.length;
   expect(await (await w.post("/api/v1/responses", { model: MODEL, input: "g", stream: true, tools })).text()).toContain('"delta":"hello"');

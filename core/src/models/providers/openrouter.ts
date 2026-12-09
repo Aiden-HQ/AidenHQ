@@ -82,10 +82,12 @@ function classifyOpenRouter(status: number, text: string): Classified {
 }
 
 const Generation = z.looseObject({ data: z.looseObject({ total_cost: z.number().optional() }).optional() });
+const ProviderList = z.looseObject({ data: z.array(z.looseObject({ name: z.string(), slug: z.string().min(1).max(200) })) });
 const ServedBy = z.looseObject({ data: z.looseObject({ provider_name: z.string().min(1).max(200) }) });
 
 /**
- * The upstream that served a generation, by the name OpenRouter's `provider.ignore` takes (its Responses answers carry none).
+ * The upstream that served a generation, as the slug OpenRouter's `provider.ignore` takes (its Responses answers carry none;
+ * its generation record gives a display name, which its provider list maps to the slug).
  * Its record appears a few seconds after the answer ends, so a missing one is asked again until `deadlineMs` passes or
  * `signal` aborts; undefined when it never says.
  */
@@ -98,7 +100,10 @@ export async function servedBy(o: { upstream: string; key: string; generation: s
     if (!res || res.status === 404) continue;
     if (!res.ok) return undefined;
     const g = ServedBy.safeParse(await res.json().catch(() => undefined));
-    return g.success ? g.data.data.provider_name : undefined;
+    if (!g.success) return undefined;
+    const list = await fetch(`${o.upstream}/providers`, { headers: { authorization: `Bearer ${o.key}` }, signal }).catch(() => undefined);
+    const known = list?.ok ? ProviderList.safeParse(await list.json().catch(() => undefined)) : undefined;
+    return known?.success ? known.data.data.find((p) => p.name === g.data.data.provider_name)?.slug : undefined;
   }
   return undefined;
 }
