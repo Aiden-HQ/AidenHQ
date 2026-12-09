@@ -2,3 +2,4 @@
 export { MASK, maskSecrets } from "./mask.ts";
 export { agentTextProblem, type AgentTextField } from "./agent-text.ts";
 export { hiddenMatcher, reassembles, spellings } from "./hidden.ts";
+export { TITLE_MAX, taskTitle } from "./task-title.ts";
