@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1.28@sha256:bb22d9815c728170f72750f4e5b0d672e06176142e1d602c7e66c050100b7e5b
 
-# The live source of ghcr.io/aiden-hq/voice-whisper, which core/release-pins.json pins until release-core.yml builds it from here (the retired
-# legacy tree keeps its own copy for legacy releases only).
+# The release builds this image from core/modules/voice/whisper (release-core.yml `voice-whisper`) into the public ghcr.io/aiden-hq/voice-whisper
+# (the retired legacy tree keeps its own copy for legacy releases only).
 # Upstream v1.10.0 rebuilt on patched bases: python slim on Debian trixie (bookworm's remaining highs have no fix), static ffmpeg and refreshed Python dependencies.
 FROM mwader/static-ffmpeg:9.1@sha256:dd09509d8c2152bfa601c8c20e3dd166bde906d37951b9f7e8bbd922267f5ac9 AS ffmpeg
 
