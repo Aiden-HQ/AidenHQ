@@ -26,8 +26,9 @@ with no attempt). Phase 3a fills them from the module host.
     sent again.
   - `worker`: the module's own write tool, invoked with the write's attempt, binding and effect key. The answer is
     recorded with a kernel receipt in `core.module_receipts`, which module logins cannot write; `status` proves the
-    write from it after a restart, and a receipt already there is the result. An answer `{ ok: false, ... }` is the
-    tool's refusal before it changed anything: the write is `failed` with the module's words, never `delivered`.
+    write from it after a restart, and a receipt already there is the result. An answer `{ ok: false, ... }` whose words
+    match one of the connection's `no_effect` patterns is a refusal that changed nothing: the write is `failed` with the
+    module's words, never `delivered`; any other answer stands as delivered.
   - `adapter`: the foreign-runtime adapters' client (Task 8), injected; absent, the write fails before sending.
   - `http`: planned requests. The module's `plan:` turns the signed logical args into requests (or a `webpush`); the
     kernel's `plan-check.ts` decodes each with the tool's declared `verify.format` (json, form, MIME through
