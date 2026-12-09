@@ -216,7 +216,7 @@ const Send = z
     const set = (["signs", "none", "refuse"] as const).filter((k) => s[k] !== undefined);
     if (set.length !== 1) ctx.addIssue({ code: "custom", message: "declare exactly one of { signs: <field> }, { none: <why> } or { refuse: <why> }" });
     // A saved field is a new credential: the outcome keeps named fields only, never one holding a saved value.
-    const saved = Object.keys(s.save ?? {}).map((p) => p.split("/")[1] ?? "");
+    const saved = Object.keys(s.save ?? {}).map((p) => (p.split("/")[1] ?? "").replace(/~1/g, "/").replace(/~0/g, "~"));
     if (s.save && (!s.keep || s.keep.some((k) => saved.includes(k)))) ctx.addIssue({ code: "custom", path: ["keep"], message: "a send that saves fields keeps only other fields of the answer: list them in keep" });
     for (const k of ["none", "refuse"] as const) {
       if (s[k] !== undefined && s[k].trim().length < 10) ctx.addIssue({ code: "custom", path: [k], message: `${k} needs a reason of at least 10 characters` });

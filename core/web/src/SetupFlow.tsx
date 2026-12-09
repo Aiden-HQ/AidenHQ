@@ -34,8 +34,10 @@ export function SetupFlow({ module, inline, onDone, onSignIn }: { module: string
   const tiles = useQuery(QUERIES.connections, onSignIn);
   const tile = tiles.data;
   const mine = [...(tile?.tiles ?? []), ...(tile?.added ?? [])].find((t) => t.module === module);
-  // The module's own sign-in: a step that waits for it offers its Connect right there, so the setup page stays open meanwhile.
-  const signin = tile?.tiles.find((t) => t.module === module && t.signin && t.signin.mode !== "none");
+  // The module's one sign-in: a step that waits for it offers its Connect right there, so the setup page stays open meanwhile
+  // (a module with several sign-ins keeps the link to Connections).
+  const signins = tile?.tiles.filter((t) => t.module === module && t.signin && t.signin.mode !== "none") ?? [];
+  const signin = signins.length === 1 ? signins[0] : undefined;
   useEffect(() => {
     let live = true;
     const load = () =>
