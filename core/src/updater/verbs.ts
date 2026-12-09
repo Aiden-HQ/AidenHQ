@@ -103,6 +103,8 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
         if (!rec.key) throw new Error("this dump records no master key: it was made before the install had one");
         if (keyFingerprint(key) !== rec.key) throw new Error(`${files.key} is not the master key this dump was made with`);
         const dumped = rec.from;
+        // The old encrypted vault, still mounted there, is the running release's own: its files are never cleared for a restore.
+        if ((await exec(["mountpoint", "-q", w.paths.secrets])).code === 0) throw new Error(`${w.paths.secrets} is still the old encrypted vault: finish an update first, then restore`);
         await withLock(w.dir, async () => {
           const s = await w.store.read();
           const running = s && settled(s) ? runningOf(s) : null;

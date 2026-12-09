@@ -8,6 +8,7 @@
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
 import { closeSync, constants, existsSync, fstatSync, ftruncateSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
+import pg from "pg";
 import type { WorkspaceId } from "../kinds/index.ts";
 import { errText } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
@@ -117,6 +118,10 @@ export async function openVault(o: { store: Pick<Store, "pool" | "listen">; ws: 
   const log = o.log ?? ((l: string) => console.error(l));
   const pool = o.store.pool;
   type Row = { name: string; key_version: number; box: Buffer };
+  // Writes go through a connection of their own: a caller awaiting a write inside its transaction holds a pooled connection,
+  // so writes drawing on the same pool could wait on each other until it ran dry.
+  const writer = new pg.Pool({ ...pool.options, max: 1 });
+  writer.on("error", (e) => log(`vault: idle write connection failed: ${e.message}`));
   const cache = new Map<string, string>();
   const pending = new Map<string, number>();
   let tail: Promise<void> = Promise.resolve();
@@ -127,7 +132,7 @@ export async function openVault(o: { store: Pick<Store, "pool" | "listen">; ws: 
       // A failed write is tried again until it lands (the database is the only copy), and said each time; never its value.
       for (let wait = 500; ; wait = Math.min(wait * 2, 30_000)) {
         try {
-          await pool.query(box ? UPSERT : DELETE, box ? [o.ws, name, KEY_VERSION, box] : [o.ws, name]);
+          await writer.query(box ? UPSERT : DELETE, box ? [o.ws, name, KEY_VERSION, box] : [o.ws, name]);
           return;
         } catch (e) {
           log(`vault: saving ${name} failed (${errText(e)}); trying again in ${wait / 1000} s`);
@@ -179,6 +184,7 @@ export async function openVault(o: { store: Pick<Store, "pool" | "listen">; ws: 
     if (missed.length) await reload(missed);
   } catch (e) {
     await listener?.close();
+    await writer.end();
     throw e;
   }
 
@@ -213,6 +219,7 @@ export async function openVault(o: { store: Pick<Store, "pool" | "listen">; ws: 
     async close() {
       await tail;
       await listener?.close();
+      await writer.end();
     },
   };
 }

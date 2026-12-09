@@ -107,6 +107,15 @@ test("one process's write reaches another's vault through its notification", asy
   await Promise.all([kernel.close(), other.close()]);
 });
 
+test("writes awaited inside transactions that hold every pooled connection still land", async () => {
+  const v = await openVault({ store: db.owner, ws, key: keyOf(), dir: dir() });
+  const max = db.owner.pool.options.max ?? 10;
+  await Promise.all(Array.from({ length: max + 2 }, (_, i) => db.owner.tx(async () => v.put(`held_${i}`, `v${i}`))));
+  expect(v.list().filter((n) => n.startsWith("held_"))).toHaveLength(max + 2);
+  await v.close();
+  await db.owner.pool.query("delete from core.secrets where workspace_id = $1", [ws]);
+}, 20_000);
+
 test("the master key file must hold exactly 32 bytes of base64", () => {
   const d = dir();
   writeFileSync(join(d, "good"), `${newMasterKey()}\n`);
