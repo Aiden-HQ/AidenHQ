@@ -261,12 +261,12 @@ test("the agent's outcomes: a filed task becomes the conversation's, an answered
   expect(await sql(h, "select 1 from intake.rules")).toEqual([]);
   expect((await tool(h, "intake_rule_learn", { key: "slack|resource|C9", action: "drop" })).error).toBeDefined();
   expect((await tool(h, "intake_rules", {})).ok).toMatchObject({ rules: expect.not.arrayContaining([expect.objectContaining({ origin: "learned" })]), deciding: expect.any(Number), oldest_items: expect.any(Array), sources: expect.any(Object) });
-  // The migration removes every learned rule and the learning state, and keeps the owner's rules.
-  await sql(h, "create table intake.decisions (item text, key text); create table intake.proposals (key text)");
+  // The migration removes every learned rule and the learning rows, and keeps the owner's rules.
+  await sql(h, "insert into intake.decisions (item, key, outcome) values ('slack:x', 'slack|resource|C1', 'nothing'); insert into intake.proposals (key, state) values ('slack|resource|C1', 'proposed')");
   await sql(h, "insert into intake.rules (origin, match, action, key, source) values ('learned', '{\"connection\":\"slack\",\"resource\":[\"C1\"]}', 'drop', 'slack|resource|C1', 'learned:slack|resource|C1'), ('learned', '{\"connection\":\"slack\",\"author\":[\"U1\"]}', 'drop', 'slack|author|U1', 'learned:slack|author|U1'), ('owner', '{\"connection\":\"slack\",\"author\":[\"U2\"]}', 'drop', 'slack|author|U2', 'page:slack|author|U2')");
   await sql(h, `begin; set local search_path to mod_intake; ${readFileSync(new URL("../migrations/0004_no_learning.sql", import.meta.url), "utf8")} commit;`);
   expect(await sql(h, "select origin, key from intake.rules")).toEqual([{ origin: "owner", key: "slack|author|U2" }]);
-  expect(await sql(h, "select to_regclass('mod_intake.decisions') as d, to_regclass('mod_intake.proposals') as p")).toEqual([{ d: null, p: null }]);
+  expect(await sql(h, "select (select count(*)::int from intake.decisions) d, (select count(*)::int from intake.proposals) p")).toEqual([{ d: 0, p: 0 }]);
 }, 60_000);
 
 test("the ignore list is the owner's: the page, or a run with the owner's authority; any other attempt is refused", async () => {

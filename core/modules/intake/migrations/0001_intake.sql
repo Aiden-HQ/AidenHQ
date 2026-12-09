@@ -1,7 +1,7 @@
 -- Intake's own state in mod_intake. The legacy outbox is gone: every write Intake owes is a keyed effect its subscriber
 -- returns, applied with the subscription's checkpoint.
 
--- The owner's rules (module rules are read from the intake.rules point, builtin ones are code).
+-- The owner's and learned rules (module rules are read from the intake.rules point, builtin ones are code).
 create table rules (
   id bigserial primary key,
   origin text not null check (origin in ('owner', 'learned')),
