@@ -32,7 +32,7 @@ const BASELINE = [
 async function boot() {
   const w = await hostWorld({ http: true, livenessMs: 5_000, dirs: { local: join(fixtures, "apps") }, sources: { loaded: [], calls: noCalls, vault: { get: () => undefined, put: () => undefined } } });
   const settings: Record<string, unknown> = {};
-  const who: { signedIn?: "owner" } = {};
+  const who: { signedIn?: "owner" | undefined } = {};
   const deps: GateDeps = {
     store: w.core.store,
     ws: w.ws,
