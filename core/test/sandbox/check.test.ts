@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { execFileSync } from "node:child_process";
+import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { type AddressInfo, createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -117,7 +117,12 @@ beforeAll(async () => {
     t("syft version (first run)", () => sh("docker", ["run", "--rm", SY, "version"]));
     t("syft version (second run)", () => sh("docker", ["run", "--rm", SY, "version"]));
     const scan = () => sh("docker", ["run", "--rm", "--network", "none", "--runtime=runc", "--memory", "6144m", "--cpus", "2", "-e", "SYFT_CHECK_FOR_APP_UPDATE=false", "-v", "/:/host:ro", SY, "scan", "dir:/host", ...hostSkip().split(",").flatMap((p) => ["--exclude", `./${p.replace(/^\/+/, "")}/**`]), "-q", "-o", "syft-json=/dev/null"]);
-    t("host scan (first)", scan);
+    const args = ["run", "--rm", "--network", "none", "--runtime=runc", "--memory", "6144m", "--cpus", "2", "-e", "SYFT_CHECK_FOR_APP_UPDATE=false", "-v", "/:/host:ro", SY, "scan", "dir:/host", ...hostSkip().split(",").flatMap((p) => ["--exclude", `./${p.replace(/^\/+/, "")}/**`]), "-vv", "-o", "syft-json=/dev/null"];
+    const a0 = Date.now();
+    const r = spawnSync("docker", args, { encoding: "utf8" });
+    console.error("DIAG host scan -vv", Date.now() - a0, "ms", "exit", r.status);
+    const seen = new Set<string>();
+    for (const l of (r.stderr ?? "").split("\n")) { const m = /^\[(\d+)\]/.exec(l); if (m && !seen.has(m[1] ?? "")) { seen.add(m[1] ?? ""); console.error("DIAG", l.slice(0, 160)); } }
     t("host scan (second)", scan);
   }
   const others = bystanders();
