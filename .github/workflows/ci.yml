@@ -233,7 +233,7 @@ jobs:
             all-*) bun run test --parallel=4 --timings test/timings.json --shard="${LEG#all-}" ;;
             restart) bun run test:restart --parallel=4 ;;
             bench) bun run bench ;;
-            prof) bun test --timeout 120000 ./test/zprof/gh.test.ts ./modules/github/test/codehost.test.ts 2>&1 | grep -E 'PROFILE|^\\(pass|^\\(fail|Ran ' ;;
+            prof) bun test --timeout 120000 ./test/zprof/gh.test.ts ./modules/github/test/codehost.test.ts 2>&1 | grep -E 'PROFILE|[(]pass[)]|[(]fail[)]|Ran ' ;;
           esac
         env:
           LEG: ${{ matrix.leg }}
