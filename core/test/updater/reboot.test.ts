@@ -90,6 +90,7 @@ function world(o: { busy?: number | undefined; since?: number | null; locked?: b
       packageChecks += 1;
       return o.packagesAfterProbe === true ? packageChecks > 1 : o.packages ?? false;
     },
+    stopPackageTimers: async () => void calls.push("stop-package-timers"),
     drain: async () => void calls.push("drain"),
     resume: async () => void calls.push("resume"),
     boot: () => w.boot,
@@ -112,7 +113,7 @@ function world(o: { busy?: number | undefined; since?: number | null; locked?: b
 test("an idle host in the window reboots once, holds the lock, and tells the fleet (an info alert the kernel files as an event) after it is queued", async () => {
   const x = world();
   await x.reboot.step();
-  expect(x.calls).toEqual(["reboot", "hold"]);
+  expect(x.calls).toEqual(["stop-package-timers", "reboot", "hold"]);
   const alerts = await x.store.alerts();
   expect(alerts.map((a) => a.kind)).toEqual(["info"]);
   expect(alerts[0]?.id).toStartWith("reboot:");
@@ -133,7 +134,7 @@ test("no flag, a held lock, a package run, a busy host or a closed window never 
 test("a package run that starts while the host is being checked is waited for, never cut off", async () => {
   const x = world({ packagesAfterProbe: true });
   expect(await x.reboot.step()).toBe("wait");
-  expect(x.calls).toEqual([]);
+  expect(x.calls).toEqual(["stop-package-timers"]);
 });
 
 test("a host blocked for 24 h drains at the next window, then reboots when idle or at the two-minute deadline", async () => {
@@ -179,10 +180,10 @@ test("a drain marker written under a previous boot is the reboot that happened, 
 test("a reboot that fails is not told, and gives a drained kernel its work back", async () => {
   const x = world({ rebootFails: true });
   await x.reboot.step();
-  expect(x.calls).toEqual(["reboot"]);
+  expect(x.calls).toEqual(["stop-package-timers", "reboot"]);
   expect(await x.store.alerts()).toEqual([]);
   const drained = world({ rebootFails: true, busy: 0, since: Date.UTC(2026, 11, 9, 3, 0), mark: Date.UTC(2026, 11, 10, 3, 29) });
   await drained.reboot.step();
-  expect(drained.calls).toEqual(["reboot", "resume"]);
+  expect(drained.calls).toEqual(["stop-package-timers", "reboot", "resume"]);
   expect(drained.w.mark).toBeNull();
 });

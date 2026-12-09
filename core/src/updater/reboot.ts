@@ -91,6 +91,8 @@ export type RebootDeps = {
   busy(): Promise<number | undefined>;
   /** A package run (apt, the kernel-updates timer) is going: its dpkg transaction is never cut off. */
   packages(): Promise<boolean>;
+  /** Stops the timers that start a package transaction, so none begins under the reboot; a reboot re-arms them. */
+  stopPackageTimers(): Promise<void>;
   /** The kernel stops starting new work (its own pause); what runs goes on. */
   drain(): Promise<void>;
   /** The kernel works again (a restart: a pause lasts until the kernel restarts). */
@@ -138,7 +140,9 @@ export function createReboot(d: RebootDeps) {
           d.mark.write(t);
           await d.drain().catch((e: unknown) => d.log(`draining the kernel failed (${String(e)}); the host reboots after ${REBOOT_DRAIN_MS / 60_000} minutes anyway`));
         } else if (action === "reboot") {
-          // The idle probes take time (docker top per runner): a package run that began since the first check is waited for, never cut off.
+          // The idle probes take time (docker top per runner): stop what could start a package run, then check once more, so a
+          // transaction that began since the first check is waited for, never cut off. The reboot re-arms the timers.
+          await d.stopPackageTimers().catch((e: unknown) => d.log(`stopping the package timers failed: ${String(e)}`));
           if (await d.packages().catch(() => true)) {
             d.log("a package run started while the host was being checked: waiting for it");
             action = "wait";

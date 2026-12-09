@@ -332,7 +332,16 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     triedKernel = newer === null ? null : { running, newest: newer.version };
     if (triedKernel !== null) {
       try {
-        if (kernelRebootTried(triedKernel.running, triedKernel.newest, readFileSync(kernelTried, "utf8"))) return null;
+        if (kernelRebootTried(triedKernel.running, triedKernel.newest, readFileSync(kernelTried, "utf8"))) {
+          // Stop the nightly reboot without going silent: the fleet must hear that the fix is installed but not running.
+          void store
+            .alert(
+              `reboot:kernel:${triedKernel.running}:${triedKernel.newest}`,
+              `The host rebooted to apply kernel ${triedKernel.newest} but came back running ${triedKernel.running}: the bootloader still selects the older kernel, which may carry the security holes the update fixed. Select the new kernel (update-grub / GRUB_DEFAULT) and reboot, or install it again; the updater will not reboot for it again until the running or installed kernel changes.`,
+            )
+            .catch((e: unknown) => console.error(`updater: reporting the kernel that did not take failed: ${String(e)}`));
+          return null;
+        }
       } catch {
         // No record yet: this is the first reboot for this kernel pair.
       }
@@ -375,6 +384,11 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       if (locks.code === 0) return packageLocked(locks.out);
       // Without lslocks, the old flock probe still catches a holder that used flock.
       return (await exec(["flock", "-n", "/var/lib/dpkg/lock-frontend", "true"], { timeoutMs: 15_000 })).code !== 0;
+    },
+    stopPackageTimers: async () => {
+      // Timers, not services, are what start a transaction; stopping them is temporary and the reboot starts them again.
+      const r = await exec(["systemctl", "stop", "apt-daily.timer", "apt-daily-upgrade.timer", "aidenhq-kernel-updates.timer"], { timeoutMs: 15_000 });
+      if (r.code !== 0) throw new Error((r.err || r.out).trim().slice(0, 300));
     },
     mark: {
       read: () => {
