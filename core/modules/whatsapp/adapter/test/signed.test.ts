@@ -61,6 +61,21 @@ test("text without the agent signature is refused even with a valid authorizatio
   expect((await call(c, "whatsapp_send", bare, w.sign("whatsapp_send", bare, { owner: true, effectKey: "k2" }))).outcome).toBe("delivered");
 });
 
+test("a reaction carries one emoji and nothing else; an agent forward never dispatches", async () => {
+  const w = world();
+  const c = await w.client();
+  for (const [emoji, ok] of [["👍", true], ["👨\u200D👩\u200D👧", true], ["thanks", false], ["👍 ok", false]] as const) {
+    const args = { chat_id: CHAT, message_id: "MINE", emoji };
+    const r = (await c.callTool({ name: "whatsapp_react", arguments: args, _meta: { "aidenhq/auth": w.sign("whatsapp_react", args, { effectKey: `r-${emoji}` }) } })) as { isError?: boolean };
+    expect(r.isError === true, emoji).toBe(!ok);
+  }
+  expect(w.wa.calls.filter((x) => x.call === "react")).toHaveLength(2);
+  const fwd = { from_chat_id: "6@s.whatsapp.net", chat_id: CHAT, message_id: "M1" };
+  expect(await call(c, "whatsapp_forward", fwd, w.sign("whatsapp_forward", fwd, { effectKey: "f1" }))).toMatchObject({ outcome: "refused", why: "refused" });
+  expect(await call(c, "whatsapp_forward", fwd)).toMatchObject({ outcome: "refused", why: "refused" });
+  expect(w.wa.calls.some((x) => x.call === "forward")).toBe(false);
+});
+
 test("a replayed or concurrent authorization sends once", async () => {
   const w = world();
   const c = await w.client();

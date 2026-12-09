@@ -13,7 +13,7 @@ import type { CarriedState } from "./credentials.ts";
 import { KIND } from "./idmap.ts";
 import { DROP_REASONS } from "./map.ts";
 import { companies } from "./tasks.ts";
-import { GrantsJson, legacyConnections, legacyOffered, newInCore, ownerGrants, readJson, renamed } from "./settings.ts";
+import { GrantsJson, instanceDir, legacyConnections, legacyOffered, newInCore, ownerGrants, readJson, renamed } from "./settings.ts";
 import { warehouseDiff } from "./warehouse.ts";
 import { runProblems } from "./runs.ts";
 import { LEGACY_VAPID, Vapid } from "./vault.ts";
@@ -360,7 +360,18 @@ const apps: Check = async (c) => {
 // Every finished legacy run in the window is an attempt (or listed as not carried), and none of them is still running.
 const runs: Check = async (c) => runProblems(c.store, c.ws, c.src.root, c.src.pcSchema);
 
-const CHECKS: [string, Check][] = [["counts", counts], ["references", references], ["permissions", permissions], ["history", history], ["obligations", obligations], ["offsets", offsets], ["warehouse", warehouse], ["credentials", credentials], ["apps", apps], ["runs", runs]];
+// The owner's profile and standing decisions the staged instance holds are in the core's `owner_profile`, whole.
+// A staged copy with no profile is a legacy instance that had none.
+const profile: Check = async (c) => {
+  const dir = instanceDir(c.src.root);
+  const file = dir ? join(dir, "owner/profile.md") : undefined;
+  if (!file || !existsSync(file)) return [];
+  const [row] = await c.rows(z.object({ value: z.unknown() }), "select value from core.settings where workspace_id = $1 and key = 'owner_profile'", [c.ws]);
+  const held = z.string().catch("").parse(row?.value);
+  return held === readFileSync(file, "utf8") ? [] : ["owner_profile: the core does not hold the instance's profile (its owner decisions and text) as staged"];
+};
+
+const CHECKS: [string, Check][] = [["counts", counts], ["references", references], ["permissions", permissions], ["history", history], ["obligations", obligations], ["offsets", offsets], ["warehouse", warehouse], ["credentials", credentials], ["apps", apps], ["runs", runs], ["profile", profile]];
 
 /**
  * Runs every check against the imported core and the frozen legacy stores. `store` is the owner store: the checks read
