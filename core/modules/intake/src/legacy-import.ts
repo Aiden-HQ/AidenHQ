@@ -23,15 +23,25 @@ export default legacyImport("intake", async (run) => {
     t.read(kind, out.length);
     return out;
   };
+  // Intake learns channels and chats, never a person: a sender's learned rule, proposal and decisions are not carried (an owner's rule on one is).
+  const person = (key: unknown) => String(key ?? "").split("|")[1] === "author";
   await run.db.tx(async (q) => {
     // Built-in and module rules are loaded from code and the modules; only the owner's and the learned ones are state.
     for (const r of rows("rules", "select origin, match, action, key, name, source, at from rules where origin in ('owner', 'learned') order by id")) {
+      if (r.origin === "learned" && (person(r.key) || String(r.match).includes('"author"'))) {
+        t.skipped("rules", "Intake no longer learns a rule on a person");
+        continue;
+      }
       await q.query("insert into rules (origin, match, action, key, name, source, at) values ($1, $2::jsonb, $3, $4, $5, $6, $7) on conflict (source) do nothing", [r.origin, r.match, r.action, r.key ?? null, r.name ?? null, r.source, iso(r.at)]);
       t.carried("rules");
     }
     // A filed proposal's age is its filing time (`at`); a dropped one waits from `after`.
     for (const r of rows("proposals", "select key, state, after, at from proposals")) {
       const state = PROPOSAL[String(r.state)];
+      if (person(r.key)) {
+        t.skipped("proposals", "Intake no longer learns a rule on a person");
+        continue;
+      }
       if (!state) {
         t.skipped("proposals", `state ${String(r.state)} has no counterpart`);
         continue;
@@ -40,6 +50,10 @@ export default legacyImport("intake", async (run) => {
       t.carried("proposals");
     }
     for (const r of rows("decisions", "select item, key, outcome, at from decisions")) {
+      if (person(r.key)) {
+        t.skipped("decisions", "Intake no longer learns a rule on a person");
+        continue;
+      }
       await q.query("insert into decisions (item, key, outcome, at) values ($1, $2, $3, $4) on conflict do nothing", [r.item, r.key, r.outcome, iso(r.at)]);
       t.carried("decisions");
     }

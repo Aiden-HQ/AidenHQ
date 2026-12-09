@@ -24,11 +24,12 @@ function legacy() {
   close = () => mini.close();
   const at = Date.parse("2026-12-01T10:00:00Z");
   mini.insert(INTAKE_DB, "rules", { id: 1, origin: "owner", match: JSON.stringify({ connection: "slack", author: ["U1"] }), action: "drop", key: "slack|author|U1", name: "Dana", source: "owner:1", hits: 4, at });
+  mini.insert(INTAKE_DB, "rules", { id: 3, origin: "learned", match: JSON.stringify({ connection: "slack", author: ["U3"] }), action: "drop", key: "slack|author|U3", name: null, source: "learned:slack|author|U3", hits: 9, at });
   mini.insert(INTAKE_DB, "rules", { id: 2, origin: "builtin", match: "{}", action: "leave", key: null, name: null, source: "builtin:x", hits: 0, at });
   mini.insert(INTAKE_DB, "markers", { conv: "slack:C1:t1", task: "pc-1", at, key: "slack|author|U9", author: "U9", open: 1, account: null, name: "Dana" });
   mini.insert(INTAKE_DB, "markers", { conv: "slack:C1:t2", task: "pc-gone", at, key: null, author: null, open: 1, account: null, name: null });
-  mini.insert(INTAKE_DB, "proposals", { key: "slack|author|U2", state: "filed", record: "9", after: 0, at });
-  mini.insert(INTAKE_DB, "decisions", { key: "slack|author|U2", outcome: "nothing", at, item: "slack:a" });
+  mini.insert(INTAKE_DB, "proposals", { key: "slack|resource|C2", state: "filed", record: "9", after: 0, at });
+  mini.insert(INTAKE_DB, "decisions", { key: "slack|resource|C2", outcome: "nothing", at, item: "slack:a" });
   mini.insert(INTAKE_DB, "processed", { object: "slack:a", at });
   mini.insert(INTAKE_DB, "replies", { id: "slack:r", conv: "slack:C1:t1", refs: ev("r"), at });
   mini.insert(INTAKE_DB, "meta", { k: "day0:slack", v: JSON.stringify({ first: at, woke: at, done: at + 1000 }) });
@@ -48,7 +49,7 @@ test("legacy state imports and re-imports idempotently", async () => {
   h = await fresh();
   const mini = legacy();
   const first = await run(h, mini.root);
-  expect(first).toMatchObject({ ok: true, value: { counts: { rules: { carried: 1 }, proposals: { carried: 1 }, decisions: { carried: 1 }, processed: { carried: 1 }, replies: { carried: 1 }, markers: { carried: 1 }, day0: { carried: 1 }, pending: { carried: 2 } } } });
+  expect(first).toMatchObject({ ok: true, value: { counts: { rules: { carried: 1, skipped: { "Intake no longer learns a rule on a person": 1 } }, proposals: { carried: 1 }, decisions: { carried: 1 }, processed: { carried: 1 }, replies: { carried: 1 }, markers: { carried: 1 }, day0: { carried: 1 }, pending: { carried: 2 } } } });
   const after = await state(h);
   expect(after).toEqual({ r: 1, i: 2, p: 1, d: 1, pr: 1, d0: 1, rp: 1, m: 1, t: 1 });
   // Every queued and offered item and every outbox row is owed, once.
