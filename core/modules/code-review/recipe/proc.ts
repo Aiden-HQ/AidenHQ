@@ -34,7 +34,7 @@ export async function run(cmd: string, args: string[], o: { cwd: string; env: Re
 }
 /** The gateway's own 402 refusal as an engine prints it. A bare `cap_reached` isn't one: stderr echoes what the reviewer read, and the code it reads names it. */
 const SPEND_REFUSAL = /\b402:?\s+(?:\{[^}\n]*)?\bcap_reached\b|"type"\s*:\s*"cap_reached"|spend cap reached: the install's (?:daily|monthly) limit, \$\d|task spend cap reached: this task's \$\d/i;
-const RATE_LIMITED = /\brate_limit_(?:exceeded|error)\b|error event: 429\b|\b(?:status|http)[ :]*429\b|\b429 Too Many Requests\b/i;
+const RATE_LIMITED = /\brate_limit_(?:exceeded|error)\b|\brate[- ]limit(?:ed| exceeded)\b|error event: 429\b|\b(?:status|http)[ :]*429\b|\b429 Too Many Requests\b/i;
 export const stopped = (r: { code: number | null; stderr: string; timedOut: boolean; aborted?: string | undefined }, said = "") =>
   // `said` is the engine's own error events; stderr also echoes what the reviewer read, so a spend there counts only when the events report no rate limit.
   r.aborted ?? (r.timedOut ? "timed out" : SPEND_REFUSAL.test(said) || (!RATE_LIMITED.test(said) && SPEND_REFUSAL.test(r.stderr)) ? "the install's spend limit was reached" : RATE_LIMITED.test(`${said}\n${r.stderr}`) ? "the model provider rate limited the call" : /spend_held/i.test(said + r.stderr) ? "the gateway held the call for room (503)" : /\b402\b/.test(said + r.stderr) ? "the model provider refused the call (402)" : `the engine stopped (exit ${r.code})`);
@@ -50,3 +50,44 @@ export const plain = (root: string, rel: string) => {
   for (const part of rel.split("/")) { at = join(at, part); const st = lstatSync(at, { throwIfNoEntry: false }); if (!st || st.isSymbolicLink()) return false; }
   return true;
 };
+
+/** The error a codex rollout (its session log) ends a turn with: `task_complete.error.message`, plus its `codex_error_info` code. `codex exec review --json` prints no error event for it, so the log is the only place the real cause is. */
+export function rolloutError(rollouts: string[]) {
+  let found = "";
+  for (const text of rollouts) for (const l of text.split("\n")) {
+    if (!l.includes("task_complete")) continue;
+    // ignore: a line that isn't JSON reads as none
+    try {
+      const p = JSON.parse(l)?.payload;
+      const e = p?.type === "task_complete" ? p.error : undefined;
+      if (e && typeof e === "object") found = [e.message, typeof e.codex_error_info === "string" ? e.codex_error_info : ""].filter((x) => typeof x === "string" && x).join(" ");
+    } catch {}
+  }
+  return found;
+}
+
+/** An upstream rate limit (the provider's own 429, not our spend cap) in what an engine said; `after`: the wait it asked for, in ms. */
+export function upstreamLimit(said: string): { after?: number } | undefined {
+  if (!RATE_LIMITED.test(said) || SPEND_REFUSAL.test(said)) return undefined;
+  const m = /retry[- ]?(?:after|in)?[:= ]+(\d+(?:\.\d+)?)\s*(ms|milliseconds?|m|min|minutes?|s|secs?|seconds?)?\b/i.exec(said);
+  if (!m) return {};
+  const n = Number(m[1]), u = (m[2] ?? "s").toLowerCase();
+  return { after: n * (u.startsWith("ms") || u.startsWith("milli") ? 1 : u.startsWith("m") ? 60_000 : 1000) };
+}
+
+/** Waiting out an upstream limit: the wait before retry number `n` (from 0): what the provider asked for, else 15 s doubling, with jitter, never over 4 minutes. `pause` is the seam tests replace. */
+export const LIMIT_CAP_MS = 240_000;
+export const pause = { sleep: (ms: number) => new Promise<void>((ok) => setTimeout(ok, ms)), random: Math.random };
+export const limitWait = (n: number, after?: number) => Math.min(LIMIT_CAP_MS, after !== undefined ? after + pause.random() * 2000 : 15_000 * 2 ** n * (0.5 + pause.random() * 0.5));
+
+/** Runs `attempt` until it isn't stopped by an upstream rate limit, waiting between tries while `deadline` (ms since epoch) leaves room to wait and run again. Such a wait never counts against the caller's own failure retries. `limited` says whether an attempt's result was stopped that way. */
+export async function untilNotLimited<T>(attempt: () => Promise<T>, limited: (r: T) => { after?: number } | undefined, deadline: number): Promise<T> {
+  for (let n = 0; ; n++) {
+    const r = await attempt();
+    const l = limited(r);
+    if (!l) return r;
+    const wait = limitWait(n, l.after);
+    if (Date.now() + wait + 30_000 > deadline) return r; // no room left to wait and run again: the limit is the failure
+    await pause.sleep(wait);
+  }
+}
