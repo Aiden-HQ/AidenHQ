@@ -7,6 +7,7 @@ import { AppRequestRefused, type AppPort, type AppSpec, type AppStatus } from ".
 import { type Actor } from "../../src/kinds/index.ts";
 import { comment, createTask } from "../../src/work/index.ts";
 import { GATE_HEADER, appTokenSecret, gateSecret, identityKeys, refuseModule } from "../../src/modhost/index.ts";
+import { appsPart } from "../../src/apps/index.ts";
 import type { AppImages } from "../../src/apps/index.ts";
 import { external } from "../fixture.ts";
 import { fixtures, hostWorld } from "../modhost-world.ts";
@@ -75,7 +76,7 @@ async function makeWorld(o: { run?: boolean; runWaitMs?: number; hold?: Promise<
     http: true,
     livenessMs: 20_000,
     dirs: { official, local: LOCAL },
-    apps: { port, images, toolsUrl: "http://gate:3130/apps/v1", ...(o.runWaitMs === undefined ? {} : { runWaitMs: o.runWaitMs }) },
+    parts: { apps: appsPart }, apps: { port, images, toolsUrl: "http://gate:3130/apps/v1", ...(o.runWaitMs === undefined ? {} : { runWaitMs: o.runWaitMs }) },
     sources: { loaded: [{ module: "tracker", connection: "apps", decl: testDecl() }, { module: "tracker", connection: "apps", decl: usersDecl("slack") }, { module: "tracker", connection: "apps", decl: usersDecl("github") }], calls: noCalls, vault: sourceVault },
   });
   const refused = [...w.host.registry.refused.entries()];

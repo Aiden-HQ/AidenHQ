@@ -6,7 +6,7 @@ import { parseManifest } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import type { AppPort, AppSpec, AppStatus } from "../../launcher/protocol.ts";
 import { appTokenSecret, identityKeys } from "../../src/modhost/index.ts";
-import { BuildFailed, retireApps, type AppImages } from "../../src/apps/index.ts";
+import { appsPart, BuildFailed, retireApps, type AppImages } from "../../src/apps/index.ts";
 import type { ReviewHook } from "../../src/writes/index.ts";
 import { fixtures, hostWorld } from "../modhost-world.ts";
 import { eventsBase, sharedWorld } from "../shared-world.ts";
@@ -117,7 +117,7 @@ async function makeWorld(o: { launcher?: boolean; review?: boolean }) {
     },
   } as AppImages;
   const review: ReviewHook = (...a) => (use.review ?? (() => { throw new Error("no review hook for this test"); }))(...a);
-  const w = await hostWorld({ ...(o.review ? { review } : {}), livenessMs: 30_000, dirs: { official, local: join(RUN, "local") }, ...(o.launcher === false ? {} : { apps: { port: fake.port, images, toolsUrl: "http://gate:3130/apps/v1", watchMs: WATCH_MS } }) });
+  const w = await hostWorld({ ...(o.review ? { review } : {}), livenessMs: 30_000, dirs: { official, local: join(RUN, "local") }, ...(o.launcher === false ? {} : { parts: { apps: appsPart }, apps: { port: fake.port, images, toolsUrl: "http://gate:3130/apps/v1", watchMs: WATCH_MS } }) });
   const refused = [...w.host.registry.refused.entries()];
   if (refused.length) throw new Error(`refused: ${JSON.stringify(refused)}`);
   w.vault.put("apps/dash/DASH_SALT", "salt-value");
