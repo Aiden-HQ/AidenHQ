@@ -5,7 +5,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { checkedProblems, CLAIMED_MS, DRAIN_MS, KEPT_UNITS, Paths, cutoverPaths, LEGACY_UNITS, Refused, cutover, cutoverDryRun, cutoverResume, cutoverStore, fileStore, legacyHost, unknownUnits, type Exec, type CoreSide, type CutoverDeps, type CutoverState, type LegacyContainer, type LegacyHost, type LegacyUnit } from "../../src/updater/index.ts";
+import { checkedProblems, CLAIMED_MS, DRAIN_MS, KEPT_UNITS, Paths, cutoverPaths, LEGACY_UNITS, Refused, afterGood, cutover, cutoverDryRun, cutoverResume, cutoverStore, fileStore, legacyHost, unknownUnits, type Exec, type CoreSide, type CutoverDeps, type CutoverState, type LegacyContainer, type LegacyHost, type LegacyUnit } from "../../src/updater/index.ts";
 import { bundledManifests, connectionsPlan, modulesDir } from "../../src/cutover/index.ts";
 import { ciRunnerCounts, ciRunnersValue } from "../../src/updater/index.ts";
 import { TARGET, h, manifest, memFs } from "./world.ts";
@@ -339,9 +339,11 @@ describe("cutover", () => {
       "kernel import --stage tail --owner owner@example.com",
       "kernel verify",
       "kernel accounts --live",
-      "kernel signin-check",
       "kernel import --report --post",
     ]);
+    // The checks that need the placed services run after the caller released the updater lock, not inside the verb's locked drive.
+    await afterGood(t.deps(), await t.read());
+    expect(t.w.log.at(-1)).toBe("kernel signin-check");
   });
 
   test("each stage reads a fresh staged copy; the DDL comes before pre, legacy's vault before tail, and good drops the copies", async () => {
