@@ -1,0 +1,173 @@
+import { expect, test } from "bun:test";
+import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { HEADER, Paths, applyExposure, carriedAddresses, carryExposure, checked, exposureStore, keptStore, originOf, renderCaddy, renderCompose, servedRules, verifyRoute, withKept, type Exec, type Exposure, type ExposureOps, type Kept, type Probe, type Reply } from "../../src/updater/index.ts";
+import { manifest } from "./world.ts";
+
+const NAME = "agents.tail1234.ts.net";
+const ts: Exposure = { mode: "tailscale", name: NAME, ip: "100.64.0.7" };
+const pub: Exposure = { mode: "public", ip: "203.0.113.7" };
+const web = (port: number, proxy: string) => ({ port, proxy, tcp: false });
+// An install from before ops/setup.sh served the board on 443: Paperclip on 443, the board on 8443, the admin listener on 8446,
+// Grafana on 8444 by hand, and the module door on 8447.
+const OLD_LAYOUT = {
+  board: `https://${NAME}:8443`,
+  admin: `https://${NAME}:8446`,
+  served: [web(443, "http://127.0.0.1:3100"), web(8443, "http://127.0.0.1:3121"), web(8446, "http://127.0.0.1:3120"), web(8444, "http://127.0.0.1:3131"), web(8447, "http://127.0.0.1:3130")],
+};
+const KEPT: Kept = { mode: "tailscale", host: NAME, port: 8443, redirect: [8446] };
+
+test("a legacy install keeps the board's own port, and its other addresses redirect to it", () => {
+  expect(carriedAddresses("tailscale", NAME, OLD_LAYOUT)).toEqual(KEPT);
+  // ops/setup.sh's layout: the board already on 443; only the admin listener's address is kept.
+  expect(carriedAddresses("tailscale", NAME, { board: `https://${NAME}`, admin: `https://${NAME}:8446`, served: [web(443, "http://127.0.0.1:3121"), web(8446, "http://127.0.0.1:3120")] })).toEqual({ mode: "tailscale", host: NAME, redirect: [8446] });
+  // No BOARD_LAN_URL: the port serve sent to the old board.
+  expect(carriedAddresses("tailscale", NAME, { served: [web(8443, "http://127.0.0.1:3121/")] })?.port).toBe(8443);
+  // A public board was always on 443; its admin listener's 8446 redirects.
+  expect(carriedAddresses("public", "203.0.113.7", { board: "https://203.0.113.7", admin: "https://203.0.113.7:8446", served: [] })).toEqual({ mode: "public", host: "203.0.113.7", redirect: [8446] });
+  // Nothing beyond 443, another host's address, or a port the core keeps for itself: nothing to keep.
+  expect(carriedAddresses("tailscale", NAME, { board: `https://${NAME}`, served: [web(8444, "http://127.0.0.1:3131"), web(9000, "http://127.0.0.1:8080")] })).toBeNull();
+  expect(carriedAddresses("tailscale", NAME, { board: "https://other.tail1234.ts.net:8443", admin: "http://localhost:3120", served: [] })).toBeNull();
+  expect(carriedAddresses("tailscale", NAME, { board: `https://${NAME}:8447`, served: [] })).toBeNull();
+});
+
+test("tailscale serve's status is read as one rule per port, TCP forwards apart", () => {
+  const status = { TCP: { "443": { HTTPS: true }, "2222": { TCPForward: "127.0.0.1:22" } }, Web: { [`${NAME}:443`]: { Handlers: { "/": { Proxy: "http://127.0.0.1:3100/" } } } } };
+  expect(servedRules(JSON.stringify(status))).toEqual([web(443, "http://127.0.0.1:3100"), { port: 2222, proxy: null, tcp: true }]);
+  expect(servedRules("not json")).toEqual([]);
+});
+
+test("the kept port is the board's origin: Caddy serves it there, 443 and 8446 redirect, compose publishes them on the tailnet address", () => {
+  const e = withKept(ts, KEPT);
+  expect(originOf(e)).toBe(`https://${NAME}:8443`);
+  const caddy = renderCaddy(e, true);
+  expect(caddy).toContain(`https://${NAME}:8443 {\n\timport outside`);
+  for (const old of [`https://${NAME} {`, `https://${NAME}:8446 {`]) {
+    const site = caddy.slice(caddy.indexOf(old));
+    expect(site).toContain(`redir https://${NAME}:8443{uri} 308`);
+    // A Paperclip task link from an old message opens that task on the board.
+    expect(site).toContain(`redir https://${NAME}:8443/#/t/{re.task.1} 302`);
+  }
+  expect(caddy).toContain(`https://${NAME}:8447 {`);
+  const doc = JSON.parse(renderCompose(manifest(), e, { launcher: false, moduleDoor: true }).slice(HEADER.length)) as { services: Record<string, { ports?: string[]; environment?: Record<string, string> }> };
+  expect(doc.services["caddy"]?.ports).toEqual(["127.0.0.1:3121:3121", "127.0.0.1:3130:3130", "100.64.0.7:443:443", "100.64.0.7:8447:8447", "100.64.0.7:8443:8443", "100.64.0.7:8446:8446"]);
+  expect(doc.services["kernel"]?.environment?.["AIDENHQ_BOARD_ORIGIN"]).toBe(`https://${NAME}:8443`);
+  // A new install has no record: the board on 443, nothing else.
+  expect(renderCaddy(withKept(ts, null))).not.toContain("redir https");
+  expect(originOf(withKept(ts, null))).toBe(`https://${NAME}`);
+});
+
+test("public keeps 8446 as a redirect with the IP's certificate, opened in ufw by the updater and closed with public", async () => {
+  const e = withKept(pub, { mode: "public", host: "203.0.113.7", redirect: [8446] });
+  const caddy = renderCaddy(e);
+  expect(caddy.slice(caddy.indexOf("https://203.0.113.7:8446 {"))).toMatch(/^https:\/\/203\.0\.113\.7:8446 \{\n\ttls \{\n\t\tissuer acme/);
+  expect(originOf(e)).toBe("https://203.0.113.7");
+  const opt = mkdtempSync(join(tmpdir(), "ahq-kept-"));
+  const calls: string[] = [];
+  const run: Exec = async (argv) => (calls.push(argv.join(" ")), { code: 0, out: argv[0] === "ufw" ? "Status: active\n22/tcp ALLOW Anywhere" : "", err: "" });
+  const ops: ExposureOps = { paths: { ...Paths, opt }, run, compose: ["docker", "compose"], rerender: async () => undefined, door: () => false, vault: () => undefined };
+  await applyExposure(ops, e);
+  expect(calls).toContain("ufw allow 8446/tcp");
+  expect(existsSync(join(opt, "ufw-8446-added"))).toBe(true);
+  await applyExposure(ops, { mode: "local", lan: false });
+  expect(calls).toContain("ufw delete allow 8446/tcp");
+  expect(existsSync(join(opt, "ufw-8446-added"))).toBe(false);
+});
+
+test("a kept port the core needs for itself never reaches a config file", () => {
+  for (const port of [8447, 3121, 8444, 80]) expect(() => checked({ ...ts, port } as Exposure)).toThrow();
+  expect(() => checked({ ...ts, port: 8443, redirect: [8443] } as Exposure)).toThrow(/board's own/);
+  expect(() => checked({ ...pub, redirect: [443] } as Exposure)).toThrow(/board's own/);
+  expect(checked(withKept(ts, KEPT))).toEqual({ ...ts, port: 8443, redirect: [8446] });
+});
+
+test("a settings push or a switch away and back resolves to the same kept address: no switch, no moved board", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-kept-"));
+  const kept = keptStore(dir);
+  kept.write(KEPT);
+  const expo = exposureStore(dir);
+  expo.write(withKept(ts, kept.read()));
+  // config.ts compares the stored exposure with a fresh resolve by their JSON: the kept fields make them equal.
+  expect(JSON.stringify(expo.read())).toBe(JSON.stringify(withKept(ts, kept.read())));
+  // Another host (a renamed node) or another mode does not get them.
+  expect(withKept({ ...ts, name: "other.tail1234.ts.net" }, KEPT)).toEqual({ ...ts, name: "other.tail1234.ts.net" });
+  expect(withKept(pub, KEPT)).toEqual(pub);
+});
+
+function carry(o: { current?: Exposure; mode?: string | null; kept?: Kept | null; addresses?: typeof OLD_LAYOUT; ok?: boolean } = {}) {
+  const log: string[] = [];
+  let record = o.kept ?? null;
+  const switched: Exposure[] = [];
+  const deps = {
+    mode: o.mode === undefined ? "tailscale" : o.mode,
+    current: o.current ?? ({ mode: "local", lan: false } as Exposure),
+    addresses: async () => (log.push("addresses"), o.addresses ?? OLD_LAYOUT),
+    resolve: async (mode: string) => (mode === "public" ? pub : ts),
+    kept: { read: () => record, write: (k: Kept) => void ((record = k), log.push("keep")) },
+    retire: async (ports: number[]) => void log.push(`retire ${ports.join(",")}`),
+    switch: async (_p: Exposure, next: Exposure) => (switched.push(next), o.ok === false ? { ok: false as const, hop: "tailscale: did not answer", restored: true } : { ok: true as const, url: originOf(next), notes: [] }),
+  };
+  return { deps, log, switched, record: () => record };
+}
+
+test("the bridge records the addresses before touching serve, turns off only the rules Caddy takes over, and switches to the kept origin", async () => {
+  const c = carry();
+  await carryExposure(c.deps);
+  expect(c.log).toEqual(["addresses", "keep", "retire 443,8447,8443,8446"]);
+  expect(c.switched).toEqual([{ ...ts, port: 8443, redirect: [8446] }]);
+  // A resume after serve was cleared reads the record, never the (now empty) rules.
+  const resumed = carry({ kept: KEPT, addresses: { board: undefined as unknown as string, admin: undefined as unknown as string, served: [] } });
+  await carryExposure(resumed.deps);
+  expect(resumed.log).toEqual(["retire 443,8447,8443,8446"]);
+  expect(resumed.switched[0]).toEqual({ ...ts, port: 8443, redirect: [8446] });
+});
+
+test("the carry is a no-op once the core has its route, or for a mode it does not carry; a route that fails is told", async () => {
+  for (const c of [carry({ current: ts }), carry({ mode: "cloudflare" }), carry({ mode: "local" }), carry({ mode: null })]) {
+    await carryExposure(c.deps);
+    expect(c.log).toEqual([]);
+  }
+  const pubCarry = carry({ mode: "public", addresses: { board: "https://203.0.113.7", admin: "https://203.0.113.7:8446", served: [] } });
+  await carryExposure(pubCarry.deps);
+  // Public never ran tailscale serve: nothing to retire.
+  expect(pubCarry.log).toEqual(["addresses", "keep"]);
+  expect(pubCarry.switched[0]).toEqual({ ...pub, redirect: [8446] });
+  await expect(carryExposure(carry({ ok: false }).deps)).rejects.toThrow(/did not verify .*--exposure tailscale/);
+});
+
+const READY: Reply = { status: 200, body: "aidenhq-ready core-2026.12.20" };
+function probe(replies: Record<string, Reply>): Probe & { asked: string[] } {
+  const asked: string[] = [];
+  return {
+    asked,
+    get: async (url) => (asked.push(url), replies[url] ?? (url.endsWith("/ready") && !url.includes(":8446") && !/ts\.net\/ready$/.test(url) ? READY : url === "http://127.0.0.1:3130/.aidenhq/live" ? { status: 200, body: "aidenhq-gate" } : url.endsWith("/api/sign-in") ? { status: 200, body: '{"login":"password"}' } : url.includes("?probe=1") ? { status: 400, body: "" } : { error: "connect ECONNREFUSED" })),
+    listeners: async () => [],
+    tailnet: async () => ({ name: NAME, ip: "100.64.0.7" }),
+    callbacks: async () => ["/google/callback"],
+    ufw: async () => ({ active: false, allows443: false }),
+    sleep: async () => undefined,
+    now: () => Date.now(),
+  };
+}
+
+test("the route verifies the kept origin, its callbacks, and that each old address redirects there", async () => {
+  const e = withKept(ts, KEPT);
+  const to = (u: string): Reply => ({ status: 308, body: "", location: `https://${NAME}:8443${u}` });
+  const good = probe({ [`https://${NAME}/ready`]: to("/ready"), [`https://${NAME}:8446/ready`]: to("/ready") });
+  const r = await verifyRoute(e, good, { waitMs: 0 });
+  expect(r).toEqual({ ok: true, url: `https://${NAME}:8443`, notes: [] });
+  expect(good.asked).toContain(`https://${NAME}:8443/google/callback?probe=1`);
+  const dark = await verifyRoute(e, probe({ [`https://${NAME}/ready`]: to("/ready") }), { waitMs: 0 });
+  expect(dark).toEqual({ ok: false, hop: `tailscale: the old address https://${NAME}:8446 did not answer (connect ECONNREFUSED)` });
+  const elsewhere = await verifyRoute(e, probe({ [`https://${NAME}/ready`]: to("/ready"), [`https://${NAME}:8446/ready`]: { status: 308, body: "", location: "https://evil.example/ready" } }), { waitMs: 0 });
+  expect(elsewhere.ok).toBe(false);
+});
+
+test("the stored exposure keeps the kept fields across a read", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-kept-"));
+  const expo = exposureStore(dir);
+  expo.write(withKept(ts, KEPT));
+  expect(expo.read()).toEqual({ ...ts, port: 8443, redirect: [8446] });
+  expect(JSON.parse(readFileSync(join(dir, "exposure.json"), "utf8")).port).toBe(8443);
+});

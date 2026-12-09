@@ -2,11 +2,11 @@
 // goes through the updater: the kernel only asks for a mode through the socket's `config` verb. The modes here are `local`,
 // `public`, `tailscale` and `cloudflare` (`gateway` runs on the hosted platform, which has no updater); the tailnet is optional,
 // and no mode depends on a hosted service.
-import { chmodSync, chownSync, existsSync, readFileSync, rmSync } from "node:fs";
+import { chmodSync, chownSync, existsSync, readFileSync, readdirSync, rmSync } from "node:fs";
 import { isIP, isIPv4 } from "node:net";
 import { join } from "node:path";
 import { z } from "zod";
-import { DOOR_PORT, Paths, type Exposure } from "./compose.ts";
+import { DOOR_PORT, Paths, keptPorts, type Exposure } from "./compose.ts";
 import { checked, publicIPv4Problem, renderCaddy, renderCloudflared } from "./caddy.ts";
 import { writeWhole, type Exec } from "./host.ts";
 import { errText } from "../kinds/index.ts";
@@ -50,11 +50,12 @@ export function chooseDefault(f: HostFacts): Exposure["mode"] {
   return "local";
 }
 
+const Ports = z.array(z.number().int()).optional();
 const Stored = z.union([
   z.object({ mode: z.literal("local"), lan: z.literal(false) }),
   z.object({ mode: z.literal("local"), lan: z.literal(true), ip: z.string() }),
-  z.object({ mode: z.literal("public"), ip: z.string() }),
-  z.object({ mode: z.literal("tailscale"), name: z.string(), ip: z.string() }),
+  z.object({ mode: z.literal("public"), ip: z.string(), redirect: Ports }),
+  z.object({ mode: z.literal("tailscale"), name: z.string(), ip: z.string(), port: z.number().int().optional(), redirect: Ports }),
   z.object({ mode: z.literal("cloudflare"), domain: z.string(), hosts: z.array(z.string()).optional() }),
 ]);
 
@@ -175,13 +176,16 @@ export async function applyExposure(ops: ExposureOps, e: Exposure): Promise<void
   await must(ops, [...ops.compose, "up", "-d", "--force-recreate", "caddy", ...(e.mode === "cloudflare" ? ["cloudflared"] : [])], "starting Caddy");
 }
 
-// 443 and the module door's 8447 (only while a door exists) are opened in an active ufw only for public mode, and only by the updater: a marker per port records a
-// rule it added, so leaving public mode removes exactly those rules and never an operator's own. A host without ufw needs nothing.
+// 443, the module door's 8447 (only while a door exists) and a migrated install's kept addresses are opened in an active ufw only for
+// public mode, and only by the updater: a marker per port records a rule it added, so leaving public mode (or dropping a kept port)
+// removes exactly those rules and never an operator's own. A host without ufw needs nothing.
 export async function syncFirewall(ops: ExposureOps, e: Exposure): Promise<void> {
   const paths = ops.paths ?? Paths;
   const status = await ops.run(["ufw", "status"]);
   const active = status.code === 0 && /^Status: active/m.test(status.out);
-  for (const port of [443, DOOR_PORT]) await firewallPort(ops, paths, e, port, status, active, port !== DOOR_PORT || ops.door());
+  const kept = keptPorts(e);
+  const marked = existsSync(paths.opt) ? readdirSync(paths.opt).flatMap((f) => /^ufw-(\d+)-added$/.exec(f)?.[1] ?? []).map(Number) : [];
+  for (const port of new Set([443, DOOR_PORT, ...kept, ...marked])) await firewallPort(ops, paths, e, port, status, active, port === 443 || (port === DOOR_PORT ? ops.door() : kept.includes(port)));
 }
 
 async function firewallPort(ops: ExposureOps, paths: Paths, e: Exposure, port: number, status: { code: number; out: string }, active: boolean, wanted: boolean): Promise<void> {

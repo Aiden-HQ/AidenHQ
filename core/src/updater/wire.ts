@@ -25,6 +25,7 @@ import { Busy, STATE_DIR, cutoverStore, fileStore, withLock } from "./state.ts";
 import { legacyHost } from "./legacy-host.ts";
 import { reclaimLegacy } from "./legacy-reclaim.ts";
 import { hostProbe, verifyRoute } from "./route.ts";
+import { keptStore, withKept } from "./kept-addresses.ts";
 import { RestartUnknown, type ApiDeps, type Available, type Config, type ConfigResult } from "./api.ts";
 
 const RESTART_MS = 5 * 60_000;
@@ -55,6 +56,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   const store = fileStore(dir);
   const expo = exposureStore(dir);
   const cfg = configStore(dir);
+  const kept = keptStore(dir);
   const compose = ["docker", "compose", "-p", PROJECT, "-f", join(paths.opt, "compose.yaml")];
   const probe = () => hostProbe(exec, (k => (k ? { probeKey: k } : {}))(envValue(join(paths.opt, "kernel.env"), "AIDENHQ_PROBE_KEY")));
   const shipsGate = () => {
@@ -110,7 +112,11 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     const ip = /src (\d+\.\d+\.\d+\.\d+)/.exec(r.out)?.[1] ?? null;
     return { tailnet, publicIPv4: ip && publicIPv4Problem(ip) === null ? ip : null };
   }
+  /** The Exposure for a mode on this host, with the addresses a migrated install kept there (kept-addresses.ts). */
   async function resolve(mode: string, domain: string | undefined): Promise<Exposure> {
+    return withKept(await resolveFresh(mode, domain), kept.read());
+  }
+  async function resolveFresh(mode: string, domain: string | undefined): Promise<Exposure> {
     const f = await facts();
     switch (mode) {
       case "local":
@@ -411,7 +417,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   // The host metrics monitoring's rules join on (host-metrics.ts): one round, run every 30 s by `serve`.
   const hostMetrics = () => writeHostMetrics({ run: exec, dir: textfileDir(exec), write: writeAtomic, reclaim: () => reclaimState(dir) });
 
-  return { paths, dir, store, expo, cfg, host, ops, api: apiDeps, health, hostMetrics, kernel, installDeps, facts, newest, verified, running, verifyExposure, compose };
+  return { paths, dir, store, expo, cfg, kept, resolve, host, ops, api: apiDeps, health, hostMetrics, kernel, installDeps, facts, newest, verified, running, verifyExposure, compose };
 }
 
 export { applyExposure, chooseDefault };

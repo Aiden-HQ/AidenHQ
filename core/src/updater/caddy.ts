@@ -1,7 +1,7 @@
 // The Caddyfile and cloudflared config for each exposure mode (plan p7 Task 4), and the checks nothing a name or an address carries
 // passes without. A leaf both the host's render and the exposure switch use.
 import { isIPv4 } from "node:net";
-import { DOOR_PORT, type Exposure, type Front } from "./compose.ts";
+import { DOOR_PORT, originOf, redirectPorts, type Exposure, type Front } from "./compose.ts";
 
 const dashes = (ip: string) => ip.replaceAll(".", "-");
 /** The name a vendor that refuses an IP as its redirect host returns to: `0-signin.<ip-dashes>.sslip.io`. */
@@ -39,8 +39,28 @@ export function parseFront(v: string): Front | { problem: string } {
   return { address: m[1] ?? "", port };
 }
 
+// The ports a kept legacy address can't take: the board's and the gate's loopback sites, the module door, and monitoring's Grafana site.
+const TAKEN = new Set([3121, 3130, DOOR_PORT, 8444]);
+const portProblem = (p: number) => (Number.isInteger(p) && (p === 443 || (p >= 1024 && p <= 65535)) && !TAKEN.has(p) ? null : `port ${p} can't be one of the board's addresses (443 or 1024-65535, not 3121, 3130, ${DOOR_PORT} or 8444)`);
+
+/** The reason a kept board port or redirect list is not usable, or null. */
+function keptProblem(e: Exposure): string | null {
+  if (e.mode !== "tailscale" && e.mode !== "public") return null;
+  const board = e.mode === "tailscale" ? (e.port ?? 443) : 443;
+  const redirect = e.redirect ?? [];
+  for (const p of [board, ...redirect]) {
+    const why = portProblem(p);
+    if (why) return why;
+  }
+  if (redirect.includes(board)) return `port ${board} is the board's own and can't also redirect to it`;
+  if (new Set(redirect).size !== redirect.length) return "a redirect port is listed twice";
+  return null;
+}
+
 // Nothing a name or an address carries reaches a config file unchecked.
 export function checked(e: Exposure): Exposure {
+  const kept = keptProblem(e);
+  if (kept) throw new Error(kept);
   if (e.mode === "public") {
     const p = publicIPv4Problem(e.ip);
     if (p) throw new Error(p);
@@ -133,6 +153,23 @@ http://:3130 {
 const HEAD = "# written by aidenhq-updater; edits are replaced\n";
 const off = (global: string) => global.replace("auto_https disable_redirects", "auto_https off");
 
+/** A legacy address the install kept (a port the board or its admin listener once answered on): it sends the browser to the board,
+ * and a Paperclip task link (`/<prefix>/issues/<identifier>`, old chat messages carry them) to that task on the board. */
+function redirectSite(host: string, origin: string, tls = ""): string {
+  return `# A legacy address of this install: it sends the browser to the board.
+https://${host} {
+${tls}	@task path_regexp task ^/[A-Za-z0-9_-]+/issues/([A-Za-z]+-[0-9]+)/?$
+	handle @task {
+		redir ${origin}/#/t/{re.task.1} 302
+	}
+	handle {
+		redir ${origin}{uri} 308
+	}
+	import response
+}
+`;
+}
+
 /** The Caddyfile for one mode. Every site forwards to the one kernel listener with the Host header kept. */
 export function renderCaddy(e: Exposure, door = false): string {
   checked(e);
@@ -164,7 +201,7 @@ https://${e.ip}:${DOOR_PORT} {
 ${tls()}	import gate_outside
 	import response
 }
-` : ""}https://*.${dashes(e.ip)}.sslip.io {
+` : ""}${redirectPorts(e).map((p) => redirectSite(`${e.ip}:${p}`, originOf(e), tls())).join("")}https://*.${dashes(e.ip)}.sslip.io {
 	tls {
 		on_demand
 		issuer acme {
@@ -178,7 +215,7 @@ ${tls()}	import gate_outside
     }
     case "tailscale":
       // Caddy takes a `*.ts.net` certificate from the mounted tailscaled socket by itself.
-      return `${HEAD}${GLOBAL}${LOOPBACK}https://${e.name} {
+      return `${HEAD}${GLOBAL}${LOOPBACK}${originOf(e)} {
 	import outside
 	import response
 }
@@ -187,7 +224,7 @@ https://${e.name}:${DOOR_PORT} {
 	import gate_outside
 	import response
 }
-` : ""}`;
+` : ""}${redirectPorts(e).map((p) => redirectSite(p === 443 ? e.name : `${e.name}:${p}`, originOf(e))).join("")}`;
     case "cloudflare":
       // The tunnel reaches Caddy over the compose network: no inbound port, and the Host the visitor used is what the upstream sees.
       // The board and sign-in names go to the kernel; apps, doors and every other name under the domain go to the gate.

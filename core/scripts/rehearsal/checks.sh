@@ -67,6 +67,36 @@ core() {
     [ -n "$gt" ] && pass "grafana: the Viewer token in the vault is accepted by Grafana" || bad "grafana: no Viewer token Grafana accepts after 5 minutes (journalctl -u aidenhq-updater | grep -i grafana)"
   else info "grafana: monitoring is not placed here, so no local Grafana"; fi
 
+  # Legacy's addresses still answer (kept-addresses.ts): its board URL is the board's origin and serves the board, its MCP endpoint
+  # and a sign-in callback; its admin listener's address redirects there. Meaningful only on a VM whose legacy board was on https
+  # (the tailnet layout with the board on 8443, or public); a local legacy board has none to keep.
+  local envf="/home/$U/aidenhq/.env" old admin origin key cb code
+  old="$(grep -E '^BOARD_LAN_URL=' "$envf" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d "\"'" | sed 's#/*$##')"
+  admin="$(grep -E '^AIDENHQ_ADMIN_URL=' "$envf" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d "\"'" | sed 's#/*$##')"
+  case "$old" in
+    https://*)
+      origin="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' aidenhq-kernel-1 | sed -n 's/^AIDENHQ_BOARD_ORIGIN=//p')"
+      [ "$origin" = "$old" ] && pass "the board's origin is legacy's: $old" || bad "the board's origin is ${origin:-unset}, legacy's was $old"
+      curl -fsS --max-time 15 "$old/ready" 2>/dev/null | grep -q aidenhq-ready && pass "the old board URL answers" || bad "the old board URL $old does not answer"
+      code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 -X POST -H 'content-type: application/json' -d '{}' "$old/mcp")"
+      [ "$code" = 401 ] && pass "the old MCP URL answers (401: it asks for sign-in)" || bad "the old MCP URL $old/mcp answered $code"
+      key="$(sed -n 's/^AIDENHQ_PROBE_KEY=//p' /opt/aidenhq/kernel.env)"
+      cb="$(curl -fsS --max-time 10 -H "x-aidenhq-probe: $key" http://127.0.0.1:3121/v1/signin/routes 2>/dev/null | jq -r '.callbacks[0] // empty')"
+      if [ -z "$cb" ]; then info "no sign-in declares a callback here"
+      else
+        code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 "$old$cb?probe=1")"
+        [ "$code" = 400 ] && pass "an OAuth callback answers at the old address ($cb)" || bad "the OAuth callback $old$cb answered $code (400 expected)"
+      fi
+      case "$admin" in
+        https://*)
+          code="$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 15 "$admin/ready")"
+          [ "$code" = "308 $old/ready" ] && pass "the old admin address redirects to the board" || bad "the old admin address $admin answered '$code' (308 to $old expected)"
+          ;;
+      esac
+      ;;
+    *) info "legacy's board was not on https (${old:-unset}): no kept address to check" ;;
+  esac
+
   # The instance repo: a local remote only (nothing here can push to GitHub's instance repo).
   local d remotes
   for d in "/home/$U/aidenhq-instance" /var/lib/aidenhq/instance; do

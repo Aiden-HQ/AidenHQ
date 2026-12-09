@@ -8,6 +8,7 @@ import { z } from "zod";
 import { type AppHostFacts, type CiFacts, type ConnectionHostFacts, type LegacyContainer, type LegacyUnit, RUNNER_UNIT, isLegacyUnit } from "./decide-cutover.ts";
 import { type Exec, exec as realExec, reason } from "./host.ts";
 import { holdLock } from "./state.ts";
+import { servedRules, type LegacyAddresses } from "./kept-addresses.ts";
 
 /** `ops/aidenhq-freeze status`: what the drain waits on. */
 export const FreezeStatus = z.object({ frozen: z.boolean(), running_jobs: z.number(), running_checks: z.number(), claimed_records: z.number(), event_head: z.number() });
@@ -53,8 +54,10 @@ export interface LegacyHost {
   mounts(): Promise<LegacyMounts>;
   /** Legacy's exposure mode (`config/exposure`: local, tailscale, public or cloudflare), or null. */
   exposureMode(): Promise<string | null>;
-  /** After the commit point, a legacy tailnet board's `tailscale serve` routes (443 to the old board, and the others) cleared. */
-  retireServe(): Promise<void>;
+  /** Legacy's addresses: the board's and the admin listener's origins from its `.env`, and the host's `tailscale serve` rules. */
+  addresses(): Promise<LegacyAddresses>;
+  /** After the commit point, legacy's `tailscale serve` rules on these ports (the ones the core's Caddy binds) turned off; others stay. */
+  retireServe(ports: number[]): Promise<void>;
   /** Legacy's vault as a tar archive written to `file`, read as the checkout's owner (never root: the vault path is in its `.env`). */
   archiveVault(file: string): Promise<void>;
   /** Null when `checked` recorded no warehouse (the importer is then told there is none, `--no-warehouse`); a throw when the host
@@ -489,8 +492,14 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
       const file = join(root, "config", "exposure");
       return existsSync(file) ? readFileSync(file, "utf8").trim() || null : null;
     },
-    async retireServe() {
-      await ok(["tailscale", "serve", "reset"], "clearing legacy's tailscale serve routes");
+    async addresses() {
+      const status = await run(["tailscale", "serve", "status", "--json"]).catch(() => ({ code: 1, out: "" }));
+      return { board: envValue("BOARD_LAN_URL"), admin: envValue("AIDENHQ_ADMIN_URL"), served: status.code === 0 ? servedRules(status.out) : [] };
+    },
+    async retireServe(ports) {
+      const status = await ok(["tailscale", "serve", "status", "--json"], "reading legacy's tailscale serve rules");
+      const on = servedRules(status.out).filter((r) => ports.includes(r.port));
+      for (const r of [...new Map(on.map((x) => [x.port, x])).values()]) await ok(["tailscale", "serve", r.tcp ? `--tcp=${r.port}` : `--https=${r.port}`, "off"], `turning off legacy's tailscale serve rule on ${r.port}`);
     },
     async appHost() {
       const vault = join(await vaultDir(), "apps");
