@@ -284,6 +284,27 @@ test("delivery is classified both ways: a documented no-effect rejection of the 
   expect(v.seen).toHaveLength(2);
 }, 30_000);
 
+test("any 4xx to a write's first request is failed with the vendor's reason, except 408, 409 and 429, which may still land", async () => {
+  const { w, v, agent } = await setup();
+  v.state.answer = () => ({ status: 422, body: { message: "Validation Failed" } });
+  const refused = await call(w, agent, { connection: "exhttp", tool: "post_note", args: { to: "ann", text: "x" } });
+  expect(refused.result).toEqual({ kind: "failed", error: 'the vendor refused the write: 422 {"message":"Validation Failed"}' });
+  expect((await writesOf(w, refused.task))[0]).toMatchObject({ state: "failed", wait_task: null });
+  expect(await w.q("select id from core.tasks where title like 'Confirm whether%'")).toEqual([]);
+  for (const status of [408, 409, 429]) {
+    v.state.answer = () => ({ status, body: { message: "later" } });
+    w.bodies.set(agent, async (a) => (await a.tool(`n${status}`, { connection: "exhttp", tool: "post_note", args: { to: "ann", text: `t${status}` } }), {}));
+    const task = await w.task(agent);
+    await until(`the ${status} write to be unknown`, async () => (await writesOf(w, task))[0]?.state === "unknown");
+  }
+  // A 4xx to a later request follows earlier ones that took effect: unknown, as before.
+  const base = v.seen.length;
+  v.state.answer = (_r, n) => (n === base ? { status: 200, body: { spreadsheetId: "s3" } } : { status: 422, body: { message: "bad values" } });
+  w.bodies.set(agent, async (a) => (await a.tool("mk3", { connection: "exhttp", tool: "make_sheet", args: { title: "T", values: [] } }), {}));
+  const later = await w.task(agent);
+  await until("the second request's 4xx to leave the write unknown", async () => (await writesOf(w, later))[0]?.state === "unknown");
+}, 60_000);
+
 test("telegram's token reaches the vendor in the path and stays out of every table", async () => {
   const { w, v, agent } = await setup();
   const { result, task } = await call(w, agent, { connection: "tgbot", tool: "send_notice", args: { chat: "c1", text: "hello" } });
