@@ -58,36 +58,29 @@ function EntryList({ label, entry, items, set }: { label: string; entry: string;
   );
 }
 
-/** How the card can't edit a row, by its declared type (or the one its value implies): a list of text as items, a map or a list of maps
- * as JSON. Undefined for every other row, which the card edits itself. */
-function kindOf(r: SettingRow): "items" | "json" | undefined {
+/** The editor for a row the card can't edit, by its declared type (or the one its value implies): a list of text as items, a map or a
+ * list of maps as JSON. Undefined for every other row, which the card edits itself. */
+function editorFor(r: SettingRow): RowOpts | undefined {
   const d = r.decl!;
   const v = effective(r);
   const list = d.type === "array" || Array.isArray(v);
   if (!list && d.type !== "object" && !(v !== null && typeof v === "object")) return undefined;
   if (list && d.values?.length) return undefined;
-  return list && d.entry && (Array.isArray(v) ? v : []).every((x) => typeof x === "string") ? "items" : "json";
+  const items = Array.isArray(v) ? v : [];
+  if (list && d.entry && items.every((x) => typeof x === "string"))
+    return { wide: true, control: (x, set) => <EntryList label={d.title} entry={d.entry!} items={(Array.isArray(x) ? x : []) as string[]} set={set} /> };
+  return { wide: true, control: (x, set) => <Json label={d.title} value={x ?? (list ? [] : {})} set={set} /> };
 }
 
-function editorFor(r: SettingRow): RowOpts | undefined {
-  const d = r.decl!;
-  const v = effective(r);
-  const kind = kindOf(r);
-  if (kind === "items") return { wide: true, control: (x, set) => <EntryList label={d.title} entry={d.entry!} items={(Array.isArray(x) ? x : []) as string[]} set={set} /> };
-  if (kind === "json") return { wide: true, control: (x, set) => <Json label={d.title} value={x ?? (Array.isArray(v) || d.type === "array" ? [] : {})} set={set} /> };
-  return undefined;
-}
-
-export function ModuleSettings({ scope, onSignIn, onPages = [] }: { scope: string; onSignIn: () => void; onPages?: string[] }) {
+export function ModuleSettings({ scope, onSignIn }: { scope: string; onSignIn: () => void }) {
   const { data, error, reload } = useSettingsRead(scope, onSignIn);
-  const shown = useMemo(() => (data?.rows ?? []).filter((r) => r.decl && r.active && !r.decl.install), [data]);
-  const rows = useMemo(() => shown.filter((r) => !(r.subject.kind === "setting" && onPages.includes(r.subject.key) && kindOf(r) === "json")), [shown, onPages.join("|")]);
+  const rows = useMemo(() => (data?.rows ?? []).filter((r) => r.decl && r.active && !r.decl.install), [data]);
   const opts = useMemo(
     () => Object.fromEntries(rows.flatMap((r) => { const o = editorFor(r); return o ? [[r.key, o] as const] : []; })),
     [rows],
   );
   if (error && !data) return <EmptyState><strong>Couldn't load the settings.</strong> {error}</EmptyState>;
   if (!data) return <SkeletonLines lines={3} />;
-  if (!rows.length) return shown.length ? <EmptyState><strong>Its settings are on its own page.</strong> Open the module's page in the sidebar to change them.</EmptyState> : <EmptyState><strong>Nothing to set.</strong> It works as it is; it has no settings of its own.</EmptyState>;
+  if (!rows.length) return <EmptyState><strong>Nothing to set.</strong> It works as it is; it has no settings of its own.</EmptyState>;
   return <SettingsCard rows={rows} opts={opts} reload={reload} onSignIn={onSignIn} />;
 }

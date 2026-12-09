@@ -299,29 +299,6 @@ describe("module settings", () => {
     expect(el.textContent).toContain("Saved");
   });
 
-  it("leaves a map its own page edits to that page, and says so when that is all there is", async () => {
-    const map = { ...row("repos", 2, "Repos"), value: { "acme/api": "full" } };
-    const rowsNow = { rows: [row("days", 4, "Days without a reply"), map], revisions: [] };
-    kernel((p) => (p.startsWith("/api/settings?") ? rowsNow : undefined));
-    const el = await mount(createElement(ModuleSettings, { scope: "acme", onSignIn: () => {}, onPages: ["repos", "days"] }));
-    await settle();
-    // The page's map is not offered as JSON; a plain number the page also lists stays editable.
-    expect(el.textContent).toContain("Days without a reply");
-    expect(el.querySelector("textarea")).toBeNull();
-    act(() => root?.unmount());
-    root = undefined;
-    kernel((p) => (p.startsWith("/api/settings?") ? { rows: [map], revisions: [] } : undefined));
-    const all = await mount(createElement(ModuleSettings, { scope: "acme", onSignIn: () => {}, onPages: ["repos"] }));
-    await settle();
-    expect(all.textContent).toContain("Its settings are on its own page");
-    act(() => root?.unmount());
-    root = undefined;
-    kernel((p) => (p.startsWith("/api/settings?") ? { rows: [map], revisions: [] } : undefined));
-    const none = await mount(createElement(ModuleSettings, { scope: "acme", onSignIn: () => {} }));
-    await settle();
-    expect(none.querySelector("textarea")).not.toBeNull();
-  });
-
 });
 
 // ------------------------------------------------------------------ Sign-ins

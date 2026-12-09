@@ -138,7 +138,7 @@ export function ModulePage({ name, tab, onSignIn }: { name: string; tab: ModuleT
         </div>
       )}
       {tab === "contents" && <Contents name={m.name} live={sw.live} onSignIn={onSignIn} share={m.tier === "local" ? <Section title="Share"><ModuleShare m={m} onSignIn={onSignIn} /></Section> : undefined} />}
-      {tab === "settings" && <ModuleSettings scope={m.name} onSignIn={onSignIn} onPages={mine.flatMap((p) => p.settings ?? [])} />}
+      {tab === "settings" && <ModuleSettings scope={m.name} onSignIn={onSignIn} />}
       {tab === "changes" && <ModuleChanges name={m.name} title={m.title} onSignIn={onSignIn} />}
     </main>
   );

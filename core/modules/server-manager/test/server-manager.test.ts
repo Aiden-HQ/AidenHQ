@@ -185,6 +185,19 @@ test("scheduling: a due slot is offered once and a stale one again, upkeep files
     expect((await edit([VM], { discard_refused: true })).changes).toEqual(["old-box removed (it was refused)"]);
   });
 
+  await step("a run waits while the saved entry differs from the one the service runs", async () => {
+    const { w } = await setup([{ ...VM }]);
+    const run = () => w.host.workers.invoke("server-manager", "tool:server_manager.maintenance_run", { machine: "vm-one", action: "reboot", pending_id: "p1", fingerprint: PIN }, 20_000, { bound: { connection: "server_manager", account: "default" } });
+    const cur = (await w.core.settings.read(w.ws, [{ kind: "setting", key: "servers_machines" }]))[0];
+    const r = await w.core.settings.save(w.ws, { changes: [{ subject: { kind: "setting", key: "servers_machines" }, value: [{ ...VM, address: "vm-replacement" }], base: cur?.rev ?? 0 }], by: { kind: "system" }, authority: "owner", via: "board" });
+    if ("code" in r) throw new Error(r.why);
+    const before = x.seen.length;
+    const held = await run();
+    expect("ok" in held).toBe(false);
+    if (!("ok" in held)) expect(held.why).toContain("not applied");
+    expect(x.seen.length).toBe(before + 1);
+  });
+
   await step("upkeep runs in code: a pass with nothing due files nothing, and a due run becomes one task for the agent", async () => {
     const { w } = await setup([{ name: "vm-one", address: "vm-one", user: "user", key: "vm-one-key", quiet_start: "00:00", quiet_end: "00:00", security_minutes: 15, ...ahead() }]);
     const op = async (name: string, input: unknown, bound = true) => {

@@ -755,8 +755,7 @@ export const PageToolInput = z.object({ arguments: z.record(z.string(), z.unknow
 // `proposal`: the tool's settings change, shown on the bar outside the frame and saved only by the owner's click.
 export const PageToolAnswer = z.object({ result: z.unknown(), proposal: z.array(z.unknown()).optional() });
 // The Agents sidebar's module pages: one row per page an enabled module declares.
-// `settings`: the module settings the page edits itself, which the module's Settings tab leaves to it.
-export const PageRow = z.object({ id: z.string(), title: z.string(), icon: z.string(), order: z.number(), module: z.string(), settings: z.array(z.string()).optional() });
+export const PageRow = z.object({ id: z.string(), title: z.string(), icon: z.string(), order: z.number(), module: z.string() });
 export const PagesList = z.object({ pages: z.array(PageRow) });
 const SecretField = z.object({ name: z.string(), label: z.string(), kind: z.enum(["text", "password", "key", "totp"]), maxLength: z.number().int().positive().optional() });
 export const SecretMaps = z.object({

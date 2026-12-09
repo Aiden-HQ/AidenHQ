@@ -243,6 +243,13 @@ const maintenanceRun = async (input: unknown, ctx: HostApi): Promise<Row> => {
   if (action === "reboot" && ctx.call.ref && (await fleet(ctx)).machines.find((m) => m.name === machine)?.reboot_policy === "ask") {
     throw new Error(`${machine} asks before it reboots: tell the owner that a reboot is pending; they reboot it from the Servers page`);
   }
+  // The fingerprint and hash the caller holds came from a check of the running service's host. A saved edit the service has not applied yet
+  // (an address, user, port or key) points the page at a different host, so the run waits until the service has loaded it.
+  const saved = readMachines(JSON.stringify(await savedList(ctx))).machines.find((m) => m.name === machine);
+  const running = (await fleet(ctx)).machines.find((m) => m.name === machine);
+  if (saved && running && JSON.stringify(Object.entries(saved).sort()) !== JSON.stringify(Object.entries(running).sort())) {
+    throw new Error(`${machine}'s saved settings are not applied to the SSH service yet: wait for the apply, check it again, then run`);
+  }
   const slot = str(arg(input, "slot")) ?? null;
   const q = ctx.db.query;
   // The run's identity is the write's effect key: asked again after a restart it is the same run, never a second one.
