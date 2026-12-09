@@ -167,16 +167,22 @@ export async function scopeIssues(d: Pick<WarehouseDeps, "pool">): Promise<{ fai
   // every pass without meaning it was cut, so its absence from the counts above is no evidence either.
   // `short` says the last two counted passes were both short: the key quotes its counts as a shortfall only then, whether or
   // not they are recent enough to list the scope on their own.
-  const sh = await d.pool.query(
-    `WITH ${since}, ${pass}, ${latest}, ${done}, ${counted}, ${last}, ${recent}, ${completes}
-     SELECT l.source, l.scope, n.total, n.fetched, n.last_counted_at, d.last_finished_at, l.latest_at, l.latest_finished, l.detail, l.latest_error, coalesce(r.shortfall, false) AS short, coalesce(c.reports_completion, false) AS reports_completion
-     FROM latest l LEFT JOIN last n USING (source, scope) LEFT JOIN done d USING (source, scope) LEFT JOIN recent r USING (source, scope) LEFT JOIN completes c USING (source, scope)
-     WHERE (r.shortfall IS TRUE AND r.last_short_at > now() - interval '8 days')
-        OR (c.reports_completion IS TRUE AND l.latest_finished IS FALSE AND l.latest_error IS NULL AND l.latest_at > now() - interval '8 days'
-            AND (d.last_finished_at IS NULL OR d.last_finished_at < now() - interval '8 days'))
-     ORDER BY l.source, l.scope`,
-  );
-  return { failing: f.rows, short: sh.rows };
+  const short = await d.pool
+    .query(
+      `WITH ${since}, ${pass}, ${latest}, ${done}, ${counted}, ${last}, ${recent}, ${completes}
+       SELECT l.source, l.scope, n.total, n.fetched, n.last_counted_at, d.last_finished_at, l.latest_at, l.latest_finished, l.detail, l.latest_error, coalesce(r.shortfall, false) AS short, coalesce(c.reports_completion, false) AS reports_completion
+       FROM latest l LEFT JOIN last n USING (source, scope) LEFT JOIN done d USING (source, scope) LEFT JOIN recent r USING (source, scope) LEFT JOIN completes c USING (source, scope)
+       WHERE (r.shortfall IS TRUE AND r.last_short_at > now() - interval '8 days')
+          OR (c.reports_completion IS TRUE AND l.latest_finished IS FALSE AND l.latest_error IS NULL AND l.latest_at > now() - interval '8 days'
+              AND (d.last_finished_at IS NULL OR d.last_finished_at < now() - interval '8 days'))
+       ORDER BY l.source, l.scope`,
+    )
+    // A warehouse whose provisioner has not added the pass counters yet (42703) has no short-scope claims to make.
+    .catch((err: unknown) => {
+      if (err instanceof Error && "code" in err && err.code === "42703" && /"(finished|total|fetched|detail)"/.test(err.message)) return { rows: [] };
+      throw err;
+    });
+  return { failing: f.rows, short: short.rows };
 }
 
 /**

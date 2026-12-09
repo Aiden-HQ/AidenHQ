@@ -272,3 +272,15 @@ it("a security pass failure stays failing through a newer Zero Wire success, and
   await run("image:acme/board:local", 0.4, { source: "security", error: "absent from this pass's SBOM inventory: findings unverified" });
   expect((await sourceHealth(deps)).filter((r) => r.source === "security")).toEqual([{ source: "security", last_ok: expect.any(Date), failing: false }]);
 });
+
+it("a warehouse without the pass-counter columns yet has no short scopes instead of failing", async () => {
+  const pool = {
+    query: async (text: string) => {
+      if (text.includes("counted AS")) throw Object.assign(new Error('column "finished" does not exist'), { code: "42703" });
+      return { rows: [] };
+    },
+  };
+  // as: the fake pool stands in for pg.Pool at the read boundary; only query is used here.
+  const out = await scopeIssues({ pool } as unknown as Parameters<typeof scopeIssues>[0]);
+  expect(out).toEqual({ failing: [], short: [] });
+});
