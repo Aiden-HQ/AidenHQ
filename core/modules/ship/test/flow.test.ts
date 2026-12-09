@@ -118,7 +118,7 @@ test("a red check is re-run once at its head, then becomes the Engineer's fix ta
   expect(sent(w, /rerun-failed-jobs$/)).toHaveLength(1);
 }, 180_000);
 
-test("a merge GitHub refuses holds the PR, said on it, and wakes nobody: the open fix task's agent gets no comment and no run", async () => {
+test("a green head waits while a fix task works; once it ends, a merge GitHub refuses holds the PR, said on it, and wakes nobody", async () => {
   let ci = "FAILURE";
   const w = await shipWorld(() => ci);
   await feed(w, "pull_request.labeled", { number: 9, label: "ship", actor: "maya", head: HEAD });
@@ -137,7 +137,16 @@ test("a merge GitHub refuses holds the PR, said on it, and wakes nobody: the ope
   // A person fixed it and approved; GitHub refuses the merge Ship asks for.
   const answer = w.vendor.state.answer;
   w.vendor.state.answer = (r, n) => (r.method === "PUT" && /\/pulls\/9\/merge$/.test(path(r)) ? { status: 405, body: { message: "Required status check \"deploy\" is expected." } } : answer(r, n));
+  const delivered = async () => Number((await w.h.db.owner.pool.query("select count(*)::int as n from mod_ship.deliveries")).rows[0]?.n);
+  // A fix task is still at work: a green head waits for it rather than merging.
   ci = "SUCCESS";
+  const rounds = await delivered();
+  await feed(w, "check_run.completed", { head: HEAD, prs: [9] });
+  await until("the round", async () => ((await delivered()) > rounds ? true : undefined), 60_000);
+  expect(sent(w, /\/pulls\/9\/merge$/)).toEqual([]);
+  expect(await seen()).toEqual(before);
+  // The fix ended (its push landed): the next round asks to merge, and GitHub refuses it.
+  await w.h.db.owner.pool.query("update mod_ship.fixes set ended = true where repo = 'acme/api' and number = 9 and marker like 'ship:fix:%'");
   await feed(w, "check_run.completed", { head: HEAD, prs: [9] });
   await until("the refused merge", async () => ((await w.h.q("select 1 from core.writes where tool = 'pr_merge' and state = 'failed'")).length ? true : undefined), 60_000);
   await until("the hold", async () => ((await w.h.db.owner.pool.query("select 1 from mod_ship.adoptions where number = 9 and state = 'held'")).rows.length ? true : undefined), 60_000);
