@@ -210,9 +210,9 @@ connections:
       - status: [422]
         error: expected head sha|There are no new commits|merge conflict
         doc: https://docs.github.com/en/rest/pulls/pulls#update-a-pull-request-branch
-      # A PR GitHub won't create (no commits between the branches, or one already open) creates nothing.
+      # A PR GitHub won't create (no commits between the branches, one already open, or a head it can't read) creates nothing.
       - status: [422]
-        error: No commits between|A pull request already exists
+        error: No commits between|A pull request already exists|not all refs are readable
         doc: https://docs.github.com/en/rest/pulls/pulls#create-a-pull-request
       # A review GitHub won't create because a line comment is off the diff ("Path could not be resolved", "Line could not be
       # resolved") creates nothing: the review is refused whole.
