@@ -100,6 +100,8 @@ export async function bootReviewWorld(): Promise<ReviewWorld> {
     }
   }
   const h = await hostWorld({ dirs: { official: dir }, livenessMs: 30_000, parts: { code: codePart } });
+  // The module's tick heals PRs by itself each minute: a journey delivers it when it means to (`tick`), never at random.
+  await h.core.store.pool.query("update core.module_ticks set next_at = 'infinity' where module = 'code-review'");
   const refused = h.host.registry.refused.get("code-review");
   if (refused || h.host.registry.refused.size || !h.host.registry.modules.has("code-review")) throw new Error(`code-review did not load: ${refused ?? "absent"}; ${JSON.stringify([...h.host.registry.refused])}`);
   // The Board registers `page` with its page routes; this world has no Board.

@@ -431,6 +431,12 @@ test("aiden review from someone with write access runs the head's mandatory revi
 
 const runIds = async (x: HostWorld, head: string) => (await rows(x, `select id from ${T}.runs where number = 7 and head = '${head}' order by created_at, id`)).map((r) => String(r.id));
 const started = async (x: HostWorld) => (await newRuns(x)).map((e) => e.markers[0]!.replace("review:", ""));
+/** The runs a tick started: it may still be laying one's check when it returns, so this waits for at least one. */
+const startedSome = async (x: HostWorld) => {
+  const got: string[] = [];
+  await until("the tick's review to start", async () => (got.push(...(await started(x))), got.length > 0 || undefined), 20_000);
+  return got;
+};
 
 test("an opening review whose post was refused because the head moved runs again at the new head by itself, and its findings gate", async () => {
   h = await fresh({ code_review: { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { push_rounds: 2 } } }] } }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
@@ -445,7 +451,7 @@ test("an opening review whose post was refused because the head moved runs again
   // Nobody saw it, so B still owes the opening review: never a dead end that asks for a comment.
   expect((await gate(h, B)).ok.reasons.map((r) => r.code)).toEqual(["not_started"]);
   await tick(h);
-  const again = await started(h);
+  const again = await startedSome(h);
   expect(again).toHaveLength(1);
   expect((await rows(h, `select moment, head from ${T}.runs where id = '${again[0]}'`))[0]).toEqual({ moment: "open", head: B });
   // A replayed or second tick queues nothing more.
@@ -466,12 +472,12 @@ test("a mandatory review that failed runs again by itself: at once, then after a
   expect((await gate(h, B)).ok.reasons.map((r) => r.code)).toEqual(["failed"]);
   // The first failure is tried again on the next tick, as the opening review of the head the PR is at.
   await tick(h);
-  const [retry] = await started(h);
+  const [retry] = await startedSome(h);
   expect((await rows(h, `select moment, head from ${T}.runs where id = '${retry}'`))[0]).toEqual({ moment: "open", head: B });
   // B's push review posted after A failed, so this is the first failure since a review landed: tried again at once.
   await finishCheck(h, retry!, {}, { verdict: "fail" });
   await tick(h);
-  const [second] = await started(h);
+  const [second] = await startedSome(h);
   expect(second).toBeDefined();
   // A second failure in a row waits: the next tick queues nothing until its backoff passes.
   await finishCheck(h, second!, {}, { verdict: "fail" });
@@ -479,7 +485,7 @@ test("a mandatory review that failed runs again by itself: at once, then after a
   expect(await started(h)).toEqual([]);
   await h.db.owner.pool.query(`update ${T}.runs set ended_at = now() - interval '6 minutes' where status = 'failed'`);
   await tick(h);
-  const [third] = await started(h);
+  const [third] = await startedSome(h);
   expect(third).toBeDefined();
   await finish(h, third!, []);
   expect((await gate(h, B)).ok).toMatchObject({ verdict: "pass" });
@@ -493,7 +499,7 @@ test("a push review that failed and passed on its retry spends the round, so lat
   const [push] = (await deliver(h, event("pull_request.synchronize", B))).map((e) => e.markers[0]!.replace("review:", ""));
   await finishCheck(h, push!, {}, { verdict: "fail" });
   await tick(h);
-  const [retry] = await started(h);
+  const [retry] = await startedSome(h);
   await finish(h, retry!, []);
   expect((await gate(h, B)).ok).toMatchObject({ verdict: "pass" });
   // The one push round is spent: C gets no review of its own and stands on the opening review.
