@@ -431,7 +431,8 @@ export function createWrites(d: WriteDeps) {
   // workspace goes with it, so an executor serving several workspaces proves only its own writes.
   async function statusOf(ws: WorkspaceId, w: WriteRow): Promise<{ status: "delivered" | "failed" | "unknown"; result?: unknown }> {
     const s = d.executor.status ? await d.executor.status({ ws, connection: w.connection, effectKey: w.effect_key }) : "unknown";
-    return typeof s === "string" ? { status: s } : { status: s.state, result: s.result };
+    if (typeof s === "string") return { status: s };
+    return s.state === "failed" ? { status: "failed", result: s.error } : { status: s.state, result: s.result };
   }
 
   function toolStep(a: ToolAttempt): ToolStep {

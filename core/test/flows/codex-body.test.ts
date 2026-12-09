@@ -124,6 +124,27 @@ test("a close a call asked for closes the task at the finish, and a timed-out bo
   await ends(l, b2, { exit: "timeout", final: "", harnessSession: "t2" });
   await l.settled(t2);
   expect((await l.comments(t2)).map((c) => c.body).join("\n")).toContain("**Timed out.**");
+  // A run that did not finish is no `done` run: its attempt is recorded failed, with why.
+  expect(await l.q("select state, why, outcome from core.attempts where task_id = $1", [t2])).toEqual([{ state: "failed", why: "timed out", outcome: { kind: "failed", why: "timed out" } }]);
+  // Its notice asks for "continue": the owner's next word runs it again (its item is finished, not left failed).
+  expect((await l.pending(agent, t2))?.failed_rev).toBeNull();
+  expect((await l.q("select state from core.attempts where task_id = $1", [task]))[0]?.state).toBe("done");
+}, 30_000);
+
+test("a run the progress watchdog stopped is a failed attempt whose retry is armed, and nothing is posted before the last try", async () => {
+  const l = await codexWorld();
+  const agent = await l.agent("designer");
+  const task = await l.task(agent, { title: "Check in on open work" });
+  const b = await box(l, task, 1);
+  const stalled = "the same read repeated 20 times with no edit or run (aidenhq · core__task_list)";
+  await l.q("update core.sandboxes set stop_reason = 'progress' where id = $1", [b.id]);
+  await ends(l, b, { exit: "stopped", final: "codex app-server exited (0)", harnessSession: "t" }, { stalled, worked: true, created: 0 });
+  await l.settled(task);
+  expect(await l.q("select state, why from core.attempts where task_id = $1", [task])).toEqual([{ state: "failed", why: `stopped for making no progress: ${stalled}` }]);
+  expect(await l.q("select note from core.wakes where task_id = $1", [task])).toHaveLength(1);
+  // The armed retry is its next run.
+  expect((await l.pending(agent, task))?.failed_rev).toBeNull();
+  expect(await l.comments(task)).toEqual([]);
 }, 30_000);
 
 test("a chat whose run fails is told so in the chat, and an untrusted task's computer asks for no hosted search", async () => {

@@ -26,7 +26,7 @@ export async function runRequest(input: unknown, ctx: HostApi): Promise<unknown>
   const a = p.data;
   const got = await ctx.host("apps.exec", { name: a.name, script: a.script, gen: a.gen });
   const no = z.object({ refused: z.string() }).safeParse(got);
-  if (no.success) return { ok: false, error: no.data.refused };
+  if (no.success) return { ok: false, error: `refused: ${no.data.refused}` };
   const live = Running.safeParse(got);
   if (live.success) return { ok: true, status: "running", app: a.name, script: a.script, task: a.task, handle: live.data.handle, started_at: live.data.started_at, next: "the command is still running: app_run_result with this handle waits for it, until it has finished" };
   const r = Done.parse(got);
@@ -40,7 +40,7 @@ export async function runResult(input: unknown, ctx: HostApi): Promise<unknown> 
   if (!p.success) return { ok: false, error: `app_run_result: ${p.error.issues.map((i) => `${i.path.join(".") || "args"}: ${i.message}`).join("; ")}` };
   const got = await ctx.host("apps.exec_result", { name: p.data.name, handle: p.data.handle });
   const no = z.object({ refused: z.string() }).safeParse(got);
-  if (no.success) return { ok: false, error: no.data.refused };
+  if (no.success) return { ok: false, error: `refused: ${no.data.refused}` };
   const live = Running.safeParse(got);
   if (live.success) return { ok: true, status: "running", app: live.data.app, script: live.data.script, handle: live.data.handle, started_at: live.data.started_at, next: "still running: call app_run_result again" };
   const r = Done.parse(got);

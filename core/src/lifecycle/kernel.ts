@@ -238,7 +238,8 @@ export async function runKernel(env: Env): Promise<void> {
           ownService: (c) => {
             const m = host.registry.ownerOf(c);
             const t = m?.manifest.connections?.[c]?.transport;
-            return Boolean(m && t?.kind === "mcp" && ownServiceUrl(m.name, m.manifest.services, t.url));
+            // An adapter is placed once the core is open, and resumes its session after that: asked again until it answers.
+            return t?.kind === "adapter" || Boolean(m && t?.kind === "mcp" && ownServiceUrl(m.name, m.manifest.services, t.url));
           },
         },
         // The model providers' own check: a carried key or sign-in reads connected once it passes.

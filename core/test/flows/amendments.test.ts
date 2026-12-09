@@ -118,7 +118,10 @@ test("the task cap fails the attempt and tells the requester once", async () => 
   expect(run?.state).toBe("failed");
   expect(run?.why).toContain("Task spend cap reached");
   expect(calls).toBe(0);
-  expect((await w.events("notice.owner")).filter((e) => e.task_id === task)).toHaveLength(1);
+  const told = (await w.events("notice.owner")).filter((e) => e.task_id === task);
+  expect(told).toHaveLength(1);
+  // The owner reads which task, whose run and why: never a bare code.
+  expect(JSON.stringify(told[0])).toMatch(/Task #\d+: a's run failed: Task spend cap reached/);
 });
 
 test("keyed reservation bills once", async () => {
@@ -214,7 +217,7 @@ test("finish commits reply, notice and close together", async () => {
     return {};
   });
   const gate = latch();
-  const replies: Record<string, { reply?: string; close?: "done" }> = { "child work": { reply: "answer", close: "done" }, second: { reply: "late", close: "done" } };
+  const replies: Record<string, { reply?: string; close?: "done"; unfinished?: string }> = { "child work": { reply: "answer", close: "done" }, second: { reply: "late", close: "done" } };
   w.bodies.set(child, async (ctx) => {
     const title = z.string().parse((await w?.q("select title from core.tasks where id = $1", [ctx.task]))?.[0]?.title);
     if (title === "second") await gate.promise;
@@ -241,6 +244,14 @@ test("finish commits reply, notice and close together", async () => {
   // A child that ends with no reply tells nobody.
   const kid3 = await w.tx((x) => createTask(x, { title: "third", assignee: { agent: child }, parent: ptask, by: { kind: "agent", agent: parent, attempt: AttemptId.parse("x") }, authority: "owner" }));
   await w.settled(kid3);
+  expect((await inputsOf(parent, ptask)).filter((r) => r.body.kind === "child.done")).toHaveLength(1);
+
+  // A child that stops without finishing tells its requester it failed, even when it posted nothing.
+  replies.fourth = { unfinished: "its box timed out" };
+  const kid4 = await w.tx((x) => createTask(x, { title: "fourth", assignee: { agent: child }, parent: ptask, by: { kind: "agent", agent: parent, attempt: AttemptId.parse("x") }, authority: "owner" }));
+  await w.settled(kid4);
+  const failed = (await inputsOf(parent, ptask)).filter((r) => r.body.kind === "child.failed");
+  expect(failed.map((r) => ({ kind: r.body.kind, child: r.body.child, why: r.body.why }))).toEqual([{ kind: "child.failed", child: kid4, why: "its box timed out" }]);
   expect((await inputsOf(parent, ptask)).filter((r) => r.body.kind === "child.done")).toHaveLength(1);
 });
 

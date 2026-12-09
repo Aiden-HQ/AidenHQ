@@ -1,7 +1,7 @@
 import type { HostApi } from "@aidenhq/core-sdk";
 import { z } from "@aidenhq/core-sdk";
 import { createHash } from "node:crypto";
-import { AppName, fenced, parse, str, who } from "./util.ts";
+import { AppName, Refusal, fenced, parse, str, who } from "./util.ts";
 
 // What people asked of the apps (the kernel files the viewer's thread; this module keeps the requests and answers). Ported from
 // the legacy in-app requests: an ask and an action reach the owning agent as comments in the viewer's own thread and are
@@ -141,7 +141,7 @@ const AppsList = z.array(z.object({ name: z.string(), owner: z.string() }).loose
 async function maintained(ctx: HostApi, name: string | undefined): Promise<string[]> {
   const apps = AppsList.parse(await ctx.host("apps.list", {}));
   if (name === undefined) return apps.map((a) => a.name);
-  if (!apps.some((a) => a.name === name)) throw new Error(`only the app's owner or the app builder handles ${name}'s requests`);
+  if (!apps.some((a) => a.name === name)) throw new Refusal(`only the app's owner or the app builder handles ${name}'s requests`);
   return [name];
 }
 
@@ -178,9 +178,9 @@ export async function requestReply(input: unknown, ctx: HostApi): Promise<unknow
   await maintained(ctx, a.name);
   const by = (await who(ctx)).key;
   const row = (await ctx.db.query("select app, thread, status from requests where id = $1", [a.id])).rows[0];
-  if (!row || row.app !== a.name) throw new Error(`no request ${a.id} on ${a.name}`);
+  if (!row || row.app !== a.name) throw new Refusal(`no request ${a.id} on ${a.name}`);
   // A viewer's thread is that viewer's: its request is answered from there and from nowhere else.
-  if (typeof row.thread === "string" && ctx.call.ref?.task !== row.thread) throw new Error(`request ${a.id} belongs to one person's thread: answer it from that thread's task, not from here`);
+  if (typeof row.thread === "string" && ctx.call.ref?.task !== row.thread) throw new Refusal(`request ${a.id} belongs to one person's thread: answer it from that thread's task, not from here`);
   await ctx.db.query("update requests set status = $2, reply = $3, replied_at = now(), replied_by = $4 where id = $1", [a.id, a.status, a.reply, by]);
   return { id: a.id, status: a.status };
 }
@@ -197,21 +197,27 @@ export async function appRoles(input: unknown, ctx: HostApi): Promise<unknown> {
 }
 
 const RoleSet = z.strictObject({ name: AppName, request_id: Id, email: z.string().max(200), role: z.string().regex(/^[a-z][a-z0-9-]{1,30}$/).nullable() });
+// The host's error for a call it refused before acting (the SDK's `ERR.refused`).
+const HostRefusal = z.object({ code: z.literal(1) });
 const RoleSetAnswer = z.object({ app: z.string(), email: z.string(), role: z.string().nullable(), was: z.string().nullable(), agent: z.string() });
 
 /** Sets a person's role on a shared app for the access request that asked; refused unless that requester is an admin of the app now. */
 export async function appRoleSet(input: unknown, ctx: HostApi): Promise<unknown> {
   const a = parse(RoleSet, input, "app_role_set");
   const row = (await ctx.db.query("select app, kind, email, status, text, context from requests where id = $1", [a.request_id])).rows[0];
-  if (!row || row.app !== a.name || row.kind !== "access") throw new Error(`no access request ${a.request_id} on ${a.name}`);
-  if (row.status !== "open") throw new Error(`request ${a.request_id} is already ${str(row.status)}: a role changes only for an open request`);
+  if (!row || row.app !== a.name || row.kind !== "access") throw new Refusal(`no access request ${a.request_id} on ${a.name}`);
+  if (row.status !== "open") throw new Refusal(`request ${a.request_id} is already ${str(row.status)}: a role changes only for an open request`);
   // The change is bound to what the admin wrote: the person is the requester themselves or named in the request, and the role
   // is named in it (a request for a member never becomes an admin).
   const asked = `${str(row.text)}\n${str(row.context)}`.toLowerCase();
   const word = (w: string) => new RegExp(`(?<![a-z0-9@._-])${w.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![a-z0-9@_-]|\\.[a-z0-9])`).test(asked);
-  if (a.email.toLowerCase() !== str(row.email).toLowerCase() && !word(a.email)) throw new Error(`request ${a.request_id} doesn't name ${a.email}: a role changes only for the person the request asked about`);
-  if (a.role !== null && !word(a.role)) throw new Error(`request ${a.request_id} doesn't ask for the role ${a.role}: a role is set only to what the request asked for`);
-  const r = RoleSetAnswer.parse(await ctx.host("apps.role_set", { name: a.name, requester: str(row.email), email: a.email, role: a.role, request: a.request_id }));
+  if (a.email.toLowerCase() !== str(row.email).toLowerCase() && !word(a.email)) throw new Refusal(`request ${a.request_id} doesn't name ${a.email}: a role changes only for the person the request asked about`);
+  if (a.role !== null && !word(a.role)) throw new Refusal(`request ${a.request_id} doesn't ask for the role ${a.role}: a role is set only to what the request asked for`);
+  // The platform's own refusal (the requester is no admin now, no such role) changed nothing: the host answers it with the refused code.
+  const got = await ctx.host("apps.role_set", { name: a.name, requester: str(row.email), email: a.email, role: a.role, request: a.request_id }).catch((e: unknown) => {
+    throw e instanceof Error && HostRefusal.safeParse(e).success ? new Refusal(e.message) : e;
+  });
+  const r = RoleSetAnswer.parse(got);
   // The role has changed: whatever the audit does, this is an answer that it did (never a refusal).
   const audit = await ctx.db
     .query("insert into role_changes (app, email, was, role, by_agent, requested_by, request_id) values ($1, $2, $3, $4, $5, $6, $7)", [a.name, r.email, r.was, r.role, r.agent, str(row.email), a.request_id])

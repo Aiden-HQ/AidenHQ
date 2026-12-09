@@ -929,6 +929,31 @@ test("task_get reads one comment in full by its id, and every comment since an i
   expect(more[2]).toContain("unknown_comment");
 });
 
+test("task_get shows a task's latest runs: a silent run that ran, and one that failed with why", async () => {
+  w = await loopWorld();
+  const { agent, chat } = await chatAgent(w, "steward");
+  const worker = await w.agent("worker");
+  // A wake that posts nothing: its run still shows.
+  w.replyAs(worker, { events: answer("NO_REPLY") });
+  const task = await w.task(worker, { title: "Watch the deploy" });
+  await w.settled(task);
+  expect(await w.comments(task)).toEqual([]);
+  await w.q("update core.attempts set state = 'failed', why = 'stopped for making no progress', started_at = started_at - interval '1 hour', ended_at = ended_at - interval '1 hour' where task_id = $1", [task]);
+  w.replyAs(worker, { events: answer("NO_REPLY") });
+  await w.tx((x) => comment(x, task, { body: "check again", by: w!.owner }));
+  await w.settled(task, 2);
+  const [num] = await w.q("select number from core.tasks where id = $1", [task]);
+  w.replyAs(agent, { events: calls(call("r1", "core__task_get", { task: Number(num?.["number"]) })) }, { events: answer("Read.") });
+  const before = w.calls(agent).length;
+  await say(w, chat, "did the wake run?");
+  await w.settled(chat, 2);
+  const [out] = outputs(w, agent, before);
+  const lines = (out ?? "").split("\n").filter((l) => l.startsWith("- "));
+  expect(lines).toHaveLength(2);
+  expect(lines[0]).toMatch(/^- \d{4}-\d\d-\d\dT\d\d:\d\d:\d\dZ to \d{4}-.*Z by worker: done$/);
+  expect(lines[1]).toEndWith("by worker: failed (stopped for making no progress)");
+});
+
 test("task_create is idempotent per marker: a task carrying it (or a related marker) comes back, a closed one only with dedupe_closed", async () => {
   w = await loopWorld();
   const agent = await w.agent("filer");

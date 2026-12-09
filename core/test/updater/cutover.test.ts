@@ -5,7 +5,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { checkedProblems, CLAIMED_MS, DRAIN_MS, KEPT_UNITS, Paths, cutoverPaths, LEGACY_UNITS, Refused, cutover, cutoverDryRun, cutoverResume, cutoverStore, fileStore, legacyHost, unknownUnits, type Exec, type CoreSide, type CutoverDeps, type CutoverState, type LegacyContainer, type LegacyHost, type LegacyUnit } from "../../src/updater/index.ts";
+import { checkedProblems, CLAIMED_MS, DRAIN_MS, KEPT_UNITS, Paths, cutoverPaths, LEGACY_UNITS, Refused, afterGood, cutover, cutoverDryRun, cutoverResume, cutoverStore, fileStore, legacyHost, unknownUnits, type Exec, type CoreSide, type CutoverDeps, type CutoverState, type LegacyContainer, type LegacyHost, type LegacyUnit } from "../../src/updater/index.ts";
 import { bundledManifests, connectionsPlan, modulesDir } from "../../src/cutover/index.ts";
 import { ciRunnerCounts, ciRunnersValue } from "../../src/updater/index.ts";
 import { TARGET, h, manifest, memFs } from "./world.ts";
@@ -327,6 +327,8 @@ describe("cutover", () => {
     expect(legacy.units.every((u) => !u.present)).toBe(true);
     expect(legacy.containers.every((c) => !c.present)).toBe(true);
     expect(await t.alerts()).toEqual(["good"]);
+    // Moved to the new core is news, not a page.
+    expect((await fileStore(DIR, t.fs).alerts()).map((x) => x.kind)).toEqual(["info"]);
     expect(callIndex(t.w.log, "legacy.quiescePaperclip")).toBeLessThan(callIndex(t.w.log, "legacy.dumpPaperclip"));
     // The board's exposure is carried only once the core is open and ready (its route check needs /ready).
     expect(callIndex(t.w.log, "core.ready")).toBeLessThan(callIndex(t.w.log, "core.exposure"));
@@ -339,9 +341,11 @@ describe("cutover", () => {
       "kernel import --stage tail --owner owner@example.com",
       "kernel verify",
       "kernel accounts --live",
-      "kernel signin-check",
       "kernel import --report --post",
     ]);
+    // The checks that need the placed services run after the caller released the updater lock, not inside the verb's locked drive.
+    await afterGood(t.deps(), await t.read());
+    expect(t.w.log.at(-1)).toBe("kernel signin-check");
   });
 
   test("each stage reads a fresh staged copy; the DDL comes before pre, legacy's vault before tail, and good drops the copies", async () => {

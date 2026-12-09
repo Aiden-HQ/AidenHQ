@@ -4,19 +4,21 @@ import { decideIdentity } from "./people.ts";
 import { appApi, appQuery } from "./query.ts";
 import { appRequests, appRoles, appRoleSet, requestDrop, requestMine, requestNew, requestFromOwner, requestOne, requestReply } from "./requests.ts";
 import { runRequest, runResult } from "./run.ts";
+import { Refusal } from "./util.ts";
 import { sourceAck, sourceNew, sourceSample, warehouseQuery } from "./warehouse.ts";
 
 // The apps connection's data tools (E2c): an app's own API, the warehouse, in-app requests and people roles, one-off scripts and
 // the Studio's build records. `dataTools` are the handlers; `dataDeclared` is what the agents' model sees of each.
 
 type Handler = (input: unknown, ctx: HostApi) => unknown;
-// A write that refuses before it changes anything answers `{ ok: false, error }`: a thrown error is an unknown outcome (the
-// write may have run), and nothing here ran. (A transaction that fails rolls back whole.)
+// A write that refuses before it changes anything (a `Refusal`) answers `{ ok: false, error }`; any other thrown error is an
+// unknown outcome (the write may have run), left to the executor.
 const answering = (f: Handler): Handler => async (input, ctx) => {
   try {
     return await f(input, ctx);
   } catch (e) {
-    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    if (e instanceof Refusal) return { ok: false, error: `refused: ${e.message}` };
+    throw e;
   }
 };
 export const dataTools: Record<string, Handler> = {

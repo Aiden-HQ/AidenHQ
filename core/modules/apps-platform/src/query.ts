@@ -32,5 +32,5 @@ export async function appApi(input: unknown, ctx: HostApi): Promise<unknown> {
   const a = p.data;
   const r = await ctx.host("apps.api", { tried: !(await neverDeployed(ctx, a.name)), name: a.name, method: a.method, path: a.path, ...(a.body !== undefined ? { body: a.body } : {}), ...(a.role ? { role: a.role } : {}) });
   const no = Refused.safeParse(r);
-  return no.success ? { ok: false, error: no.data.refused } : Reply.parse(r);
+  return no.success ? { ok: false, error: `refused: ${no.data.refused}` } : Reply.parse(r);
 }

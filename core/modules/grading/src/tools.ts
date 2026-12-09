@@ -24,3 +24,20 @@ export async function gradingRecord(input: unknown, ctx: HostApi): Promise<{ tas
   const r = await ctx.db.query("insert into grades (task, verdict, reason, agent) values ($1, $2, $3, $4) on conflict (task) do nothing", [n, a.verdict, a.reason.trim(), ctx.call.ref?.agent ?? "unknown"]);
   return { task: n, recorded: r.rowCount > 0 };
 }
+
+/**
+ * The facts' own verdict, before any model reads a report (`subscribes.core`): a closed task whose agent's last run on it did
+ * not finish is `unmet`, with why. Its selector names only such ends; a replayed batch records nothing new.
+ */
+export async function onUnfinished(input: unknown, ctx: HostApi): Promise<[]> {
+  const events = isMap(input) && Array.isArray(input.events) ? input.events : [];
+  for (const e of events) {
+    const body = isMap(e) && isMap(e.body) ? e.body : {};
+    const facts = isMap(body.data) ? body.data : {};
+    if (typeof body.number !== "number" || facts.last_run !== "failed") continue;
+    const why = typeof facts.last_why === "string" && facts.last_why.trim() ? facts.last_why.trim() : "no reason recorded";
+    const reason = `The agent's last run on it did not finish: ${why}`.slice(0, 500);
+    await ctx.db.query("insert into grades (task, verdict, reason, agent) values ($1, 'unmet', $2, 'core') on conflict (task) do nothing", [body.number, reason]);
+  }
+  return [];
+}
