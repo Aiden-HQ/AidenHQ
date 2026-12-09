@@ -2,8 +2,7 @@ import { noInstanceDetails, withoutInstanceDetails } from "@aidenhq/core-sdk";
 import { Refused } from "./client.ts";
 import { scrubProblems, scrubText, SECRETS } from "./public-issue-scrub.ts";
 
-// The owner-data scrub of a public product issue lives in public-issue-scrub.ts (one copy, shared with the kernel and github-mcp:
-// scripts/sync-shared.ts). This file adds the core's own refusal gate.
+// The owner-data scrub of a public product issue lives in public-issue-scrub.ts. This file adds the core's own refusal gate.
 
 export { cutText, ownerTerms, productPublic, REPORT_MAX, scrubModule, scrubProblems, scrubText, SECRETS } from "./public-issue-scrub.ts";
 
