@@ -1,5 +1,5 @@
-# The live source of ghcr.io/aiden-hq/primer-db, which core/release-pins.json pins until release-core.yml builds it from here (the retired
-# legacy tree keeps its own copy for legacy releases only).
+# The release builds this image from core/modules/primer/db (release-core.yml `primer-db`) into the public ghcr.io/aiden-hq/primer-db
+# (the retired legacy tree keeps its own copy for legacy releases only).
 # The upstream postgres 17.12 image on a trixie base. DSA-6682-1 makes openssl 3.5.10-1~deb13u1 the fix for nine high CVEs, and the
 # base carries 3.5.9-1~deb13u1, so the openssl step below upgrades it and fails the build below the fix. The image's own /usr/local/bin/gosu (prebuilt 1.20, cut with go1.24.6) carries critical and high stdlib findings, so it is replaced by gosu 1.20 built from source with Go 1.26.11, which clears them. Both downloads are verified by sha256 per architecture (amd64 and arm64). The build stays in the final stage (a golang stage would add that image to image-scan's registry scan); toolchain, sources and downloader are deleted in the same layer. .github/image-scan-exceptions.yaml ignores this path when the final `RUN gosu --version` is present. PostgreSQL, entrypoint, locale and uid are unchanged, so the existing db volume needs no upgrade.
 # ca-certificates and curl stay unpinned: they ride on the base image's digest; an apt pin here would need an `# apt-source:` line above its RUN (modules/ci/template/.github/supply-chain/pins.ts).

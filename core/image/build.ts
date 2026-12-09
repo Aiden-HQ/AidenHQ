@@ -6,11 +6,14 @@ import { join, relative } from "node:path";
 
 const ROOT = join(import.meta.dirname, "..", "..");
 // What core/image/Dockerfile COPYs, as repository paths (core/image holds ui-review too).
-const INPUTS = ["core/image", "core/launcher/protocol.ts", "core/modules/code-review/recipe"];
+const INPUTS = ["core/image", "core/launcher/protocol.ts", "core/modules/code-review/recipe", "core/modules/apps-platform/design-system", "core/modules/apps-platform/starter"];
+
+// Install and build output and a local run's output: the image never carries them (Dockerfile.dockerignore).
+const SKIP = new Set(["node_modules", "dist", ".aidenhq", "test-results"]);
 
 function files(path: string): string[] {
   if (!statSync(path).isDirectory()) return [path];
-  return readdirSync(path).filter((n) => n !== "node_modules").sort().flatMap((n) => files(join(path, n)));
+  return readdirSync(path).filter((n) => !SKIP.has(n)).sort().flatMap((n) => files(join(path, n)));
 }
 
 const hash = createHash("sha256");

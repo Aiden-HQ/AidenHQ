@@ -15,7 +15,7 @@ test("every image the release pins has a fix path naming its pin, and a Dockerfi
 });
 
 test("the release-built images name the Dockerfile that builds them, and it exists", () => {
-  const refs = ["aidenhq", "aidenhq-telegram-adapter", "aidenhq-whatsapp-adapter", "aidenhq-gate", "aidenhq-computer", "monitoring-prometheus", "monitoring-alertmanager", "monitoring-grafana", "server-manager-ssh", "primer-server", "ci-runner"];
+  const refs = ["aidenhq", "aidenhq-telegram-adapter", "aidenhq-whatsapp-adapter", "aidenhq-gate", "aidenhq-computer", "monitoring-prometheus", "monitoring-alertmanager", "monitoring-grafana", "server-manager-ssh", "primer-server", "ci-runner", "voice-whisper", "primer-db"];
   for (const r of refs) {
     const f = imageFix(`image:ghcr.io/aiden-hq/${r}@sha256:${"a".repeat(64)}`);
     expect(f.kind).toBe("built");
@@ -30,5 +30,5 @@ test("a retired or unrecognised image says so, and its note never sends an engin
   expect(imageNote("image:aidenhq/paperclip:local")).toContain("Nothing to fix");
   expect(imageFix("image:aidenhq/apps-mcp:local")).toMatchObject({ kind: "unknown" });
   expect(imageNote("image:sha256:" + "b".repeat(64))).toContain("Build source unknown");
-  expect(imageNote("image:ghcr.io/aiden-hq/voice-whisper@sha256:" + "c".repeat(64))).toContain("a Dockerfile edit alone changes nothing the host runs");
+  expect(imageNote("image:ghcr.io/aiden-hq/monitoring-node-exporter@sha256:" + "c".repeat(64))).toContain("a Dockerfile edit alone changes nothing the host runs");
 });

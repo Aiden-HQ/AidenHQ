@@ -15,7 +15,7 @@ connections:
     returns: untrusted
     guide: "Nora's meeting notes and the Meet documents they came from. Built in: nothing to connect."
     tools:
-      read: [meetings_scan, source_read, meeting_notes_search, meeting_note_read, meeting_actions]
+      read: [meetings_scan, meetings_due, source_read, meeting_notes_search, meeting_note_read, meeting_actions]
       write: [source_register_drive_document, meeting_match, meeting_resolve, meeting_publish, meeting_note_correct, source_mark_failed, meeting_action_filed]
     sends:
       source_register_drive_document: { none: "keeps a copy of a Drive document in Meetings' own store; nothing leaves the workspace" }
@@ -27,7 +27,7 @@ connections:
       meeting_action_filed: { none: "remembers which task an action became; nothing leaves the workspace" }
 # source_register_drive_document reads each Meet document whole itself, as the agent that registers it.
 calls:
-  google_workspace: [drive_read_file]
+  google_workspace: [drive_read_file, drive_list_meeting_documents]
 migrations: true
 worker: { entry: src/worker.ts }
 legacy_import:
@@ -50,7 +50,7 @@ agents:
     effort: high
     max_parallel: 2
     connections:
-      meetings: [meetings_scan, source_read, meeting_notes_search, meeting_note_read, meeting_actions, source_register_drive_document, meeting_match, meeting_resolve, meeting_publish, meeting_note_correct, source_mark_failed, meeting_action_filed]
+      meetings: [meetings_scan, meetings_due, source_read, meeting_notes_search, meeting_note_read, meeting_actions, source_register_drive_document, meeting_match, meeting_resolve, meeting_publish, meeting_note_correct, source_mark_failed, meeting_action_filed]
       google_workspace: [calendar_list_events, calendar_get_event, drive_list_meeting_documents, drive_read_file]
 routines:
   # Google Meet documents, live from the Drive changes feed.
@@ -71,9 +71,11 @@ routines:
     title: Meeting scan
     agent: meetings
     concurrency: coalesce_if_active
+    # Code asks `meetings_due` first: a scan with no new document and no source waiting files no run.
+    only_if: { tool: meetings.meetings_due, nonempty: [files, work] }
     description: |
-      Follow your meeting-notes skill: list the Meet documents changed in the last two days and register them, scan, match the
-      sources waiting, publish the matched ones, then close this task with a short count summary.
+      Follow your meeting-notes skill: register the Meet documents `meetings_due` lists, scan, match the sources waiting,
+      publish the matched ones, then close this task with a short count summary.
     needs: [google_workspace]
     schedules:
       - { schedule: "*/15 8-20 * * 1-5", timezone: "${settings.timezone}", label: work hours }

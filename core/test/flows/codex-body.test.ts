@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
 import { WorkspaceId, type TaskId } from "../../src/kinds/index.ts";
-import { codexOutcome, madeNoChange } from "../../src/loop/index.ts";
+import { codexOutcome, madeNoCall, madeNoChange } from "../../src/loop/index.ts";
 import type { ProviderId } from "../../src/models/index.ts";
 import { answer } from "../fake-openrouter.ts";
 import { codeHostFor, launcherClient, localCodeHost, markUntrusted, mentionedRepos, reclaimVolumes } from "../../src/sandbox/index.ts";
@@ -70,10 +70,10 @@ async function box(l: LoopWorld, task: TaskId, n: number) {
   const r = (await l.q("select id, wait, spec, volume from core.sandboxes where task_id = $1 order by created_at desc limit 1", [task]))[0];
   return { id: String(r?.id), wait: String(r?.wait), spec: Spec.parse(r?.spec), volume: String(r?.volume) };
 }
-// The box ends as the runner reports it.
-async function ends(l: LoopWorld, b: { id: string; wait: string }, result: Record<string, unknown>, runState?: Record<string, unknown>) {
+// The box ends as the runner reports it; a run that says nothing of its calls made one.
+async function ends(l: LoopWorld, b: { id: string; wait: string }, result: Record<string, unknown>, runState: Record<string, unknown> = { calls: 1 }) {
   await l.tx(async (t) => {
-    await t.tx.query("update core.sandboxes set state = 'exited', result = $2, run_state = $3, ended_at = now() where id = $1", [b.id, JSON.stringify(result), runState ? JSON.stringify(runState) : null]);
+    await t.tx.query("update core.sandboxes set state = 'exited', result = $2, run_state = $3, ended_at = now() where id = $1", [b.id, JSON.stringify(result), JSON.stringify(runState)]);
     await resumeWait(t, b.wait, { exited: true });
   });
 }
@@ -227,8 +227,21 @@ test("a final that wrote a tool call as DSML markup goes back once saying the ca
   expect(said).not.toContain("DSML");
 }, 30_000);
 
+test("a run that looped on a tool call fails even when a later turn of it ends on words", async () => {
+  const l = await codexWorld();
+  const agent = await l.agent("tess");
+  const leak = '<｜DSML｜ calls>\n<｜DSML｜ invoke name="mcp__aidenhq__core__task_get">\n</｜DSML｜ invoke>\n</｜DSML｜ calls>';
+  const task = await l.task(agent, { title: "Sweep the open loops" });
+  // The first turn looped on a call and then leaked markup, so it goes back; the second makes one call and ends on words.
+  await ends(l, await box(l, task, 1), { exit: "done", final: leak, harnessSession: "t" }, { calls: 62, failing: 1, looped: "the same tool call got the same answer 4 times in a row and was made again" });
+  await ends(l, await box(l, task, 2), { exit: "done", final: "Blocked: my arguments never arrive.", harnessSession: "t" }, { calls: 1 });
+  await l.settled(task);
+  expect(await l.q("select state, why from core.attempts where task_id = $1", [task])).toEqual([{ state: "failed", why: "its tool calls looped: the same tool call got the same answer 4 times in a row and was made again" }]);
+  expect((await l.comments(task)).map((c) => c.body).join("\n")).toContain("The agent said: Blocked: my arguments never arrive.");
+}, 30_000);
+
 test("legacy's outcome: NO_REPLY posts nothing, a trailing NO_REPLY line is a note, and a run that stopped says how", () => {
-  const s = { worked: false, created: 0, advice: 0 };
+  const s = { worked: false, created: 0, advice: 0, calls: 0, failing: 0 };
   const end = (exit: "done" | "timeout" | "stopped" | "harness_failed" | "lost", final = "", why: string | null = null, stopReason: string | null = null) => ({ exit, final, why, stopReason });
   expect(codexOutcome(end("done", "NO_REPLY"), s)).toEqual({});
   expect(codexOutcome(end("done", "Noted the deploy.\nNO_REPLY"), s)).toEqual({ notice: "Noted the deploy." });
@@ -248,6 +261,13 @@ test("legacy's outcome: NO_REPLY posts nothing, a trailing NO_REPLY line is a no
   expect(codexOutcome(end("harness_failed", "", "codex app-server exited (1)\nmore"), s).notice).toBe("**Failed**: codex app-server exited (1) Say **continue** to pick up where it stopped.");
   // A stop another actor made (the owner's Stop, a reassignment) is said where it happened.
   expect(codexOutcome(end("stopped", "", null, "stopped"), s)).toEqual({});
+  // A run that ended on failing tool calls, or looped on one, failed whatever its words say; one that closed its task stands.
+  const blocked = codexOutcome(end("done", "Blocked: the tool drops my arguments."), { ...s, calls: 9, failing: 3 });
+  expect(blocked.failed).toBe("its last 3 tool calls failed");
+  expect(blocked.notice).toStartWith("**Failed:** its last 3 tool calls failed. The agent said: Blocked: the tool drops my arguments.");
+  expect(codexOutcome(end("done", "Done."), { ...s, calls: 9, failing: 2 })).toEqual({ reply: "Done." });
+  expect(codexOutcome(end("done", "Stuck."), { ...s, calls: 62, looped: "the same tool call got the same answer 5 times in a row" }).failed).toStartWith("its tool calls looped:");
+  expect(codexOutcome(end("done", "NO_REPLY"), { ...s, calls: 4, failing: 4, close: "done", closeNote: "Closed." })).toEqual({ reply: "Closed.", close: "done" });
 });
 
 test("an Engineer's run brings the repos its task names in scope with the push policy, and goes back when it only wrote a message", async () => {
@@ -294,8 +314,25 @@ test("an Engineer's run brings the repos its task names in scope with the push p
   expect((await box(l, t2, 1)).spec.repos).toEqual([]);
 }, 30_000);
 
+test("any agent's run that only wrote a message, with no tool call, goes back once, then fails saying so", async () => {
+  const l = await codexWorld();
+  const crew = await l.agent("intake");
+  const task = await l.task(crew, { title: "Read the three Linear issues and the Notion page" });
+  const first = await box(l, task, 1);
+  // "I'll read…", no call, no close.
+  await ends(l, first, { exit: "done", final: "I'll read the issues and the page.", harnessSession: "t", steps: 0 }, { calls: 0 });
+  const second = await box(l, task, 2);
+  expect(second.spec.prompt).toStartWith("You wrote a message and stopped, but nothing is done");
+  await ends(l, second, { exit: "done", final: "Reading them now.", harnessSession: "t", steps: 0 }, { calls: 0 });
+  await l.settled(task);
+  const said = (await l.comments(task)).map((c) => c.body).join("\n");
+  expect(said).toContain("without using a tool");
+  expect(said).not.toContain("Reading them now.");
+  expect(await l.q("select state, why from core.attempts where task_id = $1", [task])).toEqual([{ state: "failed", why: "only wrote a message, with no tool call" }]);
+}, 30_000);
+
 test("legacy's no-work rule: only an Engineer's words with no work, no close and no silence", () => {
-  const s = { worked: false, created: 0, advice: 0 };
+  const s = { worked: false, created: 0, advice: 0, calls: 0, failing: 0 };
   const end = (final: string, steps = 0) => ({ exit: "done" as const, final, steps });
   expect(madeNoChange(end("I'll do it."), s)).toBe(true);
   expect(madeNoChange(end("Done.", 2), s)).toBe(false);
@@ -305,6 +342,11 @@ test("legacy's no-work rule: only an Engineer's words with no work, no close and
   expect(madeNoChange(end("Noted.\nNO_REPLY"), s)).toBe(false);
   expect(madeNoChange(end(""), s)).toBe(false);
   expect(madeNoChange({ ...end("I'll do it."), exit: "timeout" }, s)).toBe(false);
+  // Any other agent: words with not a single tool call ("I'll read…", then nothing).
+  expect(madeNoCall(end("I'll read them."), s)).toBe(true);
+  expect(madeNoCall(end("Read them."), { ...s, calls: 1 })).toBe(false);
+  expect(madeNoCall(end("Here."), { ...s, reported: "Report." })).toBe(false);
+  expect(madeNoCall(end("NO_REPLY"), s)).toBe(false);
   expect(mentionedRepos("see git@github.com:acme/app.git, https://github.com/Acme/App/pull/1 and acme/lib. Also 2/3 and #4")).toEqual(["acme/app", "acme/lib"]);
 });
 

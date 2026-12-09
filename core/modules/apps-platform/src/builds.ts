@@ -1,6 +1,6 @@
 import type { HostApi } from "@aidenhq/core-sdk";
 import { z, isMap } from "@aidenhq/core-sdk";
-import { Refusal, parse, who } from "./util.ts";
+import { Refused, parse, who } from "./util.ts";
 
 // The build record: one row per app (or new teammate) being built or changed, the Studio's single source of stages. The App
 // builder and the UI designer write it as they work, an app's owner for its changes, the Agent Architect a teammate's; app_list
@@ -49,19 +49,19 @@ export type BuildRow = z.infer<typeof Row>;
 export function mergeBuild(prev: BuildRow | undefined, raw: unknown, now = Date.now()): BuildRow {
   const u = parse(BuildUpdate, raw, "app_build_update");
   const kind = u.kind ?? "app";
-  if (kind === "app" && !/^[a-z][a-z0-9-]{1,30}$/.test(u.name)) throw new Refusal(`${u.name} is not an app name: kebab, starts with a letter, 2 to 31 characters`);
+  if (kind === "app" && !/^[a-z][a-z0-9-]{1,30}$/.test(u.name)) throw new Refused(`${u.name} is not an app name: kebab, starts with a letter, 2 to 31 characters`);
   // A finished build is history, and one untouched for a week is abandoned: a request under another task starts a new record,
   // while the same task resumes its own (a design review can wait longer than a week).
   if (prev && now - prev.updated_at > LIVE_KEPT_MS && (prev.stage === "live" || (u.task && u.task !== prev.task))) prev = undefined;
   if (prev?.stage === "live" && u.task && u.task !== prev.task) prev = undefined;
-  if (prev && prev.stage !== "live" && u.task && u.task !== prev.task) throw new Refusal(`${u.name} is already being built under ${prev.task}: one active build per app`);
-  if (prev?.builder && u.builder && u.builder !== prev.builder) throw new Refusal(`${u.name} is already being built by ${prev.builder === "claude" ? "the owner's Claude" : "the fleet"}: one builder per app`);
+  if (prev && prev.stage !== "live" && u.task && u.task !== prev.task) throw new Refused(`${u.name} is already being built under ${prev.task}: one active build per app`);
+  if (prev?.builder && u.builder && u.builder !== prev.builder) throw new Refused(`${u.name} is already being built by ${prev.builder === "claude" ? "the owner's Claude" : "the fleet"}: one builder per app`);
   const set = Object.fromEntries(Object.entries(u).filter(([, v]) => v !== undefined));
   const checks = u.checks || prev?.checks ? { checks: { code: false, review: false, setup: false, live: false, ...prev?.checks, ...u.checks } } : {};
   const next = { ...prev, ...set, ...checks, kind, stage: u.stage ?? prev?.stage ?? "plan", updated_at: now };
-  for (const k of ["title", "task", "builder"] as const) if (!next[k]) throw new Refusal(`${k} is required on the first update of ${u.name}`);
+  for (const k of ["title", "task", "builder"] as const) if (!next[k]) throw new Refused(`${k} is required on the first update of ${u.name}`);
   const done = Row.parse(next);
-  if (done.picked && !done.designs?.some((d) => d.name === done.picked)) throw new Refusal(`picked ${done.picked} is not one of the designs`);
+  if (done.picked && !done.designs?.some((d) => d.name === done.picked)) throw new Refused(`picked ${done.picked} is not one of the designs`);
   return done;
 }
 
@@ -85,7 +85,7 @@ export async function buildUpdate(input: unknown, ctx: HostApi): Promise<unknown
   const apps = z.array(z.object({ name: z.string(), owner: z.string() }).loose()).parse(await ctx.host("apps.list", {}));
   const owned = !teammate && apps.some((a) => a.name === u.name && a.owner === me.key);
   const allowed = owner || (teammate ? TEAMMATE_WRITERS.includes(me.key) : APP_WRITERS.includes(me.key));
-  if (!owned && !allowed) throw new Refusal(teammate ? `${me.key} can't change ${u.name}'s build record: the Agent Architect writes a teammate's` : `${me.key} can't change ${u.name}'s build record: the app builder, the UI designer and the app's owner write it`);
+  if (!owned && !allowed) throw new Refused(teammate ? `${me.key} can't change ${u.name}'s build record: the Agent Architect writes a teammate's` : `${me.key} can't change ${u.name}'s build record: the app builder, the UI designer and the app's owner write it`);
   const key = keyOf(u.name, u.kind ?? "app");
   return ctx.db.tx(async ({ query }) => {
     // Two first updates of one name wait for each other here (a row lock cannot: there is no row yet).

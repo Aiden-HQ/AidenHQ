@@ -47,6 +47,8 @@ export interface SshMachine {
 
 export interface Transport {
   config: { stateDir: string; tmpDir?: string; sshBin?: string; keygenBin?: string; env?: NodeJS.ProcessEnv };
+  /** Answers an `ssh` or `ssh-keygen` call in place of spawning it: the seam tests use to stand in for a host without a process per command. The timeout and the error handling stay the caller's. */
+  run?: (bin: "ssh" | "ssh-keygen", args: string[]) => Promise<ExecResult>;
 }
 
 export type ExecResult = { code: number; stdout: string; stderr: string };
@@ -81,6 +83,11 @@ const target = (m: SshMachine) => `${m.user}@${m.address.startsWith("[") && m.ad
 
 function runSsh(t: Transport, args: string[], timeoutMs: number): Promise<ExecResult> {
   return new Promise((resolve, reject) => {
+    if (t.run) {
+      // A stand-in answers at once, so only the real process path needs the timer below.
+      Promise.resolve().then(() => t.run!("ssh", args)).then(resolve, (e: unknown) => reject(new Error(e instanceof Error ? e.message : String(e))));
+      return;
+    }
     const child = spawn(t.config.sshBin ?? "ssh", args, { stdio: ["pipe", "pipe", "pipe"], env: { ...(t.config.env ?? process.env), LC_ALL: "C" } });
     let stdout = "", stderr = "", done = false;
     const fail = (e: Error) => { if (done) return; done = true; child.kill("SIGKILL"); reject(e); };
@@ -96,12 +103,15 @@ function runSsh(t: Transport, args: string[], timeoutMs: number): Promise<ExecRe
 
 function fingerprintsOf(t: Transport, file: string): Promise<string[]> {
   try { if (statSync(file).size === 0) return Promise.resolve([]); } catch { return Promise.resolve([]); }
+  const parse = (stdout: string) => stdout.split("\n").flatMap((l) => { const m = /\b(SHA256:[A-Za-z0-9+/]{43})\b/.exec(l); return m ? [m[1]!] : []; });
+  const args = ["-l", "-E", "sha256", "-f", file];
+  if (t.run) return t.run("ssh-keygen", args).then((r) => parse(r.stdout), () => []);
   return new Promise((resolve) => {
-    const child = spawn(t.config.keygenBin ?? "ssh-keygen", ["-l", "-E", "sha256", "-f", file], { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env } });
+    const child = spawn(t.config.keygenBin ?? "ssh-keygen", args, { stdio: ["ignore", "pipe", "pipe"], env: { ...process.env } });
     let stdout = "";
     child.stdout.setEncoding("utf8").on("data", (d: string) => (stdout += d));
     child.on("error", () => resolve([]));
-    child.on("close", () => resolve(stdout.split("\n").flatMap((l) => { const m = /\b(SHA256:[A-Za-z0-9+/]{43})\b/.exec(l); return m ? [m[1]!] : []; })));
+    child.on("close", () => resolve(parse(stdout)));
   });
 }
 

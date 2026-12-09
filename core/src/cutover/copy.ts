@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { copyFileSync, cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { copyFileSync, cpSync, existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { basename, dirname, join, resolve, sep } from "node:path";
 import { z } from "zod";
 import { APPS_REGISTRY, GATE_ACCOUNTS } from "./apps.ts";
@@ -134,6 +134,12 @@ async function copyStaged(o: CopyOpts): Promise<Staged> {
     if (!existsSync(join(o.from, rel))) continue;
     copy(join(o.from, rel), join(o.to, rel));
     out.files++;
+  }
+  // Each legacy module's definition: the grants step reads which tools a connection offered then (a tool the core added since is not one the
+  // owner's old list left out).
+  for (const m of existsSync(join(o.from, "modules")) ? readdirSync(join(o.from, "modules")) : []) {
+    const rel = join("modules", m, "module.yaml");
+    if (!skip(m) && existsSync(join(o.from, rel))) copy(join(o.from, rel), join(o.to, rel));
   }
   for (const rel of DIRS) {
     if (!existsSync(join(o.from, rel))) continue;
