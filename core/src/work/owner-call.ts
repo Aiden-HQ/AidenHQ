@@ -1,4 +1,5 @@
 import { z } from "zod";
+import { pagedSince } from "../events/index.ts";
 import { refuse, type AgentId, type Refusal, type TaskId, type WorkspaceId } from "../kinds/index.ts";
 import { taskSpentUsd, TASK_USD } from "../policy/index.ts";
 import type { Tx } from "../store/index.ts";
@@ -7,7 +8,8 @@ import type { Tx } from "../store/index.ts";
 // here, never a model's judgement that a call "is theirs" (owner, 2026-12-09: "why do I need to be bothered vs fleet
 // steward?"). Everything else is the Fleet Steward's to decide.
 //   access: a sign-in, credential, single sign-on or permission on a connection. It holds when the connection is not
-//     connected, reports the named `need`, or the named failing `write` on it is still the latest word on that write.
+//     connected (and no page about it reached the owner since it last worked), reports the named `need`, or the named
+//     failing `write` on it is still the latest word on that write.
 //   limit: one of the owner's money limits (writers: owner). For `task_usd` naming a task, the task must really be at its cap.
 //   grant: "no agent can do this", checked against the grants and always answered with the way that is not the owner's
 //     hands: the agents that hold the tool, a grant proposed through core.change_authority, or a product gap to file.
@@ -21,17 +23,30 @@ export const OwnerCall = z.discriminatedUnion("class", [
 ]);
 export type OwnerCall = z.infer<typeof OwnerCall>;
 
-/** What a notice from an owner call is about: the connection and its need, so the digest leaves out what an alert already said. */
-export const subjectOf = (call: OwnerCall | undefined): string | undefined => (call?.class === "access" ? needSubject(call.connection, call.need) : undefined);
+/**
+ * What a notice from an owner call is about: the connection and its need, so the digest leaves out what an alert already said.
+ * A write-permission page names its write, not the sign-in: it asks for a different fix, so it must not stand in for a lost
+ * sign-in's reconnect page.
+ */
+export const subjectOf = (call: OwnerCall | undefined): string | undefined => {
+  if (call?.class !== "access") return undefined;
+  return call.write ? `connection:${call.connection}:write:${call.write}` : needSubject(call.connection, call.need);
+};
 /** The subject of a connection's need notice (or of the connection as a whole). */
 export const needSubject = (connection: string, need?: string): string => `connection:${connection}${need ? `:${need}` : ""}`;
+/**
+ * The advisory-lock key that serialises a page about one sign-in across producers: the check and the record are one
+ * transaction, so whichever gets there first is the one page the other sees.
+ */
+export const signinPageKey = (ws: WorkspaceId, signin: string): string => `core.signin-page:${ws}:${signin}`;
 
 /** One line for a tool's text: the field and its classes. */
 export const OWNER_CALL_DOC =
   "`owner`: only when the owner alone can act, checked against live state: `{class: access, connection, need?, write?}` (a sign-in, credential, single sign-on or permission: the connection is not connected, reports `need`, or the failing `write` id is still its latest word), `{class: limit, setting, task?}` (their money limits) or `{class: grant, connection, tool}` (\"no agent can\": answered with who holds the tool, or how to get it), or on an alert with no answers `{class: security, signal: secret_exposed|outside_grants}`. Without it the Fleet Steward decides";
 
 const HEADROOM_USD = 1;
-const Conn = z.object({ status: z.string(), lines: z.array(z.object({ key: z.string().optional(), state: z.string().optional() }).loose()).nullable() });
+const DAY_MS = 86_400_000;
+const Conn = z.object({ status: z.string(), last_ok_at: z.date().nullable(), signin: z.string(), lines: z.array(z.object({ key: z.string().optional(), state: z.string().optional() }).loose()).nullable() });
 const Failed = z.object({ tool: z.string(), repo: z.string().nullable(), at: z.date() });
 
 const notOwners = (why: string) => refuse("not_owner_only", `${why}. Decide it yourself from the owner's decisions (owner_profile) and act, or hand it to the agent that can`);
@@ -66,7 +81,7 @@ async function check(tx: Tx, ws: WorkspaceId, call: OwnerCall): Promise<Refusal 
     // Well under the cap (a dollar of room for the next call's reservation), the cap is not what holds the task.
     return spent <= cap - HEADROOM_USD ? notOwners(`task #${call.task} has spent $${spent.toFixed(2)} of its $${cap.toFixed(2)} cap: it is not at the cap, so raising task_usd changes nothing`) : undefined;
   }
-  const row = (await tx.query("select status, lines from core.connections where workspace_id = $1 and name = $2", [ws, call.connection])).rows[0];
+  const row = (await tx.query("select status, last_ok_at, coalesce(transport->'auth'->>'credential', name) as signin, lines from core.connections where workspace_id = $1 and name = $2", [ws, call.connection])).rows[0];
   if (!row) return refuse("unknown_connection", `no connection ${call.connection}`);
   const c = Conn.parse(row);
   if (call.write) {
@@ -87,7 +102,20 @@ async function check(tx: Tx, ws: WorkspaceId, call: OwnerCall): Promise<Refusal 
     return undefined;
   }
   if (call.need) return (c.lines ?? []).some((l) => l.key === call.need && l.state === "warn") ? undefined : notOwners(`${call.connection} reports no need ${call.need} now`);
-  return c.status === "connected" || c.status === "disabled" ? notOwners(`${call.connection} is ${c.status} and reports nothing the owner must fix; name its failing \`write\` or its \`need\``) : undefined;
+  if (c.status === "connected" || c.status === "disabled") return notOwners(`${call.connection} is ${c.status} and reports nothing the owner must fix; name its failing \`write\` or its \`need\``);
+  // One page per outage: since it last worked (and within a day), a page from anyone about any connection signing in with the
+  // same sign-in already waits on the owner. The lock makes the check and this call's record one step, serialised with the
+  // upgrade check (which takes the same key): two producers never both find nothing and then both page.
+  await tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [signinPageKey(ws, c.signin)]);
+  const since = new Date(Math.max(c.last_ok_at?.getTime() ?? 0, Date.now() - DAY_MS));
+  const paged = await pagedSince(tx, ws, await signinSubjects(tx, ws, c.signin), since);
+  return paged ? refuse("already_told", `the owner was paged at ${paged.toISOString()} that ${call.connection} needs them; it waits on them, so send nothing more about it`) : undefined;
+}
+
+/** The subjects of every connection signing in with `signin` (the lender and each connection borrowing it): one outage. */
+export async function signinSubjects(db: Pick<Tx, "query">, ws: WorkspaceId, signin: string): Promise<string[]> {
+  const { rows } = await db.query("select name from core.connections where workspace_id = $1 and coalesce(transport->'auth'->>'credential', name) = $2", [ws, signin]);
+  return [...new Set([signin, ...rows.map((r) => String(r.name))])].map((n) => needSubject(n));
 }
 
 /**
