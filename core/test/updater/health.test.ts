@@ -168,6 +168,12 @@ test("Docker images in the containerd store are measured where that store lives,
   expect(where).toBe("other 49 GB, images 40 GB, Docker volumes (agent workspaces, app data) (another filesystem) 40 GB, launcher run folders 30 GB, Postgres 20 GB, build cache 10 GB, containers 1.0 GB");
 });
 
+test("an empty breakdown reads as no breakdown", async () => {
+  const w = setup({ free: [30e9], usage: async () => "" });
+  await w.health.tick();
+  expect(w.health.usedBy()).toBeNull();
+});
+
 test("a crowded disk is measured for the fleet's read whether or not it is low, and the reading clears with the crowding", async () => {
   const w = setup({ free: [30e9, 60e9], usage: async () => "launcher run folders 60 GB, other 10 GB" });
   await w.health.tick();

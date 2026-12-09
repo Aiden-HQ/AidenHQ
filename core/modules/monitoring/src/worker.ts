@@ -11,6 +11,8 @@ const SCOPE = "alertmanager";
 const EVERY_MS = 60_000;
 /** How long Alertmanager must have stopped listing a filed alert before it counts as resolved (it may only have restarted). */
 const GONE_MS = 5 * 60_000;
+/** A gap of two missed polls is downtime, not observed absence: the absence clock starts over after it. */
+const POLL_GAP_MS = 2 * EVERY_MS;
 const RESOLVED = "monitoring.alert_resolved";
 
 
@@ -40,23 +42,36 @@ async function active(ctx: HostApi, suppressed = false): Promise<Alert[]> {
 
 const row = (a: Alert) => ({ source: SCOPE, fingerprint: a.fingerprint, starts_at: a.starts_at, ends_at: a.ends_at, status: a.status, alertname: a.alertname, severity: a.severity, summary: a.summary, labels: a.labels });
 
-// A complete list each pass: every alert still firing, a `replace` that retires the rows of alerts that cleared, and one
-// `monitoring.alert_resolved` event for each filed alert that has stayed gone for GONE_MS (the subscriber closes its task).
+// A complete list each pass: every alert still firing, a `replace` that retires the rows of alerts that cleared, and one `monitoring.alert_resolved` event for each filed alert gone for GONE_MS.
 async function fetchAlerts(ctx: HostApi) {
   const now = new Date().toISOString();
   const alerts = await active(ctx, true);
   const items: Record<string, unknown>[] = alerts.map((a) => ({ at: now, table: "alert", row: row(a) }));
   const firing = alerts.map(alertKey);
-  const gone = await ctx.db.tx(async ({ query }) => {
+  const { gone, refired } = await ctx.db.tx(async ({ query }) => {
+    const fresh = await query("select at > now() - make_interval(secs => $1) as fresh from polled where id = 1", [POLL_GAP_MS / 1000]);
+    await query("update polled set at = now() where id = 1");
     await query("update filed set gone_at = null where gone_at is not null and alert = any($1::text[])", [firing]);
     await query("update filed set gone_at = now() where gone_at is null and resolved_at is null and alert not like 'host:%' and alert <> all($1::text[])", [firing]);
-    return (await query("select alert, to_char(gone_at at time zone 'utc', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') as gone from filed where resolved_at is null and gone_at <= now() - make_interval(secs => $1)", [GONE_MS / 1000])).rows;
+    // The time before a gap was not observed: restart the clock rather than count the downtime as absence.
+    if (!fresh.rows[0]?.fresh) await query("update filed set gone_at = now() where resolved_at is null and gone_at is not null");
+    return {
+      gone: (await query("select alert, to_char(gone_at at time zone 'utc', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') as gone from filed where resolved_at is null and gone_at <= now() - make_interval(secs => $1)", [GONE_MS / 1000])).rows,
+      refired: (await query("select alert, to_char(resolved_at at time zone 'utc', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') as resolved from filed where resolved_at is not null and alert = any($1::text[])", [firing])).rows,
+    };
   });
   for (const g of gone) {
     const key = String(g.alert);
     const since = String(g.gone);
     // The event names the absence it saw: one delivered after the alert came back (and went again) is a stale one.
     items.push({ at: now, events: [{ id: `resolved:${key}:${since}`, kind: RESOLVED, data: { key, since } }] });
+  }
+  // A resolved alert back with the same start has a deduped row event, so its new episode is announced with its own id.
+  const byKey = new Map(alerts.map((a) => [alertKey(a), a]));
+  for (const r of refired) {
+    const key = String(r.alert);
+    const a = byKey.get(key);
+    if (a) items.push({ at: now, events: [{ id: `refire:${key}:${String(r.resolved)}`, kind: "monitoring.alert", object: "alert", resource: a.alertname, data: row(a) }] });
   }
   return {
     page: {
@@ -128,7 +143,8 @@ async function onAlert(input: unknown, ctx: HostApi) {
         // A suppressed (silenced or inhibited) alert is the owner's own choice to hear nothing.
         if (!a || a.status !== "firing") return [];
         const key = alertKey(a);
-        const claimed = await query("insert into filed (alert, critical) values ($1, $2) on conflict (alert) do nothing returning alert", [key, isCritical(a)]);
+        // A filed row is reused while its task is open; one whose task was closed by a resolution takes the alert again.
+        const claimed = await query("insert into filed (alert, critical) values ($1, $2) on conflict (alert) do update set critical = excluded.critical, gone_at = null, resolved_at = null where filed.resolved_at is not null returning alert", [key, isCritical(a)]);
         if (!claimed.rowCount) return [];
         const t = taskFor(a, true);
         const owed: Record<string, unknown>[] = [{ position: e.position, kind: "create_task", agent: AGENT, prefer: "fleet_ops", title: t.title, body: t.body, markers: [`alert:${key}`] }];

@@ -52,6 +52,8 @@ export function createHealth(d: HealthDeps) {
   const told = new Set<string>();
   // The last breakdown of a crowded disk (null while the disk is not crowded or it could not be read).
   let usedBy: string | null = null;
+  // The breakdown in flight, so a slow measure is shared rather than started again by the next disk tick.
+  let measuring: Promise<string | null> | undefined;
   // One alert per episode: the id carries the episode's start, so a long outage tells once and a later one tells again.
   const once = async (id: string, text: string) => {
     if (told.has(id)) return;
@@ -72,10 +74,14 @@ export function createHealth(d: HealthDeps) {
         }
         const low = disk.free < disk.reserve;
         // Measured whenever the disk is crowded, so the fleet's operator reads where it goes (`usedBy`, the fleet read) whatever raised the alarm.
-        // The measure never waits long: a slow disk goes without a breakdown.
-        usedBy = low || (disk.total !== undefined && 1 - disk.free / disk.total > CROWDED)
-          ? ((await Promise.race([d.usage?.().catch((e: unknown) => void console.error("updater: measuring disk usage failed", e)), Bun.sleep(USAGE_MS).then(() => undefined)])) ?? null)
-          : null;
+        const crowded = low || (disk.total !== undefined && 1 - disk.free / disk.total > CROWDED);
+        if (crowded) {
+          // The measure never waits long: a slow disk goes without a breakdown, and an empty one is no breakdown.
+          measuring ??= d.usage
+            ? d.usage().then((s) => s.trim() || null).catch((e: unknown) => { console.error("updater: measuring disk usage failed", e); return null; }).finally(() => { measuring = undefined; })
+            : Promise.resolve(null);
+          usedBy = (await Promise.race([measuring, Bun.sleep(USAGE_MS).then(() => null)])) ?? null;
+        } else usedBy = null;
         const id = `disk:${new Date(t).toISOString().slice(0, 13)}`;
         if (low && !told.has(id)) await once(id, `The disk is nearly full: ${mb(disk.free)} free, ${mb(disk.reserve)} needed for the next update.${usedBy ? ` Used by: ${usedBy}.` : ""} Free some space or grow the disk.`);
       }

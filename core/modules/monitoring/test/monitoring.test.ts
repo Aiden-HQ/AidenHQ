@@ -101,6 +101,41 @@ test("a filed alert that stayed gone five minutes closes its task once; one that
   expect(await resolved()).toEqual([]);
 });
 
+test("a polling gap restarts the absence clock instead of resolving an alert nobody listed through it", async () => {
+  h = await monitoringWorld();
+  const fetch = async () => (await call(h!, "source:alerts.fetch", { account: "default", scope: "alertmanager", from: { since: "2026-12-06T09:00:00.000Z" }, mode: "live" })) as { page: { items: { events?: { kind: string; data: { key: string } }[] }[] } };
+  const resolved = async () => (await fetch()).page.items.flatMap((i) => i.events ?? []).map((e) => e.data.key);
+  const key = "gap1:2026-12-06T10:00:00.000Z";
+  await call(h, "subscriber:monitoring.on_alert", { events: [announced(firing("gap1", "warning"))] }, false);
+  h.fakes.alerts = [];
+  expect(await resolved()).toEqual([]);
+  await h.db.owner.pool.query("update mod_monitoring.filed set gone_at = now() - interval '6 minutes' where alert = $1", [key]);
+  // The source missed two polls: the absence before the gap is not trusted, so the alert does not resolve yet.
+  await h.db.owner.pool.query("update mod_monitoring.polled set at = now() - interval '10 minutes' where id = 1");
+  expect(await resolved()).toEqual([]);
+  // Observed again across consecutive polls, the absence counts.
+  await h.db.owner.pool.query("update mod_monitoring.filed set gone_at = now() - interval '6 minutes' where alert = $1", [key]);
+  expect(await resolved()).toEqual([key]);
+});
+
+test("an alert that returns after its task was closed files a new task", async () => {
+  h = await monitoringWorld();
+  const key = "refire1:2026-12-06T10:00:00.000Z";
+  const first = (await call(h, "subscriber:monitoring.on_alert", { events: [announced(firing("refire1", "critical"))] }, false)) as Record<string, unknown>[];
+  expect(first.map((e) => e.kind)).toEqual(["create_task", "notify"]);
+  await h.db.owner.pool.query("update mod_monitoring.filed set gone_at = now() - interval '6 minutes' where alert = $1", [key]);
+  const since = String((await h.db.owner.pool.query("select to_char(gone_at at time zone 'utc', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') as gone from mod_monitoring.filed where alert = $1", [key])).rows[0]?.gone);
+  const closed = (await call(h, "subscriber:monitoring.on_alert", { events: [{ position: String(pos++), body: { kind: "monitoring.alert_resolved", data: { key, since } } }] }, false)) as Record<string, unknown>[];
+  expect(closed).toMatchObject([{ kind: "close_marked" }]);
+  // Firing again with the same starts_at: the row's derived event dedupes, so the source announces the new episode itself.
+  h.fakes.alerts = [amAlert("refire1", "critical")];
+  const page = (await call(h, "source:alerts.fetch", { account: "default", scope: "alertmanager", from: { since: "2026-12-06T09:00:00.000Z" }, mode: "live" })) as { page: { items: { events?: { id: string; kind: string; data: Record<string, unknown> }[] }[] } };
+  const refire = page.page.items.flatMap((i) => i.events ?? []).find((e) => e.id.startsWith("refire:"));
+  expect(refire).toMatchObject({ kind: "monitoring.alert", data: { fingerprint: "refire1", starts_at: "2026-12-06T10:00:00.000Z" } });
+  const again = (await call(h, "subscriber:monitoring.on_alert", { events: [{ position: String(pos++), body: refire }] }, false)) as Record<string, unknown>[];
+  expect(again.map((e) => e.kind)).toEqual(["create_task", "notify"]);
+});
+
 test("the read tools reach only the module's own services", async () => {
   h = await monitoringWorld();
   h.fakes.alerts = [amAlert("a1", "warning")];

@@ -224,10 +224,9 @@ async function recipeNeeds({ admitted }: Load, man: Manifest): Promise<string[]>
   return out;
 }
 
-// A routine's own `needs`: each connection its slots wait on; `name?` is waited on only while a loaded module declares that connection,
-// so a routine that reads a source it may not have never holds for one this install lacks.
-const routineNeeds = ({ all }: Load, listed: readonly string[] | undefined): string[] =>
-  (listed ?? []).flatMap((raw) => (!optional(raw) ? [raw] : [...all.values()].some((a) => a.manifest.connections?.[bare(raw)] !== undefined) ? [bare(raw)] : []));
+// A `name?` need counts while a module declaring that connection is admitted; mid-load `all` also holds the modules still to publish.
+const routineNeeds = ({ all, admitted, settled }: Load, listed: readonly string[] | undefined): string[] =>
+  (listed ?? []).flatMap((raw) => (!optional(raw) ? [raw] : [...(settled ? admitted : all).values()].some((a) => a.manifest.connections?.[bare(raw)] !== undefined) ? [bare(raw)] : []));
 
 const Template = z.object({ title: z.string(), body: z.string(), tools: z.array(z.string()).optional(), settings: z.record(z.string(), z.unknown()).optional(), concurrency: z.enum(["skip_if_active", "coalesce_if_active", "always_enqueue"]).optional(), only_if: OnlyIf.optional() });
 
@@ -276,6 +275,18 @@ async function recipeTools(l: Load, man: Manifest, agent: string): Promise<strin
   }
   if (man.web_search) for (const t of [WEB_SEARCH, WEB_FETCH]) out.add(t);
   return [...out].sort();
+}
+
+// Each routine's `needs` resolves again now admission is final: one published before its optional provider was refused must not wait on it.
+export async function settleRoutineNeeds({ tx, ws, admitted }: Load) {
+  const settled = { tx, ws, all: admitted, admitted, settled: true };
+  for (const m of admitted.values()) {
+    if (m.manifest.kind === "recipe" || !m.manifest.routines) continue;
+    for (const [rkey, r] of Object.entries(m.manifest.routines)) {
+      const needs = routineNeeds(settled, r.needs).sort();
+      await tx.query("update core.schedules set needs = $3 where workspace_id = $1 and module = $2 and (key = $4 or starts_with(key, $4 || '#'))", [ws, m.name, needs, `${m.name}.${rkey}`]);
+    }
+  }
 }
 
 // Every other recipe's tools resolve again against today's tools and grants, so a tool reclassified or a grant dropped
