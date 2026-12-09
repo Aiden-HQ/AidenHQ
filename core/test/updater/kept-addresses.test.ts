@@ -30,6 +30,8 @@ test("a legacy install keeps the board's own port, and its other addresses redir
   expect(carriedAddresses("tailscale", NAME, { board: `https://${NAME}`, served: [web(8444, "http://127.0.0.1:3131"), web(9000, "http://127.0.0.1:8080")] })).toBeNull();
   expect(carriedAddresses("tailscale", NAME, { board: "https://other.tail1234.ts.net:8443", admin: "http://localhost:3120", served: [] })).toBeNull();
   expect(carriedAddresses("tailscale", NAME, { board: `https://${NAME}:8447`, served: [] })).toBeNull();
+  // A port the old app URLs' loopback sites take is never a kept address.
+  expect(carriedAddresses("tailscale", NAME, { board: `https://${NAME}:3300`, served: [] })).toBeNull();
 });
 
 test("tailscale serve's status is read as one rule per mount, each turned off by its own listener and path", () => {
@@ -325,6 +327,7 @@ test("legacy's apps node is read from its serve config: each port and the app be
   // The state dir does not exist here, as on a legacy install that never ran the node: nothing to keep.
   expect(legacyAppsNode("https://user-apps.tail1234.ts.net", SERVE, "/nonexistent")).toBeNull();
   const dir = mkdtempSync(join(tmpdir(), "ahq-node-"));
+  expect(legacyAppsNode("https://user-apps.tail1234.ts.net", SERVE.replace("edge-velocity", "edge-velocity-pr-42"), dir)?.ports).toEqual(NODE.ports.slice(0, 1));
   expect(legacyAppsNode("https://user-apps.tail1234.ts.net", SERVE, dir)).toEqual({ name: NODE.name, ports: NODE.ports, state: dir });
   expect(legacyAppsNode(undefined, SERVE, dir)).toBeNull();
   expect(legacyAppsNode("https://user-apps.tail1234.ts.net", "{}", dir)).toBeNull();
@@ -371,8 +374,14 @@ test("starting the node copies the carried identity once, installs the unit and 
   const run: Exec = async (argv) => (calls.push(argv.join(" ")), { code: 0, out: "", err: "" });
   const copied: string[] = [];
   const copy = async (from: string, to: string) => void (copied.push(`${from} -> ${to}`), writeFileSync(to, "state"));
-  await startAppsNode({ run, node: NODE, dir, unitDir: dir, copy });
-  await startAppsNode({ run, node: NODE, dir, unitDir: dir, copy });
+  const sleep = async () => undefined;
+  await startAppsNode({ run, node: NODE, dir, unitDir: dir, copy, sleep });
+  await startAppsNode({ run, node: NODE, dir, unitDir: dir, copy, sleep });
+  // A daemon that is not up yet: the serve is retried, then succeeds.
+  let up = 0;
+  const late: Exec = async (argv) => (argv.includes("--https=5001") && up++ < 2 ? { code: 1, out: "", err: "no socket" } : { code: 0, out: "", err: "" });
+  await startAppsNode({ run: late, node: NODE, dir, unitDir: dir, copy, sleep });
+  expect(up).toBe(3);
   expect(copied).toEqual([`/data/apps-edge/state/tailscaled.state -> ${dir}/tailscaled.state`]);
   expect(readFileSync(join(dir, "aidenhq-apps-node.service"), "utf8")).toContain("RuntimeDirectory=aidenhq-apps-node");
   expect(calls.filter((c) => c.includes("--https=")).length).toBe(4);

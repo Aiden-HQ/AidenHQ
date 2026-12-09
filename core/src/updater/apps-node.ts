@@ -27,12 +27,13 @@ export function legacyAppsNode(urlBase: string | undefined, serveJson: string | 
   for (const [hostPort, w] of Object.entries(serve.Web ?? {})) {
     const port = Number(hostPort.split(":").pop());
     const app = /^https?:\/\/edge-([a-z][a-z0-9-]*):\d+\/?$/.exec(w.Handlers?.["/"]?.Proxy ?? "")?.[1];
-    if (app && appPortProblem({ port, app }) === null) ports.push({ port, app });
+    // A pull request preview (`<app>-pr-<n>`) is gone with its pull request: its URL is not preserved.
+    if (app && !/-pr-\d+$/.test(app) && appPortProblem({ port, app }) === null) ports.push({ port, app });
   }
   return ports.length ? { name: new URL(urlBase).hostname, ports: ports.sort((a, b) => a.port - b.port).slice(0, APPS_MAX), state } : null;
 }
 
-export const APPS_NODE_DIR = "/var/lib/aidenhq/apps-node";
+const APPS_NODE_DIR = "/var/lib/aidenhq/apps-node";
 const UNIT = "aidenhq-apps-node.service";
 const SOCKET = "/run/aidenhq-apps-node/tailscaled.sock";
 export const appsNodeUnit = (dir: string) => `[Unit]
@@ -54,7 +55,7 @@ export const appsServeArgs = (ports: AppPort[]): string[][] => ports.map((p, i) 
 
 /** Keeps legacy's apps node alive: its state is copied once (never over a state that is already there), the node runs as a second
  * daemon, and every old port is served. Idempotent: a rerun converges. */
-export async function startAppsNode(o: { run: Exec; node: LegacyAppsNode; dir?: string; unitDir?: string; copy(from: string, to: string): Promise<void> }): Promise<void> {
+export async function startAppsNode(o: { run: Exec; node: LegacyAppsNode; dir?: string; unitDir?: string; copy(from: string, to: string): Promise<void>; sleep?(ms: number): Promise<void> }): Promise<void> {
   const dir = o.dir ?? APPS_NODE_DIR;
   const ok = async (argv: string[], what: string) => {
     const r = await o.run(argv, { timeoutMs: 60_000 });
@@ -65,9 +66,19 @@ export async function startAppsNode(o: { run: Exec; node: LegacyAppsNode; dir?: 
   writeWhole(join(o.unitDir ?? "/etc/systemd/system", UNIT), appsNodeUnit(dir));
   await ok(["systemctl", "daemon-reload"], "systemctl daemon-reload");
   await ok(["systemctl", "enable", "--now", UNIT], `starting ${UNIT}`);
-  for (const argv of appsServeArgs(o.node.ports)) await ok(argv, `serving ${argv.at(-2)}`);
+  // `enable --now` returns before the daemon has opened its socket and loaded the identity: each serve is retried for a while.
+  const sleep = o.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  for (const argv of appsServeArgs(o.node.ports)) {
+    for (let tries = 1; ; tries++) {
+      try {
+        await ok(argv, `serving ${argv.at(-2)}`);
+        break;
+      } catch (e) {
+        if (tries >= 30) throw e;
+        await sleep(2000);
+      }
+    }
+  }
 }
 
-/** The old URL of each port, for the report. */
-export const oldUrls = (n: LegacyAppsNode) => n.ports.map((p) => `https://${n.name}:${p.port}`);
 export const readOptional = (path: string): string | null => (existsSync(path) ? readFileSync(path, "utf8") : null);

@@ -41,8 +41,8 @@ export function parseFront(v: string): Front | { problem: string } {
 
 /** The reason a port can't be one of a migrated install's kept addresses, or null. */
 // The ports a kept legacy address can't take: the board's and the gate's loopback sites, the module door, and monitoring's Grafana site.
-const TAKEN = new Set([3121, 3130, DOOR_PORT, 8444]);
-export const portProblem = (p: number) => (Number.isInteger(p) && (p === 443 || (p >= 1024 && p <= 65535)) && !TAKEN.has(p) ? null : `port ${p} can't be one of the board's addresses (443 or 1024-65535, not 3121, 3130, ${DOOR_PORT} or 8444)`);
+const TAKEN = new Set([3121, 3130, DOOR_PORT, 8444, ...Array.from({ length: APPS_MAX }, (_, i) => APPS_BACKEND_BASE + i)]);
+export const portProblem = (p: number) => (Number.isInteger(p) && (p === 443 || (p >= 1024 && p <= 65535)) && !TAKEN.has(p) ? null : `port ${p} can't be one of the board's addresses (443 or 1024-65535, not 3121, 3130, ${DOOR_PORT}, 8444 or the old app URLs' ${APPS_BACKEND_BASE}-${APPS_BACKEND_BASE + APPS_MAX - 1})`);
 
 /** The reason a kept board port or redirect list is not usable, or null. */
 function keptProblem(e: Exposure): string | null {
