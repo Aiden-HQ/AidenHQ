@@ -98,10 +98,12 @@ const slowModule = (f: string) => /^modules\/([^/]+)\//.exec(f)?.[1];
 // A module whose flow tests are not named for it: apps-platform's are test/flows/apps*.test.ts, so a change under
 // core/modules/apps-platform/ must add those or the module's page tools (app_view, app_check) never run before merge.
 const FLOW_ALIASES: Record<string, string[]> = { "apps-platform": ["apps"] };
-// Slow files that guard an upgrade across every module, so any change to a module or to the cutover's import runs them: the
-// real modules' load, the upgrade matrix (test/upgrade-matrix.ts) and the check that reports an upgrade's problems.
+// Slow files that guard an upgrade across every module, so a change to any of their inputs runs them: the real modules' load,
+// the upgrade matrix (test/upgrade-matrix.ts) and the check that reports an upgrade's problems.
 const UPGRADE_GUARDS = ["test/flows/real-modules-load.test.ts", "test/flows/upgrade-matrix.test.ts", "test/flows/upgrade-problems.test.ts"];
-const upgradeTouched = (f: string) => /^core\/(modules\/|src\/cutover\/|src\/modhost\/|src\/settings\/|src\/lifecycle\/)/.test(f);
+// Its inputs: the modules and their legacy declarations (modules/<m>/module.yaml), the import, loader, settings and lifecycle
+// code, and the matrix itself.
+const upgradeTouched = (f: string) => /^(modules\/|core\/(modules\/|src\/cutover\/|src\/modhost\/|src\/settings\/|src\/lifecycle\/|test\/upgrade-matrix\.ts))/.test(f);
 export function slowFor(timings: Record<string, number>, files: string[] | null, roots: string[]): string[] {
   const slow = Object.entries(timings).filter(([f, ms]) => ms > SLOW_MS && roots.some((r) => under(f, r))).map(([f]) => f);
   if (files === null) return slow.sort();

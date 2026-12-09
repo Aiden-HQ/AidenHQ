@@ -10,3 +10,13 @@ create table core.upgrade_problems (
   told boolean not null default false,
   primary key (workspace_id, scope, fingerprint)
 );
+
+-- The connections connected the last time the check ran (`connected`, refreshed each pass), and, once a new release runs, the
+-- set the release before left (`before`): what "broke across the update" is measured against, with no event history needed.
+create table core.upgrade_baseline (
+  workspace_id uuid primary key references core.workspaces,
+  release text not null,
+  connected text[] not null,
+  before text[] not null default '{}',
+  at timestamptz not null default now()
+);

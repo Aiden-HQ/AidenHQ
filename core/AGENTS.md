@@ -172,7 +172,7 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
 - A release the updater reports running, settled and healthy reaches the kernel's update loop poll as the `deploy.settled` event (`{ release, product, previous, at, repo }`; source id `deploy.settled:<release>`, so a repeat is a no-op; `PRODUCT_REPO` names the repository). The github module subscribes to it: `github_wait` with `until: "deployed"` (`modules/github/src/deploys.ts`) answers at arming whether the live product already carries a commit or a merged PR, and otherwise a settled deploy wakes the wait once so the agent asks again. A subscriber has no credentialed read, which is why the carry check runs at arming.
 - Upgrade problems (`src/lifecycle/problems.ts`): for a day after a release opens, the update loop runs the kernel's own check every
   10 minutes, beside the loop and never failing it. Each problem its tables show (an enabled module refused at load, a connection
-  connected before the release and not after, a schedule that should run two hours past its slot, five or more failed or refused
+  connected under the release before and not after, half an hour in (`core.upgrade_baseline`, kept by every pass), a schedule that should run two hours past its slot, five or more failed or refused
   runs of one kind in one module, and on the release a cutover opened, the import report's rows legacy ran differently) is one
   `upgrade.problem` event, kept once per fingerprint (`product-bug:upgrade-<kind>-<subject>`) per release in
   `core.upgrade_problems`. Its words are built from a closed vocabulary: official modules, connections, settings and routines

@@ -18,6 +18,7 @@ const DAY_MS = 86_400_000;
 const PASS_MS = 10 * 60_000;
 /** How long a recorded problem waits for its filer before the owner gets the link instead. */
 const FILE_WAIT_MS = 5 * 60_000;
+const SETTLE_MS = 30 * 60_000;
 /** Failed or refused runs of one kind, in one module, since the release opened, that make a problem. */
 const RUN_FAILURES = 5;
 const LINES = 20;
@@ -29,8 +30,9 @@ const NOT_A_DEFECT = new Set(["superseded", "spend_limit", "task_limit", "paused
 /** The cutover report's rows that are a problem: what legacy had that the new core did not carry as legacy ran it. */
 const CUTOVER_KINDS = ["module", "setting", "grant", "schedule", "module-store", "module-table", "module-work", "local_module"];
 // Rows the import lists by design (the host carries its own settings; a retired agent or a module left off keeps no grants;
-// legacy grants beyond the new manifests are not widened).
-const BY_DESIGN = [/^a host setting/, /^no agent of this key/, /^its module is not loaded/, /^the new manifests don't give this agent/, /^no module of this name in the new core: not enabled/];
+// legacy grants beyond the new manifests are not widened; a legacy tool the new core has no name for is the same on every install,
+// so the upgrade matrix in CI owns it).
+const BY_DESIGN = [/^a host setting/, /^no agent of this key/, /^its module is not loaded/, /^the new manifests don't give this agent/, /^the new manifests have no such tool/, /^no module of this name in the new core: not enabled/];
 
 type Problem = { fingerprint: string; module: string; title: string; check: string; lines: string[] };
 /** The event's body: everything a filer needs, already public-safe. */
@@ -67,8 +69,8 @@ async function refusedModules(q: Q, ws: WorkspaceId): Promise<Problem[]> {
 }
 
 /** The cutover's import report, on the release the cutover opened: what legacy had that was not carried as legacy ran it. */
-async function cutoverRows(q: Q, ws: WorkspaceId, c: { decl: Decl; tiers: Map<string, Tier>; agents: Map<string, string> }): Promise<Problem[]> {
-  const { decl, tiers, agents } = c;
+async function cutoverRows(q: Q, ws: WorkspaceId, c: { decl: Decl; tiers: Map<string, Tier>; agents: Map<string, string>; connections: Map<string, string> }): Promise<Problem[]> {
+  const { decl, tiers, agents, connections } = c;
   const rows = await q("select kind, ref, why from cutover.report where workspace_id = $1 and kind = any($2) order by kind, ref", [ws, CUTOVER_KINDS]);
   const official = (m: string | undefined) => (m && tiers.get(m) === "official" ? m : undefined);
   const items = [];
@@ -83,9 +85,11 @@ async function cutoverRows(q: Q, ws: WorkspaceId, c: { decl: Decl; tiers: Map<st
       const m = official(decl(ref));
       items.push({ key: fp("setting", m ?? "undeclared"), module: m ?? "kernel", title: `Upgrade: legacy settings${m ? ` of ${m}` : ""} not carried by the cutover`, check, line: m ? `${ref}: ${cut(why)}` : "legacy settings no module of the new core declares were not carried" });
     } else if (kind === "grant") {
-      const agent = ref.split(":")[0] ?? "";
+      // `agent:connection` (a refused save) or `agent:connection.tool`: named only when the agent and the connection are official.
+      const [agent = "", target = ""] = ref.split(":");
       const m = official(agents.get(agent));
-      items.push({ key: fp("grant", m ?? "local"), module: m ?? "kernel", title: `Upgrade: legacy grants${m ? ` of ${m}` : ""} not carried by the cutover`, check, line: m ? `${cut(ref)}: ${cut(why)}` : "an agent of a local module lost a grant" });
+      const named = m && official(connections.get(target.split(".")[0] ?? ""));
+      items.push({ key: fp("grant", m ?? "local"), module: m ?? "kernel", title: `Upgrade: legacy grants${m ? ` of ${m}` : ""} not carried by the cutover`, check, line: named ? `${cut(ref)}: ${cut(why)}` : m ? `${agent}: a grant on a connection of another tier was not carried` : "an agent of a local module lost a grant" });
     } else if (kind === "schedule") {
       const m = official(ref.split(".")[0]) ?? official([...tiers.keys()].find((x) => ref.startsWith(`${x}.`)));
       items.push({ key: fp("schedule", m ?? "legacy"), module: m ?? "kernel", title: `Upgrade: legacy routines${m ? ` of ${m}` : ""} not carried by the cutover`, check, line: m ? `${ref}: ${cut(why)}` : "a legacy routine with no module-qualified key was not carried" });
@@ -103,20 +107,17 @@ async function cutoverRows(q: Q, ws: WorkspaceId, c: { decl: Decl; tiers: Map<st
   return group(items);
 }
 
-/** A connection that was connected before this release opened and is not now. */
-async function brokenConnections(q: Q, ws: WorkspaceId, opened: Date): Promise<Problem[]> {
+/** A connection connected when the last release last looked (`before`, the baseline) and not connected now. */
+async function brokenConnections(q: Q, ws: WorkspaceId, before: string[]): Promise<Problem[]> {
   const rows = await q(
     `select c.name, c.status, m.tier, c.module from core.connections c join core.modules m on m.workspace_id = c.workspace_id and m.name = c.module
-      where c.workspace_id = $1 and c.status in ('problem', 'needs_connect') and m.enabled and m.state = 'loaded'
-        and (select e.body->>'status' from events.log e where e.workspace_id = $1 and e.kind = 'connection.status' and e.body->>'connection' = c.name
-               and e.body ? 'status' and e.at < $2 order by e.position desc limit 1) = 'connected'
-      order by c.name`,
-    [ws, opened],
+      where c.workspace_id = $1 and c.status in ('problem', 'needs_connect') and m.enabled and m.state = 'loaded' and c.name = any($2) order by c.name`,
+    [ws, before],
   );
   return group(rows.map((r) => {
     const official = r.tier === "official";
     const name = official ? String(r.name) : String(r.tier);
-    return { key: fp("connection", name), module: official ? String(r.module) : "kernel", title: `Upgrade: the ${official ? `${name} connection` : `a ${name} module's connection`} stopped working`, check: "each connection's last status before the release opened (connection.status events) against its status now", line: `${official ? name : "a connection"}: connected before the update, ${String(r.status).replace("_", " ")} after it` };
+    return { key: fp("connection", name), module: official ? String(r.module) : "kernel", title: `Upgrade: the ${official ? `${name} connection` : `a ${name} module's connection`} stopped working`, check: "the connections connected under the release before (core.upgrade_baseline) against their status now", line: `${official ? name : "a connection"}: connected before the update, ${String(r.status).replace("_", " ")} after it` };
   }));
 }
 
@@ -152,18 +153,18 @@ async function failedRuns(q: Q, ws: WorkspaceId, opened: Date): Promise<Problem[
     const code = r.state === "refused" ? (/^[a-z][a-z_]{2,40}$/.test(why) ? why : "refused") : /^harness_failed\b/.test(why) ? "harness_failed" : "failed";
     if (NOT_A_DEFECT.has(code) || why === "stopped by the owner") continue;
     const official = r.tier === "official";
-    const module = official ? String(r.module) : "local";
-    const k = `${module}\0${code}`;
-    const c = counts.get(k) ?? { module, official, code, n: 0 };
+    // Counted per real module; a local or third-party one is named only by its tier once it passes the threshold.
+    const k = `${String(r.module)}\0${code}`;
+    const c = counts.get(k) ?? { module: official ? String(r.module) : "local", official, code, n: 0 };
     c.n += Number(r.n);
     counts.set(k, c);
   }
-  return [...counts.values()].filter((c) => c.n >= RUN_FAILURES).map((c) => ({
-    fingerprint: fp("runs", c.module, c.code), module: c.official ? c.module : "kernel",
-    title: `Upgrade: ${c.official ? `${c.module}'s` : "a local module's"} runs keep ending ${c.code === "failed" ? "failed" : c.code}`,
+  return group([...counts.values()].filter((c) => c.n >= RUN_FAILURES).map((c) => ({
+    key: fp("runs", c.module, c.code), module: c.official ? c.module : "kernel",
+    title: `Upgrade: ${c.official ? `${c.module}'s` : "a local module's"} runs keep ending ${c.code}`,
     check: "the runs (core.attempts) since the release opened, by module and how they ended",
-    lines: [`${c.n} runs ended ${c.code} since the update`],
-  }));
+    line: `${c.official ? "" : "a local module: "}${c.n} runs ended ${c.code} since the update`,
+  })));
 }
 
 /** What the filer posts and the owner's link carries: the problem, the release and the official modules it ran. */
@@ -179,12 +180,15 @@ function compose(p: Problem, o: { release: string; product: string; modules: str
 }
 
 /** Everything the check sees now. `cutover`: the running release is the one the cutover opened (its report is read). */
-async function collectProblems(store: Store, ws: WorkspaceId, o: { opened: Date; now: Date; cutover: boolean; decl: Decl }): Promise<{ scope: "release" | "cutover"; problem: Problem }[]> {
+async function collectProblems(store: Store, ws: WorkspaceId, o: { opened: Date; now: Date; cutover: boolean; decl: Decl; before: string[] }): Promise<{ scope: "release" | "cutover"; problem: Problem }[]> {
   const q: Q = async (sql, params) => (await store.pool.query(sql, params)).rows;
   const tiers = new Map((await q("select name, tier from core.modules where workspace_id = $1", [ws])).map((r) => [String(r.name), Tiers.parse(r.tier)]));
   const agents = new Map((await q("select key, module from core.agents where workspace_id = $1 and module is not null", [ws])).map((r) => [String(r.key), String(r.module)]));
-  const live = [...(await refusedModules(q, ws)), ...(await brokenConnections(q, ws, o.opened)), ...(await stuckSchedules(q, ws, o.now)), ...(await failedRuns(q, ws, o.opened))];
-  const cut = o.cutover ? await cutoverRows(q, ws, { decl: o.decl, tiers, agents }) : [];
+  const connections = new Map((await q("select name, module from core.connections where workspace_id = $1", [ws])).map((r) => [String(r.name), String(r.module)]));
+  // A connection is judged once the release has run half an hour: one still starting (an adapter being placed) is not broken.
+  const settled = o.now.getTime() - o.opened.getTime() >= SETTLE_MS;
+  const live = [...(await refusedModules(q, ws)), ...(settled ? await brokenConnections(q, ws, o.before) : []), ...(await stuckSchedules(q, ws, o.now)), ...(await failedRuns(q, ws, o.opened))];
+  const cut = o.cutover ? await cutoverRows(q, ws, { decl: o.decl, tiers, agents, connections }) : [];
   return [...live.map((problem) => ({ scope: "release" as const, problem })), ...cut.map((problem) => ({ scope: "cutover" as const, problem }))];
 }
 
@@ -211,11 +215,13 @@ export function upgradeProblems(d: ProblemDeps) {
     const opened = (await q("select at from core_meta.reopened where release = $1", [release]))[0]?.at;
     if (!(opened instanceof Date)) return;
     const now = d.now();
-    if (now.getTime() - opened.getTime() > DAY_MS) return;
+    const before = await baseline(release);
+    // After the first day nothing new is looked for; a problem found at its end is still told.
+    if (now.getTime() - opened.getTime() > DAY_MS) return tell(release, now);
     // The cutover's report is read on the release it opened (the first one this database reopened), never again.
     const first = (await q("select release from core_meta.reopened order by at limit 1", []))[0]?.release;
     const cutover = first === release && (await q("select 1 from cutover.report where workspace_id = $1 limit 1", [d.ws])).length > 0;
-    const found = await collectProblems(d.store, d.ws, { opened, now, cutover, decl: d.decl });
+    const found = await collectProblems(d.store, d.ws, { opened, now, cutover, decl: d.decl, before });
     if (found.length) {
       const mods = await q("select name, tier, version from core.modules where workspace_id = $1 and enabled and state = 'loaded' order by name", [d.ws]);
       const ctx = {
@@ -235,6 +241,22 @@ export function upgradeProblems(d: ProblemDeps) {
       });
     }
     await tell(release, now);
+  }
+  /**
+   * The connections connected now, kept for the next release, and the set the release before left (`before`): read once
+   * when this release first runs, then held for its day. A first run of the check has none.
+   */
+  async function baseline(release: string): Promise<string[]> {
+    const connected = (await q("select name from core.connections where workspace_id = $1 and status = 'connected' order by name", [d.ws])).map((r) => String(r.name));
+    const rows = await q(
+      `insert into core.upgrade_baseline (workspace_id, release, connected) values ($1, $2, $3)
+       on conflict (workspace_id) do update set
+         before = case when core.upgrade_baseline.release = excluded.release then core.upgrade_baseline.before else core.upgrade_baseline.connected end,
+         release = excluded.release, connected = excluded.connected, at = now()
+       returning before`,
+      [d.ws, release, connected],
+    );
+    return z.array(z.string()).catch([]).parse(rows[0]?.before);
   }
   /** Problems of this release nobody filed within a few minutes: the owner gets each as a link, once. */
   async function tell(release: string, now: Date): Promise<void> {

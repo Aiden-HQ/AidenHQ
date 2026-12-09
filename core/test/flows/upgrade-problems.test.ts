@@ -1,5 +1,4 @@
 import { afterEach, expect, test } from "bun:test";
-import { append } from "../../src/events/index.ts";
 import { ownerNotice, upgradeProblems } from "../../src/lifecycle/index.ts";
 import { world } from "../fixture.ts";
 import { githubWorld, type GithubWorld } from "../github-world.ts";
@@ -18,7 +17,7 @@ afterEach(async () => {
 }, 30_000);
 
 type Q = (sql: string, params?: unknown[]) => Promise<Record<string, unknown>[]>;
-const opened = (owner: Q) => owner("insert into core_meta.reopened (release) values ($1)", [RELEASE]);
+const opened = (owner: Q) => owner("insert into core_meta.reopened (release, at) values ($1, now() - interval '1 hour')", [RELEASE]);
 
 test("a module refused after an update is filed on the product repo once, and the owner is not told", async () => {
   const g: GithubWorld = await githubWorld();
@@ -56,8 +55,8 @@ test("with no filer the owner gets each problem once as a link, and nothing name
   const owner: Q = async (sql, p = []) => (await w.db.owner.pool.query(sql, p)).rows;
   // Owner data the check must never pass on: a local module's name and error, a setting's value, an org in a grant's reason.
   const secret = ["acme-ledger", "ada@acme.test", "10.1.2.3", "acme-private", "acme_private"];
-  // The chat connection worked before the release opened and asks for a sign-in after it.
-  await w.core.store.tx((tx) => append(tx, w.ws, { source: "connections", sourceId: "chat:x", kind: "connection.status", actor: { kind: "system" }, body: { connection: "chat", module: "chat", status: "connected" } }));
+  // The chat connection was connected under the release before and asks for a sign-in after it.
+  await owner("insert into core.upgrade_baseline (workspace_id, release, connected) values ($1, 'core-2026.12.8.1', '{chat}')", [w.ws]);
   await opened(owner);
   await owner(
     `insert into core.modules (workspace_id, name, tier, digest, state, why) values
@@ -71,7 +70,7 @@ test("with no filer the owner gets each problem once as a link, and nothing name
        ($1, 'setting', 'chat_mode', 'chat_mode: one value, not a list', 'final'),
        ($1, 'setting', 'acme_private_key', 'no module declares this setting in the new core: not carried', 'final'),
        ($1, 'setting', 'timezone', 'a host setting: the cutover verb carries the host''s own configuration', 'final'),
-       ($1, 'grant', 'ledger:acme-private.read', 'the new manifests have no such tool: the grant is dropped', 'final'),
+       ($1, 'grant', 'ledger:acme-private', 'refused: beyond what acme-private allows this agent', 'final'),
        ($1, 'account', 'ada@acme.test:credential', 'dropped: not carried', 'final')`,
     [w.ws],
   );
