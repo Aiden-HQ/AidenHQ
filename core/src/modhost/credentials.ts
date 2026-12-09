@@ -155,7 +155,8 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
   // A lapsed sign-in: the connection needs connecting when calls naming no account lose their credential; a lapsed
   // second account fails only the calls that name it, so the healthy default keeps serving.
   const lapsed = async (connection: string, account: string, tx: Tx, why: string) => {
-    // Logged, since the status event fires only on a change: a lapse is otherwise indistinguishable from a token that no longer fits.
+    // Logged, since the status event fires only on a change: a lapse is otherwise indistinguishable from a token that no longer
+    // fits. Never the vendor's own words: an error text could echo what was sent.
     console.error(`credentials: ${connection}/${account} is signed out (${why}): it needs connecting again`);
     const { rows } = await tx.query("select 1 from core.connection_accounts where workspace_id = $1 and connection = $2 and account = $3 and is_default", [d.ws, connection, account]);
     if (rows[0]) await setStatus(connection, "needs_connect", tx);
@@ -227,7 +228,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
           throw err instanceof SignInUnavailable ? err : new SignInUnavailable(`${vendorOf(connection)} could not renew its sign-in: ${errText(err)}`);
         }
         if ("refused" in next) {
-          await lapsed(connection, account, tx, `${vendorOf(connection)} refused to renew it: ${next.refused}`);
+          await lapsed(connection, account, tx, `${vendorOf(connection)} refused to renew it`);
           return undefined;
         }
         // The answer replaces the expiry too: one it omits is no longer the old token's.

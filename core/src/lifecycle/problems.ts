@@ -267,20 +267,23 @@ export function upgradeProblems(d: ProblemDeps) {
   /**
    * Each sign-in connected under the release before that needs connecting now: one alert, once per release. A connection that
    * borrows another's sign-in is told as its lender, so Slack and its user connection are one page. Skipped when the owner
-   * was already paged about it (an agent's access page) since it last worked, or within the last day.
+   * was already paged about it (an agent's access page) since it last worked, or within the last day, and for a connection the
+   * owner disconnected (its last success cleared): that was their own word, not the update.
    */
   async function lostSignIns(release: string, before: string[], now: Date): Promise<void> {
     const rows = await q(
-      `select coalesce(c.transport->'auth'->>'credential', c.name) as signin, max(c.last_ok_at) as last_ok from core.connections c
+      `select coalesce(c.transport->'auth'->>'credential', c.name) as signin, max(c.last_ok_at) as last_ok, array_agg(c.name order by c.name) as names from core.connections c
          join core.modules m on m.workspace_id = c.workspace_id and m.name = c.module
-        where c.workspace_id = $1 and c.status = 'needs_connect' and m.enabled and m.state = 'loaded' and c.name = any($2) group by 1 order by 1`,
+        where c.workspace_id = $1 and c.status = 'needs_connect' and c.last_ok_at is not null and m.enabled and m.state = 'loaded' and c.name = any($2) group by 1 order by 1`,
       [d.ws, before],
     );
     for (const r of rows) {
       const signin = String(r.signin);
       const subject = needSubject(signin);
-      const since = Math.max(r.last_ok instanceof Date ? r.last_ok.getTime() : 0, now.getTime() - DAY_MS);
-      if (await pagedSince(d.store.pool, d.ws, subject, new Date(since))) continue;
+      const since = new Date(Math.max(r.last_ok instanceof Date ? r.last_ok.getTime() : 0, now.getTime() - DAY_MS));
+      // A page on the sign-in or on any connection borrowing it (an agent's access page names the one it saw) is the same outage.
+      const names = [signin, ...z.array(z.string()).parse(r.names)];
+      if ((await Promise.all([...new Set(names)].map((n) => pagedSince(d.store.pool, d.ws, needSubject(n), since)))).some(Boolean)) continue;
       const text = `${signin} stopped working after the update to ${release}: it was connected before and needs connecting again now. Only you can sign in: Settings → Connections → ${signin} → Connect.`;
       await d.owner.once(`connection-lost:${release}:${signin}`, text, "alert", subject);
     }

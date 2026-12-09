@@ -34,7 +34,7 @@ export const OWNER_CALL_DOC =
 
 const HEADROOM_USD = 1;
 const DAY_MS = 86_400_000;
-const Conn = z.object({ status: z.string(), last_ok_at: z.date().nullable(), lines: z.array(z.object({ key: z.string().optional(), state: z.string().optional() }).loose()).nullable() });
+const Conn = z.object({ status: z.string(), last_ok_at: z.date().nullable(), signin: z.string(), lines: z.array(z.object({ key: z.string().optional(), state: z.string().optional() }).loose()).nullable() });
 const Failed = z.object({ tool: z.string(), repo: z.string().nullable(), at: z.date() });
 
 const notOwners = (why: string) => refuse("not_owner_only", `${why}. Decide it yourself from the owner's decisions (owner_profile) and act, or hand it to the agent that can`);
@@ -69,7 +69,7 @@ async function check(tx: Tx, ws: WorkspaceId, call: OwnerCall): Promise<Refusal 
     // Well under the cap (a dollar of room for the next call's reservation), the cap is not what holds the task.
     return spent <= cap - HEADROOM_USD ? notOwners(`task #${call.task} has spent $${spent.toFixed(2)} of its $${cap.toFixed(2)} cap: it is not at the cap, so raising task_usd changes nothing`) : undefined;
   }
-  const row = (await tx.query("select status, last_ok_at, lines from core.connections where workspace_id = $1 and name = $2", [ws, call.connection])).rows[0];
+  const row = (await tx.query("select status, last_ok_at, coalesce(transport->'auth'->>'credential', name) as signin, lines from core.connections where workspace_id = $1 and name = $2", [ws, call.connection])).rows[0];
   if (!row) return refuse("unknown_connection", `no connection ${call.connection}`);
   const c = Conn.parse(row);
   if (call.write) {
@@ -91,9 +91,10 @@ async function check(tx: Tx, ws: WorkspaceId, call: OwnerCall): Promise<Refusal 
   }
   if (call.need) return (c.lines ?? []).some((l) => l.key === call.need && l.state === "warn") ? undefined : notOwners(`${call.connection} reports no need ${call.need} now`);
   if (c.status === "connected" || c.status === "disabled") return notOwners(`${call.connection} is ${c.status} and reports nothing the owner must fix; name its failing \`write\` or its \`need\``);
-  // One page per outage: since it last worked (and within a day), a page about it from anyone already waits on the owner.
-  const since = Math.max(c.last_ok_at?.getTime() ?? 0, Date.now() - DAY_MS);
-  const paged = await pagedSince(tx, ws, needSubject(call.connection), new Date(since));
+  // One page per outage: since it last worked (and within a day), a page about it, or about the sign-in it borrows, from
+  // anyone already waits on the owner.
+  const since = new Date(Math.max(c.last_ok_at?.getTime() ?? 0, Date.now() - DAY_MS));
+  const paged = (await pagedSince(tx, ws, needSubject(call.connection), since)) ?? (await pagedSince(tx, ws, needSubject(c.signin), since));
   return paged ? refuse("already_told", `the owner was paged at ${paged.toISOString()} that ${call.connection} needs them; it waits on them, so send nothing more about it`) : undefined;
 }
 

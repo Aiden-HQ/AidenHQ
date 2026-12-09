@@ -151,8 +151,8 @@ test("an owner call reaches the owner only while live state backs it", async () 
   const steward = await l.agent("steward", true);
   await l.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'conn', 'official', 'd', 'loaded')", [l.ws]);
   await l.q(
-    "insert into core.connections (workspace_id, name, module, transport, status, lines) values ($1, 'slack', 'conn', '{}', 'needs_connect', null), ($1, 'github', 'conn', '{}', 'connected', $2)",
-    [l.ws, JSON.stringify([{ key: "sso:agglayer", label: "agglayer", value: "needs SSO", state: "warn" }])],
+    "insert into core.connections (workspace_id, name, module, transport, status, lines) values ($1, 'slack', 'conn', '{}', 'needs_connect', null), ($1, 'slack_user', 'conn', $3, 'needs_connect', null), ($1, 'github', 'conn', '{}', 'connected', $2)",
+    [l.ws, JSON.stringify([{ key: "sso:agglayer", label: "agglayer", value: "needs SSO", state: "warn" }]), JSON.stringify({ auth: { credential: "slack" } })],
   );
   // pr_open on velocity failed two hours ago, and a release settled since.
   const write = randomUUID();
@@ -171,8 +171,9 @@ test("an owner call reaches the owner only while live state backs it", async () 
         alert("n2", "Velocity's PR needs the App's permission.", { class: "access", connection: "github" }),
         alert("n3", "pr_open is refused on velocity.", { class: "access", connection: "github", write }),
         alert("n4", "Slack lost its credential: reconnect it.", { class: "access", connection: "slack" }),
-        // One page per outage: the same need again, from anyone, waits on the owner's first page.
+        // One page per outage: the same need again, from anyone, or on a connection borrowing its sign-in, waits on the first page.
         alert("n4b", "Slack still needs reconnecting.", { class: "access", connection: "slack" }),
+        alert("n4c", "Slack's user connection needs reconnecting.", { class: "access", connection: "slack_user" }),
         alert("n5", "agglayer needs SSO authorized.", { class: "access", connection: "github", need: "sso:agglayer" }),
         call("n6", "core__ask", { question: "Raise task_usd so #1 can publish?", owner: { class: "limit", setting: "task_usd", task: 1 } }),
         // One-tap answers ask something, whatever the kind says.
@@ -189,10 +190,11 @@ test("an owner call reaches the owner only while live state backs it", async () 
   expect(said[2]).toContain("release r9 settled after that failure");
   expect(said[3]).toContain("queued for the owner");
   expect(said[4]).toContain("already_told");
-  expect(said[5]).toContain("queued for the owner");
+  expect(said[5]).toContain("already_told");
+  expect(said[6]).toContain("queued for the owner");
   // Task #1 (this run's own) has spent nothing: its cap is not what holds it.
-  expect(said[6]).toContain("not at the cap");
-  expect(said[7]).toContain("not_owner_only");
+  expect(said[7]).toContain("not at the cap");
+  expect(said[8]).toContain("not_owner_only");
   const told = (await l.events("notice.owner")).map((e) => z.object({ text: z.string(), subject: z.string().optional() }).parse(e.body));
   expect(told).toEqual([
     { text: "Slack lost its credential: reconnect it.", subject: "connection:slack" },
