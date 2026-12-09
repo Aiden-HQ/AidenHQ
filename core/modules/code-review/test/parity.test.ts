@@ -1,15 +1,14 @@
 // Behaviours the legacy code review had to fix, held in the new module.
-import { afterEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import type { HostWorld } from "../../../test/modhost-world.ts";
+import { sharedWorld } from "../../../test/shared-world.ts";
 import { until } from "../../../test/until.ts";
-import { finishCheck, newRuns, postOutcome, reviewWorld, type ReviewWorld } from "./world.ts";
+import { finishCheck, newRuns, postOutcome, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
 
-let h: ReviewWorld | undefined;
-afterEach(async () => {
-  await h?.close();
-  h = undefined;
-});
+// One world for the file, emptied before each journey; journeys use their own PRs and filter what they read.
+const fresh = sharedWorld(bootReviewWorld, resetReviewWorld);
+let h: ReviewWorld;
 
 const A = "a".repeat(40);
 const B = "b".repeat(40);
@@ -45,14 +44,14 @@ const imp = (id: string) => ({ id, severity: "important", path: "src/a.ts", line
 
 // Own means the instance's own login; the footer is text anyone can paste.
 test("a fork PR carrying the AidenHQ footer is still an outsider's", async () => {
-  h = await reviewWorld({ code_review: { repos: [{ repo: REPO, forks: "auto" }] } }, FILES);
+  h = await fresh({ code_review: { repos: [{ repo: REPO, forks: "auto" }] } }, FILES);
   await deliver(h, event("pull_request.opened", A, { fork: true, author_kind: "agent" }));
   expect(await rows(h, `select own, tier from ${T}.prs`)).toEqual([{ own: false, tier: "sensitive" }]);
 });
 
 // A dismissal once changed the verdict but left the old status on GitHub.
 test("the owner's dismissal turns the head's status to success", async () => {
-  h = await reviewWorld({ code_review: WATCHED }, FILES);
+  h = await fresh({ code_review: WATCHED }, FILES);
   const [t] = await deliver(h, event("pull_request.opened", A));
   await record(h, runOf(t), [imp("f1")]);
   await posted(h, runOf(t));
@@ -65,7 +64,7 @@ test("the owner's dismissal turns the head's status to success", async () => {
 // Only the mandatory recheck lifts a blocker.
 test("an advisory review's fixed list never closes a blocker; the mandatory recheck does", async () => {
   const both = { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { push_rounds: 1, on_open: [{ engine: "codex", model: "m/gate", effort: "low", mandatory: true }, { engine: "codex", model: "m/advice", effort: "low" }] } } }] };
-  h = await reviewWorld({ code_review: both }, FILES);
+  h = await fresh({ code_review: both }, FILES);
   const opening = await deliver(h, event("pull_request.opened", A));
   expect(opening).toHaveLength(2);
   const runs = await rows(h, `select id, mandatory from ${T}.runs`);
@@ -84,7 +83,7 @@ test("an advisory review's fixed list never closes a blocker; the mandatory rech
 
 // An answered finding keeps its outcome when a later review names it again.
 test("a closed finding stays closed when a later review names it again", async () => {
-  h = await reviewWorld({ code_review: WATCHED }, FILES);
+  h = await fresh({ code_review: WATCHED }, FILES);
   const [t] = await deliver(h, event("pull_request.opened", A));
   await record(h, runOf(t), [imp("f1")]);
   await posted(h, runOf(t));
@@ -98,7 +97,7 @@ test("a closed finding stays closed when a later review names it again", async (
 
 // A refused post never passes as reviewed.
 test("a refused post holds the head with not_posted and a failing status", async () => {
-  h = await reviewWorld({ code_review: WATCHED }, FILES);
+  h = await fresh({ code_review: WATCHED }, FILES);
   const [t] = await deliver(h, event("pull_request.opened", A));
   await record(h, runOf(t), []);
   await postOutcome(h, runOf(t), "refused", "GitHub refused the review");
@@ -109,7 +108,7 @@ test("a refused post holds the head with not_posted and a failing status", async
 
 // Findings gate once posted, never before.
 test("a review's findings gate only once it is posted", async () => {
-  h = await reviewWorld({ code_review: WATCHED }, FILES);
+  h = await fresh({ code_review: WATCHED }, FILES);
   const [t] = await deliver(h, event("pull_request.opened", A));
   await record(h, runOf(t), [imp("f1")]);
   expect(await gate(h, A)).toMatchObject({ verdict: "wait", reasons: [{ code: "running" }], open_important: 0 });
@@ -120,7 +119,7 @@ test("a review's findings gate only once it is posted", async () => {
 // The tier is read per head, and a higher tier gets its full opening review.
 test("a push that raises the tier queues that tier's opening review", async () => {
   const rules = { repos: [{ repo: REPO, rules: [{ when: { base: ["release"] }, tier: "sensitive" }, { tier: "standard" }], by_tier: { standard: { push_rounds: 1 } } }] };
-  h = await reviewWorld({ code_review: rules }, FILES);
+  h = await fresh({ code_review: rules }, FILES);
   await deliver(h, event("pull_request.opened", A));
   await deliver(h, event("pull_request.synchronize", B, { base_ref: "release" }));
   expect(await rows(h, `select tier, tier_head from ${T}.prs`)).toEqual([{ tier: "sensitive", tier_head: B }]);
@@ -129,7 +128,7 @@ test("a push that raises the tier queues that tier's opening review", async () =
 
 // Drafts and forks wait until asked.
 test("a draft is reviewed only once ready; a fork waits under forks manual", async () => {
-  h = await reviewWorld({ code_review: WATCHED }, FILES);
+  h = await fresh({ code_review: WATCHED }, FILES);
   expect(await deliver(h, event("pull_request.opened", A, { draft: true }))).toEqual([]);
   expect(await deliver(h, event("pull_request.ready_for_review", A))).toHaveLength(1);
   expect(await deliver(h, event("pull_request.opened", B, { number: 8, fork: true }))).toEqual([]);
@@ -137,14 +136,14 @@ test("a draft is reviewed only once ready; a fork waits under forks manual", asy
 
 // An edit that changes no code buys no review.
 test("an edit queues no review", async () => {
-  h = await reviewWorld({ code_review: WATCHED }, FILES);
+  h = await fresh({ code_review: WATCHED }, FILES);
   expect(await deliver(h, event("pull_request.opened", A))).toHaveLength(1);
   expect(await deliver(h, event("pull_request.edited", A), event("pull_request.converted_to_draft", A, { draft: true }))).toEqual([]);
 });
 
 // One review per head.
 test("a reopened PR at a reviewed head queues nothing", async () => {
-  h = await reviewWorld({ code_review: WATCHED }, FILES);
+  h = await fresh({ code_review: WATCHED }, FILES);
   const [t] = await deliver(h, event("pull_request.opened", A));
   await record(h, runOf(t), []);
   await posted(h, runOf(t));
@@ -154,7 +153,7 @@ test("a reopened PR at a reviewed head queues nothing", async () => {
 });
 
 test("recording a done run again files nothing", async () => {
-  h = await reviewWorld({ code_review: WATCHED }, FILES);
+  h = await fresh({ code_review: WATCHED }, FILES);
   const [t] = await deliver(h, event("pull_request.opened", A));
   await record(h, runOf(t), [imp("f1")]);
   // The same check's end delivered again (with another result) records nothing more.

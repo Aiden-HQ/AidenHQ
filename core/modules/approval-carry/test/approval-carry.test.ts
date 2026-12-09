@@ -1,13 +1,12 @@
-import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { contextFile } from "../src/evaluate.ts";
+import { sharedWorld } from "../../../test/shared-world.ts";
 import { approvalCarryWorld, REPO, sha, type ApprovalCarryWorld } from "./world.ts";
 
 setDefaultTimeout(60_000);
-let h: ApprovalCarryWorld | undefined;
-afterEach(async () => {
-  await h?.close();
-  h = undefined;
-});
+// One world for the file, emptied before each journey (PR 7 throughout).
+const fresh = sharedWorld(approvalCarryWorld, (w) => w.reset());
+let h: ApprovalCarryWorld;
 
 const A = sha("a"), H = sha("b"), H2 = sha("c"), M = sha("1"), B1 = sha("2");
 const CONTEXT = "aidenhq/approval-holds";
@@ -17,7 +16,7 @@ const rows = async (x: ApprovalCarryWorld, sql: string) => (await x.db.owner.poo
 
 /** The PR (number 7) with one approval at A. A push to `head` after it is an ordinary one: A is an ancestor, the base never moved past B1. */
 async function open(mode: "observe" | "enforce" = "enforce", head = H) {
-  h = await approvalCarryWorld();
+  h = await fresh();
   await h.setting("approval_carry", { repos: { [REPO]: { enabled: true, mode, model: MODEL } } });
   await h.baseAt("main");
   await h.reviews([{ id: 1, commit: A }]);
@@ -30,7 +29,7 @@ const run = (name = CONTEXT) => (e: { args?: Record<string, unknown> }) => e.arg
 const check = (conclusion: string | null, sha: string, extra: Record<string, unknown> = {}) => expect.objectContaining({ kind: "call", connection: "github_checker", tool: "checker_check_run", args: expect.objectContaining({ repo: REPO, sha, conclusion, ...extra }) });
 
 test("a repo that is not enabled posts nothing", async () => {
-  h = await approvalCarryWorld();
+  h = await fresh();
   await h.baseAt("main");
   await h.reviews([{ id: 1, commit: A }]);
   await h.pr({ head: A });
@@ -95,7 +94,6 @@ test("a retarget fails without a judge run, even when it happened before the fir
   await x.compare({ [`release>${A}`]: { status: "ahead", merge_base: M } });
   expect(await x.github("pull_request.edited", { number: 7, changed: "base", base_ref: "release", base_ref_before: "main" })).toEqual([check("failure", A, { title: expect.stringContaining("retargeted") })]);
   // First seen after the retarget: the baseline holds the base at the review's time (from the timeline), so it still fails.
-  await x.close();
   const y = await open("enforce", A);
   await y.pr({ head: A, base_ref: "release" });
   await y.compare({ [`release>${A}`]: { status: "ahead", merge_base: M } });

@@ -1,15 +1,14 @@
-import { afterEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import type { HostWorld } from "../../../test/modhost-world.ts";
+import { sharedWorld } from "../../../test/shared-world.ts";
 import { OUTAGE_RUNS, stateOf } from "../src/health.ts";
-import { finishCheck, newRuns, reviewWorld, type ReviewWorld } from "./world.ts";
+import { finishCheck, newRuns, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
 
 // A run of review checks that fail to run reaches the fleet's settler through `module.health` (fleet_status `degraded_modules`).
 
-let h: ReviewWorld | undefined;
-afterEach(async () => {
-  await h?.close();
-  h = undefined;
-});
+// One world for the file, emptied before each journey.
+const fresh = sharedWorld(bootReviewWorld, resetReviewWorld);
+let h: ReviewWorld;
 
 const REPO = "acme/app";
 const FILES = [{ filename: "src/a.ts", additions: 20, deletions: 5 }];
@@ -41,7 +40,7 @@ test("three failed-to-run reviews across two PRs are degraded with the newest re
 });
 
 test("consecutive failed checks on different PRs raise one degraded signal with the real reason, and the next review that runs clears it", async () => {
-  h = await reviewWorld({ code_review: { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { push_rounds: 1 } } }] } }, FILES);
+  h = await fresh({ code_review: { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { push_rounds: 1 } } }] } }, FILES);
   const runs = [await open(h, 1), await open(h, 2)];
   for (const r of runs) await finishCheck(h, r, { findings: [] }, { verdict: "fail" });
   expect(await health(h)).toEqual([]);
