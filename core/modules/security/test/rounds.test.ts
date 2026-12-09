@@ -395,6 +395,8 @@ test("an import run after the seed applies the verdicts that still stand to the 
   const row = (id: string, over: Row = {}) => ({ finding_id: id, target: "host", package: id, version: "1", vuln_id: `CVE-${id}`, severity: "high", fixed_version: null, fix_state: null, present: true, ingested_at: old, ...over });
   await seedRows(s.query, [row("r-kept"), row("r-changed"), row("r-newer", { verdict: "not-affected", verdict_reason: "judged since", verdict_by: "security-watch", verdict_at: "2026-12-09T07:00:00.000Z" })]);
   await s.query("select setval('seq', 900)");
+  // The seed is done: what the import applies now, it says.
+  await s.query("insert into seeded (id, done) values (1, true) on conflict (id) do update set done = true");
   const newerSeq = (await s.query("select seq::text as seq from findings where finding_id = 'r-newer'")).rows[0]?.seq;
   const v = (id: string, over: Row = {}) => ({ finding_id: id, verdict: "confirmed", reason: "reachable", by_agent: "security-watch", decided_at: "2026-12-07T00:00:00.000Z", at_severity: "high", at_fixed_version: null, at_fix_state: null, at_present: true, ...over });
   const out = await legacyInvoke(h, "security", "/nonexistent", [], {}, { "src_security.verdict": [v("r-kept"), v("r-changed", { at_severity: "low" }), v("r-newer"), v("r-gone")] });
@@ -406,7 +408,7 @@ test("an import run after the seed applies the verdicts that still stand to the 
     { finding_id: "r-newer", verdict: "not-affected", verdict_reason: "judged since", verdict_by: "security-watch", verdict_at: "2026-12-09T07:00:00.000Z", seq: newerSeq, changed_at: old },
   ]);
   // Again: nothing left to apply, nothing moves.
-  expect(await legacyInvoke(h, "security", "/nonexistent", [], {}, { "src_security.verdict": [v("r-kept")] })).toMatchObject({ ok: true, value: { counts: { verdict: 1 } } });
+  expect(await legacyInvoke(h, "security", "/nonexistent", [], {}, { "src_security.verdict": [v("r-kept")] })).toMatchObject({ ok: true, value: { counts: { verdict: 1 }, notes: [expect.stringContaining("0 of the 1 verdicts applied")] } });
   expect((await s.query("select seq::text as seq from findings where finding_id = 'r-kept'")).rows).toEqual([{ seq: "901" }]);
   s.release();
 });

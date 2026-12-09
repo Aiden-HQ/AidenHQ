@@ -4,11 +4,10 @@ import { existsSync, mkdtempSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { census, importModuleStores, pgDumpSchema, reimportModuleWarehouse, type ModuleImports, type StepCtx } from "../../src/cutover/index.ts";
+import { census, importModuleStores, pgDumpSchema, type ModuleImports, type StepCtx } from "../../src/cutover/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
 import { syncRoutineSubscription, Selector } from "../../src/work/index.ts";
 import { world, type World } from "../fixture.ts";
-import { emptyDb } from "../harness.ts";
 import { buildLegacyMini, type LegacyMini } from "../fixtures/legacy-mini/index.ts";
 
 setDefaultTimeout(30_000);
@@ -272,42 +271,6 @@ describe("cutover module imports", () => {
       expect(owed).toContainEqual({ store: TG, state: "outbox", count: 1 });
     } finally {
       m.close();
-    }
-  });
-
-  test("an open install runs a module's warehouse import again from a copy of legacy's warehouse, and only that kind of import", async () => {
-    const w = await world();
-    const legacy = await emptyDb();
-    try {
-      await legacy.store.pool.query("create schema src_sec; create table src_sec.verdict (finding_id text, verdict text); insert into src_sec.verdict values ('f1', 'confirmed'), ('f2', 'not-affected')");
-      const dir = mkdtempSync(join(tmpdir(), "legacy-stage-"));
-      let value: unknown = { counts: { verdict: 2 }, notes: ["2 applied"], dropped: [{ table: "x", why: "derived" }] };
-      const seen: unknown[] = [];
-      const modules: ModuleImports = {
-        files: (m) => (m === "files" ? [INTAKE] : undefined),
-        warehouse: () => ({ sec: ["src_sec.verdict"], files: ["src_sec.verdict"] }),
-        stage: (m) => (m === "sec" || m === "files" ? { dir, at: "/legacy" } : undefined),
-        invoke: async (_m, input) => {
-          const i = input as { files: unknown[]; warehouse: Record<string, string> };
-          // The worker reads the table staged in its slot, as at the cutover.
-          const db = new DatabaseSync(join(dir, "sec", "warehouse", "src_sec.verdict"), { readOnly: true });
-          seen.push({ files: i.files, at: i.warehouse["src_sec.verdict"], rows: db.prepare("select row from rows").all().map((r) => JSON.parse(String(r.row))) });
-          db.close();
-          return { ok: true, value };
-        },
-      };
-      const ctx = { owner: w.db.owner, ws: w.ws, src: { pcSchema: "cutover_pc" }, modules, warehouseUrl: legacy.url };
-      expect(await reimportModuleWarehouse(ctx, "sec")).toEqual({ counts: { verdict: 2 }, notes: ["2 applied", "dropped x: derived"] });
-      expect(seen).toEqual([{ files: [], at: "/legacy/sec/warehouse/src_sec.verdict", rows: [{ finding_id: "f1", verdict: "confirmed" }, { finding_id: "f2", verdict: "not-affected" }] }]);
-      expect(existsSync(join(dir, "sec"))).toBe(false);
-      // What only the cutover carries stops the run by name, as does a module that also reads legacy files or claims no table.
-      value = { counts: {}, cursors: RESULT.cursors };
-      await expect(reimportModuleWarehouse(ctx, "sec")).rejects.toThrow(/returned source cursors, which only the cutover carries/);
-      await expect(reimportModuleWarehouse(ctx, "files")).rejects.toThrow(/also reads legacy files/);
-      await expect(reimportModuleWarehouse(ctx, "intake")).rejects.toThrow(/declares no legacy warehouse tables/);
-    } finally {
-      await legacy.drop();
-      await w.close();
     }
   });
 });
