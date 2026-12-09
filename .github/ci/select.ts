@@ -117,12 +117,13 @@ function bunChanged(core: string, base: string, all: string[]): string[] | null 
 }
 
 const git = (...args: string[]) => execFileSync("git", args, { encoding: "utf8", maxBuffer: 64 << 20 }).trim();
-// --no-renames: a moved file lists both its old and its new path, so the suites of both sides run.
+// --no-renames: a moved file lists both its old and its new path, so the suites of both sides run. The working tree (uncommitted
+// and untracked files) counts, so a local run (scripts/ci-local.ts) selects what it will push; CI's checkout is clean.
 function changedFiles(full = process.env.FULL === "1"): string[] | null {
   const base = process.env.BASE;
   if (full) { console.error("Everything: a full run (main, the nightly or by hand)"); return null; }
   if (!base || /^0+$/.test(base)) { console.error("Everything: there is no base commit to diff"); return null; }
-  try { return git("diff", "--name-only", "--no-renames", base, "HEAD").split("\n").filter(Boolean); }
+  try { return [...new Set(`${git("diff", "--name-only", "--no-renames", base)}\n${git("ls-files", "--others", "--exclude-standard")}`.split("\n"))].filter(Boolean); }
   catch { console.error(`Everything: the diff from ${base.slice(0, 12)} can't be computed`); return null; }
 }
 

@@ -19,6 +19,28 @@ const state = (s: Record<string, unknown>) => ({ _: "updateAuthorizationState", 
 const user = { _: "user", id: 42, first_name: "Owner", last_name: "", usernames: { active_usernames: ["owner"] }, type: { _: "userTypeRegular" } };
 
 describe("auth", () => {
+  it("a carried session still opening reads reconnecting, while a fresh signed-out start reads idle", () => {
+    const dir = mkdtempSync(join(tmpdir(), "tg-carried-"));
+    mkdirSync(join(dir, "tdlib"));
+    const td = new FakeTd();
+    const carried = createAuth({ configured: () => true, open: () => td, store: openStore(tmp("s.sqlite")), dataDir: dir, log: { info() {}, warn() {}, error() {} }, exit: () => undefined });
+    expect(carried.deviceState()).toEqual({ state: "reconnecting" });
+    td.emit(state({ _: "authorizationStateWaitPhoneNumber" }));
+    expect(carried.deviceState()).toEqual({ state: "idle" });
+
+    const fresh = createAuth({ configured: () => true, open: () => new FakeTd(), store: openStore(tmp("s.sqlite")), dataDir: mkdtempSync(join(tmpdir(), "tg-fresh-")), log: { info() {}, warn() {}, error() {} }, exit: () => undefined });
+    expect(fresh.deviceState()).toEqual({ state: "idle" });
+  });
+
+  it("a carried session that never opens reads failed after the start window", () => {
+    let at = 1_000;
+    const dir = mkdtempSync(join(tmpdir(), "tg-stuck-"));
+    mkdirSync(join(dir, "tdlib"));
+    const stuck = createAuth({ configured: () => true, open: () => new FakeTd(), store: openStore(tmp("s.sqlite")), dataDir: dir, now: () => at, log: { info() {}, warn() {}, error() {} }, exit: () => undefined });
+    expect(stuck.deviceState()).toEqual({ state: "reconnecting" });
+    at += 120_001;
+    expect(stuck.deviceState()).toMatchObject({ state: "failed", detail: expect.stringContaining("did not open") });
+  });
 
   it("qr then password then ready", async () => {
     const td = new FakeTd();

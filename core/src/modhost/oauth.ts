@@ -257,8 +257,9 @@ export async function authorize(ep: Endpoints, o: { client: string; redirectUri:
 function parsePair(raw: unknown, tokenIn?: "authed_user", now = Date.now()): Pair {
   if (!isMap(raw)) throw new SignInError("its answer was not a valid OAuth answer");
   if (typeof raw.error === "string") throw new SignInError(`the vendor refused: ${String(raw.error_description ?? raw.error).slice(0, 200)}`);
+  // A vendor that nests its user token may also answer it flat (Slack's oauth.v2.user.access does): the nested token wins.
   const nested = tokenIn ? raw[tokenIn] : undefined;
-  const from: Record<string, unknown> = tokenIn ? (isMap(nested) ? nested : {}) : raw;
+  const from: Record<string, unknown> = isMap(nested) && str(nested.access_token) ? nested : raw;
   const access = str(from.access_token);
   if (!access) throw new SignInError("its answer was not a valid OAuth answer: no access token");
   const expiresIn = Number(from.expires_in ?? raw.expires_in);

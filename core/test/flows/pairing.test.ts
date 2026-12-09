@@ -83,11 +83,14 @@ const WRONG = "wrong guess 12345";
 
 // A scripted adapter behind the kernel's real adapter client: one pairing in progress per service, Telegram-like (a QR
 // that moves to a password step) or WhatsApp-like (a QR, or a code for a number).
+type TgStep = "idle" | "qr" | "password" | "linked" | "reconnecting" | "failed";
+type WaStep = "idle" | "qr" | "code" | "linked" | "reconnecting" | "failed";
+type FakeState = { tg: { step: TgStep; why?: string; unreachable: boolean; missing: boolean }; wa: { step: WaStep; why?: string; unreachable: boolean; missing: boolean } };
 function fakeAdapters() {
   const log: { service: string; tool: string; args: unknown }[] = [];
-  const fresh = () => ({
-    tg: { step: "idle" as "idle" | "qr" | "password" | "linked" | "failed", why: undefined as string | undefined, unreachable: false },
-    wa: { step: "idle" as "idle" | "qr" | "code" | "linked" | "failed", why: undefined as string | undefined, unreachable: false },
+  const fresh = (): FakeState => ({
+    tg: { step: "idle", unreachable: false, missing: false },
+    wa: { step: "idle", unreachable: false, missing: false },
   });
   const s = fresh();
   const reset = () => {
@@ -110,6 +113,7 @@ function fakeAdapters() {
       case PAIR_STATUS_TOOL:
         if (a.step === "linked") return text({ state: "linked", account: service === "tg" ? "telegram:42" : "whatsapp:111" });
         if (a.step === "failed" || a.step === "idle") return text({ state: "failed", why: a.why ?? "No sign-in is in progress: press Connect." });
+        if (a.step === "reconnecting") return text({ state: "waiting" });
         if (a.step === "password") return text({ state: "waiting", step: { kind: "password_needed", label: "Two-step verification password" }, ...(a.why ? { why: a.why } : {}) });
         return text({ state: "waiting", step: a.step === "code" ? { kind: "code", value: "ABCD-EFGH" } : { kind: "qr", value: `${service}://login?token=2` } });
       case PAIR_SUBMIT_TOOL:
@@ -154,7 +158,13 @@ async function setup() {
     },
   });
   const w = h;
-  client = adapterClient({ store: w.core.store, ws: w.ws, vault: w.vault.vault, locate: (c) => (c === "pair_tg" ? { service: "tg-live", url: "http://adapter.test/tg" } : c === "pair_wa" ? { service: "wa-live", url: "http://adapter.test/wa" } : undefined), call: fake.call });
+  client = adapterClient({
+    store: w.core.store,
+    ws: w.ws,
+    vault: w.vault.vault,
+    locate: (c) => (c === "pair_tg" && !fake.s.tg.missing ? { service: "tg-live", url: "http://adapter.test/tg" } : c === "pair_wa" && !fake.s.wa.missing ? { service: "wa-live", url: "http://adapter.test/wa" } : undefined),
+    call: fake.call,
+  });
   const decl = (name: string, id: string, phone: boolean): ConnectionDecl => ({
     name,
     module: "pairvendor",
@@ -232,7 +242,7 @@ test("a Telegram link: the QR, then the two-step password, then linked and recor
   expect(await connected()).toBe(had + 1);
 });
 
-test("Test on a link that held but can't be proven now records the problem; a link never made stays not connected", async () => {
+test("Test reports an adapter that can't be reached without downgrading a link that held; a link never made stays not connected", async () => {
   const { w, fake, call, row } = env;
   const TEST = "/api/connections/:id/test";
   fake.s.wa.unreachable = true;
@@ -241,7 +251,17 @@ test("Test on a link that held but can't be proven now records the problem; a li
   await w.core.store.pool.query("update core.connections set status = 'connected' where workspace_id = $1 and name = 'pair_tg'", [w.ws]);
   fake.s.tg.unreachable = true;
   const out = await call("POST", TEST, { id: "pair_tg" });
-  expect(out.body).toMatchObject({ state: "checked", status: "problem", problem: expect.stringContaining("can't be verified") });
+  expect(out.body).toMatchObject({ state: "checked", status: "connected", problem: expect.stringContaining("not answering") });
+  expect((await row("pair_tg")).status).toBe("connected");
+});
+
+test("an adapter never placed is a definite failure, not a wait", async () => {
+  const { w, fake, call, row } = env;
+  const TEST = "/api/connections/:id/test";
+  await w.core.store.pool.query("update core.connections set status = 'connected' where workspace_id = $1 and name = 'pair_tg'", [w.ws]);
+  fake.s.tg.missing = true;
+  const out = await call("POST", TEST, { id: "pair_tg" });
+  expect(out.body).toMatchObject({ state: "checked", status: "problem", problem: expect.stringContaining("not placed") });
   expect((await row("pair_tg")).status).toBe("problem");
 });
 
@@ -279,6 +299,20 @@ test("a carried session needs no owner visit: asking the adapters reads a signed
   // Connected rows are not asked again: a later sign-out reads as a problem only through Test, never demoted by this sweep.
   fake.s.tg.step = "idle";
   expect(await w.host.signin.attestAdapters()).toEqual([]);
+  expect((await row("pair_tg")).status).toBe("connected");
+});
+
+test("a reconnecting adapter's check waits without downgrading a link that held", async () => {
+  const { w, fake, call, row } = env;
+  const TEST = "/api/connections/:id/test";
+  fake.s.tg.step = "reconnecting"; // a carried session still reconnecting
+  await w.core.store.pool.query("update core.connections set status = 'connected' where workspace_id = $1 and name = 'pair_tg'", [w.ws]);
+  const out = await call("POST", TEST, { id: "pair_tg" });
+  expect(out.body).toMatchObject({ state: "checked", status: "connected", problem: expect.stringContaining("reconnecting") });
+  expect((await row("pair_tg")).status).toBe("connected");
+  fake.s.tg.step = "qr"; // the owner started pairing again over the link that held
+  const step = await call("POST", TEST, { id: "pair_tg" });
+  expect(step.body).toMatchObject({ state: "checked", status: "connected", problem: expect.stringContaining("waiting for its sign-in step") });
   expect((await row("pair_tg")).status).toBe("connected");
 });
 
