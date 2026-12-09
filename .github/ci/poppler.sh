@@ -3,7 +3,7 @@
 #   bubblewrap: on the runner image already (the module sandbox tests fail, never skip, without it); only its AppArmor profile is
 #     written, since hosted Ubuntu restricts unprivileged user namespaces.
 #   poppler-utils (`pdftotext`, which core/test/flows/task-tools.test.ts runs for real): not on the image. Its .deb files come from
-#     the actions cache (key: release + this file's hash) and install with `dpkg -i`: no network, no index. Only a cold cache
+#     the actions cache (key: release + this file's hash) and install as local files (`apt-get install ./x.deb`): no network, no index. Only a cold cache
 #     (the first run, an eviction after 7 idle days, an edit of this file) downloads them with apt, once; main's run saves them.
 # Usage: poppler.sh <debs dir> <cache-hit: true|false>
 set -euo pipefail
@@ -16,7 +16,8 @@ explain() {
   exit 1
 }
 
-install_cached() { ls "$dir"/*.deb > /dev/null 2>&1 && sudo dpkg -i "$dir"/*.deb > /dev/null; }
+# apt checks the dependencies before it unpacks anything (a failed `dpkg -i` can leave half-installed packages) and needs no network when they are present.
+install_cached() { ls "$dir"/*.deb > /dev/null 2>&1 && sudo apt-get install -y -qq --no-install-recommends "$dir"/*.deb > /dev/null; }
 
 download() {
   rm -rf "$dir"; mkdir -p "$dir"
