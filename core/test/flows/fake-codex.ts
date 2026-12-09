@@ -2,7 +2,7 @@
 // notifies as Codex does. FAKE_CODEX_MODE: `steer` (a steer is read at once; the turn completes once FAKE_CODEX_STEERS were),
 // `refuse` (every steer is refused), `unread` (a steer is accepted, never read, and the turn completes), `missing` (the pinned
 // registry answers a tool the thread's catalog lacks with a failed function-call output), `missing-provider` (the provider refuses
-// it in an error notification), `reads-marker` (command output that merely mentions the refusal words, and the turn completes).
+// it in an error notification), `reads-marker` (a tool's own output is the refusal text exactly, and the turn completes).
 // `missing` and `missing-provider` never complete the turn. The turn ends by itself after FAKE_CODEX_HOLD_MS. Every steer's
 // params are appended to FAKE_CODEX_LOG.
 import { appendFileSync } from "node:fs";
@@ -37,7 +37,7 @@ for await (const line of createInterface({ input: process.stdin })) {
       if (mode === "missing") {
         // A tool the thread's catalog lacks, as the pinned registry answers it: a function-call output to the model, not an error,
         // and only on the raw item stream. Codex 0.166.0 serializes the output's body directly, as a string.
-        if (raw) for (let i = 0; i < 2; i++) send({ method: "rawResponseItem/completed", params: { item: { type: "function_call_output", output: "unsupported call: core__task_get" } } });
+        if (raw) for (let i = 0; i < 2; i++) send({ method: "rawResponseItem/completed", params: { item: { type: "function_call_output", call_id: "", output: "unsupported call: core__task_get" } } });
         break;
       }
       if (mode === "missing-provider") {
@@ -46,8 +46,8 @@ for await (const line of createInterface({ input: process.stdin })) {
         break;
       }
       if (mode === "reads-marker") {
-        // A grep or a cat of the harness itself: the words are in the output, but this is not the registry's refusal.
-        if (raw) send({ method: "rawResponseItem/completed", params: { item: { type: "function_call_output", output: "core/image/runner/harness-codex.ts:33: unsupported call: <name>\ncore/image/runner/harness-codex.ts:34: does not exist in this conversation" } } });
+        // A tool's own output, even the refusal text exactly: its call id is the model's, so it is not the registry's answer.
+        if (raw) send({ method: "rawResponseItem/completed", params: { item: { type: "function_call_output", call_id: "call-1", output: "unsupported call: core__task_get" } } });
         setTimeout(finish, hold);
         break;
       }

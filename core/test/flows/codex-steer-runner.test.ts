@@ -214,7 +214,7 @@ test("a resumed thread's provider error for a tool absent from it also ends the 
   expect(loadSession(state)).toBeNull();
 });
 
-test("tool output that merely mentions the refusal words leaves the run and its thread alone", async () => {
+test("a tool's own output leaves the run and its thread alone even when it is the refusal text", async () => {
   const { inbox } = scripted([]);
   const { result, state } = await turn({ FAKE_CODEX_MODE: "reads-marker" }, inbox);
   expect(result.exit).toBe("done");

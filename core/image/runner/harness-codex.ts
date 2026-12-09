@@ -33,7 +33,7 @@ const WORK_ITEMS = new Set(["commandExecution", "fileChange", "webSearch"]);
 // A tool the thread's catalog lacks ends the run: the provider says it is not in the conversation, or the pinned registry answers `unsupported call: <name>`, and the next run starts a fresh thread.
 const MISSING_TOOL = /does not exist in this conversation|unsupported call: /;
 type Turn = { id?: string; status?: string; error?: { message?: string } | null };
-type Item = { type?: string; text?: string; command?: string; server?: string; tool?: string; arguments?: unknown; query?: string; changes?: { path?: string }[]; content?: { text?: string }[]; error?: unknown; output?: unknown };
+type Item = { type?: string; call_id?: string; text?: string; command?: string; server?: string; tool?: string; arguments?: unknown; query?: string; changes?: { path?: string }[]; content?: { text?: string }[]; error?: unknown; output?: unknown };
 type Message = { id?: number; method?: string; result?: unknown; error?: { message?: string }; params?: { turn?: Turn; error?: unknown; item?: Item; delta?: unknown } };
 const sleep = (ms: number, signal: AbortSignal) => new Promise<void>((ok) => (signal.aborted ? ok() : (signal.addEventListener("abort", () => ok(), { once: true }), void setTimeout(ok, ms))));
 // A function-call output's body: 0.166.0 serializes it directly as a string or content items, and an older build wrapped it in `{ success, body }`, whose `success` is never serialized.
@@ -46,10 +46,10 @@ const outputText = (output: unknown): string | undefined => {
   return typeof body === "string" ? body : body?.map((c) => c.text ?? "").join("\n");
 };
 
-/** The pinned registry's miss is its whole function-call output, one line naming the tool: command output that merely mentions it is not a miss. */
+/** Codex's own non-dispatched answer carries an empty call id, while a tool's output carries the model's: text a tool returned can't be mistaken for the registry's miss. */
 const REFUSED_CALL = /^unsupported call: \S+$/;
 const refusedOutput = (item: Item | undefined): string | undefined => {
-  if (item?.type !== "function_call_output") return undefined;
+  if (item?.type !== "function_call_output" || item.call_id) return undefined;
   const said = outputText(item.output)?.trim();
   return said !== undefined && REFUSED_CALL.test(said) ? said.slice(0, 500) : undefined;
 };
