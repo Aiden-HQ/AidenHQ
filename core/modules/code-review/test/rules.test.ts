@@ -125,4 +125,9 @@ test("a retired model's failed push review keeps the head waiting until a run th
   // A tier that no longer takes push reviews has no replacement to queue: the retired failure blocks nothing.
   const openOnly = { name: "standard" as const, cfg: { ...entry.tiers.standard, on_push: [], push_rounds: 0 } };
   expect(codes(facts({ tier: openOnly, head: B, seen: B, rounds: 0, runs: [opener, retired] }))).toEqual([]);
+  // A tier with two mandatory push reviewers: the second one's run at B is no replacement for the one that retired.
+  const one = run({ head: B, moment: "push", engine: "codex-native", model: "~openai/gpt-terra-latest", effort: "low" });
+  const two = { name: "standard" as const, cfg: { ...spent.cfg, on_push: [...spent.cfg.on_push, { ...spent.cfg.on_push[0]!, effort: "high" }] } };
+  expect(codes(facts({ tier: two, head: B, seen: B, rounds: 1, runs: [opener, retired, one] }))).toEqual(["failed"]);
+  expect(codes(facts({ tier: two, head: B, seen: B, rounds: 1, runs: [opener, retired, one, { ...one, effort: "high", created: 4 }] }))).toEqual([]);
 });
