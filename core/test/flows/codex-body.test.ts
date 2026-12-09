@@ -88,6 +88,10 @@ async function box(l: LoopWorld, task: TaskId, n: number, servedNames?: string[]
     listed: async (names: string[]) => {
       if (calls && caller) await calls.listed(caller, names);
     },
+    // A tools/list after the box was relaunched, which the caller's generation rides on.
+    listedAt: async (gen: number, names: string[]) => {
+      if (calls && caller) await calls.listed({ ...caller, gen }, names);
+    },
   };
 }
 // The box ends as the runner reports it; a run that says nothing of its calls made one.
@@ -209,6 +213,25 @@ test("a replacement thread in the same box records the catalog it registered, no
   // box's full catalog (r-1's) must not approve a resume of the shorter replacement.
   await l.tx((x) => comment(x, task, { body: "And once more", by: l.owner }));
   expect((await box(l, task, 3)).spec.fresh).toBe(true);
+}, 30_000);
+
+test("a replacement generation records the catalog its replacement thread registered", async () => {
+  const l = await codexWorld();
+  const agent = await l.agent("aiden");
+  await l.tool(agent, "web", "search");
+  const task = await l.task(agent, { title: "Replace", body: "Match it." });
+  const first = await box(l, task, 1);
+  const full = first.spec.toolCatalog;
+  // The box dies and is relaunched as generation 2 before its thread id is saved; the replacement thread lists a shorter catalog.
+  await l.q("update core.sandboxes set gen = 2 where id = $1", [first.id]);
+  await first.listedAt(2, ["core__task_get"]);
+  const replaced = (await l.q("select spec->'toolCatalog' as catalog from core.sandboxes where id = $1", [first.id]))[0]?.catalog;
+  expect(replaced).not.toEqual(full);
+  // A later listing in that generation keeps the replacement thread's catalog.
+  await first.listedAt(2, []);
+  expect((await l.q("select spec->'toolCatalog' as catalog from core.sandboxes where id = $1", [first.id]))[0]?.catalog).toEqual(replaced);
+  await ends(l, first, { exit: "done", final: "NO_REPLY", harnessSession: "z-1" });
+  await l.settled(task);
 }, 30_000);
 
 test("a resumed box's later listing does not replace the catalog its thread registered", async () => {
