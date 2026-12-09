@@ -402,13 +402,28 @@ test("oom is a failure, not a relaunch", async () => {
   const task = await s.task("o", [{ name: "s1", args: { repo: "local/demo", branch: "agent/{n}/topic", prompt: script([{ do: "wait", name: "o1" }, { do: "alloc", mb: 512 }]) } }]);
   const id = await atLatch(task, "o1");
   // The box's memory limit, lowered under what the fake will hold (the product's fixed limit is too large to fill here).
-  sh("docker", ["update", "--memory", "96m", "--memory-swap", "96m", `aidenhq-sbx-${id}-g1`]);
+  const squeeze = (gen: number) => sh("docker", ["update", "--memory", "96m", "--memory-swap", "96m", `aidenhq-sbx-${id}-g${gen}`]);
+  squeeze(1);
   release(id, "o1");
-  await finished(task);
+  // Docker reports a memory kill in `State.OOMKilled`, from an event it sometimes drops (about one kill in ten on a CI runner:
+  // the container dies 137 with no oom event). That kill reads as an outside kill and relaunches, as it should; the new box
+  // is squeezed the same way, so the memory kill ends the session as a failure whichever generation Docker reports it for.
+  const seen = new Set([1]);
+  await until("the task's attempts to finish", async () => {
+    for (const gen of [2, 3, 4]) {
+      if (!seen.has(gen) && existsSync(out(id, gen, "at-o1"))) {
+        seen.add(gen);
+        squeeze(gen);
+        release(id, "o1", gen);
+      }
+    }
+    const rows = await g!.q("select state from core.attempts where task_id = $1", [task]);
+    return rows.length && rows.every((r) => r.state !== "running") ? rows : undefined;
+  }, 90_000);
   const row = await sessionOf(task);
-  expect(row).toMatchObject({ state: "collected", gen: 1, relaunches: 0 });
+  expect(row).toMatchObject({ state: "collected", gen: seen.size, relaunches: seen.size - 1 });
   expect(row.result).toMatchObject({ exit: "harness_failed", why: "oom" });
-  expect(await result(task, "s1")).toMatchObject({ status: "failed", relaunches: 0 });
+  expect(await result(task, "s1")).toMatchObject({ status: "failed", relaunches: seen.size - 1 });
 }, 180_000);
 
 test("reassigned mid-session stops the computer and pushes nothing", async () => {
