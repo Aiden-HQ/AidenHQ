@@ -93,6 +93,6 @@ points:
   rules: { schema: schemas/rules.json }
   # How each source module names its items (marker prefix, label); no list lives in Intake's code.
   sources: { schema: schemas/sources.json }
-# Intake's page: the queue and every rule with its counts (Undo on the owner's and learned ones). Phase 5 renders it.
+# Intake's page: the queue and every rule with its counts (Undo on the owner's and learned ones).
 pages:
-  intake: { title: Intake, icon: list, order: 30, connection: intake, tools: [intake_rules, intake_rule_add, intake_rule_undo] }
+  intake: { title: Intake, icon: list, order: 30, connection: intake, view: ui://intake/page, tools: [intake_rules, intake_rule_add, intake_rule_undo] }

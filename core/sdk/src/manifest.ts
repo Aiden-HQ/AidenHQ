@@ -685,6 +685,8 @@ export const PageEntry = z.strictObject({
   secret_maps: z.array(z.strictObject({ secret: text, keys_from: text, fields: z.array(SecretField) })).optional(),
 });
 export type PageEntry = z.infer<typeof PageEntry>;
+/** The `apps` page is the Board's own native view on the apps platform's tools: no module serves a frame for it. */
+export const NATIVE_APPS_PAGE = "apps";
 export const PAGE_ID = /^[a-z][a-z0-9-]{0,30}$/;
 const Pages = z.record(z.string().regex(PAGE_ID, "a page id: lowercase letters, digits and -, starting with a letter"), PageEntry);
 

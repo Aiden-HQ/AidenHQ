@@ -1,5 +1,6 @@
 import { defineModule, objectSchema } from "@aidenhq/core-sdk";
 import legacyImport from "./legacy-import.ts";
+import page from "./page.html" with { type: "text" };
 import { handle } from "./subscriber.ts";
 import { BATCH_ITEMS, DAY0_MAX, intakeTools, OUTCOMES } from "./tools.ts";
 
@@ -53,6 +54,11 @@ export default defineModule({
   hooks: { tools: () => DECLARED },
   ops: {
     legacy_import: legacyImport,
+    // `page:intake`, the Intake page as an MCP Apps resource (the frame inlines the shared page kit at its markers).
+    page: (rest) => {
+      if (rest !== "intake") throw new Error(`intake has no page ${rest}`);
+      return { contents: [{ uri: "ui://intake/page", mimeType: "text/html;profile=mcp-app", text: page }] };
+    },
     // `subscriber:intake.<handler>`, the handler each `subscribes` entry names.
     subscriber: (rest, input, ctx) => handle(rest.startsWith("intake.") ? rest.slice("intake.".length) : rest, input, ctx),
   },

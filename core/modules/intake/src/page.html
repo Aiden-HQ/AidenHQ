@@ -1,0 +1,94 @@
+<!doctype html>
+<!-- Intake's page: an MCP Apps view (text/html;profile=mcp-app) the intake connection serves as ui://intake/page.
+     Its own parts only: the shared kit is inlined where the markers sit (core/src/board/pages.ts).
+     Calls intake_rules (the queue and the rules), intake_rule_add ("Never show me this") and intake_rule_undo.
+     Item text never shows here: only who, where and when. -->
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<style>
+/*kit:css*/
+  .wrap { width: 100%; max-width: 1360px; display: grid; gap: 14px; }
+  .sec { padding: 0 20px; }
+  .sec + .sec { border-top: 1px solid var(--line); }
+  .sech { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; padding: 14px 0 4px; }
+  .sech h3 { margin: 0; font-size: 11.5px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; color: var(--soft); }
+  .sech small { color: var(--soft); font-size: 12px; }
+  .stats { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px 24px; padding: 8px 0 14px; }
+  .stat b { display: block; font-size: 22px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .stat span { color: var(--soft); font-size: 13px; }
+  .srow { display: grid; grid-template-columns: minmax(0, 1fr) 140px 120px; gap: 6px 24px; align-items: center; padding: 10px 0; border-top: 1px solid color-mix(in srgb, var(--line) 60%, transparent); }
+  .sech + .srow { border-top: 0; }
+  .st { font-weight: 560; font-size: 13.5px; overflow-wrap: anywhere; }
+  .sd { color: var(--soft); font-size: 13px; line-height: 1.45; overflow-wrap: anywhere; }
+  .n { color: var(--soft); font-size: 13px; font-variant-numeric: tabular-nums; }
+  .act { justify-self: end; }
+  .none { color: var(--soft); font-size: 13px; padding: 4px 0 14px; }
+  .explain { color: var(--soft); font-size: 13px; margin: -2px 0 0; }
+  /* A row's title is its link, in the host's link colour (the board's text-info token; the system link colour without one). */
+  .st a.lnk { color: var(--color-text-info, LinkText); text-decoration: none; }
+  .st a.lnk:hover { text-decoration: underline; }
+  /* A quiet per-row action: text, one tap, never a button competing with the page's own. */
+  button.quiet { height: auto; padding: 2px 0; border: 0; background: none; color: var(--soft); font-size: 13px; text-decoration: underline; text-underline-offset: 2px; }
+  button.quiet:hover { color: var(--color-text-primary, CanvasText); }
+  @media (max-width: 760px) { .stats { grid-template-columns: repeat(2, minmax(0, 1fr)); } .srow { grid-template-columns: minmax(0, 1fr) auto; } .srow .n { grid-column: 1; } .srow .act { grid-row: 1 / span 2; grid-column: 2; } }
+  @media (max-width: 520px) { .sec { padding-left: 14px; padding-right: 14px; } .sech small { display: none; } }
+</style>
+</head>
+<body>
+<div class="wrap">
+<p class="intro">Intake settles most of what comes in by its rules, without a model. What needs judgment waits here until Intake decides it.</p>
+<div id="rows"><div class="card"><div class="empty">Loading…</div></div></div>
+<div class="note" id="note" role="status"></div>
+</div>
+<script>
+/*kit:js*/
+  let SOURCES = {};
+  const src = (c) => SOURCES[c] ?? c;
+  const ACTIONS = { drop: "Set aside", leave: "Left alone", note: "Noted on its task", "route:owner": "A task for you" };
+  const action = (a) => ACTIONS[a] ?? (a.startsWith("route:") ? `Handed to ${a.slice(6)}` : a);
+  // A rule's match in plain words: what it covers, never a raw selector.
+  function covers(m, name) {
+    if (m.held) return "Messages in a chat where a teammate was summoned";
+    if (m.present?.includes("automated")) return "Automated mail (lists, bulk, auto-replies, no-reply senders)";
+    if (m.bot) return "Messages from bots";
+    const parts = [];
+    if (m.connection) parts.push(src(m.connection));
+    if (m.kind) parts.push(m.kind.map((k) => k.replace(/_/g, " ")).join(" or "));
+    if (m.author) parts.push(`from ${name ?? m.author.join(", ")}`);
+    if (m.resource && m.resource !== "*") parts.push(`in ${name ?? m.resource.join(", ")}`);
+    if (m.label) parts.push(`labelled ${m.label.join(", ")}`);
+    if (m.contains) parts.push(`mentioning ${m.contains.join(", ")}`);
+    return parts.join(" · ") || "Everything";
+  }
+  const btn = (text, fn, className) => { const b = h("button", { type: "button", textContent: text, ...(className ? { className } : {}) }); b.addEventListener("click", fn); return b; };
+  const sec = (title, hint, ...rows) => h("div", { className: "sec" }, h("div", { className: "sech" }, h("h3", { textContent: title }), hint ? h("small", { textContent: hint }) : null), ...rows);
+  const row = (title, desc, n, act, url) => h("div", { className: "srow" }, h("div", {}, h("div", { className: "st" }, url ? link(url, title) : title), desc ? h("div", { className: "sd" }, desc) : null), h("div", { className: "n", textContent: n }), h("div", { className: "act" }, act ?? ""));
+  const stat = (n, label) => h("div", { className: "stat" }, h("b", { textContent: String(n) }), h("span", { textContent: label }));
+
+  async function run(name, args, done) { try { await tool(name, args); say(done); await load(); } catch (e) { say(e.message, true); } }
+
+  function draw(s) {
+    SOURCES = s.sources ?? {};
+    const items = s.oldest_items ?? [];
+    const queue = h("div", { className: "card" },
+      sec("Waiting for judgment", s.oldest_at ? `Oldest ${ago(s.oldest_at)}` : null,
+        h("p", { className: "explain", textContent: "Set aside = dropped as noise by a rule; counts stay here." }),
+        h("div", { className: "stats" }, stat(s.pending, "waiting"), stat(s.offered, "being decided"), stat(s.today?.drop ?? 0, "set aside today"), stat(s.digested_today, "set aside for a digest today")),
+        ...(items.length ? items.map((i) => row(`${src(i.connection)} from ${i.author_name ?? i.author ?? "someone"}${i.resource_name ? ` in ${i.resource_name}` : ""}`, null, ago(i.at),
+          i.author ? btn("Never show me this", () => run("intake_rule_add", { key: `${i.connection}|author|${i.author}`, ...(i.author_name ? { name: i.author_name } : {}) }, `Items from ${i.author_name ?? i.author} are set aside from now on. Undo it under Your rules.`), "quiet") : null, i.url))
+          : [h("div", { className: "none", textContent: "Nothing waits: every item so far was settled." })])));
+    const groups = [["owner", "Your rules", "From your corrections; Undo any"], ["learned", "Learned", "From Intake's repeated decisions, each checked by the AI reviewer"], ["module", "From other modules", "Items another module handles itself"], ["builtin", "Built in", null]];
+    const rules = h("div", { className: "card" }, ...groups.map(([o, title, hint]) => {
+      const rs = s.rules.filter((r) => r.origin === o);
+      return sec(title, hint, ...(rs.length ? rs.map((r) => row(covers(r.match, r.name), action(r.action), `${r.hits} matched`, o === "owner" || o === "learned" ? btn("Undo", () => run("intake_rule_undo", { id: r.id }, "Rule removed."), "quiet") : null))
+        : [h("div", { className: "none", textContent: o === "owner" ? "None yet. Cancel a task Intake filed, or move it to a teammate, and Intake makes it a rule." : "None." })]));
+    }));
+    $("rows").replaceChildren(h("div", { className: "wrap" }, queue, rules));
+  }
+  async function load() { try { draw(await tool("intake_rules", {})); } catch (e) { say(e.message, true); } }
+  start("intake", load);
+</script>
+</body>
+</html>
