@@ -339,6 +339,9 @@ describe("cutover effects", () => {
     await s.w.tx((t) => assign(t, w.wait_task, { to: { agent: bob }, by: s.w.owner, authority: "owner" }));
     await s.reopen();
     await until("the self-task's attempt ends", async () => (await s.w.q("select 1 from core.attempts a where a.task_id = $1 and a.agent_id = $2 and a.state <> 'running'", [w.wait_task, bob])).length > 0);
+    // Bob's attempt reached the write and was refused for authority, not lost on the way.
+    expect((await s.w.q("select state from core.attempts where task_id = $1 and agent_id = $2", [w.wait_task, bob])).map((r) => r.state)).toEqual(["done"]);
+    expect((await s.w.q("select 1 from core.comments where task_id = $1 and kind = 'notice' and body like '%(stale_authority)%'", [w.task_id])).length).toBe(1);
     expect(s.calls).toEqual([]);
     expect((await writeOf(s, "r6")).state).toBe("intent");
   });
