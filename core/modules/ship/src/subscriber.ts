@@ -303,8 +303,8 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
   const at = { head: f.head, generation: r.generation };
   // One fix at a time on a PR's branch: a fix task of this hand-off still at work, whatever it covers and at whatever head (its
   // own push, or anyone's, moves the head), is waited for. Its end rounds the PR again, which asks for whatever is still wanted
-  // then. An imported CI round (no task, `imported-<i>` for its head) only counts toward the cap.
-  const busy = (await q("select 1 from fixes where repo = $1 and number = $2 and generation = $3 and marker like 'ship:fix:%' and head not like 'imported-%' and not ended", [repo, n, r.generation])).rowCount > 0;
+  // then. Only a fix whose task was filed counts: an imported record with no task (a legacy round, a CI-cap count) has none to end.
+  const busy = (await q("select 1 from fixes where repo = $1 and number = $2 and generation = $3 and marker like 'ship:fix:%' and task is not null and not ended", [repo, n, r.generation])).rowCount > 0;
   // A conflict gets Ship's own repair first (src/repair.ts): no agent and no review. The Engineer gets what it leaves.
   let leftover: string | undefined;
   // A stacked PR moves onto the default branch first: its conflicts are repaired against the base it ends on.

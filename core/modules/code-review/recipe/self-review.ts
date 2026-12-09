@@ -60,7 +60,7 @@ async function main(): Promise<{ out: string[]; code: number }> {
   // ignore: a box with no ship checkout has no such refs
   const recorded = (() => { try { return git("for-each-ref", "--format=%(objectname) %(refname)", "refs/ship/base/").split("\n").filter(Boolean); } catch { return []; } })()
     .map((l) => { const [sha = "", name = ""] = l.split(" "); return { sha, n: /^refs\/ship\/base\/pr-(\d+)$/.exec(name)?.[1] ?? "" }; })
-    .filter((r) => r.n && (branch === `ship-pr-${r.n}` || branch === branchOf(r.n)) && isAncestor(r.sha, head))
+    .filter((r) => r.n && (branch === `ship-pr-${r.n}` || branch === branchOf(r.n)) && isAncestor(r.sha, head) && !isAncestor(r.sha, tip))
     .map((r) => r.sha);
   const shipBase = recorded.find((r) => recorded.every((o) => isAncestor(o, r))) ?? "";
   // One file per branch, so reviewing another branch in the clone doesn't reset this one's incremental review.

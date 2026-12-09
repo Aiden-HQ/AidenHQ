@@ -51,8 +51,6 @@ const without = (out: Out[], ...tools: string[]) => out.filter((e) => !(e.kind =
 const merge = (n: number, head: string) => expect.objectContaining({ kind: "call", connection: "github", tool: "pr_merge", args: { repo: REPO, number: n, head, ask: expect.stringMatching(/^ship:/) }, ref: `merge:${REPO.toLowerCase()}#${n}@${head}` });
 // The re-run asked at a head, moved past its grace so the head's red is judged again.
 const pastGrace = (x: ShipWorld) => x.db.owner.pool.query("update mod_ship.asks set at = now() - interval '4 minutes' where kind = 'rerun'");
-// The fix tasks asked so far have ended (closed after their push), with no round of their own: Ship asks one fix at a time per PR.
-const fixesEnded = (x: ShipWorld) => x.db.owner.pool.query("update mod_ship.fixes set ended = true");
 
 test("an adopted PR's red checks are re-run once, then fixed through `aidenhq publish`, and it merges once green", async () => {
   h = await fresh();
@@ -70,7 +68,6 @@ test("an adopted PR's red checks are re-run once, then fixed through `aidenhq pu
   expect(tasks(fix)).toEqual([expect.objectContaining({ agent: "engineer", title: expect.stringContaining("fix ci"), markers: [`ship:fix:${REPO}#7:h1:g1:ci`], body: expect.stringContaining("aidenhq publish") })]);
   expect(await feed(h, event("check_run.completed", { head: "h1", prs: [7] }))).toEqual([]);
   // The Engineer pushed h2 and its checks went green: Ship asks for the merge at that head, once.
-  await fixesEnded(h);
   await h.facts({ head: "h2" });
   const greenEvent = event("check_run.completed", { head: "h2", prs: [7] });
   const green = await feed(h, greenEvent);
@@ -185,11 +182,9 @@ test("members' comments and code review's findings file one review fix per head,
   // The findings verdict at the same head files no second fix, and holds nobody: it waits for that fix.
   expect(await feed(h, event("pull_request_review.submitted", { number: 8 }))).toEqual([]);
   expect((await rows(h, "select state from mod_ship.adoptions"))[0]?.state).toBe("active");
-  // A conflict comes first, once that fix's task has ended; then members' comments at the next head.
-  await fixesEnded(h);
+  // A conflict comes first; then members' comments at the next head.
   await h.facts({ head: "h2", dirty: true, member_comments: 1, review: { passed: true, open_findings: 0 } });
   expect(tasks(await throughRepair(h, event("pull_request.synchronize", { number: 8 })))).toEqual([expect.objectContaining({ title: expect.stringContaining("fix conflicts") })]);
-  await fixesEnded(h);
   await h.facts({ head: "h3", member_comments: 1 });
   expect(tasks(await feed(h, event("pull_request.synchronize", { number: 8 })))).toEqual([expect.objectContaining({ title: expect.stringContaining("fix review") })]);
 });
@@ -434,7 +429,6 @@ test("a head made by a conflict fix waits for the repo's regenerating workflow, 
   const fix = tasks(await throughRepair(h, event("pull_request.labeled", { number: 50, label: "ship", actor: "maya" })));
   expect(String(fix[0]?.body)).toContain("regen.yml");
   // The fix's head is red while the workflow hasn't run: no re-run, no fix, it waits.
-  await fixesEnded(h);
   await h.facts({ head: "h2", checks: { state: "red", failing: 1 }, regenRun: "running" });
   expect(without(await feed(h, event("pull_request.synchronize", { number: 50 })), "pr_note")).toEqual([]);
   // Done: the head is judged as usual (its red is re-run once).
@@ -443,7 +437,6 @@ test("a head made by a conflict fix waits for the repo's regenerating workflow, 
   // Another conflict fix whose workflow never runs within 30 minutes holds the PR.
   await h.facts({ head: "h3", dirty: true, regenRun: "none" });
   await throughRepair(h, event("pull_request.synchronize", { number: 50 }));
-  await fixesEnded(h);
   await h.facts({ head: "h4", regenRun: "none" });
   await feed(h, event("pull_request.synchronize", { number: 50 }));
   expect((await rows(h, "select state from mod_ship.adoptions"))[0]?.state).toBe("active");
@@ -624,7 +617,6 @@ test("a cap holds a PR for a person, and Dependabot is adopted by the repo's set
   await h.facts({ dirty: true, author: "dependabot[bot]" });
   await throughRepair(h, event("pull_request.opened", { number: 11, head: "h1" }, { author: "dependabot[bot]", bot: true }));
   expect((await rows(h, "select via, state, wakes from mod_ship.adoptions"))[0]).toMatchObject({ via: "dependabot", wakes: 1 });
-  await fixesEnded(h);
   await h.facts({ dirty: false, checks: { state: "red", failing: 1 }, author: "dependabot[bot]" });
   await feed(h, event("check_run.completed", { head: "h1", prs: [11] }));
   await pastGrace(h);
@@ -645,7 +637,6 @@ test("caps judge new fix requests only, and a new hand-off resets the CI rounds"
   expect(await feed(h, event("check_run.completed", { head: "h1", prs: [23] }))).toEqual([]);
   expect((await rows(h, "select state from mod_ship.adoptions"))[0]?.state).toBe("active");
   // Another head hits the CI cap; a fresh hand-off starts a new generation with room again.
-  await fixesEnded(h);
   await h.facts({ checks: { state: "red", failing: 1 }, head: "h2" });
   await feed(h, event("check_run.completed", { head: "h2", prs: [23] }));
   await pastGrace(h);
