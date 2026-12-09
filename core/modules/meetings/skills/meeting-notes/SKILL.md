@@ -11,12 +11,12 @@ chat, change no calendar event or Drive file, keep secrets and transcript text o
 why in your closing note.
 
 1. **Documents:** on a Meet document run, your input lists the Drive files that were created or changed: each event's `text`
-   is the file's name, `data.file_id` its id and `data.account` its account. On the scan, `drive_list_meeting_documents` for
-   the last two days, across every account and every page, gives the same list (each file's id and account). Per file,
-   oldest first:
+   is the file's name, `data.file_id` its id and `data.account` its account. On the scan, `meetings_due` lists the Meet documents
+   not registered yet at their latest change (each file's id and account). Per file, oldest first:
    `source_register_drive_document` with `file_id` and `account`. Meetings reads the whole document from Drive itself; the
    same content again is a no-op (`created: false`). A file Drive refuses for good (`refused` names a 403 that is not a rate
-   or quota limit, a 404, an unsupported type): say so in your summary and go on. Any other refusal (a timeout, a rate or
+   or quota limit, a 404, an unsupported type) is remembered in code and not listed again until Drive changes it: say so in your
+   summary and go on. Any other refusal (a timeout, a rate or
    quota limit, a 5xx, a document that kept changing): `core__remind_at` 15 minutes from now on this task, its note naming
    the file id and account, and register it again when the reminder wakes you; after three tries, say so in your summary.
    Then continue with step 2 for every source that is not done.
@@ -43,9 +43,10 @@ A `needs_review` item: `core__task_search` for the marker `meeting-review:<sourc
 `core__task_create` assigned to yourself (`{ agent: "meetings" }`) with that marker, titled "Which meeting is <label>?", its body
 the item's `source_id` and numbered `candidates` (title and local time each).
 
-On that task: `core__ask` the owner one question listing the candidates by number, plus "not on the calendar (say who it was
-with and what it was about)" and "ignore". With their answer: `meeting_resolve` with `choice` `pick <n>`, `ignore`, or
-`unscheduled` with `note` in the owner's own words. Then steps 4 and 5 for that source, and close the task.
+On that task: `core__ask` the owner one question whose options are the `candidates` as listed (at most 3: `n`, title and local
+time each), then "not on the calendar (say who it was with and what it was about)" and "ignore": at most 5 options, the limit.
+With their answer: `meeting_resolve` with `choice` `pick <n>`, `ignore`, or `unscheduled` with `note` in the owner's own words.
+Then steps 4 and 5 for that source, and close the task.
 
 ## Extraction
 

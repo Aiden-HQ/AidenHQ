@@ -3,7 +3,7 @@
 // on the meeting, and the owner's action items are filed once each. Code makes every matching and dedupe decision; Nora
 // supplies the calendar events and the extraction.
 import { createHash } from "node:crypto";
-import { canonicalJson, str, type HostApi, isMap, Refused } from "@aidenhq/core-sdk";
+import { canonicalJson, listDriveFiles, str, type HostApi, isMap, Refused } from "@aidenhq/core-sdk";
 import { type Action, type Extraction, hasUsableText, inline, keyedActions, stubExtraction, withoutKeys } from "./extraction.ts";
 import { renderNote } from "./note.ts";
 import { parseMeetDocTitle } from "./parse.ts";
@@ -75,6 +75,8 @@ function window(s: Source, cfg: MatchConfig): { start: string; end: string } {
 }
 
 function nextStep(s: Source): string {
+  // A revision given up on (three tries, the scan no longer lists it) is done: nothing more is asked of it.
+  if ((s.status === "unmatched" || s.status === "failed") && s.attempts >= MAX_ATTEMPTS) return "none (given up after three tries)";
   switch (s.status) {
     case "pending":
     case "unmatched":
@@ -112,8 +114,10 @@ async function describe(q: Query, s: Source, cfg: MatchConfig, ownerName?: strin
   };
 }
 
+// The owner's question offers these and two escapes (off the calendar, ignore): core__ask takes at most five options.
+const LISTED_CANDIDATES = 3;
 const candidateList = (c: StoredCandidate[], cfg: MatchConfig) =>
-  c.slice(0, 5).map((x, i) => {
+  c.slice(0, LISTED_CANDIDATES).map((x, i) => {
     const p = localParts(Date.parse(x.start), cfg.timezone);
     return { n: i + 1, event_id: x.event_id, title: x.title, when: `${p.date} ${p.time}`, score: x.score };
   });
@@ -145,8 +149,39 @@ async function scan(input: unknown, ctx: HostApi): Promise<Dict> {
   return { work, ...(cut ? { next: last, more: "call meetings_scan again with after set to next" } : {}) };
 }
 
+const SCAN_LOOK_BACK_MS = 2 * 86_400_000;
+// What a scan lists for the agent to act on: not a review, which waits for the owner's answer on its own task.
+const ACTIONABLE = "(status in ('pending', 'matched') or (status in ('unmatched', 'failed') and attempts < $1))";
+
+/**
+ * What a meeting scan has to do, in code: the Meet documents Drive lists as changed in the last two days that are not registered
+ * at that modifiedTime yet (`files`), and the sources already registered that wait for matching or publishing (`work`). The scan
+ * routine files a run only when either is not empty.
+ */
+async function due(_input: unknown, ctx: HostApi): Promise<Dict> {
+  const listed = await listDriveFiles(ctx, "drive_list_meeting_documents", new Date(Date.now() - SCAN_LOOK_BACK_MS).toISOString(), 100);
+  const ids = listed.files.map((f) => f.id);
+  const { rows } = ids.length
+    ? await ctx.db.query("select file_id, max(at) as seen from (select file_id, coalesce(drive_modified_at, modified_at) as at from sources union all select file_id, skipped_at from skipped_files) s where file_id = any($1) group by file_id", [ids])
+    : { rows: [] };
+  const seen = new Map(rows.map((r) => [String(r.file_id), r.seen instanceof Date ? r.seen.getTime() : Date.parse(String(r.seen))]));
+  const files = listed.files.filter((f) => {
+    const at = seen.get(f.id);
+    return at === undefined || f.modifiedTime === undefined || Date.parse(f.modifiedTime) > at;
+  });
+  const waiting = await ctx.db.query(`select count(*)::int as n from sources where ${ACTIONABLE}`, [MAX_ATTEMPTS]);
+  return {
+    files: files.slice(0, WORK_PAGE).map((f) => ({ file_id: f.id, account: f.account ?? null, title: f.name ?? "", modified: f.modifiedTime ?? null })),
+    ...(files.length > WORK_PAGE ? { more: files.length - WORK_PAGE } : {}),
+    work: Number(waiting.rows[0]?.n ?? 0),
+    ...(listed.failed.length ? { accounts_failed: listed.failed } : {}),
+  };
+}
+
 // google_workspace refuses a page whose revision moved during its export: the read starts again.
 const MOVED = /document changed while it was being read/;
+// Drive's answers that no retry changes: a 404, a 403 that is not a rate or quota limit, a type that cannot be read.
+const REFUSED_FOR_GOOD = /^(?!.*(rate|quota)).*(Google API 40[34]\b|Unsupported file type|can't be read as a file)/is;
 
 /** drive_read_file through the kernel, as the calling agent: every page of one revision, restarted (at most three reads) if the revision moves. */
 async function readDrive(ctx: HostApi, fileId: string, account?: string): Promise<{ file: Dict; revision: string; text: string; account?: string }> {
@@ -198,7 +233,14 @@ async function readDrive(ctx: HostApi, fileId: string, account?: string): Promis
 async function register(input: unknown, ctx: HostApi): Promise<Dict> {
   const a = checked<{ file_id: string; account?: string }>(input);
   const { cfg, name } = await owner(ctx);
-  const doc = await readDrive(ctx, a.file_id, a.account);
+  let doc: Awaited<ReturnType<typeof readDrive>>;
+  try {
+    doc = await readDrive(ctx, a.file_id, a.account);
+  } catch (err) {
+    // A file Drive refuses for good is remembered as of now: the scan stops listing it until Drive moves it again.
+    if (err instanceof Refused && REFUSED_FOR_GOOD.test(err.message)) await ctx.db.query("insert into skipped_files (file_id, skipped_at, why) values ($1, now(), $2) on conflict (file_id) do update set skipped_at = now(), why = excluded.why", [a.file_id, err.message.slice(0, 300)]);
+    throw err;
+  }
   const title = str(doc.file.name) ?? a.file_id;
   const modified = str(doc.file.modifiedTime) ?? new Date().toISOString();
   const hints = parseMeetDocTitle(title, cfg.timezone);
@@ -213,6 +255,8 @@ async function register(input: unknown, ctx: HostApi): Promise<Dict> {
         JSON.stringify({ ...(hints.title ? { title_hint: hints.title } : {}), ...(hints.date ? { date_hint: hints.date } : {}), ...(hints.startMs !== undefined ? { start_hint: toIso(hints.startMs) } : {}) })],
     );
     const created = Boolean(ins.rowCount);
+    // The listing's modifiedTime this revision was read at, so the same document is not asked for again until Drive moves it.
+    await q("update sources set drive_modified_at = greatest(coalesce(drive_modified_at, modified_at), $3::timestamptz) where file_id = $1 and content_hash = $2", [a.file_id, hash, modified]);
     // A new revision replaces the file's earlier ones still waiting for work; a published one keeps its meeting until this one publishes.
     if (created) await q("update sources set status = 'superseded' where file_id = $1 and id <> $2 and status in ('pending', 'unmatched', 'needs_review', 'failed')", [a.file_id, id]);
     const { rows } = await q("select * from sources where file_id = $1 and content_hash = $2", [a.file_id, hash]);
@@ -258,6 +302,7 @@ async function match(input: unknown, ctx: HostApi): Promise<Dict> {
     const s = await source(q, a.source_id);
     if (!s) refuse(`no source ${a.source_id}`);
     if (["processed", "ignored", "superseded"].includes(s.status)) return { source_id: s.id, status: s.status, note: "nothing to do for this source revision" };
+    if ((s.status === "unmatched" || s.status === "failed") && s.attempts >= MAX_ATTEMPTS) return { source_id: s.id, status: s.status, note: "given up after three tries: nothing to do for this source revision" };
     const prior = await decision(q, s.id);
     // The owner's choice, and a match already made, stand for this revision.
     if (prior && (prior.decided_by === "owner" || prior.status === "matched")) return { source_id: s.id, status: prior.status, event_id: prior.event_id, explanation: prior.explanation };
@@ -361,7 +406,7 @@ async function editOccurrences(q: Query, s: Source, candidates: ScoredCandidate[
     const ownTitle = normalizeTokens(s.hints.title_hint ?? s.title, new Set());
     const named = (c: ScoredCandidate) => c.components.title > 0 || titleSimilarity(ownTitle, normalizeTokens(c.title, new Set())) >= 0.5;
     const later = candidates.some((c) => c.event_id !== sole.event_id && Date.parse(c.start) > start && named(c) && c.components.title + c.components.attendees >= 10);
-    if (e && e.series_id === undefined && lagFits(e) && !later && !everMatched && !(await otherSource(sole.event_id))) attached.add(sole.event_id);
+    if (e && lagFits(e) && !later && !everMatched && !(await otherSource(sole.event_id))) attached.add(sole.event_id);
   }
   const keep = (c: ScoredCandidate) => edited.has(c.event_id) || attached.has(c.event_id);
   if (ev.dateHint !== undefined && ev.dateHint !== localParts(editMs, cfg.timezone).date) {
@@ -602,6 +647,7 @@ async function filed(input: unknown, ctx: HostApi): Promise<Dict> {
 
 export const meetingsTools = {
   meetings_scan: answering(scan),
+  meetings_due: answering(due),
   source_register_drive_document: answering(register),
   source_read: answering(read),
   meeting_match: answering(match),

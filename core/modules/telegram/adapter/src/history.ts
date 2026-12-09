@@ -3,7 +3,7 @@
 // pause between pages. The walk's position is the `page` the source keeps in its cursor, so a restart resumes and no table is kept here.
 import { z } from "zod";
 import type { Ingest } from "./ingest.js";
-import { TdError, type TdClient } from "./td.js";
+import { loadChatList, TdError, type TdClient } from "./td.js";
 import type * as Td from "./tdlib-types.js";
 import type { Update } from "./updates.js";
 
@@ -20,14 +20,7 @@ export type HistoryPage = { updates: Update[]; next_page?: string; pause_ms?: nu
 async function plan(td: TdClient, since: number, excluded: { has(id: number): boolean }): Promise<number[]> {
   const found = new Map<number, number>();
   for (const list of [{ _: "chatListMain" }, { _: "chatListArchive" }]) {
-    for (;;) {
-      try {
-        await td.invoke({ _: "loadChats", chat_list: list, limit: 100 });
-      } catch (err) {
-        if (err instanceof TdError && err.code === 404) break; // every chat of the list is loaded
-        throw err;
-      }
-    }
+    await loadChatList(td, list);
     for (const id of (await td.invoke<Td.chats>({ _: "getChats", chat_list: list, limit: 100_000 })).chat_ids) {
       const c = await td.invoke<Td.chat>({ _: "getChat", chat_id: id });
       const at = c.last_message?.date ?? 0;
