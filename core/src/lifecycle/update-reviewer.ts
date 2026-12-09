@@ -119,11 +119,11 @@ async function judge(d: UpdateReviewerDeps, input: string, quotable: string, bou
   }
   return { decision: "approve", reason: `reviewer_failed: approved (fail open): ${failure}`, failOpen: true };
 }
-/** The diff from GitHub's compare API (read-only, public repository). */
+/** The diff from github.com's own `.diff` of the compare or commit page (public repository; it spends none of the server's API budget). */
 export async function githubDiff(t: UpdateTarget, get: typeof fetch = fetch): Promise<string> {
   const m = /^https:\/\/github\.com\/([\w.-]+\/[\w.-]+)\/(?:compare|commit)\/([0-9a-f.]+)$/.exec(t.compareUrl);
   if (!m) throw new Error("the compare link is not a GitHub compare URL");
-  const res = await get(`https://api.github.com/repos/${m[1]}/compare/${m[2]}`, { headers: { accept: "application/vnd.github.diff" }, signal: AbortSignal.timeout(30_000) });
+  const res = await get(`${t.compareUrl}.diff`, { headers: { accept: "text/plain" }, signal: AbortSignal.timeout(30_000) });
   if (!res.ok) throw new Error(`GitHub answered ${res.status}`);
   return res.text();
 }

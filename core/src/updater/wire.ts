@@ -139,7 +139,9 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     return { manifest: v, sha256 };
   }
   async function newest(forInstall = false): Promise<{ manifest: CoreManifest; sha256: string }> {
-    const names = (await source.graduated()).slice(0, 5);
+    const run = await running();
+    // Only a release newer than the running one can be taken, so an up-to-date host verifies none (each costs GitHub API calls).
+    const names = (await source.graduated()).slice(0, 5).filter((n) => forInstall || !run || compareCore(n, run.release) > 0);
     const ok: { manifest: CoreManifest; sha256: string }[] = [];
     for (const n of names) {
       try {
@@ -149,7 +151,6 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       }
     }
     // Relative to what is installed (a fresh host: anything), and the installer performs a `manual` upgrade itself.
-    const run = await running();
     const running_ = run?.release;
     // A fresh host installs the newest verified release: an upgrade prerequisite (`min_from`) is about a running release it does not have.
     const fresh = forInstall && !run ? [...ok].sort((a, b) => compareCore(b.manifest.release, a.manifest.release))[0]?.manifest : undefined;
@@ -197,7 +198,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     check: async () => {
       available = null;
       const run = await running();
-      const names = (await source.graduated()).slice(0, 5);
+      const names = (await source.graduated()).slice(0, 5).filter((n) => !run || compareCore(n, run.release) > 0);
       const got: { manifest: CoreManifest; sha256: string }[] = [];
       for (const n of names) {
         try {
