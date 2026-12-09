@@ -70,7 +70,7 @@ export { bwrapSandbox, detectSandbox, isolatedRunner, type IsolatedRun, type San
 export { catalogue, suggestions, type Facts, type Suggestion } from "./suggest.ts";
 export { consentOf, type Consent, type ConsentLine } from "./consent.ts";
 export { asEnv, connectedValue, moduleServices, ownServiceUrl, SERVICE_CORE_SETTINGS, serviceSettings } from "./services.ts";
-export { mountSignin, signins, type Signin } from "./signin.ts";
+export { mountSignin, signins, type Signin, type SigninCheck } from "./signin.ts";
 export { type Pairing } from "./pairing.ts";
 export { accountIdentityFns } from "./account-identity.ts";
 export { shareFns, type Finding, type MarketplaceHeads, type RepoTrees } from "./share.ts";

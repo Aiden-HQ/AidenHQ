@@ -183,4 +183,68 @@ describe("the cutover's kernel verbs", () => {
     const never = { ...base, signin: { ...late.signin, check: async () => ({ ok: false as const, problem: "connection refused", fix: "reconnect" }) } };
     expect((await signinCheck(never, { ownWaitMs: 50, pollMs: 10 })).map((f) => f.connection)).toContain("chat");
   });
+
+  test("a waiting adapter is asked again, while a definite sign-out is recorded without polling", async () => {
+    open = await importedWorld();
+    const base = control(open);
+    let calls = 0;
+    const waiting = {
+      ...base,
+      signin: {
+        ...base.signin,
+        serves: () => true,
+        ownService: () => false,
+        check: async (c: string) => {
+          if (c !== "chat") return { ok: true as const };
+          calls++;
+          return calls < 3 ? { ok: false as const, waiting: true as const, problem: "reconnecting", fix: "wait" } : { ok: true as const };
+        },
+      },
+    };
+    expect(await signinCheck(waiting, { ownWaitMs: 5_000, pollMs: 10 })).toEqual([]);
+    expect(calls).toBe(3);
+
+    calls = 0;
+    const signedOut = {
+      ...base,
+      signin: {
+        ...base.signin,
+        serves: () => true,
+        ownService: () => false,
+        check: async (c: string) => {
+          if (c !== "chat") return { ok: true as const };
+          calls++;
+          return { ok: false as const, problem: "not signed in", fix: "connect" };
+        },
+      },
+    };
+    expect((await signinCheck(signedOut, { ownWaitMs: 5_000, pollMs: 10 })).map((f) => f.connection)).toContain("chat");
+    expect(calls).toBe(1);
+  });
+
+  test("a connection still reconnecting at the wait's end is reported as unverified, not signed out", async () => {
+    open = await importedWorld();
+    const base = control(open);
+    let calls = 0;
+    const still = {
+      ...base,
+      signin: {
+        ...base.signin,
+        serves: () => true,
+        ownService: () => false,
+        check: async (c: string) => {
+          if (c !== "chat") return { ok: true as const };
+          calls++;
+          return { ok: false as const, waiting: true as const, problem: "chat's adapter is reconnecting", fix: "wait" };
+        },
+      },
+    };
+    expect(await signinCheck(still, { ownWaitMs: 50, pollMs: 10 })).toEqual([{ connection: "chat", problem: "chat's adapter is reconnecting", waiting: true }]);
+    expect(calls).toBeGreaterThan(1);
+    const [told] = await open.q("select body from events.log where source = 'import' and source_id = 'signin-check'");
+    const notice = String((told?.body as { text?: string })?.text ?? "");
+    expect(notice).toContain("could not be verified");
+    expect(notice).toContain("chat's adapter is reconnecting");
+    expect(notice).not.toContain("need connecting again");
+  });
 });
