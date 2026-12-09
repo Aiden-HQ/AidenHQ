@@ -68,8 +68,9 @@ core() {
   else info "grafana: monitoring is not placed here, so no local Grafana"; fi
 
   # Legacy's addresses still answer (kept-addresses.ts): the board at its origin (legacy's when it was on this host), its MCP endpoint
-  # and a sign-in callback there, and each kept old address redirecting to it. Only a tailscale or public legacy is carried; the
-  # checks that the old URL is kept bite only on a VM set up in that layout (the board on 8443, serve rules on 443 and 8446).
+  # and a sign-in callback there, and each kept old address redirecting to it. A tailscale or public legacy's checks that the old URL
+  # is kept bite only on a VM set up in that layout (the board on 8443, serve rules on 443 and 8446); a cloudflare legacy's check the
+  # tunnel's routes and the names Caddy answers (no live tunnel is needed).
   addresses
 
   # The instance repo: a local remote only (nothing here can push to GitHub's instance repo).
@@ -88,6 +89,7 @@ addresses() {
   lmode="$(cat "/home/$U/aidenhq/config/exposure" 2>/dev/null)"
   case "$lmode" in
     tailscale|public) ;;
+    cloudflare) cloudflare_addresses; return ;;
     *) info "addresses: legacy's exposure is ${lmode:-unset}; the cutover carries no address for it"; return ;;
   esac
   emode="$(jq -r .mode "$U_DIR/exposure.json" 2>/dev/null)"
@@ -127,6 +129,42 @@ addresses() {
     code="$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 15 "$at/ready")"
     [ "$code" = "308 $origin/ready" ] && pass "addresses: the old address $at redirects to the board" || bad "addresses: the old address $at answered '$code' (308 to $origin expected)"
   done
+}
+
+# A cloudflare legacy keeps its tunnel and hostnames. A rehearsal VM has no live tunnel (no credentials Cloudflare would accept), so
+# this reads what the cutover wrote and asks Caddy directly, by Host header, on its tunnel-side port.
+cloudflare_addresses() {
+  local U_DIR=/var/lib/aidenhq/updater yml cfg lid dom board admin origin h ip code
+  yml="/home/$U/aidenhq/config/cloudflared.yml"; cfg=/opt/aidenhq/cloudflared/config.yml
+  [ "$(jq -r .mode "$U_DIR/exposure.json" 2>/dev/null)" = cloudflare ] || { bad "addresses: legacy was on cloudflare, the core is on $(jq -r .mode "$U_DIR/exposure.json" 2>/dev/null || echo unknown)"; return; }
+  pass "addresses: the core is on legacy's cloudflare exposure"
+  [ -r "$yml" ] || { info "addresses: legacy's $yml is gone, so its routes are not compared"; return; }
+  # The same tunnel: its credentials are in the core's vault, and the core's connector config names legacy's tunnel id.
+  lid="$(sed -n 's/^tunnel: *//p' "$yml" | head -1)"
+  [ -n "$lid" ] && [ "$(jq -r .TunnelID /var/lib/aidenhq/secrets/cloudflared_credentials.json 2>/dev/null)" = "$lid" ] && pass "addresses: the core holds legacy's tunnel credentials ($lid)" || bad "addresses: the core's vault does not hold legacy's tunnel $lid"
+  grep -q "^tunnel: $lid\$" "$cfg" 2>/dev/null && pass "addresses: cloudflared runs legacy's tunnel" || bad "addresses: $cfg does not name legacy's tunnel $lid"
+  # Every name legacy's tunnel routed is still routed (a wildcard, an app in another zone, the board's and the sign-in listener's names).
+  names() { sed -n 's/^ *- hostname: *"\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$1"; }
+  dom="$(jq -r .domain "$U_DIR/exposure.json")"
+  for h in $(names "$yml"); do
+    # A name one label under the zone is the core's own `*.<domain>` rule.
+    if [[ "$h" == *".$dom" && "${h%".$dom"}" != *.* ]]; then pass "addresses: $h is covered by the zone's wildcard"; continue; fi
+    names "$cfg" | grep -Fxq "$h" && pass "addresses: the tunnel still routes $h" || bad "addresses: the tunnel no longer routes $h"
+  done
+  # The board's origin is legacy's board hostname, and legacy's sign-in name answers with the sign-in or a redirect to it.
+  board="$(grep -E '^BOARD_LAN_URL=' "/home/$U/aidenhq/.env" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d "\"'" | sed 's#/*$##')"
+  admin="$(grep -E '^AIDENHQ_ADMIN_URL=' "/home/$U/aidenhq/.env" 2>/dev/null | tail -1 | cut -d= -f2- | tr -d "\"'" | sed 's#/*$##')"
+  origin="$(docker inspect -f '{{range .Config.Env}}{{println .}}{{end}}' aidenhq-kernel-1 | sed -n 's/^AIDENHQ_BOARD_ORIGIN=//p')"
+  [ "$origin" = "$board" ] && pass "addresses: the board's origin is legacy's $board" || bad "addresses: the board's origin is ${origin:-unset}, legacy's was $board"
+  ip="$(docker inspect -f '{{range .NetworkSettings.Networks}}{{.IPAddress}} {{end}}' "$(docker ps -q --filter label=com.docker.compose.service=caddy | head -1)" 2>/dev/null | awk '{print $1}')"
+  [ -n "$ip" ] || { bad "addresses: Caddy is not running, so its names are not asked"; return; }
+  code="$(curl -s -o /dev/null -w '%{http_code}' --max-time 15 -H "Host: ${board#https://}" "http://$ip:8080/ready")"
+  [ "$code" = 200 ] && pass "addresses: Caddy answers the board's name" || bad "addresses: Caddy answered $code for ${board#https://} (200 expected)"
+  if [ "${admin#https://}" != "signin.$dom" ]; then
+    code="$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 15 -H "Host: ${admin#https://}" "http://$ip:8080/ready")"
+    [ "$code" = "308 $origin/ready" ] && pass "addresses: legacy's sign-in name redirects to the board" || bad "addresses: legacy's sign-in name ${admin#https://} answered '$code' (308 to $origin expected)"
+  else info "addresses: legacy's sign-in name is signin.$dom, which the core serves itself"; fi
+  info "addresses: the tunnel itself is not exercised here: a rehearsal VM has no live Cloudflare tunnel"
 }
 
 # Apps: the apps the dry run named as carried exist, each has a host, and every host answers through the front door (app_front is
