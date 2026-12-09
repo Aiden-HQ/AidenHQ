@@ -1,6 +1,6 @@
 import { parseManifest, toolsOf, type Connection, type Manifest, type Tier } from "@aidenhq/core-sdk";
 import { spawnSync } from "node:child_process";
-import { createHash } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { join, relative } from "node:path";
 import { Kind, OperationTypeNode, parse, type DefinitionNode } from "graphql";
@@ -114,7 +114,8 @@ export function codeRefused(tier: Tier, sandbox: Sandbox | { unavailable: string
 async function bundleOf(m: { name: string; tier: Tier; dir: string; digest: string; entry: string }, b: Bundles, sandbox: Sandbox | { unavailable: string }): Promise<string | Refused> {
   const refused = codeRefused(m.tier, sandbox);
   if (refused || "unavailable" in sandbox) return { refused: refused ?? "sandbox unavailable" };
-  const key = createHash("sha256").update(m.digest).update(readFileSync(b.sdk)).update(readFileSync(b.builder)).digest("hex").slice(0, 24);
+  // The build policy is part of the key: a bundle built in the kernel never answers for one that must be built in the sandbox.
+  const key = createHash("sha256").update(m.tier === "third-party" ? "sandboxed" : "kernel").update(m.digest).update(readFileSync(b.sdk)).update(readFileSync(b.builder)).digest("hex").slice(0, 24);
   const out = join(b.out, `${m.name}-${key}.js`);
   if (existsSync(out)) return out;
   mkdirSync(b.out, { recursive: true });
@@ -137,8 +138,9 @@ async function bundleOf(m: { name: string; tier: Tier; dir: string; digest: stri
     // The build's output is taken only as a plain file, never through a link it may have left.
     const built = join(stage, "bundle.js");
     if (!existsSync(built) || !lstatSync(built).isFile()) return { refused: "build failed: it produced no plain bundle file" };
-    // Renamed into place, so a host sharing this folder never reads a half-written bundle.
-    const tmp = join(stage, "bundle.final.js");
+    // Copied to a kernel-owned name (never inside the stage the build could write) and renamed into place, so a host sharing
+    // this folder never reads a half-written bundle.
+    const tmp = join(b.out, `.tmp-${m.name}-${key}-${randomUUID()}.js`);
     copyFileSync(built, tmp);
     renameSync(tmp, out);
     return out;
