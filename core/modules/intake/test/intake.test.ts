@@ -107,7 +107,7 @@ test("the label back while its close waits supersedes the close", async () => {
   expect(await sql(h, "select open from intake.markers")).toEqual([{ open: true }]);
 }, 60_000);
 
-test("a closed task closes its conversations: the Gmail label clear is a call as inbox-agent, and the owner's early cancel becomes a rule", async () => {
+test("a closed task closes its conversations: the Gmail label clear is a call as inbox-agent, and the owner's cancel adds nothing to the ignore list", async () => {
   h = await fresh();
   const id = randomUUID();
   await sql(h, "insert into intake.markers (conv, task, key, account, name) values ('gmail:t5', '52', 'google_workspace|author|dana@acme.com', 'owner@example.com', 'Dana'), ('gmail:label:t5', '52', null, null, null)");
@@ -119,8 +119,8 @@ test("a closed task closes its conversations: the Gmail label clear is a call as
     { position: cancelled.position, kind: "call", connection: "google_workspace", tool: "gmail_label", args: { thread_id: "t5", remove: ["Aiden"], account: "owner@example.com" } },
   ]);
   expect(await sql(h, "select conv, open from intake.markers order by conv")).toEqual([{ conv: "gmail:label:t5", open: false }, { conv: "gmail:t5", open: false }]);
-  expect(await sql(h, "select origin, action, key from intake.rules")).toEqual([{ origin: "owner", action: "drop", key: "google_workspace|author|dana@acme.com" }]);
-  // Once closed, a later close clears nothing again and teaches nothing.
+  expect(await sql(h, "select 1 from intake.rules")).toEqual([]);
+  // Once closed, a later close clears nothing again.
   expect(await batch(h, [logged("core", "task.done", { number: 52 }, { taskId: id, actor: { kind: "agent", agent: randomUUID() } })], "on_task")).toEqual([]);
 }, 60_000);
 
