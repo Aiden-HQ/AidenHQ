@@ -4,7 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { accountsLive, askKernel, LEGACY_VAPID, postReport, runStage, serveCutover, signinCheck, stageCopy, type ControlDeps } from "../../src/cutover/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
-import { connectionStatusPort, PROVIDER_CONNECTIONS, providerSignin } from "../../src/board/index.ts";
+import { connectionStatusPort, providerSignin } from "../../src/board/index.ts";
+import { PROVIDER_CONNECTIONS } from "../../src/models/index.ts";
 import { seedProviders } from "../../src/runtime/index.ts";
 import { AUTH, CONN, dropImportedTemplate, importedWorld, KERNEL, LEGACY_SHA, type Imported } from "../cutover-world.ts";
 

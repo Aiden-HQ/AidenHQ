@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { parseManifest } from "@aidenhq/core-sdk";
 import { parse } from "yaml";
 import { ownerAction } from "../../../src/modhost/index.ts";
-import { declsOf } from "../../../src/runtime/board.ts";
+import { declsOf } from "../../../src/board/index.ts";
 import { GOOGLE } from "../src/client.ts";
 import { google } from "../src/module.ts";
 

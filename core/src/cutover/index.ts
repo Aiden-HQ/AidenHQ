@@ -1,3 +1,7 @@
+import { githubDoubtFacts, settleDoubts } from "./doubts.ts";
+import { registerLegacyImport } from "./modules.ts";
+import { repairOwnerProfile } from "./profile-repair.ts";
+import { importBody } from "./resume.ts";
 export { census, storeCensus, owedIn, type Archived, type Census, type Owed, type Unclassified } from "./census.ts";
 export { archiveLegacy, ArchivedItem, ArchiveOut, archiveTail } from "./archive.ts";
 export { approvalCarries, checkRelease, historyState, mappedKind, pickOwner, taskStatus, toolArgs, type LegacyAccount } from "./decide.ts";
@@ -33,3 +37,7 @@ export { verifyImport, writeVerifyReport, type VerifyCheck, type VerifyDeps, typ
 export { identityStep, importLegacy, pairingsStep, STEPS } from "./import.ts";
 export { connectionHostOf, connectionsPlan } from "./connections-plan.ts";
 export { repairOwnerProfile, type ProfileRepair } from "./profile-repair.ts";
+
+/** The cutover's pieces a running kernel keeps (`startCore`'s `parts.cutover`): imported writes' bodies, the legacy import op, settling carried deliveries and the owner profile repair. */
+export const cutoverPart = { importBody, registerLegacyImport, settleDoubts, githubDoubtFacts, repairOwnerProfile };
+export type CutoverPart = typeof cutoverPart;

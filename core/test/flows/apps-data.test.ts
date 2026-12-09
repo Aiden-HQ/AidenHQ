@@ -7,7 +7,7 @@ import { AppRequestRefused, type AppPort, type AppSpec, type AppStatus } from ".
 import { type Actor } from "../../src/kinds/index.ts";
 import { comment, createTask } from "../../src/work/index.ts";
 import { GATE_HEADER, appTokenSecret, gateSecret, identityKeys, refuseModule } from "../../src/modhost/index.ts";
-import type { AppImages } from "../../src/runtime/index.ts";
+import type { AppImages } from "../../src/apps/index.ts";
 import { external } from "../fixture.ts";
 import { fixtures, hostWorld } from "../modhost-world.ts";
 import { sharedWorld } from "../shared-world.ts";

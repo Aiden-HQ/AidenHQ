@@ -2,12 +2,14 @@ import { totalmem } from "node:os";
 import { dirname, join } from "node:path";
 import type { Config } from "../config/index.ts";
 import { effectKey, startEngine, type Engine } from "../engine/index.ts";
-import { boardListen, markSignedOut, setupGuide, taskIdentifier } from "../board/index.ts";
+import type { BoardOpts, BoardPart, OwnerUpdates } from "../board/index.ts";
+import type { AppsHost, AppsPart } from "../apps/index.ts";
+import type { CutoverPart } from "../cutover/index.ts";
 import { startHttp, type Http } from "../http/index.ts";
 import { createIdentity, type Identity } from "../identity/index.ts";
 import { installLocalTools, installWebTools, resultText, type HostPorts } from "../loop/index.ts";
-import { refuse, WorkspaceId, type Actor, type AgentId, type AttemptRef, type Refusal, type SandboxId, type TaskId } from "../kinds/index.ts";
-import { appSources, appUrl, appUrls, asText, createGate, gateSecret, identityKeys, mountAppCalls, mountSignin, startModuleHost, type GateDeps, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
+import { refuse, taskIdentifier, WorkspaceId, type Actor, type AgentId, type AttemptRef, type Refusal, type SandboxId, type TaskId } from "../kinds/index.ts";
+import { appSources, appUrl, appUrls, asText, createGate, gateSecret, identityKeys, markSignedOut, mountAppCalls, mountSignin, startModuleHost, type GateDeps, type ModuleHost, type ModuleHostOpts } from "../modhost/index.ts";
 import { createNotices, type Channel, type Notices } from "../notify/index.ts";
 import { authorize, authorizeAgent, billedCall, modelStep, reconcileSpend, reserveKeyed, settleEstimates, settleKeyed, type BilledOpts, type GenerationLookup, type KeyedStatus, type LimitsOf, type Receipt, type TrueUp } from "../policy/index.ts";
 import { CORE_CONNECTION, createSettings, installCoreTools, NO_MODULES, phoneDecides, reviewWrapper, seedDefault, signatureOf, startHostApply, summonsOn, startSettingsView, type Settings, type SettingsPorts, type SettingsView, type UpdaterClient } from "../settings/index.ts";
@@ -15,7 +17,6 @@ import { routineDue } from "./routine-due.ts";
 import { bindSettingsHostFns, registrySettingsPorts } from "./settings-host.ts";
 import { FLEET_OPERATE, fleetOps, installFleetTools, type FleetHost } from "./fleet-ops.ts";
 import { validZone } from "../schedule/index.ts";
-import { githubDoubtFacts, importBody, repairOwnerProfile, settleDoubts } from "../cutover/index.ts";
 import { applySchema, accountsHandler, connectAccount, disconnectAccount, dueSources, spawnAccountsSync, mountWebhooks, push, reconcileAll, reactions, reactTarget, reconcileScopes, replayEnvelopes, resync, isSummonReply, settleSummon, summonReplyTo, sourceHandler, sourceReader, sourcesRetention, warehouseReader, spawnSettle, startListeners, startRouter, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via , type Summon } from "../sources/index.ts";
 import { gitTokenGate, agentRuns, filingGate, appCode, checkResult, CODE, codePush, githubPulls, ownerTickets, PublishArgs, publishRefusal, repoRefusal, codeSession, gitCache, localChanges, openPrFacts, type PublishFacts, type PushScope, installCodeTools, launcherClient, readTools, runCheck, sandboxRoutes, securityPrsOpen, startPrebuilder, startReconciler, stopSandbox, verifyReceipt, type AgentCalls, type AgentInbox, type AgentRuns, type Binding, type CheckRequest, type CheckView, type CodeHost, type CodeSession, type GatewayDeps, type GitCache, type SessionHarness } from "../sandbox/index.ts";
 import { migrate, openStore, type Store, type Tx } from "../store/index.ts";
@@ -24,14 +25,9 @@ import { attemptHandler, boxAttempt, resumeCapped, startConsumer, startScheduler
 import { consumerPorts, reactionAllowed, syncSubscribers } from "./routing.ts";
 import type { SandboxOpts } from "./computers.ts";
 import { bindSourceHostFns, connectBuiltinSources, hostSources, loadedSource, registerSourceOps, workerSourceCalls } from "./sources.ts";
-import { bindAppHostFns, bindNoAppHostFns, retireApps, type AppsHost } from "./apps.ts";
-import { appImages, launcherBuilds } from "./app-images.ts";
-import { bindPreviewHostFns } from "./app-previews.ts";
-import { bindAppDataHostFns } from "./apps-data.ts";
-import { mountAppRequests } from "./app-requests.ts";
 import { bindOwnerWords } from "./owner-words.ts";
 import { startModuleConvergence } from "./modules-live.ts";
-import { declsOf, seedProviders, setupFlows, startBoard, type BoardOpts, type OwnerUpdates } from "./board.ts";
+import { seedProviders } from "./providers.ts";
 import { boxAppSessions } from "./app-sessions.ts";
 import { bindBoxOps } from "./box-ops.ts";
 import { bindCodeHostFns, bindCreateCheckFn, bindRepairFn, moduleFacts, publicationRecorder, reviewModelsFrom, securityPrsFrom, securityPrsKnown } from "./codehost.ts";
@@ -40,14 +36,9 @@ import { registerRunnerOps, startCiRunners } from "./ci-runners.ts";
 import { moduleWaits } from "./task-waits.ts";
 import { linkedStateFrom, registerLinkedOps } from "./linked-state.ts";
 
-export { declsOf, seedProviders, type BoardOpts } from "./board.ts";
-export { todayPort } from "./today.ts";
+export { seedProviders } from "./providers.ts";
 export { linkedStateFrom } from "./linked-state.ts";
 export type { FleetHost } from "./fleet-ops.ts";
-export { confinement, Decl as AppDecl, retireApps, runOf, type AppImages } from "./apps.ts";
-export { appImages, BuildFailed, launcherBuilds, type AppImage, type AppSource } from "./app-images.ts";
-export { CANARY_DISCOVERY, CANARY_SCRIPT } from "./canary.ts";
-export { authorize, checkRead, parseRoute, plainPath, type ApiDecl } from "./app-api.ts";
 // The launcher's deploy port, for the kernel entry to bind (only loop and runtime import the sandbox module).
 export { launcherApps, launcherClient, launcherJobs } from "../sandbox/index.ts";
 export { hostSources, workerSourceCalls, type DeclHost } from "./sources.ts";
@@ -137,6 +128,9 @@ type CoreDeps = {
   // Seconds.
   decisionExpiry?: number;
   deliveryExpiry?: number;
+  // The optional subsystems, as values: a build composes only the parts it is handed (the kernel hands every one). The Board
+  // and the apps need theirs; without `cutover` no carried work resumes and no legacy import runs.
+  parts: { board?: BoardPart; apps?: AppsPart; cutover?: CutoverPart };
 };
 
 // One retry path: a transient model failure fails its step and the engine retries it, backing off 1 s, 2 s, 4 s, 8 s.
@@ -200,6 +194,9 @@ export async function startCore(
     await owner.close();
   }
   if (deps.board && deps.http) throw new Error("runtime: the Board brings the listener: pass board.listen, not http");
+  if (deps.board && !deps.parts.board) throw new Error("runtime: a Board needs its part (parts.board)");
+  if (deps.apps && !deps.parts.apps) throw new Error("runtime: the apps need their part (parts.apps)");
+  const { board: boardPart, apps: appsPart, cutover } = deps.parts;
   if (deps.board && deps.modules && deps.board.ws !== deps.modules.ws) throw new Error("runtime: the Board and the module host serve different workspaces");
   // The module host's sign-ins return to the board's https address, when it has one.
   const boardHttps = deps.board?.origin?.startsWith("https:") ? deps.board.origin : undefined;
@@ -336,11 +333,11 @@ export async function startCore(
   // An Engineer's run brings the repos its task names that sessions may reach, with the push policy on them.
   const named = sb ? { codeHost: sb.codeHost, listed: sb.scope.clone ?? sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs, holderTools, securityPrs: publish?.securityPrs ?? (() => undefined) } : undefined;
   const runs = sb && launcher ? agentRuns({ store, limits, boxUrl: sb.launcher.boxUrl, now, ...(named ? { named } : {}), ...(host ? { reviewModels: reviewModelsFrom(host, ...(sb.resolve ? [sb.resolve] : [])) } : {}), log: (msg, f) => console.error(msg, f ?? {}), ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) }) : undefined;
-  const loop = deps.loop?.({ store, billing, ...(runs ? { runs } : {}), ...(host ? { host: { modules: host.loaded, skills: host.skills, guides: host.guides, linkedState: linkedStateFrom(host), ...(named ? { filing: filingGate({ store, named }) } : {}), waits: moduleWaits(host, (msg, f) => console.error(msg, f ?? {})), setupGuide: (module) => setupGuide({ flows: (m) => setupFlows(host, m), connection: (m) => declsOf(host.registry.modules.values(), boardHttps ? new URL(boardHttps) : undefined).find((c) => c.module === m && c.signin)?.name, status: host.signin.status }, module, new URL(deps.board?.origin ?? "http://localhost").host) } } : {}) });
+  const loop = deps.loop?.({ store, billing, ...(runs ? { runs } : {}), ...(host ? { host: { modules: host.loaded, skills: host.skills, guides: host.guides, linkedState: linkedStateFrom(host), ...(named ? { filing: filingGate({ store, named }) } : {}), waits: moduleWaits(host, (msg, f) => console.error(msg, f ?? {})), ...(boardPart ? { setupGuide: boardPart.setupGuide(host, boardHttps, deps.board?.origin) } : {}) } } : {}) });
   const loopBody = loop?.body ?? deps.body;
   if (!loopBody) throw new Error("runtime: startCore needs a body or a loop");
   // An imported write's self-task runs its obligation, every other task the loop.
-  const body = importBody(store, loopBody);
+  const body = cutover ? cutover.importBody(store, loopBody) : loopBody;
   // A hook the caller supplies wins; otherwise the loop's own one decides.
   const review = deps.review ?? loop?.review ?? escalate;
   const failedReply = deps.failedReply ?? loop?.failedReply;
@@ -383,11 +380,12 @@ export async function startCore(
   const sourceList = new Map<string, LoadedSource>();
   if (host) bindOwnerWords(host, { store, ws: host.registry.ws, work: base });
   if (host) registerSourceOps(host);
+  if (host) cutover?.registerLegacyImport(host);
   // The apps gate's view of the install (its route table, who a visitor is): the deployed apps' keys and addresses come from it too.
   const gateDeps: GateDeps | undefined = host && deps.modules
     ? { store, ws: host.registry.ws, vault: deps.modules.vault, ...(appSessions ? { boxSession: appSessions.check } : {}), signin: () => deps.board?.origin ?? http?.url ?? "", ...(deps.appsGate?.appOrigin ? { appOrigin: deps.appsGate.appOrigin } : {}), ...(deps.appsGate?.doorOrigin ? { doorOrigin: deps.appsGate.doorOrigin } : {}), setting: (k) => view.get(host.registry.ws, k), session: (c) => identity.session(c) }
     : undefined;
-  if (host && deps.apps && gateDeps) {
+  if (host && deps.apps && appsPart && gateDeps) {
     const db = String((await store.pool.query("select current_database() as db")).rows[0]?.db);
     const g = gateDeps;
     // App images build from source on the computers launcher, from the kernel's git cache: a trusted app from the agents orgs,
@@ -397,16 +395,16 @@ export async function startCore(
       const orgs = [...(sb?.scope.agentsOrgs() ?? []), ...[view.get(host.registry.ws, "github_orgs")].flat().filter((o): o is string => typeof o === "string")].map((o) => o.toLowerCase());
       return ownerOf(repo) === "local" || orgs.includes(ownerOf(repo));
     };
-    const images = deps.apps.images ?? (sb && git ? appImages({ ws: host.registry.ws, git, builds: launcherBuilds({ url: sb.launcher.url, key: sb.launcher.key }), buildable, never: (repo) => repo.toLowerCase() === sb.publish?.instanceRepo()?.toLowerCase() }) : undefined);
+    const images = deps.apps.images ?? (sb && git ? appsPart.appImages({ ws: host.registry.ws, git, builds: appsPart.launcherBuilds({ url: sb.launcher.url, key: sb.launcher.key }), buildable, never: (repo) => repo.toLowerCase() === sb.publish?.instanceRepo()?.toLowerCase() }) : undefined);
     const ws = host.registry.ws;
     // `writes` is set once the engine starts; a deploy filed before then is refused and filed again on the next tick.
     const moduleWrite: AppsHost["moduleWrite"] = async (w) => (writes ? writes.moduleWrite(ws, { ...w, authority: "external" }) : Promise.reject(new Error("the kernel's writes are not up yet")));
     const filed: AppsHost["filed"] = async (module, key) => ((await store.pool.query("select 1 from core.writes where workspace_id = $1 and effect_key = $2", [ws, moduleEffectKey(module, key)])).rowCount ?? 0) > 0;
     const appsHost = { identityKeys: async () => identityKeys(g.vault), appUrl: (name: string) => appUrl(g, name), appUrls: () => appUrls(g), setting: g.setting, ...deps.apps, ...(images ? { images } : {}), moduleWrite, filed, closed: () => closing, ws, store, vault: g.vault, database: db };
-    bindAppHostFns(host, appsHost);
-    bindPreviewHostFns(host, appsHost);
+    appsPart.bindAppHostFns(host, appsHost);
+    appsPart.bindPreviewHostFns(host, appsHost);
   } else if (host) {
-    bindNoAppHostFns(host);
+    appsPart?.bindNoAppHostFns(host);
   }
   const srcCfg = deps.sources ?? (host && deps.modules ? { ws: host.registry.ws, vault: deps.modules.vault, calls: workerSourceCalls(host), loaded: [] } : undefined);
   // `<module>/<source>` of each source whose declaration failed (a worker still starting): read again on a later reconcile pass.
@@ -419,8 +417,8 @@ export async function startCore(
   let doubting = false;
   let estimating = false;
   const schemaDeps = srcCfg ? { databaseUrl: cfg.databaseUrl, admin: () => openStore(cfg, { role: "owner" }), store, vault: srcCfg.vault } : undefined;
-  if (host && deps.apps && deps.modules && schemaDeps) {
-    bindAppDataHostFns(host, { ws: host.registry.ws, store, vault: deps.modules.vault, port: deps.apps.port, reader: warehouseReader(schemaDeps), ...(deps.apps.runWaitMs === undefined ? {} : { runWaitMs: deps.apps.runWaitMs }) });
+  if (host && deps.apps && appsPart && deps.modules && schemaDeps) {
+    appsPart.bindAppDataHostFns(host, { ws: host.registry.ws, store, vault: deps.modules.vault, port: deps.apps.port, reader: warehouseReader(schemaDeps), ...(deps.apps.runWaitMs === undefined ? {} : { runWaitMs: deps.apps.runWaitMs }) });
   }
   if (srcCfg && schemaDeps) {
     for (const l of srcCfg.loaded) {
@@ -695,10 +693,10 @@ export async function startCore(
         await modulesLive?.kick();
         await w.reconcileSends();
         // On its own pass, so a slow vendor holds up nothing below and never overlaps itself.
-        if (!doubting && Date.now() - lastDoubts >= DOUBTS_MS) {
+        if (cutover && !doubting && Date.now() - lastDoubts >= DOUBTS_MS) {
           lastDoubts = Date.now();
           doubting = true;
-          void settleDoubts({ store, writes: w, work, facts: sb ? githubDoubtFacts({ credential: async (repo) => (await sb.codeHost.as(repo, "pulls")).token }) : {} })
+          void cutover.settleDoubts({ store, writes: w, work, facts: sb ? cutover.githubDoubtFacts({ credential: async (repo) => (await sb.codeHost.as(repo, "pulls")).token }) : {} })
             .catch((err: unknown) => console.error("cutover: settling unknown deliveries failed", err))
             .finally(() => void (doubting = false));
         }
@@ -724,7 +722,7 @@ export async function startCore(
           else if (seen !== modulesSeen || Date.now() - lastAppsReconcile >= SOURCES_RECONCILE_MS) {
             // Recorded only once it succeeds, so a failed pass is retried on the next one.
             // An app whose module was switched off, or that its module dropped, stops running too (its data is kept).
-            const ok = await host.apps.reconcile().then(() => (deps.apps ? retireApps({ ws: host.registry.ws, store, port: deps.apps.port }) : undefined)).then(
+            const ok = await host.apps.reconcile().then(() => (deps.apps && appsPart ? appsPart.retireApps({ ws: host.registry.ws, store, port: deps.apps.port }) : undefined)).then(
               () => true,
               (err: unknown) => (console.error("apps: reconcile failed", err), false),
             );
@@ -781,7 +779,7 @@ export async function startCore(
     writers = startWriters();
     await startModulesLive();
   }
-  const listen = deps.board ? boardListen(deps.board.listen) : deps.http;
+  const listen = deps.board && boardPart ? boardPart.listen(deps.board.listen) : deps.http;
   const http = listen ? startHttp({ ...listen, ...(deps.reopen ? { held: () => !deps.reopen?.isOpen() } : {}) }) : undefined;
   const gate = http && gateDeps ? createGate(gateDeps) : undefined;
   if (http && gate) {
@@ -809,7 +807,7 @@ export async function startCore(
       write: (call) => w.moduleWrite(ws, call),
       effectKey: appEffectKey,
     });
-    if (gateDeps) mountAppRequests(http, { fromGate: gate.isGate, gate: gateDeps, host, work });
+    if (gateDeps && appsPart) appsPart.mountAppRequests(http, { fromGate: gate.isGate, gate: gateDeps, host, work });
   }
   const reader = runSources && schemaDeps ? sourceReader(schemaDeps) : undefined;
   const listeners = gatedListeners?.listeners;
@@ -820,7 +818,7 @@ export async function startCore(
   // Q6: one poisoned or skipped event delivered again (an agent's input, or a module handler's run). Held until the
   // reopen row exists, so nothing is delivered while the kernel is gated.
   const replaySubscription = (ws: WorkspaceId, sub: string, position: bigint, by: Actor) => (writers ? writers.consumer.replay(ws, sub, position, by) : Promise.resolve(refuse("held", "the kernel is held until it reopens")));
-  const board = http && deps.board ? await startBoard(http, { store, identity, settings, view, writes, billing, work, ports, secret: deps.secret, ...(host ? { modules: host } : {}), ...(deps.modules ? { vault: deps.modules.vault } : {}), ...(notices ? { notices } : {}), ...(sb && git ? { instanceBase: async () => { const repo = sb.publish?.instanceRepo(); return repo ? (await git.fetch(repo)).head : null; } } : {}), ...(appCodeApi ? { appCode: appCodeApi, appTickets } : {}), ...(sb ? { agentsOrgs: sb.scope.agentsOrgs } : {}), ...(sb?.publish && git ? { instanceModule: async (name: string) => instanceModule(git, sb.publish?.instanceRepo(), name) } : {}), ...(host && deps.modules && sb?.publish ? { pin: pinLocal(store, host, settings, deps.modules.ws, sb.publish.instanceRepo, (repo) => sb.codeHost.remote(repo)) } : {}), ...(gate ? { appSessions: { mint: (ws, user, app, role) => gate.appSession(ws, user, app, role) } } : {}), sources: { ...(sd ? { resync: (ws: WorkspaceId, source: string, account: string, scope: string) => resync(sd, ws, source, account, scope) } : {}), replay: replaySubscription } }, deps.updates ? { ...deps.board, updates: deps.updates } : deps.board) : undefined;
+  const board = http && deps.board && boardPart ? await boardPart.startBoard(http, { store, identity, settings, view, writes, billing, work, ports, secret: deps.secret, ...(host ? { modules: host } : {}), ...(deps.modules ? { vault: deps.modules.vault } : {}), ...(notices ? { notices } : {}), ...(sb && git ? { instanceBase: async () => { const repo = sb.publish?.instanceRepo(); return repo ? (await git.fetch(repo)).head : null; } } : {}), ...(appCodeApi ? { appCode: appCodeApi, appTickets } : {}), ...(sb ? { agentsOrgs: sb.scope.agentsOrgs } : {}), ...(sb?.publish && git ? { instanceModule: async (name: string) => instanceModule(git, sb.publish?.instanceRepo(), name) } : {}), ...(host && deps.modules && sb?.publish ? { pin: pinLocal(store, host, settings, deps.modules.ws, sb.publish.instanceRepo, (repo) => sb.codeHost.remote(repo)) } : {}), ...(gate ? { appSessions: { mint: (ws, user, app, role) => gate.appSession(ws, user, app, role) } } : {}), sources: { ...(sd ? { resync: (ws: WorkspaceId, source: string, account: string, scope: string) => resync(sd, ws, source, account, scope) } : {}), replay: replaySubscription } }, deps.updates ? { ...deps.board, updates: deps.updates } : deps.board) : undefined;
   // An agent box's MCP calls (ADR 0024), acting as the attempt that holds its work item.
   const agentCalls = loop?.agentCalls?.((ref, item, sandbox) => {
     if (!forBox) throw new Error("the engine has not started");
@@ -854,9 +852,9 @@ export async function startCore(
     for (const r of routes) http.route(r.method, r.pattern, r.handler, { ...(r.maxBody ? { maxBody: r.maxBody } : {}), ...(r.stream ? { stream: true } : {}) });
   }
   // An install that crossed before the cutover carried `owner/profile.md` gets it at this start (once; see cutover/profile-repair.ts).
-  if (sb && git && deps.modules) {
+  if (cutover && sb && git && deps.modules) {
     const repo = sb.publish?.instanceRepo;
-    void repairOwnerProfile({
+    void cutover.repairOwnerProfile({
       store,
       settings,
       ws: deps.modules.ws,
@@ -1008,6 +1006,4 @@ function computersMaxOf(v: unknown): number {
   if (typeof v === "number" && Number.isInteger(v) && v >= 1) return Math.min(64, v);
   return Math.max(4, Math.min(64, Math.floor(totalmem() / 1024 ** 3 / 1.5)));
 }
-export { publishAppCode, type OwnerWrite } from "./app-publish.ts";
-export { sharePort } from "./share-port.ts";
 export { computersOpts, installApps, listedRepos, provisionInstanceRepo, repoSettings, type SandboxOpts } from "./computers.ts";

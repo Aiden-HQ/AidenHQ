@@ -70,6 +70,7 @@ export async function hostWorld(
   // A second core on the same database and module dirs: what a restart loads. The caller closes it.
   const restart = () =>
     startCore(loadConfig({ DATABASE_URL: w.db.url }), {
+      parts: {},
       body: async () => ({}),
       secret: () => "test-secret-0123456789-0123456789-0123456789",
       modules: { dirs: { official: join(fixtures, "official"), ...o.dirs }, runDir: mkdtempSync(join(tmpdir(), "ahq-run-")), vault: v.vault, livenessMs: o.livenessMs ?? 30_000, credentials: { headers: async () => undefined }, ws: w.ws },

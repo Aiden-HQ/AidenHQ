@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { isRefusal, moduleRoutes } from "../../src/board/index.ts";
 import type { UserId, WorkspaceId } from "../../src/kinds/index.ts";
 import type { ModuleHost } from "../../src/modhost/index.ts";
-import { sharePort } from "../../src/runtime/index.ts";
+import { sharePort } from "../../src/board/index.ts";
 import type { ToolResult } from "../../src/writes/index.ts";
 
 // The Board's Share of a local module: the preview joins the library hub's export and the code host's destination, and Save files the

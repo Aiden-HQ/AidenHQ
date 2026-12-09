@@ -219,6 +219,7 @@ const sandbox = env.SANDBOX_LAUNCHER
 const stopPing = pingParent();
 const lifecycle = env.AIDENHQ_RELEASE ? createLifecycle(openStore(loadConfig({ DATABASE_URL: env.DATABASE_URL })), env.AIDENHQ_RELEASE, { backstopMs: 200 }) : undefined;
 const core = await startCore(loadConfig({ DATABASE_URL: env.DATABASE_URL }), {
+  parts: {},
   body,
   ...(models ? { trueUp: (gen: string) => models.trueUp(gen) } : {}),
   secret: () => "test-secret-0123456789-0123456789-0123456789",
