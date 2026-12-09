@@ -613,11 +613,11 @@ export async function dueSources(deps: SourcesDeps): Promise<void> {
     const key = keyOf(src, o.account, o.scope);
     try {
       // Never wait on a scope a pass is still writing: skip it and let the next pass release it, so one busy row cannot
-      // hold up the scheduler's spawns. Liveness is re-read under the lock: the engine may have queued a retry for this
-      // same task since the scan, and that retry owns the scope now.
+      // hold up the scheduler's spawns. Re-reading under the lock only narrows the window: cancelling the task in this
+      // transaction closes it, so a retry the engine queues for the run cannot claim the scope behind the release.
       const free = await deps.store.tx(async (tx) => {
         const locked = await tx.query(
-          `select s.live_run from core.source_scopes s
+          `select (t.run is not null and t.outcome is null) as retryable from core.source_scopes s
             left join core.engine_runs t on t.run = s.live_run
             left join core.engine_run_liveness l on l.run = s.live_run
             where s.workspace_id = $1 and s.source = $2 and s.account = $3 and s.scope = $4 and s.live_run = $5
@@ -626,6 +626,7 @@ export async function dueSources(deps: SourcesDeps): Promise<void> {
           [o.workspace_id, o.source, o.account, o.scope, o.live_run],
         );
         if (!locked.rowCount) return false;
+        if (locked.rows[0]?.retryable === true) await deps.engine.cancel(tx, o.live_run);
         await transition(tx, o.workspace_id, key, await loadScope(tx, o.workspace_id, key, { lock: true }), { kind: "lost", run: o.live_run }, { decl: src.decl, now });
         return true;
       });

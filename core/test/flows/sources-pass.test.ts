@@ -738,7 +738,7 @@ test("two accounts on one scope keep their own cursors and uncovered ranges", ()
     expect(await s.api.resync(s.w.ws, "test", "a/b", "c1")).toBeUndefined();
   }), 30_000);
 
-test("a pass writes its running start row before the first page, and it is not a pass", () =>
+test("a pass writes its running start row before the first page, retires it when it finishes, and it is not a pass", () =>
   run({}, async (s, v) => {
     let seen: { status: string; finished_at: Date | null } | undefined;
     v.script.push(async () => {
@@ -750,7 +750,8 @@ test("a pass writes its running start row before the first page, and it is not a
     expect(seen?.status).toBe("running");
     expect(seen?.finished_at).toBeNull();
     const rows = await s.w.q("select status, finished_at from src_meta.ingest_run where source = 'test' and scope = 'acct/c1' order by id");
-    expect(rows.filter((r) => r.status === "running")).toHaveLength(1);
+    // The finish row retires the marker: a finished pass never reads as running.
+    expect(rows.filter((r) => r.status === "running")).toHaveLength(0);
     // What a completed-pass reader counts: the start marker is not one.
     const completed = Number((await s.w.q("select count(*)::int as n from src_meta.ingest_run where source = 'test' and scope = 'acct/c1' and status is null and finished_at is not null"))[0].n);
     expect(completed).toBe(1);
@@ -807,6 +808,8 @@ test("the orphan sweep releases a stale running lease or a missing run, never a 
     expect(await alive(stale)).toBe(false);
     await s.api.due();
     expect((await s.scope()).live_run).toBeNull();
+    // Releasing a dead run also retires its engine task, so a retry cannot start behind the release.
+    expect((await s.w.q("select state from absurd.t_runs where task_id = $1", [stale]))[0]?.state).toBe("cancelled");
     // Queued and parked runs are the engine's, however long their queue is: only a lapsed running lease is stale.
     const queued = await link("pending", null, new Date(s.now().getTime() + MIN));
     expect(await alive(queued)).toBe(true);

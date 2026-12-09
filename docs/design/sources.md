@@ -92,9 +92,10 @@ All writers share one `SourceStore` (a byte-identical copy lives in each connect
   whose only rows are gap markers (a feed with no warehouse source of its own) is not reported at all. A scope left behind by a
   rename (no retired marker ever written) drops out too: a failing scope needs a run of failed passes, at least two since its
   last good pass, so one failure with nothing after it is not "every pass has failed".
-  A pass also writes a start row before it runs, `status = 'running'` with no error: it is not a pass, so `/internal/sources` and
-  the app-maintainer heartbeat leave it out of a scope's good pass and latest result, and a stuck source still reads stale while
-  its pass runs. Neither leaves a gap row in `last_ok` either.
+  A pass writes its row when it starts, `status = 'running'` with no error: while it runs it is not a pass, so `/internal/sources`
+  and the app-maintainer heartbeat leave it out of a scope's good pass and latest result, and a stuck source still reads stale
+  while its pass runs. Its finish updates that same row, so a finished pass is never left reading as running. Neither leaves a
+  gap row in `last_ok` either.
   A warehouse whose provisioner has not added the pass counters (`finished`, `total`, `fetched`) or a cut pass's `detail` yet
   answers the short-scope read with no short scopes rather than an error, so `/internal/sources` keeps serving the failing list
   through that migration window.
