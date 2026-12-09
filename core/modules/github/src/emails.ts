@@ -59,10 +59,10 @@ export async function emailsFetch(org: string, r: Read, people: NoEmail, deadlin
       done = user_id;
     }
   } catch (err) {
-    // The shared search budget ran out mid-round (another scope spent it): commit the people already read, at this
-    // place, so the next pass resumes instead of re-reading them and tripping the limit again.
+    // The shared search budget ran out mid-round (another scope spent it): keep the people already read, at this
+    // place, and wait the vendor's own deadline (a floor on the next pass), so it resumes instead of re-reading them.
     if (!(err instanceof RateLimited)) throw err;
-    return { page: { items, next: { kind: "token", token: `after:${done}` }, done: true } };
+    return { page: { items, next: { kind: "token", token: `after:${done}` }, done: true, retryAfterMs: Math.max(1, err.retryAfterMs ?? 60_000) } };
   }
   // A round that ran out of time, filled a batch or spent its searches resumes at its place; only an exhausted list ends it.
   const token = Date.now() >= deadline || rows.length === EMAILS_BATCH || searches >= SEARCH_PER_MINUTE ? `after:${done}` : `done:${at}`;

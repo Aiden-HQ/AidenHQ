@@ -85,4 +85,6 @@ test("a search rate limit mid-pass keeps the people already read and resumes at 
   // and nobody before them twice.
   expect(r.page.items.map((i) => ("row" in i ? i.row : null))).toEqual([{ user_id: "1", email: "ada@example.test" }]);
   expect(r.page.next).toEqual({ kind: "token", ...cursor("after:1") });
+  // The vendor named no deadline, so the pass asks for the short default rather than the scope's hour-long backoff.
+  expect(r.page.retryAfterMs).toBe(60_000);
 });
