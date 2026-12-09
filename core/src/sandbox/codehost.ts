@@ -70,6 +70,7 @@ function appJwt(appId: string, key: string, now: number): string {
 
 const Installation = z.looseObject({ id: z.number().int(), permissions: z.record(z.string(), z.string()).optional() });
 const Token = z.looseObject({ token: z.string().min(1), expires_at: z.string() });
+const AppIdentityAnswer = z.looseObject({ id: z.number().int(), slug: z.string().min(1) });
 const Repo = z.looseObject({ default_branch: z.string().min(1), permissions: z.looseObject({ push: z.boolean().optional() }).optional() });
 const OPEN_PULLS = `query($owner: String!, $name: String!, $ref: String!) {
   repository(owner: $owner, name: $name) { ref(qualifiedName: $ref) { associatedPullRequests(states: OPEN, first: 100) { nodes { number baseRepository { nameWithOwner } } } } }
@@ -85,7 +86,13 @@ const OpenPulls = z.looseObject({
  * one of them. It throws when the App is set up but unusable: a caller never sends as another identity instead.
  */
 // `fresh`: a cached "not covered" is read again, for a write about to be filed as the owner.
-export type AppMint = { token(repo: string, permissions: Record<string, "read" | "write">, o?: { fresh?: boolean }): Promise<{ token: string; app: string } | undefined>; forget(repo: string): void };
+export type AppIdentity = { id: string; login: string };
+export type AppMint = {
+  token(repo: string, permissions: Record<string, "read" | "write">, o?: { fresh?: boolean }): Promise<{ token: string; app: string } | undefined>;
+  forget(repo: string): void;
+  /** The App's id and bot login, read once and cached; undefined when it is not set up, a throw when the read fails. */
+  identity(): Promise<AppIdentity | undefined>;
+};
 class NotSetUp extends Error {}
 
 // The App's id and key are read from the credential store on every mint (`github-app/app_id`, `github-app/key.pem`; the
@@ -98,6 +105,7 @@ export function githubCodeHost(secret: (name: string) => string | undefined, o: 
   const api = o.api ?? API;
   const installs = new Map<string, { id: number | null; permissions: Record<string, string>; at: number }>();
   const tokens = new Map<string, { token: string; expiresAt: Date }>();
+  let who: { for: string; identity: AppIdentity; at: number } | undefined;
   const creds = () => {
     const id = secret(names.id)?.trim();
     const key = secret(names.key);
@@ -164,8 +172,24 @@ export function githubCodeHost(secret: (name: string) => string | undefined, o: 
     if (!t) throw new Error(`the GitHub App is not installed on ${repo}, or its installation has not accepted ${Object.keys(PERMISSIONS[access]).join(" and ")}`);
     return t;
   };
+  const identity = async (): Promise<AppIdentity | undefined> => {
+    try {
+      const c = creds();
+      if (who?.for === c.id && now() - who.at < LOOKUP_MS) return who.identity;
+      const r = await call("GET", "/app", appJwt(c.id, c.key, now()));
+      if (r.status !== 200) throw new Error(`the ${names.label} could not be read (GitHub said ${r.status})`);
+      const app = AppIdentityAnswer.parse(r.json);
+      const got = { id: String(app.id), login: `${app.slug}[bot]` };
+      who = { for: c.id, identity: got, at: now() };
+      return got;
+    } catch (err) {
+      if (err instanceof NotSetUp) return undefined;
+      throw err;
+    }
+  };
   const LEVEL: Record<string, number> = { read: 1, write: 2, admin: 3 };
   const app: AppMint = {
+    identity,
     async token(repo, permissions, o = {}) {
       try {
         const c = creds();
