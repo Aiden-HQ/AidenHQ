@@ -90,6 +90,8 @@ export const PAUSE_MS = 5 * 60_000;
 // An Engineer's run that only wrote a message goes back this many times (legacy's six tries less the first), then says so.
 const NO_WORK_RETRIES = 5;
 const NO_WORK_STOPPED = "**Stopped before finishing:** the run stopped after only writing a message, with no code change. Say continue to try again.";
+const NO_CALL_RETRIES = 1;
+const NO_CALL_STOPPED = "**Stopped before finishing:** the run stopped after only writing a message, without using a tool. Say continue to try again.";
 
 // A run woken (its reminder, its blocker or child settling, a note from outside the fleet, its own check-in) that ends with
 // nothing said, closed or armed on a task its agent still holds goes back once: the follow-up it was woken for would otherwise
@@ -148,6 +150,23 @@ export function madeNoChange(end: Pick<AgentRunEnd, "exit" | "final" | "steps">,
   return end.exit === "done" && final !== "" && final !== NO_REPLY && !SILENT.test(final) && end.steps === 0 && !state.worked && !state.close;
 }
 
+/** A run whose last this many tool calls all failed gave up on them: it did not get its work done. */
+const FAILING_CALLS = 3;
+/** Why a run's tool calls say it could not work: it repeated a call past the limit, or it ended on a run of failing calls. */
+function toolsFailed(state: Pick<RunState, "failing" | "looped">): string | undefined {
+  if (state.looped) return `its tool calls looped: ${state.looped}`;
+  if (state.failing >= FAILING_CALLS) return `its last ${state.failing} tool calls failed`;
+  return undefined;
+}
+
+/**
+ * A run that ended on words alone with no tool call at all, no work in its computer and no close: it said what it would do
+ * and stopped ("I'll read…", then nothing).
+ */
+export function madeNoCall(end: Pick<AgentRunEnd, "exit" | "final" | "steps">, state: RunState): boolean {
+  return madeNoChange(end, state) && state.calls === 0 && !state.reported;
+}
+
 /** What a finished Codex run posts, as legacy's `outcome()` decides it; a notice says how a run that did not finish stopped. */
 // `failed`: why the run did not finish (the attempt's recorded reason); the notice says so, and in a chat it is the reply (the
 // lane's failure reply), never a silent note.
@@ -156,6 +175,12 @@ export function codexOutcome(end: Pick<AgentRunEnd, "exit" | "final" | "why" | "
   const close = state.close ? { close: state.close } : {};
   if (end.stopReason && QUIET_STOPS.has(end.stopReason)) return {};
   const final = end.final.trim();
+  // A run that ended on its words after its tool calls kept failing did not do its work, whatever it says: it fails, so the
+  // fleet's failing agents list it. A run that closed its task stands.
+  const broken = end.exit === "done" && !state.close ? toolsFailed(state) : undefined;
+  // What it reported or said goes with the failure, as the record of what it found.
+  const words = [state.reported, final === NO_REPLY ? "" : final].filter(Boolean).join("\n\n");
+  if (broken) return { notice: `**Failed:** ${broken}.${words ? ` The agent said: ${head(words, 1500)}` : ""} ${AGAIN}`, failed: broken };
   if (end.exit === "done" && (final || state.close || state.reported)) {
     // Legacy's silent reply: words ending in a NO_REPLY line are a note on the task, never a reply anyone is told of.
     const silent = SILENT.exec(final);
@@ -248,7 +273,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
       let nudged = 0;
       // What a turn sent back for its markup asked for (a close, its note, a report): the next turn's state carries it.
       // What the turns sent back (for markup or an unarmed follow-up) did: a close, its note, a report, work and steps. The next turn's state carries it.
-      let carried: (Pick<RunState, "close" | "closeNote" | "reported" | "worked" | "reads" | "wrote"> & { steps: number }) | undefined;
+      let carried: (Pick<RunState, "close" | "closeNote" | "reported" | "worked" | "reads" | "wrote" | "calls" | "failing" | "looped"> & { steps: number }) | undefined;
       let markup = false;
       // Whether a final promising a follow-up was sent back once (the loop's rule), and whether an earlier turn armed a wake.
       let followUp = false;
@@ -273,7 +298,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
         }
         const own = RunState.parse(end.runState ?? {});
         const state = carried
-          ? { ...own, ...(own.close ? {} : { close: carried.close, closeNote: carried.closeNote }), reported: [carried.reported, own.reported].filter(Boolean).join("\n\n") || undefined, worked: own.worked || carried.worked, reads: [...(carried.reads ?? []), ...(own.reads ?? [])], ...(own.wrote || carried.wrote ? { wrote: true as const } : {}) }
+          ? { ...own, ...(own.close ? {} : { close: carried.close, closeNote: carried.closeNote }), reported: [carried.reported, own.reported].filter(Boolean).join("\n\n") || undefined, worked: own.worked || carried.worked, reads: [...(carried.reads ?? []), ...(own.reads ?? [])], ...(own.wrote || carried.wrote ? { wrote: true as const } : {}), calls: own.calls + carried.calls, failing: own.failing === own.calls ? carried.failing + own.failing : own.failing, ...(own.looped || carried.looped ? { looped: own.looped ?? carried.looped } : {}) }
           : own;
         const steps = end.steps + (carried?.steps ?? 0);
         // The provider paused mid-turn (its plan limit, a lost sign-in): the run waits it out, then the
@@ -307,12 +332,12 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
             }),
           );
           await a.sleepUntil(`codex:${turn}:paused`, new Date(at), { kind: "model", state: pause.kind, message: pause.message.slice(0, 300) });
-          carried = { close: state.close, closeNote: state.closeNote, reported: state.reported, worked: state.worked, reads: state.reads, ...(state.wrote ? { wrote: true as const } : {}), steps };
+          carried = { close: state.close, closeNote: state.closeNote, reported: state.reported, worked: state.worked, reads: state.reads, ...(state.wrote ? { wrote: true as const } : {}), calls: state.calls, failing: state.failing, ...(state.looped ? { looped: state.looped } : {}), steps };
           turn++;
           prompt = { prompt: PAUSED_CONTINUE, fullPrompt: `${p.fullPrompt}\n\n${PAUSED_CONTINUE}` };
           continue;
         }
-        const carry = () => (carried = { close: state.close, closeNote: state.closeNote, reported: state.reported, worked: state.worked, reads: state.reads, ...(state.wrote ? { wrote: true as const } : {}), steps });
+        const carry = () => (carried = { close: state.close, closeNote: state.closeNote, reported: state.reported, worked: state.worked, reads: state.reads, ...(state.wrote ? { wrote: true as const } : {}), calls: state.calls, failing: state.failing, ...(state.looped ? { looped: state.looped } : {}), steps });
         if (end.exit === "done" && leaksMarkup(end.final)) {
           if (!markup) {
             markup = true;
@@ -357,14 +382,17 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
         }
         // An Engineer's run that only wrote a message goes back, a few times, then says it stopped (legacy MAX_RAN_TRIES).
         // A run that sent the owner-approved write first did that work, so its words are its report.
-        if (engineer && !chat && !held.length && madeNoChange({ ...end, steps }, state)) {
-          if (nudged++ < NO_WORK_RETRIES) {
+        // Any other agent's run on work just given to it that wrote a message without a single tool call goes back once, then
+        // says it stopped. A wake (a child's answer, a comment) may be answered from what it brought.
+        const given = a.inputs.length > 0 && a.inputs.every((n) => InputKind.safeParse(n.body).data?.kind === "assigned");
+        if (!chat && !held.length && (engineer ? madeNoChange({ ...end, steps }, state) : given && madeNoCall({ ...end, steps }, state))) {
+          if (nudged++ < (engineer ? NO_WORK_RETRIES : NO_CALL_RETRIES)) {
             turn++;
             prompt = { prompt: NO_WORK_CONTINUE, fullPrompt: `${p.fullPrompt}\n\n${NO_WORK_CONTINUE}` };
             continue;
           }
-          await a.notice(`outcome:${turn}`, NO_WORK_STOPPED);
-          return { unfinished: "only wrote a message, with no code change" };
+          await a.notice(`outcome:${turn}`, engineer ? NO_WORK_STOPPED : NO_CALL_STOPPED);
+          return { unfinished: engineer ? "only wrote a message, with no code change" : "only wrote a message, with no tool call" };
         }
         // A run the progress watchdog stopped comes back later, as legacy's scheduled retry did, and says nothing until the last try.
         if (end.stopReason === "progress" && end.exit !== "done" && !state.close && (await retryLater(a, turn))) return { unfinished: stalledWhy(state) };
