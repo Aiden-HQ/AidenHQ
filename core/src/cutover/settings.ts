@@ -36,8 +36,6 @@ export async function saveIfDiffers(ctx: StepCtx, subject: Subject, value: unkno
 // ---- legacy files
 
 const ModulesJson = z.array(z.object({ name: z.string(), enabled: z.boolean() }));
-/** The modules legacy ran (its compiled `config/modules.json`, enabled): a module absent here never wrote a legacy store. */
-export const legacyRan = (root: string): Set<string> => new Set((readJson(join(root, "config/modules.json"), ModulesJson) ?? []).filter((m) => m.enabled).map((m) => m.name));
 const Instance = z.object({ product_fork: z.unknown().optional(), modules: z.array(z.unknown()).nullish(), settings: z.record(z.string(), z.unknown()).optional(), apps: z.record(z.string(), z.unknown()).optional(), teams: z.record(z.string(), z.unknown()).nullish(), overrides: z.object({ agents: z.record(z.string(), z.record(z.string(), z.unknown()).nullish()).nullish(), routines: z.record(z.string(), z.object({ schedules: z.array(z.unknown()).nullish() }).loose().nullish()).nullish() }).loose().nullish() });
 export const GrantsJson = z.object({
   agents: z.record(z.string(), z.object({ key: z.string(), tools: z.record(z.string(), z.array(z.string())).default({}) })).default({}),

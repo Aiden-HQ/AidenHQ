@@ -1,6 +1,6 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { z } from "zod";
-import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { existsSync, mkdtempSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -136,14 +136,13 @@ describe("cutover module imports", () => {
     expect(seenIdx).toEqual(["notes_n"]);
   });
 
-  test("a legacy warehouse table a module claims is missing: the import stops when legacy ran the module, and not when it never did", async () => {
+  test("a legacy warehouse table a module claims is missing: the import stops when legacy set its source up, and not when it never did", async () => {
     const s = await setup(RESULT);
-    s.ctx.modules = { ...s.ctx.modules!, warehouse: () => ({ intake: ["src_mail.verdict"] }) };
-    // Legacy never ran Intake: there is nothing to have lost.
+    s.ctx.modules = { ...s.ctx.modules!, warehouse: () => ({ intake: ["src_gone.verdict"] }) };
+    // Legacy never set the source up: there is nothing to have lost.
     await importModuleStores(s.ctx);
-    mkdirSync(join(s.mini.root, "config"), { recursive: true });
-    writeFileSync(join(s.mini.root, "config/modules.json"), JSON.stringify([{ name: "intake", enabled: true }]));
-    await expect(importModuleStores(s.ctx)).rejects.toThrow("module intake's legacy source src_mail.verdict is missing from legacy's warehouse, and legacy ran intake");
+    await s.w.db.owner.pool.query("create schema src_gone");
+    await expect(importModuleStores(s.ctx)).rejects.toThrow("module intake's legacy source src_gone.verdict is missing from legacy's warehouse, whose src_gone schema exists");
   });
 
   test("module stores with no module host stop the import", async () => {

@@ -10,9 +10,12 @@ const CHUNK = 1000;
 
 export default (rest: string, input: unknown, ctx: HostApi) =>
   legacyImport("security", async (r) => {
+    // Legacy's per-target retry clock is left behind: the new scanner keeps its own rounds.
+    const attempts = r.warehouse(ATTEMPTS)?.length;
+    const left = attempts === undefined ? {} : { scan_attempt: { read: attempts, carried: 0, skipped: { "legacy's per-target retry clock: the new scanner keeps its own rounds": attempts } } };
     const rows = r.warehouse(TABLE);
-    // Not staged: the cutover stops before this when legacy ran Security Watch, so this install never had the table.
-    if (!rows) return { counts: {} };
+    // Not staged: the cutover stops before this when legacy set its source up, so this install never had the table.
+    if (!rows) return { counts: left };
     const n = await r.db.tx(async ({ query }) => {
       await query("delete from legacy_verdicts");
       let written = 0;
@@ -27,5 +30,5 @@ export default (rest: string, input: unknown, ctx: HostApi) =>
       if (written !== rows.length) throw new Error(`verdicts: wrote ${written} of ${rows.length}`);
       return written;
     });
-    return { counts: { verdict: { read: rows.length, carried: n } }, dropped: r.warehouse(ATTEMPTS) ? [{ table: ATTEMPTS, why: "legacy's per-target retry clock: the new scanner keeps its own rounds" }] : [] };
+    return { counts: { ...left, verdict: { read: rows.length, carried: n } } };
   })(rest, input, ctx);

@@ -112,9 +112,12 @@ export async function importLegacy(store: Store, owner: Store, src: LegacySource
     counts[step.name] = await step.run({ store, owner, ws, src, stage, now: o.now, dumpSchema: o.dumpSchema ?? pgDumpSchema, settings: o.settings, ...(o.ownerEmail === undefined ? {} : { ownerEmail: o.ownerEmail }), ...(o.work ? { work: o.work } : {}), ...(o.writes ? { writes: o.writes } : {}), ...(o.modules ? { modules: o.modules } : {}), ...(o.connections ? { connections: o.connections } : {}), ...(o.runnerLogs ? { runnerLogs: o.runnerLogs } : {}), ...(o.legacyVault ? { legacyVault: o.legacyVault } : {}), ...(o.vault ? { vault: o.vault } : {}), ...(o.credentials ? { credentials: o.credentials } : {}), ...(o.appHost ? { appHost: o.appHost } : {}), ...(o.ciRunners ? { ciRunners: o.ciRunners } : {}), ...(o.localPins ? { localPins: o.localPins } : {}), ...(o.archived ? { archived: o.archived } : {}) });
   return owner.tx(async (tx) => {
     await tx.query("update cutover.runs set ended_at = now(), counts = $3 where workspace_id = $1 and id = $2", [ws, run, JSON.stringify(counts)]);
-    // Every skip is in the report, with how many rows it left out, whether or not the step listed each row itself.
-    for (const [step, c] of Object.entries(counts))
+    // Every skip is in the report, with how many rows it left out, whether or not the step listed each row itself. A step run
+    // again replaces its own.
+    for (const [step, c] of Object.entries(counts)) {
+      await tx.query("delete from cutover.report where workspace_id = $1 and kind = 'skipped' and starts_with(ref, $2)", [ws, `${stage}.${step}: `]);
       for (const [why, n] of Object.entries(c.dropped)) if (n > 0) await listItem(tx, ws, stage, { kind: "skipped", ref: `${stage}.${step}: ${why}`, why: `${n} legacy row${n === 1 ? "" : "s"} not carried` });
+    }
     const listed = (await tx.query("select kind, ref, why from cutover.report where workspace_id = $1 and stage = $2 and kind <> 'verify' order by kind, ref", [ws, stage])).rows.map((r) => Listed.parse(r));
     return { stage, counts, listed };
   });

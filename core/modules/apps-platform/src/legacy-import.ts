@@ -80,9 +80,15 @@ async function run(r: Parameters<Parameters<typeof legacyImport>[1]>[0], host: H
   t.skipped("app_defaults", "a role the gate does not take as a default", total((g) => g.refused_default));
   t.skipped("app_defaults", "an app no longer declared", [...gone].filter((a) => defaults.has(a)).length);
 
+  // A running app's container is not carried: a declared one is owed its deploy (a stateful one asked again at its commit).
+  t.read("running", running.length);
   for (const x of running) {
     const app = str(x.app);
-    if (!declared(app)) continue;
+    if (!declared(app)) {
+      t.skipped("running", "an app no longer declared");
+      continue;
+    }
+    t.skipped("running", "its container is not carried: owed as a deploy");
     owe(app, `deploy:${app}`, `app.running@${str(x.sha)}`, APPS_DB);
     // A stateful app gets no first deploy of its own: it is asked to deploy again at the commit it ran.
     if (gate[app]?.stateful && /^[0-9a-f]{40}$/.test(str(x.sha))) await r.db.query("insert into pending_deploys (app, req, sha) values ($1, $2, $3) on conflict (app) do nothing", [app, crypto.randomUUID(), str(x.sha)]);

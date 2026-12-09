@@ -380,7 +380,11 @@ test("an install that never had src_security.verdict carries nothing, and a stag
   const s = await store(h);
   expect(await legacyInvoke(h, "security", "/nonexistent", [])).toMatchObject({ ok: true, value: { counts: {} } });
   const verdict = { finding_id: "f1", verdict: "confirmed", reason: "reachable", by_agent: "security-watch", decided_at: "2026-12-01T00:00:00.000Z", at_severity: "high", at_fixed_version: null, at_fix_state: null, at_present: true };
-  expect(await legacyInvoke(h, "security", "/nonexistent", [], {}, { "src_security.verdict": [verdict] })).toMatchObject({ ok: true, value: { counts: { verdict: { read: 1, carried: 1 } } } });
+  const attempt = { target: "host", attempted_at: "2026-12-01T00:00:00.000Z" };
+  expect(await legacyInvoke(h, "security", "/nonexistent", [], {}, { "src_security.verdict": [verdict], "src_security.scan_attempt": [attempt] })).toMatchObject({
+    ok: true,
+    value: { counts: { verdict: { read: 1, carried: 1 }, scan_attempt: { read: 1, carried: 0, skipped: { "legacy's per-target retry clock: the new scanner keeps its own rounds": 1 } } } },
+  });
   expect((await s.query("select finding_id, verdict from legacy_verdicts")).rows).toEqual([{ finding_id: "f1", verdict: "confirmed" }]);
   s.release();
 });
