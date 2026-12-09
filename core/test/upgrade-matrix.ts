@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { expect } from "bun:test";
 import { z } from "zod";
-import { importLegacy } from "../src/cutover/index.ts";
+import { importLegacy, ROUTINE_RENAMES, ROUTINES_RETIRED } from "../src/cutover/index.ts";
 import { buildLegacyMini, paperclipSnapshot } from "./fixtures/legacy-mini/index.ts";
 import { fixtures, hostWorld, type HostWorld } from "./modhost-world.ts";
 
@@ -136,7 +136,7 @@ export async function importCheck(h: HostWorld, mods: string[]): Promise<string[
     const settings = legacySettings(mods);
     // Every legacy routine, every other one paused; every third one on a clock runs at the owner's own times.
     const routines: Routine[] = mods
-      .flatMap((m) => Object.entries(legacyOf(m).routines).map(([name, r]) => ({ legacy: name, core: `${m}.${name}`, timed: (r.schedules ?? []).length > 0 })))
+      .flatMap((m) => Object.entries(legacyOf(m).routines).filter(([name]) => !ROUTINES_RETIRED[name]).map(([name, r]) => ({ legacy: name, core: ROUTINE_RENAMES[name] ?? `${m}.${name}`, timed: (r.schedules ?? []).length > 0 })))
       .map(({ timed, ...r }, i) => ({ ...r, paused: i % 2 === 1, own: timed && i % 3 === 0 }));
     const overrides = Object.fromEntries(routines.filter((r) => r.own).map((r) => [r.legacy, { schedules: [{ schedule: OWN_CRON, timezone: "UTC", label: "own" }] }]));
     writeFileSync(join(inst, "instance.yaml"), Bun.YAML.stringify({ settings, overrides: { routines: overrides } }));
@@ -177,13 +177,16 @@ export async function importCheck(h: HostWorld, mods: string[]): Promise<string[
     for (const [agent, tools] of before) for (const t of tools) if (!after.get(agent)?.has(t)) failures.push(`grant ${agent}: ${t} taken away`);
     // Routines: paused stays paused, running stays running, the owner's own times carry.
     const now = new Map((await h.q("select key, paused, cron from core.schedules where key is not null")).map((r) => [String(r.key), { paused: r.paused === true, cron: String(r.cron) }]));
+    // Two legacy routines the core runs as one stay paused only if both were.
+    const pausedAll = (core: string) => routines.filter((x) => x.core === core).every((x) => x.paused);
     for (const r of routines) {
       const s = now.get(r.core);
       if (!s) {
         if (loaded.has(r.core.split(".")[0] ?? "")) failures.push(`routine gone ${r.core}: no schedule of this key after the import`);
         continue;
       }
-      if (s.paused !== r.paused) failures.push(`routine state ${r.core}: legacy ${r.paused ? "paused" : "running"}, now ${s.paused ? "paused" : "running"}`);
+      const paused = pausedAll(r.core);
+      if (s.paused !== paused) failures.push(`routine state ${r.core}: legacy ${paused ? "paused" : "running"}, now ${s.paused ? "paused" : "running"}`);
       if (r.own && s.cron !== OWN_CRON) failures.push(`routine times ${r.core}: the owner's times ${OWN_CRON} did not carry (now ${s.cron})`);
     }
     return [...new Set(failures)].sort();
@@ -207,12 +210,7 @@ const OWED: Record<string, string> = {
   "module library-hub: routine advisories-daily runs as agent chief-of-staff": "lane loadfix: a module loads with an optional module off",
   "module maintainer: agent maintainer lists skill tasks.delegate-work": "lane loadfix: a module loads with an optional module off",
   "module ship: agent ship reports to chief-of-staff": "lane loadfix: a module loads with an optional module off",
-  "routine gone fleet-steward.routing-review:": "not ported: the Fleet Steward's daily routing review has no routine in the new core (port it or retire it with a reason)",
-  "routine gone intake.inbox-day0:": "renamed in the new core: Intake's day 0 and judgment are one routine, intake.intake-work (the cutover maps neither legacy key)",
-  "routine gone intake.intake-judgment:": "renamed in the new core: Intake's day 0 and judgment are one routine, intake.intake-work (the cutover maps neither legacy key)",
-  "routine gone platform.fork-switchback:": "retired: the new core runs no forks",
   "setting history_projects:": "#3622: list to comma text by declared type",
-  "setting whatsapp_decide:": "no carry yet: the new core's whatsapp module declares no whatsapp_decide (a carry or a retirement reason)",
   // Every legacy routine's state and times, while the import neither finds legacy's bare routine keys among the module-keyed
   // ones nor carries a routine's state both ways and the owner's own times: take these out with that fix.
   "routine state ": "#3586 + #3622: legacy routine keys and routine state both ways",

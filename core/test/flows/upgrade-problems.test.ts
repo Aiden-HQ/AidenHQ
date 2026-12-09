@@ -1,5 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
-import { append } from "../../src/events/index.ts";
+import { append, fileDeploySettled } from "../../src/events/index.ts";
 import { ownerNotice, upgradeProblems } from "../../src/lifecycle/index.ts";
 import { world } from "../fixture.ts";
 import { githubWorld, type GithubWorld } from "../github-world.ts";
@@ -20,7 +20,7 @@ afterEach(async () => {
 type Q = (sql: string, params?: unknown[]) => Promise<Record<string, unknown>[]>;
 const opened = (owner: Q) => owner("insert into core_meta.reopened (release, at) values ($1, now() - interval '1 hour')", [RELEASE]);
 
-test("with GitHub connected a problem is filed once; with no product repo set the owner gets the link instead", async () => {
+test("a problem is filed once on the repository the release came from; before any release settled the owner gets the link", async () => {
   const g: GithubWorld = await githubWorld();
   close = g.close;
   const h = g.h;
@@ -38,15 +38,18 @@ test("with GitHub connected a problem is filed once; with no product repo set th
   await opened(owner);
   let now = new Date();
   const check = upgradeProblems({ store: h.core.store, ws: h.ws, owner: ownerNotice(h.core.store, h.ws, "info"), decl: () => undefined, repo: () => "upstream-org/product", now: () => now });
-  // No product repo set (a fresh install's default): the tool refuses, and past the wait the owner gets the link.
+  // The owner's own product repo is elsewhere: upgrade reports never go there.
+  await g.setting("github_product_repo", "owner-org/fork");
+  // No release has settled yet, so where it came from is unknown: the tool refuses, and past the wait the owner gets the link.
   await refused("kit");
   await check.run(RELEASE, PRODUCT);
   await until("the refused call's outcome", async () => (await outcomes("refused")) === 1 || undefined, 20_000);
   now = new Date(now.getTime() + 11 * MIN);
   await check.run(RELEASE, PRODUCT);
   expect(await notices()).toBe(1);
-  // With the repo set, the next problem is filed, on the same subscription, and the owner hears nothing more.
-  await g.setting("github_product_repo", "upstream-org/product");
+  // Once a release from upstream-org/product settles, the next problem is filed there, on the same subscription, and the owner
+  // hears nothing more.
+  await fileDeploySettled(h.core.store, h.ws, { release: RELEASE, product: PRODUCT, previous: null, at: new Date(), repo: "upstream-org/product" });
   await refused("kit2");
   now = new Date(now.getTime() + 11 * MIN);
   await check.run(RELEASE, PRODUCT);

@@ -179,10 +179,10 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   `upgrade.problem` event, kept once per fingerprint (`product-bug:upgrade-<kind>-<subject>`) per release in
   `core.upgrade_problems`. Its words are built from a closed vocabulary: official modules, connections, settings and routines
   by name, an official module's load error with quoted text taken out, and an import row's reason only as a class; a local or
-  third-party module is counted, never named. The github module files it
-  with `github_product_issue` as its `calls.as` identity (`src/upgrade.ts`: dedupe by fingerprint, so a known issue gets a
-  comment). One nobody delivered within 5 minutes (GitHub not connected, `github_product_repo` unset) reaches the owner once, as
-  an info notice holding a prefilled new-issue link on that repo, else on the repository the release came from. The upgrade matrix
+  third-party module is counted, never named. The github module files it on the repository the release came from
+  (`github_product_issue` with `upstream`, whatever `github_product_repo` names) as its `calls.as` identity (`src/upgrade.ts`: dedupe by fingerprint, so a known issue gets a
+  comment). One nobody delivered within 5 minutes (GitHub not connected, no release settled yet) reaches the owner once, as
+  an info notice holding a prefilled new-issue link on the repository the release came from. The upgrade matrix
   (`test/upgrade-matrix.ts`, run by `test/flows/upgrade-matrix.test.ts` and the bundle boot in `real-modules-load.test.ts`) moves
   synthetic legacy installs of different module sets through the real loader and the cutover's settings, grants and schedules
   steps; its `OWED` list names what main still gets wrong.

@@ -253,7 +253,20 @@ export async function settingsFinal(ctx: StepCtx): Promise<Counts> {
   const instance = readInstance(src.root);
   const catalog = s.catalog(ws);
   // A legacy default the new core does not share is carried as the value legacy ran (its self-hosted Primer).
-  const legacySettings = { ...LEGACY_DEFAULTS, ...(instance?.settings ?? {}) };
+  const legacySettings: Record<string, unknown> = { ...LEGACY_DEFAULTS, ...(instance?.settings ?? {}) };
+  // Legacy's per-channel approval setting (`whatsapp_decide`, the generic `<channel>_decide`) is one setting in the new core,
+  // `push_decide`, that every channel's Approve and Reject obey: it takes the narrowest of legacy's, so no channel decides more.
+  const RANK = ["none", "standard", "all"];
+  for (const [k, v] of Object.entries(legacySettings)) {
+    if (!/^[a-z]+_decide$/.test(k) || k === "push_decide" || catalog.decl(k)) continue;
+    delete legacySettings[k];
+    const was = String(legacySettings.push_decide ?? catalog.decl("push_decide")?.decl.default ?? "all");
+    const narrowest = RANK[Math.min(RANK.indexOf(was) < 0 ? 0 : RANK.indexOf(was), RANK.indexOf(String(v)) < 0 ? 0 : RANK.indexOf(String(v)))] ?? "none";
+    if (narrowest !== was) {
+      legacySettings.push_decide = narrowest;
+      list("setting", k, `carried into push_decide as ${narrowest}: in the new core one setting decides every channel's approvals, the phone's too`, "folded");
+    } else dropped(counts, "folded");
+  }
   for (const [legacyKey, value] of Object.entries(legacySettings)) {
     if (legacyKey === "edge") continue;
     const key = SETTING_RENAMES[legacyKey] ?? legacyKey;
@@ -479,6 +492,13 @@ export async function grantsFinal(ctx: StepCtx): Promise<Counts> {
 
 // ---- schedules
 
+/** Legacy routines the new core runs under another key: Intake's day 0 and judgment are one standing routine. */
+export const ROUTINE_RENAMES: Record<string, string> = { "inbox-day0": "intake.intake-work", "intake-judgment": "intake.intake-work" };
+/** Legacy routines the new core does not run, each with why. */
+export const ROUTINES_RETIRED: Record<string, string> = {
+  "routing-review": "dropped deliberately in the core rebuild",
+  "fork-switchback": "the new core runs no forks: it runs the official code",
+};
 const PcRoutine = z.object({ id: z.string(), status: z.string(), last_fired: z.date().nullable() });
 // A routine with no cron (an event or after-connect routine) has no slot to carry.
 const SchedRow = z.object({ id: z.uuid(), cron: z.string().nullable(), tz: z.string().nullable() });
@@ -504,10 +524,20 @@ export async function schedulesFinal(ctx: StepCtx): Promise<Counts> {
     ).rows.map((x) => PcRoutine.parse(x)),
   );
   const issues: { kind: string; ref: string; why: string }[] = [];
+  // Where each legacy routine runs now; a routine two legacy ones became stays paused only if both were.
+  const target = (key: string) => ROUTINE_RENAMES[key] ?? key;
+  const running = new Set(routines.filter((r) => r.status !== "paused").flatMap((r) => (legacy.routine_keys[r.id] ? [target(legacy.routine_keys[r.id] ?? "")] : [])));
   for (const r of routines) {
-    const routineKey = legacy.routine_keys[r.id];
-    if (!routineKey) continue;
+    const legacyKey = legacy.routine_keys[r.id];
+    if (!legacyKey) continue;
     counts.legacy++;
+    const retired = ROUTINES_RETIRED[legacyKey];
+    if (retired) {
+      dropped(counts, "retired");
+      issues.push({ kind: "schedule", ref: legacyKey, why: `retired: ${retired}` });
+      continue;
+    }
+    const routineKey = target(legacyKey);
     // Legacy compiled an agent's `heartbeat` as `heartbeat-<agent>`; the new core declares it as `<module>.<agent>-check-in`.
     const heartbeat = /(?:^|\.)heartbeat-([a-z0-9][a-z0-9_-]*)$/.exec(routineKey)?.[1];
     const sched = await owner.tx(async (tx) => {
@@ -529,7 +559,7 @@ export async function schedulesFinal(ctx: StepCtx): Promise<Counts> {
     const s = SchedRow.parse(sched);
     // Only the owner's pause carries: legacy also disabled triggers while a needed connection was missing, which the new
     // scheduler decides by itself.
-    if (r.status === "paused") {
+    if (r.status === "paused" && !running.has(routineKey)) {
       const out = await saveIfDiffers(ctx, { kind: "schedule", schedule: s.id, field: "paused" }, true);
       if (typeof out === "object" && "refused" in out) issues.push({ kind: "schedule", ref: routineKey, why: out.refused });
     }

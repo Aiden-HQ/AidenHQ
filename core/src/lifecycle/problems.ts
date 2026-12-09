@@ -32,7 +32,7 @@ const NOT_A_DEFECT = new Set(["superseded", "spend_limit", "task_limit", "paused
 const CUTOVER_KINDS = ["module", "setting", "grant", "schedule", "module-store", "module-table", "module-work", "local_module"];
 // Rows the import lists by design (the host carries its own settings; a retired agent or a module left off keeps no grants;
 // legacy grants beyond the new manifests are not widened).
-const BY_DESIGN = [/^a host setting/, /^no agent of this key/, /^its module is not loaded/, /^the new manifests don't give this agent/, /^no module of this name in the new core: not enabled/];
+const BY_DESIGN = [/^retired: /, /^carried into push_decide/, /^a host setting/, /^no agent of this key/, /^its module is not loaded/, /^the new manifests don't give this agent/, /^no module of this name in the new core: not enabled/];
 const UNKNOWN_TOOL = /^the new manifests have no such tool/;
 
 type Problem = { fingerprint: string; module: string; title: string; check: string; lines: string[] };
@@ -293,7 +293,7 @@ export function upgradeProblems(d: ProblemDeps) {
     );
     if (!rows.length) return;
     const Body = z.object({ fingerprint: z.string(), title: z.string(), text: z.string(), reproduction: z.string() });
-    const head = `AidenHQ found ${rows.length === 1 ? "a problem" : `${rows.length} problems`} after updating to ${release} and couldn't report ${rows.length === 1 ? "it" : "them"} to the AidenHQ team itself (GitHub isn't connected here, or no product repo is set). Open each link to file it; nothing in it names you or this install:`;
+    const head = `AidenHQ found ${rows.length === 1 ? "a problem" : `${rows.length} problems`} after updating to ${release} and couldn't report ${rows.length === 1 ? "it" : "them"} to the AidenHQ team itself (GitHub isn't connected here). Open each link to file it; nothing in it names you or this install:`;
     // As many links as one notice holds; the rest in the next ones, all in this pass.
     for (let i = 0; i < rows.length; ) {
       let text = head;

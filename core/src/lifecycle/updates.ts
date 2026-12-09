@@ -113,11 +113,8 @@ function loopDeps(d: Deps) {
       // A report link to file needs no answer now: an info notice, never a page.
       owner: ownerNotice(d.store, d.ws, "info"),
       decl: (key) => d.settings?.catalog(d.ws).decl(key)?.module,
-      // The owner's product repo when set, else the repository this release was built from.
-      repo: () => {
-        const r = d.view.get(d.ws, "github_product_repo");
-        return typeof r === "string" && /^[A-Za-z0-9_.-]{1,100}\/[A-Za-z0-9_.-]{1,100}$/.test(r) ? r : PRODUCT_REPO;
-      },
+      // Upgrade problems go to the product's own repository, the one the release came from (owner, 2026-12-09).
+      repo: () => PRODUCT_REPO,
       now: d.now ?? (() => new Date()),
     }),
     refusals: updateRefusals(d.store, d.ws),
