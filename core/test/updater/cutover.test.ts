@@ -5,7 +5,7 @@ import { describe, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { tmpdir } from "node:os";
-import { checkedProblems, CLAIMED_MS, DRAIN_MS, KEPT_UNITS, Paths, cutoverPaths, LEGACY_UNITS, Refused, afterGood, cutover, cutoverDryRun, cutoverResume, cutoverStore, fileStore, hasWarehouse, isWarehouse, legacyHost, unknownUnits, type Exec, type CoreSide, type CutoverDeps, type CutoverState, type LegacyContainer, type LegacyHost, type LegacyUnit } from "../../src/updater/index.ts";
+import { checkedProblems, CLAIMED_MS, DRAIN_MS, KEPT_UNITS, Paths, carryExposure, cutoverPaths, LEGACY_UNITS, Refused, afterGood, cutover, cutoverDryRun, cutoverResume, cutoverStore, fileStore, hasWarehouse, isWarehouse, legacyHost, unknownUnits, type Exec, type CoreSide, type CutoverDeps, type CutoverState, type Exposure, type LegacyContainer, type LegacyHost, type LegacyUnit } from "../../src/updater/index.ts";
 import { bundledManifests, connectionsPlan, modulesDir } from "../../src/cutover/index.ts";
 import { ciRunnerCounts, ciRunnersValue } from "../../src/updater/index.ts";
 import { TARGET, h, manifest, memFs } from "./world.ts";
@@ -127,6 +127,7 @@ function hosts(w: World): { legacy: LegacyHost; core: CoreSide } {
     localRepos: () => call("legacy.localRepos", () => []),
     leftovers: () => call("legacy.leftovers", () => ({ home: "/home/u", root: "/home/u/aidenhq", scratch: [], rollback: [], volumes: [], images: [], protect: [] })),
     exposureMode: async () => "tailscale",
+    exposureDomain: async () => null,
     archiveVault: () => call("legacy.archiveVault", () => undefined),
     lockApply: () => call("legacy.lockApply", () => void (L.locked = true)),
     authSecret: () => call("legacy.authSecret", () => SECRET),
@@ -302,6 +303,62 @@ test("every unit a legacy installer or setup leaves on a host is known: the cuto
   // and the bridge's own trigger (rehearsal on a fresh v2026.12.9 install, 2026-12-09: checked stopped on the disk guard).
   const found = ["aidenhq-disk-guard.service", "aidenhq-disk-guard.timer", "prune-docker.service", "prune-docker.timer", "prune-runs.service", "prune-runs.timer", "aidenhq-runner.service", "aidenhq-gateway.service", "aidenhq-kernel.service", "aidenhq-computers.service", "aidenhq-host-setup.path", "aidenhq-host-setup.service", "aidenhq-kernel-updates.timer", "aidenhq-cutover.path", "aidenhq-cutover.service", "aidenhq-ci-runner@2.service"];
   expect(unknownUnits(found)).toEqual([]);
+});
+
+describe("carrying legacy's exposure", () => {
+  const legacy = (mode: string | null, domain: string | null = null): Pick<LegacyHost, "exposureMode" | "exposureDomain" | "retireServe"> => ({
+    exposureMode: async () => mode,
+    exposureDomain: async () => domain,
+    retireServe: async () => undefined,
+  });
+  const local: Exposure = { mode: "local", lan: false };
+
+  test("a legacy cloudflare install resolves with its domain and switches the core to it", async () => {
+    const calls: string[] = [];
+    const switched: { previous: Exposure; next: Exposure }[] = [];
+    await carryExposure({
+      legacy: legacy("cloudflare", "example.test"),
+      current: local,
+      resolve: async (mode, domain) => {
+        calls.push(`resolve ${mode} ${domain}`);
+        return { mode: "cloudflare", domain: domain ?? "" };
+      },
+      switch: async (previous, next) => {
+        switched.push({ previous, next });
+        return { ok: true, url: "https://board.example.test", notes: [] };
+      },
+    });
+    expect(calls).toEqual(["resolve cloudflare example.test"]);
+    expect(switched).toEqual([{ previous: local, next: { mode: "cloudflare", domain: "example.test" } }]);
+  });
+
+  test("a failed cloudflare switch names the domain its retry needs", async () => {
+    await expect(
+      carryExposure({
+        legacy: legacy("cloudflare", "example.test"),
+        current: local,
+        resolve: async (_mode, domain) => ({ mode: "cloudflare", domain: domain ?? "" }),
+        switch: async () => ({ ok: false, hop: "certificate still issuing", restored: true }),
+      }),
+    ).rejects.toThrow("--exposure cloudflare --domain example.test");
+  });
+
+  test("a core already switched is left alone on a resume", async () => {
+    const calls: string[] = [];
+    await carryExposure({
+      legacy: legacy("cloudflare", "example.test"),
+      current: { mode: "cloudflare", domain: "example.test" },
+      resolve: async () => {
+        calls.push("resolve");
+        return { mode: "cloudflare", domain: "example.test" };
+      },
+      switch: async () => {
+        calls.push("switch");
+        return { ok: true, url: "https://board.example.test", notes: [] };
+      },
+    });
+    expect(calls).toEqual([]);
+  });
 });
 
 describe("the checkpoint", () => {

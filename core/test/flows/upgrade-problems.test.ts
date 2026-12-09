@@ -99,7 +99,7 @@ test("with no filer the owner gets each problem once as a link, and nothing name
     [w.ws],
   );
   await owner("insert into core.connections (workspace_id, name, module, transport, status, last_ok_at) values ($1, 'chat', 'chat', '{}', 'needs_connect', now() - interval '2 hours')", [w.ws]);
-  // An optional extra that stopped is the fleet's, never the owner's: no page for it.
+  // An optional extra that stopped is the fleet's, never the owner's: no page and no upgrade problem for it.
   await owner("update events.log set at = now() - interval '2 hours' where source_id = 'extra:x'");
   await owner("insert into core.connections (workspace_id, name, module, transport, status, last_ok_at, optional) values ($1, 'extra', 'chat', '{}', 'needs_connect', now() - interval '2 hours', true)", [w.ws]);
   let now = new Date();
@@ -108,7 +108,6 @@ test("with no filer the owner gets each problem once as a link, and nothing name
   const problems = (await w.q("select body from events.log where kind = 'upgrade.problem' order by source_id")).map((r) => r.body as { fingerprint: string });
   expect(problems.map((p) => p.fingerprint).sort()).toEqual([
     "product-bug:upgrade-connection-chat",
-    "product-bug:upgrade-connection-extra",
     "product-bug:upgrade-grant-local",
     "product-bug:upgrade-module-kit",
     "product-bug:upgrade-module-local",

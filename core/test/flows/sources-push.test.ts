@@ -340,11 +340,14 @@ test("a lost lease cancels listen", () =>
     if (!l) throw new Error("listen did not start");
     expect(l.holds()).toBe(true);
     expect(await s.listenPush(message(nowTs()))).toEqual({ committed: true });
+    // A module whose listener reported itself degraded does not outlive the listener: a cancelled call can make no host calls.
+    await s.w.q("insert into core.module_health (workspace_id, module, detail) values ($1, 'test', 'an app stopped connecting')", [s.w.ws]);
     // Another runtime takes the lease over.
     await s.w.q("update core.source_accounts set lease_holder = 'elsewhere', lease_until = now() + interval '1 hour' where source = 'test'");
     await s.api.keep();
     expect(l.signal.aborted).toBe(true);
     expect(l.holds()).toBe(false);
+    expect(await s.w.q("select 1 from core.module_health where module = 'test'")).toHaveLength(0);
     const late = await s.listenPush(message(nowTs(5), "late"));
     expect("kind" in late && late.code).toBe("superseded");
     expect((await s.rows()).map((r) => r.text)).toEqual(["hello"]);

@@ -208,6 +208,9 @@ export function startListeners(deps: PushDeps & { loaded(): LoadedSource[] }, o:
   const lose = async (k: string, h: Held) => {
     if (held.get(k) !== h) return;
     held.delete(k);
+    // A listener that ends cannot report its own health again (host calls need a live call), so a module's degraded row is
+    // cleared here, before the call is cancelled: it is about the work that listener was doing.
+    await deps.store.pool.query("delete from core.module_health where workspace_id = $1 and module = $2", [h.ws, h.src.module]).catch((err: unknown) => console.error(`sources: could not clear the health of ${h.src.module}`, errText(err).slice(0, 500)));
     h.ctrl.abort();
     await release(h);
   };

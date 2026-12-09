@@ -130,7 +130,7 @@ async function cutoverRows(q: Q, ws: WorkspaceId, c: { decl: Decl; tiers: Map<st
 async function brokenConnections(q: Q, ws: WorkspaceId, before: string[]): Promise<Problem[]> {
   const rows = await q(
     `select c.name, c.status, m.tier, c.module from core.connections c join core.modules m on m.workspace_id = c.workspace_id and m.name = c.module
-      where c.workspace_id = $1 and c.status in ('problem', 'needs_connect') and m.enabled and m.state = 'loaded' and c.name = any($2) order by c.name`,
+      where c.workspace_id = $1 and c.status in ('problem', 'needs_connect') and not c.optional and m.enabled and m.state = 'loaded' and c.name = any($2) order by c.name`,
     [ws, before],
   );
   return group(rows.map((r) => {

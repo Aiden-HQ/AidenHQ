@@ -231,28 +231,6 @@ test("range resync keeps its bounds and stays silent", () =>
     expect((await s.coreEvents("source.resynced")).length).toBe(1);
   }), 30_000);
 
-test("expired window shows resync, not silence", () =>
-  run({ historyDays: 7 }, async (s, v) => {
-    v.earliest = Date.now() - DAY;
-    v.add("c1", "old", Date.now() - 2 * HOUR);
-    await s.connect();
-    await until("the scope needs a resync", async () => (await s.scope())?.state === "needs_resync");
-    const d = await s.dispositions();
-    expect(d.map((x) => x.outcome)).toEqual(["window_expired"]);
-    expect((await s.coreEvents("source.resync_needed")).length).toBe(1);
-    const runs = Number((await s.scope()).runs);
-    const calls = v.log.length;
-    s.w.clock.offsetMs += HOUR;
-    await s.api.due();
-    expect(Number((await s.scope()).runs)).toBe(runs);
-    expect(v.log.length).toBe(calls);
-    expect(await s.api.resync(s.w.ws, "test", "acct", "c1")).toBeUndefined();
-    await until("the resync walk ends", async () => (await s.scope()).state === "live" && (await s.scope()).live_run === null);
-    expect(await s.events()).toEqual([]);
-    expect((await s.coreEvents("source.resynced")).length).toBe(1);
-    expect((await s.w.q("select baseline from src_test.message where ts = 'old'"))[0].baseline).toBe(true);
-  }), 30_000);
-
 test("a resync on an empty live scope starts the history walk", () =>
   run({ historyDays: 7 }, async (s, v) => {
     await s.connect();

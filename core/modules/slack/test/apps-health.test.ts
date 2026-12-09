@@ -55,3 +55,19 @@ test("ending the listen clears an outage told earlier, so a switched-off mode le
   await h.clear(ctx);
   expect(told.at(-1)).toEqual({ state: "ok" });
 });
+
+test("an app whose socket never opens is reported even though it left no problem row", async () => {
+  // A problem row is the card's explanation, never the condition of being lost: the apps table alone says which were proven and
+  // are not connected now. `bo` fails to open its socket, so it has no problem row; `ada` has one.
+  const told: unknown[] = [];
+  const ctx = {
+    db: {
+      query: async (sql: string) => ({ rows: (sql.includes("agent_app_problems") ? ["ada"] : ["ada", "bo"]).map((agent) => ({ agent })) }),
+    },
+    host: async (fn: string, args: unknown) => (fn === "module.health" ? void told.push(args) : undefined),
+  } as unknown as HostApi;
+  const h = new AppsHealth();
+  await h.report(ctx, 0);
+  await h.report(ctx, 11 * MIN);
+  expect(told.at(-1)).toMatchObject({ state: "degraded", detail: expect.stringContaining("bo") });
+});

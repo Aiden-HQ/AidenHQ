@@ -3,11 +3,11 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { Connection, Manifest } from "@aidenhq/core-sdk";
 import { z } from "zod";
-import { canRefresh, connectionDir, LEGACY_SIGNED_OUT, legacySignedOut, pasteableSecrets, StoredToken } from "../modhost/index.ts";
+import { callbackOrigin, canRefresh, connectionDir, hasSettingRef, LEGACY_SIGNED_OUT, legacySignedOut, pasteableSecrets, SIGNIN_LOOPBACK, StoredToken } from "../modhost/index.ts";
 import { ADAPTER_ACCOUNT, BUILTIN_ACCOUNT, CARRIED_ACCOUNT } from "./connections.ts";
 import { KIND, listed } from "./idmap.ts";
 import { withSqlite } from "./legacy.ts";
-import { saveIfDiffers } from "./settings.ts";
+import { legacyEnv, saveIfDiffers } from "./settings.ts";
 import type { Tx } from "../store/index.ts";
 import type { Binding, Counts, CredentialsPort, StepCtx } from "./step.ts";
 
@@ -427,6 +427,7 @@ export async function importCredentials(ctx: StepCtx): Promise<Counts> {
     const a = ctx.connections?.[c]?.account;
     return a && a !== CARRIED_ACCOUNT && a !== BUILTIN_ACCOUNT && a !== ADAPTER_ACCOUNT ? a : undefined;
   };
+  const kept: Found[] = [];
   for (const legacyFound of found) {
     const f = legacyFound.account === CARRIED_ACCOUNT ? { ...legacyFound, account: own(legacyFound.connection) ?? CARRIED_ACCOUNT } : legacyFound;
     counts.legacy++;
@@ -478,11 +479,57 @@ export async function importCredentials(ctx: StepCtx): Promise<Counts> {
       continue;
     }
     counts.imported++;
+    kept.push(f);
     await carried(ctx, `${f.file}#${f.account}`, ref);
     const cause = out.find((o) => o.connection === f.legacy && (o.account === "" || o.account === f.legacyAccount))?.cause;
     if (cause) await list("connection", ref, `${LEGACY_SIGNED_OUT} (${cause}): carried as it was; connect it again`);
   }
+  await seedRedirects(ctx, port, kept);
   return counts;
+}
+
+const BOARD = "data/board/board.sqlite";
+/** Legacy's board meta rows that remember a sign-in's redirect: `signin_redirect:<id>[:<client>]` and Google's `google_client:<address>`. */
+async function redirectMeta(root: string): Promise<Map<string, string>> {
+  const rows = await withSqlite(root, [BOARD], async (dbs) => {
+    const db = dbs.get(BOARD);
+    return db?.tables().includes("meta") ? db.rows(z.object({ key: z.string(), value: z.string() }), "select key, value from meta where key like 'signin_redirect:%' or key like 'google_client:%'") : [];
+  });
+  return new Map(rows.map((r) => [r.key, r.value]));
+}
+
+/**
+ * Each carried sign-in whose client the owner made (`preregistered`) gets the redirect that client lists, keyed by the client id the
+ * core's sign-in will use, so a reconnect lands on the same callback the vendor already holds instead of the paste way. The origin
+ * is legacy's own memory for that client; else, for a single carried account, the sign-in's unkeyed memory; else a Google
+ * account's Desktop client takes loopback; else the callback legacy's https board (`BOARD_LAN_URL`) built. A board with no https
+ * address leaves none: legacy signed in on loopback, which the core picks by itself. A row already there (a landing since) stands.
+ */
+async function seedRedirects(ctx: StepCtx, port: CredentialsPort, kept: Found[]): Promise<void> {
+  const meta = await redirectMeta(ctx.src.root);
+  const lan = legacyEnv(ctx.src.root, "BOARD_LAN_URL");
+  const board = lan && URL.canParse(lan) && new URL(lan).protocol === "https:" ? new URL(lan) : undefined;
+  for (const connection of new Set(kept.map((f) => f.connection))) {
+    const [module, m] = [...port.official()].find(([, x]) => x.connections?.[connection]) ?? [];
+    const decl = m?.signins?.find((s) => s.connection === connection);
+    const oauth = oauthOf(port.decl(connection));
+    if (!module || !decl || oauth?.register !== "preregistered" || oauth.device || decl.route.https_only || decl.route.loopback_only) continue;
+    // The client the sign-in will start with (signin.ts `preregistered`): a pasted id, else the module's public one.
+    const spec = oauth.client;
+    const id = (spec?.id_secret ? ctx.vault?.get(`secrets/${module}/${spec.id_secret}`) : undefined) || (spec?.id && !hasSettingRef(spec.id) ? spec.id : undefined);
+    if (!id) continue;
+    const accounts = kept.filter((f) => f.connection === connection);
+    // Only legacy's memory for this very client is taken as is: the sign-in's unkeyed memory and the board's callback are this
+    // client's only when a carried grant was made with it (or no grant names its client). A replacement client not yet signed in
+    // with may list other redirects.
+    const ours = accounts.some((f) => f.token.client_id === id) || accounts.every((f) => !f.token.client_id);
+    const desktop = accounts.some((f) => f.legacy === "google_workspace" && f.token.client_id === id && meta.get(`google_client:${f.legacyAccount}`) === "desktop");
+    const origin =
+      meta.get(`signin_redirect:${decl.id}:${id}`) ??
+      (!ours ? undefined : (accounts.length === 1 ? meta.get(`signin_redirect:${decl.id}`) : undefined) ?? (desktop ? SIGNIN_LOOPBACK : board && callbackOrigin(board, decl.route.named_host)));
+    if (!origin) continue;
+    await ctx.store.pool.query("insert into core.signin_redirects (workspace_id, connection, client_id, origin) values ($1, $2, $3, $4) on conflict do nothing", [ctx.ws, connection, id, origin]);
+  }
 }
 
 // ---- verification

@@ -144,7 +144,7 @@ export class AppsHealth {
 
   private async say(ctx: HostApi, stuck: string[], said: string): Promise<void> {
     try {
-      await ctx.host("module.health", stuck.length ? { state: "degraded", detail: `the own Slack app of ${stuck.join(", ")} stopped connecting (its card says why)`.slice(0, 300) } : { state: "ok" });
+      await ctx.host("module.health", stuck.length ? { state: "degraded", detail: `the own Slack app of ${stuck.join(", ")} stopped connecting`.slice(0, 300) } : { state: "ok" });
       this.told = said;
     } catch (err) {
       console.error(`slack: the agent apps' health could not be reported: ${errText(err)}`);
@@ -154,7 +154,9 @@ export class AppsHealth {
   async report(ctx: HostApi, now = Date.now()): Promise<void> {
     let rows: { agent?: unknown }[];
     try {
-      rows = (await ctx.db.query("select a.agent from mod_slack.agent_apps a join mod_slack.agent_app_problems p on p.agent = a.agent where a.state = 'disconnected'")).rows;
+      // Any app that was proven (it has a row) and is not connected: a socket that never opens or closes before `hello` leaves no
+      // problem row, and an outage without one is still an outage.
+      rows = (await ctx.db.query("select agent from mod_slack.agent_apps where state = 'disconnected'")).rows;
     } catch (err) {
       return console.error(`slack: the agent apps' health could not be read: ${errText(err)}`);
     }
@@ -210,7 +212,8 @@ export async function runApps(ctx: HostApi, signal: AbortSignal): Promise<void> 
   } finally {
     for (const r of running.values()) r.stop.abort();
     await Promise.all([...running.values()].map((r) => r.done));
-    // The listen ended (Socket Mode turned off, or a shutdown): an outage told earlier is not this run's to keep, and a restart reports afresh.
+    // The listen ended by itself (Socket Mode turned off, or a shutdown): an outage told earlier is not this run's to keep, and a
+    // restart reports afresh. A listen cancelled with its lease is cleared by the source lease keeper before the call ends.
     await health.clear(ctx);
   }
 }
