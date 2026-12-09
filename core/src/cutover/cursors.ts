@@ -134,14 +134,18 @@ export async function importSourceState(tx: Tx, ws: WorkspaceId, s: SourceState,
 }
 
 /**
- * A connection whose legacy source schema held rows was ingesting, so it ends bulk-on: the new core's org and velocity scopes
+ * A connection whose legacy source schemas held rows was ingesting, so it ends bulk-on: the new core's org and velocity scopes
  * (which carry no `requiredBy` and are kept only with bulk ingest on) then run and re-baseline from the vendor. A connection
- * with no such rows keeps the new default, bulk-off; a source whose module is not loaded is listed and not set.
+ * with no such rows keeps the new default, bulk-off. A connection can feed several sources (`google_workspace` feeds `gmail`
+ * and `docs`), so every loaded source it serves is probed; the legacy writer's per-scope `scope` table is not evidence of data.
+ * A source whose module is not loaded is not mapped and not set.
  */
 export async function carryIngest(ctx: StepCtx): Promise<Counts> {
   const counts: Counts = { legacy: 0, imported: 0, dropped: {} };
-  const bySource = new Map<string, string[]>();
-  for (const [connection, c] of Object.entries(ctx.connections ?? {})) bySource.set(c.source, [...(bySource.get(c.source) ?? []), connection]);
+  const bySource = new Map<string, Set<string>>();
+  const add = (source: string, connection: string) => bySource.set(source, new Set([...(bySource.get(source) ?? []), connection]));
+  for (const [connection, c] of Object.entries(ctx.connections ?? {})) add(c.source, connection);
+  for (const [source, connection] of Object.entries(ctx.modules?.sources?.() ?? {})) add(source, connection);
   if (!bySource.size) return counts;
   const wh = readOnlyPg(ctx.src.warehouseUrl, { timezone: "UTC", datestyle: "ISO" });
   try {
@@ -150,24 +154,22 @@ export async function carryIngest(ctx: StepCtx): Promise<Counts> {
     for (const r of present) {
       const tables = await wh.rows(z.object({ name: z.string() }), "select c.relname as name from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = $1 and c.relkind in ('r', 'p')", [r.schema]);
       for (const t of tables) {
+        // The legacy writer's per-scope bookkeeping exists before any source row does; it is not evidence of ingestion.
+        if (t.name === "scope") continue;
         const [has] = await wh.rows(z.object({ has: z.boolean() }), `select exists (select 1 from ${pg.escapeIdentifier(r.schema)}.${pg.escapeIdentifier(t.name)} limit 1) as has`);
         if (has?.has) {
-          ingested.add(r.schema.slice("src_".length));
+          for (const connection of bySource.get(r.schema.slice("src_".length)) ?? []) ingested.add(connection);
           break;
         }
       }
     }
     counts.legacy = ingested.size;
-    for (const source of ingested) {
-      const connections = bySource.get(source) ?? [];
-      const { rows } = await ctx.owner.pool.query("select name from core.connections where workspace_id = $1 and name = any($2::text[])", [ctx.ws, connections]);
-      if (!rows.length) {
-        counts.dropped.module_off = (counts.dropped.module_off ?? 0) + 1;
-        continue;
-      }
-      await ctx.owner.pool.query("update core.connections set bulk_ingest = true where workspace_id = $1 and name = any($2::text[]) and not bulk_ingest", [ctx.ws, rows.map((x) => String(x.name))]);
-      counts.imported++;
-    }
+    const connections = [...ingested];
+    const { rows } = await ctx.owner.pool.query("select name from core.connections where workspace_id = $1 and name = any($2::text[])", [ctx.ws, connections]);
+    const held = new Set(rows.map((x) => String(x.name)));
+    if (held.size < connections.length) counts.dropped.module_off = connections.length - held.size;
+    if (held.size) await ctx.owner.pool.query("update core.connections set bulk_ingest = true where workspace_id = $1 and name = any($2::text[]) and not bulk_ingest", [ctx.ws, [...held]]);
+    counts.imported = held.size;
     return counts;
   } finally {
     await wh.end();

@@ -11,6 +11,7 @@ import { WorkspaceId } from "../../src/kinds/index.ts";
 import { appLogin } from "../../src/modhost/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
 import { tableDdl } from "../../src/sources/index.ts";
+import { sourceEmpty } from "../../src/store/index.ts";
 import { emptyDb, withDb } from "../harness.ts";
 
 const run = promisify(execFile);
@@ -45,13 +46,14 @@ async function sides() {
 
 // A module host with no files or warehouse tables; `schemas` stands in for the kernel applying each loaded module's source
 // declaration before the warehouse copy.
-const moduleHost = (schemas?: () => Promise<void>): ModuleImports => ({
+const moduleHost = (schemas?: () => Promise<void>, sources?: () => Record<string, string>): ModuleImports => ({
   modules: () => [],
   files: () => undefined,
   warehouse: () => ({}),
   stage: () => undefined,
   invoke: async () => ({ ok: true, value: {} }),
   ...(schemas ? { schemas } : {}),
+  ...(sources ? { sources } : {}),
 });
 
 const rowsOf = async (s: { store: { pool: { query(q: string): Promise<{ rows: unknown[] }> } } }, q: string) => (await s.store.pool.query(q)).rows;
@@ -108,6 +110,65 @@ describe("warehouse", () => {
     });
     await importLegacy(empty.next.store, empty.next.owner, empty.src, "tail", { ...o, settings: createSettings(empty.next.store, NO_MODULES) });
     expect((await rowsOf({ store: empty.next.owner }, "select bulk_ingest from core.connections where name = 'test'"))[0]).toEqual({ bulk_ingest: false });
+  });
+
+  test("a source declaration that fails stops the pre-copy instead of skipping its served rows", async () => {
+    const { legacy, next, ws, src } = await sides();
+    await legacy.store.tx((tx) => tx.query("create schema src_tst; create table src_tst.item (id text primary key); insert into src_tst.item values ('a')"));
+    await next.owner.pool.query("insert into core.source_schemas (workspace_id, source, module, schema) values ($1, 'tst', 'tst', 'src_tst')", [ws]);
+    const err = await importLegacy(next.store, next.owner, src, "pre", {
+      now: () => new Date(),
+      settings: createSettings(next.store, NO_MODULES),
+      dumpSchema: dockerDump,
+      modules: moduleHost(async () => {
+        throw new Error("source tst.decl timed out");
+      }),
+      only: ["warehouse"],
+    }).then(() => undefined, (e: unknown) => String(e));
+    expect(err).toContain("source tst.decl timed out");
+  });
+
+  test("a connection feeding several sources ends bulk-on when any of them held rows", async () => {
+    const { legacy, next, ws, src } = await sides();
+    await legacy.store.tx((tx) => tx.query("create schema src_gmail; create table src_gmail.scope (id text primary key); insert into src_gmail.scope values ('mail')"));
+    await legacy.store.tx((tx) => tx.query("create schema src_docs; create table src_docs.doc (id text primary key); insert into src_docs.doc values ('d1')"));
+    await next.owner.tx(async (tx) => {
+      await tx.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'google', 'official', 'd', 'loaded')", [ws]);
+      await tx.query("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'google_workspace', 'google', '{}', 'connected')", [ws]);
+    });
+    const o = {
+      now: () => new Date(),
+      settings: createSettings(next.store, NO_MODULES),
+      dumpSchema: dockerDump,
+      connections: { google_workspace: { source: "gmail", account: "acct" } },
+      modules: moduleHost(undefined, () => ({ gmail: "google_workspace", docs: "google_workspace" })),
+      only: ["ingest"],
+    };
+    expect((await importLegacy(next.store, next.owner, src, "tail", o)).counts.ingest).toEqual({ legacy: 1, imported: 1, dropped: {} });
+    expect((await rowsOf({ store: next.owner }, "select bulk_ingest from core.connections where name = 'google_workspace'"))[0]).toEqual({ bulk_ingest: true });
+  });
+
+  test("the legacy per-scope table alone does not turn bulk ingest on", async () => {
+    const { legacy, next, ws, src } = await sides();
+    await legacy.store.tx((tx) => tx.query("create schema src_tst; create table src_tst.scope (id text primary key); insert into src_tst.scope values ('issues')"));
+    await next.owner.tx(async (tx) => {
+      await tx.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'tst', 'official', 'd', 'loaded')", [ws]);
+      await tx.query("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'test', 'tst', '{}', 'connected')", [ws]);
+    });
+    await importLegacy(next.store, next.owner, src, "tail", { now: () => new Date(), settings: createSettings(next.store, NO_MODULES), dumpSchema: dockerDump, connections: { test: { source: "tst", account: "acct" } }, only: ["ingest"] });
+    expect((await rowsOf({ store: next.owner }, "select bulk_ingest from core.connections where name = 'test'"))[0]).toEqual({ bulk_ingest: false });
+  });
+
+  test("a feed with no data table is not empty, and a change log does not hide an emptied source", async () => {
+    const { next, ws } = await sides();
+    await next.owner.tx(async (tx) => {
+      await tx.query("insert into core.source_schemas (workspace_id, source, module, schema, applied_at) values ($1, 'feed', 'm', 'src_feed', now())", [ws]);
+      await tx.query("create schema src_feed; create table src_feed.change (seq bigint); insert into src_feed.change values (1)");
+      await tx.query("insert into core.source_schemas (workspace_id, source, module, schema, applied_at) values ($1, 'log', 'm', 'src_log', now())", [ws]);
+      await tx.query("create schema src_log; create table src_log.change (seq bigint); create table src_log.item (id text); insert into src_log.change values (1)");
+    });
+    expect(await sourceEmpty(next.owner.pool, ws, "feed")).toEqual({ applied: true, empty: false });
+    expect(await sourceEmpty(next.owner.pool, ws, "log")).toEqual({ applied: true, empty: true });
   });
 
   test("warehouse reconciliation catches late and deleted rows", async () => {

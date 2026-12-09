@@ -264,7 +264,12 @@ export async function runKernel(env: Env): Promise<void> {
     ? serveCutover(controlSocket(env), {
         ws, store: core.store, owner: cutoverOwner, settings: core.settings, writes: core.writes,
         // A served source's schema exists before the warehouse pre-copy: the copy refuses a table it has no target for.
-        modules: hostImports(host, () => hostSources(host, { databaseUrl: cfg.databaseUrl, admin: () => openStore(cfg, { role: "owner" }), store: core.store, vault }, ws).then(() => undefined)),
+        // A declaration that fails stops the copy, since an unapplied source would not be known to be served and its rows skipped.
+        modules: hostImports(host, async () => {
+          const failed = new Set<string>();
+          await hostSources(host, { databaseUrl: cfg.databaseUrl, admin: () => openStore(cfg, { role: "owner" }), store: core.store, vault }, ws, undefined, failed);
+          if (failed.size) throw new Error(`sources: ${[...failed].join(", ")} did not load; the warehouse copy stops so their legacy rows are not dropped`);
+        }),
         vault, vaultDir: env.AIDENHQ_SECRETS ?? "/var/lib/aidenhq/secrets",
         credentials: hostCredentials(host),
         localPins: { place: (name, from) => placeLocal(library.root, name, from), load: () => host.converge() },
