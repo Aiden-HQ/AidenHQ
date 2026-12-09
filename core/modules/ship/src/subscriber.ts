@@ -14,7 +14,7 @@
 //              a handler emits when it left work) handles them with their reads (`drainPending`, then duties.ts `waiting`).
 import type { HostApi } from "@aidenhq/core-sdk";
 import { randomUUID } from "node:crypto";
-import { deliverBatch, deliverEach, z } from "@aidenhq/core-sdk";
+import { deliverBatch, deliverEach, retryAtOf, z } from "@aidenhq/core-sdk";
 import { repairConflict } from "./repair.ts";
 import { APPROVE, ASSIGN, carryVerify, carryWhy, DISMISS, forkReviewBegan, FORK_REVIEW, isMember, MERGE, NOTE, readFacts, RERUN, RESOLVE_THREAD, RETARGET, RETITLE, UPDATE_BRANCH, workflowRun, type Facts } from "./codehost.ts";
 import { parseEvent, prsOf, type Ev } from "./events.ts";
@@ -766,6 +766,12 @@ export async function drainPending(q: Query, ctx: HostApi, position: string, cfg
       stuck.add(key);
       // A third failure drops the event, as the kernel poisons an event a handler fails three times, so the PR's later events go on.
       const why = err instanceof Error ? err.message.slice(0, 300) : String(err);
+      // GitHub's budget is used up until a known reset: the event waits for it, and no try is counted (as the kernel parks a subscription).
+      const reset = retryAtOf(err);
+      if (reset !== undefined) {
+        await q("update pending set ready_at = to_timestamp($4::double precision / 1000) where position = $1 and repo = $2 and number = $3", [r.position, repo, n, reset]);
+        break;
+      }
       const left = await q("update pending set tries = tries + 1, ready_at = now() + interval '1 minute' where position = $1 and repo = $2 and number = $3 returning tries", [r.position, repo, n]);
       if (Number(left.rows[0]?.tries) >= PENDING_TRIES) {
         await q("delete from pending where position = $1 and repo = $2 and number = $3", [r.position, repo, n]);
