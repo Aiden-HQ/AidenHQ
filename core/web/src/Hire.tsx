@@ -105,7 +105,10 @@ export function Hire({ setup, onSignIn }: { setup?: string; onSignIn: () => void
  */
 function HireBar({ onSignIn }: { onSignIn: () => void }) {
   const [builder, setBuilder] = useState<boolean | null>(null);
-  useEffect(() => void agentsApi.read().then((r) => setBuilder(r.roster.some((a) => a.key === BUILDER_KEYS.teammate)), (e) => (e instanceof SignInRequired ? onSignIn() : setBuilder(false))), [onSignIn]);
+  // Read again when a module or an agent changes, so turning the agent builder on from this page enables the bar.
+  const readBuilder = useCallback(() => agentsApi.read().then((r) => setBuilder(r.roster.some((a) => a.key === BUILDER_KEYS.teammate && a.state !== "paused")), (e) => (e instanceof SignInRequired ? onSignIn() : setBuilder(false))), [onSignIn]);
+  useEffect(() => void readBuilder(), [readBuilder]);
+  useEvents(["settings", "fleet"], () => void readBuilder());
   const [text, setText] = useState("");
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState("");
@@ -118,7 +121,8 @@ function HireBar({ onSignIn }: { onSignIn: () => void }) {
     const words = `New teammate: ${job}`;
     try {
       const { identifier } = await chatApi.start(BUILDER_KEYS.teammate, words, requests.current.idFor(words));
-      location.hash = `#/agents/m/apps/hire/${identifier.toLowerCase()}`;
+      // The owner may have moved on while it was filed: only the page that asked is taken to the Studio.
+      if (location.hash.startsWith("#/agents/hire")) location.hash = `#/agents/m/apps/hire/${identifier.toLowerCase()}`;
     } catch (e) {
       if (e instanceof SignInRequired) onSignIn();
       else setError(`Couldn't ask the Agent Architect: ${e instanceof Error ? e.message : String(e)}`);

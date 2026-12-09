@@ -167,6 +167,7 @@ describe("Hire: teammates", () => {
       if (p === "/api/chats" && m === "POST") return { identifier: "WOR-77", task: "t-77" };
       return undefined;
     });
+    location.hash = "#/agents/hire";
     const el = await mount(createElement(Hire, { onSignIn: () => {} }));
     expect(el.textContent).toContain("Describe the job in one sentence");
     const box = el.querySelector<HTMLInputElement>("#hire-describe")!;
