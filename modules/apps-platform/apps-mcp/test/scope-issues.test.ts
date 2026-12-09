@@ -276,7 +276,7 @@ it("a security pass failure stays failing through a newer Zero Wire success, and
 it("a warehouse without the pass-counter columns yet has no short scopes instead of failing", async () => {
   const pool = {
     query: async (text: string) => {
-      if (text.includes("counted AS")) throw Object.assign(new Error('column "finished" does not exist'), { code: "42703" });
+      if (text.includes("counted AS")) throw Object.assign(new Error("column i.finished does not exist"), { code: "42703" });
       return { rows: [] };
     },
   };

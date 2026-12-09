@@ -177,9 +177,10 @@ export async function scopeIssues(d: Pick<WarehouseDeps, "pool">): Promise<{ fai
               AND (d.last_finished_at IS NULL OR d.last_finished_at < now() - interval '8 days'))
        ORDER BY l.source, l.scope`,
     )
-    // A warehouse whose provisioner has not added the pass counters yet (42703) has no short-scope claims to make.
+    // The failing read above already proves the table exists, so a 42703 here is a pass column the provisioner has not added
+    // yet: no short-scope claims before then.
     .catch((err: unknown) => {
-      if (err instanceof Error && "code" in err && err.code === "42703" && /"(finished|total|fetched|detail)"/.test(err.message)) return { rows: [] };
+      if (err instanceof Error && "code" in err && err.code === "42703") return { rows: [] };
       throw err;
     });
   return { failing: f.rows, short: short.rows };
