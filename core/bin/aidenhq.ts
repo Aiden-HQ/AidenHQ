@@ -21,6 +21,8 @@
 //                               (<dir>/modules/<name>/manifest.yaml; a temporary one without --to) and say which port clean, as JSON
 //   import --stage pre|final|tail --from <staged root> [--pc-schema s] [--ddl d] [--runner-logs d] [--connections f] [--ci-runners "org:n …"]
 //          [--owner e] [--legacy-vault d] [--archived f]   one import stage, run by the held kernel (asked over its cutover socket)
+//   import --module <name> [--pc-schema s]   run one official module's import of its declared legacy warehouse tables again, on an
+//                               open install, from a copy of legacy's warehouse (asked of the kernel; counts and notes as JSON)
 //   import --connections-plan --from <legacy root>   what carries of each connection (read only; names from AIDENHQ_LEGACY_CONNECTIONS), as JSON
 //   import --apps [--held] --from <legacy root>   each legacy app and what carries into it, as JSON (read only: the release's
 //                               own manifests and the local modules that port clean, or with --held the held kernel's loaded apps; the host's facts in AIDENHQ_LEGACY_APP_HOST)
@@ -59,7 +61,7 @@ function portedLocal(from: string, to?: string): { modules: LocalModule[]; manif
     if (!to) rmSync(scratch, { recursive: true, force: true });
   }
 }
-const usage = "usage: aidenhq kernel | migrate | schema --packaged | prepared | open --release <r> | ready | provision | sandbox-args official [-- <cmd...>] | setup-link [--hash h] [--email e] [--name n] | reset <email> | verify --from <legacy root> [--pc-schema s] [--warehouse-url u] | import (--check | --apps | --connections-plan | --local-modules | --stage-copy | --archive | --stage <s> | --report --post) … | accounts --live | signin-check | launcher";
+const usage = "usage: aidenhq kernel | migrate | schema --packaged | prepared | open --release <r> | ready | provision | sandbox-args official [-- <cmd...>] | setup-link [--hash h] [--email e] [--name n] | reset <email> | verify --from <legacy root> [--pc-schema s] [--warehouse-url u] | import (--check | --apps | --connections-plan | --local-modules | --stage-copy | --archive | --stage <s> | --module <m> | --report --post) … | accounts --live | signin-check | launcher";
 const flag = (name: string) => {
   const at = args.indexOf(name);
   return at >= 0 ? args[at + 1] : undefined;
@@ -161,6 +163,10 @@ switch (cmd) {
       if (!args.includes("--post")) throw new Error(usage);
       // Through the kernel: closing the move's gate wakes the tasks blocked on it, which only its engine can start.
       console.log(z.object({ text: z.string() }).parse(await askKernel(controlSocket(process.env), "/report", {})).text);
+    } else if (args.includes("--module")) {
+      const module = flag("--module");
+      if (!module || !warehouseUrl) throw new Error(`import --module needs a module name and AIDENHQ_LEGACY_WAREHOUSE_URL\n${usage}`);
+      console.log(JSON.stringify(await askKernel(controlSocket(process.env), "/reimport", { module, warehouseUrl, pcSchema: flag("--pc-schema") ?? "cutover_pc" })));
     } else if (args.includes("--apps")) {
       if (!from) throw new Error(`import --apps needs --from\n${usage}`);
       // `--held`: the held kernel's own apps (the ones the tail writes to); else the release's own manifests (the dry run).

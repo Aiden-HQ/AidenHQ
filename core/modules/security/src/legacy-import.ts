@@ -1,7 +1,9 @@
 // The cutover's import of what legacy kept outside its `finding` table: Security Watch's verdicts (`src_security.verdict`, which the
 // new core has no table of, so the warehouse copy leaves it to this module). They wait in `legacy_verdicts` until `seedRows` carries
-// the findings in and applies each verdict that still stands (src/seed.ts).
+// the findings in and applies each verdict that still stands (src/seed.ts); an import run after the seed (`aidenhq import --module`)
+// applies them to the findings already carried.
 import { legacyImport, type HostApi } from "@aidenhq/core-sdk";
+import { applyLegacyVerdicts } from "./seed.ts";
 
 const TABLE = "src_security.verdict";
 const CHUNK = 1000;
@@ -12,7 +14,7 @@ export default (rest: string, input: unknown, ctx: HostApi) =>
     // The cutover copy may not have staged it (legacy kept its verdicts on `finding`): say no separate verdicts were staged,
     // never that a verdict was lost, since the install may have had none.
     if (!rows) return { counts: { verdict: 0 }, notes: [`${TABLE} not in the cutover copy; no separate verdicts to import (a verdict carried inline on src_security.finding is not affected)`] };
-    const n = await r.db.tx(async ({ query }) => {
+    const { n, applied } = await r.db.tx(async ({ query }) => {
       await query("delete from legacy_verdicts");
       let written = 0;
       for (let i = 0; i < rows.length; i += CHUNK)
@@ -24,7 +26,8 @@ export default (rest: string, input: unknown, ctx: HostApi) =>
         )).rowCount;
       // Each row is written or the import fails: a count short of legacy's stops the cutover by name.
       if (written !== rows.length) throw new Error(`verdicts: wrote ${written} of ${rows.length}`);
-      return written;
+      return { n: written, applied: await applyLegacyVerdicts(query) };
     });
-    return { counts: { verdict: n } };
+    // At the cutover the findings are not carried yet (the seed applies the verdicts as it carries them): only a later run applies any here.
+    return { counts: { verdict: n }, ...(applied ? { notes: [`${applied} of the ${n} verdicts applied to findings already carried (the rest no longer stand: the finding is gone or changed since, has a newer verdict, or the not-affected is over 30 days old)`] } : {}) };
   })(rest, input, ctx);
