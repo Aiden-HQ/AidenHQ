@@ -1,7 +1,7 @@
 // The files an install creates once and never replaces: postgres.env and kernel.env (each holds a generated secret, so a rerun keeps
 // the file it already wrote), the master key, and the secrets made before the database exists (`auth_secret`, the model key), left
 // as files the vault takes in at its first open.
-import { chmodSync, chownSync, closeSync, constants, existsSync, fchmodSync, fchownSync, fstatSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, writeFileSync, writeSync } from "node:fs";
+import { chmodSync, chownSync, closeSync, constants, existsSync, fchmodSync, fchownSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { masterKeyFile, type Paths, UID } from "./compose.ts";
 
@@ -71,14 +71,25 @@ export function seedMasterKey(paths: Pick<Paths, "data">): string | null {
   if (existsSync(file)) return null;
   mkdirSync(paths.data, { recursive: true });
   const key = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64");
-  const fd = openSync(file, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o640);
+  // Whole or not at all: written and synced under another name, then linked into place (a link never replaces a key there).
+  const partial = `${file}.partial`;
+  const fd = openSync(partial, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW, 0o640);
   try {
     fchmodSync(fd, 0o640);
+    if (process.getuid?.() === 0) fchownSync(fd, 0, UID);
     writeSync(fd, `${key}\n`);
     fsyncSync(fd);
   } finally {
     closeSync(fd);
   }
-  if (process.getuid?.() === 0) chownSync(file, 0, UID);
+  try {
+    linkSync(partial, file);
+  } catch (e) {
+    // Another run linked its key first: that one stands.
+    if (existsSync(file)) return null;
+    throw e;
+  } finally {
+    rmSync(partial, { force: true });
+  }
   return key;
 }

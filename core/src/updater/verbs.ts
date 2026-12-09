@@ -112,11 +112,11 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
           // Every service but Postgres stops: nothing holds this server's own secret files while they are replaced by the backup's.
           await w.host.stopServices();
           for (const f of ["dump", "roles", "record"] as const) copyFileSync(join(from, files[f]), f === "roles" ? rolesOf(w.paths) : join(w.paths.dumps, files[f]));
-          // Written whole while every container is stopped: each mounts the file again when it starts.
-          writeWhole(masterKeyFile(w.paths), `${key}\n`, 0o640);
-          if (process.getuid?.() === 0) chownSync(masterKeyFile(w.paths), 0, UID);
           await w.host.restoreRoles();
           await w.host.restoreDump();
+          // The key only once the database it seals is in place, written whole while every container is stopped.
+          writeWhole(masterKeyFile(w.paths), `${key}\n`, 0o640);
+          if (process.getuid?.() === 0) chownSync(masterKeyFile(w.paths), 0, UID);
           // This server's own container files go; the release's start writes each one again from the restored vault.
           clearFolder(w.paths.secrets);
           await w.host.up(dumped);

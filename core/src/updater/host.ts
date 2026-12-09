@@ -2,7 +2,7 @@
 // password: the dump, the restore and the schema read all run inside the postgres container, over its own socket. Every method
 // throws on failure; the state machine (run.ts) decides what a failure means.
 import { createHash } from "node:crypto";
-import { chmodSync, chownSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, chownSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
 import { totalmem } from "node:os";
 import { dirname, join } from "node:path";
 import { z } from "zod";
@@ -574,7 +574,16 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
       mkdirSync(paths.secrets, { recursive: true, mode: 0o700 });
       if (process.getuid?.() === 0) chownSync(paths.secrets, UID, UID);
       chmodSync(paths.secrets, 0o700);
-      await again();
+      try {
+        await again();
+      } catch (e) {
+        // The files could not be written: the old vault is mounted again and everything starts on it as before (a service never
+        // starts on a missing file, which Docker would make a folder).
+        for (const f of readdirSync(paths.secrets)) rmSync(join(paths.secrets, f), { recursive: true, force: true });
+        await run(["systemctl", "enable", "--now", VAULT_UNIT]);
+        if (await mounted()) await run([...compose, "up", "-d"]);
+        throw e;
+      }
       await ok([...compose, "up", "-d", "--remove-orphans"], `starting ${running.release} again`);
       await joinModuleNetworks().catch((e: unknown) => console.error("updater: joining the kernel to the module networks failed", e));
       // Last, so a run cut short is done again: the unit, its sealed password, the encrypted folder and its recovery key file.

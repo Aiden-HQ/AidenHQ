@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { dockerHost, type Exec, type Paths } from "../../src/updater/index.ts";
 import { manifest } from "./world.ts";
 
-function world(o: { table?: boolean; provisionFails?: boolean; unmounted?: boolean } = {}) {
+function world(o: { table?: boolean; provisionFails?: boolean; pruneFails?: boolean; unmounted?: boolean } = {}) {
   const tmp = mkdtempSync(join(tmpdir(), "tidy-"));
   const paths: Paths = { opt: join(tmp, "opt"), data: join(tmp, "data"), secrets: join(tmp, "data/secrets"), dumps: join(tmp, "data/dumps"), run: join(tmp, "run") };
   const etc = join(tmp, "etc");
@@ -26,6 +26,8 @@ function world(o: { table?: boolean; provisionFails?: boolean; unmounted?: boole
     if (step === "table?") return { code: 0, out: o.table === false ? "f\n" : "t\n", err: "" };
     if (step === "mounted?") return { code: mounted ? 0 : 1, out: "", err: "" };
     if (step.startsWith("provision") && o.provisionFails) return { code: 1, out: "", err: "secret x does not decrypt under this master key" };
+    if (step === "provision --prune" && o.pruneFails) return { code: 1, out: "", err: "the database went away" };
+    if (line === "systemctl enable --now aidenhq-core-vault.service") mounted = true;
     if (step === "compose config --services") return { code: 0, out: "postgres\nkernel\ngate\n", err: "" };
     if (line === "systemctl disable --now aidenhq-core-vault.service") {
       log.push(`  drop-in=${existsSync(files.dropIn)}`);
@@ -88,6 +90,11 @@ test("a vault that cannot be opened, or a release without the table, leaves ever
   const old = world({ table: false });
   expect(await old.host.tidySecrets(none)).toBeNull();
   expect(Object.values(old.gone()).every((g) => !g)).toBe(true);
+  // Files that cannot be written once the old vault is gone: it is mounted again and everything starts on it, nothing removed.
+  const half = world({ pruneFails: true });
+  await expect(half.host.tidySecrets(none)).rejects.toThrow("the database went away");
+  expect(half.log.slice(-3)).toEqual(["systemctl enable --now aidenhq-core-vault.service", "mounted?", "compose up -d"]);
+  expect(Object.values(half.gone()).filter((g) => g)).toEqual([true]);
   // A dump that fails (a full disk) stops it before anything is stopped or removed.
   const full = world();
   await expect(full.host.tidySecrets(async () => Promise.reject(new Error("no space left")))).rejects.toThrow("no space left");
