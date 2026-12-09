@@ -61,17 +61,22 @@ export class ModelError extends Error {
   readonly resetAt: string | undefined;
   // Proven never to have reached the vendor (no provider, a refused connection, a refusal with no generation), so it cost nothing.
   readonly unsent: boolean;
-  constructor(kind: ModelErrorKind, message: string, resetAt?: string, unsent = false) {
+  // An upstream's rate limit (a passing refusal worth one more try), and how long it asked to be left alone.
+  readonly limited: boolean;
+  readonly retryAfterMs: number | undefined;
+  constructor(kind: ModelErrorKind, message: string, resetAt?: string, unsent = false, limit?: { retryAfterMs?: number | undefined }) {
     super(message);
     this.name = "ModelError";
     this.kind = kind;
     this.resetAt = resetAt;
     this.unsent = unsent;
+    this.limited = limit !== undefined;
+    this.retryAfterMs = limit?.retryAfterMs;
   }
 }
 
-/** A provider's reading of a refusal: its kind and, for a plan limit, when it resets. */
-export type Classified = { kind: ModelErrorKind; message: string; resetAt?: string };
+/** A provider's reading of a refusal: its kind, for a plan limit when it resets, and whether it is an upstream's rate limit. */
+export type Classified = { kind: ModelErrorKind; message: string; resetAt?: string; limited?: true };
 
 export type RequestBody = Record<string, unknown>;
 

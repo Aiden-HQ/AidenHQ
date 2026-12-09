@@ -77,7 +77,8 @@ function classifyOpenRouter(status: number, text: string): Classified {
     return { kind: "quota", message: said || "the key has no credit left", ...(typeof e.reset_at === "string" ? { resetAt: e.reset_at } : {}) };
   }
   if (at === 401) return { kind: "auth", message };
-  if (at < 400 || at === 408 || at === 429 || at >= 500) return { kind: "transient", message };
+  if (at === 429) return { kind: "transient", message, limited: true };
+  if (at < 400 || at === 408 || at >= 500) return { kind: "transient", message };
   return { kind: "refused", message: typeof e.param === "string" ? `${message} (param ${e.param})` : message };
 }
 

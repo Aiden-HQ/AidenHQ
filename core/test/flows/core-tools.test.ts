@@ -542,6 +542,23 @@ test("the advisor answers up to five real briefs a run, each billed and saying h
   }
 });
 
+test("the advisor waits out an upstream's rate limit once, as long as it asks, then gives up", async () => {
+  w = await loopWorld();
+  const agent = await w.agent("a");
+  const brief = { question: "Which of the two rollout plans should go first?", context: "Plan A is safer; plan B is faster, and the owner acts on the answer." };
+  const limited = { status: 429, headers: { "retry-after": "1" }, body: JSON.stringify({ error: { code: 429, message: "Rate limit exceeded upstream" } }) };
+  w.replyAs(agent, { events: calls(call("c1", "core__advisor_ask", brief), call("c2", "core__advisor_ask", { ...brief, question: `${brief.question} Again.` })) }, limited, { events: answer("advice") }, limited, limited, { events: answer("NO_REPLY") });
+  const started = Date.now();
+  const task = await w.task(agent);
+  await w.settled(task);
+  const outs = outputs(w);
+  // The first ask is answered on its retry, after the wait the upstream asked for; the second meets the limit twice.
+  expect(outs[0]).toStartWith("advice");
+  expect(outs[1]).toStartWith("error: advisor_failed: Rate limit exceeded upstream");
+  expect(Date.now() - started).toBeGreaterThanOrEqual(2_000);
+  expect(w.bodies().filter((b) => String(b["instructions"]).startsWith("You advise an AI agent")).length).toBe(4);
+});
+
 test("fan-out covers each item once and marks failures", async () => {
   w = await loopWorld();
   const agent = await w.agent("a");

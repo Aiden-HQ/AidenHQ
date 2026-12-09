@@ -123,6 +123,15 @@ type ModelsOptions = {
 
 class IdleCut extends Error {}
 
+/** A `Retry-After` header (seconds, or an HTTP date) as milliseconds from now; undefined when absent or unreadable. */
+export function retryAfterMs(v: string | null | undefined, now = Date.now()): number | undefined {
+  if (!v?.trim()) return undefined;
+  const secs = Number(v.trim());
+  if (Number.isFinite(secs)) return secs >= 0 ? secs * 1000 : undefined;
+  const at = Date.parse(v);
+  return Number.isFinite(at) ? Math.max(0, at - now) : undefined;
+}
+
 const UNCONNECTED = new Set(["ConnectionRefused", "ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "FailedToOpenSocket"]);
 // Only an explicit error answer to a request the gateway would not take (a 4xx other than a timeout, with no generation)
 // proves the embedding was never processed; a 5xx or a bare answer may follow work the vendor bills.
@@ -177,9 +186,9 @@ export function createModels(o: ModelsOptions): Models {
   timer.unref();
 
   // A failed record never hides the call's own error.
-  const authError = async (id: string, startedAt: number, c: Classified) => {
+  const authError = async (id: string, startedAt: number, c: Classified, retryAfter?: string | null) => {
     if (c.kind === "auth") await o.authFailed?.(id, startedAt).catch((e: unknown) => o.log("recording a provider sign-in failure failed", { err: String(e instanceof Error ? e.message : e).slice(0, 200) }));
-    return new ModelError(c.kind, c.message, c.resetAt);
+    return new ModelError(c.kind, c.message, c.resetAt, false, c.limited ? { retryAfterMs: retryAfterMs(retryAfter) } : undefined);
   };
 
   async function turn(r: TurnRequest, x: TurnPorts): Promise<{ value: Turn; receipt: Receipt }> {
@@ -222,7 +231,7 @@ export function createModels(o: ModelsOptions): Models {
         // A refusal (a 4xx other than a timeout: an upstream's rate limit, no credit) ran nothing, even one that named a
         // generation; any other error answer that named one may follow billed work.
         if ((!gen && !bodyGen) || refusalStatus(res.status)) await x.release();
-        throw await authError(p.id, startedAt, p.classify(res.status, text));
+        throw await authError(p.id, startedAt, p.classify(res.status, text), res.headers.get("retry-after"));
       }
       if (!res.body) throw new ModelError("transient", "the model call answered without a body");
       let streamGen: string | undefined;

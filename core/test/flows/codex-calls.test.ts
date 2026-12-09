@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { AgentId, SandboxId, WorkspaceId, type TaskId } from "../../src/kinds/index.ts";
-import { RunState } from "../../src/loop/index.ts";
+import { REPEAT_MAX, RunState } from "../../src/loop/index.ts";
 import { itemOwner } from "../../src/work/index.ts";
 import type { AgentCalls } from "../../src/sandbox/index.ts";
 import { loopWorld, type LoopWorld } from "../loop-world.ts";
@@ -89,7 +89,7 @@ test("a box's calls run the loop's tools as the attempt, detach writes, and keep
   expect(closed.text).toContain("closes as done");
   // The question asked above is armed: its answer wakes the task.
   // What it read and that it changed something are kept too, for a scheduled run's close note.
-  expect(await state()).toEqual({ close: "done", closeNote: "All done.", worked: true, armed: true, created: 0, advice: 0, reads: ["gh.pr_read"], wrote: true });
+  expect(await state()).toMatchObject({ close: "done", closeNote: "All done.", worked: true, armed: true, created: 0, advice: 0, reads: ["gh.pr_read"], wrote: true });
   // The advisor cap counts the whole run, across its calls: a run that used its five is refused the sixth.
   await l.q("update core.sandboxes set run_state = jsonb_set(coalesce(run_state, '{}'::jsonb), '{advice}', '5') where id = $1", [SBX]);
   const advice = await ac.call(caller(), "core__advisor_ask", { question: "Which way?", context: "x".repeat(400) });
@@ -97,7 +97,26 @@ test("a box's calls run the loop's tools as the attempt, detach writes, and keep
   await l.q("update core.sandboxes set run_state = jsonb_set(coalesce(run_state, '{}'::jsonb), '{advice}', '0') where id = $1", [SBX]);
   // The latest close stands whole: a later one with no note drops the earlier note.
   await ac.call(caller(), "core__task_close", { status: "cancelled" });
-  expect(await state()).toEqual({ close: "cancelled", worked: true, armed: true, created: 0, advice: 0, reads: ["gh.pr_read"], wrote: true });
+  expect(await state()).toMatchObject({ close: "cancelled", worked: true, armed: true, created: 0, advice: 0, reads: ["gh.pr_read"], wrote: true });
+}, 30_000);
+
+test("the same call answered the same way five times in a row is refused and marks the run looped; failing calls are counted", async () => {
+  w = await loopWorld({ manualBoxes: true });
+  const l = w;
+  const { ac, caller, state, onBox } = await waiting(l);
+  await onBox();
+  // #23456: arguments dropped upstream, so every call reached its tool as the same `{}` and got the same answer.
+  for (let i = 1; i < REPEAT_MAX; i++) expect((await ac.call(caller(), "core__task_get", {})).isError).toBe(false);
+  const fifth = await ac.call(caller(), "core__task_get", {});
+  expect(fifth.isError).toBe(true);
+  expect(fifth.text).toStartWith("error: repeated_call:");
+  expect(await state()).toMatchObject({ calls: REPEAT_MAX, failing: 1, looped: `the same tool call got the same answer ${REPEAT_MAX} times in a row` });
+  // Another call answers as usual and ends the streak of failures; failing calls in a row are counted for the finish.
+  expect((await ac.call(caller(), "gh__pr_read", { q: "x" })).isError).toBe(false);
+  expect((await state()).failing).toBe(0);
+  await ac.call(caller(), "gh__pr_read", {});
+  await ac.call(caller(), "gh__nope", {});
+  expect(await state()).toMatchObject({ calls: REPEAT_MAX + 3, failing: 2 });
 }, 30_000);
 
 test("a retried MCP request replays its first answer, not the handler against newer state", async () => {
