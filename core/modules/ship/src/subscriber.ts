@@ -245,9 +245,9 @@ async function onPr(q: Query, ctx: HostApi, e: Ev, n: number, cfg: Cfg, later = 
   }
   row = await adoption(q, repo, n);
   if (cfg.paused || !row || row.state === "closed") return out;
-  // A later event of this batch is about the same PR: its round reads the PR as it is then, which covers this one (the event's own
-  // state changes above have landed), so a batch of a PR's events makes one round.
-  if (later) return out;
+  // A check or status event changes nothing of its own: it only asks for a round. A later one of this batch about the same PR asks
+  // for the same round, which reads the PR as it is then, so a batch of a PR's checks makes one round.
+  if (later && (e.kind === "check_run.completed" || e.kind === "status")) return out;
   return [...out, ...(await round(q, ctx, e, n, s, cfg, row))];
 }
 
