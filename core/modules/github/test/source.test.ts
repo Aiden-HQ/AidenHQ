@@ -268,6 +268,14 @@ test("every repo of the fleet org gets a feed with no entry of its own (code rev
     expect((await s.source.scopes("acct")).map((x) => x.scope)).toEqual(["feed:fleet/listed", "feed:fleet/api"]);
   }));
 
+test("a repo named in the warehouse coverage is read even when it is a fork or archived, and never a disabled one", () =>
+  run({ coverage: ["o/forked", "o/old", "o/off"] }, async (s) => {
+    s.gh.set("/repos/o/forked", { full_name: "o/forked", fork: true, default_branch: "main" });
+    s.gh.set("/repos/o/old", { full_name: "o/old", archived: true, default_branch: "main" });
+    s.gh.set("/repos/o/off", { full_name: "o/off", disabled: true, default_branch: "main" });
+    expect((await s.source.scopes("acct")).map((x) => x.scope)).toEqual(["velocity:o/forked", "velocity:o/old"]);
+  }));
+
 test("org: a board whose items can't be read marks nothing removed", () =>
   run({ orgs: ["o"] }, async (s) => {
     const input = tape("org.input.json");

@@ -140,7 +140,7 @@ type Answer = { status: number; body: unknown; headers: Record<string, string>; 
 // `tier` (rate.ts): a warehouse walk is `bulk` and holds off at half of a limit; the change feed reads to the last request.
 // The host's http call can't wait, so a bulk walk checks before its first request (Yield) and pauses its scope after its
 // page while a budget it read from is at the floor (`pause`).
-export function client(deps: Pick<Deps, "http" | "now">, rates: Rates, tier: Tier, who = "tool") {
+export function client(deps: Pick<Deps, "http" | "now">, rates: Rates, tier: Tier, who = "tool", rest = API) {
   const touched = new Set<string>();
   let sent = false;
   const refused = (status: number, h: Record<string, string>, body: unknown, budget?: string): RateLimited | undefined => {
@@ -194,7 +194,7 @@ export function client(deps: Pick<Deps, "http" | "now">, rates: Rates, tier: Tie
     if (need) throw new NeedsAuthorization(need);
     return r;
   };
-  const read = async (path: string, etag?: string): Promise<Answer> => done(await send({ url: `${API}${path}`, credential: true, headers: { ...REST_HEADERS, ...(etag ? { "if-none-match": etag } : {}) } }, path, false), path, false);
+  const read = async (path: string, etag?: string): Promise<Answer> => done(await send({ url: `${rest}${path}`, credential: true, headers: { ...REST_HEADERS, ...(etag ? { "if-none-match": etag } : {}) } }, path, false), path, false);
   return {
     // A read of the REST API whatever GitHub answers (a rate limit apart): for a caller that decides what a 403 or 404 means.
     read,
@@ -207,7 +207,7 @@ export function client(deps: Pick<Deps, "http" | "now">, rates: Rates, tier: Tie
     // A named query document (graphql/<name>.graphql) with its variables. A cursor GitHub rejects is CursorRejected; any
     // other error GitHub answers with fails the read, except errors that name single nodes (`partial`), which the caller reads.
     async graphql(document: string, variables: Record<string, unknown>, o: { partial?: boolean } = {}): Promise<{ data: unknown; errors: unknown[] }> {
-      const r = authorized(done(await send({ url: `${API}/graphql`, credential: true, graphql: { document, variables }, headers: { "user-agent": "aidenhq" } }, "/graphql", true), "/graphql", true), "/graphql");
+      const r = authorized(done(await send({ url: `${rest}/graphql`, credential: true, graphql: { document, variables }, headers: { "user-agent": "aidenhq" } }, "/graphql", true), "/graphql", true), "/graphql");
       if (r.status >= 300) throw new Error(`GitHub GraphQL ${document}: ${r.status} ${str(dig(r.body, "message")).slice(0, 120)}`.trim());
       const errors = isRec(r.body) && Array.isArray(r.body["errors"]) ? r.body["errors"] : [];
       const text = JSON.stringify(errors).slice(0, 400);
