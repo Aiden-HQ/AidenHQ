@@ -409,6 +409,15 @@ test("a note saved the day after its meeting stays on the event it is attached t
   expect(m).toMatchObject({ status: "matched", event_id: "evt-cascade" });
 }, 60_000);
 
+test("a note saved the next day is still moved to a later meeting whose title shares one word", async () => {
+  h = await meetingsWorld();
+  const stale = { ...EVENT, id: "evt-stale", title: "Cascade Sync", start: "2026-12-06T06:00:00Z", end: "2026-12-06T06:45:00Z", attachments: attachedTo("doc-stale-inlag") };
+  const planning = { ...EVENT, id: "evt-planning", title: "Cascade Planning", start: "2026-12-07T07:00:00Z", end: "2026-12-07T08:00:00Z", attendees: [dana] };
+  const [d] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-stale-inlag" } }]);
+  const [m] = await run(h, [{ tool: "meeting_match", args: { source_id: String(d?.source_id), calendar_status: "ok", events: [stale, planning], hints: { title_guesses: [], people: ["Dana Example"] } } }]);
+  expect(m).toMatchObject({ status: "matched", event_id: "evt-planning" });
+}, 60_000);
+
 test("a published file reused the next day for another meeting never takes the earlier meeting", async () => {
   h = await fresh();
   const monday = { ...EVENT, id: "evt-monday", title: "Cascade session", start: "2026-12-06T10:00:00Z", end: "2026-12-06T11:00:00Z", attachments: attachedTo("doc-reused") };
@@ -452,6 +461,136 @@ test("a file reused later the same day asks for the calendar around its edit, an
   const [m] = await run(h, [{ tool: "meeting_match", args: { source_id: String(v2?.source_id), calendar_status: "unavailable", events: [] } }]);
   expect(m).toMatchObject({ status: "pending" });
 }, 90_000);
+
+// A first-ever document is matched by its own title and attachment even when it is ingested long after the meeting;
+// the guards that stop a reused document claiming an earlier occurrence stay in place.
+test("a first-ever transcript ingested long after its meeting keeps its own attached occurrence", async () => {
+  h = await meetingsWorld();
+  const meeting = { ...EVENT, id: "evt-late", title: "Cascade session", start: "2026-11-20T06:00:00Z", end: "2026-11-20T07:00:00Z", attendees: [dana], attachments: attachedTo("doc-late") };
+  const [d] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-late" } }]);
+  const [m] = await run(h, [{ tool: "meeting_match", args: { source_id: String(d?.source_id), calendar_status: "ok", events: [meeting], hints: { title_guesses: [], people: ["Dana Example"] } } }]);
+  expect(m).toMatchObject({ status: "matched", event_id: "evt-late" });
+  expect(Number(m?.score)).toBeGreaterThanOrEqual(75);
+}, 60_000);
+
+test("a first-ever late transcript keeps its attachment when another meeting shares one title word", async () => {
+  h = await meetingsWorld();
+  const meeting = { ...EVENT, id: "evt-late-shared", title: "Cascade rollout readiness", start: "2026-11-20T06:00:00Z", end: "2026-11-20T07:00:00Z", attendees: [dana], attachments: attachedTo("doc-late-shared") };
+  const budget = { ...EVENT, id: "evt-budget", title: "Cascade budget review", start: "2026-12-03T06:00:00Z", end: "2026-12-03T07:00:00Z", attendees: [dana] };
+  const [d] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-late-shared" } }]);
+  const [m] = await run(h, [{ tool: "meeting_match", args: { source_id: String(d?.source_id), calendar_status: "ok", events: [meeting, budget], hints: { title_guesses: [], people: ["Dana Example"] } } }]);
+  expect(m).toMatchObject({ status: "matched", event_id: "evt-late-shared" });
+  expect(Number(m?.score)).toBeGreaterThanOrEqual(75);
+}, 60_000);
+
+test("a first-ever late transcript matches the event whose whole title its title contains", async () => {
+  h = await meetingsWorld();
+  const meeting = { ...EVENT, id: "evt-cascade", title: "Cascade", start: "2026-11-20T06:00:00Z", end: "2026-11-20T07:00:00Z", attendees: [dana], attachments: attachedTo("doc-late-shared") };
+  const [d] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-late-shared" } }]);
+  const [m] = await run(h, [{ tool: "meeting_match", args: { source_id: String(d?.source_id), calendar_status: "ok", events: [meeting], hints: { title_guesses: [], people: ["Dana Example"] } } }]);
+  expect(m).toMatchObject({ status: "matched", event_id: "evt-cascade" });
+  expect(Number(m?.score)).toBeGreaterThanOrEqual(75);
+}, 60_000);
+
+test("a first-ever late document is not vetoed when a later meeting shares one word of its two-word title", async () => {
+  h = await meetingsWorld();
+  const week1 = { ...EVENT, id: "evt-sync-own", title: "Weekly Sync", start: "2026-11-30T06:00:00Z", end: "2026-11-30T06:45:00Z", attendees: [dana], attachments: attachedTo("doc-sync-one-word") };
+  const week2 = { ...EVENT, id: "evt-sync-planning", title: "Weekly Planning", start: "2026-12-07T06:00:00Z", end: "2026-12-07T06:45:00Z", attendees: [dana] };
+  const [d] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-sync-one-word" } }]);
+  const [m] = await run(h, [{ tool: "meeting_match", args: { source_id: String(d?.source_id), calendar_status: "ok", events: [week1, week2], hints: { title_guesses: [], people: ["Dana Example"] } } }]);
+  expect(m).toMatchObject({ status: "matched", event_id: "evt-sync-own" });
+}, 60_000);
+
+test("a first-ever late document is not vetoed when the one shared word is a title stopword", async () => {
+  h = await meetingsWorld();
+  const week1 = { ...EVENT, id: "evt-cascade-sync", title: "Cascade Sync", start: "2026-11-30T06:00:00Z", end: "2026-11-30T06:45:00Z", attendees: [dana], attachments: attachedTo("doc-stopword-shared") };
+  const week2 = { ...EVENT, id: "evt-cascade-planning", title: "Cascade Planning", start: "2026-12-07T06:00:00Z", end: "2026-12-07T06:45:00Z", attendees: [dana] };
+  const [d] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-stopword-shared" } }]);
+  const [m] = await run(h, [{ tool: "meeting_match", args: { source_id: String(d?.source_id), calendar_status: "ok", events: [week1, week2], hints: { title_guesses: [], people: ["Dana Example"] } } }]);
+  expect(m).toMatchObject({ status: "matched", event_id: "evt-cascade-sync" });
+}, 60_000);
+
+test("a first-ever late document is not vetoed by a later meeting titled with one shared word", async () => {
+  h = await meetingsWorld();
+  const meeting = { ...EVENT, id: "evt-sync-own", title: "Cascade Sync", start: "2026-11-20T06:00:00Z", end: "2026-11-20T07:00:00Z", attendees: [dana], attachments: attachedTo("doc-late-sync") };
+  const later = { ...EVENT, id: "evt-sync-later", series_id: "series-sync", title: "Sync", start: "2026-12-07T06:00:00Z", end: "2026-12-07T07:00:00Z", attendees: [dana] };
+  const [d] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-late-sync" } }]);
+  const [m] = await run(h, [{ tool: "meeting_match", args: { source_id: String(d?.source_id), calendar_status: "ok", events: [meeting, later], hints: { title_guesses: [], people: ["Dana Example"] } } }]);
+  expect(m).toMatchObject({ status: "matched", event_id: "evt-sync-own" });
+}, 60_000);
+
+test("a first-ever late document keeps its filename title when the agent guesses another title", async () => {
+  h = await meetingsWorld();
+  const meeting = { ...EVENT, id: "evt-late", title: "Cascade session", start: "2026-11-20T06:00:00Z", end: "2026-11-20T07:00:00Z", attendees: [dana], attachments: attachedTo("doc-late") };
+  const [d] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-late" } }]);
+  const [m] = await run(h, [{ tool: "meeting_match", args: { source_id: String(d?.source_id), calendar_status: "ok", events: [meeting], hints: { title_guesses: ["Dana follow-up"], people: ["Dana Example"] } } }]);
+  expect(m).toMatchObject({ status: "matched", event_id: "evt-late" });
+}, 60_000);
+
+test("an unrelated meeting that fits the edit time does not displace a first-ever late attachment", async () => {
+  h = await meetingsWorld();
+  const meeting = { ...EVENT, id: "evt-late", title: "Cascade session", start: "2026-11-20T06:00:00Z", end: "2026-11-20T07:00:00Z", attendees: [dana], attachments: attachedTo("doc-late") };
+  const payroll = { ...EVENT, id: "evt-payroll", title: "Payroll", start: "2026-12-07T06:00:00Z", end: "2026-12-07T06:45:00Z", attendees: [dana] };
+  const [d] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-late" } }]);
+  const [m] = await run(h, [{ tool: "meeting_match", args: { source_id: String(d?.source_id), calendar_status: "ok", events: [meeting, payroll], hints: { title_guesses: [], people: ["Dana Example"] } } }]);
+  expect(m).toMatchObject({ status: "matched", event_id: "evt-late" });
+  expect(Number(m?.score)).toBeGreaterThanOrEqual(75);
+}, 60_000);
+
+test("a first-seen reused document with a later title guess does not claim its stale attachment", async () => {
+  h = await meetingsWorld();
+  const stale = { ...EVENT, id: "evt-stale", title: "Cascade session", start: "2026-11-20T06:00:00Z", end: "2026-11-20T07:00:00Z", attendees: [dana], attachments: attachedTo("doc-reused-guess") };
+  const payroll = { ...EVENT, id: "evt-payroll", title: "Payroll", start: "2026-12-07T06:00:00Z", end: "2026-12-07T06:45:00Z", attendees: [dana] };
+  const [d] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-reused-guess" } }]);
+  const [m] = await run(h, [{ tool: "meeting_match", args: { source_id: String(d?.source_id), calendar_status: "ok", events: [stale, payroll], hints: { title_guesses: ["Payroll"], people: ["Dana Example"] } } }]);
+  expect(m?.event_id).not.toBe("evt-stale");
+}, 60_000);
+
+test("a first-ever late attachment whose event title does not name the document is not restored", async () => {
+  h = await meetingsWorld();
+  const unrelated = { ...EVENT, id: "evt-hr", title: "HR planning", start: "2026-11-20T06:00:00Z", end: "2026-11-20T07:00:00Z", attendees: [dana], attachments: attachedTo("doc-late-unrelated") };
+  const [d] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-late-unrelated" } }]);
+  const [m] = await run(h, [{ tool: "meeting_match", args: { source_id: String(d?.source_id), calendar_status: "ok", events: [unrelated], hints: { title_guesses: [], people: ["Dana Example"] } } }]);
+  expect(m?.event_id).not.toBe("evt-hr");
+  expect(["needs_review", "unmatched"]).toContain(String(m?.status));
+}, 60_000);
+
+test("a first-seen reused document still titled for an earlier occurrence does not claim it", async () => {
+  h = await meetingsWorld();
+  // Both titles are all stopwords and the text names nobody, so only the raw title evidence can tell them apart.
+  const week1 = { ...EVENT, id: "evt-week1", title: "Weekly Sync", start: "2026-11-30T06:00:00Z", end: "2026-11-30T06:45:00Z", attachments: attachedTo("doc-sync-late") };
+  const week2 = { ...EVENT, id: "evt-week2", title: "Weekly Sync", start: "2026-12-07T06:00:00Z", end: "2026-12-07T06:45:00Z", attendees: [] };
+  const [d] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-sync-late" } }]);
+  const [m] = await run(h, [{ tool: "meeting_match", args: { source_id: String(d?.source_id), calendar_status: "ok", events: [week1, week2], hints: { title_guesses: [], people: [] } } }]);
+  expect(m?.event_id).not.toBe("evt-week1");
+  expect(["needs_review", "unmatched"]).toContain(String(m?.status));
+}, 60_000);
+
+test("a first-seen late document does not overwrite a meeting another file already holds", async () => {
+  h = await meetingsWorld();
+  const meeting = { ...EVENT, id: "evt-held", title: "Launch review", start: "2026-12-06T06:00:00Z", end: "2026-12-06T06:45:00Z", attendees: [dana], attachments: attachedTo("doc-late-held") };
+  const [t] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-held-first" } }]);
+  const [first] = await run(h, [
+    { tool: "meeting_match", args: { source_id: String(t?.source_id), calendar_status: "ok", events: [meeting], hints: { title_guesses: [], people: ["Dana Example"] } } },
+    { tool: "meeting_publish", args: { source_id: String(t?.source_id), extraction: EXTRACTION } },
+  ]);
+  expect(first).toMatchObject({ status: "matched", event_id: "evt-held" });
+  const [d] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-late-held" } }]);
+  const [m] = await run(h, [{ tool: "meeting_match", args: { source_id: String(d?.source_id), calendar_status: "ok", events: [meeting] } }]);
+  expect(m?.event_id).not.toBe("evt-held");
+  expect(["needs_review", "unmatched"]).toContain(String(m?.status));
+}, 90_000);
+
+test("a first-ever late document is not claimed for one occurrence of a recurring series", async () => {
+  h = await meetingsWorld();
+  const week1 = { ...EVENT, id: "evt-series1", series_id: "series-weekly", title: "Product Weekly", start: "2026-11-30T06:00:00Z", end: "2026-11-30T06:45:00Z", attendees: [dana], attachments: attachedTo("doc-series-late") };
+  const week2 = { ...EVENT, id: "evt-series2", series_id: "series-weekly", title: "Design review", start: "2026-12-07T06:00:00Z", end: "2026-12-07T06:45:00Z", attendees: [dana] };
+  const [d] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-series-late" } }]);
+  const [m] = await run(h, [{ tool: "meeting_match", args: { source_id: String(d?.source_id), calendar_status: "ok", events: [week1, week2], hints: { title_guesses: [], people: ["Dana Example"] } } }]);
+  expect(m?.event_id).not.toBe("evt-series1");
+  expect(m?.event_id).not.toBe("evt-series2");
+  expect(["needs_review", "unmatched"]).toContain(String(m?.status));
+}, 60_000);
 
 test("a note attached to a recurring event, saved the next day while a vacation block covers the edit, matches the event it is attached to", async () => {
   h = await fresh();
