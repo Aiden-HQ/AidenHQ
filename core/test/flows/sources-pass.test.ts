@@ -1,6 +1,6 @@
 import type { ScopeDecl, SourceDecl } from "@aidenhq/core-sdk";
 import { expect, test } from "bun:test";
-import { backoff } from "../../src/sources/index.ts";
+import { backoff, sourcesRetention } from "../../src/sources/index.ts";
 import { world, type World } from "../fixture.ts";
 import { fakeVendor, type FakeVendor } from "../fixtures/fake-source.ts";
 import { memVault, testDecl } from "../sources-fixture.ts";
@@ -620,6 +620,17 @@ test("a resync on a scope retired by bulk restores the connection's bulk intent 
     await s.api.due();
     await until("the rebuild walk ends", async () => (await s.scope("opt"))?.state === "live" && (await s.scope("opt")).live_run === null);
     expect(await s.w.q("select user_id, baseline from src_test.users")).toEqual([{ user_id: "u-old", baseline: true }]);
+  }), 30_000);
+
+test("retention keeps a scope's retirement record, so its reason and bulk intent stay readable", () =>
+  run({}, async (s) => {
+    const old = new Date(s.now().getTime() - 63 * DAY);
+    await s.w.db.owner.tx(async (tx) => {
+      await tx.query("insert into core.dispositions (workspace_id, at, subject_kind, subject, outcome, why, detail) values ($1, $2, 'source', 'test:acct:opt', 'retired', 'bulk ingest is off', '{\"bulk\":true}')", [s.w.ws, old]);
+      await tx.query("insert into core.dispositions (workspace_id, at, subject_kind, subject, outcome, why) values ($1, $2, 'source', 'test:acct:opt', 'refused', 'an old refusal')", [s.w.ws, old]);
+    });
+    await sourcesRetention({ store: s.w.core.store, now: s.now });
+    expect((await s.dispositions()).map((d) => [d.outcome, d.detail])).toEqual([["retired", { bulk: true }]]);
   }), 30_000);
 
 test("two accounts on one scope keep their own cursors and uncovered ranges", () =>

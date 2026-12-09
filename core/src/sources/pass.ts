@@ -1,6 +1,8 @@
+import { randomUUID } from "node:crypto";
 import { FetchResult, ScopeDecl, StartResult, type AuthNeed, type Cursor, type Envelope, type FetchFrom, type Manifest, type ParsedSourceDecl } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { handler, isEngineControl, type Engine, type StepCtx } from "../engine/index.ts";
+import { append } from "../events/index.ts";
 import { errText, type Refusal, refuse, type SourceKey, WorkspaceId } from "../kinds/index.ts";
 import { sourceEmpty, type Store, type Tx } from "../store/index.ts";
 import { applyEffects, CHUNK, commitPage, disposition, loadScope, STATE_MAX, subjectOf, transition, type LoadedScope } from "./commit.ts";
@@ -401,10 +403,11 @@ export async function dueSources(deps: SourcesDeps): Promise<void> {
   }
 }
 
-// Hourly upkeep beside the due pass: dispositions keep 62 days, except an unresolved uncovered range, which the owner's
-// resync still needs.
+// Hourly upkeep beside the due pass: dispositions keep 62 days, except an unresolved uncovered range (the owner's resync
+// still needs it) and a scope's retirement (its reason and whether bulk ingest dropped it stay readable until it is declared
+// again, which is what the board and the owner's resync read).
 export async function sourcesRetention(deps: Pick<SourcesDeps, "store" | "now">): Promise<void> {
-  await deps.store.pool.query("delete from core.dispositions where at < $1 and not (outcome = 'window_expired' and resolved_at is null)", [new Date(deps.now().getTime() - RETAIN_DISPOSITIONS_MS)]);
+  await deps.store.pool.query("delete from core.dispositions where at < $1 and outcome <> 'retired' and not (outcome = 'window_expired' and resolved_at is null)", [new Date(deps.now().getTime() - RETAIN_DISPOSITIONS_MS)]);
 }
 
 // Applies the scopes the source declares now (hourly, on connect and on reconnect): S1 for a new one, S11 for a retired
@@ -644,15 +647,18 @@ export async function resync(deps: SourcesDeps, ws: WorkspaceId, source: string,
   // Pressing Resync on a retired scope is the owner asking to read it again, so the ingestion intent the bulk rule dropped
   // is restored with it; otherwise the next reconcile would retire it at once. A scope retired for another reason is still
   // rebuilt (the reconcile retires it again if it is no longer declared), so the owner sees the outcome of their press.
+  let restoreBulk = false;
   if (retired) {
     const why = await deps.store.pool.query(
       "select detail->>'bulk' as bulk from core.dispositions where workspace_id = $1 and source = $2 and account = $3 and scope = $4 and outcome = 'retired' order by at desc limit 1",
       [ws, key.source, key.account, key.scope],
     );
-    if (why.rows[0]?.bulk === "true") await deps.store.pool.query("update core.connections set bulk_ingest = true where workspace_id = $1 and name = $2 and not bulk_ingest", [ws, src.connection]);
+    restoreBulk = why.rows[0]?.bulk === "true";
   }
   const now = deps.now();
-  const live = await startCursor(deps, src, key, "now", CALL_MS, now);
+  // Keep the scope's own live position when it has one: the history walk fills the window, and a fresh cursor from now would
+  // silently skip anything that arrived since the last poll (it would be stored as baseline and never reach its subscribers).
+  const live = s.live ?? (await startCursor(deps, src, key, "now", CALL_MS, now));
   if ("windowExpired" in live) return refuse("vendor_refused", "the vendor refused a cursor from now");
   let from = new Date(now.getTime() - s.historyDays * DAY).toISOString();
   let history: Cursor | null = null;
@@ -666,9 +672,18 @@ export async function resync(deps: SourcesDeps, ws: WorkspaceId, source: string,
     if (Date.parse(from) >= now.getTime()) return refuse("window_expired", `the vendor can list only from ${from}, after now`);
     history = started;
   }
-  const r = await deps.store.tx(async (tx) =>
-    transition(tx, ws, key, await loadScope(tx, ws, key, { lock: true }), { kind: "rebuild", live, history, liveSince: now, from, to: now.toISOString() }, { decl: src.decl, now, moduleState: {} }),
-  );
+  const r = await deps.store.tx(async (tx) => {
+    const step = await transition(tx, ws, key, await loadScope(tx, ws, key, { lock: true }), { kind: "rebuild", live, history, liveSince: now, from, to: now.toISOString() }, { decl: src.decl, now, moduleState: {} });
+    if ("kind" in step || !restoreBulk) return step;
+    // The rebuild committed in this transaction: only now restore the bulk intent, and tell the Connections page as its own
+    // toggle does, so the "Ingest everything" switch does not stay off while the connection is ingesting.
+    const { rows } = await tx.query("select module, bulk_ingest from core.connections where workspace_id = $1 and name = $2 for update", [ws, src.connection]);
+    if (rows[0] && rows[0].bulk_ingest !== true) {
+      await tx.query("update core.connections set bulk_ingest = true where workspace_id = $1 and name = $2", [ws, src.connection]);
+      await append(tx, ws, { source: "connections", sourceId: `${src.connection}:ingest:${randomUUID()}`, kind: "connection.status", actor: { kind: "system" }, body: { connection: src.connection, module: z.string().parse(rows[0].module), bulkIngest: true } });
+    }
+    return step;
+  });
   if ("kind" in r) return r;
 }
 

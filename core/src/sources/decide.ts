@@ -146,7 +146,8 @@ export type ScopeEvent =
   | { kind: "expired"; run: string; from: string; to: string; why: string }
   // S7: an owner's resync, with the cursors the shell took.
   | { kind: "resync"; live: Cursor | null; history: Cursor; from: string; to: string }
-  // A retired or empty scope's re-baseline: a fresh live cursor now, and (when the source keeps history) a walk over its window.
+  // A retired or empty scope's re-baseline: its own live cursor when it has one (else a fresh one now), and (when the source
+  // keeps history) a walk over its window.
   | { kind: "rebuild"; live: Cursor; history: Cursor | null; liveSince: Date; from: string; to: string }
   // S8: no longer declared, or the account disconnected; `purge` only when the source asked for it.
   | { kind: "retired"; purge: boolean; why?: string; bulk?: boolean }
@@ -282,8 +283,8 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       return { state: { ...s, state: "history", history: e.history, resync: { from: e.from, to: e.to }, nextAt: now }, effects: [] };
     }
     case "rebuild": {
-      // A retired scope or one whose source tables hold no rows: start over with a live cursor taken now, and walk history
-      // when the source keeps one. A source with no history (a feed) just reads forward from the new cursor.
+      // A retired scope or one whose source tables hold no rows: keep its live position (a fresh one from now when it has
+      // none) and walk history when the source keeps one. A source with no history (a feed) just reads forward from it.
       return { state: { ...s, state: e.history ? "history" : "live", liveSince: e.liveSince, live: e.live, history: e.history, resync: e.history ? { from: e.from, to: e.to } : null, nextAt: now, liveRun: null, highCommitted: null, polledAt: null, repairedFrom: null, repairs: 0, fails: 0, lastError: null, auth: null, retiredAt: null }, effects: [] };
     }
     case "retired": {

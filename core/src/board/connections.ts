@@ -404,14 +404,25 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
            where s.workspace_id = $1 and (s.state <> 'retired' or r.bulk = 'true') order by s.source, s.account, s.scope`,
           [ctx.ws],
         );
+        const parsed = rows.map((raw) => z.object({ source: z.string(), account: z.string(), scope: z.string(), state: SourceRow.shape.state, polled_at: z.date().nullable(), fails: z.number(), last_error: z.string().nullable(), auth: Auth.nullable(), behind: z.boolean(), gap: z.boolean(), retired_why: z.string().nullable() }).parse(raw));
+        // "Empty" is a contradiction, not just a state: only a running scope whose source tables hold no data row while a
+        // finished pass this recent reported rows. A new connection with nothing yet, or one still starting, is not flagged.
         const empty = new Map<string, boolean>();
-        const sources: z.infer<typeof SourceRow>[] = [];
-        for (const raw of rows) {
-          const row = z.object({ source: z.string(), account: z.string(), scope: z.string(), state: SourceRow.shape.state, polled_at: z.date().nullable(), fails: z.number(), last_error: z.string().nullable(), auth: Auth.nullable(), behind: z.boolean(), gap: z.boolean(), retired_why: z.string().nullable() }).parse(raw);
-          if (!empty.has(row.source)) empty.set(row.source, (await sourceEmpty(tx, ctx.ws, row.source)).empty);
-          const isEmpty = empty.get(row.source) === true;
-          sources.push({ source: row.source, account: row.account, scope: row.scope, state: row.state, polledAt: row.polled_at?.toISOString() ?? null, fails: row.fails, error: row.last_error ? { text: row.last_error.slice(0, 500), untrusted: true } : null, auth: row.auth && row.auth.fails >= AUTH_FAILS ? { cause: row.auth.cause, message: { text: row.auth.message.slice(0, 500), untrusted: true }, ...(row.auth.url ? { url: row.auth.url } : {}) } : null, behind: row.behind, gap: row.gap, empty: isEmpty, why: row.state === "retired" ? row.retired_why : null, resync: row.state === "needs_resync" || row.auth !== null || row.gap || row.state === "retired" || isEmpty });
+        for (const source of new Set(parsed.map((r) => r.source))) {
+          const running = parsed.some((r) => r.source === source && (r.state === "live" || r.state === "history"));
+          const probe = running ? await sourceEmpty(tx, ctx.ws, source) : { empty: false };
+          const reported = probe.empty && (await tx.query(
+            `select 1 from src_meta.ingest_run
+             where workspace_id = $1 and source = $2 and status is null and error is null and finished is true and rows > 0
+               and finished_at >= now() - interval '2 hours' limit 1`,
+            [ctx.ws, source],
+          )).rowCount !== 0;
+          empty.set(source, reported);
         }
+        const sources: z.infer<typeof SourceRow>[] = parsed.map((row) => {
+          const isEmpty = empty.get(row.source) === true;
+          return { source: row.source, account: row.account, scope: row.scope, state: row.state, polledAt: row.polled_at?.toISOString() ?? null, fails: row.fails, error: row.last_error ? { text: row.last_error.slice(0, 500), untrusted: true } : null, auth: row.auth && row.auth.fails >= AUTH_FAILS ? { cause: row.auth.cause, message: { text: row.auth.message.slice(0, 500), untrusted: true }, ...(row.auth.url ? { url: row.auth.url } : {}) } : null, behind: row.behind, gap: row.gap, empty: isEmpty, why: row.state === "retired" ? row.retired_why : null, resync: row.state === "needs_resync" || row.auth !== null || row.gap || row.state === "retired" || isEmpty };
+        });
         return { sources };
       });
     },
