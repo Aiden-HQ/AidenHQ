@@ -216,7 +216,8 @@ async function installSteps(d: InstallDeps, f: InstallFlags, track: Track): Prom
 
   track.enter(3);
   const current = d.exposure.read();
-  const mode = f.exposure === "auto" ? chooseDefault(await d.exposure.facts()) : f.exposure;
+  // Unset picks a default only for a first install; a rerun keeps the stored mode (a board someone put on local never opens to the internet unasked).
+  const mode = f.exposure !== "auto" ? f.exposure : fresh ? chooseDefault(await d.exposure.facts()) : current.mode;
   let live = current;
   let failed: string | undefined;
   if (mode !== current.mode || f.domain !== undefined) {
