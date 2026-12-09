@@ -43,7 +43,8 @@ export interface LegacyHost {
   /** Legacy's containers: those of compose files under the checkout (the main project and the `app-*` ones) and the agent computers. */
   containers(): Promise<LegacyContainer[]>;
   sizes(): Promise<{ warehouse: number; paperclip: number; data: number; logs: number; volumes: number }>;
-  /** The Docker volumes of the warehouse's compose project (its data outlives a container taken down), by name. */
+  /** The Docker volumes of the warehouse's compose project, and its data volume by its own name even unlabelled (the data outlives
+   * a container taken down). */
   warehouseVolumes(): Promise<string[]>;
   mounts(): Promise<LegacyMounts>;
   /** Legacy's exposure mode (`config/exposure`: local, tailscale, public or cloudflare), or null. */
@@ -138,6 +139,8 @@ type InstanceGit = {
 // The push transports keep running through the freeze (plan "Push sources across the freeze"): their envelopes land in the
 // legacy event log, which the tail import carries. Primer's event stream needs its own server and database.
 const INGRESS = new Set(["slack-live", "telegram-live", "channel-telegram-telegram", "whatsapp-live", "primer-server", "primer-db", "primer-mcp"]);
+// The warehouse's data volume as its compose file names it (modules/warehouse/apps/warehouse/compose.yaml `pgdata`).
+const WAREHOUSE_DATA = "app-warehouse_pgdata";
 const isPaperclip = (c: LegacyContainer) => c.project === "aidenhq" && c.service === "paperclip";
 const isComputer = (c: LegacyContainer) => c.project === "";
 
@@ -401,7 +404,8 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
     },
     async warehouseVolumes() {
       const r = await ok(["docker", "volume", "ls", "-q", "--filter", "label=com.docker.compose.project=app-warehouse"], "listing the warehouse's volumes");
-      return r.out.split("\n").map((l) => l.trim()).filter(Boolean).sort();
+      const named = (await run(["docker", "volume", "inspect", "-f", "{{.Name}}", WAREHOUSE_DATA])).code === 0 ? [WAREHOUSE_DATA] : [];
+      return [...new Set([...r.out.split("\n").map((l) => l.trim()).filter(Boolean), ...named])].sort();
     },
     async mounts() {
       const st = statSync(root);

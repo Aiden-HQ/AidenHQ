@@ -676,6 +676,11 @@ describe("a legacy install with no warehouse", () => {
     const g = await cutover(after(gone, () => void (gone.w.legacy.containers.find((c) => c.id === "c-wh")!.present = false)), ROOT, opts);
     expect(g).toMatchObject({ phase: "rolled_back", last: "precopied" });
     expect(g.why).toContain("found at checked, is gone");
+
+    const kept = setup(bare());
+    const k = await cutover(after(kept, () => void (kept.w.legacy.warehouseVolumes = ["app-warehouse_pgdata"])), ROOT, opts);
+    expect(k).toMatchObject({ phase: "rolled_back", last: "precopied" });
+    expect(k.why).toContain("warehouse data (app-warehouse_pgdata) appeared after checked");
   });
 });
 
@@ -758,6 +763,7 @@ describe("legacy host commands", () => {
       calls.push(argv);
       if (argv[0] === "id") return { code: 0, out: "owner\n", err: "" };
       if (argv[0] === "docker" && argv[1] === "ps") return { code: 0, out: "", err: "" };
+      if (argv[0] === "docker" && argv[1] === "volume" && argv[2] === "inspect") return { code: 1, out: "", err: "Error: No such volume" };
       return { code: 0, out: "", err: "" };
     };
     const host = legacyHost({ root: mkdtempSync(join(tmpdir(), "ahq-nowh-")), exec, sleep: async () => undefined });

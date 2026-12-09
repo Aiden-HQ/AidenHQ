@@ -58,6 +58,8 @@ async function sameWarehouse(legacy: LegacyHost, rec: LegacyRecord) {
   const now = (await legacy.containers()).some(isWarehouse);
   if (hasWarehouse(rec) && !now) throw new Error("legacy's warehouse Postgres container, found at checked, is gone");
   if (!hasWarehouse(rec) && now) throw new Error("a legacy warehouse Postgres container appeared after checked found none: run the cutover again to copy it");
+  const kept = hasWarehouse(rec) ? [] : await legacy.warehouseVolumes();
+  if (kept.length) throw new Error(`legacy's warehouse data (${kept.join(", ")}) appeared after checked found none: run the cutover again to copy it`);
 }
 // The release's own Postgres image runs psql and pg_dump against legacy's databases.
 const pgImage = (s: CutoverState) => s.to.images.postgres ?? "";
