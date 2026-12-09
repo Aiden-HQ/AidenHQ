@@ -76,6 +76,20 @@ describe("Primer's device sign-in configuration", () => {
     expect(foreign.calls.filter((c) => c.url === REGISTER)).toHaveLength(1);
   });
 
+  it("does not cache a fallback taken while metadata is down", async () => {
+    let down = true;
+    const fetchImpl = (async (url: string) => {
+      if (String(url).includes("/.well-known/oauth-authorization-server")) {
+        return down ? new Response("{}", { status: 503 }) : Response.json({ issuer: ISSUER, device_authorization_endpoint: "https://auth.primer.example.com/device", registration_endpoint: REGISTER });
+      }
+      return new Response("{}", { status: 404 });
+    }) as unknown as typeof globalThis.fetch;
+    const d = primerDevice(dir(), fetchImpl);
+    expect(await d.endpoint(ISSUER)).toBe(DEVICE);
+    down = false;
+    expect(await d.endpoint(ISSUER)).toBe("https://auth.primer.example.com/device");
+  });
+
   it("uses the issuer the SDK discovered, not the MCP origin", async () => {
     const auth = "https://auth.primer.example.com";
     const { calls, fetch } = vendor();

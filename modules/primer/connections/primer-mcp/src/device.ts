@@ -16,6 +16,7 @@ const Metadata = z.looseObject({
 });
 
 interface Endpoints { device: string; register: string }
+interface Discovery { endpoints: Endpoints; cacheable: boolean }
 
 const secure = (u: string): boolean => {
   if (!URL.canParse(u)) return false;
@@ -29,11 +30,11 @@ const sameIssuer = (a: string, b: string): boolean => {
 };
 
 /** Primer's device and registration endpoints: the server's RFC 8414 metadata (path-aware), else its documented paths. */
-async function discover(issuer: string, fetchImpl: typeof fetch): Promise<Endpoints> {
+async function discover(issuer: string, fetchImpl: typeof fetch): Promise<Discovery> {
   const base = bare(issuer);
   const fallback = { device: `${base}/oauth/device_authorization`, register: `${base}/oauth/register` };
   let is: URL;
-  try { is = new URL(issuer); } catch { return fallback; }
+  try { is = new URL(issuer); } catch { return { endpoints: fallback, cacheable: true }; }
   const path = is.pathname.replace(/\/$/, "");
   const metadata = [
     `${is.origin}/.well-known/oauth-authorization-server${path}`,
@@ -42,10 +43,11 @@ async function discover(issuer: string, fetchImpl: typeof fetch): Promise<Endpoi
   ];
   // A server that publishes its grants and omits ours cannot issue a device code: say why before a bare 400.
   let unsupported: string | undefined;
+  let transient = false;
   for (const u of metadata) {
     try {
       const r = await fetchImpl(u, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(10_000) });
-      if (!r.ok) continue;
+      if (!r.ok) { if (r.status === 429 || r.status >= 500) transient = true; continue; }
       const p = Metadata.safeParse(await r.json());
       if (!p.success || (p.data.issuer !== undefined && !sameIssuer(p.data.issuer, issuer))) continue;
       const device = p.data.device_authorization_endpoint, register = p.data.registration_endpoint;
@@ -53,16 +55,17 @@ async function discover(issuer: string, fetchImpl: typeof fetch): Promise<Endpoi
         unsupported = `Primer at ${base} does not support the device sign-in grant yet (its OAuth metadata names ${p.data.grant_types_supported.join(", ") || "no grants"}); upgrade Primer to a release with RFC 8628 device authorization`;
         continue;
       }
-      return {
+      return { endpoints: {
         device: device && secure(device) ? device : fallback.device,
         register: register && secure(register) ? register : fallback.register,
-      };
+      }, cacheable: true };
     } catch {
+      transient = true;
       // That URL didn't answer: try the next metadata location, then the documented paths.
     }
   }
   if (unsupported) throw new SignInError(unsupported);
-  return fallback;
+  return { endpoints: fallback, cacheable: !transient };
 }
 
 function save(dir: string, value: { issuer: string; client_id: string }): void {
@@ -131,7 +134,10 @@ export function primerDevice(stateDir: string, fetchImpl: typeof fetch = publicF
   const endpoints = (issuer: string): Promise<Endpoints> => {
     let p = found.get(issuer);
     if (!p) {
-      p = discover(issuer, fetchImpl).catch((e) => {
+      p = discover(issuer, fetchImpl).then((d) => {
+        if (!d.cacheable) found.delete(issuer);
+        return d.endpoints;
+      }).catch((e) => {
         found.delete(issuer);
         throw e;
       });
