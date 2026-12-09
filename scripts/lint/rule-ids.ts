@@ -26,8 +26,8 @@ const gatedMarkdown = (f: string) => underAny(f, areas.markdown) && underAny(f, 
 const docs = files.filter((f) => /^docs\/conventions-[^/]+\.md$/.test(f));
 // A synced copy of a conventions doc is the same text on purpose: sync-shared.ts is the one list of them.
 const copies = new Set(Object.entries(SHARED).filter(([from]) => docs.includes(from)).flatMap(([, to]) => to));
-// The retired legacy skill's copy of the core rules is frozen (sync-shared.ts writes the core skill's): not checked.
-const skipCites = (f: string) => f === "modules/engineering/skills/engineering-standards/references/conventions-core.md" || !TEXT.test(f) || (f.endsWith(".md") && !gatedMarkdown(f)) || f.startsWith("scripts/lint/") || /^docs\/superpowers\//.test(f) || /(^|\/)(test|fixtures)\//.test(f) || copies.has(f);
+// The retired legacy skill's copies of the rules are frozen (sync-shared.ts writes the core skill's): not checked.
+const skipCites = (f: string) => /^modules\/engineering\/skills\/[^/]+\/references\/conventions-/.test(f) || !TEXT.test(f) || (f.endsWith(".md") && !gatedMarkdown(f)) || f.startsWith("scripts/lint/") || /^docs\/superpowers\//.test(f) || /(^|\/)(test|fixtures)\//.test(f) || copies.has(f);
 const skipCopies = (f: string) => skipCites(f) || docs.includes(f) || f.startsWith("docs/adr/");
 
 const defined: string[] = [];

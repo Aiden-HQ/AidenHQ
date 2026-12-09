@@ -7,6 +7,7 @@ import { spawnSync } from "node:child_process";
 import { fileURLToPath } from "node:url";
 import { check, assert, root } from "./lib.ts";
 import { SHARED } from "../sync-shared.ts";
+import { legacyPaths } from "../../.github/ci/legacy-tree.ts";
 
 const CODE = /\.(ts|tsx|mts|mjs|js)$/;
 // Manifests and pages name exports too (a handler in module.yaml, a module imported from a page); so do extensionless bin/ scripts.
@@ -42,7 +43,8 @@ const mentionedElsewhere = (name: string, file: string) =>
 
 const dead: { file: string; name: string; usedInFile: boolean; sdk: boolean; split?: boolean }[] = [];
 for (const [file, src] of text) {
-  if (!CODE.test(file) || copies.has(file) || KIT.test(file)) continue;
+  // The retired legacy tree is frozen: its files still vouch for the names they mention, but its own exports are not judged.
+  if (!CODE.test(file) || copies.has(file) || KIT.test(file) || legacyPaths([file]).length) continue;
   const names = new Map<string, string[]>(); // name -> the others its keyword covers (`export const A = 1, B = 2`)
   for (const m of src.matchAll(DECL)) {
     const rest = /;\s*$/.test(m[0]) ? m[0] : m[0] + src.slice(m.index! + m[0].length).split(/;\n/, 1)[0].slice(0, 4000); // the whole statement, which may span lines
