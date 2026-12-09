@@ -21,6 +21,12 @@ create view core.wake_overhead as
          (extract(epoch from a.started_at - a.woke_at) * 1000)::bigint as start_ms,
          (extract(epoch from s.first_call_at - a.woke_at) * 1000)::bigint as ms
   from core.attempts a
-  left join lateral (select min(sp.at) as first_call_at from core.spend sp where sp.workspace_id = a.workspace_id and sp.attempt_id = a.id) s on true
+  -- A model call's own row: never a box's spend envelope (reserved before the box starts) or a plan's after-the-fact cost row.
+  left join lateral (
+    select min(sp.at) as first_call_at from core.spend sp
+    where sp.workspace_id = a.workspace_id and sp.attempt_id = a.id
+      and not (sp.parent_id is null and sp.component is not distinct from 'sandbox' and sp.effect_key not like '%:call')
+      and sp.effect_key not like '%:plan'
+  ) s on true
   where a.woke_at is not null;
 grant select on core.wake_overhead to aidenhq_app;

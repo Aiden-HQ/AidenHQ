@@ -26,8 +26,10 @@ tables, states or upkeep, so replacing it later (DBOS or similar) needs no migra
 2. Drain: running runs finish or end at their lease.
 3. Map open waits back to `pending`: each run parked on a reply, decision, delivery or timer is cancelled and its
    `live_run` cleared, keeping its work item. Its answers and held writes are keyed by the item's origin, so the new
-   engine's run of the same item (the contract-successor path, ADR 0012) finds them.
-4. Start the new engine behind the same `Engine`/`StepCtx` contract, then drop the `absurd` schema in a migration.
+   engine's run of the same item (the contract-successor path, ADR 0012) finds them. A source pass parked on a delay is
+   cancelled the same way and its scope's `live_run` cleared: the next pass resumes from the committed cursor.
+4. Start the new engine behind the same `Engine`/`StepCtx` contract, and in one migration redefine `core.engine_runs` over
+   the new engine's runs, then drop the `absurd` schema (the view depends on it).
 
 ## Supersedes
 
