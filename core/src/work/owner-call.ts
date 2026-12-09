@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { refuse, type Refusal, type TaskId, type WorkspaceId } from "../kinds/index.ts";
+import { refuse, type AgentId, type Refusal, type TaskId, type WorkspaceId } from "../kinds/index.ts";
 import { taskSpentUsd, TASK_USD } from "../policy/index.ts";
 import type { Tx } from "../store/index.ts";
 
@@ -9,11 +9,15 @@ import type { Tx } from "../store/index.ts";
 //   access: a sign-in, credential, single sign-on or permission on a connection. It holds when the connection is not
 //     connected, reports the named `need`, or the named failing `write` on it is still the latest word on that write.
 //   limit: one of the owner's money limits (writers: owner). For `task_usd` naming a task, the task must really be at its cap.
-//   security: a secret exposed, data deleted or an agent outside its grants: an alert only, never a question.
+//   grant: a tool no enabled agent holds, which only the owner grants. It holds when the tool exists and nobody holds it; a
+//     tool someone holds goes to them, and one that does not exist is a product gap to file, never work for the owner's hands.
+//   security: a secret exposed or an agent outside its grants: an alert only, never a question. Lost data is the fleet's to
+//     restore, and disk, host, merge and restore work belongs to the agents that hold those tools.
 export const OwnerCall = z.discriminatedUnion("class", [
   z.strictObject({ class: z.literal("access"), connection: z.string().min(1).max(100), need: z.string().min(1).max(200).optional(), write: z.uuid().optional() }),
   z.strictObject({ class: z.literal("limit"), setting: z.enum(["spend_day_usd", "spend_month_usd", "task_usd"]), task: z.number().int().positive().optional() }),
-  z.strictObject({ class: z.literal("security") }),
+  z.strictObject({ class: z.literal("grant"), tool: z.string().min(1).max(200) }),
+  z.strictObject({ class: z.literal("security"), signal: z.enum(["secret_exposed", "outside_grants"]) }),
 ]);
 export type OwnerCall = z.infer<typeof OwnerCall>;
 
@@ -24,7 +28,7 @@ export const needSubject = (connection: string, need?: string): string => `conne
 
 /** One line for a tool's text: the field and its classes. */
 export const OWNER_CALL_DOC =
-  "`owner`: only when the owner alone can act, checked against live state: `{class: access, connection, need?, write?}` (a sign-in, credential, single sign-on or permission: the connection is not connected, reports `need`, or the failing `write` id is still its latest word) or `{class: limit, setting, task?}` (their money limits), or on an alert `{class: security}` (a secret exposed, data deleted, an agent outside its grants). Without it the Fleet Steward decides";
+  "`owner`: only when the owner alone can act, checked against live state: `{class: access, connection, need?, write?}` (a sign-in, credential, single sign-on or permission: the connection is not connected, reports `need`, or the failing `write` id is still its latest word), `{class: limit, setting, task?}` (their money limits) or `{class: grant, tool}` (a tool no agent holds: refused with the agents that hold it), or on an alert with no answers `{class: security, signal: secret_exposed|outside_grants}`. Without it the Fleet Steward decides";
 
 const HEADROOM_USD = 1;
 const Conn = z.object({ status: z.string(), lines: z.array(z.object({ key: z.string().optional(), state: z.string().optional() }).loose()).nullable() });
@@ -41,6 +45,12 @@ export async function checkOwnerCall(tx: Tx, ws: WorkspaceId, call: OwnerCall): 
 
 async function check(tx: Tx, ws: WorkspaceId, call: OwnerCall): Promise<Refusal | undefined> {
   if (call.class === "security") return undefined;
+  if (call.class === "grant") {
+    const tool = (await tx.query("select connection from core.tools where workspace_id = $1 and tool = $2", [ws, call.tool])).rows;
+    if (!tool.length) return refuse("unknown_tool", `no tool ${call.tool} exists: a capability the fleet lacks is a product gap to file as an issue, not work for the owner's hands`);
+    const held = (await tx.query("select distinct a.key from core.grants g join core.agents a on a.workspace_id = g.workspace_id and a.id = g.agent_id where g.workspace_id = $1 and g.tool = $2 and a.enabled order by a.key", [ws, call.tool])).rows.map((r) => String(r.key));
+    return held.length ? notOwners(`${held.join(", ")} ${held.length > 1 ? "hold" : "holds"} ${call.tool}: hand it to ${held.length > 1 ? "one of them" : "it"} with task_create`) : undefined;
+  }
   if (call.class === "limit") {
     if (call.setting !== "task_usd" || call.task === undefined) return undefined;
     const t = (await tx.query("select id, chat_agent is not null or exists (select 1 from core.subscriptions b where b.workspace_id = $1 and b.task_id = t.id) as standing from core.tasks t where workspace_id = $1 and number = $2", [ws, call.task])).rows[0];
@@ -75,4 +85,35 @@ async function check(tx: Tx, ws: WorkspaceId, call: OwnerCall): Promise<Refusal 
   }
   if (call.need) return (c.lines ?? []).some((l) => l.key === call.need && l.state === "warn") ? undefined : notOwners(`${call.connection} reports no need ${call.need} now`);
   return c.status === "connected" || c.status === "disabled" ? notOwners(`${call.connection} is ${c.status} and reports nothing the owner must fix; name its failing \`write\` or its \`need\``) : undefined;
+}
+
+/**
+ * Fleet work: the settler's own run, or a task the settler holds or filed, or one under such a task at any depth (an agent's
+ * task under a task the Steward filed is still the Steward's to settle). Without an enabled settler nothing is fleet work.
+ */
+export async function fleetWork(tx: Tx, ws: WorkspaceId, task: TaskId, agent?: AgentId): Promise<boolean> {
+  const { rowCount } = await tx.query(
+    `with recursive up(id, parent_id, assignee, filer, depth) as (
+       select id, parent_id, assignee_agent_id, created_by->>'agent', 0 from core.tasks where workspace_id = $1 and id = $2
+       union all
+       select p.id, p.parent_id, p.assignee_agent_id, p.created_by->>'agent', up.depth + 1 from core.tasks p join up on p.workspace_id = $1 and p.id = up.parent_id where up.depth < 50)
+     select 1 from core.agents s where s.workspace_id = $1 and s.settler and s.enabled
+       and (s.id::text = $3 or exists (select 1 from up where up.assignee = s.id or up.filer = s.id::text)) limit 1`,
+    [ws, task, agent ?? null],
+  );
+  return rowCount === 1;
+}
+
+const NOT_OWNERS = "the owner hears from the fleet only what they alone can do (`owner` names it); decide this yourself from the owner's decisions (owner_profile) and act, or hand it to the agent that can";
+
+/**
+ * The one gate an agent's word to the owner passes from fleet work (fleetWork): `notify`'s decision or alert, and a question
+ * (questionRoute) that would reach them. `asks`: the notice wants an answer (a decision, or one-tap answers whatever its kind).
+ * Outside fleet work it passes: the owner's own tasks and chats, and agents' work the Steward has no part in.
+ */
+export async function ownerGate(tx: Tx, ws: WorkspaceId, o: { task: TaskId; agent?: AgentId; call: OwnerCall | undefined; asks: boolean }): Promise<Refusal | undefined> {
+  if (!(await fleetWork(tx, ws, o.task, o.agent))) return undefined;
+  if (o.call?.class === "security" && o.asks) return refuse("alert_only", "a security signal is an alert with no answers (`kind: alert`, no `questions` or `actions`), never a decision");
+  if (!o.call) return refuse("not_owner_only", NOT_OWNERS);
+  return checkOwnerCall(tx, ws, o.call);
 }

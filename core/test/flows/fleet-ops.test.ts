@@ -197,6 +197,100 @@ test("an owner call reaches the owner only while live state backs it", async () 
   ]);
 }, 30_000);
 
+// The pages that still reached the owner on 2026-12-09, replayed call for call. None reaches the owner now.
+const filedBy = (x: LoopWorld, by: AgentId, agent: AgentId, title: string, parent?: TaskId) =>
+  x.tx((t) => createTask(t, { title, assignee: { agent }, ...(parent ? { parent } : {}), by: { kind: "agent", agent: by, attempt: AttemptId.parse(randomUUID()) }, authority: "owner" }));
+
+test("the Steward's disk alert says no agent can prune: a claim the grants refute or name as a product gap never pages the owner", async () => {
+  l = await loopWorld();
+  const steward = await l.agent("steward", true);
+  const rolf = await l.agent("server-manager");
+  await l.tool(rolf, "server_manager", "maintenance_run", { access: "destructive" });
+  const alert = (id: string, owner?: unknown) => call(id, "core__notify", { kind: "alert", text: "Root disk will fill in 2-4 hours. No agent path: can you run the prune on the host?", ...(owner ? { owner } : {}) });
+  l.replyAs(
+    steward,
+    {
+      events: calls(
+        alert("d1"),
+        alert("d2", { class: "grant", tool: "docker_prune" }),
+        alert("d3", { class: "grant", tool: "maintenance_run" }),
+        alert("d4", { class: "security" }),
+      ),
+    },
+    { events: answer("Handed to the Server Manager.") },
+  );
+  const disk = await l.tx((t) => createTask(t, { title: "Alert (warning): filesystem / is over 80% full", assignee: { agent: steward }, by: { kind: "system" }, authority: "owner" }));
+  await l.settled(disk);
+  const said = texts(l, steward);
+  expect(said[0]).toContain("not_owner_only");
+  expect(said[1]).toContain("no tool docker_prune exists");
+  expect(said[2]).toContain("server-manager holds maintenance_run: hand it to it with task_create");
+  // A security call names its signal, and a disk filling is none of them.
+  expect(said[3]).toContain("schema");
+  expect((await l.events("notice.owner")).length).toBe(0);
+}, 30_000);
+
+test("Aiden's ladder on a task the Steward filed (an answerable security alert, a bare decision) never reaches the owner", async () => {
+  l = await loopWorld();
+  const chief = await l.agent("chief");
+  const steward = await l.agent("steward", true);
+  await l.q("update core.agents set reports_to = $2 where id = $1", [steward, chief]);
+  const text = "~3,249 pre-cutover security verdicts were lost at the cutover and cannot be restored. Accept the loss?";
+  l.replyAs(
+    chief,
+    {
+      events: calls(
+        call("v1", "core__ask", { question: text, owner: { class: "security", signal: "outside_grants" } }),
+        call("v2", "core__notify", { kind: "alert", text, owner: { class: "security", signal: "outside_grants" }, questions: [{ question: "Accept the loss?", options: ["Accept", "Check a backup"] }] }),
+        call("v3", "core__notify", { kind: "decision", text }),
+        // The one that paged: an alert carrying one-tap answers.
+        call("v4", "core__notify", { kind: "alert", text, owner: { class: "security", signal: "outside_grants" }, actions: ["Accept the loss", "Check a backup first"] }),
+        // Lost data is the fleet's to restore: no security signal names it.
+        call("v5", "core__notify", { kind: "alert", text, owner: { class: "security", signal: "data_deleted" } }),
+      ),
+    },
+    { events: answer("Back to the Steward.") },
+  );
+  const own = await fromSchedule(l, steward, "Fleet Ops: check");
+  await l.settled(own);
+  await l.q("update core.tasks set status = 'open' where id = $1", [own]);
+  const filed = await filedBy(l, steward, chief, "Owner decision: accept loss of ~3,249 verdicts", own);
+  await l.settled(filed);
+  const said = texts(l, chief);
+  expect(said[0]).toContain("alert_only");
+  expect(said[1]).toContain("alert_only");
+  expect(said[2]).toContain("not_owner_only");
+  expect(said[3]).toContain("alert_only");
+  expect(said[4]).toContain("schema");
+  expect((await l.events("notice.owner")).length).toBe(0);
+}, 30_000);
+
+test("a decision deep in fleet work (a task an engineer filed under the Steward's) goes nowhere near the owner, while the owner's own work still asks them", async () => {
+  l = await loopWorld();
+  const steward = await l.agent("steward", true);
+  const amara = await l.agent("amara");
+  const iris = await l.agent("iris");
+  const merge = "Velocity PR #49 is blocked by a broken review gate: it needs your one-time manual merge.";
+  l.replyAs(iris, { events: calls(call("m1", "core__notify", { kind: "decision", text: merge, questions: [{ question: "Merged it?", options: ["Merged it - deploy", "Hold"] }] })) }, { events: answer("Asked the Steward.") });
+  const alert = await l.tx((t) => createTask(t, { title: "Alert: disk filling", assignee: { agent: steward }, by: { kind: "system" }, authority: "owner" }));
+  await l.settled(alert);
+  await l.q("update core.tasks set status = 'open' where id = $1", [alert]);
+  const churn = await filedBy(l, steward, amara, "Investigate postgres temp churn", alert);
+  await l.settled(churn);
+  await l.q("update core.tasks set status = 'open' where id = $1", [churn]);
+  const deploy = await filedBy(l, amara, iris, "Deploy velocity main with the rollup interval", churn);
+  await l.settled(deploy);
+  expect(texts(l, iris)[0]).toContain("not_owner_only");
+  expect((await l.events("notice.owner")).length).toBe(0);
+
+  // The same decision on the owner's own task reaches them: the owner asked for that work.
+  l.replyAs(iris, { events: calls(call("m2", "core__notify", { kind: "decision", text: "Deploy the calendar change now?" })) }, { events: answer("Asked.") });
+  const owners = await l.task(iris, { title: "Ship the calendar change" });
+  await l.settled(owners);
+  expect(texts(l, iris).at(-1)).toContain("queued for the owner");
+  expect((await l.events("notice.owner")).length).toBe(1);
+}, 30_000);
+
 test("work the Steward files for the chief of staff that a decision settles goes back to the Steward and reaches the owner nowhere", async () => {
   l = await loopWorld();
   const chief = await l.agent("chief");
