@@ -2,6 +2,7 @@
 // reaches the post. The findings came from a model that read untrusted pull request text, so every string goes through
 // `plain`, and only this file writes the markers (run, finding, counts) that other code reads back. The github tool's own
 // args step scrubs credentials and instance details and appends the signature.
+import { createHash } from "node:crypto";
 import { text, type HostApi, isMap } from "@aidenhq/core-sdk";
 import type { CallEffect } from "./status.ts";
 
@@ -48,7 +49,13 @@ export function diffLines(patch: string): Set<number> {
   return out;
 }
 
-const block = (f: Stored) => `<details><summary>${ICON.important} ${plain(f.title, 160)} ${code(`${f.path}:${f.line}`)}</summary>\n\n${plain(f.why, 800)}\n\nAnswer in a PR comment: ${code(`fixed: ${f.id} what changed`)} (or \`disputed\`, \`by design\`, \`won't fix\` with the reason)\n\n</details>`;
+/** What a reader sees under a finding: its failure scenario alone when the model gave one (a plain account of what goes wrong, the way legacy posted it), else its reasoning. */
+export function whyOf(why: string): string {
+  const s = /^\W*failure scenario\W*:\**[ \t]*(.+)$/im.exec(why)?.[1]?.trim();
+  return s && /\p{L}{2,}/u.test(s) ? `Failure scenario: ${s}` : why;
+}
+
+const block = (f: Stored) => `<details><summary>${ICON.important} ${plain(f.title, 160)} ${code(`${f.path}:${f.line}`)}</summary>\n\n${plain(whyOf(f.why), 800)}\n\nAnswer in a PR comment: ${code(`fixed: ${f.id} what changed`)} (or \`disputed\`, \`by design\`, \`won't fix\` with the reason)\n\n</details>`;
 
 function comment(f: Stored, run: string): string {
   const evidence = f.evidence.slice(0, 500);
@@ -57,12 +64,28 @@ function comment(f: Stored, run: string): string {
     `<!-- aidenhq-finding: ${f.id} -->`,
     `${ICON[f.severity]} **Important:** ${plain(f.title, 200)}`,
     "",
-    `<details><summary>Why flagged</summary>\n\n${plain(f.why, 800)}${evidence ? `\n\n${fence(plain(evidence, 500))}` : ""}\n\n</details>`,
+    `<details><summary>Why flagged</summary>\n\n${plain(whyOf(f.why), 800)}${evidence ? `\n\n${fence(plain(evidence, 500))}` : ""}\n\n</details>`,
   ].join("\n");
 }
 
-/** The review's one post: the important findings on a changed line are line comments, the rest sit in the body, and the smaller notes are counted (they stay on the board). */
-export function render(r: { repo: string; number: number; head: string; run: string; partial: string | null; gated: boolean }, findings: Stored[], lines: ReadonlyMap<string, ReadonlySet<number>>): PostArgs {
+const TIER = { skip: ["\u26AA", "Skip"], trivial: ["\u{1F7E2}", "Trivial"], standard: ["\u{1F535}", "Standard"], sensitive: ["\u{1F7E0}", "Sensitive"] } as const;
+const COMMANDS = "`aiden review` (or `aiden recheck`) reviews again · `aiden why <question>` asks about a review, in its thread · `fixed: <id> what changed` answers a finding";
+
+/** The model's name as people say it: the part after the slash, `gpt-6.2-sol` as "GPT 6.2 Sol". */
+export function modelName(model: string): string {
+  const words = (model.split("/").pop() ?? model).replace(/^~/, "").split(/[-_]/).filter((w) => w && !/^(claude|latest)$/i.test(w));
+  const name = words.map((w) => (/^gpt$/i.test(w) ? "GPT" : /^deepseek$/i.test(w) ? "DeepSeek" : w[0]!.toUpperCase() + w.slice(1))).join(" ");
+  return plain(name || model, 80);
+}
+
+/** Where a line comment sits in the pull request's Files tab: GitHub's own anchor (the path's SHA-256, then the new-side line), so a table row can link its finding before the comment exists. */
+const diffLink = (repo: string, number: number, f: Stored) => `https://github.com/${repo}/pull/${number}/files#diff-${createHash("sha256").update(f.path).digest("hex")}R${f.line}`;
+const cell = (s: string) => s.replace(/\|/g, "\\|").replace(/\s*\n\s*/g, " ");
+
+export type Review = { repo: string; number: number; head: string; run: string; partial: string | null; gated: boolean; model?: string; effort?: string; tier?: keyof typeof TIER | null; tierWhy?: string; first?: boolean; since?: string | null };
+
+/** The review's one post: the important findings as a table (each on a changed line links its comment), the ones off the diff also explained below, and the smaller notes counted (they stay on the board). */
+export function render(r: Review, findings: Stored[], lines: ReadonlyMap<string, ReadonlySet<number>>): PostArgs {
   const important = findings.filter((f) => f.severity === "important");
   const placed = important.filter((f) => f.path.length <= 500 && lines.get(f.path)?.has(f.line)).slice(0, COMMENTS_MAX);
   const ids = new Set(placed.map((f) => f.id));
@@ -71,19 +94,26 @@ export function render(r: { repo: string; number: number; head: string; run: str
   const counts = { important: important.length, nit: findings.filter((f) => f.severity === "nit").length, pre_existing: findings.filter((f) => f.severity === "pre_existing").length };
   const headline = important.length ? `${ICON.important} ${important.length} important` : r.partial ? "⚠️ Incomplete review" : "✅ No important findings";
   const blocks = !r.gated ? "" : important.length ? " · **blocks the merge** until each important one is fixed or answered" : " · doesn't block the merge";
+  const row = (f: Stored) => {
+    const t = cell(plain(f.title, 160));
+    return `| ${ICON.important} | ${ids.has(f.id) ? `[${t}](${diffLink(r.repo, r.number, f)})` : t} | ${code(`${f.path.split("/").pop()}:${f.line}`)} |`;
+  };
+  const risk = r.tier ? `Risk: ${TIER[r.tier][0]} **${TIER[r.tier][1]}**${r.tierWhy ? ` · ${plain(r.tierWhy.replace(/[`\r\n]/g, " "), 300).replace(/[\\*_~]/g, "\\$&")}` : ""}` : "";
   const body = [
     `<!-- aidenhq-review: ${JSON.stringify(counts)} -->`,
     `<!-- aidenhq-review-run: ${r.run} -->`,
-    "### Aiden review",
+    `### Aiden review${r.model ? ` · ${modelName(r.model)}${r.effort ? ` (${plain(r.effort, 20)})` : ""}` : ""}`,
+    ...(risk ? ["", risk] : []),
     "",
     `${headline}${blocks}`,
-    ...(placed.length ? ["", `${placed.length} important ${placed.length === 1 ? "finding is" : "findings are"} commented on its line.`] : []),
     ...(smaller ? ["", `${smaller} smaller ${smaller === 1 ? "note" : "notes"} on the board's Reviews page, not posted here.`] : []),
     ...(r.partial ? ["", `> **Partial review:** ${plain(r.partial, 300)}. Comment \`aiden review\` to review it again.`] : []),
+    ...(important.length ? ["", ["| | Finding | Where |", "|---|---|---|", ...important.map(row)].join("\n")] : []),
     ...loose.slice(0, LISTED_MAX).flatMap((f) => ["", block(f)]),
     ...(loose.length > LISTED_MAX ? ["", `${loose.length - LISTED_MAX} more: ${loose.slice(LISTED_MAX, LISTED_MAX + 20).map((f) => `${plain(f.title, 100)} ${code(`${f.path}:${f.line}`)} ${code(f.id)}`).join(" · ")}${loose.length > LISTED_MAX + 20 ? `, and ${loose.length - LISTED_MAX - 20} more on the board's Reviews page` : ""}`] : []),
+    ...(r.first ? ["", `<details><summary>Commands</summary>\n\n${COMMANDS}\n\n</details>`] : []),
     "",
-    `<sub>${code(r.head.slice(0, 7))}</sub>`,
+    `<sub>${code(r.head.slice(0, 7))} · ${r.since ? `changes since ${code(r.since.slice(0, 7))}` : "whole PR"}</sub>`,
   ].join("\n").slice(0, BODY_MAX);
   return { repo: r.repo, number: r.number, commit_id: r.head, event: "comment", body, ...(placed.length ? { comments: placed.map((f) => ({ finding: f.id, path: f.path, line: f.line, body: comment(f, r.run) })) } : {}) };
 }
@@ -111,7 +141,7 @@ const stored = (x: Record<string, unknown>): Stored => ({ id: text(x.id), severi
 /** The posts a finished PR review owes, read from the run's own rows (none for an audit or an unknown run): the review with its body, then each placed finding as its own line comment, so a line GitHub can't place refuses that comment alone (see `unplacedOf`). */
 export async function postOf(ctx: HostApi, run: string, position: string): Promise<CallEffect[]> {
   const got = await ctx.db.tx(async (tx) => ({
-    r: (await tx.query("select repo, number, head, partial, mandatory from runs where id = $1", [run])).rows[0],
+    r: (await tx.query("select repo, number, head, partial, mandatory, model, effort, review->>'incremental_from' as since, review->>'full' as full, (select tier from prs where prs.repo = runs.repo and prs.number = runs.number and tier_head = runs.head) as tier, (select tier_why from prs where prs.repo = runs.repo and prs.number = runs.number and tier_head = runs.head) as tier_why, not exists (select 1 from runs o where o.repo = runs.repo and o.number = runs.number and o.id <> runs.id and o.posted = 'posted') as first from runs where id = $1", [run])).rows[0],
     rows: (await tx.query("select id, severity, path, line, title, why, evidence from run_findings where run = $1 order by id", [run])).rows,
   }));
   const { r, rows } = got;
@@ -119,7 +149,9 @@ export async function postOf(ctx: HostApi, run: string, position: string): Promi
   const repo = text(r.repo), number = Number(r.number), head = text(r.head);
   const findings = rows.map(stored);
   const lines = findings.some((f) => f.severity === "important") ? await changedLines(ctx, repo, number) : new Map<string, Set<number>>();
-  const { comments = [], ...review } = render({ repo, number, head, run, partial: typeof r.partial === "string" ? r.partial : null, gated: r.mandatory === true }, findings, lines);
+  const tier = text(r.tier) as keyof typeof TIER;
+  const since = r.full === "true" ? "" : text(r.since);
+  const { comments = [], ...review } = render({ repo, number, head, run, partial: typeof r.partial === "string" ? r.partial : null, gated: r.mandatory === true, model: text(r.model), effort: text(r.effort), tier: tier in TIER ? tier : null, tierWhy: text(r.tier_why), first: r.first === true, since: since || null }, findings, lines);
   const post = (tool: CallEffect["tool"], ref: string, args: Record<string, unknown>): CallEffect => ({ position, kind: "call", connection: "github", tool, ref, args });
   return [
     post("github_pr_review", run, review),
