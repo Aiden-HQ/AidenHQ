@@ -31,3 +31,4 @@ test("an error that is not a timeout still fails the job", async () => {
   const launcher = { async put() { throw new Error("boom"); }, async stop() {} } as unknown as LauncherClient;
   await expect(launcherJobs(launcher, { pollMs: 1 }).run(spec)).rejects.toThrow("boom");
 });
+// ci: exercises this tier on the PR (reverted before merge)

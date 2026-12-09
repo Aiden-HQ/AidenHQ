@@ -149,3 +149,4 @@ bw("without the profiles the kernel never reports prepared (no unsandboxed fallb
   const logs = await exec(["docker", "logs", NOPROFILE]);
   expect(logs.out + logs.err).toContain("bubblewrap cannot start a sandbox");
 }, 60_000);
+// ci: exercises this tier on the PR (reverted before merge)

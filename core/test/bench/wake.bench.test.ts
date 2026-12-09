@@ -114,3 +114,4 @@ test(
   },
   { timeout: 300_000 },
 );
+// ci: exercises this tier on the PR (reverted before merge)
