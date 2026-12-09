@@ -825,7 +825,7 @@ export async function handle(handler: string, input: unknown, ctx: HostApi, extr
   // left (a PR put off in a repo Ship no longer works, or while it is paused, would otherwise ask again at once, forever).
   const asks = handler !== "on_ship" || !roomFor(ctx) || events.some((e) => z.object({ kind: z.literal("call.outcome") }).loose().safeParse(e.raw).success);
   const last = events.at(-1)?.position;
-  // A full page (pending events, or rounds put off or due on time) asks for the next pass whatever is marked: the next page moves on.
+  // A full page (pending events, or rounds events put off) asks for the next pass directly: the next page moves on.
   if (handler === "on_ship" && pass.more && !pass.failed && last) return [...out, { position: last, kind: "emit", event: DUE, body: {} }];
   return asks ? [...out, ...(await wake(ctx.db.query, last))] : out;
 }

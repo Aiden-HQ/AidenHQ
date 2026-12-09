@@ -97,3 +97,14 @@ test("a pending event the database refuses ends the pass, is counted, and is dro
     await h.db.owner.pool.query("alter table mod_ship.watched drop constraint no_boom");
   }
 });
+
+test("a full page of rounds due on time asks for no next pass: those stay one page a tick", async () => {
+  h = await fresh();
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: "cautious" } });
+  await h.facts({ checks: { state: "pending", failing: 0 } });
+  const numbers = Array.from({ length: 25 }, (_, k) => 800 + k);
+  await h.db.owner.pool.query("insert into mod_ship.adoptions (repo, number, state, via, head, handed_by, rounded_at) select $1, n, 'active', 'label', 'h1', 'maya', now() - interval '1 hour' from unnest($2::int[]) as n", [REPO, numbers]);
+  const pass = await due(h, 73_000);
+  if (!("ok" in pass)) throw new Error(pass.why);
+  expect(emits(pass.value)).toBe(0);
+});

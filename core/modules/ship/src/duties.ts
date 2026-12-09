@@ -171,9 +171,10 @@ async function waiting(q: Query, ctx: HostApi, position: string, cfg: Cfg, halt:
   const unreached = async (prs: { repo: string; number: number }[]) => void (await q(`update adoptions set rounded_at = ${PUT_OFF} where (repo, number) in (select * from unnest($1::text[], $2::int[]))`, [prs.map((p) => p.repo), prs.map((p) => p.number)]));
   // In the order picked (a round can be cut short by the call's room, subscriber.ts `again`): the longest waiting first.
   rows.sort((x, y) => (x.prior === null ? -1 : y.prior === null ? 1 : new Date(String(x.prior)).getTime() - new Date(String(y.prior)).getTime()));
-  // A full page with no failure leaves more to round now: the pass asks for another (`pass.more`).
-  if (rows.length === WAITING_PER_TICK) pass.more = true;
   const putOff = new Set(rows.filter((r) => r.prior !== null && new Date(String(r.prior)).getTime() === 0).map((r) => `${String(r.repo)}#${String(r.number)}`));
+  // A full page of rounds events put off leaves more of them now: the pass asks for another (`pass.more`). Rounds due on time
+  // (a merge waited on, a stale round) stay one page a tick, so a large fleet never chains passes.
+  if (rows.length === WAITING_PER_TICK && putOff.size === rows.length) pass.more = true;
   return each("the round of", rows.map((r) => ({ repo: String(r.repo), number: Number(r.number) })), async (pr) => {
     try {
       return await again(q, ctx, position, pr, cfg, true);
