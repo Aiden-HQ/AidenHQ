@@ -16,7 +16,7 @@ import { authorize, deviceStart, devicePoll, discover, exchange, register, revok
 import { hasSettingRef, type LoadedModule, type Registry } from "./registry.ts";
 import { hostMatches } from "./host-api.ts";
 import { resolveRoute, type Redirect, type Route } from "./route.ts";
-import { reportStatus } from "./status.ts";
+import { legacySignedOut, reportStatus } from "./status.ts";
 
 // Sign-ins for a module's connections, held by the kernel: the browser flow (PKCE state single use, 10 minutes, bound
 // to its callback path and redirect), the device flow, and the live check. The owner's routes call these; the
@@ -581,25 +581,29 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
     },
     async resumeSignins(o: { only?: string[] } = {}) {
       const { rows } = await d.store.pool.query(
-        `select c.name from core.connections c where c.workspace_id = $1 and c.status = 'needs_connect'
-           and exists (select 1 from core.connection_accounts a where a.workspace_id = c.workspace_id and a.connection = c.name)
+        `select c.name, a.account from core.connections c
+           join core.connection_accounts a on a.workspace_id = c.workspace_id and a.connection = c.name and a.is_default
+         where c.workspace_id = $1 and c.status = 'needs_connect'
          order by c.name`,
         [d.ws],
       );
       const only = o.only ? new Set(o.only) : undefined;
       const resumed: string[] = [];
       const retry: string[] = [];
+      const signedOut = await legacySignedOut(d.store.pool, d.ws);
       for (const r of rows) {
         const name = z.string().parse(r.name);
+        const account = z.string().parse(r.account);
         if (only && !only.has(name)) continue;
+        // A connection legacy itself had signed out waits for the owner, as its import report says, whatever token it carried.
+        if (signedOut.has(`${name}/${account}`)) continue;
         const c = d.registry.ownerOf(name)?.manifest.connections?.[name];
         if (!c || c.transport.kind === "adapter") continue;
         const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : "none";
         if (auth === "none" || (typeof auth === "object" && "secret_map" in auth)) continue;
-        // An outage leaves the row as it is and is tried again while it lasts; a refusal (no credential, no throw) waits
-        // for the owner.
+        // An outage or an unreadable token leaves the row as it is and is tried again; a refusal (no credential) waits for the owner.
         const cred = await d.creds.get(name).catch((err: unknown) => {
-          if (!(err instanceof SignInUnavailable)) throw err;
+          if (!(err instanceof SignInUnavailable)) console.error(`modhost: re-checking ${name}'s saved sign-in failed`, err);
           retry.push(name);
           return undefined;
         });

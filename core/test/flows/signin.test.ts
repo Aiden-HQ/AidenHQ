@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { readFileSync, statSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { SIGNIN_LOOPBACK, SignInUnavailable } from "../../src/modhost/index.ts";
 import { z } from "zod";
@@ -84,6 +84,43 @@ test("a sign-in that was only expired while the kernel was held refreshes and re
   expect(await s.w.host.signin.resumeSignins()).toEqual({ resumed: [], retry: [] });
   expect(await s.status("sgn-lend")).toEqual({ status: "needs_connect", problem: null });
   expect(await s.status("sgn-use")).toEqual({ status: "needs_connect", problem: null });
+});
+
+test("a sign-in legacy itself had signed out is not resumed on open", async () => {
+  const s = await setup();
+  await s.connect("sgn-lend");
+  await s.w.q("insert into cutover.report (workspace_id, kind, ref, why, stage) values ($1, 'connection', 'sgn-lend/default', 'legacy itself had it signed out (expired): carried as it was; connect it again', 'tail')", [s.w.ws]);
+  await s.w.q("update core.connections set status = 'needs_connect', problem = 'legacy itself had it signed out: connect it again', unbound = false where workspace_id = $1 and name = any($2)", [s.w.ws, ["sgn-lend", "sgn-use"]]);
+  const before = s.v.stats.refresh;
+  expect(await s.w.host.signin.resumeSignins()).toEqual({ resumed: [], retry: [] });
+  expect(s.v.stats.refresh).toBe(before);
+  expect(await s.status("sgn-lend")).toEqual({ status: "needs_connect", problem: "legacy itself had it signed out: connect it again" });
+  expect(await s.status("sgn-use")).toEqual({ status: "needs_connect", problem: "legacy itself had it signed out: connect it again" });
+});
+
+test("a saved sign-in that cannot be read is retried and does not stop the pass", async () => {
+  const s = await setup();
+  await s.connect("sgn-dyn");
+  await s.connect("sgn-lend");
+  const dyn = tokenFile(s.w, "sgn-dyn", "default");
+  const saved = JSON.parse(readFileSync(dyn, "utf8"));
+  writeFileSync(dyn, JSON.stringify({ ...saved, expires_at: Date.now() - 1000 }));
+  const lend = tokenFile(s.w, "sgn-lend", "default");
+  writeFileSync(lend, JSON.stringify({ ...JSON.parse(readFileSync(lend, "utf8")), expires_at: Date.now() - 1000 }));
+  // A token that cannot be read is not a vendor outage: its name is retried while the connections after it still resume.
+  rmSync(dyn);
+  mkdirSync(dyn);
+  await s.w.q("update core.connections set status = 'needs_connect', problem = null, unbound = false where workspace_id = $1 and name = any($2)", [s.w.ws, ["sgn-dyn", "sgn-lend", "sgn-use"]]);
+  const before = s.v.stats.refresh;
+  expect(await s.w.host.signin.resumeSignins()).toEqual({ resumed: ["sgn-lend"], retry: ["sgn-dyn"] });
+  expect(s.v.stats.refresh).toBe(before + 1);
+  expect(await s.status("sgn-lend")).toEqual({ status: "connected", problem: null });
+  expect(await s.status("sgn-use")).toEqual({ status: "connected", problem: null });
+  // Readable again, the next pass refreshes it.
+  rmSync(dyn, { recursive: true });
+  writeFileSync(dyn, JSON.stringify({ ...saved, expires_at: Date.now() - 1000 }));
+  expect(await s.w.host.signin.resumeSignins({ only: ["sgn-dyn"] })).toEqual({ resumed: ["sgn-dyn"], retry: [] });
+  expect(await s.status("sgn-dyn")).toEqual({ status: "connected", problem: null });
 });
 
 test("a vendor outage during the open-time re-check is tried again, not read as a sign-out", async () => {

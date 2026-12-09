@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { Connection, Manifest } from "@aidenhq/core-sdk";
 import { z } from "zod";
-import { canRefresh, connectionDir, pasteableSecrets, StoredToken } from "../modhost/index.ts";
+import { canRefresh, connectionDir, LEGACY_SIGNED_OUT, legacySignedOut, pasteableSecrets, StoredToken } from "../modhost/index.ts";
 import { ADAPTER_ACCOUNT, BUILTIN_ACCOUNT, CARRIED_ACCOUNT } from "./connections.ts";
 import { KIND, listed } from "./idmap.ts";
 import { withSqlite } from "./legacy.ts";
@@ -490,21 +490,6 @@ export async function importCredentials(ctx: StepCtx): Promise<Counts> {
 /** The import report's words for a carried key whose connection lacks a setting it reads, or does not read it yet. */
 const NO_VALUE = "legacy kept no value for the setting";
 const NOT_READ = "the connection does not read the setting";
-/** The import report's words for a sign-in legacy itself had signed out (its row: kind `connection`, ref `<connection>/<account>`). */
-const LEGACY_SIGNED_OUT = "legacy itself had it signed out";
-/**
- * The `<connection>/<account>` refs the import named as signed out in legacy, still holding the sign-in it carried: probing them only
- * asks the vendor what legacy knew. An account the owner connected again since (its sign-in saved after the report named it) is not one.
- */
-export async function legacySignedOut(db: Pick<Tx, "query">, ws: StepCtx["ws"]): Promise<Set<string>> {
-  const { rows } = await db.query(
-    `select r.ref from cutover.report r where r.workspace_id = $1 and r.kind = 'connection' and starts_with(r.why, $2)
-       and not exists (select 1 from core.connection_accounts a where a.workspace_id = r.workspace_id and a.connection || '/' || a.account = r.ref and a.connected_at > r.at)`,
-    [ws, LEGACY_SIGNED_OUT],
-  );
-  return new Set(rows.map((r) => String(r.ref)));
-}
-
 const Stored = StoredToken.pick({ access_token: true, expires_at: true, endpoint: true, resource: true, tenant: true, auth: true });
 /** A carried token due within this long is not probed: the probe's own read would refresh it, and a vendor that rotates would sign legacy out. */
 const PROBE_AHEAD_MS = 10 * 60_000;
