@@ -31,7 +31,7 @@ const mark = (fact: string) => createHash("sha256").update(norm(fact)).digest("h
 
 // A credential, or how to use one (a bearer header, a token's variable): every later run reads memory, so a way around the
 // tools with a credential never becomes a lesson. `[secret]` is what redaction left of one.
-const CREDENTIAL: RegExp[] = [/\[secret\]|\b[A-Z][A-Z0-9]*_[A-Z0-9_]*(?:TOKEN|SECRET|PASSWORD|API_KEY)\b/, /\bbearer\b|\bauthorization\s*:|\bx-[a-z-]*key\b/i];
+const CREDENTIAL: RegExp[] = [/\[secret\]|\b(?:[A-Z][A-Z0-9_]*_)?API_KEY\b|\b[A-Z][A-Z0-9_]*_(?:TOKEN|SECRET|PASSWORD)\b/, /\bbearer\b|\bauthorization\s*:|\bx-[a-z-]*key\b/i];
 const REFUSE: [RegExp, string][] = [
   [/<untrusted-data|untrusted content|<!--|aidenhq:|```|~~~/i, "it carries markup or a fence"],
   [/^\s*#/, "it starts like a heading"],
