@@ -424,8 +424,8 @@ export async function reconcileScopes(deps: SourcesDeps, ws: WorkspaceId, source
   }
   const declared = o.disconnect ? [] : z.array(ScopeDecl).parse(await deps.calls.scopes(src, account, CALL_MS));
   return deps.store.tx(async (tx) => {
-    // Rechecked under the account lock, so a listing that was in flight never undoes a disconnect.
-    const acct = await tx.query("select disconnected_at from core.source_accounts where workspace_id = $1 and source = $2 and account = $3 for update", [ws, source, account]);
+    // Rechecked under the account lock so a listing in flight never undoes a disconnect; `no key update`, not `for update`, which would deadlock a pass holding a scope row (its foreign-key check on this account).
+    const acct = await tx.query("select disconnected_at from core.source_accounts where workspace_id = $1 and source = $2 and account = $3 for no key update", [ws, source, account]);
     if (!acct.rowCount) return refuse("unknown_account", `no account ${account} for source ${source}`);
     if (!o.disconnect && acct.rows[0]?.disconnected_at != null) return refuse("disconnected", "the account was disconnected");
     // A disconnect commits with its scopes' retirement: one that fails leaves the account connected, so the sync's retry finds it again.
