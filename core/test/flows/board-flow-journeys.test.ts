@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { Journeys } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { append } from "../../src/events/index.ts";
 import type { Registry } from "../../src/modhost/index.ts";
@@ -12,7 +13,7 @@ afterEach(async () => {
 });
 
 // The journeys the shipped GitHub and code review manifests declare, read from the files: the test fails when a declaration stops reading.
-const declared = (module: string) => z.object({ journeys: z.unknown(), connections: z.record(z.string(), z.unknown()).optional() }).parse(Bun.YAML.parse(readFileSync(new URL(`../../modules/${module}/manifest.yaml`, import.meta.url), "utf8")));
+const declared = (module: string) => z.object({ journeys: Journeys, connections: z.record(z.string(), z.unknown()).optional() }).parse(Bun.YAML.parse(readFileSync(new URL(`../../modules/${module}/manifest.yaml`, import.meta.url), "utf8")));
 const Flow = z.object({
   lifecycles: z.array(
     z.object({
