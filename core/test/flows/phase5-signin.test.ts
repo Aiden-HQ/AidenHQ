@@ -79,7 +79,7 @@ function realModule(name: string, base: string): { root: string; connections: st
     }
     connections[c] = { transport: { kind: "mcp", url: `${base}/mcp`, auth }, accounts: obj(def).accounts ?? "one", tools: { read: ["ping"] } };
   }
-  const manifest = { protocol: 2, version: "1.0.0", core: "^1.0.0", name, title: name, description: `The real ${name} sign-in declaration.`, connections, signins: real.signins, settings: real.settings, setup_flows: withoutPairing(real.setup_flows) };
+  const manifest = { protocol: 2, version: "1.0.0", core: "^1.0.0", name, title: name, description: `The real ${name} sign-in declaration.`, connections, signins: real.signins, settings: real.settings, ...(real.secrets ? { secrets: real.secrets } : {}), setup_flows: withoutPairing(real.setup_flows) };
   const root = mkdtempSync(join(tmpdir(), "ahq-p5signin-"));
   mkdirSync(join(root, name));
   writeFileSync(join(root, name, "manifest.yaml"), stringify(manifest));
@@ -181,7 +181,8 @@ for (const p of providers) {
       expect(start.searchParams.get("state")).toBeTruthy();
       expect(start.searchParams.get("client_id")).toBe(mode === "preregistered" ? `${(s.mod.secrets[0] ?? "")}-value` : "client-1");
       // Every scope the real manifest always asks for is on the URL (in the vendor's own separator).
-      const asked = (start.searchParams.get("scope") ?? "").split(/[ ,]/);
+      const param = obj(obj(obj(obj(obj(s.mod.manifest.connections)[connection]).transport).auth).oauth).scope_param;
+      const asked = (start.searchParams.get(typeof param === "string" ? param : "scope") ?? "").split(/[ ,]/);
       for (const sc of scopesOf(s.mod.manifest, connection)) expect(asked).toContain(sc);
       // Exchange: the callback redeems the code with the PKCE verifier and saves the token.
       expect(back.searchParams.get("state")).toBe(start.searchParams.get("state"));
