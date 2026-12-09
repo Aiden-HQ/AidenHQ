@@ -225,6 +225,17 @@ test("github_official borrows github's one device sign-in", async () => {
   expect((await s.w.host.credentials.get("github_official"))?.value).toBe((await s.w.host.credentials.get("github"))?.value);
 });
 
+test("closing the Connect dialog cancels a pending device code: approving it afterwards saves nothing", async () => {
+  const s = await setup({ module: "github", device: true });
+  const started = obj(await (await s.post("/api/connections/github/connect", { returnTo: "/#/connections" })).json());
+  const code = obj(started.device).code;
+  if (typeof code !== "string") throw new Error(`no device code: ${JSON.stringify(started)}`);
+  expect((await s.post("/api/connections/github/pair/cancel", {})).status).toBe(200);
+  s.v.approve(code);
+  await new Promise((r) => setTimeout(r, 400));
+  expect((await s.status("github"))?.status).not.toBe("connected");
+});
+
 test("a paste step's value is stored through the setup step route and reaches its connection", async () => {
   // HubSpot's own client id and secret are pasted by its setup flow, not seeded into the vault.
   const s = await setup({ module: "hubspot" }, { seed: false });

@@ -13,7 +13,7 @@ import { SettingsCard, History, pick, type RowOpts } from "./SettingsForm";
 import { ADVANCED_SETTINGS, CATEGORIES, PAGE_SETTINGS, type Category } from "./settings-layout";
 import { Page, useSettingsRead, type SettingsHook } from "./settings-ui";
 import "./settings.css";
-import { Banner, Button, Disclosure, FieldRow, Segmented, Select, StatusDot } from "./ui";
+import { Banner, Button, Disclosure, FieldRow, Segmented, Select } from "./ui";
 import { THEMES, setTheme, useTheme } from "./ui/theme";
 
 // Settings: categories in a side nav (a selector at phone width), each a page of cards (#/settings/<category>). A card
@@ -205,7 +205,7 @@ const TRANSPORT_NAMES: Record<string, string> = { slack: "Slack", "channel-teleg
 const transportName = (id: string) => TRANSPORT_NAMES[id] ?? id.replace(/^channel-/, "").replace(/^./, (c) => c.toUpperCase());
 
 /** The channels a message tries, in order: move one up or down, take one out, add one back. */
-function OrderControl({ value, set, candidates, owner, onSignIn, ready }: { value: string[]; set: (v: string[]) => void; candidates: string[]; owner: boolean; onSignIn: () => void; /** Whether a channel is set up, where a connection of its name says (absent: unknown). */ ready?: (id: string) => boolean | undefined }) {
+function OrderControl({ value, set, candidates, owner, onSignIn }: { value: string[]; set: (v: string[]) => void; candidates: string[]; owner: boolean; onSignIn: () => void }) {
   // Each channel's own test (the phone app has its own, above): a message to that channel alone, whatever the order.
   const [tests, setTests] = useState<Record<string, string>>({});
   const test = async (id: string) => {
@@ -227,7 +227,7 @@ function OrderControl({ value, set, candidates, owner, onSignIn, ready }: { valu
         {value.map((id, i) => (
           <li key={id}>
             <span className="st-order-n">{i + 1}</span>
-            <span className="st-order-name">{transportName(id)}{ready?.(id) !== undefined && <> <StatusDot tone={ready(id) ? "ok" : "needs"}>{ready(id) ? "Set up" : "Not set up"}</StatusDot></>}</span>
+            <span className="st-order-name">{transportName(id)}</span>
             <button type="button" className="st-order-btn" aria-label={`Move ${transportName(id)} up`} disabled={i === 0} onClick={() => move(i, -1)}>↑</button>
             <button type="button" className="st-order-btn" aria-label={`Move ${transportName(id)} down`} disabled={i === value.length - 1} onClick={() => move(i, 1)}>↓</button>
             <button type="button" className="st-order-btn" aria-label={`Remove ${transportName(id)}`} onClick={() => set(value.filter((x) => x !== id))}>×</button>
@@ -245,12 +245,6 @@ function OrderControl({ value, set, candidates, owner, onSignIn, ready }: { valu
 function NotificationsPage({ core, owner, onSignIn }: { core: SettingsHook; owner: boolean; onSignIn: () => void }) {
   const rows = core.data ? pick(core.data.rows, PAGE_SETTINGS.notifications) : [];
   const transports = rows.find((r) => r.key === "setting:channels");
-  // A channel whose connection has a tile of its name is set up once that tile reads connected.
-  const conns = useQuery(QUERIES.connections, onSignIn).data;
-  const ready = (id: string) => {
-    const t = [...(conns?.tiles ?? [])].find((x) => x.name === id);
-    return t ? t.view.state === "connected" : undefined;
-  };
   const candidates = [...new Set([...([transports?.default] as unknown[]).flat(), ...([transports?.value] as unknown[]).flat()].filter((x): x is string => typeof x === "string"))];
   return (
     <Page title="Notifications" sub="Where Aiden and the agents reach you, and where you can tap approvals.">
@@ -262,7 +256,7 @@ function NotificationsPage({ core, owner, onSignIn }: { core: SettingsHook; owne
             reload={core.reload}
             onSignIn={onSignIn}
             opts={{
-              channels: { wide: true, sub: "Tried in this order: the first one set up that delivers a message gets it.", control: (v, set) => <OrderControl value={Array.isArray(v) ? v.map(String) : []} set={set} candidates={candidates} owner={owner} onSignIn={onSignIn} ready={ready} /> },
+              channels: { wide: true, sub: "Tried in this order: the first one set up that delivers a message gets it.", control: (v, set) => <OrderControl value={Array.isArray(v) ? v.map(String) : []} set={set} candidates={candidates} owner={owner} onSignIn={onSignIn} /> },
               notify_fyi: { sub: "News to read later. Decisions, results and alerts always reach you.", labels: { send: "Send", mute: "Mute" } },
               summon: { sub: "Let your own chats summon an agent.", labels: { on: "On", off: "Off" } },
               agent_signature: { sub: "The line every message an agent sends ends with; {agent} is its name.", required: true },

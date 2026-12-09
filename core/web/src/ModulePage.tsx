@@ -205,7 +205,7 @@ function Contents({ name, live, onSignIn, share }: { name: string; live: ReturnT
               {c.agents.map((a) => (
                 <a key={a.key} className="mod-row" href={`#/agents/all/${a.key}`}>
                   <span className="mod-row-title">{a.name}</span>
-                  <span className="mod-row-meta"><StatusDot tone={a.on ? "working" : "idle"}>{a.on ? "On the team" : "Not hired"}</StatusDot></span>
+                  <span className="mod-row-meta"><StatusDot tone={a.on ? "working" : "idle"}>{a.on ? "On" : "Paused or not hired"}</StatusDot></span>
                 </a>
               ))}
             </div>

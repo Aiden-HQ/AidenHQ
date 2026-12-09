@@ -151,7 +151,7 @@ function Routines({ page, live, reload, onSignIn }: { page: AgentPage; live: Ret
             <span>{s.title}</span>
             <span className="agp-routine-when">{s.paused ? "Paused" : s.nextRunAt ? `Next ${when(s.nextRunAt)}` : ""}</span>
             <Switch on={!s.paused} label={`${s.title}: ${s.paused ? "paused" : "on"}`} disabled={live.busy} onChange={(on) => void live.save([{ subject: { kind: "schedule", schedule: s.id, field: "paused" }, value: !on, base: s.revs.paused }]).then(() => void load()).then(reload)} />
-            <RoutineTime s={s} live={live} done={() => void load().then(reload)} />
+            <RoutineTime key={`${s.revs.cron}.${s.revs.tz}`} s={s} live={live} done={() => void load().then(reload)} />
           </li>
         ))}
       </ul>

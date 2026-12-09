@@ -18,6 +18,8 @@ export interface Connectable {
   label: string;
   /** Reconnect one account of it. */
   account?: string;
+  /** `account` is a new one being added: the dialog closes once that account is saved, not when the connection's others read connected. */
+  adding?: boolean;
 }
 
 const abs = (path: string) => new URL(path, location.href).href;
@@ -108,6 +110,7 @@ function BrowserConnect({ c, launch: first, onClose }: { c: Connectable; launch:
     try {
       const r = await connectionsApi.test(c.id, pasted, c.account ?? "default");
       if (r.state === "connected" || (r.state === "checked" && r.status === "connected")) {
+        if (c.adding && !(await connectionsApi.list()).tiles.some((t) => t.name === c.id && t.accounts?.some((a) => a.id === c.account))) return;
         done.current = true;
         onClose();
       } else if (r.state === "ended") {

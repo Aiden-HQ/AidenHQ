@@ -245,11 +245,11 @@ function Detail({ t, addedTile, onClose, reload, onSignIn }: { t: ConnectionTile
         )}
         {t.signin?.many && canSignIn(t) && (
           <div className="conn-add-account">
-            <Field label="Add another account" help="A short name for it: letters, digits, dots, dashes (work, personal).">
+            <Field label="Add another account" help="A short name for it: starts with a letter or digit, then letters, digits, dots, dashes (work, personal).">
               {(id, d) => <Input id={id} aria-describedby={d} value={newAccount} onChange={(e) => setNewAccount(e.target.value.trim())} placeholder="work" autoComplete="off" />}
             </Field>
-            {/^[A-Za-z0-9._-]{1,64}$/.test(newAccount) && newAccount !== "default" && !t.accounts?.some((a) => a.id === newAccount) ? (
-              <ConnectButton c={{ id: t.name, label: t.title, signin: t.signin, account: newAccount }} word={`Add ${newAccount}`} onClose={() => (setNewAccount(""), void reload())} />
+            {/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(newAccount) && newAccount !== "default" && !t.accounts?.some((a) => a.id === newAccount) ? (
+              <ConnectButton c={{ id: t.name, label: t.title, signin: t.signin, account: newAccount, adding: true }} word={`Add ${newAccount}`} onClose={() => (setNewAccount(""), void reload())} />
             ) : (
               <Button disabled>Add account</Button>
             )}
