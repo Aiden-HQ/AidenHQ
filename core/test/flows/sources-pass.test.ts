@@ -1,6 +1,5 @@
 import type { ScopeDecl, SourceDecl } from "@aidenhq/core-sdk";
 import { expect, test } from "bun:test";
-import { loadScope, saveScope } from "../../src/sources/commit.ts";
 import { backoff } from "../../src/sources/index.ts";
 import { world, type World } from "../fixture.ts";
 import { fakeVendor, type FakeVendor } from "../fixtures/fake-source.ts";
@@ -616,14 +615,14 @@ test("a reconcile overlapping a pass's scope write never deadlocks", () =>
     const key = { source: "test", account: "acct", scope: "c1" };
     const ws = s.w.ws;
     let reconciled: ReturnType<S["api"]["reconcile"]> | undefined;
+    const bump = (tx: { query(sql: string, params: unknown[]): Promise<unknown> }) => tx.query("update core.source_scopes set fails = fails + 1 where workspace_id = $1 and source = $2 and account = $3 and scope = $4", [ws, key.source, key.account, key.scope]);
     await s.w.core.store.tx(async (tx) => {
-      const scope = await loadScope(tx, ws, key, { lock: true });
-      if (!scope) throw new Error("no scope");
-      await saveScope(tx, ws, key, { ...scope, fails: scope.fails + 1 });
+      await tx.query("select 1 from core.source_scopes where workspace_id = $1 and source = $2 and account = $3 and scope = $4 for update", [ws, key.source, key.account, key.scope]);
+      await bump(tx);
       reconciled = s.api.reconcile(ws, "test", "acct");
       // The reconcile holds the account row once the owner connection cannot take it.
       await until("the reconcile holds the account", async () => ((await s.w.db.owner.pool.query("select 1 from core.source_accounts where source = 'test' and account = 'acct' for update nowait").then(() => false, () => true)) ? true : undefined));
-      await saveScope(tx, ws, key, { ...scope, fails: scope.fails + 2 });
+      await bump(tx);
     });
     expect(await reconciled).toBeUndefined();
     expect(Number((await s.scope()).fails)).toBeGreaterThan(0);

@@ -215,13 +215,10 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
   // it lands there and its answer goes back in the thread rather than onto the timeline the claim was opened on.
   const tasks: TaskId[] = [];
   const chatty = d.summonOf(connection)?.src.chats === true;
-  // Every filed claim's task is locked, in id order, before the first comment takes the event head (a comment locks its task first).
-  const filedTasks = r.filed.flatMap((id) => claims.find((c) => c.id === id)?.task ?? []);
-  if (filedTasks.length) await tx.query("select 1 from core.tasks where workspace_id = $1 and id = any($2::uuid[]) order by id for no key update", [ws, filedTasks]);
-  for (const id of r.filed) {
+  const filed = r.filed.flatMap((id) => {
     const claim = claims.find((c) => c.id === id);
     const task = claim?.task;
-    if (!task || !claim) continue;
+    if (!task || !claim) return [];
     // Only a reply in a thread the claim opened on its timeline (a DM's top-level message) is a different conversation: a
     // claim already opened in the thread keeps its own task, so the owner's follow-up keeps that thread's history. Same rule
     // as `file()`: a colleague's thread task stays that task whether the owner replies before or after it files.
@@ -231,9 +228,19 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
     // point), is for the people there unless it names this agent: it stays on the task as context and wakes nobody. A reply that
     // opens the owner's own thread chat is that chat's.
     const aside = owner && where === undefined && (claim.conversation.split("|")[4] ?? "") === "" && matchSummons(f.text ?? "", roster.filter((x) => x.id === claim.agent)).length === 0;
+    return [{ id, claim, task, where, aside }];
+  });
+  // A comment locks its task before the event head, so every task the lines land on is locked before the first comment takes the
+  // head: the claims' tasks together in id order, then each thread chat (found or made) before any comment.
+  if (filed.length) await tx.query("select 1 from core.tasks where workspace_id = $1 and id = any($2::uuid[]) order by id for no key update", [ws, filed.map((x) => x.task)]);
+  const targets: { id: string; t: TaskId; aside: boolean }[] = [];
+  for (const x of filed) {
     // The new chat's first run carries the follow-up's own thread, so the agent can read the discussion it answers.
-    const context = where === undefined ? undefined : { body: { kind: "summon", connection, conversation: where.key, message: f.id ?? `${f.resource ?? ""}:${f.thread ?? ""}` } };
-    const t = (where ? await conversationChat(w, AgentId.parse(claim.agent), e.actor, where, undefined, context) : undefined) ?? TaskId.parse(task);
+    const context = x.where === undefined ? undefined : { body: { kind: "summon", connection, conversation: x.where.key, message: f.id ?? `${f.resource ?? ""}:${f.thread ?? ""}` } };
+    const t = (x.where ? await conversationChat(w, AgentId.parse(x.claim.agent), e.actor, x.where, undefined, context) : undefined) ?? TaskId.parse(x.task);
+    targets.push({ id: x.id, t, aside: x.aside });
+  }
+  for (const { id, t, aside } of targets) {
     const effect = { key: `summon:${id}:${e.position}`, item: `summon:${id}` };
     await comment(w, t, aside ? { body: asideOf(f), by: { kind: "system" }, effect, attach: true } : { body: lineOf(f, owner), by: e.actor, effect });
     // The filed claim holds the line too, so no other claim's release hands it to triage.
