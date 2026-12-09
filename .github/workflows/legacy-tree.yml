@@ -1,7 +1,7 @@
 # The `legacy-tree` check: the live product is core/, so a PR that edits the retired legacy tree (kernel/, modules/, services/)
 # fails unless it carries the `legacy` label, which says it patches a legacy release on purpose (CLAUDE.md, "Where the product
 # lives"; the rule is .github/ci/legacy-tree.ts). pull_request_target so a label change re-runs it with a token that can read the
-# PR (edited: a retarget changes the file list); that is safe because the script comes from the base commit and the PR's file list and labels are read as data, never run.
+# PR (edited: a retarget changes the file list); that is safe because the script comes from the default branch's own checkout (never the PR's base or head) and the PR's file list and labels are read as data, never run.
 name: legacy-tree
 
 on:
@@ -24,7 +24,6 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.base.sha }}
           persist-credentials: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:

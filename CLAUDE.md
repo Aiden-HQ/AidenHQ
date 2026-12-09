@@ -25,7 +25,7 @@ Build, fix and test there: a module is `core/modules/<m>/`, and its handbooks, s
 legacy release can be patched until they upgrade. A bug report that cites a path under those is about that tree: check whether
 `core/` still has the bug (`git grep` the symbol under `core/`) and fix it there. A PR that edits the legacy tree fails the
 `legacy-tree` check unless it carries the `legacy` label, which means "this patches a legacy release on purpose"
-(`.github/ci/legacy-tree.ts`; add a label only for that).
+(`.github/ci/legacy-tree.ts`; add a label only for that); `modules/ci/template/` and `kernel/sdk/` are shared sources that current CI and `scripts/sync-shared.ts` read, so they never need it).
 
 ## Layout (the legacy tree; `core/` is described in `core/CLAUDE.md`)
 

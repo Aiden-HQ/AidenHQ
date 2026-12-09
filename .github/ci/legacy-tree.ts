@@ -5,9 +5,11 @@ import { fileURLToPath } from "node:url";
 // legacy release, which the `legacy` label says. Reads the changed paths on stdin (a JSON array) and the PR's labels in LABELS
 // (JSON array of names); prints the legacy paths and exits 1 when there are some and the label is missing.
 const LEGACY_TREE = ["kernel/", "modules/", "services/"] as const;
+// Sources under the legacy tree that current CI and scripts/sync-shared.ts still read (the supply-chain scripts, the published SDK): editing them is not a legacy edit.
+const SHARED = ["modules/ci/template/", "kernel/sdk/"] as const;
 export const LABEL = "legacy";
 
-export const legacyPaths = (files: readonly string[]): string[] => files.filter((f) => LEGACY_TREE.some((p) => f.startsWith(p)));
+export const legacyPaths = (files: readonly string[]): string[] => files.filter((f) => LEGACY_TREE.some((p) => f.startsWith(p)) && !SHARED.some((p) => f.startsWith(p)));
 
 export function verdict(files: readonly string[], labels: readonly string[]): { ok: boolean; paths: string[] } {
   const paths = legacyPaths(files);

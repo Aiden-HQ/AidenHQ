@@ -10,6 +10,10 @@ test("only the retired tree counts: kernel/, modules/ and services/, never core/
     .toEqual(["kernel/src/proxy.ts", "modules/google/module.yaml", "services/board/src/a.ts"]);
 });
 
+test("shared sources CI and sync-shared still read are not legacy edits", () => {
+  expect(legacyPaths(["modules/ci/template/.github/supply-chain/pins.ts", "kernel/sdk/src/judge.ts", "kernel/src/a.ts"])).toEqual(["kernel/src/a.ts"]);
+});
+
 test("a legacy edit passes only with the legacy label; a core-only change needs nothing", () => {
   expect(verdict(["core/src/a.ts"], [])).toEqual({ ok: true, paths: [] });
   expect(verdict(["kernel/src/a.ts"], ["ship"]).ok).toBe(false);
