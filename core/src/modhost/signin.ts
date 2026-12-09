@@ -605,6 +605,12 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
   };
 }
 
+/** Whether a request carries this install's probe key (`x-aidenhq-probe`): only the updater holds it. A missing or short key authorizes nothing. */
+export function probeAuthorized(req: Request, key: string | undefined): boolean {
+  const given = req.headers.get("x-aidenhq-probe") ?? "";
+  return (key ?? "").length >= 32 && given.length === key?.length && timingSafeEqual(Buffer.from(given), Buffer.from(key));
+}
+
 // The owner's sign-in routes and every vendor callback path, on the kernel's listener. Each owner route needs the
 // workspace owner's session; a POST takes JSON only, so a cross-site form can't post one.
 export function mountSignin(http: Http, s: Signin, o: { ws: WorkspaceId; session(cookie: string): Promise<Session | undefined>; probeKey?: string }): void {
@@ -643,9 +649,7 @@ export function mountSignin(http: Http, s: Signin, o: { ws: WorkspaceId; session
   http.route("GET", "/v1/signin/routes", async (req) => {
     // Only the updater: it holds this install's probe key (AIDENHQ_PROBE_KEY, in the kernel's env file) and sends it. A Host or a
     // forwarded header proves nothing (a LAN peer reaches the same Caddy listener), so a missing key disables the route.
-    const key = probeKey ?? "";
-    const given = req.headers.get("x-aidenhq-probe") ?? "";
-    if (key.length < 32 || given.length !== key.length || !timingSafeEqual(Buffer.from(given), Buffer.from(key))) return new Response("not found", { status: 404 });
+    if (!probeAuthorized(req, probeKey)) return new Response("not found", { status: 404 });
     return json({ callbacks: s.callbackPaths() });
   });
   // Plain text, never HTML: nothing the vendor sent is rendered as markup.

@@ -2,7 +2,7 @@ import { afterAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { checkLocalModules } from "../../src/cutover/index.ts";
+import { cutoverPart, checkLocalModules } from "../../src/cutover/index.ts";
 import { appSources } from "../../src/modhost/index.ts";
 import { loginPool } from "../../src/store/index.ts";
 import { fixtures, hostWorld, type HostWorld } from "../modhost-world.ts";
@@ -40,6 +40,7 @@ test("the checker names what the loader would refuse: a skill's ungranted tool, 
 
 test("each local module loads and its apps read their declared sources", async () => {
   h = await hostWorld({
+    parts: { cutover: cutoverPart },
     livenessMs: 5_000,
     dirs: { local: LOCAL },
     sources: { loaded: [{ module: "app-local", connection: "tracker", decl: testDecl() }], calls: { scopes: async () => [], start: async () => ({}), fetch: async () => ({}), summonCheck: async () => "ok", webhook: async () => ({}), listen: async () => ({}) }, vault: { get: () => undefined, put: () => undefined } },

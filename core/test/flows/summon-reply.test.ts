@@ -1,4 +1,4 @@
-import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
+import { expect, setDefaultTimeout, test } from "bun:test";
 import { z } from "zod";
 import { append } from "../../src/events/index.ts";
 import type { AgentId, TaskId } from "../../src/kinds/index.ts";
@@ -8,6 +8,8 @@ import type { Executor, ReviewHook } from "../../src/writes/index.ts";
 import { fakeVendor } from "../fixtures/fake-source.ts";
 import { answer, loopWorld, type LoopWorld } from "../loop-world.ts";
 import { memVault, testDecl } from "../sources-fixture.ts";
+import { FLOW_TABLES } from "../flow-tables.ts";
+import { resetChecks, sharedWorld } from "../shared-world.ts";
 import { until } from "../until.ts";
 
 // A summons answered where it was made: the agent's final message on the task the router filed goes back into that
@@ -22,33 +24,47 @@ const SOURCES = [
 ];
 const REPLY_TOOLS = [["slack_bot", "summon_reply"], ["slack_user", "summon_reply"], ["telegram_account", "telegram_summon_reply"], ["whatsapp_account", "whatsapp_summon_reply"], ["google_workspace", "gmail_summon_reply"]];
 
-let w: LoopWorld | undefined;
-afterEach(async () => {
-  await w?.close();
-  w = undefined;
-});
-
 // `botRefuses`: the Slack source declares `reply_first` (the Aiden app answers first) and Slack turns the bot away from these channels.
-async function setup(o: { review?: ReviewHook; botFirst?: boolean; botRefuses?: (channel: string) => boolean; botDown?: boolean } = {}) {
-  const sent: { connection: string; tool: string; args: unknown }[] = [];
+type Opts = { review?: ReviewHook; botFirst?: boolean; botRefuses?: (channel: string) => boolean; botDown?: boolean };
+// What a test sets (the reviewer's verdict, who Slack turns away) and what the sends recorded: the world's ports read it at call time.
+const ctx = { o: {} as Opts, sent: [] as { connection: string; tool: string; args: unknown }[], reviewed: [] as string[] };
+
+// Two worlds for the file: the Slack source as declared, and with the Aiden app answering first.
+async function make(o: Opts = {}) {
   const executor: Executor = {
     execute: async (c) => {
-      sent.push({ connection: c.connection, tool: c.tool, args: c.args });
+      ctx.sent.push({ connection: c.connection, tool: c.tool, args: c.args });
       const channel = String(z.object({ conversation: z.string() }).safeParse(c.args).data?.conversation.split("|")[2] ?? "");
-      if (c.connection === "slack_bot" && o.botRefuses?.(channel)) return { outcome: "failed", error: "channel_not_found" };
-      return { outcome: "delivered", result: { ok: true, id: `sent-${sent.length}` } };
+      if (c.connection === "slack_bot" && ctx.o.botRefuses?.(channel)) return { outcome: "failed", error: "channel_not_found" };
+      return { outcome: "delivered", result: { ok: true, id: `sent-${ctx.sent.length}` } };
     },
   };
   const base = fakeVendor({ cursor: "time", overlapMs: 0, pageSize: 10, now: () => new Date() });
   const calls: SourceCalls = { ...base.calls, summonCheck: async () => "ok" };
   // The reviewer's verdict is the test's (the AI reviewer is its own suite): every send is reviewed, as a destructive one is.
-  const reviewed: string[] = [];
-  const review: ReviewHook = async (r) => (reviewed.push(`${r.write.connection}.${r.write.tool}`), o.review ? o.review(r) : { decision: "approve", reason: "fine" });
-  const lw = await loopWorld({ executor, review, ...(o.botDown ? { prepare: async (_ref, c) => (c.connection === "slack_bot" ? { kind: "refused" as const, code: "not_connected", why: "slack_bot is not connected" } : { args: c.args }) } : {}), attests: (c) => ["slack", "telegram_account", "whatsapp_account", "google_workspace"].includes(c), sources: { loaded: o.botFirst ? SOURCES.map((x) => (x.module === "slack" ? { ...x, summon: { ...x.summon, reply_first: "slack_bot.summon_reply" } } : x)) : SOURCES, calls, vault: memVault() } });
-  w = lw;
-  for (const [connection, tool] of [...REPLY_TOOLS, ["slack_bot", "add_reaction"]]) {
-    await lw.q("insert into core.tools (workspace_id, connection, tool, access, description, input_schema, signs) values ($1, $2, $3, $4, 'x', '{}', $5) on conflict do nothing", [lw.ws, connection, tool, tool === "add_reaction" ? "write" : "destructive", tool === "add_reaction" ? null : "text"]);
-  }
+  const review: ReviewHook = async (r) => (ctx.reviewed.push(`${r.write.connection}.${r.write.tool}`), ctx.o.review ? ctx.o.review(r) : { decision: "approve", reason: "fine" });
+  const prepare = async (_ref: unknown, c: { connection: string; args: unknown }) => (ctx.o.botDown && c.connection === "slack_bot" ? { kind: "refused" as const, code: "not_connected", why: "slack_bot is not connected" } : { args: c.args });
+  return loopWorld({ executor, review, prepare: prepare as never, attests: (c) => ["slack", "telegram_account", "whatsapp_account", "google_workspace"].includes(c), sources: { loaded: o.botFirst ? SOURCES.map((x) => (x.module === "slack" ? { ...x, summon: { ...x.summon, reply_first: "slack_bot.summon_reply" } } : x)) : SOURCES, calls, vault: memVault() } });
+}
+const fresh = sharedWorld(
+  make,
+  async (lw, o: Opts = {}) => {
+    ctx.o = o;
+    ctx.sent.length = 0;
+    ctx.reviewed.length = 0;
+    lw.clock.offsetMs = 0;
+    await resetChecks(lw);
+    for (const [connection, tool] of [...REPLY_TOOLS, ["slack_bot", "add_reaction"]]) {
+      await lw.q("insert into core.tools (workspace_id, connection, tool, access, description, input_schema, signs) values ($1, $2, $3, $4, 'x', '{}', $5) on conflict do nothing", [lw.ws, connection, tool, tool === "add_reaction" ? "write" : "destructive", tool === "add_reaction" ? null : "text"]);
+    }
+  },
+  { key: (o: Opts = {}) => (o.botFirst ? "bot" : "plain"), tables: () => FLOW_TABLES },
+);
+
+async function setup(o: Opts = {}) {
+  const lw = await fresh(o);
+  const sent = ctx.sent;
+  const reviewed = ctx.reviewed;
   const ada = await lw.agent("ada");
   await lw.q("update core.agents set name = 'Ada' where id = $1", [ada]);
   const post = (m: { connection: string; id: string; resource: string; text: string; owner: boolean; author?: string; thread?: string; to_agent?: string; entry?: string; bot?: boolean }) =>
@@ -252,6 +268,8 @@ test("a task that only carries the conversation's marker is not where a summons 
   await s.post({ connection: "telegram_account", id: "-1001:90", resource: "-1001", text: "cc Ada do it", owner: true });
   const task = await s.filed();
   expect(task).not.toBe(other);
+  // The summons' own run is over before the world goes back for the next test.
+  await s.lw.settled(task);
 });
 
 const notices = (lw: LoopWorld) => lw.q("select 1 from events.log where kind = 'notice.owner' and body->>'kind' = 'reply'");
@@ -439,8 +457,6 @@ test("Slack: the owner's `cc Ada` in a public channel, or a private one the app 
     expect(await slackWrites(s)).toEqual(["slack_bot:delivered"]);
     expect(replyOf(await s.writes("summon_reply"))).toEqual({ conversation: `slack|acct|${channel}|300.1`, message: `${channel}:300.1`, text: signed("Through the app.") });
     expect(s.sent.filter((x) => x.tool === "summon_reply").map((x) => x.connection)).toEqual(["slack_bot"]);
-    await s.lw.close();
-    w = undefined;
   }
 });
 
@@ -454,8 +470,6 @@ test("Slack: a DM, or a private channel the app is not in, falls back to the own
     expect(await slackWrites(s)).toEqual(["slack_bot:failed", "slack_user:delivered"]);
     // The same words, signed once, went to the owner's account.
     expect(s.sent.filter((x) => x.tool === "summon_reply").map((x) => `${x.connection}:${String((x.args as { text: string }).text)}`)).toEqual([`slack_bot:${signed("Through the owner.")}`, `slack_user:${signed("Through the owner.")}`]);
-    await s.lw.close();
-    w = undefined;
   }
 });
 

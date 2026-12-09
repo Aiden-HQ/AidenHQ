@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
-import { agentOverridesFinal, pgDumpSchema, TASK_STEPS, teamsFinal, type StepCtx } from "../../src/cutover/index.ts";
+import { cutoverPart, agentOverridesFinal, pgDumpSchema, TASK_STEPS, teamsFinal, type StepCtx } from "../../src/cutover/index.ts";
 import { TaskId, type AgentId } from "../../src/kinds/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
 import { close, comment } from "../../src/work/index.ts";
@@ -24,7 +24,7 @@ afterEach(async () => {
 });
 
 async function setup(stores: string[] = []): Promise<Setup> {
-  const w = await world();
+  const w = await world({ parts: { cutover: cutoverPart } });
   const mini = buildLegacyMini({ stores: [KERNEL, ...stores] });
   const core = { chief: await w.agent("chief-of-staff"), eng: await w.agent("engineer") };
   const pc = { work: randomUUID(), bak: randomUUID(), user: "pcuser-1", chief: randomUUID(), eng: randomUUID(), old: randomUUID() };
