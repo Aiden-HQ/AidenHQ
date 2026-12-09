@@ -74,7 +74,8 @@ truth for each unit of work (spec 4.4). Phase 6 builds the launcher, the compute
 
 - A kernel crash, a Docker restart or a deploy loses no session: the row and the run folder are enough to resume, and
   a relaunch resumes from the latest checkpoint.
-- Finished runs lose their containers at once. Their folders stay, for `continue` and push, until retention purges
-  them: 62 days for sessions, 14 for checks and builds.
+- Finished runs lose their containers at once. A session's folder stays, for `continue` and push, until retention purges
+  it (62 days). A check's or build's folder goes an hour after its containers: the kernel read its result when it exited,
+  and a check's kept file is stored on its row first. Their rows stay 14 days.
 - The plan-provider arm of the gateway, the module proposal tool (`code.propose_module`) and the remaining modes are
   still owed. Each is named in its own PR.

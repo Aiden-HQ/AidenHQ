@@ -19,6 +19,8 @@ export type HealthDeps = {
   store: StateStore;
   now(): number;
   disk(): Promise<{ free: number; reserve: number }>;
+  /** Where the used disk goes, by product area (`diskUsage`), so a disk alert names the area that grew. */
+  usage?(): Promise<string>;
   /** Frees unused images and build cache outside the running and previous releases. */
   prune(): Promise<void>;
   /** Caps the build cache (app images build on the host daemon). */
@@ -61,7 +63,11 @@ export function createHealth(d: HealthDeps) {
         if (disk.free < disk.reserve) {
           await d.prune();
           disk = await d.disk();
-          if (disk.free < disk.reserve) await once(`disk:${new Date(t).toISOString().slice(0, 13)}`, `The disk is nearly full: ${mb(disk.free)} free, ${mb(disk.reserve)} needed for the next update. Free some space or grow the disk.`);
+          const id = `disk:${new Date(t).toISOString().slice(0, 13)}`;
+          if (disk.free < disk.reserve && !told.has(id)) {
+            const where = await d.usage?.().catch((e: unknown) => void console.error("updater: measuring disk usage failed", e));
+            await once(id, `The disk is nearly full: ${mb(disk.free)} free, ${mb(disk.reserve)} needed for the next update.${where ? ` Used by: ${where}.` : ""} Free some space or grow the disk.`);
+          }
         }
       }
       if (d.cache && t - cacheAt >= CACHE_MS) {

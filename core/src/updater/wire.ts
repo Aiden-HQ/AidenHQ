@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { z } from "zod";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, statfsSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { reserveBytes, type ModuleServiceSpec } from "../kinds/index.ts";
@@ -17,7 +17,7 @@ import { textfileDir, writeAtomic, writeHostMetrics } from "./host-metrics.ts";
 import { CommandFailed, dockerHost, exec, writeWhole } from "./host.ts";
 import type { InstallDeps } from "./install.ts";
 import { Refused, fetchPublished, github, verifyManifest, type ReleaseSource } from "./manifest.ts";
-import { reclaimDocker, readReclaim, type ReclaimState } from "./reclaim.ts";
+import { diskUsage, reclaimDocker, readReclaim, type ReclaimState } from "./reclaim.ts";
 import { EXIT_RESTART, Restart, SelfUpdated, archKey, replaceBinary } from "./run.ts";
 export { SelfUpdated } from "./run.ts";
 import { hostSetup } from "./setup.ts";
@@ -285,6 +285,11 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     store,
     now: () => Date.now(),
     disk: apiDeps.disk,
+    usage: () => {
+      const s = statfsSync(paths.data);
+      const folders = { "launcher run folders": join(paths.data, "launcher", "runs"), Postgres: join(paths.data, "postgres"), dumps: paths.dumps };
+      return diskUsage(exec, folders, (s.blocks - s.bfree) * s.bsize);
+    },
     prune: async () => {
       const keep = ["manifest.json", "manifest.prev.json"].flatMap((f) => (existsSync(join(paths.opt, f)) ? [CoreManifest.parse(JSON.parse(readFileSync(join(paths.opt, f), "utf8")))] : []));
       // Never while an upgrade or a settings push holds the lock: a busy lock skips this round.

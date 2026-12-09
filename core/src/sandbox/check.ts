@@ -139,6 +139,16 @@ export type CheckView = { state: string; result: CheckResult | null; receipt: Re
 
 // A check's state, its completion record (`result.result` is the exact text the receipt's `result` hash covers) and its
 // receipt: null until it exits, and for a run that was lost or that the kernel stopped.
+// A check's kept file (/aidenhq-out/keep) is read whole up to here: the worker protocol caps one host reply at 16 MiB encoded.
+export const KEPT_MAX = 16 * 1024 * 1024;
+
+// The kept file stored on a finished check's row when its run folder was purged (reconcile removeFinished).
+export async function storedKept(store: Store, ws: WorkspaceId, id: SandboxId): Promise<Uint8Array | undefined> {
+  const { rows } = await store.pool.query("select kept from core.sandboxes where workspace_id = $1 and id = $2 and kind = 'check'", [ws, id]);
+  const kept: unknown = rows[0]?.kept;
+  return kept instanceof Uint8Array ? kept : undefined;
+}
+
 export async function checkResult(tx: Tx, ws: WorkspaceId, id: SandboxId): Promise<CheckView | undefined> {
   const { rows } = await tx.query("select state, result, receipt from core.sandboxes where workspace_id = $1 and id = $2 and kind = 'check'", [ws, id]);
   const r = rows[0];

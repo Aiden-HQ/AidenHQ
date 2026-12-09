@@ -13,7 +13,7 @@ import type { Store, Tx } from "../store/index.ts";
 import { RECORD_DAYS, resumeWait, serialPass } from "../work/index.ts";
 import type { LauncherClient } from "./client.ts";
 import { BUILDKIT_IMAGE } from "../../launcher/protocol.ts";
-import { CheckSpec } from "./check.ts";
+import { CheckSpec, KEPT_MAX } from "./check.ts";
 import type { Pause } from "./gateway.ts";
 import { BUILD_MS, BuildSpec } from "./prebuild.ts";
 import { checkVerdict, desiredRun, queuedExpiryMs, sandboxStep, type Completion, type ItemOwner, type SandboxEffect, type SandboxState, type StopReason } from "./decide.ts";
@@ -60,6 +60,7 @@ const LOCK = "select pg_try_advisory_lock(hashtext('sandbox-reconciler')) as ok"
 const UNLOCK = "select pg_advisory_unlock(hashtext('sandbox-reconciler'))";
 const RETAIN_BATCH = 25;
 const RUN_DAYS = 14;
+const PURGE_AFTER_MS = 60 * 60_000;
 const DAY = 86_400_000;
 
 const Row = z.object({
@@ -466,8 +467,9 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     await append(tx, r.workspace_id, { source: "core", sourceId: `${kind}:${r.id}:${String(body["gen"] ?? "")}`, kind, actor: { kind: "system" }, ...(r.task_id ? { taskId: r.task_id } : {}), body: { sandbox: r.id, ...body } });
   }
 
-  // A finished run's containers go at once (collect reads only its row and folder); the folder stays for `continue` and
-  // push until retention purges it.
+  // A finished run's containers go at once (collect reads only its row and folder). A check's or build's folder goes an hour
+  // after that (PURGE_AFTER_MS): the kernel read its result when it exited, and a check's kept file is stored on its row first,
+  // where `checks.kept` finds it once the folder is gone. A session's folder stays for `continue` and push until retention.
   async function removeFinished() {
     const { rows } = await store.pool.query("select workspace_id, id, gen from core.sandboxes where state in ('exited', 'collected') and removed_at is null limit 50");
     for (const r of rows) {
@@ -476,6 +478,21 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
         await store.pool.query("update core.sandboxes set removed_at = now() where workspace_id = $1 and id = $2", [r.workspace_id, r.id]);
       } catch (e) {
         console.error(`sandbox: ${String(r.id)}'s containers could not be removed`, e);
+      }
+    }
+    const done = await store.pool.query(
+      "select workspace_id, id, kind, gen from core.sandboxes where kind in ('check', 'build') and state = 'exited' and purged_at is null and removed_at < $1 limit 50",
+      [new Date(d.now().getTime() - PURGE_AFTER_MS)],
+    );
+    for (const r of done.rows) {
+      const id = z.string().parse(r.id);
+      try {
+        const kept = r.kind === "check" ? await d.launcher.file(id, "keep", KEPT_MAX) : undefined;
+        if (kept) await store.pool.query("update core.sandboxes set kept = $3 where workspace_id = $1 and id = $2", [r.workspace_id, id, Buffer.from(kept)]);
+        await d.launcher.stop(id, z.number().parse(r.gen), "purge");
+        await store.pool.query("update core.sandboxes set purged_at = now() where workspace_id = $1 and id = $2", [r.workspace_id, id]);
+      } catch (e) {
+        console.error(`sandbox: ${id}'s run folder could not be purged`, e);
       }
     }
   }
@@ -526,8 +543,8 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
   };
 }
 
-// Retention (E7): a terminal work item's session rows go with its metadata (62 days), check and build rows after 14 days,
-// and the launcher purges their run folders first.
+// Retention (E7): a terminal work item's session rows go with its metadata (62 days), check and build rows after 14 days
+// (their folders went when they finished), and the launcher purges any run folder left first.
 export async function sandboxRetention(store: Store, launcher: LauncherClient, now: Date, batch = 500): Promise<void> {
   const { rows } = await store.pool.query(
     `select s.workspace_id, s.id, s.gen from core.sandboxes s left join core.work_items wi on wi.workspace_id = s.workspace_id and wi.id = s.work_item

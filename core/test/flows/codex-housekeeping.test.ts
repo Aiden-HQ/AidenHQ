@@ -4,7 +4,8 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AgentId, type TaskId } from "../../src/kinds/index.ts";
-import { agentVolume, codeHostFor, gitCache, launcherClient, localCodeHost, reclaimVolumes, sandboxRetention, stagedRef, sweepStaged } from "../../src/sandbox/index.ts";
+import { agentVolume, codeHostFor, gitCache, launcherClient, localCodeHost, reclaimVolumes, sandboxRetention, stagedRef, storedKept, sweepStaged } from "../../src/sandbox/index.ts";
+import { SandboxId } from "../../src/kinds/index.ts";
 import { world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
 import { codePart } from "../../src/code/index.ts";
@@ -29,6 +30,8 @@ function stubLauncher() {
   const gate: { hold?: Promise<void>; volumes?: Promise<void> } = {};
   // The disk the launcher reports: roomy unless a test sets `free`; each volume removed frees `each` bytes.
   const disk = { free: 400e9, total: 400e9, each: 0 };
+  // A run's files the launcher serves, by path (`/runs/<id>/files/<rel>`); any other is gone.
+  const files = new Map<string, string>();
   const server = Bun.serve({
     port: 0,
     async fetch(req) {
@@ -36,6 +39,7 @@ function stubLauncher() {
       calls.push({ at: performance.now(), call: `${req.method} ${u.pathname}${u.search}` });
       if (u.pathname === "/runs") return Response.json([]);
       if (u.pathname === "/disk") return Response.json({ free: disk.free, total: disk.total });
+      if (u.pathname.includes("/files/")) return files.has(u.pathname) ? new Response(files.get(u.pathname)) : Response.json({ error: "not_found" }, { status: 404 });
       if (u.pathname.endsWith("/result")) {
         if (gate.hold && u.pathname.startsWith("/runs/bld-")) await gate.hold;
         return Response.json({ result: null, checkpoint: null });
@@ -51,7 +55,7 @@ function stubLauncher() {
     },
   });
   cleanup.push(() => void server.stop(true));
-  return { url: `http://127.0.0.1:${server.port}`, calls, inUse, gate, disk };
+  return { url: `http://127.0.0.1:${server.port}`, calls, inUse, gate, disk, files };
 }
 
 async function setup(launcher: ReturnType<typeof stubLauncher>) {
@@ -325,4 +329,30 @@ test("a pass in flight takes a box that commits during it before its next tracke
   expect(calls.slice(held, calls.findIndex((c) => c.startsWith("GET /runs/sbx-new"))).filter((c) => c === "GET /runs")).toEqual([]);
   await until("every tracked row is read", async () => new Set(launcher.calls.filter((c) => c.call.startsWith("GET /runs/bld-")).map((c) => c.call)).size === 20);
   await pass;
+});
+
+test("a finished check's and build's run folders are purged an hour after their containers went, a check's kept file stored first", async () => {
+  const launcher = stubLauncher();
+  const x = await setup(launcher);
+  launcher.files.set("/runs/chk-old/files/keep", "the pass");
+  await x.db.owner.tx(async (t) => {
+    // `removed`: when its containers went (null: not yet), in minutes ago.
+    for (const [id, kind, state, removed] of [
+      ["chk-new", "check", "exited", null], ["chk-recent", "check", "exited", 30], ["chk-old", "check", "exited", 90], ["chk-bare", "check", "exited", 90],
+      ["bld-old", "build", "exited", 90],
+    ] as const)
+      await t.query("insert into core.sandboxes (workspace_id, id, kind, state, spec, gen, ended_at, removed_at) values ($1, $2, $3, $4, '{}', 1, now(), now() - make_interval(mins => $5::int))", [x.ws, id, kind, state, removed]);
+  });
+  launcher.calls.length = 0;
+  await x.core.sandbox?.pass();
+  const deletes = launcher.calls.filter((c) => c.call.startsWith("DELETE /runs/")).map((c) => c.call).sort();
+  expect(deletes).toEqual(["DELETE /runs/bld-old?gen=1&purge=1", "DELETE /runs/chk-bare?gen=1&purge=1", "DELETE /runs/chk-new?gen=1&remove=1", "DELETE /runs/chk-old?gen=1&purge=1"]);
+  // The launcher no longer has the folder: the kept file is served from the row, and a check that kept none has none.
+  launcher.files.clear();
+  expect(new TextDecoder().decode(await storedKept(x.core.store, x.ws, SandboxId.parse("chk-old")))).toBe("the pass");
+  expect(await storedKept(x.core.store, x.ws, SandboxId.parse("chk-bare"))).toBeUndefined();
+  // Each folder is purged once.
+  launcher.calls.length = 0;
+  await x.core.sandbox?.pass();
+  expect(launcher.calls.filter((c) => c.call.startsWith("DELETE /runs/"))).toEqual([]);
 });

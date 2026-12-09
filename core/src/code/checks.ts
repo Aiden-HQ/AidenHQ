@@ -5,7 +5,7 @@ import { z } from "zod";
 import type { CheckRecipe } from "@aidenhq/core-sdk";
 import { checkInputKey, errText, SandboxId, TaskId, type WorkspaceId } from "../kinds/index.ts";
 import { CHECK_INPUT_MAX, HostRefused, type LiveCall, type LoadedModule, type ModuleHost } from "../modhost/index.ts";
-import { CheckSpec, LocalRefused, type GitCache, publishScopeRefusal, repoScope, type PushScope, type Binding, type CheckRequest, type CheckView, type CodeHost, type LocalChanges } from "../sandbox/index.ts";
+import { CheckSpec, KEPT_MAX, LocalRefused, storedKept, type GitCache, publishScopeRefusal, repoScope, type PushScope, type Binding, type CheckRequest, type CheckView, type CodeHost, type LocalChanges } from "../sandbox/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 
 // The module host's side of check runs (phase 6's `runCheck`, `checkResult` and `verifyReceipt`), for any module that declares
@@ -25,9 +25,8 @@ export type Checks = {
   kept(id: SandboxId, max: number): Promise<Uint8Array | undefined>;
 };
 
-// A kept file goes back whole in one host reply, which the worker protocol caps at 16 MiB encoded: what it reads is cut there,
-// and a reply over REPLY_MAX once encoded (room for the frame) is none, as legacy kept none past its own cap.
-const KEPT_MAX = 16 * 1024 * 1024;
+// A kept file goes back whole in one host reply: a reply over REPLY_MAX once encoded (room for the frame) is none, as legacy
+// kept none past its own cap.
 const REPLY_MAX = 15 * 1024 * 1024;
 
 const Repo = z.string().regex(/^[\w.-]{1,100}\/[\w.-]{1,100}$/, "owner/name");
@@ -220,9 +219,11 @@ export function bindCheckFns(host: ModuleHost, d: { store: Store; ws: WorkspaceI
       if (call.module.manifest.checks?.[row.run]?.keep !== true) throw new HostRefused(`check ${row.run} keeps no file (its recipe declares no keep)`);
       // Only a run that ended with its receipt: while the box runs, its out folder is still its own to change.
       if (!row.view?.receipt) throw new HostRefused(`check ${id} has not finished with a receipt, so what it kept is not served`);
-      const got = await d.checks.kept(id, KEPT_MAX).catch((e: unknown) => {
-        throw new HostRefused(`check ${id}'s kept file could not be read: ${e instanceof Error ? e.message.slice(0, 200) : String(e)}`);
-      });
+      // From the run folder while it is there, else the copy stored on the row before the folder was purged.
+      const got =
+        (await d.checks.kept(id, KEPT_MAX).catch((e: unknown) => {
+          throw new HostRefused(`check ${id}'s kept file could not be read: ${e instanceof Error ? e.message.slice(0, 200) : String(e)}`);
+        })) ?? (await storedKept(d.store, d.ws, id));
       if (got === undefined) return { none: true };
       try {
         const kept = utf8.decode(got);

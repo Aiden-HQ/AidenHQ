@@ -87,6 +87,32 @@ async function diskBytes(run: Run): Promise<number | null> {
   return total;
 }
 
+// Docker's own areas in `docker system df`, by the name the disk alert gives them.
+const DOCKER_AREAS: Record<string, string> = { Images: "images", "Build Cache": "build cache", "Local Volumes": "Docker volumes (agent workspaces, app data)", Containers: "containers" };
+
+/**
+ * Where the used disk goes, by product area, largest first: each folder in `folders` (`du`) and Docker's own areas, then the
+ * rest as "other". An area that cannot be read is left out (and so counted in "other"), never guessed.
+ */
+export async function diskUsage(run: Run, folders: Record<string, string>, used: number): Promise<string> {
+  const areas: [string, number][] = [];
+  for (const [name, path] of Object.entries(folders)) {
+    const r = await run(["du", "-sb", path], { timeoutMs: 5 * 60_000 });
+    const n = r.code === 0 ? Number(/^\d+/.exec(r.out)?.[0]) : NaN;
+    if (Number.isFinite(n)) areas.push([name, n]);
+  }
+  const df = await run(["docker", "system", "df", "--format", "{{json .}}"], { timeoutMs: 60_000 });
+  for (const line of df.code === 0 ? df.out.split("\n").filter(Boolean) : []) {
+    const row = Bytes.safeParse(JSON.parse(line));
+    const name = row.success ? DOCKER_AREAS[row.data.Type] : undefined;
+    const size = row.success ? sizeBytes(row.data.Size) : null;
+    if (name && size !== null) areas.push([name, size]);
+  }
+  areas.push(["other", Math.max(0, used - areas.reduce((a, [, n]) => a + n, 0))]);
+  const gb = (n: number) => `${(n / 1e9).toFixed(n < 10e9 ? 1 : 0)} GB`;
+  return areas.sort((a, b) => b[1] - a[1]).map(([name, n]) => `${name} ${gb(n)}`).join(", ");
+}
+
 export type ReclaimDeps = {
   run: Run;
   /** Milliseconds since the epoch. */
