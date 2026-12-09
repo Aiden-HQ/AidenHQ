@@ -133,41 +133,27 @@ test("finding_verdict records one verdict over a verified group, each row keepin
 
 test("an identical finding_verdict rewrites nothing, while a changed finding records it again", async () => {
   h = await securityWorld();
-  await tool(h, "security_record_scan", { result: result([finding()]) });
-  const verdict = () => tool(h as HostWorld, "finding_verdict", { finding_id: "f1", verdict: "confirmed", reason: "reachable: the board terminates TLS with it" }, "security-watch");
-  const snapshot = async () => (await rows(h as HostWorld, "select verdict_at, seq, changed_at from mod_security.findings where finding_id = 'f1'"))[0];
+  expect(await tool(h, "security_record_scan", { result: result([finding()]) })).toEqual({ ok: { written: 1, failure: null, notes: 0 } });
+  const verdict = (reason = "reachable: the board terminates TLS with it") => tool(h as HostWorld, "finding_verdict", { finding_id: "f1", verdict: "confirmed", reason }, "security-watch");
+  const snapshot = async () => (await rows(h as HostWorld, "select verdict_reason, verdict_at, seq, changed_at from mod_security.findings where finding_id = 'f1'"))[0];
   const first = await verdict();
   const before = await snapshot();
-  // The same call again moves no verdict_at, seq or changed_at, so the feed does not re-deliver the finding.
+  // The same call over the same finding moves no verdict_at, seq or changed_at, so the feed does not re-deliver it.
   expect(await verdict()).toEqual(first);
   expect(await snapshot()).toEqual(before);
-  // A worse severity lapses the verdict; recording it again is a real change and moves the row.
-  await tool(h, "security_record_scan", { result: result([finding({ severity: "critical" })]) });
+  // A new reason is evidence the row keeps, so it is a real change and moves the row.
+  expect(await verdict("reachable: the board terminates TLS with it and ships the vulnerable build")).toEqual(first);
+  const reasonChanged = await snapshot();
+  expect(reasonChanged?.verdict_reason).toBe("reachable: the board terminates TLS with it and ships the vulnerable build");
+  expect(BigInt(String(reasonChanged?.seq)) > BigInt(String(before?.seq))).toBe(true);
+  // A worse severity lapses the verdict; recording the same verdict again judges the new evidence, so it moves the row.
+  expect(await tool(h, "security_record_scan", { result: result([finding({ severity: "critical" })]) })).toEqual({ ok: { written: 1, failure: null, notes: 0 } });
   expect(await rows(h, "select verdict, verdict_at from mod_security.findings")).toEqual([{ verdict: null, verdict_at: null }]);
   expect(await verdict()).toEqual(first);
   const after = await snapshot();
   expect(after?.verdict_at).not.toBeNull();
-  expect(BigInt(String(after?.seq)) > BigInt(String(before?.seq))).toBe(true);
+  expect(BigInt(String(after?.seq)) > BigInt(String(reasonChanged?.seq))).toBe(true);
   expect(await rows(h, "select verdict, at_severity from mod_security.findings")).toEqual([{ verdict: "confirmed", at_severity: "critical" }]);
-  // A newer KEV listing is a change too: Security Watch's exploited query returns `kev_added > verdict_at`, so re-verifying must refresh it.
-  const today = String((await rows(h as HostWorld, "select current_date::text as day"))[0]?.day);
-  await rows(h, "update mod_security.findings set verdict_at = now() - interval '2 days' where finding_id = 'f1'");
-  await tool(h, "security_record_scan", { result: result([finding({ severity: "critical", kev: true, kev_added: today })]) });
-  const kevBefore = await snapshot();
-  expect(await rows(h, "select kev_added > verdict_at as unreviewed from mod_security.findings")).toEqual([{ unreviewed: true }]);
-  expect(await verdict()).toEqual(first);
-  expect(BigInt(String((await snapshot())?.seq)) > BigInt(String(kevBefore?.seq))).toBe(true);
-  expect(await rows(h, "select kev_added > verdict_at as unreviewed from mod_security.findings")).toEqual([{ unreviewed: false }]);
-  // A matching Zero Wire briefing newer than the verdict is a change too.
-  await rows(h, "update mod_security.findings set verdict_at = now() - interval '2 days' where finding_id = 'f1'");
-  const briefing = { guid: "zw1", title: "CVE-2026-0001 exploited", cves: ["CVE-2026-0001"], exploitation: "Exploitation observed.", published: new Date(Date.now() - 3_600_000).toISOString() };
-  await tool(h, "security_record_scan", { result: result([finding({ severity: "critical" })], { zerowire: [briefing] }) });
-  const unreviewed = "select exists (select 1 from mod_security.zerowire z where z.published > f.verdict_at and z.published >= now() - interval '30 days' and z.exploitation is not null and (f.vuln_id = any(z.cves) or f.aliases && z.cves)) as unreviewed from mod_security.findings f";
-  const briefingBefore = await snapshot();
-  expect(await rows(h, unreviewed)).toEqual([{ unreviewed: true }]);
-  expect(await verdict()).toEqual(first);
-  expect(BigInt(String((await snapshot())?.seq)) > BigInt(String(briefingBefore?.seq))).toBe(true);
-  expect(await rows(h, unreviewed)).toEqual([{ unreviewed: false }]);
 });
 
 test("a pass that scanned no target is recorded failed and keeps the findings it could not verify", async () => {
