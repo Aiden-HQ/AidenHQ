@@ -261,7 +261,7 @@ export function Conversation({ agent: asked, task, mobile, mates, go, onSignIn, 
             {rows}
             {(thread.decisions.length > 0 || (thread.expired?.length ?? 0) > 0) && (
               <ul className="approval-list inline">
-                {[...(thread.expired ?? []), ...thread.decisions].map((d) => <ApprovalCard key={d.id} d={d} open={(id) => go(`#/t/${id}`)} inline hold={hold} />)}
+                {[...(thread.expired ?? []), ...thread.decisions].map((d) => <ApprovalCard key={`${d.id}:${d.decision?.state}`} d={d} open={(id) => go(`#/t/${id}`)} inline hold={hold} />)}
               </ul>
             )}
             {state === "asking" && lastAgent && <AnswerForm key={thread.waiting?.since} questions={thread.waiting?.questions?.length ? thread.waiting.questions : [{ question: "Your reply", options: [] }]} askedAbove={!thread.waiting?.questions?.length || (lastAgentComment?.body.includes(thread.waiting.questions[0]!.question) ?? false)} onAnswer={answer} />}
