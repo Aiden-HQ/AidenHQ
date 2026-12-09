@@ -159,18 +159,21 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
         if (!(e instanceof Refused)) throw e;
       }
     }
-    return { run, ok };
+    return { run, ok, stops: c.stops };
   }
   /** The release an update takes (null: none), or the one a fresh install takes. */
   async function choose(forInstall: boolean) {
-    const { run, ok } = await promoted(forInstall);
+    const { run, ok: listed, stops } = await promoted(forInstall);
+    // A host takes every listed stop on its way, whatever a later release's own `min_from` says.
+    const ok = run ? listed.filter((x) => !stops.some((s) => compareCore(s, run.release) > 0 && compareCore(s, x.manifest.release) < 0)) : listed;
     // A fresh host installs the newest verified release: an upgrade prerequisite (`min_from`) is about a running release it does not have.
     const fresh = forInstall && !run ? [...ok].sort((a, b) => compareCore(b.manifest.release, a.manifest.release))[0]?.manifest : undefined;
     const pick = fresh ?? chooseRelease(ok.map((x) => x.manifest), run ?? { release: "core-0" });
     const m = pick && "manual" in pick ? pick.manual : pick;
-    // The installer rerun on an up-to-date host stays on its release.
-    const stay = forInstall && !m ? ok.find((x) => x.manifest.release === run?.release) : undefined;
-    return ok.find((x) => x.manifest.release === m?.release) ?? stay ?? null;
+    const found = ok.find((x) => x.manifest.release === m?.release);
+    if (found || !forInstall || !run) return found ?? null;
+    // The installer rerun with nothing newer stays on (and repairs) its release, listed or named by the owner.
+    return ok.find((x) => x.manifest.release === run.release) ?? (await verified(run.release));
   }
   async function newest(forInstall = false): Promise<{ manifest: CoreManifest; sha256: string }> {
     const found = await choose(forInstall);

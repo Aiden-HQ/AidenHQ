@@ -50,7 +50,9 @@ The updater checks hourly, and the kernel files the update at night (02:00 to 05
 1. It reads the channel.
 2. It verifies each listed release newer than the one it runs (`newest` and `stops`).
 3. It takes the newest that its running release can reach (`min_from`, `chooseRelease`). A host before a stop takes the
-   stop first, then the next.
+   stop first, then the next. Every listed stop between the running release and a candidate is taken first, whatever the
+   candidate's own `min_from` says. An installer rerun with nothing newer repairs the running release, even one the owner
+   named outside the channel.
 
 A release the channel does not list is taken only when the owner names it (`aidenhq-updater update <name>` as root, or
 Update now with a release). It passes the same checks.

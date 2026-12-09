@@ -151,6 +151,21 @@ describe("discovery: the stable channel decides what an install takes", () => {
     expect(await broken.w.api.check()).toBeNull();
   });
 
+  test("a listed stop is never skipped, even when a later release asks for less; the installer repairs a named release", async () => {
+    const LOWER = manifest({ release: "core-2026.12.21", min_from: null, schema: 19 });
+    const all = { ...manifests, [LOWER.release]: LOWER, "core-2026.12.22": manifest({ release: "core-2026.12.22" }) };
+    const make = (channel: unknown, running: string) => {
+      const dir = mkdtempSync(join(tmpdir(), "channel-"));
+      return { w: wire({ source: source({ channel, manifests: all }), dir, say: () => {} }), ready: fileStore(dir).write(state("good", { settled: true, to: manifest({ release: running }) })) };
+    };
+    const skip = make({ newest: LOWER.release, stops: [STOP.release] }, "core-2026.12.13");
+    await skip.ready;
+    expect((await skip.w.api.check())?.release).toBe("core-2026.12.15");
+    const named = make({ newest: NEWEST.release, stops: [STOP.release] }, "core-2026.12.22");
+    await named.ready;
+    expect((await named.w.newest(true)).manifest.release).toBe("core-2026.12.22");
+  });
+
   test("nothing promoted yet is no update and a fresh install is told to name a release; a fresh install takes the newest", async () => {
     const empty = updater(undefined, "core-2026.12.13");
     await empty.ready;
