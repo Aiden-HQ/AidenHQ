@@ -165,3 +165,24 @@ test("a repo added from a copy starts as that repo's own settings", async () => 
   expect(proposals.at(-1)).toEqual({ edits: { repos: { "acme/new": { by_tier: { sensitive: { approve: "off" } } } } } });
   await host.close();
 });
+
+test("entering a generate command replaces a CI workflow, and a workflow replaces the command", async () => {
+  if (!browser) return;
+  const { page, host, proposals } = await open();
+  const cmd = page.locator(`[data-f="${REPO}|generated.command"]`);
+  await cmd.fill("npm run gen");
+  await cmd.dispatchEvent("change");
+  const gen = () => JSON.stringify((proposals.at(-1) as { edits: { repos: Record<string, { generated: unknown }> } } | undefined)?.edits.repos[REPO]?.generated);
+  await until("the command is proposed", async () => (gen() === '{"globs":[],"command":"npm run gen"}' ? true : undefined));
+  expect(proposals.at(-1)).toEqual({ edits: { repos: { [REPO]: { generated: { globs: [], command: "npm run gen" } } } } });
+  const ci = page.locator(`[data-f="${REPO}|generated.ci"]`);
+  await ci.fill("gen.yml");
+  await ci.dispatchEvent("change");
+  await until("the workflow is proposed", async () => (gen() === '{"globs":[],"command":"","ci":"gen.yml"}' ? true : undefined));
+  expect(proposals.at(-1)).toEqual({ edits: { repos: { [REPO]: { generated: { globs: [], command: "", ci: "gen.yml" } } } } });
+  await cmd.fill("make gen");
+  await cmd.dispatchEvent("change");
+  await until("the command wins again", async () => (gen() === '{"globs":[],"command":"make gen"}' ? true : undefined));
+  expect(proposals.at(-1)).toEqual({ edits: { repos: { [REPO]: { generated: { globs: [], command: "make gen" } } } } });
+  await host.close();
+});

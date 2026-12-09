@@ -243,8 +243,9 @@
   function generate(repo, patch, live) {
     const g = val(repo, "generated") ?? { globs: [], command: "" };
     const next = { globs: g.globs ?? [], command: g.command ?? "", ...(g.ci ? { ci: g.ci } : {}), ...patch };
-    if (next.ci) next.command = ""; else delete next.ci;
-    if (patch.command) delete next.ci;
+    // A command and a CI workflow are one or the other: the one just entered replaces the other.
+    if (patch.command) delete next.ci; else if (patch.ci) next.command = "";
+    if (!next.ci) delete next.ci;
     change(repo, { generated: next }, live);
   }
   const text = (repo, path, label, value, set, more = {}) => editor({ kind: "text", label: `${label} (${repo})`, f: `${repo}|${path}`, value, set, ...more });

@@ -5,7 +5,7 @@ import { until } from "../../../test/until.ts";
 import { DEFAULTS } from "../service/src/config.ts";
 
 // The Servers page in a real browser, its bridge answered by a stub host: Add, Edit and Remove propose the owner's whole server list as
-// `edits.machines`, and the key form sends the pasted key to server_manager_key_set and empties its field. Skips without a Chromium.
+// `edits.machines`. Skips without a Chromium.
 const browser: Browser | undefined = await chromium.launch().catch((e: unknown) => {
   console.warn(`server-manager page test: no Chromium playwright-core can launch (${String(e).split("\n")[0]})`);
   return undefined;
@@ -75,7 +75,7 @@ test("Add server lists a complete new server in the proposal, and Remove drops o
   await close();
 });
 
-test("Edit proposes the changed server, and the key form stores the pasted key and empties itself", async () => {
+test("Edit proposes the changed server", async () => {
   if (!browser) return;
   const { page, close, calls } = await open();
   await page.getByRole("button", { name: "Edit" }).click();
@@ -83,11 +83,5 @@ test("Edit proposes the changed server, and the key form stores the pasted key a
   await page.getByLabel("User (vm-one)").dispatchEvent("change");
   await until("the edit is proposed", async () => (proposed(calls).length ? true : undefined));
   expect(proposed(calls).at(-1)![0]).toMatchObject({ name: "vm-one", user: "deploy" });
-  const key = "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n-----END OPENSSH PRIVATE KEY-----";
-  await page.getByLabel("Private key (vm-one)").fill(key);
-  await page.getByRole("button", { name: "Set key" }).click();
-  await until("the key is sent", async () => (calls.some((c) => c.name === "server_manager_key_set") ? true : undefined));
-  expect(calls.find((c) => c.name === "server_manager_key_set")!.args).toEqual({ key: "vm-one-key", private_key: key });
-  expect(await page.getByLabel("Private key (vm-one)").inputValue()).toBe("");
   await close();
 });

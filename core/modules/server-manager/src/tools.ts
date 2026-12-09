@@ -102,6 +102,8 @@ const config = async (input: unknown, ctx: HostApi): Promise<Row> => {
   // one it refuses comes back with its problems and no change. An agent has no draft to send.
   if (draft !== undefined) {
     ownerOnly(ctx);
+    // A saved entry the module refused is not in the list the page edited: a whole-list save would silently drop it.
+    if (f.problems.length) return { problems: f.problems, changes: [] };
     return proposeMachines(draft, f.machines);
   }
   return {
