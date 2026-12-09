@@ -28,7 +28,7 @@ export function appNeed(c: Connection, method: string, url: URL): AppNeed | unde
   if (url.origin !== base.origin || !url.pathname.startsWith(`${prefix}/`)) return undefined;
   const path = url.pathname.slice(prefix.length);
   const target = whole(c.app.target).exec(path)?.[1];
-  const route = c.app.routes.find((r) => whole(r.path).test(path));
+  const route = c.app.routes.find((r) => (!r.methods || r.methods.includes(method as never)) && whole(r.path).test(path));
   if (!target || !route || !TARGET.test(target)) return undefined;
   const level: Level = method === "GET" || method === "HEAD" ? "read" : "write";
   return { target, permissions: Object.fromEntries([route.permission].flat().map((p) => [p, level])), identity: c.app.identity ?? "install" };
