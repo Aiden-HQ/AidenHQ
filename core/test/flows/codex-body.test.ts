@@ -319,7 +319,7 @@ test("any agent's run that only wrote a message, with no tool call, goes back on
   const crew = await l.agent("intake");
   const task = await l.task(crew, { title: "Read the three Linear issues and the Notion page" });
   const first = await box(l, task, 1);
-  // T-23501: "I'll read…", no call, no close.
+  // "I'll read…", no call, no close.
   await ends(l, first, { exit: "done", final: "I'll read the issues and the page.", harnessSession: "t", steps: 0 }, { calls: 0 });
   const second = await box(l, task, 2);
   expect(second.spec.prompt).toStartWith("You wrote a message and stopped, but nothing is done");
@@ -342,7 +342,7 @@ test("legacy's no-work rule: only an Engineer's words with no work, no close and
   expect(madeNoChange(end("Noted.\nNO_REPLY"), s)).toBe(false);
   expect(madeNoChange(end(""), s)).toBe(false);
   expect(madeNoChange({ ...end("I'll do it."), exit: "timeout" }, s)).toBe(false);
-  // Any other agent: words with not a single tool call (T-23501: "I'll read…", then nothing).
+  // Any other agent: words with not a single tool call ("I'll read…", then nothing).
   expect(madeNoCall(end("I'll read them."), s)).toBe(true);
   expect(madeNoCall(end("Read them."), { ...s, calls: 1 })).toBe(false);
   expect(madeNoCall(end("Here."), { ...s, reported: "Report." })).toBe(false);

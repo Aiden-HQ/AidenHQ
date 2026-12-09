@@ -204,8 +204,8 @@ function prepare(route: ModelRoute, raw: string, parsed: Record<string, unknown>
   body[field] = out;
   if (route === "responses") body["store"] = false;
   // OpenRouter's managed tool search, now and then, stands a large tool list behind its own `tool_search`/`tool_exec` pair, and
-  // some upstreams answer `tool_exec` with the arguments gone (#23456: every call of a run reached its tool as `{}`). Its
-  // protocol defers nothing below a count, and the most it takes is 100: a request under it asks for every tool as it is.
+  // some upstreams answer `tool_exec` with the arguments gone, so every call of a run reaches its tool as `{}`. Its protocol
+  // defers nothing below a count, and the most it takes is 100: a request under it asks for every tool as it is.
   if (route === "responses" && provider === "openrouter" && !deferralRefused && functionCount(body["tools"]) > 0 && functionCount(body["tools"]) < NO_DEFERRAL.min_deferred_tools) body["deferred_tools"] = NO_DEFERRAL;
   // The plan's own search is the plan's; OpenRouter's is billed per search beside the tokens.
   const searchUsd = searches && provider === "openrouter" ? OPENROUTER_WEB_SEARCH_USD + (OPENROUTER_WEB_SEARCH_TOKENS * p.in) / 1e6 : 0;

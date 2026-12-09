@@ -105,7 +105,7 @@ test("the same call answered the same way four times in a row is not run a fifth
   const l = w;
   const { ac, caller, state, task, onBox } = await waiting(l);
   await onBox();
-  // #23456: arguments dropped upstream, so every call reached its tool as the same `{}` and got the same answer.
+  // Arguments dropped upstream: every call reached its tool as the same `{}` and got the same answer.
   for (let i = 1; i < REPEAT_MAX; i++) expect((await ac.call(caller(), "core__task_get", {})).isError).toBe(false);
   const fifth = await ac.call(caller(), "core__task_get", {});
   expect(fifth.isError).toBe(true);

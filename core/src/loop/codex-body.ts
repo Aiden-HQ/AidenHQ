@@ -151,9 +151,9 @@ export function madeNoChange(end: Pick<AgentRunEnd, "exit" | "final" | "steps">,
 }
 
 /** A run whose last this many tool calls all failed gave up on them: it did not get its work done. */
-export const FAILING_CALLS = 3;
+const FAILING_CALLS = 3;
 /** Why a run's tool calls say it could not work: it repeated a call past the limit, or it ended on a run of failing calls. */
-export function toolsFailed(state: Pick<RunState, "failing" | "looped">): string | undefined {
+function toolsFailed(state: Pick<RunState, "failing" | "looped">): string | undefined {
   if (state.looped) return `its tool calls looped: ${state.looped}`;
   if (state.failing >= FAILING_CALLS) return `its last ${state.failing} tool calls failed`;
   return undefined;
@@ -161,7 +161,7 @@ export function toolsFailed(state: Pick<RunState, "failing" | "looped">): string
 
 /**
  * A run that ended on words alone with no tool call at all, no work in its computer and no close: it said what it would do
- * and stopped (T-23501: "I'll read…", then nothing).
+ * and stopped ("I'll read…", then nothing).
  */
 export function madeNoCall(end: Pick<AgentRunEnd, "exit" | "final" | "steps">, state: RunState): boolean {
   return madeNoChange(end, state) && state.calls === 0 && !state.reported;
