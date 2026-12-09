@@ -46,7 +46,7 @@ test("the pairing link opens the bot's DM without the code, and a stalled code s
   expect(saved()).toEqual([]);
   h.vault.put("secrets/slack/slack_live_bot_token", "xoxb-bot-token");
   // The setup page opens past the steps whose secret is saved (a value is never sent, only that there is one).
-  expect(saved()).toEqual(["slack-bot.slack_live_bot_token", "slack-bot-http.slack_live_bot_token"]);
+  expect(saved()).toEqual(["slack.slack_live_bot_token", "slack-http.slack_live_bot_token"]);
   const minted = await h.host.pairing.mint("slack");
   if (!("expires_at" in minted)) throw new Error(minted.why);
   expect(minted.link).toBe("https://slack.com/app_redirect?app=A1&team=T1&tab=messages");

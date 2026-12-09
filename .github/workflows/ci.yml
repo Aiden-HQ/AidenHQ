@@ -133,12 +133,16 @@ jobs:
       # unprivileged user namespaces through AppArmor, so bwrap gets a profile that lets it create them.
       - run: |
           bwrap_setup() {
-            # The runner image's package lists are usually fresh enough to install from; when a package can't be installed (a stale list,
-            # a mirror mid-sync) refresh the lists and try again, up to 4 times with growing pauses.
-            for i in 1 2 3 4; do
+            # The runner image's package lists are usually fresh enough to install from. On a few runners `apt-get update` fetches
+            # only packages.microsoft.com: the image's Ubuntu source (`mirror+file:` over /etc/apt/apt-mirrors.txt) yields nothing, so
+            # retrying the same update can't help. A failed install shows that state and moves the Ubuntu source to the archive
+            # itself, then refreshes the lists, up to 3 tries.
+            for i in 1 2 3; do
               sudo apt-get install -y -qq --no-install-recommends bubblewrap poppler-utils && break
-              [ "$i" -lt 4 ] || return 1
-              sudo apt-get update || true; sleep $((i * 15))
+              [ "$i" -lt 3 ] || return 1
+              echo "install failed (try $i): $(ls /var/lib/apt/lists | wc -l) list files; apt-mirrors.txt:"; cat /etc/apt/apt-mirrors.txt || true
+              sudo sed -i 's|mirror+file:/etc/apt/apt-mirrors.txt|http://archive.ubuntu.com/ubuntu/|' /etc/apt/sources.list.d/ubuntu.sources || true
+              sudo apt-get update || true; sleep $((i * 5))
             done &&
               printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile bwrap /usr/bin/bwrap flags=(unconfined) {\n  userns,\n}\n' | sudo tee /etc/apparmor.d/bwrap &&
               sudo apparmor_parser -r /etc/apparmor.d/bwrap
@@ -199,6 +203,8 @@ jobs:
             until [ -f "$RUNNER_TEMP/$w.done" ]; do sleep 0.5; done
             [ "$(cat "$RUNNER_TEMP/$w.done")" = 0 ] || { cat "$RUNNER_TEMP/$w.log"; exit 1; }
           done
+          # A retried install passed, but its mirror diagnostics are the only clue to the intermittent failure: show them.
+          if grep -q '^install failed' "$RUNNER_TEMP/apt.log"; then cat "$RUNNER_TEMP/apt.log"; fi
           cd core
           # Every leg deals from the committed timings and measures its own share into a copy (--update-timings writes the first
           # --timings file: this shard's files only), for the `timings` job.
@@ -365,25 +371,35 @@ jobs:
           node-version: 24.x
       # Secret scan over the commits a PR or push adds (this job already has the full history). The pinned gitleaks binary
       # (checksummed; release more than 7 days old), no action wrapper, so no licence key and it works on forks. Fake secrets in
-      # tests are allowlisted by exact value in .gitleaks.toml, read from the base so a PR cannot allowlist its own findings.
+      # tests are allowlisted by exact value in .gitleaks.toml. The base is the PR merge commit's first parent (main now), never
+      # the payload's base.sha, which stays at main's tip when the PR opened and would scan main's own commits since as if the PR
+      # added them; a push keeps its `before`. Both exception files, .gitleaks.toml and .gitleaksignore, are read from that base,
+      # and inline `gitleaks:allow` comments are off, so a PR can neither allowlist nor suppress a finding it introduces.
+      # `--diff-merges=first-parent` makes `git log -p` emit a merge commit's diff against its first parent, so a secret pasted
+      # in during conflict resolution is scanned.
       - name: Secret scan (gitleaks)
         if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.ref == 'refs/heads/main') }}
         env:
           GITLEAKS_VERSION: 8.30.1 # released 2026-03-21
           GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb # gitleaks_8.30.1_linux_x64.tar.gz
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           curl -sSfL -o "$RUNNER_TEMP/gl.tgz" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
           echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/gl.tgz" | sha256sum -c -
           tar xzf "$RUNNER_TEMP/gl.tgz" -C "$RUNNER_TEMP" gitleaks
+          [ "$GITHUB_EVENT_NAME" = pull_request ] && PR_BASE=$(git rev-parse HEAD^1)
           base="${PR_BASE:-$PUSH_BEFORE}"
           # a new branch (all-zero before) or a force push (before no longer exists) scans default branch..head
           if [ -z "$base" ] || [ "$base" = 0000000000000000000000000000000000000000 ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
             base="origin/${DEFAULT_BRANCH}"
           fi
           git show "${base}:.gitleaks.toml" > "$RUNNER_TEMP/gl.toml" 2>/dev/null || printf '[extend]\nuseDefault = true\n' > "$RUNNER_TEMP/gl.toml"
-          "$RUNNER_TEMP/gitleaks" git --redact --exit-code 1 --config "$RUNNER_TEMP/gl.toml" --log-opts "${base}..${HEAD_SHA}" .
+          # gitleaks always reads `.gitleaksignore` from the checkout (its --gitleaks-ignore-path is added, never replaced),
+          # so replace the checkout's copy with the base's, or an empty file when the base has none.
+          git show "${base}:.gitleaksignore" > "$RUNNER_TEMP/gl.ignore" 2>/dev/null || : > "$RUNNER_TEMP/gl.ignore"
+          mv "$RUNNER_TEMP/gl.ignore" .gitleaksignore
+          "$RUNNER_TEMP/gitleaks" git --redact --exit-code 1 --ignore-gitleaks-allow --config "$RUNNER_TEMP/gl.toml" \
+            --log-opts "${base}..${HEAD_SHA} --diff-merges=first-parent" .
       # The monitoring rules (core's), checked with the image core/modules/monitoring/prometheus/Dockerfile pins. The checker comes from the
       # commit the change is based on -- the PR's base, main for a merge train, or main's own tree on a push to main -- never
       # the head, like the suite map: this step runs code from the image, so a PR able to choose the

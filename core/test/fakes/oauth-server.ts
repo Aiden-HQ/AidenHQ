@@ -23,7 +23,7 @@ export function oauthServer(o: { expiresIn?: number; openid?: boolean; nested?: 
   // `tokenBody`: the token endpoint answers 200 with this raw text instead of a token.
   // `failRefresh`: the next N refresh calls answer `failStatus` (a token endpoint outage), then a refresh succeeds.
   // `rateLimit`: every refresh answers 429. `failThenRefuse`: the first refresh answers `failStatus`, the next invalid_grant.
-  const cfg: { expiresIn: number; revoked: boolean; redirect: boolean; revokeStatus: number; clientSecret?: string; tokenBody?: string; hold?: Promise<void>; failRefresh: number; failStatus: number; rateLimit: boolean; failThenRefuse: boolean } = { expiresIn: o.expiresIn ?? 3600, revoked: false, redirect: false, revokeStatus: 200, failRefresh: 0, failStatus: 502, rateLimit: false, failThenRefuse: false };
+  const cfg: { expiresIn: number; revoked: boolean; redirect: boolean; revokeStatus: number; clientSecret?: string; tokenBody?: string; hold?: Promise<void>; failRefresh: number; failStatus: number; rateLimit: boolean; failThenRefuse: boolean; bot?: string } = { expiresIn: o.expiresIn ?? 3600, revoked: false, redirect: false, revokeStatus: 200, failRefresh: 0, failStatus: 502, rateLimit: false, failThenRefuse: false };
   let n = 0;
   const pair = (client: string) => {
     n += 1;
@@ -35,6 +35,8 @@ export function oauthServer(o: { expiresIn?: number; openid?: boolean; nested?: 
     const token = pair(client);
     // Slack's dialect: a sign-in nests the user's token under authed_user; a refresh answers it flat.
     if (!o.nested) return token;
+    // `cfg.bot`: the sign-in also installed the app's bot, whose token Slack answers at the top level.
+    if (grant !== "refresh_token" && cfg.bot) return { ok: true, access_token: cfg.bot, token_type: "bot", authed_user: token };
     return grant === "refresh_token" || o.flatSignIn ? { ok: true, ...token, token_type: "user" } : { ok: true, authed_user: token };
   };
   const json = (body: unknown, status = 200) => Response.json(body, { status });

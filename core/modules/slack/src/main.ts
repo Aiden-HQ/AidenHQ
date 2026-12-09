@@ -8,7 +8,7 @@ import { APP_ENTRY, BOT_ENTRY } from "./map.ts";
 import { wantedAgents } from "./agents.ts";
 import { listen } from "./socket.ts";
 import { handle } from "./owner.ts";
-import { createApp, updateApp } from "./slack-apps.ts";
+import { createAgentApp, createApp, updateApp } from "./slack-apps.ts";
 import { pairLink, pairStalled } from "./pair.ts";
 import { answerReactionSearch } from "./reactions.ts";
 
@@ -403,8 +403,12 @@ const TOOLS = {
   },
   slack_config: {
     create_app: {
-      description: "Create a Slack app from the shipped manifest (the owner's setup action): the instance's app (part) or an agent's own (agent).",
-      input_schema: APP_INPUT,
+      description: "Create the instance's Slack app from the shipped manifest (the owner's setup action); its client id and signing secret are saved for the sign-in.",
+      input_schema: { ...APP_INPUT, properties: { part: APP_INPUT.properties.part, name: APP_INPUT.properties.name, board_url: APP_INPUT.properties.board_url } },
+    },
+    create_agent_app: {
+      description: "Create an agent's own Slack app from the shipped manifest (the owner's press on the Slack page).",
+      input_schema: { ...APP_INPUT, required: ["agent"], properties: { agent: APP_INPUT.properties.agent } },
     },
     update_app: {
       description: "Bring a Slack app the owner already has up to the shipped manifest, keeping the settings the owner chose (the owner's setup action).",
@@ -451,7 +455,7 @@ export default defineModule({
     slack_bot: { slack_post: botPost, send_notice: sendNotice, add_reaction: addReaction, summon_reply: botSummonReply },
     slack_user: { add_reaction: addReaction, summon_reply: ownerSummonReply },
     slack_app: { post: (i: unknown) => slackPost(i), send_notice: sendNotice, add_reaction: addReaction, summon_reply: (i: unknown) => summonReply(i) },
-    slack_config: { create_app: createApp, update_app: updateApp },
+    slack_config: { create_app: createApp, create_agent_app: createAgentApp, update_app: updateApp },
   },
   tools: {
     slack_live: { slack_owner: slackOwner, slack_channel_context: channelContext, channel_memory: channelMemory, pair_link: pairLink, pair_stalled: pairStalled },
