@@ -18,6 +18,8 @@ agents:
       - tasks.look-first
       - tasks.owner-triage
     connections:
+      # The owner's ignore list, when the owner asks (the tool refuses a run without the owner's own authority).
+      intake?: [intake_rules, intake_rule_add, intake_rule_undo]
       google_workspace?:
         - calendar_list_events
         - calendar_get_event
