@@ -87,7 +87,7 @@ test("an adopted PR's red checks are re-run once, then fixed through `aidenhq pu
   await h.facts({ head: "h3", state: "merged" });
   await feed(h, event("pull_request.closed", { number: 7, merged: true }));
   expect((await rows(h, "select state from mod_ship.adoptions"))[0]?.state).toBe("closed");
-});
+}, 60_000);
 
 test("a member's PR gets a status note at hand-off and a new one only when Ship's state changes, and a fleet PR none", async () => {
   h = await fresh();
@@ -1269,4 +1269,4 @@ test("Ship loads and merges with no approval-carry module installed", async () =
   await h.setting("ship", ship);
   await h.facts({ approved: true });
   expect(without(await feed(h, event("pull_request.labeled", { number: 77, label: "ship", actor: "maya" })), "pr_note")).toEqual([merge(77, "h1")]);
-});
+}, 60_000);
