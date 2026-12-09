@@ -168,6 +168,10 @@ export async function loopWorld(
     const ac = w.core.agentCalls;
     if (!owner.ref || !ac) return;
     const caller = { ws: WorkspaceId.parse(w.ws), sandbox: SandboxId.parse(b.id), gen: 1, kind: "session" as const, ref: owner.ref, item: b.item, untrusted: b.untrusted, envelope: null };
+    // A box's harness lists the MCP tools when it starts or resumes its thread: a real box makes that request, so the
+    // scripted one does too, and the kernel records the catalog the thread registered.
+    const served = await ac.tools(caller);
+    if (served) await ac.listed(caller, served.map((t) => t.name));
     let final = "ok";
     for (;;) {
       // A box whose run no longer waits on it (superseded, ended) takes no further script: the kernel stops it.

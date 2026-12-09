@@ -73,12 +73,21 @@ async function box(l: LoopWorld, task: TaskId, n: number) {
   // The box's Codex asks its MCP which tools to register at the thread's first turn: a real box makes that request, so the flow does too.
   const calls = l.core.agentCalls;
   const owner = await l.core.store.tx((tx) => itemOwner(tx, WorkspaceId.parse(l.ws), item));
-  if (calls && owner.ref) {
-    const caller = { ws: WorkspaceId.parse(l.ws), sandbox: SandboxId.parse(id), gen: Number(r?.gen), kind: "session" as const, ref: owner.ref, item, untrusted: false, envelope: null };
+  const caller = calls && owner.ref ? { ws: WorkspaceId.parse(l.ws), sandbox: SandboxId.parse(id), gen: Number(r?.gen), kind: "session" as const, ref: owner.ref, item, untrusted: false, envelope: null } : undefined;
+  if (calls && caller) {
     const served = await calls.tools(caller);
     if (served) await calls.listed(caller, served.map((t) => t.name));
   }
-  return { id, wait: String(r?.wait), spec: Spec.parse((await l.q("select spec from core.sandboxes where id = $1", [id]))[0]?.spec), volume: String(r?.volume) };
+  return {
+    id,
+    wait: String(r?.wait),
+    spec: Spec.parse((await l.q("select spec from core.sandboxes where id = $1", [id]))[0]?.spec),
+    volume: String(r?.volume),
+    // A later tools/list on this box (a replacement thread starts and registers its own catalog).
+    listed: async (names: string[]) => {
+      if (calls && caller) await calls.listed(caller, names);
+    },
+  };
 }
 // The box ends as the runner reports it; a run that says nothing of its calls made one.
 async function ends(l: LoopWorld, b: { id: string; wait: string }, result: Record<string, unknown>, runState: Record<string, unknown> = { calls: 1 }) {
@@ -176,6 +185,51 @@ test("a thread resumes only under the catalog it registered: a run that would se
   // The fresh thread's own catalog is the one the next run resumes under.
   await l.tx((x) => comment(x, task, { body: "Last", by: l.owner }));
   expect((await box(l, task, 3)).spec.fresh).toBe(false);
+}, 30_000);
+
+test("a replacement thread in the same box records the catalog it registered, not the one the run meant to resume", async () => {
+  const l = await codexWorld();
+  const agent = await l.agent("aiden");
+  await l.tool(agent, "web", "search");
+  const task = await l.task(agent, { title: "Recover", body: "Match it." });
+  const first = await box(l, task, 1);
+  await ends(l, first, { exit: "done", final: "Started.", harnessSession: "r-1" });
+  await l.settled(task);
+
+  // The next run means to resume r-1, but Codex cannot find it: it starts a replacement thread in the same box and
+  // registers the shorter catalog its tools/list serves. The box still says `fresh: false`.
+  await l.tx((x) => comment(x, task, { body: "And again", by: l.owner }));
+  const second = await box(l, task, 2);
+  expect(second.spec.fresh).toBe(false);
+  await second.listed(["core__task_get"]);
+  await ends(l, second, { exit: "done", final: "Recovered.", harnessSession: "r-2" });
+  await l.settled(task);
+
+  // The replacement's catalog (r-2's) is the thread's, so a run that would list the full catalog starts fresh; the first
+  // box's full catalog (r-1's) must not approve a resume of the shorter replacement.
+  await l.tx((x) => comment(x, task, { body: "And once more", by: l.owner }));
+  expect((await box(l, task, 3)).spec.fresh).toBe(true);
+}, 30_000);
+
+test("a connection that goes down during a pause makes the continuation start a fresh thread", async () => {
+  const l = await codexWorld({ pauseMs: 500 });
+  const agent = await l.agent("aiden");
+  await l.tool(agent, "web", "search");
+  await l.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'web', 'official', 'd', 'loaded')", [l.ws]);
+  await l.q("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'web', 'web', '{}', 'connected')", [l.ws]);
+  const task = await l.task(agent, { title: "Paused with a connection going away" });
+  const first = await box(l, task, 1);
+  expect(first.spec.fresh).toBe(true);
+
+  // The turn pauses; while it waits, the owner disables the connection whose tools the thread registered.
+  await ends(l, first, { exit: "harness_failed", final: "", why: "model calls are paused", harnessSession: "thread-p" }, { paused: { kind: "quota", message: "the plan's limit is reached" }, worked: true, created: 0 });
+  await l.q("update core.connections set status = 'disabled' where workspace_id = $1 and name = 'web'", [l.ws]);
+  const second = await box(l, task, 2);
+  // The continuation's tools/list would serve without the connection's tools: the thread it meant to resume no longer matches.
+  expect(second.spec.prompt).toContain("paused your last turn");
+  expect(second.spec.fresh).toBe(true);
+  await ends(l, second, { exit: "done", final: "Finished after the pause.", harnessSession: "thread-q" });
+  await l.settled(task);
 }, 30_000);
 
 test("a close a call asked for closes the task at the finish, and a timed-out box says so", async () => {

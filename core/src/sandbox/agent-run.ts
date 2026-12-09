@@ -147,9 +147,13 @@ async function threadOf(tx: Tx, a: Pick<AttemptCtx, "ws" | "agent" | "task">, pr
   const frozen = Frozen.safeParse(runs[began]?.spec).data?.handbook;
   if (frozen === undefined) return fresh;
   // A thread keeps the MCP catalog its harness registered at its first turn, whatever a later run would list: a different catalog
-  // (a grant added or withdrawn, a connection back from the down, a different split) is a fresh thread. A thread from before this
-  // record has none and starts afresh once, as one from before `toolSet` does.
-  const recorded = ThreadSpec.safeParse(runs[began]?.spec).data?.toolCatalog;
+  // (a grant added or withdrawn, a connection back from the down, a different split) is a fresh thread. A replacement thread in
+  // the same box lists and records its own catalog, so read the record of the run that carries the session being resumed, never
+  // the launch's `fresh` flag. A thread from before this record has none and starts afresh once, as one from before `toolSet` does.
+  const recorded = runs
+    .filter((r) => r.harness_session === last.harness_session)
+    .map((r) => ThreadSpec.safeParse(r.spec).data?.toolCatalog)
+    .find((c) => c !== undefined);
   if (!recorded || recorded.hash !== catalog.hash || recorded.count !== catalog.count) return fresh;
   const billedUsd = SessionResult.partial().safeParse(last.result).data?.costUsd ?? Billed.safeParse(last.spec).data?.plan?.billedUsd ?? 0;
   return { fresh: false, handbook: frozen, billedUsd };

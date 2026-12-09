@@ -1,7 +1,8 @@
 // A stand-in `codex app-server` (JSON-RPC over stdio) for the runner's steering tests: it answers the calls the runner makes and
 // notifies as Codex does. FAKE_CODEX_MODE: `steer` (a steer is read at once; the turn completes once FAKE_CODEX_STEERS were),
-// `refuse` (every steer is refused), `unread` (a steer is accepted, never read, and the turn completes), `missing` (Codex refuses
-// a tool the thread's catalog lacks and never completes the turn). The turn ends by itself after FAKE_CODEX_HOLD_MS. Every steer's
+// `refuse` (every steer is refused), `unread` (a steer is accepted, never read, and the turn completes), `missing` (the pinned
+// registry answers a tool the thread's catalog lacks with a failed function-call output), `missing-provider` (the provider refuses
+// it in an error notification); both never complete the turn. The turn ends by itself after FAKE_CODEX_HOLD_MS. Every steer's
 // params are appended to FAKE_CODEX_LOG.
 import { appendFileSync } from "node:fs";
 import { createInterface } from "node:readline";
@@ -31,7 +32,12 @@ for await (const line of createInterface({ input: process.stdin })) {
       send({ id: m.id, result: { turn: { id: "turn-1" } } });
       send({ method: "turn/started", params: { turn: { id: "turn-1" } } });
       if (mode === "missing") {
-        // A tool the thread's catalog lacks: Codex refuses it and keeps the turn open, as it does on a resumed thread.
+        // A tool the thread's catalog lacks, as the pinned registry answers it: a function-call output to the model, not an error.
+        for (let i = 0; i < 2; i++) send({ method: "rawResponseItem/completed", params: { item: { type: "function_call_output", output: { body: "unsupported call: core__task_get", success: false } } } });
+        break;
+      }
+      if (mode === "missing-provider") {
+        // A resumed thread's provider says the tool is not in the conversation: an error notification.
         for (let i = 0; i < 2; i++) send({ method: "error", params: { error: { message: 'Tool "core__task_get" does not exist in this conversation' } } });
         break;
       }

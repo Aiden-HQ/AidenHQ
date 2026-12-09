@@ -1,3 +1,4 @@
+import { z } from "zod";
 import type { SessionSpec } from "../../launcher/protocol.ts";
 import { killGroup } from "./proc.ts";
 import { forgetSession, saveSession, startProcess, type Harness, type HarnessOpts, type HarnessResult } from "./harness.ts";
@@ -29,21 +30,36 @@ export function codexArgv(spec: SessionSpec): string[] {
 
 // The items that are work done in the box: a command, a file change, a web search.
 const WORK_ITEMS = new Set(["commandExecution", "fileChange", "webSearch"]);
-// Codex refuses a tool its thread's cached catalog lacks with this line. Such a call never reaches the kernel's MCP, so the repeat
-// guard cannot see it: the run ends instead of trying again, and the next run starts a fresh thread (never the incomplete catalog).
-const MISSING_TOOL = /does not exist in this conversation/;
+// Codex refuses a tool its thread's cached catalog lacks: a resumed thread's provider says the tool is not in the conversation,
+// and the pinned registry answers a call it does not know with `unsupported call: <name>`, a function-call output to the model.
+// Such a call never reaches the kernel's MCP, so the repeat guard cannot see it: the run ends instead of trying again, and the
+// next run starts a fresh thread (never the incomplete catalog).
+const MISSING_TOOL = /does not exist in this conversation|unsupported call: /;
 type Turn = { id?: string; status?: string; error?: { message?: string } | null };
-type Item = { type?: string; text?: string; command?: string; server?: string; tool?: string; arguments?: unknown; query?: string; changes?: { path?: string }[]; content?: { text?: string }[]; error?: unknown };
+type Item = { type?: string; text?: string; command?: string; server?: string; tool?: string; arguments?: unknown; query?: string; changes?: { path?: string }[]; content?: { text?: string }[]; error?: unknown; output?: unknown };
 type Message = { id?: number; method?: string; result?: unknown; error?: { message?: string }; params?: { turn?: Turn; error?: unknown; item?: Item; delta?: unknown } };
 const sleep = (ms: number, signal: AbortSignal) => new Promise<void>((ok) => (signal.aborted ? ok() : (signal.addEventListener("abort", () => ok(), { once: true }), void setTimeout(ok, ms))));
-/** The message of Codex's refusal in an error field: a tool absent from the thread's catalog is never text the run merely read. */
+// A function-call output's body: the text, or its content items' text.
+const ToolOutput = z.looseObject({ success: z.boolean().optional(), body: z.union([z.string(), z.array(z.looseObject({ text: z.string().optional() }))]).optional() });
+
+/** The pinned registry's miss is a failed function-call output to the model, never an error field. */
+const refusedOutput = (item: Item | undefined): string | undefined => {
+  if (item?.type !== "function_call_output") return undefined;
+  const out = ToolOutput.safeParse(item.output);
+  if (!out.success || out.data.success !== false) return undefined;
+  const body = out.data.body;
+  const said = typeof body === "string" ? body : (body ?? []).map((c) => c.text ?? "").join("\n");
+  return MISSING_TOOL.test(said) ? said.slice(0, 500) : undefined;
+};
+
+/** The message of Codex's refusal: a tool absent from the thread's catalog is never text the run merely read. */
 const missingTool = (m: Message): string | undefined => {
   const errors = [m.error, m.params?.error, m.params?.turn?.error, m.params?.item?.error];
   for (const e of errors) {
     const said = typeof e === "string" ? e : typeof e === "object" && e !== null && "message" in e && typeof e.message === "string" ? e.message : undefined;
     if (said !== undefined && MISSING_TOOL.test(said)) return said.slice(0, 500);
   }
-  return undefined;
+  return refusedOutput(m.params?.item);
 };
 
 export const codex: Harness = {

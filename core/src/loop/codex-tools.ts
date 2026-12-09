@@ -103,13 +103,14 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
       return got && listedTools(got.tools).map(asMcp);
     },
     async listed(caller, names) {
-      // What Codex registers for the thread is the catalog its own tools/list served. Keep the first one a fresh box serves, so a
-      // resume compares against what the harness listed, never a launch-time intention a connection's status or a mark can change.
+      // What Codex registers for the thread is the catalog its own tools/list served, recorded on the box that served it. A
+      // box that starts a replacement thread (Codex could not find the session it resumed) lists again, and its own catalog
+      // replaces the one the run meant to resume: the record follows the thread the harness actually started, not `fresh`.
       const catalog = catalogDigest(names);
       await store.tx((tx) =>
         tx.query(
           `update core.sandboxes set spec = jsonb_set(spec, '{toolCatalog}', $4::jsonb, true)
-           where workspace_id = $1 and id = $2 and gen = $3 and spec->>'fresh' = 'true' and not (spec ? 'toolCatalog')`,
+           where workspace_id = $1 and id = $2 and gen = $3`,
           [caller.ws, caller.sandbox, caller.gen, JSON.stringify(catalog)],
         ),
       );

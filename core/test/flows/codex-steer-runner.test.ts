@@ -193,13 +193,22 @@ test("a tool call's step names what it is about, and two calls differing in any 
   expect(withArg("x · y", { n: 1 })).toMatch(/^x · y: [0-9a-f]{8}$/);
 });
 
-test("a tool the thread's catalog lacks ends the run on Codex's refusal, and the next run starts a fresh thread", async () => {
+test("a tool the thread's catalog lacks ends the run on the pinned registry's answer, and the next run starts a fresh thread", async () => {
   const { inbox } = scripted([]);
   const { result, state } = await turn({ FAKE_CODEX_MODE: "missing" }, inbox, "thr-1");
-  // The turn never completes: the harness ends it on Codex's line instead of letting the run try the call again.
+  // The turn never completes: the harness ends it on Codex's failed function-call output, not letting the run try again.
+  expect(result.exit).toBe("failed");
+  expect(result.final).toContain("unsupported call: core__task_get");
+  // No thread comes back, so the next run can't resume the incomplete catalog.
+  expect(result.session).toBeNull();
+  expect(loadSession(state)).toBeNull();
+});
+
+test("a resumed thread's provider error for a tool absent from it also ends the run", async () => {
+  const { inbox } = scripted([]);
+  const { result, state } = await turn({ FAKE_CODEX_MODE: "missing-provider" }, inbox, "thr-1");
   expect(result.exit).toBe("failed");
   expect(result.final).toContain("does not exist in this conversation");
-  // No thread comes back, so the next run can't resume the incomplete catalog.
   expect(result.session).toBeNull();
   expect(loadSession(state)).toBeNull();
 });
