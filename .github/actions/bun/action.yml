@@ -28,9 +28,11 @@ runs:
       shell: bash
       env:
         CACHE: ${{ inputs.cache }}
-        LOCKS: ${{ hashFiles('**/bun.lock') }}
       run: |
         . ops/lib/bun.sh
+        # Every bun.lock of the tree (git lists them in a few ms; the hashFiles expression walks the whole workspace on the runner's
+        # busy node process, seconds when the job is also pulling Postgres and installing packages).
+        LOCKS=$(git ls-files -z '*bun.lock' | xargs -0 sha256sum | sha256sum | cut -d' ' -f1)
         prefix="bun-$RUNNER_OS-$RUNNER_ARCH-$AIDENHQ_BUN_VERSION-$CACHE-"
         {
           echo "prefix=$prefix"
