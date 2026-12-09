@@ -28,10 +28,11 @@ function harness(closed = new Set<string>(), gone = new Set<string>(), me: Recor
   const events: string[] = [];
   const streams: { ctl: ReadableStreamDefaultController<Uint8Array>; from: number }[] = [];
   const seen: (string | null)[] = [];
+  let authStatus: number | undefined; // when set, GET /api/authorizations answers this instead
   const fetch = (async (url: string, init: RequestInit) => {
     if (String(url).endsWith("/api/documents/d1")) return new Response(JSON.stringify({ title: "Q3 plan" }));
     if (String(url).endsWith("/api/me")) return me ? new Response(JSON.stringify(me)) : new Response("{}", { status: 503 });
-    if (String(url).endsWith("/api/authorizations")) return new Response(JSON.stringify({ authorizations: [{ kind: "oauth_grant", id: "auth-own", label: "AidenHQ" }] }));
+    if (String(url).endsWith("/api/authorizations")) return authStatus ? new Response("{}", { status: authStatus }) : new Response(JSON.stringify({ authorizations: [{ kind: "oauth_grant", id: "auth-own", label: "AidenHQ" }] }));
     const h = new Headers(init.headers);
     seen.push(h.get("last-event-id"));
     const from = Number(h.get("last-event-id") ?? 0);
@@ -58,7 +59,7 @@ function harness(closed = new Set<string>(), gone = new Set<string>(), me: Recor
   const stateFile = join(mkdtempSync(join(tmpdir(), "primer-sub-")), "comments.json");
   const make = () => createSubscriber({ primer: "http://primer-server:3000", headers: async () => ({ authorization: "Bearer primer_pat_test" }), kernel, owner: (d) => owners[d], recordOwner: (d, o) => void (owners[d] = o), stateFile, log: () => {}, fetch, now: () => clock.t });
   const later = () => void (clock.t += COALESCE_MS + 1);
-  return { wakes, filed, emit, streams, seen, make, owners, later };
+  return { wakes, filed, emit, streams, seen, make, owners, later, auth: (status?: number) => void (authStatus = status) };
 }
 const settle = () => new Promise((r) => setTimeout(r, 20));
 const c = (comment_id: string, thread_id = "th1", document_id = "d1", author_id = "u_someone") => ({ document_id, version_id: "v1", thread_id, comment_id, author_id });
@@ -138,6 +139,24 @@ describe("the comment wake loop", () => {
     await settle();
     expect(h.wakes).toHaveLength(1);
     s.stop();
+  });
+
+  it("replays an event rather than wake on its own write when the authorization check is unavailable", async () => {
+    const h = harness();
+    const s = h.make();
+    const row = { id: "1", type: "primer.comment.created", data: c("own1"), audience: "readers", via: OWN };
+    h.auth(503);
+    // The connector can't tell whose write this is, so the event stays unacknowledged: no wake, no cursor advance.
+    expect(await s.handle(row)).toBe(false);
+    expect(h.wakes).toHaveLength(0);
+    expect(s.state().cursor).toBeUndefined();
+    expect(s.state().processed).not.toContain("own1");
+    // Once /api/authorizations answers, the replayed event is the connector's own: acknowledged, still no wake.
+    h.auth();
+    expect(await s.handle(row)).toBe(true);
+    expect(h.wakes).toHaveLength(0);
+    expect(s.state().cursor).toBe("1");
+    expect(s.state().processed).toContain("own1");
   });
 
   it("tells lifecycle rows apart by the readers audience, never by the primer namespace", async () => {

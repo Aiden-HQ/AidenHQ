@@ -16,14 +16,16 @@ function vendor(bend: { metadata?: unknown | null; device?: string; register?: s
   const calls: Call[] = [];
   const fetchImpl = (async (url: string, init?: RequestInit) => {
     calls.push({ url, ...(typeof init?.body === "string" ? { body: JSON.parse(init.body) as Record<string, unknown> } : {}) });
-    if (url.endsWith("/.well-known/oauth-authorization-server")) {
+    if (url.includes("/.well-known/oauth-authorization-server")) {
       if (bend.metadata === null) return new Response("{}", { status: 404 });
-      const origin = new URL(url).origin;
+      const u = new URL(url);
+      // RFC 8414: an issuer's path follows the well-known segment.
+      const issuer = u.origin + (u.pathname.split("/.well-known/oauth-authorization-server")[1] ?? "");
       return Response.json(bend.metadata ?? {
-        issuer: origin,
-        device_authorization_endpoint: bend.device ?? `${origin}/oauth/device_authorization`,
-        registration_endpoint: bend.register ?? `${origin}/oauth/register`,
-        token_endpoint: `${origin}/oauth/token`,
+        issuer,
+        device_authorization_endpoint: bend.device ?? `${issuer}/oauth/device_authorization`,
+        registration_endpoint: bend.register ?? `${issuer}/oauth/register`,
+        token_endpoint: `${issuer}/oauth/token`,
       });
     }
     if (url.endsWith("/oauth/register")) return Response.json({ client_id: "client-1" }, { status: bend.registerStatus ?? 201 });
@@ -83,6 +85,17 @@ describe("Primer's device sign-in configuration", () => {
     expect(calls.some((c) => c.url === `${auth}/.well-known/oauth-authorization-server`)).toBe(true);
     expect(calls.some((c) => c.url === `${auth}/oauth/register`)).toBe(true);
     expect(calls.some((c) => c.url === `${ISSUER}/.well-known/oauth-authorization-server`)).toBe(false);
+  });
+
+  it("finds an issuer's metadata when the issuer has a path (RFC 8414 puts the path after .well-known)", async () => {
+    const issuer = "https://primer.example.com/tenant";
+    const { calls, fetch } = vendor();
+    const d = primerDevice(dir(), fetch);
+    expect(await d.endpoint(issuer)).toBe(`${issuer}/oauth/device_authorization`);
+    expect(await d.client_id(issuer)).toBe("client-1");
+    expect(calls.some((c) => c.url === "https://primer.example.com/.well-known/oauth-authorization-server/tenant")).toBe(true);
+    expect(calls.some((c) => c.url === `${issuer}/.well-known/oauth-authorization-server`)).toBe(false);
+    expect(calls.some((c) => c.url === `${issuer}/oauth/register`)).toBe(true);
   });
 
   it("shares one registration between concurrent first sign-ins and retries a failed one", async () => {

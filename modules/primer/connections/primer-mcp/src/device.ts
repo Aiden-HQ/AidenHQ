@@ -25,24 +25,43 @@ const secure = (u: string): boolean => {
   return url.protocol === "https:" || (url.protocol === "http:" && ["127.0.0.1", "localhost", "[::1]"].includes(url.hostname));
 };
 
+const bare = (u: string): string => u.replace(/\/$/, "");
+const sameIssuer = (a: string, b: string): boolean => {
+  try { return bare(new URL(a).href) === bare(new URL(b).href); } catch { return bare(a) === bare(b); }
+};
+
 /** Primer's device and registration endpoints: the authorization server's metadata, else its documented paths.
- * Metadata that doesn't name this issuer, or an endpoint that is absent or not https, falls back to the vendor's
- * own origin. */
+ * RFC 8414 §3.1 puts an issuer's path after `.well-known/oauth-authorization-server`, so an issuer such as
+ * `https://example.com/tenant` is asked at `https://example.com/.well-known/oauth-authorization-server/tenant`
+ * (the same URLs the SDK's own discovery tries). Metadata that doesn't name this issuer, or an endpoint that is
+ * absent or not https, falls back to the vendor's own origin. */
 async function discover(issuer: string, fetchImpl: typeof fetch): Promise<Endpoints> {
-  const fallback = { device: `${issuer}/oauth/device_authorization`, register: `${issuer}/oauth/register` };
-  try {
-    const r = await fetchImpl(`${issuer}/.well-known/oauth-authorization-server`, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(10_000) });
-    if (!r.ok) return fallback;
-    const p = Metadata.safeParse(await r.json());
-    if (!p.success || (p.data.issuer !== undefined && p.data.issuer.replace(/\/$/, "") !== issuer)) return fallback;
-    const device = p.data.device_authorization_endpoint, register = p.data.registration_endpoint;
-    return {
-      device: device && secure(device) ? device : fallback.device,
-      register: register && secure(register) ? register : fallback.register,
-    };
-  } catch {
-    return fallback;
+  const base = bare(issuer);
+  const fallback = { device: `${base}/oauth/device_authorization`, register: `${base}/oauth/register` };
+  let is: URL;
+  try { is = new URL(issuer); } catch { return fallback; }
+  const path = is.pathname.replace(/\/$/, "");
+  const metadata = [
+    `${is.origin}/.well-known/oauth-authorization-server${path}`,
+    `${is.origin}${path}/.well-known/openid-configuration`,
+    `${is.origin}/.well-known/oauth-authorization-server`,
+  ];
+  for (const u of metadata) {
+    try {
+      const r = await fetchImpl(u, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(10_000) });
+      if (!r.ok) continue;
+      const p = Metadata.safeParse(await r.json());
+      if (!p.success || (p.data.issuer !== undefined && !sameIssuer(p.data.issuer, issuer))) continue;
+      const device = p.data.device_authorization_endpoint, register = p.data.registration_endpoint;
+      return {
+        device: device && secure(device) ? device : fallback.device,
+        register: register && secure(register) ? register : fallback.register,
+      };
+    } catch {
+      // That URL didn't answer: try the next metadata location, then Primer's documented paths.
+    }
   }
+  return fallback;
 }
 
 function save(dir: string, value: { issuer: string; client_id: string }): void {

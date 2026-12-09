@@ -97,32 +97,34 @@ export function createSubscriber(o: {
   // The connector's own authorization: learned from GET /api/authorizations, where a bearer sees only itself. Kept per
   // token, so a reconnect (a new grant) asks again; a network or 5xx failure is not cached.
   let own: { token: string; id?: string; settled?: boolean } | undefined;
-  async function ownAuthId(): Promise<string | undefined> {
+  /** `checked` is false when the answer couldn't be read (no token, a network error, a 5xx): then whether a write is
+   * the connector's own is unknown, and the event waits for a replay rather than risk waking the agent on its own write. */
+  async function ownAuthId(): Promise<{ checked: boolean; id?: string }> {
     let headers: Record<string, string>;
     try {
       headers = await o.headers();
     } catch {
-      return undefined; // not signed in yet: a later event asks again
+      return { checked: false }; // not signed in yet: a later event asks again
     }
     const token = headers.authorization ?? JSON.stringify(headers);
-    if (own?.token === token && (own.id || own.settled)) return own.id;
+    if (own?.token === token && (own.id || own.settled)) return { checked: true, ...(own.id ? { id: own.id } : {}) };
     try {
       const r = await f(`${o.primer}/api/authorizations`, { headers, signal: AbortSignal.timeout(10_000) });
       // An old Primer has no such route: there is no authorization identity to learn, now or later.
       if (r.status === 404) {
         own = { token, settled: true };
-        return undefined;
+        return { checked: true };
       }
-      if (!r.ok) return undefined;
+      if (!r.ok) return { checked: false };
       const j = await r.json();
       const list = isRecord(j) && Array.isArray(j.authorizations) ? j.authorizations : [];
       // A bearer sees only its own; a session sees every one, and none of them is a single connector identity.
       const first = list.length === 1 ? list[0] : undefined;
       const found = isRecord(first) ? id(first.id) : undefined;
       own = { token, ...(found ? { id: found } : {}), settled: true };
-      return found;
+      return { checked: true, ...(found ? { id: found } : {}) };
     } catch {
-      return undefined;
+      return { checked: false };
     }
   }
   const viaOf = (v: unknown): Record<string, unknown> | undefined => (isRecord(v) ? v : undefined);
@@ -132,12 +134,14 @@ export function createSubscriber(o: {
     const via = viaOf(row.via);
     return via ? via.kind === "session" || via.ownAct === true : undefined;
   };
-  /** A write through the connector's own authorization: its own echo, never a wake. */
-  async function echo(row: Event): Promise<boolean> {
+  /** A write through the connector's own authorization: its own echo, never a wake. `undefined` means the check
+   * couldn't be made, so the event must stay unacknowledged and be replayed. */
+  async function echo(row: Event): Promise<boolean | undefined> {
     const via = viaOf(row.via);
     if (!via || typeof via.authId !== "string") return false;
     const auth = await ownAuthId();
-    return auth !== undefined && via.authId === auth;
+    if (!auth.checked) return undefined;
+    return auth.id !== undefined && via.authId === auth.id;
   }
   async function byOwner(row: Event): Promise<boolean> {
     const act = ownActOf(row);
@@ -245,16 +249,19 @@ export function createSubscriber(o: {
 
   const coalescing = (s: DocState) => s.woken !== undefined && now() - s.woken < COALESCE_MS;
 
-  async function comment(p: Record<string, unknown>, row: Event) {
+  /** Handles one comment event; false means it couldn't be acknowledged yet and the stream must replay it. */
+  async function comment(p: Record<string, unknown>, row: Event): Promise<boolean> {
     const d = id(p.document_id), c = id(p.comment_id), thread = id(p.thread_id);
-    if (!d || !c) return;
+    if (!d || !c) return true;
     await idle();
-    if (st.created.includes(c) || st.processed.includes(c)) return;
-    if (!o.owner(d)) return;
-    if (await echo(row)) {
+    if (st.created.includes(c) || st.processed.includes(c)) return true;
+    if (!o.owner(d)) return true;
+    const own = await echo(row);
+    if (own === undefined) return false;
+    if (own) {
       st.processed.push(c);
       save();
-      return;
+      return true;
     }
     const owner = await byOwner(row);
     const s = doc(d);
@@ -266,20 +273,24 @@ export function createSubscriber(o: {
     st.processed.push(c);
     save();
     o.log(target ? "comment wake" : "comment coalesced", { document: d, thread, comment: c, task: target });
+    return true;
   }
 
-  async function version(p: Record<string, unknown>, row: Event) {
+  /** Handles one live-edit checkpoint; false means it couldn't be acknowledged yet and the stream must replay it. */
+  async function version(p: Record<string, unknown>, row: Event): Promise<boolean> {
     const d = id(p.document_id), v = id(p.version_id);
-    if (!d || !v || p.automatic !== true) return;
+    if (!d || !v || p.automatic !== true) return true;
     await idle();
     const key = `edit:${v}`;
-    if (st.processed.includes(key) || !o.owner(d)) return;
-    if (await echo(row)) return;
+    if (st.processed.includes(key) || !o.owner(d)) return true;
+    const own = await echo(row);
+    if (own === undefined) return false;
+    if (own) return true;
     const via = viaOf(row.via);
     // Primer before provenance (the bundled one): its own live edits, by the agent identity it signs in as.
     if (!via) {
       const who = await identity();
-      if (who?.agent && id(p.author_id) === who.self) return;
+      if (who?.agent && id(p.author_id) === who.self) return true;
     }
     const s = doc(d);
     let target: string | undefined;
@@ -288,15 +299,18 @@ export function createSubscriber(o: {
     st.processed.push(key);
     save();
     o.log(target ? "edit wake" : "edit coalesced", { document: d, version: v, task: target });
+    return true;
   }
 
-  async function handle(ev: Event) {
+  /** Handles one stream frame. False leaves the cursor where it was, so a reconnect replays this event. */
+  async function handle(ev: Event): Promise<boolean> {
     // Primer's lifecycle rows are the ones with the server-only `readers` audience; clients may write the `primer`
     // namespace. Only a frame with no audience at all (an older Primer's stream) falls back to the namespace.
     const lifecycle = ev.audience !== undefined ? ev.audience === "readers" : ev.namespace === "primer" || ev.type.startsWith("primer.");
-    if (lifecycle && ev.type === "primer.comment.created") await comment(ev.data, ev);
-    if (lifecycle && ev.type === "primer.version.published") await version(ev.data, ev);
+    if (lifecycle && ev.type === "primer.comment.created" && !(await comment(ev.data, ev))) return false;
+    if (lifecycle && ev.type === "primer.version.published" && !(await version(ev.data, ev))) return false;
     if (ev.id) { st.cursor = ev.id; save(); }
+    return true;
   }
 
   let stopped = false, ctl: AbortController | undefined;
@@ -317,7 +331,7 @@ export function createSubscriber(o: {
           const namespace = typeof data.namespace === "string" ? data.namespace : undefined;
           const type = ev.event ?? (namespace && !t.startsWith(`${namespace}.`) ? `${namespace}.${t}` : t);
           const payload = { ...(typeof data.documentId === "string" ? { document_id: data.documentId } : {}), ...((data.payload && typeof data.payload === "object" ? data.payload : data) as Record<string, unknown>) };
-          await handle({
+          const handled = await handle({
             id: ev.id,
             type,
             data: payload,
@@ -326,11 +340,14 @@ export function createSubscriber(o: {
             via: data.via,
             ...(typeof data.authorId === "string" ? { author: data.authorId } : {}),
           });
+          // The connector's own authorization couldn't be checked: don't read past this event, reconnect at the cursor.
+          if (!handled) throw new Error("the connector's own authorization couldn't be checked; replaying the event");
           o.capture?.(ev, me?.identity.self ?? "");
           wait = 1000; // only an event handled resets the backoff: a stream that closes at once, or an event that keeps failing, doesn't hammer
         }
       } catch (e) {
         if (stopped) return;
+        ctl?.abort(); // leave the half-read stream so the next connection resumes at the stored cursor
         if (!(e as { quiet?: boolean }).quiet) o.log("event stream failed; reconnecting", { err: (e as Error).message, in_ms: wait });
       }
       await new Promise((r) => setTimeout(r, wait));
