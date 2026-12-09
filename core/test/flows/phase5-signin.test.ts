@@ -11,6 +11,7 @@ import { netPolicy, SIGNIN_LOOPBACK } from "../../src/modhost/index.ts";
 import { oauthServer } from "../fakes/oauth-server.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
+import { boardPart } from "../../src/board/index.ts";
 
 // Phase 5 sign-in proofs (Task 17 step 3): every provider that signs in through the Connections door runs its REAL
 // manifest declaration (auth block, scopes, dialect, signin route) through the real kernel routes against a fake vendor
@@ -111,6 +112,7 @@ async function setup(p: (typeof providers)[number], o: { expiresIn?: number; see
   const mod = realModule(p.module, v.base);
   h = await hostWorld({
     dirs: { official: mod.root },
+    parts: { board: boardPart },
     withBoard: true,
     net: netPolicy({ allow: [`127.0.0.1:${v.port}`], allowHttp: true, lookup: async () => [{ address: "127.0.0.1", family: 4 }] }),
   });
@@ -258,7 +260,7 @@ test("a paste step that declares a shape rejects a malformed value and stores a 
   const connections = { pasty: { transport: { kind: "http", base: "https://example.test", auth: { header: "authorization", secret: "tok", prefix: "Bearer " } }, tools: { read: [] } } };
   const setup_flows = [{ id: "pasty", label: "Pasty", steps: [{ id: "tok", kind: "paste", secret: "tok" }] }];
   writeFileSync(join(root, "pasty", "manifest.yaml"), stringify({ protocol: 2, name: "pasty", title: "Pasty", description: "A paste-only fixture.", connections, secrets, setup_flows }));
-  h = await hostWorld({ withBoard: true, dirs: { official: root } });
+  h = await hostWorld({ parts: { board: boardPart }, withBoard: true, dirs: { official: root } });
   const w = h;
   const http = w.core.http;
   if (!http) throw new Error("no http listener");

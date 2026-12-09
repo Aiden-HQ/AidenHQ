@@ -7,9 +7,7 @@ import type { createLoop, HostPorts } from "../src/loop/index.ts";
 import { loadConfig } from "../src/config/index.ts";
 import { AgentId, TaskId, WorkspaceId, type Actor, type Authority, type UserId } from "../src/kinds/index.ts";
 import { startCore, type Billing, type FleetHost } from "../src/runtime/index.ts";
-import { appsPart } from "../src/apps/index.ts";
-import { boardPart, type BoardOpts } from "../src/board/index.ts";
-import { cutoverPart } from "../src/cutover/index.ts";
+import type { BoardOpts } from "../src/board/index.ts";
 import type { Store, Tx } from "../src/store/index.ts";
 import type { AttemptRef } from "../src/kinds/index.ts";
 import type { Limits } from "../src/policy/index.ts";
@@ -61,6 +59,9 @@ export type WorldOpts = {
   reopen?: { whenOpen(): Promise<void>; isOpen(): boolean };
   sandbox?: Parameters<typeof startCore>[1]["sandbox"];
   trueUp?: (gen: string) => Promise<number | undefined>;
+  // The optional subsystems the test boots, as values it imports (`boardPart`, `appsPart`, `cutoverPart`): a world composes
+  // only these, so a test's import graph reaches only what it runs. The `board` and `apps` options need theirs.
+  parts?: Parameters<typeof startCore>[1]["parts"];
   // A restart: the core starts again on an earlier world's database and workspace (after that world's `stop()`).
   restart?: { db: Awaited<ReturnType<typeof withDb>>; ws: WorkspaceId; ownerId: UserId };
 };
@@ -84,7 +85,7 @@ export async function world(o: WorldOpts = {}) {
     });
   }
   const core = await startCore(loadConfig({ DATABASE_URL: db.url }), {
-    parts: { board: boardPart, apps: appsPart, cutover: cutoverPart },
+    parts: o.parts ?? {},
     body,
     secret: () => "test-secret-0123456789-0123456789-0123456789",
     now,

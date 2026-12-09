@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AppPort, AppSpec, AppStatus } from "../../launcher/protocol.ts";
 import { appSchema, gateTable, identityKeys, myAppsFor, whoIs, type GateDeps } from "../../src/modhost/index.ts";
+import { appsPart } from "../../src/apps/index.ts";
 import type { AppImages } from "../../src/apps/index.ts";
 import type { JobOutcome, JobPort, JobRun } from "../../src/sandbox/index.ts";
 import { fixtures, hostWorld, type HostWorld } from "../modhost-world.ts";
@@ -85,7 +86,7 @@ async function previewWorld(o: { render?: boolean } = {}) {
   };
   const jobs = fakeJobs();
   const render = o.render ? { jobs: jobs.jobs, renderImage: `example.test/computer@sha256:${"c".repeat(64)}` } : {};
-  const w = await hostWorld({ livenessMs: 30_000, dirs: { official, local: join(RUN, "local") }, apps: { port: fake.port, images, agentsOrgs: () => ["Example-Org"], toolsUrl: "http://gate:3131/apps/v1", ...render } });
+  const w = await hostWorld({ livenessMs: 30_000, dirs: { official, local: join(RUN, "local") }, parts: { apps: appsPart }, apps: { port: fake.port, images, agentsOrgs: () => ["Example-Org"], toolsUrl: "http://gate:3131/apps/v1", ...render } });
   const refused = [...w.host.registry.refused.entries()];
   if (refused.length) throw new Error(`refused: ${JSON.stringify(refused)}`);
   w.vault.put("apps/dash/DASH_SALT", "salt-value");

@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { expect } from "bun:test";
 import { z } from "zod";
-import { importLegacy, ROUTINE_RENAMES, ROUTINES_RETIRED } from "../src/cutover/index.ts";
+import { cutoverPart, importLegacy, ROUTINE_RENAMES, ROUTINES_RETIRED } from "../src/cutover/index.ts";
 import { buildLegacyMini, paperclipSnapshot } from "./fixtures/legacy-mini/index.ts";
 import { fixtures, hostWorld, type HostWorld } from "./modhost-world.ts";
 
@@ -108,7 +108,7 @@ export async function runPart(mods: string[], o: { local?: string[] } = {}): Pro
   for (const m of mods) cpSync(join(CORE, m), join(dir, m), { recursive: true, filter: (p) => !p.includes("node_modules") });
   const localDir = mkdtempSync(join(tmpdir(), "ahq-upgrade-local-"));
   for (const m of o.local ?? []) cpSync(join(fixtures, "local", m), join(localDir, m), { recursive: true });
-  const h = await hostWorld({ dirs: { official: dir, local: localDir } });
+  const h = await hostWorld({ parts: { cutover: cutoverPart }, dirs: { official: dir, local: localDir } });
   try {
     return await importCheck(h, mods);
   } finally {
