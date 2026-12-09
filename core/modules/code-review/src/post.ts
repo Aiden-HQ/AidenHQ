@@ -82,6 +82,7 @@ export function modelName(model: string): string {
 const diffLink = (repo: string, number: number, f: Stored) => `https://github.com/${repo}/pull/${number}/files#diff-${createHash("sha256").update(f.path).digest("hex")}R${f.line}`;
 const cell = (s: string) => s.replace(/\|/g, "\\|").replace(/\s*\n\s*/g, " ");
 
+const tierOf = (v: string) => (v === "skip" || v === "trivial" || v === "standard" || v === "sensitive" ? v : undefined);
 export type Review = { repo: string; number: number; head: string; run: string; partial: string | null; gated: boolean; model?: string; effort?: string; tier?: keyof typeof TIER | null; tierWhy?: string; first?: boolean; since?: string | null };
 
 /** The review's one post: the important findings as a table (each on a changed line links its comment), the ones off the diff also explained below, and the smaller notes counted (they stay on the board). */
@@ -149,9 +150,9 @@ export async function postOf(ctx: HostApi, run: string, position: string): Promi
   const repo = text(r.repo), number = Number(r.number), head = text(r.head);
   const findings = rows.map(stored);
   const lines = findings.some((f) => f.severity === "important") ? await changedLines(ctx, repo, number) : new Map<string, Set<number>>();
-  const tier = text(r.tier) as keyof typeof TIER;
+  const tier = tierOf(text(r.tier));
   const since = r.full === "true" ? "" : text(r.since);
-  const { comments = [], ...review } = render({ repo, number, head, run, partial: typeof r.partial === "string" ? r.partial : null, gated: r.mandatory === true, model: text(r.model), effort: text(r.effort), tier: tier in TIER ? tier : null, tierWhy: text(r.tier_why), first: r.first === true, since: since || null }, findings, lines);
+  const { comments = [], ...review } = render({ repo, number, head, run, partial: typeof r.partial === "string" ? r.partial : null, gated: r.mandatory === true, model: text(r.model), effort: text(r.effort), tier: tier ?? null, tierWhy: text(r.tier_why), first: r.first === true, since: since || null }, findings, lines);
   const post = (tool: CallEffect["tool"], ref: string, args: Record<string, unknown>): CallEffect => ({ position, kind: "call", connection: "github", tool, ref, args });
   return [
     post("github_pr_review", run, review),
