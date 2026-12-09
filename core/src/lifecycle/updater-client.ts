@@ -153,6 +153,9 @@ type UpdateLoopDeps = {
  * night window with auto-update on (or on Update now) it has the reviewer read the update and asks for it only when approved. A
  * refused release is told once and not reviewed again.
  */
+/** The updater alerts (by id prefix) the fleet's operator can act on: a stopped service, a full disk, a model a release broke. */
+const FLEET_ALERTS = new Set(["service", "disk", "model"]);
+
 export function createUpdateLoop(d: UpdateLoopDeps) {
   const refused = new Set<string>();
   let lastCheck = Number.NEGATIVE_INFINITY;
@@ -173,11 +176,13 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
   async function alerts(s: UpdaterStatus) {
     for (const a of s.alerts) {
       // Told once (the notice id is the alert's), then acknowledged so the updater stops listing it.
-      // Every alert (a stopped service, a disk the prune could not free, a model a release broke) is first the fleet's operator's
-      // task, which acts or files the product bug and brings the owner only what is theirs (the owner gate). The owner hears it
-      // directly when nobody files it (no monitoring module), and at once for a stopped core service. News (`info`) is theirs.
+      // What the fleet can act on (a stopped service, a disk the prune could not free, a model a release broke) is first the fleet's
+      // operator's task, which acts or files the product bug and brings the owner only what is theirs (the owner gate). The owner
+      // hears it directly when nobody files it (no monitoring module), and at once for a stopped core service. Any other alert
+      // (a firewall that stopped the agents' computers, a host prerequisite) and news (`info`) are the owner's.
       const core = a.id.startsWith("service:core:");
-      const filed = a.kind === "alert" ? await d.host.alert(a.id, a.text, core) : false;
+      const fleet = a.kind === "alert" && FLEET_ALERTS.has(a.id.split(":")[0] ?? "");
+      const filed = fleet ? await d.host.alert(a.id, a.text, core) : false;
       if (core || !filed) await d.owner.once(`updater:${a.id}`, a.text, a.kind);
       await d.client.ack([a.id]);
     }

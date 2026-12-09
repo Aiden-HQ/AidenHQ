@@ -191,7 +191,7 @@ test("an informational updater alert reaches the owner as an info notice, not a 
   await p.store.alert("a2", "The route failed");
   const x = loop(p);
   await x.l.tick();
-  expect(x.told).toEqual(["updater:a1|AidenHQ is updated to 1.2.3.|info", "host:a2|The route failed"]);
+  expect(x.told).toEqual(["updater:a1|AidenHQ is updated to 1.2.3.|info", "updater:a2|The route failed"]);
 });
 
 test("in the night window with auto-update on, the update is reviewed and started with the review", async () => {
