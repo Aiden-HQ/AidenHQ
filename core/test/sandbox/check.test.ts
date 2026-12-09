@@ -1,6 +1,6 @@
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { execFileSync, spawnSync } from "node:child_process";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { type AddressInfo, createServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -114,20 +114,6 @@ beforeAll(async () => {
   sh("docker", ["build", "-q", "-f", join(core, "test/sandbox/fake/check.Dockerfile"), "-t", IMAGE, root]);
   if (!linux) hostIp = sh("docker", ["run", "--rm", "--entrypoint", "getent", IMAGE, "hosts", "host.docker.internal"]).split(/\s+/)[0] ?? "";
   makeRepo();
-  if (linux) {
-    const t = (label: string, f: () => unknown) => { const a = Date.now(); try { f(); } catch (e) { console.error("DIAG", label, "failed", String(e).slice(0, 200)); } console.error("DIAG", label, Date.now() - a, "ms"); };
-    const SY = "anchore/syft:v1.57.2@sha256:e97e20b6e6d1699c60296b66ab337941724f9bd06ac279d893eda89601fc4b2a";
-    t("syft version (first run)", () => sh("docker", ["run", "--rm", SY, "version"]));
-    t("syft version (second run)", () => sh("docker", ["run", "--rm", SY, "version"]));
-    const scan = () => sh("docker", ["run", "--rm", "--network", "none", "--runtime=runc", "--memory", "6144m", "--cpus", "2", "-e", "SYFT_CHECK_FOR_APP_UPDATE=false", "-v", "/:/host:ro", SY, "scan", "dir:/host", ...hostSkip().split(",").flatMap((p) => ["--exclude", `./${p.replace(/^\/+/, "")}/**`]), "-q", "-o", "syft-json=/dev/null"]);
-    const args = ["run", "--rm", "--network", "none", "--runtime=runc", "--memory", "6144m", "--cpus", "2", "-e", "SYFT_CHECK_FOR_APP_UPDATE=false", "-v", "/:/host:ro", SY, "scan", "dir:/host", ...hostSkip().split(",").flatMap((p) => ["--exclude", `./${p.replace(/^\/+/, "")}/**`]), "-vv", "-o", "syft-json=/dev/null"];
-    const a0 = Date.now();
-    const r = spawnSync("docker", args, { encoding: "utf8" });
-    console.error("DIAG host scan -vv", Date.now() - a0, "ms", "exit", r.status);
-    const seen = new Set<string>();
-    for (const l of (r.stderr ?? "").split("\n")) { const m = /^\[(\d+)\]/.exec(l); if (m && !seen.has(m[1] ?? "")) { seen.add(m[1] ?? ""); console.error("DIAG", l.slice(0, 160)); } }
-    t("host scan (second)", scan);
-  }
   const others = bystanders();
   stack = { project: others[0]?.[1] ?? "aidenhq", images: others.filter(([, p]) => p === others[0]?.[1]).map(([i]) => i) };
   proc = Bun.spawn(["bun", "launcher/main.ts"], { cwd: core, env: launcherEnv(), stdout: "ignore", stderr: "inherit" });
