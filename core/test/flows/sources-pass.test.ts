@@ -328,6 +328,8 @@ test("a rate limit holds the account's other scopes for the same wait, and the n
     v.script.push(() => ({ rateLimited: { retryAfterMs: 2 * HOUR, why: "requests this window: c9 812" } }));
     s.w.clock.offsetMs += MIN;
     await until("c1 was limited", async () => (await s.scope("c1")).last_error === "rate limited: requests this window: c9 812");
+    // The limit is recorded on c1 first and held on the account's other scopes in the transaction after it.
+    await until("the other scopes were held", async () => (await Promise.all(["c2", "c3"].map(s.scope))).every((c) => new Date(c.next_at).getTime() - s.now().getTime() > 2 * HOUR - 2 * MIN));
     for (const c of ["c1", "c2", "c3"]) expect(new Date((await s.scope(c)).next_at).getTime() - s.now().getTime()).toBeGreaterThan(2 * HOUR - 2 * MIN);
     expect((await s.scope("c2")).last_error).toBeNull();
   }), 30_000);

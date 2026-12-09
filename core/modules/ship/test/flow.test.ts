@@ -174,10 +174,12 @@ test("an open thread a fix answered is resolved through the code host's reversib
   expect(await w.h.q("select tool, task_id from core.writes where tool = 'pr_resolve_thread'")).toEqual([{ tool: "pr_resolve_thread", task_id: null }]);
 }, 180_000);
 
-// Ship's tick, made due now (the kernel's own scheduler posts it), with its daily duties due again.
+// Ship's tick, made due now (the kernel's own scheduler posts it), with its daily duties due again. The tick's cron moves to
+// a yearly one, so the minute tick never takes the slot: a tick is keyed by its slot, and a minute boundary in the second after
+// this one made the forged tick the same event as the natural one already handled (no duties due then), so nothing ran for a minute.
 const tickNow = async (w: GithubWorld) => {
   await w.h.db.owner.pool.query("update mod_ship.duties set at = now() - interval '2 days'");
-  await w.h.q("update core.module_ticks set next_at = now() - interval '1 second' where module = 'ship'");
+  await w.h.q("update core.module_ticks set cron = '0 0 1 1 *', next_at = now() - interval '1 second' where module = 'ship'");
 };
 
 test("the tick nudges a quiet PR, then closes it through the gated pr_close with no agent run and no review; an author reply stops a close", async () => {
