@@ -252,7 +252,8 @@ export async function runUpgrade(host: Host, store: StateStore, target: CoreMani
   if (cur?.phase === "failed_hard") throw new Refused(`the update to ${cur.to.release} failed hard: run the installer again to repair first`);
   const from = cur ? runningOf(cur) : null;
   const force = o.force === true;
-  if (target.upgrade === "manual" && o.origin !== "install") throw new Refused(`${target.release} is a manual upgrade: run the installer to perform it`);
+  // A manual release is started by the installer for an upgrade; a forced rerun of the restored one is not an upgrade.
+  if (target.upgrade === "manual" && o.origin !== "install" && !(force && from?.release === target.release)) throw new Refused(`${target.release} is a manual upgrade: run the installer to perform it`);
   if (from && target.min_from && compareCore(from.release, target.min_from) < 0) throw new Refused(`${target.release} needs ${target.min_from} installed first`);
   if (force && from?.release !== target.release) throw new Refused(`force re-runs only the running release, not ${target.release}`);
   if (!force && from && compareCore(target.release, from.release) <= 0) throw new Refused(`${target.release} is not newer than the running ${from.release}`);

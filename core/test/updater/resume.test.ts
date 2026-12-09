@@ -26,6 +26,17 @@ const UPGRADE = ["selfDigest", "installedSchema", "disk", "missingImageBytes", "
 const BACK = [`up ${PREVIOUS.release}`, "ready"];
 
 describe("runUpgrade", () => {
+  test("a forced rerun starts the restored manual release from the CLI", async () => {
+    const manual = manifest({ release: PREVIOUS.release, upgrade: "manual" });
+    const afterRestore = state("failed", { to: manual, from: manual, settled: true, last: "restored", why: "restored by hand" });
+    const refused = setup(afterRestore);
+    await expect(runUpgrade(refused.host, refused.store, manual, { origin: "cli", manifestSha256: h("9") })).rejects.toThrow("manual upgrade");
+    const w = setup(afterRestore);
+    const s = await runUpgrade(w.host, w.store, manual, { origin: "cli", manifestSha256: h("9"), force: true });
+    expect(s.phase).toBe("good");
+    expect(w.hostCalls()).toContain(`up ${manual.release}`);
+  });
+
   test("a two-release schema upgrade (17 to 19) dumps, migrates once and reopens", async () => {
     const w = setup();
     const s = await runUpgrade(w.host, w.store, TARGET, opts);

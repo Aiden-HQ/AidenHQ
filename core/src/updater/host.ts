@@ -633,7 +633,8 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
         if (await mounted()) await run([...compose, "up", "-d"]);
         throw e;
       }
-      await ok([...compose, "up", "-d", "--remove-orphans"], `starting ${running.release} again`);
+      // The containers stopped on the old vault's files: recreate them so none keeps a mount of a file the new vault replaced.
+      await ok([...compose, "up", "-d", "--remove-orphans", "--force-recreate"], `starting ${running.release} again`);
       await joinModuleNetworks().catch((e: unknown) => console.error("updater: joining the kernel to the module networks failed", e));
       // Last, so a run cut short is done again: the unit, its sealed password, the encrypted folder and its recovery key file.
       for (const f of [unit, join(etc, "credstore.encrypted", "aidenhq-core-vault"), join(o.home ?? "/root", "aidenhq-core-vault-recovery.txt")]) rmSync(f, { force: true });
