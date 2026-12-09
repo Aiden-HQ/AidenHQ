@@ -14,6 +14,7 @@ import { agoLabel, runTime } from "./util";
 import { EmptyState, PageHeader, Tag } from "./ui";
 import { ScheduleField } from "./ScheduleField";
 import { cap } from "./format";
+import { displayName } from "./connection-groups";
 import "./settings.css";
 import "./modules.css";
 import "./library.css";
@@ -104,6 +105,7 @@ function ScheduleRow({ r, stale, reload, onSignIn }: { r: ScheduledRow; stale: b
           {r.paused && <Tag tone="needs">Paused</Tag>}
         </h3>
         <span className="sched-when">{cap(cronText(r.cron))} · {r.tz}</span>
+        {r.waiting.length > 0 && <span className="sched-waiting">Waiting for {r.waiting.map(displayName).join(", ")}: it skips each slot until then. <a href="#/connections">Connect</a></span>}
         <span className="sched-next">{r.paused ? "Paused: it won't run until you resume it." : r.nextRunAt ? `Next run ${inZone(r.nextRunAt, r.tz)}` : "No run scheduled"}</span>
       </div>
       <div className="sched-last" aria-label="Last due">

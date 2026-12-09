@@ -37,6 +37,7 @@ const row: ScheduledRow = {
   lastRunAt: null,
   last: null,
   paused: false,
+  waiting: [],
   task: null,
   revs: { paused: 3, cron: 0, tz: 0 },
 };
@@ -90,6 +91,12 @@ describe("Scheduled", () => {
     expect(ids).toHaveLength(3);
     expect(ids[1]).toBe(ids[0]);
     expect(ids[2]).not.toBe(ids[0]);
+  });
+
+  it("a schedule whose connection is missing says which, with the link to connect it", async () => {
+    const { el } = await mount(() => reply(200, {}), [{ ...row, waiting: ["google_calendar"] }]);
+    expect(el.textContent).toContain("Waiting for Google calendar");
+    expect(el.querySelector('a[href="#/connections"]')?.textContent).toBe("Connect");
   });
 
   it("Pause saves the schedule's paused field on its revision", async () => {
