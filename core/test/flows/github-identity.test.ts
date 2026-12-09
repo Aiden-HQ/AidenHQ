@@ -243,3 +243,50 @@ test("a private key pasted on one line (a single-line box took its line breaks o
   expect(await g.h.host.saveSecret("github", "github_checker_app_key", flat)).toEqual({ ok: true });
   expect(await installApps(g.h.vault.vault, { api: g.vendor.url }).checker?.token("acme/api", { checks: "write" })).toEqual({ token: "checker-token", app: "123456" });
 });
+
+test("a direct merge needs contents and workflows: an installation short of workflows files it as the owner", async () => {
+  const installed: Record<string, Record<string, string>> = { "acme/api": { contents: "write", metadata: "read" } };
+  g = await pool("merge", {
+    app: app({ installed }),
+    publish: { listed: () => true },
+    stubs: { reviewer: { manifest: "worker: { entry: src/main.ts }\nprovides: [review_gate]", main: `export default { ops: { review: (rest) => { if (rest !== "gate") throw new Error("no review op " + rest); return { verdict: "pass", reasons: [] }; } } };` } },
+  });
+  const state = {
+    data: {
+      repository: {
+        defaultBranchRef: { name: "main" },
+        squashMergeAllowed: true,
+        pullRequest: {
+          number: 7,
+          state: "OPEN",
+          headRefOid: SHA,
+          baseRefName: "main",
+          isInMergeQueue: false,
+          mergeStateStatus: "CLEAN",
+          reviewDecision: null,
+          labels: { nodes: [] },
+          commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: [{ __typename: "CheckRun", databaseId: 1, name: "ci-required", status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-12-09T10:00:00Z", completedAt: "2026-12-09T10:05:00Z" }] } } } }] },
+        },
+      },
+    },
+  };
+  g.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/repos/acme/api/installation") return { status: 200, body: { id: 7, permissions: installed["acme/api"] } };
+    if (p === "/app/installations/7/access_tokens") return { status: 201, body: { token: "app-token", expires_at: new Date(Date.now() + 3_600_000).toISOString() } };
+    if (p === "/graphql") return { status: 200, body: state };
+    if (r.method === "PUT" && p === "/repos/acme/api/pulls/7/merge") return { status: 200, body: { merged: true, sha: SHA } };
+    return { status: 404, body: {} };
+  };
+  expect(await g.call("pr_merge", { repo: "acme/api", number: 7, head: SHA })).toMatchObject({ kind: "ok", result: { merged: true, sha: SHA } });
+  const owner = mutations(g).at(-1);
+  expect([path(owner!), owner?.headers.authorization]).toEqual(["/repos/acme/api/pulls/7/merge", OWNER]);
+  expect((await g.h.q("select account, state from core.writes order by created_at desc limit 1"))[0]).toEqual({ account: "default", state: "delivered" });
+  // The installation accepts workflows: the same write is filed as the App, and the mint asks exactly contents and workflows.
+  installed["acme/api"] = { contents: "write", metadata: "read", workflows: "write" };
+  expect(await g.call("pr_merge", { repo: "acme/api", number: 7, head: SHA })).toMatchObject({ kind: "ok" });
+  const byApp = mutations(g).at(-1);
+  expect([path(byApp!), byApp?.headers.authorization]).toEqual(["/repos/acme/api/pulls/7/merge", APP]);
+  expect(g.vendor.seen.filter((r) => path(r) === "/app/installations/7/access_tokens").map((r) => JSON.parse(r.body.toString()).permissions)).toEqual([{ contents: "write", workflows: "write" }]);
+  expect((await g.h.q("select account from core.writes order by created_at desc limit 1"))[0]?.account).toBe("app:12345");
+}, 60_000);

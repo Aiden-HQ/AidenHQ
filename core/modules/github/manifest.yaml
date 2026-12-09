@@ -58,7 +58,8 @@ connections:
     app:
       target: /repos/([^/]+/[^/]+)(?:/.*)?
       routes:
-        - { path: "/repos/[^/]+/[^/]+/pulls/\\d+/merge", permission: contents }
+        # A merge of a PR whose diff changes .github/workflows/ needs workflows too: GitHub refuses an App short of it.
+        - { path: "/repos/[^/]+/[^/]+/pulls/\\d+/merge", permission: [contents, workflows] }
         - { path: "/repos/[^/]+/[^/]+/pulls/\\d+/update-branch", permission: [contents, pull_requests] }
         # Opening a pull request: GitHub refuses a token that cannot read the repository's refs (422 "not all refs are readable"), so a POST asks contents too (a read of the list needs only pull_requests) rides along (legacy's App token held every permission).
         - { path: "/repos/[^/]+/[^/]+/pulls", methods: [POST], permission: [pull_requests, contents] }
