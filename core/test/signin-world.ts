@@ -21,7 +21,7 @@ export async function closeSignin() {
 }
 
 // A module whose connections sign in to the fake vendor, written at test start because the manifest carries its port.
-export function signinModule(base: string): string {
+function signinModule(base: string): string {
   const root = mkdtempSync(join(tmpdir(), "ahq-signin-"));
   const dir = join(root, "sgnvendor");
   mkdirSync(dir);
