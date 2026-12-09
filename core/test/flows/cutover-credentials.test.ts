@@ -545,11 +545,11 @@ describe("a saved sign-in whose borrowing connections move", () => {
     const widened = await credentialsPort({ store: w.core.store, ws: w.ws, vault, manifests: [borrowing({ hosts: ["api.example"] })] });
     expect(await widened.get("slack")).toBeUndefined();
     expect(await widened.unbound("slack")).toBe(true);
-    // The token as the release before this one saved it: the borrower fingerprint was folded into the lender's tenant.
+    // A saved token whose borrower fingerprint is folded into the lender's tenant.
     const legacy = createHash("sha256").update(JSON.stringify(["", [["slack_user", "https://api.example", ""]]])).digest("hex");
     const token = JSON.parse(vault.get(borrowed(w)) ?? "null");
     vault.put(borrowed(w), JSON.stringify({ ...token, tenant: legacy, borrowers: undefined }));
-    // The old folded hash cannot prove only a host moved, so it is not reused for the widened destination either.
+    // A folded hash cannot prove only a host moved, so it is not reused for the widened destination either.
     expect(await widened.get("slack")).toBeUndefined();
     expect(await widened.unbound("slack")).toBe(true);
   });

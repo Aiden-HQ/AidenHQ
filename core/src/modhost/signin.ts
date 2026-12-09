@@ -361,7 +361,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
         return t;
       }
       // The grant is for the destination the sign-in started with: one that changed since is refused, never relabelled.
-      if (row.binding !== JSON.stringify(d.creds.binding(row.connection))) {
+      if (!d.creds.bindingMatches(row.connection, row.binding)) {
         await spend();
         return refuse("changed", `${row.connection}'s address changed since this sign-in started; start again from the board`);
       }
@@ -391,7 +391,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
         await spend();
         return refuse("vendor", `the vendor refused the sign-in: ${words(err)}`);
       }
-      const saved = await d.creds.put(row.connection, row.account, tokenFor(pair, client, { token: row.token_endpoint, issuer: row.issuer }), async (tx) => row.binding === JSON.stringify(d.creds.binding(row.connection)) && !replaced() && (await spend(tx)).rowCount === 1);
+      const saved = await d.creds.put(row.connection, row.account, tokenFor(pair, client, { token: row.token_endpoint, issuer: row.issuer }), async (tx) => d.creds.bindingMatches(row.connection, row.binding) && !replaced() && (await spend(tx)).rowCount === 1);
       if (!saved) return refuse("disconnected", `${row.connection} was disconnected or its address changed while this sign-in finished; connect again from the board`);
       await d.store.pool.query(
         `insert into core.signin_redirects (workspace_id, connection, client_id, origin) values ($1, $2, $3, $4)

@@ -49,8 +49,7 @@ export const StoredToken = z.object({
   endpoint: z.string().optional(),
   resource: z.string().optional(),
   tenant: z.string().optional(),
-  // A hash of the borrowing connections that may send it (their names, addresses and tenant headers), kept apart from the
-  // lender's own destination so a borrower's declared hosts can move without asking for a new sign-in.
+  // A hash of the borrowing connections that may send it (names, addresses, tenant headers, declared hosts), apart from the lender's own destination.
   borrowers: z.string().optional(),
   // The auth kind it was saved for: a token saved as one kind is never sent as another.
   auth: z.string().optional(),

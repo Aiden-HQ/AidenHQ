@@ -98,6 +98,32 @@ test("a sign-in legacy itself had signed out is not resumed on open", async () =
   expect(await s.status("sgn-use")).toEqual({ status: "needs_connect", problem: "legacy itself had it signed out: connect it again" });
 });
 
+test("a sign-in started before the upgrade completes while its folded binding still names the same destination", async () => {
+  const s = await setup();
+  const { back } = await s.authorize("sgn-lend");
+  const [state] = await s.w.q("select state_hash, binding from core.signin_states where workspace_id = $1 and connection = 'sgn-lend'", [s.w.ws]);
+  if (!state) throw new Error("the sign-in state was not saved");
+  // The binding a sign-in saved before borrowers were hashed on their own: the folded tenant, no borrower fingerprint.
+  const current = JSON.parse(String(state.binding));
+  const legacy = createHash("sha256").update(JSON.stringify([current.tenant ?? "", [["sgn-use", `${s.v.base}/api`, ""]]])).digest("hex");
+  await s.w.q("update core.signin_states set binding = $3 where workspace_id = $1 and state_hash = $2", [s.w.ws, state.state_hash, JSON.stringify({ ...current, tenant: legacy, borrowers: undefined })]);
+  expect((await s.land(back)).status).toBe(200);
+  expect(await s.status("sgn-lend")).toEqual({ status: "connected", problem: null });
+  expect(await s.status("sgn-use")).toEqual({ status: "connected", problem: null });
+});
+
+test("resuming a lapsed lending sign-in leaves a borrower signed out for its own reason", async () => {
+  const s = await setup();
+  await s.connect("sgn-lend");
+  const file = tokenFile(s.w, "sgn-lend", "default");
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), expires_at: Date.now() - 1000 }));
+  await s.w.q("update core.connections set status = 'needs_connect', problem = null, unbound = false where workspace_id = $1 and name = 'sgn-lend'", [s.w.ws]);
+  await s.w.q("update core.connections set status = 'needs_connect', problem = 'its own check refused it', unbound = false where workspace_id = $1 and name = 'sgn-use'", [s.w.ws]);
+  expect(await s.w.host.signin.resumeSignins()).toEqual({ resumed: ["sgn-lend"], retry: [] });
+  expect(await s.status("sgn-lend")).toEqual({ status: "connected", problem: null });
+  expect(await s.status("sgn-use")).toEqual({ status: "needs_connect", problem: "its own check refused it" });
+});
+
 test("a saved sign-in that cannot be read is retried and does not stop the pass", async () => {
   const s = await setup();
   await s.connect("sgn-dyn");
@@ -144,7 +170,7 @@ test("a new revision that adds a borrower's declared host asks for a sign-in ins
   await s.connect("sgn-lend");
   expect(await s.status("sgn-lend")).toEqual({ status: "connected", problem: null });
   expect(await s.status("sgn-use")).toEqual({ status: "connected", problem: null });
-  // The token as the release before this one saved it: the borrower fingerprint was folded into the lender's tenant.
+  // A saved token whose borrower fingerprint is folded into the lender's tenant.
   const file = tokenFile(s.w, "sgn-lend", "default");
   const token = JSON.parse(readFileSync(file, "utf8"));
   const legacy = createHash("sha256").update(JSON.stringify(["", [["sgn-use", `${s.v.base}/api`, ""]]])).digest("hex");

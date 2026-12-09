@@ -46,6 +46,8 @@ export type CredentialStore = Credentials & {
   signsIn(connection: string): boolean;
   // The destination a token for this connection is bound to; `put` stamps it on every token.
   binding(connection: string): Binding;
+  // Whether a binding saved with a sign-in still names this connection's destination: the current shape, or the folded one.
+  bindingMatches(connection: string, saved: string): boolean;
   /** The connection's own destination, without what the connections borrowing its sign-in add to the binding. */
   destination(connection: string): Binding;
   setStatus(connection: string, status: "connected" | "needs_connect", tx?: Tx): Promise<void>;
@@ -61,6 +63,7 @@ export const connectionDir = (ws: WorkspaceId, connection: string) => `connectio
 const lockKey = (ws: WorkspaceId, ...parts: string[]) => `core.credentials:${ws}:${parts.join("/")}`;
 const lock = (tx: Tx, key: string) => tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [key]);
 const Row = z.object({ account: z.string(), is_default: z.boolean() });
+const ResumedRow = z.object({ name: z.string(), status: StatusRow.shape.status, problem: z.string().nullable(), unbound: z.boolean() });
 
 export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault; registry: Registry; net: NetPolicy; held?: () => boolean; wait?: (ms: number) => Promise<void> }): CredentialStore {
   const tokenPath = (connection: string, account: string) => `${connectionDir(d.ws, connection)}/${account}.json`;
@@ -139,8 +142,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
     const b = binding(connection);
     return { ...t, endpoint: b.endpoint, resource: b.resource, tenant: b.tenant, auth: b.auth, borrowers: b.borrowers };
   };
-  // Releases before borrowers were hashed on their own folded them into the lender's tenant, hosts included. A token
-  // in that shape reads as bound while it still matches, and is restamped in the current shape.
+  // A saved token with the borrower fingerprint folded into the lender's tenant fits only while that hash still matches.
   const folded = (connection: string): Binding | undefined => {
     const own = destination(connection);
     const others = borrowers(connection).slice(1);
@@ -159,8 +161,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
     const want = borrowerFingerprint(connection);
     if (want === undefined) return t.tenant === own.tenant && t.borrowers === undefined ? "bound" : "miss";
     if (t.borrowers !== undefined) return t.tenant === own.tenant && t.borrowers === want ? "bound" : "miss";
-    // Saved before borrowers were hashed on their own; the lender's tenant held the borrower fingerprint. It named the
-    // same destination when the hash still matches, and is restamped in the current shape on first read.
+    // A folded tenant names the same destination when its hash still matches; the read restamps it in the current shape.
     const was = folded(connection);
     if (was && t.tenant === was.tenant) return "legacy";
     // A mismatch cannot prove only hosts moved: a borrower's address or tenant may have, so the grant is not reused.
@@ -170,6 +171,11 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
     const restamped = stamp(connection, t);
     d.vault.put(tokenPath(connection, account), JSON.stringify(restamped));
     return restamped;
+  };
+  const bindingMatches = (connection: string, saved: string): boolean => {
+    if (saved === JSON.stringify(binding(connection))) return true;
+    const was = folded(connection);
+    return was !== undefined && saved === JSON.stringify(was);
   };
   // A token whose borrower fingerprint moved is restamped under the account lock, so a sign-in that landed meanwhile wins.
   const restampLocked = (connection: string, account: string): Promise<StoredToken | undefined> =>
@@ -321,8 +327,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
     if (!t) return undefined;
     const state = bindingState(connection, t);
     if (state === "miss") return undefined;
-    // A carried token in the old folded shape is restamped once the release is open: never while it is held, so a
-    // rollback to the release before this one still reads the shape it wrote.
+    // A folded token waits for the release to open before restamping, so a rollback still reads the shape it wrote.
     if (state === "legacy" && !d.held?.()) {
       t = await restampLocked(connection, name);
       if (!t) return undefined;
@@ -343,6 +348,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
   return {
     get,
     binding,
+    bindingMatches,
     destination,
     setStatus,
     async headers(b) {
@@ -409,15 +415,17 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
       return d.store.tx(async (tx) => {
         // Every row that sends the sign-in, locked in the order a status report takes them.
         const { rows } = await tx.query(
-          `select name, status from core.connections where workspace_id = $1 and name = any($2) order by name collate "C" for update`,
+          `select name, status, problem, unbound from core.connections where workspace_id = $1 and name = any($2) order by name collate "C" for update`,
           [d.ws, borrowers(connection)],
         );
         const saved = await tx.query("select 1 from core.connection_accounts where workspace_id = $1 and connection = $2 limit 1", [d.ws, connection]);
         if (!saved.rowCount) return false;
         let changed = false;
         for (const r of rows) {
-          if (r.status !== "needs_connect") continue;
-          await reportStatus(tx, d.ws, z.string().parse(r.name), { status: "connected" });
+          const row = ResumedRow.parse(r);
+          // Only a row the lapsed sign-in signed out is restored: a legacy sign-out or a moved destination keeps its reason.
+          if (row.status !== "needs_connect" || row.problem !== null || row.unbound) continue;
+          await reportStatus(tx, d.ws, row.name, { status: "connected" });
           changed = true;
         }
         return changed;
