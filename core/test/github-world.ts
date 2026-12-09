@@ -120,7 +120,8 @@ export async function githubWorld(o: { moduleTicks?: boolean; modules?: string[]
     for (const key of touched) await setting(key, null);
     touched.clear();
     const tables = await h.q("select tablename from pg_tables where schemaname = 'mod_github' and tablename <> 'aidenhq_migrations'");
-    if (tables.length) await h.db.owner.pool.query(`truncate ${tables.map((t) => `mod_github.${String(t.tablename)}`).join(", ")}`);
+    // Row deletes, not truncate: a worker still finishing the last test's write must not deadlock on a table lock.
+    for (const t of tables) await h.db.owner.pool.query(`delete from mod_github.${String(t.tablename)}`);
   };
   return {
     h,
