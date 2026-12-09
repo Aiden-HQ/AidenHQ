@@ -78,9 +78,9 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     return Boolean(want && got && timingSafeEqual(digest(want), digest(got)));
   };
   // The caller and, for a session, the record it was launched with, read in the token check's own transaction.
+  const bearer = (req: Request) => /^Bearer (\S+)$/.exec(req.headers.get("authorization") ?? "")?.[1];
   const caller = (req: Request) => {
-    const m = /^Bearer (\S+)$/.exec(req.headers.get("authorization") ?? "");
-    const token = m?.[1];
+    const token = bearer(req);
     if (!token) return Promise.resolve(undefined);
     return store.tx(async (tx) => {
       const c = await verifySandboxToken(tx, token, d.read);
@@ -117,7 +117,7 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
     stream: true,
     handler: box(async (who, req) => {
       // A model check calls any model the install's list prices (legacy's `check` token), billed to the check's envelope.
-      if (who.c.kind === "check") return who.model && who.c.envelope ? forwardModel({ env: { ws: who.c.ws, id: who.c.envelope }, models: null, route, req, ...(who.module ? { affinity: `${who.c.ws}:check:${who.module}` } : {}) }, { ...d.gateway, store }) : status(403, "forbidden");
+      if (who.c.kind === "check") return who.model && who.c.envelope ? forwardModel({ env: { ws: who.c.ws, id: who.c.envelope }, models: null, route, req, token: bearer(req) ?? "", ...(who.module ? { affinity: `${who.c.ws}:check:${who.module}` } : {}) }, { ...d.gateway, store }) : status(403, "forbidden");
       const s = session(who);
       if (!s || !s.c.envelope) return status(403, "forbidden");
       // The provider the session was launched on: OpenRouter, or for an agent run its plan. A coding session on the owner's
@@ -133,7 +133,7 @@ export function sandboxRoutes(store: Store, d: SandboxDeps): SandboxRoute[] {
       // An agent run waits out a provider pause (its plan limit, a lost sign-in): its box's run state says so, for this generation.
       const box = { ws: s.c.ws, id: s.c.sandbox, gen: s.c.gen };
       const paused = s.spec.mode === "agent" ? (p: Pause) => store.tx(async (tx) => void (await tx.query("update core.sandboxes set run_state = coalesce(run_state, '{}'::jsonb) || jsonb_build_object('paused', $4::jsonb) where workspace_id = $1 and id = $2 and gen = $3", [box.ws, box.id, box.gen, JSON.stringify(p)]))) : undefined;
-      return forwardModel({ env: { ws: s.c.ws, id: s.c.envelope }, models: s.spec.models, route, req, web, provider, ...(s.agentId ? { affinity: `agent:${s.agentId}` } : {}), ...(paused ? { paused } : {}) }, { ...d.gateway, store });
+      return forwardModel({ env: { ws: s.c.ws, id: s.c.envelope }, models: s.spec.models, route, req, token: bearer(req) ?? "", web, provider, ...(s.agentId ? { affinity: `agent:${s.agentId}` } : {}), ...(paused ? { paused } : {}) }, { ...d.gateway, store });
     }),
   }));
 

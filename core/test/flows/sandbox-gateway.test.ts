@@ -437,7 +437,52 @@ test("a refused or unreachable upstream holds nothing", async () => {
   const w = await world();
   w.or.reply({ status: 400, body: JSON.stringify({ error: { message: "bad request" } }) });
   expect((await w.post("/api/v1/responses", { model: MODEL, input: "a" })).status).toBe(400);
-  expect(await w.children()).toEqual([{ status: "settled", cost: 0, generation_id: null }]);
+  // A refusal that named a generation ran nothing either; a 5xx that named one keeps its hold.
+  w.or.reply({ status: 429, headers: { "x-generation-id": "gen-429" }, body: JSON.stringify({ error: { message: "temporarily rate-limited upstream", code: 429 } }) });
+  expect((await w.post("/api/v1/responses", { model: MODEL, input: "b" })).status).toBe(429);
+  w.or.reply({ status: 503, headers: { "x-generation-id": "gen-503" }, body: JSON.stringify({ error: { message: "overloaded", code: 503 } }) });
+  expect((await w.post("/api/v1/responses", { model: MODEL, input: "c" })).status).toBe(503);
+  expect(await w.children()).toEqual([
+    { status: "settled", cost: 0, generation_id: null },
+    { status: "settled", cost: 0, generation_id: "gen-429" },
+    { status: "reserved", cost: null, generation_id: "gen-503" },
+  ]);
+});
+
+test("a stream that fails before any output costs nothing; one that fails after output is trued up", async () => {
+  const w = await world();
+  // An upstream's rate limit, reported in the stream after the generation was named: nothing ran, so nothing is owed.
+  w.or.reply(sse({ type: "response.created", response: { id: "gen-rl" } }, { type: "response.failed", response: { id: "gen-rl", status: "failed", error: { code: 429, message: "temporarily rate-limited upstream" } } }));
+  expect(await (await w.post("/api/v1/responses", { model: MODEL, input: "a", stream: true })).text()).toContain("response.failed");
+  // The same refusal after some output, and a 5xx before any: either may follow billed work, so the provider's record says
+  // what it cost (the test's true-up answers 0.25).
+  w.or.reply(sse({ type: "response.created", response: { id: "gen-mid" } }, { type: "response.output_text.delta", delta: "half" }, { type: "response.failed", response: { id: "gen-mid", status: "failed", error: { code: 429, message: "rate-limited" } } }));
+  expect(await (await w.post("/api/v1/responses", { model: MODEL, input: "b", stream: true })).text()).toContain("response.failed");
+  w.or.reply(sse({ type: "response.created", response: { id: "gen-5xx" } }, { type: "error", code: 502, message: "upstream went away" }));
+  expect(await (await w.post("/api/v1/responses", { model: MODEL, input: "c", stream: true })).text()).toContain("went away");
+  expect(await until("all settled", async () => {
+    const k = await w.children();
+    return k.every((c) => c.status === "settled") && k.length === 3 ? k : undefined;
+  })).toEqual([
+    { status: "settled", cost: 0, generation_id: "gen-rl" },
+    { status: "settled", cost: 0.25, generation_id: "gen-mid" },
+    { status: "settled", cost: 0.25, generation_id: "gen-5xx" },
+  ]);
+});
+
+test("the box's own token never reaches the model, wherever it shows up in the call", async () => {
+  const w = await world({ agent: {} });
+  w.or.reply(sse({ type: "response.created", response: { id: "gen-t1" } }, { type: "response.completed", response: { id: "gen-t1", usage: { input_tokens: 1, output_tokens: 1, cost: 0.001 } } }));
+  // A command that printed the environment, as its output comes back to the model.
+  const printed = `AIDENHQ_RUN_TOKEN=${w.token}\nOPENROUTER_API_KEY=${w.token}`;
+  // Spelt with JSON's \u escapes, as any serializer may: masked all the same.
+  const spelt = JSON.stringify({ model: MODEL, stream: true, input: [{ type: "function_call_output", call_id: "c1", output: printed }] }).replaceAll("ahqs_", "\\u0061hqs_");
+  const r = await fetch(`${w.http.url}/sandbox/api/v1/responses`, { method: "POST", headers: { "content-type": "application/json", ...w.headers() }, body: spelt });
+  expect(r.status).toBe(200);
+  await r.text();
+  const sent = JSON.stringify(w.or.requests[0]?.body);
+  expect(sent).not.toContain(w.token);
+  expect(sent).toContain("AIDENHQ_RUN_TOKEN=[this computer's AidenHQ token]");
 });
 
 test("stale or foreign tokens get nothing", async () => {

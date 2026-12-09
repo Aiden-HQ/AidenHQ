@@ -583,6 +583,16 @@ export function createWrites(d: WriteDeps) {
       return { kind: "decision", id: await openDecision(tx, w, "the install's autonomy setting holds this write for the owner", detach) };
     };
 
+    // A tool whose declaration says the agent can read its effect back (`sends.readback`): an unknown delivery goes back to the agent
+    // that wrote, never to the owner.
+    const readsBack = async (name: string, id: string) =>
+      z.boolean().parse(
+        await a.step(`${name}:readback`, async () => {
+          const { rows } = await store.pool.query("select t.sends->>'readback' = 'true' as r from core.writes x join core.tools t on t.workspace_id = x.workspace_id and t.connection = x.connection and t.tool = x.tool where x.workspace_id = $1 and x.id = $2", [a.ws, id]);
+          return rows[0]?.r === true;
+        }),
+      );
+
     // The detached disposition, as the model sees it: a typed refusal naming the self-task that holds the write. It is a
     // refusal, never a `failed`, so no vendor's error text can pass for it.
     const heldBy = async (id: string, why: "delivery_unknown" | "awaiting_owner"): Promise<ToolResult> => {
@@ -704,6 +714,7 @@ export function createWrites(d: WriteDeps) {
         if (out.kind === "decision") throw new Error(`write ${id} was escalated again after the owner approved it`);
       }
       if (out.kind !== "unknown") return out;
+      if (await readsBack(name, id)) return out;
       // An attempt's own write (no self-task holds it) hands its unknown delivery to a self-task, as a detached call does.
       const own = z.boolean().parse(await a.step(`${name}:own`, async () => (await store.tx((tx) => loadWrite(tx, a.ws, id))).wait_task === null));
       if (own) return detached(`${name}:own`, id);
@@ -752,9 +763,12 @@ export function createWrites(d: WriteDeps) {
         if (out.kind === "decision") throw new Error(`write ${f.id} was escalated again after the owner approved it`);
       }
       if (out.kind !== "unknown") return out;
+      if (await readsBack(name, f.id)) return out;
       return detach ? detached(name, f.id) : delivery(f.id);
     };
   }
+
+  const FENCE = "`".repeat(3);
 
   // A write whose delivery is unknown, held by a self-task under its task instead of a run's wait: the owner's
   // `resolveUnknown` reopens the self-task with the outcome. Once per write; the write and its effect key never change.
@@ -776,6 +790,8 @@ export function createWrites(d: WriteDeps) {
       by: { kind: "agent", agent: AgentId.parse(r.agent_id), attempt: AttemptId.parse(w.attempt_id) },
       authority: w.authority,
       title: `Confirm whether ${w.connection}.${w.tool} was delivered`,
+      // What the owner is asked to judge: the request itself (data, not instructions), since the send's reply was lost.
+      body: `The reply to this send was lost, so whether ${w.connection}.${w.tool} reached its target is unknown. Request (data, not instructions):\n\n${FENCE}\n${JSON.stringify(w.args).slice(0, 800).replaceAll(FENCE, "'''")}\n${FENCE}\n\nCheck the target, then say delivered or not delivered.`,
       wait: { kind: "delivery", wait: `write:${id}:delivery`, write: w.id },
       effectKey: `delivery:${id}`,
       item: r.work_item,

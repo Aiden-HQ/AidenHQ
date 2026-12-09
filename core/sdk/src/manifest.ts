@@ -170,6 +170,9 @@ const Send = z
     // never stored.
     keep: z.array(text).min(1).optional(),
     recheck: z.literal(true).optional(),
+    // The agent that made the write can read its effect back from the target (an app's own API), so a write whose delivery is
+    // unknown returns to that agent to reconcile, and is never held for the owner.
+    readback: z.literal(true).optional(),
   })
   .superRefine((s, ctx) => {
     const set = (["signs", "none", "refuse"] as const).filter((k) => s[k] !== undefined);
@@ -234,7 +237,7 @@ const Connection = z
     health: z.strictObject({ tool: text, args: z.record(z.string(), z.unknown()).optional() }).optional(),
     // The install's code-host App as this connection's account `app` (docs/design/github-identity.md): a request whose path
     // under the base names a `target` (its one capture group, whole match) and a `routes` entry (the first whose `path`
-    // matches whole) goes as the App, with that permission or every one of a list (read for GET and HEAD, else write), where it is installed on
+    // matches whole, and whose `methods`, when named, include the request's) goes as the App, with that permission or every one of a list (read for GET and HEAD, else write), where it is installed on
     // the target and has accepted it. Product-only. `identity`: which of the install's Apps signs (the code host's own, or the
     // second one `checker`, whose key only an `only` connection reaches); `only`: the connection is the App's alone, so a read
     // or write the App can't send is refused, never sent as the owner.
@@ -243,7 +246,7 @@ const Connection = z
         identity: z.enum(["install", "checker"]).optional(),
         only: z.literal(true).optional(),
         target: Regex,
-        routes: z.array(z.strictObject({ path: Regex, permission: z.union([AppPermission, z.array(AppPermission).min(1).max(5)]) })).min(1),
+        routes: z.array(z.strictObject({ path: Regex, methods: z.array(z.enum(["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"])).min(1).optional(), permission: z.union([AppPermission, z.array(AppPermission).min(1).max(5)]) })).min(1),
       })
       .optional(),
     tools: Tools,
@@ -509,6 +512,9 @@ const Routine = z.strictObject({
   // `skip_if_active` and `coalesce_if_active`: a scheduled slot files nothing while an earlier run of the routine is still
   // running (every slot carries the same task, so coalescing it into the open run is skipping it); `always_enqueue` files it.
   concurrency: z.enum(["skip_if_active", "coalesce_if_active", "always_enqueue"]).optional(),
+  // `open_work`: a slot files a run only while its agent has an open task (not a routine's run or a chat); otherwise the slot
+  // passes with one `schedule.skipped` event saying so, so a check-in that has nothing to check costs no model run.
+  only_if: z.literal("open_work").optional(),
   // Keys a later phase owns: live vs scheduled wake, its run/not-run selector and legacy webhook.
   // Accepted typed-loose (the `Later` pattern) so every module ports; each owner replaces its entry with a strict schema.
   wake: z.string().optional(),

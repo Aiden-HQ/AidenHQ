@@ -98,6 +98,7 @@ routines:
     agent: maintainer
     description: A scheduled check-in on your open work (how you work, "Check-ins").
     concurrency: skip_if_active
+    only_if: open_work
     schedules:
       - { schedule: "43 */4 * * *", timezone: "${settings.timezone}", label: every 4 hours }
   maintainer-triage:
@@ -153,6 +154,7 @@ subscribes:
     filter:
       kind:
         - issues.opened
+        - pull_request.opened
         - issues.labeled
         - issues.unlabeled
         - issues.closed

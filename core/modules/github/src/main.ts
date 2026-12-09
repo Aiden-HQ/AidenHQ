@@ -19,6 +19,7 @@ import type { Ctx, Read, Write } from "./tool.ts";
 import { sourceOp } from "./source-op.ts";
 import { upkeepReads, upkeepWrites } from "./upkeep.ts";
 import { onDeploy } from "./deploys.ts";
+import { onProblems } from "./upgrade.ts";
 import { armedFor, onWait, waitReads } from "./waits.ts";
 import { linkedState } from "./linked.ts";
 import { writes as coreWrites } from "./writes.ts";
@@ -77,9 +78,10 @@ export function github(api: Api, rates: Rates = shared): ModuleDef {
       linked: async (rest, input, ctx) => (rest === "state" ? linkedState(input, ctxOf(ctx).gh, ctx) : Promise.reject(new Error(`github has no op linked:${rest}`))),
       // The github source (source-op.ts): decl, scopes, start, fetch.
       source: sourceOp,
-      // `subscriber:github.on_wait`: the feed's closes and default-branch pushes end the waits `github_wait` armed (waits.ts); `on_deploy`: a settled deploy wakes the deployed waits (deploys.ts).
+      // `subscriber:github.on_wait`: the feed's closes and default-branch pushes end the waits `github_wait` armed (waits.ts); `on_deploy`: a settled deploy wakes the deployed waits (deploys.ts) and an upgrade problem is filed (upgrade.ts).
       subscriber: async (rest, input, ctx) => {
-        if (rest === "github.on_deploy" || rest === "on_deploy") return onDeploy(input, ctx);
+        // `on_deploy` hears the kernel's own events: a settled deploy, and a problem its check after an update found (upgrade.ts).
+        if (rest === "github.on_deploy" || rest === "on_deploy") return [...(await onDeploy(input, ctx)), ...onProblems(input)];
         if (rest !== "github.on_wait" && rest !== "on_wait") throw new Error(`github has no subscriber ${rest}`);
         const events = z.object({ events: z.array(z.unknown()) }).parse(input).events;
         // The merges among them are only queued for churn here; the tick counts them (churn-pass.ts), off the waits' path.

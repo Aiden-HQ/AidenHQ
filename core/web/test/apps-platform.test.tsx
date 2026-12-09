@@ -5,6 +5,7 @@ import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { appsApi } from "../src/modules/apps-platform/apps-api";
 import { readApps, readDeploys, readLogs, sharedUrl, whoOpens, writeBuilding, writeFailure } from "../src/modules/apps-platform/data";
+import { appStatus } from "../src/modules/apps-platform/apps-model";
 import { RunControls } from "../src/modules/apps-platform/RunControls";
 import { Sharing } from "../src/modules/apps-platform/Sharing";
 import { stubGlobal, unstubAllGlobals } from "./stubs";
@@ -38,6 +39,21 @@ describe("reading the platform's answers", () => {
     expect(apps[0]).toMatchObject({ title: "Alpha", does: "Tracks alphas", owner: "app-maintainer", sha: "a".repeat(40), deployed_at: Date.parse("2026-12-06T10:00:00Z") });
     // Not a list at all: an error the page shows, never an empty page.
     expect(() => readApps({ error: "x" })).toThrow(/no list of apps/);
+  });
+
+  it("reads an app with no deploy yet as pending and one whose module is not loaded as unknown, never as failures", () => {
+    const { apps } = readApps([
+      { name: "delta", status: null, last: null, pending_first_deploy: true },
+      { name: "eps", status: null, last: { gen: 2, state: "failed", at: "2026-12-06T09:00:00Z" }, unavailable: "its module eps isn't loaded right now" },
+    ]);
+    expect(apps.map((a) => [a.name, a.state])).toEqual([["delta", "pending"], ["eps", "unknown"]]);
+    expect(appStatus(apps[0]!)).toEqual({ tone: "idle", word: "Awaiting its first deploy" });
+    expect(appStatus(apps[1]!)).toEqual({ tone: "idle", word: "Not ready yet" });
+  });
+
+  it("reads an open incident's time from the `at` the platform sends", () => {
+    const { apps } = readApps([{ name: "alpha", status: null, last: null, incident: { kind: "unhealthy", detail: "no answer", at: "2026-12-09 06:00:00+00" } }]);
+    expect(apps[0]?.incident).toEqual({ at: "2026-12-09 06:00:00+00", kind: "unhealthy", detail: "no answer" });
   });
 
   it("takes the build records from the rows' `build` (a build-only row is no app), and drops a malformed one", () => {

@@ -72,10 +72,11 @@ const checkIn = (key: string, hours: number): Obj => {
     agent: key,
     description: 'A scheduled check-in on your open work (how you work, "Check-ins").',
     concurrency: "skip_if_active",
+    only_if: "open_work",
     schedules: [{ schedule: `${minute} ${hours === 24 ? "0" : `*/${hours}`} * * *`, timezone: "${settings.timezone}", label: hours === 1 ? "every hour" : `every ${hours} hours` }],
   };
 };
-const ROUTINE_KEYS = new Set(["title", "agent", "schedules", "description", "concurrency", "wake", "event", "needs", "when", "after_setup", "after_connect", "trial", "status", "webhook", "model"]);
+const ROUTINE_KEYS = new Set(["title", "agent", "schedules", "description", "concurrency", "only_if", "wake", "event", "needs", "when", "after_setup", "after_connect", "trial", "status", "webhook", "model"]);
 const CONNECTION_KEYS = new Set(["setup", "guide", "url", "auth", "tools", "returns", "model_as_caller", "events", "tool_timeout_sec", "health_probes", "upstream"]);
 const TOOL_KEYS = new Set(["read", "write", "destructive", "named", "app", "unreviewed", "signed", "owner"]);
 const UPSTREAM_KEYS = new Set(["url", "auth", "instructions", "lead", "deny", "timeout_s"]);

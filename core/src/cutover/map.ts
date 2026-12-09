@@ -255,10 +255,86 @@ export const READER = /^(?:module:(?<module>[a-z0-9-]+):.+|routine:(?<routine>[a
 
 
 /**
- * Legacy `connection.tool` names whose new manifests renamed them; a grant on a tool neither name finds is listed and
- * dropped (Task 4, "imported grants never widen").
+ * Legacy `connection.tool` names that the new manifests carry under another connection or tool name. One table for both
+ * namespaces that share the `connection.tool` shape: a grant (`grants.json`) and an ordinary connection write (a `conn.tool`
+ * record, unwrapped by `decodeRecord`). A name neither this table nor a same-named core tool finds is dropped and listed.
+ * cutover-kinds.test.ts checks every legacy write tool against it.
  */
-export const TOOL_RENAMES: Record<string, string> = {};
+export const TOOL_RENAMES: Record<string, string> = {
+  // The bot's post moved from the legacy `slack_live` connection to the bot's own.
+  "slack_live.slack_post": "slack_bot.slack_post",
+  // Meetings' tools moved from the legacy `ops_mcp` service connection to the module's own.
+  ...Object.fromEntries(["source_read", "source_register_drive_document", "meeting_match", "meeting_resolve", "meeting_publish", "meeting_note_correct", "source_mark_failed"].map((t) => [`ops_mcp.${t}`, `meetings.${t}`])),
+  "apps.finding_verdict": "security.finding_verdict",
+  "grafana.alerting_manage_routing": "mcp_grafana.alerting_manage_routing",
+  "grafana.grafana_api_request": "mcp_grafana.grafana_api_request",
+  "github.github_issue_link": "github_report_link.github_issue_link",
+  "fleet_steward.fleet_operate": "core.fleet_operate",
+};
+
+/**
+ * Legacy write kinds (`records.kind`, `<module>.<kind>`) as the core tool each stands for. A kind is a different namespace from a
+ * grant's tool: it names a legacy executor op, and one kind may stand for several tools (a function picks by the record's own
+ * arguments). `omit`: the fields legacy's planner added to the agent's own tool arguments (who asked, the executor's action, a
+ * title for the card): the core tool does not take them. A kind that routed tools in legacy (`writes.<kind>.tools`) stands for
+ * those; the kinds with no tool are named here only where the core has one tool that does the same job. Anything else is `NOT_CARRIED`.
+ */
+type Target = { tool: string; omit?: readonly string[]; pending?: string } | { left: string };
+const has = (args: unknown, key: string): boolean => z.object({ [key]: z.string().min(1) }).safeParse(args).success;
+const chat = ["action", "agent", "chat_title"] as const;
+const primer = ["by", "own", "private", "repo_key", "path"] as const;
+export const KIND_TOOLS: Record<string, Target | ((args: unknown) => Target)> = {
+  // Legacy's executor sent upstream only the document's own fields; the rest is who published it and where it is filed.
+  "primer.publish": (a) => (has(a, "documentId") ? { tool: "primer.primer_add_version", omit: [...primer, "title", "description"] } : { tool: "primer.primer_create_document", omit: primer }),
+  // A reply carries a body; resolving a thread has none (legacy's executor chose the upstream tool the same way).
+  "primer.reply": (a) => ({ tool: has(a, "body") ? "primer.primer_reply_to_thread" : "primer.primer_resolve_thread", omit: ["document_id"] }),
+  // A stateful app is deployed by its own reviewed tool, which no legacy agent was granted: that deploy is asked for again.
+  "apps-platform.deploy": (a) => (z.object({ stateful: z.literal(true) }).safeParse(a).success ? { left: "a stateful deploy needs the reviewed tool apps.app_deploy_stateful, which was not granted: grant it and ask for the deploy again" } : { tool: "apps.app_deploy", omit: ["stateful"] }),
+  "apps-platform.restart": { tool: "apps.app_restart" },
+  "apps-platform.rollback": { tool: "apps.app_rollback" },
+  "apps-platform.api_write": { tool: "apps.app_api", omit: ["caller"] },
+  "hubspot.crm_write": { tool: "hubspot.manage_crm_objects" },
+  "slack.post": { tool: "slack_bot.slack_post", omit: ["agent", "by_record"] },
+  "slack.memory": { tool: "slack_live.channel_memory", omit: ["agent", "provenance"], pending: "the note is written from the thread it was asked in, which the new core does not read from a resumed write: ask the agent to note it again" },
+  ...Object.fromEntries(Object.entries({ send: "send", reply: "reply", react: "react", forward: "forward", edit: "edit_own", delete: "delete_own", delete_incoming: "delete_incoming", block: "block_user" }).map(([k, t]): [string, Target] => [`telegram.${k}`, { tool: `telegram_account.telegram_${t}`, omit: chat }])),
+  ...Object.fromEntries(Object.entries({ send: "send", reply: "reply", react: "react", forward: "forward", edit: "edit_own", delete: "delete_own" }).map(([k, t]): [string, Target] => [`whatsapp.${k}`, { tool: `whatsapp_account.whatsapp_${t}`, omit: [...chat, "source_text"] }])),
+  "github.create_repo": { tool: "github.repo_create" },
+  "codehost-local.create_repo": { tool: "codehost_local.repo_create" },
+  // The Steward's fleet operation (the ops the core keeps; any other op is refused at prepare and listed).
+  "kernel.fleet_op": { tool: "core.fleet_operate", pending: "a fleet operation is filed by the settler's own run in the new core, never resumed from a record: ask the Steward for it again" },
+};
+
+/**
+ * Legacy write kinds, and whole connections (`<connection>.*`), the importer deliberately does not turn into a core write, each
+ * with why. A pending one is dropped with that reason told to the owner (nothing was sent); one that may have been sent is still
+ * reconciled with the owner. Add a kind a legacy module declares to `KIND_TOOLS` or here, or cutover-kinds.test.ts fails.
+ */
+export const NOT_CARRIED: Record<string, string> = {
+  // The runner's and the merge flow's writes are bound to a legacy workspace, generation or batch of PRs; the core's GitHub tools take one repository and PR.
+  ...Object.fromEntries(["push", "pr", "merge", "close", "approve", "enqueue", "retarget", "retitle", "repair", "setup", "publish_module", "publish_app"].map((k) => [`github.${k}`, "it is bound to a legacy workspace or batch the new core does not read: the work files a fresh write from its task"])),
+  ...Object.fromEntries(["push", "pr", "merge", "close"].map((k) => [`codehost-local.${k}`, "it is bound to a legacy workspace or batch the new core does not read: the work files a fresh write from its task"])),
+  "code-review.post": "it is filed by the module's own code, which writes again from its own state",
+  "code-review.reply": "it is filed by the module's own code, which writes again from its own state",
+  "code-review.notice": "it is filed by the module's own code, which writes again from its own state",
+  "code-review.status": "it is filed by the module's own code, which writes again from its own state",
+  "apps-platform.run": "the new tool also needs the app's running generation, a reason and the task: ask for the run again",
+  "intake.rule": "its arguments are the expanded rule, not the agent's tool arguments: Intake proposes the rule again while its decisions agree",
+  "slack.bind": "a pairing is carried by the pairings step",
+  "server-manager.patch": "a maintenance run's arguments differ in the new core: the due slot files it again",
+  "server-manager.reboot": "a maintenance run's arguments differ in the new core: the due slot files it again",
+  "kernel.apply": "an apply is the updater's in the new core, which moves forward only",
+  "kernel.connection": "a connection's tools are settings in the new core: change them there",
+  "connection.tools": "a connection's tools are settings in the new core: change them there",
+  "conversation.*": "a summoned reply is posted by the core's own summons",
+  // Whole legacy connections the core runs in its own loop, not as external writes.
+  "paperclip_tasks.*": "the core's task tools act in its own loop, not as an external write",
+  "chat_lane.*": "the core's chat acts in its own loop, not as an external write",
+  "owner_channel.*": "the core sends owner notices itself",
+  "sessions.*": "the Sessions module is retired (2026-12-06)",
+  "fleet_steward.*": "the Steward's other tools are core tasks and settings now",
+  "ops_mcp.*": "a scan or a voice note is run again, not carried",
+  "server_manager.*": "a maintenance run's arguments differ in the new core: the due slot files it again",
+};
 
 /**
  * Modules whose legacy state the map names but whose `legacy_import` their port has not landed yet: the census reports each
@@ -293,3 +369,6 @@ export function moduleOwners(store: string): { module: string; tables: string[] 
 
 /** Whether a module's declared legacy files cover a store: the exact path, or a directory entry (`dir/`) for stores named by the install. */
 export const declares = (files: readonly string[] | undefined, store: string): boolean => (files ?? []).some((f) => f === store || (f.endsWith("/") && store.startsWith(f)));
+
+/** The three tables a legacy write record is mapped by (decide.ts mappedKind). */
+export const WRITE_MAPS = { kinds: KIND_TOOLS, renames: TOOL_RENAMES, left: NOT_CARRIED };
