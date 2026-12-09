@@ -86,6 +86,49 @@ test("old items from the live feed stay silent", () =>
     expect((await s.q("select baseline from src_test.message"))[0].baseline).toBe(true);
   }));
 
+// A restored verdict reaches the read model as history: an old item rewrites a baseline row for warehouse queries,
+// but leaves the row's news watermark (`seq`, `ingested_at`) alone, so source_new does not hand it back as new.
+test("a history update to a baseline row is visible but not news", () =>
+  run({}, async (s) => {
+    const file = (when: string, size: number) => ({ at: when, table: "file", row: { repo: "r", pr: 1, path: "a", size } });
+    await s.commit([file(at(-HOUR), 1)]);
+    const [before] = await s.q("select seq, ingested_at, baseline from src_test.file");
+    await s.commit([file(at(-2 * HOUR), 2)], { walk: "history" });
+    const [after] = await s.q("select size, seq, ingested_at, baseline from src_test.file");
+    expect(after.size).toBe(2);
+    expect(after.seq).toEqual(before.seq);
+    expect(after.ingested_at).toEqual(before.ingested_at);
+    expect(after.baseline).toBe(true);
+  }));
+
+// A history replay is older than anything the live feed wrote, so it never overwrites a live row.
+test("a history replay leaves a newer live row alone", () =>
+  run({}, async (s) => {
+    const file = (when: string, size: number) => ({ at: when, table: "file", row: { repo: "r", pr: 1, path: "a", size } });
+    await s.commit([file(at(1000), 1)]);
+    const [before] = await s.q("select seq, ingested_at from src_test.file");
+    await s.commit([file(at(-HOUR), 2)], { walk: "history" });
+    const [after] = await s.q("select size, seq, ingested_at, baseline from src_test.file");
+    expect(after.size).toBe(1);
+    expect(after.seq).toEqual(before.seq);
+    expect(after.ingested_at).toEqual(before.ingested_at);
+    expect(after.baseline).toBe(false);
+  }));
+
+// A seeded verdict arrives on the live feed with its legacy change time: it must still rewrite the live mirror row.
+test("a live pass applies an old item to a live row without moving its watermark", () =>
+  run({}, async (s) => {
+    const file = (when: string, size: number) => ({ at: when, table: "file", row: { repo: "r", pr: 1, path: "a", size } });
+    await s.commit([file(at(1000), 1)]);
+    const [before] = await s.q("select seq, ingested_at from src_test.file");
+    await s.commit([file(at(-HOUR), 2)]);
+    const [after] = await s.q("select size, seq, ingested_at, baseline from src_test.file");
+    expect(after.size).toBe(2);
+    expect(after.seq).toEqual(before.seq);
+    expect(after.ingested_at).toEqual(before.ingested_at);
+    expect(after.baseline).toBe(false);
+  }));
+
 test("a pushed first message in a new DM is news", () =>
   run({ liveSince: new Date(Date.now() - HOUR) }, async (s) => {
     const now = new Date().toISOString();

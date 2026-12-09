@@ -43,6 +43,7 @@ const LABELS: Record<string, [string, string]> = {
   grant: ["tool grant not carried (grant it in Settings if the agent still needs it)", "tool grants not carried (grant them in Settings if the agents still need them)"],
   "module-store": ["module data store not imported", "module data stores not imported"],
   "module-table": ["module table dropped", "module tables dropped"],
+  "module-note": ["module import note", "module import notes"],
   "module-work": ["module work item not filed", "module work items not filed"],
   warehouse_table: ["warehouse table not carried as it was", "warehouse tables not carried as they were"],
   vault: ["vault secret kept as the new vault had it", "vault secrets kept as the new vault had them"],

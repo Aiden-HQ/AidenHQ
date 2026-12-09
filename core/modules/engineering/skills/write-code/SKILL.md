@@ -34,7 +34,7 @@ description: "Sets how code is changed in any repository: starting the branch, P
 - A second copy of a block longer than about five lines is extracted in the same change; an export with no production caller is
   removed with its test.
 - Dependencies are required and tests pass fakes; no optional parameter or env knob exists only for a test.
-- Tests (`[R:code.seam-tests]`): edit them into the existing test file; a fix adds at most the test that fails without it.
+- Tests (`[R:code.seam-tests]`, `[R:code.test-tiers]`): a flow through the real entry, edited into the existing flow file; a fix adds at most the test that fails without it, and no unit test a flow already covers. Run `node scripts/ci-local.ts` before pushing.
 - Improve speed by removing work first (an event instead of a poll, a cached read, a narrower query), then by speeding up what remains.
 - Fix a UX or bug class everywhere it occurs within the task's scope: grep for the same pattern and cover those siblings in the same PR; name occurrences beyond the brief in your report or ask the delegator.
 - Before dropping a gate or signal because another one already covers it, get that one's live configuration (from the delegator or the brief when you can't read it yourself) and put the evidence in the PR body.
