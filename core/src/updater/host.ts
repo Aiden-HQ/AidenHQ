@@ -597,6 +597,8 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
     // Into an empty database, never a `--clean` restore: that would leave the migration's new objects behind.
     async restoreDump() {
       if (!existsSync(dumpFile)) throw new Error(`there is no dump at ${dumpFile} to restore`);
+      // The roles the dump's owners and grants name, as they were (a migration since may have renamed or dropped one).
+      if (existsSync(rolesFile)) await inPg(`psql -v ON_ERROR_STOP=1 -q -U ${USER} -d postgres`, "restoring the roles", { stdinFile: rolesFile });
       await inPg(`dropdb -U ${USER} --force --if-exists ${DB}`, "dropping the database");
       // --create from template1 (never the dropped database, even when it is named postgres) recreates the database with its archived privileges (migration 0002 revokes PUBLIC's CONNECT).
       await inPg(`pg_restore -U ${USER} -d template1 --create --exit-on-error`, "pg_restore", { stdinFile: dumpFile });

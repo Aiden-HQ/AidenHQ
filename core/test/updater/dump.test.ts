@@ -143,5 +143,9 @@ devPgTest("a dump keeps the cluster's roles beside it: a lost login comes back w
   await psql(`drop role "${role}"`, "postgres");
   await host.restoreRoles();
   expect(await psql(`select rolpassword from pg_authid where rolname = '${role}'`, "postgres")).toBe(verifier);
+  // A rollback's restore brings the roles back first (a migration since may have renamed one the dump names).
+  await psql(`drop role "${role}"`, "postgres");
+  await host.restoreDump();
+  expect(await psql(`select rolpassword from pg_authid where rolname = '${role}'`, "postgres")).toBe(verifier);
   await psql(`drop role "${role}"`, "postgres");
 }, 60_000);

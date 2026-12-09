@@ -14,7 +14,7 @@ every connection, sign-in and pasted key must be made again.
 
 ## Make a backup
 
-Every update with migrations makes one. To make one now:
+Every update with migrations makes one, and a rollback restores it with its roles. To make one now:
 
 ```sh
 sudo aidenhq-updater backup

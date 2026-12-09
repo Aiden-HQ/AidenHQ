@@ -72,8 +72,8 @@ export function seedMasterKey(paths: Pick<Paths, "data">): string | null {
   mkdirSync(paths.data, { recursive: true });
   const key = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64");
   // Whole or not at all: written and synced under another name, then linked into place (a link never replaces a key there).
-  const partial = `${file}.partial`;
-  const fd = openSync(partial, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW, 0o640);
+  const partial = `${file}.${process.pid}.${Date.now()}.partial`;
+  const fd = openSync(partial, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o640);
   try {
     fchmodSync(fd, 0o640);
     if (process.getuid?.() === 0) fchownSync(fd, 0, UID);
