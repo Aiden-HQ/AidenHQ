@@ -25,10 +25,16 @@ export async function who(ctx: HostApi): Promise<z.infer<typeof Who>> {
   return Who.parse(await ctx.host("apps.who", {}));
 }
 
+/**
+ * A refusal made before anything was written or sent: the only error a write tool reports as `refused` (so its `no_effect`
+ * pattern marks the call failed). Any other error (a lost connection, a reply that did not parse) leaves the outcome unknown.
+ */
+export class Refusal extends Error {}
+
 /** An input parsed against its schema, refused plainly: a tool's own arguments are untrusted. */
 export function parse<S extends z.ZodType>(schema: S, input: unknown, tool: string): z.infer<S> {
   const r = schema.safeParse(input);
-  if (!r.success) throw new Error(`${tool}: ${r.error.issues.map((i) => `${i.path.join(".") || "args"}: ${i.message}`).join("; ")}`);
+  if (!r.success) throw new Refusal(`${tool}: ${r.error.issues.map((i) => `${i.path.join(".") || "args"}: ${i.message}`).join("; ")}`);
   return r.data;
 }
 

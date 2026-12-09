@@ -87,6 +87,8 @@ async function dataWorld(o: { run?: boolean; runWaitMs?: number; hold?: Promise<
   };
   const write = async (tool: string, args: Record<string, unknown>, by = as("tracker-bot")) => {
     const r = await w.core.writes.moduleWrite(w.ws, { ...by, authority: "external", key: `t${n++}`, connection: "apps", tool, args });
+    // A refusal the module documents as changing nothing is a failed write, in the module's words.
+    if (r.kind === "failed") return { ok: false, error: r.error };
     if (r.kind !== "ok") throw new Error(`${tool}: ${r.kind === "refused" ? `${r.code}: ${r.why}` : JSON.stringify(r)}`);
     return r.result;
   };
@@ -595,6 +597,7 @@ test("the owner's Claude reads the sources it builds on, and reports its build a
   let n = 0;
   const upd = async (args: Record<string, unknown>) => {
     const r = await a.core.writes.ownerWrite(a.ws, { user: a.ownerId, key: `b${n++}`, connection: "apps", tool: "app_build_update", args });
+    if (r.kind === "failed") return { ok: false, error: r.error };
     if (r.kind !== "ok") throw new Error(`app_build_update: ${JSON.stringify(r)}`);
     return r.result as Record<string, unknown>;
   };

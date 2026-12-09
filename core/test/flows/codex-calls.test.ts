@@ -67,6 +67,11 @@ test("a box's calls run the loop's tools as the attempt, detach writes, and keep
   const bad = await ac.call(caller(), "gh__pr_read", { q: 5 });
   expect(bad.isError).toBe(true);
   expect(bad.text).toStartWith("error: schema:");
+  // A call whose arguments an upstream dropped (`{}`) names the missing field instead of running with none.
+  const empty = await ac.call(caller(), "gh__pr_read", {});
+  expect(empty.isError).toBe(true);
+  expect(empty.text).toStartWith("error: schema:");
+  expect(empty.text).toContain("q");
   const asked = await ac.call(caller(), "core__ask", { question: "Which venue?", questions: [{ question: "Which venue?", options: ["Hilltop", "Lakeside"] }] });
   expect(asked.isError).toBe(false);
   expect(asked.text).toContain("end your turn");
