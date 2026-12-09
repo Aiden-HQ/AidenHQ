@@ -20,7 +20,7 @@ test("legacy state imports and re-imports idempotently", async () => {
   const dir = mkdtempSync(join(tmpdir(), "ahq-tg-"));
   cpSync(here, join(dir, "channel-telegram"), { recursive: true, filter: (p) => !p.includes("/test") });
   mkdirSync(join(dir, "board"));
-  writeFileSync(join(dir, "board", "manifest.yaml"), "protocol: 2\nname: board\ntitle: board\ndescription: A stand-in for the board module.\n");
+  writeFileSync(join(dir, "board", "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: board\ntitle: board\ndescription: A stand-in for the board module.\n");
   h = await hostWorld({ dirs: { official: dir }, livenessMs: 5_000 });
   if (!h.host.registry.modules.has("channel-telegram")) throw new Error(`channel-telegram did not load: ${JSON.stringify([...h.host.registry.refused])}`);
   const mini = buildLegacyMini({ stores: [TELEGRAM_DB] });

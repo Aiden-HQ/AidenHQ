@@ -3,8 +3,10 @@
 How the rebuilt core (`core/`) is written. Read it with [conventions-code.md](conventions-code.md) (rule ids and how to
 cite them) for any change under `core/`.
 
-- **[R:core.workspace-scoped]** Every tenant-owned table carries `workspace_id uuid not null references core.workspaces`,
-  and foreign keys between tenant tables include it. Kernel queries run as the non-bypass role `aidenhq_app` (the app
+- **[R:core.workspace-scoped]** Every table of the core's own schemas (`core`, `events`, and the sources' `src_*`)
+  carries `workspace_id uuid not null references core.workspaces`, and foreign keys between them include it. A module's
+  own schema (`mod_<name>`) carries none: an install is one workspace, and the hosted team version runs one install per
+  workspace (ADR 0026). Kernel queries run as the non-bypass role `aidenhq_app` (the app
   store); only migrations and test fixtures use the login role (the owner store). Enforced by: `core/test/flows/schema.test.ts`.
 - **[R:core.functional-core]** Every branching lifecycle is a pure reducer in its module's `decide.ts`; the module's shell
   loads state, calls the reducer and applies the result. A `decide*.ts` file and `core/src/kinds/` import only `zod`, the

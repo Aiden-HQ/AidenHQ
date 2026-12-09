@@ -2,6 +2,8 @@
 # gone: an event routine reads each closed crew task once, and `grading_record` keeps one grade per task. A grade is a note
 # for the board: nothing is held, sent back or sent to the owner (owner, 2026-11-27).
 protocol: 2
+version: 1.0.0
+core: ^1.0.0
 name: grading
 title: Task checks
 description: Checks that finished tasks did what was asked, once the task closes, and shows the result on the board. Nothing is held back or sent back.

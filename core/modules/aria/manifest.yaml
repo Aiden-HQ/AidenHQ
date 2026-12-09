@@ -1,6 +1,8 @@
 # Ported from modules/aria/module.yaml (phase 3b Task 4). The legacy service (its MCP server, state file and validate
 # endpoint) is now worker code on mod_aria; her fast chat lane is her chat task on the one loop (the `chat` model role).
 protocol: 2
+version: 1.0.0
+core: ^1.0.0
 name: aria
 title: Aria, calendar assistant
 description: Your executive assistant for the calendar. She answers quick questions from your calendar, mail and documents, books and moves meetings at a time that is really free, replies to the other person for you, sets reminders and can tidy your week overnight if you turn that on.
@@ -72,7 +74,6 @@ agents:
       job: Executive assistant
       sample: Booked Dana for Monday 3:00 PM and sent the invite.
       face: { hair: bun, accessory: headset, body: notepad, skin: 3, hair_color: 6, palette: 1 }
-      department: leadership
     skills: [aria.scheduling, aria.optimize-calendar, google.calendar-changes, google.gmail-writes]
     effort: high
     # Her own asks are quick; a summoned conversation and the nightly tidy-up each get their own task and run side by side.

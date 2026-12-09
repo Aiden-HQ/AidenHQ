@@ -1,4 +1,6 @@
 protocol: 2
+version: 1.0.0
+core: ^1.0.0
 name: lister
 title: Lister
 description: A test source that lists a vendor's items over the kernel's HTTP, page by page, for the tape replay tests.

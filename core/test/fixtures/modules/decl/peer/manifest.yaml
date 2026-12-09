@@ -1,4 +1,6 @@
 protocol: 2
+version: 1.0.0
+core: ^1.0.0
 name: peer
 title: Peer
 description: A second test module that contributes to the kit's point and owns its own connection.

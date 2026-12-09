@@ -1,4 +1,6 @@
 protocol: 2
+version: 1.0.0
+core: ^1.0.0
 name: "kit"
 title: Review Chaser
 description: Chases pull requests waiting on review.

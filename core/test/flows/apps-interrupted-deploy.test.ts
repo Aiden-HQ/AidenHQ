@@ -41,7 +41,7 @@ test("a deploy cut off before its route is recorded failed and deployed again, o
   h = a;
   a.vault.put("apps/dash/DASH_SALT", "salt-value");
   await a.db.owner.pool.query("update core.module_ticks set next_at = now() + interval '1 day'");
-  const mod = async (sql: string, params: unknown[] = []) => (await a.db.owner.pool.query(sql.replaceAll("<m>", '"mod_apps-platform"'), params)).rows;
+  const mod = async (sql: string, params: unknown[] = []) => (await a.db.owner.pool.query(sql.replaceAll("<m>", '"mod_apps_platform"'), params)).rows;
   const r = await a.core.writes.moduleWrite(a.ws, { module: "apps-platform", agent: "app-maintainer", authority: "external", key: "first", connection: "apps", tool: "app_deploy", args: { name: "dash" } });
   expect(r.kind).toBe("ok");
 

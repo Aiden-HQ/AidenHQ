@@ -3,6 +3,8 @@
 # published whole as the `meetings` source (src_meetings). The host folders (local transcripts, the notes vault,
 # knowledge bases, voice notes) are gone.
 protocol: 2
+version: 1.0.0
+core: ^1.0.0
 name: meetings
 title: Meeting notes
 description: Nora turns your Google Meet transcripts and Gemini notes into meeting notes, and your action items into tasks.
@@ -45,7 +47,6 @@ agents:
       job: Meeting notes
       sample: "Leadership sync: 4 actions, 2 are yours, due Friday."
       face: { hair: long, accessory: pencil, body: notepad, skin: 2, hair_color: 2, palette: 2 }
-      department: intake
     skills: [meetings.meeting-notes, meetings.meeting-actions, tasks.owner-triage]
     effort: high
     max_parallel: 2

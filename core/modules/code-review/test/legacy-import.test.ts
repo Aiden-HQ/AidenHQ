@@ -21,7 +21,7 @@ const REPO = "acme/app";
 const WATCHED = { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { push_rounds: 1 } } }] };
 const ENTRY = readConfig(WATCHED).repos[0]!;
 const [OPEN] = ENTRY.tiers.standard.on_open, [PUSH] = ENTRY.tiers.standard.on_push;
-const T = '"mod_code-review"';
+const T = '"mod_code_review"';
 const rows = async (x: HostWorld, sql: string) => (await x.db.owner.pool.query(sql)).rows;
 
 const AGENT_LEGACY = "legacy-agent-1", AGENT_NEW = randomUUID();

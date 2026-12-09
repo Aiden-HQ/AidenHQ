@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
+import { Journeys } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { append } from "../../src/events/index.ts";
 import type { Registry } from "../../src/modhost/index.ts";
@@ -12,7 +13,7 @@ afterEach(async () => {
 });
 
 // The journeys the shipped GitHub and code review manifests declare, read from the files: the test fails when a declaration stops reading.
-const declared = (module: string) => z.object({ journeys: z.unknown(), connections: z.record(z.string(), z.unknown()).optional() }).parse(Bun.YAML.parse(readFileSync(new URL(`../../modules/${module}/manifest.yaml`, import.meta.url), "utf8")));
+const declared = (module: string) => z.object({ journeys: Journeys, connections: z.record(z.string(), z.unknown()).optional() }).parse(Bun.YAML.parse(readFileSync(new URL(`../../modules/${module}/manifest.yaml`, import.meta.url), "utf8")));
 const Flow = z.object({
   lifecycles: z.array(
     z.object({
@@ -37,7 +38,7 @@ const Flow = z.object({
 });
 
 test("a pull request's journey shows its steps, rounds, waits and author; checks and queue groups pair by id, from the feed's events and the kernel's check events", async () => {
-  const mods = new Map(["github"].map((name) => [name, { name, tier: "official", dir: "/nonexistent", digest: "d", manifest: declared(name), later: {}, graphql: new Map() }]));
+  const mods = new Map(["github"].map((name) => [name, { name, tier: "official", dir: "/nonexistent", digest: "d", manifest: declared(name), graphql: new Map() }]));
   let reg: Registry | undefined;
   w = await boardWorld({ ports: { modules: { registry: () => reg } } });
   const x = w;
