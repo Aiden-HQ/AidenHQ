@@ -509,6 +509,9 @@ const Routine = z.strictObject({
   // `skip_if_active` and `coalesce_if_active`: a scheduled slot files nothing while an earlier run of the routine is still
   // running (every slot carries the same task, so coalescing it into the open run is skipping it); `always_enqueue` files it.
   concurrency: z.enum(["skip_if_active", "coalesce_if_active", "always_enqueue"]).optional(),
+  // `open_work`: a slot files a run only while its agent has an open task (not a routine's run or a chat); otherwise the slot
+  // passes with one `schedule.skipped` event saying so, so a check-in that has nothing to check costs no model run.
+  only_if: z.literal("open_work").optional(),
   // Keys a later phase owns: live vs scheduled wake, its run/not-run selector and legacy webhook.
   // Accepted typed-loose (the `Later` pattern) so every module ports; each owner replaces its entry with a strict schema.
   wake: z.string().optional(),

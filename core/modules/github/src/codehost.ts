@@ -1,5 +1,5 @@
 import { createHash } from "node:crypto";
-import { z, type HostApi, REPO_NAME } from "@aidenhq/core-sdk";
+import { closedIssues, z, type HostApi, REPO_NAME } from "@aidenhq/core-sdk";
 import { errorDetail, HttpError, parse, Refused, request, splitRepo, UNTRUSTED, type GitHub } from "./client.ts";
 import { checksOf, decide, HOLD_LABEL, isHold, MergeState, UNCHECKED, type Path, type Review } from "./merge-rule.ts";
 import { openMemberComments } from "./member-comments.ts";
@@ -137,6 +137,23 @@ async function branchRef(gh: GitHub, owner: string, name: string, branch: string
   const d = BranchRef.parse(await gh.graphql("branch_prs", { owner, name, ref: `refs/heads/${branch}` }));
   if (!d.repository) throw new Refused(`${owner}/${name} not found`);
   return d.repository.ref ? { ...d.repository.ref, repoId: d.repository.id } : undefined;
+}
+
+const OpenPulls = z.array(z.looseObject({ number: z.number(), title: z.string().nullish(), body: z.string().nullish(), head: z.looseObject({ ref: z.string() }) }));
+/** Open pull requests read at most (100 a page): a repo with more is read in part, which a duplicate only slips through. */
+const OPEN_PAGES = 5;
+/** An open PR of the repo that already declares it closes one of these issues: two PRs for one issue are two answers to merge between. */
+async function claimedBy(gh: GitHub, owner: string, name: string, issues: number[], head: string) {
+  for (let page = 1; page <= OPEN_PAGES; page++) {
+    const got = OpenPulls.parse(await gh.get(`/repos/${owner}/${name}/pulls`, { state: "open", per_page: 100, page }));
+    for (const p of got) {
+      if (p.head.ref === head) continue;
+      const issue = closedIssues(`${p.title ?? ""}\n${p.body ?? ""}`, `${owner}/${name}`).find((n) => issues.includes(n));
+      if (issue !== undefined) return { number: p.number, issue };
+    }
+    if (got.length < 100) break;
+  }
+  return undefined;
 }
 
 const Parent = z.looseObject({
@@ -446,6 +463,10 @@ export const codehostWrites: Record<string, Write> = {
       const open = (await branchRef(gh, owner, name, a.head))?.associatedPullRequests.nodes[0];
       if (open) throw new Refused(`#${open.number} (${open.baseRepository.nameWithOwner}) is already open from \`${a.head}\`: push to it, or open from a new branch`);
       if (recheck) return a;
+      // An issue another open PR here already declares it closes has an answer in flight: this task joins that PR or drops its work.
+      const issues = closedIssues(`${a.title}\n${a.body}`, repo);
+      const claimed = issues.length ? await claimedBy(gh, owner, name, issues, a.head) : undefined;
+      if (claimed) throw new Refused(`#${claimed.number} is already open and closes #${claimed.issue}: read it, and comment there or push to its branch if it needs a change, or drop this work. Open another PR only for a different issue`);
       // The open's own mark, in a comment GitHub doesn't render: how a lost answer is proved this write's PR.
       const clean = await cleanText(ctx, repo, a);
       return { ...clean, body: `${clean.body}\n\n<!-- ${openMark(ctx.call.ref?.task ?? "module", repo, { head: a.head, base, title: clean.title })} -->`, repo, base };

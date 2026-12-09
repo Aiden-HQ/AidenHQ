@@ -127,6 +127,26 @@ test("a PR opens from the task's own branch, signed, and records its task once; 
   expect((await g.h.db.owner.pool.query("select 1 from mod_github.pr_tasks")).rowCount).toBe(1);
 }, 90_000);
 
+test("a PR that closes an issue another open PR already closes is refused, naming that PR; a different issue or repo's is not", async () => {
+  g = await githubWorld({ publish: { instanceRepo: "acme/instance" } });
+  g.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/repos/acme/api") return { status: 200, body: { default_branch: "main" } };
+    if (p === "/repos/acme/api/pulls" && r.method === "POST") return { status: 201, body: { number: 9, html_url: "https://github.com/acme/api/pull/9" } };
+    if (p === "/repos/acme/api/pulls") return { status: 200, body: [{ number: 4, title: "fix: a", body: "Closes #12\nand Refs #30", head: { ref: "owner-session" } }, { number: 5, title: "fix: b", body: "Fixes other/repo#31", head: { ref: "x" } }] };
+    if (isBranchQuery(r)) return branchPrs(r, () => []);
+    return { status: 404 };
+  };
+  const open = (body: string) => callIn(g!, "pr_open", (n) => ({ repo: "acme/api", head: `agent/${n}/fix`, title: "Fix", body }));
+  expect((await open("fixes #12 in the engine")).result).toMatchObject({ kind: "refused", why: expect.stringContaining("#4 is already open and closes #12") });
+  expect((await open("Fixes acme/api#12")).result).toMatchObject({ kind: "refused", why: expect.stringContaining("#4") });
+  // Refs is not a closing keyword, and another repository's issue number is not this repo's.
+  expect((await open("Refs #30")).result).toMatchObject({ kind: "ok" });
+  expect((await open("Fixes other/repo#31")).result).toMatchObject({ kind: "ok" });
+  expect((await open("Fixes #13")).result).toMatchObject({ kind: "ok" });
+  expect(sent(g).filter((r) => r.method === "POST" && path(r) === "/repos/acme/api/pulls")).toHaveLength(3);
+}, 90_000);
+
 test("a branch the kernel records for an app's code, then the PR GitHub confirmed, make that PR the install's own, said at once, and no other", async () => {
   g = await githubWorld({ publish: { instanceRepo: "acme/instance" } });
   const state = (o: { fork?: boolean } = {}) => {

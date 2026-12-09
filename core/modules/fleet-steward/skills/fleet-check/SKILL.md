@@ -56,8 +56,8 @@ A dispute between agents (a reviewer's reject, two briefs) is settled the same w
 - `asked` (a child waiting an hour on its delegating agent's answer): only that agent's own task can answer it, so
   `task_comment` its `requester_task` with the question and, when `owner_profile` or the brief settles it, the answer to give.
 - `failing_agents` / "A delegated task failed": read the last runs' `why` (`fleet_status` with `agent`). A shared cause
-  (a key or credits refusal across agents) is one incident. Transient: comment the task to retry once. Repeating: a rule fix
-  or a product bug. A failed task whose requester is gone: settle it (retry, `task_assign`, or `task_close` cancelled with why).
+  (a key or credits refusal across agents) is one incident. Transient: comment the task to retry once. Repeating: a product bug for the code, tool or check fix.
+  A failed task whose requester is gone: settle it (retry, `task_assign`, or `task_close` cancelled with why).
 - `failing_routines` (last 3 runs failed): find the cause; while it keeps failing or wasting spend, pause it with
   `change_settings` (`subject: { kind: schedule, schedule: <its schedule>, field: paused }`, `value: true`, `base: <its
   paused_rev>`) and file your hold: `task_create` for yourself, marker `fleet-steward:paused:<key>`, naming what releases it.
@@ -114,9 +114,8 @@ A dispute between agents (a reviewer's reject, two briefs) is settled the same w
 
 ## Fixing the source
 
-Per item: why did it stick, and why didn't its owner settle it? One fix per cause, once: a missing rule, a rule fix
-(`task_create` for `chief-of-staff` naming the agent, the evidence and the exact replacement); the product misbehaving, a
-product bug (`references/product-bug.md`); a step no agent can do, a task for the Engineer to build it. Log the fix's task
+Per item: why did it stick, and why didn't its owner settle it? One fix per cause, once: code, a tool's shape or a check that makes the mistake impossible, a product bug
+(`references/product-bug.md`; a handbook edit only to delete a rule code now enforces or one that never worked); a step no agent can do, a task for the Engineer to build it. Log the fix's task
 number or `source: one-off`.
 
 ## The owner

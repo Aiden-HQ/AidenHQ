@@ -93,6 +93,21 @@ test("a create_task marked once files one task per marker, ever", () =>
     expect(await s.w.q("select 1 from core.task_markers where marker = 'finding:f2'")).toHaveLength(2);
   }));
 
+test("comment_marked words each open task carrying the marker, and no one when none is open", () =>
+  run(async (s) => {
+    const agent = await s.w.agent("worker");
+    const open = await s.w.task(agent, { title: "watching the fix" });
+    const closed = await s.w.task(agent, { title: "an old one" });
+    for (const t of [open, closed]) await s.w.q("insert into core.task_markers (workspace_id, marker, task_id) values ($1, 'issue:a#7', $2)", [s.w.ws, t]);
+    await s.w.q("update core.tasks set status = 'done' where id = $1", [closed]);
+    const sub = await s.sub();
+    s.ref.handle = async (events) => events.flatMap((e) => [{ kind: "comment_marked", position: e.position, marker: "issue:a#7", body: "a PR is open" }, { kind: "comment_marked", position: e.position, marker: "issue:a#8", body: "nobody has it" }]);
+    await s.post({ id: "m1" });
+    await drained(s, sub);
+    expect((await s.w.q("select task_id from core.comments where body = 'a PR is open'")).map((r) => r.task_id)).toEqual([open]);
+    expect(await s.w.q("select 1 from core.comments where body = 'nobody has it'")).toEqual([]);
+  }));
+
 test("module effects commit with the checkpoint", () =>
   run(async (s) => {
     const agent = await s.w.agent("worker");

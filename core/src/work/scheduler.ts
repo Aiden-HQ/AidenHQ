@@ -23,7 +23,7 @@ const StaleKey = z.object({ workspace_id: WorkspaceId, id: TaskId });
 const RunRow = z.object({ fence: z.number(), authority: Authority });
 // `settings`: each setting the body names (`${settings.<key>}`) with its declared default, so a run reads the saved value.
 // `authority`: a task made recurring keeps the authority it was made with; a routine's runs are the owner's.
-const Template = z.object({ title: z.string(), body: z.string().default(""), tools: z.array(z.string()).optional(), model: z.string().optional(), settings: z.record(z.string(), z.unknown()).optional(), authority: Authority.optional(), concurrency: z.enum(["skip_if_active", "coalesce_if_active", "always_enqueue"]).optional() });
+const Template = z.object({ title: z.string(), body: z.string().default(""), tools: z.array(z.string()).optional(), model: z.string().optional(), settings: z.record(z.string(), z.unknown()).optional(), authority: Authority.optional(), concurrency: z.enum(["skip_if_active", "coalesce_if_active", "always_enqueue"]).optional(), only_if: z.literal("open_work").optional() });
 const Schedule = z.object({ workspace_id: WorkspaceId, id: z.uuid(), agent_id: AgentId, task_template: Template, cron: z.string().nullable(), tz: z.string().nullable(), next_at: z.date(), last_slot: z.date().nullable(), needs: z.array(z.string()), paused: z.boolean(), module: z.string().nullable(), key: z.string().nullable() });
 const OneOff = z.object({ id: z.uuid(), agent_id: AgentId, key: z.string(), task_template: Template, tz: z.string().nullable() });
 
@@ -74,6 +74,15 @@ async function active(w: W, schedule: string): Promise<boolean> {
      where me.workspace_id = $1 and me.id = $2 and t.status in ('open', 'waiting_owner')
        and (p.live_run is not null or (p.revision > p.acked and (p.failed_rev is null or p.revision > p.failed_rev))) limit 1`,
     [w.ws, schedule],
+  );
+  return (rowCount ?? 0) > 0;
+}
+
+// An agent has open work while a task of its own (not a routine's run, not a standing chat) is open or waits on the owner.
+async function hasOpenWork(w: W, agent: AgentId): Promise<boolean> {
+  const { rowCount } = await w.tx.query(
+    "select 1 from core.tasks where workspace_id = $1 and assignee_agent_id = $2 and status in ('open', 'waiting_owner') and schedule_id is null and chat_agent is null and merged_into is null limit 1",
+    [w.ws, agent],
   );
   return (rowCount ?? 0) > 0;
 }
@@ -248,6 +257,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
         let running = skipping && (await active(w, s.id));
         while (slot && slot <= now) {
           if (running) await emit(w, "schedule.skipped", { body: { schedule: s.id, slot: slot.toISOString(), why: "an earlier run is still active" } });
+          else if (files && s.task_template.only_if === "open_work" && !(await hasOpenWork(w, s.agent_id))) await emit(w, "schedule.skipped", { body: { schedule: s.id, slot: slot.toISOString(), why: "the agent has no open work" } });
           else if (files) await fileRun(w, s, { key: `schedule:${s.id}:${slot.toISOString()}`, body: { kind: "schedule", slot: slot.toISOString() } });
           if (skipping) running = true;
           last = slot;
