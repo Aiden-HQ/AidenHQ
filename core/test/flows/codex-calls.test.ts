@@ -266,7 +266,7 @@ test("past the direct cap a run lists its most used tools and reaches the rest b
   const sent: string[] = [];
   w = await loopWorld({ manualBoxes: true, executor: { execute: async (x) => (sent.push(x.tool), { outcome: "delivered", result: "ok" }) } });
   const l = w;
-  const { ac, caller, onBox, agent } = await waiting(l, async (a) => {
+  const { ac, caller, onBox, agent, state } = await waiting(l, async (a) => {
     for (let i = 0; i < DIRECT_TOOLS; i++) await l.tool(a, "gh", `t${String(i).padStart(2, "0")}`);
     // Called yesterday: it ranks ahead of every tool unused in the 30 days before today, core tools included.
     await l.q("insert into core.tool_use (workspace_id, agent_id, connection, tool, day, calls) values ($1, $2, 'gh', 't59', (now() at time zone 'utc')::date - 1, 3)", [l.ws, a]);
@@ -299,7 +299,10 @@ test("past the direct cap a run lists its most used tools and reaches the rest b
 
   // Find and schema answer from the run's own tools; a search that finds nothing is a missing-tool signal.
   expect((await ac.call(caller(), "core__tool_find", { query: "t56" })).text).toContain("gh t56 (read)");
-  expect((await ac.call(caller(), "core__tool_find", { query: "zebra crossing" })).text).toContain("No tool of yours matches");
+  // A retried request (the same MCP id) reads its first answer back: one call counted, one signal.
+  const calls = (await state()).calls;
+  for (let i = 0; i < 2; i++) expect((await ac.call(caller(), "core__tool_find", { query: "zebra crossing" }, "find-1")).text).toContain("No tool of yours matches");
+  expect((await state()).calls).toBe(calls + 1);
   expect((await ac.call(caller(), "core__tool_schema", { connection: "gh", tool: "t58" })).text).toContain("arguments:");
   const review = await l.core.store.tx((tx) => agentReview(tx, l.ws, "aiden", { memory: async () => "" }));
   expect(review?.tool_signals).toEqual({

@@ -62,6 +62,11 @@ export type RunState = z.infer<typeof RunState>;
 
 /** The tools a Codex run is offered, in the loop's order: every one is callable by name, the tail ones too. */
 export const codexTools = (offered: readonly ToolView[], untrusted: boolean): ToolView[] => offered.filter((t) => !HELD(t) && (!untrusted || UNTRUSTED_OK(t)));
+/** The set a run's thread resumes under: what it lists and what its tail holds (the tail names its instructions carry). */
+export const threadTools = (tools: readonly ToolView[]): { name: string; core: boolean }[] => [
+  ...listedTools(tools).map((t) => ({ name: t.name, core: t.connection === "core" })),
+  ...tools.filter((t) => t.tail).map((t) => ({ name: `tail:${t.name}`, core: t.connection === "core" })),
+];
 /** What a Codex run lists: its direct tools, and the tail tools when it has a tail (tail.ts). */
 export const listedTools = (tools: readonly ToolView[]): ToolView[] => {
   const direct = tools.filter((t) => !t.tail);
@@ -102,28 +107,30 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
       const got = await offered(caller);
       if (!got) return STALE;
       // A tail tool: find and schema answer from the run's own tools; a tail call is the call of the tool it names, so every check
-      // below (the step, replay, repeats, schema, dispatch, gates, counts) sees that tool. Find and schema are counted as calls.
+      // below (the step, replay, repeats, schema, dispatch, gates, counts) sees that tool.
       const tail = tailCall(got.tools, new Set(listedTools(got.tools).map((t) => t.name)), asked, askedArgs);
-      if (tail && "answer" in tail) {
+      const signalStep = `mcp:${caller.sandbox}:${caller.gen}:${id ?? randomUUID()}:${hashOf([asked, askedArgs])}`;
+      if (tail && ("answer" in tail || !tail.call.view)) {
+        // Answered here (find, schema, a tail call naming no tool of the run's): journaled and counted as any call is, so a retried
+        // request reads its first answer back and the same call repeated past the limit is refused.
+        const out = "answer" in tail ? tail.answer : { text: `error: unknown_tool: you have no tool ${tail.call.tool.slice(0, 80)} on ${tail.call.connection.slice(0, 80)}; core__tool_find searches your tools`, isError: true };
         const call = hashOf([asked, askedArgs]);
+        const step = id === undefined ? undefined : `mcp:${caller.sandbox}:${caller.gen}:${id}:${call}`;
         const before = await readState(caller.ws, caller.sandbox);
+        const kept = step ? before.answers?.[step] : undefined;
+        if (kept) return { text: kept.text, isError: kept.isError };
         if (before.streak?.call === call && before.streak.n >= REPEAT_MAX - 1) {
           await tally(caller, call, undefined);
           return { text: REPEATED, isError: true };
         }
-        const miss = tail.miss;
-        if (miss !== undefined) await store.tx((tx) => tailSignal(tx, caller.ws, got.a.agent, `mcp:${caller.sandbox}:${caller.gen}:${id ?? randomUUID()}:${call}`, { query: miss }));
-        await tally(caller, call, tail.answer);
-        return tail.answer;
+        const signal = "answer" in tail ? (tail.miss === undefined ? undefined : { query: tail.miss }) : { connection: tail.call.connection, tool: tail.call.tool, found: false };
+        if (signal) await store.tx((tx) => tailSignal(tx, caller.ws, got.a.agent, signalStep, signal));
+        await tally(caller, call, out, step);
+        return out;
       }
       if (tail) {
         const c = tail.call;
-        await store.tx((tx) => tailSignal(tx, caller.ws, got.a.agent, `mcp:${caller.sandbox}:${caller.gen}:${id ?? randomUUID()}:${hashOf([asked, askedArgs])}`, { connection: c.connection, tool: c.tool, found: c.view !== undefined }));
-        if (!c.view) {
-          const out = { text: `error: unknown_tool: you have no tool ${c.tool.slice(0, 80)} on ${c.connection.slice(0, 80)}; core__tool_find searches your tools`, isError: true };
-          await tally(caller, hashOf([asked, askedArgs]), out);
-          return out;
-        }
+        await store.tx((tx) => tailSignal(tx, caller.ws, got.a.agent, signalStep, { connection: c.connection, tool: c.tool, found: true }));
       }
       const name = tail?.call.view?.name ?? asked;
       const args = tail?.call.args ?? askedArgs;
@@ -154,11 +161,17 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
 
   // Counts the call on the run: how many it made, the failing ones in a row, and the same call answered the same way in a row.
   // `out` undefined: the call was refused as a repeat, and the run is marked looped (its finish fails it).
-  async function tally(caller: { ws: string; sandbox: string; gen: number }, call: string, out: { text: string; isError: boolean } | undefined) {
+  // `step`: a call answered without dispatch (a tail tool's own answer), kept with its answer like a dispatched one, so its retry reads it back.
+  async function tally(caller: { ws: string; sandbox: string; gen: number }, call: string, out: { text: string; isError: boolean } | undefined, step?: string) {
     await store.tx(async (tx) => {
       const { rows } = await tx.query("select run_state from core.sandboxes where workspace_id = $1 and id = $2 and gen = $3 for update", [caller.ws, caller.sandbox, caller.gen]);
       if (!rows[0]) return;
       const s = RunState.parse(rows[0]?.run_state ?? {});
+      if (step && out) {
+        if (s.applied?.includes(step)) return;
+        s.applied = [...(s.applied ?? []), step].slice(-200);
+        s.answers = Object.fromEntries(Object.entries({ ...s.answers, [step]: { text: out.text, isError: out.isError } }).slice(-16));
+      }
       s.calls += 1;
       s.failing = !out || out.isError ? s.failing + 1 : 0;
       if (!out) s.looped ??= `the same tool call got the same answer ${REPEAT_MAX - 1} times in a row and was made again`;

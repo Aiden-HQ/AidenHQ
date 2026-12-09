@@ -138,15 +138,23 @@ export function render(c: Context, o: { chat: boolean }): { instructions: string
 }
 
 const LINE_MAX = 160;
+const TAIL_BLOCK_MAX = 8_000;
 /** A tool description's first sentence, on one line. */
 export const oneLine = (s: string) => head((/^[^\n]*?[.!?](\s|$)/.exec(s)?.[0] ?? s.split("\n")[0] ?? "").trim(), LINE_MAX);
 
 /** The instructions' list of a run's tail tools by connection, their descriptions fenced as data; "" with no tail. */
 function tailBlock(tail: readonly ToolView[]): string {
   if (!tail.length) return "";
-  const by = new Map<string, ToolView[]>();
-  for (const t of tail) by.set(t.connection, [...(by.get(t.connection) ?? []), t]);
-  const lines = [...by].map(([c, ts]) => `- ${c}: ${ts.map((t) => `${t.tool} (${t.access}): ${oneLine(t.description)}`).join("; ")}`);
+  // Each tool with its first sentence while the list stays under TAIL_BLOCK_MAX; past it, the rest by name and access only.
+  let left = TAIL_BLOCK_MAX;
+  const by = new Map<string, string[]>();
+  for (const t of tail) {
+    const full = `${t.tool} (${t.access}): ${oneLine(t.description)}`;
+    const entry = full.length <= left ? full : `${t.tool} (${t.access})`;
+    left -= entry.length;
+    by.set(t.connection, [...(by.get(t.connection) ?? []), entry]);
+  }
+  const lines = [...by].map(([c, ts]) => `- ${c}: ${ts.join("; ")}`);
   return [
     "## More tools",
     "",

@@ -439,7 +439,7 @@ export async function agentReview(tx: Tx, ws: string, key: string, o: { memory: 
 }
 
 const SIGNALS_SHOWN = 15;
-const TailRow = z.object({ connection: z.string(), tool: z.string(), found: z.boolean(), n: z.coerce.number() });
+const TailRow = z.object({ connection: z.string(), tool: z.string(), found: z.boolean().catch(false), n: z.coerce.number() });
 const MissRow = z.object({ query: z.string(), n: z.coerce.number() });
 /**
  * An agent's tool signals over the event window (the loop's `tool.tail_call` and `tool.find_miss`): the tools it reached by name
@@ -449,12 +449,12 @@ const MissRow = z.object({ query: z.string(), n: z.coerce.number() });
  */
 async function tailSignals(tx: Tx, ws: string, agent: string) {
   const calls = await tx.query(
-    `select body->>'connection' as connection, body->>'tool' as tool, (body->>'found')::boolean as found, count(*) as n from events.log
-     where workspace_id = $1 and kind = 'tool.tail_call' and body->>'agent' = $2 group by 1, 2, 3 order by n desc, 1, 2 limit $3`,
+    `select coalesce(body->>'connection', '') as connection, coalesce(body->>'tool', '') as tool, body->>'found' = 'true' as found, count(*) as n from events.log
+     where workspace_id = $1 and source = 'core' and kind = 'tool.tail_call' and body->>'agent' = $2 group by 1, 2, 3 order by n desc, 1, 2 limit $3`,
     [ws, agent, SIGNALS_SHOWN],
   );
   const misses = await tx.query(
-    `select lower(body->>'query') as query, count(*) as n from events.log where workspace_id = $1 and kind = 'tool.find_miss' and body->>'agent' = $2
+    `select lower(coalesce(body->>'query', '')) as query, count(*) as n from events.log where workspace_id = $1 and source = 'core' and kind = 'tool.find_miss' and body->>'agent' = $2
      group by 1 order by n desc, 1 limit $3`,
     [ws, agent, SIGNALS_SHOWN],
   );

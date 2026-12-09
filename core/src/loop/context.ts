@@ -159,7 +159,7 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
 
   // Past the direct cap, the least used go to the run's tail (tail.ts): ranked once, persisted with the item's context.
   const words = [d.prompts.rules.text, chat ? d.prompts.chat.text : d.prompts.loop.text, agent.handbook, agent.rules ?? "", ...modulePrompts.map((p) => p.text)].join("\n");
-  const tail = await tailOf(tools, () => toolUse(tx, ref.ws, ref.agent, at), new Set([...(d.declared?.().get(agent.key) ?? []), ...namedIn(words, tools)]));
+  const tail = await tailOf(tools, () => toolUse(tx, ref.ws, ref.agent, at), new Set([...(d.declared?.().get(agent.key) ?? []), ...namedIn(words, tools)]), await offlineNow(tx, ref.ws));
   const offered = tools.map((t) => (tail.has(`${t.connection}.${t.tool}`) ? { ...t, tail: true as const } : t));
 
   const t = own;
@@ -351,6 +351,10 @@ export async function contextStep(a: AttemptCtx, store: Store, d: ContextDeps): 
   return z.object({ prefixRev: z.string(), at: z.string() }).parse(out);
 }
 
+/** The connections whose tools can only fail now: one that needs connecting, or is disabled. */
+const offlineNow = async (tx: Tx, ws: string): Promise<Set<string>> =>
+  new Set((await tx.query("select name from core.connections where workspace_id = $1 and status in ('needs_connect', 'disabled')", [ws])).rows.map((x) => z.string().parse(x.name)));
+
 /**
  * What the item's first attempt persisted, with the tools of a connection that needs connecting or is disabled left out, read
  * per call: their calls can only fail, each is a function in the model request (OpenRouter loses arguments from
@@ -365,6 +369,6 @@ export async function readContext(tx: Tx, ref: Ref): Promise<{ instructions: str
   );
   if (!rows[0]) throw new Error(`no context for ${workItem}`);
   const r = Persisted.parse(rows[0]);
-  const offline = new Set((await tx.query("select name from core.connections where workspace_id = $1 and status in ('needs_connect', 'disabled')", [ref.ws])).rows.map((x) => z.string().parse(x.name)));
+  const offline = await offlineNow(tx, ref.ws);
   return { instructions: r.instructions, tools: r.tools.filter((t) => !offline.has(t.connection)), input: r.tail, at: r.at };
 }

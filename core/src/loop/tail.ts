@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { append } from "../events/index.ts";
-import { DIRECT_TOOLS, inputSchema, modelToolName, type WorkspaceId } from "../kinds/index.ts";
+import { DIRECT_TOOLS, inputSchema, modelToolName, TOOL_RESULT_MAX, type WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
 import { cap, fence, head } from "./fence.ts";
 import { oneLine, suspends, type ToolView } from "./render.ts";
@@ -50,16 +50,18 @@ export async function toolUse(tx: Tx, ws: string, agent: string, at: Date): Prom
 
 /**
  * The offered tools a run reaches through its tail (by `<connection>.<tool>`): none when they fit in DIRECT_TOOLS; else all but
- * the DIRECT_TOOLS less the tail tools' own slots, ranked by the agent's own calls, then the fleet's, then whether its
+ * the DIRECT_TOOLS less the tail tools' own slots (with a tail), ranked by the agent's own calls, then the fleet's, then whether its
  * manifest names the tool, then by name. The coding tool is never listed to a box run, so it takes no slot.
  */
-export async function tailOf(tools: readonly ToolView[], use: () => Promise<ReadonlyMap<string, { own: number; fleet: number }>>, declared: ReadonlySet<string>): Promise<Set<string>> {
-  const ranked = tools.filter((t) => !suspends(t));
-  if (ranked.length <= DIRECT_TOOLS) return new Set();
+export async function tailOf(tools: readonly ToolView[], use: () => Promise<ReadonlyMap<string, { own: number; fleet: number }>>, declared: ReadonlySet<string>, offline: ReadonlySet<string>): Promise<Set<string>> {
+  // A connection down now takes no slot (its tools are left out of every read while it is): they stay reachable by name once it is back.
+  const down = tools.filter((t) => offline.has(t.connection)).map(key);
+  const ranked = tools.filter((t) => !suspends(t) && !offline.has(t.connection));
+  if (ranked.length <= DIRECT_TOOLS) return new Set(down);
   const counts = await use();
   const u = (t: ToolView) => counts.get(key(t)) ?? { own: 0, fleet: 0 };
   const order = [...ranked].sort((a, b) => u(b).own - u(a).own || u(b).fleet - u(a).fleet || Number(declared.has(key(b))) - Number(declared.has(key(a))) || (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0));
-  return new Set(order.slice(DIRECT_TOOLS - TAIL_TOOLS.length).map(key));
+  return new Set([...down, ...order.slice(DIRECT_TOOLS - TAIL_TOOLS.length).map(key)]);
 }
 
 /**
@@ -88,7 +90,7 @@ export function tailCall(offered: readonly ToolView[], listed: ReadonlySet<strin
     if (!p.success) return bad(p.error);
     const x = offered.find((o) => o.connection === p.data.connection && o.tool === p.data.tool);
     if (!x) return { answer: { text: `error: unknown_tool: you have no tool ${head(p.data.tool, 80)} on ${head(p.data.connection, 80)}; core__tool_find searches your tools`, isError: true } };
-    return { answer: { text: fence(cap(`${x.connection} ${x.tool} (${x.access})\n${x.description}\narguments: ${JSON.stringify(x.parameters)}`, 12_000), `${x.connection}.${x.tool}`), isError: false } };
+    return { answer: { text: fence(cap(`${x.connection} ${x.tool} (${x.access})\n${x.description}\narguments: ${JSON.stringify(x.parameters)}`, TOOL_RESULT_MAX), `${x.connection}.${x.tool}`), isError: false } };
   }
   const p = TailFind.safeParse(args);
   if (!p.success) return bad(p.error);

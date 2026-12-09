@@ -389,8 +389,9 @@ export async function runEval(o: EvalOptions): Promise<Report[]> {
     tools: offered({ grants, defaults: defaults.filter((t) => !t.startsWith("core.")), own: vocabulary(store, agent), seen: store.seen, declared, tagged: connectionTools(modulesDir) }),
     wrote: store.wrote,
     tasks: store.tasks,
-    // The 30 days of calls before each case rank its direct tools (`core.tool_use`), as live; and its manifest's named tools.
-    usage: o.workload === "intake" ? [] : await readUsage(usageFiles(STORE_DIR, o.from, o.to)),
+    // The 30 days of calls before each case rank its direct tools (`core.tool_use`), as live (from the given files when the run names
+    // its own, as parity does); and its manifest's named tools.
+    usage: o.workload === "intake" ? [] : await readUsage(o.files ? o.files.filter((f) => f.day < o.to) : usageFiles(STORE_DIR, o.from, o.to)),
     named: new Set([...(grants ?? [])].flatMap(([c, g]) => (Array.isArray(g) ? g.map((t) => `${c}.${String(t)}`) : []))),
     ...(shipped && o.prompt !== "legacy" ? { shipped, prompts: shippedPrompts(modulesDir), modules: moduleNames(modulesDir) } : {}),
     ...(o.prompt === "legacy" ? { legacyPrompt: true } : {}),
