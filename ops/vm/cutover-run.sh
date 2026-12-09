@@ -84,7 +84,8 @@ last="$(grep '^cutover: ' "$out" | tail -n 1 | cut -c10- || true)"
 phase="${last%% *}"
 case "$phase" in
   good | rolled_back | failed | failed_forward | failed_hard) why="$(printf '%s' "${last#"$phase"}" | sed -e 's/^ (//' -e 's/)$//')" ;;
-  *) phase=failed why="${last:-the cutover exited $code without a word}" ;;
+  # Refused before it recorded any phase (GitHub's rate limit, the network): nothing changed, and the kernel may ask again.
+  *) phase=not_started why="${last:-the cutover exited $code without a word}" ;;
 esac
 tell "$phase" "$why"
 if [ "$phase" = good ]; then

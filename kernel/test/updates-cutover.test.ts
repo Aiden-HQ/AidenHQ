@@ -129,3 +129,19 @@ test("a legacy apply prepared or in flight lands before the cutover is asked for
   assert.equal(requested(), null);
   assert.equal(s.cutover?.requested, undefined);
 });
+
+test("a run refused before it began (GitHub's rate limit) is asked again, and told only once it keeps failing", async () => {
+  const { d, requested, root } = bridge();
+  let at = NIGHT.getTime();
+  for (let i = 1; i <= 3; i++) {
+    const s = await check({ ...d, now: () => new Date(at) });
+    assert.ok(s.cutover?.requested, `try ${i} is asked for`);
+    assert.equal(requested(), CORE);
+    root("not_started", "GitHub's rate limit for this server is used up", new Date(at + 60_000).toISOString());
+    at += 20 * 60_000;
+  }
+  const s = await check({ ...d, now: () => new Date(at) });
+  assert.equal(s.events!.filter((e) => e.id.startsWith("cutover-stopped:")).length, 1, "told once, after the third");
+  assert.ok(s.failed?.includes(CORE));
+  assert.equal(s.cutover?.requested, undefined);
+});

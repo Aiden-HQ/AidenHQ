@@ -68,6 +68,8 @@ const compareCore = (a: string, b: string) => {
 };
 /** How long a cutover request is taken to be running before the night may ask again (a trigger lost before root ran it). */
 const CUTOVER_RUNS_MS = 6 * 3_600_000;
+/** Runs in a row that were refused before they began (nothing changed) before the owner is told and the night stops asking. */
+const NOT_STARTED_TRIES = 3;
 
 export { compareRelease };
 
@@ -142,7 +144,7 @@ export type State = {
   moved?: { release: string; n: number };
   /** The core release this host cuts over to, when one names its product; `requested` once the request is written;
    * `candidate` when the host's own check took it as a pre-release (a rehearsal). */
-  cutover?: { release: string; requested?: string; candidate?: true };
+  cutover?: { release: string; requested?: string; candidate?: true; notStarted?: number };
 };
 
 /** The core release a legacy host cuts over to: the newest whose manifest (on the distro's main) names `product` as the legacy
@@ -590,9 +592,13 @@ function cutoverPass(d: Deps, s: State, t: CutoverTarget, asked: Asked, now: Dat
   if (candidate) c.candidate = true;
   // Root's run since this request: a stop is told once (legacy runs again) and the night won't ask again; Update now does.
   if (res && res.release === t.release && c.requested && Date.parse(res.at) >= Date.parse(c.requested)) {
-    if (res.phase !== "good") {
+    if (res.phase === "not_started" && (c.notStarted ?? 0) + 1 < NOT_STARTED_TRIES) {
+      // Refused before it began (GitHub's rate limit, the network): nothing changed here, so the next pass may ask again.
+      c.notStarted = (c.notStarted ?? 0) + 1;
+    } else if (res.phase !== "good") {
+      delete c.notStarted;
       // Only a stop before the commit point (rolled back, or refused before anything changed) leaves legacy as it was.
-      const back = res.phase === "rolled_back" || res.phase === "failed";
+      const back = res.phase === "rolled_back" || res.phase === "failed" || res.phase === "not_started";
       event(s, `cutover-stopped:${res.at}`, back
         ? `The move to the new core (${t.release}) stopped, and this server runs as before (${res.phase}${res.why ? `: ${res.why}` : ""}). The night won't try it again; Update now in Settings > Instance does.`
         : res.phase === "failed_forward"
