@@ -133,12 +133,13 @@ jobs:
       # unprivileged user namespaces through AppArmor, so bwrap gets a profile that lets it create them.
       - run: |
           bwrap_setup() {
+            echo "PROBE apt0 $(date +%T.%N)"
             # The runner image's package lists are fresh enough to install from (the update is ~8 s); refresh them only if that fails.
             { sudo apt-get install -y -qq --no-install-recommends bubblewrap poppler-utils || { sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends bubblewrap poppler-utils; }; } &&
               printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile bwrap /usr/bin/bwrap flags=(unconfined) {\n  userns,\n}\n' | sudo tee /etc/apparmor.d/bwrap &&
               sudo apparmor_parser -r /etc/apparmor.d/bwrap
           }
-          { if bwrap_setup; then s=0; else s=1; fi; echo $s > "$RUNNER_TEMP/apt.st"; mv "$RUNNER_TEMP/apt.st" "$RUNNER_TEMP/apt.done"; } > "$RUNNER_TEMP/apt.log" 2>&1 &
+          { if bwrap_setup; then s=0; else s=1; fi; echo "PROBE apt1 $(date +%T.%N)"; echo $s > "$RUNNER_TEMP/apt.st"; mv "$RUNNER_TEMP/apt.st" "$RUNNER_TEMP/apt.done"; } > "$RUNNER_TEMP/apt.log" 2>&1 &
       # The checkout, in shell: actions/checkout is a Node action whose start-up costs ~4 s around a 1 s fetch, and it is the first
       # thing every leg waits for. The same depth-2 fetch of the tested commit (a PR's merge commit and both parents, as base.sh
       # reads them), the token on that one command line only and nothing persisted (the images job's base fetch does the same).
@@ -153,7 +154,7 @@ jobs:
       # Postgres pulls and starts in the background from the first second the tree exists, before the scope is known (a leg with
       # nothing to run ends at once and abandons it); the test step waits for it and for the apt packages.
       - run: |
-          { if docker compose -f core/compose.dev.yaml up -d --wait; then s=0; else s=1; fi; echo $s > "$RUNNER_TEMP/pg.st"; mv "$RUNNER_TEMP/pg.st" "$RUNNER_TEMP/pg.done"; } > "$RUNNER_TEMP/pg.log" 2>&1 &
+          { echo "PROBE pg0 $(date +%T.%N)"; docker compose -f core/compose.dev.yaml pull -q; echo "PROBE pg1 $(date +%T.%N)"; if docker compose -f core/compose.dev.yaml up -d --wait; then s=0; else s=1; fi; echo "PROBE pg2 $(date +%T.%N)"; echo $s > "$RUNNER_TEMP/pg.st"; mv "$RUNNER_TEMP/pg.st" "$RUNNER_TEMP/pg.done"; } > "$RUNNER_TEMP/pg.log" 2>&1 &
       - id: scope
         run: |
           BASE=$(bash .github/ci/base.sh); export BASE
@@ -190,10 +191,12 @@ jobs:
       - name: Test
         if: steps.files.outputs.run
         run: |
+          echo "PROBE enter $(date +%T.%N)"
           for w in pg apt; do
             until [ -f "$RUNNER_TEMP/$w.done" ]; do sleep 0.5; done
             [ "$(cat "$RUNNER_TEMP/$w.done")" = 0 ] || { cat "$RUNNER_TEMP/$w.log"; exit 1; }
           done
+          echo "PROBE go $(date +%T.%N) $(cat $RUNNER_TEMP/pg.log $RUNNER_TEMP/apt.log | grep ^PROBE | tr '\n' ' ')"
           cd core
           # Every leg deals from the committed timings and measures its own share into a copy (--update-timings writes the first
           # --timings file: this shard's files only), for the `timings` job.
