@@ -1,4 +1,6 @@
 protocol: 2
+version: 1.0.0
+core: ^1.0.0
 name: svc3
 title: Third-party service module
 description: A third-party module whose only part is its own service.

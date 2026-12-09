@@ -12,7 +12,7 @@ test("the proposal credential check: literals refused, references and the module
   for (const lit of [`const password = "correct_horse_battery";`, "secret: slack_live_bot_token_value", `token = "AbCdEfGh.IjKlMnOpQr"`, `Authorization: Bearer ${"q".repeat(24)}`]) expect(secretIn(lit)).toBe(true);
   for (const ref of ["token = page.nextPageToken", "Token: z.string().optional()", "secret: ${process.env.X}", `token: "{{ .Values.token }}"`]) expect(secretIn(ref)).toBe(false);
   // In a manifest only the fields that name a secret or an endpoint are exempt, quoted or not; a setting's default holds its value.
-  const kit = (extra: string) => proposalRefusal({ name: "kit", base, files: { "manifest.yaml": `protocol: 2\nname: kit\ntitle: K\ndescription: K.\n${extra}` }, plan: "x" })?.why ?? "";
+  const kit = (extra: string) => proposalRefusal({ name: "kit", base, files: { "manifest.yaml": `protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: kit\ntitle: K\ndescription: K.\n${extra}` }, plan: "x" })?.why ?? "";
   expect(kit("settings:\n  hub:\n    default:\n      secret: Hunter2Hunter2Hunter2\n")).toContain("credential");
   expect(kit("settings:\n  hub:\n    default:\n      password: 1234567890123456\n")).toContain("credential");
   expect(kit("# token: Hunter2Hunter2Hunter2\n")).toContain("credential");

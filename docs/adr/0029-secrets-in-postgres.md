@@ -1,4 +1,4 @@
-# ADR 0027: Secrets live in Postgres, sealed under one master key
+# ADR 0029: Secrets live in Postgres, sealed under one master key
 
 Status: accepted (2026-12-09)
 

@@ -1,4 +1,6 @@
 protocol: 2
+version: 1.0.0
+core: ^1.0.0
 name: chief-of-staff
 title: Chief of staff
 description: Stands in for the chief of staff the app builder reports to.

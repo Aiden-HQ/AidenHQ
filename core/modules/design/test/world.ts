@@ -46,7 +46,7 @@ function root(edit: Record<string, (text: string) => string> = {}): string {
   for (const [file, f] of Object.entries(edit)) writeFileSync(join(dir, "design", file), f(readFileSync(join(dir, "design", file), "utf8")));
   for (const [name, s] of Object.entries(STUBS)) {
     mkdirSync(join(dir, name, "src"), { recursive: true });
-    writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${s.manifest}\n`);
+    writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${s.manifest}\n`);
     writeFileSync(join(dir, name, "src", "main.ts"), "export default { tools: {} };\n");
     if (s.agent) {
       mkdirSync(join(dir, name, "agents", s.agent), { recursive: true });

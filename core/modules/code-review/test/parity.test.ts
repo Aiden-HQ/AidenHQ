@@ -15,7 +15,7 @@ const B = "b".repeat(40);
 const REPO = "acme/app";
 const FILES = [{ filename: "src/a.ts", additions: 20, deletions: 5 }];
 const WATCHED = { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { push_rounds: 1 } } }] };
-const T = '"mod_code-review"';
+const T = '"mod_code_review"';
 
 const AGENT = randomUUID();
 async function tool(x: HostWorld, name: string, args: unknown, as: "agent" | "owner" = "agent") {

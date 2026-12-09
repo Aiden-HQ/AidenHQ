@@ -5,7 +5,7 @@ import { ownerTickets, type AppCode } from "../../src/sandbox/index.ts";
 
 // The owner's own writes for an app's code, with the writes themselves faked: what is asked, in what order, and what is never asked.
 
-const MANIFEST = "protocol: 2\nname: tracker\ntitle: T\ndescription: D.\napps:\n  - { name: tracker, description: d, owner: bot, own_repo: acme-agents/tracker }\n";
+const MANIFEST = "protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: tracker\ntitle: T\ndescription: D.\napps:\n  - { name: tracker, description: d, owner: bot, own_repo: acme-agents/tracker }\n";
 const prop = { name: "tracker", base: "a".repeat(40), files: { "manifest.yaml": MANIFEST }, plan: "A plan." };
 
 function rig(o: { head?: string; changes?: Awaited<ReturnType<AppCode["changes"]>>; destination?: ReturnType<AppCode["destination"]>; invalid?: ReturnType<AppCode["validate"]>; answer?: (tool: string, n: number) => Awaited<ReturnType<OwnerWrite>> } = {}) {
@@ -59,7 +59,7 @@ test("every refusal comes before the first write", async () => {
   expect(await invalid.run()).toMatchObject({ kind: "refused", code: "bad_proposal" });
   expect(invalid.asked).toEqual([]);
   const nameless = rig();
-  expect(await publishAppCode({ code: { ...({} as AppCode) }, tickets: nameless.tickets, write: async () => ({ kind: "ok", result: {} }) }, { ...prop, files: { "manifest.yaml": "protocol: 2\nname: tracker\n" } }, { base: "5".repeat(40), files: {} })).toMatchObject({ kind: "refused", code: "bad_proposal" });
+  expect(await publishAppCode({ code: { ...({} as AppCode) }, tickets: nameless.tickets, write: async () => ({ kind: "ok", result: {} }) }, { ...prop, files: { "manifest.yaml": "protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: tracker\n" } }, { base: "5".repeat(40), files: {} })).toMatchObject({ kind: "refused", code: "bad_proposal" });
 });
 
 test("a repository that could not be made stops the proposal, and a publication that did not deliver is sent again as a new write", async () => {

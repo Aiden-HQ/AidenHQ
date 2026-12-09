@@ -1,7 +1,8 @@
 import { describe, expect, test } from "bun:test";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
-import { KEY_HOMES, PRODUCT_ONLY, parseManifest, type Tier } from "../src/index.ts";
+import { manifestSchema, SCHEMA_FILE } from "../../scripts/manifest-schema.ts";
+import { coreCovers, KEY_HOMES, MODULE_API, PRODUCT_ONLY, parseManifest, type Tier } from "../src/index.ts";
 
 const conn = (over: Record<string, unknown> = {}) => ({
   transport: { kind: "worker" },
@@ -11,6 +12,8 @@ const conn = (over: Record<string, unknown> = {}) => ({
 });
 const base = (over: Record<string, unknown> = {}) => ({
   protocol: 2,
+  version: "1.0.0",
+  core: "^1.0.0",
   name: "demo",
   title: "Demo",
   description: "A demo module",
@@ -261,5 +264,52 @@ describe("oauth scope groups", () => {
     expect(errorsOf(two({}, flow({ pairs: "demo", pending_on: "other", check: ["Check the thing"] })))).toEqual([]);
     expect(errorsOf(two({}, flow({ pairs: "demo", pending_on: "nope" }))).join()).toContain("nope must be one of this module's connections");
     expect(errorsOf(two({}, flow({ check: ["Check the thing"] }))).join()).toContain("pending_on and check belong to a step that pairs");
+  });
+});
+
+describe("the public module contract", () => {
+  test("the module API is the SDK's own SemVer, and the published JSON Schema is generated from the manifest", () => {
+    expect(MODULE_API).toBe(JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version);
+    expect(readFileSync(SCHEMA_FILE, "utf8")).toBe(manifestSchema());
+    // Only JSON Schema's own formats: a strict validator refuses an unknown one.
+    expect([...manifestSchema().matchAll(/"format": "([^"]+)"/g)].map((m) => m[1]).filter((f) => f !== "uri")).toEqual([]);
+  });
+  test("a manifest names its own version and the module API range it works with", () => {
+    const { version: _v, core: _c, ...bare } = base();
+    expect(errorsOf(bare).join()).toContain("version");
+    expect(errorsOf(bare).join()).toContain("set version: the module's own SemVer");
+    for (const version of ["1.0", "1.2.3-alpha..1", "01.0.0"]) expect(errorsOf(base({ version })).join()).toContain("SemVer");
+    for (const version of ["1.2.3+build.7", "2.0.0-rc.1"]) expect(errorsOf(base({ version }))).toEqual([]);
+    for (const core of ["1.0.0", ">=1.0.0", "^1.0", "~1.0.0"]) expect(errorsOf(base({ core })).join()).toContain("caret range");
+    // A module made for another major is told so, before the strict parse can call its newer keys unknown.
+    const later = errorsOf(base({ core: "^2.0.0", a_key_from_api_2: true }));
+    expect(later).toEqual([`core: this module works with module API ^2.0.0, and this AidenHQ provides ${MODULE_API}: use a version of the module made for it, or update AidenHQ`]);
+    expect(errorsOf(base({ core: `^${MODULE_API} || ^2.0.0` }))).toEqual([]);
+  });
+  test("a caret range covers its major from its minimum version", () => {
+    expect(coreCovers("^1.0.0", "1.4.2")).toBe(true);
+    expect(coreCovers("^1.4.2", "1.4.2")).toBe(true);
+    expect(coreCovers("^1.4.3", "1.4.2")).toBe(false);
+    expect(coreCovers("^1.5.0", "1.4.9")).toBe(false);
+    expect(coreCovers("^1.0.0", "2.0.0")).toBe(false);
+    expect(coreCovers("^1.9.0 || ^2.0.0", "2.1.0")).toBe(true);
+  });
+  test("a module name holds no _, so its mod_<name> schema names one module", () => {
+    expect(errorsOf(base({ name: "my_mod" })).join()).toContain("a module name is lowercase letters, digits and -");
+    expect(errorsOf(base({ name: "my-mod" }))).toEqual([]);
+  });
+  test("subscribes and journeys are strict, and the placeholder keys are gone", () => {
+    expect(errorsOf(base({ subscribes: { demo: { handler: "on_demo", filter: { kind: ["demo.tick"] } } } }))).toEqual([]);
+    expect(errorsOf(base({ subscribes: { demo: { handler: "on_demo", filter: { kinds: ["demo.tick"] } } } })).join()).toContain("kinds");
+    expect(errorsOf(base({ subscribes: { demo: { handler: "on", filter: {} }, other: { handler: "on", filter: {} } } })).join()).toContain("one handler per connection");
+    expect(errorsOf(base({ journeys: { pr: { label: "PR", start: "pr.opened", end: "pr.closed" } } }))).toEqual([]);
+    expect(errorsOf(base({ journeys: { pr: { label: "PR", start: "pr.opened", end: "pr.closed", stages: [] } } })).join()).toContain("stages");
+    for (const k of ["teammate", "summon", "codehost", "isolation"]) expect(errorsOf(base({ [k]: {} })).length).toBeGreaterThan(0);
+    expect(errorsOf(base({ agents: { helper: { name: "Helper", teammate: { job: "Helps", controls: ["x"] } } } })).join()).toContain("controls");
+  });
+  test("cutover-only and adapter keys are official only", () => {
+    for (const extra of [{ legacy_import: { files: ["a.json"] } }, { adapter_env: { X: "${settings.x}" }, settings: { x: { title: "X", type: "string" } } }]) {
+      expect(errorsOf(base(extra), "local").join()).toContain("product-only");
+    }
   });
 });

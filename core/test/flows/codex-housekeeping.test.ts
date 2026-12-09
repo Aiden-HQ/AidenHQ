@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AgentId, type TaskId } from "../../src/kinds/index.ts";
-import { agentVolume, codeHostFor, gitCache, launcherClient, localCodeHost, reclaimVolumes, sandboxRetention, stagedRef, storedKept, sweepStaged } from "../../src/sandbox/index.ts";
+import { agentVolume, capPackageCache, codeHostFor, gitCache, launcherClient, localCodeHost, reclaimVolumes, sandboxRetention, stagedRef, storedKept, sweepStaged, trimClosedVolumes } from "../../src/sandbox/index.ts";
 import { SandboxId } from "../../src/kinds/index.ts";
 import { world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
@@ -45,6 +45,8 @@ function stubLauncher() {
         if (gate.hold && u.pathname.startsWith("/runs/bld-")) await gate.hold;
         return Response.json({ result: null, checkpoint: null });
       }
+      if (req.method === "POST" && /^\/volumes\/[^/]+\/trim$/.test(u.pathname)) return Response.json({ trimmed: true });
+      if (req.method === "POST" && u.pathname === "/pkg-cache/cap") return Response.json({ trimmed: true });
       const v = /^\/volumes\/(.+)$/.exec(u.pathname);
       if (v && gate.volumes) await gate.volumes;
       if (req.method === "DELETE" && u.pathname.startsWith("/runs/") && u.search.includes("purge=1") && gate.purge) await gate.purge;
@@ -125,6 +127,82 @@ test("an agent volume is reclaimed on legacy's schedule and never while a box us
   for (const [id, v] of [["sbx-just-closed-0", justClosed], ["sbx-recent-0", recent], ["sbx-resumed-1", resumed], ["sbx-stopping-1", stopping], ["sbx-busy-0", busy]] as const) expect(volumes[id]).toBe(v);
   expect(removed).not.toContain(stopping);
   expect(removed).not.toContain(resumed);
+});
+
+test("a closed task's volume is trimmed once, after its boxes are done, and again after a reopen and a second closing", async () => {
+  const launcher = stubLauncher();
+  const x = await setup(launcher);
+  const a: AgentId = await x.agent("eng");
+  const now = new Date();
+  const ago = (days: number) => new Date(now.getTime() - days * DAY);
+  const mk = async (name: string, c: { status: "done" | "open"; state: string }) => {
+    const task: TaskId = await x.task(a, { title: name });
+    await x.settled(task);
+    const volume = agentVolume(x.ws, a, task);
+    await x.db.owner.tx(async (t) => {
+      if (c.status === "done") await t.query("update core.tasks set status = 'done', updated_at = $3 where workspace_id = $1 and id = $2", [x.ws, task, ago(0.1)]);
+      const item = `wi-${name}`, live = c.state === "running";
+      await t.query("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key, state) values ($1, $2, $3, $4, 0, 1, $2, 'open')", [x.ws, item, a, task]);
+      await t.query(
+        "insert into core.sandboxes (workspace_id, id, kind, work_item, agent_id, task_id, state, spec, ended_at, created_at, updated_at, volume, gen) values ($1, $2, 'session', $3, $4, $5, $6, '{}', $7, $8, $8, $9, 1)",
+        [x.ws, `sbx-${name}`, item, a, task, c.state, live ? null : ago(0.2), ago(0.2), volume],
+      );
+    });
+    return volume;
+  };
+  const closed = await mk("closed", { status: "done", state: "collected" });
+  await mk("open", { status: "open", state: "collected" });
+  await mk("running", { status: "done", state: "running" });
+  const client = launcherClient({ url: launcher.url, key: () => "k" });
+  const trims = () => launcher.calls.filter((c) => c.call.startsWith("POST /volumes/")).map((c) => c.call.replace(/^POST \/volumes\/|\/trim.*$/g, ""));
+  await trimClosedVolumes(x.core.store, client, "img:1", now);
+  expect(trims()).toEqual([closed]);
+  expect(launcher.calls.find((c) => c.call.includes("/trim"))?.call).toContain("image=img%3A1");
+  // Nothing more while it stays closed, and the volume is not removed (a day's grace).
+  await trimClosedVolumes(x.core.store, client, "img:1", now);
+  expect(trims()).toEqual([closed]);
+  // Reopened: a new run on the volume; closed again later, it is trimmed again.
+  await x.db.owner.tx(async (t) => {
+    await t.query(
+      "insert into core.sandboxes (workspace_id, id, kind, work_item, agent_id, task_id, state, spec, ended_at, created_at, updated_at, volume, gen) select workspace_id, 'sbx-closed-2', 'session', work_item, agent_id, task_id, 'collected', '{}', $2, $3, $3, volume, 1 from core.sandboxes where workspace_id = $1 and id = 'sbx-closed'",
+      [x.ws, ago(0.05), ago(0.05)],
+    );
+  });
+  await trimClosedVolumes(x.core.store, client, "img:1", now);
+  expect(trims()).toEqual([closed]);
+  await x.db.owner.tx((t) => t.query("update core.tasks set updated_at = $2 where workspace_id = $1 and status = 'done' and id in (select task_id from core.sandboxes where id = 'sbx-closed')", [x.ws, now]));
+  await trimClosedVolumes(x.core.store, client, "img:1", now);
+  expect(trims()).toEqual([closed, closed]);
+});
+
+test("the shared package cache is capped only while no session runs", async () => {
+  const launcher = stubLauncher();
+  const x = await setup(launcher);
+  const a: AgentId = await x.agent("eng");
+  const client = launcherClient({ url: launcher.url, key: () => "k" });
+  const capped = () => launcher.calls.filter((c) => c.call.startsWith("POST /pkg-cache/cap")).length;
+  const task: TaskId = await x.task(a, { title: "live" });
+  await x.settled(task);
+  await x.db.owner.tx(async (t) => {
+    await t.query("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key, state) values ($1, 'wi-live', $2, $3, 0, 1, 'wi-live', 'open')", [x.ws, a, task]);
+    await t.query("insert into core.sandboxes (workspace_id, id, kind, work_item, agent_id, task_id, state, spec, gen) values ($1, 'sbx-live', 'session', 'wi-live', $2, $3, 'running', '{}', 1)", [x.ws, a, task]);
+  });
+  launcher.calls.length = 0;
+  await capPackageCache(x.core.store, client, "img:1");
+  expect(capped()).toBe(0);
+  // A session with its own cache (the plan login) does not hold the shared one back.
+  await x.db.owner.tx(async (t) => {
+    await t.query("update core.sandboxes set state = 'collected', ended_at = now() where id = 'sbx-live'");
+    await t.query("insert into core.sandboxes (workspace_id, id, kind, work_item, agent_id, task_id, state, spec, gen) values ($1, 'sbx-plan', 'session', 'wi-live', $2, $3, 'running', '{\"plan\":{}}', 1)", [x.ws, a, task]);
+  });
+  launcher.calls.length = 0;
+  await capPackageCache(x.core.store, client, "img:1");
+  expect(capped()).toBe(1);
+  await x.db.owner.tx((t) => t.query("update core.sandboxes set state = 'collected', ended_at = now() where id = 'sbx-plan'"));
+  launcher.calls.length = 0;
+  await capPackageCache(x.core.store, client, "img:1");
+  expect(capped()).toBe(1);
+  expect(launcher.calls.find((c) => c.call.includes("/pkg-cache/cap"))?.call).toContain("max=20000000000");
 });
 
 test("a nearly full disk reclaims closed tasks' volumes, then the longest idle, early; never a live one; and stops once there is room", async () => {

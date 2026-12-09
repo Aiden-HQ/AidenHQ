@@ -56,7 +56,9 @@ function leadingWords(sql: string): string {
   return words.join(" ");
 }
 const ident = pg.escapeIdentifier;
-const schemaOf = (module: string) => `mod_${module}`;
+// A module name's `-` is `_` in its schema and role names (module names hold no `_`), so none needs quoting.
+const sqlName = (module: string) => module.replaceAll("-", "_");
+const schemaOf = (module: string) => `mod_${sqlName(module)}`;
 
 class Expired extends Error {
   constructor() {
@@ -77,7 +79,7 @@ export function modDb(o: { databaseUrl: string; admin: () => Store; store: Store
       const { rows } = await o.store.pool.query("select current_database() as db");
       tag = createHash("sha256").update(String(rows[0]?.db)).digest("hex").slice(0, 8);
     }
-    return { runtime: `mod_${tag}_r_${module}`, migrator: `mod_${tag}_m_${module}` };
+    return { runtime: `mod_${tag}_r_${sqlName(module)}`, migrator: `mod_${tag}_m_${sqlName(module)}` };
   };
   const password = (key: string) => {
     let p = o.vault.get(key);
@@ -149,8 +151,8 @@ export function modDb(o: { databaseUrl: string; admin: () => Store; store: Store
         [o.ws, m.name, schema],
       );
       if (!claim.rowCount) {
-        const mine = await o.store.pool.query("select 1 from core.module_schemas where workspace_id = $1 and schema = $2", [o.ws, schema]);
-        if (!mine.rowCount) return { refused: `another workspace in this database holds module ${m.name}'s schema` };
+        const mine = await o.store.pool.query("select 1 from core.module_schemas where workspace_id = $1 and module = $2 and schema = $3", [o.ws, m.name, schema]);
+        if (!mine.rowCount) return { refused: `another module or workspace in this database holds the schema ${schema}` };
       }
       const role = await roleOf(m.name);
       const pass = { runtime: password(`pg/runtime/${m.name}`), migrator: password(`pg/migrator/${m.name}`) };

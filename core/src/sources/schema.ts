@@ -395,8 +395,7 @@ export function warehouseReader(d: Pick<SchemaDeps, "databaseUrl" | "admin" | "s
         throw err;
       });
       const path = o.searchPath ?? [];
-      // Quoted as identifiers below; a module's schema carries its name (`mod_<tag>_<module>` with a hyphen for one).
-      if (path.some((s) => !/^[A-Za-z_][A-Za-z0-9_-]{0,62}$/.test(s))) throw new Error("searchPath names plain schema identifiers");
+      if (path.some((s) => !/^[A-Za-z_][A-Za-z0-9_]{0,62}$/.test(s))) throw new Error("searchPath names plain schema identifiers");
       const url = new URL(d.databaseUrl);
       url.username = role;
       url.password = password;

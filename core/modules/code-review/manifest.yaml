@@ -5,6 +5,8 @@
 # those rows. The module posts each recorded review itself, as one call (src/post.ts), and learns its outcome from the kernel's `call.outcome`. The other catalog recipes (skills, tools, deepsec, UI scan) are carried
 # in recipe/.
 protocol: 2
+version: 1.0.0
+core: ^1.0.0
 name: code-review
 title: Code review
 description: Reviews pull requests on your repositories, or a whole repository on request, and posts the findings on GitHub. Nothing runs by itself beyond the pull requests of the repositories you list.

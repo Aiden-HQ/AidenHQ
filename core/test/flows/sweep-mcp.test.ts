@@ -28,6 +28,8 @@ async function setup() {
   writeFileSync(
     join(root, "chat", "manifest.yaml"),
     `protocol: 2
+version: 1.0.0
+core: ^1.0.0
 name: chat
 title: Chat
 description: A vendor MCP search per workspace, written by a test.

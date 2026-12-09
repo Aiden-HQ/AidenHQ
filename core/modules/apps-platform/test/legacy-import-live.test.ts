@@ -41,7 +41,7 @@ test("open requests and the running commits carry as live rows, once", async () 
   mini.insert(APPS_DB, "running", { app: "dash", sha: "a".repeat(40), at: Date.parse(at) });
   mini.insert(APPS_DB, "running", { app: "pad", sha: "b".repeat(40), at: Date.parse(at) });
   mini.insert(APPS_DB, "running", { app: "gone", sha: "c".repeat(40), at: Date.parse(at) });
-  const mod = async (sql: string) => (await h!.db.owner.pool.query(sql.replaceAll("<m>", '"mod_apps-platform"'))).rows;
+  const mod = async (sql: string) => (await h!.db.owner.pool.query(sql.replaceAll("<m>", '"mod_apps_platform"'))).rows;
 
   const first = await legacyInvoke(h, "apps-platform", mini.root, [ACCOUNTS_DB, APPS_DB], {});
   expect(first).toMatchObject({ ok: true, value: { counts: { app_requests: { carried: 2 } } } });

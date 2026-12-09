@@ -27,7 +27,7 @@ function root(): string {
   cpSync(here, join(dir, "server-manager"), { recursive: true, filter: (p) => !p.includes("/test") });
   for (const [name, s] of Object.entries(STUBS)) {
     mkdirSync(join(dir, name), { recursive: true });
-    writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${s.manifest}\n`);
+    writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${s.manifest}\n`);
     if (s.agent) {
       mkdirSync(join(dir, name, "agents", s.agent), { recursive: true });
       writeFileSync(join(dir, name, "agents", s.agent, "AGENTS.md"), "A stand-in agent.\n");
@@ -115,5 +115,5 @@ export async function serversWorld(o: { host?: Parameters<typeof fakeHost>[0]; m
 }
 export type ServersWorld = Awaited<ReturnType<typeof serversWorld>>;
 
-/** The module's own rows, read as the owner of the database: write `sm.<table>` for its schema (mod_server-manager). */
-export const rows = async (h: HostWorld, sql: string, params: unknown[] = []) => (await h.db.owner.pool.query(sql.replaceAll("sm.", '"mod_server-manager".'), params)).rows;
+/** The module's own rows, read as the owner of the database: write `sm.<table>` for its schema (mod_server_manager). */
+export const rows = async (h: HostWorld, sql: string, params: unknown[] = []) => (await h.db.owner.pool.query(sql.replaceAll("sm.", '"mod_server_manager".'), params)).rows;
