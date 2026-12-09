@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { z } from "zod";
 import { bindCheckFns } from "../../../src/runtime/index.ts";
 import { checkResult, resultHash, runCheck, signReceipt, verifyReceipt, type CodeHost } from "../../../src/sandbox/index.ts";
+import { resetChecks, resetSettings, truncateModules } from "../../../test/shared-world.ts";
 import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
 
 const here = new URL("..", import.meta.url).pathname;
@@ -76,6 +77,8 @@ export type ApprovalCarryWorld = HostWorld & {
   runs(): Promise<{ state: string; spec: Record<string, string> }[]>;
   /** Calls one of the module's tools as the board or an agent would (bound to its connection). */
   tool(name: string, args: Record<string, unknown>): Promise<unknown>;
+  /** Puts the world back to how it booted (no PR facts, ratings, effects or saved settings): one world serves a file of journeys. */
+  reset(): Promise<void>;
   /** Ends the newest judge check still running with a result, as the kernel's reconciler does, and delivers `check.finished`. */
   finishJudge(result: Record<string, unknown>, o?: { verdict?: "pass" | "fail"; forged?: boolean; unbound?: boolean }): Promise<Effect[]>;
 };
@@ -132,6 +135,12 @@ export async function approvalCarryWorld(): Promise<ApprovalCarryWorld> {
   // A pass is still drained before each hand delivery: if the park were lost the kernel's copy would land first and the hand
   // delivery below would find nothing to do, so a regression fails the same way every run rather than once under load.
   return Object.assign(h, {
+    async reset() {
+      await truncateModules(h, "approval-carry", "github");
+      await resetChecks(h);
+      await resetSettings(h);
+      sent.length = 0;
+    },
     pr: (f: Parameters<ApprovalCarryWorld["pr"]>[0], n = 7) => answer(`pr:${n}`, { state: "OPEN", base_ref: "main", title: "Add the export", body: "", ...f }).then(() => undefined),
     reviews: (list: Review[], n = 7) => answer(`reviews:${n}`, list.map((r) => ({ reviewer: "maya", state: "APPROVED", at: `2026-12-07T10:00:${String(r.id).padStart(2, "0")}Z`, writer: true, ...r }))).then(() => undefined),
     compare: async (map: Record<string, Compare>) => void (await Promise.all(Object.entries(map).map(([k, v]) => answer(`compare:${k}`, v)))),

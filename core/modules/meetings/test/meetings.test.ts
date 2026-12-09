@@ -9,13 +9,26 @@ import type { HostWorld } from "../../../test/modhost-world.ts";
 import { routineDue } from "../../../src/runtime/index.ts";
 import { until } from "../../../test/until.ts";
 import { DECLARED } from "../src/worker.ts";
+import { resetSettings, sharedWorld, truncateModules } from "../../../test/shared-world.ts";
 import { meetingsWorld } from "./world.ts";
 
-let h: HostWorld | undefined;
+// One world for the file, emptied before each journey; journeys use their own ids and read only theirs. The journeys that run the
+// source's passes move the world's clock and the source's read position, so each boots a world of its own, closed after it.
+const own: HostWorld[] = [];
 afterEach(async () => {
-  await h?.close();
-  h = undefined;
+  for (const w of own.splice(0)) await w.close();
 }, 30_000);
+const alone = async () => {
+  const w = await meetingsWorld();
+  own.push(w);
+  return w;
+};
+const fresh = sharedWorld(() => meetingsWorld(), async (w) => {
+  await truncateModules(w, "meetings", "src_meetings");
+  await resetSettings(w);
+  await w.db.owner.pool.query("delete from events.log where source = 'meetings'");
+});
+let h: HostWorld;
 
 type Dict = Record<string, unknown>;
 const EVENT = {
@@ -88,7 +101,7 @@ test("every declared input schema is one the kernel checks arguments against", (
 });
 
 test("the meetings source is connected when the module loads, with nothing to sign in to", async () => {
-  h = await meetingsWorld();
+  h = await alone();
   const pass = await connect(h);
   const [scope] = await pass("the source's scope starts", async () => {
     const r = await h?.q("select account, scope, state from core.source_scopes where source = 'meetings'");
@@ -98,7 +111,7 @@ test("the meetings source is connected when the module loads, with nothing to si
 }, 60_000);
 
 test("with bulk ingest off, a Meet transcript read in pages becomes one note, one src_meetings row and one routine run", async () => {
-  h = await meetingsWorld();
+  h = await alone();
   const [reg] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-1" } }]);
   expect(reg).toMatchObject({ created: true, status: "pending", title_hint: "Launch review", date_hint: "2026-12-07", drive_file_id: "doc-1" });
   const id = String(reg?.source_id);
@@ -144,7 +157,7 @@ test("with bulk ingest off, a Meet transcript read in pages becomes one note, on
 }, 60_000);
 
 test("registering and publishing again changes nothing, and announces nothing new", async () => {
-  h = await meetingsWorld();
+  h = await alone();
   const [reg] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-1" } }]);
   const id = String(reg?.source_id);
   await run(h, [
@@ -168,7 +181,7 @@ test("registering and publishing again changes nothing, and announces nothing ne
 }, 60_000);
 
 test("an ambiguous match waits for the owner's pick, and an off-calendar meeting takes the owner's words", async () => {
-  h = await meetingsWorld();
+  h = await fresh();
   const [reg] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-1" } }]);
   const id = String(reg?.source_id);
   const [match] = await run(h, [{ tool: "meeting_match", args: { source_id: id, calendar_status: "ok", events: [EVENT, OTHER] } }]);
@@ -203,7 +216,7 @@ test("an ambiguous match waits for the owner's pick, and an off-calendar meeting
 }, 60_000);
 
 test("a new revision of a document replaces the old one on the same meeting, and its new action is announced", async () => {
-  h = await meetingsWorld();
+  h = await alone();
   const [first] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-rev" } }]);
   const v1 = String(first?.source_id);
   await run(h, [
@@ -236,7 +249,7 @@ test("a new revision of a document replaces the old one on the same meeting, and
 }, 60_000);
 
 test("a transcript and Gemini notes of one meeting both land on it, and a correction rewrites prose only", async () => {
-  h = await meetingsWorld();
+  h = await fresh();
   const [t, n] = await run(h, [
     { tool: "source_register_drive_document", args: { file_id: "doc-1" } },
     { tool: "source_register_drive_document", args: { file_id: "doc-notes" } },
@@ -272,7 +285,7 @@ test("a transcript and Gemini notes of one meeting both land on it, and a correc
 }, 60_000);
 
 test("a running notes document keeping last week's title never overwrites last week's meeting, and an empty companion keeps the note", async () => {
-  h = await meetingsWorld();
+  h = await fresh();
   const lastWeek = { ...EVENT, id: "evt-w1", start: "2026-11-30T06:00:00Z", end: "2026-11-30T06:45:00Z" };
   const [w] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-weekly" } }]);
   const [m] = await run(h, [{ tool: "meeting_match", args: { source_id: String(w?.source_id), calendar_status: "ok", events: [lastWeek, EVENT] } }]);
@@ -296,7 +309,7 @@ test("a running notes document keeping last week's title never overwrites last w
 }, 60_000);
 
 test("each publication's actions stay readable by the revision its event named, and ignoring the last revision retires the note", async () => {
-  h = await meetingsWorld();
+  h = await fresh();
   const [first] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-rev" } }]);
   const v1 = String(first?.source_id);
   await run(h, [
@@ -324,7 +337,7 @@ test("each publication's actions stay readable by the revision its event named, 
 }, 60_000);
 
 test("a newer revision published on another meeting retires the meeting only the older one held up", async () => {
-  h = await meetingsWorld();
+  h = await fresh();
   const [first] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-rev" } }]);
   const v1 = String(first?.source_id);
   await run(h, [
@@ -345,7 +358,7 @@ test("a newer revision published on another meeting retires the meeting only the
 }, 60_000);
 
 test("a draft kept for a revision by a legacy import is advertised by source_read and published without an extraction, ahead of the meeting's older one", async () => {
-  h = await meetingsWorld();
+  h = await fresh();
   const [reg] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-1" } }]);
   const id = String(reg?.source_id);
   await run(h, [
@@ -365,7 +378,7 @@ test("a draft kept for a revision by a legacy import is advertised by source_rea
 }, 60_000);
 
 test("a publish over a note the owner edited by hand keeps its text and still stores the new extraction and its actions", async () => {
-  h = await meetingsWorld();
+  h = await fresh();
   const [reg] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-1" } }]);
   const id = String(reg?.source_id);
   await run(h, [
@@ -392,7 +405,7 @@ const attachedTo = (file: string) => [{ title: "Notes by Gemini", file_id: file,
 const dana = { name: "Dana Example", email: "dana@example.test" };
 
 test("a note saved the day after its meeting stays on the event it is attached to when a later event only shares an attendee", async () => {
-  h = await meetingsWorld();
+  h = await fresh();
   const session = { ...EVENT, id: "evt-cascade", title: "Cascade session", start: "2026-12-06T11:00:00Z", end: "2026-12-06T12:00:00Z", attachments: attachedTo("doc-attached") };
   const later = { ...EVENT, id: "evt-later", title: "Something else", start: "2026-12-07T07:00:00Z", end: "2026-12-07T08:00:00Z", attendees: [dana] };
   const [d] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-attached" } }]);
@@ -401,7 +414,7 @@ test("a note saved the day after its meeting stays on the event it is attached t
 }, 60_000);
 
 test("a published file reused the next day for another meeting never takes the earlier meeting", async () => {
-  h = await meetingsWorld();
+  h = await fresh();
   const monday = { ...EVENT, id: "evt-monday", title: "Cascade session", start: "2026-12-06T10:00:00Z", end: "2026-12-06T11:00:00Z", attachments: attachedTo("doc-reused") };
   const tuesday = { ...EVENT, id: "evt-tuesday", title: "Something else", start: "2026-12-07T10:00:00Z", end: "2026-12-07T11:00:00Z", attendees: [dana] };
   const hints = { title_guesses: ["Cascade session"], people: ["Dana Example"] };
@@ -419,7 +432,7 @@ test("a published file reused the next day for another meeting never takes the e
 }, 90_000);
 
 test("an all-stopword title a later meeting shares never takes the earlier meeting", async () => {
-  h = await meetingsWorld();
+  h = await fresh();
   const original = { ...EVENT, id: "evt-sync", title: "Weekly Sync", start: "2026-12-06T10:00:00Z", end: "2026-12-06T11:00:00Z", attachments: attachedTo("doc-sync") };
   const reused = { ...EVENT, id: "evt-sync-later", title: "Weekly Sync", start: "2026-12-07T09:30:00Z", end: "2026-12-07T10:30:00Z", attendees: [dana, { name: "Bob Example", email: "bob@example.test" }] };
   const [s] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-sync" } }]);
@@ -429,7 +442,7 @@ test("an all-stopword title a later meeting shares never takes the earlier meeti
 }, 90_000);
 
 test("a file reused later the same day asks for the calendar around its edit, and without the calendar it waits instead of carrying", async () => {
-  h = await meetingsWorld();
+  h = await fresh();
   const morning = { ...EVENT, id: "evt-morning", title: "Cascade session", start: "2026-12-06T09:00:00Z", end: "2026-12-06T10:00:00Z", attachments: attachedTo("doc-sameday") };
   const [v1] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-sameday" } }]);
   const [first] = await run(h, [
@@ -445,7 +458,7 @@ test("a file reused later the same day asks for the calendar around its edit, an
 }, 90_000);
 
 test("a note attached to a recurring event, saved the next day while a vacation block covers the edit, matches the event it is attached to", async () => {
-  h = await meetingsWorld();
+  h = await fresh();
   const bd = { ...EVENT, id: "evt-bd_20261206", series_id: "evt-bd", title: "Global BD Priority", start: "2026-12-06T11:00:00Z", end: "2026-12-06T12:00:00Z", attachments: attachedTo("doc-recurring") };
   const vacation = { ...EVENT, id: "evt-vac", title: "Sandeep [vacation]", start: "2026-12-07T06:00:00Z", end: "2026-12-07T10:00:00Z", attendees: [dana] };
   const [d] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-recurring" } }]);
@@ -458,7 +471,7 @@ test("a note attached to a recurring event, saved the next day while a vacation 
 }, 60_000);
 
 test("a review lists at most three candidates, so the owner's question with its two escapes fits core__ask's five options", async () => {
-  h = await meetingsWorld();
+  h = await fresh();
   const many = Array.from({ length: 6 }, (_, i) => ({ ...EVENT, id: `evt-m${i}`, title: `Launch review ${i}`, attendees: [dana] }));
   const [d] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-1" } }]);
   const [m] = await run(h, [{ tool: "meeting_match", args: { source_id: String(d?.source_id), calendar_status: "ok", events: many } }]);
@@ -467,7 +480,7 @@ test("a review lists at most three candidates, so the owner's question with its 
 }, 60_000);
 
 test("a revision given up after three tries is done: its next step is none, and matching it again changes nothing", async () => {
-  h = await meetingsWorld();
+  h = await fresh();
   const [d] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-empty" } }]);
   const id = String(d?.source_id);
   for (let i = 0; i < 3; i++) await run(h, [{ tool: "meeting_match", args: { source_id: id, calendar_status: "ok", events: [] } }]);
@@ -481,7 +494,7 @@ test("a revision given up after three tries is done: its next step is none, and 
 }, 60_000);
 
 test("the scan's pre-check: due while Drive lists a document not registered at its latest change or a source waits, nothing once all is registered and settled", async () => {
-  h = await meetingsWorld();
+  h = await fresh();
   const check = { tool: "meetings.meetings_due", nonempty: ["files", "work"] };
   const due = routineDue(h.host, h.core.store, h.ws);
   const agent = await noraId(h);

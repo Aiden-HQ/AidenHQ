@@ -1,19 +1,18 @@
 // The scan's trigger and its pass, against the module's real store with the kernel's host functions scripted: a round starts
 // only after the legacy findings are carried in, runs one check per target, and is recorded once as one pass.
-import { afterEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import type { HostApi } from "@aidenhq/core-sdk";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { packResult } from "../recipe/scan.ts";
 import { advance, recordRound } from "../src/rounds.ts";
 import { seedRows, seedState, seedStep } from "../src/seed.ts";
+import { resetSettings, sharedWorld, truncateModules } from "../../../test/shared-world.ts";
 import { securityWorld } from "./world.ts";
 
-let h: HostWorld | undefined;
-afterEach(async () => {
-  await h?.close();
-  h = undefined;
-});
+// One world for the file, emptied before each journey; journeys use their own ids and read only theirs.
+const fresh = sharedWorld(() => securityWorld(), async (w) => (await truncateModules(w, "security", "src_security"), await resetSettings(w)));
+let h: HostWorld;
 
 type Row = Record<string, unknown>;
 const iso = (row: Row): Row => Object.fromEntries(Object.entries(row).map(([k, v]) => [k, v instanceof Date ? v.toISOString() : v]));
@@ -80,7 +79,7 @@ function hostFor(x: { db: HostApi["db"] }, script: Script, over: { apps?: Row[] 
 }
 
 test("nothing starts before legacy's findings are carried in; then one check per target runs and the round is one pass", async () => {
-  h = await securityWorld();
+  h = await fresh();
   const s = await store(h);
   const script: Script = { started: [], events: [], failing: new Set() };
   const ctx = hostFor(s, script);
@@ -104,7 +103,7 @@ test("nothing starts before legacy's findings are carried in; then one check per
 });
 
 test("a check that failed leaves its target unverified in the one pass; a round with every check failed is a failed pass", async () => {
-  h = await securityWorld();
+  h = await fresh();
   const s = await store(h);
   await s.query("insert into seeded (id, done) values (1, true) on conflict (id) do update set done = true");
   const script: Script = { started: [], events: [], failing: new Set(["app:notes"]) };
@@ -116,7 +115,7 @@ test("a check that failed leaves its target unverified in the one pass; a round 
 });
 
 test("a round every check of which failed is a failed pass and the round is over, so the next one can start", async () => {
-  h = await securityWorld();
+  h = await fresh();
   const s = await store(h);
   await s.query("insert into seeded (id, done) values (1, true) on conflict (id) do update set done = true");
   const script: Script = { started: [], events: [], failing: new Set(["repo:product", "repo:instance", "app:notes"]) };
@@ -129,7 +128,7 @@ test("a round every check of which failed is a failed pass and the round is over
 });
 
 test("a vulnerability's fix task is decided once however many targets carry it, and only a new one counts against the day", async () => {
-  h = await securityWorld();
+  h = await fresh();
   const mk = (id: string, target: string, vuln = "CVE-2026-0001") => ({ position: String(Math.random()).slice(2), source: "security", kind: "security.finding", actor: { kind: "connector", connection: "security" }, body: { resource: target, kind: "security.finding", data: { finding_id: id, target, package: "glibc", version: "2.36", vuln_id: vuln, severity: "high", present: true } } });
   const run = async (events: unknown[]) => (await h!.host.workers.invoke("security", "subscriber:security.on_security", { events }, 20_000, {})) as { ok: true; value: Record<string, unknown>[] };
   const first = await run([mk("a", "image:one")]);
@@ -145,7 +144,7 @@ test("a vulnerability's fix task is decided once however many targets carry it, 
 });
 
 test("scan_status says why no pass exists", async () => {
-  h = await securityWorld();
+  h = await fresh();
   const status = async () => {
     const r = await h!.host.workers.invoke("security", "tool:security.scan_status", {}, 20_000, { bound: { connection: "security", account: "default" } } as never);
     if (!("ok" in r)) throw new Error(r.why);
@@ -159,7 +158,7 @@ test("scan_status says why no pass exists", async () => {
 });
 
 test("legacy's findings are carried so the first scan is no news: ids, verdicts and old change times stand, and the mirror is not sent them again", async () => {
-  h = await securityWorld();
+  h = await fresh();
   const s = await store(h);
   const old = "2026-12-01T03:00:00.000Z";
   const legacy = [
@@ -190,7 +189,7 @@ test("legacy's findings are carried so the first scan is no news: ids, verdicts 
 });
 
 test("two names for one tree share one check, and each keeps its own findings", async () => {
-  h = await securityWorld();
+  h = await fresh();
   const s = await store(h);
   await s.query("insert into seeded (id, done) values (1, true) on conflict (id) do update set done = true");
   const script: Script = { started: [], events: [], failing: new Set() };
@@ -206,7 +205,7 @@ test("two names for one tree share one check, and each keeps its own findings", 
 });
 
 test("a legacy verdict that still stood is carried onto its finding, and a lapsed one is not", async () => {
-  h = await securityWorld();
+  h = await fresh();
   const s = await store(h);
   const row = (id: string, over: Row = {}) => ({ finding_id: id, target: "image:a", package: id, version: "1", vuln_id: `CVE-${id}`, severity: "high", fixed_version: null, fix_state: null, present: true, ...over });
   await s.query("insert into legacy_verdicts (finding_id, verdict, reason, by_agent, decided_at, at_severity, at_present) values ('kept', 'not-affected', 'unreachable', 'security-watch', now(), 'high', true), ('changed', 'confirmed', 'x', 'security-watch', now(), 'low', true), ('old', 'not-affected', 'x', 'security-watch', now() - interval '31 days', 'high', true)");
@@ -222,7 +221,7 @@ test("a legacy verdict that still stood is carried onto its finding, and a lapse
 });
 
 test("a pass settles a target holding more findings than one page, creating, updating and resolving across pages", async () => {
-  h = await securityWorld();
+  h = await fresh();
   const s = await store(h);
   const { record } = await import("../src/record.ts");
   const { parseResult } = await import("../src/result.ts");

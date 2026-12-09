@@ -31,7 +31,6 @@ type SettleDeps = RouterDeps & {
   systemWrite(ws: WorkspaceId, w: { connection: string; tool: string; args: unknown; run: string; name: string }): Promise<ToolResult>;
 };
 
-const BATCH = 100;
 const RELEASE = "release:";
 // How long a summons waits for its source to say whether the chat is excluded before its lines go to triage.
 const REACT_WAIT_MS = 10 * 60_000;
@@ -216,10 +215,10 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
   // it lands there and its answer goes back in the thread rather than onto the timeline the claim was opened on.
   const tasks: TaskId[] = [];
   const chatty = d.summonOf(connection)?.src.chats === true;
-  for (const id of r.filed) {
+  const filed = r.filed.flatMap((id) => {
     const claim = claims.find((c) => c.id === id);
     const task = claim?.task;
-    if (!task || !claim) continue;
+    if (!task || !claim) return [];
     // Only a reply in a thread the claim opened on its timeline (a DM's top-level message) is a different conversation: a
     // claim already opened in the thread keeps its own task, so the owner's follow-up keeps that thread's history. Same rule
     // as `file()`: a colleague's thread task stays that task whether the owner replies before or after it files.
@@ -229,9 +228,20 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
     // point), is for the people there unless it names this agent: it stays on the task as context and wakes nobody. A reply that
     // opens the owner's own thread chat is that chat's.
     const aside = owner && where === undefined && (claim.conversation.split("|")[4] ?? "") === "" && matchSummons(f.text ?? "", roster.filter((x) => x.id === claim.agent)).length === 0;
+    return [{ id, claim, task, where, aside }];
+  });
+  // A comment locks its task before the event head, so every task the lines land on is locked before the first comment takes the
+  // head: the claims' own tasks together in id order (a thread reply lands on its chat, not on them), then each thread chat (found or made).
+  const landing = filed.filter((x) => x.where === undefined).map((x) => x.task);
+  if (landing.length) await tx.query("select 1 from core.tasks where workspace_id = $1 and id = any($2::uuid[]) order by id for no key update", [ws, landing]);
+  const targets: { id: string; t: TaskId; aside: boolean }[] = [];
+  for (const x of filed) {
     // The new chat's first run carries the follow-up's own thread, so the agent can read the discussion it answers.
-    const context = where === undefined ? undefined : { body: { kind: "summon", connection, conversation: where.key, message: f.id ?? `${f.resource ?? ""}:${f.thread ?? ""}` } };
-    const t = (where ? await conversationChat(w, AgentId.parse(claim.agent), e.actor, where, undefined, context) : undefined) ?? TaskId.parse(task);
+    const context = x.where === undefined ? undefined : { body: { kind: "summon", connection, conversation: x.where.key, message: f.id ?? `${f.resource ?? ""}:${f.thread ?? ""}` } };
+    const t = (x.where ? await conversationChat(w, AgentId.parse(x.claim.agent), e.actor, x.where, undefined, context) : undefined) ?? TaskId.parse(x.task);
+    targets.push({ id: x.id, t, aside: x.aside });
+  }
+  for (const { id, t, aside } of targets) {
     const effect = { key: `summon:${id}:${e.position}`, item: `summon:${id}` };
     await comment(w, t, aside ? { body: asideOf(f), by: { kind: "system" }, effect, attach: true } : { body: lineOf(f, owner), by: e.actor, effect });
     // The filed claim holds the line too, so no other claim's release hands it to triage.
@@ -340,13 +350,15 @@ export function startRouter(d: RouterDeps, o: { backstopMs?: number } = {}) {
       if (!locked.rowCount) return false;
       const after = z.coerce.bigint().parse(locked.rows[0]?.position);
       // The router routes what retention left: a gap is behind every reader too, and each reader records its own.
-      const { rows, prunedThrough } = await read(tx, ws, after, { limit: BATCH });
+      // One event per transaction: a comment takes its task's lock before the event head's, so a transaction that already holds
+      // the head (from an earlier event's comment) must not go on to lock another event's task.
+      const { rows, prunedThrough } = await read(tx, ws, after, { limit: 1 });
       const w: W = { ...d, tx, ws };
       for (const e of rows) await routeOne(d, w, e);
       // A backlog retention removed whole still moves the router to the watermark, so readers see their gap.
       const to = rows.at(-1)?.position ?? (prunedThrough > after ? prunedThrough : undefined);
       if (to !== undefined) await tx.query("update core.subscriptions set position = $2 where workspace_id = $1 and owner_kind = 'router'", [ws, to.toString()]);
-      return rows.length === BATCH;
+      return rows.length === 1;
     });
   const pass = async () => {
     const { rows } = await d.store.pool.query("select id from core.workspaces");
