@@ -383,10 +383,14 @@ test("a blocker outside the repo's fixes is a repair hold that admits the opener
   await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation, task) values ('ship:fix:acme/api#15:h1:g1:review', 'acme/api', 15, 'h1', 1, 'fix15')");
   const pushes = () => op(h as ShipWorld, "codehost:facts", { repo: REPO, branch: "agent/1/x", task: "t1" });
   expect(await pushes()).toMatchObject({ ship: { filedOn: ["t1", "fix15"], hold: { heldKind: "stall", heldFor: "repair" } } });
-  // The red check is re-run green at the same head: the repair hold clears itself and Ship merges with no new commit.
+  // The red check is re-run green at the same head, and no PR event comes: the tick rechecks the repair hold and Ship merges.
+  await h.db.owner.pool.query("update mod_ship.adoptions set rounded_at = now() - interval '40 minutes' where number = 15");
   await h.facts({ task: "t1", checks: { state: "green", failing: 0 } });
-  expect(calls(await feed(h, event("check_run.completed", { head: "h1", prs: [15] })), "pr_merge")).toHaveLength(1);
+  expect(calls(await tick(h), "pr_merge")).toHaveLength(1);
   expect((await rows(h, "select state, held_for from mod_ship.adoptions where number = 15"))[0]).toEqual({ state: "active", held_for: null });
+  // A fix task that ended no longer takes the opener's push: only an open one does.
+  await h.db.owner.pool.query("update mod_ship.fixes set ended = true where number = 15");
+  expect(await pushes()).toMatchObject({ ship: { filedOn: ["t1"] } });
 });
 
 test("a stacked PR moves onto the default branch, then takes it in once; a behind PR is updated; a queued merge is a wait", async () => {

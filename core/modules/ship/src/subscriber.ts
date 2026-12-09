@@ -511,7 +511,9 @@ async function onTask(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg): Promise<E
 export async function again(q: Query, ctx: HostApi, position: string, pr: { repo: string; number: number }, cfg: Cfg): Promise<Effect[]> {
   const s = effective(cfg.raw, pr.repo, cfg.fleet);
   const row = await adoption(q, pr.repo.toLowerCase(), pr.number);
-  if (!s?.enabled || cfg.paused || row?.state !== "active") return [];
+  // A repair hold may clear with no PR event (a thread a person resolved): the tick rounds it again.
+  const repair = row?.state === "held" && row.held_for === "repair";
+  if (!s?.enabled || cfg.paused || (row?.state !== "active" && !repair)) return [];
   const e: Ev = { position, kind: "ship.again", repo: pr.repo, author: "", text: "", bot: false, data: {} };
   return round(q, ctx, e, pr.number, s, cfg, row);
 }

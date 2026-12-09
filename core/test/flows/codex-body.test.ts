@@ -317,6 +317,13 @@ test("a run the progress watchdog stopped is a failed attempt whose retry is arm
   // The armed retry is its next run.
   expect((await l.pending(agent, task))?.failed_rev).toBeNull();
   expect(await l.comments(task)).toEqual([]);
+  // A note a tool made (`task_block`'s comment) is posted before the retry, not lost with the reply the run never gave.
+  const t2 = await l.task(agent, { title: "Blocked on two" });
+  const b2 = await box(l, t2, 1);
+  await l.q("update core.sandboxes set stop_reason = 'progress' where id = $1", [b2.id]);
+  await ends(l, b2, { exit: "stopped", final: "codex app-server exited (0)", harnessSession: "t" }, { stalled, worked: true, created: 0, reported: "needs both" });
+  await l.settled(t2);
+  expect((await l.comments(t2)).map((c) => c.body).join("\n")).toContain("needs both");
 }, 30_000);
 
 test("a chat whose run fails is told so in the chat, and an untrusted task's computer asks for no hosted search", async () => {
