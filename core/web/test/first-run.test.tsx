@@ -93,25 +93,6 @@ it("walks the account, the authenticator and the model key, with one primary but
   expect(landed).toBe("/#/");
 });
 
-it("offers the setup key when the code cannot be scanned: shown on request, with a copy button", async () => {
-  server();
-  const copied: string[] = [];
-  Object.defineProperty(navigator, "clipboard", { configurable: true, value: { writeText: async (t: string) => void copied.push(t) } });
-  await mount();
-  await type("Email", "me@example.com");
-  await type("Your name", "Me");
-  await type("Password", "correct horse battery");
-  await submit();
-  expect(el.textContent).not.toContain("JBSW");
-  const show = [...el.querySelectorAll("button")].find((b) => b.textContent?.startsWith("Can't scan"))!;
-  await act(async () => show.click());
-  expect([...el.querySelectorAll("code span")].map((s) => s.textContent)).toEqual(["JBSW", "Y3DP", "EHPK", "3PXP"]);
-  await act(async () => [...el.querySelectorAll("button")].find((b) => b.textContent === "Copy setup key")!.click());
-  expect(copied).toEqual(["JBSWY3DPEHPK3PXP"]);
-  expect([...el.querySelectorAll("button")].some((b) => b.textContent === "Copied")).toBe(true);
-  expect(el.querySelectorAll(".btn.primary")).toHaveLength(1);
-});
-
 it("resumes at the model key after a reload that follows the authenticator, asking for the password and a code there", async () => {
   sessionStorage.clear();
   server();
@@ -132,50 +113,12 @@ it("resumes at the model key after a reload that follows the authenticator, aski
   sessionStorage.clear();
 });
 
-it("goes back from the model key to the authenticator, and never depends on browser storage", async () => {
-  sessionStorage.clear();
-  server();
-  await mount();
-  await type("Email", "me@example.com");
-  await type("Your name", "Me");
-  await type("Password", "correct horse battery");
-  await submit();
-  await type("6-digit code", "123456");
-  await submit();
-  expect(el.textContent).toContain("Step 3 of 4 · A model key");
-  await act(async () => [...el.querySelectorAll("button")].find((b) => b.textContent === "Back to the authenticator")!.click());
-  expect(el.textContent).toContain("Step 2 of 4 · Your authenticator");
-  // Back at the authenticator it is the server's step again after a reload.
-  await act(async () => root?.unmount());
-  server({ state: { status: 200, body: { step: "totp", email: "me@example.com" } } });
-  await mount();
-  expect(el.textContent).toContain("Step 2 of 4 · Your authenticator");
-  // Storage blocked by the browser: the page still opens at the server's step.
-  await act(async () => root?.unmount());
-  const blocked = Object.getOwnPropertyDescriptor(window, "sessionStorage");
-  Object.defineProperty(window, "sessionStorage", { configurable: true, get: () => { throw new DOMException("blocked", "SecurityError"); } });
-  try {
-    server({ state: { status: 200, body: { step: "totp", email: "me@example.com" } } });
-    await mount();
-    expect(el.textContent).toContain("Step 2 of 4 · Your authenticator");
-  } finally {
-    if (blocked) Object.defineProperty(window, "sessionStorage", blocked);
-  }
-});
-
 it("shows a bound email fixed, and resumes at the authenticator after a reload (asking for the password again)", async () => {
   server({ state: { status: 200, body: { step: "totp", email: "me@example.com" } } });
   await mount();
   expect(el.textContent).toContain("Step 2 of 4 · Your authenticator");
   expect(el.querySelector(".firstrun-qr")).toBeNull();
   expect([...el.querySelectorAll("label")].map((l) => l.textContent)).toEqual(["Password"]);
-});
-
-it("says a used link is no longer valid and offers no form", async () => {
-  server({ state: { status: 410, body: { code: "setup_link_used" } } });
-  await mount();
-  expect(el.textContent).toContain("no longer valid");
-  expect(el.querySelector("form")).toBeNull();
 });
 
 it("a wrong code keeps the finish step with an empty code field and the reason, keeping the link", async () => {

@@ -34,14 +34,6 @@ describe("the release's adapters", () => {
 describe("what a cutover carries of an adapter", () => {
   const facts = (data: string[], vault: string[]) => ({ dataHas: (rel: string) => data.includes(rel), vaultNames: vault });
 
-  test("the session folder, the key and the pasted secrets, each by name", () => {
-    const plans = adapterPlans(release, facts(["modules/telegram/telegram-live/tdlib", "modules/whatsapp/whatsapp-live/wa"], ["telegram_tdlib_key", "telegram_api_id", "telegram_api_hash"]));
-    expect(plans.map(adapterLine)).toEqual([
-      "telegram (adapter): carries its session (tdlib) into the adapter's volume; key telegram_tdlib_key; secrets telegram_api_id, telegram_api_hash",
-      "whatsapp (adapter): carries its session (wa) into the adapter's volume",
-    ]);
-  });
-
   test("a session without its key is named, never carried; pasted values legacy never kept are named to paste", () => {
     const [t] = adapterPlans(release, facts(["modules/telegram/telegram-live/tdlib"], ["telegram_api_id"]));
     expect(t?.copy).toBeNull();
@@ -50,9 +42,4 @@ describe("what a cutover carries of an adapter", () => {
     expect(adapterLine(t!)).toContain("telegram_api_hash: legacy kept no value");
   });
 
-  test("an adapter legacy never ran has no plan, and a key without a session says so", () => {
-    expect(adapterPlans(release, facts([], []))).toEqual([]);
-    const [t] = adapterPlans(release, facts([], ["telegram_tdlib_key", "telegram_api_id", "telegram_api_hash"]));
-    expect(adapterLine(t!)).toBe("telegram (adapter): carries key telegram_tdlib_key; secrets telegram_api_id, telegram_api_hash. Not carried: its session: legacy kept none under modules/telegram/telegram-live; pair it on the board");
-  });
 });

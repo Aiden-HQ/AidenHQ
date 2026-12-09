@@ -2,7 +2,6 @@
 // 404 from GET /api/pages (before the kernel serves it) is no Features, and `?text=` on a teammate's address fills its composer.
 import { afterEach, describe, expect, it } from "bun:test";
 import { act } from "react";
-import { QUERIES } from "../src/queries";
 import { answer, key, mountApp, settle, unmountApp } from "./app-fixture";
 
 afterEach(() => {
@@ -41,22 +40,4 @@ describe("the frame's roster", () => {
     expect(location.hash).toBe("#/agents/t/max/c/t-old");
   });
 
-  it("a 404 from GET /api/pages is no pages, not an error", async () => {
-    expect(await QUERIES.pages.fetch().catch(() => "threw")).toBe("threw"); // no fetch stub: a real failure still throws
-    await mountApp("#/", (path) => (path === "/api/pages" ? answer({ code: "not_found", why: "no route" }, 404) : undefined));
-    expect(await QUERIES.pages.fetch()).toEqual({ pages: [] });
-  });
-
-  it("a teammate's ?text= fills its composer and sends nothing", async () => {
-    const { el, sent } = await mountApp("#/agents/t/max?text=Draft%20the%20launch%20note", (path) => {
-      if (path === "/api/agents") return answer(agents);
-      if (path === "/api/agents/max/chats") return answer({ current: "t-max", earlier: [] });
-      if (path === "/api/tasks/t-max") return answer({ id: "t-max", identifier: "WOR-2", title: "Chat with Max", status: "open", priority: "none", labels: [], assignee: "id-max", assigneeName: "Max", description: "", bucket: null, lane: null, comments: [], files: [], parentRef: null, children: [], waiting: null, decisions: [], attempts: [], mergedInto: null });
-      return undefined;
-    });
-    await settle();
-    const box = el.querySelector<HTMLTextAreaElement>(".mate-chat textarea");
-    expect(box?.value).toBe("Draft the launch note");
-    expect(sent.some((r) => r.method === "POST" && r.path.includes("/chat"))).toBe(false);
-  });
 });

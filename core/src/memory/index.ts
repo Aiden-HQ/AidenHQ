@@ -335,8 +335,8 @@ export async function importMemory(tx: Tx, ws: WorkspaceId, agent: AgentId, fact
     }
     if (!fact || live.has(norm(fact)) || CREDENTIAL.some((re) => re.test(fact) || re.test(f.src))) continue;
     live.add(norm(fact));
-    // As the migration does for a fact already stored: it ends with the task its words or its source name (a closed one is already over).
-    const task = await namedTask(tx, ws, [fact, f.src]);
+    // As the migration does for a fact already stored: it ends with the task its words name, never its source (a closed one is already over).
+    const task = await namedTask(tx, ws, [fact]);
     await tx.query("insert into core.memory (workspace_id, agent_id, fact, src, day, ends_task) values ($1, $2, $3, $4, $5, $6)", [ws, agent, fact, redactLine(f.src).slice(0, SOURCE_MAX), f.day, task?.id ?? null]);
   }
   for (const m of marks) await tx.query("insert into core.memory_tombstones (workspace_id, agent_id, mark) values ($1, $2, $3) on conflict do nothing", [ws, agent, m]);

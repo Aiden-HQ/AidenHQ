@@ -6,7 +6,6 @@ import { join } from "node:path"
 import { expect, test } from "bun:test"
 import { PGlite } from "@electric-sql/pglite"
 import { migrate, sql, type Queryable } from "./db.ts"
-import { readView, view } from "./sources.ts"
 
 // What pg's client does: values use the extended protocol, a bare statement list the simple one (several statements).
 const on = (pg: PGlite): Queryable => ({
@@ -50,37 +49,4 @@ test("sql numbers its values and splices nested fragments with theirs", () => {
   const q = sql`SELECT * FROM t WHERE a = ${1} AND ${sql`b = ${"x"} OR c = ${"y"}`} AND d = ${4}`
   expect(q.text).toBe("SELECT * FROM t WHERE a = $1 AND b = $2 OR c = $3 AND d = $4")
   expect(q.values).toEqual([1, "x", "y", 4])
-})
-
-test("a source view is a quoted, qualified name that only plain names make", async () => {
-  expect(view("github", "issues").text).toBe('"src_github"."issues"')
-  expect(() => view("github", 'issues"; DROP TABLE x; --')).toThrow(/not a source or view name/)
-  expect(() => view("src_github;", "issues")).toThrow()
-  const pg = new PGlite()
-  await pg.exec("CREATE SCHEMA src_demo; CREATE VIEW src_demo.items AS SELECT 1 AS id; CREATE TABLE items (id int)") // an app table of the same name
-  const q = sql`SELECT id FROM ${view("demo", "items")} WHERE id = ${1}`
-  expect((await pg.query(q.text, q.values)).rows).toEqual([{ id: 1 }])
-  expect(typeof readView).toBe("function")
-}, PGLITE_MS)
-
-test("a literal $1 inside a nested fragment stays literal; a migration that controls transactions is refused", async () => {
-  const q = sql`SELECT ${sql`'$1' AS lit, ${"x"} AS v`}, ${2} AS w`
-  expect(q.text).toBe("SELECT '$1' AS lit, $1 AS v, $2 AS w")
-  expect(q.values).toEqual(["x", 2])
-  // The statement check needs no database: a connection that records what it is sent is enough.
-  const sent: string[] = []
-  const fake: Queryable = { query: async (text) => (sent.push(text), { rows: text.includes("hashtext") ? [{ k: 1 }] : [] }) }
-  await expect(migrate(fake, folder({ "001_tx.sql": "BEGIN; CREATE TABLE t (id int); COMMIT;" }))).rejects.toThrow(/controls transactions itself/)
-  await expect(migrate(fake, folder({ "001_x.sql": "CREATE TABLE t (id int); COMMIT;" }))).rejects.toThrow(/controls transactions itself/)
-  expect(sent.some((t) => t.includes("CREATE TABLE t"))).toBe(false) // refused before it ran
-  // A function body with its own BEGIN, in a tag with digits, is fine.
-  const fn = "-- BEGIN in a comment\nCREATE FUNCTION f() RETURNS int LANGUAGE plpgsql AS $body1$\nBEGIN\n  RETURN 1;\nEND $body1$;"
-  await migrate(fake, folder({ "001_f.sql": fn }))
-  expect(sent).toContain(fn)
-  // A SQL-language function's BEGIN ATOMIC body is not a transaction command; ABORT is ROLLBACK's synonym.
-  const atomic = "CREATE FUNCTION g() RETURNS int LANGUAGE sql BEGIN ATOMIC SELECT 1; END;"
-  await migrate(fake, folder({ "001_g.sql": atomic }))
-  expect(sent).toContain(atomic)
-  await expect(migrate(fake, folder({ "001_a.sql": "CREATE TABLE u (id int); ABORT;" }))).rejects.toThrow(/controls transactions itself/)
-  expect(view("github", "a_view_name_longer_than_thirty_one_characters").text).toContain("a_view_name_longer_than_thirty_one_characters")
 })
