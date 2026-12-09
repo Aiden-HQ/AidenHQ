@@ -21,6 +21,9 @@ function bridge({ legacy = "K1", rels = { [CORE]: false } as Record<string, bool
     mkdirSync(join(w.distro.src, "core", "releases"), { recursive: true });
     writeFileSync(join(w.distro.src, "core", "releases", `${name}.json`), JSON.stringify({ release: name, kernel: "c".repeat(40), legacy: legacy === "K1" ? w.K1 : legacy, min_from: "core-2026.12.8.12", notes: ["The new core"] }));
   }
+  // The core channel: what graduated (newest and the stops), never GitHub's pre-release flag.
+  const graduated = Object.keys(rels).filter((n) => !rels[n]).sort();
+  writeFileSync(join(w.distro.src, "core", "stable.json"), JSON.stringify({ newest: graduated.at(-1) ?? null, stops: graduated.slice(0, -1) }));
   git(w.distro.src, "add", "-A");
   git(w.distro.src, "commit", "-qm", "core releases");
   w.distro.push();

@@ -45,7 +45,7 @@ is `kernel/src/updates.ts`.
   platform rolls releases out in order. The rule for moving the checkpoint
   is `[R:delivery.checkpoints]`.
 - **The move to the new core.** The check first looks for a graduated core release (`core/releases/<name>.json` on the distro's
-  main) whose manifest's `legacy` is the product this host runs (`data/applied-product`, which the importer reads too). While one
+  main, graduated when the distro's `core/stable.json` names it as `newest` or one of its `stops`) whose manifest's `legacy` is the product this host runs (`data/applied-product`, which the importer reads too). While one
   exists no legacy release is taken: it is the release on offer, announced once, and it goes at night with auto-updates on or on
   Update now, by writing `~/.config/aidenhq-cutover.request`. Root's `aidenhq-cutover.path` (installed by `ops/vm/setup.sh`, so the
   host-setup trigger installs it on the first good apply that carries it) runs `ops/vm/cutover-run.sh`: it reads only the release

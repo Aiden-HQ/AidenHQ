@@ -148,9 +148,9 @@ export type State = {
 };
 
 /** The core release a legacy host cuts over to: the newest whose manifest (on the distro's main) names `product` as the legacy
- * product it imports, published and graduated, or the rehearsal's named pre-release. Null: none (yet). */
+ * product it imports and core/stable.json names (graduated), or the rehearsal's named pre-release. Null: none (yet). */
 type CutoverTarget = { release: string; kernel: string; notes: string[] };
-async function cutoverTarget(d: Pick<Deps, "base" | "fetch" | "download">, product: string, candidate: string): Promise<CutoverTarget | null> {
+function cutoverTarget(d: Pick<Deps, "base" | "fetch">, product: string, candidate: string): CutoverTarget | null {
   const head = /^([0-9a-f]{40})\trefs\/heads\/main$/m.exec(git(tmpdir(), ["ls-remote", "--", url(d, DISTRO), "refs/heads/main"]));
   if (!head) throw new Error(`${DISTRO} has no main`);
   const repo = repoAt(at(d, DISTRO, head[1]!), d.fetch);
@@ -163,15 +163,19 @@ async function cutoverTarget(d: Pick<Deps, "base" | "fetch" | "download">, produ
     try { m = JSON.parse(git(tmpdir(), ["--git-dir", repo, "show", `${head[1]}:core/releases/${name}.json`])); } catch { continue; }
     if (isMap(m) && m.release === name && m.legacy === product && typeof m.kernel === "string" && SHA.test(m.kernel)) mine.push({ name, m });
   }
-  // The rehearsal's named release first: a newer graduated one never stands in for it.
-  for (const { name, m } of mine.sort((a, b) => (b.name === candidate ? 1 : 0) - (a.name === candidate ? 1 : 0) || compareCore(b.name, a.name))) {
-    const rel = await d.download(`https://api.github.com/repos/${DISTRO}/releases/tags/${name}`).catch((e: Error) => { if (/answered 404/.test(e.message)) return null; throw e; });
-    if (!isMap(rel) || rel.tag_name !== name || rel.draft !== false) continue;
-    if (rel.prerelease !== false && name !== candidate) continue;
-    const notes = (Array.isArray(m.notes) ? m.notes : []).slice(0, 10).map((n) => plain(n)).filter(Boolean);
-    return { release: name, kernel: String(m.kernel), notes };
-  }
-  return null;
+  // Graduated: the core channel on the distro's main (core/stable.json: `newest` and the `stops` a host steps through); a core
+  // pre-release flag is never cleared by promotion. No channel file yet: nothing has graduated.
+  let stable = new Set<string>();
+  try {
+    const ch: unknown = JSON.parse(git(tmpdir(), ["--git-dir", repo, "show", `${head[1]}:core/stable.json`]));
+    if (isMap(ch)) stable = new Set([ch.newest, ...(Array.isArray(ch.stops) ? ch.stops : [])].filter((n): n is string => typeof n === "string" && CORE_NAME.test(n)));
+  } catch { /* no channel yet */ }
+  // The rehearsal's named release first: a newer graduated one never stands in for it. Whether it is published is the runner's
+  // and the updater's check (both refuse one that isn't).
+  const pick = mine.filter(({ name }) => name === candidate || stable.has(name)).sort((a, b) => (b.name === candidate ? 1 : 0) - (a.name === candidate ? 1 : 0) || compareCore(b.name, a.name))[0];
+  if (!pick) return null;
+  const notes = (Array.isArray(pick.m.notes) ? pick.m.notes : []).slice(0, 10).map((n) => plain(n)).filter(Boolean);
+  return { release: pick.name, kernel: String(pick.m.kernel), notes };
 }
 
 type CutoverResult = { release: string; phase: string; why: string; at: string };
@@ -481,7 +485,7 @@ async function checkLocked(d: Deps, asked: Asked, hostCandidate: string): Promis
     const marked = s.cutover?.candidate ? s.cutover.release : "";
     let target: CutoverTarget | null = null;
     const product = appliedProduct(dirname(d.dir));
-    try { if (product) target = await cutoverTarget(d, product, cutCandidate || marked); } catch (e) {
+    try { if (product) target = cutoverTarget(d, product, cutCandidate || marked); } catch (e) {
       s.checkFailed = true;
       s.error = plain(message(e));
       writeState(d, s);
