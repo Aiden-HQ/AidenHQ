@@ -154,6 +154,7 @@ test("an owner call reaches the owner only while live state backs it", async () 
     `insert into core.connections (workspace_id, name, module, transport, status, lines) values
        ($1, 'slack', 'conn', '{}', 'needs_connect', null), ($1, 'slack_user', 'conn', $3, 'needs_connect', null),
        ($1, 'mail', 'conn', '{}', 'needs_connect', null), ($1, 'mail_user', 'conn', $4, 'needs_connect', null),
+       ($1, 'calendar', 'conn', '{}', 'needs_connect', null),
        ($1, 'github', 'conn', '{}', 'connected', $2)`,
     [l.ws, JSON.stringify([{ key: "sso:agglayer", label: "agglayer", value: "needs SSO", state: "warn" }]), JSON.stringify({ auth: { credential: "slack" } }), JSON.stringify({ auth: { credential: "mail" } })],
   );
@@ -197,6 +198,11 @@ test("an owner call reaches the owner only while live state backs it", async () 
         call("n11", "core__task_create", { title: "Reconnect mail", assignee: "owner", owner: { class: "access", connection: "github" } }),
         // The owner's own schedule asked for this run: its report reaches the board, as a `report` notice does.
         call("n12", "core__task_create", { title: "Weekly fleet review", assignee: "owner", report: true }),
+        // A task on the owner's board is the outage's page: a later alert about it is already told, and the same filing again
+        // returns its task rather than checking live state anew.
+        call("n13", "core__task_create", { title: "Reconnect calendar", assignee: "owner", owner: { class: "access", connection: "calendar" }, marker: "source:calendar:outage" }),
+        alert("n14", "Calendar still needs reconnecting.", { class: "access", connection: "calendar" }),
+        call("n15", "core__task_create", { title: "Reconnect calendar", assignee: "owner", owner: { class: "access", connection: "calendar" }, marker: "source:calendar:outage" }),
       ),
     },
     { events: answer("Done.") },
@@ -219,6 +225,11 @@ test("an owner call reaches the owner only while live state backs it", async () 
   expect(said[11]).toContain("not_owner_only");
   expect(said[12]).toContain("reports nothing the owner must fix");
   expect(said[13]).toContain("created task");
+  expect(said[14]).toContain("created task");
+  expect(said[15]).toContain("already_told");
+  expect(said[16]).toContain("deduplicated");
+  // The board task is the page: recorded in core.notices as delivered, with no second channel message.
+  expect((await l.q("select state, channels, subject from core.notices where source like 'core:owner-task:%'"))).toEqual([{ state: "delivered", channels: [], subject: "connection:calendar" }]);
   const told = (await l.events("notice.owner")).map((e) => z.object({ text: z.string(), subject: z.string().optional() }).parse(e.body));
   expect(told).toEqual([
     { text: "Slack lost its credential: reconnect it.", subject: "connection:slack" },

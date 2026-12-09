@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { effectKey, handler, isEngineControl, waitName, type Handler, type StepCtx } from "../engine/index.ts";
-import { Actor, AgentId, askForm, AttemptId, type AttemptRef, Authority, errText, Input, TaskId, type WorkspaceId } from "../kinds/index.ts";
+import { Actor, AgentId, askForm, AttemptId, type AttemptRef, Authority, errText, Input, type Refusal, TaskId, type WorkspaceId } from "../kinds/index.ts";
 import { admit, boxHolds, holds, lowest, PolicyRefused, type ModelAttempt, type ModelStep } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { plan, type Priority } from "./board.ts";
@@ -67,6 +67,9 @@ export type AttemptCtx = {
   createTask(name: string, b: Omit<NewTask, "parent"> & { priority?: Priority; labels?: string[]; parent?: TaskId }): Promise<TaskId>;
   // Legacy task_create's `marker`: under the numbering lock, a task already carrying it (`prior`) comes back unchanged instead.
   fileOnce(name: string, b: Omit<NewTask, "parent"> & { priority?: Priority; labels?: string[]; parent?: TaskId; dedupe: { marker: string; related: string[]; closed: boolean } }): Promise<Filed>;
+  // A filing whose owner gate runs in the same journaled step: the gate's refusal is that step's stored result, so a replay
+  // returns it (never a fresh check against state the first attempt changed).
+  fileChecked(name: string, b: Omit<NewTask, "parent"> & { priority?: Priority; labels?: string[]; parent?: TaskId; dedupe?: { marker: string; related: string[]; closed: boolean } }, check: (w: W) => Promise<Refusal | undefined>): Promise<Filed | Refusal>;
   // A self-task under `on` (default this task), due at `due`, that reports the note there and closes itself.
   remind(name: string, b: { due: Date; note: string; body: string; on?: TaskId; check: TaskId }): Promise<TaskId>;
   // A timed wake of this task: at `due` its agent runs again on it with the note as input. False when one is already armed for that minute.
@@ -189,7 +192,12 @@ export async function end(w: W, ref: AttemptRef, o: { state: "refused" | "failed
     const number = await numberOf(w, ref.task);
     const body = { kind: "child.failed", child: ref.task, number, why };
     const agent = String((await w.tx.query("select name from core.agents where workspace_id = $1 and id = $2", [w.ws, ref.agent])).rows[0]?.name ?? "its agent");
-    await tellRequester(w, ref.task, { key: `failed:${ref.attempt}`, item, title: "A delegated task failed", body, notice: { kind: "alert", text: failedNotice(number, agent, state, why) }, by: actor, authority: ref.authority, noticeDirectOwner: ownerHears, ownerNever: !ownerHears });
+    const text = failedNotice(number, agent, state, why);
+    await tellRequester(w, ref.task, { key: `failed:${ref.attempt}`, item, title: "A delegated task failed", body, notice: { kind: "alert", text }, by: actor, authority: ref.authority, noticeDirectOwner: ownerHears, ownerNever: !ownerHears });
+    // An install limit is the owner's own to raise: page them even when an agent holds the task (tellRequester sends it to
+    // that agent), so refusing the parent's follow-up limit call leaves the owner already told. The same key and words as a
+    // requester-notice record one page, never two.
+    if (OWNER_REFUSALS.has(why)) await recordNotice(w.tx, w.ws, { source: "core", key: `requester:failed:${ref.attempt}`, actor, task: ref.task, notice: { kind: "alert", text } });
   }
   // A5/P4 runs only after the engine's last retry, so the failure reply is posted once per failed attempt.
   const reply = state === "failed" && w.failedReply ? await w.failedReply(w.tx, ref) : undefined;
@@ -435,8 +443,16 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
         await comment(w, target, { body: text, by: actor, effect: key(`comment:${name}`) });
         return startsWork(w, target, i.agent);
       }),
-    createTask: (name, b) => file(name, b).then((f) => f.id),
-    fileOnce: (name, b) => file(name, b),
+    createTask: (name, b) =>
+      file(name, b).then((f) => {
+        if ("kind" in f) throw new Error(`${f.code}: ${f.why}`);
+        return f.id;
+      }),
+    fileOnce: (name, b) => file(name, b).then((f) => {
+      if ("kind" in f) throw new Error(`${f.code}: ${f.why}`);
+      return f;
+    }),
+    fileChecked: (name, b, check) => file(name, b, check),
     remind: (name, b) =>
       local(`remind:${name}`, (w) =>
         remind(w, { agent: i.agent, parent: b.on ?? i.task, due: b.due, note: b.note, body: b.body, check: b.check, by: actor, authority: ref.authority, key: effectKey(i.item, `remind:${name}`), item: i.item }),
@@ -523,9 +539,11 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
     },
   };
 
-  // One filing, journaled: a new task, or (with `dedupe`) the task already carrying its marker.
-  const file = (name: string, { priority, labels, parent, dedupe, ...b }: Omit<NewTask, "parent"> & { priority?: Priority; labels?: string[]; parent?: TaskId; dedupe?: { marker: string; related: string[]; closed: boolean } }): Promise<Filed> =>
-    local(`createTask:${name}`, async (w): Promise<Filed> => {
+  // One filing, journaled: a new task, or (with `dedupe`) the task already carrying its marker. `check` (the owner gate)
+  // runs inside this same step, never before it: a replay returns the step's first answer, and a filing already made skips
+  // the gate, so a connection reconnected since the first attempt cannot turn a filed task into a false refusal.
+  const file = (name: string, { priority, labels, parent, dedupe, ...b }: Omit<NewTask, "parent"> & { priority?: Priority; labels?: string[]; parent?: TaskId; dedupe?: { marker: string; related: string[]; closed: boolean } }, check?: (w: W) => Promise<Refusal | undefined>): Promise<Filed | Refusal> =>
+    local(`createTask:${name}`, async (w): Promise<Filed | Refusal> => {
       if (dedupe) {
         const prior = await priorFiling(w, dedupe, actor);
         if (prior) return { id: prior.id, prior: { number: prior.number, status: prior.status, recorded: prior.recorded } };
@@ -542,6 +560,11 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
       const effect = key(`createTask:${name}`);
       // A filing whose effect already made the task (a retried step) returns it as it stands: someone may have changed it since.
       const made = (await w.tx.query("select 1 from core.effects where workspace_id = $1 and effect_key = $2", [i.ws, effect.key])).rowCount === 1;
+      // A filing already on the board (this step's effect, or a prior marker) is not gated again: the owner has it.
+      if (!made && check) {
+        const bad = await check(w);
+        if (bad) return bad;
+      }
       const id = await createTask(w, { ...b, ...(markers ? { markers } : {}), parent: parent ?? i.task, by: actor, authority, effect, route: true });
       // Priority and labels commit with the task.
       if (!made && (priority || labels?.length)) {
@@ -549,7 +572,7 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
         if ("code" in r) throw new Error(`task ${id}: ${r.why}`);
       }
       return { id };
-    }).then((v) => Filed.parse(v));
+    }).then((v) => ("kind" in v ? v : Filed.parse(v)));
 
   // A2 then the reply wait; the answer lives in core.wait_results, so a retry or successor of the item finds it.
   const ask = async (name: string, question: string, route?: AskRoute): Promise<{ reply: string; operator?: true } | "expired"> => {
