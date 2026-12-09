@@ -21,7 +21,18 @@ const SMALL = [
   { filename: "src/c.ts", additions: 2, deletions: 0 },
 ];
 const GATE = { engine: "codex", model: "m/gate", effort: "low", mandatory: true };
+const PUSH = { engine: "codex", model: "m/push", effort: "low", mandatory: true };
 const WATCHED = { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { push_rounds: 1, on_open: [GATE] } } }] };
+/** The rules by author kind: an outsider is sensitive, a member trivial (or the `trivial` config a journey names), all else standard. */
+const AUTHOR_TIERS = (trivial: Record<string, unknown>) => ({ repos: [{ repo: REPO, rules: [
+  { when: { author: "outsider" }, tier: "sensitive" },
+  { when: { author: "member" }, tier: "trivial" },
+  { tier: "standard" },
+], by_tier: {
+  trivial,
+  standard: { on_open: [], on_push: [], push_rounds: 0 },
+  sensitive: { on_open: [GATE], on_push: [PUSH], push_rounds: 1 },
+} }] });
 
 let pos = 7_000;
 const pr = (number: number, head: string, over: Record<string, unknown> = {}) => ({ number, head, base: "e".repeat(40), base_ref: "main", author: "dev", author_kind: "owner", draft: false, fork: false, ...over });
@@ -111,6 +122,60 @@ test("an author-kind change at the same head re-reads the row and tier from its 
   expect((await rows(h, `select count(*)::int as n from ${T}.runs where number = 8`))[0].n).toBe(1);
   // The same resync again synthesizes nothing.
   expect(await deliver(h, event("github.resync", { open: [pr(8, A, { author_kind: "agent" })] }))).toEqual([]);
+});
+
+test("a push review retired by a tier change comes back with it, and its failure gates again", async () => {
+  const rules = AUTHOR_TIERS({ on_open: [], on_push: [], push_rounds: 0 });
+  h = await fresh({ code_review: rules }, FILES);
+  // An outsider's PR is sensitive: its opening review posts clean, so the head passes on the opening review alone.
+  await deliver(h, event("pull_request.opened", pr(7, A, { author_kind: "outside" })));
+  const [opened] = await newRuns(h);
+  const opening = opened!.markers[0]!.replace("review:", "");
+  await finishCheck(h, opening, { findings: [] });
+  await postOutcome(h, opening);
+  expect((await gate(h, 7, A)).verdict).toBe("pass");
+  // Its one push round runs and fails.
+  await deliver(h, event("pull_request.synchronize", pr(7, B, { author_kind: "outside" })));
+  const [pushed] = await newRuns(h);
+  const push = pushed!.markers[0]!.replace("review:", "");
+  await finishCheck(h, push, { findings: [] }, { verdict: "fail" });
+  expect((await gate(h, 7, B)).reasons.map((r) => r.code)).toEqual(["failed"]);
+  // The same head is re-judged a member: trivial names no push review, so the failed run stops gating.
+  await deliver(h, event("pull_request.edited", pr(7, B, { author_kind: "agent" })));
+  expect(await rows(h, `select mandatory from ${T}.runs where moment = 'push'`)).toEqual([{ mandatory: false }]);
+  // Back to the outsider: the push review is required again, and its failure holds the head rather than the spent round passing it.
+  await deliver(h, event("pull_request.edited", pr(7, B, { author_kind: "outside" })));
+  expect(await rows(h, `select mandatory from ${T}.runs where moment = 'push'`)).toEqual([{ mandatory: true }]);
+  expect((await gate(h, 7, B)).reasons.map((r) => r.code)).toEqual(["failed"]);
+});
+
+test("a by_tier edit that names a retired push review again restores it on the tick", async () => {
+  h = await fresh({ code_review: AUTHOR_TIERS({ on_open: [], on_push: [], push_rounds: 0 }) }, FILES);
+  await deliver(h, event("pull_request.opened", pr(7, A, { author_kind: "outside" })));
+  const [opened] = await newRuns(h);
+  const opening = opened!.markers[0]!.replace("review:", "");
+  await finishCheck(h, opening, { findings: [] });
+  await postOutcome(h, opening);
+  expect((await gate(h, 7, A)).verdict).toBe("pass");
+  await deliver(h, event("pull_request.synchronize", pr(7, B, { author_kind: "outside" })));
+  const [pushed] = await newRuns(h);
+  await finishCheck(h, pushed!.markers[0]!.replace("review:", ""), { findings: [] }, { verdict: "fail" });
+  // A second attempt from `aiden review` fails too, so the gate's retry is in backoff when the tier returns.
+  await deliver(h, event("issue_comment.created", { number: 7, pr: true, author_kind: "owner" }, { author: "dev", text: "aiden review" }));
+  const [commanded] = await newRuns(h);
+  await finishCheck(h, commanded!.markers[0]!.replace("review:", ""), { findings: [] }, { verdict: "fail" });
+  // A member at the same head: trivial names no push review, so its failure retires.
+  await deliver(h, event("pull_request.edited", pr(7, B, { author_kind: "agent" })));
+  expect(await rows(h, `select 1 from ${T}.runs where moment = 'push' and mandatory limit 1`)).toEqual([]);
+  // The owner makes trivial require that push review; `by_tier` is not in the tier's stamp, so only the tick's owed pass restores it.
+  const current = (await h.core.settings.read(h.ws, [{ kind: "setting", key: "code_review" }]))[0];
+  const saved = await h.core.settings.ownerSave(h.ws, h.ownerId, [{ subject: { kind: "setting", key: "code_review" }, value: AUTHOR_TIERS({ on_open: [GATE], on_push: [PUSH], push_rounds: 1 }), base: current?.rev ?? 0 }], "board");
+  if ("code" in saved) throw new Error(`could not save code_review: ${saved.code}`);
+  const out = (await tick(h)) as { tool?: string; args?: { state?: string } }[];
+  expect(await rows(h, `select 1 from ${T}.runs where moment = 'push' and not mandatory limit 1`)).toEqual([]);
+  // The restored failure is published at once, without waiting for a retry out of backoff.
+  expect(out.find((e) => e.tool === "github_commit_status")?.args?.state).toBe("failure");
+  expect((await gate(h, 7, B)).verdict).toBe("wait");
 });
 
 test("an answer in a finding's own thread closes it, from the PR's author or a member; a lookalike thread or a stranger closes nothing", async () => {
