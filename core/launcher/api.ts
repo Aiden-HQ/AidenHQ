@@ -452,7 +452,7 @@ export function controlServer(cfg: Config, runtime: string) {
     if (onApp !== undefined && (await docker(["network", "inspect", appNetwork(appRunId(onApp))])).exitCode !== 0)
       throw new Problem(409, "no_app_network", `app ${onApp} has no network: it isn't running`);
     // A volume being trimmed is not mounted: the kernel asks again.
-    if (spec.kind === "session" && spec.volume && trimming.has(spec.volume)) throw new Problem(503, "busy", `${spec.volume} is being trimmed`);
+    if (spec.kind === "session" && [spec.volume, spec.ownCache ? undefined : PKG_CACHE_VOLUME].some((v) => v && trimming.has(v))) throw new Problem(503, "busy", "its volume is being trimmed");
     if (spec.kind === "session" || spec.kind === "check" || spec.kind === "job") {
       const image = spec.image;
       if (image.startsWith(REPO_IMAGE)) {

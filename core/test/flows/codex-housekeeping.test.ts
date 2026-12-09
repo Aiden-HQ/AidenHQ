@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AgentId, type TaskId } from "../../src/kinds/index.ts";
-import { agentVolume, codeHostFor, gitCache, launcherClient, localCodeHost, reclaimVolumes, sandboxRetention, stagedRef, sweepStaged, trimClosedVolumes } from "../../src/sandbox/index.ts";
+import { agentVolume, codeHostFor, gitCache, launcherClient, localCodeHost, capPackageCache, reclaimVolumes, sandboxRetention, stagedRef, sweepStaged, trimClosedVolumes } from "../../src/sandbox/index.ts";
 import { world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
 import { codePart } from "../../src/code/index.ts";
@@ -166,6 +166,27 @@ test("a closed task's volume is trimmed once, after its boxes are done, and agai
   await x.db.owner.tx((t) => t.query("update core.tasks set updated_at = $2 where workspace_id = $1 and status = 'done' and id in (select task_id from core.sandboxes where id = 'sbx-closed')", [x.ws, now]));
   await trimClosedVolumes(x.core.store, client, "img:1", now);
   expect(trims()).toEqual([closed, closed]);
+});
+
+test("the shared package cache is capped only while no session runs", async () => {
+  const launcher = stubLauncher();
+  const x = await setup(launcher);
+  const a: AgentId = await x.agent("eng");
+  const client = launcherClient({ url: launcher.url, key: () => "k" });
+  const capped = () => launcher.calls.filter((c) => c.call.startsWith("POST /pkg-cache/cap")).length;
+  const task: TaskId = await x.task(a, { title: "live" });
+  await x.settled(task);
+  await x.db.owner.tx(async (t) => {
+    await t.query("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key, state) values ($1, 'wi-live', $2, $3, 0, 1, 'wi-live', 'open')", [x.ws, a, task]);
+    await t.query("insert into core.sandboxes (workspace_id, id, kind, work_item, agent_id, task_id, state, spec, gen) values ($1, 'sbx-live', 'session', 'wi-live', $2, $3, 'running', '{}', 1)", [x.ws, a, task]);
+  });
+  launcher.calls.length = 0;
+  await capPackageCache(x.core.store, client, "img:1");
+  expect(capped()).toBe(0);
+  await x.db.owner.tx((t) => t.query("update core.sandboxes set state = 'collected', ended_at = now() where id = 'sbx-live'"));
+  await capPackageCache(x.core.store, client, "img:1");
+  expect(capped()).toBe(1);
+  expect(launcher.calls.find((c) => c.call.includes("/pkg-cache/cap"))?.call).toContain("max=20000000000");
 });
 
 test("a nearly full disk reclaims closed tasks' volumes, then the longest idle, early; never a live one; and stops once there is room", async () => {

@@ -504,7 +504,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     // Apart from the launcher lock too: a trim can take minutes, and stops and launches must not wait on it (each volume has its own lock).
     if (!trimming) {
       trimming = trimClosedVolumes(store, d.launcher, d.image(), d.now())
-        .then(() => capPackageCache(d.launcher, d.image()))
+        .then(() => capPackageCache(store, d.launcher, d.image()))
         .catch((e: unknown) => console.error("sandbox: volumes could not be trimmed", e))
         .finally(() => (trimming = undefined));
     }
@@ -657,7 +657,11 @@ export async function trimClosedVolumes(store: Store, launcher: LauncherClient, 
 
 // The shared package cache is wiped once it passes this size: it only saves downloads, and holds every version any task installed.
 const PKG_CACHE_MAX_BYTES = 20e9;
-export const capPackageCache = (launcher: LauncherClient, image: string) => launcher.capPackageCache(image, PKG_CACHE_MAX_BYTES);
+// Only while no session runs: one installing from it would lose files mid-run.
+export async function capPackageCache(store: Store, launcher: LauncherClient, image: string): Promise<void> {
+  if ((await store.pool.query(`select 1 from core.sandboxes where kind = 'session' and state in ${LIVE} limit 1`)).rowCount) return;
+  await launcher.capPackageCache(image, PKG_CACHE_MAX_BYTES);
+}
 
 // The branches agent boxes uploaded for `code.publish` and left staged in the kernel's cache go with the box's volume (legacy's bundles lived
 // in the workspace): those of a box whose volume is gone, or that has no row. Read from the rows each pass, so a pass lost to a restart is made up.
