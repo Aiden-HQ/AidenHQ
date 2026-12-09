@@ -6,9 +6,8 @@ import { scheduleCrons } from "./port-schedule.ts";
 import pg from "pg";
 import { z } from "zod";
 import { AgentId } from "../kinds/index.ts";
-import { HOST_KEYS, type Change, type Settings } from "../settings/index.ts";
+import { HOST_KEYS, typeOf, type Change, type Settings, type SettingDecl } from "../settings/index.ts";
 import type { Subject } from "../settings/index.ts";
-import { typeOf, type SettingDecl } from "../settings/decide.ts";
 import { listed } from "./idmap.ts";
 import { withSqlite } from "./legacy.ts";
 import { TOOL_RENAMES } from "./map.ts";
@@ -483,7 +482,8 @@ export function cadenceOf(entries: unknown[]): { crons: string[]; tz?: string } 
     if (line.data.timezone && line.data.timezone !== "${settings.timezone}") zones.add(line.data.timezone);
   }
   if (zones.size > 1) return { why: "its schedules name different time zones" };
-  return { crons, ...(zones.size ? { tz: [...zones][0] as string } : {}) };
+  const [tz] = zones;
+  return { crons, ...(tz === undefined ? {} : { tz }) };
 }
 
 /**
@@ -491,17 +491,18 @@ export function cadenceOf(entries: unknown[]): { crons: string[]; tz?: string } 
  * order (`<key>`, `<key>#2`, ...), and its zone when the override names one; a different number of lines, or times that can't be
  * read, are listed and leave the manifest's.
  */
-async function carryCadence(ctx: StepCtx, ids: string[], entries: unknown[], at: string, issues: { kind: string; ref: string; why: string }[]): Promise<Map<string, { cron: string | null; tz: string | null }>> {
-  const rows = (await ctx.owner.pool.query("select id, key, cron, tz from core.schedules where workspace_id = $1 and id = any($2)", [ctx.ws, ids])).rows.map((r) => z.object({ id: z.uuid(), key: z.string(), cron: z.string().nullable(), tz: z.string().nullable() }).parse(r));
+async function carryCadence(ctx: StepCtx, o: { ids: string[]; entries: unknown[]; at: string }, issues: { kind: string; ref: string; why: string }[]): Promise<Map<string, { cron: string | null; tz: string | null }>> {
+  const rows = (await ctx.owner.pool.query("select id, key, cron, tz from core.schedules where workspace_id = $1 and id = any($2)", [ctx.ws, o.ids])).rows.map((r) => z.object({ id: z.uuid(), key: z.string(), cron: z.string().nullable(), tz: z.string().nullable() }).parse(r));
   const line = (key: string) => Number(/#(\d+)$/.exec(key)?.[1] ?? 1);
   rows.sort((a, b) => line(a.key) - line(b.key));
   const out = new Map(rows.map((r) => [r.id, { cron: r.cron, tz: r.tz }]));
-  const c = cadenceOf(entries);
-  const refuse = (why: string) => issues.push({ kind: "schedule", ref: at, why: `${why}: the times the instance set are not carried` });
+  const c = cadenceOf(o.entries);
+  const refuse = (why: string) => issues.push({ kind: "schedule", ref: o.at, why: `${why}: the times the instance set are not carried` });
   if ("why" in c) return (refuse(c.why), out);
   if (c.crons.length !== rows.length) return (refuse(`it ran ${c.crons.length} schedule line(s) and the new routine has ${rows.length}`), out);
   for (const [i, row] of rows.entries()) {
-    const cron = c.crons[i] as string;
+    const cron = c.crons[i];
+    if (cron === undefined) continue;
     const cs = await saveIfDiffers(ctx, { kind: "schedule", schedule: row.id, field: "cron" }, cron);
     const ts = c.tz && row.tz !== null ? await saveIfDiffers(ctx, { kind: "schedule", schedule: row.id, field: "tz" }, c.tz) : "same";
     const refused = [cs, ts].find((r) => typeof r === "object");
@@ -563,7 +564,9 @@ export async function schedulesFinal(ctx: StepCtx): Promise<Counts> {
     const out = await saveIfDiffers(ctx, { kind: "schedule", schedule: s.id, field: "paused" }, r.status === "paused");
     if (typeof out === "object" && "refused" in out) issues.push({ kind: "schedule", ref: routineKey, why: out.refused });
     const own = overrides?.[routineKey]?.schedules;
-    const now = own?.length ? (await carryCadence(ctx, [s.id], own, routineKey, issues)).get(s.id) : undefined;
+    // An override with no lines removed the routine's scheduled runs in legacy: the new routine has no such switch (pause it instead).
+    if (own && !own.length) issues.push({ kind: "schedule", ref: routineKey, why: "the instance removed its scheduled runs: the times are not carried" });
+    const now = own?.length ? (await carryCadence(ctx, { ids: [s.id], entries: own, at: routineKey }, issues)).get(s.id) : undefined;
     const [cron, tz] = now ? [now.cron, now.tz] : [s.cron, s.tz];
     if (r.last_fired && cron && tz) {
       const next = nextSlot(cron, tz, r.last_fired);
