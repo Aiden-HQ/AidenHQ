@@ -363,8 +363,8 @@ export const codehostReads: Record<string, Read> = {
       const key = `${owner}/${name}@${sha}`.toLowerCase();
       if (!treeRead || treeRead.key !== key || Date.now() - treeRead.at > TREE_KEEP_MS) {
         const Tree = z.looseObject({ tree: z.array(z.looseObject({ path: z.string(), type: z.string() })).optional(), truncated: z.boolean().optional() });
-        // A tree past the HTTP limit is read one level only: the top-level paths, said truncated.
-        const whole = await gh.get(`/repos/${owner}/${name}/git/trees/${sha}`, { recursive: 1 }).then((r) => Tree.parse(r), async () => ({ ...Tree.parse(await gh.get(`/repos/${owner}/${name}/git/trees/${sha}`)), truncated: true }));
+        // A tree past the HTTP limit (and only that: any other failure is the caller's) is read one level only: the top-level paths, said truncated.
+        const whole = await gh.get(`/repos/${owner}/${name}/git/trees/${sha}`, { recursive: 1 }).then((r) => Tree.parse(r), async (err: unknown) => { if (!/response is over \d+ bytes/.test(err instanceof Error ? err.message : "")) throw err; return { ...Tree.parse(await gh.get(`/repos/${owner}/${name}/git/trees/${sha}`)), truncated: true }; });
         treeRead = { key, at: Date.now(), paths: (whole.tree ?? []).filter((e) => e.type === "blob").map((e) => e.path), truncated: whole.truncated === true };
       }
       const { paths: all, truncated } = treeRead;

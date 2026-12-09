@@ -30,8 +30,8 @@ export async function overview(_input: unknown, ctx: HostApi) {
       const total = Number((await tx.query("select count(*)::int as n from prs where repo = $1 and open", [e.repo])).rows[0]?.n);
       const { rows } = await tx.query("select number, head, author, draft, fork, tier, tier_why, split_part(coalesce(intent, ''), E'\n', 1) as title from prs where repo = $1 and open order by number desc limit $2", [e.repo, PRS_PER_REPO]);
       const prs = [];
-      // A fork's PR under `forks: manual` waits for someone to ask: no run on its head yet.
-      const unasked = new Set((await tx.query("select p.number from prs p where p.repo = $1 and p.open and p.fork and not exists (select 1 from runs r where r.repo = p.repo and r.number = p.number and r.head = p.head)", [e.repo])).rows.map((r) => Number(r.number)));
+      // A fork's PR under `forks: manual` waits for someone to ask: no required run on its head yet (a one-off, a failed or a refused one doesn't count; Review fork PR asks those again).
+      const unasked = new Set((await tx.query("select p.number from prs p where p.repo = $1 and p.open and p.fork and not exists (select 1 from runs r where r.repo = p.repo and r.number = p.number and r.head = p.head and r.kind <> 'oneoff' and r.status not in ('skipped', 'failed') and r.posted is distinct from 'refused')", [e.repo])).rows.map((r) => Number(r.number)));
       for (const r of rows) {
         const at = { repo: e.repo, number: Number(r.number) };
         const facts = await factsFor(tx, e, at, text(r.head));
