@@ -201,6 +201,15 @@ export const LEGACY_UNITS: readonly string[] = [
   "aidenhq-transcripts.service",
   "aidenhq-ci-runner@.service",
   "aidenhq-thp.service",
+  // The legacy installer's own user units (aidenhq-distro install.sh `disk_guard`, on every install it made): its disk guard
+  // (the updater's reclaim replaces it) and, on installs from before the lean core, the run-history prune, the runner and the
+  // gateway, whose unit files an update never removed.
+  "aidenhq-disk-guard.service",
+  "aidenhq-disk-guard.timer",
+  "prune-runs.service",
+  "prune-runs.timer",
+  "aidenhq-runner.service",
+  "aidenhq-gateway.service",
 ];
 
 /**
