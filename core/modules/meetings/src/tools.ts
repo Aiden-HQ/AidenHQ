@@ -404,19 +404,24 @@ async function editOccurrences(q: Query, s: Source, candidates: ScoredCandidate[
   const named = (c: ScoredCandidate) => {
     const target = normalizeTokens(c.title, new Set());
     return ownTitles.some((own) => {
-      const similarity = titleSimilarity(own, target);
-      return similarity >= 1 || (sharedTokens(own, target) >= 2 && similarity >= 0.5);
+      const shared = sharedTokens(own, target);
+      const contained = shared > 0 && (shared === own.length || shared === target.length);
+      return contained || (shared >= 2 && titleSimilarity(own, target) >= 0.5);
     });
   };
+  // The legacy in-lag check stays looser than the late-upload rule: any scored title word, or a raw title
+  // at least half its words, names the later occurrence a running document moved to.
+  const ownTitle = normalizeTokens(s.hints.title_hint ?? s.title, new Set());
+  const inLagNamed = (c: ScoredCandidate) => c.components.title > 0 || titleSimilarity(ownTitle, normalizeTokens(c.title, new Set())) >= 0.5;
   // Only a later occurrence whose title names the document can be the revision target, never the earlier one. A first
   // write past the lag treats any such title as evidence, even an all-stopword one that scores no points.
-  const laterThan = (id: string, start: number, minPoints = 10) =>
-    candidates.some((c) => c.event_id !== id && Date.parse(c.start) > start && named(c) && c.components.title + c.components.attendees >= minPoints);
+  const laterThan = (id: string, start: number, minPoints = 10, matches: (c: ScoredCandidate) => boolean = named) =>
+    candidates.some((c) => c.event_id !== id && Date.parse(c.start) > start && matches(c) && c.components.title + c.components.attendees >= minPoints);
   const attached = new Set<string>();
   if (sole) {
     const e = events.get(sole.event_id);
     const start = e ? Date.parse(e.start) : 0;
-    if (e && lagFits(e) && !laterThan(sole.event_id, start) && !everMatched && !(await otherSource(sole.event_id))) attached.add(sole.event_id);
+    if (e && lagFits(e) && !laterThan(sole.event_id, start, 10, inLagNamed) && !everMatched && !(await otherSource(sole.event_id))) attached.add(sole.event_id);
   }
   // A first write saved well past the lag keeps its own attached, non-recurring occurrence: no revision of the file was
   // ever matched, its title fits the occurrence, no other file holds the occurrence, and no later offered occurrence

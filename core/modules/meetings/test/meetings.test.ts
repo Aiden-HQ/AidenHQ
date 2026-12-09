@@ -400,6 +400,15 @@ test("a note saved the day after its meeting stays on the event it is attached t
   expect(m).toMatchObject({ status: "matched", event_id: "evt-cascade" });
 }, 60_000);
 
+test("a note saved the next day is still moved to a later meeting whose title shares one word", async () => {
+  h = await meetingsWorld();
+  const stale = { ...EVENT, id: "evt-stale", title: "Cascade Sync", start: "2026-12-06T06:00:00Z", end: "2026-12-06T06:45:00Z", attachments: attachedTo("doc-stale-inlag") };
+  const planning = { ...EVENT, id: "evt-planning", title: "Cascade Planning", start: "2026-12-07T07:00:00Z", end: "2026-12-07T08:00:00Z", attendees: [dana] };
+  const [d] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-stale-inlag" } }]);
+  const [m] = await run(h, [{ tool: "meeting_match", args: { source_id: String(d?.source_id), calendar_status: "ok", events: [stale, planning], hints: { title_guesses: [], people: ["Dana Example"] } } }]);
+  expect(m).toMatchObject({ status: "matched", event_id: "evt-planning" });
+}, 60_000);
+
 test("a published file reused the next day for another meeting never takes the earlier meeting", async () => {
   h = await meetingsWorld();
   const monday = { ...EVENT, id: "evt-monday", title: "Cascade session", start: "2026-12-06T10:00:00Z", end: "2026-12-06T11:00:00Z", attachments: attachedTo("doc-reused") };
@@ -462,6 +471,15 @@ test("a first-ever late transcript keeps its attachment when another meeting sha
   const [d] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-late-shared" } }]);
   const [m] = await run(h, [{ tool: "meeting_match", args: { source_id: String(d?.source_id), calendar_status: "ok", events: [meeting, budget], hints: { title_guesses: [], people: ["Dana Example"] } } }]);
   expect(m).toMatchObject({ status: "matched", event_id: "evt-late-shared" });
+  expect(Number(m?.score)).toBeGreaterThanOrEqual(75);
+}, 60_000);
+
+test("a first-ever late transcript matches the event whose whole title its title contains", async () => {
+  h = await meetingsWorld();
+  const meeting = { ...EVENT, id: "evt-cascade", title: "Cascade", start: "2026-11-20T06:00:00Z", end: "2026-11-20T07:00:00Z", attendees: [dana], attachments: attachedTo("doc-late-shared") };
+  const [d] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-late-shared" } }]);
+  const [m] = await run(h, [{ tool: "meeting_match", args: { source_id: String(d?.source_id), calendar_status: "ok", events: [meeting], hints: { title_guesses: [], people: ["Dana Example"] } } }]);
+  expect(m).toMatchObject({ status: "matched", event_id: "evt-cascade" });
   expect(Number(m?.score)).toBeGreaterThanOrEqual(75);
 }, 60_000);
 
