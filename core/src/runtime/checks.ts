@@ -5,7 +5,7 @@ import { z } from "zod";
 import type { CheckRecipe } from "@aidenhq/core-sdk";
 import { checkInputKey, errText, SandboxId, TaskId, type WorkspaceId } from "../kinds/index.ts";
 import { CHECK_INPUT_MAX, HostRefused, type LiveCall, type LoadedModule, type ModuleHost } from "../modhost/index.ts";
-import { CheckSpec, LocalRefused, publishScopeRefusal, repoScope, type PushScope, type Binding, type CheckRequest, type CheckView, type CodeHost, type LocalChanges } from "../sandbox/index.ts";
+import { CheckSpec, LocalRefused, type GitCache, publishScopeRefusal, repoScope, type PushScope, type Binding, type CheckRequest, type CheckView, type CodeHost, type LocalChanges } from "../sandbox/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 
 // The module host's side of check runs (phase 6's `runCheck`, `checkResult` and `verifyReceipt`), for any module that declares
@@ -33,6 +33,9 @@ const REPLY_MAX = 15 * 1024 * 1024;
 const Repo = z.string().regex(/^[\w.-]{1,100}\/[\w.-]{1,100}$/, "owner/name");
 const Sha = z.string().regex(/^[0-9a-f]{40}$/, "a full commit sha");
 const RunArgs = z.strictObject({ check: z.string().min(1).max(100), repo: Repo, sha: Sha, spec: z.record(z.string(), z.string()).optional(), key: z.string().min(1).max(200).optional() });
+// A repo's head is read within this, so a module call (whose own deadline is 30 s) always gets an answer for every repo.
+const HEAD_MS = 20_000;
+const HeadsArgs = z.strictObject({ repos: z.array(z.strictObject({ repo: Repo, branch: z.string().min(1).max(200).optional() })).max(200) });
 const InputArgs = z.strictObject({ content: z.string().min(1) });
 const ResultArgs = z.strictObject({ id: SandboxId });
 const utf8 = new TextDecoder("utf-8", { fatal: true });
@@ -70,7 +73,7 @@ export function recipeOf(m: LoadedModule, name: string): { decl: CheckRecipe; di
 
 const declaresChecks = (m: { manifest: { checks?: unknown } }) => m.manifest.checks !== undefined;
 
-export function bindCheckFns(host: ModuleHost, d: { store: Store; ws: WorkspaceId; checks: Checks; codeHost: CodeHost; listed(repo: string): boolean }): void {
+export function bindCheckFns(host: ModuleHost, d: { store: Store; ws: WorkspaceId; checks: Checks; codeHost: CodeHost; listed(repo: string): boolean; git?: Pick<GitCache, "fetch" | "resolve"> }): void {
   host.registerHostFn(
     "checks.run",
     RunArgs,
@@ -100,6 +103,54 @@ export function bindCheckFns(host: ModuleHost, d: { store: Store; ws: WorkspaceI
         throw new HostRefused(errText(e));
       });
       return { id, hash };
+    },
+    declaresChecks,
+  );
+  // The tip of each repo's branch (default: the repo's default branch), for a module that starts checks at the current head. A repo the
+  // code host cannot reach answers its own `error`; the others still answer.
+  host.registerHostFn(
+    "checks.heads",
+    HeadsArgs,
+    async (call, args) => {
+      const { repos } = HeadsArgs.parse(args);
+      const listed = call.module.tier === "official" ? () => true : d.listed;
+      const git = d.git;
+      if (!git) throw new HostRefused("this install has no code host cache to read heads from");
+      const headOf = async (repo: string, branch: string | undefined): Promise<{ repo: string; sha?: string; error?: string }> => {
+        try {
+          if (!(await repoScope(repo, { codeHost: d.codeHost, listed }))) return { repo, error: `${repo} is not a repository this install's checks may read` };
+          const got = await git.fetch(repo);
+          const sha = await git.resolve(repo, branch ?? got.defaultBranch);
+          return sha ? { repo, sha } : { repo, error: `${repo} has no branch ${branch ?? got.defaultBranch}` };
+        } catch (e) {
+          return { repo, error: errText(e).slice(0, 300) };
+        }
+      };
+      // Bounded, so one slow remote answers its own error and the others' heads still come back inside the caller's deadline.
+      const bounded = (repo: string, branch: string | undefined) =>
+        new Promise<{ repo: string; sha?: string; error?: string }>((resolve) => {
+          const timer = setTimeout(() => resolve({ repo, error: `${repo}'s head was not read in ${HEAD_MS / 1000} s` }), HEAD_MS);
+          void headOf(repo, branch).then((r) => (clearTimeout(timer), resolve(r)));
+        });
+      // Each answer names the branch it was asked for, so two apps on one repo's branches stay apart.
+      return Promise.all(repos.map(async ({ repo, branch }) => ({ ...(await bounded(repo, branch)), ...(branch ? { branch } : {}) })));
+    },
+    declaresChecks,
+  );
+  // The repositories the install's apps build from (an app with none, or one the module's checks may not read, is left out), for a module that checks every one of them.
+  host.registerHostFn(
+    "checks.app_repos",
+    z.strictObject({}),
+    async (call) => {
+      // As `checks.heads`: a module that is not official sees only the repos this install's checks may read, never the whole app catalog.
+      const listed = call.module.tier === "official" ? () => true : d.listed;
+      const { rows } = await d.store.pool.query(
+        `select a.name, coalesce(a.decl->>'own_repo', a.decl->>'repo') as repo, coalesce(a.decl->>'branch', 'main') as branch from core.apps a
+           join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled
+         where a.workspace_id = $1 and a.enabled order by a.name`,
+        [d.ws],
+      );
+      return rows.flatMap((r) => (typeof r.repo === "string" && Repo.safeParse(r.repo).success && listed(r.repo) ? [{ app: String(r.name), repo: r.repo, ...(typeof r.branch === "string" && r.branch ? { branch: r.branch } : {}) }] : []));
     },
     declaresChecks,
   );

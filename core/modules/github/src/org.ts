@@ -43,7 +43,7 @@ export async function orgFetch(org: string, read: Read, tuning: Tuning = {}): Pr
   const cursor = (p?: string, top?: string): Cursor => ({ kind: "time", high: p === undefined && top !== undefined && mode === "live" && top > high ? top : high, ...(p ? { page: p } : {}) });
   const out = (items: Item[], next: Cursor | undefined, done: boolean, wait?: number): Result => {
     const pause = wait ?? gh.pause();
-    return { page: { items, ...(next ? { next } : {}), done, ...(Object.keys(set).length ? { state: { set } } : {}), ...(pause === undefined ? {} : { retryAfterMs: pause }) } };
+    return { page: { items, ...(next ? { next } : {}), done, ...(Object.keys(set).length ? { state: { set } } : {}), ...(pause === undefined ? {} : { yieldMs: pause }) } };
   };
   const stamp = isoZ(now);
 

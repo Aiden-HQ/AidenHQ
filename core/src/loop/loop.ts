@@ -14,14 +14,14 @@ import { coreTools, type BilledCall } from "./tools.ts";
 import { codexCalls } from "./codex-tools.ts";
 import { createCodexBody, settleAsked, type CodexBodyDeps } from "./codex-body.ts";
 import { codexPrompt } from "./codex-prompt.ts";
-import type { AgentCalls, AgentInbox, AgentRuns } from "../sandbox/index.ts";
+import type { AgentCalls, AgentInbox, AgentRuns, FilingGate } from "../sandbox/index.ts";
 import { codexInbox } from "./codex-input.ts";
 import { clearNoComputers, raiseNoComputers } from "./no-computers.ts";
 import type { AttemptCtx } from "../work/index.ts";
 import type { AttemptRef } from "../kinds/index.ts";
 
 // What the context reads from the module host, when the core runs one: the loaded modules and their skills.
-export type HostPorts = Pick<ContextDeps, "modules" | "skills" | "guides"> & { setupGuide?: SetupGuidePort; waits?: TaskWaits; linkedState?: LinkedState };
+export type HostPorts = Pick<ContextDeps, "modules" | "skills" | "guides"> & { setupGuide?: SetupGuidePort; waits?: TaskWaits; linkedState?: LinkedState; filing?: FilingGate };
 
 type LoopDeps = Omit<ContextDeps, "coreTools"> & {
   models: Models;

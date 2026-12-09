@@ -133,7 +133,7 @@ test("a scheduled run that changed nothing closes on a note that lists what it r
   expect(await said(quiet)).toEqual(["Nothing to catch up.\n\nChecked: slack.read (mine)."]);
 
   // A note it saved is a change: the close note stays as the agent wrote it.
-  w.replyAs(agent, { events: calls(fnCall("r3", "slack__read", "{}"), fnCall("n1", "core__memory_note", '{"fact":"The check-in found nothing.","src":"https://example.test/run"}')) }, { events: calls(close("c2")) }, { events: answer("NO_REPLY") });
+  w.replyAs(agent, { events: calls(fnCall("r3", "slack__read", "{}"), fnCall("n1", "core__memory_note", '{"fact":"The check-in found nothing.","src":"https://example.test/run","ends":"never"}')) }, { events: calls(close("c2")) }, { events: answer("NO_REPLY") });
   const moved = await w.task(agent, { title: "check in again", by });
   await w.settled(moved);
   expect(await said(moved)).toEqual(["Nothing to catch up."]);

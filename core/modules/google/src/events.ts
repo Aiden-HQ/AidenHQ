@@ -98,6 +98,26 @@ export function normalizeEvent(e: GEvent, ownerZone: string): NormalizedEvent {
   };
 }
 
+/** What a list or search answers per event: enough to see the day and pick an event, never its agenda or guest list (calendar_get_event has those). */
+export function compactEvent(e: NormalizedEvent) {
+  const mine = e.attendees.find((a) => a.self);
+  return {
+    id: e.id,
+    ...(e.series_id ? { series_id: e.series_id } : {}),
+    title: e.title,
+    start: e.start,
+    end: e.end,
+    ...(e.owner_start ? { owner_start: e.owner_start, owner_end: e.owner_end } : {}),
+    all_day: e.all_day,
+    ...(e.status ? { status: e.status } : {}),
+    ...(mine?.response_status ? { my_response: mine.response_status } : {}),
+    attendee_count: e.attendees.length,
+    ...(e.organizer?.self ? { organizer_self: true } : {}),
+    has_description: e.description !== "",
+    ...(e.etag ? { etag: e.etag } : {}),
+  };
+}
+
 export const RECURRENCE_LINES = 10;
 export const RECURRENCE_LINE_CHARS = 1000;
 

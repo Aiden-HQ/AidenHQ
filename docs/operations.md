@@ -231,7 +231,7 @@ It is idempotent. The Engineer runs it for you after you approve a change.
   card, while a PR on any other maintained repo goes through that repo's own GitHub review and its maintainers merge it.
   Security work (any task the security agent, role `kernel.security-fixes`, filed or holds, and every task below it) pushes, opens PRs and
   gets a git token only on a maintained repo whose entry sets `security_prs`, or an unlisted repo in the agents org; anywhere else the
-  kernel refuses it (code `security_prs_off`, `kernel/src/security-prs.ts`) and the finding goes to the owner privately.
+  kernel refuses it (`core/src/sandbox/push.ts`: code `security_prs_off` when the entry's setting is off, `repo_not_maintained` when no Maintainer entry lists the repo) and the finding goes to the owner privately.
   A fix PR closes its issue itself through `Fixes <owner>/<repo>#<n>` in its body (`aidenhq publish <owner/repo> <branch> --body-file <body> --fixes <owner>/<repo>#<n>`; `--fixes` needs a body file, since a publish without one keeps an existing PR's description). It reads the host's
   `generations.jsonl` read-only (`AIDENHQ_STATE_DIR`, its mirror in `board/` mounted at `/generations`) for the
   `fleet_generation_status` tool (now the fleet-steward service's, from the kernel): the current pin (the newest generation that got past validation) and the last 20

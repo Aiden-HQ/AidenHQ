@@ -1,0 +1,46 @@
+# The `legacy-tree` check: the live product is core/, so a PR that edits the retired legacy tree (kernel/, modules/, services/)
+# fails unless it carries the `legacy` label, which says it patches a legacy release on purpose (CLAUDE.md, "Where the product
+# lives"; the rule is .github/ci/legacy-tree.ts). Plain `pull_request` (labeled/unlabeled re-run it; edited covers a retarget):
+# every run of a `pull_request_target` version of this workflow ended `startup_failure` (no job ever started), so it never ran.
+# The cost is tamper resistance: a PR's own copy of this file and script is the one that runs, so a PR could edit its check.
+# That is accepted: the guard catches our own agents' mistakes, not malice. The job reads the PR's file list and labels as data.
+# The job is a native check run on the PR head named `legacy-tree`, which a ruleset can require; no token can write statuses.
+name: legacy-tree
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited, labeled, unlabeled]
+
+permissions: {}
+
+concurrency:
+  group: legacy-tree-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  legacy-tree:
+    runs-on: ubuntu-latest
+    timeout-minutes: 2
+    permissions:
+      contents: read
+      pull-requests: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24.x
+      - shell: bash # pipefail: a failed read of the PR must fail the check, never pass it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+          CHANGED: ${{ github.event.pull_request.changed_files }}
+        run: |
+          LABELS=$(gh api "repos/$REPO/pulls/$PR" --jq '[.labels[].name]')
+          export LABELS
+          # A rename counts both paths. The files endpoint lists at most 3,000 files: a longer PR fails rather than pass on a part.
+          FILES=$(gh api "repos/$REPO/pulls/$PR/files" --paginate | jq -s '.')
+          [ "$(jq 'flatten | length' <<<"$FILES")" -eq "$CHANGED" ] || { echo "::error::the PR's file list is incomplete ($CHANGED changed files)"; exit 1; }
+          jq 'flatten | [.[] | .filename, (.previous_filename // empty)]' <<<"$FILES" | node .github/ci/legacy-tree.ts

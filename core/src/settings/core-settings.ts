@@ -40,6 +40,8 @@ export const CORE_SETTINGS: Record<string, SettingDecl> = {
     doc: "The owner's private instance repository (owner/name): where local modules live and where the library and module proposals commit. It changes only through apply, never through an agent's push, and no session reaches it. A fresh install starts at `local/aidenhq-instance` (legacy setup's default); the cutover carries a legacy install's own. Empty: this install has no instance repository, and what needs one refuses.",
     pattern: "^([A-Za-z0-9_.-]{1,100}/[A-Za-z0-9_.-]{1,100})?$",
     default: "local/aidenhq-instance",
+    // The security scan inventories it.
+    read_by: ["security"],
     writers: ["owner"],
   },
   autonomy: {

@@ -2,14 +2,14 @@ import { z } from "zod";
 import { ComputerYaml, declaredEvidence, SessionResult, CodeSessionSpec } from "../../launcher/protocol.ts";
 import { append } from "../events/index.ts";
 import { effectKey } from "../engine/index.ts";
-import { SandboxId, refuse, type Actor, type AttemptRef, type Refusal, type TaskId, type WorkspaceId } from "../kinds/index.ts";
+import { SandboxId, inputSchema, refuse, type Actor, type AttemptRef, type Refusal, type TaskId, type WorkspaceId } from "../kinds/index.ts";
 import { AgentModels, CLAUDE_PICKS, OPENROUTER_PICKS } from "../models/index.ts";
 import { authorize, closeEnvelope, envelopeUsd, holds, reserveEnvelope, type LimitsOf, type TrueUp } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { attachOnce, type AttemptCtx } from "../work/index.ts";
 import type { LauncherClient } from "./client.ts";
 import { repoParts, repoScope, type CodeHost } from "./codehost.ts";
-import { CODE_STATUSES, codeStatus, type Completion, type Synthesized } from "./decide.ts";
+import { CODE_STATUSES, codeStatus, type Completion, type Synthesized, whyText } from "./decide.ts";
 import { SHA, type GitCache } from "./git.ts";
 
 // The coding tool: one call, three journal steps. Launch authorizes, reserves the spend envelope and records the
@@ -215,7 +215,7 @@ const BOX_PUBLISH_SCHEMA = {
 // The coding tool is granted, never a write; `push` is the one write; `push_reviewed` is the same push when it holds a
 // part the AI reviewer reads (a default-branch push in the agents org, a `.github/` change).
 const CODE_TOOLS = [
-  { tool: "code_session", access: "read", fenced: true, description: DESCRIPTION, schema: (() => { const { $schema: _drop, ...s } = z.toJSONSchema(CodeSessionArgs); return s; })() },
+  { tool: "code_session", access: "read", fenced: true, description: DESCRIPTION, schema: inputSchema(CodeSessionArgs) },
   { tool: "push", access: "write", fenced: true, description: "Push a finished session's head onto its branch: plainly, never forced, under the publish rules. A push that needs review says so: call code.push_reviewed then.", schema: PUSH_SCHEMA },
   {
     tool: "propose_module",
@@ -454,7 +454,7 @@ export function codeSession(d: SessionDeps): CodeSession {
       );
       const code: CodeResult = {
         session: id, status, repo: spec.repo, branch: spec.branch, base: spec.base, head: done?.head ?? null, commits: done?.commits ?? 0,
-        diffstat: done?.diffstat ?? { files: 0, added: 0, removed: 0 }, summary: (done?.final || done?.why || ("why" in result ? (result.why ?? "") : "")).slice(0, SUMMARY_MAX),
+        diffstat: done?.diffstat ?? { files: 0, added: 0, removed: 0 }, summary: [done?.final, done ? done.why : "why" in result ? whyText(result) : null].filter((t, i, all): t is string => !!t && all.indexOf(t) === i).join("; ").slice(0, SUMMARY_MAX),
         evidence: (done?.evidence ?? []).map((e) => ({ name: e.name, ok: e.exitCode === 0 && e.at === done?.head, ms: e.ms, attachment: logOf(e.name) })),
         screenshots: files.flatMap((f, i) => (f.shot && ids[i] ? [ids[i]] : [])),
         costUsd: Number(cost.rows[0]?.usd ?? 0), relaunches: row.relaunches, steered: done?.steered ?? [], provider: row.provider,
@@ -523,7 +523,7 @@ function completionOf(raw: unknown): SessionResult | Synthesized {
   const s = z
     .union([
       z.object({ exit: z.literal("lost"), why: z.enum(["missing", "no_result", "no_computer", "unobserved", "claude_signed_out", "untrusted"]), checkpoint: z.number().nullable() }),
-      z.object({ exit: z.literal("harness_failed"), why: z.literal("oom"), checkpoint: z.number().nullable() }),
+      z.object({ exit: z.literal("harness_failed"), why: z.literal("oom"), checkpoint: z.number().nullable(), top: z.array(z.string()).optional() }),
       z.object({ exit: z.literal("stopped"), checkpoint: z.number().nullable() }),
     ])
     .safeParse(raw);

@@ -238,11 +238,12 @@ export async function stampGeneration(tx: Tx, ws: WorkspaceId, reservationId: st
   await tx.query("update core.spend set generation_id = $3 where workspace_id = $1 and id = $2 and status = 'reserved'", [ws, reservationId, generationId]);
 }
 
-// A call refused before any generation started (402, 401, 4xx, connect error, 5xx with no generation id) cost nothing,
-// even when a retry or the reconciler already closed its reservation at the estimate.
+// A call that produced nothing billable cost nothing: refused (a 4xx other than a timeout, in its answer or in its stream
+// before any output, even after it named a generation), or failed before any generation started (a connect error, a 5xx
+// with no generation id), even when a retry or the reconciler already closed its reservation at the estimate.
 export async function releaseUnstarted(tx: Tx, ws: WorkspaceId, reservationId: string): Promise<void> {
   await tx.query(
-    "update core.spend set status = 'settled', cost_usd = 0, tokens = '{}' where workspace_id = $1 and id = $2 and status in ('reserved', 'estimated') and generation_id is null",
+    "update core.spend set status = 'settled', cost_usd = 0, tokens = '{}' where workspace_id = $1 and id = $2 and status in ('reserved', 'estimated')",
     [ws, reservationId],
   );
 }
@@ -461,11 +462,11 @@ export async function stampChild(store: Store, c: SpendRef, generationId: string
   );
 }
 
-// Phase 2's releaseUnstarted rule for a child: refused or unreachable before any generation started, it cost nothing.
+// Phase 2's releaseUnstarted rule for a child: refused or unreachable, it cost nothing.
 export async function releaseChild(store: Store, c: SpendRef): Promise<void> {
   await store.tx((tx) =>
     tx.query(
-      "update core.spend set status = 'settled', cost_usd = 0, tokens = '{}' where workspace_id = $1 and id = $2 and parent_id is not null and status in ('reserved', 'estimated') and generation_id is null",
+      "update core.spend set status = 'settled', cost_usd = 0, tokens = '{}' where workspace_id = $1 and id = $2 and parent_id is not null and status in ('reserved', 'estimated')",
       [c.ws, c.id],
     ),
   );

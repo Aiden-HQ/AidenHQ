@@ -118,7 +118,10 @@ test("the task cap fails the attempt and tells the requester once", async () => 
   expect(run?.state).toBe("failed");
   expect(run?.why).toContain("Task spend cap reached");
   expect(calls).toBe(0);
-  expect((await w.events("notice.owner")).filter((e) => e.task_id === task)).toHaveLength(1);
+  const told = (await w.events("notice.owner")).filter((e) => e.task_id === task);
+  expect(told).toHaveLength(1);
+  // The owner reads which task, whose run and why: never a bare code.
+  expect(JSON.stringify(told[0])).toMatch(/Task #\d+: a's run failed: Task spend cap reached/);
 });
 
 test("keyed reservation bills once", async () => {

@@ -77,6 +77,7 @@ Each write names an op, and each op the permissions an App installation must hol
 | `branch_sweep` | contents (write), pull_requests (read) | Ship's daily branch sweep: the open-PR reads and the branch delete |
 | `update_branch` | pull_requests, contents | updating a PR branch |
 | `pr` | pull_requests | PRs, reviews, review comments, replies, resolves, approvals |
+| (core) opening a PR | pull_requests, contents | GitHub refuses a token that cannot read the repo's refs (422 "not all refs are readable"), so the open's route asks contents too |
 | `dequeue` | pull_requests | leaving the merge queue |
 | `issue` | issues | issues, labels, conversation comments, notices |
 | `status` | statuses | commit statuses |

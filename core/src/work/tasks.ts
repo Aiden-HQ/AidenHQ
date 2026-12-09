@@ -6,12 +6,13 @@ import { conversationKey } from "../conversation/index.ts";
 import { append, lockHead, recordNotice } from "../events/index.ts";
 import { Actor as ActorSchema, AgentId, Authority, refuse, TaskId, UserId, WorkspaceId, WriteId, type Actor, type AttemptRef, type Input, type Refusal } from "../kinds/index.ts";
 import { authorityOf, isOwnerPrincipal, scopeOf } from "../policy/index.ts";
-import { maskSecrets } from "../text/index.ts";
+import { maskSecrets, taskTitle } from "../text/index.ts";
 import type { Tx } from "../store/index.ts";
 import type { TaskWaits } from "../writes/index.ts";
 import { routeTo } from "./teams.ts";
 import { pendingStep, taskStep, type Assignee, type Filer, type PendingEvent, type PendingState, type Requester, type TaskEffect, type TaskEvent, type TaskState, type WaitOn } from "./decide.ts";
 import { requesterOf } from "./requester.ts";
+import { issueRefs } from "@aidenhq/core-sdk";
 
 export const ATTEMPT_CONTRACT = 1;
 export type WorkDeps = {
@@ -40,6 +41,7 @@ const PendingRow = z.object({
   to_rev: big.nullish().transform((v) => v ?? null),
   origin_key: z.string().nullish().transform((v) => v ?? null),
   at_cap: z.boolean(),
+  agent_off: z.boolean(),
 });
 export const RequesterRow = z.discriminatedUnion("kind", [z.object({ kind: z.literal("agent"), agent: AgentId, task: TaskId }), z.object({ kind: z.literal("owner") })]);
 const WaitOnRow = z.discriminatedUnion("kind", [
@@ -110,12 +112,13 @@ async function loadPending(w: W, agent: AgentId, task: TaskId): Promise<PendingS
   const cap = await w.tx.query(
     `select (select count(*) from core.pending p join core.engine_runs r on r.run = p.live_run
              where p.workspace_id = $1 and p.agent_id = $2 and p.task_id <> $3 and r.holds_slot)
-            >= (select max_parallel from core.agents where workspace_id = $1 and id = $2) as at_cap`,
+            >= (select max_parallel from core.agents where workspace_id = $1 and id = $2) as at_cap,
+           not coalesce((select enabled from core.agents where workspace_id = $1 and id = $2), false) as agent_off`,
     [w.ws, agent, task],
   );
   const r = PendingRow.parse({ ...locked.rows[0], ...held.rows[0], ...cap.rows[0] });
   const item = r.item && r.from_rev !== null && r.to_rev !== null && r.origin_key ? { id: r.item, fromRev: r.from_rev, toRev: r.to_rev, originKey: r.origin_key } : null;
-  return { agent, task, revision: r.revision, acked: r.acked, dueAt: r.due_at, liveRun: r.live_run, item, seq: r.seq, fails: r.fails, failedRev: r.failed_rev, atCap: r.at_cap };
+  return { agent, task, revision: r.revision, acked: r.acked, dueAt: r.due_at, liveRun: r.live_run, item, seq: r.seq, fails: r.fails, failedRev: r.failed_rev, atCap: r.at_cap, agentOff: r.agent_off };
 }
 
 // Applies one pending-work row (P1-P6) under the row lock; a spawn joins this transaction.
@@ -167,8 +170,10 @@ export async function applyPending(w: W, row: { agent: AgentId; task: TaskId }, 
 // `hold`: the input is owed but no attempt spawns until the caller applies `due` (a batch decides its spawn once).
 export async function enqueue(w: W, b: { agent: AgentId; task: TaskId; due?: Date; key?: string; input: Input; comment?: string; tools?: string[]; hold?: boolean }): Promise<{ revision: bigint; spawn?: string }> {
   const p = await loadPending(w, b.agent, b.task);
-  // Work a scoped run starts (a comment, `child.done`, a question, an assignment) wakes its reader inside the same scope.
-  const actorScope = await scopeOfActor(w, b.input.sender);
+  // Work a scoped run starts (a comment, `child.done`, a question, an assignment) wakes its reader inside the same scope. A
+  // subscription's delivery (an event, a module subscriber's input) is news its reader asked for, not work the event's actor
+  // started: only the subscription's own tools scope it.
+  const actorScope = delivered(b.input.body) ? null : await scopeOfActor(w, b.input.sender);
   const given = b.tools;
   const tools = given && actorScope ? given.filter((t) => actorScope.includes(t)) : (given ?? actorScope);
   const ins = await w.tx.query(
@@ -445,6 +450,11 @@ export async function correct(w: W, task: TaskId, b0: { text: string; reply?: st
 export type NewTask = { title: string; body?: string; assignee: Assignee; parent?: TaskId; project?: string; due?: Date; markers?: string[]; tools?: string[]; needsRequest?: boolean };
 
 // The recipe scope of the run an agent acts in: work it starts (a task, a comment's input) is narrowed the same way.
+const delivered = (body: unknown): boolean => {
+  const kind = z.object({ kind: z.string() }).safeParse(body).data?.kind;
+  return kind === "event" || kind === "subscriber";
+};
+
 async function scopeOfActor(w: W, by: Actor): Promise<string[] | null> {
   if (by.kind !== "agent") return null;
   const { rows } = await w.tx.query("select work_item from core.attempts where workspace_id = $1 and id = $2", [w.ws, by.attempt]);
@@ -566,6 +576,8 @@ export async function createTask(
   // The owner's own typed words are masked; an agent's or a schedule's task text is not the owner's.
   const owned = b.authority === "owner" && (b.by.kind === "user" || b.by.kind === "connector");
   if (owned) b = { ...b, title: maskSecrets(b.title), ...(b.body === undefined ? {} : { body: maskSecrets(b.body) }) };
+  const t = taskTitle(b.title, b.body);
+  b = { ...b, title: t.title, ...(t.body === undefined ? {} : { body: t.body }) };
   const routed = b.route && "agent" in b.assignee && !(b.by.kind === "agent" && b.by.agent === b.assignee.agent) ? await routeTo(w.tx, w.ws, b.assignee.agent, { title: b.title, body: b.body ?? "", parent: b.parent ?? null }) : undefined;
   const assignee: Assignee = routed ? { agent: routed.agent } : b.assignee;
   await w.tx.query("select pg_advisory_xact_lock(hashtext('core.tasks.number:' || $1))", [w.ws]);
@@ -622,9 +634,11 @@ export async function createTask(
      on conflict do nothing`,
     [w.ws, id, b.by.kind === "agent" ? b.by.attempt : null, b.parent ?? null],
   );
-  for (const m of new Set(b.markers ?? [])) await w.tx.query("insert into core.task_markers (workspace_id, marker, task_id) values ($1, $2, $3) on conflict do nothing", [w.ws, m, id]);
+  // A task that names a GitHub issue tracks it: `issue:<owner/name>#<n>` lets a module find every task on that issue.
+  const markers = [...new Set([...(b.markers ?? []), ...issueRefs(`${b.title}\n${b.body ?? ""}`).map((r) => `issue:${r}`)])];
+  for (const m of markers) await w.tx.query("insert into core.task_markers (workspace_id, marker, task_id) values ($1, $2, $3) on conflict do nothing", [w.ws, m, id]);
   // The number people see and the markers a source conversation finds the task by, for subscribers that map them.
-  await emit(w, "task.created", { actor: b.by, task: id, body: { number: z.coerce.number().parse(rows[0]?.number), markers: [...new Set(b.markers ?? [])] } });
+  await emit(w, "task.created", { actor: b.by, task: id, body: { number: z.coerce.number().parse(rows[0]?.number), markers } });
   if (routed?.decision) await notice(w, id, { body: routed.decision, by: b.by, effectKey: `routed:${id}` });
   if ((routed?.placed || routed?.blocked) && "agent" in assignee) await w.tx.query("insert into core.team_routes (workspace_id, task_id, member, blocked) values ($1, $2, $3, $4)", [w.ws, id, assignee.agent, routed.blocked === true]);
   // No member can take it: it stays on the address, quiet, and whoever asked is told (legacy parked it blocked).
@@ -949,7 +963,7 @@ export function taskWaits(deps: WorkDeps): TaskWaits {
     // A self-task under `parent`, already waiting on the owner for a write made elsewhere; once per effect key.
     async detach(tx, ws, o) {
       const w = at(tx, ws);
-      const id = await createTask(w, { title: o.title, assignee: { agent: o.agent }, parent: o.parent, by: o.by, authority: o.authority, effect: { key: o.effectKey, item: o.item }, waiting: o.wait });
+      const id = await createTask(w, { title: o.title, ...(o.body === undefined ? {} : { body: o.body }), assignee: { agent: o.agent }, parent: o.parent, by: o.by, authority: o.authority, effect: { key: o.effectKey, item: o.item }, waiting: o.wait });
       const { rows } = await tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [ws, id]);
       return { task: id, number: z.coerce.number().parse(rows[0]?.number) };
     },
@@ -1119,7 +1133,8 @@ export async function tellRequester(
   w: W,
   task: TaskId,
   // `notice`: what the owner reads when the notice reaches them (the `notice.owner` body's kind and text).
-  o: { key: string; item: string; title: string; body: Record<string, unknown>; notice: { kind: "decision" | "alert"; text: string }; by: Actor; authority: Authority; noticeDirectOwner: boolean },
+  // `ownerNever`: the owner is never noticed, even as the last-resort requester (a refusal is no page).
+  o: { key: string; item: string; title: string; body: Record<string, unknown>; notice: { kind: "decision" | "alert"; text: string }; by: Actor; authority: Authority; noticeDirectOwner: boolean; ownerNever?: boolean },
 ): Promise<Requester> {
   const r = await requesterOf(w, task, { told: true });
   const input = { sender: o.by, authority: o.authority, body: o.body };
@@ -1141,7 +1156,7 @@ export async function tellRequester(
       return { kind: "agent", agent: r.agent, task: settle };
     }
     case "owner":
-      if (o.noticeDirectOwner || r.fallthrough) await recordNotice(w.tx, w.ws, { source: "core", key: `requester:${o.key}`, actor: o.by, task, notice: o.notice });
+      if (!o.ownerNever && (o.noticeDirectOwner || r.fallthrough)) await recordNotice(w.tx, w.ws, { source: "core", key: `requester:${o.key}`, actor: o.by, task, notice: o.notice });
       return { kind: "owner" };
     default: {
       const never: never = r;

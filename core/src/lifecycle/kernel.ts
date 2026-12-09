@@ -7,7 +7,7 @@ import { WorkspaceId } from "../kinds/index.ts";
 import { kernelFacts } from "./facts.ts";
 import { createLoop, loadPrompts, PROMPTS_DIR } from "../loop/index.ts";
 import { adapterClient, detectSandbox, fileVault, isolatedRunner, netPolicy, ownServiceUrl, placeLocal, type Registry } from "../modhost/index.ts";
-import { keyCheck, markSignedOut, providerReadiness, providerSignin } from "../board/index.ts";
+import { keyCheck, markSignedOut, PROVIDER_CONNECTIONS, providerReadiness, providerSignin } from "../board/index.ts";
 import { activeFromSettings, createChatGPT, EMBEDDING_MODEL, createClaude, createModels, createOpenRouter, launcherClaudeBox } from "../models/index.ts";
 import type { SettingsView } from "../settings/index.ts";
 import { computersOpts, installApps, listedRepos, provisionInstanceRepo, repoSettings, launcherApps, launcherClient, launcherJobs, startCore } from "../runtime/index.ts";
@@ -115,8 +115,11 @@ export async function runKernel(env: Env): Promise<void> {
   });
   // The pasted key the Connections door saves: checked on its own (a provider built around the candidate), then kept.
   const keyed = openrouter.key;
+  // One sign-in state for the process (a Claude login's generation, keys saving): the Board, first run and the cutover's check
+  // all reach the same workspace's rows, so a sign-out on one is seen by a check another began.
+  let signins: ReturnType<typeof providerSignin> | undefined;
   const provider = (store: Store) =>
-    providerSignin({
+    (signins ??= providerSignin({
       store,
       credentials: { secret: (n) => vault.get(n), saveSecret: (n, v) => (v ? vault.put(n, v) : vault.remove(n)) },
       now: () => Date.now(),
@@ -124,7 +127,7 @@ export async function runKernel(env: Env): Promise<void> {
       // A new or removed login: the warm process started on the old one goes.
       ...(claudeBox ? { claude: { spawn: claudeBox.spawn, changed: () => claude?.close?.() } } : {}),
       ...(keyed ? { keys: { openrouter: { secret: keyed.secret, check: keyCheck((key) => createOpenRouter({ secret: { secret: (n) => (n === keyed.secret ? key : vault.get(n)) } })) } } } : {}),
-    });
+    }));
   // The agents org, the instance repo and the product repo are the owner's settings (the github module's `github_fleet_org` and
   // `github_product_repo`, the core's `instance_repo`), read live like every setting.
   const repos = repoSettings((k) => view?.get(ws, k));
@@ -137,7 +140,7 @@ export async function runKernel(env: Env): Promise<void> {
     prompts: loadPrompts(PROMPTS_DIR),
     skills: () => new Map(),
     guides: () => new Map(),
-    facts: kernelFacts(env, repos),
+    facts: kernelFacts((k) => view?.get(ws, k), repos),
     modules: () => [],
     attests: () => false,
     now: () => new Date(),
@@ -165,7 +168,16 @@ export async function runKernel(env: Env): Promise<void> {
   const dataDir = env.AIDENHQ_DATA_DIR ?? join(tmpdir(), "aidenhq-data");
   const computers = computersOpts(env, { vault, models, chatgpt, ...(claude ? { claude } : {}), classify: (p, status, text) => (p === "chatgpt" ? chatgpt : p === "claude" && claude ? claude : openrouter).classify(status, text), dataDir, ...repos, owner: async () => (await startedCore?.modules?.credentials.get("github"))?.value, listed: () => (startedCore?.modules && startedCore.view ? listedRepos(startedCore.modules, (k) => startedCore?.view?.get(ws, k)) : []) });
   // Fetched third-party modules land in `<data>/modules` (its git cache beside it): the Library lists and installs from it and the module host loads each pin from it.
-  const library = { root: join(dataDir, "modules"), fetch: { cacheDir: join(dataDir, "modules-cache") } };
+  // A repository the owner named (the instance repository above all) is read with the install's own credential for it, as the kernel's other git reads are.
+  const credential = computers
+    ? async (url: string) => {
+        const repo = /^https:\/\/github\.com\/([^/]+\/[^/]+?)(?:\.git)?$/.exec(url)?.[1];
+        return repo ? (await computers.codeHost.as(repo, "read")).token || undefined : undefined;
+      }
+    : undefined;
+  // A local module's pin is fetched from the install's instance repository (the `instance_repo` setting, read live) and from no other.
+  const instance = computers ? (repo: string) => (repo === repos.instanceRepo() ? { url: computers.codeHost.remote(repo) } : undefined) : undefined;
+  const library = { root: join(dataDir, "modules"), fetch: { cacheDir: join(dataDir, "modules-cache"), ...(credential ? { credential } : {}) }, ...(instance ? { instance } : {}) };
   // The owner's Update now and Retry go through the same loop the hourly check does (a fresh one per call: it bills its own review).
   // The loop reads the billing and settings view from the core once it exists; the Board starts inside startCore.
   let startedCore: Awaited<ReturnType<typeof startCore>> | undefined;
@@ -226,7 +238,18 @@ export async function runKernel(env: Env): Promise<void> {
           ownService: (c) => {
             const m = host.registry.ownerOf(c);
             const t = m?.manifest.connections?.[c]?.transport;
-            return Boolean(m && t?.kind === "mcp" && ownServiceUrl(m.name, m.manifest.services, t.url));
+            // An adapter is placed once the core is open, and resumes its session after that: asked again until it answers.
+            return t?.kind === "adapter" || Boolean(m && t?.kind === "mcp" && ownServiceUrl(m.name, m.manifest.services, t.url));
+          },
+        },
+        // The model providers' own check: a carried key or sign-in reads connected once it passes.
+        providers: {
+          ids: PROVIDER_CONNECTIONS,
+          test: async (id) => {
+            const known = PROVIDER_CONNECTIONS.find((p) => p === id);
+            if (!known) return { ok: false, problem: `${id} is not a model provider` };
+            const r = await provider(core.store).test(ws, known);
+            return "kind" in r ? { ok: false, problem: r.why } : r.state === "connected" ? { ok: true } : { ok: false, problem: `${id} is not connected` };
           },
         },
         work: { engine: core.engine, now: () => new Date(), attests: host.registry.attests }, isOpen: () => lifecycle.isOpen(), now: () => new Date(),
@@ -235,7 +258,7 @@ export async function runKernel(env: Env): Promise<void> {
   lifecycle.markPrepared();
   console.error(`kernel ${release}: prepared${lifecycle.isOpen() ? ", open" : ", held until reopened"}`);
   let updates: { stop(): void } | undefined;
-  if (updater) void lifecycle.whenOpen().then(() => void (updates = startUpdates({ store: core.store, ws, models, billing: core.billing, view: core.view, client: updater })));
+  if (updater) void lifecycle.whenOpen().then(() => void (updates = startUpdates({ store: core.store, ws, models, billing: core.billing, view: core.view, settings: core.settings, client: updater })));
   process.on("SIGTERM", () => {
     updates?.stop();
     control?.stop();

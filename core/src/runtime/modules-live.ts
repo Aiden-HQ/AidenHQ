@@ -10,18 +10,24 @@ import type { Store } from "../store/index.ts";
  * load is missed. `close` waits for the pass in flight.
  */
 const RETRY_MS = 2_000;
+const RETRY_MAX_MS = 60_000;
 
 export async function startModuleConvergence(store: Store, host: ModuleHost, changed: (modules: string[]) => Promise<void>) {
   let running: Promise<void> = Promise.resolve();
   let closed = false;
   // Modules started or stopped whose subscriptions and sources are not updated yet: kept until `changed` succeeds.
   const owed = new Set<string>();
+  // Back off while a module keeps failing (an unreachable repository), so an outage is not hammered every 2 s.
+  let wait = RETRY_MS;
   const pass = async () => {
     if (closed) return;
     const r = await host.converge();
     for (const n of r.changed) owed.add(n);
     // A module that failed (another kernel process publishing it at the same moment) is tried again shortly.
-    if (r.retry) setTimeout(() => void kick(), RETRY_MS).unref();
+    if (r.retry) {
+      setTimeout(() => void kick(), wait).unref();
+      wait = Math.min(wait * 2, RETRY_MAX_MS);
+    } else wait = RETRY_MS;
     if (!owed.size) return;
     const names = [...owed];
     await changed(names);

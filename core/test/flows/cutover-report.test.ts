@@ -52,9 +52,10 @@ describe("the import report's task", () => {
     expect(body.indexOf("## app")).toBeLessThan(body.indexOf("## grant"));
 
     const link = `${BOARD}/#/t/T-${task?.number}`;
-    expect(text).toContain(`…and ${n - 10} more: ${link}`);
+    expect(text).toContain(`Every item, one by one: ${link}`);
     const [told] = await open.q("select body from events.log where source = 'import' and source_id = 'report'");
-    expect((told?.body as { text?: string })?.text).toContain(`…and ${n - 10} more: ${link}`);
+    expect((told?.body as { text?: string })?.text).toContain(`Every item, one by one: ${link}`);
+    expect(n).toBeGreaterThan(10);
 
     await postReport(open.owner);
     expect(await reportTasks(open)).toHaveLength(1);
@@ -83,7 +84,36 @@ describe("the import report's task", () => {
     const [task] = await reportTasks(open);
     const link = `${BOARD}/#/t/T-${task?.number}`;
     expect(String(task?.body)).toContain(why);
-    expect(text).toContain(`…the full list: ${link}`);
+    expect(text).toContain(`Every item, one by one: ${link}`);
+  });
+
+  test("the post groups by kind in plain words, naming what needs the owner first", async () => {
+    open = await importedWorld();
+    process.env.AIDENHQ_BOARD_ORIGIN = BOARD;
+    const add = (kind: string, ref: string, why: string) => open!.q("insert into cutover.report (workspace_id, kind, ref, why, stage) values ($1, $2, $3, $4, 'tail')", [open!.w.ws, kind, ref, why]);
+    await add("connection", "slack/main", "its sign-in expired in legacy: connect it again");
+    await add("secret", "grafana/token", "not carried: the vault holds none; paste it again");
+    await add("setting", "organisation", "github: not in the catalogue; choose it again in Settings → Connections");
+    for (let k = 1; k <= 3; k++) await add("agent", `old-${k}`, "retired");
+    for (let k = 1; k <= 40; k++) await add("run", `run-${k}`, "not carried");
+    await add("agent", "x-1", "retired");
+    await add("mystery_kind", "m", "odd");
+    const text = await postReport(open.owner);
+    expect(text).not.toContain("were not carried as they were");
+    const [a] = await open.q("select count(*)::int as n from cutover.report where workspace_id = $1 and kind in ('connection', 'secret', 'scope', 'setting')", [open.w.ws]);
+    const needs = text.indexOf(`Needs you (${a?.n})`);
+    expect(needs).toBeGreaterThanOrEqual(0);
+    expect(text).toContain("- connection slack/main: its sign-in expired in legacy: connect it again");
+    expect(text).toContain("- secret grafana/token:");
+    expect(text).toContain("- setting organisation:");
+    const rest = text.indexOf("Changed from how legacy had it");
+    expect(rest).toBeGreaterThan(needs);
+    expect(text).toContain("retired agents, kept disabled");
+    expect(text).toContain("- 40 runs left out because their task or agent was not imported");
+    expect(text).toContain("- 1 mystery_kind item");
+    expect(text.indexOf("retired agents, kept disabled")).toBeLessThan(text.indexOf("- 40 runs"));
+    // The needs-you lines are named, the changed-by-kind lines are counts only.
+    expect(text).not.toContain("run-1:");
   });
 
   test("with no board origin the cut line points at the Board", async () => {
@@ -93,7 +123,7 @@ describe("the import report's task", () => {
     const listed = await open.q("select count(*)::int as n from cutover.report where workspace_id = $1 and kind <> 'verify' and kind <> 'archive'", [open.w.ws]);
     const n = Number(listed[0]?.n);
     const text = await postReport(open.owner);
-    expect(text).toContain(`…and ${n - 10} more on the Board`);
+    expect(text).toContain("Every item, one by one on the Board");
     expect(await reportTasks(open)).toHaveLength(1);
   });
 
@@ -105,7 +135,28 @@ describe("the import report's task", () => {
     const listed = await open.q("select count(*)::int as n from cutover.report where workspace_id = $1 and kind <> 'verify' and kind <> 'archive'", [open.w.ws]);
     const n = Number(listed[0]?.n);
     const text = await postReport(open.owner);
-    expect(text).toContain(`…and ${n - 10} more in the import report.`);
+    expect(text).toContain("Every item, one by one in the import report.");
     expect(await reportTasks(open)).toEqual([]);
+  });
+
+  test("the whole post stays inside one owner notice however many long rows there are, and still files the task", async () => {
+    open = await importedWorld();
+    process.env.AIDENHQ_BOARD_ORIGIN = BOARD;
+    const add = (kind: string, ref: string, why: string) => open!.q("insert into cutover.report (workspace_id, kind, ref, why, stage) values ($1, $2, $3, $4, 'tail')", [open!.w.ws, kind, ref, why]);
+    for (let k = 1; k <= 14; k++) await add("connection", `conn-${k}`, `connect it again: ${"y".repeat(300)}`);
+    for (let k = 1; k <= 12; k++) await add("archive", `archive-${k}`, `kept: ${"z".repeat(300)}`);
+    const text = await postReport(open.owner);
+    expect(text.length).toBeLessThanOrEqual(4_000);
+    expect(text).toContain("Every item, one by one:");
+    expect(await reportTasks(open)).toHaveLength(1);
+  });
+
+  test("a clipped archive row points at the full list even when no row is left out", async () => {
+    open = await importedWorld();
+    process.env.AIDENHQ_BOARD_ORIGIN = BOARD;
+    await open.q("delete from cutover.report where workspace_id = $1 and kind = 'archive'", [open.w.ws]);
+    await open.q("insert into cutover.report (workspace_id, kind, ref, why, stage) values ($1, 'archive', 'store.db', $2, 'tail')", [open.w.ws, `kept: ${"t".repeat(300)}`]);
+    const text = await postReport(open.owner);
+    expect(text).toContain("…the full list: ");
   });
 });

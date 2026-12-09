@@ -11,6 +11,13 @@ RUN apt-get update && apt-get install -y --no-install-recommends libssl3t64 open
         || { echo "openssl: $p is ${v:-not installed}, need >= 3.5.10-1~deb13u1" >&2; exit 1; }; \
     done \
  && rm -rf /var/lib/apt/lists/*
+# DSA-6693-1 (CVE-2026-84243): glibc 2.41-12+deb13u6 in trixie-security is the fix; the check fails the build below it rather than ship a stale mirror's copy.
+RUN apt-get update && apt-get install -y --no-install-recommends libc6 libc-bin libc-l10n locales \
+ && for p in libc6 libc-bin libc-l10n locales; do \
+      v="$(dpkg-query -W -f='${Version}' "$p")" && dpkg --compare-versions "${v:-0}" ge 2.41-12+deb13u6 \
+        || { echo "glibc: $p is ${v:-not installed}, need >= 2.41-12+deb13u6" >&2; exit 1; }; \
+    done \
+ && rm -rf /var/lib/apt/lists/*
 RUN set -eux; \
     savedAptMark="$(apt-mark showmanual)"; \
     apt-get update; \

@@ -9,7 +9,7 @@ import type { FleetHost } from "../runtime/index.ts";
 import { reviewUpdate, type OwnerNotice, type RefusedUpdate, type Refusals, type UpdateReviewer } from "./review.ts";
 
 const Available = z.object({ release: z.string(), kernel: z.string(), manifest_sha256: z.string(), upgrade: z.enum(["auto", "manual"]), notes: z.array(z.string()), manifest: z.record(z.string(), z.unknown()) });
-const Alert = z.object({ id: z.string(), text: z.string(), at: z.string() });
+const Alert = z.object({ id: z.string(), text: z.string(), at: z.string(), kind: z.enum(["alert", "info"]).default("alert") });
 const UpdaterStatus = z.object({
   running: z.string().nullable(),
   running_kernel: z.string().nullable(),
@@ -123,6 +123,8 @@ type UpdateLoopDeps = {
   host: { alert(id: string, text: string, core: boolean): Promise<boolean> };
   /** A release that is running, settled and healthy, told to the fleet as the `deploy.settled` event (once per release: a repeat is a no-op). */
   deployed(e: Deployed): Promise<void>;
+  /** The kernel's own check of a healthy release in its first day (problems.ts): it runs beside the loop, never in its way. */
+  problems?: { run(release: string, product: string): Promise<void> };
   refusals: Refusals;
   autoUpdate(): boolean;
   timezone(): string;
@@ -147,7 +149,7 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
       // A core service the owner hears of at once; any stopped service is also the operator's task, and one nobody files (no monitoring module) is the owner's too.
       const service = /^service:(core|module):/.exec(a.id);
       const filed = service ? await d.host.alert(a.id, a.text, service[1] === "core") : false;
-      if (service?.[1] === "core" || !filed) await d.owner.once(`updater:${a.id}`, a.text);
+      if (service?.[1] === "core" || !filed) await d.owner.once(`updater:${a.id}`, a.text, a.kind);
       await d.client.ack([a.id]);
     }
   }
@@ -194,7 +196,10 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
       let s = await d.client.state();
       await alerts(s);
       // The same test `deployPort` calls healthy; a failed or still-starting update says nothing.
-      if (s.phase === "good" && s.settled && s.running && s.running_kernel) await d.deployed({ release: s.running, product: s.running_kernel, previous: s.previous, at: d.now(), repo: PRODUCT_REPO });
+      if (s.phase === "good" && s.settled && s.running && s.running_kernel) {
+        await d.deployed({ release: s.running, product: s.running_kernel, previous: s.previous, at: d.now(), repo: PRODUCT_REPO });
+        void d.problems?.run(s.running, s.running_kernel);
+      }
       const t = d.now().getTime();
       if (t - lastCheck >= HOUR_MS) {
         lastCheck = t;
