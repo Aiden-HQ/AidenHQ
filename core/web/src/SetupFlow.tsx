@@ -206,15 +206,17 @@ function StepCard({ module, flow, step, connect, onPressed, onUnsaved, n, state,
     },
     [module, flow, step, onDone, onPressed, onUnsaved, onSignIn],
   );
-  // The wait is over once this module's sign-in reads connected after a `connections` event (any event: a burst keeps only its
-  // last one, and a problem, a pasted key or another module's change must not count as a sign-in).
+  // The wait is over once this module's own sign-in reads connected after a `connections` event naming that connection
+  // (a burst keeps only its last one; a problem, a pasted key or another connection's change must not end it).
   useEffect(() => {
     // A pairing step ends when its own pairing lands: a connection event (the token just saved) must not end it.
     if (step.kind !== "wait" || step.pairs || step.confirm || state !== "open") return;
-    return subscribe(["connections"], () =>
-      void connectionsApi.list().then((c) => c.tiles.some((t) => t.module === module && t.signin && t.view.state === "connected") && onDone(), () => {}),
-    );
-  }, [step.kind, step.pairs, step.confirm, state, module, onDone]);
+    const connection = connect?.id;
+    return subscribe(["connections"], (_task, info) => {
+      if (connection !== undefined && info?.connection !== connection) return;
+      void connectionsApi.list().then((c) => c.tiles.some((t) => (connection !== undefined ? t.name === connection : t.module === module && t.signin) && t.view.state === "connected") && onDone(), () => {});
+    });
+  }, [step.kind, step.pairs, step.confirm, state, module, connect?.id, onDone]);
   return (
     <Step n={n} title={step.title ?? words(step.id)} state={state}>
       {step.text && (state === "open" || names(step, requestedStep())) && <Steps text={step.text} />}

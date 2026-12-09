@@ -123,6 +123,11 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
     const name = account === "default" && saved.some((a) => a.account === "default") ? "default" : c?.accounts === "many" && account !== undefined && account !== "default" ? account : (saved.find((a) => a.isDefault)?.account ?? "default");
     return ACCOUNT.test(name) ? name : refuse("bad_account", "an account name is letters, digits, '.', '_' and '-'");
   };
+  // The bot install belongs to the main account: a second workspace signs in as the user only, asking no admin to approve the bot.
+  const isDefaultAccount = async (connection: string, account: string) => {
+    const saved = await d.creds.accounts(connection);
+    return saved.length === 0 || saved.some((a) => a.account === account && a.isDefault);
+  };
   // The organisation's shared app, while it is this sign-in's client: a Desktop one takes loopback only, a read-only one asks no optional scopes.
   const sharedOf = async (t: Target) => (t.oauth.client?.id_secret ? d.shared?.(t.m.name, t.oauth.client.id_secret) : undefined);
   // The install rides along only for an https redirect, the module's own client and its `when` setting (Slack refuses bot scopes on localhost).
@@ -318,6 +323,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
           }
         }
         const resource = d.creds.binding(connection).resource;
+        const install = installs(t, redirectUri, shared) && (await isDefaultAccount(connection, account));
         const p = await authorize(ep, {
           client: client.id,
           redirectUri,
@@ -325,7 +331,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
           scopes: scopesOf(t, o.groups, shared),
           ...(t.oauth.scope_separator ? { separator: t.oauth.scope_separator } : {}),
           ...(t.oauth.scope_param ? { scopeParam: t.oauth.scope_param } : {}),
-          params: { ...t.oauth.authorize_params, ...(installs(t, redirectUri, shared) ? t.oauth.install?.params : {}) },
+          params: { ...t.oauth.authorize_params, ...(install ? t.oauth.install?.params : {}) },
         });
         await d.store.pool.query(
           `with gone as (delete from core.signin_states where workspace_id = $1 and expires_at < now() and (used_at is null or used_at < now() - interval '5 minutes'))
@@ -414,7 +420,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       );
       // What the install added (Slack's bot token) belongs to the default account only: a second workspace never replaces it.
       const isDefault = (await d.creds.accounts(row.connection)).some((a) => a.account === row.account && a.isDefault);
-      const installed = isDefault && installs(t, row.redirect_uri, await sharedOf(t));
+      const installed = isDefault && !replaced() && installs(t, row.redirect_uri, await sharedOf(t));
       for (const [at, secret] of installed ? Object.entries(t.oauth.install?.save ?? {}) : []) {
         const value = pointerGet(answer, at);
         if (typeof value !== "string" || !value) continue;

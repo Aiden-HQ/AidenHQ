@@ -24,6 +24,8 @@ connections:
       auth:
         oauth:
           register: preregistered
+          # The saved grant belongs to the app that issued it: Create replacing the app signs the old one out.
+          client_bound: true
           client:
             id_secret: slack_client_id
           scopes:

@@ -616,6 +616,24 @@ describe("a step that waits for the sign-in", () => {
     expect(el.querySelector(".setup-step.open button.primary, .setup-step.open .btn.primary")?.textContent).toBe("Connect");
     expect(el.querySelector(".setup-step.open a[href='#/connections']")).toBeNull();
   });
+
+  // An old grant stays connected while a new app is made: another connection's event must not pass the Allow.
+  it("ends only on an event naming its own sign-in", async () => {
+    const flows = { module: "slack", flows: [{ id: "slack", label: "Connect Slack", steps: [{ id: "allow", kind: "wait", title: "Allow it in Slack" }] }] };
+    const { el } = await mount(createElement(SetupFlow, { module: "slack", onDone: () => {}, onSignIn: () => {} }), {
+      "GET /api/connections": () => ({ ...list, tiles: [tile("slack", { state: "connected", label: "Connected" }, { signin: { mode: "redirect", groups: [] } })] }),
+      "GET /api/connections/setup/slack": () => flows,
+    });
+    const emit = async (info: object) => {
+      await act(async () => FakeEventSource.last!.emit("connections", JSON.stringify(info)));
+      await act(async () => void (await new Promise((r) => setTimeout(r, 300))));
+    };
+    await emit({ connection: "slack_bot", module: "slack" });
+    expect(el.textContent).not.toContain("Set up.");
+    expect(el.querySelector(".setup-step.open h2")?.textContent).toContain("Allow it in Slack");
+    await emit({ connection: "slack", module: "slack" });
+    expect(el.textContent).toContain("Set up.");
+  });
 });
 
 describe("Connect dialog: paste way, device code", () => {

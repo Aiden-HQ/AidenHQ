@@ -251,11 +251,27 @@ test("an install rides along an https sign-in of the module's own app and saves 
   // A second workspace signs in too, and never replaces the default account's bot.
   s.v.cfg.bot = `xoxb-${"2".repeat(12)}-${"b".repeat(24)}`;
   const other = await s.authorize("sgn-install", { account: "other" });
+  // A second workspace asks for the user's scopes only: no admin has to approve a bot there.
+  expect(other.start.searchParams.get("scope")).toBeNull();
   expect((await s.land(other.back)).status).toBe(200);
   expect(s.w.vault.vault.get("secrets/sgnvendor/bot_token")).toBe(BOT);
   // The shape is checked on a value, never on clearing one.
   expect(await s.w.host.saveSecret("sgnvendor", "bot_token", "")).toEqual({ ok: true });
   expect(s.w.vault.vault.get("secrets/sgnvendor/bot_token")).toBeUndefined();
+});
+
+test("a bot token from a tab opened before the app was replaced is never saved", async () => {
+  const BOT = `xoxb-${"1".repeat(12)}-${"a".repeat(24)}`;
+  const s = await setup({ nested: true, board: "https://127.0.0.1", settings: { install_app: "A0APP123" } });
+  s.v.cfg.bot = BOT;
+  await s.connect("sgn-install");
+  expect(s.w.vault.vault.get("secrets/sgnvendor/bot_token")).toBe(BOT);
+  // The tab was opened for the old app; Create replaces the client id while it is in flight.
+  const stale = await s.authorize("sgn-install");
+  s.w.vault.put("secrets/sgnvendor/google_id", "google-client-2");
+  s.v.cfg.bot = `xoxb-${"3".repeat(12)}-${"c".repeat(24)}`;
+  expect((await s.land(stale.back)).status).not.toBe(200);
+  expect(s.w.vault.vault.get("secrets/sgnvendor/bot_token")).toBe(BOT);
 });
 
 test("no install through the localhost address, nor before the module's app is known; a rotating bot token is never saved", async () => {

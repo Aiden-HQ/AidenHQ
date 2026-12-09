@@ -43,7 +43,7 @@ connections:
   sgn-public: ${mcp("{ oauth: { register: preregistered, device: true, client: { id: \"${settings.public_client}\" }, scopes: { always: [read] } } }")}
   sgn-borrow: ${mcp("{ credential: sgn-public }")}
   sgn-dialect: ${mcp("{ oauth: { register: preregistered, client: { id_secret: google_id }, scope_separator: \",\", token_in: authed_user, authorize_params: { access_type: offline, state: forged }, scopes: { always: [read, more], optional: { write: [post] } } } }")}
-  sgn-install: ${mcp("{ oauth: { register: preregistered, client: { id_secret: google_id }, scope_separator: \",\", scope_param: user_scope, token_in: authed_user, install: { when: install_app, params: { scope: \"bot:a,bot:b\" }, save: { /access_token: bot_token } }, scopes: { always: [read] } } }", "many")}
+  sgn-install: ${mcp("{ oauth: { register: preregistered, client_bound: true, client: { id_secret: google_id }, scope_separator: \",\", scope_param: user_scope, token_in: authed_user, install: { when: install_app, params: { scope: \"bot:a,bot:b\" }, save: { /access_token: bot_token } }, scopes: { always: [read] } } }", "many")}
 signins:
   - { id: sgn-install, label: Install, connection: sgn-install, route: {}, missing: not connected, stopped: stopped }
   - { id: sgn-dialect, label: Dialect, connection: sgn-dialect, route: {}, missing: not connected, stopped: stopped }
