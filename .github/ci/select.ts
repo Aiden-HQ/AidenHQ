@@ -101,11 +101,15 @@ export function coreTests(core: string): string[] {
   return found.filter((f) => !f.startsWith("modules/apps-platform/starter/")).sort();
 }
 
+// Listing runs before the job installs what tests need (Chromium): a file that refuses to load on CI without it (CI set) must
+// still be listed, so the listing runs as a local run would.
+const listEnv = () => Object.fromEntries(Object.entries(process.env).filter(([k]) => k !== "CI"));
+
 /** The test files Bun's import graph links to the change since `base` (`bun test --changed`), core-relative; null when it can't say. */
 function bunChanged(core: string, base: string, all: string[]): string[] | null {
   const out = join(mkdtempSync(join(tmpdir(), "changed-")), "j.xml");
   // A test name no test has: Bun loads the selected files and runs none, and the JUnit report names each file it loaded.
-  const r = spawnSync("bun", ["test", `--changed=${base}`, "-t", "^ci-select-lists-files-only$", "--reporter=junit", `--reporter-outfile=${out}`, ...all.map((f) => `./${f}`)], { cwd: core, encoding: "utf8" });
+  const r = spawnSync("bun", ["test", `--changed=${base}`, "-t", "^ci-select-lists-files-only$", "--reporter=junit", `--reporter-outfile=${out}`, ...all.map((f) => `./${f}`)], { cwd: core, encoding: "utf8", env: listEnv() });
   const count = /--changed: .*/.exec(`${r.stdout}${r.stderr}`)?.[0];
   if (count) console.error(count);
   if (count?.includes("no test files are affected")) return [];
