@@ -739,6 +739,28 @@ describe("model provider sign-in", () => {
   });
 });
 
+test("a suggestion line is dismissed for good, and a module's setup is skipped and taken back", async () => {
+  const withSetup: ConnectionDecl = { ...glean, setup: { flow: "app", done: false } };
+  const c = await setup([withSetup, jira]);
+  const tile = async (name: string) => (await listed_(c)).tiles.find((t) => t.name === name);
+  await c.w.core.store.tx((tx) => reportStatus(tx, c.w.ws, "glean", { status: "connected", lines: [{ label: "Rate limit", value: "ok", state: "ok" }, { label: "Review as an App", value: "Not set up", state: "warn", hint: "post as its own App", key: "app-review" }] }));
+  expect((await tile("glean"))?.lines?.map((l) => l.label)).toEqual(["Rate limit", "Review as an App"]);
+  expect((await c.call("POST", "/api/connections/:id/dismiss", { params: { id: "glean" }, input: { key: "app-review" }, user: null })).status).toBe(403);
+  expect((await c.call("POST", "/api/connections/:id/dismiss", { params: { id: "nope" }, input: { key: "app-review" } })).status).toBe(404);
+  expect((await c.call("POST", "/api/connections/:id/dismiss", { params: { id: "glean" }, input: { key: "app-review" } })).status).toBe(200);
+  // The row stays for the next report, which raises the same line again: it stays dismissed.
+  await c.w.core.store.tx((tx) => reportStatus(tx, c.w.ws, "glean", { status: "connected", lines: [{ label: "Review as an App", value: "Not set up", state: "warn", key: "app-review" }] }));
+  expect((await tile("glean"))?.lines).toEqual([]);
+
+  expect((await tile("glean"))?.setup).toEqual({ flow: "app", done: false, skipped: false });
+  expect((await c.call("POST", "/api/connections/setup/:module/skip", { params: { module: "glean" }, input: {}, user: null })).status).toBe(403);
+  expect((await c.call("POST", "/api/connections/setup/:module/skip", { params: { module: "zzz" }, input: {} })).status).toBe(404);
+  expect((await c.call("POST", "/api/connections/setup/:module/skip", { params: { module: "glean" }, input: {} })).status).toBe(200);
+  expect((await tile("glean"))?.setup).toEqual({ flow: "app", done: false, skipped: true });
+  expect((await c.call("POST", "/api/connections/setup/:module/skip", { params: { module: "glean" }, input: { skipped: false } })).status).toBe(200);
+  expect((await tile("glean"))?.setup?.skipped).toBe(false);
+});
+
 test("the list holds only connections a person can act on, each with its own name, a reason and an action", async () => {
   const dir = new URL("../../modules/", import.meta.url).pathname;
   const modules = readdirSync(dir, { withFileTypes: true }).filter((e) => e.isDirectory()).flatMap(({ name }) => {
@@ -761,7 +783,7 @@ test("the list holds only connections a person can act on, each with its own nam
   // A pasted-credential connection has a Set up tile whose flow is the module's and pastes that connection's secret.
   for (const [name, flow] of [["slack_bot", "slack-bot"], ["app_auditor", "app-auditor"], ["telegram_bot", "phone"]] as const) {
     const t = tiles.find((x) => x.name === name);
-    expect(t?.setup).toEqual({ flow, done: false });
+    expect(t?.setup).toEqual({ flow, done: false, skipped: false });
     // Never started is not "Needs you": the owner has not asked for it, and the tile only offers Set up.
     expect(t?.view).toMatchObject({ state: "not_connected", label: "Not set up", action: { kind: "setup", href: `#/connections/setup/${t?.module}` } });
     const f = await c.call("GET", "/api/connections/setup/:module", { params: { module: t?.module ?? "" } });

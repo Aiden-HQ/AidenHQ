@@ -27,3 +27,4 @@
   .conn-src-why { grid-column: 1 / -1; }
 }
 .conn-add-account { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: end; }
+.conn-fail-acts { display: inline-flex; flex-wrap: wrap; gap: 8px; align-items: center; }
