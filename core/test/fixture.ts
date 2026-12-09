@@ -1,4 +1,4 @@
-import { mkdtempSync } from "node:fs";
+import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { randomUUID } from "node:crypto";
@@ -20,6 +20,7 @@ import { until } from "./until.ts";
 // Module bundles are keyed by content, so every world of this test process shares one private cache: a module is bundled once
 // per file, not once per world.
 const BUNDLES = mkdtempSync(join(tmpdir(), "ahq-bundles-"));
+process.on("exit", () => rmSync(BUNDLES, { recursive: true, force: true }));
 
 export const owner = (user: UserId): Actor => ({ kind: "user", user });
 export const external: Actor = { kind: "connector", connection: "slack", externalId: "U1", attestedOwner: false };

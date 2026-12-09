@@ -140,7 +140,7 @@ async function bundleOf(m: { name: string; tier: Tier; dir: string; digest: stri
     if (!existsSync(built) || !lstatSync(built).isFile()) return { refused: "build failed: it produced no plain bundle file" };
     // Copied to a kernel-owned name (never inside the stage the build could write) and renamed into place, so a host sharing
     // this folder never reads a half-written bundle.
-    const tmp = join(b.out, `.tmp-${m.name}-${key}-${randomUUID()}.js`);
+    const tmp = join(b.out, `.tmp-${randomUUID()}.js`);
     copyFileSync(built, tmp);
     renameSync(tmp, out);
     return out;
