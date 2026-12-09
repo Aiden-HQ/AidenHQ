@@ -1,5 +1,5 @@
 // The host health loop (plan p7 Task 5), one `tick` per minute with its own due times: disk every 15 minutes (a prune, then an alert
-// if still low), the build cache capped every 4 hours (legacy prune-docker.timer), `/live` watched continuously (an alert after 5 minutes down; Docker's restart policy does the restarting) and,
+// if still low), the Docker reclaim and the build cache every 4 hours (legacy prune-docker.timer), `/live` watched continuously (an alert after 5 minutes down; Docker's restart policy does the restarting) and,
 // when the owner gave a dead-man URL, a GET every 5 minutes while `/ready` is ok. It works while the kernel is down.
 import { z } from "zod";
 import { RESERVED } from "./compose.ts";
@@ -20,6 +20,8 @@ export type HealthDeps = {
   prune(): Promise<void>;
   /** Caps the build cache (app images build on the host daemon). */
   cache?(): Promise<void>;
+  /** The periodic Docker reclaim (one-off containers, images unused for 48 h): never throws, its failure is logged and the other steps still run. */
+  reclaim?(): Promise<void>;
   live(): Promise<boolean>;
   ready(): Promise<boolean>;
   deadman(): Promise<string | null>;
@@ -33,6 +35,7 @@ export type HealthDeps = {
 export function createHealth(d: HealthDeps) {
   let diskAt = Number.NEGATIVE_INFINITY;
   let cacheAt = Number.NEGATIVE_INFINITY;
+  let reclaimAt = Number.NEGATIVE_INFINITY;
   let deadmanAt = Number.NEGATIVE_INFINITY;
   let downSince: number | null = null;
   const stopped = new Map<string, number>();
@@ -59,6 +62,10 @@ export function createHealth(d: HealthDeps) {
       if (d.cache && t - cacheAt >= CACHE_MS) {
         cacheAt = t;
         await d.cache().catch((e: unknown) => console.error("updater: capping the build cache failed", e));
+      }
+      if (d.reclaim && t - reclaimAt >= CACHE_MS) {
+        reclaimAt = t;
+        await d.reclaim().catch((e: unknown) => console.error("updater: reclaiming Docker failed", e));
       }
       await d.networks?.().catch((e: unknown) => console.error("updater: joining the kernel to the module networks failed", e));
       if (await d.live()) downSince = null;
