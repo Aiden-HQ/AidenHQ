@@ -115,9 +115,9 @@ cite them) for any change under `core/`.
   `first` module prompts, the handbook, the other module prompts that apply, the skills index and the tools sorted by
   name, each sorted in byte order. Everything that varies (the time, memory, the task, the thread, the inputs) follows as
   input items. Enforced by: `core/test/flows/context.test.ts`.
-- **[R:core.context-per-item]** A work item's rendered context is written once, by its first attempt (`core.contexts`,
-  its prefix stored once per distinct text in `core.context_prefixes`), and every later attempt of the item sends those
-  bytes: a changed handbook, prompt, grant or memory never alters a retried item. Grants are rechecked when a tool runs, and the
+- **[R:core.context-per-item]** A work item's context is written once, by its first attempt (`core.contexts`: the time it
+  was rendered at, its prefix stored once per distinct text in `core.context_prefixes`), and every later attempt of the item
+  sends that prefix and renders its input as of that time: a changed handbook, prompt, grant or memory never alters a retried item. Grants are rechecked when a tool runs, and the
   tools offered are the persisted list less those of a connection that needs connecting or is disabled at that read, so a reconnect brings them back.
   Enforced by: `core/test/flows/context.test.ts`.
 - **[R:core.fence-untrusted]** Only the owner principal's words reach the model as user turns. Everything else goes in

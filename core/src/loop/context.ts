@@ -66,7 +66,7 @@ const ItemRow = z.object({ work_item: z.string(), from_rev: z.coerce.bigint(), t
 const CommentRow = z.object({ author: Actor, body: z.string(), kind: z.enum(["comment", "notice"]), from_task: z.string().nullable(), operator: z.boolean() });
 const Named = z.object({ id: z.string(), name: z.string() });
 const UserRow = Named.extend({ role: z.enum(["owner", "member"]) });
-const Persisted = z.object({ instructions: z.string(), tools: z.array(ToolView), tail: z.array(z.record(z.string(), z.unknown())), at: z.date() });
+const Persisted = z.object({ instructions: z.string(), tools: z.array(ToolView), at: z.date() });
 const Said = z.object({ kind: z.literal("comment"), body: z.string(), operator: z.literal(true).optional() });
 
 async function itemOf(tx: Tx, ref: Ref) {
@@ -333,13 +333,7 @@ async function ensureContext(tx: Tx, ref: Ref, d: ContextDeps): Promise<{ prefix
   const tools = canonicalJson(r.tools);
   const rev = createHash("sha256").update(r.instructions).update(tools).digest("hex");
   await tx.query("insert into core.context_prefixes (workspace_id, rev, instructions, tools) values ($1, $2, $3, $4) on conflict do nothing", [ref.ws, rev, r.instructions, tools]);
-  await tx.query("insert into core.contexts (workspace_id, work_item, prefix_rev, tail, at) values ($1, $2, $3, $4, $5) on conflict do nothing", [
-    ref.ws,
-    item.work_item,
-    rev,
-    JSON.stringify(r.input),
-    at,
-  ]);
+  await tx.query("insert into core.contexts (workspace_id, work_item, prefix_rev, at) values ($1, $2, $3, $4) on conflict do nothing", [ref.ws, item.work_item, rev, at]);
   const won = await stored();
   if (!won) throw new Error(`context for ${item.work_item} was not stored`);
   return won;
@@ -360,15 +354,15 @@ const offlineNow = async (tx: Tx, ws: string): Promise<Set<string>> =>
  * per call: their calls can only fail, each is a function in the model request (OpenRouter loses arguments from
  * TOOL_SEARCH_LIMIT), and a reconnect brings them back on the next read. [R:core.context-per-item]
  */
-export async function readContext(tx: Tx, ref: Ref): Promise<{ instructions: string; tools: ToolView[]; input: Item[]; at: Date }> {
+export async function readContext(tx: Tx, ref: Ref): Promise<{ instructions: string; tools: ToolView[]; at: Date }> {
   const workItem = (await itemOf(tx, ref)).work_item;
   const { rows } = await tx.query(
-    `select p.instructions, p.tools, c.tail, c.at from core.contexts c join core.context_prefixes p on p.workspace_id = c.workspace_id and p.rev = c.prefix_rev
+    `select p.instructions, p.tools, c.at from core.contexts c join core.context_prefixes p on p.workspace_id = c.workspace_id and p.rev = c.prefix_rev
      where c.workspace_id = $1 and c.work_item = $2`,
     [ref.ws, workItem],
   );
   if (!rows[0]) throw new Error(`no context for ${workItem}`);
   const r = Persisted.parse(rows[0]);
   const offline = await offlineNow(tx, ref.ws);
-  return { instructions: r.instructions, tools: r.tools.filter((t) => !offline.has(t.connection)), input: r.tail, at: r.at };
+  return { instructions: r.instructions, tools: r.tools.filter((t) => !offline.has(t.connection)), at: r.at };
 }
