@@ -95,6 +95,8 @@ export type Facts = {
   published: boolean;
   /** The code host's verdict at the head is `merge`: checks, review and receipts all pass. */
   ready: boolean;
+  /** The code host's verdict when it is not `merge`: `fail` needs something done before it can merge (no wait clears it), `wait` clears by itself; `why` in its words. */
+  verdict: { do: "merge" | "wait" | "fail" | "done"; why: string };
   /** Everything else passes, and the branch rules need an approving review on the head. */
   needsApproval: boolean;
   /** The App made an approval on an earlier commit that may still stand: it is dismissed before anything merges. */
@@ -148,6 +150,7 @@ function factsOf(s: z.infer<typeof State>): Facts {
     task: s.task,
     published: s.published,
     ready: s.merge.do === "merge",
+    verdict: { do: s.merge.do, why: s.merge.why ?? "" },
     staleApproval: s.stale_app_approval,
     appApproved: s.app_approved_here,
     needsApproval: s.merge.do === "wait" && s.merge.approval === true,

@@ -98,7 +98,8 @@ async function threadRoot(gh: GitHub, r: Ref, comment: number): Promise<{ root: 
 
 const RUN_URL = /^(?:https?:\/\/(?:www\.)?github\.com\/)?([A-Za-z0-9_.-]{1,100})\/([A-Za-z0-9_.-]{1,100})\/actions\/runs\/([1-9][0-9]{0,15})(?:[/?#].*)?$/;
 type Run = { id: number; name: string; html_url: string; status: string; conclusion: string | null; workflow_id: number; created_at: string };
-const failed = (r: Run) => r.status === "completed" && ["failure", "cancelled", "timed_out", "startup_failure"].includes(r.conclusion ?? "");
+// A run whose jobs never started (startup_failure) has nothing to re-run: GitHub answers 403 "This workflow run cannot be retried".
+const failed = (r: Run) => r.status === "completed" && ["failure", "cancelled", "timed_out"].includes(r.conclusion ?? "");
 
 const issueInput = z.object({
   repo: z.string().max(200).optional().describe("owner/repo; optional when `project` is given"),
