@@ -133,3 +133,18 @@ test("only a failed run posts a whole-cause comment, not a skipped, refused or s
   expect(verdict(facts({ runs: [run({ id: "cr-cap", status: "running", posted: null, why: "install spend limit reached" })] })).causes).toBeUndefined();
   expect(verdict(facts({ runs: [run({ id: "cr-failed", status: "failed", posted: null, why: "no finder finished" })] })).causes).toHaveLength(1);
 });
+
+test("two attempts of one combo created in the same transaction keep the gate closed", () => {
+  const cleanRun = run({ id: "cr-tie-clean", status: "done", posted: "posted", created: 5 });
+  const failedRun = run({ id: "cr-tie-failed", status: "failed", posted: null, why: "no finder finished", created: 5 });
+  expect(codes(facts({ runs: [cleanRun, failedRun] }))).toContain("failed");
+  expect(codes(facts({ runs: [failedRun, cleanRun] }))).toContain("failed");
+});
+
+test("a kept opening review still posting holds a head a same-combo push posted clean", () => {
+  const combo = { engine: "codex" as const, model: "~deepseek/deepseek-flash-latest", effort: "medium", mandatory: true };
+  const tier = { name: "standard" as const, cfg: { on_open: [combo], on_push: [combo], push_rounds: 1 } };
+  const opening = run({ id: "cr-open", moment: "open", head: "b".repeat(40), status: "done", posted: "pending", created: 1 });
+  const pushed = run({ id: "cr-push", moment: "push", head: "c".repeat(40), status: "done", posted: "posted", created: 2 });
+  expect(codes(facts({ tier, head: "c".repeat(40), seen: "c".repeat(40), rounds: 1, runs: [opening, pushed] }))).toEqual(["running"]);
+});

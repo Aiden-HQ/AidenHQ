@@ -5,7 +5,6 @@ import { append } from "../../../src/events/index.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
 import { until } from "../../../test/until.ts";
 import { entryOf, readConfig } from "../src/config.ts";
-import { statusCall } from "../src/status.ts";
 import { finishCheck, newRuns, postOutcome, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
 
 // One world for the file, emptied before each journey; journeys use their own PRs and filter what they read.
@@ -32,26 +31,6 @@ async function op(x: HostWorld, name: string, input: unknown) {
 }
 const T = '"mod_code-review"';
 const rows = async (x: HostWorld, sql: string) => (await x.db.owner.pool.query(sql)).rows;
-/** The module's own transaction, as its subscribers see it: unqualified tables resolve in the module's schema. */
-async function inModule<T>(fn: (tx: { query: (sql: string, params?: unknown[]) => Promise<{ rows: Record<string, unknown>[]; rowCount: number }> }) => Promise<T>): Promise<T> {
-  const c = await h.db.owner.pool.connect();
-  try {
-    await c.query("begin");
-    await c.query('set local search_path = "mod_code-review"');
-    const q = async (sql: string, params: unknown[] = []) => {
-      const r = await c.query(sql, params);
-      return { rows: r.rows, rowCount: r.rowCount ?? 0 };
-    };
-    const out = await fn({ query: q });
-    await c.query("commit");
-    return out;
-  } catch (e) {
-    await c.query("rollback");
-    throw e;
-  } finally {
-    c.release();
-  }
-}
 
 let pos = 100;
 const event = (kind: string, head: string, over: Record<string, unknown> = {}) => ({
@@ -400,18 +379,16 @@ test("a failed review's whole cause is posted once, not once per status write", 
   expect(later.find((e) => e.tool === "github_commit_status")?.args?.state).toBe("failure");
 });
 
-test("a failed run's cause comment is stored where a retried delivery replays it", async () => {
+test("a check.finished replay carries a failed run's whole-cause comment", async () => {
   h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
   const run = (await deliver(h, event("pull_request.opened", A)))[0]!.markers[0]!.replace("review:", "");
-  await h.db.owner.pool.query(`update "mod_code-review".runs set status = 'failed', why = 'no finder finished', ended_at = now() where id = $1`, [run]);
-  // The event's deliveries row is written before its trailing status call, whose first effects carried no cause.
-  await h.db.owner.pool.query(`insert into "mod_code-review".deliveries (position, effects) values ($1, '[]'::jsonb)`, ["retry:P"]);
-  const entry = entryOf(readConfig(WATCHED), REPO)!;
-  const first = await inModule((tx) => statusCall(tx, entry, { repo: REPO, number: 7, head: A }, "retry:P"));
+  const check = String((await rows(h, `select check_id from ${T}.runs where id = '${run}'`))[0]!.check_id);
+  const first = (await finishCheck(h, run, { findings: [] }, { verdict: "fail", position: "check:P" })) as { tool?: string; args?: { body: string } }[];
   expect(first.filter((e) => e.tool === "github_issue_comment")).toHaveLength(1);
-  // A retry replays this row, never recomputes the claim: the whole cause has to be in it.
-  const stored = await rows(h, `select effects from "mod_code-review".deliveries where position = 'retry:P'`);
-  expect(JSON.stringify(stored[0]!.effects)).toContain("a mandatory review failed");
+  // The same position delivered again replays what it stored: the whole cause, never recomputed under a spent claim.
+  const replay = (await op(h, "subscriber:code-review.on_check_finished", { events: [{ position: "check:P", kind: "check.finished", body: { sandbox: check } }] })) as { tool?: string; args?: { body: string } }[];
+  expect(replay.filter((e) => e.tool === "github_issue_comment")).toHaveLength(1);
+  expect(replay.find((e) => e.tool === "github_issue_comment")?.args?.body).toContain("no finder finished");
 });
 
 test("the reviewer reads the PR's title and description as data", async () => {

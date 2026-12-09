@@ -39,9 +39,11 @@ export const capped = (cfg: Pick<TierCfg, "push_rounds">, rounds: number) => cfg
 export const openOnlyPr = (cfg: TierCfg, rounds: number) => openOnly(cfg) || (gated(cfg) && capped(cfg, rounds));
 
 const comboKey = (r: Pick<Run, "engine" | "model" | "effort">) => `${r.engine}|${r.model}|${r.effort}`;
+/** A settled clean attempt; on two attempts created in one transaction (the same millisecond) it ranks below the rest, so a tie keeps the gate closed rather than passing on a failed run's twin. */
+const clean = (r: Run) => r.status === "done" && r.posted === "posted";
 const newestCombo = (runs: Run[]) => {
   const seen = new Set<string>();
-  return [...runs].sort((x, y) => y.created - x.created).filter((r) => !seen.has(comboKey(r)) && !!seen.add(comboKey(r)));
+  return [...runs].sort((x, y) => y.created - x.created || Number(clean(x)) - Number(clean(y))).filter((r) => !seen.has(comboKey(r)) && !!seen.add(comboKey(r)));
 };
 
 /**
@@ -57,8 +59,9 @@ export function waitsOn(cfg: TierCfg, rounds: number, runs: Run[], head: string)
   const open = opening.map((c) => ({ c, r: newestCombo(runs.filter((r) => r.moment === "open" && sameCombo(r, c)))[0] }));
   // An opening review still running or being posted holds the head even when push rounds remain: its findings gate once posted.
   const unsettled = (r: Run) => r.status === "queued" || r.status === "running" || (r.status === "done" && r.posted !== "posted");
-  // A newer attempt of the same combo at this head decides it: an older opening run does not also get a reason.
-  const newerAtHead = (r: Run) => atHead.some((n) => sameCombo(n, r) && n.created > r.created);
+  // A newer attempt of the same combo at the same head decides it. An opening review the older head kept alive still holds this
+  // one until it posts: a same-combo push posting clean must not let the head merge past that review.
+  const newerAtHead = (r: Run) => atHead.some((n) => n.head === r.head && sameCombo(n, r) && n.created > r.created);
   const kept = open.flatMap((o) => (o.r && (standing || unsettled(o.r)) && !newerAtHead(o.r) ? [o.r] : []));
   // Any review of an earlier head still running or being posted holds the head too: its findings gate once posted.
   // A post GitHub refused on an earlier head holds nothing: it is said on that head, and a review of this one replaces it.
