@@ -19,7 +19,7 @@ export type RunEngine = Engine | "deepsec";
 export const RUN_EFFORTS: Record<RunEngine, readonly string[]> = { codex: ENGINES.codex.efforts, "claude-code": ENGINES["claude-code"].efforts, codegenie: ENGINES.codegenie.efforts, "codex-native": ENGINES["codex-native"].efforts, deepsec: ["minimal", "low", "medium", "high", "xhigh"] };
 
 /** One review run's reviewer. A mandatory combo's review gates the repo's merges. */
-export type Combo = { engine: Engine; model: string; effort: string; mandatory: boolean };
+export type Combo = { engine: Engine; model: string; effort: string; mandatory: boolean; harness?: string };
 export const MOMENTS = ["on_open", "on_push"] as const;
 export type Moment = "open" | "push";
 export type TierCfg = {

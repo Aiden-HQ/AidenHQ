@@ -77,6 +77,20 @@ export async function reviewModels(ctx: HostApi): Promise<string[]> {
   return [...out];
 }
 
+export type ReviewTarget = { engine: string; model: string; harness?: string | undefined };
+
+/** Every combo any watched repo or tier runs, mandatory or not, the default entry's too: what the model canary probes on each engine's route (the op `review:targets`). */
+export async function reviewTargets(ctx: HostApi): Promise<ReviewTarget[]> {
+  const cfg = await config(ctx);
+  const entries = [...cfg.repos, ...(readConfig({ repos: [{ repo: "owner/name" }] }).repos)];
+  const out = new Map<string, ReviewTarget>();
+  for (const e of entries) for (const t of Object.values(e.tiers)) for (const c of [...t.on_open, ...t.on_push]) {
+    const harness = c.engine.startsWith("skill:") ? c.harness : undefined;
+    out.set(`${c.engine}\u0000${c.model}`, { engine: c.engine, model: c.model, ...(harness ? { harness } : {}) });
+  }
+  return [...out.values()];
+}
+
 /** Every ready-made reviewer a repo review may tick, in the board's words. */
 export const codeReviewCatalog = async () => ({ options: CATALOG.map(described) });
 
