@@ -1737,7 +1737,17 @@ const TOOLS: Record<string, Tool> = {
         // Name only the paths this task has: a closed task takes none, a settler's finish on another agent's task waits for `in_review`, an owner-made task takes no status change.
         const me = (await api("GET", "/api/agents/me")).id;
         const closed = ["done", "cancelled"].includes(String(current.status ?? ""));
-        const settleable = Boolean(current.createdByAgentId || (current.originKind === "routine_execution" && current.assigneeAgentId));
+        // cp.ts's settle scope: a module's task (its marker) and an agent's part of an owner task the owner closed are settleable even though Paperclip gives them createdByUserId.
+        const moduleFiled = Boolean(current.createdByUserId && current.assigneeAgentId && /<!--\s*aidenhq-module:[\w-]+\s*-->/.test(String(current.description ?? "")));
+        const closedOwnerPart = current.createdByUserId && current.parentId && current.assigneeAgentId
+          ? await api("GET", `/api/issues/${issueRef(current.parentId)}`)
+            .then((p: Json) => Boolean(p.assigneeUserId && !p.assigneeAgentId && ["done", "cancelled"].includes(String(p.status))))
+            // ignore: a parent that can't be read is not closed
+            .catch(() => false)
+          : false;
+        const settleable = current.createdByUserId
+          ? moduleFiled || closedOwnerPart
+          : Boolean(current.createdByAgentId || (current.originKind === "routine_execution" && current.assigneeAgentId));
         const blocked = current.originKind === "routine_execution" && !current.assigneeAgentId
           ? "it has no agent to hold it"
           : current.createdByUserId

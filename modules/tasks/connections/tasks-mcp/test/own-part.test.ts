@@ -171,6 +171,17 @@ test("a fleet settler's refusal names route and cancel for another agent's task,
   const routine = await handoff({ cur: { id: "cur", identifier: "WOR-2", title: "Routine run", status: "in_progress", assigneeAgentId: "other", originKind: "routine_execution" } });
   assert.match(routine.error, /task_route it to the agent that does the work, or cancel it with task_cancel; task_finish only once it waits in review/);
   assert.deepEqual(routine.patches, []);
+  // A module files through the owner's client, so its task carries createdByUserId; its marker is what says it is the module's.
+  const filed = await handoff({ cur: { id: "cur", identifier: "WOR-2", title: "Module task", status: "in_progress", assigneeAgentId: "other", createdByUserId: "owner", description: "<!-- aidenhq-module:ship -->" } });
+  assert.match(filed.error, /task_route it to the agent that does the work, or cancel it with task_cancel; task_finish only once it waits in review/);
+  assert.deepEqual(filed.patches, []);
+  // An agent's part of an owner task is settleable once the owner closed that task.
+  const part = await handoff({
+    cur: { id: "cur", identifier: "WOR-2", title: "Closed part", status: "in_progress", assigneeAgentId: "other", createdByUserId: "owner", parentId: "par" },
+    par: { id: "par", identifier: "WOR-1", status: "done", assigneeUserId: "owner", assigneeAgentId: null },
+  });
+  assert.match(part.error, /task_route it to the agent that does the work, or cancel it with task_cancel; task_finish only once it waits in review/);
+  assert.deepEqual(part.patches, []);
 });
 
 test("a fleet settler's refusal names no move on a task that is already closed", async () => {
