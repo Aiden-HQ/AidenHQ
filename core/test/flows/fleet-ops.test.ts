@@ -267,17 +267,19 @@ test("fleet_status names an agent that cannot run while work waits for it, and w
   const refused = await w.agent("aiden", false, "chief-of-staff");
   const off = await w.agent("helper");
   const idle = await w.agent("idle");
+  const quiet = await w.agent("quiet", false, "chief-of-staff");
   await w.q("insert into core.modules (workspace_id, name, tier, digest, state, why) values ($1, 'chief-of-staff', 'official', 'd', 'refused', 'its manifest names a tool no module serves')", [w.ws]);
-  await w.q("update core.agents set enabled = false where id = any($1)", [[refused, off, idle]]);
+  await w.q("update core.agents set enabled = false where id = any($1)", [[refused, off, idle, quiet]]);
   await w.task(refused);
   await w.task(off);
   await w.task(off);
-  // Nothing waits for `idle`, so it is not named.
+  // A disabled agent with nothing waiting (`idle`) is not named; one whose module is refused always is.
   const named = await w.tx((x) => fleetStatus(x.tx, x.ws, new Date()));
   expect(named.failing_agents).toEqual({
     items: [
       { name: "aiden", last_why: "cannot run: its module chief-of-staff was refused at load: its manifest names a tool no module serves (1 task waiting)" },
       { name: "helper", last_why: "cannot run: the agent is disabled (2 tasks waiting)" },
+      { name: "quiet", last_why: "cannot run: its module chief-of-staff was refused at load: its manifest names a tool no module serves" },
     ],
     more: false,
   });

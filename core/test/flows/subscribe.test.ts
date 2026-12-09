@@ -6,7 +6,7 @@ import { append, prune } from "../../src/events/index.ts";
 import { TaskId, type AgentId, type WorkspaceId } from "../../src/kinds/index.ts";
 import type { Tx } from "../../src/store/index.ts";
 import { whyNot } from "../../src/sources/index.ts";
-import { assign, close, enqueue, conversationChat, matches, parkSubscriptions, resync, Selector, syncModuleSubscriptions, syncRoutineSubscription, wake, type Delivered } from "../../src/work/index.ts";
+import { assign, close, dropParked, enqueue, conversationChat, matches, parkSubscriptions, resync, Selector, syncModuleSubscriptions, syncRoutineSubscription, wake, type Delivered } from "../../src/work/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
 import { world } from "../fixture.ts";
 import { until } from "../until.ts";
@@ -904,13 +904,16 @@ test("a refused module's subscriptions resume where they stood, within the repla
     // Loaded again: the same subscriptions are made again and read what was logged meanwhile, each once.
     const again = await s.sub();
     expect((await s.subRow(again)).position).toBe(stood);
+    // The same subscription as before, so what it filed under its id is found again.
+    expect(again).toBe(sub);
     await s.w.tx((x) => syncRoutineSubscription(x.tx, x.ws, { routine: "watcher.sees", agent: r.agent, filter, schedule: r.sched }));
     s.handled.length = 0;
     await drained(s, again);
     expect(s.handled.flatMap(ids)).toEqual(["p2", "p3"]);
     expect(await routineIds(s, await r.task())).toEqual(["p2", "p3"]);
-    // Parked once: a later sync (a restart) starts nothing over.
-    expect((await s.w.q("select count(*)::int as n from core.parked_cursors"))[0]?.n).toBe(0);
+    // What each subscription stood at is used once; the module's first refusal stays until its sync clears it.
+    expect((await s.w.q("select key from core.parked_cursors")).map((r) => r.key)).toEqual(["mark:watcher"]);
+    await s.w.tx((x) => dropParked(x.tx, x.ws, "watcher"));
     // A module that was off (nothing parked) starts at the head, with news only.
     await s.w.q("delete from core.subscriptions where module = 'watcher'");
     await s.post({ id: "p4" });
@@ -920,6 +923,8 @@ test("a refused module's subscriptions resume where they stood, within the repla
     await s.w.tx((x) => parkSubscriptions(x.tx, x.ws, "watcher"));
     await s.w.q("delete from core.subscriptions where module = 'watcher'");
     await s.w.q("update core.parked_cursors set position = 1");
+    // A subscription it never had starts where the module was first refused.
+    await s.w.q("delete from core.parked_cursors where key like 'module:%'");
     await s.w.q("update events.log set at = now() - interval '9 days' where source_id in ('p1', 'p2', 'p3')");
     const windowed = await s.sub();
     expect(BigInt((await s.subRow(windowed)).position)).toBe(await s.position("p3"));
@@ -927,6 +932,9 @@ test("a refused module's subscriptions resume where they stood, within the repla
 
 test("the 2026-12-08 migration rewinds Intake's checkpoint to the gap, and never forward", () =>
   run(async (s) => {
+    // A legacy event imported at the bottom of the log keeps its own time, which falls inside the gap.
+    await s.post({ id: "legacy" });
+    await s.w.q("update events.log set at = '2026-12-08 20:30:00+00' where source_id = 'legacy'");
     await s.post({ id: "g0" });
     await s.w.q("update events.log set at = '2026-12-08 18:59:00+00' where source_id = 'g0'");
     await s.post({ id: "g1" });
@@ -937,7 +945,7 @@ test("the 2026-12-08 migration rewinds Intake's checkpoint to the gap, and never
     const sql = readFileSync(new URL("../../migrations/202612090411_replay_intake_gap.sql", import.meta.url), "utf8");
     expect(await at()).toBe(await s.head());
     await s.w.q(sql);
-    expect(await at()).toBe(await s.position("g1") - 1n);
+    expect(await at()).toBe(await s.position("g0"));
     // Run again from a position already behind it: nothing moves forward.
     await s.w.q("update core.subscriptions set position = 1 where module = 'intake'");
     await s.w.q(sql);

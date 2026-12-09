@@ -219,6 +219,11 @@ export function pendingStep(p: PendingState, e: PendingEvent): { state: PendingS
     }
     case "failed": {
       if (e.run !== p.liveRun || !p.item) return { state: p, effects };
+      // A run cut short because its agent went off did not fail the work: its input stays owed, and runs when the agent is back.
+      if (p.agentOff === true) {
+        effects.push({ kind: "end_item", item: p.item.id, as: "abandoned" });
+        return { state: { ...p, liveRun: null, item: null }, effects };
+      }
       const next = { ...p, liveRun: null, fails: p.fails + 1, failedRev: p.item.toRev };
       return spawnIfDue(abandonFailed(next, effects), e.now, effects);
     }

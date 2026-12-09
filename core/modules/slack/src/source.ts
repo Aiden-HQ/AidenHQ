@@ -218,21 +218,22 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
   const threads = new Set(first ? [] : held("threads"));
   let newest = first ? 0 : Number(held("newest")[0] ?? 0);
   const readFrom = first ? tsAt(now) : (held("readFrom")[0] ?? tsAt(now));
-  const add = (m: Obj) => {
+  const context = memoized(env.read);
+  const add = async (m: Obj) => {
     const w = messageWrite(team, channel, m, type);
     const ts = String(m.ts);
     seen.add(ts);
     newest = Math.max(newest, Number(ts));
     // A pairing code in a possible DM is never an event.
     const keep = !w.tombstone && !(type !== "public" && type !== "private" && carriesCode(m));
-    const e = keep ? messageEvent(m, channel, type, undefined, { ownerId: owner, route, extra }) : null;
+    const e = keep ? await withContext(context, team.team, messageEvent(m, channel, type, undefined, { ownerId: owner, route, extra }), channel, ts) : null;
     items.push({ at: tsDate(ts) ?? iso(now), table: "message", row: w.row, ...(w.tombstone ? { tombstone: true as const } : {}), ...(e ? { events: [e] } : {}) });
   };
   const readThread = async (ts: string) => {
     try {
       for await (const m of pages(env, "conversations.replies", { channel, ts, ...(week ? {} : { oldest }), ...(latest ? { latest } : {}) }, "messages")) {
         if (m.ts === ts) continue; // the parent comes back with every page
-        add(m);
+        await add(m);
       }
       threads.add(ts);
     } catch (err) {
@@ -242,7 +243,7 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
 
   const named = new Set<string>(resume ? held("pending") : []);
   for (const m of objs(r.messages)) {
-    add(m);
+    await add(m);
     if (Number(m.reply_count) > 0 && Number(m.latest_reply) > Number(oldest)) named.add(String(m.ts));
   }
   // A first reply to a parent older than the window never names a thread in the history: threads we hold with recent
@@ -393,15 +394,27 @@ async function appWebhook(push: Push, payload: unknown): Promise<WebhookResult> 
 }
 
 const ROOT_CHARS = 500;
+// A page's reads of the warehouse, each asked once: the same author, channel or thread root comes up for many messages.
+const memoized = (read: Env["read"]): Env["read"] => {
+  const known = new Map<string, Promise<Obj[]>>();
+  return (name, params) => {
+    const key = JSON.stringify([name, params]);
+    const hit = known.get(key);
+    if (hit) return hit;
+    const got = read(name, params);
+    known.set(key, got);
+    return got;
+  };
+};
+
 // A message's reader needs who wrote it, where, and what the thread it answers began with: the names the warehouse already
 // holds, so no reader looks them up one call at a time. What the directory does not hold yet is left out.
-async function withContext(read: Env["read"], team: string, e: SourceEvent | null): Promise<SourceEvent | null> {
-  if (!e || !e.author || e.kind.startsWith("reaction_") || !e.text) return e;
-  const [channel, ts] = e.id.split(":");
+async function withContext(read: Env["read"], team: string, e: SourceEvent | null, channel: string | undefined, ts: string | undefined): Promise<SourceEvent | null> {
+  if (!e || !e.author || e.kind.startsWith("reaction_") || !e.text || !channel) return e;
   const first = async (name: string, params: unknown[], column: string): Promise<string | undefined> => str((await read(name, [team, ...params]))[0]?.[column]) || undefined;
   const author = e.author_name ?? (await first("user_name", [e.author], "name"));
-  const place = channel ? await first("channel_name", [channel], "name") : undefined;
-  const root = channel && e.thread && e.thread !== ts ? await first("message_text", [channel, e.thread], "text") : undefined;
+  const place = await first("channel_name", [channel], "name");
+  const root = e.thread && e.thread !== ts ? await first("message_text", [channel, e.thread], "text") : undefined;
   const data: Record<string, Json> = { ...e.data, ...(place ? { resource_name: `#${place.slice(0, 80)}` } : {}), ...(root ? { thread_root: root.slice(0, ROOT_CHARS) } : {}) };
   return { ...e, ...(author ? { author_name: author.slice(0, 200) } : {}), ...(Object.keys(data).length ? { data } : {}) };
 }
@@ -434,7 +447,7 @@ export async function webhook(push: Push, envelope: { type: string; payload: unk
       return { ...nothing, scope: channel };
     }
     const route = await routeFor(push.read, team, owner);
-    const e = await withContext(push.read, team, toSourceEvent(p, owner.user, route));
+    const e = await withContext(push.read, team, toSourceEvent(p, owner.user, route), str(ev.channel), str(ev.ts));
     const w = eventWrite(p, { team, domain: "" });
     if (!w) return { account, scope: channel, items: e ? [{ at: reactionAt(ev) ?? at, events: [e] }] : [] };
     // Without the workspace address the permalink is Slack's bare form, which resolves for the signed-in owner.

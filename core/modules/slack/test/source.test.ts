@@ -160,6 +160,18 @@ test("a live message carries its author's name, its channel's and the text its t
   expect(asked.filter((a) => a !== "bots")).toEqual(["user_name", "channel_name"]);
 });
 
+test("a gap-synced message carries the same names, each warehouse read asked once for the page", async () => {
+  const asked: string[] = [];
+  const env = { ...homeEnv(tapeEnv()), read: async (name: string, params: unknown[]): Promise<Obj[]> => {
+    asked.push(name);
+    return name === "user_name" ? [{ name: "Remi" }] : name === "channel_name" ? [{ name: "dm-room" }] : [];
+  } };
+  const events = (await walk(env, "D1")).items.flatMap((i) => i.events ?? []);
+  expect(events.length).toBeGreaterThan(1);
+  for (const e of events) expect(e).toMatchObject({ author_name: "Remi", data: { resource_name: "#dm-room" } });
+  expect(asked.filter((n) => n === "user_name").length).toBeLessThan(events.length);
+});
+
 // The envelopes as each transport hands them over: Socket Mode's frame body as parsed; the signed request's raw body as
 // the kernel's webhook route parses it (a JSON body, a form, or the `payload` field of a form).
 function envelope(name: string): Obj {

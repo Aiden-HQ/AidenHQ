@@ -61,4 +61,10 @@ test("doc_summaries_due lists the quiet, unsummarised Docs and Slides of every a
   const body = z.object({ files: z.array(z.object({ file_id: z.string(), account: z.string().nullable(), revision: z.string(), version: z.string().optional() })), more: z.number() }).parse(due.kind === "ok" ? due.result : undefined);
   expect(body.files.map((f) => [f.file_id, f.account, f.version])).toEqual([["homeOldDoc01", "home", "7"], ["workDocA00001", "work", "7"], ["homeDeckB0001", "home", "7"]]);
   expect(body.more).toBe(0);
+  // One account Drive will not list does not hide the others: it is named, and the rest still count.
+  vendor.state.answer = (r) => (String(r.headers.authorization).endsWith("token-home") ? { status: 403, body: { error: { message: "insufficient scope" } } } : { status: 200, body: { files: lists["token-work"] } });
+  const partial = await call("doc_summaries_due", {});
+  const part = z.object({ files: z.array(z.object({ file_id: z.string() })), accounts_failed: z.array(z.object({ account: z.string() })) }).parse(partial.kind === "ok" ? partial.result : undefined);
+  expect(part.files.map((f) => f.file_id)).toEqual(["workDocA00001"]);
+  expect(part.accounts_failed.map((f) => f.account)).toEqual(["home"]);
 }, 60_000);

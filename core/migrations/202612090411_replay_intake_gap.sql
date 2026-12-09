@@ -1,8 +1,10 @@
 -- Intake's subscriber lost its checkpoint while its module was refused at load after the 2026-12-08 cutover: the subscription was
--- made again at the head, so the human messages logged since 19:00 UTC that day were never judged. Rewind it to there: the
+-- made again at the head, so the human messages logged from about 19:00 UTC that day were never judged. Rewind it to there: the
 -- consumer replays the log from that position, and Intake's own item keys settle each message once, so one already judged
--- is a no-op. Never moves a checkpoint forward; with no event since, or no Intake subscription, it changes nothing.
+-- is a no-op. Positions follow commit order, so the cut is the newest event logged before 19:00 (the legacy events imported at the
+-- bottom of the log keep their own older times and sit below it). Never moves a checkpoint forward; with no Intake subscription,
+-- or no event logged before the cut, it changes nothing.
 update core.subscriptions s
-   set position = least(s.position, (select min(l.position) - 1 from events.log l where l.workspace_id = s.workspace_id and l.at >= '2026-12-08 19:00:00+00')),
+   set position = least(s.position, coalesce((select max(l.position) from events.log l where l.workspace_id = s.workspace_id and l.at < '2026-12-08 19:00:00+00'), s.position)),
        tries = 0
  where s.owner_kind = 'module' and s.module = 'intake' and s.handler = 'batch';

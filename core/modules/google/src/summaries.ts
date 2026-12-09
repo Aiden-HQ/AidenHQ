@@ -28,20 +28,34 @@ const DUE_MAX = 20;
 const LIST_PAGES = 50;
 const Listed = z.object({ id: z.string(), name: z.string().optional(), mimeType: z.string().optional(), modifiedTime: z.string().optional(), version: z.string().optional(), account: z.string().optional() }).loose();
 
-/** `drive_list_recent_files` through the kernel as the calling agent: every page of every connected account, as one list. */
-async function listRecent(ctx: HostApi, since: string): Promise<z.infer<typeof Listed>[]> {
+/**
+ * `drive_list_recent_files` through the kernel as the calling agent: every page of every connected account, as one list. An
+ * account that fails is named in `failed` and the others still count; all failing is an error.
+ */
+async function listRecent(ctx: HostApi, since: string): Promise<{ files: z.infer<typeof Listed>[]; failed: { account: string; why: string }[] }> {
   const files: z.infer<typeof Listed>[] = [];
+  const failed: { account: string; why: string }[] = [];
+  let answered = 0;
   const read = async (account: string | undefined, page_token: string | undefined, depth: number): Promise<void> => {
     if (depth > LIST_PAGES) throw new Error(`Drive listed more than ${LIST_PAGES} pages of recent files`);
     const r = await ctx.tools.call("google_workspace", "drive_list_recent_files", { since, max_results: 1000, ...(account ? { account } : {}), ...(page_token ? { page_token } : {}) });
-    if (!isMap(r) || r.kind !== "ok") throw new Error(`Drive: ${isMap(r) ? String(r.why ?? r.error ?? r.kind) : "no answer"}`);
+    if (!isMap(r) || r.kind !== "ok") throw new Error(`Drive${account ? ` (${account})` : ""}: ${isMap(r) ? String(r.why ?? r.error ?? r.kind) : "no answer"}`);
     const body: unknown = typeof r.result === "string" ? JSON.parse(r.result) : r.result;
-    // With several accounts connected and none named, each answers its own entry: `{ account, result }` or `{ account, error }`.
+    // With several accounts connected and none named, each answers its own entry: `{ account, result }`, `{ account, error }`, or
+    // `{ account, more }` when its answer did not fit beside the others (asked again with the account named).
     const answers = isMap(body) && Array.isArray(body.accounts) ? body.accounts : [{ result: body }];
     for (const entry of answers) {
       if (!isMap(entry)) continue;
       const name = typeof entry.account === "string" ? entry.account : account;
-      if ("error" in entry) throw new Error(`Drive (${name ?? "an account"}): ${String(entry.error)}`);
+      if ("error" in entry) {
+        failed.push({ account: name ?? "an account", why: String(entry.error).slice(0, 300) });
+        continue;
+      }
+      if (!isMap(entry.result) && typeof entry.more === "string" && name) {
+        await read(name, undefined, depth + 1);
+        continue;
+      }
+      answered++;
       const a = isMap(entry.result) ? entry.result : {};
       for (const f of Array.isArray(a.files) ? a.files : []) {
         const row = Listed.safeParse(f);
@@ -51,16 +65,18 @@ async function listRecent(ctx: HostApi, since: string): Promise<z.infer<typeof L
     }
   };
   await read(undefined, undefined, 0);
-  return files;
+  if (!answered && failed.length) throw new Error(`Drive: ${failed.map((f) => `${f.account}: ${f.why}`).join("; ")}`);
+  return { files, failed };
 }
 
 export const summaryTools = {
   doc_summaries_due: {
-    description: `The Docs and Slides that need a summary now: changed in the last 2 days, quiet for 3 hours, and not summarised at their current revision, oldest change first (at most ${DUE_MAX}). Each row has \`file_id\`, \`account\`, \`title\`, \`mime\`, \`revision\` (pass it to doc_summary_save) and \`version\` (pass it to drive_read_file as \`expect_version\`); \`more\` counts those waiting beyond the list.`,
+    description: `The Docs and Slides that need a summary now: changed in the last 2 days, quiet for 3 hours, and not summarised at their current revision, oldest change first (at most ${DUE_MAX}). Each row has \`file_id\`, \`account\`, \`title\`, \`mime\`, \`revision\` (pass it to doc_summary_save) and \`version\` (pass it to drive_read_file as \`expect_version\`); \`more\` counts those waiting beyond the list, and \`accounts_failed\` names an account Drive would not list.`,
     input: z.strictObject({}),
     run: async (_a: Record<string, never>, ctx: HostApi) => {
       const now = Date.now();
-      const listed = (await listRecent(ctx, new Date(now - LOOK_BACK_MS).toISOString())).filter((f) => (f.mimeType === DOC || f.mimeType === DECK) && f.modifiedTime !== undefined && now - Date.parse(f.modifiedTime) >= QUIET_MS);
+      const recent = await listRecent(ctx, new Date(now - LOOK_BACK_MS).toISOString());
+      const listed = recent.files.filter((f) => (f.mimeType === DOC || f.mimeType === DECK) && f.modifiedTime !== undefined && now - Date.parse(f.modifiedTime) >= QUIET_MS);
       const { rows } = listed.length ? await ctx.db.query("select file_id, to_char(revision at time zone 'utc', 'YYYY-MM-DD\"T\"HH24:MI:SS.MS\"Z\"') as revision from summaries where file_id = any($1)", [listed.map((f) => f.id)]) : { rows: [] };
       const saved = new Map(rows.map((r) => [String(r.file_id), Date.parse(String(r.revision))]));
       const due = listed
@@ -69,6 +85,7 @@ export const summaryTools = {
       return {
         files: due.slice(0, DUE_MAX).map((f) => ({ file_id: f.id, account: f.account ?? null, title: f.name ?? "", mime: f.mimeType, revision: f.modifiedTime, ...(f.version ? { version: f.version } : {}) })),
         more: Math.max(0, due.length - DUE_MAX),
+        ...(recent.failed.length ? { accounts_failed: recent.failed } : {}),
       };
     },
   },

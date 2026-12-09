@@ -164,7 +164,7 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
       [ws, before(OWNER_STALE_MS), ownerAfter, now],
     ),
     // An enabled agent whose last runs all failed (ended runs only: a superseded or refused run is the core's own doing), and an
-    // agent that cannot run at all (off, or its module refused at load) while work waits for it, with why.
+    // agent that cannot run at all (off, with work waiting for it, or its module refused at load), with why.
     failing_agents: await list(
       tx,
       Failing,
@@ -175,11 +175,11 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
          union all
          select a.key, left('cannot run: ' || case when m.state = 'refused' then 'its module ' || m.name || ' was refused at load: ' || coalesce(m.why, 'no reason recorded')
                                                    when m.name is not null and not m.enabled then 'its module ' || m.name || ' is turned off' else 'the agent is disabled' end
-                            || ' (' || w.n || ' task' || case when w.n = 1 then '' else 's' end || ' waiting)', 300)
+                            || case when w.n > 0 then ' (' || w.n || ' task' || case when w.n = 1 then '' else 's' end || ' waiting)' else '' end, 300)
          from core.agents a left join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module
-         join lateral (select count(*) as n from core.pending p join core.tasks t on t.workspace_id = p.workspace_id and t.id = p.task_id
-                       where p.workspace_id = a.workspace_id and p.agent_id = a.id and p.revision > p.acked and p.live_run is null and t.status not in ('done', 'cancelled')) w on w.n > 0
-         where a.workspace_id = $1 and not a.enabled
+         cross join lateral (select count(*) as n from core.pending p join core.tasks t on t.workspace_id = p.workspace_id and t.id = p.task_id
+                             where p.workspace_id = a.workspace_id and p.agent_id = a.id and p.revision > p.acked and p.live_run is null and t.status not in ('done', 'cancelled')) w
+         where a.workspace_id = $1 and not a.enabled and (w.n > 0 or (m.state = 'refused' and m.enabled))
        ) f order by name`,
       [ws],
     ),

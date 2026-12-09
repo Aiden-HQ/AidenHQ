@@ -250,30 +250,37 @@ const withinWindow = async (tx: Tx, ws: WorkspaceId, from: bigint, through: bigi
 
 /**
  * Remembers where a refused module's subscriptions stood (its subscriber handlers, and the event routines it declares),
- * before the refusal retracts them, so the ones made again when the module loads resume there.
+ * before the refusal retracts them, so the ones made again when the module loads resume there, under their own ids. The
+ * module's first refusal is marked too, for a subscription it did not have yet.
  */
 export async function parkSubscriptions(tx: Tx, ws: WorkspaceId, module: string): Promise<void> {
   await tx.query(
-    `insert into core.parked_cursors (workspace_id, key, position)
-     select workspace_id, case when owner_kind = 'module' then 'module:' || module || ':' || handler else 'routine:' || routine end, position from core.subscriptions
+    `insert into core.parked_cursors (workspace_id, key, position, sub_id)
+     select workspace_id, case when owner_kind = 'module' then 'module:' || module || ':' || handler else 'routine:' || routine end, position, id from core.subscriptions
      where workspace_id = $1 and ((owner_kind = 'module' and module = $2) or (owner_kind = 'agent' and starts_with(routine, $2 || '.')))
-     on conflict (workspace_id, key) do update set position = excluded.position, parked_at = now()`,
+     on conflict (workspace_id, key) do update set position = excluded.position, sub_id = excluded.sub_id, parked_at = now()`,
+    [ws, module],
+  );
+  await tx.query(
+    "insert into core.parked_cursors (workspace_id, key, position) values ($1, 'mark:' || $2, coalesce((select position from events.heads where workspace_id = $1), 0)) on conflict (workspace_id, key) do nothing",
     [ws, module],
   );
 }
 
-/** A module turned off or removed keeps no parked checkpoint: it starts with news when it is back. */
+/** A module turned off, or loaded with its subscriptions made again, keeps no parked checkpoint. */
 export async function dropParked(tx: Tx, ws: WorkspaceId, module: string): Promise<void> {
-  await tx.query("delete from core.parked_cursors where workspace_id = $1 and (starts_with(key, 'module:' || $2 || ':') or starts_with(key, 'routine:' || $2 || '.'))", [ws, module]);
+  await tx.query("delete from core.parked_cursors where workspace_id = $1 and (key = 'mark:' || $2 or starts_with(key, 'module:' || $2 || ':') or starts_with(key, 'routine:' || $2 || '.'))", [ws, module]);
 }
 
-// Where a subscription made again begins: its parked checkpoint (within the replay window), else undefined for the usual start.
-async function resumeFrom(tx: Tx, ws: WorkspaceId, key: string): Promise<bigint | undefined> {
-  const { rows } = await tx.query("delete from core.parked_cursors where workspace_id = $1 and key = $2 returning position", [ws, key]);
-  if (!rows[0]) return undefined;
-  const parked = z.coerce.bigint().parse(rows[0].position);
+// Where a subscription made again begins, and the id it had: its parked checkpoint, else where its module was first refused,
+// within the replay window; undefined for the usual start.
+async function resumeFrom(tx: Tx, ws: WorkspaceId, key: string, module: string): Promise<{ position: bigint; id: string | null } | undefined> {
+  const own = await tx.query("delete from core.parked_cursors where workspace_id = $1 and key = $2 returning position, sub_id", [ws, key]);
+  const row = own.rows[0] ?? (await tx.query("select position, null::uuid as sub_id from core.parked_cursors where workspace_id = $1 and key = $2", [ws, `mark:${module}`])).rows[0];
+  if (!row) return undefined;
+  const parked = z.coerce.bigint().parse(row.position);
   const floor = await replayFloor(tx, ws);
-  return parked > floor ? parked : floor;
+  return { position: parked > floor ? parked : floor, id: z.string().nullable().parse(row.sub_id ?? null) };
 }
 
 // Retention removed events a subscription never saw: it stops and says so until the owner resyncs it (Q4).
@@ -915,13 +922,13 @@ export async function syncModuleSubscriptions(tx: Tx, ws: WorkspaceId, module: s
   const names = entries.map((e) => e.handler);
   await tx.query("delete from core.subscriptions where workspace_id = $1 and owner_kind = 'module' and module = $2 and not (handler = any($3))", [ws, module, names]);
   for (const e of entries) {
-    // A subscription made again after a refusal resumes where the refused one stood (a `history` one starts earlier anyway).
-    const resume = e.history ? undefined : await resumeFrom(tx, ws, `module:${module}:${e.handler}`);
+    // A subscription made again after a refusal is the refused one: its id, and where it stood.
+    const resume = await resumeFrom(tx, ws, `module:${module}:${e.handler}`, module);
     await tx.query(
-      `insert into core.subscriptions (workspace_id, owner_kind, module, handler, filter, position)
-       values ($1, 'module', $2, $3, $4, coalesce($5::bigint, (select ${e.history ? "pruned_through" : "position"} from events.heads where workspace_id = $1), 0))
+      `insert into core.subscriptions (workspace_id, id, owner_kind, module, handler, filter, position)
+       values ($1, coalesce($6::uuid, gen_random_uuid()), 'module', $2, $3, $4, coalesce($5::bigint, (select ${e.history ? "pruned_through" : "position"} from events.heads where workspace_id = $1), 0))
        on conflict (workspace_id, module, handler) where owner_kind = 'module' do update set filter = excluded.filter`,
-      [ws, module, e.handler, JSON.stringify(Selector.parse(e.filter)), resume?.toString() ?? null],
+      [ws, module, e.handler, JSON.stringify(Selector.parse(e.filter)), resume?.position.toString() ?? null, resume?.id ?? null],
     );
   }
 }
@@ -934,15 +941,15 @@ export async function syncRoutineSubscription(
   ws: WorkspaceId,
   r: { routine: string; agent: AgentId; filter: Selector; schedule: string; history?: boolean },
 ): Promise<void> {
-  const resume = r.history ? undefined : await resumeFrom(tx, ws, `routine:${r.routine}`);
+  const resume = await resumeFrom(tx, ws, `routine:${r.routine}`, r.routine.split(".")[0] ?? "");
   const start = `coalesce($7::bigint, (select ${r.history ? "pruned_through" : "position"} from events.heads where workspace_id = $1), 0)`;
   await tx.query(
-    `insert into core.subscriptions (workspace_id, owner_kind, agent_id, routine, filter, schedule_id, history, position)
-     values ($1, 'agent', $2, $3, $4, $5, $6, ${start})
+    `insert into core.subscriptions (workspace_id, id, owner_kind, agent_id, routine, filter, schedule_id, history, position)
+     values ($1, coalesce($8::uuid, gen_random_uuid()), 'agent', $2, $3, $4, $5, $6, ${start})
      on conflict (workspace_id, routine) where routine is not null do update set agent_id = excluded.agent_id,
        task_id = case when core.subscriptions.agent_id = excluded.agent_id then core.subscriptions.task_id end,
        filter = excluded.filter, schedule_id = excluded.schedule_id, history = excluded.history`,
-    [ws, r.agent, r.routine, JSON.stringify(Selector.parse(r.filter)), r.schedule, r.history === true, resume?.toString() ?? null],
+    [ws, r.agent, r.routine, JSON.stringify(Selector.parse(r.filter)), r.schedule, r.history === true, resume?.position.toString() ?? null, resume?.id ?? null],
   );
 }
 
