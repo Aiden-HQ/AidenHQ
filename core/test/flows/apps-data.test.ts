@@ -126,14 +126,15 @@ async function makeWorld(o: { run?: boolean; runWaitMs?: number; hold?: Promise<
 }
 type DataWorld = Awaited<ReturnType<typeof makeWorld>>;
 const reset = (w: DataWorld) => w.reset();
-const tables = () => ["core.apps", "core.app_access", "core.app_roles", "core.app_access_log"];
+// The one table left out of the restore: see issue #3843.
+const keep = ["core.tools"];
 // The file's worlds: most tests share one; each of these needs a world of its own configuration, or leaves one unfit to reuse.
 const worlds = {
-  shared: sharedWorld(() => makeWorld(), reset, { tables }),
-  refusing: sharedWorld(() => makeWorld(), reset, { single: true, tables }),
-  slow: sharedWorld(() => makeWorld({ runWaitMs: 100 }), reset, { single: true, tables }),
-  noRun: sharedWorld(() => makeWorld({ run: false }), reset, { single: true, tables }),
-  late: sharedWorld(() => makeWorld({ answerAfterMs: 40 }), reset, { single: true, tables }),
+  shared: sharedWorld(() => makeWorld(), reset, { keep }),
+  refusing: sharedWorld(() => makeWorld(), reset, { single: true, keep }),
+  slow: sharedWorld(() => makeWorld({ runWaitMs: 100 }), reset, { single: true, keep }),
+  noRun: sharedWorld(() => makeWorld({ run: false }), reset, { single: true, keep }),
+  late: sharedWorld(() => makeWorld({ answerAfterMs: 40 }), reset, { single: true, keep }),
 };
 const dataWorld = (which: keyof typeof worlds = "shared") => worlds[which]();
 
