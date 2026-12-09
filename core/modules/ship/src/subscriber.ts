@@ -15,7 +15,7 @@ import { deliverOnce, z } from "@aidenhq/core-sdk";
 import { repairConflict } from "./repair.ts";
 import { APPROVE, ASSIGN, carryVerify, carryWhy, DISMISS, forkReviewBegan, FORK_REVIEW, isMember, MERGE, NOTE, readFacts, RERUN, RESOLVE_THREAD, RETARGET, RETITLE, UPDATE_BRANCH, workflowRun, type Facts } from "./codehost.ts";
 import { parseEvent, prsOf, type Ev } from "./events.ts";
-import { decide, HELD, PAUSED, statusLine, wantedAll, type Ask, type Book, type Decision, type Fix } from "./round.ts";
+import { decide, HELD, PAUSED, REFUSES, statusLine, wantedAll, type Ask, type Book, type Decision, type Fix } from "./round.ts";
 import { effective, type Settings } from "./settings.ts";
 
 export type Query = HostApi["db"]["query"];
@@ -316,6 +316,11 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
   // A fork whose author stopped letting maintainers push: Ship can't work it.
   if (r.fork && !f.canModify && f.state === "open" && r.state === "active") return hold(q, e, n, r, { kind: "hold", hold: "fork", why: "its fork no longer lets maintainers push" }, out);
   // A PR held for a person's fresh review resumes once an approval lands at the same head and the approval check passes it.
+  // A hold on the code host's refusal lifts once it no longer refuses at that head (a change request dismissed, a rule changed).
+  if (r.state === "held" && r.held_kind === "stall" && r.held_why?.startsWith(REFUSES) && f.state === "open" && f.head === r.head && f.verdict.do !== "fail") {
+    await q("update adoptions set state = 'active', held_kind = null, held_why = null where repo = $1 and number = $2", [repo, n]);
+    r = { ...r, state: "active", held_kind: null, held_why: null };
+  }
   if (r.state === "held" && r.held_for === "reapprove" && f.state === "open" && f.approved && f.holds === "pass" && f.head === r.head) {
     await q("update adoptions set state = 'active', held_for = null, held_kind = null, held_why = null where repo = $1 and number = $2", [repo, n]);
     r = { ...r, state: "active", held_for: null, held_kind: null };
@@ -585,7 +590,8 @@ export async function onOutcome(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg):
     // A re-run that was not made (GitHub refused it, or no red run was left to re-run) is past its grace: the PR is rounded now,
     // and a red head goes on to the CI fix instead of waiting on a re-run that will never come.
     if (kind === "rerun") {
-      if (o.data.body.outcome !== "failed" && o.data.body.outcome !== "refused") return [];
+      // Runs that changed since it was decided were re-run by someone else meanwhile: the grace stands.
+      if ((o.data.body.outcome !== "failed" && o.data.body.outcome !== "refused") || /changed since the re-run was decided/.test(o.data.body.why)) return [];
       const moved = await q("update asks set at = least(at, now() - interval '1 hour') where repo = $1 and number = $2 and head = $3 and kind = 'rerun' returning kind", [repo, n, head]);
       return moved.rowCount ? again(q, ctx, o.data.position, { repo, number: n }, cfg) : [];
     }

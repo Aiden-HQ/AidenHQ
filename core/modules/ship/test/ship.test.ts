@@ -599,6 +599,11 @@ test("a re-run GitHub refused goes on to the CI fix at once, not after its grace
   const fallback = await said(h, `rerun:${REPO}#26@h1`, "pr_rerun", "failed", 'the vendor refused the write: 403 {"message":"This workflow run cannot be retried"}');
   expect(calls(fallback, "pr_rerun")).toEqual([]);
   expect(tasks(fallback)).toEqual([expect.objectContaining({ markers: [`ship:fix:${REPO}#26:h1:g1:ci`] })]);
+  // Runs someone else re-ran between the decision and the send: their re-run is under way, so the grace stands.
+  await h.facts({ task: "t1", head: "h2", checks: { state: "red", failing: 1 } });
+  expect(calls(await feed(h, event("pull_request.synchronize", { number: 26, head: "h2" })), "pr_rerun")).toHaveLength(1);
+  expect(await said(h, `rerun:${REPO}#26@h2`, "pr_rerun", "refused", "acme/api#26's red runs or wedged jobs changed since the re-run was decided: nothing was sent")).toEqual([]);
+  expect(tasks(await feed(h, event("check_run.completed", { head: "h2", prs: [26] })))).toEqual([]);
   // A refusal for a head Ship no longer holds asks nothing.
   expect(await said(h, `rerun:${REPO}#26@h0`, "pr_rerun", "refused", "no red Actions run")).toEqual([]);
 });
@@ -616,6 +621,9 @@ test("green checks the code host still won't merge hold the PR with its reason; 
   expect(calls(held, "pr_merge")).toEqual([]);
   expect((await rows(h, "select state, held_kind, held_why from mod_ship.adoptions"))[0]).toEqual({ state: "held", held_kind: "stall", held_why: "the code host won't merge it: GitHub won't merge it (blocked by a branch rule)" });
   expect(held).toContainEqual(expect.objectContaining({ kind: "comment", task: "t1", body: expect.stringContaining("blocked by a branch rule") }));
+  // The blocker cleared with no new commit (a rule changed): the next event at that head resumes Ship, and it merges.
+  await h.facts({ task: "t1" });
+  expect(without(await feed(h, event("check_run.completed", { head: "h1", prs: [27] })), "pr_note")).toEqual([merge(27, "h1")]);
 });
 
 test("a merge GitHub refused holds the PR at once, said on the PR; nothing wakes the PR's task or its agent", async () => {
