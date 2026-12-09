@@ -3,7 +3,7 @@ import { z } from "zod";
 import { errText, inputValidator, modelToolName, type AttemptRef } from "../kinds/index.ts";
 import { catalogDigest, type AgentCalls, type AgentTool } from "../sandbox/index.ts";
 import { holds, PolicyRefused } from "../policy/index.ts";
-import { OwnerCall, pageSpendLimit, questionRoute, subjectOf, type AttemptCtx } from "../work/index.ts";
+import { lockNumbering, OwnerCall, pageSpendLimit, questionRoute, subjectOf, type AttemptCtx } from "../work/index.ts";
 import { readContext } from "./context.ts";
 import { callKind, runCall } from "./dispatch.ts";
 import { runEnv, type EnvDeps } from "./env.ts";
@@ -287,6 +287,9 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
   async function askLater(a: AttemptCtx, step: string, p: z.infer<typeof AskArgs>) {
     const refused = z.string().nullable().parse(
       await a.act(step, async (w, by) => {
+        // The settler task a question files takes the task-number lock; take it before the owner-call check's sign-in lock,
+        // the order a filing takes them.
+        await lockNumbering(w.tx, w.ws);
         const route = await questionRoute(w, a.task, p.owner);
         if ("kind" in route) return `error: ${route.code}: ${route.why}`;
         const n = Number((await w.tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [a.ws, a.task])).rows[0]?.number);

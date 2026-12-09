@@ -17,6 +17,7 @@ import {
   fleetCatalog,
   connectionGrants,
   fleetCosts,
+  lockNumbering,
   merge,
   onePart,
   plan,
@@ -385,6 +386,9 @@ export const TASK_TOOLS = {
           }
           // Any other task stays yours, and its question goes to whoever asked for it (its delegator, else the Fleet Steward);
           // the owner hears it only as a checked owner call.
+          // A settler question files its own task (tellRequester), which takes the task-number lock: take it here, before
+          // the owner-call check takes a sign-in page lock, in the order a filing takes them.
+          await lockNumbering(w.tx, ws);
           const route = await questionRoute(w, t.id, raw.owner);
           if ("kind" in route) return route;
           const subject = subjectOf(raw.owner);

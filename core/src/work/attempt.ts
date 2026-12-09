@@ -21,6 +21,7 @@ import {
   comment,
   createTask,
   filingKey,
+  lockNumbering,
   priorFiling,
   emit,
   enqueue,
@@ -572,7 +573,7 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
       // Take the numbering lock after the parent's share lock (the order every filing has always used) and before the gate's
       // sign-in lock: `priorFiling` and `createTask` take it too, and two concurrent filings for one outage must never hold the
       // sign-in lock while waiting for it.
-      await w.tx.query("select pg_advisory_xact_lock(hashtext('core.tasks.number:' || $1))", [w.ws]);
+      await lockNumbering(w.tx, w.ws);
       if (dedupe) {
         const prior = await priorFiling(w, dedupe, actor);
         if (prior) return { id: prior.id, prior: { number: prior.number, status: prior.status, recorded: prior.recorded } };
