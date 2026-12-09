@@ -320,10 +320,14 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
   }
   // A hold on the code host's refusal lifts once it no longer refuses at that head (a change request dismissed, a rule changed).
   // A verdict that still fails for a new reason is lifted too, so the round re-decides and the PR says its current blocker.
-  // Work that arrived at this head (a red required check, a member's comment, a finding, an open thread) is still Ship's to fix.
+  // Work that arrived at this head (a conflict, a red required check, a member's comment, a finding, an open thread) is still
+  // Ship's to fix.
   if (r.state === "held" && r.held_kind === "stall" && r.held_why?.startsWith(REFUSES) && f.state === "open" && f.head === r.head) {
     const why = refusesWhy(f.verdict.why);
-    const work = (f.checks.state === "red" && s.fix.includes("ci")) || ((f.member_comments > 0 || f.open_findings > 0 || f.threads.length > 0) && s.fix.includes("review"));
+    const work =
+      (f.dirty && s.fix.includes("conflicts")) ||
+      (f.checks.state === "red" && f.checks.complete && s.fix.includes("ci")) ||
+      ((f.member_comments > 0 || f.open_findings > 0 || f.threads.length > 0) && s.fix.includes("review"));
     if (f.verdict.do !== "fail" || why !== r.held_why || work) {
       await q("update adoptions set state = 'active', held_kind = null, held_why = null where repo = $1 and number = $2", [repo, n]);
       r = { ...r, state: "active", held_kind: null, held_why: null };

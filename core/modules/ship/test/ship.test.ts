@@ -681,6 +681,20 @@ test("work that arrives at a merge-verdict hold's head is still fixed, without a
   expect(tasks(fixed)).toEqual([expect.objectContaining({ agent: "engineer", title: expect.stringContaining("fix review"), markers: [`ship:fix:${REPO}#29:h1:g1:review`] })]);
 });
 
+test("a conflict that arrives while a merge verdict refuses still starts Ship's repair", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ task: "t1", mergeFail: "changes are requested" });
+  await feed(h, event("pull_request.opened", { number: 30, head: "h1" }, { author: "aidenhq" }));
+  expect((await rows(h, "select state from mod_ship.adoptions where number = 30"))[0]).toEqual({ state: "held" });
+  // A base-branch merge makes the PR conflict without moving its head: the held round starts the repair.
+  await h.facts({ task: "t1", mergeFail: "changes are requested", dirty: true });
+  await rows(h, "update mod_ship.adoptions set rounded_at = now() - interval '31 minutes' where number = 30");
+  await tick(h);
+  expect(h.checks.runs).toHaveLength(1);
+  expect((await rows(h, "select state from mod_ship.adoptions where number = 30"))[0]).toEqual({ state: "active" });
+});
+
 test("a merge GitHub refused is asked again hourly, said on the PR once per reason, and the fleet hears of it until it merges", async () => {
   h = await fresh();
   await h.setting("ship", ship);
