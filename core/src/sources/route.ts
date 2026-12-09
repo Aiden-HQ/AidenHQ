@@ -231,8 +231,9 @@ async function routeOne(d: RouterDeps, w: W, e: Logged): Promise<void> {
     return [{ id, claim, task, where, aside }];
   });
   // A comment locks its task before the event head, so every task the lines land on is locked before the first comment takes the
-  // head: the claims' tasks together in id order, then each thread chat (found or made) before any comment.
-  if (filed.length) await tx.query("select 1 from core.tasks where workspace_id = $1 and id = any($2::uuid[]) order by id for no key update", [ws, filed.map((x) => x.task)]);
+  // head: the claims' own tasks together in id order (a thread reply lands on its chat, not on them), then each thread chat (found or made).
+  const landing = filed.filter((x) => x.where === undefined).map((x) => x.task);
+  if (landing.length) await tx.query("select 1 from core.tasks where workspace_id = $1 and id = any($2::uuid[]) order by id for no key update", [ws, landing]);
   const targets: { id: string; t: TaskId; aside: boolean }[] = [];
   for (const x of filed) {
     // The new chat's first run carries the follow-up's own thread, so the agent can read the discussion it answers.

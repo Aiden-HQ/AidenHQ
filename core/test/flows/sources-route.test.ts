@@ -839,11 +839,6 @@ test("routing lines to two tasks while another transaction holds one of them and
     await claimIs(s, "filed", 4);
     const [ta] = await s.tasksOf(s.ada);
     const [tb] = await s.tasksOf(bob);
-    const deadlocks = async () => {
-      await s.w.db.owner.pool.query("select pg_stat_force_next_flush()");
-      return Number((await s.w.db.owner.pool.query("select deadlocks from pg_stat_database where datname = current_database()")).rows[0].deadlocks);
-    };
-    const before = await deadlocks();
     const line = (x: { tx: Parameters<typeof append>[0]; ws: Parameters<typeof append>[1] }, id: string, resource: string, text: string) =>
       append(x.tx, x.ws, { source: CONN, sourceId: id, kind: "message", actor: { kind: "connector", connection: CONN, externalId: "UOWNER", attestedOwner: true }, body: { id, kind: "message", resource, text, author: "UOWNER", connection: CONN, account: "acct", from_owner: true } });
     // The filing's order: Bob's task locked, the lines posted, the routing waits for that lock, then the filing appends.
@@ -852,6 +847,14 @@ test("routing lines to two tasks while another transaction holds one of them and
         await x.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [x.ws, tb.id]);
         await post();
         await until("the routing waits for the task", async () => ((await s.w.db.owner.pool.query("select 1 from pg_stat_activity where wait_event_type = 'Lock' and query like '%from core.tasks%for no key update%'")).rowCount ? true : undefined));
+        // The head is free to take while the routing waits for the task: a routing that held it there never lets go.
+        await until("the event head is free", async () => {
+          await x.tx.query("savepoint head");
+          return x.tx.query("select 1 from events.heads where workspace_id = $1 for update nowait", [x.ws]).then(
+            () => true,
+            () => x.tx.query("rollback to savepoint head").then(() => undefined),
+          );
+        });
         await append(x.tx, x.ws, { source: "core", sourceId: `filing:${Math.random()}`, kind: "test.filing", actor: { kind: "system" }, body: {} });
       });
     // Two lines in one batch, each for one task: the routing takes Ada's and the head, then waits for Bob's.
@@ -861,5 +864,4 @@ test("routing lines to two tasks while another transaction holds one of them and
     // One line for both tasks: both are locked before the first comment takes the head.
     await overlap(() => s.w.tx((x) => line(x, "c1", "D3", "cc Ada and cc Bob c1")));
     await until("the line is routed", async () => ((await has(ta.id, "Bob c1")) && (await has(tb.id, "Bob c1"))) || (await pass(s.w), false));
-    expect(await deadlocks()).toBe(before);
   }));
