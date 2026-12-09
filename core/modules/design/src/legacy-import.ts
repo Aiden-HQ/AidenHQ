@@ -18,12 +18,13 @@ const report = (v: unknown): string | null => {
 export default legacyImport("design", async (run) => {
   const src = run.store(DESIGN_DB);
   if (!src) return { counts: {} };
-  const counts = { runs: 0, issues: 0 };
+  const runs = src.rows("select * from runs");
+  const issues = src.rows("select app, repo, marker, number from issues");
   await run.db.tx(async (q) => {
-    for (const r of src.rows("select * from runs")) {
+    for (const r of runs) {
       // A run still going when legacy stopped has nobody to finish it: it is carried as stopped, and frees its app's pass slot.
       const live = r.status === "running";
-      const n = await q.query(
+      await q.query(
         `insert into runs (id, target, kind, app, task, agent, model, status, started, ended, cost_usd, report, depth, mode, trigger, why, slot)
          values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, null) on conflict (id) do nothing`,
         [
@@ -34,14 +35,12 @@ export default legacyImport("design", async (run) => {
           live ? "stopped by the cutover" : opt(r.why),
         ],
       );
-      counts.runs += n.rowCount;
     }
-    for (const i of src.rows("select app, repo, marker, number from issues"))
-      counts.issues += (await q.query("insert into issues (app, repo, marker, number) values ($1, $2, $3, $4) on conflict do nothing", [str(i.app), str(i.repo), str(i.marker), Number(i.number)])).rowCount;
+    for (const i of issues) await q.query("insert into issues (app, repo, marker, number) values ($1, $2, $3, $4) on conflict do nothing", [str(i.app), str(i.repo), str(i.marker), Number(i.number)]);
   });
   const owed = Number(src.rows("select count(*) n from deploys where owed = 1")[0]?.n ?? 0);
   return {
-    counts,
+    counts: { runs: { read: runs.length, carried: runs.length }, issues: { read: issues.length, carried: issues.length } },
     dropped: [
       { table: "runs evidence files", why: "each run's screenshots and notes beside the store (evidence/<run>/): the stage copy carries SQLite and state files only, so a carried run keeps its report and loses its files" },
       { table: "runs.source, runs.stopping", why: "the legacy pass loop's own bookkeeping" },

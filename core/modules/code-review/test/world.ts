@@ -7,7 +7,6 @@ import { bindCheckFns } from "../../../src/runtime/index.ts";
 import { checkResult, resultHash, runCheck, signReceipt, verifyReceipt, type CodeHost } from "../../../src/sandbox/index.ts";
 import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
 import { append } from "../../../src/events/index.ts";
-import { resetChecks } from "../../../test/shared-world.ts";
 import { until } from "../../../test/until.ts";
 
 const here = new URL("..", import.meta.url).pathname;
@@ -64,7 +63,6 @@ export async function reviewWorld(settings: Record<string, unknown>, files: File
 
 /** A file's journeys share one world: the same arguments as `reviewWorld`, applied to a world `sharedWorld` has put back (`sharedWorld(bootReviewWorld, resetReviewWorld)`). */
 export async function resetReviewWorld(h: ReviewWorld, settings: Record<string, unknown>, files: FileStat[] | string = [], pr: unknown = {}, pending: unknown = { pr: null }, threads: unknown = {}): Promise<void> {
-  await resetChecks(h);
   seen.delete(h);
   keptFiles.clear();
   await h.db.owner.pool.query("insert into mod_github.answers (f) values ($1)", [JSON.stringify({ files, pr, pending, threads })]);

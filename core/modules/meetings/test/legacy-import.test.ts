@@ -78,7 +78,7 @@ test("legacy state imports and re-imports idempotently", async () => {
   h = await fresh();
   const mini = legacy();
   const first = await run(h, mini.root);
-  expect(first).toMatchObject({ ok: true, value: { counts: { sources: 3, match_decisions: 2, meetings: 2, meeting_sources: 2, external_tasks: 1 } } });
+  expect(first).toMatchObject({ ok: true, value: { counts: { sources: { carried: 3 }, match_decisions: { carried: 2 }, meetings: { carried: 2 }, meeting_sources: { carried: 2 }, external_tasks: { carried: 1 } } } });
   const after = await state(h);
   expect(after).toEqual({ s: 3, d: 2, m: 2, l: 2, p: 1, a: 1 });
   const value = (first as { value: { cursors?: unknown[]; obligations: { state: string }[]; dropped: { table: string }[] } }).value;
@@ -135,7 +135,7 @@ test("a task completed before the cutover with only a marker still counts as a f
   const mini = legacy();
   const KEY = "b".repeat(12);
   const result = await legacyInvoke(h, "meetings", mini.root, [MEETINGS_DB], { tasks: { "legacy-issue-1": "42" }, markers: { [`meeting:evt-1:${KEY}`]: "17", [`meeting:evt-unknown:${KEY}`]: "18", "source:other": "19" } });
-  expect(result).toMatchObject({ ok: true, value: { counts: { action_markers: 1 } } });
+  expect(result).toMatchObject({ ok: true, value: { counts: { action_markers: { read: 2, carried: 1, skipped: { "a meeting not carried": 1 } } } } });
   expect(await store(h, "select meeting_id, key, task from mod_meetings.actions_filed order by key")).toEqual([
     { meeting_id: "evt-1", key: "a".repeat(12), task: "42" },
     { meeting_id: "evt-1", key: KEY, task: "17" },
@@ -182,7 +182,7 @@ test("a note the owner edited by hand in the vault is kept as written, and a pub
     expect(copied.notes).toBe(4);
     expect(STAGED_NOTES).toBe(EDITED_NOTES);
     const run2 = await legacyInvoke(h, "meetings", to, [MEETINGS_DB, EDITED_NOTES], { tasks: { "legacy-issue-1": "42" } });
-    expect(run2).toMatchObject({ ok: true, value: { counts: { edited_notes: 4 } } });
+    expect(run2).toMatchObject({ ok: true, value: { counts: { edited_notes: { read: 4, carried: 4 } } } });
     const rows = await store(h, "select id, note, note_hash, note_edited from mod_meetings.meetings where published_at is not null order by id");
     expect(rows.find((r) => r.id === "evt-1")).toMatchObject({ note: edited, note_hash: sha(edited), note_edited: true });
     expect(rows.find((r) => r.id === "evt-9")).toMatchObject({ note: "Bare note.", note_edited: true });

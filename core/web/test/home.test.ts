@@ -279,7 +279,48 @@ describe("Home", () => {
     // A ready model shows no pause; Get started is done and stays off Home.
     const ready = await mount(undefined, () => ({ ...base, getStarted: done({ ready: true, state: "ready" }) }));
     expect(ready.el.querySelector(".gs-pause")).toBeNull();
+    // Setup is finished: its summary stays until dismissed (here, in this browser).
+    expect(ready.el.querySelector(".gs-done")?.textContent).toContain("You're set up");
+    await act(async () => [...ready.el.querySelectorAll<HTMLButtonElement>(".gs-done button")].find((b) => b.textContent === "Dismiss")!.click());
     expect(ready.el.querySelector(".gs-card")).toBeNull();
+  });
+
+  it("the finished summary names what was skipped, and Set up takes the skip back and opens the step", async () => {
+    localStorage.removeItem("aidenhq.gs-dismissed");
+    const gs = { phase: "done" as const, steps: [{ id: "model" as const, state: "done" as const }, { id: "teammate" as const, state: "skipped" as const }, { id: "reach" as const, state: "done" as const }], model: { ready: true, state: "ready" as const }, teammate: null, reach: { set: true, transports: [] as string[] }, tips: { hidden: false, dismissed: [] as string[] } };
+    const { el, sent } = await mount(undefined, () => ({ ...base, getStarted: gs }));
+    expect(el.querySelector(".gs-done")?.textContent).toContain("Board only");
+    await act(async () => [...el.querySelectorAll<HTMLButtonElement>(".gs-done button")].find((b) => b.textContent?.startsWith("Set up:"))!.click());
+    await settle();
+    expect(post(sent, "/api/get-started/skip").at(-1)?.body).toEqual({ step: "teammate", skipped: false });
+    expect(el.querySelector(".gs-done")).toBeNull();
+    expect(el.querySelector(".gs-items")).not.toBeNull();
+  });
+
+  it("clears the phone's delivered notifications and badge when Home is open, and asks about notifications until chosen", async () => {
+    localStorage.removeItem("aidenhq.notify-ask");
+    const closed: string[] = [];
+    const nav = navigator as unknown as Record<string, unknown>;
+    const had = { clear: nav.clearAppBadge, sw: nav.serviceWorker };
+    nav.clearAppBadge = async () => void closed.push("badge");
+    Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: { getRegistration: async () => ({ getNotifications: async () => [{ close: () => closed.push("note") }] }) } });
+    stubGlobal("PushManager", class {});
+    stubGlobal("Notification", class {});
+    try {
+      const { el } = await mount();
+      expect(closed).toEqual(["badge", "note"]);
+      const banner = el.querySelector(".ui-banner")!;
+      expect(banner.textContent).toContain("Get a notification on this device");
+      expect(banner.querySelector("a")?.textContent).toBe("Set up");
+      await act(async () => [...banner.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Not now")!.click());
+      expect(el.querySelector(".ui-banner")).toBeNull();
+      expect(localStorage.getItem("aidenhq.notify-ask")).toBe("no");
+    } finally {
+      nav.clearAppBadge = had.clear;
+      if (had.sw) Object.defineProperty(navigator, "serviceWorker", { configurable: true, value: had.sw });
+      else delete nav.serviceWorker;
+      localStorage.removeItem("aidenhq.notify-ask");
+    }
   });
 
   it("with nothing connected, the one primary step starts a chat with Aiden and opens it in Ask Aiden; with no model yet it waits", async () => {
@@ -340,13 +381,26 @@ describe("Home", () => {
       for (const b of boxes) await act(async () => b.click());
     };
 
-    it("rejects the ticked cards, one decision each", async () => {
+    it("rejects the ticked cards, one decision each, with one reason for all of them", async () => {
       const { el, sent } = await mount(whole, two);
       await pickBoth(el);
-      await act(async () => button(el, "Reject").click());
+      await act(async () => button(el, "Reject 2…").click());
+      const why = el.querySelector<HTMLInputElement>(".home-batch-reject input")!;
+      Object.getOwnPropertyDescriptor(Object.getPrototypeOf(why), "value")!.set!.call(why, "Not this week");
+      await act(async () => void why.dispatchEvent(new Event("input", { bubbles: true })));
+      await act(async () => button(el, "Reject 2").click());
+      await settle();
+      expect(post(sent, "/api/decisions/d1/decide")[0]?.body).toEqual({ digest: "sha256:9f2c", decision: "reject", reason: "Not this week" });
+      expect(post(sent, "/api/decisions/d2/decide")[0]?.body).toEqual({ digest: "sha256:aaaa", decision: "reject", reason: "Not this week" });
+    });
+
+    it("rejects without a reason when none is typed", async () => {
+      const { el, sent } = await mount(whole, two);
+      await pickBoth(el);
+      await act(async () => button(el, "Reject 2…").click());
+      await act(async () => button(el, "Reject 2").click());
       await settle();
       expect(post(sent, "/api/decisions/d1/decide")[0]?.body).toEqual({ digest: "sha256:9f2c", decision: "reject" });
-      expect(post(sent, "/api/decisions/d2/decide")[0]?.body).toEqual({ digest: "sha256:aaaa", decision: "reject" });
     });
 
     it("approves all only after every whole request has loaded with its digest", async () => {

@@ -54,7 +54,7 @@ async function setup(result: unknown, extra: string[] = []) {
 }
 
 const RESULT = {
-  counts: { pending: 3, outbox: 1 },
+  counts: { pending: { read: 3, carried: 2, skipped: { "refs not readable": 1 } }, outbox: { read: 1, carried: 1 } },
   cursors: [{ source: "mail", account: "a@x.test", scope: "inbox", cursor: { kind: "token", token: "h1" }, liveSince: "2026-11-01T00:00:00Z", everyMs: 60_000, historyDays: 7, retire: "keep" }],
   dropped: [{ table: "counts", why: "derived tallies" }],
   notes: ["an input the cutover did not stage"],
@@ -65,7 +65,12 @@ describe("cutover module imports", () => {
   test("a module's legacy import is staged, run with the id maps, and its result carried", async () => {
     const s = await setup(RESULT);
     const counts = await importModuleStores(s.ctx);
-    expect(counts).toEqual({ legacy: 4, imported: 4, dropped: { "intake.counts": 1 } });
+    expect(counts).toEqual({
+      legacy: 4,
+      imported: 3,
+      dropped: { "intake.pending: refs not readable": 1, "intake.counts": 1 },
+      kinds: { "intake.pending": { legacy: 3, imported: 2, dropped: { "refs not readable": 1 } }, "intake.outbox": { legacy: 1, imported: 1, dropped: {} } },
+    });
     const [call] = s.calls;
     expect(call?.module).toBe("intake");
     expect(call?.input.files).toEqual([{ rel: INTAKE, path: `/legacy/intake/${INTAKE}` }]);
@@ -129,6 +134,19 @@ describe("cutover module imports", () => {
     };
     await importModuleStores(s.ctx);
     expect(seenIdx).toEqual(["notes_n"]);
+  });
+
+  test("a legacy warehouse table a module claims is missing: the import stops when legacy's source was set up, and not when it never was", async () => {
+    const s = await setup(RESULT);
+    s.ctx.modules = { ...s.ctx.modules!, warehouse: () => ({ intake: ["src_gone.verdict"] }) };
+    // Legacy never set the source up: there is nothing to have lost.
+    await importModuleStores(s.ctx);
+    await s.w.q("insert into core.source_schemas (workspace_id, source, module, schema, applied_at) values ($1, 'gone', 'intake', 'src_gone', now())", [s.w.ws]);
+    // A schema provisioned before the source's writer ever ran is empty: nothing to have lost either.
+    await s.w.db.owner.pool.query("create schema src_gone");
+    await importModuleStores(s.ctx);
+    await s.w.db.owner.pool.query("create table src_gone.finding (id text primary key)");
+    await expect(importModuleStores(s.ctx)).rejects.toThrow("module intake's legacy source src_gone.verdict is missing from legacy's warehouse, whose src_gone schema holds the source's other tables");
   });
 
   test("module stores with no module host stop the import", async () => {

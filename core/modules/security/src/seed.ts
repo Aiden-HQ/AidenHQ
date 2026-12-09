@@ -43,22 +43,36 @@ export async function seedRows(q: Query, rows: Record<string, unknown>[]): Promi
      on conflict do nothing`,
     [JSON.stringify(usable)],
   );
-  // Legacy's verdicts (imported at the cutover) stand as its `findings` view showed them: while the finding still matches what the verdict
-  // saw, and a not-affected one for 30 days. Only rows without a verdict of their own, so a later verdict is never overwritten.
-  await q(
-    `update findings f set verdict = d.verdict, verdict_reason = d.reason, verdict_by = d.by_agent, verdict_at = d.decided_at,
-       at_severity = f.severity, at_fixed_version = f.fixed_version, at_fix_state = f.fix_state, at_present = f.present,
-       at_kev = f.kev, at_kev_added = f.kev_added
-     from legacy_verdicts d
-     where d.finding_id = f.finding_id and f.verdict is null and f.finding_id = any($1::text[])
-       and d.at_severity is not distinct from f.severity and d.at_fixed_version is not distinct from f.fixed_version
-       and d.at_fix_state is not distinct from f.fix_state and d.at_present is not distinct from f.present
-       and (d.verdict <> 'not-affected' or d.decided_at > now() - interval '30 days')`,
-    [usable.map((x) => x.finding_id)],
-  );
+  await applyLegacyVerdicts(q, usable.map((x) => String(x.finding_id)));
   // The rows are sent again so the mirror fills finding_seq; a mark makes the source treat them as history, and later live
   // changes (a higher sequence) go out as news.
   await q("insert into republish (id, high) select 1, max(seq) from findings where finding_id = any($1::text[]) having max(seq) > 0 on conflict (id) do update set high = greatest(republish.high, excluded.high)", [usable.map((x) => x.finding_id)]);
+  return r.rowCount;
+}
+
+/**
+ * Applies legacy's verdicts (imported at the cutover, `legacy_verdicts`) as its `findings` view showed them: while the finding still
+ * matches what the verdict saw, and a not-affected one for 30 days. Only rows without a verdict of their own, so a later verdict is
+ * never overwritten; `ids` limits it to those findings (a seed page), else every finding the store holds (an import run after the
+ * seed). An applied verdict is news to the source mirror (it fetches `seq > cursor`), so the row moves; its change time stays
+ * legacy's, so the mirror carries it as history rather than announcing a finding already judged. Answers how many it applied.
+ */
+export async function applyLegacyVerdicts(q: Query, ids?: string[]): Promise<number> {
+  await q("select pg_advisory_xact_lock(hashtext('security.seq'))");
+  const r = await q(
+    `update findings f set verdict = d.verdict, verdict_reason = d.reason, verdict_by = d.by_agent, verdict_at = d.decided_at,
+       at_severity = f.severity, at_fixed_version = f.fixed_version, at_fix_state = f.fix_state, at_present = f.present,
+       at_kev = f.kev, at_kev_added = f.kev_added,
+       -- A seed page's rows already carry their new sequence and republish mark; an import run after the seed moves
+       -- the row so the source mirror fetches the verdict it just applied.
+       seq = case when $1::text[] is null then nextval('seq') else seq end
+     from legacy_verdicts d
+     where d.finding_id = f.finding_id and f.verdict is null and ($1::text[] is null or f.finding_id = any($1::text[]))
+       and d.at_severity is not distinct from f.severity and d.at_fixed_version is not distinct from f.fixed_version
+       and d.at_fix_state is not distinct from f.fix_state and d.at_present is not distinct from f.present
+       and (d.verdict <> 'not-affected' or d.decided_at > now() - interval '30 days')`,
+    [ids ?? null],
+  );
   return r.rowCount;
 }
 
