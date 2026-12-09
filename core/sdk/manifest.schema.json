@@ -52,6 +52,10 @@
             "minLength": 1,
             "maxLength": 200
           },
+          "optional": {
+            "type": "boolean",
+            "const": true
+          },
           "transport": {
             "oneOf": [
               {
@@ -175,6 +179,45 @@
                               "token_in": {
                                 "type": "string",
                                 "const": "authed_user"
+                              },
+                              "scope_param": {
+                                "type": "string",
+                                "const": "user_scope"
+                              },
+                              "install": {
+                                "type": "object",
+                                "properties": {
+                                  "when": {
+                                    "type": "string",
+                                    "pattern": "^[a-z0-9][a-z0-9_-]*$"
+                                  },
+                                  "params": {
+                                    "type": "object",
+                                    "propertyNames": {
+                                      "type": "string"
+                                    },
+                                    "additionalProperties": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "save": {
+                                    "type": "object",
+                                    "propertyNames": {
+                                      "type": "string",
+                                      "pattern": "^(\\/[^/]+)+$"
+                                    },
+                                    "additionalProperties": {
+                                      "type": "string",
+                                      "pattern": "^[A-Za-z0-9_][A-Za-z0-9_-]*$"
+                                    }
+                                  }
+                                },
+                                "required": [
+                                  "when",
+                                  "params",
+                                  "save"
+                                ],
+                                "additionalProperties": false
                               },
                               "endpoints": {
                                 "type": "object",
@@ -455,6 +498,45 @@
                               "token_in": {
                                 "type": "string",
                                 "const": "authed_user"
+                              },
+                              "scope_param": {
+                                "type": "string",
+                                "const": "user_scope"
+                              },
+                              "install": {
+                                "type": "object",
+                                "properties": {
+                                  "when": {
+                                    "type": "string",
+                                    "pattern": "^[a-z0-9][a-z0-9_-]*$"
+                                  },
+                                  "params": {
+                                    "type": "object",
+                                    "propertyNames": {
+                                      "type": "string"
+                                    },
+                                    "additionalProperties": {
+                                      "type": "string"
+                                    }
+                                  },
+                                  "save": {
+                                    "type": "object",
+                                    "propertyNames": {
+                                      "type": "string",
+                                      "pattern": "^(\\/[^/]+)+$"
+                                    },
+                                    "additionalProperties": {
+                                      "type": "string",
+                                      "pattern": "^[A-Za-z0-9_][A-Za-z0-9_-]*$"
+                                    }
+                                  }
+                                },
+                                "required": [
+                                  "when",
+                                  "params",
+                                  "save"
+                                ],
+                                "additionalProperties": false
                               },
                               "endpoints": {
                                 "type": "object",
@@ -1337,6 +1419,17 @@
                     "minLength": 1
                   }
                 },
+                "save": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string",
+                    "pattern": "^(\\/[^/]+)+$"
+                  },
+                  "additionalProperties": {
+                    "type": "string",
+                    "pattern": "^[A-Za-z0-9_][A-Za-z0-9_-]*$"
+                  }
+                },
                 "recheck": {
                   "type": "boolean",
                   "const": true
@@ -1798,6 +1891,29 @@
                     "type": "string",
                     "pattern": "^[a-z0-9][a-z0-9_-]*$"
                   }
+                },
+                "remember": {
+                  "type": "object",
+                  "propertyNames": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9][a-z0-9_-]*$"
+                  },
+                  "additionalProperties": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9][a-z0-9_-]*$"
+                  }
+                },
+                "forget": {
+                  "maxItems": 8,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9][a-z0-9_-]*$"
+                  }
+                },
+                "if_unsaved": {
+                  "type": "boolean",
+                  "const": true
                 },
                 "secret": {
                   "type": "string",
@@ -3637,5 +3753,5 @@
     "description"
   ],
   "additionalProperties": false,
-  "title": "AidenHQ module manifest (module API 1.0.0)"
+  "title": "AidenHQ module manifest (module API 1.1.0)"
 }

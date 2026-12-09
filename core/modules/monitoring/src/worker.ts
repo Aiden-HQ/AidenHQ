@@ -137,7 +137,7 @@ async function onAlert(input: unknown, ctx: HostApi) {
         if (gone) {
           // The alert cleared at its source: its task closes, and the filing is done with. An alert back since the event was cut stays.
           const marked = await query("update filed set resolved_at = now() where alert = $1 and resolved_at is null and gone_at = $2::timestamptz returning alert", [gone.key, gone.since]);
-          return marked.rowCount ? [{ position: e.position, kind: "close_marked", markers: [`alert:${gone.key}`], why: "Alertmanager reports this alert resolved, so the task is closed." }] : [];
+          return marked.rowCount ? [{ position: e.position, kind: "close_marked", markers: [`alert:${gone.key}`], body: "Alertmanager reports this alert resolved, so the task is closed." }] : [];
         }
         const a = alertOf(e);
         // A suppressed (silenced or inhibited) alert is the owner's own choice to hear nothing.
