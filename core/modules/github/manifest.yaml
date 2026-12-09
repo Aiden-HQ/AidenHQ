@@ -742,21 +742,23 @@ connections:
       write: []
       destructive: []
 # The module's tick works the queue of merged PRs waiting to be counted for Flow's churn (src/churn-pass.ts); its subscriber reads
-# GitHub through the `flow-churn` identity (no task is ever filed for it), only for that read.
+# GitHub through the `flow-churn` identity (no task is ever filed for it) for that read, and files the kernel's upgrade problems
+# (src/upgrade.ts) as product bugs with it.
 ticks:
   churn:
     schedule: "* * * * *"
 calls:
   as: flow-churn
-  github: [flow_churn_merge]
+  github: [flow_churn_merge, github_product_issue]
 agents:
   flow-churn:
     name: Flow churn
     title: Counts the code churn of merged pull requests for Flow; no task is ever filed for it.
-    description: The identity the github module's tick acts as to read a merged pull request's files for Flow's churn. It runs no loop and no model reads what it fetches.
+    description: The identity the github module's own code acts as, to read a merged pull request's files for Flow's churn and to file the kernel's upgrade problems on the product repo. It runs no loop and no model reads what it fetches.
     connections:
       github:
         - flow_churn_merge
+        - github_product_issue
 prompts:
   - id: product-bugs
     file: prompts/product-bugs.md
@@ -765,7 +767,8 @@ prompts:
         - github.github_product_issue
         - github_report_link.github_issue_link
 # `github_wait`'s end: a pull request or issue the feed saw close or merge, or the default branch's move that brought a
-# commit, comments on the task waiting on it; a settled deploy (the kernel's `deploy.settled`) wakes the tasks waiting for one.
+# commit, comments on the task waiting on it; a settled deploy (the kernel's `deploy.settled`) wakes the tasks waiting for one, and
+# a problem the kernel's check found after an update (`upgrade.problem`) is filed as a product bug.
 subscribes:
   github:
     handler: on_wait
@@ -774,7 +777,7 @@ subscribes:
       resource: "*"
   core:
     handler: on_deploy
-    filter: { kind: [deploy.settled] }
+    filter: { kind: [deploy.settled, upgrade.problem] }
     # The live deploy is known only from this event: a module enabled after the release settled reads the retained one.
     history: true
 # The fleet's own PR changes (merged, closed, retargeted), said at once (codehost.ts `announce`).

@@ -118,7 +118,7 @@ export function priority(files: string[], raw: string | undefined) {
 export function history(ws: string, out: string, spec: Spec, paths?: string[] | undefined) {
   const env = { PATH: process.env.PATH, HOME: "/nonexistent", GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_TERMINAL_PROMPT: "0" };
   const flags = ["-c", "user.name=aidenhq-review", "-c", "user.email=review@aidenhq.invalid", "-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "-c", "core.autocrlf=false"];
-  const g = (args: string[], extra: Record<string, string> = {}) => execFileSync("git", [...flags, ...args], { cwd: ws, env: { ...env, ...extra }, encoding: "utf8", maxBuffer: 1 << 30 }).trim();
+  const g = (args: string[], extra: Record<string, string> = {}, quiet = false) => execFileSync("git", [...flags, ...args], { cwd: ws, env: { ...env, ...extra }, encoding: "utf8", maxBuffer: 1 << 30, ...(quiet ? { stdio: ["ignore", "pipe", "ignore"] as const } : {}) }).trim();
   /** Whether any diff line git prints for `args` passes `test`: read from a file in 1 MB chunks, since a whole tree's diff can exceed a string. */
   const anyLine = (args: string[], test: (line: string) => boolean) => {
     const file = join(out, `git-${randomBytes(6).toString("hex")}`);
@@ -166,7 +166,13 @@ export function history(ws: string, out: string, spec: Spec, paths?: string[] | 
   const head = commit(undefined, "head");
   const b = base ?? head; // the base is the head itself (an empty PR)
   const f = spec.incremental_from === spec.base ? b : spec.incremental_from === spec.head ? head : from ?? b;
-  return { base: b, from: f, head, git: (args: string[]) => g(args), anyLine };
+  /** A file at a commit, or undefined when that commit has none (an optional file: absence is normal, any other failure still throws). */
+  const at = (rev: string, path: string) => {
+    // Only this probe is silent: git's "fatal: path ... does not exist" would land in the check's log, whose tail is the failure's summary.
+    try { g(["cat-file", "-e", `${rev}:${path}`], {}, true); } catch { return undefined; }
+    return g(["show", `${rev}:${path}`]);
+  };
+  return { base: b, from: f, head, git: (args: string[]) => g(args), at, anyLine };
 }
 
 /**
@@ -350,8 +356,8 @@ export async function review({ spec, ws, out, run: engine = runEngine }: { spec:
   const prChanged = new Set(h.git(["-c", "core.quotePath=false", "diff", "--no-renames", "--name-only", "-z", h.base, "HEAD"]).split("\0").filter(Boolean));
   // (A tree's files are all "changed": generated ones are left out, not a hiding place.)
   let declared: ReturnType<typeof generatedRules> = [];
-  // ignore: no .gitattributes at that commit declares no generated files
-  if (!tree) try { declared = generatedRules(h.git(["show", `${h.base}:.gitattributes`])); } catch {}
+  // No .gitattributes at the base declares no generated files.
+  if (!tree) declared = generatedRules(h.at(h.base, ".gitattributes") ?? "");
   // A file this PR adds is never left out by that declaration: it is for what the repo already had, never a place to hide new code.
   const added = new Set(tree ? [] : h.git(["-c", "core.quotePath=false", "diff", "--no-renames", "--diff-filter=A", "--name-only", "-z", h.base, "HEAD"]).split("\0").filter(Boolean));
   const { reviewed, excluded } = scope(changed(h.git, h.from), combo.ignore ?? [], tree ? new Set() : prChanged, declared, added);

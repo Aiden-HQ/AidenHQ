@@ -7,7 +7,8 @@ export { createLifecycle, mountLifecycle, packagedSchema, probeReady, recordOpen
 export { reviewUpdate, type OwnerNotice, type RefusedUpdate, type Refusals, type UpdateTarget } from "./review.ts";
 export { createUpdateLoop, deployPort, PRODUCT_REPO, updaterClient, type Deployed, type FullClient } from "./updater-client.ts";
 export { createUpdateReviewer, githubDiff } from "./update-reviewer.ts";
-export { refusedUpdate, startUpdates, updateRefusals } from "./updates.ts";
+export { ownerNotice, refusedUpdate, startUpdates, updateRefusals } from "./updates.ts";
+export { upgradeProblems } from "./problems.ts";
 export { runProvision } from "./provision.ts";
 export { adapterAt } from "./adapters.ts";
 export { runReset, runSetupLink } from "./links.ts";

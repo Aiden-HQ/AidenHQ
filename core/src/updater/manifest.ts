@@ -191,7 +191,7 @@ export function github(get: typeof fetch = fetch): ReleaseSource {
     },
     async asset(release, file) {
       const r = await call(`https://github.com/${DISTRO}/releases/download/${release}/${file}`, "application/octet-stream");
-      if (!r) throw new Error(`${release} has no asset ${file}`);
+      if (!r) throw new Refused(`release not published yet: ${release} has no asset ${file} (its publishing may still be running): try again shortly`);
       return new Uint8Array(await r.arrayBuffer());
     },
   };

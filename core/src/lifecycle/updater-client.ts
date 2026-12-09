@@ -123,6 +123,8 @@ type UpdateLoopDeps = {
   host: { alert(id: string, text: string, core: boolean): Promise<boolean> };
   /** A release that is running, settled and healthy, told to the fleet as the `deploy.settled` event (once per release: a repeat is a no-op). */
   deployed(e: Deployed): Promise<void>;
+  /** The kernel's own check of a healthy release in its first day (problems.ts): it runs beside the loop, never in its way. */
+  problems?: { run(release: string, product: string): Promise<void> };
   refusals: Refusals;
   autoUpdate(): boolean;
   timezone(): string;
@@ -194,7 +196,10 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
       let s = await d.client.state();
       await alerts(s);
       // The same test `deployPort` calls healthy; a failed or still-starting update says nothing.
-      if (s.phase === "good" && s.settled && s.running && s.running_kernel) await d.deployed({ release: s.running, product: s.running_kernel, previous: s.previous, at: d.now(), repo: PRODUCT_REPO });
+      if (s.phase === "good" && s.settled && s.running && s.running_kernel) {
+        await d.deployed({ release: s.running, product: s.running_kernel, previous: s.previous, at: d.now(), repo: PRODUCT_REPO });
+        void d.problems?.run(s.running, s.running_kernel);
+      }
       const t = d.now().getTime();
       if (t - lastCheck >= HOUR_MS) {
         lastCheck = t;
