@@ -138,6 +138,8 @@ test("a Messages stream refusal carrying the Anthropic error type is named", asy
   const report = await runCanary(w.deps, [{ model: MESSAGES_REFUSED, provider: "openrouter", engine: "claude-code", route: "messages" }]);
   expect(report.problems).toEqual([{ model: MESSAGES_REFUSED, route: "messages", status: 200, error: "stream refused: messages not supported" }]);
   expect(w.or.requests.map((r) => r.path)).toEqual(["/messages"]);
+  // The vendor ran nothing, so the probe's reservation is not spend.
+  expect(report.costUsd).toBe(0);
 });
 
 test("the gateway's own spend refusal is never the model's, even for a provider that reads a 402 as a refusal", async () => {
