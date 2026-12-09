@@ -219,16 +219,35 @@ export async function warehousePre(ctx: StepCtx, dump: DumpSchema): Promise<Coun
   if (url === null) return noWarehouse(ctx);
   const wh = readOnlyPg(url, SESSION);
   try {
+    // The loaded modules' source declarations first: a served source's tables must exist before its legacy rows are copied,
+    // or the copy below would leave them behind.
+    await ctx.modules?.schemas?.();
     const mark = await watermark(wh);
     const tables = await legacyTables(wh);
     const apps = [...new Set(tables.filter((t) => APP.test(t.schema)).map((t) => t.schema))];
     await ensureAppSchemas(ctx.owner, ctx.ws, url, apps, dump);
     await deferForeignKeys(ctx.owner, ctx.ws, apps);
+    const claimed = ctx.modules?.warehouse() ?? {};
+    // The source schemas the new core's modules serve, by schema: their legacy tables are those modules' data.
+    const served = new Map((await ctx.owner.pool.query("select schema, module from core.source_schemas where workspace_id = $1", [ctx.ws])).rows.map((r) => [String(r.schema), String(r.module)]));
     let legacy = 0;
     for (const t of tables) {
       if (!t.key.length || (SRC.test(t.schema) && !t.seq)) continue;
       const n = await ctx.owner.tx((tx) => targetOf(tx, t));
-      if (!n) continue;
+      if (!n) {
+        const ref = `${t.schema}.${t.name}`;
+        // A module's declared warehouse table is that module's to carry (the `modules` step counts it); the legacy writer's
+        // `scope` table is the new core's own per-scope state, and `tail` lists it.
+        const by = Object.entries(claimed).find(([, ts]) => ts.includes(ref))?.[0];
+        if (by || t.name === "scope" || !SRC.test(t.schema)) continue;
+        const owner = served.get(t.schema);
+        if (!owner) continue;
+        const [count] = await wh.rows(z.object({ n: z.coerce.number() }), `select count(*) as n from ${ident(t.schema)}.${ident(t.name)}`);
+        const rows = count?.n ?? 0;
+        // A served source's table with rows and no new-core table is a loss, not a skip: stop while legacy is still live.
+        if (rows > 0) throw new Error(`warehouse: ${ref} holds ${rows} row${rows === 1 ? "" : "s"} and module ${owner} serves ${t.schema}, but the new core has no table ${t.name}: its rows would be lost (apply the module's source schema and run pre again)`);
+        continue;
+      }
       const [where, params] = t.seq && SRC.test(t.schema) ? ["seq <= $1", [mark.toString()]] : ["true", []];
       for await (const page of pages(wh, t, { where, params, select: rowJson(t, "x"), size: BATCH })) {
         legacy += page.length;

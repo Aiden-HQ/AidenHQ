@@ -162,22 +162,16 @@ test("recording a done run again files nothing", async () => {
 });
 
 
-// An update of the install while a review ran changed the recipe under it: the review's receipt was refused and the mandatory
-// review failed for good, for a person or Ship to retrigger.
-test("a review whose recipe changed under it starts over on the new recipe, as the same run", async () => {
+// An update of the install landing while a review ran changed the installed recipe under it: the receipt was refused and the
+// mandatory review failed for good. The receipt binds the recipe the kernel launched the check with.
+test("a review whose recipe was replaced while it ran is still recorded", async () => {
   h = await fresh({ code_review: WATCHED }, FILES);
   const [t] = await deliver(h, event("pull_request.opened", A));
   const run = runOf(t);
-  const first = (await rows(h, `select check_id, created_at from ${T}.runs where id = '${run}'`))[0];
-  const before = first?.check_id;
-  // The recipe the check ran under is no longer the installed one.
+  const check = (await rows(h, `select check_id from ${T}.runs where id = '${run}'`))[0]?.check_id;
+  // The check was launched with a recipe that is no longer the installed one.
   await h.db.owner.pool.query(`update ${T}.runs set check_hash = 'an-older-recipe' where id = '${run}'`);
-  await h.core.store.pool.query("update core.sandboxes set spec = jsonb_set(spec, '{recipe,hash}', '\"an-older-recipe\"') where id = $1", [before]);
-  await finishCheck(h, run, { findings: [] });
-  await until("the run to start again", async () => (await rows(h!, `select 1 from ${T}.runs where id = '${run}' and status = 'running' and check_id is not null and check_id <> '${before}'`)).length === 1 || undefined, 20_000);
-  expect(await rows(h, `select status, why from ${T}.runs where id = '${run}'`)).toEqual([{ status: "running", why: null }]);
-  // Its place in the PR's order is kept: a newer review still outranks it.
-  expect((await rows(h, `select created_at from ${T}.runs where id = '${run}'`))[0]?.created_at).toEqual(first?.created_at);
+  await h.core.store.pool.query("update core.sandboxes set spec = jsonb_set(spec, '{recipe,hash}', '\"an-older-recipe\"') where id = $1", [check]);
   await record(h, run, []);
   expect(await rows(h, `select status from ${T}.runs where id = '${run}'`)).toEqual([{ status: "done" }]);
 });

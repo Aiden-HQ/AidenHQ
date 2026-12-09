@@ -44,6 +44,30 @@ Long documents are stored as metadata, a cheap-model summary and a link. A summa
 version it came from, is made only after the document has been quiet a few hours, and is a pointer, never evidence: consumers
 read the document live before quoting or acting. Document text is fenced as data for the summariser, which has no tools.
 
+## Scopes and repair
+
+Each connection's account has a scope per table or feed it reads (`core.source_scopes`). A scope is `starting`, `history`,
+`live`, `needs_resync`, `needs_authorization` or `retired`; the Board's Connections page lists each with its state and
+whether it is behind or has a gap.
+
+- **Bulk intent.** A scope a feature requires runs while bulk ingest is off; an optional one (org, velocity, a whole
+  repository) runs only with bulk ingest on. A connection cut over from legacy whose source schemas held rows ends bulk-on;
+  a new connection starts bulk-off.
+- **Empty.** A source reads Empty when a recent finished pass reported warehouse rows and the source's data tables now hold
+  none, so a view serving nothing is a contradiction rather than "nothing yet". Empty is shown on the source's running
+  scopes; Resync is offered only on a running scope that walks history, since a feed with no history would report success
+  without writing the missing tables. `fleet_status.empty_sources` reports the same condition to the steward.
+- **Retired.** A scope the source no longer declares, or one bulk ingest left out, is `retired`: its rows follow its
+  `retire` (`keep` or `purge`), and its latest retirement record keeps the reason and whether bulk ingest dropped it. The
+  Board and Resync read that record; pressing Resync on a retired scope the source still declares restores bulk intent and
+  re-baselines it. A scope the source no longer declares stays retired.
+- **Resync.** On a running scope with an uncovered `window_expired` range, Resync walks only that range; on a
+  `needs_resync` or empty scope it re-baselines from the scope's own live cursor and the source's history walk, keeping the
+  cursor's position and module state so items that arrived since the last poll still reach their subscribers.
+- **Cutover.** The pre-copy applies every loaded module's source schemas first, then refuses (rather than skips) a served
+  source's legacy table that holds rows with no new-core target, so a declaration that fails stops the copy instead of
+  leaving rows behind.
+
 ## Conventions in kernel/sdk/src/source-store.ts
 
 All writers share one `SourceStore` (a byte-identical copy lives in each connection; edit the shared one and run

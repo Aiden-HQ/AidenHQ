@@ -116,6 +116,9 @@ function ConnectionTile({ r, v, can, shipped, agents, connect: asked, onAsked, o
   // A module's optional second setup path (a bot, its own app) is the connection's "Advanced" link, not a choice at first connect.
   const flow = useFlows()?.find((f) => f.module === r.module);
   const advanced = flow?.advanced;
+  // A connection of the module other than its sign-in (Slack's `slack_live`, the bot) is set up on the advanced page: the basic
+  // page would show the sign-in as connected while this row is not.
+  const ownAdvanced = Boolean(advanced && flow?.signin && r.name !== flow.signin && !r.signIn);
   const c = { id: r.signIn?.id ?? r.name, label: displayName(r.name), signIn: r.signIn };
   // A module sign-in connects in one click (Connect.tsx); Google's own Connect is a link; one that needs its client made first
   // (a setup flow) says Set up.
@@ -130,7 +133,7 @@ function ConnectionTile({ r, v, can, shipped, agents, connect: asked, onAsked, o
       </LinkButton>
     )
   ) : v.status === "not_configured" ? (
-    <SetupButton module={r.module} primary size="sm" />
+    <SetupButton module={r.module} primary size="sm" advanced={ownAdvanced} />
   ) : null;
   // A sign-in that holds a token (ok, expired, or not checked yet: unknown) can run again: to grant more (the scope picker),
   // switch accounts, or move to an organisation's app.

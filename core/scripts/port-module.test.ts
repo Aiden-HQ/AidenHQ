@@ -387,6 +387,12 @@ connections:
     ]);
   });
 
+  test("a setup way's setting condition is kept, so the Board picks the way for the active mode", () => {
+    const root = checkout({ pick: "name: pick\ndescription: P.\nsettings:\n  pick_mode: { title: Pick mode, default: a, values: [ a, b ] }\ncontributes:\n  board.setup_flows:\n    - { title: Pick, choose: { setting: pick_mode, options: [ { value: a }, { value: b } ] }, when: { pick_mode: b } }\n" });
+    portModule({ root, module: "pick" });
+    expect(get(manifestOf(root, "pick"), "setup_flows", 0, "when")).toEqual({ pick_mode: "b" });
+  });
+
   test("an asset path that climbs out and back in lands inside the port", () => {
     const root = checkout({ climb: "name: climb\ndescription: C.\nprompts:\n  - { id: p, file: prompts/../../climb/x.md }\n" }, { "climb/x.md": "x\n" });
     portModule({ root, module: "climb" });
