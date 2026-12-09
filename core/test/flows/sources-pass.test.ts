@@ -655,31 +655,39 @@ test("a pass past PASS_MS ends as a failed pass, releases the scope, and the nex
     await s.nextPass();
   }), 30_000);
 
-test("the orphan sweep releases a run with a stale lease or no row, never a live lease", () =>
+test("the orphan sweep releases a stale running lease or a missing run, never a live lease or a queued/parked run", () =>
   run({}, async (s) => {
     await s.connect();
     await s.idle();
     const claimed = new Date(s.now().getTime() - MIN);
-    const link = async (state: "pending" | "running", lease: Date | null, available = new Date(s.now())) => {
+    const link = async (state: "pending" | "running" | "sleeping", lease: Date | null, available = new Date(s.now())) => {
       const task = randomUUID();
       const attempt = randomUUID();
-      await s.w.db.owner.pool.query("insert into absurd.t_runs (task_id, task_name, params, state, attempts, last_attempt_run) values ($1, 'source', '{}'::jsonb, $2, 1, $3)", [task, state, attempt]);
+      // A stale claim is not retried here: whether the engine's own sweep fails it first (its outcome releases the scope)
+      // or ours sees it first (its lapsed lease releases it), the scope must not stay parked.
+      await s.w.db.owner.pool.query("insert into absurd.t_runs (task_id, task_name, params, state, attempts, max_attempts, last_attempt_run) values ($1, 'source', '{}'::jsonb, $2, 1, 1, $3)", [task, state, attempt]);
       await s.w.db.owner.pool.query("insert into absurd.r_runs (run_id, task_id, attempt, state, claimed_by, claim_expires_at, available_at) values ($1, $2, 1, $3, $4, $5, $6)", [attempt, task, state, state === "running" ? "test" : null, lease, available]);
       await s.w.q("update core.source_scopes set live_run = $1 where workspace_id = $2 and source = 'test' and account = 'acct' and scope = 'c1'", [task, s.w.ws]);
       return task;
     };
+    const alive = async (task: string) => (await s.w.q("select alive from core.engine_runs where run = $1", [task]))[0]?.alive;
     const live = await link("running", new Date(s.now().getTime() + HOUR));
+    expect(await alive(live)).toBe(true);
     await s.api.due();
     expect((await s.scope()).live_run).toBe(live);
     const stale = await link("running", claimed);
+    expect(await alive(stale)).toBe(false);
     await s.api.due();
     expect((await s.scope()).live_run).toBeNull();
-    const pending = await link("pending", null, new Date(s.now().getTime() - 3 * MIN));
-    await s.api.due();
-    expect((await s.scope()).live_run).toBeNull();
+    // Queued and parked runs are the engine's, however long their queue is: only a lapsed running lease is stale.
     const queued = await link("pending", null, new Date(s.now().getTime() + MIN));
+    expect(await alive(queued)).toBe(true);
     await s.api.due();
     expect((await s.scope()).live_run).toBe(queued);
+    const parked = await link("sleeping", null, new Date(s.now().getTime() + HOUR));
+    expect(await alive(parked)).toBe(true);
+    await s.api.due();
+    expect((await s.scope()).live_run).toBe(parked);
     const gone = randomUUID();
     await s.w.q("update core.source_scopes set live_run = $1 where workspace_id = $2 and source = 'test' and account = 'acct' and scope = 'c1'", [gone, s.w.ws]);
     await s.api.due();

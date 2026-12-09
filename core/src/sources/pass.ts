@@ -117,6 +117,22 @@ function bounded<T>(work: Promise<T>, ms: number, what: string): Promise<T> {
   ]).finally(() => clearTimeout(timer));
 }
 
+// An overrun's failed row must not wait forever on a row lock the pass it is ending may still hold: an abandoned step
+// that is itself stuck in a transaction could park the scope again. A bounded lock wait lets the handler return; the
+// sweep releases the scope once that writer ends (and the engine's run has an outcome).
+const RELEASE_LOCK_MS = 5_000;
+async function releaseTx<T>(store: Store, fn: (tx: Tx) => Promise<T>): Promise<T> {
+  return store.tx(async (tx) => {
+    await tx.query(`set local lock_timeout = '${RELEASE_LOCK_MS} ms'`);
+    return fn(tx);
+  });
+}
+// Postgres raises 55P03 when a bounded lock wait runs out: the row is busy, not the write broken.
+const lockContended = (err: unknown): boolean => {
+  const e = z.object({ code: z.string() }).safeParse(err);
+  return e.success && e.data.code === "55P03";
+};
+
 const span = (n: number): string => (n < 60_000 ? `${Math.max(0, Math.round(n / 1000))} s` : `${Math.max(1, Math.round(n / 60_000))} min`);
 const overrunError = (label: string, began: Date, now: Date): string =>
   `ingest pass ${label} ran past its ${span(PASS_MS)} deadline (${span(now.getTime() - began.getTime())} elapsed); ended as failed`;
@@ -195,10 +211,18 @@ export function sourceHandler(deps: SourcesDeps) {
       // The finish row and the release are one conditional transition: whichever terminal path gets the scope first wins.
       const recordOverrun = async (): Promise<boolean> => {
         const error = overrunError(label, began, deps.now());
-        const r = await deps.store.tx(async (tx) =>
-          transition(tx, input.ws, key, await loadScope(tx, input.ws, key, { lock: true }), { kind: "failed", run: ctx.runId, error }, { decl: src.decl, now: deps.now(), startedAt: began, rows }),
-        );
-        return !("kind" in r);
+        try {
+          const r = await releaseTx(deps.store, async (tx) =>
+            transition(tx, input.ws, key, await loadScope(tx, input.ws, key, { lock: true }), { kind: "failed", run: ctx.runId, error }, { decl: src.decl, now: deps.now(), startedAt: began, rows }),
+          );
+          return !("kind" in r);
+        } catch (err) {
+          // The abandoned pass holds the scope row: it may still finish it, and once the run has an outcome the sweep
+          // releases the scope. The next pass records its own finish row, so the overrun is never silently retried as live.
+          if (!lockContended(err)) throw err;
+          console.warn(`sources: could not record the overrun of ${label} (its scope row is locked); the sweep will release it`);
+          return false;
+        }
       };
       const pass = async (): Promise<{ rows: number }> => {
         let liveDone = false;
@@ -465,7 +489,8 @@ export async function dueSources(deps: SourcesDeps): Promise<void> {
     });
   }
   // S10: a run killed without ending its pass never reaches its handler's catch, and one whose lease lapsed without an
-  // outcome is no longer alive: the engine's lease is the liveness signal, and a missing run row is gone too.
+  // outcome is no longer alive: the engine's lease is the liveness signal, a queued or parked run is still the engine's,
+  // and a missing run row is gone too.
   const orphans = await deps.store.pool.query(
     `select s.workspace_id, s.source, s.account, s.scope, s.live_run from core.source_scopes s
      left join core.engine_runs t on t.run = s.live_run
@@ -475,7 +500,22 @@ export async function dueSources(deps: SourcesDeps): Promise<void> {
     const src = deps.source(o.source);
     if (!src) continue;
     const key = keyOf(src, o.account, o.scope);
-    await deps.store.tx(async (tx) => transition(tx, o.workspace_id, key, await loadScope(tx, o.workspace_id, key, { lock: true }), { kind: "lost", run: o.live_run }, { decl: src.decl, now }));
+    try {
+      // Never wait on a scope a pass is still writing: skip it and let the next pass release it, so one busy row cannot
+      // hold up the scheduler's spawns.
+      const free = await deps.store.tx(async (tx) => {
+        const locked = await tx.query(
+          "select 1 from core.source_scopes where workspace_id = $1 and source = $2 and account = $3 and scope = $4 and live_run = $5 for update skip locked",
+          [o.workspace_id, o.source, o.account, o.scope, o.live_run],
+        );
+        if (!locked.rowCount) return false;
+        await transition(tx, o.workspace_id, key, await loadScope(tx, o.workspace_id, key, { lock: true }), { kind: "lost", run: o.live_run }, { decl: src.decl, now });
+        return true;
+      });
+      if (!free) console.warn(`sources: ${o.source}/${o.account}/${o.scope} is busy; releasing it next pass`);
+    } catch (err) {
+      console.warn(`sources: could not release ${o.source}/${o.account}/${o.scope}: ${errText(err).slice(0, 300)}`);
+    }
   }
 }
 
