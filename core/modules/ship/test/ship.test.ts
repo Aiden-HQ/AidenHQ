@@ -1227,3 +1227,22 @@ test("the App's own approval on this head is not asked again: the rules need ano
   expect(without(await feed(h, event("pull_request.labeled", { number: 46, label: "ship", actor: "maya" })), "pr_note")).toEqual([]);
   expect((await rows(h, "select state from mod_ship.adoptions"))[0]).toEqual({ state: "active" });
 });
+
+test("a batch of check events makes one round per adopted PR, at the PR as it is last, and no read for a PR Ship holds no row for", async () => {
+  h = await shipWorld();
+  await h.setting("ship", ship);
+  await h.facts({ checks: { state: "pending", failing: 0 } });
+  for (const n of [7, 8, 9]) await feed(h, event("pull_request.labeled", { number: n, label: "ship", actor: "maya" }));
+  const before = (await h.asked()).length;
+  // 300 check events at one instant across three adopted PRs and one nobody handed over.
+  const batch = Array.from({ length: 300 }, (_, i) => event("check_run.completed", { head: "h1", prs: [[7, 8, 9][i % 3]!, ...(i % 50 === 0 ? [99] : [])] }));
+  await feedRaw(h, ...batch);
+  const asked = (await h.asked()).slice(before);
+  expect(asked.map((a) => a.number).sort()).toEqual([7, 8, 9]);
+  expect(asked.some((a) => a.number === 99)).toBe(false);
+  // The round ran on the last event of each PR: the batch's effects are not lost with the skipped rounds, and a replay is the same.
+  expect((await rows(h, "select number, rounds from mod_ship.adoptions order by number")).map((r) => Number(r.number))).toEqual([7, 8, 9]);
+  const again = (await h.asked()).length;
+  await feedRaw(h, ...batch);
+  expect((await h.asked()).length).toBe(again);
+});
