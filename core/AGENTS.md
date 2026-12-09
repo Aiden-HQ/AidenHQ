@@ -154,8 +154,8 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   lock): a destructive write the AI reviewer reads, checked for the settler at prepare and again at execute. Rollback is no op: a failed update rolls back by itself and a
   healthy release is never downgraded. Fleet work (`fleetWork`: the settler's run, a task it holds or filed, or any task under
   one, at any depth, short of the owner's own task) reaches the owner only as a typed owner call (`owner` on `ask`, `task_handoff` and `notify`, one gate:
-  `ownerGate` in `src/work/owner-call.ts`), checked against live state when sent: `access` (the connection is not connected,
-  reports the named need, or the named write the vendor failed is still its latest word: no later success on that repository
+  `ownerGate` in `src/work/owner-call.ts`), checked against live state when sent: `access` (the connection is not connected and no page on its
+  `connection:<name>` subject is queued or delivered since it last worked or within a day, reports the named need, or the named write the vendor failed is still its latest word: no later success on that repository
   and no release settled since), `limit` (an owner money limit; a named task must really be near its cap), `grant
   {connection, tool}` ("no agent can": always refused with the way that is not the owner's hands: the agents that hold the
   tool, a grant proposed through `core.change_authority`, or a product gap to file) or, on an
@@ -202,7 +202,9 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   third-party module is counted, never named. The github module files it on the repository the release came from
   (`github_product_issue` with `upstream`, whatever `github_product_repo` names) as its `calls.as` identity (`src/upgrade.ts`: dedupe by fingerprint, so a known issue gets a
   comment). One nobody delivered within 5 minutes (GitHub not connected, no release settled yet) reaches the owner once, as
-  an info notice holding a prefilled new-issue link on the repository the release came from. The upgrade matrix
+  an info notice holding a prefilled new-issue link on the repository the release came from. A connection connected before and
+  `needs_connect` after is also the owner's alone to fix: they are paged once per sign-in (a borrower is told as its lender), an
+  alert on the `connection:<name>` subject an agent's `access` page uses, unless a page on it is already queued or delivered. The upgrade matrix
   (`test/upgrade-matrix.ts`, run by `test/flows/upgrade-matrix.test.ts` and the bundle boot in `real-modules-load.test.ts`) moves
   synthetic legacy installs of different module sets through the real loader and the cutover's settings, grants and schedules
   steps; its `OWED` list names what main still gets wrong.
@@ -237,7 +239,9 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   (custom format) into `legacy-archive/warehouse/` the same way. A legacy `src_*` table with no table of its name in the new core that a
   module declares in `legacy_import.warehouse` is left by the warehouse copy and handed to that module's import as rows; one of a source a
   module serves that it does not declare is counted lost, and a declared table missing from its module's own source while that source
-  holds other tables stops the import. On an install already moved, `aidenhq import --module <m>` runs that import again from a copy of
+  holds other tables stops the import. A legacy install with no warehouse container and no warehouse volume (its warehouse app declared,
+  never deployed) cuts over too: `checked` records none (a volume left without its container is refused), the importer is passed `--no-warehouse` instead of a URL, both warehouse steps count zero rows with
+  one `warehouse` report row, and a warehouse that appears or goes after `checked` rolls the cutover back. On an install already moved, `aidenhq import --module <m>` runs that import again from a copy of
   legacy's warehouse (a module whose import reads warehouse tables alone; `reimportModuleWarehouse`). Every import step, and every
   module's `legacy_import` per kind (the SDK's `LegacyCount`: `read`, `carried` written or matched, `skipped` by reason; `tally()` counts
   it), accounts for each legacy row it read: verification's `counts` check fails the move on any shortfall, and every skip is a

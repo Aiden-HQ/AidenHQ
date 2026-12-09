@@ -243,3 +243,76 @@ test("a private key pasted on one line (a single-line box took its line breaks o
   expect(await g.h.host.saveSecret("github", "github_checker_app_key", flat)).toEqual({ ok: true });
   expect(await installApps(g.h.vault.vault, { api: g.vendor.url }).checker?.token("acme/api", { checks: "write" })).toEqual({ token: "checker-token", app: "123456" });
 });
+
+test("a direct merge asks for workflows only when its PR changes one: an installation short of it still merges the rest as the App", async () => {
+  const installed: Record<string, Record<string, string>> = { "acme/api": { contents: "write", metadata: "read" } };
+  const clock = { now: Date.now() };
+  let files: { filename: string; status: string; previous_filename?: string }[] = [{ filename: "src/index.ts", status: "modified" }];
+  g = await pool("merge", {
+    app: app({ installed, clock }),
+    publish: { listed: () => true },
+    stubs: { reviewer: { manifest: "worker: { entry: src/main.ts }\nprovides: [review_gate]", main: `export default { ops: { review: (rest) => { if (rest !== "gate") throw new Error("no review op " + rest); return { verdict: "pass", reasons: [] }; } } };` } },
+  });
+  const state = {
+    data: {
+      repository: {
+        defaultBranchRef: { name: "main" },
+        squashMergeAllowed: true,
+        pullRequest: {
+          number: 7,
+          state: "OPEN",
+          headRefOid: SHA,
+          baseRefName: "main",
+          isInMergeQueue: false,
+          mergeStateStatus: "CLEAN",
+          reviewDecision: null,
+          labels: { nodes: [] },
+          commits: { nodes: [{ commit: { statusCheckRollup: { contexts: { pageInfo: { hasNextPage: false }, nodes: [{ __typename: "CheckRun", databaseId: 1, name: "ci-required", status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-12-09T10:00:00Z", completedAt: "2026-12-09T10:05:00Z" }] } } } }] },
+        },
+      },
+    },
+  };
+  g.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/repos/acme/api/installation") return { status: 200, body: { id: 7, permissions: installed["acme/api"] } };
+    if (p === "/app/installations/7/access_tokens") return { status: 201, body: { token: "app-token", expires_at: new Date(Date.now() + 3_600_000).toISOString() } };
+    if (p === "/graphql") return { status: 200, body: state };
+    if (r.method === "GET" && p === "/repos/acme/api/pulls/7/files") return { status: 200, body: files };
+    if (r.method === "PUT" && p === "/repos/acme/api/pulls/7/merge") return { status: 200, body: { merged: true, sha: SHA } };
+    return { status: 404, body: {} };
+  };
+  const mints = () => g!.vendor.seen.filter((r) => path(r) === "/app/installations/7/access_tokens").map((r) => JSON.parse(r.body.toString()).permissions);
+  const account = async () => (await g!.h.q("select account from core.writes order by created_at desc limit 1"))[0]?.account;
+  // A PR that changes no workflow: the App merges it, asking contents alone.
+  expect(await g.call("pr_merge", { repo: "acme/api", number: 7, head: SHA })).toMatchObject({ kind: "ok", result: { merged: true, sha: SHA } });
+  expect([path(mutations(g).at(-1)!), mutations(g).at(-1)?.headers.authorization]).toEqual(["/repos/acme/api/pulls/7/merge", APP]);
+  expect(await account()).toBe("app:12345");
+  expect(mints()).toEqual([{ contents: "write" }]);
+  // The same installation, a PR that changes .github/workflows/: filed as the owner, whose sign-in holds the workflow scope.
+  files = [{ filename: ".github/workflows/ci.yml", status: "modified" }];
+  expect(await g.call("pr_merge", { repo: "acme/api", number: 7, head: SHA })).toMatchObject({ kind: "ok" });
+  expect([path(mutations(g).at(-1)!), mutations(g).at(-1)?.headers.authorization]).toEqual(["/repos/acme/api/pulls/7/merge", OWNER]);
+  expect(await account()).toBe("default");
+  // The installation accepts workflows: that merge is the App's, asking exactly contents and workflows.
+  installed["acme/api"] = { contents: "write", metadata: "read", workflows: "write" };
+  expect(await g.call("pr_merge", { repo: "acme/api", number: 7, head: SHA })).toMatchObject({ kind: "ok" });
+  expect([path(mutations(g).at(-1)!), mutations(g).at(-1)?.headers.authorization]).toEqual(["/repos/acme/api/pulls/7/merge", APP]);
+  expect(await account()).toBe("app:12345");
+  expect(mints()).toEqual([{ contents: "write" }, { contents: "write", workflows: "write" }]);
+  // A rename out of .github/workflows/ (its previous path) still asks workflows.
+  clock.now += 11 * 60_000;
+  installed["acme/api"] = { contents: "write", metadata: "read" };
+  files = [{ filename: "docs/ci.md", status: "renamed", previous_filename: ".github/workflows/ci.yml" }];
+  expect(await g.call("pr_merge", { repo: "acme/api", number: 7, head: SHA })).toMatchObject({ kind: "ok" });
+  expect(mutations(g).at(-1)?.headers.authorization).toBe(OWNER);
+  // A list cut at GitHub's 3,000 (30 pages of 100 with no workflow) may hide one: workflows is asked.
+  files = Array.from({ length: 100 }, (_, i) => ({ filename: `src/f${i}.ts`, status: "modified" }));
+  expect(await g.call("pr_merge", { repo: "acme/api", number: 7, head: SHA })).toMatchObject({ kind: "ok" });
+  expect(mutations(g).at(-1)?.headers.authorization).toBe(OWNER);
+  // A files read that fails refuses the merge at filing: an outage never files it as the owner.
+  const merged = mutations(g).filter((r) => path(r) === "/repos/acme/api/pulls/7/merge").length;
+  const healthy = g.vendor.state.answer;
+  g.vendor.state.answer = (r, n) => (r.method === "GET" && path(r) === "/repos/acme/api/pulls/7/files" ? { status: 503, body: { message: "Server Error" } } : healthy(r, n));
+  expect(await g.call("pr_merge", { repo: "acme/api", number: 7, head: SHA })).toMatchObject({ kind: "refused", code: "plan_failed", why: expect.stringContaining("could not read acme/api#7's changed files") });
+  expect(mutations(g).filter((r) => path(r) === "/repos/acme/api/pulls/7/merge")).toHaveLength(merged);
+}, 60_000);

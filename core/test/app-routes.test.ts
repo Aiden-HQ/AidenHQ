@@ -4,17 +4,22 @@ import { join } from "node:path";
 import { parseManifest } from "@aidenhq/core-sdk";
 import { planNeed } from "../src/modhost/index.ts";
 
-// The GitHub module's App routes mint what each write needs: a merge needs contents, a branch update both contents and pull
-// requests (docs/design/github-identity.md). The merge queue's enqueue is GraphQL, the owner's sign-in: no App route; nor is the
-// async merge API a stacked PR's queue entry goes through (GitHub refuses an App there).
+// The GitHub module's App routes mint what each write needs: a direct merge may need contents and workflows (GitHub refuses an
+// App short of workflows on a PR that changes .github/workflows/; the plan narrows it to contents otherwise), a branch update
+// both contents and pull requests (docs/design/github-identity.md). The merge queue's enqueue is GraphQL, the owner's sign-in:
+// no App route; nor is the async merge API a stacked PR's queue entry goes through (GitHub refuses an App there).
 const parsed = parseManifest(Bun.YAML.parse(readFileSync(join(import.meta.dir, "../modules/github/manifest.yaml"), "utf8")), "official");
 if (!parsed.ok) throw new Error(parsed.errors.join("; "));
 const github = Object.values(parsed.manifest.connections ?? {}).find((c) => c.app);
 if (!github) throw new Error("the github manifest declares no App connection");
-const need = (method: string, path: string) => planNeed(github, [{ method, path: `https://api.github.com${path}` }])?.permissions;
+const need = (method: string, path: string, permissions?: string[]) => planNeed(github, [{ method, path: `https://api.github.com${path}`, ...(permissions ? { permissions } : {}) }])?.permissions;
 
 test("each pull request write asks the App for the permissions GitHub requires of it", () => {
-  expect(need("PUT", "/repos/acme/api/pulls/7/merge")).toEqual({ contents: "write" });
+  expect(need("PUT", "/repos/acme/api/pulls/7/merge")).toEqual({ contents: "write", workflows: "write" });
+  // A merge whose PR changes no workflow narrows the route to contents: an installation without workflows still sends it.
+  expect(need("PUT", "/repos/acme/api/pulls/7/merge", ["contents"])).toEqual({ contents: "write" });
+  // A name the route does not declare narrows nothing.
+  expect(need("PUT", "/repos/acme/api/pulls/7/merge", ["statuses"])).toEqual({ contents: "write", workflows: "write" });
   // GitHub refuses an App on its async merge API: no route mints a token for it, so the owner's sign-in sends it.
   expect(need("PUT", "/repos/acme/api/pulls/7/merge-async")).toBeUndefined();
   expect(need("PUT", "/repos/acme/api/pulls/7/merge-async/abc")).toEqual({ pull_requests: "write" });

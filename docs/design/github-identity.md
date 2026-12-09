@@ -9,8 +9,12 @@ Every GitHub write goes out as one identity, picked by one rule. Companion to [c
 The rebuilt core (`core/`) keeps the rule, with the kernel choosing instead of a GitHub client:
 
 - **Declared once.** The github module's `github` connection declares an `app:` block (a product-only manifest key): a
-  `target` pattern that finds the repository in a REST path, and the permission each route needs (merges need `contents`,
-  other `/pulls` routes `pull_requests`, `/issues` `issues`, statuses, checks, actions, contents). The kernel's mint is
+  `target` pattern that finds the repository in a REST path, and the permission each route may need (a direct merge may need
+  `contents` and `workflows`, since GitHub refuses an App short of `workflows` on a PR that changes `.github/workflows/`;
+  other `/pulls` routes need `pull_requests`; `/issues` needs `issues`; statuses, checks, actions and contents their own).
+  A request may narrow its route's list to the permissions it needs (`PlanRequest.permissions`): a merge asks
+  `workflows` only when the PR's diff changes a workflow file, so an installation without it still merges every other PR
+  as the App. A name the route does not declare narrows nothing. The kernel's mint is
   `githubCodeHost(...).app` (`core/src/sandbox/codehost.ts`), wired from `installApp` whether or not computers run.
 - **Writes bind when filed.** When a planned write is rendered (`core/src/modhost/tools.ts` `render`), every request must
   name the same repository and a route; the App must be installed there with each permission accepted (read from the

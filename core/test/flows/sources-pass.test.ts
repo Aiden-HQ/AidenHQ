@@ -470,6 +470,23 @@ test("a pause asked on a good page holds the account's other scopes too, and a s
     expect(fetchesOf(v, "c2")).toBe(c2);
   }), 30_000);
 
+test("a faster cadence a reconcile declares holds from then, not after the old wait; a slower one waits its turn", () =>
+  run({ scopes: [{ scope: "c1", retire: "keep", requiredBy: ["intake"], everyMs: DAY }, { scope: "once", retire: "keep", requiredBy: ["intake"], everyMs: 0 }] }, async (s, v) => {
+    await s.connect();
+    await s.idle("c1");
+    await until("the one-time pass finished", async () => (await s.scope("once"))?.next_at === null && (await s.scope("once")).state === "live");
+    const before = new Date((await s.scope("c1")).next_at).getTime();
+    v.scopes = [{ scope: "c1", retire: "keep", requiredBy: ["intake"], everyMs: HOUR }, { scope: "once", retire: "keep", requiredBy: ["intake"], everyMs: HOUR }];
+    await s.api.reconcile(s.w.ws, "test", "acct");
+    for (const name of ["c1", "once"]) expect(new Date((await s.scope(name)).next_at).getTime()).toBeLessThanOrEqual(s.now().getTime() + HOUR);
+    expect(before).toBeGreaterThan(s.now().getTime() + HOUR);
+    // Slower again: the hour already set stands until the next pass.
+    const hour = new Date((await s.scope("c1")).next_at).getTime();
+    v.scopes = [{ scope: "c1", retire: "keep", requiredBy: ["intake"], everyMs: DAY }];
+    await s.api.reconcile(s.w.ws, "test", "acct");
+    expect(new Date((await s.scope("c1")).next_at).getTime()).toBe(hour);
+  }), 30_000);
+
 // The Jira scopes the 12-09 review read as stale were one-time history walks that had finished (`every_ms` 0, no next pass);
 // Slack's thousands that really stopped (their connection lost its credential) carried no error and were listed nowhere.
 test("a scope due over an hour ago that never ran is listed with why; a finished one-time scope is not", () =>

@@ -16,7 +16,7 @@ export function oauthServer(o: { expiresIn?: number; openid?: boolean; nested?: 
   const codes = new Map<string, { client: string; redirect: string; challenge: string; scope: string }>();
   const refreshes = new Map<string, string>();
   const devices = new Map<string, { user: string; approved: boolean; client: string }>();
-  const stats = { register: 0, refresh: 0, tokens: 0, followed: 0, deviceClients: [] as string[], revoked: [] as string[] };
+  const stats = { register: 0, refresh: 0, tokens: 0, followed: 0, deviceClients: [] as string[], revoked: [] as string[], registered: [] as unknown[] };
   // `hold`: a refresh answers only once the test releases it.
   // `redirect`: the token endpoint answers a same-origin 307, which a client must not follow.
   // `clientSecret`: the code exchange must carry exactly this secret (in the body or as Basic auth), else invalid_client.
@@ -57,6 +57,7 @@ export function oauthServer(o: { expiresIn?: number; openid?: boolean; nested?: 
         case "/register": {
           stats.register += 1;
           const b: unknown = await req.json();
+          stats.registered.push(b);
           const uris = typeof b === "object" && b !== null && "redirect_uris" in b && Array.isArray(b.redirect_uris) ? b.redirect_uris.map(String) : [];
           const id = `client-${stats.register}`;
           clients.set(id, uris);

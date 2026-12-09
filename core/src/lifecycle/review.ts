@@ -1,6 +1,8 @@
 // The AI review of an update (plan p7, Trust): before the kernel asks the updater for any update it files the change from the
 // running kernel to the candidate and the manifest with the installed reviewer. A benign official update is approved with no
 // card and no notice; only a malice verdict refuses it, and the owner is told once. [R:core.destructive-only-review]
+import type { Tx } from "../store/index.ts";
+
 export type UpdateTarget = {
   release: string;
   /** sha256 of the published manifest asset: the updater's `/update` binds its run to this value. */
@@ -14,7 +16,13 @@ export type UpdateTarget = {
   ownerRequested?: boolean;
 };
 export type UpdateReviewer = (input: UpdateTarget) => Promise<{ decision: "approve" | "escalate" | "reject"; reason: string; /** The reviewer could not judge (a failed call, an unreadable answer): it approves, but never clears a refusal. */ failOpen?: boolean }>;
-export type OwnerNotice = { once(id: string, text: string, kind?: "alert" | "info"): Promise<void> };
+/**
+ * `subject`: what the notice is about (`connection:<name>`), so another page about it is not sent again. `under` makes the
+ * check and the record one transaction on `lock`: `want` runs under that lock, and the notice is recorded only when it says yes.
+ */
+export type OwnerNotice = {
+  once(id: string, text: string, kind?: "alert" | "info", subject?: string, under?: { lock: string; want?: (tx: Tx) => Promise<boolean> }): Promise<void>;
+};
 /** A refused update as the owner's Retry reads it back: the target the review judged, never "whatever is newest". */
 export type RefusedUpdate = Pick<UpdateTarget, "release" | "manifestSha256" | "kernel" | "manifest"> & { reason: string; at: Date };
 /** Refusals kept by manifest digest, durably: a rejected release is never installed by a restart or a later approval, until the owner retries it. */

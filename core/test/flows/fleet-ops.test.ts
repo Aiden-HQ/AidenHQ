@@ -151,11 +151,22 @@ test("an owner call reaches the owner only while live state backs it", async () 
   const steward = await l.agent("steward", true);
   await l.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'conn', 'official', 'd', 'loaded')", [l.ws]);
   await l.q(
-    "insert into core.connections (workspace_id, name, module, transport, status, lines) values ($1, 'slack', 'conn', '{}', 'needs_connect', null), ($1, 'github', 'conn', '{}', 'connected', $2)",
-    [l.ws, JSON.stringify([{ key: "sso:agglayer", label: "agglayer", value: "needs SSO", state: "warn" }])],
+    `insert into core.connections (workspace_id, name, module, transport, status, lines) values
+       ($1, 'slack', 'conn', '{}', 'needs_connect', null), ($1, 'slack_user', 'conn', $3, 'needs_connect', null),
+       ($1, 'mail', 'conn', '{}', 'needs_connect', null), ($1, 'mail_user', 'conn', $4, 'needs_connect', null),
+       ($1, 'github', 'conn', '{}', 'connected', $2)`,
+    [l.ws, JSON.stringify([{ key: "sso:agglayer", label: "agglayer", value: "needs SSO", state: "warn" }]), JSON.stringify({ auth: { credential: "slack" } }), JSON.stringify({ auth: { credential: "mail" } })],
+  );
+  // A delivered write-permission page on Slack asks for a different fix: it does not stand in for the lost sign-in. Mail's
+  // sign-in page reached the owner already (delivered, naming the user connection that borrows it): one outage, one page.
+  const write = randomUUID();
+  await l.q(
+    `insert into core.notices (workspace_id, source, kind, text, dedupe_key, state, subject, channels) values
+       ($1, 'test:slack-write', 'alert', 'pr_open is refused on velocity.', 'k1', 'delivered', $2, '{}'),
+       ($1, 'test:mail-page', 'alert', 'Mail needs connecting again.', 'k2', 'delivered', 'connection:mail_user', '{}')`,
+    [l.ws, `connection:slack:write:${write}`],
   );
   // pr_open on velocity failed two hours ago, and a release settled since.
-  const write = randomUUID();
   await l.q(
     `insert into core.writes (workspace_id, id, origin, connection, tool, args, digest, effect_key, authority, state, updated_at)
      values ($1, $2, '{"kind":"system","run":"t"}', 'github', 'pr_open', '{"repo":"o/velocity"}', 'd', $3, 'external', 'unknown', now() - interval '2 hours')`,
@@ -171,6 +182,9 @@ test("an owner call reaches the owner only while live state backs it", async () 
         alert("n2", "Velocity's PR needs the App's permission.", { class: "access", connection: "github" }),
         alert("n3", "pr_open is refused on velocity.", { class: "access", connection: "github", write }),
         alert("n4", "Slack lost its credential: reconnect it.", { class: "access", connection: "slack" }),
+        // One page per outage: the same need again, from anyone, or on a connection borrowing its sign-in, waits on the first page.
+        alert("n4b", "Mail still needs reconnecting.", { class: "access", connection: "mail" }),
+        alert("n4c", "Mail's user connection needs reconnecting.", { class: "access", connection: "mail_user" }),
         alert("n5", "agglayer needs SSO authorized.", { class: "access", connection: "github", need: "sso:agglayer" }),
         call("n6", "core__ask", { question: "Raise task_usd so #1 can publish?", owner: { class: "limit", setting: "task_usd", task: 1 } }),
         // One-tap answers ask something, whatever the kind says.
@@ -186,10 +200,12 @@ test("an owner call reaches the owner only while live state backs it", async () 
   expect(said[1]).toContain("reports nothing the owner must fix");
   expect(said[2]).toContain("release r9 settled after that failure");
   expect(said[3]).toContain("queued for the owner");
-  expect(said[4]).toContain("queued for the owner");
+  expect(said[4]).toContain("already_told");
+  expect(said[5]).toContain("already_told");
+  expect(said[6]).toContain("queued for the owner");
   // Task #1 (this run's own) has spent nothing: its cap is not what holds it.
-  expect(said[5]).toContain("not at the cap");
-  expect(said[6]).toContain("not_owner_only");
+  expect(said[7]).toContain("not at the cap");
+  expect(said[8]).toContain("not_owner_only");
   const told = (await l.events("notice.owner")).map((e) => z.object({ text: z.string(), subject: z.string().optional() }).parse(e.body));
   expect(told).toEqual([
     { text: "Slack lost its credential: reconnect it.", subject: "connection:slack" },
