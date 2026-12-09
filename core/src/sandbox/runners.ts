@@ -244,7 +244,6 @@ export function startRunners(d: RunnerDeps, o: { backstopMs: number } = { backst
       await opened;
       await loop.run();
     },
-    hold: loop.hold,
     async close() {
       closed = true;
       await loop.close();

@@ -425,7 +425,6 @@ export function createNotices(d: Deps) {
     },
     /** Takes in every new notice and delivers every due one; resolves when the pass is done. */
     pass: () => (loop ? loop.run() : pass()),
-    hold: async () => (await loop?.hold()) ?? (() => undefined),
     start() {
       if (loop) return;
       const l = serialPass("notify", pass, d.backstopMs ?? 5000);

@@ -1,7 +1,15 @@
+import { AsyncLocalStorage } from "node:async_hooks";
+
+type Held = { hold(): Promise<() => void> };
+/** Every loop made while a scope runs registers in it: `holdScope` then holds them all, whoever starts them later. */
+const scope = new AsyncLocalStorage<Set<Held>>();
+export const inLoopScope = <T>(loops: Set<Held>, f: () => T): T => scope.run(loops, f);
+
 // Runs a pass on every kick, never two at once; a kick during a pass runs one more pass after it.
 // `hold` stops the loop between passes: it resolves once no pass is running, kicks are remembered, and the release runs
 // the pass they asked for (a test world holds every loop while it puts the database back).
-export function serialPass(name: string, pass: () => Promise<void>, backstopMs: number) {
+// `settle` names work the pass starts beside itself (a vendor reconcile, a volume trim): a hold waits for it too.
+export function serialPass(name: string, pass: () => Promise<void>, backstopMs: number, settle?: () => Promise<unknown> | undefined) {
   let running: Promise<void> | undefined;
   let again = false;
   let held = 0;
@@ -22,7 +30,7 @@ export function serialPass(name: string, pass: () => Promise<void>, backstopMs: 
   };
   const timer = setInterval(kick, backstopMs);
   kick();
-  return {
+  const loop = {
     kick,
     // Resolves once a pass that began after the call has ended (after the release, when held).
     async run() {
@@ -34,6 +42,7 @@ export function serialPass(name: string, pass: () => Promise<void>, backstopMs: 
     async hold(): Promise<() => void> {
       held++;
       while (running) await running;
+      await settle?.();
       let released = false;
       return () => {
         if (released) return;
@@ -51,10 +60,17 @@ export function serialPass(name: string, pass: () => Promise<void>, backstopMs: 
       while (running) await running;
     },
   };
+  scope.getStore()?.add(loop);
+  return loop;
 }
 
-/** Holds every loop given, resolves when none is mid-pass; the returned release lets them all run again. */
-export async function holdAll(loops: ({ hold(): Promise<() => void> } | undefined)[]): Promise<() => void> {
-  const releases = await Promise.all(loops.map((l) => l?.hold()));
-  return () => releases.forEach((r) => r?.());
+/** Work that runs beside the loops (a source reconcile): a hold in the scope waits for it to end. */
+export function holdWaits(settle: () => Promise<unknown> | undefined): void {
+  scope.getStore()?.add({ hold: async () => (await settle(), () => undefined) });
+}
+
+/** Holds every loop in the scope, resolves when none is mid-pass; the release lets them all run again. */
+export async function holdLoops(loops: Set<Held>): Promise<() => void> {
+  const releases = await Promise.all([...loops].map((l) => l.hold()));
+  return () => releases.forEach((r) => r());
 }

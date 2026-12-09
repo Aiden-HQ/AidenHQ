@@ -563,7 +563,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     }
   }
 
-  const loop = serialPass("sandbox", pass, o.backstopMs);
+  const loop = serialPass("sandbox", pass, o.backstopMs, () => Promise.all([sweeping, trimming]));
   const listening = store.listen("sandbox", { notify: () => loop.kick(), reconnected: () => loop.kick() });
   void opened.then(() => loop.kick());
   return {
@@ -572,11 +572,6 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     pass: async () => {
       await opened;
       await loop.run();
-    },
-    hold: async () => {
-      const release = await loop.hold();
-      await Promise.all([sweeping, trimming]);
-      return release;
     },
     async close() {
       closed = true;

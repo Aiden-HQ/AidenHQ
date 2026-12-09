@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { holdAll, serialPass } from "../src/work/index.ts";
+import { holdLoops, inLoopScope, serialPass } from "../src/work/index.ts";
 
 // A world puts its database back inside `hold`: a pass that began before it finishes first, and none starts until the release.
 test("hold waits out a pass in flight, keeps kicks until the release, then runs the pass they asked for", async () => {
@@ -31,14 +31,20 @@ test("hold waits out a pass in flight, keeps kicks until the release, then runs 
   await loop.close();
 });
 
-test("holdAll holds every loop and one release lets them all run again", async () => {
+test("holdLoops holds every loop started in the scope, later ones too, and one release lets them all run again", async () => {
   const ran: string[] = [];
-  const a = serialPass("a", async () => void ran.push("a"), 60_000);
-  const b = serialPass("b", async () => void ran.push("b"), 60_000);
+  const loops = new Set<{ hold(): Promise<() => void> }>();
+  const a = inLoopScope(loops, () => serialPass("a", async () => void ran.push("a"), 60_000));
+  const b = await inLoopScope(loops, async () => {
+    await Promise.resolve(); // a loop started later in the scope registers too
+    return serialPass("b", async () => void ran.push("b"), 60_000);
+  });
+  const outside = serialPass("c", async () => void ran.push("c"), 60_000);
+  await outside.run();
   await a.run();
   await b.run();
   ran.length = 0;
-  const release = await holdAll([a, undefined, b]);
+  const release = await holdLoops(loops);
   a.kick();
   b.kick();
   expect(ran).toEqual([]);
@@ -47,4 +53,5 @@ test("holdAll holds every loop and one release lets them all run again", async (
   expect([...new Set(ran)].sort()).toEqual(["a", "b"]);
   await a.close();
   await b.close();
+  await outside.close();
 });
