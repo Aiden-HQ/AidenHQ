@@ -201,6 +201,15 @@ export const LEGACY_UNITS: readonly string[] = [
   "aidenhq-transcripts.service",
   "aidenhq-ci-runner@.service",
   "aidenhq-thp.service",
+  // The legacy installer's own user units (aidenhq-distro install.sh `disk_guard`, on every install it made): its disk guard
+  // (the updater's reclaim replaces it) and, on installs from before the lean core, the run-history prune, the runner and the
+  // gateway, whose unit files an update never removed.
+  "aidenhq-disk-guard.service",
+  "aidenhq-disk-guard.timer",
+  "prune-runs.service",
+  "prune-runs.timer",
+  "aidenhq-runner.service",
+  "aidenhq-gateway.service",
 ];
 
 /**
@@ -256,6 +265,8 @@ type CheckedFacts = {
   /** Legacy is already frozen, or its warehouse already read-only: a rollback would undo what someone else set. */
   frozen: boolean;
   warehouseReadOnly: boolean;
+  /** Volumes of legacy's warehouse project while no warehouse container exists: a warehouse taken down, its data kept (never "none"). */
+  warehouseOrphans?: string[];
   /** Legacy compose services in the new core's project that hold a name the held core starts before reopen. */
   clashes: string[];
   /** The CI runners legacy keeps enabled while its ci module is on, and whether the target release ships their image. */
@@ -289,6 +300,7 @@ export function checkedProblems(f: CheckedFacts): string[] {
   if (f.dataElsewhere) out.push(`legacy keeps its data at ${f.dataElsewhere}, outside the checkout: the importer reads <checkout>/data`);
   if (f.frozen) out.push("legacy is already frozen: run aidenhq-freeze off first");
   if (f.warehouseReadOnly) out.push("the legacy warehouse is already read-only: reset its default_transaction_read_only first");
+  if (f.warehouseOrphans?.length) out.push(`legacy's warehouse has no container but its data is kept (${f.warehouseOrphans.join(", ")}): start the warehouse again, then run the cutover again`);
   if (f.clashes.length) out.push(`legacy compose services clash with the new core's: ${f.clashes.join(", ")}`);
   if ((f.ciRunners ?? 0) > 0 && f.runnerImage === false) out.push(`legacy runs ${f.ciRunners} CI runners, but the target release ships no ci-runner image: private repositories' CI would stop`);
   return out;

@@ -82,9 +82,10 @@ const ADAPTER_OWNER: Record<string, { sql: string; account(sender: string): stri
 };
 
 /** The account an adapter connection will report, or undefined when legacy's warehouse has no message of the owner's to say (the owner approves its chats again). */
-export async function adapterAccount(warehouseUrl: string, connection: string): Promise<string | undefined> {
+export async function adapterAccount(warehouseUrl: string | null, connection: string): Promise<string | undefined> {
   const known = ADAPTER_OWNER[connection];
-  if (!known) return undefined;
+  // No legacy warehouse: no stored message names the owner.
+  if (!known || warehouseUrl === null) return undefined;
   const wh = readOnlyPg(warehouseUrl);
   try {
     const [row] = await wh.rows(z.object({ v: z.string() }), known.sql);

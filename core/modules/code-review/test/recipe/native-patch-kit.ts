@@ -23,7 +23,7 @@ export function codexDir() {
 }
 
 /** A model endpoint that records each request and answers with a review (a verdict of "patch is correct"), or fails the ones in `fail`. */
-export async function endpoint(fail: number[] = [], found?: string, verdictOverride?: object, onRequest?: () => void, onPush: object[] = [], limited: (n: number) => boolean = () => false) {
+export async function endpoint(fail: number[] = [], found?: string, verdictOverride?: object, onRequest?: () => void, onPush: object[] = [], limited: (n: number) => boolean = () => false, options: { failStatus?: number; answer?: string } = {}) {
   const requests: any[] = [];
   const verdict = JSON.stringify(verdictOverride ?? { findings: found ? [{ title: "[P1] it breaks", body: "Failure scenario: a(1) returns 2", confidence_score: 0.9, priority: 1, code_location: { absolute_file_path: found, line_range: { start: 1, end: 1 } } }] : [], overall_correctness: found ? "patch is incorrect" : "patch is correct", overall_explanation: "ok", overall_confidence_score: 0.9 });
   const server = http.createServer((req, res) => {
@@ -38,9 +38,9 @@ export async function endpoint(fail: number[] = [], found?: string, verdictOverr
       requests.push(JSON.parse(b || "{}"));
       onRequest?.();
       if (limited(requests.length)) { res.writeHead(429, { "content-type": "application/json" }); return res.end(JSON.stringify({ error: { message: "rate limit exceeded: openai/gpt-6.2-sol is temporarily rate-limited upstream. Please retry shortly", type: "rate_limit_exceeded", code: "rate_limit_exceeded" } })); }
-      if (fail.includes(requests.length)) { res.writeHead(400, { "content-type": "application/json" }); return res.end(JSON.stringify({ error: { message: "rejected" } })); }
+      if (fail.includes(requests.length)) { res.writeHead(options.failStatus ?? 400, { "content-type": "application/json" }); return res.end(JSON.stringify({ error: { message: "rejected" } })); }
       const sse = (type: string, d: object) => res.write(`event: ${type}\ndata: ${JSON.stringify({ type, ...d })}\n\n`);
-      const item = { type: "message", role: "assistant", id: `m${requests.length}`, content: [{ type: "output_text", text: verdict }] };
+      const item = { type: "message", role: "assistant", id: `m${requests.length}`, content: [{ type: "output_text", text: options.answer ?? verdict }] };
       res.writeHead(200, { "content-type": "text/event-stream" });
       sse("response.created", { response: { id: `r${requests.length}` } }); sse("response.output_item.added", { output_index: 0, item }); sse("response.output_item.done", { output_index: 0, item });
       sse("response.completed", { response: { id: `r${requests.length}`, usage: { input_tokens: 1, output_tokens: 1, total_tokens: 2 } } }); res.end();

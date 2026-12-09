@@ -215,3 +215,22 @@ test("account.identify records the login of the account the call is bound to, an
   // The hosts stay until the module reports them again: the report follows each reconcile, and a cached one would not repeat.
   expect(await hosts()).toEqual({ "acme.example.com": "T012AB" });
 });
+
+test("registration states its application_type, and a callback naming another issuer is refused", async () => {
+  const s = await setup();
+  const first = await s.authorize("sgn-dyn");
+  // Opened on the loopback address: a native client.
+  expect(s.v.stats.registered[0]).toMatchObject({ application_type: "native" });
+  // RFC 9207: an `iss` that isn't the server the sign-in started with is a mix-up; the state is spent and nothing saved.
+  const forged = new URL(first.back);
+  forged.searchParams.set("iss", "https://evil.example");
+  expect((await s.land(forged)).status).not.toBe(200);
+  expect(await s.status("sgn-dyn")).toEqual({ status: "needs_connect", problem: null });
+  expect((await s.land(first.back)).status).not.toBe(200);
+  // The issuer it did start with (a trailing slash is the same issuer) connects.
+  const good = await s.authorize("sgn-dyn");
+  const named = new URL(good.back);
+  named.searchParams.set("iss", `${s.v.base}/`);
+  expect((await s.land(named)).status).toBe(200);
+  expect(await s.status("sgn-dyn")).toEqual({ status: "connected", problem: null });
+});

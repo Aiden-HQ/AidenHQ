@@ -399,7 +399,7 @@ describe("cutover offsets", () => {
 
   // An adapter connection's account is the one that links after the cutover; legacy's warehouse names it by the owner's own messages.
   async function adapterScopes(s: Setup, messages: { sender_id: string; outgoing: boolean }[]) {
-    const wh = new pg.Client({ connectionString: s.ctx.src.warehouseUrl });
+    const wh = new pg.Client({ connectionString: s.ctx.src.warehouseUrl ?? undefined });
     await wh.connect();
     try {
       await wh.query("create schema if not exists src_telegram; create table if not exists src_telegram.messages (sender_id text, outgoing boolean)");
