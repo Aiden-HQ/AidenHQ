@@ -1,7 +1,7 @@
 // aidenhq-updater: the host program outside the kernel that verifies releases and runs each upgrade as a locked, resumable
 // state machine (plan p7 Tasks 2-6). It imports only zod and core/src/kinds (`updater-standalone`).
 export { CoreManifest, FORMAT, NIGHT_RETRIES, NIGHT_WINDOW, Phase, RETRY_BACKOFF_MS, Retries, UpdaterState, chooseRelease, compareCore, dumpDue, inNightWindow, next, nightFiling, preflight, pullOnlyFailure, resumeAction, retryDue, settled, type Retry, type Sizes, type StepResult } from "./decide.ts";
-export { RateLimited, Refused, fetchPublished, github, verifyManifest, type ReleaseRun, type ReleaseSource, type VerifyCtx } from "./manifest.ts";
+export { Channel, RateLimited, Refused, fetchPublished, github, readChannel, verifyManifest, type ReleaseSource, type VerifyCtx } from "./manifest.ts";
 export { EXIT_RESTART, Restart, archKey, repair, replaceBinary, resume, runUpgrade, type Host, type RunOpts } from "./run.ts";
 export { Busy, STATE_DIR, cutoverStore, fileStore, withLock, type Alert, type Fs } from "./state.ts";
 export { HEADER, INTERNAL_NETWORK, PROJECT, Paths, UID, adaptersOf, originOf, provisionPlan, renderCompose, type Exposure, type Front } from "./compose.ts";
@@ -23,7 +23,7 @@ export { CLAIMED_MS, DRAIN_MS, afterGood, cutover, cutoverCli, cutoverDryRun, ty
 export { LAYOUT_MARK, cutoverCore, cutoverPaths, type CoreSide, type CoreSideDeps, type CutoverPaths } from "./cutover-core.ts";
 export { FreezeStatus, OPEN_SQL, PC_RESET_SH, QUIESCE_SQL, RESET_SQL, TERMINATE_SQL, WRITABLE_SESSION, hasWarehouse, isWarehouse, legacyHost, type LegacyHost, type LegacyMounts, type LegacyRecord, type WarehouseAccess } from "./legacy-host.ts";
 export { appendInstallLog, INSTALL_LOG, install, type InstallDeps, type InstallFlags } from "./install.ts";
-export { SelfUpdated } from "./wire.ts";
+export { SelfUpdated, wire } from "./wire.ts";
 export { seedFiles } from "./seed.ts";
 export { moduleVolume, volumeOwners } from "./module-services.ts";
 export { carryServices, serviceLine, servicePlans, type ServicePlan } from "./services-carry.ts";

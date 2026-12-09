@@ -1,12 +1,10 @@
-// Fakes for the updater tests: release manifests, a GitHub that serves one release, a recording Host and an in-memory Fs.
+// Fakes for the updater tests: release manifests, a distro that serves them, a recording Host and an in-memory Fs.
 import { createHash } from "node:crypto";
-import type { CoreManifest, Fs, Host, ReleaseRun, ReleaseSource, UpdaterState } from "../../src/updater/index.ts";
+import type { CoreManifest, Fs, Host, ReleaseSource, UpdaterState } from "../../src/updater/index.ts";
 
 export const h = (c: string, n = 64) => c.repeat(n);
-export const RUNNING_KERNEL = h("1", 40);
+const RUNNING_KERNEL = h("1", 40);
 export const KERNEL = h("2", 40);
-export const TAG_COMMIT = h("3", 40);
-export const RUN_URL = "https://github.com/Aiden-HQ/aidenhq-distro/actions/runs/42";
 
 export function manifest(o: Partial<CoreManifest> = {}): CoreManifest {
   return {
@@ -20,32 +18,15 @@ export function manifest(o: Partial<CoreManifest> = {}): CoreManifest {
   };
 }
 
-export type GitHubWorld = {
-  file: Record<string, unknown>; asset: Record<string, unknown>; tagOnMain: boolean; kernelOnMain: boolean; ciGreen: boolean;
-  descends: boolean; prerelease: boolean; run: ReleaseRun;
-};
+/** The distro as the updater reads it: the stable channel file, the manifests on main and the release assets. */
+export type Distro = { channel?: unknown; manifests?: Record<string, unknown>; binaries?: Record<string, Uint8Array> };
 
-/** One published release, `core-2026.12.20` unless the file says otherwise, every check passing until a test changes one. */
-export function world(o: Partial<GitHubWorld> = {}): GitHubWorld {
-  const { tested: _t, ...file } = manifest();
+export function source(d: Distro = {}): ReleaseSource {
+  const bytes = (v: unknown) => new TextEncoder().encode(JSON.stringify(v));
   return {
-    file, asset: { ...file, tested: RUN_URL }, tagOnMain: true, kernelOnMain: true, ciGreen: true, descends: true, prerelease: false,
-    run: { path: ".github/workflows/release-core.yml", head_sha: TAG_COMMIT, head_branch: "core-2026.12.20", event: "workflow_dispatch", status: "completed", conclusion: "success", jobs: { verify: "success", publish: "success", latest: "success" } },
-    ...o,
-  };
-}
-
-export function source(w: GitHubWorld, binaries: Record<string, Uint8Array> = {}): ReleaseSource {
-  return {
-    tagCommit: async (name) => (name === w.file.release ? TAG_COMMIT : null),
-    onMain: async (repo, sha) => (repo === "distro" ? sha === TAG_COMMIT && w.tagOnMain : w.kernelOnMain),
-    descends: async () => w.descends,
-    fileAt: async (commit, path) => (commit === TAG_COMMIT && path === `core/releases/${String(w.file.release)}.json` ? JSON.stringify(w.file) : null),
-    release: async () => ({ draft: false, prerelease: w.prerelease }),
-    run: async () => w.run,
-    ciGreen: async () => w.ciGreen,
-    graduated: async () => (w.prerelease ? [] : [String(w.file.release)]),
-    asset: async (release, file) => binaries[file] ?? new TextEncoder().encode(release === w.file.release && file === `${release}.json` ? JSON.stringify(w.asset) : "{}"),
+    channel: async () => (d.channel === undefined ? null : bytes(d.channel)),
+    manifest: async (name) => (d.manifests?.[name] === undefined ? null : bytes(d.manifests[name])),
+    asset: async (_release, file) => d.binaries?.[file] ?? new Uint8Array(),
   };
 }
 

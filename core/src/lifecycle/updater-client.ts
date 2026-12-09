@@ -48,7 +48,7 @@ export function deployPort(client: Pick<FullClient, "state">): DeployPort {
   };
 }
 
-/** The updater could not check for updates because GitHub's API budget is spent: not a failure of the update line, retried at `retryAt` (epoch ms). */
+/** The updater could not check for updates because GitHub's rate limit is spent: not a failure of the update line, retried at `retryAt` (epoch ms). */
 export class CheckDeferred extends Error {
   retryAt: number;
   constructor(message: string, retryAt: number) {

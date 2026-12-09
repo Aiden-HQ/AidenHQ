@@ -252,6 +252,7 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   kernel, the module host, the Board web and the launcher entry behind `ENTRYPOINT aidenhq` (`bin/aidenhq.ts`: `kernel`, `migrate`,
   `schema --packaged`, `prepared`, `open --release <r>`, `ready`, `sandbox-args`, `launcher`). `src/lifecycle/` is the reopen gate (a kernel
   starts held and opens only when `core_meta.reopened` has a row for its release), the SIGTERM drain and the update review.
+  The updater takes the releases the distro's stable channel lists (or one the owner names) and trusts the distro's main (`src/updater/manifest.ts`, `docs/design/core-releases.md`).
   `release-pins.json` pins the upstream and official-module images a release names (`release-core.yml` adds the aidenhq image and the
   ones it builds: the adapters, the gate, the computer, monitoring's Prometheus, Alertmanager and Grafana, the server manager's SSH service, Primer's server and the CI runner). `src/updater/` also renders the
   compose file (`compose.ts`) and runs the host (`host.ts`: dump, restore, pull, up, prune; the kernel's AppArmor and seccomp profiles are

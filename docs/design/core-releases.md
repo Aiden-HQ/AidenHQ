@@ -1,0 +1,69 @@
+# Core releases: the channel, the trust root and the release contract
+
+How a new-core install finds, trusts and takes a release. The updater code is `core/src/updater/manifest.ts` (discovery and
+verification) and `core/src/updater/wire.ts` (`check`, `newest`). Cutting, graduating and promoting live in the distro
+(`Aiden-HQ/aidenhq-distro` README, "New-core releases"). The legacy line is `release-updates.md`.
+
+## The contract
+
+Every installed updater reads these before it can update itself, so they never change except through a required stop
+(below) whose updater already reads the new form:
+
+- **The channel:** `core/stable.json` on the distro's `main`, read from
+  `https://raw.githubusercontent.com/Aiden-HQ/aidenhq-distro/main/core/stable.json`. The file is
+  `{ "newest": <name> | null, "stops": [<name>, …] }`. The updater ignores unknown keys, so the file may grow. A missing
+  file, or `newest: null`, means nothing is promoted yet.
+- **The manifest:** `core/releases/<name>.json` on the distro's `main`, read from the same host. Its format is
+  `CoreManifest` (`core/src/updater/decide.ts`). `format` above the updater's own makes it self-update first. Every format
+  keeps `kernel` and `updater` (exactly `linux-amd64` and `linux-arm64`).
+- **The binaries:** release assets `aidenhq-updater-linux-<arch>` at
+  `https://github.com/Aiden-HQ/aidenhq-distro/releases/download/<name>/`, checked against the manifest's sha256.
+- **The images:** `ghcr.io/aiden-hq/*` or each key's pinned upstream repository, always by digest.
+- **The name:** `core-<YYYY.M.D[.N]>`, ordered part by part (`compareCore`). Legacy updaters match only `v?<digits>` names,
+  so they never see a core release.
+
+## Trust
+
+The distro's `main` is the trust root. Only the release workflow's App and reviewed pull requests write it, and the
+updater reads nothing else that decides a release. HTTPS from GitHub delivers the files. The manifest pins every binary
+by sha256 and every image by digest, so a changed release asset or registry tag installs nothing.
+
+The checks run before anything is pulled:
+
+- the name is a core name and the manifest names itself;
+- a kernel-filed update carries the review of these exact bytes;
+- the release is not older than the running one (the same one again is a repair);
+- the images come from the official namespace or their pinned upstream.
+
+The release workflow checks the rest before it cuts: the kernel is on the product's main with `ci-required` green, the
+images exist for both architectures, and the product's release tiers pass. Signed manifests are a follow-up.
+
+## Discovery and promotion
+
+The updater checks hourly, and the kernel files the update at night (02:00 to 05:00) or on Update now:
+
+1. It reads the channel.
+2. It verifies each listed release newer than the one it runs (`newest` and `stops`).
+3. It takes the newest that its running release can reach (`min_from`, `chooseRelease`). A host before a stop takes the
+   stop first, then the next.
+
+A release the channel does not list is taken only when the owner names it (`aidenhq-updater update <name>` as root, or
+Update now with a release). It passes the same checks.
+
+Promotion (`graduate-core`, then `promote.ts`) is the only writer of the channel, and it writes nothing else:
+
+- The promoted release becomes `newest`, and its `min_from` joins `stops`.
+- A `min_from` the channel does not list yet is refused, because a host could never reach the release.
+- GitHub's pre-release flag and "latest" are never touched. Core releases stay pre-releases on GitHub, so updaters from
+  before the channel never take one by themselves.
+
+## Stops and retention
+
+Stops follow [R:core.release-stops]. The legacy cutover checkpoint is the first. Stops are rare, and the release notes
+announce each one.
+
+## Migrations
+
+[R:core.migration-order] covers names and order, and [R:core.migrations-forward] covers forward-only changes, expand then
+contract, and squashing. A dump is taken before any upgrade that packages a new migration (`schema`). A squash is the
+separate baseline lane's work, and it lands only in a stop release.
