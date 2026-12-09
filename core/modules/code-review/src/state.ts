@@ -8,6 +8,8 @@ export type Tx = { query: HostApi["db"]["query"] };
 export type Ref = { repo: string; number: number };
 
 const num = (v: unknown): number => (typeof v === "number" ? v : Number(v));
+// Postgres hands a timestamptz back as a Date; `String(Date)` would drop its milliseconds and tie same-second attempts.
+const time = (v: unknown): number => (v instanceof Date ? v.getTime() : new Date(String(v)).getTime());
 
 /** One review run's id: the same head, moment and combo give the same id, so a replayed event queues nothing twice. */
 export const runId = (r: Ref & { head: string; moment: Moment; kind: string }, c: { engine: string; model: string; effort: string; mandatory?: boolean }) =>
@@ -17,9 +19,10 @@ function runOf(r: Record<string, unknown>): Run {
   const posted = r.posted === "pending" || r.posted === "posted" || r.posted === "refused" ? r.posted : null;
   const status = r.status === "queued" || r.status === "running" || r.status === "done" || r.status === "failed" || r.status === "skipped" ? r.status : "failed";
   return {
+    id: text(r.id),
     engine: r.engine === "codex" || r.engine === "claude-code" || r.engine === "codegenie" || r.engine === "codex-native" ? r.engine : "codex",
     model: text(r.model), effort: text(r.effort), moment: r.moment === "push" ? "push" : "open", head: text(r.head), status, posted,
-    why: typeof r.why === "string" ? r.why : null, partial: typeof r.partial === "string" ? r.partial : null, created: new Date(String(r.created_at)).getTime(),
+    why: typeof r.why === "string" ? r.why : null, partial: typeof r.partial === "string" ? r.partial : null, created: time(r.created_at),
   };
 }
 

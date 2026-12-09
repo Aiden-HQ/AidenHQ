@@ -68,7 +68,7 @@ queue, which the new kernel removed. Owner, 2026-12-08: "Codex for all agents no
     workspace (later runs find what earlier ones checked out).
   - The turn's agent messages stream to the live preview as the owned loop's text does (`/stream`, as the attempt that holds
     the box), ending when the run does.
-- **Owner chat** runs the same way, under the lane's rules kept in code: the 8 s acknowledgement, the promise check (one
+- **Owner chat** runs the same way, under the lane's rules kept in code: the 8 s acknowledgement (only on a run that answers the owner's own message), the promise check (one
   more turn on the thread), the failure reply after the last retry, the 30-minute check on filed work, no destructive
   tools.
 - **No other runtime** (owner, 2026-12-08). Every attempt runs in its computer; the owned loop is deleted, with
