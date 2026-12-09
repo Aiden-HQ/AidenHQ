@@ -15,7 +15,7 @@ import { deliverEach, z } from "@aidenhq/core-sdk";
 import { repairConflict } from "./repair.ts";
 import { APPROVE, ASSIGN, carryVerify, carryWhy, DISMISS, forkReviewBegan, FORK_REVIEW, isMember, MERGE, NOTE, readFacts, RERUN, RESOLVE_THREAD, RETARGET, RETITLE, UPDATE_BRANCH, workflowRun, type Facts } from "./codehost.ts";
 import { parseEvent, prsOf, type Ev } from "./events.ts";
-import { decide, HELD, PAUSED, REFUSES, statusLine, wantedAll, type Ask, type Book, type Decision, type Fix } from "./round.ts";
+import { decide, HELD, PAUSED, REFUSES, refusesWhy, statusLine, wantedAll, type Ask, type Book, type Decision, type Fix } from "./round.ts";
 import { effective, type Settings } from "./settings.ts";
 
 export type Query = HostApi["db"]["query"];
@@ -311,15 +311,21 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
         "select 1 from fixes where repo = $1 and number = $2 and head = $3 and (marker like '%:conflicts' or marker like '%:conflicts+%') union all select 1 from repairs where repo = $1 and number = $2 and head = $3 and phase = 'apply' and plan->>'ci_regenerates' = 'true'",
         [repo, n, r.head],
       )).rowCount > 0;
-    if (r.fork && r.head !== "" && r.state === "active" && f.state === "open") return hold(q, e, n, r, { kind: "hold", hold: "fork", why: "a new commit came from the fork, so it needs a new hand-off" }, out);
+    // Whatever hold the PR was under: the generic resume below takes a new head, but a fork's new commit is its author's and needs
+    // a fresh hand-off, so a held fork is checked here too (a fork hold itself already says it).
+    if (r.fork && r.head !== "" && f.state === "open" && (r.state === "active" || (r.state === "held" && r.held_kind !== "fork"))) return hold(q, e, n, r, { kind: "hold", hold: "fork", why: "a new commit came from the fork, so it needs a new hand-off" }, out);
     // A new head starts its own counters, and resumes a PR held by a cap or a stalled fix; a retargeted PR's new head has its base.
     await q("update adoptions set head = $3, head_at = now(), regen = $4, retargeted = false, wakes = 0, merge_asked = null, merge_asked_at = null, refused = null, refused_at = null, state = case when state = 'held' and held_kind in ('cap', 'stall') and held_for is distinct from 'reapprove' then 'active' else state end, held_kind = case when state = 'held' and held_kind in ('cap', 'stall') and held_for is distinct from 'reapprove' then null else held_kind end where repo = $1 and number = $2", [repo, n, f.head, regen]);
     r = (await adoption(q, repo, n)) ?? r;
   }
   // A hold on the code host's refusal lifts once it no longer refuses at that head (a change request dismissed, a rule changed).
-  if (r.state === "held" && r.held_kind === "stall" && r.held_why?.startsWith(REFUSES) && f.state === "open" && f.head === r.head && f.verdict.do !== "fail") {
-    await q("update adoptions set state = 'active', held_kind = null, held_why = null where repo = $1 and number = $2", [repo, n]);
-    r = { ...r, state: "active", held_kind: null, held_why: null };
+  // A verdict that still fails for a new reason is lifted too, so the round re-decides and the PR says its current blocker.
+  if (r.state === "held" && r.held_kind === "stall" && r.held_why?.startsWith(REFUSES) && f.state === "open" && f.head === r.head) {
+    const why = refusesWhy(f.verdict.why);
+    if (f.verdict.do !== "fail" || why !== r.held_why) {
+      await q("update adoptions set state = 'active', held_kind = null, held_why = null where repo = $1 and number = $2", [repo, n]);
+      r = { ...r, state: "active", held_kind: null, held_why: null };
+    }
   }
   // A fork whose author stopped letting maintainers push: Ship can't work it.
   if (r.fork && !f.canModify && f.state === "open" && r.state === "active") return hold(q, e, n, r, { kind: "hold", hold: "fork", why: "its fork no longer lets maintainers push" }, out);

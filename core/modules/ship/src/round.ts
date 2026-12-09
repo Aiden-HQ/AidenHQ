@@ -195,8 +195,9 @@ export function decide(s: Settings, b: Book, f: Facts, paused: boolean): Decisio
   }
   // The code host's own verdict (checks, code review, receipts, the merge queue) comes first: a merge is asked only when it says merge.
   // One it says needs something done (a branch rule, a change request, a skipped scan) holds the PR where a person and the Fleet
-  // Steward see why; waiting on it would never end.
-  if (!f.ready && f.verdict.do === "fail") return { kind: "hold", hold: "stall", why: `${REFUSES}${f.verdict.why || "no reason given"}` };
+  // Steward see why; waiting on it would never end. The hold is quiet: only a person can clear its blocker, and a push from the fix's
+  // agent would cancel an approval without clearing it (subscriber.ts rechecks the verdict as branch rules change).
+  if (!f.ready && f.verdict.do === "fail") return { kind: "hold", hold: "stall", why: refusesWhy(f.verdict.why), quiet: true };
   if (!f.ready) return { kind: "idle", why: `waiting for the code host's merge verdict${f.verdict.why ? `: ${f.verdict.why}` : ""}` };
   // A repo code review doesn't watch has no tier: its own `unwatched` rule says whether Ship merges it.
   const rule = f.tier ? s.by_tier[f.tier].merge : s.unwatched.merge;
@@ -208,6 +209,8 @@ export function decide(s: Settings, b: Book, f: Facts, paused: boolean): Decisio
 
 /** The start of a hold on the code host's `fail` verdict: it lifts at the same head once that verdict no longer fails (subscriber.ts). */
 export const REFUSES = "the code host won't merge it: ";
+/** Its words for one verdict, with the code host's own reason when it gave one. */
+export const refusesWhy = (why: string | undefined) => `${REFUSES}${why || "no reason given"}`;
 // A held or paused status: the next round that works the PR again says so with the hand-off line.
 export const HELD = "Ship stopped working on this pull request: ";
 export const PAUSED = "Ship is paused on this pull request (a draft or the stop label). Take it off to resume.";
