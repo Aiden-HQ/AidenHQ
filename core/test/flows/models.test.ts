@@ -2,7 +2,7 @@ import { afterEach, describe, expect, test } from "bun:test";
 import { ModelError, ROLES, createModels, createOpenRouter, type Models, type Picks, type TurnRequest } from "../../src/models/index.ts";
 import { answer, fakeServer, fnCall, listed, message } from "../fake-openrouter.ts";
 
-const MODELS = { data: ["~deepseek/deepseek-flash-latest", "~openai/gpt-luna-latest", "~openai/gpt-sol-latest", "~z-ai/glm-flash-latest", "openrouter/auto", "~anthropic/claude-x"].map((id) => listed(id)) };
+const MODELS = { data: ["~deepseek/deepseek-flash-latest", "~openai/gpt-luna-latest", "amazon/ergo-1.0", "~z-ai/glm-flash-latest", "openrouter/auto", "~anthropic/claude-x"].map((id) => listed(id)) };
 let stop: (() => Promise<void>)[] = [];
 afterEach(async () => {
   for (const s of stop) await s();
@@ -70,6 +70,15 @@ describe("models: the OpenRouter provider", () => {
       expect(r.body["provider"]).toEqual({ zdr: true });
       expect(r.body["store"]).toBe(false);
     }
+  });
+
+  test("the advisor role is Ergo 1.0 at medium effort, sent as reasoning.effort", async () => {
+    const { or, models } = setup();
+    const pick = models.resolve("role:advisor");
+    expect(pick).toEqual({ model: "amazon/ergo-1.0", effort: "medium" });
+    await models.turn(req(pick.model, { effort: pick.effort }), ports().x);
+    expect(or.requests.at(-1)?.body["model"]).toBe("amazon/ergo-1.0");
+    expect(or.requests.at(-1)?.body["reasoning"]).toEqual({ effort: "medium" });
   });
 
   test("session affinity header is per agent", async () => {

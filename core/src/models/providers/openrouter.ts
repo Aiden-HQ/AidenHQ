@@ -18,7 +18,7 @@ export const OPENROUTER_WEB_SEARCH_TOKENS = OPENROUTER_WEB_SEARCH.parameters.max
 export const OPENROUTER_PICKS: Picks = {
   default: { model: "~deepseek/deepseek-flash-latest", effort: "high" },
   checker: { model: "~openai/gpt-luna-latest", effort: "" },
-  advisor: { model: "~openai/gpt-sol-latest", effort: "high" },
+  advisor: { model: "amazon/ergo-1.0", effort: "medium" },
   chat: { model: "~z-ai/glm-flash-latest", effort: "high" },
 };
 
