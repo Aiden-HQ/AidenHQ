@@ -41,12 +41,12 @@ test("the legacy slack-live store: bindings and notes carry, owed events are owe
   for (let i = 0; i < 2; i++) {
     const r = await run();
     if (!("ok" in r)) throw new Error(JSON.stringify(r));
-    const v = r.value as { counts: Record<string, number>; dropped: { table: string; why: string }[]; obligations: unknown[] };
+    const v = r.value as { counts: Record<string, unknown>; dropped: { table: string; why: string }[]; obligations: unknown[] };
     expect(v.obligations).toEqual([
       { legacyRef: "1", key: "outbox:Ev1", state: "outbox", file: SLACK_DB },
       { legacyRef: "replay:Ev3", key: "outbox:Ev3", state: "kv.replay", file: SLACK_DB },
     ]);
-    expect(v.counts).toEqual({ bindings: 1, channel_memory: 1, owner_dm: 1 });
+    expect(v.counts).toMatchObject({ bindings: { carried: 1 }, channel_memory: { carried: 1 }, owner_dm: { read: 1, carried: 1 } });
     const why = v.dropped.map((d) => `${d.table}: ${d.why}`).sort();
     expect(why).toEqual([
       "kv.bind: 1 rows: a binding to a channel or agent the new core does not have",

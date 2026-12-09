@@ -233,9 +233,13 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   listed in the import report and reported once by the chief of staff; a module's `legacy_import` may read it from there later.
   What of the warehouse the import cannot carry (a schema neither `src_*` nor `app_*`, a keyless `src_*` table) is dumped whole
   (custom format) into `legacy-archive/warehouse/` the same way. A legacy `src_*` table with no table of its name in the new core that a
-  module declares in `legacy_import.warehouse` is left by the warehouse copy and handed to that module's import as rows; on an install
-  already moved, `aidenhq import --module <m>` runs that import again from a copy of legacy's warehouse (a module whose import reads
-  warehouse tables alone; `reimportModuleWarehouse`). Live data is carried, never archived: the local code host's bare
+  module declares in `legacy_import.warehouse` is left by the warehouse copy and handed to that module's import as rows; one of a source a
+  module serves that it does not declare is counted lost, and a declared table missing from its module's own source while that source
+  holds other tables stops the import. On an install already moved, `aidenhq import --module <m>` runs that import again from a copy of
+  legacy's warehouse (a module whose import reads warehouse tables alone; `reimportModuleWarehouse`). Every import step, and every
+  module's `legacy_import` per kind (the SDK's `LegacyCount`: `read`, `carried` written or matched, `skipped` by reason; `tally()` counts
+  it), accounts for each legacy row it read: verification's `counts` check fails the move on any shortfall, and every skip is a
+  `skipped` row of the report with how many rows it left out. Live data is carried, never archived: the local code host's bare
   repositories go whole into the kernel's (`carryLocalRepos`), the server manager's state folder into its service's volume.
   `test/flows/cutover-census.test.ts` checks the map names every store, table and file legacy's official modules and kernel can create.
 - The release image and the kernel's lifecycle (phase 7): `Dockerfile` (build context: the repository root; `bun run build:image`) holds the

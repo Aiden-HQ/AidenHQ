@@ -14,9 +14,16 @@ const Input = z.object({
   idmap: z.object({ tasks: z.record(z.string(), z.string()), numbers: z.record(z.string(), z.string()), agents: z.record(z.string(), z.string()), markers: z.record(z.string(), z.string()).default({}), keys: z.record(z.string(), z.string()).default({}), identifiers: z.record(z.string(), z.string()).default({}) }),
 });
 
-/** What an import returns: rows carried per table, source cursors, tables dropped with why, and the work still owed. */
+/**
+ * One kind of legacy row as an import accounted for it: `read` legacy rows, `carried` written or matched in the module's store
+ * (a row already there counts), `skipped` left out by reason. The cutover's verification fails when `carried` and `skipped`
+ * account for fewer rows than were read.
+ */
+export type LegacyCount = { read: number; carried: number; skipped?: Record<string, number> };
+
+/** What an import returns: rows accounted per kind, source cursors, tables dropped with why, and the work still owed. */
 export type LegacyResult = {
-  counts: Record<string, number>;
+  counts: Record<string, LegacyCount>;
   cursors?: { source: string; account: string; scope: string; cursor: z.infer<typeof Cursor>; liveSince: string; everyMs: number; historyDays: number; retire: "keep" | "purge" }[];
   dropped?: { table: string; why: string }[];
   /** What the import should say that is neither carried nor lost (an input the cutover did not stage), listed in the report without reading as data loss. */
@@ -25,6 +32,24 @@ export type LegacyResult = {
   work?: { agent: string; routine: string; key: string; body: unknown }[];
   obligations?: { legacyRef: string; key: string; state: string; file: string; dueAt?: string }[];
 };
+
+/**
+ * Counts an import's rows per kind: `read` what the legacy query returned, then `carried` or `skipped` (with why) each row it
+ * handled. A row read and neither carried nor skipped is a shortfall the cutover's verification stops on.
+ */
+export function tally(): { counts: Record<string, LegacyCount>; read(kind: string, n: number): void; carried(kind: string, n?: number): void; skipped(kind: string, why: string, n?: number): void } {
+  const counts: Record<string, LegacyCount> = {};
+  const of = (kind: string) => (counts[kind] ??= { read: 0, carried: 0, skipped: {} });
+  return {
+    counts,
+    read: (kind, n) => void (of(kind).read += n),
+    carried: (kind, n = 1) => void (of(kind).carried += n),
+    skipped: (kind, why, n = 1) => {
+      const s = (of(kind).skipped ??= {});
+      s[why] = (s[why] ?? 0) + n;
+    },
+  };
+}
 
 type LegacyStore = {
   /** The file's path under the legacy root, as an obligation names it. */
