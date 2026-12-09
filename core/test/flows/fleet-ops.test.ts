@@ -212,8 +212,8 @@ test("the Steward's disk alert says no agent can prune: a claim the grants refut
     {
       events: calls(
         alert("d1"),
-        alert("d2", { class: "grant", tool: "docker_prune" }),
-        alert("d3", { class: "grant", tool: "maintenance_run" }),
+        alert("d2", { class: "grant", connection: "server_manager", tool: "docker_prune" }),
+        alert("d3", { class: "grant", connection: "server_manager", tool: "maintenance_run" }),
         alert("d4", { class: "security" }),
       ),
     },
@@ -223,8 +223,8 @@ test("the Steward's disk alert says no agent can prune: a claim the grants refut
   await l.settled(disk);
   const said = texts(l, steward);
   expect(said[0]).toContain("not_owner_only");
-  expect(said[1]).toContain("no tool docker_prune exists");
-  expect(said[2]).toContain("server-manager holds maintenance_run: hand it to it with task_create");
+  expect(said[1]).toContain("no tool server_manager.docker_prune exists");
+  expect(said[2]).toContain("server-manager holds server_manager.maintenance_run: hand it to it with task_create");
   // A security call names its signal, and a disk filling is none of them.
   expect(said[3]).toContain("schema");
   expect((await l.events("notice.owner")).length).toBe(0);
@@ -235,7 +235,7 @@ test("Aiden's ladder on a task the Steward filed (an answerable security alert, 
   const chief = await l.agent("chief");
   const steward = await l.agent("steward", true);
   await l.q("update core.agents set reports_to = $2 where id = $1", [steward, chief]);
-  const text = "~3,249 pre-cutover security verdicts were lost at the cutover and cannot be restored. Accept the loss?";
+  const text = "~3,000 pre-cutover security verdicts were lost at the cutover and cannot be restored. Accept the loss?";
   l.replyAs(
     chief,
     {
@@ -254,7 +254,7 @@ test("Aiden's ladder on a task the Steward filed (an answerable security alert, 
   const own = await fromSchedule(l, steward, "Fleet Ops: check");
   await l.settled(own);
   await l.q("update core.tasks set status = 'open' where id = $1", [own]);
-  const filed = await filedBy(l, steward, chief, "Owner decision: accept loss of ~3,249 verdicts", own);
+  const filed = await filedBy(l, steward, chief, "Owner decision: accept the loss of the verdicts", own);
   await l.settled(filed);
   const said = texts(l, chief);
   expect(said[0]).toContain("alert_only");
@@ -270,7 +270,7 @@ test("a decision deep in fleet work (a task an engineer filed under the Steward'
   const steward = await l.agent("steward", true);
   const amara = await l.agent("amara");
   const iris = await l.agent("iris");
-  const merge = "Velocity PR #49 is blocked by a broken review gate: it needs your one-time manual merge.";
+  const merge = "The app's PR #7 is blocked by a broken review gate: it needs your one-time manual merge.";
   l.replyAs(iris, { events: calls(call("m1", "core__notify", { kind: "decision", text: merge, questions: [{ question: "Merged it?", options: ["Merged it - deploy", "Hold"] }] })) }, { events: answer("Asked the Steward.") });
   const alert = await l.tx((t) => createTask(t, { title: "Alert: disk filling", assignee: { agent: steward }, by: { kind: "system" }, authority: "owner" }));
   await l.settled(alert);
@@ -278,10 +278,17 @@ test("a decision deep in fleet work (a task an engineer filed under the Steward'
   const churn = await filedBy(l, steward, amara, "Investigate postgres temp churn", alert);
   await l.settled(churn);
   await l.q("update core.tasks set status = 'open' where id = $1", [churn]);
-  const deploy = await filedBy(l, amara, iris, "Deploy velocity main with the rollup interval", churn);
+  const deploy = await filedBy(l, amara, iris, "Deploy the app with the new rollup interval", churn);
   await l.settled(deploy);
   expect(texts(l, iris)[0]).toContain("not_owner_only");
   expect((await l.events("notice.owner")).length).toBe(0);
+
+  // A task the Steward put on the owner's board is fleet work too: a part's handoff there passes the same gate.
+  const boarded = await l.tx((t) => createTask(t, { title: "Merge the app's PR", assignee: { user: l!.ownerId }, by: { kind: "agent", agent: steward, attempt: AttemptId.parse(randomUUID()) }, authority: "owner" }));
+  l.replyAs(iris, { events: calls(call("h1", "core__task_handoff", { comment: merge })) }, { events: answer("Back to the Steward.") });
+  const part = await filedBy(l, iris, iris, "Track the merge", boarded);
+  await l.settled(part);
+  expect(texts(l, iris).at(-1)).toContain("not_owner_only");
 
   // The same decision on the owner's own task reaches them: the owner asked for that work.
   l.replyAs(iris, { events: calls(call("m2", "core__notify", { kind: "decision", text: "Deploy the calendar change now?" })) }, { events: answer("Asked.") });

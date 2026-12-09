@@ -264,7 +264,9 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
           // Fleet work tells the owner something now only when the owner alone can act on it (ownerGate, as for a question).
           // Answer buttons ask something whatever the kind says, so they count as a decision here.
           if (kind === "decision" || kind === "alert" || notice.questions) {
-            const bad = await ownerGate(tx, ws, { task, agent: a.agent, call: p.owner, asks: kind === "decision" || notice.questions !== undefined });
+            // Both the run's own task and the one the notice names: naming another task of yours never leaves fleet work.
+            const asks = kind === "decision" || notice.questions !== undefined;
+            const bad = (await ownerGate(tx, ws, { task: a.task, agent: a.agent, call: p.owner, asks })) ?? (task === a.task ? undefined : await ownerGate(tx, ws, { task, call: p.owner, asks }));
             if (bad) return { code: bad.code, why: bad.why };
           }
           const limit = await notifyBrake(tx, ws, { agent: a.agent, task, kind, now: e.now(), timezone: e.facts().timezone, key: { source: "core", id: a.effectKey(name) } });
