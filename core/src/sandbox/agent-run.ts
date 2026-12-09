@@ -34,8 +34,8 @@ export type AgentRunAsk = {
   repos: string[];
   // What the kernel says before the turn (legacy's "Before you build" push policy).
   notes: string[];
-  // The names of the tools the run's attempt is offered (its grants within its scope): a thread resumes only under the set it began with.
-  tools: string[];
+  // The tools the run's attempt is offered (its grants within its scope; `core`: the core's own): a thread resumes only under the set it began with.
+  tools: { name: string; core: boolean }[];
   // Codex's own web search: the run is offered the `web` tools (its agent's `web_search`, its recipe's scope).
   web: boolean;
   agentName: string;
@@ -107,8 +107,9 @@ const Thread = z.object({ spec: z.unknown(), provider: z.string(), harness_sessi
 const Frozen = z.looseObject({ handbook: z.string(), fresh: z.boolean() });
 const ToolSet = z.looseObject({ toolSet: z.string().optional() });
 
-/** What the model is offered, as one digest: the tool names, and whether the task is untrusted (which leaves only the core's). */
-export const toolSetOf = (names: readonly string[], untrusted: boolean): string => createHash("sha256").update(JSON.stringify([[...new Set(names)].sort(), untrusted])).digest("hex");
+/** What the model is offered, as one digest of the tool names: an untrusted task is offered only the core's. */
+export const toolSetOf = (tools: AgentRunAsk["tools"], untrusted: boolean): string =>
+  createHash("sha256").update(JSON.stringify([...new Set(tools.filter((t) => t.core || !untrusted).map((t) => t.name))].sort())).digest("hex");
 const Billed = z.looseObject({ plan: z.object({ billedUsd: z.number().optional() }).optional() });
 
 /**

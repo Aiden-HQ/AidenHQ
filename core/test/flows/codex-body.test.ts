@@ -7,6 +7,7 @@ import { WorkspaceId, type TaskId } from "../../src/kinds/index.ts";
 import { codexOutcome, madeNoChange } from "../../src/loop/index.ts";
 import type { ProviderId } from "../../src/models/index.ts";
 import { answer } from "../fake-openrouter.ts";
+import { toolSetOf } from "../../src/sandbox/agent-run.ts";
 import { codeHostFor, launcherClient, localCodeHost, markUntrusted, mentionedRepos, reclaimVolumes } from "../../src/sandbox/index.ts";
 import { comment, createTask, resumeWait, startChat } from "../../src/work/index.ts";
 import { loopWorld, type LoopWorld } from "../loop-world.ts";
@@ -107,6 +108,12 @@ test("a run is a Codex turn in a box: launched with the legacy prompt, its final
   await l.settled(task, 2);
   expect((await l.comments(task)).map((c) => c.body)).not.toContain("NO_REPLY");
 }, 30_000);
+
+test("an untrusted run's tool set is the core's alone, whatever else is granted", () => {
+  const core = { name: "core__report", core: true };
+  expect(toolSetOf([core, { name: "gh__pr_read", core: false }], true)).toBe(toolSetOf([core], true));
+  expect(toolSetOf([core, { name: "gh__pr_read", core: false }], false)).not.toBe(toolSetOf([core], false));
+});
 
 test("a thread resumes only under the tool set it began with: a grant that changed between runs starts a fresh thread", async () => {
   const l = await codexWorld();
