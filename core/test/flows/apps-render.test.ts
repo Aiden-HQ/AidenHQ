@@ -4,6 +4,7 @@ import { cpSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AppPort, AppStatus } from "../../launcher/protocol.ts";
+import { appsPart } from "../../src/apps/index.ts";
 import type { AppImages } from "../../src/apps/index.ts";
 import type { JobOutcome, JobPort, JobRun } from "../../src/sandbox/index.ts";
 import { identityProbes } from "../../modules/apps-platform/src/checks.ts";
@@ -117,7 +118,7 @@ async function makeWorld(o: { image?: boolean } = {}) {
   const w = await hostWorld({
     livenessMs: 30_000,
     dirs: { official, local: join(RENDER, "local") },
-    apps: { port: launcher.port, images, toolsUrl: "http://gate:3131/apps/v1", jobs: fake.jobs, ...(o.image === false ? {} : { renderImage: IMAGE }), lookup: async (host) => (dns[host] ?? []).map((address) => ({ address })) },
+    parts: { apps: appsPart }, apps: { port: launcher.port, images, toolsUrl: "http://gate:3131/apps/v1", jobs: fake.jobs, ...(o.image === false ? {} : { renderImage: IMAGE }), lookup: async (host) => (dns[host] ?? []).map((address) => ({ address })) },
   });
   const refused = [...w.host.registry.refused.entries()];
   if (refused.length) throw new Error(`refused: ${JSON.stringify(refused)}`);
