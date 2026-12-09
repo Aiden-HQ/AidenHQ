@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { join } from "node:path";
 import { EXTRA } from "./docker.ts";
 import { canaryNetwork } from "./appnet.ts";
-import { type AppService, type AppVolume, appRunId, containerName, LABEL, PLAN_LOGIN, PRODUCT_OUT_OF_SCOPE, type LaunchSpec, type Limits } from "./protocol.ts";
+import { type AppService, type AppVolume, appRunId, containerName, LABEL, PLAN_LOGIN, PRODUCT_OUT_OF_SCOPE, TRIM_MARKER, type LaunchSpec, type Limits } from "./protocol.ts";
 
 // `blankLabels`: labels the image carries that the app container must not (Docker Compose's), set empty. `ip`: an app
 // container's own address on its network.
@@ -17,6 +17,10 @@ export const outRoot = (state: string, id: string) => join(runDir(state, id), "o
 export const outDir = (state: string, id: string, gen: number) => join(outRoot(state, id), `g${gen}`);
 export const inDir = (state: string, id: string) => join(runDir(state, id), "in");
 export const loginDir = (state: string) => join(state, "claude-login");
+// One package-manager cache for the trusted sessions (bun and npm), a named volume Docker makes on first use: a workspace volume holds no
+// download cache of its own (bun's was ~350 MB per task). A different filesystem from the workspace, so installs copy out of it.
+export const PKG_CACHE_VOLUME = "aidenhq-pkg-cache";
+export const PKG_CACHE = "/aidenhq-cache";
 
 // An app's secrets, one folder per generation, kept while it runs (its restart policy restarts it with them). The run's
 // `app` folder is 0700, so only the launcher and the box see them.
@@ -79,8 +83,11 @@ export function runArgs(id: string, gen: number, spec: LaunchSpec, c: Ctx): stri
   const v = (...m: string[]) => m.flatMap((x) => ["-v", x]);
 
   if (spec.kind === "session") {
+    // A session the kernel marks `ownCache` (the owner's login, or untrusted code) neither reads nor writes what other boxes share.
+    const shared = !spec.ownCache;
     const env = {
       AIDENHQ_GATEWAY_URL: c.boxUrl, OPENROUTER_BASE_URL: `${c.boxUrl}/api/v1`, HOME: "/workspace/.aidenhq/home", GIT_TERMINAL_PROMPT: "0",
+      ...(shared ? { BUN_INSTALL_CACHE_DIR: `${PKG_CACHE}/bun`, npm_config_cache: `${PKG_CACHE}/npm` } : {}),
     };
     // A session on the owner's Claude plan gets the claude box's login folder, read-write: the unmodified CLI refreshes the
     // login by replacing the file in place (rotating its refresh token), which a read-only or single-file mount would break,
@@ -89,7 +96,7 @@ export function runArgs(id: string, gen: number, spec: LaunchSpec, c: Ctx): stri
     const plan = spec.sessionJson.plan ? [`${planLogin(c.state)}:${PLAN_LOGIN}`] : [];
     return [
       ...head(spec.limits), ...(c.envFile ? ["--env-file", c.envFile] : []), ...Object.entries(env).flatMap(([k, x]) => ["-e", `${k}=${x}`]), "-w", "/workspace",
-      ...v(resolv, `${out}:/aidenhq-out`, `${inn}:/aidenhq-in:ro`, ...(spec.volume ? [`${spec.volume}:/workspace`] : []), ...plan),
+      ...v(resolv, `${out}:/aidenhq-out`, `${inn}:/aidenhq-in:ro`, ...(spec.volume ? [`${spec.volume}:/workspace`] : []), ...(shared ? [`${PKG_CACHE_VOLUME}:${PKG_CACHE}`] : []), ...plan),
       spec.image,
     ];
   }
@@ -216,3 +223,18 @@ export function serviceArgs(id: string, gen: number, spec: AppSpecOf & { one: Ap
   const head = ["run", "-d", "--name", serviceContainer(id, gen, svc.name), `--runtime=${c.runtime}`, "--init", "--network", appNetwork(id), ...limits(spec.limits), "--security-opt", "no-new-privileges", ...labels];
   return appArgs(head, { id, gen, spec, isMain: false }, svc, c);
 }
+
+// What a closed task's workspace volume drops (launcher api.ts): in each repo clone only git-ignored directories (found by name, checked with git check-ignore) of these unmistakably regenerable names (a dist or build folder may hold what an agent wrote) (never
+// a tracked file or an ignored file the agent may have written, such as .env), and the home's package caches. A marker tells the
+// next run on the volume (runner agent.ts) that dependencies must be installed again.
+const REGENERABLE = ["node_modules", ".next", ".nuxt", ".turbo", "coverage", "target"];
+export const TRIM_SCRIPT = [
+  "set -e",
+  // check-ignore, never `git clean` with a pathspec: a glob that matches nothing there still cleans every ignored path.
+  `for d in /workspace/*/; do [ -e "$d.git" ] || continue; find "$d" -name .git -prune -o -type d \\( ${REGENERABLE.map((n) => `-name '${n}'`).join(" -o ")} \\) -print -prune | while IFS= read -r x; do if git -c safe.directory='*' -C "$d" check-ignore -q "$x"; then rm -rf "$x"; fi; done; done`,
+  "rm -rf /workspace/.aidenhq/home/.bun/install/cache /workspace/.aidenhq/home/.npm",
+  `mkdir -p /workspace/.aidenhq && : > /workspace/${TRIM_MARKER}`,
+].join("\n");
+
+// The cache's size cap (launcher api.ts): everything in it goes when it holds more than `max` bytes.
+export const capScript = (max: number) => `[ "$(du -sk ${PKG_CACHE} | cut -f1)" -le ${Math.floor(max / 1024)} ] || find ${PKG_CACHE} -mindepth 1 -delete`;

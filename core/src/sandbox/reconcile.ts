@@ -290,10 +290,11 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     }
     // The repo image chosen at launch, else the computer image.
     const image = z.string().nullable().parse(rows[0].image) ?? d.image();
+    const untrusted = r.task_id && (await store.pool.query("select 1 from core.code_untrusted where workspace_id = $1 and task_id = $2", [r.workspace_id, r.task_id])).rowCount;
     await d.launcher.context(r.id, await contextTar(spec.skills, (id) => d.skillDir(r.workspace_id, id)));
     const launch: LaunchSpec = {
       kind: "session", image, token: d.mint(r.id, gen), limits: SESSION_LIMITS, deadlineAt: spec.deadlineAt, sessionJson: spec,
-      ...(r.volume ? { volume: r.volume } : {}),
+      ...(r.volume ? { volume: r.volume } : {}), ...(spec.plan || untrusted ? { ownCache: true as const } : {}),
     };
     const out = await d.launcher.put(r.id, { gen, spec: launch });
     // A repo image Docker no longer has: the session starts on the computer image, and the stale image row goes (the next
@@ -523,6 +524,8 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
 
   // Retention under the same gate and lock as every other launcher call.
   let sweeping: Promise<void> | undefined;
+  let trimming: Promise<void> | undefined;
+  let cappedAt = 0;
   async function retain() {
     if (!open || closed) return;
     const lock = await store.pool.connect();
@@ -539,6 +542,18 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
       }
     } finally {
       lock.release();
+    }
+    // Apart from the launcher lock too: a trim holds its volume's lock for a whole container run, and other volumes' stops and launches must not wait on it.
+    if (!trimming) {
+      trimming = trimClosedVolumes(store, d.launcher, d.image(), d.now())
+        .then(async () => {
+          const at = d.now().getTime();
+          // A cap a live session put off stays due: the next pass asks again, and only one that ran spends the hour.
+          if (at - cappedAt < CAP_EVERY_MS) return;
+          if (await capPackageCache(store, d.launcher, d.image())) cappedAt = at;
+        })
+        .catch((e: unknown) => console.error("sandbox: volumes could not be trimmed", e))
+        .finally(() => (trimming = undefined));
     }
     // Apart from the pass and the launcher lock: a repo's git queue may be slow, and nothing waits on it. One sweep at a time.
     if (!sweeping) {
@@ -653,6 +668,53 @@ export async function reclaimVolumes(store: Store, launcher: LauncherClient, now
     // The days above ran; a launcher that cannot say how much room is left is the next pass's to ask again.
     console.error("sandbox: the launcher's disk could not be read", e);
   }
+}
+
+// A closed task's volume is trimmed once its boxes are done (reclaimVolumes removes it a day later): dependencies, package caches
+// and build output go, the checkouts and their changes stay. Each volume once per closing: a run started later (the task reopened)
+// leaves rows not yet trimmed, so the next closing trims again. Under the volume's lock, like a launch and a removal.
+export async function trimClosedVolumes(store: Store, launcher: LauncherClient, image: string, now: Date, batch = 5): Promise<void> {
+  // The closed volumes whose boxes are done and that no trim has covered since: asked for the batch, and again for one volume under its lock.
+  const due = (db: Pick<Tx, "query">, volume: string | null, limit: number) =>
+    db.query(
+      `select v.volume from (
+         select task_id, volume, workspace_id, bool_or(state in ${LIVE}) as live, max(created_at) as started, bool_or(volume_trimmed_at is null) as untrimmed
+         from core.sandboxes where volume is not null and volume = coalesce($2, volume) group by workspace_id, volume, task_id) v
+       join core.tasks t on t.workspace_id = v.workspace_id and t.id = v.task_id
+       where not v.live and v.untrimmed and t.status in ('done', 'cancelled') and v.started <= t.updated_at
+       order by v.started, v.volume
+       limit $1`,
+      [limit, volume],
+    );
+  for (const r of (await due(store.pool, null, batch)).rows) {
+    try {
+      const volume = z.string().parse(r.volume);
+      await store.tx(async (tx) => {
+        await tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [volume]);
+        // A task reopened or a box queued since the read keeps its dependencies. A run admitted after this check waits on the lock
+        // above and finds the volume trimmed, with the note to install again.
+        if (!(await due(tx, volume, 1)).rowCount) return;
+        await launcher.trimVolume(volume, image);
+        await tx.query("update core.sandboxes set volume_trimmed_at = $2 where volume = $1 and volume_trimmed_at is null", [volume, now]);
+      });
+    } catch (e) {
+      console.error(`sandbox: volume ${String(r.volume)} could not be trimmed`, e);
+    }
+  }
+}
+
+// The shared package cache is wiped once it passes this size: it only saves downloads, and holds every version any task installed.
+const PKG_CACHE_MAX_BYTES = 20e9;
+// The cap costs a container run, and the cache fills over hours: once an hour is enough, not every pass.
+const CAP_EVERY_MS = 60 * 60_000;
+// Only while no session runs on it: one installing from it would lose files mid-run. A session with its own cache (the plan
+// login, or untrusted code) does not hold the shared one back. True when the launcher was asked.
+export async function capPackageCache(store: Store, launcher: LauncherClient, image: string): Promise<boolean> {
+  const shared = `select 1 from core.sandboxes s where s.kind = 'session' and s.state in ${LIVE}
+    and not (s.spec ? 'plan' or exists (select 1 from core.code_untrusted u where u.workspace_id = s.workspace_id and u.task_id = s.task_id)) limit 1`;
+  if ((await store.pool.query(shared)).rowCount) return false;
+  await launcher.capPackageCache(image, PKG_CACHE_MAX_BYTES);
+  return true;
 }
 
 // The branches agent boxes uploaded for `code.publish` and left staged in the kernel's cache go with the box's volume (legacy's bundles lived
