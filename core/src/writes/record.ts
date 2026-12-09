@@ -1022,34 +1022,46 @@ export function createWrites(d: WriteDeps) {
     const waitTask = TaskId.nullable().parse(rows[0].wait_task);
     const origKey = z.string().nullable().parse(rows[0].origin_key);
     const actor: Actor = { kind: "user", user };
-    // A confirmation can hold several retries of one app_api request: the owner's word settles every one of them.
+    // A confirmation can hold several retries of one app_api request: the owner's word settles every one of them, and
+    // every run that attached a retry is woken, not only the one the confirmation itself names.
     const held = waitTask
-      ? z.array(z.object({ id: WriteId, task_id: TaskId.nullable() })).parse(
-          (await tx.query("select id, task_id from core.writes where workspace_id = $1 and wait_task = $2 and state = 'unknown' order by created_at, id for update", [ws, waitTask])).rows,
+      ? z.array(z.object({ id: WriteId, task_id: TaskId.nullable(), origin_key: z.string().nullable() })).parse(
+          (await tx.query(
+            `select w.id, w.task_id, i.origin_key from core.writes w
+             left join core.attempts a on a.workspace_id = w.workspace_id and a.id = w.attempt_id
+             left join core.work_items i on i.workspace_id = a.workspace_id and i.id = a.work_item
+             where w.workspace_id = $1 and w.wait_task = $2 and w.state = 'unknown' order by w.created_at, w.id for update of w`,
+            [ws, waitTask],
+          )).rows,
         )
-      : [{ id: WriteId.parse(id), task_id: task }];
+      : [{ id: WriteId.parse(id), task_id: task, origin_key: origKey }];
     for (const w of held) {
       // The owner's word replaces the lost send's reason, so the run never reads that reason as the vendor's result.
       await move(tx, ws, { id: w.id, state: "unknown", task_id: w.task_id }, { kind: "resolved", outcome }, actor, outcome === "delivered" ? { resolvedBy: "owner" } : "the owner says it was not delivered");
       await event(tx, ws, "delivery.resolved", w.id, actor, w.task_id, { outcome });
     }
-    // A detached delivery reopens its self-task with the outcome; an attempt's run has two waits naming this write; a
-    // write with no attempt has no run waiting on it.
-    if (waitTask) {
-      // Resume only the exact delivery wait this confirmation holds, and only while it still names a write being resolved:
-      // a reassigned self-task that now waits on something else must not take the old delivery's outcome.
+    // End every wait each held write left: the confirmation task's own wait (when it still names a write being resolved: a
+    // reassigned self-task waiting on something else must not take the old delivery's outcome), an attached retry's task
+    // wait, and the run's own delivery event before it escalates. The confirmation names only the write that created it, so
+    // a retry attached to it later is woken here too.
+    const waitOf = async (task: TaskId) => {
       const on = z
         .object({ kind: z.string(), wait: z.string(), write: z.string().optional() })
         .nullable()
-        .parse((await tx.query("select waiting_on from core.tasks where workspace_id = $1 and id = $2", [ws, waitTask])).rows[0]?.waiting_on ?? null);
-      const ids = new Set<string>(held.map((w) => w.id));
-      if (on?.kind === "delivery" && on.write && ids.has(on.write) && on.wait === `write:${on.write}:delivery`) {
-        await d.taskWaits.resumed(tx, ws, waitTask, on.wait, { outcome }, actor);
-      }
-    } else if (task && origKey) {
-      await d.taskWaits.resumed(tx, ws, task, waitName(origKey, "delivery", id), { outcome });
-      await d.engine.signal(tx, waitName(origKey, "delivery", id), { outcome });
-      await d.engine.signal(tx, waitName(origKey, "delivery", `${id}:escalated`), { outcome });
+        .parse((await tx.query("select waiting_on from core.tasks where workspace_id = $1 and id = $2", [ws, task])).rows[0]?.waiting_on ?? null);
+      return on?.kind === "delivery" && on.write && on.wait === `write:${on.write}:delivery` ? on : undefined;
+    };
+    const ids = new Set<string>(held.map((w) => w.id));
+    const waiters = new Set<TaskId>(waitTask ? [waitTask] : []);
+    for (const w of held) if (w.task_id !== null) waiters.add(w.task_id);
+    for (const task of waiters) {
+      const on = await waitOf(task);
+      if (on?.write && ids.has(on.write)) await d.taskWaits.resumed(tx, ws, task, on.wait, { outcome }, actor);
+    }
+    for (const w of held) {
+      if (!w.origin_key) continue;
+      await d.engine.signal(tx, waitName(w.origin_key, "delivery", w.id), { outcome });
+      await d.engine.signal(tx, waitName(w.origin_key, "delivery", `${w.id}:escalated`), { outcome });
     }
     return { id };
   }

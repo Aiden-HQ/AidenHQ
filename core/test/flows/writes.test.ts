@@ -454,9 +454,12 @@ test("retries of one app_api request from one task share one delivery confirmati
   expect(rows).toHaveLength(2);
   expect(rows.map((r) => r.wait_task)).toEqual([held[0]?.id, held[0]?.id]);
   expect(rows.map((r) => r.task_id)).toEqual([task, task]);
-  // The owner's one answer settles both retries of the same request.
+  // The retry's own run waits on its own write, under the task it was made on; the confirmation names only the first write.
+  await w.q("update core.tasks set status = 'waiting_owner', waiting_on = $2 where id = $1", [task, { kind: "delivery", wait: `write:${rows[1]?.id}:delivery`, write: rows[1]?.id }]);
+  // The owner's one answer settles both retries of the same request and wakes the task waiting on the second one.
   expect(await w.tx((x) => w.core.writes.resolveUnknown(x.tx, x.ws, rows[0]?.id as string, "delivered", { user: w.ownerId }))).toEqual({ id: rows[0]?.id });
   expect((await w.q("select state from core.writes where connection = 'apps' and tool = 'app_api' order by created_at")).map((r) => r.state)).toEqual(["delivered", "delivered"]);
+  expect(await w.q("select status, waiting_on from core.tasks where id = $1", [task])).toEqual([{ status: "open", waiting_on: null }]);
 });
 
 test("the same app_api request from another task keeps its own confirmation", async () => {

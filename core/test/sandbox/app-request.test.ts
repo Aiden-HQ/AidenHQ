@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import http from "node:http";
 import type { AddressInfo } from "node:net";
 import { readAppResponse, requestBudget } from "../../launcher/api.ts";
-import { APP_REQUEST_TIMEOUT_MS } from "../../launcher/protocol.ts";
+import { APP_REQUEST_MAX_TIMEOUT_MS, APP_REQUEST_TIMEOUT_MS } from "../../launcher/protocol.ts";
 
 // A shortened stand-in for the old fixed cap: the test must not sleep 30 s to show a slower answer is read.
 const OLD_CAP_MS = 40;
@@ -50,7 +50,10 @@ test("a gone caller stops the app fetch before its budget ends", async () => {
 
 test("an expired caller budget refuses the request before it is sent", () => {
   // Sending on a near-zero timer could still let a local app commit a write the caller has stopped waiting for.
-  expect(() => requestBudget(Date.now() - 1)).toThrow("the caller stopped waiting");
+  // An exhausted budget is told apart from a caller that disconnected, which the socket-close path reports.
+  expect(() => requestBudget(Date.now() - 1)).toThrow("budget ran out");
   expect(requestBudget(undefined)).toBe(APP_REQUEST_TIMEOUT_MS);
   expect(requestBudget(Date.now() + 60_000)).toBeGreaterThan(59_000);
+  // The caller's remaining time is clamped to the same cap the caller's own `timeoutMs` takes, so a huge budget is not a 400.
+  expect(requestBudget(Date.now() + 60 * 60_000)).toBe(APP_REQUEST_MAX_TIMEOUT_MS);
 });

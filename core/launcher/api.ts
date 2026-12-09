@@ -10,7 +10,7 @@ import { type Box, boxes, docker, ensureImage, exec, EXTRA, removeBox } from "./
 import { listConfined, Missing, openConfined, readConfined, readConfinedJson } from "./confined.ts";
 import { claimAddresses, ensureAppNetwork, ensureCanaryNetwork, memberHosts, removeAppNetwork, removeCanaryNetwork, sweepCanaryNetworks } from "./appnet.ts";
 import { appNetwork, appVolume, baseDir, composeVolume, type Ctx, imagesDir, inDir, JOB_KEEP_MS, loadedMarker, loginDir, outDir, outRoot, Refused, runArgs, runDir, secretsDir, serviceArgs, serviceContainer, sessionSecrets } from "./kinds.ts";
-import { APP_BODY_CAP, AppBuildOptions, APP_REQUEST_MAX, APP_REQUEST_TIMEOUT_MS, AppRequest, type AppResponse, type AppSpec, type AppStats, type AppStatus, AppVolume, PinnedImage, type RunnerSpec, appRunId, BuildId, BuildResult, CheckpointManifest, CheckResult, containerName, CONTEXT_MAX, ImageApp, JobResult, PutRun, type RunResult, REPO_IMAGE, RunId, type RunView, SYFT_IMAGE, HOST_SKIP, LABEL, PRODUCT_OUT_OF_SCOPE } from "./protocol.ts";
+import { APP_BODY_CAP, AppBuildOptions, APP_REQUEST_MAX, APP_REQUEST_MAX_TIMEOUT_MS, APP_REQUEST_TIMEOUT_MS, AppRequest, type AppResponse, type AppSpec, type AppStats, type AppStatus, AppVolume, PinnedImage, type RunnerSpec, appRunId, BuildId, BuildResult, CheckpointManifest, CheckResult, containerName, CONTEXT_MAX, ImageApp, JobResult, PutRun, type RunResult, REPO_IMAGE, RunId, type RunView, SYFT_IMAGE, HOST_SKIP, LABEL, PRODUCT_OUT_OF_SCOPE } from "./protocol.ts";
 import { TERM_ROUTE, termProxy } from "./term.ts";
 import { claudeBox, EXEC_ROUTE } from "./claude-box.ts";
 import { ciNetworkReady, runnerBusy, startRunner } from "./runner.ts";
@@ -46,13 +46,14 @@ async function body(req: http.IncomingMessage, max: number) {
   return Buffer.concat(chunks);
 }
 
-// The budget the app request gets: the caller's remaining time, or the default when it named none. No budget left means
-// the caller has stopped waiting, so the request is refused before sending rather than started on a near-zero timer.
+// The budget the app request gets: the caller's remaining time, capped like the caller's own `timeoutMs`, or the default when
+// it named none. No budget left means the caller has stopped waiting, so the request is refused before sending rather than
+// started on a near-zero timer, and an exhausted budget is told apart from a caller that disconnected.
 export function requestBudget(deadlineAt: number | undefined, now: number = Date.now()): number {
   if (deadlineAt === undefined) return APP_REQUEST_TIMEOUT_MS;
   const left = deadlineAt - now;
-  if (left <= 0) throw new Problem(409, "caller_gone", "the caller stopped waiting");
-  return left;
+  if (left <= 0) throw new Problem(409, "budget_expired", "the caller's budget ran out before the app was sent the request");
+  return Math.min(left, APP_REQUEST_MAX_TIMEOUT_MS);
 }
 
 // The caller's budget bounds the app's answer, not the fixed app-request default: a slow handler past the old cap is read.
@@ -101,7 +102,7 @@ function walkClean(dir: string) {
 
 const PROGRESS_BYTES = 256 * 1024;
 const LINE_MAX = 16 * 1024;
-const AppRequestBody = z.object({ gen: z.number().int().positive(), request: AppRequest, timeoutMs: z.number().int().positive().max(15 * 60_000).optional() }).strict();
+const AppRequestBody = z.object({ gen: z.number().int().positive(), request: AppRequest, timeoutMs: z.number().int().positive().max(APP_REQUEST_MAX_TIMEOUT_MS).optional() }).strict();
 const AppExec = z.object({ gen: z.number().int().positive(), script: z.string().regex(/^[a-z0-9][a-z0-9:_-]{0,63}$/), timeoutMs: z.number().int().min(1000).max(600_000) }).strict();
 const TermJson = z.object({ username: z.string().min(1), credential: z.string().min(1) });
 const CKPT_FILES = ["state.bundle", "harness.tar", "manifest.json"];
@@ -813,7 +814,8 @@ export function controlServer(cfg: Config, runtime: string) {
     const base = `http://${at.address}`;
     const url = new URL(base + r.path);
     if (url.origin !== base) throw new Problem(400, "bad_path", "the path leaves the app's origin");
-    // The caller's budget starts when it sent the request: time spent waiting for a lifecycle step is not the app's.
+    // The budget is what the caller had left when the launcher received the request, so time spent waiting behind a lifecycle
+    // step here is already deducted from it before the app sees it.
     return readAppResponse(url, r, requestBudget(o?.deadlineAt), o?.gone);
   }
 
