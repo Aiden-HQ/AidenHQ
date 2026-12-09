@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -6,12 +6,11 @@ import type { HostWorld } from "../../../test/modhost-world.ts";
 import { legacyInvoke } from "../../../test/legacy-stage.ts";
 import { MAINTAINER_STATE } from "../src/legacy-import.ts";
 import { maintainerWorld } from "./world.ts";
+import { resetSettings, sharedWorld, truncateModules } from "../../../test/shared-world.ts";
 
 let h: HostWorld | undefined;
-afterEach(async () => {
-  await h?.close();
-  h = undefined;
-});
+// One world for the file, emptied before each journey.
+const fresh = sharedWorld(() => maintainerWorld(), async (w) => (await truncateModules(w, "maintainer"), await resetSettings(w)));
 
 const NOW = Date.now();
 // A synthetic state.json (neutral names): both values are JSON strings, as the legacy key-value store kept them.
@@ -54,7 +53,7 @@ let pos = 5000;
 const ev = (kind: string, data: Record<string, unknown>, extra: Record<string, unknown> = {}) => ({ position: String(pos++), source: "github", kind, actor: { kind: "connector", connection: "github" }, body: { resource: "acme/api", kind, data, ...extra } });
 
 test("the filed fix and build tasks, triaged issues, the day's runs and the decisions import; the rest is reported dropped", async () => {
-  h = await maintainerWorld();
+  h = await fresh();
   const root = legacy();
   const first = await legacyInvoke(h, "maintainer", root, [MAINTAINER_STATE]);
   expect(first).toMatchObject({ ok: true, value: { counts: { filed: 3, decisions: 1, triage_runs: 3 } } });
@@ -73,7 +72,7 @@ test("the filed fix and build tasks, triaged issues, the day's runs and the deci
 });
 
 test("after the import a relabel, a reopen or a re-opened issue files nothing the legacy service had filed", async () => {
-  h = await maintainerWorld();
+  h = await fresh();
   await legacyInvoke(h, "maintainer", legacy(), [MAINTAINER_STATE]);
   // Issues 7 and 9 (odd: the stand-in trusts their labels) were filed before the cut-over; 21 is new.
   const out = await deliver(h, [ev("issues.labeled", { number: 7, label: "agent-fix" }), ev("issues.reopened", { number: 7 }), ev("issues.labeled", { number: 9, label: "agent-build" }), ev("issues.labeled", { number: 21, label: "agent-fix" }), ev("issues.opened", { number: 5, state: "open" }, { author: "ann" })]);
@@ -84,7 +83,7 @@ test("after the import a relabel, a reopen or a re-opened issue files nothing th
 });
 
 test("a state with no issues state imports nothing", async () => {
-  h = await maintainerWorld();
+  h = await fresh();
   const root = mkdtempSync(join(tmpdir(), "legacy-maintainer-empty-"));
   mkdirSync(dirname(join(root, MAINTAINER_STATE)), { recursive: true });
   writeFileSync(join(root, MAINTAINER_STATE), "{}");

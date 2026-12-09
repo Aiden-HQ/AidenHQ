@@ -1,13 +1,14 @@
-import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { connectionDir } from "../../src/modhost/index.ts";
 import { NO_CONSUMER, verifyImport, writeVerifyReport } from "../../src/cutover/index.ts";
 import { append } from "../../src/events/index.ts";
 import { comment } from "../../src/work/index.ts";
-import { importedWorld, INTAKE, KERNEL, VAPID_PAIR, type Imported } from "../cutover-world.ts";
+import { dropImportedTemplate, importedWorld, INTAKE, KERNEL, VAPID_PAIR, type Imported } from "../cutover-world.ts";
 
 setDefaultTimeout(60_000);
 
 let open: Imported | undefined;
+afterAll(dropImportedTemplate);
 afterEach(async () => {
   await open?.close();
   open = undefined;
@@ -26,10 +27,10 @@ describe("import verification", () => {
   test("a clean import passes, and its report replaces the last one", async () => {
     open = await importedWorld();
     const report = await verify(open);
-    expect(report.checks.map((c) => [c.name, c.ok])).toEqual(["counts", "references", "permissions", "history", "obligations", "offsets", "warehouse", "credentials", "apps", "runs"].map((n) => [n, true]));
+    expect(report.checks.map((c) => [c.name, c.ok])).toEqual(["counts", "references", "permissions", "history", "obligations", "offsets", "warehouse", "credentials", "apps", "runs", "profile"].map((n) => [n, true]));
     await writeVerifyReport(open.owner, report);
     await writeVerifyReport(open.owner, report);
-    expect(await open.q("select ref, why from cutover.report where kind = 'verify' order by ref")).toHaveLength(10);
+    expect(await open.q("select ref, why from cutover.report where kind = 'verify' order by ref")).toHaveLength(11);
   });
 
   test("an orphan comment fails references", async () => {

@@ -1,17 +1,21 @@
 import { afterAll, beforeAll, expect, test } from "bun:test";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { legacyInvoke } from "../../../test/legacy-stage.ts";
 import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
 import { STATE_FILE } from "../src/legacy-import.ts";
 
-const real = new URL("../../", import.meta.url).pathname;
+// Only the module and the ones it names: the import runs in the Steward's own worker slot, whatever else is installed.
+const modules = new URL("../../", import.meta.url).pathname;
+const real = mkdtempSync(join(tmpdir(), "ahq-steward-"));
+for (const name of ["fleet-steward", "chief-of-staff", "tasks"]) cpSync(join(modules, name), join(real, name), { recursive: true, filter: (p) => !p.includes("/test") });
 
 // Each test imports from its own folder into the one booted host and stages the same worker slot, so they run one at a time.
 let h: HostWorld | undefined;
 beforeAll(async () => {
   h = await hostWorld({ dirs: { official: real } });
+  if (!h.host.registry.modules.has("fleet-steward")) throw new Error(`fleet-steward did not load: ${JSON.stringify([...h.host.registry.refused])}`);
 }, 120_000);
 afterAll(async () => {
   await h?.close();

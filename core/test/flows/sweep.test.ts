@@ -1,4 +1,5 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
+import { randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -11,13 +12,14 @@ import { until } from "../until.ts";
 // A `sweep` read named with no account runs once per connected account: the kernel binds each account's credential to
 // its own invocation, and every account answers in the merged result, a failure as its labelled error.
 
-let h: HostWorld | undefined;
-let vendor: Awaited<ReturnType<typeof fakeHttp>> | undefined;
-afterEach(async () => {
-  await h?.close();
-  await vendor?.close();
-  h = undefined;
-  vendor = undefined;
+// One world and one mail vendor for the file: each test files its own agent and clears the vendor's record first.
+let w: HostWorld;
+let v: Awaited<ReturnType<typeof fakeHttp>>;
+let setupDone: Promise<void>;
+afterAll(async () => {
+  await setupDone.catch(() => undefined);
+  await w?.close();
+  await v?.close();
 }, 30_000);
 
 const WORKER = (base: string) => `import { defineModule } from "@aidenhq/core-sdk";
@@ -32,11 +34,9 @@ export default defineModule({
 });
 `;
 
-async function setup() {
-  vendor = await fakeHttp();
-  const v = vendor;
+async function boot() {
+  v = await fakeHttp();
   // Each account's token answers its own mailbox; the second account's sign-in has lapsed.
-  v.state.answer = (r) => (r.headers.authorization === "Bearer token-work" ? { status: 200, body: { mailbox: "work" } } : { status: 401, body: { error: "expired" } });
   const root = mkdtempSync(join(tmpdir(), "ahq-sweep-"));
   const dir = join(root, "mail");
   mkdirSync(join(dir, "src"), { recursive: true });
@@ -55,14 +55,21 @@ connections:
 `,
   );
   writeFileSync(join(dir, "src", "main.ts"), WORKER(v.url));
-  h = await hostWorld({ dirs: { official: root }, livenessMs: 10_000, net: netPolicy({ allow: [`127.0.0.1:${v.port}`], allowHttp: true }),
+  w = await hostWorld({ dirs: { official: root }, livenessMs: 10_000, net: netPolicy({ allow: [`127.0.0.1:${v.port}`], allowHttp: true }),
     credentials: { "mail/work": { authorization: "Bearer token-work" }, "mail/home": { authorization: "Bearer token-home" } },
   });
-  const w = h;
   await w.host.credentials.put("mail", "work", { access_token: "token-work" });
   await w.host.credentials.put("mail", "home", { access_token: "token-home" });
   await w.host.refresh();
-  const agent = await w.agent("reader");
+}
+
+beforeAll(() => (setupDone = boot()), 60_000);
+
+async function setup() {
+  await setupDone;
+  v.seen.length = 0;
+  v.state.answer = (r) => (r.headers.authorization === "Bearer token-work" ? { status: 200, body: { mailbox: "work" } } : { status: 401, body: { error: "expired" } });
+  const agent = await w.agent(`reader-${randomUUID().slice(0, 8)}`);
   await w.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'mail', 'search'), ($1, $2, 'mail', 'read_one')", [w.ws, agent]);
   const call = async (tool: string, args: unknown): Promise<ToolResult> => {
     let result: ToolResult | undefined;

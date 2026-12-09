@@ -1,10 +1,10 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Seen } from "../../../test/fakes/http-vendor.ts";
-import { githubWorld, type GithubWorld } from "../../../test/github-world.ts";
+import { githubPool, type GithubWorld } from "../../../test/github-world.ts";
 import { until } from "../../../test/until.ts";
 
 // Ship's conflict repair on the code host, end to end through the real github module and the kernel's git cache: a module
@@ -13,21 +13,23 @@ import { until } from "../../../test/until.ts";
 // generated paths; GitHub (a fake) gets that exact tree as a commit with both parents and a fast-forward of the PR's branch.
 // The repository is a real local one (org `local`, the kernel's git cache fetches it). Synthetic data only.
 
-let g: GithubWorld | undefined;
-afterEach(async () => {
-  await g?.close();
-  g = undefined;
-}, 30_000);
+// One world per stub (the repair's arguments are in the stub's code), reset between tests: a boot is a second.
+const pool = githubPool();
+afterAll(() => pool.closeAll(), 30_000);
 
 const path = (r: Seen) => r.path.split("?")[0] ?? "";
 const json = (r: Seen | undefined): Record<string, unknown> => JSON.parse(r?.body.toString("utf8") || "null") as Record<string, unknown>;
 const sent = (w: GithubWorld) => w.vendor.seen.filter((r) => r.method !== "GET" && !(path(r) === "/graphql" && String(json(r).query).startsWith("query")));
 
+let once: ReturnType<typeof conflicted> | undefined;
+const fixture = () => (once ??= conflicted());
+
 /** A repo whose PR branch `feature` conflicts with `main` only on the generated `gen/out.txt` (src/*.txt concatenated). */
 function conflicted() {
   const root = mkdtempSync(join(tmpdir(), "ahq-repair-"));
   const origin = join(root, "origin");
-  const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+  // Fixed dates: the same repository has the same commits every time, so a stub that names them is the same stub.
+  const env = { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1", GIT_AUTHOR_DATE: "2026-12-01T00:00:00Z", GIT_COMMITTER_DATE: "2026-12-01T00:00:00Z" };
   const git = (...a: string[]) => execFileSync("git", ["-C", origin, "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "commit.gpgsign=false", ...a], { encoding: "utf8", env }).trim();
   const put = (p: string, text: string) => {
     mkdirSync(dirname(join(origin, p)), { recursive: true });
@@ -87,12 +89,12 @@ const repairer = (listed: boolean, args: unknown) => ({
 });
 
 type Pr = { head: string; fork?: boolean; state?: string };
-async function repairFrom(r: ReturnType<typeof conflicted>, o: { listed?: boolean; local?: boolean; pr: (n: number) => Pr; entries?: unknown[] }) {
+async function repairFrom(r: ReturnType<typeof conflicted>, o: { listed?: boolean; local?: boolean; pr: (n: number) => Pr; entries?: unknown[]; key: string }) {
   let reviews = 0;
   const args = { repo: "local/api", number: 7, head: r.head, base: r.base, base_ref: "main", globs: ["gen/**", "**/bun.lock"], entries: o.entries ?? keptOf(r) };
   const stub = { repairer: repairer(o.listed ?? true, args) };
-  g = await githubWorld({ publish: { repos: r.repos }, ...(o.local ? { localStubs: stub } : { stubs: stub }), review: async () => void reviews++ });
-  const w = g;
+  const w = await pool.get(o.key, { publish: { repos: r.repos }, ...(o.local ? { localStubs: stub } : { stubs: stub }) });
+  w.hooks.review = async () => void reviews++;
   let reads = 0;
   w.vendor.state.answer = (req) => {
     const p = path(req);
@@ -115,9 +117,19 @@ async function repairFrom(r: ReturnType<typeof conflicted>, o: { listed?: boolea
   return { w, reviews: () => reviews, reads: () => reads, attempts: Number(attempts[0]?.n) };
 }
 
+test("a stale head, a closed PR and a fork's PR get nothing written", async () => {
+  const r = fixture();
+  for (const pr of [{ head: "f".repeat(40) }, { head: r.head, state: "closed" }, { head: r.head, fork: true }]) {
+    const x = await repairFrom(r, { key: "default", pr: () => pr });
+    await until("the repair to be read", async () => (x.reads() > 0 ? true : undefined), 20_000);
+    expect(sent(x.w)).toHaveLength(0);
+    expect(await x.w.h.q("select 1 from core.writes where tool = 'pr_apply_repair' and state = 'delivered'")).toEqual([]);
+  }
+}, 240_000);
+
 test("the gated repair lands one merge commit of the head and the base's tip, with the kernel's tree, as a fast-forward of the branch", async () => {
-  const r = conflicted();
-  const x = await repairFrom(r, { pr: () => ({ head: r.head }) });
+  const r = fixture();
+  const x = await repairFrom(r, { key: "default", pr: () => ({ head: r.head }) });
   await until("the branch to move", async () => (sent(x.w).some((q) => q.method === "PATCH") ? true : undefined), 30_000);
   const writes = sent(x.w);
   expect(writes.map((q) => `${q.method} ${path(q)}`)).toEqual(["POST /repos/local/api/git/trees", "POST /repos/local/api/git/commits", "PATCH /repos/local/api/git/refs/heads/feature"]);
@@ -130,24 +142,12 @@ test("the gated repair lands one merge commit of the head and the base's tip, wi
   expect(json(move)).toEqual({ sha: "c".repeat(40), force: false });
   expect(x.reviews()).toBe(0);
   expect(x.attempts).toBe(0);
-  await until("the write to be delivered", async () => ((await x.w.h.q("select state from core.writes where tool = 'pr_apply_repair'"))[0]?.state === "delivered" ? true : undefined), 20_000);
+  await until("the write to be delivered", async () => ((await x.w.h.q("select state from core.writes where tool = 'pr_apply_repair' order by created_at desc"))[0]?.state === "delivered" ? true : undefined), 20_000);
 }, 120_000);
 
-test("a stale head, a closed PR and a fork's PR get nothing written", async () => {
-  const r = conflicted();
-  for (const pr of [{ head: "f".repeat(40) }, { head: r.head, state: "closed" }, { head: r.head, fork: true }]) {
-    const x = await repairFrom(r, { pr: () => pr });
-    await until("the repair to be read", async () => (x.reads() > 0 ? true : undefined), 20_000);
-    expect(sent(x.w)).toHaveLength(0);
-    expect(await x.w.h.q("select 1 from core.writes where tool = 'pr_apply_repair' and state = 'delivered'")).toEqual([]);
-    await x.w.close();
-    g = undefined;
-  }
-}, 240_000);
-
 test("the repair is checked again right before sending: a head that moved after intent gets nothing written", async () => {
-  const r = conflicted();
-  const x = await repairFrom(r, { pr: (n) => ({ head: n === 1 ? r.head : "f".repeat(40) }) });
+  const r = fixture();
+  const x = await repairFrom(r, { key: "moves", pr: (n) => ({ head: n === 1 ? r.head : "f".repeat(40) }) });
   const row = await until("the repair write to settle", async () => (await x.w.h.q("select state from core.writes where tool = 'pr_apply_repair' and state <> 'sending'"))[0], 30_000);
   expect(x.reads()).toBeGreaterThan(1);
   expect(row?.state).not.toBe("delivered");
@@ -155,23 +155,21 @@ test("the repair is checked again right before sending: a head that moved after 
 }, 120_000);
 
 test("kept files past the generated paths, or a source conflict left unresolved, get nothing written", async () => {
-  const r = conflicted();
+  const r = fixture();
   const sneaky = { path: "src/a.txt", mode: "100644", sha: "0".repeat(40), content: Buffer.from("owned\n").toString("base64") };
-  for (const entries of [[...keptOf(r).filter((e) => e.path !== "src/a.txt"), sneaky], keptOf(r).filter((e) => e.path !== "gen/out.txt")]) {
-    const x = await repairFrom(r, { pr: () => ({ head: r.head }), entries });
+  for (const [key, entries] of [["sneaky", [...keptOf(r).filter((e) => e.path !== "src/a.txt"), sneaky]], ["unresolved", keptOf(r).filter((e) => e.path !== "gen/out.txt")]] as const) {
+    const x = await repairFrom(r, { key, pr: () => ({ head: r.head }), entries: [...entries] });
     await until("the repair to be read", async () => (x.reads() > 0 ? true : undefined), 20_000);
     // The kernel's merge refuses it at intent: no write is recorded, and nothing reaches GitHub.
     await Bun.sleep(1_000);
     expect(sent(x.w)).toHaveLength(0);
     expect(await x.w.h.q("select 1 from core.writes where tool = 'pr_apply_repair'")).toEqual([]);
-    await x.w.close();
-    g = undefined;
   }
 }, 240_000);
 
 test("a module that doesn't list the gated repair under its calls can't make it", async () => {
-  const r = conflicted();
-  const x = await repairFrom(r, { listed: false, pr: () => ({ head: r.head }) });
+  const r = fixture();
+  const x = await repairFrom(r, { key: "unlisted", listed: false, pr: () => ({ head: r.head }) });
   await Bun.sleep(1_000);
   expect(sent(x.w)).toHaveLength(0);
   expect(x.reads()).toBe(0);
@@ -179,8 +177,8 @@ test("a module that doesn't list the gated repair under its calls can't make it"
 }, 120_000);
 
 test("a module from outside the product can't make the gated repair with no review, even listing it", async () => {
-  const r = conflicted();
-  const x = await repairFrom(r, { local: true, pr: () => ({ head: r.head }) });
+  const r = fixture();
+  const x = await repairFrom(r, { key: "local", local: true, pr: () => ({ head: r.head }) });
   expect(x.w.h.host.registry.modules.get("repairer")?.tier).toBe("local");
   await Bun.sleep(1_000);
   // Refused before its check ran: GitHub was never even read.

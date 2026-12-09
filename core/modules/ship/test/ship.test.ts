@@ -1,16 +1,16 @@
-import { afterEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { parseManifest, z } from "@aidenhq/core-sdk";
 import { parse } from "yaml";
 import { conventionalTitle } from "../src/round.ts";
 import { effective } from "../src/settings.ts";
-import { shipWorld, type ShipWorld } from "./world.ts";
+import { sharedWorld } from "../../../test/shared-world.ts";
+import { resetShipWorld, shipWorld, type ShipWorld } from "./world.ts";
 
-let h: ShipWorld | undefined;
-afterEach(async () => {
-  await h?.close();
-  h = undefined;
-});
+// One world per file (two: with and without the approval-carry module), reset before each journey; journeys use their own PR numbers.
+const fresh = sharedWorld(() => shipWorld(), resetShipWorld);
+const freshCarry = sharedWorld(() => shipWorld({ carry: true }), resetShipWorld);
+let h: ShipWorld;
 
 let pos = 100;
 const REPO = "acme/api";
@@ -53,7 +53,7 @@ const merge = (n: number, head: string) => expect.objectContaining({ kind: "call
 const pastGrace = (x: ShipWorld) => x.db.owner.pool.query("update mod_ship.asks set at = now() - interval '4 minutes' where kind = 'rerun'");
 
 test("an adopted PR's red checks are re-run once, then fixed through `aidenhq publish`, and it merges once green", async () => {
-  h = await shipWorld();
+  h = await fresh();
   await h.setting("ship", ship);
   // A member's `ship` label adopts the PR; red checks are re-run once at the head before the Engineer is woken.
   await h.facts({ checks: { state: "red", failing: 2 } });
@@ -90,7 +90,7 @@ test("an adopted PR's red checks are re-run once, then fixed through `aidenhq pu
 });
 
 test("a member's PR gets a status note at hand-off and a new one only when Ship's state changes, and a fleet PR none", async () => {
-  h = await shipWorld();
+  h = await fresh();
   await h.setting("ship", ship);
   await h.facts({ checks: { state: "pending", failing: 0 } });
   const handed = await feed(h, event("pull_request.labeled", { number: 40, label: "ship", actor: "maya" }));
@@ -132,7 +132,7 @@ test("a member's PR gets a status note at hand-off and a new one only when Ship'
 });
 
 test("a PR the kernel opened for the owner's app code is adopted when it opens, as a fleet task's is, whoever the code host made its author, and is never watched as a quiet one", async () => {
-  h = await shipWorld();
+  h = await fresh();
   // Every person's PR is handed over here: the app's own is still adopted as the install's own, once.
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { handoff: "all" } } });
   // Published, no task, authored by a person (the owner's own sign-in made it where the App was not installed): adopted at once, silently.
@@ -159,7 +159,7 @@ test("a PR the kernel opened for the owner's app code is adopted when it opens, 
 });
 
 test("the agents org is Ship's with no entry of its own, so a publication in a fresh app repository is adopted", async () => {
-  h = await shipWorld();
+  h = await fresh();
   await h.facts({ published: true, checks: { state: "pending", failing: 0 } });
   // Nothing names the repository yet: Ship leaves its PR alone.
   await feed(h, event("pull_request.opened", { number: 90, head: "h1" }, { author: "mudit" }));
@@ -171,7 +171,7 @@ test("the agents org is Ship's with no entry of its own, so a publication in a f
 });
 
 test("members' comments and code review's findings file one review fix per head, counted from the hand-off without ignored logins", async () => {
-  h = await shipWorld();
+  h = await fresh();
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { ignore_authors: ["deploy-bot"] } } });
   await h.facts({ review: { passed: false, open_findings: 2 } });
   const out = await feed(h, event("pull_request.labeled", { number: 8, label: "ship", actor: "maya" }, { author: "zed" }));
@@ -190,7 +190,7 @@ test("members' comments and code review's findings file one review fix per head,
 });
 
 test("a conflict gets Ship's own repair with no agent, its merge commit through the gated write, and the new head merges", async () => {
-  h = await shipWorld();
+  h = await fresh();
   await h.setting("ship", ship);
   await h.facts({ dirty: true });
   const first = await feed(h, event("pull_request.labeled", { number: 60, label: "ship", actor: "maya" }));
@@ -210,7 +210,7 @@ test("a conflict gets Ship's own repair with no agent, its merge commit through 
 });
 
 test("what the repair leaves goes to the Engineer in its words; a repair stuck for five minutes holds from the tick", async () => {
-  h = await shipWorld();
+  h = await fresh();
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { generated: { globs: ["gen/**"], ci: "regen.yml" } } } });
   await h.facts({ dirty: true });
   const fix = tasks(await throughRepair(h, event("pull_request.labeled", { number: 61, label: "ship", actor: "maya" })));
@@ -225,7 +225,7 @@ test("what the repair leaves goes to the Engineer in its words; a repair stuck f
 });
 
 test("a repair that took the base side of files the repo's CI makes again waits for that workflow before its head merges", async () => {
-  h = await shipWorld();
+  h = await fresh();
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { generated: { globs: ["gen/**"], ci: "regen.yml" } } } });
   await h.facts({ dirty: true });
   await feed(h, event("pull_request.labeled", { number: 63, label: "ship", actor: "maya" }));
@@ -251,7 +251,7 @@ test("a repair that took the base side of files the repo's CI makes again waits 
 });
 
 test("a fix task that ended re-rounds its PR: nothing pushed holds it and assigns its author, a new head resumes it, and a merge tells open fix tasks", async () => {
-  h = await shipWorld();
+  h = await fresh();
   await h.setting("ship", ship);
   await h.facts({ dirty: true });
   await throughRepair(h, event("pull_request.labeled", { number: 9, label: "ship", actor: "maya" }, { author: "zed" }));
@@ -272,7 +272,7 @@ test("a fix task that ended re-rounds its PR: nothing pushed holds it and assign
 });
 
 test("a fleet PR's hold comments on its own task, and a cap hold clears at a new head", async () => {
-  h = await shipWorld();
+  h = await fresh();
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { caps: { wakes_per_head: 0 } } } });
   await h.facts({ task: "t1", dirty: true });
   const out = await throughRepair(h, event("pull_request.opened", { number: 11, head: "h1" }, { author: "aidenhq" }));
@@ -285,7 +285,7 @@ test("a fleet PR's hold comments on its own task, and a cap hold clears at a new
 });
 
 test("a stacked PR moves onto the default branch, then takes it in once; a behind PR is updated; a queued merge is a wait", async () => {
-  h = await shipWorld();
+  h = await fresh();
   await h.setting("ship", ship);
   await h.facts({ retarget: true });
   const moved = await feed(h, event("pull_request.labeled", { number: 12, label: "ship", actor: "maya" }));
@@ -303,7 +303,7 @@ test("a stacked PR moves onto the default branch, then takes it in once; a behin
 });
 
 test("checks still running long after the head arrived are looked at for wedged jobs, once per head", async () => {
-  h = await shipWorld();
+  h = await fresh();
   await h.setting("ship", ship);
   await h.facts({ checks: { state: "pending", failing: 0 } });
   expect(calls(await feed(h, event("pull_request.labeled", { number: 51, label: "ship", actor: "maya" })), "pr_rerun")).toEqual([]);
@@ -313,7 +313,7 @@ test("checks still running long after the head arrived are looked at for wedged 
 });
 
 test("a red check that is only the title fixes the title in code, not with a code fix", async () => {
-  h = await shipWorld();
+  h = await fresh();
   await h.setting("ship", ship);
   await h.facts({ checks: { state: "red", failing: 1 }, failingNames: ["title"], title: "Fix the login page" });
   const out = await feed(h, event("pull_request.labeled", { number: 13, label: "ship", actor: "maya" }));
@@ -329,7 +329,7 @@ test("a red check that is only the title fixes the title in code, not with a cod
 });
 
 test("a fork PR is adopted only where its author lets maintainers push; a new outside commit, a fix or an update there is a person's", async () => {
-  h = await shipWorld();
+  h = await fresh();
   await h.setting("ship", ship);
   await h.facts({ fork: true, canModify: false, checks: { state: "pending", failing: 0 } });
   const refused = await feed(h, event("pull_request.labeled", { number: 20, label: "ship", actor: "maya", fork: true }));
@@ -358,7 +358,7 @@ test("a fork PR is adopted only where its author lets maintainers push; a new ou
 });
 
 test("a fork PR is reviewed by code review before Ship does anything else with it: asked again if it did not land, then it goes on", async () => {
-  h = await shipWorld();
+  h = await fresh();
   await h.setting("ship", ship);
   // A fork that is green, reviewed and ready: the one thing Ship does at hand-off is ask code review for its one-off review.
   await h.facts({ fork: true, canModify: true });
@@ -404,7 +404,7 @@ test("a fork PR is reviewed by code review before Ship does anything else with i
 });
 
 test("a head made by a conflict fix waits for the repo's regenerating workflow, and holds when it never runs", async () => {
-  h = await shipWorld();
+  h = await fresh();
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { generated: { globs: ["gen/**"], ci: "regen.yml" } } } });
   await h.facts({ dirty: true });
   const fix = tasks(await throughRepair(h, event("pull_request.labeled", { number: 50, label: "ship", actor: "maya" })));
@@ -433,7 +433,7 @@ test("a head made by a conflict fix waits for the repo's regenerating workflow, 
 });
 
 test("ship:stop pauses it, an assignee changes nothing, and a non-member's /ship adopts nothing", async () => {
-  h = await shipWorld();
+  h = await fresh();
   await h.setting("ship", ship);
   // S46: an outsider's `ship` label and a non-member's `/ship` adopt nothing.
   expect(await feed(h, event("pull_request.labeled", { number: 9, label: "ship", actor: "rando" }), event("issue_comment.created", { number: 9, pr: true }, { author: "rando", text: "/ship" }))).toEqual([]);
@@ -455,7 +455,7 @@ test("ship:stop pauses it, an assignee changes nothing, and a non-member's /ship
 });
 
 test("a PR resumed from the stop label stops saying Ship is paused at its next round", async () => {
-  h = await shipWorld();
+  h = await fresh();
   await h.setting("ship", ship);
   // Red checks, so the hand-off posts a line of its own rather than the merge's.
   await h.facts({ checks: { state: "red", failing: 1 } });
@@ -476,7 +476,7 @@ test("a PR resumed from the stop label stops saying Ship is paused at its next r
 });
 
 test("a resync and the tick round the PRs waiting on time: a refused merge is asked again with no event of its own", async () => {
-  h = await shipWorld();
+  h = await fresh();
   await h.setting("ship", ship);
   await h.facts({ task: "t1" });
   expect(await feed(h, event("pull_request.opened", { number: 22, head: "h1" }, { author: "aidenhq" }))).toEqual([merge(22, "h1")]);
@@ -504,7 +504,7 @@ const outcome = (x: ShipWorld, tool: string, args: Out, result: string, why: str
   op(x, "subscriber:ship.on_ship", { events: [{ position: String(pos++), source: "ship", kind: "call.outcome", actor: { kind: "system" }, body: { position: "1", ref: `merge:${String(args.repo).toLowerCase()}#${String(args.number)}@${String(args.head)}`, connection: "github", tool, outcome: result, why: why.replace(/^(failed|refused): /, "") } }] }) as Promise<Out[]>;
 
 test("a merge GitHub refused holds the PR at once, said on the PR; nothing wakes the PR's task or its agent", async () => {
-  h = await shipWorld();
+  h = await fresh();
   await h.setting("ship", ship);
   await h.facts({ task: "t1" });
   expect(await feed(h, event("pull_request.opened", { number: 24, head: "h1" }, { author: "aidenhq" }))).toEqual([merge(24, "h1")]);
@@ -520,7 +520,7 @@ test("a merge GitHub refused holds the PR at once, said on the PR; nothing wakes
 });
 
 test("every wait Ship makes is bounded: an update that never lands, wedged checks that stay running and a retarget that never takes hold the PR", async () => {
-  h = await shipWorld();
+  h = await fresh();
   await h.setting("ship", ship);
   await h.facts({ task: "t1", behind: true });
   expect(calls(await feed(h, event("pull_request.opened", { number: 25, head: "h1" }, { author: "aidenhq" })), "pr_update_branch")).toHaveLength(1);
@@ -549,7 +549,7 @@ test("every wait Ship makes is bounded: an update that never lands, wedged check
 });
 
 test("the tick nudges a quiet person's PR in fixed words, closes it bound to its head and quiet spell, and sweeps branches daily", async () => {
-  h = await shipWorld();
+  h = await fresh();
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { quiet_pr_days: 7 } } });
   // Waiting on its author: a red check.
   await h.facts({ checks: { state: "red", failing: 1 } });
@@ -593,7 +593,7 @@ test("the tick nudges a quiet person's PR in fixed words, closes it bound to its
 });
 
 test("a cap holds a PR for a person, and Dependabot is adopted by the repo's setting", async () => {
-  h = await shipWorld();
+  h = await fresh();
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { caps: { wakes_per_head: 1 }, dependabot: "failing" } } });
   await h.facts({ dirty: true, author: "dependabot[bot]" });
   await throughRepair(h, event("pull_request.opened", { number: 11, head: "h1" }, { author: "dependabot[bot]", bot: true }));
@@ -608,7 +608,7 @@ test("a cap holds a PR for a person, and Dependabot is adopted by the repo's set
 });
 
 test("caps judge new fix requests only, and a new hand-off resets the CI rounds", async () => {
-  h = await shipWorld();
+  h = await fresh();
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { caps: { wakes_per_head: 1, ci_rounds: 1 } } } });
   await h.facts({ checks: { state: "red", failing: 1 } });
   await feed(h, event("pull_request.labeled", { number: 23, label: "ship", actor: "maya" }));
@@ -628,7 +628,7 @@ test("caps judge new fix requests only, and a new hand-off resets the CI rounds"
 });
 
 test("a repo Ship is off for records nothing, and the quiet duty respects enabled", async () => {
-  h = await shipWorld();
+  h = await fresh();
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { enabled: false, dependabot: "all", quiet_pr_days: 7 } } });
   expect(await feed(h, event("pull_request.opened", { number: 24 }, { author: "dependabot[bot]", bot: true }))).toEqual([]);
   expect(await rows(h, "select 1 from mod_ship.adoptions")).toEqual([]);
@@ -638,7 +638,7 @@ test("a repo Ship is off for records nothing, and the quiet duty respects enable
 });
 
 test("ship's setting is checked whole, what loosens is the owner's, and retired keys are read away", async () => {
-  h = await shipWorld();
+  h = await fresh();
   const { validateSettings, plan } = await import("../src/tools.ts");
   expect(validateSettings({ settings: { ship: { repos: { "acme/api": { handoff: "everyone" } } } } })).toMatchObject({ ok: false });
   expect(validateSettings({ settings: { ship: ship } })).toEqual({ ok: true });
@@ -656,7 +656,7 @@ test("ship's setting is checked whole, what loosens is the owner's, and retired 
 });
 
 test("the fix wake lists the repo's protected paths under cautious and none under full", async () => {
-  h = await shipWorld();
+  h = await fresh();
   await h.setting("ship", ship);
   await h.facts({ dirty: true });
   const cautious = tasks(await throughRepair(h, event("pull_request.labeled", { number: 31, label: "ship", actor: "maya" })));
@@ -676,7 +676,7 @@ test("ship's manifest loads and calls the code host's tools as its own, and reac
 });
 
 test("the push gate asks codehost:facts: an adopted branch answers as Ship's adoption, a stopped one holds, others are not Ship's", async () => {
-  h = await shipWorld();
+  h = await fresh();
   await h.setting("ship", ship);
   await h.facts({ dirty: true });
   await throughRepair(h, event("pull_request.labeled", { number: 7, label: "ship", actor: "maya" }));
@@ -693,7 +693,7 @@ test("the push gate asks codehost:facts: an adopted branch answers as Ship's ado
 });
 
 test("a merge waits for the code host's verdict and follows the tier's rule; the push gate holds while paused or another PR shares the branch", async () => {
-  h = await shipWorld();
+  h = await fresh();
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { by_tier: { sensitive: { merge: "off" } } } } });
   // Green checks but code review pending: the code host says wait, so no merge is asked.
   await h.facts({ review: { passed: false, open_findings: 0 }, tier: "sensitive" });
@@ -714,7 +714,7 @@ test("a merge waits for the code host's verdict and follows the tier's rule; the
 });
 
 test("the Ship page is a served view over tools and settings Ship declares, and its reads answer", async () => {
-  h = await shipWorld();
+  h = await fresh();
   // The Board registers `page` with its page routes; this world has no Board.
   h.host.registerOpNamespace("page", z.string().regex(/^[a-z][a-z0-9-]{0,30}$/));
   const r = parseManifest(parse(readFileSync(new URL("../manifest.yaml", import.meta.url), "utf8")), "official");
@@ -743,7 +743,7 @@ test("the Ship page is a served view over tools and settings Ship declares, and 
 });
 
 test("ship_configure's owner-only forms: the owner's page proposes add, remove, edits and reset; an agent's check refuses add and remove and loosening, and pins what it tightens", async () => {
-  h = await shipWorld();
+  h = await fresh();
   const x = h;
   await x.setting("ship", { defaults: "cautious", repos: { [REPO]: { caps: { rounds: 5 } }, "acme/web": "cautious" } });
   // The owner's own page call (no attempt) only proposes, as one typed settings change.
@@ -777,7 +777,7 @@ test("ship_configure's owner-only forms: the owner's page proposes add, remove, 
 });
 
 test("a hand-off is judged on the PR GitHub reads now: a fork found there is declined, and the author is the PR's, not who handed it", async () => {
-  h = await shipWorld();
+  h = await fresh();
   await h.setting("ship", ship);
   // The label event says nothing of a fork: the PR read does, and its author doesn't let maintainers push.
   await h.facts({ fork: true, canModify: false });
@@ -794,7 +794,7 @@ test("a hand-off is judged on the PR GitHub reads now: a fork found there is dec
 });
 
 test("a replayed delivery keeps its effects' refs, so the merge's outcome still reaches Ship", async () => {
-  h = await shipWorld();
+  h = await fresh();
   await h.setting("ship", ship);
   await h.facts({ task: "t1" });
   const opened = event("pull_request.opened", { number: 62, head: "h1" }, { author: "aidenhq" });
@@ -804,7 +804,7 @@ test("a replayed delivery keeps its effects' refs, so the merge's outcome still 
 });
 
 test("a resync marks every adoption due for the tick and starts quiet watches for the people's PRs open at the baseline", async () => {
-  h = await shipWorld();
+  h = await fresh();
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { quiet_pr_days: 7 } } });
   await h.facts({ checks: { state: "pending", failing: 0 } });
   await feed(h, event("pull_request.labeled", { number: 70, label: "ship", actor: "maya" }));
@@ -825,7 +825,7 @@ test("a resync marks every adoption due for the tick and starts quiet watches fo
 });
 
 test("the quiet duty leaves a PR waiting on a reviewer alone, and closes only past the date its reminder named", async () => {
-  h = await shipWorld();
+  h = await fresh();
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { quiet_pr_days: 30 } } });
   await feed(h, event("pull_request.opened", { number: 80 }, { author: "zed" }));
   await h.db.owner.pool.query("update mod_ship.watched set activity = now() - interval '40 days'");
@@ -851,7 +851,7 @@ test("the quiet duty leaves a PR waiting on a reviewer alone, and closes only pa
 });
 
 test("a re-run of stuck jobs GitHub refused starts no hold: the PR merges once its checks pass, and the probe is asked again later", async () => {
-  h = await shipWorld();
+  h = await fresh();
   await h.setting("ship", ship);
   await h.facts({ task: "t1", checks: { state: "pending", failing: 0 } });
   await feed(h, event("pull_request.opened", { number: 81, head: "h1" }, { author: "aidenhq" }));
@@ -867,7 +867,7 @@ test("a re-run of stuck jobs GitHub refused starts no hold: the PR merges once i
 });
 
 test("a retargeted PR does not merge at its old head: the update's new head, or GitHub's word that nothing is to bring in, ends the wait", async () => {
-  h = await shipWorld();
+  h = await fresh();
   await h.setting("ship", ship);
   await h.facts({ task: "t1", retarget: true });
   await feed(h, event("pull_request.opened", { number: 82, head: "h1" }, { author: "aidenhq" }));
@@ -895,7 +895,7 @@ test("a retargeted PR does not merge at its old head: the update's new head, or 
 });
 
 test("a PR GitHub won't queue as part of a stack is asked again through the stack API, and held for a person only if that is refused too", async () => {
-  h = await shipWorld();
+  h = await fresh();
   await h.setting("ship", ship);
   await h.facts({ task: "t1", queue: true });
   expect(await feed(h, event("pull_request.opened", { number: 85, head: "h1" }, { author: "aidenhq" }))).toEqual([merge(85, "h1")]);
@@ -915,7 +915,7 @@ test("a PR GitHub won't queue as part of a stack is asked again through the stac
 const dismiss = (n: number, head: string) => expect.objectContaining({ kind: "call", connection: "approval_carry", tool: "approval_carry_dismiss", args: { repo: REPO, number: n, head } });
 
 test("after a person approved, Ship makes no optional update from the base; unapproved it asks once; a required one still goes", async () => {
-  h = await shipWorld();
+  h = await fresh();
   await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { rebase: "behind" } } });
   await h.facts({ approved: true });
   expect(calls(await feed(h, event("pull_request.labeled", { number: 70, label: "ship", actor: "maya" })), "pr_update_branch")).toEqual([]);
@@ -926,7 +926,7 @@ test("after a person approved, Ship makes no optional update from the base; unap
 });
 
 test("everything blocking at one moment goes to the Engineer as one task", async () => {
-  h = await shipWorld();
+  h = await fresh();
   await h.setting("ship", ship);
   await h.facts({ dirty: true, checks: { state: "red", failing: 1 }, member_comments: 2 });
   const out = await throughRepair(h, event("pull_request.labeled", { number: 71, label: "ship", actor: "maya" }));
@@ -935,7 +935,7 @@ test("everything blocking at one moment goes to the Engineer as one task", async
 });
 
 test("a failing approval check is no CI work: one smaller retry, then the dismissal and a hold for a person", async () => {
-  h = await shipWorld({ carry: true });
+  h = await freshCarry();
   await h.setting("ship", ship);
   const failing = { pass: false, why: "a change since maya's approval needs a person" };
   await h.carry({ status: { reason: "substantive" }, verify: failing });
@@ -960,7 +960,7 @@ test("a failing approval check is no CI work: one smaller retry, then the dismis
 });
 
 test("the observe context never makes work: neutral beside green, Ship merges as before and never dismisses", async () => {
-  h = await shipWorld({ carry: true });
+  h = await freshCarry();
   await h.setting("ship", ship);
   await h.facts({ holds: "observe", approved: true });
   const out = await feed(h, event("pull_request.labeled", { number: 73, label: "ship", actor: "maya" }));
@@ -970,7 +970,7 @@ test("the observe context never makes work: neutral beside green, Ship merges as
 });
 
 test("Ship re-checks the approval verdict right before it merges: a changed binding sends nothing, a matching one merges once", async () => {
-  h = await shipWorld({ carry: true });
+  h = await freshCarry();
   await h.setting("ship", ship);
   await h.facts({ approved: true, holds: "pass" });
   await h.carry({ verify: { pass: false, why: "the approval check does not match the pull request as it stands now" } });
@@ -983,7 +983,7 @@ test("Ship re-checks the approval verdict right before it merges: a changed bind
 });
 
 test("a judge outage is not carry work: Ship idles, and the PR merges once the check passes", async () => {
-  h = await shipWorld({ carry: true });
+  h = await freshCarry();
   await h.setting("ship", ship);
   await h.carry({ status: { reason: "outage" }, verify: { pass: false, why: "the approval checker could not rate the change" } });
   await h.facts({ approved: true, holds: "fail" });
@@ -996,7 +996,7 @@ test("a judge outage is not carry work: Ship idles, and the PR merges once the c
 });
 
 test("open review threads: one fix names them, and after its push Ship resolves each once and merges nothing while one is open", async () => {
-  h = await shipWorld();
+  h = await fresh();
   await h.setting("ship", ship);
   await h.facts({ holds: "pass", threads: [{ id: "T1", comment: 101 }, { id: "T2", comment: 102 }] });
   const first = await feed(h, event("pull_request.labeled", { number: 76, label: "ship", actor: "maya" }));
@@ -1029,7 +1029,7 @@ test("open review threads: one fix names them, and after its push Ship resolves 
 });
 
 test("without the approval check an open thread is no work: a ready PR merges as it always did", async () => {
-  h = await shipWorld();
+  h = await fresh();
   await h.setting("ship", ship);
   await h.facts({ threads: [{ id: "T9", comment: 109 }] });
   const out = await feed(h, event("pull_request.labeled", { number: 78, label: "ship", actor: "maya" }));
@@ -1038,7 +1038,7 @@ test("without the approval check an open thread is no work: a ready PR merges as
 });
 
 test("a failed approval check the module no longer enforces is an old result: Ship merges, as after the teardown order", async () => {
-  h = await shipWorld({ carry: true });
+  h = await freshCarry();
   await h.setting("ship", ship);
   await h.carry({ verify: { pass: true, why: "approval carry-forward is not on for this repository" }, status: { reason: "substantive" } });
   await h.facts({ approved: true, holds: "fail" });
@@ -1049,14 +1049,14 @@ test("a failed approval check the module no longer enforces is an old result: Sh
 });
 
 test("Ship loads and merges with no approval-carry module installed", async () => {
-  h = await shipWorld();
+  h = await fresh();
   await h.setting("ship", ship);
   await h.facts({ approved: true });
   expect(without(await feed(h, event("pull_request.labeled", { number: 77, label: "ship", actor: "maya" })), "pr_note")).toEqual([merge(77, "h1")]);
 });
 
 test("the stack ask goes through the round's gates: a paused Ship, or a head that moved, files nothing", async () => {
-  h = await shipWorld();
+  h = await fresh();
   await h.setting("ship", ship);
   await h.facts({ task: "t1", queue: true });
   expect(await feed(h, event("pull_request.opened", { number: 86, head: "h1" }, { author: "aidenhq" }))).toEqual([merge(86, "h1")]);
@@ -1075,7 +1075,7 @@ test("the stack ask goes through the round's gates: a paused Ship, or a head tha
 });
 
 test("a status note counts as said only once its post is delivered: a failed post is sent again, one in flight is not sent twice", async () => {
-  h = await shipWorld();
+  h = await fresh();
   await h.setting("ship", ship);
   await h.facts({ checks: { state: "pending", failing: 0 } });
   const handed = await feedRaw(h, event("pull_request.labeled", { number: 90, label: "ship", actor: "maya" }));
@@ -1101,7 +1101,7 @@ test("a status note counts as said only once its post is delivered: a failed pos
 });
 
 test("a status note that failed is not posted again every round: it waits out the note window, then is asked once more", async () => {
-  h = await shipWorld();
+  h = await fresh();
   await h.setting("ship", ship);
   await h.facts({ checks: { state: "pending", failing: 0 } });
   const handed = await feedRaw(h, event("pull_request.labeled", { number: 91, label: "ship", actor: "maya" }));
@@ -1112,7 +1112,7 @@ test("a status note that failed is not posted again every round: it waits out th
 });
 
 test("a hold's status note whose post failed is sent again while the PR is still held, and never once it is delivered", async () => {
-  h = await shipWorld();
+  h = await fresh();
   await h.setting("ship", ship);
   await h.facts({ task: "t1" });
   await feed(h, event("pull_request.opened", { number: 26, head: "h1" }, { author: "aidenhq" }));
@@ -1132,7 +1132,7 @@ test("a hold's status note whose post failed is sent again while the PR is still
 const approval = (n: number, head: string) => expect.objectContaining({ kind: "call", connection: "github_approve", tool: "pr_approve", args: { repo: REPO, number: n, head, ask: expect.stringMatching(/^ship:/) }, ref: `approve:${REPO.toLowerCase()}#${n}@${head}` });
 
 test("a PR the branch rules need a review on is approved by the App where the tier's approve is on, once per head, and never merged before", async () => {
-  h = await shipWorld();
+  h = await fresh();
   await h.setting("ship", ship);
   // Trivial is `on` under cautious: the approval is asked, once; the merge waits for the next round at the approved head.
   await h.facts({ needsApproval: true, tier: "trivial" });
@@ -1149,7 +1149,7 @@ test("a PR the branch rules need a review on is approved by the App where the ti
 });
 
 test("approve is per tier: observe and off leave the approval to a person, and the full preset turns it on for standard and sensitive", async () => {
-  h = await shipWorld();
+  h = await fresh();
   await h.setting("ship", ship);
   await h.facts({ needsApproval: true, tier: "standard" });
   expect(without(await feed(h, event("pull_request.labeled", { number: 41, label: "ship", actor: "maya" })), "pr_note")).toEqual([]);
@@ -1167,7 +1167,7 @@ test("approve is per tier: observe and off leave the approval to a person, and t
 });
 
 test("an approval is asked again after ten minutes, a few times, then the PR is held; the App that can't approve holds it at once, said once", async () => {
-  h = await shipWorld();
+  h = await fresh();
   await h.setting("ship", ship);
   await h.facts({ needsApproval: true, tier: "trivial" });
   expect(calls(await feed(h, event("pull_request.labeled", { number: 42, label: "ship", actor: "maya" })), "pr_approve")).toHaveLength(1);
@@ -1179,14 +1179,14 @@ test("an approval is asked again after ten minutes, a few times, then the PR is 
   expect(await feed(h, event("status", { head: "h1", prs: [42] }))).toContainEqual(expect.objectContaining({ kind: "call", tool: "pr_note" }));
   expect((await rows(h, "select state, held_kind from mod_ship.adoptions"))[0]).toEqual({ state: "held", held_kind: "stall" });
   // The App isn't installed on the repo (or opened the PR): a person approves it, and the PR is held at once with that said.
-  h = await (async () => { await h.close(); return shipWorld(); })();
+  h = await fresh();
   await h.setting("ship", ship);
   await h.facts({ needsApproval: true, tier: "trivial", head: "h5" });
   await feed(h, event("pull_request.labeled", { number: 43, label: "ship", actor: "maya" }));
   const held = await said(h, `approve:${REPO.toLowerCase()}#43@h5`, "pr_approve", "refused", "refused (refused): acme/api#43: approval needs a person (the GitHub App isn't installed on this repo with pull requests write)");
   expect(calls(held, "pr_note")).toEqual([expect.objectContaining({ body: expect.stringContaining("the GitHub App can't approve it (the GitHub App isn't installed on this repo with pull requests write): a person approves it") })]);
   // The App-only connection's own refusal (it can't send as the App) reads the same: a person approves it.
-  h = await (async () => { await h.close(); return shipWorld(); })();
+  h = await fresh();
   await h.setting("ship", ship);
   await h.facts({ needsApproval: true, tier: "trivial", head: "h6" });
   await feed(h, event("pull_request.labeled", { number: 44, label: "ship", actor: "maya" }));
@@ -1196,7 +1196,7 @@ test("an approval is asked again after ten minutes, a few times, then the PR is 
 });
 
 test("the App's approve setting is checked, defaults per preset, and raising it is the owner's", async () => {
-  h = await shipWorld();
+  h = await fresh();
   const { validateSettings, plan } = await import("../src/tools.ts");
   expect(effective(ship, REPO, [])?.by_tier).toEqual({ skip: { approve: "off", merge: "ready" }, trivial: { approve: "on", merge: "ready" }, standard: { approve: "observe", merge: "ready" }, sensitive: { approve: "off", merge: "ready" } });
   expect(effective({ repos: { [REPO]: "full" } }, REPO, [])?.by_tier).toEqual({ skip: { approve: "off", merge: "ready" }, trivial: { approve: "on", merge: "ready" }, standard: { approve: "on", merge: "ready" }, sensitive: { approve: "on", merge: "ready" } });
@@ -1208,7 +1208,7 @@ test("the App's approve setting is checked, defaults per preset, and raising it 
 });
 
 test("an App approval left on an earlier head is dismissed before anything else, whatever the tier's approve says, then the PR approves or merges", async () => {
-  h = await shipWorld();
+  h = await fresh();
   await h.setting("ship", ship);
   const dismissal = (n: number, head: string) => expect.objectContaining({ kind: "call", connection: "github_approve", tool: "pr_approve", args: { repo: REPO, number: n, head, dismiss_only: true, ask: expect.stringMatching(/^ship:/) }, ref: `unapprove:${REPO.toLowerCase()}#${n}@${head}` });
   // Green and passing, but the App's approval of the earlier commit still stands: it is dismissed first, once, and nothing merges.
@@ -1235,7 +1235,7 @@ test("a tier override changes that tier alone, and a repo's merge-only override 
 });
 
 test("the App's own approval on this head is not asked again: the rules need another reviewer's", async () => {
-  h = await shipWorld();
+  h = await fresh();
   await h.setting("ship", ship);
   await h.facts({ needsApproval: true, appApproved: true, tier: "trivial" });
   expect(without(await feed(h, event("pull_request.labeled", { number: 46, label: "ship", actor: "maya" })), "pr_note")).toEqual([]);
@@ -1243,7 +1243,7 @@ test("the App's own approval on this head is not asked again: the rules need ano
 });
 
 test("a batch of check events makes one round per adopted PR, at the PR as it is last, and no read for a PR Ship holds no row for", async () => {
-  h = await shipWorld();
+  h = await fresh();
   await h.setting("ship", ship);
   await h.facts({ checks: { state: "pending", failing: 0 } });
   for (const n of [7, 8, 9]) await feed(h, event("pull_request.labeled", { number: n, label: "ship", actor: "maya" }));

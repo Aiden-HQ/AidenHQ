@@ -67,6 +67,59 @@ export async function withDb(): Promise<TestDb> {
   };
 }
 
+// The name of a test database from its url (a held database is cloned by name).
+export const dbNameOf = (url: string) => new URL(url).pathname.slice(1);
+
+// A copy of an idle database (no session on it, as CREATE DATABASE needs): a state built once and cloned per test, at the
+// cost of a file copy instead of rebuilding it. `store` and `owner` as `withDb` opens them.
+export async function cloneDb(source: string): Promise<TestDb> {
+  const name = `core_t_${randomBytes(6).toString("hex")}`;
+  await admin((c) => c.query(`create database ${name} template ${source}`));
+  const url = urlFor(name);
+  const cfg = loadConfig({ DATABASE_URL: url });
+  const store = openStore(cfg);
+  const owner = openStore(cfg, { role: "owner" });
+  return {
+    store,
+    owner,
+    url,
+    async drop() {
+      await Promise.all([store.close(), owner.close()]);
+      await dropDb(name);
+    },
+  };
+}
+
+// The same for a database no migration was run on (only an owner store).
+export async function cloneEmptyDb(source: string): Promise<EmptyDb> {
+  const name = `core_t_${randomBytes(6).toString("hex")}`;
+  await admin((c) => c.query(`create database ${name} template ${source}`));
+  const url = urlFor(name);
+  const store = openStore(loadConfig({ DATABASE_URL: url }), { role: "owner" });
+  return {
+    store,
+    url,
+    async drop() {
+      await store.close();
+      await dropDb(name);
+    },
+  };
+}
+
+// Waits until the server has closed every session on a database a test just released (a clone needs it idle).
+export async function waitIdle(name: string): Promise<void> {
+  await admin(async (c) => {
+    for (let i = 0; i < 200; i++) {
+      if ((await c.query("select 1 from pg_stat_activity where datname = $1", [name])).rowCount === 0) return;
+      await new Promise((r) => setTimeout(r, 25));
+    }
+    throw new Error(`${name} still has sessions`);
+  });
+}
+
+// Drops a database by name (a template nobody clones any more).
+export const dropByName = dropDb;
+
 // Nothing is migrated yet, so the app role may not exist: `store` is an owner store.
 export async function emptyDb(): Promise<EmptyDb> {
   const name = `core_t_${randomBytes(6).toString("hex")}`;

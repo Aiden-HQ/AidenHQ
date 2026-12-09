@@ -59,7 +59,7 @@ export async function importSelfHosted(ctx: StepCtx): Promise<Counts> {
     return counts;
   }
   // The module host reads the saved address a moment later: the token is bound only once it does (as the sign-ins step waits).
-  for (let i = 0; i < 100 && port.binding(MODULE).endpoint !== address; i++) await Bun.sleep(100);
+  for (let i = 0; i < 100 && port.binding(MODULE).endpoint !== address; i++) await (port.pause ? port.pause(100) : Bun.sleep(100));
   if (port.binding(MODULE).endpoint !== address) {
     counts.dropped["no address"] = (counts.dropped["no address"] ?? 0) + 1;
     await list("its address was saved but the new core did not take it in time: connect it again");
