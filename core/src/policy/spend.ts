@@ -50,9 +50,18 @@ const heldOf = (s: string) => `case when ${s}.status <> 'reserved' then ${s}.cos
   else greatest(0, ${s}.reserved_usd - coalesce((select sum(coalesce(c.cost_usd, c.reserved_usd)) from core.spend c
     where c.workspace_id = ${s}.workspace_id and c.parent_id = ${s}.id), 0)) end`;
 const HELD = heldOf("s");
+// What a row (alias `s`, its attempt `a` left-joined) counts toward every limit, the task's cap, the install's day and month and
+// the board's spend: what it settled at, or while a call is really running (its attempt, its sandbox, or for a keyed call
+// without an attempt its first minutes) its reservation. A reservation whose attempt and sandbox are gone is stale, and a call
+// closed at its estimate was never priced: neither is spend, so neither can hold a limit.
+const COUNTED = `case when s.status = 'estimated' then 0
+  when s.status <> 'reserved' then s.cost_usd
+  when a.state = 'running' or (s.attempt_id is null and s.at >= now() - interval '${KEYED_ABANDONED}')
+    or exists (select 1 from core.sandboxes x where x.workspace_id = s.workspace_id and x.envelope = coalesce(s.parent_id, s.id) and x.state not in ('exited', 'collected')) then ${HELD}
+  else 0 end`;
 // The rows the day and month limits sum: this core's spend plus what the legacy install had spent (E8-4). A task's own
 // imported rows are already inside its day's total, so only the whole-life task cap reads them.
-const SUMMED = `(select s.at, ${HELD} as held from core.spend s
+const SUMMED = `(select s.at, ${COUNTED} as held from core.spend s left join core.attempts a on a.workspace_id = s.workspace_id and a.id = s.attempt_id
   union all select i.day::timestamptz, i.usd from core.spend_imported i where i.task_id is null) s`;
 /** Whether a spend row (alias `s`) is a sandbox's envelope: a reservation for its harness calls, never a call itself. */
 export const isEnvelope = (s: string) => `(${s}.parent_id is null and ${s}.component is not distinct from 'sandbox' and ${s}.effect_key not like '%:call')`;
@@ -63,7 +72,7 @@ async function inZone(tx: Tx, l: Limits): Promise<void> {
   if (l.timezone) await tx.query("select set_config('timezone', $1, true)", [l.timezone]);
 }
 
-// Settled and held spend for today and this month across the install: a reservation counts until it settles.
+// Spend for today and this month across the install, as `COUNTED` counts it: the one reading the caps, the gate and the board share.
 export async function spent(tx: Tx, _ws: WorkspaceId, l: Limits): Promise<PolicyInput["spend"]> {
   await inZone(tx, l);
   const { rows } = await tx.query(
@@ -134,17 +143,9 @@ async function reserve(store: Store, ref: AttemptRef, name: string, key: string,
   });
 }
 
-// What a row (alias `s`, its attempt `a`) counts toward a task's cap: what it settled at, or while a call is really running
-// its reservation. A reservation whose attempt and sandbox are gone is stale, and a call closed at its estimate was never
-// priced: neither is spend, so neither can hold a task at its cap.
-const TASK_HELD = `case when s.status = 'estimated' then 0
-  when s.status <> 'reserved' then s.cost_usd
-  when a.state = 'running' or exists (select 1 from core.sandboxes x where x.workspace_id = s.workspace_id and x.envelope = coalesce(s.parent_id, s.id) and x.state not in ('exited', 'collected')) then ${HELD}
-  else 0 end`;
-
 // What a task has spent toward its cap: its settled spend and running calls since `since` (a standing task's day; null for its
 // whole life), and for a whole-life cap what retention pruned and what the legacy install spent on it. `$1` is the workspace.
-const taskSpent = (task: string, since: string) => `((select coalesce(sum(${TASK_HELD}), 0) from core.spend s join core.attempts a on a.workspace_id = s.workspace_id and a.id = s.attempt_id
+const taskSpent = (task: string, since: string) => `((select coalesce(sum(${COUNTED}), 0) from core.spend s join core.attempts a on a.workspace_id = s.workspace_id and a.id = s.attempt_id
      where s.workspace_id = $1 and a.task_id = ${task} and (${since} is null or s.at >= ${since}))
   + case when ${since} is null then coalesce((select usd from core.task_spend_pruned where workspace_id = $1 and task_id = ${task}), 0)
       + coalesce((select sum(usd) from core.spend_imported where workspace_id = $1 and task_id = ${task}), 0) else 0 end)`;
@@ -177,7 +178,7 @@ export async function openTaskSpend(tx: Tx, ws: WorkspaceId, o: { now: Date; tim
        from core.tasks t
        where t.workspace_id = $1 and t.status not in ('done', 'cancelled')),
      live as (
-       select o.id, coalesce(sum(${TASK_HELD}) filter (where o.since is null or s.at >= o.since), 0) as usd
+       select o.id, coalesce(sum(${COUNTED}) filter (where o.since is null or s.at >= o.since), 0) as usd
        from o join core.attempts a on a.workspace_id = $1 and a.task_id = o.id join core.spend s on s.workspace_id = a.workspace_id and s.attempt_id = a.id
        group by o.id),
      before as (
