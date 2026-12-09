@@ -31,11 +31,13 @@ export async function resolveHolder(store: Store, ws: WorkspaceId, ref: string |
   const text = typeof ref === "string" ? ref : ref.agent;
   const want = norm(text);
   if (!agentOnly && owner && (want === "owner" || want === "user")) return ownerHolder(store, ws);
-  const all = (await store.tx((tx) => tx.query("select id, key, name, enabled from core.agents where workspace_id = $1 order by key", [ws]))).rows.map((r) => ({ id: AgentId.parse(r.id), key: String(r.key), name: String(r.name), enabled: r.enabled === true }));
-  const agents = all.filter((a) => a.enabled);
+  const all = (await store.tx((tx) => tx.query("select id, key, name, enabled, internal from core.agents where workspace_id = $1 order by key", [ws]))).rows.map((r) => ({ id: AgentId.parse(r.id), key: String(r.key), name: String(r.name), enabled: r.enabled === true, internal: r.internal === true }));
+  const agents = all.filter((a) => a.enabled && !a.internal);
   const hold = (id: AgentId): Resolved<Holder> => ({ found: { agent: id } });
   const keyed = all.find((a) => norm(a.key) === want);
-  if (keyed) return keyed.enabled ? hold(keyed.id) : { code: "agent_disabled", error: `agent ${keyed.key.slice(0, 80)} is disabled: use one of these keys: ${listing(agents)}` };
+  if (keyed && !keyed.enabled) return { code: "agent_disabled", error: `agent ${keyed.key.slice(0, 80)} is disabled: use one of these keys: ${listing(agents)}` };
+  if (keyed?.internal) return { code: "agent_internal", error: `agent ${keyed.key.slice(0, 80)} is a module identity and takes no task: use one of these keys: ${listing(agents)}` };
+  if (keyed) return hold(keyed.id);
   if (!agentOnly && (want === "me" || want === "self")) return hold(self);
   const byId = UUID.test(want) ? agents.find((a) => a.id.toLowerCase() === want) : undefined;
   if (byId) return hold(byId.id);

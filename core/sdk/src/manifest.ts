@@ -491,6 +491,8 @@ const Agent = z.strictObject({
   // untrusted outside text and private data keeps the web off, so nothing it read can send data out by a query or a URL.
   web_search: z.literal("disabled").optional(),
   enabled: z.boolean().optional(),
+  // A module's own identity (its `calls.as`): enabled so its calls run, but never listed or assigned as a work target.
+  internal: z.boolean().optional(),
   // Phase 5's teammate card.
   teammate: z.record(z.string(), z.unknown()).optional(),
 });

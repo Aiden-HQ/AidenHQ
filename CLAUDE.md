@@ -99,8 +99,8 @@ the engineering skills, a few shared helpers), run `node scripts/sync-shared.ts`
 modules are `core/modules/` (MIT: `modules/LICENSE`, `NOTICE`, `LICENSES/`), so a change across the kernel and a
 module is one PR. CI (`.github/workflows/ci.yml`) picks each job's work with `.github/ci/select.ts`, the single selector
 (map: `.github/ci/areas.json`; a path under no suite runs everything): a PR runs the small suites it touches and core's flow
-tests Bun's import graph links to it (`bun test --changed`) plus its modules' tests and named flows; core/src, core/sdk,
-migrations, lockfiles and CI itself run every flow test, as main does. The slow tiers (sandbox, release image, restart,
+tests Bun's import graph links to it (`bun test --changed`) plus its modules' tests and named flows; the true roots
+(core/src/kinds and store, core/sdk, migrations, lockfiles, CI itself) run every flow test, as main does. The slow tiers (sandbox, release image, restart,
 bench: areas.json `tiers`) run when a PR or main push touches their paths, nightly and in the release cut (the sandbox and
 image tiers are `.github/workflows/tiers.yml`, which the distro's release-core runs on the sha it releases).
 core-pg's legs are balanced by `core/test/timings.json`; main publishes fresh numbers as the `core-timings` artifact. The
