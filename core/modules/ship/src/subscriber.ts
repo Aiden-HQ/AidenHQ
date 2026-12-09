@@ -572,9 +572,9 @@ async function onStarted(q: Query, position: string, task: string): Promise<Effe
   return out;
 }
 
-/** The work pass's part of a fix task's start: a PR found merged or closed ends its fix tasks; a read that fails leaves the run be. */
+/** The work pass's part of a fix task's start: a PR found merged or closed ends its fix tasks; a failed read is retried by the pass. */
 async function startedRead(q: Query, ctx: HostApi, position: string, repo: string, n: number): Promise<Effect[]> {
-  const state = await readFacts(ctx, repo, n).then((f) => f.state, () => "open" as const);
+  const state = (await readFacts(ctx, repo, n)).state;
   if (state === "open") return [];
   await q("update adoptions set state = 'closed' where repo = $1 and number = $2", [repo, n]);
   return closeFixes(q, { position, kind: "ship.started", repo, author: "", text: "", bot: false, data: {} }, repo, n, state);

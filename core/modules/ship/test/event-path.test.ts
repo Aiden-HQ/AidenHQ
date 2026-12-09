@@ -144,3 +144,22 @@ test("a pending opening is retried after transient read failures instead of bein
   expect((await h.db.owner.pool.query("select count(*)::int as n from mod_ship.pending")).rows[0]?.n).toBe(0);
   expect((await h.db.owner.pool.query("select state from mod_ship.adoptions where number = 750")).rows).toEqual([{ state: "active" }]);
 });
+
+test("a fix task's start whose read fails is retried, not treated as open", async () => {
+  h = await fresh();
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: "cautious" } });
+  await h.facts({ readFails: 1, checks: { state: "pending", failing: 0 } });
+  await h.db.owner.pool.query("insert into mod_ship.adoptions (repo, number, state, via, head) values ($1, 760, 'active', 'task', 'h1')", [REPO]);
+  await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, task) values ('ship:fix:760', $1, 760, 'h1', 't-start')", [REPO]);
+  const started = await h.host.workers.invoke("ship", "subscriber:ship.on_task", { events: [{ position: "76000", kind: "attempt.started", taskId: "t-start", body: { markers: [] } }] }, 30_000, {});
+  if (!("ok" in started)) throw new Error(started.why);
+  expect((await h.db.owner.pool.query("select kind from mod_ship.pending")).rows).toEqual([{ kind: "started" }]);
+  await h.db.owner.pool.query("update mod_ship.pending set ready_at = now()");
+  const first = await due(h, 76_100);
+  if (!("ok" in first)) throw new Error(first.why);
+  expect((await h.db.owner.pool.query("select tries from mod_ship.pending")).rows).toEqual([{ tries: 1 }]);
+  await h.db.owner.pool.query("update mod_ship.pending set ready_at = now()");
+  const second = await due(h, 76_200);
+  if (!("ok" in second)) throw new Error(second.why);
+  expect((await h.db.owner.pool.query("select count(*)::int as n from mod_ship.pending")).rows[0]?.n).toBe(0);
+});
