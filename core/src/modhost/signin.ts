@@ -12,7 +12,7 @@ import { ACCOUNT, connectionDir, type CredentialStore } from "./credentials.ts";
 import type { AdapterPairing } from "./adapter-client.ts";
 import type { Vault } from "./moddb.ts";
 import type { NetPolicy } from "./netpolicy.ts";
-import { authorize, deviceStart, devicePoll, discover, exchange, register, revoke, SignInError, SignInUnavailable, type Client, type Pair, type StoredToken } from "./oauth.ts";
+import { authorize, deviceStart, devicePoll, discover, exchange, register, revoke, sameIssuer, SignInError, SignInUnavailable, type Client, type Pair, type StoredToken } from "./oauth.ts";
 import { hasSettingRef, type LoadedModule, type Registry } from "./registry.ts";
 import { hostMatches } from "./host-api.ts";
 import { resolveRoute, type Redirect, type Route } from "./route.ts";
@@ -356,6 +356,13 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       if ("kind" in t) {
         await spend();
         return { ...t, connection: row.connection };
+      }
+      // RFC 9207: an `iss` the vendor returns names the server that answered; another one is a mix-up and spends the state.
+      // Only a discovered issuer is compared: fixed endpoints carry a synthetic one (their origin).
+      const iss = query.get("iss");
+      if (iss !== null && !t.oauth.endpoints && !sameIssuer(iss, row.issuer)) {
+        await spend();
+        return lost("bad_callback", "the sign-in answer came from another server than the one it started with; start again from the board");
       }
       // The grant is for the destination the sign-in started with: one that changed since is refused, never relabelled.
       if (row.binding !== JSON.stringify(d.creds.binding(row.connection))) {
