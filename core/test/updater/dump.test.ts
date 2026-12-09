@@ -138,6 +138,22 @@ test("a restore refuses a dump and roles from different backups before it touche
   expect(ran).toEqual([]);
 });
 
+test("a dump made before roles were recorded restores on its own host without a roles file", async () => {
+  dumps = mkdtempSync(join(tmpdir(), "ahq-dumps-"));
+  writeFileSync(join(dumps, "pre-upgrade.dump"), "dump-a");
+  writeFileSync(join(dumps, "pre-upgrade.roles.sql"), "CREATE ROLE stale;");
+  writeFileSync(join(dumps, "pre-upgrade.dump.release"), JSON.stringify({ from: null, sha256: sha(join(dumps, "pre-upgrade.dump")) }));
+  const ran: string[] = [];
+  const fake: Exec = async (argv) => {
+    ran.push(argv.join(" "));
+    return { code: 0, out: "", err: "" };
+  };
+  await hostFor(fake).restoreDump({ roles: false });
+  // The cluster keeps its own roles: no psql applies the file beside the older record, and the dump still restores.
+  expect(ran.some((c) => c.includes("psql"))).toBe(false);
+  expect(ran.some((c) => c.includes("pg_restore"))).toBe(true);
+});
+
 devPgTest("a table never migrated reads as schema 0", async () => {
   await psql("drop schema core_meta cascade");
   expect(await hostFor().installedSchema()).toBe(0);

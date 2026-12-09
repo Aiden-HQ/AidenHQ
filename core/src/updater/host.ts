@@ -644,7 +644,7 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
     },
 
     // Into an empty database, never a `--clean` restore: that would leave the migration's new objects behind.
-    async restoreDump() {
+    async restoreDump(o: { roles?: boolean } = {}) {
       if (!existsSync(dumpFile)) throw new Error(`there is no dump at ${dumpFile} to restore`);
       // A backup cut short can leave a new roles file beside the old dump (or the other way round). Neither is applied unless
       // the release record names both: a rollback then fails loudly instead of restoring one backup's database under another's roles.
@@ -657,10 +657,10 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
           throw new Error(`the release record ${recordFile} cannot be read (${e instanceof Error ? e.message : String(e)}); refusing to restore a dump whose roles cannot be checked`);
         }
         if ((await hashFile(dumpFile)) !== rec.sha256) throw new Error("the dump on disk is not the one its release record was written for (a backup was cut short): nothing is restored");
-        if (rec.roles !== undefined && (!existsSync(rolesFile) || (await hashFile(rolesFile)) !== rec.roles)) throw new Error("the roles file on disk is not the one the dump's release record was written for (the dump and its roles are from different backups): neither is restored");
+        if (o.roles !== false && rec.roles !== undefined && (!existsSync(rolesFile) || (await hashFile(rolesFile)) !== rec.roles)) throw new Error("the roles file on disk is not the one the dump's release record was written for (the dump and its roles are from different backups): neither is restored");
       }
       // The roles the dump's owners and grants name, as they were (a migration since may have renamed or dropped one).
-      if (existsSync(rolesFile)) await inPg(`psql -v ON_ERROR_STOP=1 -q -U ${USER} -d postgres`, "restoring the roles", { stdinFile: rolesFile });
+      if (o.roles !== false && existsSync(rolesFile)) await inPg(`psql -v ON_ERROR_STOP=1 -q -U ${USER} -d postgres`, "restoring the roles", { stdinFile: rolesFile });
       await inPg(`dropdb -U ${USER} --force --if-exists ${DB}`, "dropping the database");
       // --create from template1 (never the dropped database, even when it is named postgres) recreates the database with its archived privileges (migration 0002 revokes PUBLIC's CONNECT).
       await inPg(`pg_restore -U ${USER} -d template1 --create --exit-on-error`, "pg_restore", { stdinFile: dumpFile });
