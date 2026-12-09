@@ -20,14 +20,14 @@ afterEach(() => {
   mini = undefined;
 });
 
-// The file's worlds: one with the Paperclip snapshot's tables standing, one that can switch organisations. A test starts from how
+// The file's worlds, one open at a time (the tests that switch organisations come last): the Paperclip snapshot's tables stand in both. A test starts from how
 // they booted: no modules, grants, schedules or import record, and the snapshot's tables (the ones a test fills) empty.
 const PAPERCLIP = ["agents", "routines", "routine_triggers"].map((t) => `"cutover_pc"."${t}"`);
 const CUTOVER = ["deferred_fks", "idmap", "obligations", "report", "runs", "seqmap"].map((t) => `cutover.${t}`);
 // What these journeys write: agents and their grants, modules, schedules, the tasks a schedule files, the settings' revisions and the import's own record.
 const CORE = ["agents", "grants", "tools", "modules", "schedules", "tasks", "inputs", "pending", "wakes", "work_items", "subscriptions", "task_markers", "attempts", "effects", "spend_imported", "task_spend_pruned", "revisions", "revision_changes", "workspaces"].map((t) => `core.${t}`);
 const tables = () => [...CORE, ...CUTOVER, ...PAPERCLIP];
-const reset = async (w: SettingsWorld) => {
+const reset = async (w: SettingsWorld, _organisations?: boolean) => {
   w.facts.length = 0;
   w.ceilings.clear();
   w.validateCalls.length = 0;
@@ -38,9 +38,14 @@ const snapshot = async (w: SettingsWorld) => {
   await w.db.owner.tx((tx) => paperclipSnapshot(tx, "cutover_pc"));
   return w;
 };
-const fresh = sharedWorld(async () => snapshot(await settingsWorld()), reset, { tables });
 const org: { vault: ReturnType<typeof fakeVault> } = { vault: fakeVault() };
-const freshOrg = sharedWorld(async () => snapshot(await settingsWorld({ ports: orgPorts({ share: (set: { secret: string; value: string }[], unset: { secret: string }[]) => org.vault.share(set, unset) } as never) })), reset, { key: () => "org", tables });
+const shared = sharedWorld(
+  async (organisations: boolean) => snapshot(await settingsWorld(organisations ? { ports: orgPorts({ share: (set: { secret: string; value: string }[], unset: { secret: string }[]) => org.vault.share(set, unset) } as never) } : {})),
+  reset,
+  { key: (organisations: boolean) => (organisations ? "org" : "default"), tables },
+);
+const fresh = () => shared(false);
+const freshOrg = () => shared(true);
 
 const KERNEL = "data/kernel/kernel.db";
 const write = (path: string, text: string) => (mkdirSync(join(path, ".."), { recursive: true }), writeFileSync(path, text));
@@ -521,51 +526,6 @@ test("an agent the owner paused in legacy stays off", async () => {
   expect((await x.w.q("select key, enabled from core.agents where id = any($1) order by key", [[held, free]])).map((r) => [r.key, r.enabled])).toEqual([["free", true], ["held", false]]);
 });
 
-// The organisation legacy's board had chosen: its meta row becomes the `organisation` setting, and the switch writes the
-// catalogue's shared clients into the vault (the credentials step then carries the owner's own pastes over them).
-const BOARD = "data/board/board.sqlite";
-async function tail(organisation: string | undefined) {
-  const vault = fakeVault();
-  org.vault = vault;
-  const world = await freshOrg();
-  mini = buildLegacyMini({ stores: [KERNEL, BOARD] });
-  if (organisation) mini.insert(BOARD, "meta", { key: "organisation", value: organisation });
-  mini.insert(BOARD, "meta", { key: "organisation_client:glean", value: "acme" });
-  const root = mini.root;
-  const run = () => importLegacy(world.core.store, world.db.owner, { root, pcSchema: "cutover_pc", warehouseUrl: world.db.url }, "tail", { now: () => new Date(), settings: world.s, only: ["organisation"] });
-  return { w: world, vault, run };
-}
-
-test("the cutover keeps the legacy organisation selected and its shared clients bound", async () => {
-  const x = await tail("acme");
-  const report = await x.run();
-  expect(await x.w.value("organisation")).toBe("acme");
-  expect(x.vault.values).toEqual({ glean_client_id: "acme-glean", jira_client_id: "acme-jira" });
-  expect(report.counts.organisation).toMatchObject({ legacy: 1, imported: 1 });
-  expect(await x.w.q("select via from core.revisions order by seq")).toEqual([{ via: "import" }]);
-  // A second run changes nothing, and the owner's own values were kept aside for a return to own apps.
-  await x.run();
-  expect((await x.w.q("select 1 from core.revisions")).length).toBe(1);
-  const [cur] = await x.w.s.read(x.w.ws, [{ kind: "setting", key: "organisation" }]);
-  expect(await x.w.s.ownerSave(x.w.ws, x.w.ownerId, [{ subject: { kind: "setting", key: "organisation" }, value: "", base: cur?.rev ?? 0 }], "board")).not.toHaveProperty("kind");
-  expect(x.vault.values).toEqual(OWN);
-});
-
-test("an organisation the new catalogue lacks is listed, not carried", async () => {
-  const x = await tail("gone");
-  const report = await x.run();
-  expect(await x.w.value("organisation")).toBe("");
-  expect(x.vault.values).toEqual(OWN);
-  expect(report.counts.organisation).toMatchObject({ legacy: 1, imported: 0 });
-  expect(report.listed).toEqual([expect.objectContaining({ kind: "setting", ref: "organisation" })]);
-});
-
-test("a legacy board that chose no organisation carries none", async () => {
-  const x = await tail(undefined);
-  expect(Object.values((await x.run()).counts.organisation ?? {})).toEqual([0, 0, {}]);
-  expect(await x.w.value("organisation")).toBe("");
-});
-
 test("a My apps host that isn't a DNS name is refused and listed, never saved", async () => {
   const x = await open({ instance: "settings:\n  edge:\n    my_apps: { host: Not_A_Host }\n" });
   const report = await x.run();
@@ -691,4 +651,49 @@ test("legacy's per-channel approval setting carries into the one every channel o
   const report = await x.run();
   expect(await x.w.value("push_decide")).toBe("standard");
   expect(report.listed.map((l) => l.ref)).toContain("whatsapp_decide");
+});
+
+// The organisation legacy's board had chosen: its meta row becomes the `organisation` setting, and the switch writes the
+// catalogue's shared clients into the vault (the credentials step then carries the owner's own pastes over them).
+const BOARD = "data/board/board.sqlite";
+async function tail(organisation: string | undefined) {
+  const vault = fakeVault();
+  org.vault = vault;
+  const world = await freshOrg();
+  mini = buildLegacyMini({ stores: [KERNEL, BOARD] });
+  if (organisation) mini.insert(BOARD, "meta", { key: "organisation", value: organisation });
+  mini.insert(BOARD, "meta", { key: "organisation_client:glean", value: "acme" });
+  const root = mini.root;
+  const run = () => importLegacy(world.core.store, world.db.owner, { root, pcSchema: "cutover_pc", warehouseUrl: world.db.url }, "tail", { now: () => new Date(), settings: world.s, only: ["organisation"] });
+  return { w: world, vault, run };
+}
+
+test("the cutover keeps the legacy organisation selected and its shared clients bound", async () => {
+  const x = await tail("acme");
+  const report = await x.run();
+  expect(await x.w.value("organisation")).toBe("acme");
+  expect(x.vault.values).toEqual({ glean_client_id: "acme-glean", jira_client_id: "acme-jira" });
+  expect(report.counts.organisation).toMatchObject({ legacy: 1, imported: 1 });
+  expect(await x.w.q("select via from core.revisions order by seq")).toEqual([{ via: "import" }]);
+  // A second run changes nothing, and the owner's own values were kept aside for a return to own apps.
+  await x.run();
+  expect((await x.w.q("select 1 from core.revisions")).length).toBe(1);
+  const [cur] = await x.w.s.read(x.w.ws, [{ kind: "setting", key: "organisation" }]);
+  expect(await x.w.s.ownerSave(x.w.ws, x.w.ownerId, [{ subject: { kind: "setting", key: "organisation" }, value: "", base: cur?.rev ?? 0 }], "board")).not.toHaveProperty("kind");
+  expect(x.vault.values).toEqual(OWN);
+});
+
+test("an organisation the new catalogue lacks is listed, not carried", async () => {
+  const x = await tail("gone");
+  const report = await x.run();
+  expect(await x.w.value("organisation")).toBe("");
+  expect(x.vault.values).toEqual(OWN);
+  expect(report.counts.organisation).toMatchObject({ legacy: 1, imported: 0 });
+  expect(report.listed).toEqual([expect.objectContaining({ kind: "setting", ref: "organisation" })]);
+});
+
+test("a legacy board that chose no organisation carries none", async () => {
+  const x = await tail(undefined);
+  expect(Object.values((await x.run()).counts.organisation ?? {})).toEqual([0, 0, {}]);
+  expect(await x.w.value("organisation")).toBe("");
 });
