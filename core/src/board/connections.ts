@@ -10,7 +10,7 @@ import { PROVIDER_CONNECTIONS, type ProviderId } from "../models/index.ts";
 import type { Settings } from "../settings/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { ConnectionStateView, ConnectionTile } from "./contract.ts";
-import { SourceRow, SourceRows, AddedRefreshed, AddedRemove, AddedSave, AddedSaved, AddedTried, AddedTry, ConnectInput, Connections, ConnectionSetupDone, ConnectionSetupFlows, ConnectionSetupStep, ConnectionTested, ConnectionTestInput, ConnectStarted, Disconnected, DisconnectInput, IngestInput, Ok, OrganisationApplied, OrganisationChoice, OwnerPaired, PairCode, PairState, PairSubmit, PrimaryInput, ProviderKeyInput, ReconnectBanner, SecretSave, SigninRoutes } from "./contract.ts";
+import { SourceRow, SourceRows, AddedRefreshed, AddedRemove, AddedSave, AddedSaved, AddedTried, AddedTry, ConnectInput, ConnectionDismiss, SetupSkip, Connections, ConnectionSetupDone, ConnectionSetupFlows, ConnectionSetupStep, ConnectionTested, ConnectionTestInput, ConnectStarted, Disconnected, DisconnectInput, IngestInput, Ok, OrganisationApplied, OrganisationChoice, OwnerPaired, PairCode, PairState, PairSubmit, PrimaryInput, ProviderKeyInput, ReconnectBanner, SecretSave, SigninRoutes } from "./contract.ts";
 import type { StatusFacts, StatusPort } from "./ports.ts";
 import { NoInput, route, type Ctx, type Route } from "./route.ts";
 
@@ -125,9 +125,9 @@ export function bannerRows(rows: Joined[]): { connection: string; name: string }
   return dedupe(owed, (r) => r.name);
 }
 
-async function joined(tx: Tx, ws: WorkspaceId, decls: ConnectionDecl[]): Promise<(Joined & { bulk: boolean })[]> {
-  const { rows } = await tx.query(`select name, bulk_ingest, ${STATUS_COLS} from core.connections where workspace_id = $1 order by name`, [ws]);
-  return rows.map((r) => ({ name: z.string().parse(r.name), row: Row.parse(r), bulk: z.boolean().parse(r.bulk_ingest), decl: decls.find((d) => d.name === r.name) }));
+async function joined(tx: Tx, ws: WorkspaceId, decls: ConnectionDecl[]): Promise<(Joined & { bulk: boolean; dismissed: string[]; skipped: boolean })[]> {
+  const { rows } = await tx.query(`select name, bulk_ingest, dismissed, setup_skipped, ${STATUS_COLS} from core.connections where workspace_id = $1 order by name`, [ws]);
+  return rows.map((r) => ({ name: z.string().parse(r.name), row: Row.parse(r), bulk: z.boolean().parse(r.bulk_ingest), dismissed: z.array(z.string()).parse(r.dismissed), skipped: z.boolean().parse(r.setup_skipped), decl: decls.find((d) => d.name === r.name) }));
 }
 
 /**
@@ -252,17 +252,21 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     return new Map(rows.map((r) => [z.string().parse(r.connection), { read: Number(r.reads), write: Number(r.writes) }]));
   }
 
-  const tile = (j: Joined & { bulk: boolean }, users: Map<string, ConnectionTile["usedBy"]>, counts: Map<string, ConnectionTile["tools"]>, access: Map<string, { readOnly: boolean; granted?: Record<string, string[]>; defaultAccount?: string; accounts?: string[] }>, paired: Set<string>): ConnectionTile => {
+  const tile = (j: Joined & { bulk: boolean; dismissed: string[]; skipped: boolean }, users: Map<string, ConnectionTile["usedBy"]>, counts: Map<string, ConnectionTile["tools"]>, access: Map<string, { readOnly: boolean; granted?: Record<string, string[]>; defaultAccount?: string; accounts?: string[] }>, paired: Set<string>): ConnectionTile => {
     const decl = j.decl;
     const view = connectionView({ status: j.row.status, problem: j.row.problem, lastOkAt: j.row.last_ok_at }, decl ?? {});
     const held = access.get(j.name);
     // With the organisation's read-only app in place there is no access to change: it is a plain Reconnect. A grant that records its scopes starts the picker from them.
     const working = view.state === "connected" || view.state === "unchecked";
     const pairing = decl?.pairs !== undefined && working ? { paired: paired.has(decl.pairs), connection: decl.pairs } : undefined;
+    // A skipped setup is the owner's to return to: its pairing stays on the tile, quietly (still connected, not under "Needs you").
     const unpaired = pairing?.paired === false;
-    const shown: ConnectionStateView = unpaired
-      ? { state: "needs_setup", label: "Not paired yet", why: "Send the pairing code from your own account to finish.", action: { kind: "setup", label: "Finish pairing", href: `#/connections/setup/${decl?.module ?? ""}?pair=${pairing?.connection}` } }
-      : held?.readOnly && view.action?.label === "Change access" ? { ...view, action: { ...view.action, label: "Reconnect" } } : view;
+    const finish = { kind: "setup" as const, label: "Finish pairing", href: `#/connections/setup/${decl?.module ?? ""}?pair=${pairing?.connection}` };
+    const shown: ConnectionStateView = unpaired && j.skipped
+      ? { ...view, why: "Pairing skipped: your own account isn't linked yet.", action: finish }
+      : unpaired
+        ? { state: "needs_setup", label: "Not paired yet", why: "Send the pairing code from your own account to finish.", action: finish }
+        : held?.readOnly && view.action?.label === "Change access" ? { ...view, action: { ...view.action, label: "Reconnect" } } : view;
     // A saved account whose grant records no scopes is not a first connect: nothing is known to be held, so nothing starts
     // ticked (the picker must never add a group, now that Jira's write is recommended, that the grant may not hold).
     const start = held?.defaultAccount ? (held.granted?.[held.defaultAccount] ?? []) : undefined;
@@ -274,7 +278,8 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       kind: decl?.kind ?? "connection",
       view: shown,
       account: j.row.account,
-      lines: j.row.lines,
+      // A suggestion the owner dismissed stays gone (only a line with a `key` can be dismissed).
+      lines: j.row.lines && j.row.lines.filter((l) => !l.key || !j.dismissed.includes(l.key)),
       // The saved accounts are the kernel's: the one it holds as default is the main one (calls naming none use it), and a connection no module reported accounts for lists them as signed in.
       accounts: j.row.accounts?.length
         ? held?.defaultAccount ? j.row.accounts.map((a) => ({ ...a, primary: a.id === held.defaultAccount })) : j.row.accounts
@@ -282,7 +287,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       connectedAt: j.row.connected_at?.toISOString() ?? null,
       lastOkAt: j.row.last_ok_at?.toISOString() ?? null,
       signin: decl?.signin ? { id: decl.signin.id, mode: decl.signin.mode, offer: decl.signin.offer ?? false, phone: decl.signin.phone ?? false, groups, granted: held?.granted ?? {}, readOnly: held?.readOnly === true, many: decl.many === true } : null,
-      setup: decl?.setup ?? null,
+      setup: decl?.setup ? { ...decl.setup, skipped: j.skipped && !decl.setup.done } : null,
       ...(pairing ? { pairing } : {}),
       bulkIngest: j.bulk,
       tools: counts.get(j.name) ?? { read: 0, write: 0 },
@@ -707,5 +712,45 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     },
   });
 
-  return [list, sourceList, banner, flows, step, secret, organisation, providerKey, addedTry, addedSave, addedRemove, addedRefresh, signins, connect, disconnect, primary, test, pairState, pairSubmit, pairCancel, ingest, pair, paired];
+  // Set aside, for good: one suggestion a connection's sign-in report makes (a line's `key`), or the connection's module's setup (the
+  // setup page's "Skip this step"; `skipped: false` takes it back). Neither changes what the connection does.
+  const dismiss = route({
+    method: "POST",
+    path: "/api/connections/:id/dismiss",
+    auth: "session",
+    input: ConnectionDismiss,
+    output: Ok,
+    async handle(ctx) {
+      if (!(await owner(ctx)) || !ctx.user) return noOwner;
+      const user = ctx.user;
+      const id = ctx.params.id ?? "";
+      return store.tx(async (tx) => {
+        const { rows } = await tx.query("update core.connections set dismissed = array(select distinct unnest(dismissed || $3::text)) where workspace_id = $1 and name = $2 returning module", [ctx.ws, id, ctx.input.key]);
+        if (!rows[0]) return refuse("unknown_connection", `no connection ${id}`);
+        await append(tx, ctx.ws, { source: "connections", sourceId: `${id}:dismiss:${randomUUID()}`, kind: "connection.status", actor: { kind: "user", user }, body: { connection: id, module: z.string().parse(rows[0].module) } });
+        return { ok: true as const };
+      });
+    },
+  });
+
+  const skipSetup = route({
+    method: "POST",
+    path: "/api/connections/setup/:module/skip",
+    auth: "session",
+    input: SetupSkip,
+    output: Ok,
+    async handle(ctx) {
+      if (!(await owner(ctx)) || !ctx.user) return noOwner;
+      const user = ctx.user;
+      const module = ctx.params.module ?? "";
+      return store.tx(async (tx) => {
+        const { rows } = await tx.query("update core.connections set setup_skipped = $3 where workspace_id = $1 and module = $2 returning name", [ctx.ws, module, ctx.input.skipped]);
+        if (rows.length === 0) return refuse("unknown_module", `no module ${module} with a connection`);
+        for (const r of rows) await append(tx, ctx.ws, { source: "connections", sourceId: `${z.string().parse(r.name)}:skip:${randomUUID()}`, kind: "connection.status", actor: { kind: "user", user }, body: { connection: z.string().parse(r.name), module } });
+        return { ok: true as const };
+      });
+    },
+  });
+
+  return [dismiss, skipSetup, list, sourceList, banner, flows, step, secret, organisation, providerKey, addedTry, addedSave, addedRemove, addedRefresh, signins, connect, disconnect, primary, test, pairState, pairSubmit, pairCancel, ingest, pair, paired];
 }

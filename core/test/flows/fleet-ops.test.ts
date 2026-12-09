@@ -206,8 +206,8 @@ test("the Steward's disk alert claims no agent can act: the grants answer who ca
   const steward = await l.agent("steward", true);
   const rolf = await l.agent("server-manager");
   await l.tool(rolf, "server_manager", "maintenance_run", { access: "destructive" });
-  await l.tool(rolf, "server_manager", "server_manager_key_set", { access: "write" });
-  await l.q("delete from core.grants where tool = 'server_manager_key_set'");
+  await l.tool(rolf, "server_manager", "server_manager_host_key_reset", { access: "write" });
+  await l.q("delete from core.grants where tool = 'server_manager_host_key_reset'");
   const alert = (id: string, owner?: unknown) => call(id, "core__notify", { kind: "alert", text: "Root disk will fill in 2-4 hours. No agent path: can you run the prune on the host?", ...(owner ? { owner } : {}) });
   l.replyAs(
     steward,
@@ -220,7 +220,7 @@ test("the Steward's disk alert claims no agent can act: the grants answer who ca
         // A report goes at once only from a scheduled run: from an incident it is gated as an alert.
         call("d6", "core__notify", { kind: "report", text: "Please run the disk prune now." }),
         // A tool that exists and nobody holds is proposed as a grant, still not the owner's by hand.
-        alert("d5", { class: "grant", connection: "server_manager", tool: "server_manager_key_set" }),
+        alert("d5", { class: "grant", connection: "server_manager", tool: "server_manager_host_key_reset" }),
       ),
     },
     { events: answer("Handed to the Server Manager.") },

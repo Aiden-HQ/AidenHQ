@@ -6,9 +6,9 @@ import { mkdirSync, readFileSync, readdirSync, renameSync, rmSync, statSync, wri
 import { join } from "node:path";
 import { detect, exactList, listHash, parseOsRelease, UPDATE_ARGV, word } from "./apt.ts";
 import { inWindow } from "./clock.ts";
-import { readMachines, savedUsersOfKey, type Machine } from "./config.ts";
+import { readMachines, type Machine } from "./config.ts";
 import { runPatch, StalePatch, type PatchOutcome } from "./execute.ts";
-import { KeyFiles, KEY_NAME } from "./keys.ts";
+import { KeyFiles } from "./keys.ts";
 import { pendingId, readRebootState, rebootAndProve, RebootLocked } from "./reboot.ts";
 import { READ, readHost, rowOf, stateOfError, type Checked } from "./status.ts";
 import { repin, TIMEOUTS, withConnection, type SshMachine, type Transport } from "./ssh.ts";
@@ -269,25 +269,11 @@ export function createApi(d: ApiDeps): (method: string, path: string, body: stri
       const { machines, problems } = readMachines(d.machines());
       return reply(200, { machines, problems, keys: d.keys.names(), time_zone: d.timeZone() });
     }
-    const keyName = /^\/keys\/([^/]+)$/.exec(p)?.[1];
-    if (keyName !== undefined) {
-      if (!KEY_NAME.test(keyName)) return bad("a key name is lowercase letters, digits, _ and -, up to 63 characters");
-      if (method === "PUT") {
-        try {
-          d.keys.set(keyName, text);
-        } catch (e) {
-          return bad(e instanceof Error ? e.message : "that is not a usable key");
-        }
-        return reply(200, { key: keyName, set: true });
-      }
-      if (method === "DELETE") {
-        // A key a machine still names is not removed: a clear cannot be undone, and the machine would stop answering.
-        const used = savedUsersOfKey(d.machines(), keyName);
-        if (used.length) return reply(409, { error: `the key ${keyName} is still used by ${used.join(", ")}: change ${used.length === 1 ? "that machine's key" : "those machines' keys"} first` });
-        d.keys.clear(keyName);
-        return reply(200, { key: keyName, set: false });
-      }
-      return reply(405, { error: "a key is set (PUT) or cleared (DELETE)" });
+    if (method === "PUT" && p === "/keys") {
+      // The owner's private keys as the kernel sends them from the vault: this set replaces what the service holds.
+      const body = text.trim() ? parseBody(text) : undefined;
+      if (!body || !Object.values(body).every((v) => typeof v === "string")) return bad("the body is a JSON object of key name to private key");
+      return reply(200, { ...d.keys.replace(Object.fromEntries(Object.entries(body).map(([k, v]) => [k, String(v)]))), keys: d.keys.names() });
     }
     if (method !== "POST" && method !== "GET") return reply(405, { error: "not a route of this service" });
     if (method === "POST" && (p === "/check" || p === "/runs" || p === "/repin")) {

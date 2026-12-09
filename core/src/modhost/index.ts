@@ -655,7 +655,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     callTool,
   })) fns.set(k, f);
   for (const [k, f] of shareFns({ store, ws: o.ws, vault: o.vault, ...(o.repos ? { repos: o.repos } : {}), ...(o.marketplaces ? { marketplaces: o.marketplaces } : {}) })) fns.set(k, f);
-  for (const [k, f] of serviceFns({ urlOf: o.serviceUrl ?? defaultServiceUrl })) fns.set(k, f);
+  for (const [k, f] of serviceFns({ urlOf: o.serviceUrl ?? defaultServiceUrl, vault: o.vault })) fns.set(k, f);
   for (const [k, f] of Object.entries(pairingFns({ store, ws: o.ws, registry }))) fns.set(k, f);
   for (const [k, f] of Object.entries(accountIdentityFns({ store, ws: o.ws }))) fns.set(k, f);
   for (const [k, f] of Object.entries(answerFns({ store, ws: o.ws }))) fns.set(k, f);

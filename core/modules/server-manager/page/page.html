@@ -2,8 +2,8 @@
 <!-- The Servers page (server-manager): a view the frame serves as ui://server-manager/page, copied from the legacy module. Its own
      parts only: the shared kit is inlined where the markers sit. It calls the module's owner tools: server_manager_config (read, and
      with `edits.machines` the owner's whole draft as one settings change the Board's bar saves), server_manager_status,
-     server_manager_check, maintenance_run and server_manager_host_key_reset. A private key is never typed into this page: it would
-     be kept in the write records. -->
+     server_manager_check, maintenance_run and server_manager_host_key_reset. A private key is never typed into this page, or sent
+     by any tool: the Board's Sign-ins panel under it keeps each key in the vault. -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -88,7 +88,7 @@
     name: "Use lowercase letters, digits and -, up to 32 characters.",
     address: "A host name or address: letters, digits, . : [ ] and -, never a user or a URL.",
     user: "The login name: lowercase letters, digits, _ and -, up to 32 characters.",
-    key: "The name of one private key (set from this page): lowercase letters, digits, _ and -, up to 63 characters.",
+    key: "The name of one private key (set in the Sign-ins panel below): lowercase letters, digits, _ and -, up to 63 characters.",
     expected_fingerprint: "Optional: SHA256: and 43 characters, or empty.",
     weekly_time: "A 24-hour time, HH:MM.", quiet_start: "A 24-hour time, HH:MM.", quiet_end: "A 24-hour time, HH:MM.",
     port: "A port, 1 to 65535.", security_minutes: "How often to check, in minutes: 15 to 1440.",
@@ -205,9 +205,8 @@
     advBtn.addEventListener("click", () => { adv ? advOpen.delete(name) : advOpen.add(name); redraw(); });
     const sec = (title, hint, ...rows) => h("div", { className: "sec" }, h("div", { className: "sech" }, h("h3", { textContent: title }), hint ? h("small", { textContent: hint }) : null), ...rows);
     const keyRow = h("div", { className: "st", textContent: "Key" });
-    const isSet = (cfg.keys ?? []).includes(d.key);
-    const keyVal = h("span", { className: "sd" }, "The name of the private key this server signs in with. The key itself is stored on the SSH service, never typed into this page.");
-    const keyName = h("strong", { textContent: d.key ? `${d.key} (${isSet ? "key is set" : "no key stored yet"})` : "not picked" });
+    const keyVal = h("span", { className: "sd" }, "The name of the private key this server signs in with. The key itself is set in the Sign-ins panel below this page.");
+    const keyName = h("strong", { textContent: d.key || "not picked" });
     return [
       sec("Connection", null,
         srow("Address", ["The host name or address this module connects to, with ", code("user"), " and the port."], addrField(name, d.address, (v, live) => change(name, { address: v }, live))),

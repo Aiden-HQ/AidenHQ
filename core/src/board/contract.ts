@@ -57,8 +57,9 @@ export const InviteAccept = z.object({ code: z.string().min(1).max(1000), name: 
 export const Bucket = z.enum(["triage", "today", "tomorrow", "later", "backlog"]);
 export const Priority = z.enum(["none", "low", "medium", "high", "urgent"]);
 export const SearchHit = z.object({ id: z.string(), identifier: z.string(), title: z.string(), status: z.string() });
-export const SearchResult = z.object({ rows: z.array(SearchHit), semantic: z.boolean() });
-export const SearchQuery = z.object({ q: z.string().trim().min(1).max(200), limit: z.coerce.number().int().min(1).max(100).default(30) });
+/** `more`: matches rank past this page (ask again with `offset` = the rows held). */
+export const SearchResult = z.object({ rows: z.array(SearchHit), semantic: z.boolean(), more: z.boolean() });
+export const SearchQuery = z.object({ q: z.string().trim().min(1).max(200), limit: z.coerce.number().int().min(1).max(100).default(30), offset: z.coerce.number().int().min(0).max(500).default(0) });
 // Each field present is changed; `null` clears the bucket, the planned day or the rank.
 export const TaskPlan = z.object({
   bucket: Bucket.nullable().optional(),
@@ -543,6 +544,12 @@ export const TeammateReach = z.object({
 export type Teammates = z.infer<typeof Teammates>;
 /** Setting a teammate up resumed this many paused routines (its own and its staff's in its module). */
 export const TeammateStarted = z.object({ resumed: z.number() });
+/** A teammate's first look: `state` of its trial runs (`none` before it is owed, `failed` when its latest run did not finish) and
+ * the tasks its agents filed since it began, newest first. */
+export const TeammateTrial = z.object({ state: z.enum(["none", "running", "done", "failed"]), found: z.array(z.object({ identifier: z.string(), title: z.string() })) });
+export type TeammateTrial = z.infer<typeof TeammateTrial>;
+/** Retry of a failed first look: how many runs were filed again. */
+export const TeammateRetried = z.object({ retried: z.number() });
 /** The agent's live memory, newest first; `updated`: its last change (a note or a forget). */
 export const AgentMemory = z.object({ facts: z.array(z.object({ date: z.string(), src: z.string(), fact: z.string(), ends: z.string() })), updated: At.nullable() });
 export type AgentMemory = z.infer<typeof AgentMemory>;
@@ -763,7 +770,21 @@ export const UpdateRetried = z.object({ said: z.string() });
 export const SkillList = z.object({ skills: z.array(z.object({ id: z.string(), summary: z.string() })) });
 /** What runs, what the updater found and its last error; `null` when this build has no updater. */
 /** `settled`: no update step is under way (the last run finished, or failed). */
-export const UpdateStatus = z.object({ running: z.string().nullable(), available: z.object({ release: z.string(), notes: z.array(z.string()) }).nullable(), phase: z.string(), settled: z.boolean(), error: z.string().nullable() }).nullable();
+export const UpdateStatus = z
+  .object({
+    running: z.string().nullable(),
+    // `compare`: every change from the running release to this one.
+    available: z.object({ release: z.string(), notes: z.array(z.string()), compare: z.string() }).nullable(),
+    phase: z.string(),
+    settled: z.boolean(),
+    error: z.string().nullable(),
+    // The install night (`window`: hours of the day in `timezone`) and whether the setting lets the update wait for it.
+    auto: z.boolean(),
+    timezone: z.string(),
+    window: z.object({ from: z.number(), to: z.number() }),
+    last: z.object({ release: z.string(), outcome: z.enum(["installed", "failed"]), at: z.string().nullable(), why: z.string().nullable() }).nullable(),
+  })
+  .nullable();
 export type UpdateStatus = z.infer<typeof UpdateStatus>;
 
 // --- Phones and desktops that get notifications ---
@@ -778,6 +799,8 @@ const PushSubscription = z.object({
 export const PushAdd = z.object({ subscription: PushSubscription, label: PushLabel, rekey: z.string().optional() });
 export const PushRename = z.object({ label: PushLabel });
 export const NotifyTestInput = z.object({ transport: z.string().min(1).max(100) });
+// Every installed notice transport and whether it can send now (its connection is connected).
+export const NotifyChannels = z.object({ channels: z.array(z.object({ module: z.string(), up: z.boolean() })) });
 export const PushList = z.object({ key: z.string(), devices: z.array(PushDevice) });
 // `key`: the device's own paired-device key, shown once to the browser that enrolled: its worker decides a tap with it.
 export const PushAdded = z.object({ id: z.string(), key: z.string() });
@@ -920,7 +943,8 @@ const ConnectionAction = z.object({ kind: z.enum(["connect", "reconnect", "setup
 /** What a connection means for the owner, derived once on the server (`connectionView`). */
 export const ConnectionStateView = z.object({ state: ConnState, label: z.string(), why: z.string().optional(), action: ConnectionAction.optional(), since: z.string().optional() });
 export type ConnectionStateView = z.infer<typeof ConnectionStateView>;
-const ConnLine = z.object({ label: z.string(), value: z.string(), time: z.string().optional(), state: z.enum(["ok", "warn", "error"]), hint: z.string().optional() });
+/** `key`: a line a module raised as a need (a suggestion): the owner can dismiss it (`POST /api/connections/:id/dismiss`). */
+const ConnLine = z.object({ label: z.string(), value: z.string(), time: z.string().optional(), state: z.enum(["ok", "warn", "error"]), hint: z.string().optional(), key: z.string().optional() });
 const ConnAccount = z.object({ id: z.string(), label: z.string(), detail: z.string().optional(), state: z.enum(["ok", "expired", "unknown"]), primary: z.boolean().optional() });
 /** An optional scope group Connect may ask for: its words, the vendor scopes it adds, and whether the picker starts it ticked. */
 const ScopeGroupView = z.object({ id: z.string(), label: z.string(), scopes: z.array(z.string()), on: z.boolean() });
@@ -937,7 +961,8 @@ export const ConnectionTile = z.object({
   lastOkAt: z.string().nullable(),
   /** `groups`: optional scope groups Connect may ask for (`granted`: per account, the groups its grant holds, where it records them; `readOnly`: the organisation's read-only app is the client, so none is asked); `many`: Connect may name another account to add. */
   signin: z.object({ id: z.string(), mode: z.enum(["redirect", "device", "qr", "none"]), offer: z.boolean(), phone: z.boolean(), groups: z.array(ScopeGroupView), granted: z.record(z.string(), z.array(z.string())), readOnly: z.boolean(), many: z.boolean() }).nullable(),
-  setup: z.object({ flow: z.string(), done: z.boolean() }).nullable(),
+  /** `skipped`: the owner set the setup aside ("Skip this step"): it is theirs to come back to. */
+  setup: z.object({ flow: z.string(), done: z.boolean(), skipped: z.boolean() }).nullable(),
   /** Present when the connection works but a setup step still pairs the owner's own account on it: whether that pairing has landed on `connection`, the attesting one. */
   pairing: z.object({ paired: z.boolean(), connection: z.string() }).optional(),
   /** The "Ingest everything" toggle (phase 4 reads it). */
@@ -1048,6 +1073,10 @@ export const PairSubmit = z.object({ value: z.string().min(1).max(256) });
 /** `code`: what the vendor showed after sign-in (Claude's paste-back); `url`: the address a loopback sign-in ended on. */
 /** `account`: the account a device sign-in was started for, so its dialog reads its own attempt. */
 export const ConnectionTestInput = z.object({ code: z.string().max(4096).optional(), url: z.string().max(8192).optional(), account: z.string().max(200).optional() });
+/** The key of a line the connection's sign-in report raised as a suggestion. */
+export const ConnectionDismiss = z.object({ key: z.string().min(1).max(120) });
+/** `skipped: false` takes the skip back. */
+export const SetupSkip = z.object({ skipped: z.boolean().default(true) });
 /** `account`: which account of a connection holding several; absent, the default one. */
 export const PrimaryInput = z.object({ account: z.string().min(1).max(200) });
 export const DisconnectInput = z.object({ account: z.string().max(200).optional() });
@@ -1066,7 +1095,7 @@ export const ConnectionTested = z.object({ state: z.enum(["pending", "connected"
 export const ConnectionSetupFlows = z.object({
   module: z.string(),
   redirect: z.object({ url: z.string(), via: z.enum(["callback", "loopback"]) }).optional(),
-  flows: z.array(z.object({ id: z.string(), label: z.string(), steps: z.array(z.object({ id: z.string(), kind: z.enum(["paste", "choose", "action", "wait"]), title: z.string().optional(), text: z.string().optional(), pairs: z.string().optional(), check: z.array(z.string()).optional(), ask: z.array(z.string()).optional(), secret: z.string().optional(), saved: z.boolean().optional(), values: z.array(z.string()).optional() })) })),
+  flows: z.array(z.object({ id: z.string(), label: z.string(), steps: z.array(z.object({ id: z.string(), kind: z.enum(["paste", "choose", "action", "wait"]), title: z.string().optional(), text: z.string().optional(), pairs: z.string().optional(), link: z.object({ label: z.string(), href: z.string() }).optional(), confirm: z.string().optional(), check: z.array(z.string()).optional(), ask: z.array(z.string()).optional(), secret: z.string().optional(), saved: z.boolean().optional(), values: z.array(z.string()).optional() })) })),
 });
 /** `request`: this press's own id; an action sent again with it runs once. */
 export const ConnectionSetupStep = z.object({ flow: z.string().max(80), step: z.string().max(80), input: z.record(z.string(), z.unknown()).default({}), request: z.string().min(8).max(100).optional() });

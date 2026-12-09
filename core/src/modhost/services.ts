@@ -2,6 +2,7 @@ import { CONNECTED_KEY, SERVICE_OWNER_SETTINGS } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { errText, ModuleServiceSpec, serviceName, type WorkspaceId } from "../kinds/index.ts";
 import type { Tx } from "../store/index.ts";
+import { entryField, entryKeys } from "./secret-maps.ts";
 import { HostRefused, type HostFn, type LiveCall } from "./workers.ts";
 
 // A module's own foreign-runtime containers (phase 3b Task 10; decisions.md 2026-12-06). The kernel only derives what
@@ -95,6 +96,7 @@ const Call = z.strictObject({
   headers: z.record(z.string(), z.string()).optional(),
   body: z.string().optional(),
   body_base64: z.string().optional(),
+  body_secret: z.strictObject({ secret: z.string(), field: z.string() }).optional(),
 });
 
 async function readCapped(res: Response, max: number): Promise<Buffer> {
@@ -115,18 +117,26 @@ async function readCapped(res: Response, max: number): Promise<Buffer> {
   return Buffer.concat(chunks);
 }
 
+/** The body a `body_secret` names: the module's own map secret declared for this service, as `{ <key>: <field> }` for each entry that has the field. */
+function secretBody(module: LiveCall["module"], service: string, b: { secret: string; field: string }, vault: { get(name: string): string | undefined }): string {
+  const decl = module.manifest.secrets && Object.hasOwn(module.manifest.secrets, b.secret) ? module.manifest.secrets[b.secret] : undefined;
+  if (decl?.service !== service) throw new HostRefused(`secret ${b.secret} is not declared for service ${service}: a module sends a service only a secret it names there`);
+  const raw = vault.get(`secrets/${module.name}/${b.secret}`);
+  return JSON.stringify(Object.fromEntries(entryKeys(raw, b.field).map((k) => [k, entryField(raw, k, b.field)])));
+}
+
 /**
  * `services.call`: a module's worker reaches one of its own declared services, at the address the kernel derives from
  * the calling module and the service name alone. Nothing of the kernel's (token, credential, cookie) rides on it, it
  * follows no redirect, and it ends with its call.
  */
-export function serviceFns(o: { urlOf(module: string, service: string, port: number): string }): Map<string, HostFn> {
+export function serviceFns(o: { urlOf(module: string, service: string, port: number): string; vault: { get(name: string): string | undefined } }): Map<string, HostFn> {
   const run = async (call: LiveCall, raw: unknown): Promise<unknown> => {
     if (call.preReview) throw new HostRefused("a hook that runs before review may not call a service");
     const a = Call.parse(raw);
     const decl = call.module.manifest.services && Object.hasOwn(call.module.manifest.services, a.service) ? call.module.manifest.services[a.service] : undefined;
     if (!decl) throw new HostRefused(`service ${a.service} is not declared by module ${call.module.name}: a module reaches only its own services`);
-    if (a.body !== undefined && a.body_base64 !== undefined) throw new HostRefused("send body or body_base64, not both");
+    if ([a.body, a.body_base64, a.body_secret].filter((x) => x !== undefined).length > 1) throw new HostRefused("send one of body, body_base64 and body_secret");
     for (const k of Object.keys(a.headers ?? {})) if (FORBIDDEN.has(k.toLowerCase()) || k.toLowerCase().startsWith("proxy-")) throw new HostRefused(`header ${k} is not sent to a service`);
     const base = new URL(o.urlOf(call.module.name, a.service, decl.port));
     const url = new URL(a.path, base);
@@ -137,7 +147,7 @@ export function serviceFns(o: { urlOf(module: string, service: string, port: num
     call.cleanup.push(hook);
     const timer = setTimeout(() => ctrl.abort(), Math.max(1, call.deadline - Date.now()));
     try {
-      const body = a.body_base64 !== undefined ? Buffer.from(a.body_base64, "base64") : a.body !== undefined ? Buffer.from(a.body) : undefined;
+      const body = a.body_secret ? Buffer.from(secretBody(call.module, a.service, a.body_secret, o.vault)) : a.body_base64 !== undefined ? Buffer.from(a.body_base64, "base64") : a.body !== undefined ? Buffer.from(a.body) : undefined;
       const res = await fetch(url, { method: a.method ?? (body ? "POST" : "GET"), headers: a.headers ?? {}, redirect: "manual", signal: ctrl.signal, ...(body ? { body } : {}) });
       const bytes = await readCapped(res, MAX_BODY);
       return { status: res.status, headers: Object.fromEntries(res.headers), body: bytes.toString("utf8") };

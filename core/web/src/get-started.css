@@ -75,3 +75,4 @@
   .gs-card.gs-done { grid-template-columns: auto minmax(0, 1fr); }
   .gs-card.gs-done > .btn { grid-column: 1 / -1; justify-self: start; }
 }
+.gs-look button { margin-left: 12px; vertical-align: middle; }
