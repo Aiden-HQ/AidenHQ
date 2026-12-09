@@ -44,7 +44,7 @@ describe("the cutover's kernel verbs", () => {
     cpSync(join(root, AUTH), join(root, "data/paperclip/home/state.db"));
     const instance = mkdtempSync(join(tmpdir(), "instance-"));
     writeFileSync(join(instance, "instance.yaml"), "product: x\n");
-    writeFileSync(join(root, ".env"), `SECRET=nope\nAIDENHQ_INSTANCE_DIR=${instance}\nAIDENHQ_INSTANCE_REPO=acme/instance\nAIDENHQ_PRODUCT_REPO=acme/product\nBOARD_LAN_URL=https://agents.example-tail.ts.net:8443\n`);
+    writeFileSync(join(root, ".env"), `SECRET=nope\nAIDENHQ_INSTANCE_DIR=${instance}\nAIDENHQ_INSTANCE_REPO=acme/instance\nAIDENHQ_PRODUCT_REPO=acme/product\nBOARD_LAN_URL=https://agents.example-tail.ts.net:8443 # the board\n`);
     const to = mkdtempSync(join(tmpdir(), "staged-"));
     const logsTo = mkdtempSync(join(tmpdir(), "staged-logs-"));
     const out = await stageCopy({ from: root, to, logsFrom: open.deps.logs, logsTo, now: new Date() });

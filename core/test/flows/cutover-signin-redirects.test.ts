@@ -56,7 +56,7 @@ afterEach(async () => {
   open = undefined;
 });
 
-async function carry(o: { meta?: Record<string, string>; lan?: string; google?: Record<string, string> }) {
+async function carry(o: { meta?: Record<string, string>; lan?: string; replace?: boolean }) {
   open = await importedWorld();
   const i = open;
   const dir = mkdtempSync(join(tmpdir(), "legacy-vault-"));
@@ -65,7 +65,7 @@ async function carry(o: { meta?: Record<string, string>; lan?: string; google?: 
     writeFileSync(join(dir, rel), text);
   };
   const token = (client: string) => JSON.stringify({ access_token: "at", refresh_token: "rt", expires_at: FAR, client_id: client, token_endpoint: "https://x.example/t" });
-  file("modules/hubspot/token.json", token("hub-client"));
+  file("modules/hubspot/token.json", token(o.replace ? "old-hub-client" : "hub-client"));
   file("hubspot_client_id", "hub-client\n");
   file("hubspot_client_secret", "hub-secret\n");
   file("modules/slack/workspaces.json", JSON.stringify({ primary: "T1", workspaces: { T1: JSON.parse(token("123.456")) } }));
@@ -122,9 +122,17 @@ test("a legacy board with no https address seeds nothing, and a landing since th
   const x = await carry({ lan: "http://192.168.1.20:3121" });
   await x.run();
   expect(await x.memory()).toEqual({});
+  await x.i.close();
+  open = undefined;
   const y = await carry({ lan: ORIGIN });
   await y.run();
   await y.i.q("update core.signin_redirects set origin = $1 where connection = 'hubspot'", [SIGNIN_LOOPBACK]);
   await y.run();
   expect((await y.memory())["hubspot/hub-client"]).toBe(SIGNIN_LOOPBACK);
+});
+
+test("a replacement client not yet signed in with gets only legacy's memory for it, never the old client's or a guess", async () => {
+  const x = await carry({ lan: ORIGIN, meta: { "signin_redirect:hubspot": ORIGIN }, replace: true });
+  await x.run();
+  expect((await x.memory())["hubspot/hub-client"]).toBeUndefined();
 });

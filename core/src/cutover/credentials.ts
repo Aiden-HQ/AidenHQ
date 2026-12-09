@@ -519,11 +519,14 @@ async function seedRedirects(ctx: StepCtx, port: CredentialsPort, kept: Found[])
     const id = (spec?.id_secret ? ctx.vault?.get(`secrets/${module}/${spec.id_secret}`) : undefined) || (spec?.id && !hasSettingRef(spec.id) ? spec.id : undefined);
     if (!id) continue;
     const accounts = kept.filter((f) => f.connection === connection);
+    // Only legacy's memory for this very client is taken as is: the sign-in's unkeyed memory and the board's callback are this
+    // client's only when a carried grant was made with it (or no grant names its client). A replacement client not yet signed in
+    // with may list other redirects.
+    const ours = accounts.some((f) => f.token.client_id === id) || accounts.every((f) => !f.token.client_id);
     const desktop = accounts.some((f) => f.legacy === "google_workspace" && f.token.client_id === id && meta.get(`google_client:${f.legacyAccount}`) === "desktop");
     const origin =
       meta.get(`signin_redirect:${decl.id}:${id}`) ??
-      (accounts.length === 1 ? meta.get(`signin_redirect:${decl.id}`) : undefined) ??
-      (desktop ? SIGNIN_LOOPBACK : board && callbackOrigin(board, decl.route.named_host));
+      (!ours ? undefined : (accounts.length === 1 ? meta.get(`signin_redirect:${decl.id}`) : undefined) ?? (desktop ? SIGNIN_LOOPBACK : board && callbackOrigin(board, decl.route.named_host)));
     if (!origin) continue;
     await ctx.store.pool.query("insert into core.signin_redirects (workspace_id, connection, client_id, origin) values ($1, $2, $3, $4) on conflict do nothing", [ctx.ws, connection, id, origin]);
   }
