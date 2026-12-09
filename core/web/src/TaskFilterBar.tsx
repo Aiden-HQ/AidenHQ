@@ -12,7 +12,7 @@ type Value = { id: string; name: string; face?: string; count?: number };
 
 /** The values a filter can take, with how many of `cards` each would match on its own. */
 function valuesOf(k: FilterKey, board: Board, cards: Card[]): Value[] {
-  const count = (f: Filters) => cards.filter((c) => matches(c, f, board.assignees)).length;
+  const count = (f: Filters) => cards.filter((c) => matches(c, f, board.assignees, Date.now(), board.timezone)).length;
   switch (k) {
     case "agent":
       return [

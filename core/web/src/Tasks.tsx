@@ -56,7 +56,7 @@ export function TasksTabs({ tab, counts }: { tab: TasksTab | "scheduled"; counts
 }
 
 /** One filter set for every view (task-filters.ts, the bar in TaskFilterBar.tsx). */
-const keeps = (f: Filters, hits: ReadonlySet<string> | undefined, board: Board) => (c: Card) => matches(c, f, board.assignees) && (!hits || hits.has(c.id));
+const keeps = (f: Filters, hits: ReadonlySet<string> | undefined, board: Board) => (c: Card) => matches(c, f, board.assignees, Date.now(), board.timezone) && (!hits || hits.has(c.id));
 
 /** A column's second line on All: today's date, and when Tomorrow rolls into Today. */
 const hintOf = (column: string, today: string) => (column === "today" ? new Date(`${today}T12:00:00`).toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" }) : column === "tomorrow" ? "Rolls into Today" : "");

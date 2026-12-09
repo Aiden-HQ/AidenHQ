@@ -43,12 +43,12 @@ test("a task shows the work it started: each sub-task with its holder, state and
   await x.settled(parent);
   await x.settled(child);
   const attempt = z.string().parse((await x.attempts(child))[0]?.id);
-  await x.q("insert into core.spend (workspace_id, attempt_id, effect_key, step, status, cost_usd, tokens) values ($1, $2, 'k1', 's', 'settled', 0.25, $3)", [x.ws, attempt, JSON.stringify({ input: 100, cached: 50, output: 10 })]);
+  await x.q("insert into core.spend (workspace_id, attempt_id, effect_key, step, status, cost_usd, tokens, model) values ($1, $2, 'k1', 's', 'settled', 0.25, $3, 'ran-on-this')", [x.ws, attempt, JSON.stringify({ input: 100, cached: 50, output: 10 })]);
   // A reservation is not billed yet.
   await x.q("insert into core.spend (workspace_id, attempt_id, effect_key, step, status, reserved_usd) values ($1, $2, 'k2', 's', 'reserved', 9)", [x.ws, attempt]);
-  const got = z.object({ lineage: z.object({ rows: z.array(z.object({ task: z.object({ id: z.string() }), depth: z.number(), usd: z.number(), tokens: z.number(), agent: z.string().nullable() })), total: z.object({ tasks: z.number(), usd: z.number(), runs: z.number() }) }) }).parse((await x.call("GET", "/api/tasks/:id", { params: { id: parent } })).body);
+  const got = z.object({ lineage: z.object({ rows: z.array(z.object({ task: z.object({ id: z.string() }), depth: z.number(), usd: z.number(), tokens: z.number(), agent: z.string().nullable(), model: z.string().nullable() })), total: z.object({ tasks: z.number(), usd: z.number(), runs: z.number() }) }) }).parse((await x.call("GET", "/api/tasks/:id", { params: { id: parent } })).body);
   expect(got.lineage.rows.map((r) => [r.task.id, r.depth])).toEqual([[child, 1], [grand, 2]]);
-  expect(got.lineage.rows[0]).toMatchObject({ usd: 0.25, tokens: 160, agent: "helper" });
+  expect(got.lineage.rows[0]).toMatchObject({ usd: 0.25, tokens: 160, agent: "helper", model: "ran-on-this" });
   expect(got.lineage.total).toMatchObject({ tasks: 3, usd: 0.25 });
   // A task that delegated nothing has no lineage.
   expect((await x.call("GET", "/api/tasks/:id", { params: { id: grand } })).body).not.toHaveProperty("lineage");

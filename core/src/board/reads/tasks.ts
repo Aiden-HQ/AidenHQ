@@ -59,6 +59,7 @@ export const Row = z.object({
   tz: z.string().nullable(),
   next_at: z.date().nullable(),
   paused: z.boolean().nullable(),
+  defines: z.boolean().nullable(),
 });
 export type Row = z.infer<typeof Row>;
 
@@ -71,7 +72,8 @@ export const CARD = `select t.id, t.number, t.title, t.body, t.status, t.priorit
     (select count(*) from core.tasks c where c.workspace_id = t.workspace_id and c.parent_id = t.id and c.status in ('open', 'waiting_owner')) as open_children,
     (select count(*) from core.task_blockers b where b.workspace_id = t.workspace_id and b.task_id = t.id) as blockers,
     coalesce(t.waiting_on->>'kind' <> 'reply' or t.waiting_on->'requester'->>'kind' = 'owner', false) as needs_owner,
-    coalesce(tr.at < t.updated_at, true) as unread, s.cron, s.tz, s.next_at, s.paused
+    coalesce(tr.at < t.updated_at, true) as unread, s.cron, s.tz, s.next_at, s.paused,
+    (s.key is null and s.task_template->>'body' like 'Definition: task #' || t.number || E'.\n%') as defines
   from core.tasks t
   left join core.agents g on g.workspace_id = t.workspace_id and g.id = t.assignee_agent_id
   left join core.pending p on p.workspace_id = t.workspace_id and p.task_id = t.id and p.agent_id = t.assignee_agent_id
@@ -103,7 +105,7 @@ export function cardOf(r: Row, c: Ctx): Card {
     ...(r.plan_on ? { scheduled: { date: r.plan_on, bucket: bucket ?? "later" } } : {}),
     ...(carried > 0 ? { carried } : {}),
     ...(r.run_state === "running" ? { working: { agent: r.agent_name ?? "", since: isoOrNull(r.run_started), queued: false } } : r.assignee_agent_id && r.status === "open" && (r.owed || r.live_run) ? { working: { agent: r.agent_name ?? "", since: null, queued: true } } : {}),
-    ...(r.schedule_id && r.cron && r.tz ? { recurring: { schedule: r.schedule_id, cron: r.cron, tz: r.tz, nextRunAt: r.paused ? null : isoOrNull(r.next_at), paused: r.paused ?? false } } : {}),
+    ...(r.schedule_id && r.cron && r.tz ? { recurring: { schedule: r.schedule_id, cron: r.cron, tz: r.tz, nextRunAt: r.paused ? null : isoOrNull(r.next_at), paused: r.paused ?? false, definition: r.defines ?? false } } : {}),
     projectId: r.project_id,
     parent: r.parent_id,
   };
@@ -285,12 +287,12 @@ export async function lineageOf(tx: Tx, i: BoardIn, root: string, c: Ctx): Promi
       await tx.query(
         `select a.task_id, count(distinct a.id) as runs, coalesce(sum(case when s.status = 'estimated' then 0 else s.cost_usd end), 0) as usd,
            coalesce(sum(coalesce((s.tokens->>'input')::numeric, 0) + coalesce((s.tokens->>'cached')::numeric, 0) + coalesce((s.tokens->>'output')::numeric, 0)), 0) as tokens,
-           min(a.started_at) as first_at, max(coalesce(a.ended_at, a.started_at)) as last_at
+           min(a.started_at) as first_at, (array_agg(s.model order by s.at desc) filter (where s.model is not null))[1] as model, max(coalesce(a.ended_at, a.started_at)) as last_at
          from core.attempts a left join core.spend s on s.workspace_id = a.workspace_id and s.attempt_id = a.id and s.status <> 'reserved' and not ${isEnvelope("s")}
          where a.workspace_id = $1 and a.task_id = any($2::uuid[]) group by a.task_id`,
         [i.ws, ids],
       )
-    ).rows.map((r) => [z.string().parse(r.task_id), z.object({ runs: Num, usd: Num, tokens: Num, first_at: z.date(), last_at: z.date() }).parse(r)]),
+    ).rows.map((r) => [z.string().parse(r.task_id), z.object({ runs: Num, usd: Num, tokens: Num, first_at: z.date(), last_at: z.date(), model: z.string().nullable() }).parse(r)]),
   );
   const why = new Map(
     (
@@ -311,7 +313,7 @@ export async function lineageOf(tx: Tx, i: BoardIn, root: string, c: Ctx): Promi
         depth: depth.get(r.id) ?? 1,
         parent: r.parent_id,
         agent: r.agent_name,
-        model: r.executor?.model ?? (r.assignee_agent_id ? agents.get(r.assignee_agent_id) ?? null : null),
+        model: t?.model ?? r.executor?.model ?? (r.assignee_agent_id ? agents.get(r.assignee_agent_id) ?? null : null),
         state: stateOf(r),
         latest: why.has(r.id) && stateOf(r) === "failed" ? { text: why.get(r.id)!.slice(0, 300), untrusted: true } : null,
         tokens: t?.tokens ?? 0,

@@ -2,7 +2,7 @@
 // Values are stable ids: an agent's id ("me" for You, "none" for unassigned), a label's name, a project's id, a priority, a state.
 import type { Board, Card, Lane } from "./kernel-tasks";
 import { filerOf } from "./own-tasks";
-import { SOURCE_NAMES } from "./util";
+import { SOURCE_NAMES, todayIn } from "./util";
 
 export type FilterKey = "agent" | "state" | "label" | "priority" | "project" | "updated";
 export type Updated = "today" | "7d" | "30d";
@@ -16,7 +16,7 @@ export const LANE_NAMES: Record<Lane, string> = { needs_you: "Needs you", workin
 export const PRIORITY_NAMES: Record<string, string> = { urgent: "Urgent", high: "High", medium: "Normal", low: "Low", none: "No priority" };
 
 /** A label as a person reads it: a source's own name ("Email") or the label itself. */
-export const labelName = (name: string) => SOURCE_NAMES[name] ?? (name === "waiting-on" ? "Waiting on others" : name);
+export const labelName = (name: string) => (Object.hasOwn(SOURCE_NAMES, name) ? SOURCE_NAMES[name] : undefined) ?? (name === "waiting-on" ? "Waiting on others" : name);
 
 /** The values a chip holds, as a list. */
 export const chosen = (f: Filters, k: FilterKey): string[] => (k === "updated" ? (f.updated ? [f.updated] : []) : f[k] ?? []);
@@ -26,12 +26,11 @@ export const chipCount = (f: Filters) => FILTER_KEYS.filter((k) => chosen(f, k).
 /** `lane`: the state of a card the board holds in a lane (an agent's task); other cards have none. */
 const laneOf = (c: Card): Lane | undefined => ("lane" in c ? (c as Card & { lane: Lane }).lane : undefined);
 
-const since = (u: Updated, now: number) => {
-  if (u === "today") return new Date(now).setHours(0, 0, 0, 0);
-  return now - (u === "7d" ? 7 : 30) * 864e5;
-};
+/** Whether an activity instant is inside the window; "Today" is the board's calendar day, as the Today column reads it. */
+const recent = (u: Updated, at: string, now: number, zone?: string) =>
+  u === "today" ? todayIn(zone, new Date(at)) === todayIn(zone, new Date(now)) : Date.parse(at) >= now - (u === "7d" ? 7 : 30) * 864e5;
 
-export function matches(c: Card, f: Filters, assignees: Board["assignees"], now = Date.now()): boolean {
+export function matches(c: Card, f: Filters, assignees: Board["assignees"], now = Date.now(), zone?: string): boolean {
   const any = (vals: string[] | undefined, test: (v: string) => boolean) => !vals?.length || vals.some(test);
   return (
     // An agent's tasks are the ones it holds or filed; "me" is the owner's own, "none" no one's.
@@ -40,7 +39,7 @@ export function matches(c: Card, f: Filters, assignees: Board["assignees"], now 
     any(f.label, (l) => c.labels.some((x) => x.name === l)) &&
     any(f.priority, (p) => c.priority === p) &&
     any(f.project, (p) => (p === "none" ? c.projectId === null : c.projectId === p)) &&
-    (!f.updated || Date.parse(c.activityAt) >= since(f.updated, now))
+    (!f.updated || recent(f.updated, c.activityAt, now, zone))
   );
 }
 

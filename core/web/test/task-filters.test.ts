@@ -1,7 +1,7 @@
 // The Tasks filter chips (src/task-filters.ts): chips AND, the values in one chip OR; an agent matches what it holds or filed.
 import { describe, expect, it } from "bun:test";
 import type { Assignee, Card } from "../src/kernel-tasks";
-import { chipCount, matches, withChip } from "../src/task-filters";
+import { chipCount, labelName, matches, withChip } from "../src/task-filters";
 import { groupTries } from "../src/Decisions";
 import { suggestFor } from "../src/AssignPicker";
 import type { DecisionRow } from "../src/kernel-ops";
@@ -26,6 +26,15 @@ describe("task filters", () => {
     const now = Date.parse("2026-12-09T12:00:00Z");
     expect(matches(card({ activityAt: "2026-12-05T00:00:00Z" }), { updated: "7d" }, people, now)).toBe(true);
     expect(matches(card({ activityAt: "2026-11-20T00:00:00Z" }), { updated: "7d" }, people, now)).toBe(false);
+  });
+  it("Today is the board's calendar day, not the browser's", () => {
+    const now = Date.parse("2026-12-10T01:00:00Z"); // 8 p.m. on Dec 9 in New York
+    expect(matches(card({ activityAt: "2026-12-09T15:00:00Z" }), { updated: "today" }, people, now, "America/New_York")).toBe(true);
+    expect(matches(card({ activityAt: "2026-12-09T15:00:00Z" }), { updated: "today" }, people, now, "UTC")).toBe(false);
+  });
+  it("a label named like an object property is just a label", () => {
+    expect(labelName("constructor")).toBe("constructor");
+    expect(labelName("email")).toBe("Email");
   });
   it("a state means something only on a card that has one", () => {
     expect(matches(card(), { state: ["working"] }, people)).toBe(false);
@@ -52,5 +61,14 @@ describe("Decisions tries", () => {
   it("groups retries of the same request under the newest and leaves undecided writes alone", () => {
     const g = groupTries([row("3", "x"), row("2", "y"), row("1", "x"), row("0", null), row("9", null)]);
     expect(g.map((r) => r.map((x) => x.id))).toEqual([["3", "1"], ["2"], ["0"], ["9"]]);
+  });
+});
+
+describe("schedule field", () => {
+  it("lets a valid cron line through the English parser's 15-minute floor, and still refuses a bad one", async () => {
+    const { readSchedule } = await import("../src/ScheduleField");
+    expect(readSchedule("*/5 * * * *")).toMatchObject({ ok: true, cron: "*/5 * * * *" });
+    expect(readSchedule("every 5 minutes").ok).toBe(false);
+    expect(readSchedule("99 * * * *").ok).toBe(false);
   });
 });

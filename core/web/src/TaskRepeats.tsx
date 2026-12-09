@@ -30,7 +30,7 @@ export function Repeats({ issue, board, busy, run }: { issue: IssueView; board: 
         <div className="tk-acts">
           <Button disabled={busy || r.paused || !row} onClick={() => void run("run", () => opsApi.runNow(r.schedule, uuid()), "Started. The result arrives as a message.")}>Run now</Button>
           <Button disabled={busy || !row} onClick={() => row && void run("pause", () => opsApi.saveSchedule(row.id, "paused", !r.paused, row.revs.paused), r.paused ? "Resumed" : "Paused")}>{r.paused ? "Resume" : "Pause"}</Button>
-          <Button disabled={busy} onClick={() => void run("stop", async () => { if (!(await tasksApi.stopRecurring(issue.id)).stopped) throw new Error("it is a copy, or a routine a module set: stop it from its definition task or in Scheduled"); }, `${issue.identifier} no longer repeats`)}>Stop repeating</Button>
+          {r.definition && <Button disabled={busy} onClick={() => void run("stop", async () => { if (!(await tasksApi.stopRecurring(issue.id)).stopped) throw new Error("it already stopped repeating"); }, `${issue.identifier} no longer repeats`)}>Stop repeating</Button>}
           <a className="btn" href="#/tasks/scheduled">Change time</a>
         </div>
       </section>

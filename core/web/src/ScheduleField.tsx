@@ -17,7 +17,12 @@ const ALIASES = new Map(Object.entries({ "@yearly": "0 0 1 1 *", "@annually": "0
 /** The cron line the typed words mean, or why they can't be saved (a phrase that needs several lines is refused: a schedule holds one). */
 export function readSchedule(text: string, defaultTime?: number): Read {
   const p = parseSchedule(ALIASES.get(text.trim().toLowerCase()) ?? text, clockFormat(), { defaultTime });
-  if (isRefusal(p)) return { ok: false, error: p.error, examples: p.examples };
+  if (isRefusal(p)) {
+    // The kernel runs any valid cron line; the 15-minute floor is only the English parser's, so a typed line passes it by.
+    const line = text.trim().split(/\s+/);
+    if (line.length === 5 && p.error.includes("a schedule runs at most every")) return { ok: true, cron: line.join(" "), parsed: { crons: [line.join(" ")], words: `cron line ${line.join(" ")}`, perDay: 0, minGapMinutes: 0 } };
+    return { ok: false, error: p.error, examples: p.examples };
+  }
   if (p.crons.length !== 1) return { ok: false, error: "That needs several run times, and a schedule holds one", examples: EXAMPLES.slice(0, 2) };
   return { ok: true, cron: p.crons[0]!, parsed: p };
 }
@@ -52,7 +57,7 @@ export function SchedulePreview({ value, zone, defaultTime }: { value: string; z
       {assumed && <span className="muted"> · no time given, so {clockWords(Math.floor(defaultTime! / 60), defaultTime! % 60, clockFormat())}</span>}
       <span className="muted"> · {zone}</span>
       {next.length > 0 && <span className="muted"> · next: {next.map((d) => runTime(d.toISOString(), zone)).join("; ")}</span>}
-      <span className="muted"> · {runsText(r.parsed.perDay, r.cron.split(" ").slice(2).join(" ") === "* * *")}</span>
+      {r.parsed.perDay > 0 && <span className="muted"> · {runsText(r.parsed.perDay, r.cron.split(" ").slice(2).join(" ") === "* * *")}</span>}
     </p>
   );
 }

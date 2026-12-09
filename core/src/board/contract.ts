@@ -107,7 +107,7 @@ export const Assignee = z.object({ key: z.string(), kind: z.enum(["me", "agent"]
 export type Assignee = z.infer<typeof Assignee>;
 export const Working = z.object({ agent: z.string(), since: At.nullable(), queued: z.boolean() });
 export type Working = z.infer<typeof Working>;
-export const Recurring = z.object({ schedule: Id, cron: z.string(), tz: z.string(), nextRunAt: At.nullable(), paused: z.boolean() });
+export const Recurring = z.object({ schedule: Id, cron: z.string(), tz: z.string(), nextRunAt: At.nullable(), paused: z.boolean(), definition: z.boolean().optional() });
 export type Recurring = z.infer<typeof Recurring>;
 
 export const Card = z.object({
