@@ -19,17 +19,18 @@ function need(o: Record<string, unknown>, key: string, max: number): string {
   return v;
 }
 
+function sequence(value: unknown, what: string): string {
+  const parsed = SEQUENCE.safeParse(value);
+  if (!parsed.success) throw new Refused(`${what} is a non-negative integer`);
+  return String(BigInt(parsed.data));
+}
+
 /** The `seq` each row had when the caller read it: one version for the group, or a map from finding_id to its own. */
 function evidenceVersion(a: Record<string, unknown>, ids: readonly string[]): Map<string, string> | undefined {
   const v = a.seq;
   if (v === undefined) return undefined;
-  const seq = (value: unknown, what: string): string => {
-    const parsed = SEQUENCE.safeParse(value);
-    if (!parsed.success) throw new Refused(`${what} is a non-negative integer`);
-    return String(BigInt(parsed.data));
-  };
   if (!isMap(v)) {
-    const one = seq(v, "seq");
+    const one = sequence(v, "seq");
     return new Map(ids.map((id) => [id, one]));
   }
   const named = new Set(Object.keys(v));
@@ -37,7 +38,7 @@ function evidenceVersion(a: Record<string, unknown>, ids: readonly string[]): Ma
   if (extra.length) throw new Refused(`seq names ${extra.join(", ")}, which this call does not name`);
   const missing = ids.filter((id) => !named.has(id));
   if (missing.length) throw new Refused(`seq is missing ${missing.join(", ")}: give each finding's seq, or one seq for the whole group`);
-  return new Map(ids.map((id) => [id, seq(v[id], `seq for ${id}`)]));
+  return new Map(ids.map((id) => [id, sequence(v[id], `seq for ${id}`)]));
 }
 
 /** Records a finished round (its checks' passes, verified and merged) as one pass, once: a second call for the same round does nothing. */
@@ -109,7 +110,7 @@ async function resolveFindings(a: Record<string, unknown>, ctx: HostApi): Promis
 
 /** Security Watch's verdict on a finding, or a verified group, as it stands now; each row keeps its own at_* snapshot and the verdict lapses when its finding changes. */
 export async function findingVerdict(input: unknown, ctx: HostApi): Promise<{ finding_ids: string[]; count: number; verdict: string }> {
-  const a = only(input, ["finding_id", "finding_ids", "package", "version", "vuln_id", "targets", "verdict", "reason", "seq"], "finding_verdict");
+  const a = only(input, ["finding_id", "finding_ids", "package", "version", "vuln_id", "targets", "verdict", "reason", "seq", "zerowire_seq"], "finding_verdict");
   const verdict = need(a, "verdict", 20);
   if (!VERDICTS.includes(verdict)) throw new Refused(`verdict is ${VERDICTS.join(" or ")}`);
   const reason = need(a, "reason", 2000);
@@ -118,26 +119,39 @@ export async function findingVerdict(input: unknown, ctx: HostApi): Promise<{ fi
   if (!seed.done) throw new Refused(`module_not_ready: finding_verdict waits for the seed of legacy's findings (${seed.rows} carried so far); no verdict can be saved until it is done, so stop judging rows and ask again later`);
   const ids = await resolveFindings(a, ctx);
   const evidence = evidenceVersion(a, ids);
+  const zerowireSeq = a.zerowire_seq === undefined ? undefined : sequence(a.zerowire_seq, "zerowire_seq");
   const by = ctx.call.ref?.agent ?? "unknown";
-  await ctx.db.tx(({ query }) => writeVerdict(query, ids, verdict, reason, String(by), evidence));
+  await ctx.db.tx(({ query }) => writeVerdict(query, ids, { verdict, reason, by: String(by), ...(evidence ? { findings: evidence } : {}), ...(zerowireSeq === undefined ? {} : { zerowire: zerowireSeq }) }));
   return { finding_ids: ids, count: ids.length, verdict };
 }
 
 /**
  * Writes one verdict over `ids` in the caller's transaction. The lock is its own statement, so the update sees a scan that
  * committed before it took the lock; an `evidence` version read by the caller is checked under that same lock, so a scan
- * that changed a row first refuses the whole call. `verdict_at` is the transaction's start (`now()`), the moment the caller
- * began the verdict; a scan that committed after that start left a later `changed_at`, and `greatest` keeps it rather than
- * dating the change back to the verdict, so the row stays in the sweep and a later verdict judges it. Rows whose verdict,
- * judged snapshot and evidence are unchanged move nothing.
+ * that changed a row first refuses the whole call. `zerowireSeq` is the highest briefing version the caller read: a matching
+ * briefing ingested after it is new evidence, so the same lock refuses the whole call rather than recording a verdict that
+ * never saw it. `verdict_at` is the transaction's start (`now()`), the moment the caller began the verdict; a scan that
+ * committed after that start left a later `changed_at`, and `greatest` keeps it rather than dating the change back to the
+ * verdict, so the row stays in the sweep and a later verdict judges it. Rows whose verdict, judged snapshot and evidence
+ * are unchanged move nothing.
  */
-export async function writeVerdict(query: HostApi["db"]["query"], ids: string[], verdict: string, reason: string, by: string, evidence?: Map<string, string>): Promise<void> {
+export async function writeVerdict(query: HostApi["db"]["query"], ids: string[], w: { verdict: string; reason: string; by: string; findings?: Map<string, string>; zerowire?: string }): Promise<void> {
+  const { verdict, reason, by, findings, zerowire } = w;
   await query("select pg_advisory_xact_lock(hashtext('security.seq'))");
-  if (evidence) {
+  if (findings) {
     const rows = (await query("select finding_id, seq from findings where finding_id = any($1::text[])", [ids])).rows;
     const stored = new Map(rows.map((r) => [String(r.finding_id), String(r.seq)]));
-    const stale = ids.filter((id) => stored.get(id) !== evidence.get(id));
+    const stale = ids.filter((id) => stored.get(id) !== findings.get(id));
     if (stale.length) throw new Refused(`the evidence for ${stale.join(", ")} changed since it was read; nothing was written: re-read it from src_security.findings and record the verdict again`);
+  }
+  if (zerowire !== undefined) {
+    const briefings = (await query(
+      `select distinct z.guid from zerowire z join findings f on f.finding_id = any($1::text[])
+         and (f.vuln_id = any(z.cves) or f.aliases && z.cves)
+       where z.seq > $2::bigint and z.ingested_at >= now() - interval '30 days'`,
+      [ids, zerowire],
+    )).rows;
+    if (briefings.length) throw new Refused(`a Zero Wire briefing ${briefings.map((r) => String(r.guid)).join(", ")} matching the finding was ingested since it was read; nothing was written: re-read src_security.zerowire and record the verdict again`);
   }
   await query(
     `update findings set verdict=$2, verdict_reason=$3, verdict_by=$4, verdict_at=now(), at_severity=severity, at_fixed_version=fixed_version, at_fix_state=fix_state, at_present=present, at_kev=kev, at_kev_added=kev_added, seq=nextval('seq'), changed_at=greatest(changed_at, now()) where finding_id = any($1::text[])

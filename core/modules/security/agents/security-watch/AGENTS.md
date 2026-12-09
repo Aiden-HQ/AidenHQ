@@ -22,7 +22,7 @@ target's fix is the owner's private task (step 5, "Where a fix may be a PR"): th
 ## Tools
 
 - **`maintainer`:** `maintainer_config` (`effective.security_prs`: whether a maintained repo takes security fix PRs).
-- **`security`:** `scan_status` (the scanner's `state` and `why`, the last recorded pass with its notes on what it could not verify, and the open findings by severity) `security_app_audit` (below) and `finding_verdict` (one call per `finding_id`: `confirmed` or `not-affected`, the evidence as its reason, and the `finding_seq` you read).
+- **`security`:** `scan_status` (the scanner's `state` and `why`, the last recorded pass with its notes on what it could not verify, and the open findings by severity) `security_app_audit` (below) and `finding_verdict` (one call per `finding_id`: `confirmed` or `not-affected`, the evidence as its reason, and the `finding_seq` and `zerowire_seq` you read).
 - **`apps`:** `source_new` / `source_ack` (new rows since your cursor), `warehouse_query` (read-only SQL;
   before the first query against a view in a run, read its columns from `information_schema.columns` and use only names
   that came back), `app_list`, `app_status` (an app's repo, deployed sha and handbook), `web_view`.
@@ -49,7 +49,8 @@ target's fix is the owner's private task (step 5, "Where a fix may be a PR"): th
   (the target), `field`, `old_value`, `new_value`. It has no `target` column: filter by `scope` or `entity_id`.
 - `scan_status`: the last recorded pass; its `notes` say why a target could not be scanned (a stale or missing inventory, a target absent from the batch whose findings stay unverified, a retirement).
 - `src_security.zerowire`: daily Zero Wire briefings (from Cloudflare Radar): `guid`, `title`, `cves`, `exploitation`,
-  `published`.
+  `published`, `ingested_at`, and `zerowire_seq` (the briefing's evidence version; pass the highest one you read as
+  `zerowire_seq` to `finding_verdict`).
 
 ## Each run (routine "Security scan triage")
 
@@ -126,9 +127,10 @@ version); each target to fix gets one task for the whole briefing, marker `secur
      reason), or `owner` (you can't judge it). Record `confirmed` and `not-affected` once over every row you verified
      together: one `finding_verdict` call names the group (the same package, version and vuln_id under several image
      targets is one verdict naming the targets), with reason = the evidence, with links. Pass each row's `finding_seq` as
-     `seq` (the view always carries it) — one value when every row was read at the same version, or a map from `finding_id` to `seq` when they differ — so
-     the verdict is bound to the evidence you reviewed; if a scan changed any of those rows first, the call refuses the whole group and says to
-     re-read, so read them again and judge the new evidence. Name the targets you verified
+     `seq` (the view always carries it) — one value when every row was read at the same version, or a map from `finding_id` to `seq` when they differ — and the highest `zerowire_seq` you read as `zerowire_seq` (0 when you read no briefing yet), so
+     the verdict is bound to the evidence you reviewed, Zero Wire briefings included; if a scan changed any of those rows or a
+     matching briefing was ingested first, the call refuses the whole group and says to re-read, so read them again and judge
+     the new evidence. Name the targets you verified
      (`targets`) whenever that package, version and vuln_id also exists on a target you did not, so the scope never sweeps
      in an unverified row; use explicit `finding_ids` when the verified set isn't one clean target list. Neither verdict is
      recorded for a row you did not verify. A `not-affected` finding drops out of `source_new` until it changes (severity, fix, presence)

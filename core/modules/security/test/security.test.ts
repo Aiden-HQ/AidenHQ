@@ -199,6 +199,27 @@ test("finding_verdict refuses stale evidence, skips an identical resubmission, a
   expect(await state()).toEqual(reviewed);
 });
 
+test("finding_verdict refuses a matching briefing ingested after the evidence was read, writing nothing", async () => {
+  h = await fresh();
+  await scanned(h, result([finding()]));
+  const findingSeq = async () => {
+    const item = (await mirrored(h)).items.find((i) => i.table === "finding" && i.row.finding_id === "f1");
+    return String(item?.row.finding_seq);
+  };
+  const wireSeq = async () => String((await rows(h, "select coalesce(max(seq), 0) as seq from mod_security.zerowire"))[0]?.seq ?? 0);
+  const verdict = (a: Record<string, unknown>) => tool(h as HostWorld, "finding_verdict", { finding_id: "f1", verdict: "confirmed", reason: "reachable: the board terminates TLS with it", ...a }, "security-watch");
+  const read = { seq: await findingSeq(), zerowire_seq: await wireSeq() };
+  // A matching briefing is ingested between the read and the verdict; the finding's own evidence version does not move.
+  expect(await scanned(h, result([finding()], { zerowire: [{ guid: "zw-race", title: "CVE-2026-0001 exploited", cves: ["CVE-2026-0001"], exploitation: "Exploitation observed." }] }))).toEqual({ ok: { written: 1, failure: null, notes: 0 } });
+  expect(await findingSeq()).toBe(read.seq);
+  expect(await wireSeq()).not.toBe(read.zerowire_seq);
+  expect(await verdict(read)).toEqual({ error: expect.stringContaining("Zero Wire briefing") });
+  expect(await rows(h, "select verdict, verdict_at from mod_security.findings where finding_id = 'f1'")).toEqual([{ verdict: null, verdict_at: null }]);
+  // Re-reading the briefing's version binds the verdict to it.
+  expect(await verdict({ seq: read.seq, zerowire_seq: await wireSeq() })).toEqual({ ok: { finding_ids: ["f1"], count: 1, verdict: "confirmed" } });
+  expect(await rows(h, "select verdict from mod_security.findings where finding_id = 'f1'")).toEqual([{ verdict: "confirmed" }]);
+});
+
 test("an identical finding_verdict rewrites nothing, while a changed finding records it again", async () => {
   h = await fresh();
   expect(await scanned(h, result([finding()]))).toEqual({ ok: { written: 1, failure: null, notes: 0 } });
@@ -270,7 +291,7 @@ test("a briefing published before the verdict but ingested after it is new evide
     await c.query("select now()");
     await c.query("select pg_sleep(0.05)");
     await c.query("update findings set severity='critical', seq=nextval('seq'), changed_at=statement_timestamp() where finding_id='f1'");
-    await writeVerdict((sql, params = []) => c.query(sql, params as unknown[]).then((r) => ({ rows: r.rows, rowCount: r.rowCount ?? 0 })), ["f1"], "confirmed", "reachable: the board terminates TLS with it", "security-watch");
+    await writeVerdict((sql, params = []) => c.query(sql, params as unknown[]).then((r) => ({ rows: r.rows, rowCount: r.rowCount ?? 0 })), ["f1"], { verdict: "confirmed", reason: "reachable: the board terminates TLS with it", by: "security-watch" });
     await c.query("commit");
   } finally {
     c.release();
@@ -340,6 +361,9 @@ test("the security source declares valid tables and mirrors findings by sequence
   const first = await mirrored(h);
   expect(first.items.map((i) => i.table).sort()).toEqual(["finding", "zerowire_entry"]);
   expect(first.items.find((i) => i.table === "finding")?.row).toMatchObject({ finding_id: "f1", severity: "high", present: true, verdict: null });
+  // A briefing's evidence version is its own sequence, so a verdict can bind to the briefing it read.
+  const wire = first.items.find((i) => i.table === "zerowire_entry")?.row;
+  expect(String(wire?.zerowire_seq)).toBe(String((await rows(h, "select seq from mod_security.zerowire where guid = 'zw1'"))[0]?.seq));
   // From the cursor it returned, nothing new; a changed finding comes again.
   const none = (await op(h, "source:security.fetch", { account: "default", scope: "findings", from: { token: first.next.token }, mode: "live" })) as { page: { items: unknown[] } };
   expect(none.page.items).toEqual([]);
@@ -382,6 +406,41 @@ test("a store upgraded before finding_seq existed republishes its findings as hi
     await op(h, "source:security.fetch", { account: "default", scope: "findings", from: { token: page.page.next.token }, mode: "live" });
     expect((await c.query("select count(*)::int as n from republish")).rows).toEqual([{ n: 0 }]);
     expect((await c.query("select count(*)::int as n from findings where republish_seq is not null")).rows).toEqual([{ n: 0 }]);
+  } finally {
+    c.release();
+  }
+});
+
+test("a store upgraded before zerowire_seq existed republishes its briefings as history, once", async () => {
+  h = await fresh();
+  await scanned(h, result([finding()], { zerowire: [{ guid: "zw1", title: "CVE-2026-0001 exploited", cves: ["CVE-2026-0001"], exploitation: "Exploitation observed." }] }));
+  const c = await h.db.owner.pool.connect();
+  try {
+    await c.query("set search_path to mod_security");
+    // The source's cursor is where the mirror stands; a briefing recorded after it was never delivered.
+    const cursor = String(Math.max(...(await c.query("select seq from zerowire")).rows.map((r) => Number(r.seq))));
+    await scanned(h, result([finding()], { zerowire: [
+      { guid: "zw1", title: "CVE-2026-0001 exploited", cves: ["CVE-2026-0001"], exploitation: "Exploitation observed." },
+      { guid: "zw2", title: "CVE-2026-0002 exploited", cves: ["CVE-2026-0002"], exploitation: "Exploitation observed." },
+    ] }));
+    const before = (await c.query("select guid, seq::text as seq from zerowire order by guid")).rows;
+    await c.query(readFileSync(new URL("../migrations/0010_republish_zerowire_seq.sql", import.meta.url), "utf8"));
+    const moved = (await c.query("select guid, seq::text as seq from zerowire order by guid")).rows;
+    expect(moved.map((r) => [r.guid, Number(r.seq) > Number(before.find((b) => b.guid === r.guid)?.seq)])).toEqual([["zw1", true], ["zw2", true]]);
+    const page = (await op(h, "source:security.fetch", { account: "default", scope: "findings", from: { token: cursor }, mode: "live" })) as { page: { items: { at: string; table: string; row: Record<string, unknown> }[]; done: boolean; next: { token: string } } };
+    const briefings = page.page.items.filter((i) => i.table === "zerowire_entry");
+    const byId = new Map(briefings.map((i) => [String(i.row.guid), i]));
+    expect([...byId.keys()].sort()).toEqual(["zw1", "zw2"]);
+    // The briefing the mirror held goes out as history; the one it never received keeps its own time and is news.
+    expect(byId.get("zw1")?.at).toBe("1970-01-01T00:00:00.000Z");
+    expect(byId.get("zw2")?.at).not.toBe("1970-01-01T00:00:00.000Z");
+    // Each row carries the new sequence the source gave it, so a verdict can bind to the briefing.
+    expect([...byId.values()].every((i) => String(i.row.zerowire_seq) === moved.find((r) => r.guid === i.row.guid)?.seq)).toBe(true);
+    // The mark clears only once the cursor proves the last page committed.
+    expect((await c.query("select count(*)::int as n from republish")).rows).toEqual([{ n: 1 }]);
+    await op(h, "source:security.fetch", { account: "default", scope: "findings", from: { token: page.page.next.token }, mode: "live" });
+    expect((await c.query("select count(*)::int as n from republish")).rows).toEqual([{ n: 0 }]);
+    expect((await c.query("select count(*)::int as n from zerowire where republish_seq is not null")).rows).toEqual([{ n: 0 }]);
   } finally {
     c.release();
   }
