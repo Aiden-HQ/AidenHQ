@@ -54,7 +54,7 @@ describe("runUpgrade", () => {
     const full = setup();
     full.host.modules = true;
     full.host.disk = async () => ({ free: 1e9, total: 1000e9 });
-    expect(await runUpgrade(full.host, full.store, same, opts)).toMatchObject({ phase: "failed", why: expect.stringContaining("not enough disk") });
+    expect(await runUpgrade(full.host, full.store, same, opts)).toMatchObject({ phase: "failed", last: "preflight", why: expect.stringMatching(/^preflight: not enough disk/) });
     expect(full.hostCalls()).not.toContain("stop");
   });
 

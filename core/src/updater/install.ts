@@ -101,7 +101,7 @@ function captured(host: InstallDeps["host"], detail: string[]): InstallDeps["hos
     ...host,
     pull: (images) => note(host.pull(images)),
     stop: () => note(host.stop()),
-    dump: () => note(host.dump()),
+    dump: (of) => note(host.dump(of)),
     restoreDump: () => note(host.restoreDump()),
     migrate: (image) => note(host.migrate(image)),
     migrationEnded: () => note(host.migrationEnded()),

@@ -1,7 +1,7 @@
 // The files an install creates once and never replaces: postgres.env and kernel.env (each holds a generated secret, so a rerun keeps
 // the file it already wrote), the master key, and the secrets made before the database exists (`auth_secret`, the model key), left
 // as files the vault takes in at its first open.
-import { chmodSync, chownSync, closeSync, constants, existsSync, fchmodSync, fsyncSync, mkdirSync, openSync, readFileSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { chmodSync, chownSync, closeSync, constants, existsSync, fchmodSync, fchownSync, fsyncSync, lstatSync, mkdirSync, openSync, readFileSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { masterKeyFile, type Paths, UID } from "./compose.ts";
 
@@ -35,19 +35,8 @@ export function seedFiles(paths: Paths, openrouterKey?: string, o: { skip?: read
   }
   chmodSync(pg, 0o600);
   chmodSync(kernel, 0o600);
-  if (openrouterKey) {
-    const file = join(paths.secrets, "openrouter_key");
-    // Never replaces a key already in the vault.
-    if (!existsSync(file)) {
-      const fd = openSync(file, "w", 0o600);
-      try {
-        writeSync(fd, openrouterKey);
-      } finally {
-        closeSync(fd);
-      }
-      if (process.getuid?.() === 0) chownSync(file, UID, UID);
-    }
-  }
+  // Never replaces a key already in the vault.
+  if (openrouterKey) seedFile(join(paths.secrets, "openrouter_key"), openrouterKey);
   return key;
 }
 
@@ -55,16 +44,19 @@ export function seedFiles(paths: Paths, openrouterKey?: string, o: { skip?: read
  *  secrets, so a cutover seeds legacy's own instead, `skip`). Written where the vault takes in a file it has no row for, at its first
  *  open; the kernel's other keys are made by `aidenhq provision` (the database exists by then). */
 function seedSecrets(paths: Pick<Paths, "secrets">, skip: readonly string[] = []): void {
-  for (const name of ["auth_secret"].filter((n) => !skip.includes(n))) {
-    const file = join(paths.secrets, name);
-    if (existsSync(file) && statSync(file).size > 0) continue;
-    const fd = openSync(file, "w", 0o600);
-    try {
-      writeSync(fd, secret());
-    } finally {
-      closeSync(fd);
-    }
-    if (process.getuid?.() === 0) chownSync(file, UID, UID);
+  for (const name of ["auth_secret"].filter((n) => !skip.includes(n))) seedFile(join(paths.secrets, name), secret());
+}
+
+/** A secret file root writes into the kernel's folder: made only where nothing is, never through a link, owned by the kernel
+ *  through the open file (the folder is the kernel's, so a path may change underneath). */
+function seedFile(file: string, value: string): void {
+  if (lstatSync(file, { throwIfNoEntry: false })) return;
+  const fd = openSync(file, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL | constants.O_NOFOLLOW, 0o600);
+  try {
+    writeSync(fd, value);
+    if (process.getuid?.() === 0) fchownSync(fd, UID, UID);
+  } finally {
+    closeSync(fd);
   }
 }
 

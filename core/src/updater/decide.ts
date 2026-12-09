@@ -103,7 +103,8 @@ export const UpdaterState = z.discriminatedUnion("phase", [
 ]);
 export type UpdaterState = z.infer<typeof UpdaterState>;
 
-export type StepResult = { ok: true; dumpDue?: boolean; restart?: boolean } | { ok: false; why: string };
+/** `as`: the failure belongs to an earlier check, run late (the pull's dump-space check is preflight's): never a pull failure. */
+export type StepResult = { ok: true; dumpDue?: boolean; restart?: boolean } | { ok: false; why: string; as?: "preflight" };
 
 /** Done: nothing is left to run for this state. */
 export const settled = (s: UpdaterState): boolean => (s.phase === "good" ? s.settled : Failure.safeParse(s.phase).success);
@@ -143,8 +144,9 @@ export function next(s: UpdaterState, r: StepResult): UpdaterState {
   if (!r.ok) {
     // A force run's kernel opened from its existing reopen row as soon as it started: there is nothing to roll back to.
     const to = s.force && (s.phase === "started" || s.phase === "prepared") ? "failed" : ON_FAIL[s.phase];
-    const why = s.why ? `${s.why}; then ${s.phase} failed: ${r.why}` : `${s.phase}: ${r.why}`;
-    return to === "rollback" || to === "reverting" ? { ...s, phase: to, why } : { ...s, phase: to, why, last: s.phase };
+    const at = r.as ?? s.phase;
+    const why = s.why ? `${s.why}; then ${at} failed: ${r.why}` : `${at}: ${r.why}`;
+    return to === "rollback" || to === "reverting" ? { ...s, phase: to, why } : { ...s, phase: to, why, last: at };
   }
   if (s.phase === "verified" && r.restart) return { ...s, replaced: true };
   if (s.phase === "preflight") return { ...s, phase: "pulled", dumpDue: r.dumpDue === true, coreDue: r.dumpDue === true };

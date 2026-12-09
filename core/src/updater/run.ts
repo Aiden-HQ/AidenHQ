@@ -124,7 +124,7 @@ async function step(host: Host, store: StateStore, s: UpdaterState): Promise<Ste
         if (!s.dumpDue && s.from && (await host.moduleMigrationsChanged(s.from, s.to))) {
           // A module's migration makes the dump due after preflight reserved none: its room is checked now, while the old release serves.
           const pf = preflight({ ...(await host.disk()), missingImages: 0, dbBytes: await host.dbBytes(), dumpDue: true });
-          return pf.ok ? { ok: true, dumpDue: true } : pf;
+          return pf.ok ? { ok: true, dumpDue: true } : { ...pf, as: "preflight" };
         }
         break;
       case "stopped":

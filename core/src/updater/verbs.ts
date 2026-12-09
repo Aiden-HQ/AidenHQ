@@ -63,7 +63,8 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
           if (!rec || !from) throw new Error("this dump records no release it belongs to: it is not restored by hand");
           // The record binds the dump it was written for: a dump replaced after it (a kill between the two writes) is refused.
           if ((await sha256File(join(w.paths.dumps, "pre-upgrade.dump"))) !== rec.sha256) throw new Error("the dump on disk is not the one its release record was written for: it is not restored by hand");
-          await w.host.stop();
+          // Every service but Postgres: none keeps a container file open while the files are replaced.
+          await w.host.stopServices();
           await w.host.restoreDump();
           // The secrets are the restored database's: a container file written since (no row for it there) must not be taken in again.
           // The old encrypted vault, while it is still mounted, is that release's own and stays.
@@ -81,6 +82,9 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
           if (!s || !settled(s) || !runningOf(s)) throw new Error("no release is running and settled: nothing to back up");
           // A rollback that failed may have half restored the database, and the dump is what `repair` restores from.
           if (s.phase === "failed_hard") throw new Error("the last rollback failed: run the installer again to repair it first; the dump on disk is the good one");
+          // The key on disk opens the vault (every row decrypts) before the dump that names it replaces the last one.
+          if (!existsSync(masterKeyFile(w.paths))) throw new Error(`there is no master key at ${masterKeyFile(w.paths)}: a backup without it cannot be restored`);
+          await w.secrets.get("auth_secret");
           await w.host.dump();
         });
         console.log(`the backup is in ${w.paths.dumps} (pre-upgrade.dump, pre-upgrade.roles.sql, pre-upgrade.dump.release); keep it with the master key ${masterKeyFile(w.paths)}`);
