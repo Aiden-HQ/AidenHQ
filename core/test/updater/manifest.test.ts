@@ -91,6 +91,9 @@ describe("github(), the channel and fetchPublished", () => {
     if (url === `${MAIN}/releases/core-2026.12.20.json`) return new Response('{"release":"core-2026.12.20"}');
     if (url === `${MAIN}/releases/core-2026.12.21.json`) return new Response('{"release":"core-2026.12.20"}');
     if (url === `${MAIN}/releases/core-2026.12.22.json`) return new Response("slow down", { status: 429, headers: { "retry-after": "60" } });
+    // Cut, but its publishing failed: the manifest is on main, the release has no assets.
+    if (url === `${MAIN}/releases/core-2026.12.24.json`) return new Response('{"release":"core-2026.12.24"}');
+    if (url === "https://github.com/Aiden-HQ/aidenhq-distro/releases/download/core-2026.12.20/core-2026.12.20.json") return new Response("{}");
     if (url === "https://github.com/Aiden-HQ/aidenhq-distro/releases/download/core-2026.12.20/aidenhq-updater-linux-amd64") return new Response("bin");
     return new Response("not found", { status: 404 });
   }, { preconnect: () => {} });
@@ -104,8 +107,9 @@ describe("github(), the channel and fetchPublished", () => {
     expect(seen.some((u) => u.includes("api.github.com"))).toBe(false);
   });
 
-  test("refuses a name that is not a core release, a manifest naming another release, a release never cut and a missing asset", async () => {
+  test("refuses a name that is not a core release, a manifest naming another release, a release never cut or never published, and a missing asset", async () => {
     const gh = github(get);
+    await expect(fetchPublished(gh, "core-2026.12.24")).rejects.toThrow(/not published yet/);
     await expect(fetchPublished(gh, "../../evil")).rejects.toBeInstanceOf(Refused);
     await expect(fetchPublished(gh, "core-2026.12.21")).rejects.toThrow(/names another release/);
     await expect(fetchPublished(gh, "core-2026.12.23")).rejects.toThrow(/was never cut/);
@@ -116,6 +120,7 @@ describe("github(), the channel and fetchPublished", () => {
     await expect(fetchPublished(github(get), "core-2026.12.22")).rejects.toBeInstanceOf(RateLimited);
     expect(await readChannel(source())).toEqual({ newest: null, stops: [] });
     expect(await readChannel(source({ channel: { newest: null, stops: [] } }))).toEqual({ newest: null, stops: [] });
+    expect(await readChannel(source({ channel: { newest: null, stops: ["core-2026.12.8.12"] } }))).toEqual({ newest: null, stops: [] });
     await expect(readChannel(source({ channel: { newest: "latest", stops: [] } }))).rejects.toBeInstanceOf(Refused);
   });
 });

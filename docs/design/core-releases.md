@@ -16,8 +16,10 @@ Every installed updater reads these before it can update itself, so they never c
 - **The manifest:** `core/releases/<name>.json` on the distro's `main`, read from the same host. Its format is
   `CoreManifest` (`core/src/updater/decide.ts`). `format` above the updater's own makes it self-update first. Every format
   keeps `kernel` and `updater` (exactly `linux-amd64` and `linux-arm64`).
-- **The binaries:** release assets `aidenhq-updater-linux-<arch>` at
-  `https://github.com/Aiden-HQ/aidenhq-distro/releases/download/<name>/`, checked against the manifest's sha256.
+- **The release assets** at `https://github.com/Aiden-HQ/aidenhq-distro/releases/download/<name>/`:
+  - `aidenhq-updater-linux-<arch>`, checked against the manifest's sha256;
+  - `<name>.json`, whose presence marks the release as published. A cut whose publishing failed leaves its manifest on main
+    and has no public assets.
 - **The images:** `ghcr.io/aiden-hq/*` or each key's pinned upstream repository, always by digest.
 - **The name:** `core-<YYYY.M.D[.N]>`, ordered part by part (`compareCore`). Legacy updaters match only `v?<digits>` names,
   so they never see a core release.
@@ -30,13 +32,16 @@ by sha256 and every image by digest, so a changed release asset or registry tag 
 
 The checks run before anything is pulled:
 
-- the name is a core name and the manifest names itself;
+- the name is a core name, the manifest names itself, and the release is published;
 - a kernel-filed update carries the review of these exact bytes;
 - the release is not older than the running one (the same one again is a repair);
 - the images come from the official namespace or their pinned upstream.
 
 The release workflow checks the rest before it cuts: the kernel is on the product's main with `ci-required` green, the
-images exist for both architectures, and the product's release tiers pass. Signed manifests are a follow-up.
+images exist for both architectures, and the product's release tiers pass. Promotion refuses a release whose kernel does not
+descend from the channel's newest, so the version order the updater checks is also the kernel order on every automatic
+path. An owner who names a release takes it on their own authority. If its kernel is older, the upgrade still rolls back
+before reopening when a migration is missing. Signed manifests are a follow-up.
 
 ## Discovery and promotion
 

@@ -47,7 +47,7 @@ export interface ReleaseSource {
   channel(): Promise<Uint8Array | null>;
   /** A release's manifest file on the distro's main (`core/releases/<name>.json`); null when no such release was cut. */
   manifest(name: string): Promise<Uint8Array | null>;
-  /** A release asset's bytes (the updater binaries). */
+  /** A release asset's bytes (the updater binaries, the published manifest); Refused when the release has none (not published). */
   asset(release: string, file: string): Promise<Uint8Array>;
 }
 
@@ -78,10 +78,12 @@ export async function readChannel(source: ReleaseSource): Promise<Channel> {
   }
   const c = Channel.safeParse(raw);
   if (!c.success) throw new Refused(`the stable channel file is invalid: ${c.error.issues[0]?.message ?? "unknown shape"}`);
-  return c.data;
+  return c.data.newest ? c.data : EMPTY;
 }
 
-/** The release's manifest from the distro's main: parsed, and the sha256 of its bytes (what the update review names). */
+/** The release's manifest from the distro's main: parsed, and the sha256 of its bytes (what the update review names). Only a
+ * published release counts: main holds the manifest of a cut whose publishing failed too, and its `<name>.json` asset is
+ * public only once the release is. */
 export async function fetchPublished(source: ReleaseSource, release: string): Promise<{ raw: unknown; sha256: string }> {
   if (!CORE_NAME.test(release)) throw new Refused(`${JSON.stringify(release.slice(0, 60))} is not a core release name`);
   const bytes = await source.manifest(release);
@@ -93,6 +95,7 @@ export async function fetchPublished(source: ReleaseSource, release: string): Pr
     throw new Refused(`${release}'s manifest is not JSON`);
   }
   if (!isMap(raw) || raw.release !== release) throw new Refused(`the manifest cut as ${release} names another release`);
+  await source.asset(release, `${release}.json`);
   return { raw, sha256: createHash("sha256").update(bytes).digest("hex") };
 }
 

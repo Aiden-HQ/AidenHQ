@@ -248,9 +248,9 @@ cite them) for any change under `core/`.
   needs and keeps reading the old shape; dropping or rewriting a column, table or value lands only in a later release, after
   a release that no longer reads it. No migration edits or deletes an applied file. A squash into a baseline lands only in
   a required stop release ([R:core.release-stops]), so every host runs the squashed files before it.
-- **[R:core.release-stops]** A required stop is a core release that a promoted release names as `min_from`. Its GitHub
-  release, its assets and its images are kept forever. No prune, retention job or registry policy may delete them. A
-  pre-release that is not a stop may be pruned. The stable channel (`core/stable.json` in the distro) lists every stop.
+- **[R:core.release-stops]** A required stop is a core release that a promoted release names as `min_from`. Every release the
+  stable channel (`core/stable.json` in the distro) lists, its `newest` and each stop, keeps its GitHub release, assets and
+  images; a stop keeps them forever. No prune, retention job or registry policy may delete them. Other cuts may be pruned.
 - **[R:core.parts-opt-in]** The Board, the apps, the cutover and the code part (computers, code sessions, pushes, checks,
   CI runners) are optional parts, handed to the runtime as values (`parts: { board, apps, cutover, code }`; the loop comes as
   `loop`); `core/src/runtime/index.ts` and `core/test/fixture.ts` import them, the sandbox and the loop as types only, so a

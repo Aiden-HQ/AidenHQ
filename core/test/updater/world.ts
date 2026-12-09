@@ -26,7 +26,7 @@ export function source(d: Distro = {}): ReleaseSource {
   return {
     channel: async () => (d.channel === undefined ? null : bytes(d.channel)),
     manifest: async (name) => (d.manifests?.[name] === undefined ? null : bytes(d.manifests[name])),
-    asset: async (_release, file) => d.binaries?.[file] ?? new Uint8Array(),
+    asset: async (release, file) => d.binaries?.[file] ?? (d.manifests?.[release] !== undefined && file === `${release}.json` ? bytes(d.manifests[release]) : new Uint8Array()),
   };
 }
 
