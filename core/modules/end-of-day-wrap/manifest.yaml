@@ -30,7 +30,7 @@ routines:
   end-of-day-wrap:
     title: End-of-day wrap
     agent: assistant
-    # Paused until the core can serve it: it counts tasks done today, and task_list reads open tasks only until phase 2 adds a completed-task read.
+    # Paused until the core can serve it: its Tomorrow part reads what waits on the owner, and task_list has no owner-attention read.
     status: paused
     schedules:
       - schedule: "0 18 * * 1-5"
@@ -38,7 +38,7 @@ routines:
       Today is {{date}}, now {{timestamp}}. Wrap up the owner's day.
 
       Read:
-      1. Done today: `task_list` with `state: "done"` and `updated_since` this morning (owner-local midnight, as an ISO time with its offset). Count a task only when its state says it was completed (not cancelled) and the time it closed is today; a later edit does not make it today's.
+      1. Done today: `task_list` with `done_since` this morning (owner-local midnight, as an ISO time with its offset): the tasks completed today.
       2. This morning's plan: `task_search` for today's "${settings.end_of_day_brief_title}" task, `task_get` it, and read its Needs you list. Slipped: items on it that are still open, and open tasks the owner pinned to today.
       3. Tomorrow: `calendar_list_events` for tomorrow (skip declined and all-day events), and the highest-priority open tasks the owner must act on (`task_list` with `attention: "owner"`), ranked by stated deadline, then priority, then age.
       4. Promises made today (when Slack is connected): `slack_read_user_profile` for the owner's id, then `slack_search_public_and_private` with `from:<id> after:<today>` for things the owner said they would do ("I'll send", "will share"); at most 2, quoted in a few words.
