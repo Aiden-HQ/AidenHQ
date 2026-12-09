@@ -1,6 +1,6 @@
 import { existsSync, readFileSync, realpathSync, statSync } from "node:fs";
 import { dirname, join, normalize } from "node:path";
-import type { SkillIndex } from "../src/loop/index.ts";
+import type { SkillIndex } from "../src/modhost/index.ts";
 import { ghSubjects, recordedRead, repoOf, sameObject, type StoredGithub, type Subject } from "./github.ts";
 import { commands, toolMap } from "./tool-map.ts";
 

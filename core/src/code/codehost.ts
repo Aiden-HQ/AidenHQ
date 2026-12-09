@@ -84,8 +84,6 @@ export function publicationRecorder(host: ModuleHost): (repo: string, branch: st
   };
 }
 
-const ReviewAsk = z.strictObject({ repo: z.string().min(3).max(201), number: z.number().int().positive(), head: z.string().regex(/^[0-9a-f]{40}$/) });
-const ReviewVerdict = z.looseObject({ verdict: z.enum(["pass", "wait"]), reasons: z.array(z.looseObject({ code: z.string(), text: z.string() })), open_important: z.number().int().min(0).optional(), tier: z.string().max(40).optional() });
 const PublishCheck = z.strictObject({ repo: z.string().min(3).max(201), branch: z.string().min(1).max(255).optional() });
 const MarkUntrusted = z.strictObject({ task: TaskId, why: z.string().min(1).max(500) });
 
@@ -98,28 +96,6 @@ const MarkUntrusted = z.strictObject({ task: TaskId, why: z.string().min(1).max(
  */
 export function bindCodeHostFns(host: ModuleHost, store: Store, ws: WorkspaceId, scope: Pick<PushScope, "listed" | "securityPrs" | "agentsOrgs" | "holderTools" | "instanceRepo" | "platform"> | undefined): void {
   const codeHost = (m: { manifest: { provides?: string[] | undefined } }) => m.manifest.provides?.includes("publish_facts") === true;
-  host.registerOpNamespace("codehost", z.enum(["facts", "published"]));
-  host.registerOpNamespace("review", z.enum(["gate", "models"]));
-  host.registerOpNamespace("maintained", z.literal("security_prs"));
-  // Code review's verdict on a PR's head, from the module declaring `provides: [review_gate]`; none loaded (code review
-  // off, or failed to load) is `{ none: true }`, which the merge rule reads as no verdict. An error or an answer out of
-  // shape refuses, so the merge never reads it as a pass.
-  host.registerHostFn(
-    "codehost.review_gate",
-    ReviewAsk,
-    async (_call, args) => {
-      const ask = ReviewAsk.parse(args);
-      const m = [...host.registry.modules.values()].find((x) => x.manifest.provides?.includes("review_gate"));
-      if (!m) return { none: true };
-      const r = await host.workers.invoke(m.name, "review:gate", ask, FACTS_MS);
-      if (!("ok" in r)) throw new HostRefused(`${m.name} could not give its verdict: ${r.why}`);
-      const v = ReviewVerdict.safeParse(r.value);
-      if (!v.success) throw new HostRefused(`${m.name}'s verdict is out of shape`);
-      // Its important findings still open and the head's tier, when it says them: facts for the merge's caller, never the verdict.
-      return { verdict: v.data.verdict, reasons: v.data.reasons.map((x) => ({ code: x.code, text: x.text })), ...(v.data.open_important === undefined ? {} : { open_important: v.data.open_important }), ...(v.data.tier === undefined ? {} : { tier: v.data.tier }) };
-    },
-    codeHost,
-  );
   host.registerHostFn(
     "codehost.publish_check",
     PublishCheck,
@@ -276,5 +252,3 @@ export function bindCreateCheckFn(host: ModuleHost, instanceRepo: (() => string 
   );
 }
 
-/** `codehost.deploy_branches`: the auto-deploying apps' branches a code host announces pushes of (none without the apps). */
-export const bindDeployBranches = (host: ModuleHost, list: () => Promise<{ repo: string; branch: string }[]>) => host.registerHostFn("codehost.deploy_branches", z.strictObject({}), list, (m) => m.tier !== "third-party");

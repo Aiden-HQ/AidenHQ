@@ -34,7 +34,7 @@ export async function verifySandboxToken(tx: Tx, token: string, read: Identity["
   return claim ? sandboxCaller(tx, claim) : undefined;
 }
 
-/** The box `claim` names, as its token would resolve now: a box app session (runtime/app-sessions.ts) re-reads it per request. */
+/** The box `claim` names, as its token would resolve now: a box app session (code/app-sessions.ts) re-reads it per request. */
 export async function sandboxCaller(tx: Tx, claim: { id: SandboxId; gen: number }): Promise<SandboxCaller | undefined> {
   const { rows } = await tx.query(
     `select s.workspace_id as ws, s.gen, s.kind, s.work_item, s.envelope::text as envelope,

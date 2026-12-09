@@ -7,6 +7,7 @@ import type { TaskId } from "../../src/kinds/index.ts";
 import { comment, grant, resumeWait, type AttemptCtx } from "../../src/work/index.ts";
 import { world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
+import { codePart } from "../../src/code/index.ts";
 
 // A session on the owner's Claude plan (the install's model provider is Claude, as legacy engine-claude chose it): its record and
 // spec say so, its cost comes from what Claude Code reported, and a login Claude Code refused marks the connection needs_connect.
@@ -50,6 +51,7 @@ async function setup() {
   });
   cleanup.push(() => void server.stop(true));
   w = await world({
+    parts: { code: codePart },
     sandbox: {
       launcher: { url: `http://127.0.0.1:${server.port}`, key: () => "launcher-key", boxUrl: "http://10.231.10.1:8200" },
       codeHost: codeHostFor({ local: localCodeHost(join(dir, "local")) }),

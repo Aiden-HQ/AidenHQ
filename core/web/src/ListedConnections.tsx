@@ -3,12 +3,12 @@
 // is refused, not overwritten) and then files who uses it as one settings save. No key or secret is held here: a replace
 // sends none, so the kernel keeps the stored one.
 import { same } from "./format";
-import { useEffect, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { HttpStatusError, SignInRequired } from "./kernel";
 import { accessOf, addedApi, grantsOf, saveAdded, type Access, type AddedTile, type Grants } from "./kernel-added";
 import { ToolsEditor, WhoUses, type ToolRow } from "./ListedParts";
 import { canWriteGrants, cleanGrants, GUIDE_MAX } from "./AddConnection";
-import { Banner, Button, Switch } from "./ui";
+import { Banner, Button, Disclosure, Switch } from "./ui";
 import "./listed-connections.css";
 
 const message = (e: unknown) => (e instanceof HttpStatusError ? e.body.why : e instanceof Error ? e.message : String(e));
@@ -64,6 +64,15 @@ export function ListedPanel({ tile, primary, reload, onRemoved, onSignIn }: { ti
   const choices = (seen ?? []).map((a) => a.agent);
   // The destructive tools any agent may be given by name: those the kernel lists on this connection.
   const destructive = [...new Set((seen ?? []).flatMap((a) => a.tools.filter((t) => t.class === "destructive").map((t) => t.name)))];
+
+  // Signed in with no tools yet: the vendor's tools are looked up once, as they come in off for the owner to switch on.
+  const looked = useRef(false);
+  useEffect(() => {
+    if (primary && tools.length === 0 && !looked.current && busy === "") {
+      looked.current = true;
+      void refresh();
+    }
+  }, [primary, tools.length]);
 
   const refresh = async () => {
     setBusy("refresh");
@@ -160,6 +169,14 @@ export function ListedPanel({ tile, primary, reload, onRemoved, onSignIn }: { ti
         <p className="lc-muted">Your notes on what it is for and how to use it. Agents with access read the first 3,000 characters.</p>
         {guideTooLong && <Banner tone="danger">The notes are over {GUIDE_MAX.toLocaleString("en-US")} characters: shorten them to save.</Banner>}
       </section>
+      <Disclosure summary="About this connection">
+        <dl className="lc-about">
+          <dt>Kind</dt>
+          <dd>{def.kind === "http" ? "Web API" : "MCP server"}</dd>
+          <dt>Sign-in</dt>
+          <dd>{def.auth.mode === "oauth" ? "Sign in with the service" : def.auth.mode === "header" ? `Key or token in ${def.auth.header}` : "None"}</dd>
+        </dl>
+      </Disclosure>
       {def.kind === "http" && (
         <label className="lc-switch">
           <Switch on={reviewAll} onChange={setReviewAll} disabled={busy !== ""} label="Review every call" />

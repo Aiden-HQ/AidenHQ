@@ -56,7 +56,7 @@ type SandboxDeps = {
   wake(): void;
   // A module's box op asked by a session's box, as the attempt that holds its work item now (runtime/box-ops.ts).
   boxOp?(ref: AttemptRef, module: string, op: string, body: unknown, session: { sandbox: SandboxId; gen: number; repos: string[]; defaultBase: boolean }): Promise<{ status: number; body: Record<string, unknown> }>;
-  // A box's browser at an app it holds a session for (runtime/app-sessions.ts), as the launcher's box listener sends it.
+  // A box's browser at an app it holds a session for (code/app-sessions.ts), as the launcher's box listener sends it.
   appRelay?(req: Request, app: string, path: string): Promise<Response>;
 };
 

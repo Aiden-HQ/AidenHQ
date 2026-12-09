@@ -3,7 +3,9 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AgentId, AttemptId, type Actor, type TaskId } from "../../src/kinds/index.ts";
-import { cap, contextStep, loadPrompts, loadSkills, PromptApplies, PROMPTS_DIR, readContext, type ContextDeps, type Item, type Prompts, type ToolView } from "../../src/loop/index.ts";
+import { cap, contextStep, loadPrompts, PROMPTS_DIR, readContext, type ContextDeps, type Item, type Prompts, type ToolView } from "../../src/loop/index.ts";
+import { loadSkills } from "../../src/modhost/index.ts";
+import { PromptApplies } from "../../src/kinds/index.ts";
 import { buildRequest } from "../../src/models/index.ts";
 import { scopeOf } from "../../src/policy/index.ts";
 import { comment, createTask, enqueue, retry, type AttemptCtx } from "../../src/work/index.ts";
