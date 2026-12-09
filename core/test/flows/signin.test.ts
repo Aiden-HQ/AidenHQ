@@ -513,15 +513,19 @@ test("routes match the spike's matrix", async () => {
   expect((await s.w.q("select origin from core.signin_redirects where workspace_id = $1 and connection = 'sgn-google'", [s.w.ws]))[0]?.origin).toBe(SIGNIN_LOOPBACK);
 });
 
-test("a vendor's sign-in dialect: comma scopes, opt-in groups, extra parameters, a nested user token", async () => {
-  const s = await setup({ nested: true });
+test("a vendor's sign-in dialect: comma scopes, opt-in groups, extra parameters, a nested user token refreshed flat", async () => {
+  const s = await setup({ nested: true, expiresIn: 30 });
   const first = await s.authorize("sgn-dialect");
   expect(first.start.searchParams.get("scope")).toBe("read,more,offline_access");
   expect(first.start.searchParams.get("access_type")).toBe("offline");
   // An extra parameter never replaces one the flow sets.
   expect(first.start.searchParams.get("state")).not.toBe("forged");
   expect((await s.land(first.back)).status).toBe(200);
-  expect((await s.w.host.credentials.get("sgn-dialect"))?.value).toMatch(/^at-/);
+  // The token is inside its refresh window: Slack answers the refresh with the token at the top level, not under
+  // authed_user, and the sign-in keeps serving on it.
+  expect((await s.w.host.credentials.get("sgn-dialect"))?.value).toBe("at-2");
+  expect(s.v.stats.refresh).toBe(1);
+  expect(await s.status("sgn-dialect")).toEqual({ status: "connected", problem: null });
   const more = await s.authorize("sgn-dialect", { groups: ["write"] });
   expect(more.start.searchParams.get("scope")).toBe("read,more,post,offline_access");
 });

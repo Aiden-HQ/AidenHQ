@@ -250,12 +250,13 @@ export async function authorize(ep: Endpoints, o: { client: string; redirectUri:
 
 // A token answer read leniently, as the pre-SDK code did: only `access_token` is required (a number or a numeric string
 // `expires_in`), and `token_type` is never asked for. `tokenIn` names a vendor that nests its user token (Slack's
-// `authed_user`). A non-JSON body is "not a valid OAuth answer" with its text kept out of the message.
+// `authed_user`) in the code exchange; its refresh answers carry the token at the top level, so the nest is read only
+// when it holds a token. A non-JSON body is "not a valid OAuth answer" with its text kept out of the message.
 function parsePair(raw: unknown, tokenIn?: "authed_user", now = Date.now()): Pair {
   if (!isMap(raw)) throw new SignInError("its answer was not a valid OAuth answer");
   if (typeof raw.error === "string") throw new SignInError(`the vendor refused: ${String(raw.error_description ?? raw.error).slice(0, 200)}`);
   const nested = tokenIn ? raw[tokenIn] : undefined;
-  const from: Record<string, unknown> = tokenIn ? (isMap(nested) ? nested : {}) : raw;
+  const from: Record<string, unknown> = isMap(nested) && str(nested.access_token) ? nested : raw;
   const access = str(from.access_token);
   if (!access) throw new SignInError("its answer was not a valid OAuth answer: no access token");
   const expiresIn = Number(from.expires_in ?? raw.expires_in);
