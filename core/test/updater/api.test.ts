@@ -483,4 +483,14 @@ test("a spent GitHub budget answers 429 with the reset time; the kernel's loop c
   clock = new Date(clock.getTime() + 11 * 60_000);
   await loop.tick();
   expect(checks).toBe(2);
+  // A deadline past the hour is honoured: no check before it.
+  checks = 0;
+  const far = { ...stub, check: async () => (checks++, Promise.reject(new CheckDeferred("GitHub rate limit spent", clock.getTime() + 3 * 3_600_000))) } as unknown as FullClient;
+  const slow = createUpdateLoop({ client: { ...far, state: async () => ({ alerts: [], phase: "none", settled: false, running: null, running_kernel: null, previous: null }) as never }, review: async () => ({ decision: "approve", reason: "" }), owner: { once: async () => undefined }, host: { alert: async () => true }, deployed: async () => undefined, refusals: { has: async () => false, add: async () => undefined, latest: async () => undefined, clear: async () => undefined }, autoUpdate: () => false, timezone: () => "UTC", now: () => clock });
+  await expect(slow.tick()).rejects.toBeInstanceOf(CheckDeferred);
+  clock = new Date(clock.getTime() + 2 * 3_600_000);
+  await slow.tick();
+  expect(checks).toBe(1);
+  // Update now answers with the reason and the time instead of failing.
+  expect(await slow.updateNow()).toContain("rate limit");
 });

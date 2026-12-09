@@ -22,17 +22,17 @@ export class RateLimited extends Error {
   }
 }
 
-/** The refusal GitHub sends when the budget is gone (403 or 429 with no calls remaining, or a retry-after), as a RateLimited naming the reset; null for any other response. */
-export function rateLimited(r: Response, url: string, now = Date.now()): RateLimited | null {
+/** The refusal GitHub sends when a budget is gone, as a RateLimited naming the reset: a 429, or a 403 with no calls remaining, a retry-after, or a rate-limit message (the secondary limits send no quota headers). Null for any other response. */
+export async function rateLimited(r: Response, url: string, now = Date.now()): Promise<RateLimited | null> {
   if (r.status !== 403 && r.status !== 429) return null;
-  const remaining = r.headers.get("x-ratelimit-remaining");
   const after = Number(r.headers.get("retry-after"));
-  if (remaining !== "0" && !(after > 0)) return null;
+  const spent = r.headers.get("x-ratelimit-remaining") === "0";
+  if (r.status === 403 && !spent && !(after > 0) && !/rate limit|abuse/i.test(await r.clone().text().catch(() => ""))) return null;
   const reset = Number(r.headers.get("x-ratelimit-reset"));
-  const resetAt = after > 0 ? now + after * 1000 : reset > 0 ? reset * 1000 : now + 3_600_000;
+  // With no deadline from GitHub (a secondary limit), wait a conservative ten minutes.
+  const resetAt = after > 0 ? now + after * 1000 : spent && reset > 0 ? reset * 1000 : now + 600_000;
   const mins = Math.max(1, Math.ceil((resetAt - now) / 60_000));
-  const host = new URL(url).host;
-  return new RateLimited(`GitHub's rate limit for this server is used up (${host}, ${r.headers.get("x-ratelimit-limit") ?? "60"} calls an hour without a token): it resets at ${new Date(resetAt).toISOString()} (in about ${mins} min), and the check is tried again then`, resetAt);
+  return new RateLimited(`GitHub's rate limit for this server is used up (${new URL(url).host}, ${r.headers.get("x-ratelimit-limit") ?? "60"} calls an hour without a token): it resets at ${new Date(resetAt).toISOString()} (in about ${mins} min), and the check is tried again then`, resetAt);
 }
 
 const short = (sha: string) => sha.slice(0, 12);
@@ -148,12 +148,13 @@ export async function verifyManifest(raw: unknown, ctx: VerifyCtx): Promise<Core
 /**
  * The ReleaseSource over GitHub: release downloads and raw.githubusercontent.com (public, no API budget) wherever they serve the
  * read, and the API only for what nothing else answers (a tag's commit, a comparison, a workflow run, a release's flags, the list).
- * The API is unauthenticated unless the updater's environment holds GITHUB_TOKEN or GH_TOKEN (never provisioned by default: a
- * server's own budget is 60 an hour). Each API answer is kept with its ETag for the process's life and asked again conditionally:
- * a 304 costs no budget, so the hourly check of an unchanged release line spends almost nothing.
+ * The API is unauthenticated (60 calls an hour per address)
+ * unless the updater's environment holds AIDENHQ_UPDATER_GITHUB_TOKEN, an optional token of its own, never the owner's. API answers
+ * are kept with their ETag and asked again conditionally, which saves bytes; GitHub exempts a 304 from the quota only for an
+ * authenticated request, so the budget is kept by making fewer calls (the check verifies only newer releases).
  */
 export function github(get: typeof fetch = fetch, o: { token?: string } = {}): ReleaseSource {
-  const token = o.token ?? process.env.GITHUB_TOKEN ?? process.env.GH_TOKEN;
+  const token = o.token ?? process.env.AIDENHQ_UPDATER_GITHUB_TOKEN;
   const seen = new Map<string, { etag: string; body: string }>();
   const call = async (url: string, accept: string): Promise<Response | null> => {
     const api = new URL(url).host === "api.github.com";
@@ -166,7 +167,7 @@ export function github(get: typeof fetch = fetch, o: { token?: string } = {}): R
     const r = await get(url, { headers, signal: AbortSignal.timeout(30_000) });
     if (r.status === 304 && old) return new Response(old.body);
     if (r.status === 404) return null;
-    const limited = rateLimited(r, url);
+    const limited = await rateLimited(r, url);
     if (limited) throw limited;
     if (!r.ok) throw new Error(`GET ${url}: ${r.status}`);
     const etag = r.headers.get("etag");

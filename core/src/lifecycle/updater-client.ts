@@ -57,6 +57,11 @@ export class CheckDeferred extends Error {
   }
 }
 
+const deferred = (body: unknown): never => {
+  const b = z.object({ why: z.string(), retry_at: z.number() }).safeParse(body);
+  throw new CheckDeferred(b.success ? b.data.why : "GitHub's rate limit is used up", b.success ? b.data.retry_at : Date.now() + 600_000);
+};
+
 /** The client over the socket; `fetcher` is Bun's `fetch` with the socket path (tests pass a handler instead). */
 export function updaterClient(call: (method: string, path: string, body?: unknown) => Promise<{ status: number; body: unknown }>): FullClient {
   const must = async (method: string, path: string, body?: unknown) => {
@@ -84,14 +89,12 @@ export function updaterClient(call: (method: string, path: string, body?: unknow
     },
     async check() {
       const r = await must("POST", "/check");
-      if (r.status === 429) {
-        const b = z.object({ why: z.string(), retry_at: z.number() }).safeParse(r.body);
-        throw new CheckDeferred(b.success ? b.data.why : "GitHub's rate limit is used up", b.success ? b.data.retry_at : Date.now() + HOUR_MS);
-      }
+      if (r.status === 429) deferred(r.body);
       return UpdaterStatus.parse(r.body);
     },
     async update(o) {
       const r = await must("POST", "/update", o);
+      if (r.status === 429) deferred(r.body);
       const b = z.object({ started: z.string() }).safeParse(r.body);
       if (b.success) return b.data;
       const why = z.object({ why: z.string().optional(), error: z.string() }).safeParse(r.body);
@@ -154,6 +157,16 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
   const refused = new Set<string>();
   let lastCheck = Number.NEGATIVE_INFINITY;
   const link = (running: string | null, kernel: string) => (running ? `https://github.com/${PRODUCT_REPO}/compare/${running}...${kernel}` : `https://github.com/${PRODUCT_REPO}/commit/${kernel}`);
+  // A spent GitHub budget is tried again when it resets, not an hour from now: the next hourly check falls due at the reset.
+  const defer = (e: unknown): never => {
+    if (e instanceof CheckDeferred) lastCheck = e.retryAt - HOUR_MS;
+    throw e;
+  };
+  // Update now and Retry tell the owner when to try again instead of failing.
+  const told = (e: unknown): string => {
+    if (e instanceof CheckDeferred) return `${e.message}`;
+    throw e;
+  };
   // A refusal the running release already superseded is not offered again: retrying it would only be refused as a downgrade.
   const current = (r: RefusedUpdate | undefined, s: UpdaterStatus) => (r && s.running && compareCore(r.release, s.running) <= 0 ? undefined : r);
 
@@ -218,11 +231,8 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
       if (t - lastCheck >= HOUR_MS) {
         lastCheck = t;
         // A spent GitHub budget is tried again when it resets, not an hour from now.
-        s = await d.client.check().catch((e: unknown) => {
-          if (e instanceof CheckDeferred) lastCheck = Math.min(t, e.retryAt - HOUR_MS);
-          throw e;
-        });
-        await consider(s, false);
+        s = await d.client.check().catch(defer);
+        await consider(s, false).catch(defer);
       }
     },
     /**
@@ -234,8 +244,7 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
     async updateNow(): Promise<string> {
       lastCheck = d.now().getTime();
       const refusedUpdate = await d.refusals.latest();
-      const s = await d.client.check();
-      return consider(s, true, current(refusedUpdate, s));
+      return d.client.check().then((s) => consider(s, true, current(refusedUpdate, s))).catch(defer).catch(told);
     },
     /**
      * Retry a refused update: re-run that exact release and manifest through the review as the owner's own request, whatever
@@ -249,7 +258,7 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
       if (manifestSha256 && r.manifestSha256 !== manifestSha256) return "that refused update is no longer the newest; reload Settings › Updates and retry it again";
       const s = await d.client.state();
       if (!current(r, s)) return "nothing was refused";
-      return consider(s, true, r);
+      return consider(s, true, r).catch(defer).catch(told);
     },
   };
 }

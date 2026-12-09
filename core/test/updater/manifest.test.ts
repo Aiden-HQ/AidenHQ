@@ -202,6 +202,11 @@ describe("github() and fetchPublished", () => {
     expect((e as Error).message).not.toBe("GET https://api.github.com/x: 403");
     const wait: typeof fetch = Object.assign(async () => new Response("slow down", { status: 429, headers: { "retry-after": "120" } }), { preconnect: () => {} });
     expect(((await github(wait).graduated().catch((x: unknown) => x)) as RateLimited).resetAt).toBeGreaterThan(Date.now() + 100_000);
+    // A secondary limit sends no quota headers: a 429 or a rate-limit message still waits.
+    const secondary: typeof fetch = Object.assign(async () => new Response("You have exceeded a secondary rate limit.", { status: 403 }), { preconnect: () => {} });
+    expect(await github(secondary).graduated().catch((x: unknown) => x)).toBeInstanceOf(RateLimited);
+    const bare: typeof fetch = Object.assign(async () => new Response("", { status: 429 }), { preconnect: () => {} });
+    expect(await github(bare).graduated().catch((x: unknown) => x)).toBeInstanceOf(RateLimited);
     // A 403 that is not a spent budget stays a plain error.
     const denied: typeof fetch = Object.assign(async () => new Response("no", { status: 403, headers: { "x-ratelimit-remaining": "40" } }), { preconnect: () => {} });
     expect(await github(denied).graduated().catch((x: unknown) => x)).not.toBeInstanceOf(RateLimited);
