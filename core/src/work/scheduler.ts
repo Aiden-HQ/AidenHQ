@@ -1,6 +1,6 @@
 import { OnlyIf } from "@aidenhq/core-sdk";
-import pg from "pg";
 import { z } from "zod";
+import { engineUpkeep } from "../engine/index.ts";
 import { append, prune } from "../events/index.ts";
 import { AgentId, AttemptId, Authority, TaskId, WorkspaceId, type Actor } from "../kinds/index.ts";
 import { lowest } from "../policy/index.ts";
@@ -462,8 +462,7 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
       });
     }
     if (o.retain) await o.retain();
-    await store.pool.query("select * from absurd.cleanup_all_queues()");
-    if (o.owner) await partitionUpkeep(o.owner);
+    await engineUpkeep(store, o.owner);
   };
 
   // A loaded module's due ticks: one `<module>.tick` per tick, at its latest due slot (a tick says "now", so missed slots
@@ -536,14 +535,4 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
       await reconciling;
     },
   };
-}
-
-// Only for a partitioned queue: next week's partitions exist before rollover, and detaching runs outside a transaction
-// block on an owner connection, so the worker's app role never holds DDL rights.
-export async function partitionUpkeep(owner: Store) {
-  await owner.pool.query("select absurd.ensure_partitions()");
-  const { rows } = await owner.pool.query("select parent_table, partition_table from absurd.list_detach_candidates()");
-  for (const r of rows.map((x) => z.object({ parent_table: z.string(), partition_table: z.string() }).parse(x))) {
-    await owner.pool.query(`alter table absurd.${pg.escapeIdentifier(r.parent_table)} detach partition absurd.${pg.escapeIdentifier(r.partition_table)} concurrently`);
-  }
 }

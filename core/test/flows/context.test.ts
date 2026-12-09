@@ -3,7 +3,8 @@ import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AgentId, AttemptId, type Actor, type TaskId } from "../../src/kinds/index.ts";
-import { cap, contextStep, loadPrompts, PROMPTS_DIR, readContext, type ContextDeps, type Item, type Prompts, type ToolView } from "../../src/loop/index.ts";
+import { cap, contextStep, loadPrompts, PROMPTS_DIR, readContext, render, type ContextDeps, type Item, type Prompts, type ToolView } from "../../src/loop/index.ts";
+import { loadContext } from "../../src/loop/context.ts";
 import { loadSkills } from "../../src/modhost/index.ts";
 import { PromptApplies } from "../../src/kinds/index.ts";
 import { buildRequest } from "../../src/models/index.ts";
@@ -64,7 +65,14 @@ async function recorder(key: string, d: () => ContextDeps = () => deps(), then?:
   const seen: Request[] = [];
   w.bodies.set(agent, async (a) => {
     await contextStep(a, w.core.store, d());
-    seen.push(await w.core.store.tx((tx) => readContext(tx, a)));
+    // The run's input, rendered from what the item held when its context was stored.
+    seen.push(
+      await w.core.store.tx(async (tx) => {
+        const ctx = await readContext(tx, a);
+        const { context, chat } = await loadContext(tx, a, d(), ctx.at);
+        return { ...ctx, input: render(context, { chat }).input };
+      }),
+    );
     return then ? then(a, seen.length) : {};
   });
   return { agent, seen };
