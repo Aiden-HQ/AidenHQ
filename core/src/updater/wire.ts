@@ -105,6 +105,13 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     vault: (name) => (existsSync(join(paths.secrets, name)) ? readFileSync(join(paths.secrets, name), "utf8").trim() : undefined),
   };
 
+  // A release can publish a port the last one did not (a module's own web service): the host firewall follows every start, not only a settings push.
+  const baseUp = host.up.bind(host);
+  host.up = async (release) => {
+    await baseUp(release);
+    await syncFirewall(ops, expo.read()).catch((e: unknown) => console.error("updater: syncing the firewall after the start failed", e));
+  };
+
   async function facts(): Promise<HostFacts> {
     const tailnet = await probe().tailnet();
     // The address the default route leaves from: public when it is a public unicast address.

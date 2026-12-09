@@ -1,6 +1,5 @@
 import { expect, test } from "bun:test";
-import { HEADER, Paths, renderCaddy, renderCompose, syncFirewall, type Exec, type Exposure, type ExposureOps } from "../../src/updater/index.ts";
-import { freeTailscalePort, trustedOf } from "../../src/updater/trusted-web.ts";
+import { HEADER, Paths, freeTailscalePort, renderCaddy, renderCompose, syncFirewall, trustedOf, type Exec, type Exposure, type ExposureOps } from "../../src/updater/index.ts";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";

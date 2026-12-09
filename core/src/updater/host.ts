@@ -276,6 +276,11 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
     // or (anything but legacy's Grafana proxy) leaves that site unbound rather than failing the release.
     const web: TrustedWeb[] = [];
     for (const t of trustedOf(enabled).filter((t) => isModuleServices(release.foreign[t.module]))) {
+      // The front door (app_front) binds a tailnet address and port of its own; that socket is not Caddy's to take.
+      if (exposure.mode === "tailscale" && front?.port === t.port && front.address === exposure.ip) {
+        await o.disabled?.(t.module, "web", `its address ${t.port} is the app front door's (app_front); change one of them`);
+        continue;
+      }
       if (exposure.mode === "tailscale" && !(await freeTailscalePort(run, t.port))) {
         await o.disabled?.(t.module, "web", `its address ${t.port} is held by another tailscale serve rule; remove it (tailscale serve --https=${t.port} off) and apply again`);
         continue;

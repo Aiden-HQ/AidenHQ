@@ -4,7 +4,7 @@
 import { z } from "zod";
 import type { CoreManifest } from "./decide.ts";
 import type { ModuleServiceSpec } from "../kinds/index.ts";
-import { TRUSTED_WEB, trustedNetworks, trustedOf, trustedOrigin, type TrustedWeb } from "./trusted-web.ts";
+import { TRUSTED_WEB, trustedOf, type TrustedWeb } from "./trusted-web.ts";
 import { isModuleServices, moduleNetwork, placeModuleServices, renderModuleServices, vaultFiles } from "./module-services.ts";
 
 export type Paths = { opt: string; data: string; secrets: string; dumps: string; run: string };
@@ -80,6 +80,20 @@ function appOriginOf(e: Exposure): string | undefined {
     case "cloudflare":
       return `https://{app}.${e.domain}`;
     case "tailscale":
+      return undefined;
+  }
+}
+
+/** A trusted web service's own address in this exposure, or none where it has no site (local: its own loopback port). */
+function trustedOrigin(t: TrustedWeb, e: Exposure): string | undefined {
+  switch (e.mode) {
+    case "public":
+      return `https://${e.ip}:${t.port}`;
+    case "tailscale":
+      return `https://${e.name}:${t.port}`;
+    case "cloudflare":
+      return `https://${t.label}.${e.domain}`;
+    case "local":
       return undefined;
   }
 }
@@ -226,7 +240,7 @@ function caddy(m: CoreManifest, e: Exposure, paths: Paths, door: boolean, caddyf
   const volumes = [`${paths.opt}/Caddyfile:/etc/caddy/Caddyfile:ro`, `${paths.data}/caddy:/data`];
   if (e.mode === "tailscale") volumes.push("/var/run/tailscale/tailscaled.sock:/var/run/tailscale/tailscaled.sock");
   // The Caddyfile's digest is a label: Caddy reads its file once, so a changed file must change the service for compose to recreate it.
-  return { image: m.images.caddy, restart: "unless-stopped", depends_on: ["kernel"], ports, volumes, networks: ["internal", ...trustedNetworks(web)], ...(caddyfile ? { labels: { "aidenhq.caddyfile": caddyfile } } : {}), logging: log };
+  return { image: m.images.caddy, restart: "unless-stopped", depends_on: ["kernel"], ports, volumes, networks: ["internal", ...web.map((t) => moduleNetwork(t.module))], ...(caddyfile ? { labels: { "aidenhq.caddyfile": caddyfile } } : {}), logging: log };
 }
 
 /** The compose file for one release and one exposure. `trusted` names the enabled modules whose own web service Caddy fronts (trusted-web.ts); default: those in `foreignEnabled`. `foreignEnabled` and `foreignEnv` are what the kernel's `PUT /config` lists (for a module's own services, `foreignEnv` holds its settings' values by key). */
