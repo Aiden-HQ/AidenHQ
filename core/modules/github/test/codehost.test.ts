@@ -620,6 +620,30 @@ test("a merge whose PR changed while it waited is rechecked before sending, and 
   expect(sent(w)).toHaveLength(0);
 }, 60_000);
 
+test("a retarget reads a stacked PR's parent without paging its cut check rollup", async () => {
+  g = await world("main", MAIN);
+  const w = g;
+  const BASE_TIP = "9".repeat(40);
+  const parent = { number: 5, state: "MERGED", baseRefName: "main", headRefOid: BASE_TIP, baseRepository: { nameWithOwner: "acme/api" } };
+  const cut = mergeState({ base: "agent/1/base" });
+  const pr = cut.data.repository.pullRequest;
+  const contexts = { pageInfo: { hasNextPage: true, endCursor: "K1" }, nodes: [] };
+  cut.data.repository.pullRequest = { ...pr, commits: { nodes: [{ commit: { statusCheckRollup: { contexts } } }] } };
+  w.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/graphql") {
+      if (doc(r) === "pr_parent") return { status: 200, body: { data: { repository: { nameWithOwner: "acme/api", ref: { target: { oid: BASE_TIP }, associatedPullRequests: { nodes: [parent] } } } } } };
+      const { headAfter, baseAfter } = z.object({ variables: z.object({ headAfter: z.string().nullish(), baseAfter: z.string().nullish() }) }).parse(json(r)).variables;
+      // A page the cut rollup would need is refused, as an exhausted GraphQL budget does: the retarget must finish from the first read.
+      return headAfter || baseAfter ? { status: 502, body: { message: "GraphQL budget spent" } } : { status: 200, body: cut };
+    }
+    if (p === "/repos/acme/api/pulls/7" && r.method === "PATCH") return { status: 200, body: { number: 7 } };
+    return { status: 404 };
+  };
+  expect(await w.call("pr_retarget", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok" });
+  expect(sent(w).filter((r) => r.method === "PATCH").map((r) => json(r))).toEqual([{ base: "main" }]);
+}, 60_000);
+
 test("a stacked PR waits on its parent, then moves onto the default branch once the parent merged there, and says so at once", async () => {
   g = await world("main", MAIN);
   const w = g;
@@ -1131,6 +1155,33 @@ test("a head that already carries the aggregate gate never pages its base's chec
   expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "merge", method: "squash", via: "direct" } } });
   // `decide` reads the base only when the head lacks the gate, so its pages are never fetched.
   expect(w.vendor.seen.filter((r) => path(r) === "/graphql" && z.object({ variables: z.object({ baseAfter: z.string().nullish() }) }).parse(json(r)).variables.baseAfter)).toEqual([]);
+}, 60_000);
+
+test("pr_state pages a head's checks by name, so a head with hundreds of them still fits a reply", async () => {
+  g = await world("main", MAIN);
+  const w = g;
+  const run = (name: string, databaseId: number) => ({ __typename: "CheckRun", databaseId, name, status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-12-07T10:00:00Z", completedAt: "2026-12-07T10:05:00Z", isRequired: true });
+  const names = ["ci-required", ...Array.from({ length: 199 }, (_, i) => `job-${String(i).padStart(3, "0")}`)];
+  const first = { pageInfo: { hasNextPage: true, endCursor: "K1" }, nodes: names.slice(0, 100).map((n, i) => run(n, 100 + i)) };
+  const rest = { pageInfo: { hasNextPage: false, endCursor: null }, nodes: names.slice(100).map((n, i) => run(n, 1000 + i)) };
+  const state = (headAfter?: string) => {
+    const s = mergeState({ checks: [] });
+    const pr = s.data.repository.pullRequest;
+    return { data: { repository: { ...s.data.repository, pullRequest: { ...pr, commits: { nodes: [{ commit: { oid: HEAD, statusCheckRollup: { contexts: headAfter === "K1" ? rest : first } } }] } } } } };
+  };
+  w.vendor.state.answer = (r) => {
+    if (path(r) !== "/graphql") return { status: 404 };
+    const { headAfter } = z.object({ variables: z.object({ headAfter: z.string().nullish() }) }).parse(json(r)).variables;
+    return { status: 200, body: state(headAfter ?? undefined) };
+  };
+  const page = async (checks_from?: number) => (await w.call("pr_state", { repo: "acme/api", number: 7, ...(checks_from === undefined ? {} : { checks_from }) })) as { kind: string; result: { checks: { name: string }[]; next_checks_from?: number } };
+  const one = await page();
+  expect(one.kind).toBe("ok");
+  expect(one.result.checks.length).toBeLessThan(names.length);
+  expect(one.result.next_checks_from).toBe(one.result.checks.length);
+  const two = await page(one.result.next_checks_from);
+  expect([...one.result.checks, ...two.result.checks].map((c) => c.name)).toEqual(names);
+  expect(two.result.next_checks_from).toBeUndefined();
 }, 60_000);
 
 test("only the checks the base branch requires gate a merge: a red non-required one is informational, and a branch that requires none gates on all", async () => {

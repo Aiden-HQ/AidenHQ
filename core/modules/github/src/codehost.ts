@@ -20,6 +20,8 @@ import { read, write, type Ctx, type Read, type Write } from "./tool.ts";
 const SHA = /^[0-9a-f]{40}$/;
 // The file paths one repo_head page carries (bytes), so a reply stays near the ~8k characters an agent is handed; the tree last read is kept briefly so the next page costs no request.
 const PATH_PAGE_BYTES = 7_000;
+/** A page of `pr_state`'s checks by name: a head with hundreds of distinct names stays within the agent-facing reply budget. */
+const CHECK_PAGE_BYTES = 7_000;
 const TREE_KEEP_MS = 60_000;
 let treeRead: { key: string; at: number; paths: string[]; truncated: boolean } | undefined;
 const MARK = /^AidenHQ-Merge: [0-9a-f-]{36}$/;
@@ -445,8 +447,8 @@ export const codehostReads: Record<string, Read> = {
     },
   ),
   pr_state: read(
-    "A pull request you know by number, read first (before any search): as the merge rule sees it: open, merged or closed, title, author, head commit and branch, draft, from a fork or not (its head repository, and whether maintainers may push to it), labels, whether a review is requested or changes are, whether a person with write access approved it (`approved`), its review threads still open (`open_threads`: id, `comment` for pr_resolve_thread, file, author, `can_resolve`), the task that opened it (`task`, null for a PR no task opened), whether the kernel opened it for the owner's own app code (`published`), GitHub's merge state, its checks by name (newest run each), code review's open important findings and risk tier (null when unknown), and `merge`: what pr_merge would do at its head now (merge, with `via` direct or the merge queue; wait, with `retarget` when the PR it was stacked on merged; fail or done; each with why). With `comments`, also `member_comments`: the members' review threads and conversation comments nobody has answered, and their ids.",
-    z.object({ repo: repoArg, number, comments: commentsArg.optional() }),
+    "A pull request you know by number, read first (before any search): as the merge rule sees it: open, merged or closed, title, author, head commit and branch, draft, from a fork or not (its head repository, and whether maintainers may push to it), labels, whether a review is requested or changes are, whether a person with write access approved it (`approved`), its review threads still open (`open_threads`: id, `comment` for pr_resolve_thread, file, author, `can_resolve`), the task that opened it (`task`, null for a PR no task opened), whether the kernel opened it for the owner's own app code (`published`), GitHub's merge state, its checks by name (newest run each; ask again with `checks_from: next_checks_from` for the rest), code review's open important findings and risk tier (null when unknown), and `merge`: what pr_merge would do at its head now (merge, with `via` direct or the merge queue; wait, with `retarget` when the PR it was stacked on merged; fail or done; each with why). With `comments`, also `member_comments`: the members' review threads and conversation comments nobody has answered, and their ids.",
+    z.object({ repo: repoArg, number, comments: commentsArg.optional(), checks_from: z.number().int().min(0).optional().describe("The `next_checks_from` of the previous page") }),
     async (a, { gh, ctx }) => {
       const { owner, name } = splitRepo(a.repo);
       const state = await mergeStateOf(gh, { owner, name, number: a.number });
@@ -468,6 +470,15 @@ export const codehostReads: Record<string, Read> = {
       const opened = (await ctx.db.query("select task_id::text as task from pr_tasks where repo = $1 and number = $2", [`${owner}/${name}`.toLowerCase(), a.number])).rows[0];
       // Opened by the kernel for the owner's app code: the PR GitHub confirmed (its number), or one from a branch recorded and not yet confirmed (a fork's PR of that name is another's).
       const published = !(pr.isCrossRepository ?? false) && pr.headRefName != null && (await ctx.db.query("select 1 from pr_publications where repo = $1 and branch = $2 and (number = $3 or number is null)", [`${owner}/${name}`.toLowerCase(), pr.headRefName, a.number])).rows.length > 0;
+      // Checks page by their position in the merge rule's list: one per name, so a head with hundreds of them still fits a reply.
+      const named = checksOf(pr);
+      const from = Math.min(a.checks_from ?? 0, named.length);
+      let end = from, bytes = 0;
+      for (; end < named.length; end++) {
+        const n = JSON.stringify(named[end]).length + 1;
+        if (end > from && bytes + n > CHECK_PAGE_BYTES) break;
+        bytes += n;
+      }
       return {
         untrusted: UNTRUSTED,
         published,
@@ -493,7 +504,8 @@ export const codehostReads: Record<string, Read> = {
         app_approved_here: appHere,
         open_threads,
         changes_requested: pr.reviewDecision === "CHANGES_REQUESTED" || (pr.latestOpinionatedReviews?.nodes ?? []).some((r) => r.state === "CHANGES_REQUESTED"),
-        checks: checksOf(pr),
+        checks: named.slice(from, end),
+        ...(end < named.length ? { next_checks_from: end } : {}),
         open_findings: seen.findings,
         tier: seen.tier,
         ...(comments ? { member_comments: comments.length, open_comments: comments.slice(0, 50) } : {}),
@@ -706,7 +718,8 @@ export const codehostWrites: Record<string, Write> = {
     async (a, { gh, ctx }) => {
       const { owner, name } = splitRepo(a.repo);
       await publishable(ctx, `${owner}/${name}`);
-      const state = await mergeStateOf(gh, { owner, name, number: a.number });
+      // A retarget reads the state and the stack's parent alone: its verdict returns before any check is judged.
+      const state = await mergeStateOf(gh, { owner, name, number: a.number, contexts: false });
       const pr = state.repository?.pullRequest;
       if (!pr) throw new Refused(`${owner}/${name}#${a.number} not found`);
       if (pr.baseRefName === state.repository?.defaultBranchRef?.name) throw new Refused(`${owner}/${name}#${a.number} has nothing to retarget: it is on the default branch`);
