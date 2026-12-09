@@ -58,6 +58,18 @@ test("a resync reviews a PR the module never saw opened and a head it never saw 
   expect(await rows(h, `select number from ${T}.runs where number = 10`)).toEqual([{ number: 10 }]);
 });
 
+test("aiden review on a PR left as backlog at the repo's first look classifies its head and reviews it (legacy)", async () => {
+  h = await reviewWorld({ code_review: WATCHED }, FILES);
+  await deliver(h, event("github.resync", { open: [pr(7, A), pr(8, A)] }));
+  await newRuns(h);
+  expect(await rows(h, `select number, tier from ${T}.prs order by number`)).toEqual([{ number: 7, tier: null }, { number: 8, tier: "standard" }]);
+  await deliver(h, event("issue_comment.created", { number: 7, pr: true, author_kind: "owner" }, { author: "maint", text: "aiden review" }));
+  await newRuns(h);
+  expect(await rows(h, `select tier from ${T}.prs where number = 7`)).toEqual([{ tier: "standard" }]);
+  expect(await rows(h, `select head, moment, mandatory from ${T}.runs where number = 7`)).toEqual([{ head: A, moment: "open", mandatory: true }]);
+  expect((await gate(h, 7, A)).reasons.map((r) => r.code)).toEqual(["running"]);
+});
+
 test("a retarget at the same head reads the tier again and queues the mandatory opening review the new base's tier owes", async () => {
   const rules = { repos: [{ repo: REPO, rules: [{ when: { base: ["release"] }, tier: "sensitive" }, { tier: "standard" }], by_tier: { standard: { on_open: [], on_push: [], push_rounds: 0 }, sensitive: { on_open: [GATE], push_rounds: 0 } } }] };
   h = await reviewWorld({ code_review: rules }, FILES);

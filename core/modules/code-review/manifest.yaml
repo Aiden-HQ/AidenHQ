@@ -72,6 +72,9 @@ settings:
     writers:
       - owner
       - code_review.code_review_configure
+    # The github module's change feed reads the repos listed here, so this module receives their pull request events.
+    read_by:
+      - github
     default:
       repos: []
 # The merge rule asks this module for the review gate (op review:gate), whichever module provides it.
