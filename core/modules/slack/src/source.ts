@@ -197,6 +197,8 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
   // reads them, and ends by deleting them.
   const walk = from.until === undefined ? "live" : "history";
   const key = (k: string) => `${walk}.${k}`;
+  // The walk that resumed from the unprefixed keys (it has none of its own yet) is the one that ends by deleting them; the other walk's pages never do.
+  const legacy = !first && state[key("newest")] === undefined;
   const held = (k: string) => strings(state[key(k)] ?? (first ? undefined : state[k]));
   const now = env.now();
   const since = Date.parse(from.since);
@@ -270,7 +272,7 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
       items.push({ at: tsDate(ts) ?? iso(now), table: "message", row: tombstone(team, channel, ts, type), tombstone: true });
     }
   }
-  return { items, done: true as const, cursor: undefined, state: { del: KEYS.flatMap((k) => (first ? [key(k)] : [key(k), k])) }, newest, retryAfterMs: undefined };
+  return { items, done: true as const, cursor: undefined, state: { del: KEYS.flatMap((k) => (legacy ? [key(k), k] : [key(k)])) }, newest, retryAfterMs: undefined };
 }
 
 // The workspace's people, then its conversations (names and types), then the names of channels we hold messages of but

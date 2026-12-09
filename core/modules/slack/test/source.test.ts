@@ -570,6 +570,16 @@ test("a walk paused before the live and history keys were split resumes from its
   }
 });
 
+test("a live walk that is mid-way and finishes leaves a paused unprefixed history walk's keys for the walk that resumes them", async () => {
+  const env = homeEnv(tapeEnv());
+  const state = { pending: [], after: ["D1p2"], newest: ["1701000100"], readFrom: [tsAt(NOW)], "live.newest": ["1701000200"], "live.readFrom": [tsAt(NOW)] };
+  const last = await fetchScope(env, "D1", from("D1", "D1p2"), state);
+  if (!("page" in last)) throw new Error("no page");
+  expect(last.page.state?.del).toContain("live.after");
+  expect(last.page.state?.del).not.toContain("after");
+  expect(last.page.state?.del).not.toContain("pending");
+});
+
 test("conversations the live feed stored but the owner is not in are scopes too, so a disconnect purges them", async () => {
   const list = await scopes(tapeEnv({ stored: (name) => (name === "stored" ? [{ channel_id: "D1", channel_type: "im" }, { channel_id: "D9", channel_type: "im" }] : []) }));
   expect(list.filter((s) => s.scope === "D1")).toHaveLength(1);
