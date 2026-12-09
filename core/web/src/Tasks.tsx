@@ -61,8 +61,13 @@ const keeps = (f: Filters, hits: ReadonlySet<string> | undefined, board: Board) 
 /** A column's second line on All: today's date, and when Tomorrow rolls into Today. */
 const hintOf = (column: string, today: string) => (column === "today" ? new Date(`${today}T12:00:00`).toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" }) : column === "tomorrow" ? "Rolls into Today" : "");
 
+/** Schedules All's Recurring list shows before "Show all N". */
+const RECURRING_ROWS = 10;
+
 /** The tasks that repeat: each schedule with its teammate, its time in words and its next run; its time changes in Scheduled. */
 function RecurringList({ rows }: { rows: Board["schedules"] }) {
+  const [all, setAll] = useState(false);
+  const shown = all ? rows : rows.slice(0, RECURRING_ROWS);
   return (
     <section className="tk-recurring" aria-label="Recurring">
       <h2>Recurring <span className="tk-cnt">{rows.length}</span> <a className="tk-rec-link" href="#/tasks/scheduled">Change times in Scheduled</a></h2>
@@ -70,7 +75,7 @@ function RecurringList({ rows }: { rows: Board["schedules"] }) {
         <p className="tk-none">Nothing repeats yet. Open a task and choose Make it repeat.</p>
       ) : (
         <ul>
-          {rows.map((r) => (
+          {shown.map((r) => (
             <li key={r.id} className={r.paused ? "paused" : undefined}>
               {r.task ? <a href={`#/t/${r.task}`}>{r.title}</a> : <span>{r.title}</span>}
               <small>{r.agent.name} · {cap(cronText(r.cron))}{r.paused ? " · paused" : r.nextRunAt ? ` · next ${when(r.nextRunAt)}` : ""}</small>
@@ -78,6 +83,7 @@ function RecurringList({ rows }: { rows: Board["schedules"] }) {
           ))}
         </ul>
       )}
+      {rows.length > RECURRING_ROWS && <button type="button" className="tk-more" onClick={() => setAll(!all)}>{all ? "Show fewer" : `Show all ${rows.length}`}</button>}
     </section>
   );
 }

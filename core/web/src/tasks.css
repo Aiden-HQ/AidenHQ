@@ -290,7 +290,7 @@
 .tf-opt .menu-hint { margin-left: auto; }
 .tf-box { display: inline-flex; align-items: center; justify-content: center; flex: none; width: 16px; height: 16px; border: 1px solid var(--border-strong); border-radius: var(--radius-sm); font-size: var(--text-2xs); }
 .tf-box.on { border-color: var(--accent); background: var(--accent); color: var(--accent-text); }
-.tf-sheet { display: grid; gap: 14px; }
+.tf-sheet { display: grid; gap: 14px; max-height: calc(100dvh - 190px); overflow-y: auto; }
 .tf-sheet fieldset { margin: 0; padding: 0; border: 0; display: grid; gap: 6px; }
 .tf-sheet legend { margin-bottom: 4px; color: var(--muted); font-size: var(--text-sm); font-weight: 600; }
 .tf-sheet .tf-opt { min-height: 36px; }
@@ -340,7 +340,6 @@
 .lin-table tr.lin-tot td { background: var(--surface-2); font-weight: 600; border-bottom: 0; }
 @media (max-width: 860px) {
   .lin-model, .lin-latest, .lin-table th:nth-child(3), .lin-table th:nth-child(5) { display: none; }
-  .lin-chip:nth-child(n + 3) { display: none; }
 }
 .aw-links { display: grid; gap: 2px; margin: 4px 0 2px; font-size: var(--text-xs); }
 .aw-links a { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
