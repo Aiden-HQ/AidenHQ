@@ -35,6 +35,10 @@ async function reset(machines: Record<string, unknown>[] = [VM]) {
   x.host.reset();
   x.seen.length = 0;
   x.setMachines(machines);
+  // The saved setting is what the service runs: a run is held only while the two differ.
+  const cur = (await x.h.core.settings.read(x.h.ws, [{ kind: "setting", key: "servers_machines" }]))[0];
+  const saved = await x.h.core.settings.save(x.h.ws, { changes: [{ subject: { kind: "setting", key: "servers_machines" }, value: machines, base: cur?.rev ?? 0 }], by: { kind: "system" }, authority: "owner", via: "board" });
+  if ("code" in saved) throw new Error(saved.why);
   review = undefined;
 }
 /** One named step of a journey: a failure says which. */

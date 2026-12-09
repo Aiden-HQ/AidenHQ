@@ -244,10 +244,10 @@ const maintenanceRun = async (input: unknown, ctx: HostApi): Promise<Row> => {
     throw new Error(`${machine} asks before it reboots: tell the owner that a reboot is pending; they reboot it from the Servers page`);
   }
   // The fingerprint and hash the caller holds came from a check of the running service's host. A saved edit the service has not applied yet
-  // (an address, user, port or key) points the page at a different host, so the run waits until the service has loaded it.
+  // (an address, user, port or key, or the server's removal) means the service's host is not the one the settings name, so the run waits until it has loaded it.
   const saved = readMachines(JSON.stringify(await savedList(ctx))).machines.find((m) => m.name === machine);
   const running = (await fleet(ctx)).machines.find((m) => m.name === machine);
-  if (saved && running && JSON.stringify(Object.entries(saved).sort()) !== JSON.stringify(Object.entries(running).sort())) {
+  if (running && (!saved || JSON.stringify(Object.entries(saved).sort()) !== JSON.stringify(Object.entries(running).sort()))) {
     throw new Error(`${machine}'s saved settings are not applied to the SSH service yet: wait for the apply, check it again, then run`);
   }
   const slot = str(arg(input, "slot")) ?? null;
