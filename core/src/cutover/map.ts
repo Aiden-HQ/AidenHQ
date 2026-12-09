@@ -279,7 +279,7 @@ export const TOOL_RENAMES: Record<string, string> = {
  * title for the card): the core tool does not take them. A kind that routed tools in legacy (`writes.<kind>.tools`) stands for
  * those; the kinds with no tool are named here only where the core has one tool that does the same job. Anything else is `NOT_CARRIED`.
  */
-type Target = { tool: string; omit?: readonly string[] } | { left: string };
+type Target = { tool: string; omit?: readonly string[]; pending?: string } | { left: string };
 const has = (args: unknown, key: string): boolean => z.object({ [key]: z.string().min(1) }).safeParse(args).success;
 const chat = ["action", "agent", "chat_title"] as const;
 const primer = ["by", "own", "private", "repo_key", "path"] as const;
@@ -295,13 +295,13 @@ export const KIND_TOOLS: Record<string, Target | ((args: unknown) => Target)> = 
   "apps-platform.api_write": { tool: "apps.app_api", omit: ["caller"] },
   "hubspot.crm_write": { tool: "hubspot.manage_crm_objects" },
   "slack.post": { tool: "slack_bot.slack_post", omit: ["agent", "by_record"] },
-  "slack.memory": { tool: "slack_live.channel_memory", omit: ["agent", "provenance"] },
+  "slack.memory": { tool: "slack_live.channel_memory", omit: ["agent", "provenance"], pending: "the note is written from the thread it was asked in, which the new core does not read from a resumed write: ask the agent to note it again" },
   ...Object.fromEntries(Object.entries({ send: "send", reply: "reply", react: "react", forward: "forward", edit: "edit_own", delete: "delete_own", delete_incoming: "delete_incoming", block: "block_user" }).map(([k, t]): [string, Target] => [`telegram.${k}`, { tool: `telegram_account.telegram_${t}`, omit: chat }])),
   ...Object.fromEntries(Object.entries({ send: "send", reply: "reply", react: "react", forward: "forward", edit: "edit_own", delete: "delete_own" }).map(([k, t]): [string, Target] => [`whatsapp.${k}`, { tool: `whatsapp_account.whatsapp_${t}`, omit: [...chat, "source_text"] }])),
   "github.create_repo": { tool: "github.repo_create" },
   "codehost-local.create_repo": { tool: "codehost_local.repo_create" },
   // The Steward's fleet operation (the ops the core keeps; any other op is refused at prepare and listed).
-  "kernel.fleet_op": { tool: "core.fleet_operate" },
+  "kernel.fleet_op": { tool: "core.fleet_operate", pending: "a fleet operation is filed by the settler's own run in the new core, never resumed from a record: ask the Steward for it again" },
 };
 
 /**

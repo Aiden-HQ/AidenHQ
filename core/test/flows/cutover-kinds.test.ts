@@ -91,6 +91,11 @@ describe("legacy write kinds in the core", async () => {
     expect(toolArgs({ channel: "C0123456", text: "hi", agent: "ada", by_record: true }, post.omit)).toEqual({ channel: "C0123456", text: "hi" });
   });
 
+  test("a pending fleet operation or Slack note is asked for again; the same kinds finished or uncertain keep their tool", () => {
+    for (const k of ["kernel.fleet_op", "slack.memory"]) expect(mappedKind(k, {}, WRITE_MAPS)).toMatchObject({ pending: expect.stringContaining("again") });
+    expect(mappedKind("slack.post", {}, WRITE_MAPS)).not.toHaveProperty("pending");
+  });
+
   test("a kind a core tool cannot take is left behind rather than opened as a request that cannot run", () => {
     expect(reason("apps-platform.run")?.why).toContain("generation");
   });

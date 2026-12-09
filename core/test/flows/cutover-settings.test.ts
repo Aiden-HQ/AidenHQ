@@ -215,6 +215,22 @@ test("a legacy module's own default grant is not carried as the owner's: the man
   expect((await x.w.q("select 1 from core.revisions")).length).toBe(0);
 });
 
+test("a tool the manifests moved to another connection: the owner's revoke carries, and the connection's other tools stay", async () => {
+  const x = await open({ instance: "overrides:\n  agents:\n    scout:\n      connections:\n        fleet_steward?: [fleet_check]\n" });
+  await x.w.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'scouting', 'official', '', 'loaded')", [x.w.ws]);
+  const a: AgentIdT = await x.w.agent("scout", false, "scouting");
+  await x.w.tool("core", "fleet_operate", "write");
+  await x.w.tool("core", "other", "read");
+  await x.w.tool("fleet_steward", "fleet_check", "read");
+  await x.w.grantTools(a, "core", ["fleet_operate", "other"]);
+  const granted = async () => (await x.w.q("select tool from core.grants where agent_id = $1 and connection = 'core' order by tool", [a])).map((r) => r.tool);
+  const put = (tools: string[]) => write(join(x.root, "config/grants/grants.json"), JSON.stringify({ agents: { [randomUUID()]: { key: "scout", tools: { fleet_steward: tools } } }, routine_keys: {} }));
+  // The owner kept fleet_check and revoked fleet_operate: the revoke is carried; core.other was never legacy's to narrow.
+  put(["fleet_check"]);
+  await x.run();
+  expect(await granted()).toEqual(["other"]);
+});
+
 test("slots across the freeze fire exactly once", async () => {
   const x = await open();
   const a = await x.w.agent("cron");

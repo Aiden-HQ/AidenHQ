@@ -182,9 +182,10 @@ export function decodeRecord(r: { kind: string; args: unknown; targets: Record<s
  * was unwrapped to), and the fields of its legacy arguments the tool does not take: a declared kind's tool, else the renamed tool,
  * else one the importer deliberately leaves behind (refused with its reason), else the same `<connection>.<tool>` the core may declare.
  */
-type Target = { tool: string; omit?: readonly string[] } | { left: string };
+type Target = { tool: string; omit?: readonly string[]; pending?: string } | { left: string };
 type WriteMaps = { kinds: Record<string, Target | ((args: unknown) => Target)>; renames: Record<string, string>; left: Record<string, string> };
-type Mapped = { connection: string; tool: string; omit: readonly string[] };
+/** `pending`: why a record still waiting to run is not resumed (one that ended or may have run is still kept under the tool). */
+type Mapped = { connection: string; tool: string; omit: readonly string[]; pending?: string };
 export const mappedKind = (kind: string, args: unknown, maps: WriteMaps): Mapped | Refusal => {
   const k = maps.kinds[kind];
   const named = k === undefined ? undefined : typeof k === "function" ? k(args) : k;
@@ -193,7 +194,7 @@ export const mappedKind = (kind: string, args: unknown, maps: WriteMaps): Mapped
   const to = tool ?? maps.renames[kind];
   if (to === undefined && left !== undefined) return refuse("not_carried", left);
   const at = (to ?? kind).indexOf(".");
-  return at > 0 ? { connection: (to ?? kind).slice(0, at), tool: (to ?? kind).slice(at + 1), omit: named && "omit" in named ? (named.omit ?? []) : [] } : refuse("unmapped_kind", `legacy write kind ${kind} names no connection and tool`);
+  return at > 0 ? { connection: (to ?? kind).slice(0, at), tool: (to ?? kind).slice(at + 1), omit: named && "omit" in named ? (named.omit ?? []) : [], ...(named && "pending" in named && named.pending ? { pending: named.pending } : {}) } : refuse("unmapped_kind", `legacy write kind ${kind} names no connection and tool`);
 };
 /** A legacy record's arguments as the core tool takes them: the planner's own fields removed. */
 export const toolArgs = (args: unknown, omit: readonly string[]): unknown =>

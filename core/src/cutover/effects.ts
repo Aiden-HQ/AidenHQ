@@ -122,9 +122,10 @@ async function importRecord(ctx: StepCtx, r: LegacyRecord, counts: Counts): Prom
   const mappedTo = mappedKind(r.kind, r.args, WRITE_MAPS);
   const lost = (why: string) => `A write you had asked about before the cutover (${r.kind}) could not be carried over: ${why}. Nothing was sent.`;
   // A write that may have been sent is reconciled whatever the new core can do with its tool now, so it needs no sendable request.
-  const delivery = r.state === "claimed" || r.state === "unknown";
-  const history = LAST_TERMINAL.has(r.state);
+  const delivery = r.state === "claimed" || r.state === "unknown" || (r.state === "failed" && historyState(r.state, r.outcome?.text) === "unknown");
+  const history = LAST_TERMINAL.has(r.state) && !delivery;
   if ("kind" in mappedTo && !delivery && !history) return void (await store.tx((tx) => drop(tx, mappedTo.why, lost(mappedTo.why))()));
+  if (!("kind" in mappedTo) && mappedTo.pending && !delivery && !history) return void (await store.tx((tx) => drop(tx, mappedTo.pending!, lost(mappedTo.pending!))()));
   const call = "kind" in mappedTo ? { connection: "legacy", tool: r.kind } : { connection: mappedTo.connection, tool: mappedTo.tool };
   // Only a request that may still run is shaped for its tool; a finished or uncertain one keeps the arguments the owner would read.
   const args = "kind" in mappedTo ? r.args : toolArgs(r.args, mappedTo.omit);

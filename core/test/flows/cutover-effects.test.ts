@@ -200,6 +200,17 @@ describe("cutover effects", () => {
     expect((await writeOf(s, "k1")).args).toEqual({ channel: "C0123456", text: SIGNED });
   });
 
+  test("a fleet operation or Slack note still waiting is asked for again, not resumed", async () => {
+    const s = await setup();
+    rec(s, { id: "f1", kind: "kernel.fleet_op", state: "owner", args: { op: "restart_service", target: "x", reason: "r" } });
+    rec(s, { id: "f2", kind: "slack.memory", state: "review", args: { channel: "C0123456", note: "n", agent: "ada" } });
+    await importObligations(s.ctx);
+    expect(await writeOf(s, "f1")).toBeUndefined();
+    expect(await writeOf(s, "f2")).toBeUndefined();
+    const notices = await s.w.q("select body from events.log where source = 'import' and source_id in ('write:f1', 'write:f2')");
+    expect(JSON.stringify(notices)).toContain("again");
+  });
+
   test("a send that may have gone out keeps its legacy arguments for the owner to read", async () => {
     const s = await setup();
     const args = { action: "send", chat_id: "-100123", text: SIGNED, agent: "ada", chat_title: "Ops" };
@@ -227,6 +238,9 @@ describe("cutover effects", () => {
     await importObligations(s.ctx);
     expect((await writeOf(s, "u1")).state).toBe("unknown");
     expect((await writeOf(s, "u2")).state).toBe("failed");
+    // The uncertain one waits on the owner's word about delivery, like a claimed one (Home offers the resolution).
+    const [self] = await s.w.q("select status, waiting_on from core.tasks where id = $1", [(await writeOf(s, "u1")).wait_task]);
+    expect([self.status, self.waiting_on.kind]).toEqual(["waiting_owner", "delivery"]);
     await s.reopen();
     await s.w.core.pass();
     expect(s.calls).toEqual([]);
