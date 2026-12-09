@@ -46,6 +46,15 @@ async function body(req: http.IncomingMessage, max: number) {
   return Buffer.concat(chunks);
 }
 
+// The budget the app request gets: the caller's remaining time, or the default when it named none. No budget left means
+// the caller has stopped waiting, so the request is refused before sending rather than started on a near-zero timer.
+export function requestBudget(deadlineAt: number | undefined, now: number = Date.now()): number {
+  if (deadlineAt === undefined) return APP_REQUEST_TIMEOUT_MS;
+  const left = deadlineAt - now;
+  if (left <= 0) throw new Problem(409, "caller_gone", "the caller stopped waiting");
+  return left;
+}
+
 // The caller's budget bounds the app's answer, not the fixed app-request default: a slow handler past the old cap is read.
 // `timeoutMs` defaults to APP_REQUEST_TIMEOUT_MS only when the caller names none. `gone` aborts the fetch when the caller
 // disconnects, so a longer budget never holds the app's lifecycle lock after nobody is waiting.
@@ -805,7 +814,7 @@ export function controlServer(cfg: Config, runtime: string) {
     const url = new URL(base + r.path);
     if (url.origin !== base) throw new Problem(400, "bad_path", "the path leaves the app's origin");
     // The caller's budget starts when it sent the request: time spent waiting for a lifecycle step is not the app's.
-    return readAppResponse(url, r, o?.deadlineAt === undefined ? APP_REQUEST_TIMEOUT_MS : Math.max(1, o.deadlineAt - Date.now()), o?.gone);
+    return readAppResponse(url, r, requestBudget(o?.deadlineAt), o?.gone);
   }
 
   // The upload is staged under names of its own and published atomically under the run's lock.
