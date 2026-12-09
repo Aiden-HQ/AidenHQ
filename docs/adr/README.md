@@ -32,3 +32,4 @@ architecture guidance; rules live in `docs/conventions-*.md` (`[R:design.rules-o
 - [0023](0023-app-images-on-host-buildkit.md) App images build from source on the host daemon's BuildKit, through the launcher
 - [0024](0024-codex-runtime.md) Every agent runs as Codex in its computer
 - [0025](0025-engine-contained.md) The durable engine stays contained, so a swap is a drain
+- [0027](0027-secrets-in-postgres.md) Secrets live in Postgres, sealed under one master key

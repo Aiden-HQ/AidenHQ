@@ -1,0 +1,27 @@
+# ADR 0027: Secrets live in Postgres, sealed under one master key
+
+Status: accepted (2026-12-09)
+
+## Context
+
+The vault was a gocryptfs folder whose password systemd-creds sealed to the host. A backup then needed two stores restored
+together, and the sealed password tied them to one machine. Owner, 2026-12-09: the standard approach, as n8n and GitLab do.
+
+## Decision
+
+- Every secret is a row of `core.secrets`, AES-256-GCM under one 32-byte master key (`/var/lib/aidenhq/master.key`), with
+  the workspace, name and key version bound in. The installer makes the key and shows it once, to be saved in a password manager.
+- The `Vault` interface is the only way to a secret. The updater reaches it through the kernel image (`aidenhq secret`).
+- The files folder keeps only what containers mount, written from the vault. A file with no row is taken in when the vault
+  opens: the installer's and a cutover's, and on an install that had the old vault, all of its files once.
+- A backup is the pre-upgrade dump, the cluster's roles beside it, and the master key (`docs/operations/restore.md`).
+
+## Consequences
+
+- gocryptfs, FUSE and systemd-creds are gone from the host. Losing the key loses every secret, so the key is all there is to keep safe.
+- A container's mounted secret sits in plaintext on the host's disk, as the master key does.
+- A key version on each row lets a later key re-seal rows one at a time.
+
+## Supersedes
+
+ADR 0003's "The vault stays file-based for secrets".

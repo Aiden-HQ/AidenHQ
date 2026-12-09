@@ -1,0 +1,46 @@
+# Back up and restore a core install
+
+A backup of a core install is three files and a key:
+
+- `pre-upgrade.dump`, `pre-upgrade.roles.sql` and `pre-upgrade.dump.release` in `/var/lib/aidenhq/dumps`;
+- the master key, `/var/lib/aidenhq/master.key`.
+
+The dump holds the database: tasks, settings and every secret (sealed). The roles file holds the database logins the dump's
+grants name, with their passwords. The release record names the release the dump belongs to. The master key is the only
+way to read the secrets.
+
+Keep the key in your password manager, not beside the dump. Without it, a restored database has no usable secrets, and
+every connection, sign-in and pasted key must be made again.
+
+## Make a backup
+
+Every update with migrations makes one. To make one now:
+
+```sh
+sudo aidenhq-updater backup
+```
+
+Copy the three files and the master key off the server.
+
+## Restore onto a new server
+
+1. Install the release the dump belongs to (`release` in `pre-upgrade.dump.release`):
+   `aidenhq-updater install --release <release>`.
+2. Copy the three files and `master.key` into one folder on the new server.
+3. Run `sudo aidenhq-updater restore <folder>`.
+
+The restore checks the dump and the roles file against their record, then stops every service except Postgres. It puts
+the master key in place, applies the roles, restores the database, and starts the release again. Each container's secret
+file is written again from the restored vault. The board comes back with the old install's data, accounts and connections.
+
+## What a backup does not hold
+
+- **The kernel's data folder** (`/var/lib/aidenhq/kernel`): the local code host's repositories (`codehost-local`, the instance
+  repository among them when it is local) and the modules' cache. Copy `codehost-local` across too if you use it.
+- **Docker volumes**: an adapter's session (`telegram-data`, `whatsapp-data`: sign in again), self-hosted Primer's
+  database and documents, and each app's own data.
+- **Caddy's certificates**: made again on the first start.
+
+## Upgrading Postgres to a new major version
+
+See [postgres-major-upgrade.md](postgres-major-upgrade.md).
