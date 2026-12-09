@@ -98,13 +98,13 @@ async function fitsInstall(tx: Tx, usd: number, l: Limits): Promise<boolean> {
   return rows[0]?.fits === true;
 }
 
-// Whether `usd` fits under the day and month limits counting only what is spent (settled, estimated or imported), no open
+// Whether `usd` fits under the day and month limits counting only what is spent (settled or imported; an unpriced estimate is not spend), no open
 // reservation. Under the caller's spend lock (fitsInstall ran first).
 async function fitsSpent(tx: Tx, usd: number, l: Limits): Promise<boolean> {
   const { rows } = await tx.query(
     `select coalesce(sum(s.held) filter (where s.at::date = current_date), 0) + $1::numeric <= $2::numeric
         and coalesce(sum(s.held), 0) + $1::numeric <= $3::numeric as fits
-     from (select s.at, s.cost_usd as held from core.spend s where s.status <> 'reserved'
+     from (select s.at, case when s.status = 'estimated' then 0 else s.cost_usd end as held from core.spend s where s.status <> 'reserved'
        union all select i.day::timestamptz, i.usd from core.spend_imported i where i.task_id is null) s where s.at >= date_trunc('month', now())`,
     [usd, l.dayUsd, l.monthUsd],
   );
