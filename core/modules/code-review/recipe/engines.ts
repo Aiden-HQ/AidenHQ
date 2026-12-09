@@ -287,10 +287,16 @@ async function codex({ prompt, instructions, model, effort, root, base, minutes,
   const turn = async (task: string, resume?: string | undefined, limit = minutes) => {
     const until = Date.now() + Number(limit ?? 20) * 60_000;
     // An upstream rate limit waits and runs the turn again (the same session) while the turn's time leaves room; it is not a failed turn.
-    const { r, events } = await untilNotLimited(async () => {
+    const earlier: CodexEvent[] = []; // what the limited attempts did in this session (tool calls) still counts
+    const { r, events: last } = await untilNotLimited(async () => {
       const r = await run("codex", ["exec", ...(resume ? ["resume", resume] : []), "--skip-git-repo-check", "--ignore-rules", "--json", "-o", out, task], { cwd, minutes: Math.max(0.2, (until - Date.now()) / 60_000), env: codexEnv(home), watch });
       return { r, events: r.stdout.split("\n").map((l) => { try { return JSON.parse(l); } catch { return undefined; } }).filter(Boolean) as CodexEvent[] };
-    }, (t) => (t.r.code === 0 ? undefined : upstreamLimit(t.events.filter((e) => e?.type === "error" || e?.type === "turn.failed").map((e) => e.message ?? e.error?.message ?? "").join(" "))), until);
+    }, (t) => {
+      const l = t.r.code === 0 ? undefined : upstreamLimit(t.events.filter((e) => e?.type === "error" || e?.type === "turn.failed").map((e) => e.message ?? e.error?.message ?? "").join(" "));
+      if (l) earlier.push(...t.events);
+      return l;
+    }, until);
+    const events = [...earlier, ...last];
     calls.push(...events.filter((e) => e?.type === "item.completed" && e.item?.type === "mcp_tool_call" && e.item.status === "completed" && !e.item.error && !e.item.result?.isError)
       .flatMap((e) => callOf(e.item!.tool!, e.item!.arguments) ?? []));
     const done = r.code === 0 && events.some((e) => e?.type === "turn.completed");

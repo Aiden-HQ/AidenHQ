@@ -75,10 +75,10 @@ export function upstreamLimit(said: string): { after?: number } | undefined {
   return { after: n * (u.startsWith("ms") || u.startsWith("milli") ? 1 : u.startsWith("m") ? 60_000 : 1000) };
 }
 
-/** Waiting out an upstream limit: the wait before retry number `n` (from 0): what the provider asked for, else 15 s doubling, with jitter, never over 4 minutes. `pause` is the seam tests replace. */
+/** Waiting out an upstream limit: the wait before retry number `n` (from 0): what the provider asked for, else 15 s doubling, with jitter, the own backoff never over 4 minutes (a wait the provider asked for is kept whole, or the limit stands when the deadline can't hold it). `pause` is the seam tests replace. */
 export const LIMIT_CAP_MS = 240_000;
 export const pause = { sleep: (ms: number) => new Promise<void>((ok) => setTimeout(ok, ms)), random: Math.random };
-export const limitWait = (n: number, after?: number) => Math.min(LIMIT_CAP_MS, after !== undefined ? after + pause.random() * 2000 : 15_000 * 2 ** n * (0.5 + pause.random() * 0.5));
+export const limitWait = (n: number, after?: number) => after !== undefined ? after + pause.random() * 2000 : Math.min(LIMIT_CAP_MS, 15_000 * 2 ** n * (0.5 + pause.random() * 0.5));
 
 /** Runs `attempt` until it isn't stopped by an upstream rate limit, waiting between tries while `deadline` (ms since epoch) leaves room to wait and run again. Such a wait never counts against the caller's own failure retries. `limited` says whether an attempt's result was stopped that way. */
 export async function untilNotLimited<T>(attempt: () => Promise<T>, limited: (r: T) => { after?: number } | undefined, deadline: number): Promise<T> {

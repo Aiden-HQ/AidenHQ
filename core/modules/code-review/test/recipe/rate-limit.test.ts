@@ -30,6 +30,7 @@ test("the wait honours a retry-after, else doubles from 15 s with jitter, capped
   assert.equal(limitWait(2), 60_000);
   assert.equal(limitWait(20), LIMIT_CAP_MS);
   assert.equal(limitWait(0, 7000), 9000);
+  assert.equal(limitWait(0, 300_000), 302_000, "a wait the provider asked for isn't cut short");
   pause.random = () => 0;
   assert.equal(limitWait(0), 7500);
 });
