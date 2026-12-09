@@ -247,15 +247,18 @@ It is idempotent. The Engineer runs it for you after you approve a change.
 ### Idle reboot
 
 A package that needs a reboot (a kernel, libc) leaves `/var/run/reboot-required`; the updater's health loop (`core/src/updater/reboot.ts`)
-then reboots the host itself, with no owner step and no owner notice (owner, 2026-12-09). It acts once a minute only when the
-updater lock is free (no update or apply running), the clock in the owner's `timezone` is in 03:00-05:00, and the kernel's
-`GET /v1/busy` (probe key: agent attempts that are not parked, live sandboxes) says nothing runs. A reboot that stays blocked
-for 24 h (the flag's age) goes at the next window anyway: the updater first calls the kernel's `POST /v1/drain` (its SIGTERM
-drain's `pause`: no new work starts), gives what runs 2 minutes, then reboots; steps still running resume from the journal as after
-any restart. It writes a `host.reboot` event (kernel event log; the fleet's log, never the owner) and an updater log line
-(`journalctl -u aidenhq-updater`). After the reboot the vault unit, Docker (containers are `restart: unless-stopped`; nothing is
+then reboots the host itself, with no owner step and no owner notice (owner, 2026-12-09). It acts once a minute only when no
+update or apply holds the updater lock, no apt run or kernel-updates timer is active, the clock in the owner's `timezone` is in
+03:00-05:00, and nothing runs: the kernel's `GET /v1/busy` (probe key: agent attempts that are not parked, live sandboxes) plus
+no CI runner holding a job. A reboot that stays blocked for 24 h (the flag's age) goes at the next window anyway: the updater
+first calls the kernel's `POST /v1/drain` (its SIGTERM drain's `pause`: no new work starts), gives what runs 2 minutes, then
+reboots; steps still running resume from the journal as after any restart. A drain the window's end or the flag's disappearance
+leaves behind is undone by restarting the kernel. The updater logs a line (`journalctl -u aidenhq-updater`) and, once the reboot is
+queued, raises an `info` updater alert with a `reboot:` id, which the kernel files as a `host.reboot` event (the fleet's log, never
+the owner's notice) and acknowledges. After the reboot the vault unit, Docker (containers are `restart: unless-stopped`; nothing is
 stopped by hand) and the updater unit come back by themselves, as `core/scripts/rehearsal/checks.sh after-reboot` checks.
-Unattended-upgrades' own `Automatic-Reboot` stays off: it reboots at a fixed time with no idle check.
+Unattended-upgrades' own `Automatic-Reboot` stays off: it reboots at a fixed time with no look at running jobs. Hosts still on
+the legacy kernel keep the manual rule until their cutover.
 
 ## Backups
 

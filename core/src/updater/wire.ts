@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { z } from "zod";
-import { existsSync, readFileSync, statfsSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { reserveBytes, type ModuleServiceSpec } from "../kinds/index.ts";
@@ -292,10 +292,37 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     now: () => Date.now(),
     zone: () => cfg.read().timezone,
     needed: () => flagSince(),
+    // The kernel's running work, and the self-hosted CI runners holding a job (the launcher's own test: only a job starts Runner.Worker;
+    // a runner Docker cannot read counts as busy). The kernel unreadable is unknown, never idle.
     busy: async () => {
       const r = await kernelCall("/v1/busy", "GET").catch(() => undefined);
-      return r?.status === 200 ? z.object({ busy: z.number() }).parse(await r.json()).busy : undefined;
+      if (r?.status !== 200) return undefined;
+      const work = z.object({ busy: z.number() }).parse(await r.json()).busy;
+      const ps = await exec(["docker", "ps", "--filter", "label=aidenhq.kind=runner", "--format", "{{.ID}}"]);
+      if (ps.code !== 0) return undefined;
+      let jobs = 0;
+      for (const id of ps.out.split("\n").filter(Boolean)) {
+        const top = await exec(["docker", "top", id]);
+        if (top.code !== 0 || /Runner\.Worker/.test(top.out)) jobs++;
+      }
+      return work + jobs;
     },
+    packages: async () => {
+      for (const unit of ["apt-daily.service", "apt-daily-upgrade.service", "aidenhq-kernel-updates.service"]) {
+        const r = await exec(["systemctl", "is-active", unit]);
+        if (r.out.trim() === "active" || r.out.trim() === "activating") return true;
+      }
+      return false;
+    },
+    mark: {
+      read: () => {
+        const text = existsSync(join(dir, "reboot-drain")) ? readFileSync(join(dir, "reboot-drain"), "utf8").trim() : "";
+        return /^\d+$/.test(text) ? Number(text) : null;
+      },
+      write: (at) => (at === null ? rmSync(join(dir, "reboot-drain"), { force: true }) : writeWhole(join(dir, "reboot-drain"), `${at}\n`, 0o600)),
+    },
+    // Held for the minutes the queued shutdown takes to arrive: an update never starts under it.
+    hold: () => Bun.sleep(5 * 60_000),
     drain: async () => {
       const r = await kernelCall("/v1/drain", "POST");
       if (r.status !== 200) throw new Error(`the kernel answered ${r.status}`);

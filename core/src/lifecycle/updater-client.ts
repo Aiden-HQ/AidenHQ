@@ -9,7 +9,7 @@ import type { FleetHost } from "../runtime/index.ts";
 import { reviewUpdate, type OwnerNotice, type RefusedUpdate, type Refusals, type UpdateReviewer } from "./review.ts";
 
 const Available = z.object({ release: z.string(), kernel: z.string(), manifest_sha256: z.string(), upgrade: z.enum(["auto", "manual"]), notes: z.array(z.string()), manifest: z.record(z.string(), z.unknown()) });
-const Alert = z.object({ id: z.string(), text: z.string(), at: z.string(), kind: z.enum(["alert", "info", "event"]).default("alert") });
+const Alert = z.object({ id: z.string(), text: z.string(), at: z.string(), kind: z.enum(["alert", "info"]).default("alert") });
 const UpdaterStatus = z.object({
   running: z.string().nullable(),
   running_kernel: z.string().nullable(),
@@ -178,8 +178,8 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
 
   async function alerts(s: UpdaterStatus) {
     for (const a of s.alerts) {
-      // The host's own idle reboot: the fleet's log, never the owner.
-      if (a.kind === "event") {
+      // The host's own idle reboot (the updater's `reboot:` id): the fleet's log, never the owner.
+      if (a.id.startsWith("reboot:")) {
         await d.host.rebooted(a.id, a.text);
         await d.client.ack([a.id]);
         continue;

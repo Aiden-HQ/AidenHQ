@@ -1,14 +1,17 @@
 // The host reboots itself when it needs one and is idle (owner, 2026-12-09). A package that needs a reboot (a kernel, libc) leaves
 // `/var/run/reboot-required`, the standard flag; its mtime says since when. The health loop's tick asks `step` once a minute:
 //   - nothing to do unless the flag exists;
-//   - never while an update or an apply holds the updater lock;
-//   - only in the quiet window (03:00-05:00 in the owner's timezone, `WINDOW`), and only when the kernel reports nothing running
-//     (`GET /v1/busy`: agent attempts that are not parked, live sandboxes);
-//   - a reboot blocked for 24 h reboots at the next window anyway, after the kernel stops starting new work (`POST /v1/drain`, the
-//     kernel's own `pause`, the one a SIGTERM drain makes) and gets up to `REBOOT_DRAIN_MS` to finish what runs. Steps still running resume
-//     from the journal when their lease expires, as after any restart.
-// It records a `host.reboot` event (the fleet's log; the owner is not told) and logs a line. After the reboot systemd brings the
-// vault, Docker (every container has `restart: unless-stopped`, and none is stopped by hand here) and this updater back.
+//   - never while an update, an apply or a package run (apt, the kernel-updates timer) is going;
+//   - only in the quiet window (03:00-05:00 in the owner's timezone, `WINDOW`), and only when nothing runs: the kernel's
+//     `GET /v1/busy` (agent attempts that are not parked, live sandboxes) and no CI runner holding a job;
+//   - a reboot blocked for 24 h (`BLOCKED_MS`) reboots at the next window anyway, after the kernel stops starting new work
+//     (`POST /v1/drain`, the kernel's own `pause`, the one a SIGTERM drain makes) and gets `REBOOT_DRAIN_MS` to finish what runs. Steps
+//     still running resume from the journal when their lease expires, as after any restart; so does a step that a claim already in
+//     flight starts at the moment of an idle reboot. A drain that the window's end or the flag's disappearance leaves behind is
+//     undone by restarting the kernel.
+// It records a `host.reboot` event for the fleet (the kernel files it from an updater alert whose id starts `reboot:`; the owner is not
+// told) once the reboot is queued, and logs a line. After the reboot systemd brings the vault, Docker (every container has
+// `restart: unless-stopped`, and none is stopped by hand here) and this updater back.
 import { statSync } from "node:fs";
 import type { StateStore } from "./state.ts";
 
@@ -20,11 +23,12 @@ export const BLOCKED_MS = 24 * 60 * 60_000;
 /** How long the drained kernel gets to finish what runs before the host reboots anyway. */
 export const REBOOT_DRAIN_MS = 2 * 60_000;
 
-type RebootAction = "none" | "wait" | "drain" | "reboot";
+type RebootAction = "none" | "wait" | "drain" | "reboot" | "abandon";
 
 /** The decision, with every input explicit. `busy` is undefined when the kernel cannot be read: unknown is never idle. `drainedFor` is null until a drain began. */
 export function decideReboot(i: { needed: boolean; updating: boolean; inWindow: boolean; busy: number | undefined; neededFor: number; drainedFor: number | null }): RebootAction {
-  if (!i.needed) return "none";
+  if (!i.needed) return i.drainedFor === null ? "none" : "abandon";
+  if (i.drainedFor !== null && !i.inWindow) return "abandon";
   if (i.updating) return "wait";
   if (i.drainedFor !== null) return i.busy === 0 || i.drainedFor >= REBOOT_DRAIN_MS ? "reboot" : "wait";
   if (!i.inWindow) return "wait";
@@ -58,45 +62,62 @@ export type RebootDeps = {
   zone(): string;
   /** Ms since the epoch the pending reboot was first needed; null when none is. */
   needed(): number | null;
-  /** Agent attempts and sandboxes running now; undefined when the kernel did not answer. */
+  /** Agent attempts and sandboxes running now, plus CI runners holding a job; undefined when the kernel did not answer. */
   busy(): Promise<number | undefined>;
+  /** A package run (apt, the kernel-updates timer) is going: its dpkg transaction is never cut off. */
+  packages(): Promise<boolean>;
   /** The kernel stops starting new work (its own pause); what runs goes on. */
   drain(): Promise<void>;
+  /** The kernel works again (a restart: a pause lasts until the kernel restarts). */
+  resume(): Promise<void>;
+  /** When the drain began, kept across an updater restart; null when none is on. */
+  mark: { read(): number | null; write(at: number | null): void };
   /** Runs `fn` holding the updater lock; "busy" when an update or an apply holds it. */
   locked(fn: () => Promise<void>): Promise<"busy" | "ran">;
+  /** Queues the reboot (systemctl returns before the host goes down). */
   reboot(): Promise<void>;
-  /** A reboot that failed: the kernel stops being drained. */
-  resume(): Promise<void>;
+  /** Keeps the lock while the queued shutdown arrives: an update never starts under it. */
+  hold(): Promise<void>;
   log(msg: string): void;
 };
 
 export function createReboot(d: RebootDeps) {
-  let drainStarted: number | null = null;
   return {
-    async step(): Promise<RebootAction> {
+    async step(): Promise<string> {
       const since = d.needed();
-      if (since === null) {
-        drainStarted = null;
-        return "none";
-      }
+      const drainStarted = d.mark.read();
+      if (since === null && drainStarted === null) return "none";
       const t = d.now();
       let action: RebootAction = "wait";
       const outcome = await d.locked(async () => {
-        const busy = await d.busy().catch(() => undefined);
-        action = decideReboot({ needed: true, updating: false, inWindow: inWindow(t, d.zone()), busy, neededFor: t - since, drainedFor: drainStarted === null ? null : t - drainStarted });
-        if (action === "drain") {
-          d.log(`reboot needed for ${Math.round((t - since) / 3_600_000)} h behind running work: the kernel stops starting new work, then the host reboots`);
-          drainStarted = t;
+        const updating = since !== null && (await d.packages().catch(() => true));
+        const busy = since === null ? undefined : await d.busy().catch(() => undefined);
+        action = decideReboot({ needed: since !== null, updating, inWindow: inWindow(t, d.zone()), busy, neededFor: since === null ? 0 : t - since, drainedFor: drainStarted === null ? null : t - drainStarted });
+        if (action === "abandon") {
+          d.log("the reboot is no longer going ahead (the window closed or the flag is gone): the kernel works again");
+          d.mark.write(null);
+          await d.resume().catch((e: unknown) => d.log(`restarting the kernel failed: ${String(e)}`));
+        } else if (action === "drain") {
+          d.log(`reboot needed for ${Math.round((t - (since ?? t)) / 3_600_000)} h behind running work: the kernel stops starting new work, then the host reboots`);
+          d.mark.write(t);
           await d.drain().catch((e: unknown) => d.log(`draining the kernel failed (${String(e)}); the host reboots after ${REBOOT_DRAIN_MS / 60_000} minutes anyway`));
         } else if (action === "reboot") {
-          const text = `The host rebooted itself at ${new Date(t).toISOString()} to finish an update (${busy === 0 ? "idle" : `after ${Math.round((t - since) / 3_600_000)} h behind running work, drained first`}).`;
-          await d.store.alert(`reboot:${Math.round(since)}`, text, "event");
-          d.log(text);
-          await d.reboot().catch(async (e: unknown) => {
-            drainStarted = null;
+          const text = `The host rebooted itself at ${new Date(t).toISOString()} to finish an update (${busy === 0 ? "idle" : "after 24 h behind running work, drained first"}).`;
+          try {
+            await d.reboot();
+          } catch (e) {
             d.log(`the reboot failed (${String(e)}); the kernel works again`);
-            await d.resume().catch(() => undefined);
-          });
+            if (drainStarted !== null) {
+              d.mark.write(null);
+              await d.resume().catch(() => undefined);
+            }
+            return;
+          }
+          // Only a reboot that was queued is told; its id carries the flag's age, so one reboot is one event.
+          d.mark.write(null);
+          d.log(text);
+          await d.store.alert(`reboot:${Math.round(since ?? t)}`, text, "info");
+          await d.hold();
         }
       });
       return outcome === "busy" ? "wait" : action;

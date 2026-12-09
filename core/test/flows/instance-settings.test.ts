@@ -171,7 +171,7 @@ test("a stopped core service's alert reaches the owner and the operator's event,
 
 test("the host's idle reboot is the fleet's event and never the owner's notice, even with nobody to file it", async () => {
   const p = pair({ available: null });
-  await p.store.alert("reboot:1", "The host rebooted itself.", "event");
+  await p.store.alert("reboot:1", "The host rebooted itself.", "info");
   const x = loop(p, { filed: false });
   await x.l.tick();
   expect(x.told).toEqual(["reboot:reboot:1|The host rebooted itself."]);

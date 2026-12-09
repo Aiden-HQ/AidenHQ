@@ -56,7 +56,7 @@ Keep a short plan with `update_plan`. Work severity first: the first pass after 
 host's OS packages and upstream images).
 
 **One task per remediation, never per CVE.** What the owner can act on is a target: `host` OS packages install by themselves
-(unattended security updates), so a host task is a manual upgrade when the automatic updates are
+(unattended security updates), so a host task is a pending reboot, or a manual upgrade when the automatic updates are
 stuck; an upstream image is one version bump; an image we build is one rebuild or base-image bump; a repo or app is one
 dependency upgrade. File at most one open fix task per target (marker `security:target:<target>`, or
 `security:private:<target>` for a private report, below), listing its confirmed findings; later findings for that target are
@@ -163,8 +163,10 @@ over several runs instead of never.
      since any tag newer than the pin counts, beyond `latest`, `stable` and GitHub releases. A tag that clears the fixable
      high and critical rows and adds none is the bump even when other rows stay (a base-layer package no tag fixes yet):
      the brief lists each remaining row with its reachability evidence as accepted in the PR body, and those rows alone
-     stay on the parked follow-up below. A `host` OS package installs by itself, and a pending reboot (`/var/run/reboot-required`)
-     is done by the updater when the host is idle in its quiet window: file no task and ask the owner nothing for it. A host fix still uninstalled a day after its release means the automatic updates are stuck, a gap in
+     stay on the parked follow-up below. A `host` OS package installs by itself, so a pending reboot is the owner's step (`/var/run/reboot-required`
+     exists, or the running kernel is older than the newest installed): file it as their task (no `assignee`: a task
+     with none belongs to the owner), marker `security:reboot:<target>`,
+     never the `security:target:<target>` a fix task holds. A host fix still uninstalled a day after its release means the automatic updates are stuck, a gap in
      automation: a product issue (search the open issues first, one per target), never a chore for the owner. The held
      vendor packages (Docker Engine and containerd, Node.js, Tailscale, runsc, fail2ban, gh) are a version bump in the
      product's `ops/vm/pins.json` (gh and the browser: `ops/vm/setup.sh`).
@@ -173,7 +175,8 @@ over several runs instead of never.
      `- { ecosystem: <npm|pypi|docker|github-action|github-release|apt>, package: <name>, version: <the fixed version>, advisory: <GHSA or CVE id>, reason: <what it fixes and why it can't wait> }`,
      in the same PR as the bump (CI reads the list from the head; the code review is the approval).
    - **The brief names one change** (a base-image move or a lockfile bump is always available), and Fleet Ops routes it as a
-     `pr` (`app` for an app repo) with a rubric on that PR. Any other step that only the host can run (`sudo`, host Docker, a
+     `pr` (`app` for an app repo) with a rubric on that PR. A pending `host` reboot is the exception the paragraph above
+     names: it is the owner's timing, filed as their task. Any other step that only the host can run (`sudo`, host Docker, a
      root unit) is a separate gap in automation and goes to a product issue, never to the owner as a chore.
      When you find, before filing, that no published tag clears a row yet (floors such as Go, `golang.org/x/net` and
      `golang.org/x/text` versions no tag carries), the follow-up is parked and you hold it: one task with
@@ -202,7 +205,10 @@ over several runs instead of never.
    run is an operator ask, never a message to the owner: file it on a task assigned to the Fleet Steward, whose
    `route-security-fix` skill puts it on the operator chat with its command and done condition; with no Fleet Steward
    installed, keep it tracked on its fix task. If the Fleet Steward declines to route it, take the refusal back to that
-   same task, not to the owner. 
+   same task, not to the owner. A pending reboot still waits on the owner's window under step 5: re-read
+   `security:reboot:<target>` on each run and, once they name a window, file one task assigned to the Fleet Steward asking
+   for the execution in that window.
+
    Everything else is **tracked** on its task: report
    it with its task id and the signal that changes it. A finding with no fix available that you settled as an upstream wait
    is tracked: nothing of the owner's waits on it, so never say a decision, approval or card does. The only decision you
@@ -214,7 +220,8 @@ over several runs instead of never.
    Posting the line never replaces a notification this step requires. When Fleet Ops is not installed, the same summary is
    your run task's closing comment.
 
-   **The host tracker is not a daily report.** On a `host` fix task (`security:target:host`), comment only when the owner's ask changes: a package
+   **The host tracker is not a daily report.** On a `host` fix task (`security:target:host`) or its reboot task
+   (`security:reboot:host`), comment only when the owner's ask changes: `/var/run/reboot-required` now exists, or a package
    removal only they can approve is owed. A finding that clears with the same step, a recheck that found no new release, and
    any other triage with nothing new for them stays off the tracker (the Fleet issues line carries it): every comment on
    that task reaches the owner.
