@@ -53,7 +53,8 @@ agents:
       apps?: [app_list, app_status, app_logs, app_view, warehouse_query, person_identity_decide]
       # Where the product-bug issues the Maintainer filed stand; the prefilled link when no Maintainer can file one.
       # github_issue_label: the label a gate waits on (e.g. `legacy` on a pull request), which it decides itself.
-      github?: [github_product_issue_status, github_issue_list, github_issue_read, github_wait, github_issue_label]
+      # github_search_issues: the weekly review's Dependabot stragglers (the product repo's open Dependabot pull requests).
+      github?: [github_product_issue_status, github_issue_list, github_issue_read, github_search_issues, github_wait, github_issue_label]
       github_report_link?: [github_issue_link]
       ship?: [ship_status]
       security?: [scan_status]

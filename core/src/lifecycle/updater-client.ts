@@ -127,6 +127,9 @@ export const socketCall = (path: string) => async (method: string, route: string
 
 /** The repository the product is built and deployed from: the compare links the update review reads and the `deploy.settled` event's `repo`. */
 export const PRODUCT_REPO = "Aiden-HQ/AidenHQ";
+
+/** Every change from the running kernel to `kernel` (the commit itself when nothing runs yet). */
+export const compareLink = (running: string | null, kernel: string) => (running ? `https://github.com/${PRODUCT_REPO}/compare/${running}...${kernel}` : `https://github.com/${PRODUCT_REPO}/commit/${kernel}`);
 export type Deployed = { release: string; product: string; previous: string | null; at: Date; repo: string };
 
 const HOUR_MS = 3_600_000;
@@ -159,7 +162,7 @@ const FLEET_ALERTS = new Set(["service", "disk", "model"]);
 export function createUpdateLoop(d: UpdateLoopDeps) {
   const refused = new Set<string>();
   let lastCheck = Number.NEGATIVE_INFINITY;
-  const link = (running: string | null, kernel: string) => (running ? `https://github.com/${PRODUCT_REPO}/compare/${running}...${kernel}` : `https://github.com/${PRODUCT_REPO}/commit/${kernel}`);
+  const link = compareLink;
   // A spent GitHub budget is tried again when it resets, not an hour from now: the next hourly check falls due at the reset.
   const defer = (e: unknown): never => {
     if (e instanceof CheckDeferred) lastCheck = e.retryAt - HOUR_MS;
