@@ -773,19 +773,24 @@ export async function drainPending(q: Query, ctx: HostApi, position: string, cfg
     } catch (err) {
       stuck.add(key);
       pass.failed = true;
-      // A third failure drops the event, as the kernel poisons an event a handler fails three times, so the PR's later events go on.
+      // The item's count is kept outside the pass's transaction (`ctx.db.query` commits on its own), so it holds even when the
+      // failure was the database's and the pass must end: a third failure drops the event, as the kernel poisons an event a
+      // handler fails three times, so the PR's later events and every other PR go on.
       const why = err instanceof Error ? err.message.slice(0, 300) : String(err);
+      const at = [r.position, repo, n];
       // GitHub's budget is used up until a known reset: the event waits for it, and no try is counted (as the kernel parks a subscription).
       const reset = retryAtOf(err);
       if (reset !== undefined) {
-        await q("update pending set ready_at = to_timestamp($4::double precision / 1000) where position = $1 and repo = $2 and number = $3", [r.position, repo, n, reset]);
+        await ctx.db.query("update pending set ready_at = to_timestamp($4::double precision / 1000) where position = $1 and repo = $2 and number = $3", [...at, reset]);
         break;
       }
-      const left = await q("update pending set tries = tries + 1, ready_at = now() + interval '1 minute' where position = $1 and repo = $2 and number = $3 returning tries", [r.position, repo, n]);
+      const left = await ctx.db.query("update pending set tries = tries + 1, ready_at = now() + interval '1 minute' where position = $1 and repo = $2 and number = $3 returning tries", at);
       if (Number(left.rows[0]?.tries) >= PENDING_TRIES) {
-        await q("delete from pending where position = $1 and repo = $2 and number = $3", [r.position, repo, n]);
+        await ctx.db.query("delete from pending where position = $1 and repo = $2 and number = $3", at);
         console.error(`ship: pending ${r.kind} ${String(r.position)} on ${key} failed ${PENDING_TRIES} times and is dropped: ${why}`);
       } else console.error(`ship: pending ${r.kind} ${String(r.position)} on ${key} failed and waits a minute: ${why}`);
+      // A failure the database raised leaves the pass's transaction unusable: the pass ends and runs again with that item counted.
+      if (!(await q("select 1").then(() => true, () => false))) throw err;
     }
   }
   return out;
