@@ -209,6 +209,17 @@ test("official services stay on foreign_enabled; enable names the image digest a
   expect(u.pushes.at(-1)).toMatchObject({ foreign_enabled: ["voice"], module_services: [] });
 }, 60_000);
 
+test("an enabled module the kernel has not loaded is held for the updater, never left out; a module turned off is not held", async () => {
+  const { x, u, turn } = await servicesWorld({ runsc: true });
+  // Enabled, but refused (or not loaded yet): the push must not read as "off".
+  await x.q("insert into core.modules (workspace_id, name, tier, digest, state, why, enabled) values ($1, 'ghost', 'official', 'd', 'refused', 'did not load', true)", [x.ws]);
+  await turn("voice", true);
+  expect(u.pushes.at(-1)).toMatchObject({ foreign_enabled: ["voice"], foreign_hold: ["ghost"] });
+  await x.q("update core.modules set enabled = false where workspace_id = $1 and name = 'ghost'", [x.ws]);
+  await turn("voice", false);
+  expect(u.pushes.at(-1)).toMatchObject({ foreign_enabled: [], foreign_hold: [] });
+}, 60_000);
+
 test("the updater is told a module door exists only while an enabled official module's share service runs", async () => {
   const { u, turn, set } = await servicesWorld({ runsc: true });
   await turn("voice", true);

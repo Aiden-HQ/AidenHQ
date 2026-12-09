@@ -10,6 +10,7 @@ import { endTestSession, HostRefused, mintTestSession, type LiveCall, type Loade
 import { CANARY_SCRIPT, CANARY_TIMEOUT_MS, canaryOrigin, scrubHandoff } from "./canary.ts";
 import type { Store } from "../store/index.ts";
 import { bindLegacyGate } from "./apps-legacy.ts";
+import { appGone, FIRST_DEPLOY_PENDING } from "./app-gone.ts";
 import { BuildFailed, type AppImages } from "./app-images.ts";
 
 // The apps platform's host functions (phase 3b Task 9): the declared apps run on the deploy port (`AppPort`, the
@@ -190,7 +191,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
        where a.workspace_id = $1 and a.name = $2 and a.enabled`,
       [d.ws, name],
     );
-    if (!rows[0]) throw new HostRefused(`no enabled app ${name}`);
+    if (!rows[0]) throw new HostRefused(await appGone(d.store, d.ws, name));
     const who = await callerOf(call);
     if (who.app !== undefined && who.app !== name) throw new HostRefused(`app ${who.app} acts only on itself, not on app ${name}`);
     if (!mayAct(call, who, { name, owner: String(rows[0].owner) })) throw new HostRefused(`only app ${name}'s owner (${String(rows[0].owner)}) or the apps platform's own agents act on it`);
@@ -204,8 +205,8 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
   add("apps.list", z.strictObject({}), async (call) => {
     const who = await callerOf(call);
     const { rows } = await d.store.pool.query(
-      `select a.name, a.module, a.owner, a.decl from core.apps a
-         join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled
+      `select a.name, a.module, a.owner, a.decl, m.state from core.apps a
+         join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.enabled
        where a.workspace_id = $1 and a.enabled order by a.name`,
       [d.ws],
     );
@@ -225,6 +226,8 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
         ...(x.calls && Object.keys(x.calls).length ? { calls: x.calls } : {}),
         ...(x.actions?.length ? { actions: x.actions } : {}),
         ...(url ? { url } : {}),
+        // Named, never dropped: an app whose module isn't loaded right now (restarting, or refused) is unknown, not gone.
+        ...(r.state === "loaded" ? {} : { unavailable: `its module ${String(r.module)} isn't loaded right now (restarting or refused)` }),
       };
     });
   });
@@ -478,16 +481,16 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
     if (who.app !== undefined && who.app !== name) throw new HostRefused(`app ${who.app} looks only at itself, not at app ${name}`);
     // A pull request preview (app-previews.ts) is looked at as its parent's declaration at its own address.
     const { rows } = await d.store.pool.query(
-      `select a.name, a.decl, case when p.name is null then a.address else p.address end as address from core.apps a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled
+      `select a.name, a.decl, a.gen, case when p.name is null then a.address else p.address end as address from core.apps a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled
          left join core.app_previews p on p.workspace_id = a.workspace_id and p.app = a.name and p.name = $2
        where a.workspace_id = $1 and (a.name = $2 or p.name is not null) and a.enabled`,
       [d.ws, name],
     );
-    if (!rows[0]) throw new HostRefused(`no enabled app ${name}: app_list names them`);
+    if (!rows[0]) throw new HostRefused(`${await appGone(d.store, d.ws, name)}: app_list names them`);
     const candidate = gen === undefined ? undefined : await d.port.status(name);
     const mine = candidate && candidate.gen === gen && candidate.state === "running" ? candidate : undefined;
     const address = gen === undefined ? z.string().nullable().parse(rows[0].address) : (mine?.address ?? null);
-    return { app: String(rows[0].name), status: gen === undefined ? undefined : (mine ?? null), key: who.key, decl: Decl.extend({ expose: z.boolean().optional(), api: z.object({ paths: z.array(z.string()) }).optional(), checks: z.object({ render: z.array(z.string()).optional(), agent: z.array(z.string()).optional() }).optional() }).parse(rows[0].decl), address };
+    return { app: String(rows[0].name), gen: rows[0].gen === null ? null : Number(rows[0].gen), status: gen === undefined ? undefined : (mine ?? null), key: who.key, decl: Decl.extend({ expose: z.boolean().optional(), api: z.object({ paths: z.array(z.string()) }).optional(), checks: z.object({ render: z.array(z.string()).optional(), agent: z.array(z.string()).optional() }).optional() }).parse(rows[0].decl), address };
   };
   // What a page check plans from: whether the app runs healthy, where its health answers, whether people open it, its agent API's paths.
   add("apps.facts", z.strictObject({ name: SEEN, gen: z.number().int().positive().optional() }), async (call, a) => {
@@ -560,7 +563,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
         }
       })();
       const v = await viewer(call, a.target.app, a.target.gen);
-      if (!v.address) throw new HostRefused(`app ${a.target.app} isn't running: deploy or restart it first`);
+      if (!v.address) throw new HostRefused(v.gen === null ? `app ${a.target.app} ${FIRST_DEPLOY_PENDING}` : `app ${a.target.app} isn't running: deploy or restart it first`);
       const origin = `http://${v.address}`;
       at = { url: `${origin}${path}`, origin, network: { app: a.target.app }, as: { app: a.target.app, key: v.key } };
     } else {

@@ -6,6 +6,7 @@ import type { warehouseReader } from "../sources/index.ts";
 import type { Store } from "../store/index.ts";
 import { agentProbes, authorize, checkRead, METHODS } from "./app-api.ts";
 import { agentSigner } from "./app-identity.ts";
+import { appGone, FIRST_DEPLOY_PENDING } from "./app-gone.ts";
 import { errText } from "../kinds/index.ts";
 
 // The apps platform's data host functions (phase 3b Task 9): reaching an app's own API (`app_query`, `app_api`), one-off
@@ -68,7 +69,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
       [d.ws, name],
     );
     const r = rows[0];
-    if (!r) throw new HostRefused(`no enabled app ${name}`);
+    if (!r) throw new HostRefused(await appGone(d.store, d.ws, name));
     const decl = Declared.parse(r.decl);
     return { name: String(r.name), owner: String(r.owner), address: typeof r.address === "string" ? r.address : null, gen: r.gen === null ? null : Number(r.gen), ...(decl.api ? { api: decl.api } : {}), ...(decl.checks ? { checks: decl.checks } : {}) };
   };
@@ -83,7 +84,8 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
   const Deliver = z.strictObject({ name: NAME, method: z.enum(METHODS), path: z.string().max(2000), body: z.unknown().optional(), role: z.enum(["admin", "member"]).optional() });
   // One request to the app as `agent`, signed for exactly that method and path; `hide` takes the token out of what came back.
   async function send(app: Awaited<ReturnType<typeof appOf>>, agent: string, req: { method: (typeof METHODS)[number]; path: string; body?: unknown; deadline: number }, role: "admin" | "member") {
-    if (!app.address || app.gen === null) throw new HostRefused(`app ${app.name} isn't running: deploy or restart it first`);
+    if (app.gen === null) throw new HostRefused(`app ${app.name} ${FIRST_DEPLOY_PENDING}`);
+    if (!app.address) throw new HostRefused(`app ${app.name} isn't running: deploy or restart it first`);
     const request = d.port.request;
     if (!request) throw new HostRefused("this install's deploy port cannot reach an app's API");
     const base = "http://app.invalid";

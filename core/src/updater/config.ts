@@ -101,7 +101,10 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
     const cur = d.config.read();
     // A push without the list keeps the stored one. Each spec is the kernel's own strict shape (the socket checked it); the same
     // container twice would be one compose service silently replacing the other.
-    const services = c.module_services ?? cur.module_services;
+    const hold = new Set(c.foreign_hold ?? []);
+    const sent = c.module_services ?? cur.module_services;
+    // A module the kernel has not loaded is unknown, not off: its services stay as they run until the kernel says otherwise.
+    const services = [...sent, ...cur.module_services.filter((s) => hold.has(s.module) && !sent.some((x) => x.module === s.module && x.service === s.service))];
     const seen = new Set<string>();
     for (const s of services) {
       const at = `${s.module}/${s.service}`;
@@ -128,9 +131,15 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
         next = { mode: "cloudflare", domain: next.domain, ...(hosts.length ? { hosts } : {}) };
       }
       const previous = d.exposure.read();
-      const enabled = [...c.foreign_enabled].sort();
-      const env = c.foreign_env ?? cur.foreign_env;
-      const door = c.module_door ?? cur.module_door;
+      const kept = cur.foreign_enabled.filter((n) => hold.has(n) && !c.foreign_enabled.includes(n));
+      const enabled = [...c.foreign_enabled, ...kept].sort();
+      const env: Record<string, Record<string, string>> = { ...(c.foreign_env ?? cur.foreign_env) };
+      for (const n of kept) {
+        const was = cur.foreign_env[n];
+        if (was && !(n in env)) env[n] = was;
+      }
+      // The door follows the enabled modules the kernel knows; while one is unknown, an open door stays open.
+      const door = (c.module_door ?? cur.module_door) || (cur.module_door && hold.size > 0);
       const changedForeign = JSON.stringify(enabled) !== JSON.stringify([...cur.foreign_enabled].sort()) || JSON.stringify(env) !== JSON.stringify(cur.foreign_env) || sortedServices(services) !== sortedServices(cur.module_services) || door !== cur.module_door;
       const changedFront = !isDeepStrictEqual(front, cur.front);
       const stored: StoredConfig = { auto_update: bool(c.auto_update, cur.auto_update), timezone: typeof c.timezone === "string" && c.timezone ? c.timezone : cur.timezone, deadman_url: typeof c.deadman_url === "string" && c.deadman_url ? c.deadman_url : null, foreign_enabled: enabled, foreign_env: env, module_services: services, module_door: door, front, revision: c.revision };

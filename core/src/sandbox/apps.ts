@@ -31,7 +31,7 @@ export function launcherApps(o: { url: string; key: string }): AppPort {
       return AppRun.parse(r);
     },
     async request(name, gen, request, { timeoutMs = 5 * 60_000 } = {}) {
-      const body = JSON.stringify({ gen, request });
+      const body = JSON.stringify({ gen, request, timeoutMs: Math.min(Math.ceil(timeoutMs), 10 * 60_000) });
       if (timeoutMs <= 0) throw new AppRequestRefused("the call's time ran out before it was sent");
       if (Buffer.byteLength(body) > APP_REQUEST_MAX) throw new AppRequestRefused(`the request is over ${APP_REQUEST_MAX} bytes`);
       // Ends with the caller's own call: the launcher sends nothing once this connection is gone.

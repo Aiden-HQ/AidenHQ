@@ -10,7 +10,7 @@ import { type Box, boxes, docker, ensureImage, exec, EXTRA, removeBox } from "./
 import { listConfined, Missing, openConfined, readConfined, readConfinedJson } from "./confined.ts";
 import { claimAddresses, ensureAppNetwork, ensureCanaryNetwork, memberHosts, removeAppNetwork, removeCanaryNetwork, sweepCanaryNetworks } from "./appnet.ts";
 import { appNetwork, appVolume, baseDir, composeVolume, type Ctx, imagesDir, inDir, JOB_KEEP_MS, loadedMarker, loginDir, outDir, outRoot, Refused, runArgs, runDir, secretsDir, serviceArgs, serviceContainer, sessionSecrets } from "./kinds.ts";
-import { APP_BODY_CAP, AppBuildOptions, APP_REQUEST_MAX, APP_REQUEST_TIMEOUT_MS, AppRequest, type AppResponse, type AppSpec, type AppStats, type AppStatus, AppVolume, PinnedImage, type RunnerSpec, appRunId, BuildId, BuildResult, CheckpointManifest, CheckResult, containerName, CONTEXT_MAX, ImageApp, JobResult, PutRun, type RunResult, REPO_IMAGE, RunId, type RunView, SYFT_IMAGE, HOST_SKIP, LABEL, PRODUCT_OUT_OF_SCOPE } from "./protocol.ts";
+import { APP_BODY_CAP, AppBuildOptions, APP_REQUEST_MAX, AppRequest, type AppResponse, type AppSpec, type AppStats, type AppStatus, AppVolume, PinnedImage, type RunnerSpec, appRunId, BuildId, BuildResult, CheckpointManifest, CheckResult, containerName, CONTEXT_MAX, ImageApp, JobResult, PutRun, type RunResult, REPO_IMAGE, RunId, type RunView, SYFT_IMAGE, HOST_SKIP, LABEL, PRODUCT_OUT_OF_SCOPE } from "./protocol.ts";
 import { TERM_ROUTE, termProxy } from "./term.ts";
 import { claudeBox, EXEC_ROUTE } from "./claude-box.ts";
 import { ciNetworkReady, runnerBusy, startRunner } from "./runner.ts";
@@ -56,7 +56,7 @@ function walkClean(dir: string) {
 
 const PROGRESS_BYTES = 256 * 1024;
 const LINE_MAX = 16 * 1024;
-const AppRequestBody = z.object({ gen: z.number().int().positive(), request: AppRequest }).strict();
+const AppRequestBody = z.object({ gen: z.number().int().positive(), request: AppRequest, timeoutMs: z.number().int().positive().max(10 * 60_000) }).strict();
 const AppExec = z.object({ gen: z.number().int().positive(), script: z.string().regex(/^[a-z0-9][a-z0-9:_-]{0,63}$/), timeoutMs: z.number().int().min(1000).max(600_000) }).strict();
 const TermJson = z.object({ username: z.string().min(1), credential: z.string().min(1) });
 const CKPT_FILES = ["state.bundle", "harness.tar", "manifest.json"];
@@ -761,14 +761,14 @@ export function controlServer(cfg: Config, runtime: string) {
 
   // The kernel's request to an app (AppPort.request): sent from the host, which reaches every app network, to the address
   // inspected now, so it can't land elsewhere if the app's IP changed hands. Redirects are not followed; the body is capped.
-  async function appRequest(id: string, gen: number, r: AppRequest): Promise<AppResponse> {
+  async function appRequest(id: string, gen: number, r: AppRequest, timeoutMs: number): Promise<AppResponse> {
     const run = latest(await boxes(id));
     const at = run?.kind === "app" && run.gen === gen ? await appAddress(run) : undefined;
     if (!at) throw new Problem(409, "not_running", `app run ${id} is not running generation ${gen}`);
     const base = `http://${at.address}`;
     const url = new URL(base + r.path);
     if (url.origin !== base) throw new Problem(400, "bad_path", "the path leaves the app's origin");
-    const res = await fetch(url, { method: r.method, headers: r.headers, ...(r.body !== undefined ? { body: r.body } : {}), redirect: "manual", signal: AbortSignal.timeout(APP_REQUEST_TIMEOUT_MS) }).catch((e: unknown) => {
+    const res = await fetch(url, { method: r.method, headers: r.headers, ...(r.body !== undefined ? { body: r.body } : {}), redirect: "manual", signal: AbortSignal.timeout(timeoutMs) }).catch((e: unknown) => {
       throw new Problem(502, "app_unreachable", `the app didn't answer: ${e instanceof Error ? e.message : String(e)}`);
     });
     const headers: Record<string, string | string[]> = {};
@@ -1018,7 +1018,7 @@ export function controlServer(cfg: Config, runtime: string) {
     if (m === "POST" && sub === "request") {
       const a = AppRequestBody.parse(JSON.parse((await body(req, APP_REQUEST_MAX)).toString("utf8")));
       // A caller that gave up while the request waited for a lifecycle step never has it sent.
-      return json(res, 200, await shared(id, () => (req.socket.destroyed ? Promise.reject(new Problem(409, "caller_gone", "the caller stopped waiting")) : appRequest(id, a.gen, a.request))));
+      return json(res, 200, await shared(id, () => (req.socket.destroyed ? Promise.reject(new Problem(409, "caller_gone", "the caller stopped waiting")) : appRequest(id, a.gen, a.request, a.timeoutMs))));
     }
     if (m !== "GET" || !sub) throw new Problem(404, "not_found");
     const b = latest(await boxes(id));
