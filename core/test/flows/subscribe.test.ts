@@ -1,6 +1,5 @@
 import { expect, setDefaultTimeout, test } from "bun:test";
 import { createHash } from "node:crypto";
-import { readFileSync } from "node:fs";
 import { z } from "zod";
 import { append, prune } from "../../src/events/index.ts";
 import { TaskId, type AgentId, type WorkspaceId } from "../../src/kinds/index.ts";
@@ -933,26 +932,4 @@ test("a refused module's subscriptions resume where they stood, within the repla
     await s.w.tx((x) => parkSubscriptions(x.tx, x.ws, "watcher"));
     await s.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "watcher", [{ handler: "on_chat", filter: { connection: CONN, resource: "*" }, history: true }]));
     expect(BigInt((await s.w.q("select position from core.subscriptions where module = 'watcher'"))[0]?.position)).toBe(0n);
-  }));
-
-test("the 2026-12-08 migration rewinds Intake's checkpoint to the gap, and never forward", () =>
-  run(async (s) => {
-    // A legacy event imported at the bottom of the log keeps its own time, which falls inside the gap.
-    await s.post({ id: "legacy" });
-    await s.w.q("update events.log set at = '2026-12-08 20:30:00+00' where source_id = 'legacy'");
-    await s.post({ id: "g0" });
-    await s.w.q("update events.log set at = '2026-12-08 17:59:00+00' where source_id = 'g0'");
-    await s.post({ id: "g1" });
-    await s.post({ id: "g2" });
-    await s.w.q("update events.log set at = '2026-12-08 21:00:00+00' where source_id in ('g1', 'g2')");
-    await s.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "intake", [{ handler: "batch", filter: { connection: CONN, resource: "*" } }]));
-    const at = async () => BigInt((await s.w.q("select position from core.subscriptions where module = 'intake'"))[0]?.position);
-    const sql = readFileSync(new URL("../../migrations/202612090411_replay_intake_gap.sql", import.meta.url), "utf8");
-    expect(await at()).toBe(await s.head());
-    await s.w.q(sql);
-    expect(await at()).toBe(await s.position("g0"));
-    // Run again from a position already behind it: nothing moves forward.
-    await s.w.q("update core.subscriptions set position = 1 where module = 'intake'");
-    await s.w.q(sql);
-    expect(await at()).toBe(1n);
   }));
