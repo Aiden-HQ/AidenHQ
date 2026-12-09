@@ -14,6 +14,19 @@ legacy_import:
 connections:
   apps:
     transport: { kind: worker }
+    # A write that answers `{ ok: false }` in these words changed nothing (the module checks before it acts), so it is
+    # recorded failed; any other `ok: false` (a deploy that started and rolled back) stays as answered.
+    no_effect:
+      - error: "^refused: "
+        doc: core/modules/apps-platform/src/data.ts, src/query.ts and src/run.ts (a refusal before anything is sent or written)
+      - error: "^app_[a-z_]+: "
+        doc: core/modules/apps-platform/src/query.ts and src/run.ts (arguments refused before anything is sent)
+      - error: "^another deploy, restart or rollback of .+ is running"
+        doc: core/modules/apps-platform/src/deploy.ts exclusive (the app is busy; nothing starts)
+      - error: "^\\S+ is stateful: "
+        doc: core/modules/apps-platform/src/deploy.ts (a stateful app's deploy or rollback refused before it starts)
+      - error: "^a newer deploy of .+ was asked for since"
+        doc: core/modules/apps-platform/src/deploy.ts (an ask a newer one replaced touches nothing)
     # A deploy waits up to 100 s for its image to build, then for its app's health (up to grace_sec), then rolls back if it
     # never answers.
     timeout_s: 300

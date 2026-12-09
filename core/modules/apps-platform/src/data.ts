@@ -16,7 +16,7 @@ const answering = (f: Handler): Handler => async (input, ctx) => {
   try {
     return await f(input, ctx);
   } catch (e) {
-    return { ok: false, error: e instanceof Error ? e.message : String(e) };
+    return { ok: false, error: `refused: ${e instanceof Error ? e.message : String(e)}` };
   }
 };
 export const dataTools: Record<string, Handler> = {

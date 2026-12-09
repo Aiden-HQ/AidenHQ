@@ -52,7 +52,7 @@ const RunRow = z.object({ started_at: z.date(), ended_at: z.date().nullable(), s
 const instant = (d: Date) => `${d.toISOString().slice(0, 19)}Z`;
 function runsLine(runs: z.infer<typeof RunRow>[]): string {
   if (!runs.length) return "\nRuns: none yet";
-  const line = (r: z.infer<typeof RunRow>) => `${instant(r.started_at)} to ${r.ended_at ? instant(r.ended_at) : "now"} by ${r.key}: ${r.state}${r.why ? ` (${r.why.replace(/\s+/g, " ").slice(0, 160)})` : ""}`;
+  const line = (r: z.infer<typeof RunRow>) => `${instant(r.started_at)} to ${r.ended_at ? instant(r.ended_at) : "now"} by ${r.key}: ${r.state}${r.why ? ` (${head(r.why.replace(/\s+/g, " "), 160)})` : ""}`;
   return `\nRuns, newest first:\n${runs.map((r) => `- ${line(r)}`).join("\n")}`;
 }
 

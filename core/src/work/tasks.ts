@@ -391,7 +391,8 @@ async function endFacts(w: W, task: TaskId): Promise<z.infer<typeof EndFacts>> {
     [w.ws, task],
   );
   const f = EndFacts.parse(rows[0]);
-  return { ...f, last_why: f.last_why === null ? null : f.last_why.slice(0, 500) };
+  // Cut on a whole character: the event's JSON refuses half a surrogate pair.
+  return { ...f, last_why: f.last_why === null ? null : Array.from(f.last_why).slice(0, 500).join("") };
 }
 
 // A7: whether or not the run has started, it is cancelled with its open decisions and parked writes.

@@ -82,8 +82,11 @@ worker: { entry: src/main.ts }
 connections:
   exrw:
     transport: { kind: worker }
-    tools: { read: [forge], write: [save, busy] }
-    sends: { save: { none: "saves a note in the module's own table" }, busy: { none: "refuses: another change is running" } }
+    tools: { read: [forge], write: [save, busy, running] }
+    sends: { save: { none: "saves a note in the module's own table" }, busy: { none: "refuses: another change is running" }, running: { none: "starts a change that may outlive the call" } }
+    no_effect:
+      - error: "^another deploy is running"
+        doc: this fixture's busy tool refuses before it acts
 `,
   );
   writeFileSync(
@@ -97,6 +100,7 @@ export default defineModule({
         return { saved: input };
       },
       busy: async () => ({ ok: false, busy: true, detail: "another deploy is running: try again" }),
+      running: async () => ({ ok: false, detail: "the change is still running" }),
       forge: async (_input, ctx) => {
         try {
           await ctx.db.query("insert into core.module_receipts (workspace_id, effect_key, result) values (gen_random_uuid(), 'forged', '{}')");
@@ -351,9 +355,9 @@ test("a module's own write applies once, with a kernel receipt", async () => {
   expect(forged.result).toMatchObject({ kind: "ok", result: expect.stringContaining("permission denied") });
 }, 30_000);
 
-test("a module's write that answers ok: false failed, in its own words, and its receipt never proves it delivered", async () => {
+test("a module's write refused in words its connection documents as no effect failed, before and after a restart; any other ok: false stands", async () => {
   const { w, agent, grant } = await setup();
-  await grant("exrw", ["busy"]);
+  await grant("exrw", ["busy", "running"]);
   const { result, task } = await call(w, agent, { connection: "exrw", tool: "busy", args: {} });
   expect(result).toEqual({ kind: "failed", error: 'another deploy is running: try again {"busy":true}' });
   const [row] = await writesOf(w, task);
@@ -361,7 +365,11 @@ test("a module's write that answers ok: false failed, in its own words, and its 
   // A restart that finds only the receipt settles it the same way.
   await w.q("update core.writes set state = 'sending', claimed_by = null, outcome = null, updated_at = now() - interval '1 hour' where id = $1", [row.id]);
   await w.core.writes.reconcileSends();
-  expect((await writesOf(w, task))[0]).toMatchObject({ state: "failed" });
+  expect((await writesOf(w, task))[0]).toMatchObject({ state: "failed", outcome: 'another deploy is running: try again {"busy":true}' });
+  // An ok: false the connection does not document may have acted (a run still going): it is recorded as answered.
+  const going = await call(w, agent, { connection: "exrw", tool: "running", args: {} });
+  expect(going.result).toEqual({ kind: "ok", result: { ok: false, detail: "the change is still running" } });
+  expect((await writesOf(w, going.task))[0]).toMatchObject({ state: "delivered" });
 }, 30_000);
 
 test("a vendor's tuple schema is stored in a form every provider reads", () => {

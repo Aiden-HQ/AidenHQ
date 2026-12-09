@@ -126,6 +126,8 @@ test("a close a call asked for closes the task at the finish, and a timed-out bo
   expect((await l.comments(t2)).map((c) => c.body).join("\n")).toContain("**Timed out.**");
   // A run that did not finish is no `done` run: its attempt is recorded failed, with why.
   expect(await l.q("select state, why, outcome from core.attempts where task_id = $1", [t2])).toEqual([{ state: "failed", why: "timed out", outcome: { kind: "failed", why: "timed out" } }]);
+  // Its work stays failed, so the Board's Retry (or the owner's next word) runs it again.
+  expect((await l.pending(agent, t2))?.failed_rev).not.toBeNull();
   expect((await l.q("select state from core.attempts where task_id = $1", [task]))[0]?.state).toBe("done");
 }, 30_000);
 
@@ -140,6 +142,8 @@ test("a run the progress watchdog stopped is a failed attempt whose retry is arm
   await l.settled(task);
   expect(await l.q("select state, why from core.attempts where task_id = $1", [task])).toEqual([{ state: "failed", why: `stopped for making no progress: ${stalled}` }]);
   expect(await l.q("select note from core.wakes where task_id = $1", [task])).toHaveLength(1);
+  // The armed retry is its next run: the item is not left failed as well.
+  expect((await l.pending(agent, task))?.failed_rev).toBeNull();
   expect(await l.comments(task)).toEqual([]);
 }, 30_000);
 

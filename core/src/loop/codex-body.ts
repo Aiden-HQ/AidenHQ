@@ -14,7 +14,7 @@ import { RunState } from "./codex-tools.ts";
 import { contextStep, loadContext, readContext, type ContextDeps } from "./context.ts";
 import { checkedNote, resultText, scheduled } from "./dispatch.ts";
 import { runEnv, type EnvDeps } from "./env.ts";
-import { fence } from "./fence.ts";
+import { fence, head } from "./fence.ts";
 import { leaksMarkup, NO_REPLY } from "./parse.ts";
 import { searchesWeb } from "./web.ts";
 import { fromComputer, suspends, type Context } from "./render.ts";
@@ -58,7 +58,7 @@ const RETRY_NOTE = "Your last run on this task ended before finishing (the progr
 // Stops another actor made (the owner's Stop, a reassignment, a closed task): the stop is already said where it happened.
 const QUIET_STOPS = new Set(["stopped", "superseded", "reassigned", "disabled", "closed"]);
 // Why the progress watchdog stopped the run, as its attempt records it.
-const stalledWhy = (state: RunState) => `stopped for making no progress${state.stalled ? `: ${state.stalled.slice(0, 300)}` : ""}`;
+const stalledWhy = (state: RunState) => `stopped for making no progress${state.stalled ? `: ${head(state.stalled, 300)}` : ""}`;
 
 /**
  * The providers an agent's run goes to, each on the harness legacy ran there: a Codex turn on OpenRouter and on the ChatGPT plan
@@ -173,12 +173,12 @@ export function codexOutcome(end: Pick<AgentRunEnd, "exit" | "final" | "why" | "
   // Legacy's progress judge: the run was stopped for making none, and the notice says what it last did.
   if (end.stopReason === "progress" && end.exit !== "done") return { notice: `**Stopped:** ${state.stalled ?? "the run made no progress"}. Rethink the approach, or ${AGAIN.charAt(0).toLowerCase()}${AGAIN.slice(1)}`, failed: stalledWhy(state) };
   if (end.exit === "timeout" || end.stopReason === "deadline") return { notice: `**Timed out.** ${AGAIN}`, failed: "timed out" };
-  const failure = end.why?.split("\n")[0]?.slice(0, 300);
+  const failure = end.why === null ? undefined : head(end.why.split("\n")[0] ?? "", 300);
   if (end.exit === "harness_failed") return { notice: `**Failed**${failure ? `: ${failure}` : "."} ${AGAIN}`, failed: `the harness failed${failure ? `: ${failure}` : ""}` };
   if (end.exit === "lost" && end.why === "no_computer") return { notice: `**Couldn't start:** no computer could be started for this run. ${AGAIN}`, failed: "no computer could be started" };
   if (end.exit === "lost" && end.why === "claude_signed_out") return { notice: `**Couldn't start:** Claude isn't signed in on this server: sign in again on the model step. ${AGAIN}`, failed: "Claude isn't signed in" };
   if (end.exit === "lost" && end.why === "untrusted") return { notice: "**Couldn't start:** this task holds code from outside its repositories, and the Claude plan's login never goes to such a computer.", failed: "untrusted code on the Claude plan" };
-  return { notice: `**Stopped before finishing:** the agent ended without a reply. ${AGAIN}`, failed: end.exit === "done" ? "ended without a reply" : `ended ${end.exit}${end.why ? `: ${end.why.slice(0, 300)}` : ""}` };
+  return { notice: `**Stopped before finishing:** the agent ended without a reply. ${AGAIN}`, failed: end.exit === "done" ? "ended without a reply" : `ended ${end.exit}${end.why ? `: ${head(end.why, 300)}` : ""}` };
 }
 
 export function createCodexBody(d: CodexBodyDeps): AttemptBody {
@@ -265,7 +265,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
           // with none, they stay owed.
           const close = carried?.close ? { close: carried.close } : {};
           if (carried?.close) for (let t = 1; t < turn; t++) await a.step(`codex:${t}:read`, () => d.inbox.settle({ ws: a.ws, agent: a.agent, task: a.task, attempt: a.attempt, item: a.item, authority: a.authority }, sandboxIdOf(a.item, `codex:${t}`)));
-          const unfinished = `couldn't start: ${end.why.slice(0, 300)}`;
+          const unfinished = `couldn't start: ${head(end.why, 300)}`;
           if (chat) return { reply: said, ...close, unfinished };
           await a.notice(`refused:${turn}`, said);
           const record = carried?.reported ?? carried?.closeNote;
@@ -367,7 +367,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
           return { unfinished: "only wrote a message, with no code change" };
         }
         // A run the progress watchdog stopped comes back later, as legacy's scheduled retry did, and says nothing until the last try.
-        if (end.stopReason === "progress" && end.exit !== "done" && !state.close && (await retryLater(a, turn))) return { unfinished: stalledWhy(state) };
+        if (end.stopReason === "progress" && end.exit !== "done" && !state.close && (await retryLater(a, turn))) return { unfinished: stalledWhy(state), retrying: true };
         const out = codexOutcome(end, state, scheduled(a.inputs));
         // What the turns read of the comments that arrived while they ran is answered by this run, once the run finished: no second
         // run starts for them. A run that failed leaves them owed.

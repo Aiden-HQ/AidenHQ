@@ -88,14 +88,17 @@ function encodeBody(req: PlanRequest, headers: Record<string, string>, fill: (v:
 
 const failed = (error: string): Outcome => ({ outcome: "failed", error });
 
-// A module's write tool answers `{ ok: false, ... }` when it refused before changing anything (an app busy with another
-// deploy, a path its API does not grant): the write failed, in the module's own words, and never reads as delivered.
-function refusedAnswer(v: unknown): string | undefined {
-  if (!isMap(v) || v.ok !== false) return undefined;
+// A module's write tool answers `{ ok: false, ... }` when it did not do what was asked. Its words (`error`, `detail` or `why`)
+// matching a refusal its connection documents as changing nothing (`no_effect`: an app busy with another deploy, a path its API
+// does not grant) make the write `failed`, in those words; any other `ok: false` may have acted (a run still going) and stays
+// as answered.
+function refusedAnswer(c: Connection | undefined, v: unknown): string | undefined {
+  if (!c || !isMap(v) || v.ok !== false) return undefined;
   const words = [v.error, v.detail, v.why].find((x): x is string => typeof x === "string" && x.trim() !== "");
+  if (words === undefined || !(c.no_effect ?? []).some((n) => n.status === undefined && n.error !== undefined && new RegExp(n.error).test(words))) return undefined;
   const rest = Object.fromEntries(Object.entries(v).filter(([k]) => !["ok", "error", "detail", "why"].includes(k)));
-  const more = Object.keys(rest).length ? JSON.stringify(rest).slice(0, 1_000) : "";
-  return [words, more].filter(Boolean).join(" ") || "the module refused the write";
+  // Cut on a whole character: the write's outcome is JSON, which refuses half a surrogate pair.
+  return Object.keys(rest).length ? `${words} ${Array.from(JSON.stringify(rest)).slice(0, 1_000).join("")}` : words;
 }
 const ToolAnswer = z.object({ content: z.array(z.unknown()) }).loose();
 
@@ -235,9 +238,9 @@ export function createExecutor(d: Deps): Executor {
     if (!("ok" in out) && out.error !== "no_handler") console.error(`executor: ${r.connection}.${r.tool}'s hook:answered failed: ${out.why}`);
   }
 
-  async function worker(r: Row, m: LoadedModule): Promise<Outcome> {
+  async function worker(r: Row, m: LoadedModule, c: Connection): Promise<Outcome> {
     const done = await receipt(r.effect_key);
-    if (done) return workerOutcome(done.result, r);
+    if (done) return workerOutcome(done.result, r, c);
     const out = await d.workers.invoke(m.name, `tool:${r.connection}.${r.tool}`, r.args, d.timeoutOf(r.connection), {
       ...callOpts(r, m),
       execute: { effectKey: r.effect_key },
@@ -251,12 +254,12 @@ export function createExecutor(d: Deps): Executor {
        on conflict (workspace_id, effect_key) do update set effect_key = excluded.effect_key returning result`,
       [d.ws, r.effect_key, JSON.stringify(out.value ?? null)],
     );
-    return workerOutcome(rows[0]?.result ?? null, r);
+    return workerOutcome(rows[0]?.result ?? null, r, c);
   }
 
   // A worker's recorded answer as the write's outcome: its refusal failed, anything else delivered.
-  function workerOutcome(result: unknown, r: Pick<Row, "connection" | "tool">): Outcome {
-    const refused = refusedAnswer(result);
+  function workerOutcome(result: unknown, r: Pick<Row, "connection" | "tool">, c: Connection): Outcome {
+    const refused = refusedAnswer(c, result);
     return refused === undefined ? { outcome: "delivered", result: capped(result, r) } : failed(refused);
   }
 
@@ -545,7 +548,7 @@ export function createExecutor(d: Deps): Executor {
           return out.outcome === "delivered" ? { outcome: "delivered", result: capped(out.result, r) } : out;
         }
         case "worker":
-          return worker(r, o.m);
+          return worker(r, o.m, o.c);
         case "adapter":
           return d.adapter ? d.adapter.execute(call) : failed(`${r.connection} is an adapter connection, and no adapter client is wired in this build`);
         case "http": {
@@ -561,7 +564,7 @@ export function createExecutor(d: Deps): Executor {
             // A lost answer the module can prove delivered (its own mark at the vendor) is delivered now. Anything else
             // stays unknown: a request just sent may still be landing, so "not there yet" proves nothing.
             const proof = await proven(r.effect_key, m).catch(() => "unknown" as const);
-            if (typeof proof === "object") return { outcome: "delivered", result: proof.result };
+            if (typeof proof === "object" && proof.state === "delivered") return { outcome: "delivered", result: proof.result };
           }
           if (out.outcome === "delivered" && m) await delivered(r, m, out.result);
           return out;
@@ -577,7 +580,10 @@ export function createExecutor(d: Deps): Executor {
       if (w.ws !== d.ws) return "unknown";
       // A receipt proves a module's own write whatever has become of the module since.
       const done = await receipt(w.effectKey);
-      if (done) return refusedAnswer(done.result) === undefined ? { state: "delivered" as const, result: capped(done.result, { connection: w.connection, tool: "result" }) } : "failed";
+      if (done) {
+        const refused = refusedAnswer(owner(w.connection)?.c, done.result);
+        return refused === undefined ? { state: "delivered" as const, result: capped(done.result, { connection: w.connection, tool: "result" }) } : { state: "failed" as const, error: refused };
+      }
       const o = owner(w.connection);
       if (o?.c.transport.kind === "adapter" && d.adapter?.status) return d.adapter.status(w);
       if (o?.c.transport.kind === "http" && o.m.bundle) return proven(w.effectKey, o.m);
