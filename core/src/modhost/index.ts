@@ -576,8 +576,14 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   // A connection whose saved accounts no longer fit its destination (a setting or a new revision moved its endpoint or
   // tenant) can't be used: the status record says so, so every surface shows the reconnect. One signed out only for
   // that is connected again once its accounts fit once more.
+  // A secret map's entries are its accounts and need no sign-in: a row left `needs_connect` (carried, or made by an earlier load) while
+  // the map holds an entry is connected, as nothing else would ever read it.
+  const mapped = (name: string) => {
+    const t = registry.ownerOf(name)?.manifest.connections?.[name]?.transport;
+    return (t?.kind === "mcp" || t?.kind === "http") && typeof t.auth === "object" && "secret_map" in t.auth;
+  };
   const reconcileBindings = async () => {
-    const { rows } = await store.pool.query("select name from core.connections where workspace_id = $1 and (status = 'connected' or (status = 'needs_connect' and unbound)) and module = any($2)", [o.ws, [...registry.modules.keys()]]);
+    const { rows } = await store.pool.query("select name from core.connections where workspace_id = $1 and (status in ('connected', 'needs_connect')) and module = any($2)", [o.ws, [...registry.modules.keys()]]);
     for (const r of rows) {
       const name = String(r.name);
       if (!(await creds.accounts(name)).length) continue;
@@ -588,7 +594,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
         const now = await tx.query("select status, unbound from core.connections where workspace_id = $1 and name = $2 for update", [o.ws, name]);
         const row = now.rows[0];
         if (row?.status === "connected" && !fits) await reportStatus(tx, o.ws, name, { status: "needs_connect", unbound: true, ...(changed ? { problem: `Your ${registry.ownerOf(name)?.manifest.connections?.[name]?.title ?? registry.ownerOf(name)?.manifest.title ?? name} app changed since it was connected: Connect again` } : {}) });
-        else if (row?.status === "needs_connect" && row.unbound === true && fits) await reportStatus(tx, o.ws, name, { status: "connected" });
+        else if (row?.status === "needs_connect" && fits && (row.unbound === true || mapped(name))) await reportStatus(tx, o.ws, name, { status: "connected" });
       });
     }
   };
