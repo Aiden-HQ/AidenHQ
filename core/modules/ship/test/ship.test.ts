@@ -354,6 +354,33 @@ test("the cap counters a dropped row gives back are the ones its round decides w
   expect(tasks(await feed(h, event("status", { head: "h1", prs: [30] })))).toEqual([expect.objectContaining({ markers: [`ship:fix:${REPO}#30:h1:g1:review`] })]);
 });
 
+test("an imported fix row does not wait at this head, and a new fix re-files it", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  // The import cannot know the task's status: its row is not Ship-filed, so it must not park the PR.
+  await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation, task) values ('ship:fix:acme/api#31:h1:g1:review', 'acme/api', 31, 'h1', 1, 'legacy-task')");
+  await h.facts({ review: { passed: false, open_findings: 1 } });
+  const out = await feed(h, event("pull_request.labeled", { number: 31, label: "ship", actor: "maya" }));
+  expect(tasks(out)).toEqual([expect.objectContaining({ markers: [`ship:fix:${REPO}#31:h1:g1:review`] })]);
+  expect((await rows(h, "select filed, task, ended from mod_ship.fixes where number = 31"))[0]).toEqual({ filed: true, task: null, ended: false });
+});
+
+test("a reopened fix stays ended while a newer fix is at work", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ review: { passed: false, open_findings: 1 } });
+  expect(tasks(await feed(h, event("pull_request.labeled", { number: 32, label: "ship", actor: "maya" })))).toHaveLength(1);
+  await taskEvent(h, "task.created", "t32a", [`ship:fix:${REPO}#32:h1:g1:review`]);
+  // Its end asks the next fix at the new head; that task is the one at work now.
+  await h.facts({ head: "h2", review: { passed: false, open_findings: 1 } });
+  expect(tasks(await taskEvent(h, "task.done", "t32a"))).toEqual([expect.objectContaining({ markers: [`ship:fix:${REPO}#32:h2:g1:review`] })]);
+  await taskEvent(h, "task.created", "t32b", [`ship:fix:${REPO}#32:h2:g1:review`]);
+  // Reopening the earlier task must not revive it beside the current one.
+  expect(await taskEventWith(h, "task.reopened", "t32a", null)).toEqual([]);
+  expect((await rows(h, "select ended from mod_ship.fixes where task = 't32a'"))[0]).toEqual({ ended: true });
+  expect((await op(h, "codehost:facts", { repo: REPO, branch: "agent/1/x", task: "t32a" })) as { ship: { filedOn: string[] } }).toMatchObject({ ship: { filedOn: ["t32b"] } });
+});
+
 test("a retargeted PR waits for a fix at work instead of updating its branch under it", async () => {
   h = await fresh();
   await h.setting("ship", ship);

@@ -356,8 +356,9 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
   }
   const partial = { carry, carryHead: r.carry_head, threads: { before: ids(taken.filter((x) => x.head !== f.head && x.ended === true)), here: waiting.length ? { ids: ids(waiting), ended: waiting.every((x) => x.ended === true) } : null } };
   const wantedFixes = f.state === "open" ? wantedAll(s, leftover ? { ...f, dirty: true } : f, partial) : [];
-  // A task asked at this head for any of what is wanted now: waited for, or ended with nothing pushed (a kind no task covers is asked for).
-  const asked = wantedFixes.length ? (await q("select marker, ended from fixes where repo = $1 and number = $2 and head = $3 and generation = $4 and marker like 'ship:fix:%'", [repo, n, f.head, r.generation])).rows : [];
+  // A Ship-filed task asked at this head for any of what is wanted now: waited for, or ended with nothing pushed (a kind no task
+  // covers is asked for). An imported row's task may have closed before the import, so it never makes the round wait.
+  const asked = wantedFixes.length ? (await q("select marker, ended from fixes where repo = $1 and number = $2 and head = $3 and generation = $4 and filed and marker like 'ship:fix:%'", [repo, n, f.head, r.generation])).rows : [];
   const covering = asked.filter((x) => String(x.marker).slice(markerPrefix(e.repo, n, at).length).split("+").some((k) => wantedFixes.some((w) => w === k)));
   const fixRow = busy ? { ended: false } : covering.length ? { ended: covering.every((x) => x.ended === true) } : undefined;
   const asks = (await q("select kind, tries, landed, (extract(epoch from now() - at) * 1000)::float8 as age from asks where repo = $1 and number = $2 and head = $3", [repo, n, f.head])).rows;
@@ -417,7 +418,8 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
   if (d.kind === "ask" && d.ask === "retarget") await q("update adoptions set retargeted = true where repo = $1 and number = $2", [repo, n]);
   if (d.kind === "fix") {
     const task = fixTask(e, n, at, d.fixes, s, f, d.fixes.includes("conflicts") ? leftover : undefined);
-    const first = await q("insert into fixes (marker, repo, number, head, generation, threads, filed) values ($1, $2, $3, $4, $5, $6, true) on conflict do nothing returning marker", [task.markers[0], repo, n, f.head, r.generation, JSON.stringify(d.fixes.includes("review") ? f.threads.map((t) => t.comment) : [])]);
+    // An imported row at the same marker is superseded: the fix is filed afresh, so its task is created and linked again.
+    const first = await q("insert into fixes (marker, repo, number, head, generation, threads, filed) values ($1, $2, $3, $4, $5, $6, true) on conflict (marker) do update set filed = true, task = null, ended = false, at = now() where fixes.filed = false returning marker", [task.markers[0], repo, n, f.head, r.generation, JSON.stringify(d.fixes.includes("review") ? f.threads.map((t) => t.comment) : [])]);
     if (first.rowCount) {
       await q("update adoptions set wakes = wakes + 1, rounds = rounds + 1 where repo = $1 and number = $2", [repo, n]);
       // The one smaller retry of the approval check is asked at this head: a later head that still fails is dismissed.
@@ -511,7 +513,8 @@ async function onTask(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg): Promise<E
   }
   // A reopened task is at work again: its fix no longer ended, so the PR waits for it rather than merging or filing a second one.
   if (e.data.kind === "task.reopened") {
-    const { rows } = await q("update fixes set ended = false where task = $1 and ended returning repo, number", [id]);
+    // Only when no newer fix is at work on the same PR: the push gate admits one task at a time, so an older reopened task stays ended.
+    const { rows } = await q("update fixes set ended = false where task = $1 and ended and not exists (select 1 from fixes o where o.repo = fixes.repo and o.number = fixes.number and o.task is not null and o.task <> $1 and not o.ended) returning repo, number", [id]);
     // A cap or stall hold was about this fix: it resumes with the task, so the engineer's push is not refused and the PR waits.
     await q("update adoptions a set state = 'active', held_kind = null, held_why = null from fixes f where f.task = $1 and f.repo = a.repo and f.number = a.number and a.state = 'held' and a.held_kind in ('cap', 'stall') and a.held_for is distinct from 'reapprove'", [id]);
     return rounds(q, ctx, e.data.position, rows, cfg);
