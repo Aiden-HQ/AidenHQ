@@ -31,6 +31,8 @@ const message = (e: unknown) => (e instanceof HttpStatusError ? e.body.why : e i
 export function SetupFlow({ module, inline, onDone, onSignIn }: { module: string; inline?: boolean; onDone: () => void; onSignIn: () => void }) {
   const [flows, setFlows] = useState<Flow[] | null | undefined>(undefined);
   const [error, setError] = useState("");
+  // A press may save a later step's secret (Slack's Create saves the client id): each finished press reads the steps again.
+  const [pressed, setPressed] = useState(0);
   const tiles = useQuery(QUERIES.connections, onSignIn);
   const tile = tiles.data;
   const mine = [...(tile?.tiles ?? []), ...(tile?.added ?? [])].find((t) => t.module === module);
@@ -49,11 +51,11 @@ export function SetupFlow({ module, inline, onDone, onSignIn }: { module: string
     // A sign-in may save a step's secret too (Slack's Allow saves the bot token): read the steps again when a connection changes.
     const off = subscribe(["connections"], () => void load());
     return () => ((live = false), off());
-  }, [module, onSignIn]);
+  }, [module, onSignIn, pressed]);
   const body = !flows || !tile ? (
     <p className="setup-hint" role="status">{error || tiles.error ? `Couldn't load setup: ${error || tiles.error}` : flows === null ? "This module has no setup." : "Loading…"}</p>
   ) : (
-    <Ways module={module} flows={flows} connect={signin ? { id: signin.name, label: signin.title, signin: signin.signin } : undefined} onDone={onDone} onSignIn={onSignIn} done={mine?.setup?.done === true} pairings={[...tile.tiles, ...tile.added].flatMap((t) => (t.module === module && t.pairing ? [t.pairing] : []))} inline={inline} />
+    <Ways module={module} flows={flows} connect={signin ? { id: signin.name, label: signin.title, signin: signin.signin } : undefined} onPressed={() => setPressed((n) => n + 1)} onDone={onDone} onSignIn={onSignIn} done={mine?.setup?.done === true} pairings={[...tile.tiles, ...tile.added].flatMap((t) => (t.module === module && t.pairing ? [t.pairing] : []))} inline={inline} />
   );
   if (inline) return body;
   return (
@@ -67,7 +69,7 @@ export function SetupFlow({ module, inline, onDone, onSignIn }: { module: string
   );
 }
 
-function Ways({ module, flows, connect, done, pairings, inline, onDone, onSignIn }: { module: string; flows: Flow[]; connect?: Connectable; done: boolean; pairings: { paired: boolean; connection: string }[]; inline?: boolean; onDone: () => void; onSignIn: () => void }) {
+function Ways({ module, flows, connect, onPressed, done, pairings, inline, onDone, onSignIn }: { module: string; flows: Flow[]; connect?: Connectable; onPressed: () => void; done: boolean; pairings: { paired: boolean; connection: string }[]; inline?: boolean; onDone: () => void; onSignIn: () => void }) {
   // `?pair=<connection>` ("Pair again", "Finish pairing") names the pairing to open; the module's only unpaired one stands in for it.
   const asked = new URLSearchParams(location.hash.split("?")[1] ?? "").get("pair");
   const pairing = pairings.find((p) => p.connection === asked) ?? (asked === null ? pairings.find((p) => !p.paired) : undefined) ?? pairings[0];
@@ -125,7 +127,7 @@ function Ways({ module, flows, connect, done, pairings, inline, onDone, onSignIn
       {done && new URLSearchParams(location.hash.split("?")[1] ?? "").get("change") === "1" && <Banner>Changing setup: your current choices are shown. Pasting a secret replaces the saved one (its value is never shown).</Banner>}
       {flows.length > 1 && <Segmented label="Way to set up" options={flows.map((f) => [f.id, f.label] as const)} value={way} onChange={setWay} />}
       {flow.steps.map((s, i) => (
-        <StepCard key={`${flow.id}:${s.id}`} module={module} flow={flow.id} step={s} connect={connect} n={i + 1} state={complete || i < n ? "done" : i === n ? "open" : "wait"} onSignIn={onSignIn} onDone={() => setFinished((f) => ({ ...f, [way]: Math.max(f[way] ?? 0, i + 1) }))} />
+        <StepCard key={`${flow.id}:${s.id}`} module={module} flow={flow.id} step={s} connect={connect} onPressed={onPressed} n={i + 1} state={complete || i < n ? "done" : i === n ? "open" : "wait"} onSignIn={onSignIn} onDone={() => setFinished((f) => ({ ...f, [way]: Math.max(f[way] ?? 0, i + 1) }))} />
       ))}
       {complete && !inline && (
         <footer className="setup-foot">
@@ -158,7 +160,7 @@ function Step({ n, title, state, children }: { n: number; title: string; state: 
   );
 }
 
-function StepCard({ module, flow, step, connect, n, state, onDone, onSignIn }: { module: string; flow: string; step: StepDecl; connect?: Connectable; n: number; state: "open" | "done" | "wait"; onDone: () => void; onSignIn: () => void }) {
+function StepCard({ module, flow, step, connect, onPressed, n, state, onDone, onSignIn }: { module: string; flow: string; step: StepDecl; connect?: Connectable; onPressed: () => void; n: number; state: "open" | "done" | "wait"; onDone: () => void; onSignIn: () => void }) {
   const [value, setValue] = useState("");
   const [asked, setAsked] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
@@ -174,6 +176,7 @@ function StepCard({ module, flow, step, connect, n, state, onDone, onSignIn }: {
         await connectionsApi.step(module, flow, step.id, input, step.kind === "action" ? (press.current ??= uuid()) : undefined);
         press.current = undefined;
         setValue("");
+        onPressed();
         onDone();
       } catch (e) {
         // A refusal is a definite answer, so the next press is a new one; a lost, proxied, failed-server or unknown answer keeps the id, and a retry runs once.
@@ -184,7 +187,7 @@ function StepCard({ module, flow, step, connect, n, state, onDone, onSignIn }: {
         setBusy(false);
       }
     },
-    [module, flow, step, onDone, onSignIn],
+    [module, flow, step, onDone, onPressed, onSignIn],
   );
   // The wait is over once this module's sign-in reads connected after a `connections` event (any event: a burst keeps only its
   // last one, and a problem, a pasted key or another module's change must not count as a sign-in).

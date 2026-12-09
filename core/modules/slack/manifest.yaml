@@ -596,6 +596,13 @@ setup_flows:
           # The instance's one Slack app carries the bot too.
           part: advanced
           board_url: "{signin_url}"
+      # Saved by Create the app; pasted only for an app it didn't make.
+      - id: slack_client_id
+        kind: paste
+        secret: slack_client_id
+        if_unsaved: true
+        title: Client ID, if AidenHQ didn't make the app
+        text: Open [your app's Basic Information](https://api.slack.com/apps/{settings.slack_app_id}) and copy the **Client ID** under **App Credentials**.
       - id: allow
         kind: wait
         title: Allow it in Slack
@@ -665,6 +672,13 @@ setup_flows:
           # The instance's one Slack app carries the bot too.
           part: advanced
           board_url: "{signin_url}"
+      # Saved by Create the app; pasted only for an app it didn't make.
+      - id: slack_client_id
+        kind: paste
+        secret: slack_client_id
+        if_unsaved: true
+        title: Client ID, if AidenHQ didn't make the app
+        text: Open [your app's Basic Information](https://api.slack.com/apps/{settings.slack_app_id}) and copy the **Client ID** under **App Credentials**.
       - id: allow
         kind: wait
         title: Allow it in Slack

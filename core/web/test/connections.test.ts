@@ -531,6 +531,22 @@ describe("a paste step needed only while unsaved", () => {
     });
 });
 
+describe("a press that saves a later step's secret", () => {
+  // Slack's Create saves the client id: the steps are read again after the press, so its paste is passed by.
+  it("reads the steps again, and the saved paste is done", async () => {
+    let created = false;
+    const flows = () => ({ module: "slack", flows: [{ id: "slack", label: "Connect Slack", steps: [{ id: "create_app", kind: "action", title: "Create the app" }, { id: "slack_client_id", kind: "paste", secret: "slack_client_id", title: "Client ID", if_unsaved: true, saved: created }, { id: "slack_live_app_token", kind: "paste", secret: "slack_live_app_token", title: "App-level token" }] }] });
+    const { el } = await mount(createElement(SetupFlow, { module: "slack", onDone: () => {}, onSignIn: () => {} }), {
+      "GET /api/connections": () => ({ ...list, tiles: [tile("slack", { state: "not_connected", label: "Not connected" })] }),
+      "GET /api/connections/setup/slack": () => flows(),
+      "POST /api/connections/setup/slack": () => ((created = true), { result: { ok: true } }),
+    });
+    await act(async () => button(el, "Create app").click());
+    await settle();
+    expect(el.querySelector(".setup-step.open h2")?.textContent).toContain("App-level token");
+  });
+});
+
 describe("reopening a finished setup to pair again", () => {
   // An install set up before (its bot and app tokens saved, the one-off setup token never kept) opens at the pairing, never at step one.
   it("opens at the pairing step past a one-off token left unsaved", async () => {
