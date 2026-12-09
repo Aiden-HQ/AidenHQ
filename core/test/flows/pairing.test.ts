@@ -25,8 +25,8 @@ const world = sharedWorld(
     await w.q("update core.connections set status = 'needs_connect', account = null, problem = null where workspace_id = $1 and name in ('pair_tg', 'pair_wa')", [w.ws]);
   },
   {
-    tables: () => ["core.source_accounts", "core.source_scopes"],
-    settle: async ({ w }) => void (await until("the account syncs the last test started have run", async () => (await w.q("select 1 from absurd.t_runs where state not in ('completed', 'failed', 'cancelled')")).length === 0 && true)),
+    // The adapter forgets its links first, or the source's next pass would link them again once the rows are back.
+    settle: async ({ w, fake }) => void (fake.reset(), await until("the account syncs the last test started have run", async () => (await w.q("select 1 from absurd.t_runs where state not in ('completed', 'failed', 'cancelled')")).length === 0 && true)),
   },
 );
 
@@ -183,7 +183,7 @@ async function setup() {
     return { status: 200, body: r.output.parse(JSON.parse(JSON.stringify(out))) };
   };
   const row = async (name: string) => (await w.core.store.pool.query("select status, account from core.connections where workspace_id = $1 and name = $2", [w.ws, name])).rows[0] as { status: string; account: string | null };
-  return { w, fake, call, row, db: w.db, close: () => w.close() };
+  return { w, fake, call, row, db: w.db, core: w.core, close: () => w.close() };
 }
 const CONNECT = "/api/connections/:id/connect";
 const PAIR = "/api/connections/:id/pair";
