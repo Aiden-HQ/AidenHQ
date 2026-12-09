@@ -109,3 +109,4 @@ export function refusalBody(r: Refusal & Record<string, unknown>): RefusalBody {
   const { kind: _kind, ...rest } = r;
   return RefusalBody.parse(rest);
 }
+// probe
