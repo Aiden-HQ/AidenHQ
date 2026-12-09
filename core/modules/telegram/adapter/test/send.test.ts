@@ -94,7 +94,8 @@ test("an account's actions keep their pace: one per chat per 10 s, a draft count
   expect(await react("-1")).toMatchObject({ outcome: "failed", error: expect.stringContaining("one action per chat every 10 s") });
   expect(fake.calls.filter((c) => c._ === "addMessageReaction")).toHaveLength(1);
   expect((await react("-01")).outcome).toBe("failed"); // another spelling of the same chat
-  expect((await s.dispatch("draft", { chat_id: "-1", text: "hi" })).outcome).toBe("failed"); // Telegram syncs a draft to the account's other devices
+  expect((await s.dispatch("draft", { chat_id: "-5", text: "hi" })).outcome).toBe("delivered"); // Telegram syncs a draft to the account's other devices, so it takes the chat's slot
+  expect((await react("-5")).outcome).toBe("failed");
   t += 11_000;
   expect((await react("-1")).outcome).toBe("delivered");
 });
@@ -102,11 +103,11 @@ test("an account's actions keep their pace: one per chat per 10 s, a draft count
 test("an agent may revise the draft it saved, until the owner changes it; it never replaces one the owner already had", async () => {
   const { fake, send } = setup();
   fake.on("setChatDraftMessage", {});
-  fake.on("getChat", { id: -1, type: { _: "chatTypeSupergroup", is_channel: false }, draft_message: { _: "draftMessage" } });
+  const held = (text: string) => fake.on("getChat", { id: -1, type: { _: "chatTypeSupergroup", is_channel: false }, draft_message: { _: "draftMessage", content: { _: "draftMessageContentText", text: { _: "formattedText", text, entities: [] } } } });
+  held("the owner's own draft");
   expect((await send.dispatch("draft", { chat_id: "-1", text: "hi" })).outcome).toBe("failed");
   expect(fake.calls.some((c) => c._ === "setChatDraftMessage")).toBe(false);
   fake.on("getChat", { id: -1, type: { _: "chatTypeSupergroup", is_channel: false } });
-  const held = (text: string) => fake.on("getChat", { id: -1, type: { _: "chatTypeSupergroup", is_channel: false }, draft_message: { _: "draftMessage", content: { _: "draftMessageContentText", text: { _: "formattedText", text, entities: [] } } } });
   expect((await send.dispatch("draft", { chat_id: "-1", text: "first" })).outcome).toBe("delivered");
   held("first"); // the chat now holds what the agent saved
   expect((await send.dispatch("draft", { chat_id: "-1", text: "second" })).outcome).toBe("delivered");
