@@ -30,7 +30,12 @@ test("the app is made and updated with the bot, and the bot's ways lead through 
   const http = flows.find((f) => f.id === "slack-bot-http")?.steps ?? [];
   expect(http.find((s) => s.secret === "slack_live_bot_token")?.text).toContain("Bot User OAuth Token");
   expect(http.find((s) => s.secret === "slack_signing_secret")?.text).toContain("Signing Secret");
-  expect(http[0]?.text).toContain("/slack/events");
+  // The secret is saved before Slack verifies an address, and all three of Slack's request URLs are named.
+  expect(http.findIndex((s) => s.secret === "slack_signing_secret")).toBeLessThan(http.findIndex((s) => s.id === "events"));
+  const events = http.find((s) => s.id === "events")?.text ?? "";
+  expect(events).toContain("/slack/events");
+  expect(events).toContain("Interactivity & Shortcuts");
+  expect(events).toContain("Slash Commands");
 });
 
 test("the Slack app steps ask for the board's sign-in address as the callback, and it fills in only on an https board", () => {
