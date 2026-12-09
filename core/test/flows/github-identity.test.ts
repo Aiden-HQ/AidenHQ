@@ -246,9 +246,10 @@ test("a private key pasted on one line (a single-line box took its line breaks o
 
 test("a direct merge asks for workflows only when its PR changes one: an installation short of it still merges the rest as the App", async () => {
   const installed: Record<string, Record<string, string>> = { "acme/api": { contents: "write", metadata: "read" } };
-  let files = [{ filename: "src/index.ts", status: "modified" }];
+  const clock = { now: Date.now() };
+  let files: { filename: string; status: string; previous_filename?: string }[] = [{ filename: "src/index.ts", status: "modified" }];
   g = await pool("merge", {
-    app: app({ installed }),
+    app: app({ installed, clock }),
     publish: { listed: () => true },
     stubs: { reviewer: { manifest: "worker: { entry: src/main.ts }\nprovides: [review_gate]", main: `export default { ops: { review: (rest) => { if (rest !== "gate") throw new Error("no review op " + rest); return { verdict: "pass", reasons: [] }; } } };` } },
   });
@@ -298,4 +299,20 @@ test("a direct merge asks for workflows only when its PR changes one: an install
   expect([path(mutations(g).at(-1)!), mutations(g).at(-1)?.headers.authorization]).toEqual(["/repos/acme/api/pulls/7/merge", APP]);
   expect(await account()).toBe("app:12345");
   expect(mints()).toEqual([{ contents: "write" }, { contents: "write", workflows: "write" }]);
+  // A rename out of .github/workflows/ (its previous path) still asks workflows.
+  clock.now += 11 * 60_000;
+  installed["acme/api"] = { contents: "write", metadata: "read" };
+  files = [{ filename: "docs/ci.md", status: "renamed", previous_filename: ".github/workflows/ci.yml" }];
+  expect(await g.call("pr_merge", { repo: "acme/api", number: 7, head: SHA })).toMatchObject({ kind: "ok" });
+  expect(mutations(g).at(-1)?.headers.authorization).toBe(OWNER);
+  // A list cut at GitHub's 3,000 (30 pages of 100 with no workflow) may hide one: workflows is asked.
+  files = Array.from({ length: 100 }, (_, i) => ({ filename: `src/f${i}.ts`, status: "modified" }));
+  expect(await g.call("pr_merge", { repo: "acme/api", number: 7, head: SHA })).toMatchObject({ kind: "ok" });
+  expect(mutations(g).at(-1)?.headers.authorization).toBe(OWNER);
+  // A files read that fails refuses the merge at filing: an outage never files it as the owner.
+  const merged = mutations(g).filter((r) => path(r) === "/repos/acme/api/pulls/7/merge").length;
+  const healthy = g.vendor.state.answer;
+  g.vendor.state.answer = (r, n) => (r.method === "GET" && path(r) === "/repos/acme/api/pulls/7/files" ? { status: 503, body: { message: "Server Error" } } : healthy(r, n));
+  expect(await g.call("pr_merge", { repo: "acme/api", number: 7, head: SHA })).toMatchObject({ kind: "refused", code: "plan_failed", why: expect.stringContaining("could not read acme/api#7's changed files") });
+  expect(mutations(g).filter((r) => path(r) === "/repos/acme/api/pulls/7/merge")).toHaveLength(merged);
 }, 60_000);

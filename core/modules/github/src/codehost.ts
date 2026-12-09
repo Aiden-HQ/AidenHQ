@@ -117,10 +117,12 @@ async function mergeStateOf(gh: GitHub, owner: string, name: string, number: num
   return state;
 }
 
-const WORKFLOW_FILE = /^\.github\/workflows\//;
+// The push path's rule (core/src/sandbox/push.ts): a path under .github/workflows/ may need `workflows`.
+const WORKFLOW_FILE = /(^|\/)\.github\/workflows\//;
 /** Whether the merge's diff changes a workflow file: GitHub refuses an App short of `workflows` on one. A list cut at
- *  GitHub's 3,000, or one that can't be read, counts as a change: a narrower ask is never sent blind. */
-async function changesWorkflows(gh: GitHub, owner: string, name: string, number: number): Promise<boolean> {
+ *  GitHub's 3,000 counts as a change (a file past it may be a workflow). A list that can't be read is `undefined`: the
+ *  plan asks again later rather than guess an identity from an outage. */
+async function changesWorkflows(gh: GitHub, owner: string, name: string, number: number): Promise<boolean | undefined> {
   try {
     for (let page = 1; page <= FILE_PAGES; page++) {
       const got = PrFile.parse(await gh.get(`/repos/${owner}/${name}/pulls/${number}/files`, { per_page: 100, page }));
@@ -128,7 +130,7 @@ async function changesWorkflows(gh: GitHub, owner: string, name: string, number:
       if (got.length < 100) return false;
     }
   } catch {
-    return true;
+    return undefined;
   }
   return true;
 }
@@ -542,8 +544,11 @@ export const codehostWrites: Record<string, Write> = {
       if (a.stack && a.method && !a.mark) return { requests: [request("PUT", `/repos/${owner}/${name}/pulls/${a.number}/merge-async`, { sha: a.head, merge_action: a.stack })] };
       if (!a.method || !a.mark) throw new Refused("the merge was not checked: ask for it again");
       // `workflows` only when this PR's diff changes one: the route names it as the ceiling, so an installation short of it
-      // still merges every other PR as the App.
-      const narrowed = (await changesWorkflows(gh, owner, name, a.number)) ? {} : { permissions: ["contents"] };
+      // still merges every other PR as the App. An unread list refuses the merge: it is never filed as the owner because a
+      // read happened to fail.
+      const changed = await changesWorkflows(gh, owner, name, a.number);
+      if (changed === undefined) throw new Refused(`could not read ${owner}/${name}#${a.number}'s changed files, so the merge was not filed: ask for it again`);
+      const narrowed = changed ? {} : { permissions: ["contents"] };
       return { requests: [{ ...request("PUT", `/repos/${owner}/${name}/pulls/${a.number}/merge`, { sha: a.head, merge_method: a.method, commit_message: a.mark }), ...narrowed }] };
     },
     async (a, { gh, ctx }, recheck) => {
