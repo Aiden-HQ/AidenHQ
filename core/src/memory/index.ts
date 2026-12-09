@@ -52,6 +52,23 @@ const INSTANT = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}(:\d{2}(\.\d+)?)?(Z|[+-]\d{2}:\d{
 const BAD_ENDS = `ends is "${NEVER}" (a lesson or how something works), a task ("#12": the fact holds while that task is open) or a UTC instant ("2026-12-10T09:00Z")`;
 const instantOf = (d: Date) => `${d.toISOString().slice(0, 16)}Z`;
 
+// A task a fact names: a number after `#`, `T-` (the board's identifier) or `WOR-` (legacy's, whose numbers the cutover kept). Not one
+// glued to a word, a path or an entity (a repo's `Name#1`, an issue URL's anchor, `&#39;`). The memory_task_ends migration reads the same pattern.
+const TASK_REF = /(?<![\w/&#-])(?:#|T-|WOR-)(\d{1,9})(?!\d)/g;
+const refsOf = (...texts: string[]): number[] => [...new Set(texts.flatMap((t) => [...t.matchAll(TASK_REF)].map((m) => Number(m[1]))))];
+const Named = z.object({ id: z.string(), number: z.coerce.number(), closed: z.boolean() });
+
+/**
+ * The task a fact ends with, from the tasks its words name (never a chat, which never closes): a closed one if any is named, else
+ * the first open one. Undefined when the words name no task of this workspace.
+ */
+async function namedTask(tx: Tx, ws: WorkspaceId, texts: string[]): Promise<z.infer<typeof Named> | undefined> {
+  const refs = refsOf(...texts);
+  if (!refs.length) return undefined;
+  const { rows } = await tx.query("select id, number, status in ('done', 'cancelled') as closed from core.tasks where workspace_id = $1 and number = any($2) and chat_agent is null", [ws, refs]);
+  return rows.map((r) => Named.parse(r)).sort((a, b) => Number(b.closed) - Number(a.closed) || refs.indexOf(a.number) - refs.indexOf(b.number))[0];
+}
+
 /** A fact's line as memory shows it, and the parts it is made of. `ends` is null for a fact that never ends. */
 type Line = { day: string; src: string; fact: string; ends: string | null };
 const lineOf = (m: Line) => `- (${m.day}, src: ${m.src}${m.ends === null ? "" : `, ends ${ENDS_TASK.test(m.ends) ? `when ${m.ends} closes` : m.ends}`}) ${m.fact}`;
@@ -167,14 +184,27 @@ async function endsOf(tx: Tx, ws: WorkspaceId, ends: string, now: Date): Promise
 // A checked condition as its line shows it: an instant to the minute, a task as its number.
 const shown = (u: Ends, given: string) => (u.ends_at ? instantOf(u.ends_at) : u.ends_task ? given : null);
 
+/**
+ * A new fact's condition, and the `ends` it is shown with. `never` is a lesson unless the fact's own words name a task: a fact about
+ * a task holds while it is open and is refused once it is closed (it no longer holds), so no fact outlives the task it is about. The
+ * source is not read: a lesson's source is the run that showed it, and that run's task always closes.
+ */
+async function endsFor(tx: Tx, ws: WorkspaceId, ends: string, fact: string, now: Date): Promise<{ cond: Ends | Refusal; given: string }> {
+  const named = ends === NEVER ? await namedTask(tx, ws, [fact]) : undefined;
+  if (!named) return { cond: await endsOf(tx, ws, ends, now), given: ends };
+  const given = `#${named.number}`;
+  const cond = await endsOf(tx, ws, given, now);
+  return { cond: "kind" in cond ? refuse(cond.code, `the fact names task ${given}: ${cond.why}; say what is still true without it, or name a time`) : cond, given };
+}
+
 /** Notes one fact for the agent, under the legacy checks; secrets are redacted, a duplicate or forgotten fact refused. */
 export async function note(tx: Tx, ws: WorkspaceId, agent: AgentId, n: { fact: string; src: string; day: string; ends: string }, w: Write): Promise<{ ok: true } | Refusal> {
   const c = await claim(tx, ws, w);
   if (!c.fresh) return Answer.parse(c.result);
   await lock(tx, ws, agent);
-  const ends = await endsOf(tx, ws, n.ends, w.now);
+  const { cond: ends, given } = await endsFor(tx, ws, n.ends, n.fact, w.now);
   const lines = await live(tx, ws, agent, w.now);
-  const line = { day: n.day, src: redactLine(n.src), fact: redactLine(n.fact), ends: "kind" in ends ? null : shown(ends, n.ends) };
+  const line = { day: n.day, src: redactLine(n.src), fact: redactLine(n.fact), ends: "kind" in ends ? null : shown(ends, given) };
   const answer = ("kind" in ends ? ends : undefined) ?? (await check(tx, ws, agent, line, lines)) ?? (sizeOf([...lines, line]) > MEMORY_MAX ? refuse("memory_full", FULL) : undefined);
   if (!answer && !("kind" in ends)) {
     await tx.query("insert into core.memory (workspace_id, agent_id, fact, src, day, ends_at, ends_task) values ($1, $2, $3, $4, $5, $6, $7)", [ws, agent, line.fact, line.src, n.day, ends.ends_at, ends.ends_task]);
@@ -239,9 +269,10 @@ export async function forget(tx: Tx, ws: WorkspaceId, agent: AgentId, match: str
  * forgotten for good. `digest` is the one `read` returned: a memory that changed since is refused, so a rewrite never drops a
  * line it did not see.
  */
-export async function rewrite(tx: Tx, ws: WorkspaceId, agent: AgentId, r: { facts: Fact[]; digest: string }, w: Write): Promise<{ ok: true; size: number; forgotten: number } | Refusal> {
+export async function rewrite(tx: Tx, ws: WorkspaceId, agent: AgentId, r: { facts: Fact[]; digest: string }, w: Write): Promise<{ ok: true; size: number; lines?: number | undefined; before?: number | undefined } | Refusal> {
   const c = await claim(tx, ws, w);
-  const Rewrote = z.union([z.object({ ok: z.literal(true), size: z.number(), forgotten: z.number() }), z.object({ kind: z.literal("refused"), code: z.string(), why: z.string() })]);
+  // A receipt saved before the counts were exact has only its size: a retry still reads it.
+  const Rewrote = z.union([z.object({ ok: z.literal(true), size: z.number(), lines: z.number().optional(), before: z.number().optional() }), z.object({ kind: z.literal("refused"), code: z.string(), why: z.string() })]);
   if (!c.fresh) return Rewrote.parse(c.result);
   await lock(tx, ws, agent);
   const result = await rewriteOnce(tx, ws, agent, r, w.now);
@@ -249,7 +280,7 @@ export async function rewrite(tx: Tx, ws: WorkspaceId, agent: AgentId, r: { fact
   return result;
 }
 
-async function rewriteOnce(tx: Tx, ws: WorkspaceId, agent: AgentId, r: { facts: Fact[]; digest: string }, now: Date): Promise<{ ok: true; size: number; forgotten: number } | Refusal> {
+async function rewriteOnce(tx: Tx, ws: WorkspaceId, agent: AgentId, r: { facts: Fact[]; digest: string }, now: Date): Promise<{ ok: true; size: number; lines: number; before: number } | Refusal> {
   const lines = await live(tx, ws, agent, now);
   if (r.digest !== digestOf(lines)) return refuse("memory_changed", "memory changed since you read it: memory_read again, then rewrite");
   const next: (Line & { id?: string; cond?: Ends })[] = [];
@@ -265,12 +296,12 @@ async function rewriteOnce(tx: Tx, ws: WorkspaceId, agent: AgentId, r: { facts: 
     if (!/^\d{4}-\d{2}-\d{2}$/.test(l.day) || Number.isNaN(Date.parse(l.day)) || new Date(`${l.day}T00:00:00Z`).toISOString().slice(0, 10) !== l.day) return refuse("bad_date", `facts[${n}] needs its date as YYYY-MM-DD`);
     const bad = lineRefusal(l.fact, l.src);
     if (bad) return bad;
-    const cond = await endsOf(tx, ws, raw.ends, now);
+    const { cond, given } = await endsFor(tx, ws, raw.ends, l.fact, now);
     if ("kind" in cond) return refuse(cond.code, `facts[${n}]: ${cond.why}`);
     const gone = await tx.query("select 1 from core.memory_tombstones where workspace_id = $1 and agent_id = $2 and mark = $3", [ws, agent, mark(l.fact)]);
     if (gone.rowCount) return refuse("forgotten", `facts[${n}] was forgotten and stays forgotten`);
     if (next.some((x) => norm(x.fact) === norm(l.fact))) return refuse("duplicate", `facts[${n}] repeats an earlier line`);
-    next.push({ ...l, ends: shown(cond, raw.ends), cond });
+    next.push({ ...l, ends: shown(cond, given), cond });
   }
   if (sizeOf(next) > MEMORY_MAX) return refuse("memory_full", `the rewrite is ${sizeOf(next)} characters, over ${MEMORY_MAX}: merge or drop more lines`);
   const dropped = lines.filter((m) => !next.some((x) => x.id === m.id));
@@ -281,7 +312,8 @@ async function rewriteOnce(tx: Tx, ws: WorkspaceId, agent: AgentId, r: { facts: 
   }
   for (const l of next)
     if (l.cond) await tx.query("insert into core.memory (workspace_id, agent_id, fact, src, day, ends_at, ends_task) values ($1, $2, $3, $4, $5, $6, $7)", [ws, agent, l.fact, l.src, l.day, l.cond.ends_at, l.cond.ends_task]);
-  return { ok: true, size: sizeOf(next), forgotten: dropped.length };
+  // The count is of the lines memory holds now and held before, never of lines whose text changed (a reworded line is not a dropped one).
+  return { ok: true, size: sizeOf(next), lines: next.length, before: lines.length };
 }
 
 /**
@@ -303,7 +335,9 @@ export async function importMemory(tx: Tx, ws: WorkspaceId, agent: AgentId, fact
     }
     if (!fact || live.has(norm(fact)) || CREDENTIAL.some((re) => re.test(fact) || re.test(f.src))) continue;
     live.add(norm(fact));
-    await tx.query("insert into core.memory (workspace_id, agent_id, fact, src, day) values ($1, $2, $3, $4, $5)", [ws, agent, fact, redactLine(f.src).slice(0, SOURCE_MAX), f.day]);
+    // As the migration does for a fact already stored: it ends with the task its words or its source name (a closed one is already over).
+    const task = await namedTask(tx, ws, [fact, f.src]);
+    await tx.query("insert into core.memory (workspace_id, agent_id, fact, src, day, ends_task) values ($1, $2, $3, $4, $5, $6)", [ws, agent, fact, redactLine(f.src).slice(0, SOURCE_MAX), f.day, task?.id ?? null]);
   }
   for (const m of marks) await tx.query("insert into core.memory_tombstones (workspace_id, agent_id, mark) values ($1, $2, $3) on conflict do nothing", [ws, agent, m]);
   return { cut };
