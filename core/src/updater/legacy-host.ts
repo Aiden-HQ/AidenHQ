@@ -17,6 +17,10 @@ export type LegacyRecord = { units: LegacyUnit[]; containers: LegacyContainer[] 
  * store and file (the new core's uid cannot). `instance` is `AIDENHQ_INSTANCE_DIR` from legacy's `.env`; `logs` the runner's job logs;
  * `data` the target of a symlinked `<checkout>/data` (mounted at its own path, so the link resolves inside the container), else null;
  * `notes` the notes vault (`VAULT_DIR` in its `.env`), where the owner may have edited meeting notes by hand. */
+/** What a final cutover may remove of legacy (legacy-reclaim.ts decides which and when), as legacy's own settings place it: `scratch`
+ * no rollback needs, `rollback` the stores a rollback to legacy would need, and the paths nothing may touch. Unresolved settings
+ * stay as written (the guard refuses them). */
+export type Leftovers = { home: string; root: string; scratch: string[]; rollback: string[]; volumes: string[]; images: string[]; protect: string[] };
 /** A legacy bare repository of org `local` and the folder it is in. */
 export type LocalRepo = { name: string; dir: string };
 const REPO_NAME = /^[A-Za-z0-9][\w.-]*$/;
@@ -112,8 +116,9 @@ export interface LegacyHost {
   /** The local code host's bare repositories (org `local`), by name: `<data>/codehost/local/<name>.git`, and the local instance
    * repository legacy kept elsewhere (`AIDENHQ_INSTANCE_REMOTE` for a `local/<name>` `AIDENHQ_INSTANCE_REPO`). */
   localRepos(): Promise<LocalRepo[]>;
-  /** `good`: the unit files and the containers go; `data/` stays as the read-only archive. */
+  /** `good`: the unit files and the containers go; the data stays until legacy-reclaim.ts removes it. */
   delete(rec: LegacyRecord): Promise<void>;
+  leftovers(): Promise<Leftovers>;
   /** The instance checkout's git, as its owner: null when legacy has no instance checkout or it is not a git repository. */
   instanceGit(): Promise<InstanceGit | null>;
   /** Rollback: the units enabled and started, and the containers given back their restart policy and started, exactly as
@@ -302,12 +307,19 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
   const envValue = (key: string) => [...envOf().matchAll(new RegExp(`^\\s*${key}=["']?([^"'\\n]+)["']?\\s*$`, "gm"))].pop()?.[1]?.trim();
   // As the legacy runner resolves it: `state_dir` in config/runner.yaml, `~` against the user's home, its `logs` inside.
   const home = async () => (await ok(["getent", "passwd", await userName()], "reading the legacy user's home")).out.split(":")[5]?.trim() || join("/home", await userName());
-  const runnerLogs = async () => {
+  const runnerDir = async (key: "state_dir" | "work_dir", fallback: string) => {
     const file = join(root, "config", "runner.yaml");
     const doc = existsSync(file) ? Bun.YAML.parse(readFileSync(file, "utf8")) : null;
-    const set = z.object({ state_dir: z.string().min(1).optional() }).nullable().parse(doc)?.state_dir ?? "~/.local/state/aidenhq-runner";
-    const dir = set.startsWith("~/") ? join(await home(), set.slice(2)) : isAbsolute(set) ? set : join(root, set);
-    return join(dir, "logs");
+    const set = z.object({ state_dir: z.string().min(1).optional(), work_dir: z.string().min(1).optional() }).loose().nullable().parse(doc)?.[key] ?? fallback;
+    return set.startsWith("~/") ? join(await home(), set.slice(2)) : isAbsolute(set) ? set : join(root, set);
+  };
+  const runnerLogs = async () => join(await runnerDir("state_dir", "~/.local/state/aidenhq-runner"), "logs");
+  // A `.env` directory setting as legacy's scripts read it: `~` and `$HOME` are the user's home, a relative one is the checkout's.
+  const envDir = async (key: string, fallback: string) => {
+    const raw = envValue(key);
+    if (!raw) return fallback;
+    const dir = raw.replace(/^~(?=\/|$)/, await home()).replace(/\$\{HOME\}|\$HOME(?![A-Za-z0-9_])/g, await home());
+    return isAbsolute(dir) ? dir : join(root, dir);
   };
   // As legacy's apply reads it (ops/setup.sh `vault_expand`): `~`, `$HOME` and `${HOME}` stand for the legacy user's home; the .env is
   // never executed, so any other expansion is not resolved (the folder is then not mounted).
@@ -360,6 +372,11 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
     return out.sort((a, b) => (a.app === b.app ? (a.name < b.name ? -1 : 1) : a.app < b.app ? -1 : 1));
   }
 
+  const warehouseVolumes = async () => {
+    const r = await ok(["docker", "volume", "ls", "-q", "--filter", "label=com.docker.compose.project=app-warehouse"], "listing the warehouse's volumes");
+    const named = (await run(["docker", "volume", "inspect", "-f", "{{.Name}}", WAREHOUSE_DATA])).code === 0 ? [WAREHOUSE_DATA] : [];
+    return [...new Set([...r.out.split("\n").map((l) => l.trim()).filter(Boolean), ...named])].sort();
+  };
   const kernelRunning = async () => (await run(["pgrep", "-u", await userName(), "-f", join(root, "kernel", "src", "main.ts")])).code === 0;
 
   return {
@@ -403,11 +420,7 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
       for (const v of (await appVolumes()).filter((v) => v.kind === "volume")) volumes += await du((await ok(["docker", "volume", "inspect", "-f", "{{.Mountpoint}}", v.name], `finding ${v.name}`)).out.trim());
       return { warehouse: wh, paperclip: await du(join(data, "paperclip", "instances")), data: await du(data), logs: await du(await runnerLogs()), volumes };
     },
-    async warehouseVolumes() {
-      const r = await ok(["docker", "volume", "ls", "-q", "--filter", "label=com.docker.compose.project=app-warehouse"], "listing the warehouse's volumes");
-      const named = (await run(["docker", "volume", "inspect", "-f", "{{.Name}}", WAREHOUSE_DATA])).code === 0 ? [WAREHOUSE_DATA] : [];
-      return [...new Set([...r.out.split("\n").map((l) => l.trim()).filter(Boolean), ...named])].sort();
-    },
+    warehouseVolumes,
     async mounts() {
       const st = statSync(root);
       const set = envValue("AIDENHQ_INSTANCE_DIR");
@@ -431,6 +444,41 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
       const remote = envValue("AIDENHQ_INSTANCE_REMOTE");
       if (instance && REPO_NAME.test(instance) && remote && isAbsolute(remote) && bare(remote)) found.set(instance, remote);
       return [...found].map(([name, dir]) => ({ name, dir })).sort((a, b) => a.name.localeCompare(b.name));
+    },
+    async leftovers() {
+      const h = await home();
+      // Only legacy's generation archives: the folder is shared with the drill's own checkpoints.
+      const ckpt = await envDir("AIDENHQ_CHECKPOINT_DIR", join(h, "checkpoints"));
+      const gens = existsSync(ckpt) && lstatSync(ckpt).isDirectory() ? readdirSync(ckpt).filter((n) => /^gen-[0-9]+$/.test(n)).map((n) => join(ckpt, n)) : [];
+      // Legacy's computer images and instance images (keep-labelled, so no prune takes them), by tag.
+      const tags = (await ok(["docker", "image", "ls", "--format", "{{.Repository}}:{{.Tag}}"], "listing images")).out.split("\n").map((l) => l.trim());
+      const images = tags.filter((t) => (t.startsWith("aidenhq/computer:") || t.startsWith("aidenhq-local/")) && !t.endsWith(":<none>"));
+      const remote = envValue("AIDENHQ_INSTANCE_REMOTE");
+      return {
+        home: h,
+        root,
+        scratch: [
+          await runnerDir("work_dir", "~/aidenhq-work"),
+          await runnerDir("state_dir", "~/.local/state/aidenhq-runner"),
+          join(h, ".local", "state", "aidenhq-computers"),
+          await envDir("AIDENHQ_SOURCES_DIR", join(h, ".cache", "aidenhq", "sources")),
+          join(h, ".local", "bin", "aidenhq-apply"),
+          join(h, ".aidenhq", "bin", "disk-guard.sh"),
+        ],
+        rollback: [data, await envDir("AIDENHQ_STATE_DIR", join(h, ".local", "state", "aidenhq")), ...gens],
+        volumes: await warehouseVolumes(),
+        images,
+        protect: [
+          await envDir("AIDENHQ_INSTANCE_DIR", join(h, "aidenhq-instance")),
+          join(h, "aidenhq-instance"),
+          join(h, "aidenhq-instance.git"),
+          ...(remote && isAbsolute(remote) ? [remote] : []),
+          await vaultDir(),
+          join(h, ".config", "aidenhq"),
+          join(h, ".local", "share", "aidenhq"),
+          ...[await notesVault(envValue("VAULT_DIR"))].filter((v): v is string => v !== null),
+        ],
+      };
     },
     async exposureMode() {
       const file = join(root, "config", "exposure");

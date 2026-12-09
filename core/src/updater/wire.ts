@@ -21,7 +21,9 @@ import { reclaimDocker, readReclaim, type ReclaimState } from "./reclaim.ts";
 import { EXIT_RESTART, Restart, SelfUpdated, archKey, replaceBinary } from "./run.ts";
 export { SelfUpdated } from "./run.ts";
 import { hostSetup } from "./setup.ts";
-import { Busy, STATE_DIR, fileStore, withLock } from "./state.ts";
+import { Busy, STATE_DIR, cutoverStore, fileStore, withLock } from "./state.ts";
+import { legacyHost } from "./legacy-host.ts";
+import { reclaimLegacy } from "./legacy-reclaim.ts";
 import { hostProbe, verifyRoute } from "./route.ts";
 import { RestartUnknown, type ApiDeps, type Available, type Config, type ConfigResult } from "./api.ts";
 
@@ -309,6 +311,18 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       }).catch((e: unknown) => {
         if (!(e instanceof Busy)) throw e;
       });
+      // Outside the lock: removing tens of GB takes minutes, and a settled `good` cutover never changes again.
+      const record = join(dir, "legacy-reclaim.json");
+      await reclaimLegacy({
+        run: exec,
+        cutover: () => cutoverStore(dir).read(),
+        read: () => (existsSync(record) ? readFileSync(record, "utf8") : null),
+        write: (text) => writeWhole(record, text, 0o600),
+        leftovers: (root) => legacyHost({ root, exec }).leftovers(),
+        protect: Object.values(paths),
+        alert: (id, text, kind) => store.alert(id, text, kind),
+        now: () => new Date(),
+      }).catch((e: unknown) => console.error("updater: removing legacy's leftover data:", errText(e)));
     },
     live: async () => good(await probe().get("http://127.0.0.1:3121/live")),
     ready: async () => good(await probe().get("http://127.0.0.1:3121/ready")),
