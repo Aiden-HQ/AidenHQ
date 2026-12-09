@@ -71,12 +71,7 @@ connections:
               channels: Create and change channels as you (add its scopes to your Slack app first)
               files: Upload files, write canvases and lists as you (add its scopes to your Slack app first)
           resource: false
-          # Slack's standard install: one consent gives the user token (`user_scope`, under `authed_user`) and, in the app AidenHQ
-          # made, the bot's token too (https://docs.slack.dev/authentication/installing-with-oauth: "The oauth.v2.access API
-          # method supports generating either a bot token or user token or both"). Slack refuses bot scopes on a localhost
-          # redirect for a PKCE app (https://docs.slack.dev/authentication/using-pkce), so the bot rides along on an https one
-          # only, and the bot-token paste stays for a sign-in through localhost. Token rotation stays off in the app's manifest: the bot token
-          # saved here is a lasting `xoxb-` (a rotating `xoxe.xoxb-` doesn't fit its shape and is refused, never saved).
+          # One Allow (`oauth.v2.access`): the user token, and the bot token on an https redirect only (Slack refuses bot scopes on localhost for PKCE).
           endpoints:
             authorize: https://slack.com/oauth/v2/authorize
             token: https://slack.com/api/oauth.v2.access

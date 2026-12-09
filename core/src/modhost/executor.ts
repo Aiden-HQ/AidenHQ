@@ -507,18 +507,27 @@ export function createExecutor(d: Deps): Executor {
     // A read-back's answer is proof for the verdict, not the write's result: the result is the last request that wrote.
     const wrote = requests.findLastIndex((q) => q.expect === undefined);
     const last = answers[wrote] ?? null;
-    // Fields the tool saves become the module's secrets (Slack's new app's credentials), on the owner's own press only.
+    // A field the tool saves becomes the module's secret on the owner's own press; a failed save is reported, never fails the delivered write.
     const mod = d.registry.ownerOf(r.connection);
-    for (const [at, secret] of r.origin?.kind === "owner" && mod ? Object.entries(c.sends[r.tool]?.save ?? {}) : []) {
-      const value = pointerGet(last, at);
-      const saved = typeof value === "string" && value ? await d.saveSecret?.(mod?.name ?? "", secret, value) : undefined;
-      if (saved && "kind" in saved) console.error(`executor: ${r.connection}.${r.tool} could not save ${secret}: ${saved.why}`);
+    const unsaved: { secret: string; why: string }[] = [];
+    if (r.origin?.kind === "owner" && mod) {
+      for (const [at, secret] of Object.entries(c.sends[r.tool]?.save ?? {})) {
+        const value = pointerGet(last, at);
+        if (typeof value !== "string" || !value) continue;
+        try {
+          const saved = await d.saveSecret?.(mod.name, secret, value);
+          if (saved && "kind" in saved) unsaved.push({ secret, why: saved.why });
+        } catch (err) {
+          unsaved.push({ secret, why: errText(err) });
+        }
+      }
     }
     const answer = keep.success ? Object.fromEntries(keep.data.flatMap((k) => (isMap(last) && Object.hasOwn(last, k) ? [[k, last[k]]] : []))) : last;
     // A plan's `report` joins the vendor's answer (an empty one, as Gmail's batchModify gives, is just the report).
     const report = rendered.data.report;
     const said = report ? { ...(isMap(answer) ? answer : answer === null || answer === "" ? {} : { answer }), ...report } : answer;
-    return { outcome: "delivered", result: redactValue(capped(said, r), secrets) };
+    const result = redactValue(capped(said, r), secrets);
+    return { outcome: "delivered", result: unsaved.length ? { ...(isMap(result) ? result : { answer: result }), unsaved } : result };
   }
 
   // An http write whose answer was lost: the owning module's `hook:status` may read the vendor for this write's own mark

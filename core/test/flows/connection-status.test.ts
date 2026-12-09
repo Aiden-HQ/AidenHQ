@@ -397,7 +397,7 @@ describe("connectionView", () => {
   test("an optional connection is Optional, not Needs you, whether or not it ever worked", () => {
     const setup = { flow: "slack", done: false };
     for (const ok of [null, at]) expect(v("needs_connect", ok, { optional: true, setup, module: "slack" })).toMatchObject({ state: "not_connected", label: "Optional", action: { kind: "setup" } });
-    expect(bannerRows([{ name: "slack_config", row: { status: "needs_connect", problem: null, last_ok_at: at } as never, decl: { name: "slack_config", module: "slack", title: "Slack (app setup)", kind: "connection", optional: true, setup } }])).toEqual([]);
+    expect(bannerRows([{ name: "slack_config", row: { status: "needs_connect", problem: null, account: null, lines: null, accounts: null, connected_at: null, last_ok_at: at }, decl: { name: "slack_config", module: "slack", title: "Slack (app setup)", kind: "connection", optional: true, setup } }])).toEqual([]);
     // A real problem still shows.
     expect(v("problem", at, { optional: true })).toMatchObject({ state: "problem" });
   });

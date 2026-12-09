@@ -436,4 +436,10 @@ test("slack create-app is an owner write, and the new app's credentials are save
   const page = await fetch(`${http.url}/api/pages/slack/tools/create_agent_app`, { method: "POST", headers: { cookie: signedIn.cookie, origin: "https://203.0.113.9", "content-type": "application/json" }, body: JSON.stringify({ arguments: { agent: { key: "aria", name: "Aria" } }, request: "page-press-0001" }) });
   expect(page.status).toBe(200);
   expect([x.vault.vault.get("secrets/slack/slack_client_id"), x.vault.vault.get("secrets/slack/slack_signing_secret"), x.core.view.get(x.ws, "slack_app_id")]).toEqual(["1.2", SIGNING, "A0APP123"]);
+  // A credential Slack answered but that can't be saved never fails the delivered write: the press reports it for the owner to paste.
+  v.state.answer = () => ({ status: 200, body: { ok: true, app_id: "A0APP124", credentials: { client_id: "2.3", client_secret: "app-secret-value", verification_token: "verify-value", signing_secret: "not-a-signing-secret" } } });
+  const late = await press(signedIn.cookie, "press-0002");
+  expect(late.status).toBe(200);
+  expect(await late.json()).toMatchObject({ result: { app_id: "A0APP124", unsaved: [{ secret: "slack_signing_secret" }] } });
+  expect([x.vault.vault.get("secrets/slack/slack_client_id"), x.vault.vault.get("secrets/slack/slack_signing_secret")]).toEqual(["2.3", SIGNING]);
 });

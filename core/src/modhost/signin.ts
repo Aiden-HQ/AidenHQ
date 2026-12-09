@@ -125,8 +125,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
   };
   // The organisation's shared app, while it is this sign-in's client: a Desktop one takes loopback only, a read-only one asks no optional scopes.
   const sharedOf = async (t: Target) => (t.oauth.client?.id_secret ? d.shared?.(t.m.name, t.oauth.client.id_secret) : undefined);
-  // The install rides along only where the vendor takes it: an https redirect (Slack refuses bot scopes on a localhost one for a PKCE
-  // app), the module's own client (an organisation's shared app may have no bot) and the module's `when` setting set.
+  // The install rides along only for an https redirect, the module's own client and its `when` setting (Slack refuses bot scopes on localhost).
   const installs = (t: Target, redirectUri: string, shared: Shared) => {
     const when = t.oauth.install?.when;
     return when !== undefined && redirectUri.startsWith("https:") && !shared && Boolean(d.setting?.(t.m.name, when));
@@ -418,8 +417,13 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       const installed = isDefault && installs(t, row.redirect_uri, await sharedOf(t));
       for (const [at, secret] of installed ? Object.entries(t.oauth.install?.save ?? {}) : []) {
         const value = pointerGet(answer, at);
-        const r = typeof value === "string" && value ? await d.saveSecret?.(t.m.name, secret, value) : undefined;
-        if (r && "kind" in r) console.error(`signin: ${row.connection} could not save ${secret}: ${r.why}`);
+        if (typeof value !== "string" || !value) continue;
+        try {
+          const r = await d.saveSecret?.(t.m.name, secret, value);
+          if (r && "kind" in r) console.error(`signin: ${row.connection} could not save ${secret}: ${r.why}`);
+        } catch (err) {
+          console.error(`signin: ${row.connection} could not save ${secret}: ${errText(err)}`);
+        }
       }
       return { ok: true, connection: row.connection, account: row.account, ...(row.return_to ? { returnTo: row.return_to } : {}) };
     },
