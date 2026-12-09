@@ -3,18 +3,22 @@ import type pg from "pg";
 import { until } from "./until.ts";
 
 // The one way a test file shares a world between its tests (a world costs 0.1-1 s to boot and as much to close, and its
-// module worker seconds). `const fresh = sharedWorld(make, reset?, { single?, key?, settle? })` at the top level; each test
+// module worker seconds). `const fresh = sharedWorld(make, reset?, { single?, key?, settle?, keep? })` at the top level; each test
 // starts with `const w = await fresh(...args)`. Tests of a file run one at a time, in file order, and each names its own
 // tasks, repos and branches.
 //
 // A world with no `single` and no `key` boots in `beforeAll` (a test's own timeout is too short for a boot under load); the others
 // boot at the first `fresh()` that asks for them. It closes in `afterAll`. Right after boot a snapshot is taken of every table
-// of `core`, the engine's `absurd` and each `mod_*` and `src_*` schema (their rows and counters). Before each later `fresh()`:
+// of every schema but the event log's (`core`, `auth`, the engine's `absurd`, each `mod_*` and `src_*`, a test's own) with the counters. Before each later `fresh()`:
 // the kernel's consumer reads what the last test left unread, the engine's runs are waited out (then `settle`, when given, waits
 // out or cancels what that does not cover), every table is put back to the snapshot (row deletes in one transaction, never
-// TRUNCATE) and the event log is rewound to its boot position. A guard then counts every table but the engine's against the snapshot; a late write of a module's worker puts the
-// restore again (a few times), and if the world still is not exactly its snapshot the next test fails naming the table and rows. `reset(w, ...args)` runs last, before every `fresh()` the first
+// TRUNCATE) and the event log is rewound to its boot position. A guard then counts every table but the engine's against the snapshot; a write that lands after it fails the next
+// test naming the table and rows. `reset(w, ...args)` runs last, before every `fresh()` the first
 // included: it puts back what lives in memory (fakes, hooks, a settings view) and seeds what the journey needs.
+//
+// `keep` names tables ("core.tools") a file's world leaves as they are, for a kernel table the world reads through an in-memory view
+// that a restore would leave believing a state the table no longer holds (apps-data: the tool catalog's schemas decide how a call's
+// arguments are refused).
 //
 // So a test clears nothing in the database itself; it clears what it holds in memory, and it keeps to its own ids (tasks, repos,
 // branches). `single`: the world serves one test and is closed with it. `key`: worlds are grouped by it; asking for another key
@@ -24,11 +28,6 @@ type Pool = Pick<pg.Pool, "query" | "connect">;
 type World = { close(): Promise<void>; db: { owner: { pool: Pool } }; core?: { pass?(): Promise<void> } };
 type Open<W> = { key: string; world: W; restore: () => Promise<void> };
 
-// Kernel tables left as they are: the kernel syncs them from the modules' declarations and reads them through an in-memory view, so a
-// restore would leave the memory believing a state the table no longer holds (the tool catalog's schemas decide how a call's
-// arguments are refused).
-const KEPT = ["tools"];
-
 const bases = new WeakMap<object, number>();
 /** The event log's position when `w` booted: events after it are the running test's own. */
 export const eventsBase = (w: object): number => bases.get(w) ?? 0;
@@ -36,7 +35,7 @@ export const eventsBase = (w: object): number => bases.get(w) ?? 0;
 export function sharedWorld<W extends World, A extends unknown[] = []>(
   make: (...args: NoInfer<A>) => Promise<W>,
   reset: (w: W, ...args: A) => Promise<void> = async () => undefined,
-  o: { single?: boolean; key?: (...args: A) => string; settle?: (w: W) => Promise<void> } = {},
+  o: { single?: boolean; key?: (...args: A) => string; settle?: (w: W) => Promise<void>; keep?: string[] } = {},
 ) {
   let open: Promise<Open<W>> | undefined;
   let used = false;
@@ -49,11 +48,11 @@ export function sharedWorld<W extends World, A extends unknown[] = []>(
   afterAll(close, 60_000);
   // A world one test uses is closed with it: every open world holds database connections, and the server's are few.
   if (o.single) afterEach(close, 60_000);
-  if (!o.single && !o.key) beforeAll(async () => void (await (open ??= boot("", make, [] as unknown as A))), 120_000);
+  if (!o.single && !o.key) beforeAll(async () => void (await (open ??= boot("", make, o, [] as unknown as A))), 120_000);
   return async (...args: A): Promise<W> => {
     const key = o.key?.(...args) ?? "";
     if (open && (await open).key !== key) await close();
-    open ??= boot(key, make, args);
+    open ??= boot(key, make, o, args);
     const w = await open;
     if (used) {
       await quiesce(w.world);
@@ -66,7 +65,7 @@ export function sharedWorld<W extends World, A extends unknown[] = []>(
   };
 }
 
-async function boot<W extends World, A extends unknown[]>(key: string, make: (...args: A) => Promise<W>, args: A): Promise<Open<W>> {
+async function boot<W extends World, A extends unknown[]>(key: string, make: (...args: A) => Promise<W>, o: { keep?: string[] }, args: A): Promise<Open<W>> {
   const world = await make(...args);
   await quiesce(world);
   const pool = world.db.owner.pool;
@@ -78,9 +77,9 @@ async function boot<W extends World, A extends unknown[]>(key: string, make: (..
   const { rows } = await pool.query(`select format('%I.%I', n.nspname, c.relname) as t, string_agg(quote_ident(a.attname), ', ' order by a.attnum) as cols
     from pg_class c join pg_namespace n on n.oid = c.relnamespace join pg_attribute a on a.attrelid = c.oid and a.attnum > 0 and not a.attisdropped and a.attgenerated = ''
     where c.relkind in ('r', 'p') and not c.relispartition
-      and not (n.nspname = 'core' and c.relname = any($1))
-      and (n.nspname in ('core', 'absurd') or n.nspname like 'mod\\_%' or n.nspname like 'src\\_%')
-    group by n.nspname, c.relname order by 1`, [KEPT]);
+      and not (format('%I.%I', n.nspname, c.relname) = any($1))
+      and n.nspname not in ('information_schema', 'events') and n.nspname not like 'pg\\_%' and n.nspname not like 'snap\\_%'
+    group by n.nspname, c.relname order by 1`, [o.keep ?? []]);
   const tables = rows.map((r) => ({ t: String(r.t), cols: String(r.cols) }));
   const schema = `snap_${Math.random().toString(36).slice(2, 10)}`;
   await pool.query(`create schema ${schema}`);
@@ -91,7 +90,7 @@ async function boot<W extends World, A extends unknown[]>(key: string, make: (..
   const saved = await digest((i) => `${schema}.t${i}`)();
   // Counters go back too (a truncate would restart them): a journey counts its ids from where a fresh world does.
   const seqs: { name: string; last: string; called: boolean }[] = [];
-  for (const q of (await pool.query("select format('%I.%I', schemaname, sequencename) as s from pg_sequences where schemaname in ('core', 'absurd') or schemaname like 'mod\\_%' or schemaname like 'src\\_%'")).rows) {
+  for (const q of (await pool.query("select format('%I.%I', schemaname, sequencename) as s from pg_sequences where schemaname not in ('information_schema', 'events') and schemaname not like 'pg\\_%' and schemaname not like 'snap\\_%'")).rows) {
     const v = (await pool.query(`select last_value, is_called from ${String(q.s)}`)).rows[0];
     seqs.push({ name: String(q.s), last: String(v?.last_value), called: Boolean(v?.is_called) });
   }
@@ -118,11 +117,9 @@ async function boot<W extends World, A extends unknown[]>(key: string, make: (..
     const extra = Number((await pool.query("select count(*) as n from events.log where position > $1", [base])).rows[0]?.n);
     return { leaked, extra, now };
   };
-  // A call of a module's worker that was still answering when the last test ended can write once more after the rows are back; the
-  // restore is put again (a few times) until the world is exactly its snapshot, and the test that asked fails naming what is left if not.
+  // One restore and one check: a write that still lands after it is a leak, and fails the test that asked, naming its table and rows.
   const restore = async () => {
-    let r = await put();
-    for (let n = 0; n < 4 && (r.leaked.length || r.extra); n++) r = await put();
+    const r = await put();
     if (!r.leaked.length && !r.extra) return;
     const named: string[] = [];
     for (const { x, i } of r.leaked.slice(0, 5)) {
@@ -137,10 +134,16 @@ async function boot<W extends World, A extends unknown[]>(key: string, make: (..
 // Delivers what is still unread (a delivery in flight is not an engine run, so the runs below do not show it), waits out the
 // runs that starts, and once more for what those wrote: afterwards nothing of the world's own is moving.
 async function quiesce(w: World) {
-  const idle = () => until("the engine's runs have ended", async () => (await w.db.owner.pool.query("select 1 from absurd.t_runs where state in ('pending', 'running') limit 1")).rows.length === 0 || undefined, 30_000);
+  const pool = w.db.owner.pool;
+  const idle = () => until("the engine's runs have ended", async () => (await pool.query("select 1 from absurd.t_runs where state in ('pending', 'running') limit 1")).rows.length === 0 || undefined, 30_000);
+  // No other session of the world's database is in a statement or a transaction (a module worker's call, a kernel loop's pass),
+  // twice running: whatever the last test started has finished writing.
+  const still = async () => (await pool.query("select 1 from pg_stat_activity where datname = current_database() and pid <> pg_backend_pid() and (state = 'active' or state like 'idle in transaction%') limit 1")).rows.length === 0;
+  const calm = () => until("the database has no statement or transaction in flight", async () => ((await still()) && (await Bun.sleep(15), await still())) || undefined, 30_000);
   await idle();
   await w.core?.pass?.();
   await idle();
   await w.core?.pass?.();
   await idle();
+  await calm();
 }
