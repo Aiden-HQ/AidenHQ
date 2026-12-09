@@ -31,7 +31,7 @@ import { startModuleConvergence } from "./modules-live.ts";
 import { seedProviders } from "./providers.ts";
 import { bindBoxOps } from "./box-ops.ts";
 import { moduleWaits } from "./task-waits.ts";
-import { registerCodeOps } from "./code-ops.ts";
+import { bindDeployBranches, bindReviewGate, registerCodeOps } from "./code-ops.ts";
 import { linkedStateFrom, registerLinkedOps } from "./linked-state.ts";
 
 export { seedProviders } from "./providers.ts";
@@ -288,7 +288,10 @@ export async function startCore(
     host && deps.modules
       ? bindBoxOps(host, deps.modules.vault, store, limits, { ...(deps.apps?.jobs ? { jobs: deps.apps.jobs } : {}), ...(deps.apps?.renderImage ? { image: deps.apps.renderImage } : {}), ...(appSessions ? { appSessions } : {}) })
       : undefined;
-  if (host) registerCodeOps(host);
+  if (host) {
+    registerCodeOps(host);
+    bindReviewGate(host);
+  }
   if (host && kit) kit.bindCodeHostFns(host, store, host.registry.ws, publish && sb ? { ...publish, holderTools, listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs } : undefined);
   const git = sb ? sb.kit.gitCache(sb.dataDir, sb.codeHost) : undefined;
   // An app's code (the owner's Claude's `app/` folder): the app starter and the ci template a new app's repository is seeded with, read from the
@@ -402,10 +405,10 @@ export async function startCore(
     const filed: AppsHost["filed"] = async (module, key) => ((await store.pool.query("select 1 from core.writes where workspace_id = $1 and effect_key = $2", [ws, moduleEffectKey(module, key)])).rowCount ?? 0) > 0;
     const appsHost = { identityKeys: async () => identityKeys(g.vault), appUrl: (name: string) => appUrl(g, name), appUrls: () => appUrls(g), setting: g.setting, ...deps.apps, ...(images ? { images } : {}), moduleWrite, filed, closed: () => closing, ws, store, vault: g.vault, database: db };
     const bound = appsPart.bindAppHostFns(host, appsHost);
-    kit?.bindDeployBranches(host, bound.deployBranches);
+    bindDeployBranches(host, bound.deployBranches);
     appsPart.bindPreviewHostFns(host, appsHost);
-  } else if (host && kit) {
-    kit.bindDeployBranches(host, async () => []);
+  } else if (host) {
+    bindDeployBranches(host, async () => []);
   }
   const srcCfg = deps.sources ?? (host && deps.modules ? { ws: host.registry.ws, vault: deps.modules.vault, calls: workerSourceCalls(host), loaded: [] } : undefined);
   // `<module>/<source>` of each source whose declaration failed (a worker still starting): read again on a later reconcile pass.

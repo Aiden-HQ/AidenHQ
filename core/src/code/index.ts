@@ -1,4 +1,4 @@
-import { resultText } from "../loop/index.ts";
+import { resultText } from "../tool-text/index.ts";
 import {
   agentRuns,
   appCode,
@@ -29,7 +29,7 @@ import {
 import { boxAppSessions } from "./app-sessions.ts";
 import { bindCheckFns, bindLocalRepoFns } from "./checks.ts";
 import { startCiRunners } from "./ci-runners.ts";
-import { bindCodeHostFns, bindCreateCheckFn, bindDeployBranches, bindRepairFn, moduleFacts, publicationRecorder, reviewModelsFrom, securityPrsFrom, securityPrsKnown } from "./codehost.ts";
+import { bindCodeHostFns, bindCreateCheckFn, bindRepairFn, moduleFacts, publicationRecorder, reviewModelsFrom, securityPrsFrom, securityPrsKnown } from "./codehost.ts";
 
 // The code part: the computers, code sessions, pushes, checks and CI runners the core composes when it is handed them (the
 // kernel always is), so a core that runs none never loads the sandbox.
@@ -39,7 +39,6 @@ export const codePart = {
   bindCheckFns,
   bindCodeHostFns,
   bindCreateCheckFn,
-  bindDeployBranches,
   bindLocalRepoFns,
   bindRepairFn,
   boxAppSessions,
