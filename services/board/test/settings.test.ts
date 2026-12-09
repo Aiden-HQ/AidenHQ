@@ -13,7 +13,8 @@ import { fakeRecords } from "./fake-records.js";
 
 // The compiled config as scripts/modules.ts writes it (paperclip.yaml, modules.json) and the grants table setup writes.
 const dir = mkdtempSync(join(tmpdir(), "settings-"));
-const files = { compiled: join(dir, "paperclip.yaml"), catalog: join(dir, "modules.json"), grants: join(dir, "grants.json") };
+const files = { compiled: join(dir, "paperclip.yaml"), catalog: join(dir, "modules.json"), grants: join(dir, "grants.json"), engines: join(dir, "engines.json") };
+writeFileSync(files.engines, JSON.stringify({ "codex-openrouter": { kind: "codex-openrouter", model_prefix: "openrouter/" } }));
 writeFileSync(
   files.compiled,
   stringify({
@@ -26,7 +27,7 @@ writeFileSync(
     },
     agents: {
       "chief-of-staff": { name: "Aiden", module: "core", engine: "codex-openrouter", model: "~deepseek/deepseek-flash-latest", heartbeat: true, enabled_tools: { apps: ["app_list"], paperclip_tasks: ["task_get", "task_comment"] } },
-      devops: { name: "DevOps", module: "core", engine: "codex-openrouter", model: "m", enabled_tools: { apps: ["app_list", "app_deploy"], glean: ["search"] } },
+      devops: { name: "DevOps", module: "core", engine: "codex-openrouter", model: "role:advisor", enabled_tools: { apps: ["app_list", "app_deploy"], glean: ["search"] } },
     },
     routines: { "daily-brief": { title: "Prepare daily brief", agent: "chief-of-staff", schedules: [{ cron: "30 8 * * 1-5", timezone: "Europe/London", label: "weekday morning" }] } },
   }),
@@ -99,7 +100,9 @@ describe("settings routes", () => {
     expect(d.settings.find((s: { key: string }) => s.key === "example_flag")).toMatchObject({ value: "on" });
     expect(d.settings.find((s: { key: string }) => s.key === "example_flag").live).toBeUndefined(); // read only at compile: nothing live to show
     const aiden = d.agents.find((a: { key: string }) => a.key === "chief-of-staff");
-    expect(aiden).toMatchObject({ name: "Aiden", heartbeatHours: 4, routines: [{ key: "daily-brief", schedules: [{ label: "weekday morning" }] }] });
+    expect(aiden).toMatchObject({ name: "Aiden", modelPrefix: "openrouter/", heartbeatHours: 4, routines: [{ key: "daily-brief", schedules: [{ label: "weekday morning" }] }] });
+    // A role is not a model id to read a prefix off: the prefix comes from the agent's engine, so a later concrete pick keeps it.
+    expect(d.agents.find((a: { key: string }) => a.key === "devops")).toMatchObject({ model: "role:advisor", modelPrefix: "openrouter/" });
     expect(d.instance).toMatchObject({ product: "a".repeat(40), instance: "b".repeat(40), lastChangeAt: "2026-11-13T06:00:00Z", boardTimezone: "Europe/London" });
     // Message channels pick from installed channel modules, never from the default order; one with no transport is no choice.
     expect(d.channels).toEqual(["channel-telegram", "slack"]);
