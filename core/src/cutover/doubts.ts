@@ -19,11 +19,11 @@ export type DoubtFacts = {
   contains?(repo: string, sha: string, head: string): Promise<boolean>;
 };
 
-const Row = z.object({ id: z.string(), workspace_id: z.string(), task_id: z.string().nullable(), kind: z.string(), args: z.unknown(), status: z.string().nullable() });
+const Row = z.object({ id: z.string(), workspace_id: z.string(), task_id: z.string().nullable(), created_at: z.coerce.date(), kind: z.string(), args: z.unknown(), status: z.string().nullable() });
 const Finish = z.object({ issue: z.string().optional(), comment: z.string().optional() });
 const SetStatus = z.object({ issue: z.string().optional(), status: z.string().min(1) });
 const Comment = z.object({ issue: z.string().optional(), body: z.string(), reopen: z.boolean().optional() });
-const Delegate = z.object({ parent: z.string().optional(), title: z.string().min(1), agent: z.string().min(1) });
+const Delegate = z.object({ parent: z.string().optional(), title: z.string().min(1), agent: z.string().min(1), wait: z.boolean().optional() });
 /** A comment this long, at least, is distinctive enough to stand for itself anywhere (a short one counts only on its named task). */
 const COMMENT_PROOF_MIN = 40;
 
@@ -31,8 +31,8 @@ const COMMENT_PROOF_MIN = 40;
 type Tasks = {
   /** The task a legacy `issue` (an identifier, `<prefix>-<number>`, or Paperclip's id) became, else the write's own; undefined when unknown. */
   resolve(r: z.infer<typeof Row>, issue: string | undefined): Promise<{ id: string; status: string } | undefined>;
-  /** A comment holding all of `text` exists (on `task` when named). */
-  comment(ws: string, text: string, task?: string): Promise<boolean>;
+  /** A comment holding all of `text`, posted no earlier than a day before `since` (the write's own time), exists (on `task` when named). */
+  comment(ws: string, text: string, since: Date, task?: string): Promise<boolean>;
   /** A child of `parent` with this title, assigned to the agent of this key or name, exists. */
   child(ws: string, parent: string, title: string, agent: string): Promise<boolean>;
 };
@@ -52,8 +52,9 @@ function storeTasks(store: Store): Tasks {
       }
       return Found.parse(await one("select t.id::text, t.status from cutover.idmap m join core.tasks t on t.workspace_id = m.workspace_id and t.id::text = m.new_id where m.workspace_id = $1 and m.kind = 'task' and m.legacy_id = $2", [r.workspace_id, issue]));
     },
-    async comment(ws, text, task) {
-      return Boolean(await one(`select 1 from core.comments where workspace_id = $1 and strpos(body, $2) > 0${task ? " and task_id::text = $3" : ""} limit 1`, task ? [ws, text, task] : [ws, text]));
+    async comment(ws, text, since, task) {
+      // An older comment of the same words is not this write's effect: only one posted around the write's time or after counts.
+      return Boolean(await one(`select 1 from core.comments where workspace_id = $1 and strpos(body, $2) > 0 and at >= $3::timestamptz - interval '1 day'${task ? " and task_id::text = $4" : ""} limit 1`, task ? [ws, text, since, task] : [ws, text, since]));
     },
     async child(ws, parent, title, agent) {
       return Boolean(await one("select 1 from core.tasks t join core.agents a on a.workspace_id = t.workspace_id and a.id = t.assignee_agent_id where t.workspace_id = $1 and t.parent_id::text = $2 and t.title = $3 and (a.key = $4 or lower(a.name) = lower($4)) limit 1", [ws, parent, title, agent]));
@@ -78,9 +79,9 @@ async function judge(r: z.infer<typeof Row>, facts: DoubtFacts, tasks: Tasks): P
       const a = Pushes.safeParse(r.args);
       if (!a.success || !facts.pull) return undefined;
       // A pull request on the branch whose head holds the commit this write published (the agent may have pushed fixes since): a pull
-      // request that was already there before a republish proves nothing about this one. No pull request on any branch: it failed.
+      // request that was already there before a republish proves nothing about this one. No pull request proves nothing either: the
+      // publisher pushes the branch before it opens the pull request, so the push may have landed.
       const got = await Promise.all(a.data.only.map(async (p) => ({ p, f: (await facts.pull?.(p.repo, { branch: p.branch })) ?? { state: "none" as const } })));
-      if (got.every(({ f }) => f.state === "none")) return { outcome: "failed", proof: "no pull request exists for any of its branches" };
       for (const { p, f } of got) {
         if (f.state === "none" || !p.sha || !f.head || !facts.contains || !(await facts.contains(p.repo, p.sha, f.head))) return undefined;
       }
@@ -101,7 +102,7 @@ async function judge(r: z.infer<typeof Row>, facts: DoubtFacts, tasks: Tasks): P
       const t = await tasks.resolve(r, a.data.issue);
       const said = a.data.comment?.trim();
       if (t?.status !== "done" || !said) return undefined;
-      return (await tasks.comment(r.workspace_id, said, t.id)) ? { outcome: "delivered", proof: "the task is done with its summary" } : undefined;
+      return (await tasks.comment(r.workspace_id, said, r.created_at, t.id)) ? { outcome: "delivered", proof: "the task is done with its summary" } : undefined;
     }
     // The task stands in the status the write set (a later move away proves nothing either way).
     case "paperclip_tasks.task_set_status": {
@@ -118,12 +119,13 @@ async function judge(r: z.infer<typeof Row>, facts: DoubtFacts, tasks: Tasks): P
       if (!a.success || a.data.reopen || (text.length < COMMENT_PROOF_MIN && a.data.issue === undefined)) return undefined;
       const t = a.data.issue === undefined ? undefined : await tasks.resolve(r, a.data.issue);
       if (a.data.issue !== undefined && !t) return undefined;
-      return text && (await tasks.comment(r.workspace_id, text, t?.id)) ? { outcome: "delivered", proof: "the comment is on the task" } : undefined;
+      return text && (await tasks.comment(r.workspace_id, text, r.created_at, t?.id)) ? { outcome: "delivered", proof: "the comment is on the task" } : undefined;
     }
     // The delegated task exists: a child of its parent (the write's own task by default) with its title, assigned to the agent it named.
     case "paperclip_tasks.task_delegate": {
       const a = Delegate.safeParse(r.args);
-      if (!a.success) return undefined;
+      // A delegation that also made its parent wait may have filed the child without the wait: no proof of both, no settling.
+      if (!a.success || a.data.wait) return undefined;
       const parent = await tasks.resolve(r, a.data.parent);
       return parent && (await tasks.child(r.workspace_id, parent.id, a.data.title, a.data.agent)) ? { outcome: "delivered", proof: "the delegated task exists" } : undefined;
     }
@@ -138,7 +140,7 @@ async function judge(r: z.infer<typeof Row>, facts: DoubtFacts, tasks: Tasks): P
  */
 export async function settleDoubts(d: { store: Store; writes: Writes; work: WorkDeps; facts: DoubtFacts }): Promise<{ settled: number; kept: number }> {
   const { rows } = await d.store.pool.query(
-    `select w.workspace_id, w.id, w.task_id::text as task_id, w.args, w.origin->'request'->>'kind' as kind, t.status
+    `select w.workspace_id, w.id, w.task_id::text as task_id, w.created_at, w.args, w.origin->'request'->>'kind' as kind, t.status
      from core.writes w left join core.tasks t on t.workspace_id = w.workspace_id and t.id = w.task_id
      where w.state = 'unknown' and w.origin->>'kind' = 'import' and w.wait_task is not null order by w.created_at`,
   );

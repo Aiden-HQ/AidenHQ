@@ -397,14 +397,15 @@ describe("cutover effects", () => {
       expect(await s.w.q("select 1 from core.tasks where status = 'waiting_owner' and waiting_on->>'kind' = 'delivery'")).toHaveLength(10);
       await s.w.q("update core.tasks set status = 'done' where id = $1", [s.task]);
       await s.w.q("insert into core.comments (workspace_id, task_id, author, authority, body) values ($1, $2, '{\"kind\":\"system\"}', 'external', 'done')", [s.w.ws, s.task]);
-      expect(await settle(s, facts({ "o/r:made": { state: "merged", head: `${"a".repeat(40)}~` }, "o/r#7": { state: "merged", head: "b".repeat(40) }, "o/r#8": "open", "o/r#9": { state: "merged", head: "c".repeat(40) }, "o/r:old": { state: "open", head: "d".repeat(40) } }))).toEqual({ settled: 5, kept: 5 });
-      expect(await Promise.all(["opened", "never", "merged", "open-pr", "finished", "other", "other-issue", "moved", "republished", "closed-other"].map((id) => stateOf(s, id)))).toEqual(["delivered", "failed", "delivered", "failed", "delivered", "unknown", "unknown", "unknown", "unknown", "unknown"]);
-      // The settled doubts' holders are closed, without waking anyone; the unproven one still waits on the owner.
-      expect(await Promise.all(["opened", "never", "other"].map((id) => holderOf(s, id)))).toEqual(["done", "done", "waiting_owner"]);
+      expect(await settle(s, facts({ "o/r:made": { state: "merged", head: `${"a".repeat(40)}~` }, "o/r#7": { state: "merged", head: "b".repeat(40) }, "o/r#8": "open", "o/r#9": { state: "merged", head: "c".repeat(40) }, "o/r:old": { state: "open", head: "d".repeat(40) } }))).toEqual({ settled: 4, kept: 6 });
+      expect(await Promise.all(["opened", "never", "merged", "open-pr", "finished", "other", "other-issue", "moved", "republished", "closed-other"].map((id) => stateOf(s, id)))).toEqual(["delivered", "unknown", "delivered", "failed", "delivered", "unknown", "unknown", "unknown", "unknown", "unknown"]);
+      // The settled doubts' holders are closed, without waking anyone; the unproven ones still wait on the owner (no pull request
+      // proves nothing: the branch push comes first and may have landed).
+      expect(await Promise.all(["opened", "never", "other"].map((id) => holderOf(s, id)))).toEqual(["done", "waiting_owner", "waiting_owner"]);
       // The system's proof is the write's outcome, never sent again.
       expect((await writeOf(s, "opened")).outcome).toMatchObject({ resolvedBy: "proof" });
       expect(s.calls).toEqual([]);
-      expect(await settle(s, facts({}))).toEqual({ settled: 2, kept: 3 });
+      expect(await settle(s, facts({}))).toEqual({ settled: 1, kept: 5 });
     });
 
     test("a task the write set, commented on or delegated settles by what the imported tasks show", async () => {
@@ -428,12 +429,14 @@ describe("cutover effects", () => {
       // The same title handed to another agent, and a comment that also reopens: no proof of this write's whole effect.
       doubt(s, "handed-other", "paperclip_tasks.task_delegate", { agent: "bob", title: "Fix the wake", description: "d" });
       doubt(s, "reopened", "paperclip_tasks.task_comment", { issue: `WOR-${n}`, body: long, reopen: true });
+      // A delegation that also made its parent wait: the child alone does not prove the wait.
+      doubt(s, "handed-wait", "paperclip_tasks.task_delegate", { agent: "ada", title: "Fix the wake", description: "d", wait: true });
       doubt(s, "unknown-issue", "paperclip_tasks.task_set_status", { issue: "WOR-99999", status: "done" });
       // A dropped company's identifier names no task here, whatever its number.
       doubt(s, "dropped", "paperclip_tasks.task_set_status", { issue: `PER-${n}`, status: "done" });
       await importObligations(s.ctx);
-      expect(await settle(s, facts({}))).toEqual({ settled: 4, kept: 7 });
-      expect(await Promise.all(["set", "set-other", "said", "said-there", "short", "handed", "nowhere", "unknown-issue", "dropped", "handed-other", "reopened"].map((id) => stateOf(s, id)))).toEqual(["delivered", "unknown", "delivered", "delivered", "unknown", "delivered", "unknown", "unknown", "unknown", "unknown", "unknown"]);
+      expect(await settle(s, facts({}))).toEqual({ settled: 4, kept: 8 });
+      expect(await Promise.all(["set", "set-other", "said", "said-there", "short", "handed", "nowhere", "unknown-issue", "dropped", "handed-other", "reopened", "handed-wait"].map((id) => stateOf(s, id)))).toEqual(["delivered", "unknown", "delivered", "delivered", "unknown", "delivered", "unknown", "unknown", "unknown", "unknown", "unknown", "unknown"]);
     });
 
     test("a vendor that cannot be read leaves the doubt for the next pass, and a pass without a code host asks nothing", async () => {
