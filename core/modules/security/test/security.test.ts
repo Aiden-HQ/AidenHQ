@@ -90,9 +90,15 @@ test("one source package version files one fix task, whatever its vulnerabilitie
     // Another kernel version is another upgrade, and a package with no upstream is its own source.
     kernel("k4", "linux-modules-7.0.0-44-generic", "7.0.0-44.44", "pkg:deb/ubuntu/linux-modules-7.0.0-44-generic@7.0.0-44.44?upstream=linux", "CVE-2026-0201"),
     finding({ finding_id: "n1", package: "stdlib", version: "go1.25.0", vuln_id: "GO-2026-0001" }),
+    // The same name and version in another ecosystem, and an undecodable qualifier, are their own upgrades.
+    finding({ finding_id: "n2", package: "stdlib", version: "go1.25.0", vuln_id: "GO-2026-0001", pkg_type: "binary" }),
+    finding({ finding_id: "n3", package: "zlib", version: "1.3", vuln_id: "CVE-2026-0300", purl: "pkg:deb/x/zlib@1.3?upstream=%E0%A4%A" }),
+    // A finding with no version (an App Auditor row) names no upgrade: each vulnerability is its own task.
+    finding({ finding_id: "a1", target: "app:notes", package: "(app)", version: "", vuln_id: "AUD-1" }),
+    finding({ finding_id: "a2", target: "app:notes", package: "(app)", version: "", vuln_id: "AUD-2" }),
   ].map((f) => announced({ ...f, present: true }));
   const effects = (await op(h, "subscriber:security.on_security", { events: batch })) as Record<string, unknown>[];
-  expect(effects.map((e) => (e.markers as string[])[1])).toEqual(["finding:k1", "finding:k4", "finding:n1"]);
+  expect(effects.map((e) => (e.markers as string[])[1])).toEqual(["finding:k1", "finding:k4", "finding:n1", "finding:n2", "finding:n3", "finding:a1", "finding:a2"]);
   expect(effects[0]).toMatchObject({ title: expect.stringContaining("linux 7.0.0-48.48") });
 });
 

@@ -13,13 +13,22 @@ const AGENT = "security-watch";
 const URGENT = new Set(["critical", "high"]);
 const DAY_CAP = 25;
 // The source a package is built from, at its version: a distro package's purl names it (`upstream=linux@7.0.0-48.48`, or
-// `upstream=curl` at the package's own version); any other package is its own source.
+// `upstream=curl` at the package's own version); any other package is its own source. An undecodable qualifier counts as absent.
 function sourceOf(d: Record<string, unknown>): { name: string; version: string } {
-  const up = /[?&]upstream=([^&]+)/.exec(text(d.purl))?.[1];
-  const [name, version] = up ? decodeURIComponent(up).split("@") : [];
+  const raw = /[?&]upstream=([^&]+)/.exec(text(d.purl))?.[1];
+  let up = "";
+  try {
+    up = raw ? decodeURIComponent(raw) : "";
+  } catch {
+    up = "";
+  }
+  const [name, version] = up.split("@");
   return { name: name || text(d.package), version: version || text(d.version) };
 }
-const groupOf = (s: { name: string; version: string }): string => createHash("sha256").update(`${s.name}|${s.version}`).digest("hex").slice(0, 16);
+// Keyed by ecosystem too (two ecosystems can share a name and version). A finding with no version (an App Auditor row) names no
+// upgrade, so it stays its own group, by vulnerability.
+const groupOf = (d: Record<string, unknown>, s: { name: string; version: string }): string =>
+  createHash("sha256").update(s.version ? `${text(d.pkg_type)}|${s.name}|${s.version}` : `${text(d.package)}||${text(d.vuln_id)}`).digest("hex").slice(0, 16);
 
 type Delivered = { position: string; body: unknown };
 const isDelivered = (v: unknown): v is Delivered => isMap(v) && typeof v.position === "string";
@@ -35,7 +44,7 @@ function taskFor(d: Record<string, unknown>, src: { name: string; version: strin
       `${text(d.severity)} finding ${text(d.vuln_id)} (finding ${text(d.finding_id)}): ${where}. ${fix}`,
       text(d.url) ? `Advisory: ${text(d.url)}` : "",
       text(d.target).startsWith("image:") ? imageNote(text(d.target), true) : "",
-      `This task stands for every critical or high finding of ${src.name} ${src.version}, on any package built from it and any target: no other is filed. Query src_security.findings for the present ones (package ${text(d.package)} version ${text(d.version)}${src.name === text(d.package) ? "" : `, and every package whose purl names upstream=${src.name}`}) and file one fix task for the upgrade that clears them.`,
+      `This task stands for every critical or high finding of ${src.name} ${src.version}, on any package built from it and any target: no other is filed. Query src_security.findings for the present ones (package ${text(d.package)} version ${text(d.version)}, and every package whose purl names upstream=${src.name} at ${src.version}) and file one fix task for the upgrade that clears them.`,
       "Verify it as your handbook's \"Each run\" says, record the verdict with finding_verdict, and file one fix task for the remediation. Close this task with the outcome.",
     ].filter(Boolean).join("\n\n"),
   };
@@ -71,7 +80,7 @@ export async function onFinding(input: unknown, ctx: HostApi): Promise<Effect[]>
           return [];
         }
         const src = sourceOf(d);
-        const group = groupOf(src);
+        const group = groupOf(d, src);
         // A group is claimed once, ever (another vulnerability, package or target of the same source version is the same remediation), and only a new group counts against the
         // day; both are decided here and kept with the effect, so a re-delivered batch repeats the same answer.
         if (!(await query("insert into task_groups (grp) values ($1) on conflict do nothing", [group])).rowCount) return [];
