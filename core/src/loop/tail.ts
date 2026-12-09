@@ -107,7 +107,7 @@ export function tailCall(offered: readonly ToolView[], listed: ReadonlySet<strin
   const words = (s: string) => new Set(s.toLowerCase().split(/[^a-z0-9]+/).filter((w) => w.length > 1));
   const q = [...words(p.data.query)];
   // A legacy tool's name in the query (old task text and memory still use them) first gets its successors, when the run has them.
-  const named = [...new Set(p.data.query.toLowerCase().match(/[a-z][a-z0-9_]*/g) ?? [])].filter((w) => Object.hasOwn(LEGACY_TOOLS, w));
+  const named = [...new Set((p.data.query.toLowerCase().match(/[a-z][a-z0-9_]*/g) ?? []).map((w) => w.replace(/^.*__/, "")))].filter((w) => Object.hasOwn(LEGACY_TOOLS, w));
   const successors = named.flatMap((w) => (LEGACY_TOOLS[w] ?? []).map((t) => offered.find((x) => x.connection === "core" && x.tool === t && !isTail(x)))).filter((x): x is ToolView => x !== undefined);
   const hits = offered
     .filter((x) => !isTail(x) && !successors.includes(x))

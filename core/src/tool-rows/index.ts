@@ -117,7 +117,7 @@ export const LEGACY_TOOLS: Readonly<Record<string, readonly string[]>> = {
   task_cancel: ["task_close"],
   task_delegate: ["task_create", "task_assign"],
   task_route: ["task_assign"],
-  task_wait: ["task_block", "remind_at"],
+  task_wait: ["task_block", "remind_at", "ask"],
   wake_at: ["remind_at"],
   notify_owner: ["notify"],
   fleet_detector: ["fleet_status"],
