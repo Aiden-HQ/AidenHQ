@@ -126,7 +126,7 @@ async function makeWorld(o: { run?: boolean; runWaitMs?: number; hold?: Promise<
 }
 type DataWorld = Awaited<ReturnType<typeof makeWorld>>;
 const reset = (w: DataWorld) => w.reset();
-// The one table left out of the restore: see issue #3843.
+// The one table left out of the restore: restoring the tool catalog changes the bad_args result (cause not found yet).
 const keep = ["core.tools"];
 // The file's worlds: most tests share one; each of these needs a world of its own configuration, or leaves one unfit to reuse.
 const worlds = {
