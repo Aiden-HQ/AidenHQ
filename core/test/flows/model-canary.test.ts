@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { startHttp } from "../../src/http/index.ts";
 import { WorkspaceId } from "../../src/kinds/index.ts";
 import { createOpenRouter, type CatalogModel } from "../../src/models/index.ts";
@@ -19,16 +19,23 @@ const cleanup: (() => Promise<void> | void)[] = [];
 afterEach(async () => {
   for (const f of cleanup.splice(0).reverse()) await f();
 });
+// One database for the file; each test has its own workspace.
+let db: Awaited<ReturnType<typeof withDb>>;
+beforeAll(async () => void (db = await withDb()), 120_000);
+afterAll(async () => void (await db.drop()), 60_000);
+const on = (model: string, provider: "openrouter" | "chatgpt" = "openrouter") => ({ model, provider });
 
 async function world(o: { dayUsd?: number } = {}) {
-  const db = await withDb();
-  cleanup.push(() => db.drop());
   const ws = WorkspaceId.parse(crypto.randomUUID());
   await db.owner.tx((tx) => tx.query("insert into core.workspaces (id) values ($1)", [ws]));
   // One model's endpoint refuses what the others take; another is rate limited.
   const or = fakeServer({
     route: (_h, body) => {
       if (body["model"] === BROKEN) return { status: 400, body: JSON.stringify({ error: { code: 400, message: "Provider returned error: tool format not supported for this model" } }) };
+      // A stream that fails: before any output it is the vendor refusing the call; after output the model ran.
+      const failed = { type: "response.failed", response: { status: "failed", error: { code: 400, message: "stream refused" } } };
+      if (body["model"] === "vendor/early") return { events: [failed] };
+      if (body["model"] === "vendor/late") return { events: [{ type: "response.output_text.delta", delta: "o" }, failed] };
       if (body["model"] === BUSY) return { status: 429, body: JSON.stringify({ error: { code: 429, message: "rate limited upstream" } }) };
       return undefined;
     },
@@ -43,13 +50,13 @@ async function world(o: { dayUsd?: number } = {}) {
     classify: (_p, status, text) => createOpenRouter({ secret: { secret: () => "k" } }).classify(status, text),
   };
   const logs: string[] = [];
-  const deps = { store: db.store, ws, gateway, release: "core-2026.12.20", provider: () => "openrouter" as const, log: (m: string) => void logs.push(m) };
+  const deps = { store: db.store, ws, gateway, release: "core-2026.12.20", log: (m: string) => void logs.push(m) };
   return { db, ws, or, deps, logs };
 }
 
 test("a model whose endpoint refuses the request is unhealthy and named; a rate limit is not", async () => {
   const w = await world();
-  const report = await runCanary(w.deps, [GOOD, BROKEN, BUSY, GOOD]);
+  const report = await runCanary(w.deps, [on(GOOD), on(BROKEN), on(BUSY), on(GOOD)]);
   expect(report.release).toBe("core-2026.12.20");
   expect(report.problems).toEqual([{ model: BROKEN, status: 400, error: "Provider returned error: tool format not supported for this model" }]);
   // One request per distinct model, each as an agent's call: a Responses stream with one small tool, ZDR on.
@@ -80,14 +87,20 @@ test("a model whose endpoint refuses the request is unhealthy and named; a rate 
   expect(alerts[0]?.text).toContain("tool format not supported for this model");
 });
 
+test("a stream that fails before any output is a refusal, one that fails after output is not", async () => {
+  const w = await world();
+  const report = await runCanary(w.deps, [on("vendor/early"), on("vendor/late")]);
+  expect(report.problems).toEqual([{ model: "vendor/early", status: 200, error: "stream refused" }]);
+});
+
 test("a canary that no model refuses raises nothing, and one over the spend limit is skipped, not unhealthy", async () => {
   const healthy = await world();
-  const ok = await runCanary(healthy.deps, [GOOD]);
+  const ok = await runCanary(healthy.deps, [on(GOOD)]);
   expect(ok.problems).toEqual([]);
   expect(ok.checked).toBe(1);
 
   const spent = await world({ dayUsd: 0 });
-  const skipped = await runCanary(spent.deps, [BROKEN]);
+  const skipped = await runCanary(spent.deps, [on(BROKEN)]);
   expect(skipped).toMatchObject({ problems: [], checked: 0 });
   expect(spent.or.requests).toHaveLength(0);
 });
@@ -99,8 +112,27 @@ test("the configured models are the roles' picks, agents' own and declared model
     await tx.query("insert into core.agents (workspace_id, key, name, model, enabled) values ($1, 'off', 'Off', 'vendor/disabled', false)", [w.ws]);
   });
   const roles: Record<string, string> = { "role:default": "vendor/d", "role:checker": "vendor/c", "role:advisor": "vendor/a", "role:chat": "vendor/d" };
-  const list = await configuredModels({ store: w.db.store, ws: w.ws, models: { provider: () => "openrouter", resolve: (id) => ({ model: roles[id] ?? "", effort: "" }) }, review: async () => ["vendor/c", "vendor/review"] });
-  expect(list.sort()).toEqual(["vendor/a", "vendor/c", "vendor/d", "vendor/declared", "vendor/own", "vendor/review"]);
+  // The catalog lists these; a declared id it no longer lists is left out, as the loop runs its role's model instead.
+  const listedIds = new Set(["vendor/own", "vendor/declared"]);
+  const models = {
+    provider: () => "openrouter" as const,
+    resolve: (id: string) => ({ model: roles[id] ?? "", effort: "" }),
+    resolveAgent: (m: { openrouter?: { model: string } }) => {
+      const id = m.openrouter?.model;
+      if (id && !listedIds.has(id)) throw new Error("unlisted");
+      return { model: id ?? "vendor/d", effort: "" };
+    },
+  };
+  await w.db.owner.tx((tx) => tx.query("insert into core.agents (workspace_id, key, name, model) values ($1, 'gone', 'Gone', 'vendor/delisted')", [w.ws]));
+  const list = await configuredModels({ store: w.db.store, ws: w.ws, models, review: async () => ["vendor/c", "vendor/review"] });
+  const keys = [...new Set(list.map((t) => `${t.provider}:${t.model}`))].sort();
+  expect(keys).toEqual(["openrouter:vendor/a", "openrouter:vendor/c", "openrouter:vendor/d", "openrouter:vendor/declared", "openrouter:vendor/own", "openrouter:vendor/review"]);
+  // Agents' models follow the provider in use; code review's stay OpenRouter's.
+  const onPlan = await configuredModels({ store: w.db.store, ws: w.ws, models: { ...models, provider: () => "chatgpt" as const }, review: async () => ["vendor/review"] });
+  expect(onPlan.filter((t) => t.model === "vendor/review")).toEqual([on("vendor/review")]);
+  expect(onPlan.filter((t) => t.model === "vendor/declared")).toEqual([]);
+  const claude = await configuredModels({ store: w.db.store, ws: w.ws, models: { ...models, provider: () => "claude" as const }, review: async () => ["vendor/review"] });
+  expect(claude).toEqual([on("vendor/review")]);
 });
 
 test("the report is served to the updater alone, once the canary has run", async () => {

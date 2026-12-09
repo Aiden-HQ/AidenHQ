@@ -247,11 +247,8 @@ export async function runKernel(env: Env): Promise<void> {
       canary = startCanary({
         log,
         run: async () => {
-          const provider = models.provider();
           const review = core.modules ? reviewModelsFrom(core.modules, gateway.resolve) : undefined;
-          const list = await configuredModels({ store: core.store, ws, models, ...(review ? { review } : {}) });
-          // The Claude plan's agents call Anthropic themselves, never through the gateway.
-          return runCanary({ store: core.store, ws, gateway, release, log, provider: () => (provider === "claude" ? undefined : provider) }, list);
+          return runCanary({ store: core.store, ws, gateway, release, log }, await configuredModels({ store: core.store, ws, models, ...(review ? { review } : {}) }));
         },
       });
     });

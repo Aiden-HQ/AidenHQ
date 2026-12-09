@@ -2,7 +2,7 @@ import { z } from "zod";
 import type { Http } from "../http/index.ts";
 import { AgentModels, ROLES, type Models } from "../models/index.ts";
 import { probeAuthorized } from "../modhost/index.ts";
-import type { CanaryReport } from "../sandbox/index.ts";
+import type { CanaryReport, CanaryTarget } from "../sandbox/index.ts";
 import type { Store } from "../store/index.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
 
@@ -12,31 +12,33 @@ import type { WorkspaceId } from "../kinds/index.ts";
 const Row = z.object({ model: z.string(), models: z.unknown() });
 
 /**
- * Every distinct model this install has configured: each role's pick on the provider in use, each agent's own pick and declared model,
- * and the models code review runs. A pick the provider no longer lists is not asked here: the call that uses it says so.
+ * Every distinct model this install has configured, with the provider whose gateway path calls it: each role's pick, each enabled
+ * agent's own pick and declared model (on the provider in use; the Claude plan's agents call Anthropic themselves and are left out),
+ * and the models code review runs (OpenRouter's, whatever runs the agents). A pick the provider no longer lists is not asked here: the
+ * loop runs its role's model instead.
  */
-export async function configuredModels(d: { store: Store; ws: WorkspaceId; models: Pick<Models, "resolve" | "provider">; review?(): Promise<string[]> }): Promise<string[]> {
-  const out = new Set<string>();
+export async function configuredModels(d: { store: Store; ws: WorkspaceId; models: Pick<Models, "resolve" | "resolveAgent" | "provider">; review?(): Promise<string[]> }): Promise<CanaryTarget[]> {
+  const provider = d.models.provider();
+  const out: CanaryTarget[] = [];
   const add = (pick: () => string | undefined) => {
     try {
-      const m = pick();
-      if (m) out.add(m);
+      const model = pick();
+      if (model && provider !== "claude") out.push({ model, provider });
     } catch {
       // unlisted or unreadable: left to the call that would use it
     }
   };
   for (const role of ROLES) add(() => d.models.resolve(`role:${role}`).model);
-  const provider = d.models.provider();
   const { rows } = await d.store.pool.query("select model, models from core.agents where workspace_id = $1 and enabled", [d.ws]);
   for (const r of rows.map((x) => Row.parse(x))) {
-    add(() => AgentModels.parse(r.models ?? {})[provider]?.model);
+    add(() => d.models.resolveAgent(AgentModels.parse(r.models ?? {}), "default").model);
     const id = r.model.trim().replace(/^openrouter\//, "");
     // A model id is OpenRouter's; a role is whatever the provider in use picks for it.
     if (id.startsWith("role:")) add(() => d.models.resolve(id).model);
-    else if (id && provider === "openrouter") out.add(id);
+    else if (id && provider === "openrouter") add(() => d.models.resolveAgent({ openrouter: { model: id, effort: "" } }, "default").model);
   }
-  for (const m of await (d.review?.() ?? Promise.resolve([])).catch(() => [])) out.add(m);
-  return [...out];
+  for (const model of await (d.review?.() ?? Promise.resolve([])).catch(() => [])) out.push({ model, provider: "openrouter" });
+  return out;
 }
 
 /** Runs the canary once, in the background, and keeps its report for `mountCanary`; a run that fails is logged and reports nothing. */
