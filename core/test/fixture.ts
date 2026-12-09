@@ -1,3 +1,5 @@
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { randomUUID } from "node:crypto";
 import type { AgentRuns } from "../src/sandbox/index.ts";
 import type { createLoop, HostPorts } from "../src/loop/index.ts";
@@ -13,6 +15,9 @@ import type { Executor, ReviewHook, SendGate, ToolPorts } from "../src/writes/in
 import { createAgent, createTask, type AttemptBody, type W } from "../src/work/index.ts";
 import { dropModuleRoles, withDb } from "./harness.ts";
 import { until } from "./until.ts";
+
+// Module bundles are keyed by content, so every world of a test run shares one cache: a module is bundled once, not per world.
+const BUNDLES = join(tmpdir(), "aidenhq-test-bundles");
 
 export const owner = (user: UserId): Actor => ({ kind: "user", user });
 export const external: Actor = { kind: "connector", connection: "slack", externalId: "U1", attestedOwner: false };
@@ -93,7 +98,7 @@ export async function world(o: WorldOpts = {}) {
     ...(o.review ? { review: o.review } : {}),
     ...(o.tools ? { tools: o.tools } : {}),
     ...(o.systemTools ? { systemTools: o.systemTools } : {}),
-    ...(o.modules ? { modules: { ...o.modules, ws } } : {}),
+    ...(o.modules ? { modules: { bundleDir: BUNDLES, ...o.modules, ws } } : {}),
     ...(o.sources ? { sources: { ...o.sources, ws } } : {}),
     ...(o.sourceNeeds ? { sourceNeeds: o.sourceNeeds } : {}),
     ...(o.http ? { http: o.http } : {}),

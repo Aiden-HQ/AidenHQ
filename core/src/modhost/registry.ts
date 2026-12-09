@@ -1,7 +1,7 @@
 import { parseManifest, toolsOf, type Connection, type Manifest, type Tier } from "@aidenhq/core-sdk";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
 import { join, relative } from "node:path";
 import { Kind, OperationTypeNode, parse, type DefinitionNode } from "graphql";
 import { z } from "zod";
@@ -137,7 +137,10 @@ async function bundleOf(m: { name: string; tier: Tier; dir: string; digest: stri
     // The build's output is taken only as a plain file, never through a link it may have left.
     const built = join(stage, "bundle.js");
     if (!existsSync(built) || !lstatSync(built).isFile()) return { refused: "build failed: it produced no plain bundle file" };
-    copyFileSync(built, out);
+    // Renamed into place, so a host sharing this folder never reads a half-written bundle.
+    const tmp = join(stage, "bundle.final.js");
+    copyFileSync(built, tmp);
+    renameSync(tmp, out);
     return out;
   } finally {
     rmSync(stage, { recursive: true, force: true });
