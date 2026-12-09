@@ -605,3 +605,25 @@ test("two accounts on one scope keep their own cursors and uncovered ranges", ()
     expect(await s.api.resync(s.w.ws, "test", "a", "b/c1")).toMatchObject({ code: "nothing_to_resync" });
     expect(await s.api.resync(s.w.ws, "test", "a/b", "c1")).toBeUndefined();
   }), 30_000);
+
+// A pass holds its scope row and writes it twice in one transaction (the second write re-checks the row's foreign key to the
+// account); a reconcile holds the account row and then wants the scope row. The write must not need what the reconcile holds.
+test("a reconcile overlapping a pass's scope write never deadlocks", () =>
+  run({}, async (s) => {
+    await s.connect();
+    await s.idle();
+    const key = { source: "test", account: "acct", scope: "c1" };
+    const ws = s.w.ws;
+    let reconciled: ReturnType<S["api"]["reconcile"]> | undefined;
+    const bump = (tx: { query(sql: string, params: unknown[]): Promise<unknown> }) => tx.query("update core.source_scopes set fails = fails + 1 where workspace_id = $1 and source = $2 and account = $3 and scope = $4", [ws, key.source, key.account, key.scope]);
+    await s.w.core.store.tx(async (tx) => {
+      await tx.query("select 1 from core.source_scopes where workspace_id = $1 and source = $2 and account = $3 and scope = $4 for update", [ws, key.source, key.account, key.scope]);
+      await bump(tx);
+      reconciled = s.api.reconcile(ws, "test", "acct");
+      // The reconcile holds the account row once the owner connection cannot take it.
+      await until("the reconcile holds the account", async () => ((await s.w.db.owner.pool.query("select 1 from core.source_accounts where source = 'test' and account = 'acct' for update nowait").then(() => false, () => true)) ? true : undefined));
+      await bump(tx);
+    });
+    expect(await reconciled).toBeUndefined();
+    expect(Number((await s.scope()).fails)).toBeGreaterThan(0);
+  }), 30_000);
