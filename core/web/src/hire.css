@@ -25,3 +25,14 @@
 .hire-card-note { margin: 0; font-size: var(--text-sm); color: var(--muted); }
 .hire-card-foot { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-top: auto; padding-top: 4px; }
 .hire-card-actions { display: flex; gap: 6px; }
+
+.hire-facts { display: grid; grid-template-columns: max-content 1fr; gap: 4px 12px; margin: 0; font-size: var(--text-sm); }
+.hire-facts dt { color: var(--muted); }
+.hire-facts dd { margin: 0; min-width: 0; overflow-wrap: anywhere; }
+.hire-pane-who { display: flex; gap: 14px; align-items: flex-start; }
+.hire-pane-who p { margin: 0; font-size: var(--text-md); line-height: 1.5; }
+.hire-pane-note { margin: 8px 0 0; font-size: var(--text-sm); color: var(--muted); }
+.hire-pane-needs { margin-top: 14px; }
+.hire-pane-needs h4 { margin: 0 0 6px; font-size: var(--text-md); }
+.hire-pane-needs ul { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+.hire-pane-needs li { display: flex; align-items: center; justify-content: space-between; gap: 10px; }

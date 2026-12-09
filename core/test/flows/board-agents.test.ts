@@ -57,6 +57,22 @@ test("agent reads carry each field's and grant's revision, and pausing every age
   ]);
 });
 
+test("the roster names the tasks an agent is on and last worked, its module's side, and a grant's seeded default", async () => {
+  const x = await open();
+  const a = await x.agent("alpha");
+  const task = String((await x.q("insert into core.tasks (workspace_id, number, title, assignee_agent_id, created_by, created_authority) values ($1, 41, 'Plan the week', $2, '{\"kind\":\"system\"}', 'owner') returning id", [x.ws, a]))[0]?.id);
+  const item = `w-${task}`;
+  await x.q("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key) values ($1, $2, $3, $4, 0, 1, $2)", [x.ws, item, a, task]);
+  await x.q("insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, fence) values ($1, 'run-1', $2, $3, 'run-1', $4, 'owner', 1)", [x.ws, a, task, item]);
+  await x.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, 'cal', 'list', 'read'), ($1, 'cal', 'move', 'write')", [x.ws]);
+  await x.q("insert into core.grant_seeds (workspace_id, agent_id, connection, tools) values ($1, $2, 'cal', array['list'])", [x.ws, a]);
+  const row = Agents.parse((await x.call("GET", "/api/agents")).body).roster[0]!;
+  expect(row).toMatchObject({ own: true, module: null, now: [{ id: task, title: "Plan the week" }], lastTask: { id: task } });
+  expect(row.now[0]!.identifier).toMatch(/41$/);
+  const page = AgentPage.parse((await x.call("GET", "/api/agents/:key", { params: { key: "alpha" } })).body);
+  expect(page.grants.find((g) => g.id === "cal")?.defaults).toEqual(["list"]);
+});
+
 test("an agent's title and description save through the Board's settings route and come back on its page with the module's default", async () => {
   const x = await open();
   const a = await x.agent("alpha");

@@ -40,10 +40,21 @@ const Roster = z.object({
   last_state: z.string().nullable(),
   last_why: z.string().nullable(),
   module: z.string().nullable(),
+  title: z.string().nullable(),
+  description: z.string().nullable(),
+  /** The tasks its running attempts are on (oldest first, three at most) and the one of its latest attempt. */
+  now_tasks: z.array(z.object({ id: z.string(), number: Num, title: z.string() })),
+  last_task: z.object({ id: z.string(), number: Num, title: z.string() }).nullable(),
   revs: AgentRevs,
 });
 
-const ROSTER = `select g.id, g.key, g.name, g.model, g.reports_to, g.enabled, g.max_parallel, g.chat_task, g.module,
+const ROSTER = `select g.id, g.key, g.name, g.model, g.reports_to, g.enabled, g.max_parallel, g.chat_task, g.module, g.title, g.description,
+    (select coalesce(json_agg(json_build_object('id', t.id, 'number', t.number, 'title', t.title) order by r.started_at), '[]'::json)
+       from (select a.task_id, a.started_at from core.attempts a where a.workspace_id = g.workspace_id and a.agent_id = g.id and a.state = 'running' order by a.started_at limit 3) r
+       join core.tasks t on t.workspace_id = g.workspace_id and t.id = r.task_id) as now_tasks,
+    (select json_build_object('id', t.id, 'number', t.number, 'title', t.title)
+       from core.attempts a join core.tasks t on t.workspace_id = a.workspace_id and t.id = a.task_id
+       where a.workspace_id = g.workspace_id and a.agent_id = g.id order by a.started_at desc limit 1) as last_task,
     ${revsSql("g.workspace_id", "'agent:' || g.id", AGENT_FIELDS)} as revs,
     (select count(*) from core.attempts a where a.workspace_id = g.workspace_id and a.agent_id = g.id and a.state = 'running' and a.waiting is null) as running,
     (select count(*) from core.attempts a where a.workspace_id = g.workspace_id and a.agent_id = g.id and a.state = 'running' and a.waiting is not null) as parked,
@@ -88,6 +99,12 @@ export async function roster(tx: Tx, ws: WorkspaceId, only?: string, reg?: Regis
       lastRunAt: isoOrNull(r.last_at),
       lastRunStatus: r.last_state,
       hasChat: r.chat_task !== null,
+      module: r.module,
+      own: !r.module || (reg?.modules.get(r.module)?.tier ?? "local") !== "official",
+      title: r.title ?? "",
+      description: r.description ?? "",
+      now: r.now_tasks.map(taskRef),
+      lastTask: r.last_task ? taskRef(r.last_task) : null,
       teammate: card(teammateOf(declOf(reg, r.module, r.key)?.teammate)),
       revs: r.revs,
     };
@@ -96,7 +113,7 @@ export async function roster(tx: Tx, ws: WorkspaceId, only?: string, reg?: Regis
 const card = (t: ReturnType<typeof teammateOf>): TeammateCard | null => (t ? { job: t.job, sample: t.sample, face: t.face, staff: t.staff } : null);
 
 const Ref = z.object({ id: z.string(), number: Num, title: z.string(), key: z.string(), name: z.string() });
-const taskRef = (r: z.infer<typeof Ref>) => ({ id: r.id, identifier: identifier(r.number), title: r.title });
+const taskRef = (r: { id: string; number: number; title: string }) => ({ id: r.id, identifier: identifier(r.number), title: r.title });
 
 async function behindRows(tx: Tx, ws: WorkspaceId, agent?: string): Promise<BehindRow[]> {
   const { rows } = await tx.query(
@@ -162,7 +179,8 @@ export async function agentPageRest(tx: Tx, ws: WorkspaceId, key: string, reg?: 
   const a = z.object({ handbook: z.string(), rules: z.string().nullable(), chat_task: z.string().nullable() }).parse(rows[0]);
   const tools = await tx.query(
     `select t.connection, t.tool, t.access, exists (select 1 from core.grants g where g.workspace_id = t.workspace_id and g.agent_id = $2 and g.connection = t.connection and g.tool = t.tool) as granted,
-       coalesce((select r.rev from core.subject_revs r where r.workspace_id = t.workspace_id and r.subject_key = 'grant:' || $2::text || ':' || t.connection), 0) as rev
+       coalesce((select r.rev from core.subject_revs r where r.workspace_id = t.workspace_id and r.subject_key = 'grant:' || $2::text || ':' || t.connection), 0) as rev,
+       (select sd.tools from core.grant_seeds sd where sd.workspace_id = t.workspace_id and sd.agent_id = $2 and sd.connection = t.connection) as seeded
      from core.tools t where t.workspace_id = $1
        and (t.connection in (select connection from core.grants where workspace_id = $1 and agent_id = $2) or t.connection in (select name from core.connections where workspace_id = $1 and status <> 'disabled') or not exists (select 1 from core.connections c where c.workspace_id = $1 and c.name = t.connection))
      order by t.connection, t.tool`,
@@ -170,8 +188,8 @@ export async function agentPageRest(tx: Tx, ws: WorkspaceId, key: string, reg?: 
   );
   const grants = new Map<string, GrantConnection>();
   for (const x of tools.rows) {
-    const t = z.object({ connection: z.string(), tool: z.string(), access: z.enum(["read", "write", "destructive"]), granted: z.boolean(), rev: Num }).parse(x);
-    const g = grants.get(t.connection) ?? { id: t.connection, rev: t.rev, tools: [] };
+    const t = z.object({ connection: z.string(), tool: z.string(), access: z.enum(["read", "write", "destructive"]), granted: z.boolean(), rev: Num, seeded: z.array(z.string()).nullable() }).parse(x);
+    const g = grants.get(t.connection) ?? { id: t.connection, rev: t.rev, defaults: t.seeded, tools: [] };
     g.tools.push({ name: t.tool, class: t.access, granted: t.granted });
     grants.set(t.connection, g);
   }
