@@ -1,6 +1,7 @@
 import { afterAll, afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { connectionDir } from "../../src/modhost/index.ts";
-import { NO_CONSUMER, verifyImport, writeVerifyReport } from "../../src/cutover/index.ts";
+import { importLegacy, NO_CONSUMER, verifyImport, writeVerifyReport, type ModuleImports } from "../../src/cutover/index.ts";
+import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
 import { append } from "../../src/events/index.ts";
 import { comment } from "../../src/work/index.ts";
 import { dropImportedTemplate, importedWorld, INTAKE, KERNEL, VAPID_PAIR, type Imported } from "../cutover-world.ts";
@@ -15,6 +16,11 @@ afterEach(async () => {
 });
 
 const verify = (i: Imported) => verifyImport(i.owner, i.src, { vault: i.vault });
+// Runs the tail's module step again with Intake's import answering `value` (a fix to one importer is re-run this way).
+const rerunModules = (i: Imported, value: unknown) => {
+  const modules: ModuleImports = { ...i.deps.modules, invoke: async () => ({ ok: true, value }) };
+  return importLegacy(i.w.core.store, i.owner, i.src, "tail", { now: () => new Date(), settings: createSettings(i.w.core.store, NO_MODULES), modules, only: ["modules"] });
+};
 // The one check a mutation breaks (and any other that sees the same fact): it fails, nothing else does, and its detail names the row.
 async function breaks(i: Imported, name: string, row: string, also: string[] = []) {
   const report = await verify(i);
@@ -175,6 +181,31 @@ describe("import verification", () => {
     open = await importedWorld();
     await open.q(`update cutover.runs set counts = jsonb_set(counts, '{events}', '{"legacy": 1, "imported": 0, "dropped": {"because": 1}}') where stage = 'tail'`);
     await breaks(open, "counts", `drop reason "because"`);
+  });
+
+  test("an importer that accounts for fewer legacy rows than it read fails counts, naming its kind", async () => {
+    open = await importedWorld();
+    await rerunModules(open, { counts: { pending: { read: 3, carried: 1, skipped: { "refs not readable": 1 } } } });
+    await breaks(open, "counts", "tail.modules intake.pending: read 3 legacy rows and accounted for 2 (carried 1, skipped 1): 1 lost");
+  });
+
+  test("a step outside the row-for-row ones that loses rows fails counts", async () => {
+    open = await importedWorld();
+    await open.q(`update cutover.runs set counts = jsonb_set(counts, '{settings}', '{"legacy": 5, "imported": 3, "dropped": {"refused": 1}}') where stage = 'final'`);
+    await breaks(open, "counts", "final.settings: read 5 legacy rows and accounted for 4");
+  });
+
+  test("an import step that never ran fails counts", async () => {
+    open = await importedWorld();
+    await open.q(`update cutover.runs set counts = counts - 'grants' where stage = 'final'`);
+    await breaks(open, "counts", "final.grants: never completed");
+  });
+
+  test("an explicit skip passes, and the report lists it with how many rows it left out", async () => {
+    open = await importedWorld();
+    const report = await rerunModules(open, { counts: { pending: { read: 3, carried: 1, skipped: { "refs not readable": 2 } } } });
+    expect(report.listed).toContainEqual({ kind: "skipped", ref: "tail.modules: intake.pending: refs not readable", why: "2 legacy rows not carried" });
+    expect((await verify(open)).checks.find((c) => c.name === "counts")).toEqual({ name: "counts", ok: true, detail: "ok" });
   });
 
   test("an event that is neither routed, a notice nor a self-task's fails history", async () => {

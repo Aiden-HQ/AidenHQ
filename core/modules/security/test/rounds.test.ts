@@ -375,15 +375,12 @@ test("a verdict row with no legacy times keeps the verdict's time, so the mirror
   s.release();
 });
 
-test("an install whose cutover did not stage src_security.verdict reports it, and a staged one imports its rows", async () => {
+test("an install that never had src_security.verdict carries nothing, and a staged one imports its rows", async () => {
   h = await fresh();
   const s = await store(h);
-  expect(await legacyInvoke(h, "security", "/nonexistent", [])).toMatchObject({
-    ok: true,
-    value: { counts: { verdict: 0 }, notes: [expect.stringContaining("not in the cutover copy")] },
-  });
+  expect(await legacyInvoke(h, "security", "/nonexistent", [])).toMatchObject({ ok: true, value: { counts: {} } });
   const verdict = { finding_id: "f1", verdict: "confirmed", reason: "reachable", by_agent: "security-watch", decided_at: "2026-12-01T00:00:00.000Z", at_severity: "high", at_fixed_version: null, at_fix_state: null, at_present: true };
-  expect(await legacyInvoke(h, "security", "/nonexistent", [], {}, { "src_security.verdict": [verdict] })).toMatchObject({ ok: true, value: { counts: { verdict: 1 } } });
+  expect(await legacyInvoke(h, "security", "/nonexistent", [], {}, { "src_security.verdict": [verdict] })).toMatchObject({ ok: true, value: { counts: { verdict: { read: 1, carried: 1 } } } });
   expect((await s.query("select finding_id, verdict from legacy_verdicts")).rows).toEqual([{ finding_id: "f1", verdict: "confirmed" }]);
   s.release();
 });

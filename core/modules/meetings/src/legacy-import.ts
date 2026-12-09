@@ -4,7 +4,7 @@
 // source still waiting for a match or a publish is carried in its state and reported as owed. The vault (routing, targets,
 // local transcripts) has no counterpart: the new module keeps notes on the meeting row.
 import { createHash } from "node:crypto";
-import { legacyImport, z, type LegacyResult } from "@aidenhq/core-sdk";
+import { legacyImport, tally, z, type LegacyResult } from "@aidenhq/core-sdk";
 import { actionKey } from "./extraction.ts";
 import { renderNote } from "./note.ts";
 import { lockRevs } from "./store.ts";
@@ -43,10 +43,9 @@ const owed = (status: string, attempts: number) => ["pending", "matched", "needs
 
 export default legacyImport("meetings", async (run) => {
   const src = run.store(MEETINGS_DB);
-  const counts: Record<string, number> = {};
-  if (!src) return { counts };
+  const t = tally();
+  if (!src) return { counts: t.counts };
   const obligations: NonNullable<LegacyResult["obligations"]> = [];
-  const n = (table: string, k = 1) => void (counts[table] = (counts[table] ?? 0) + k);
   const owe = (legacyRef: string, key: string, state: string) => obligations.push({ legacyRef, key, state, file: MEETINGS_DB });
 
   // The document text of each revision, keyed as ops-mcp stored it at registration.
@@ -62,6 +61,15 @@ export default legacyImport("meetings", async (run) => {
   const attendees = (m: Record<string, unknown>) => Attendees.parse(JSON.parse(String(m.attendees_json))).filter((a) => !a.self).map((a) => ({ name: a.name, email: a.email }));
   const links = src.rows("select meeting_id, source_id from meeting_sources");
 
+  const decisions = src.rows("select source_id, status, score, chosen_event_id, explanation, candidates_json, decided_by from match_decisions");
+  const external = src.rows("select marker, kind, issue_id, issue_ref, status, created_at from external_tasks");
+  t.read("sources", legacySources.length);
+  t.read("match_decisions", decisions.length);
+  const unmatched = Number(src.rows("select count(*) as n from meetings where match_status <> 'matched'")[0]?.n ?? 0);
+  t.read("meetings", meetingRows.length + unmatched);
+  t.skipped("meetings", "never matched to a calendar event", unmatched);
+  t.read("meeting_sources", links.length);
+  t.read("external_tasks", external.length);
   await run.db.tx(async (q) => {
     await lockRevs(q.query);
     for (const r of legacySources) {
@@ -71,6 +79,7 @@ export default legacyImport("meetings", async (run) => {
       // Only a Drive revision whose kept text is exactly the revision's own can be read by the new module.
       if (doc === undefined || sha256(doc) !== r.content_hash) {
         skipped.push(String(r.id));
+        t.skipped("sources", "a revision the new module cannot read (local transcript, manual, or Drive text no longer kept)");
         continue;
       }
       const id = `${fileId}@${String(r.content_hash).slice(0, 12)}`;
@@ -78,23 +87,27 @@ export default legacyImport("meetings", async (run) => {
       if (!STATUS.has(status)) throw new Error(`legacy source ${String(r.id)} has status ${status}, which Meetings does not know`);
       const title = md.filename ?? md.title_hint ?? fileId;
       const hints = { ...(md.title_hint ? { title_hint: md.title_hint } : {}), ...(md.date_hint ? { date_hint: md.date_hint } : {}), ...(md.start_hint ? { start_hint: md.start_hint } : {}) };
-      const { rowCount } = await q.query(
+      await q.query(
         `insert into sources (id, file_id, version, account, title, modified_at, web_link, content, content_hash, hints, status, detail, attempts, user_note, first_seen_at, draft)
          values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10::jsonb, $11, $12, $13, $14, $15, $16::jsonb) on conflict (file_id, content_hash) do nothing`,
         [id, fileId, md.drive?.version ?? String(r.modified_at), md.drive?.account ?? null, title, r.modified_at ?? r.first_seen_at, md.drive?.web_link ?? null, doc, r.content_hash, JSON.stringify(hints), status, r.status_detail ?? null, r.attempts, md.user_note ?? null, r.first_seen_at, md.pending_extraction && !SPENT.has(status) ? JSON.stringify(md.pending_extraction.extraction) : null],
       );
-      n("sources", rowCount);
+      t.carried("sources");
       sources.set(String(r.id), { id, file_id: fileId, title, ...(md.drive?.web_link ? { web_link: md.drive.web_link } : {}), status, ...(md.pending_extraction ? { draft: md.pending_extraction.extraction } : {}) });
       if (owed(status, Number(r.attempts)) && r.status_detail !== "no usable content") owe(String(r.id), `source:${id}`, `source.${String(r.status)}`);
     }
 
-    for (const r of src.rows("select source_id, status, score, chosen_event_id, explanation, candidates_json, decided_by from match_decisions")) {
+    for (const r of decisions) {
       const s = sources.get(String(r.source_id));
-      if (!s) continue;
-      n("match_decisions", (await q.query(
+      if (!s) {
+        t.skipped("match_decisions", "its source revision is not carried");
+        continue;
+      }
+      await q.query(
         `insert into decisions (source_id, status, score, event_id, candidates, explanation, decided_by) values ($1, $2, $3, $4, $5::jsonb, $6, $7) on conflict (source_id) do nothing`,
         [s.id, r.status, r.score ?? null, r.chosen_event_id ?? null, String(r.candidates_json), r.explanation, r.decided_by === "user" ? "owner" : "matcher"],
-      )).rowCount);
+      );
+      t.carried("match_decisions");
     }
 
     // The sources behind each meeting that still hold its note up, in the order a publish lists them.
@@ -125,8 +138,7 @@ export default legacyImport("meetings", async (run) => {
          values ($1, $2, $3, $4, $5, $6, $7::jsonb, $8, $9::jsonb, $10, $11, $12, $13, $14) on conflict (id) do nothing returning rev`,
         [id, m.calendar_series_id ?? null, m.title, m.start_at, m.end_at, m.timezone ?? null, JSON.stringify(attendees(m)), m.html_link ?? null, keyed ? JSON.stringify(keyed) : null, note, note !== null ? sha256(note) : null, note !== null ? done : null, String(m.updated_at), Boolean(handEdited && published)],
       );
-      n("meetings", ins.rowCount);
-      if (handEdited && published) n("edited_notes", ins.rowCount);
+      t.carried("meetings");
       // The publication its `meeting_published` event announces, so the actions stay readable by revision.
       const rev = ins.rows[0]?.rev;
       if (keyed && note !== null && rev !== undefined) {
@@ -138,21 +150,33 @@ export default legacyImport("meetings", async (run) => {
     for (const l of links) {
       const meeting = meetingOf.get(String(l.meeting_id));
       const s = sources.get(String(l.source_id));
-      if (meeting && s) n("meeting_sources", (await q.query("insert into meeting_sources (meeting_id, source_id) values ($1, $2) on conflict do nothing", [meeting, s.id])).rowCount);
+      if (!meeting || !s) {
+        t.skipped("meeting_sources", "its meeting or source revision is not carried");
+        continue;
+      }
+      await q.query("insert into meeting_sources (meeting_id, source_id) values ($1, $2) on conflict do nothing", [meeting, s.id]);
+      t.carried("meeting_sources");
     }
 
     // Actions already filed as tasks, by the action's key: a re-published meeting files none again. The rest of the
     // legacy review and conflict tasks live on as Paperclip tasks; an open one is owed to the owner.
     const ids = new Set(meetingRows.map((m) => String(m.calendar_event_id)));
-    for (const r of src.rows("select marker, kind, issue_id, issue_ref, status, created_at from external_tasks")) {
+    for (const r of external) {
       const marker = String(r.marker);
       const a = /^(?:source:)?meeting:(.+):action:([0-9a-f]+)$/.exec(marker);
       if (r.kind === "action" && a && r.issue_id) {
         const meeting = a[1];
-        if (!meeting || !ids.has(meeting)) continue;
+        if (!meeting || !ids.has(meeting)) {
+          t.skipped("external_tasks", "an action of a meeting not carried");
+          continue;
+        }
         const task = run.idmap.tasks[String(r.issue_id)] ?? String(r.issue_ref ?? r.issue_id);
-        n("external_tasks", (await q.query("insert into actions_filed (meeting_id, key, task, at) values ($1, $2, $3, $4) on conflict (meeting_id, key) do nothing", [meeting, a[2], task, r.created_at])).rowCount);
-      } else if (r.status !== "resolved") owe(marker, `task:${marker}`, `external_task.${String(r.kind)}.${String(r.status)}`);
+        await q.query("insert into actions_filed (meeting_id, key, task, at) values ($1, $2, $3, $4) on conflict (meeting_id, key) do nothing", [meeting, a[2], task, r.created_at]);
+        t.carried("external_tasks");
+      } else if (r.status !== "resolved") {
+        owe(marker, `task:${marker}`, `external_task.${String(r.kind)}.${String(r.status)}`);
+        t.skipped("external_tasks", "a review or conflict task still open: reported as owed");
+      } else t.skipped("external_tasks", "a review or conflict task already resolved");
     }
     // Legacy's meeting-actions skill filed through `task_create` and left only a marker on the task (`meeting:<event>:<key>`
     // once imported), however long ago the task was completed: every such marker is a filed action, so a republished
@@ -161,7 +185,7 @@ export default legacyImport("meetings", async (run) => {
       const a = /^meeting:(.+):([0-9a-f]+)$/.exec(marker);
       const meeting = a?.[1];
       if (!a || !meeting || !ids.has(meeting)) continue;
-      n("action_markers", (await q.query("insert into actions_filed (meeting_id, key, task) values ($1, $2, $3) on conflict (meeting_id, key) do nothing", [meeting, a[2], number])).rowCount);
+      await q.query("insert into actions_filed (meeting_id, key, task) values ($1, $2, $3) on conflict (meeting_id, key) do nothing", [meeting, a[2], number]);
     }
   });
 
@@ -175,5 +199,5 @@ export default legacyImport("meetings", async (run) => {
     { table: "sync_cursors", why: "tombstone and reopen bookkeeping of the legacy warehouse writer and task reopener; the new source derives both" },
     ...(skipped.length ? [{ table: "sources", why: `${skipped.length} revisions (local transcripts, manual, or Drive text no longer kept) cannot be read by the new module; a Drive document is registered again from Drive` }] : []),
   ];
-  return { counts, obligations, dropped };
+  return { counts: t.counts, obligations, dropped };
 });

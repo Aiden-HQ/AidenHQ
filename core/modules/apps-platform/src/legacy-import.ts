@@ -20,12 +20,12 @@
 //     `person_identity` as legacy holds them, ids, statuses and decisions included, so the librarian settles the same proposals.
 //   - every other table is dropped, with its reason.
 // A legacy app the new modules no longer declare gets nothing written and nothing owed: its rows are reported as dropped.
-import { legacyImport, z, type HostApi, type LegacyResult } from "@aidenhq/core-sdk";
+import { legacyImport, tally, z, type HostApi, type LegacyCount, type LegacyResult } from "@aidenhq/core-sdk";
 
 export const ACCOUNTS_DB = "data/kernel/auth/auth.db";
 export const APPS_DB = "data/apps-mcp/apps-mcp.sqlite";
 
-const Gate = z.record(z.string(), z.object({ declared: z.boolean(), calls: z.boolean(), stateful: z.boolean(), roles: z.number(), refused_roles: z.number(), default: z.number(), task: z.number() }));
+const Gate = z.record(z.string(), z.object({ declared: z.boolean(), calls: z.boolean(), stateful: z.boolean(), roles: z.number(), refused_roles: z.number(), default: z.number(), refused_default: z.number(), task: z.number() }));
 type GateRow = z.infer<typeof Gate>[string];
 const str = (v: unknown) => String(v ?? "");
 
@@ -35,7 +35,7 @@ type Role = { email: string; role: string };
 const PREVIEW = /^([a-z][a-z0-9-]*)-pr-([1-9][0-9]*)$/;
 
 async function run(r: Parameters<Parameters<typeof legacyImport>[1]>[0], host: HostApi["host"]): Promise<LegacyResult> {
-  const counts: Record<string, number> = {};
+  const t = tally();
   const obligations: NonNullable<LegacyResult["obligations"]> = [];
   const dropped: NonNullable<LegacyResult["dropped"]> = [];
   const accounts = r.store(ACCOUNTS_DB);
@@ -68,19 +68,24 @@ async function run(r: Parameters<Parameters<typeof legacyImport>[1]>[0], host: H
   const owe = (legacyRef: string, key: string, state: string, file: string) => obligations.push({ legacyRef, key, state, file });
   const total = (pick: (g: GateRow) => number) => Object.values(gate).reduce((n, g) => n + pick(g), 0);
 
-  counts.app_roles = total((g) => g.roles);
-  counts.app_defaults = total((g) => g.default);
-  counts.app_tasks = total((g) => g.task);
   const refused = total((g) => g.refused_roles);
   for (const app of names) if (!declared(app)) gone.add(app);
+  // A count is a row live in the gate: the roles and defaults it holds, those it refused, and those of an app no longer declared.
+  t.read("app_roles", [...roles.values()].reduce((n, l) => n + l.length, 0));
+  t.carried("app_roles", total((g) => g.roles));
+  t.skipped("app_roles", "an address or a role the gate does not accept", refused);
+  t.skipped("app_roles", "an app no longer declared", [...gone].reduce((n, a) => n + (roles.get(a)?.length ?? 0), 0));
+  t.read("app_defaults", defaults.size);
+  t.carried("app_defaults", total((g) => g.default));
+  t.skipped("app_defaults", "a role the gate does not take as a default", total((g) => g.refused_default));
+  t.skipped("app_defaults", "an app no longer declared", [...gone].filter((a) => defaults.has(a)).length);
 
   for (const x of running) {
     const app = str(x.app);
     if (!declared(app)) continue;
     owe(app, `deploy:${app}`, `app.running@${str(x.sha)}`, APPS_DB);
     // A stateful app gets no first deploy of its own: it is asked to deploy again at the commit it ran.
-    if (gate[app]?.stateful && /^[0-9a-f]{40}$/.test(str(x.sha)))
-      counts.deploys_asked = (counts.deploys_asked ?? 0) + (await r.db.query("insert into pending_deploys (app, req, sha) values ($1, $2, $3) on conflict (app) do nothing", [app, crypto.randomUUID(), str(x.sha)])).rowCount;
+    if (gate[app]?.stateful && /^[0-9a-f]{40}$/.test(str(x.sha))) await r.db.query("insert into pending_deploys (app, req, sha) values ($1, $2, $3) on conflict (app) do nothing", [app, crypto.randomUUID(), str(x.sha)]);
     if (gate[app]?.calls) owe(app, `token:${app}`, "app.token", APPS_DB);
   }
   // A build still in flight (any stage before live) is the owner's work; a live one is only the Studio's seven-day record.
@@ -88,33 +93,44 @@ async function run(r: Parameters<Parameters<typeof legacyImport>[1]>[0], host: H
   for (const b of builds) if (str(b.stage) !== "live") owe(str(b.name), `build:${str(b.name)}`, `app.build.${str(b.stage)}`, APPS_DB);
   for (const i of incidents) if (declared(str(i.app))) owe(`${str(i.app)}#${str(i.id)}`, `incident:${str(i.id)}`, `app.incident.${str(i.kind)}`, APPS_DB);
   // Each preview of an app still declared: its note carries (once; a re-run changes nothing the module already holds).
-  counts.previews = 0;
-  for (const p of rows(platform, "previews", "select name, app, pr, sha, comment_id from previews order by name")) {
+  const previews = rows(platform, "previews", "select name, app, pr, sha, comment_id from previews order by name");
+  t.read("previews", previews.length);
+  for (const p of previews) {
     const m = PREVIEW.exec(str(p.name));
-    if (!m || m[1] !== str(p.app) || Number(m[2]) !== Number(p.pr) || !declared(str(p.app)) || !/^[0-9a-f]{40}$/.test(str(p.sha))) continue;
+    if (!declared(str(p.app))) {
+      t.skipped("previews", "an app no longer declared");
+      continue;
+    }
+    if (!m || m[1] !== str(p.app) || Number(m[2]) !== Number(p.pr) || !/^[0-9a-f]{40}$/.test(str(p.sha))) {
+      t.skipped("previews", "not a preview of a pull request at a commit");
+      continue;
+    }
     const said = `${str(p.sha)}:carried`;
     const comment = typeof p.comment_id === "number" && p.comment_id > 0 ? p.comment_id : null;
-    const done = await r.db.query("insert into previews (name, app, pr, said, comment) values ($1, $2, $3, $4, $5) on conflict (name) do nothing", [str(p.name), str(p.app), Number(p.pr), said, comment]);
-    counts.previews += done.rowCount;
+    await r.db.query("insert into previews (name, app, pr, said, comment) values ($1, $2, $3, $4, $5) on conflict (name) do nothing", [str(p.name), str(p.app), Number(p.pr), said, comment]);
+    t.carried("previews");
   }
   let settled = 0;
-  counts.app_requests = 0;
+  t.read("app_requests", requests.length);
   for (const q of requests) {
     if (str(q.status) !== "open" || !declared(str(q.app))) {
       settled++;
+      t.skipped("app_requests", str(q.status) !== "open" ? "answered or closed" : "an app no longer declared");
       continue;
     }
     owe(str(q.id), `request:${str(q.id)}`, `app.request.${str(q.kind)}`, ACCOUNTS_DB);
     // An access request or feedback item is answered from the app's request list. An ask or action was a line in legacy's chat
     // lane, closed unanswered after a day: it stays owed only.
-    if ((q.kind === "access" || q.kind === "feedback") && /^req_[0-9a-f]{12}$/.test(str(q.id)))
-      counts.app_requests += (await r.db.query(
+    if ((q.kind === "access" || q.kind === "feedback") && /^req_[0-9a-f]{12}$/.test(str(q.id))) {
+      await r.db.query(
         "insert into requests (id, app, kind, email, role, text, context, at) values ($1, $2, $3, $4, $5, $6, $7, $8::timestamptz) on conflict (id) do nothing",
         [str(q.id), str(q.app), str(q.kind), str(q.email).trim().toLowerCase(), str(q.role), str(q.text), q.context === null || q.context === undefined ? null : str(q.context), str(q.at)],
-      )).rowCount;
+      );
+      t.carried("app_requests");
+    } else t.skipped("app_requests", "an ask or action of legacy's chat lane: reported as owed");
   }
 
-  Object.assign(counts, await people(r));
+  const counts = { ...t.counts, ...(await people(r)) };
 
   if (gone.size) dropped.push({ table: "apps", why: `${[...gone].sort().join(", ")}: no enabled app of a loaded module has this name now, so its roles, default, requests, incidents and running record are not carried` });
   if (refused) dropped.push({ table: "app_roles", why: `${refused} roles name an address or a role the gate does not accept` });
@@ -137,7 +153,7 @@ const CHUNK = 1000;
  * The warehouse's people and their identity links, made equal to legacy's (a re-run replaces what an earlier one wrote): each
  * person keeps its id, and the id sequence moves past them so the next proposal pass makes new people after them.
  */
-async function people(r: Parameters<Parameters<typeof legacyImport>[1]>[0]): Promise<Record<string, number>> {
+async function people(r: Parameters<Parameters<typeof legacyImport>[1]>[0]): Promise<Record<string, LegacyCount>> {
   const persons = r.warehouse("src_meta.person");
   const links = r.warehouse("src_meta.person_identity") ?? [];
   if (!persons) return {};
@@ -162,7 +178,7 @@ async function people(r: Parameters<Parameters<typeof legacyImport>[1]>[0]): Pro
     await query("select setval(pg_get_serial_sequence('person', 'person_id'), coalesce((select max(person_id) from person), 0) + 1, false)");
     // Each row is written or the import fails: a count short of legacy's stops the cutover by name.
     if (people !== persons.length || identities !== links.length) throw new Error(`people: wrote ${people} of ${persons.length} people and ${identities} of ${links.length} identity links`);
-    return { person: people, person_identity: identities };
+    return { person: { read: persons.length, carried: people }, person_identity: { read: links.length, carried: identities } };
   });
 }
 

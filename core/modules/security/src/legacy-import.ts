@@ -1,17 +1,18 @@
 // The cutover's import of what legacy kept outside its `finding` table: Security Watch's verdicts (`src_security.verdict`, which the
 // new core has no table of, so the warehouse copy leaves it to this module). They wait in `legacy_verdicts` until `seedRows` carries
-// the findings in and applies each verdict that still stands (src/seed.ts).
+// the findings in and applies each verdict that still stands (src/seed.ts). Its retry clock (`src_security.scan_attempt`) is left
+// behind, said with why.
 import { legacyImport, type HostApi } from "@aidenhq/core-sdk";
 
 const TABLE = "src_security.verdict";
+const ATTEMPTS = "src_security.scan_attempt";
 const CHUNK = 1000;
 
 export default (rest: string, input: unknown, ctx: HostApi) =>
   legacyImport("security", async (r) => {
     const rows = r.warehouse(TABLE);
-    // The cutover copy may not have staged it (legacy kept its verdicts on `finding`): say no separate verdicts were staged,
-    // never that a verdict was lost, since the install may have had none.
-    if (!rows) return { counts: { verdict: 0 }, notes: [`${TABLE} not in the cutover copy; no separate verdicts to import (a verdict carried inline on src_security.finding is not affected)`] };
+    // Not staged: the cutover stops before this when legacy ran Security Watch, so this install never had the table.
+    if (!rows) return { counts: {} };
     const n = await r.db.tx(async ({ query }) => {
       await query("delete from legacy_verdicts");
       let written = 0;
@@ -26,5 +27,5 @@ export default (rest: string, input: unknown, ctx: HostApi) =>
       if (written !== rows.length) throw new Error(`verdicts: wrote ${written} of ${rows.length}`);
       return written;
     });
-    return { counts: { verdict: n } };
+    return { counts: { verdict: { read: rows.length, carried: n } }, dropped: r.warehouse(ATTEMPTS) ? [{ table: ATTEMPTS, why: "legacy's per-target retry clock: the new scanner keeps its own rounds" }] : [] };
   })(rest, input, ctx);

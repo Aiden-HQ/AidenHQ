@@ -49,6 +49,7 @@ const LABELS: Record<string, [string, string]> = {
   vault: ["vault secret kept as the new vault had it", "vault secrets kept as the new vault had them"],
   "archive-task": ["archive notice that could not be filed", "archive notices that could not be filed"],
   pairing: ["pairing carried as your identity on a connection", "pairings carried as your identity on a connection"],
+  skipped: ["step left legacy rows out for a reason (counted in the import report)", "steps left legacy rows out for a reason (counted in the import report)"],
   push_device: ["device carried as a web push subscription", "devices carried as web push subscriptions"],
 };
 

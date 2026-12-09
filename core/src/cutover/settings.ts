@@ -36,6 +36,8 @@ export async function saveIfDiffers(ctx: StepCtx, subject: Subject, value: unkno
 // ---- legacy files
 
 const ModulesJson = z.array(z.object({ name: z.string(), enabled: z.boolean() }));
+/** The modules legacy ran (its compiled `config/modules.json`, enabled): a module absent here never wrote a legacy store. */
+export const legacyRan = (root: string): Set<string> => new Set((readJson(join(root, "config/modules.json"), ModulesJson) ?? []).filter((m) => m.enabled).map((m) => m.name));
 const Instance = z.object({ product_fork: z.unknown().optional(), modules: z.array(z.unknown()).nullish(), settings: z.record(z.string(), z.unknown()).optional(), apps: z.record(z.string(), z.unknown()).optional(), teams: z.record(z.string(), z.unknown()).nullish(), overrides: z.object({ agents: z.record(z.string(), z.record(z.string(), z.unknown()).nullish()).nullish(), routines: z.record(z.string(), z.object({ schedules: z.array(z.unknown()).nullish() }).loose().nullish()).nullish() }).loose().nullish() });
 export const GrantsJson = z.object({
   agents: z.record(z.string(), z.object({ key: z.string(), tools: z.record(z.string(), z.array(z.string())).default({}) })).default({}),
@@ -343,6 +345,12 @@ export async function settingsFinal(ctx: StepCtx): Promise<Counts> {
   const counts = empty();
   const issues: { kind: string; ref: string; why: string }[] = [];
   const list = (kind: string, ref: string, why: string, drop: string) => (issues.push({ kind, ref, why }), dropped(counts, drop));
+  // A value saved, or one the new core already holds, is carried; a refused or undeclared one is listed with why.
+  const carry = (r: Awaited<ReturnType<typeof saveIfDiffers>>, kind: string, ref: string, prefix = "") => {
+    if (r === "saved" || r === "same") counts.imported++;
+    else if ("refused" in r) list(kind, ref, `${prefix}${r.refused}`, "refused");
+    else list(kind, ref, `${prefix}no module declares this ${kind} in the new core: not carried`, "unknown_key");
+  };
 
   const modules = readJson(join(src.root, "config/modules.json"), ModulesJson) ?? [];
   for (const m of modules) {
@@ -360,9 +368,7 @@ export async function settingsFinal(ctx: StepCtx): Promise<Counts> {
       continue;
     }
     const value = z.object({ on: z.boolean() }).loose().parse(cur.value);
-    const r = await saveIfDiffers(ctx, subject, { ...value, on: m.enabled });
-    if (r === "saved") counts.imported++;
-    else if (typeof r === "object" && "refused" in r) list("module", m.name, r.refused, "refused");
+    carry(await saveIfDiffers(ctx, subject, { ...value, on: m.enabled }), "module", m.name);
   }
 
   const dir = instanceDir(src.root);
@@ -404,19 +410,14 @@ export async function settingsFinal(ctx: StepCtx): Promise<Counts> {
     // Lists under a pattern hold text; legacy installs stored unquoted numeric chat ids there.
     const was = fitDeclared(HOST_CARRIED[key]?.(value) ?? SETTING_SHAPES[key]?.(value) ?? value, declared.decl);
     const carried = declared.decl.pattern !== undefined && Array.isArray(was) ? was.map((x) => (Number.isInteger(x) ? BigInt(x).toString() : x)) : was;
-    const r = await saveIfDiffers(ctx, { kind: "setting", key }, carried);
-    if (r === "saved") counts.imported++;
-    else if (typeof r === "object" && "refused" in r) list("setting", key, r.refused, "refused");
+    carry(await saveIfDiffers(ctx, { kind: "setting", key }, carried), "setting", key);
   }
 
   for (const [key, name, unless] of ENV_REPO_SETTINGS) {
     const value = legacyEnv(src.root, name);
     if (!value || (unless && legacySettings[unless] !== undefined)) continue;
     counts.legacy++;
-    const r = await saveIfDiffers(ctx, { kind: "setting", key }, value);
-    if (r === "saved") counts.imported++;
-    else if (typeof r === "object" && "refused" in r) list("setting", key, `${name}: ${r.refused}`, "refused");
-    else if (typeof r === "object") list("setting", key, `${name}: no module declares this setting in the new core: not carried`, "unknown_key");
+    carry(await saveIfDiffers(ctx, { kind: "setting", key }, value), "setting", key, `${name}: `);
   }
 
   // The owner's profile and standing decisions: legacy read `owner/profile.md` from the instance repo into every crew handbook.
@@ -426,10 +427,8 @@ export async function settingsFinal(ctx: StepCtx): Promise<Counts> {
     const r = await saveIfDiffers(ctx, { kind: "setting", key: "owner_profile" }, readFileSync(profile, "utf8"));
     // Carried: the startup repair (profile-repair.ts) has nothing to do, so it never puts back a decision the owner removes later.
     if (r === "saved" || r === "same") await ctx.owner.pool.query("insert into cutover.report (workspace_id, kind, ref, why, stage) values ($1, 'repair', 'owner_profile', 'carried by the import', $2) on conflict do nothing", [ctx.ws, ctx.stage]);
-    if (r === "saved") counts.imported++;
-    else if (typeof r === "object" && "refused" in r) list("setting", "owner_profile", r.refused, "refused");
-    // Never silent: the new core holds no such setting, and verification's `profile` check fails on it.
-    else if (typeof r === "object") list("setting", "owner_profile", "the new core declares no owner profile: the instance's profile is not carried", "refused");
+    // Never silent: a core that holds no such setting fails verification's `profile` check too.
+    carry(r, "setting", "owner_profile");
   }
 
   // The shared apps' front door: legacy kept it in `edge` (scripts/edge.ts), the new core in settings of its own. Legacy's
@@ -440,9 +439,7 @@ export async function settingsFinal(ctx: StepCtx): Promise<Counts> {
   if (legacySettings.edge !== undefined && legacySettings.app_login === undefined) door.unshift(["app_login", "access"]);
   for (const [key, value] of door) {
     counts.legacy++;
-    const r = await saveIfDiffers(ctx, { kind: "setting", key }, value);
-    if (r === "saved") counts.imported++;
-    else if (typeof r === "object" && "refused" in r) list("setting", key, r.refused, "refused");
+    carry(await saveIfDiffers(ctx, { kind: "setting", key }, value), "setting", key);
   }
   for (const key of Object.keys(edge).filter((k) => !(k in EDGE_SETTINGS))) {
     counts.legacy++;
@@ -469,9 +466,7 @@ export async function settingsFinal(ctx: StepCtx): Promise<Counts> {
     counts.legacy++;
     if (!catalog.decl("ci_runners")) list("setting", "ci_runners", `no module declares ci_runners in the new core: legacy's runners (${ctx.ciRunners}) are not carried`, "unknown_key");
     else {
-      const r = await saveIfDiffers(ctx, { kind: "setting", key: "ci_runners" }, ctx.ciRunners);
-      if (r === "saved") counts.imported++;
-      else if (typeof r === "object" && "refused" in r) list("setting", "ci_runners", r.refused, "refused");
+      carry(await saveIfDiffers(ctx, { kind: "setting", key: "ci_runners" }, ctx.ciRunners), "setting", "ci_runners");
     }
   }
   // Each app's own state (its share, secrets and volume) is the tail's `apps` step, which lists every app.
@@ -546,7 +541,8 @@ export async function grantsFinal(ctx: StepCtx): Promise<Counts> {
     return { known: tools, agents: ids, held: current };
   });
 
-  const plan: { agent: AgentId; connection: string; tools: string[]; key: string }[] = [];
+  // `kept`: how many of the agent's legacy tools on the connection the new grant holds, carried once the plan saves (or matched as is).
+  const plan: { agent: AgentId; connection: string; tools: string[]; key: string; kept: number }[] = [];
   const issues: { kind: string; ref: string; why: string }[] = [];
   // A connection some legacy agent held tools on: an agent with none of them there had none, so its new grants narrow to
   // nothing. A connection legacy never had stays as the new manifests give it.
@@ -571,6 +567,8 @@ export async function grantsFinal(ctx: StepCtx): Promise<Counts> {
     }
     const agent = found.id;
     const mine = new Map<string, Set<string>>();
+    // Each legacy tool (by the connection and name it has in the new core), counted once per legacy line.
+    const fromLegacy = new Map<string, string[]>();
     // A tool the manifests moved to another connection: the owner's list decides that tool alone (kept, or revoked by leaving
     // it out), never the rest of the connection it moved into, which legacy's list did not cover.
     const moved = new Map<string, { keep: Set<string>; revoke: Set<string> }>();
@@ -586,6 +584,7 @@ export async function grantsFinal(ctx: StepCtx): Promise<Counts> {
           issues.push({ kind: "grant", ref: `${g.key}:${key(connection, tool)}`, why: "the new manifests have no such tool: the grant is dropped" });
           continue;
         }
+        fromLegacy.set(to.connection, [...(fromLegacy.get(to.connection) ?? []), to.tool]);
         if (to.connection !== connection) move(to.connection).keep.add(to.tool);
         else (mine.get(to.connection) ?? mine.set(to.connection, new Set()).get(to.connection))?.add(to.tool);
       }
@@ -613,20 +612,23 @@ export async function grantsFinal(ctx: StepCtx): Promise<Counts> {
       for (const t of has) if (!all.has(t) && newInCore(offered, connection, t)) tools.add(t);
       for (const t of all) {
         if (has.has(t)) continue;
-        dropped(counts, "beyond_manifest");
         issues.push({ kind: "grant", ref: `${g.key}:${key(connection, t)}`, why: "the new manifests don't give this agent the tool: the grant is not carried (grant it in Settings if the agent still needs it)" });
       }
-      // Only a narrower set differs from the default; an equal one is left to the loader's seed.
-      if (tools.size !== has.size) plan.push({ agent, connection, tools: [...tools].sort(), key: g.key });
+      const legacyTools = fromLegacy.get(connection) ?? [];
+      for (const t of legacyTools) if (!has.has(t)) dropped(counts, "beyond_manifest");
+      const kept = legacyTools.filter((t) => has.has(t)).length;
+      // Only a narrower set differs from the default; an equal one is left to the loader's seed, which holds every legacy tool.
+      if (tools.size !== has.size) plan.push({ agent, connection, tools: [...tools].sort(), key: g.key, kept });
+      else counts.imported += kept;
     }
   }
 
   for (const p of plan) {
     const r = await saveIfDiffers(ctx, { kind: "grant", agent: p.agent, connection: p.connection }, p.tools);
-    if (r === "saved") counts.imported++;
-    else if (typeof r === "object" && "refused" in r) {
-      dropped(counts, "refused");
-      issues.push({ kind: "grant", ref: `${p.key}:${p.connection}`, why: r.refused });
+    if (r === "saved" || r === "same") counts.imported += p.kept;
+    else {
+      counts.dropped.refused = (counts.dropped.refused ?? 0) + p.kept;
+      issues.push({ kind: "grant", ref: `${p.key}:${p.connection}`, why: "refused" in r ? r.refused : "the core holds no grant of this agent on the connection" });
     }
   }
   await owner.tx(async (tx) => {
