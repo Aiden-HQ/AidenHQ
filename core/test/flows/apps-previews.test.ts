@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AppPort, AppSpec, AppStatus } from "../../launcher/protocol.ts";
 import { appSchema, gateTable, identityKeys, myAppsFor, whoIs, type GateDeps } from "../../src/modhost/index.ts";
-import type { AppImages } from "../../src/runtime/index.ts";
+import type { AppImages } from "../../src/apps/index.ts";
 import type { JobOutcome, JobPort, JobRun } from "../../src/sandbox/index.ts";
 import { fixtures, hostWorld, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";

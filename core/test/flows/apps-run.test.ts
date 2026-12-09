@@ -6,7 +6,7 @@ import { parseManifest } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import type { AppPort, AppSpec, AppStatus } from "../../launcher/protocol.ts";
 import { appTokenSecret, identityKeys } from "../../src/modhost/index.ts";
-import { BuildFailed, retireApps, type AppImages } from "../../src/runtime/index.ts";
+import { BuildFailed, retireApps, type AppImages } from "../../src/apps/index.ts";
 import type { ReviewHook } from "../../src/writes/index.ts";
 import { fixtures, hostWorld } from "../modhost-world.ts";
 import { eventsBase, sharedWorld } from "../shared-world.ts";

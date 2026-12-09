@@ -3,6 +3,8 @@ import { z } from "zod";
 export const ROLES = ["default", "checker", "advisor", "chat"] as const;
 export type Role = (typeof ROLES)[number];
 export type ProviderId = "openrouter" | "chatgpt" | "claude";
+/** The model providers' connections, which belong to the kernel. */
+export const PROVIDER_CONNECTIONS: readonly ProviderId[] = ["openrouter", "chatgpt", "claude"];
 
 export type ModelPick = { model: string; effort: string };
 /** A provider's picks per role; a provider with no `chat` pick uses its `default` one for chat. */

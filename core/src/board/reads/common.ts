@@ -2,7 +2,7 @@ import { z } from "zod";
 
 export const iso = (d: Date) => d.toISOString();
 export const isoOrNull = (d: Date | null) => (d ? d.toISOString() : null);
-export { taskIdentifier as identifier } from "../search.ts";
+export { taskIdentifier as identifier } from "../../kinds/index.ts";
 export const Num = z.coerce.number();
 export const Day = 86_400_000;
 

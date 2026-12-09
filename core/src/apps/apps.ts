@@ -3,10 +3,9 @@ import { z } from "zod";
 import { AppSpec, type AppStats, JOB_INPUT_MAX, type AppPort } from "../../launcher/protocol.ts";
 import type { JobPort } from "../sandbox/index.ts";
 import { ComposeRun } from "./app-compose.ts";
-import { agentSigner, IDENTITY_HEADER, READ_ONLY_MEMBER } from "./app-identity.ts";
 import { plainPath, publicUrl, type Lookup } from "./app-render.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
-import { endTestSession, HostRefused, mintTestSession, type LiveCall, type LoadedModule, type ModuleHost } from "../modhost/index.ts";
+import { agentSigner, IDENTITY_HEADER, READ_ONLY_MEMBER, endTestSession, HostRefused, mintTestSession, type LiveCall, type LoadedModule, type ModuleHost } from "../modhost/index.ts";
 import { CANARY_SCRIPT, CANARY_TIMEOUT_MS, canaryOrigin, scrubHandoff } from "./canary.ts";
 import type { Store } from "../store/index.ts";
 import { bindLegacyGate } from "./apps-legacy.ts";
@@ -170,11 +169,10 @@ export const healthHost = (d: Decl): { healthHost?: string } => {
 // One stalled launcher request never holds the health look (nor the tick's other work) past its own bound.
 const withTimeout = <T>(p: Promise<T>, who: string) => Promise.race([p, new Promise<never>((_, reject) => void setTimeout(() => reject(new Error(`${who} did not answer in ${HEALTH_LOOK_MS / 1000} s`)), HEALTH_LOOK_MS).unref())]);
 
-const deployBranches = (host: ModuleHost, list: () => Promise<{ repo: string; branch: string }[]>) => host.registerHostFn("codehost.deploy_branches", z.strictObject({}), list, (m) => m.tier !== "third-party");
 /** An install that runs no apps deploys none: the code hosts watch no branch for them. */
-export const bindNoAppHostFns = (host: ModuleHost): void => deployBranches(host, async () => []);
 
-export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
+/** Binds the `apps.*` host functions; answers the auto-deploying apps' branches, which the kernel serves as `codehost.deploy_branches`. */
+export function bindAppHostFns(host: ModuleHost, d: AppsHost): { deployBranches(): Promise<{ repo: string; branch: string }[]> } {
   bindLegacyGate(host, d);
   const declared = (m: LoadedModule) => m.manifest.apps_host === true;
   // The app's live declaration, refused for a caller that is neither its owner nor one of the apps platform's own agents.
@@ -338,7 +336,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
   // The branches a code host announces moves of for the apps' auto-deploy (its `push` events), whatever repositories it
   // watches otherwise: each auto-deploying app's repository and branch.
   // The local code host announces its own merges: only the other repositories' branches are named.
-  deployBranches(host, async () => [...new Map((await autoDeploying()).filter((a) => a.auto && !a.repo.startsWith("local/")).map((a) => [`${a.repo}@${a.branch}`, { repo: a.repo, branch: a.branch }])).values()]);
+  const deployBranches = async () => [...new Map((await autoDeploying()).filter((a) => a.auto && !a.repo.startsWith("local/")).map((a) => [`${a.repo}@${a.branch}`, { repo: a.repo, branch: a.branch }])).values()];
   // Files one of the module's own `apps` calls in the background, as its `calls.as` agent, once per key: a subscriber pass
   // never waits on a deploy's build and health checks. Filed before and not in flight now: that filing ended, or a restart
   // cut it off mid-send (never sent again).
@@ -676,6 +674,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
     await d.port.stop(a.name, a.gen);
     return { stopped: a.gen };
   });
+  return { deployBranches };
 }
 
 /** Stops every running app whose module was switched off or that its module no longer declares (its data is kept),

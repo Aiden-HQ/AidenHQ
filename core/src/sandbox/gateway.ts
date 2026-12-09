@@ -170,6 +170,9 @@ const NO_DEFERRAL = { profile: "universal", protocol: "v1", search: { type: "bm2
 // An account the protocol is not open to refuses it outright; such an account gets no managed search either, so it is not sent again.
 let deferralRefused = false;
 const DEFERRAL_REFUSED = /deferred-tool protocol is unavailable/i;
+// A model no upstream serves with the protocol (OpenRouter answers 400) has no managed search either: it is asked once, then never.
+const NO_DEFERRAL_MODELS = new Set<string>();
+const MODEL_REFUSES_DEFERRAL = /no endpoint supports deferred tools/i;
 // The functions a request offers, a namespace's members counted one by one.
 const functionCount = (tools: unknown): number => (Array.isArray(tools) ? tools.reduce<number>((n, t) => n + (isMap(t) && t["type"] === "namespace" && Array.isArray(t["tools"]) ? t["tools"].length : 1), 0) : 0);
 
@@ -293,6 +296,7 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
   if (prepared instanceof Response) return prepared;
   const { body, usd } = prepared;
   body["model"] = model;
+  if (NO_DEFERRAL_MODELS.has(model)) delete body["deferred_tools"];
   const sse = body["stream"] === true;
   const key = provider === "openrouter" ? d.openrouterKey() : undefined;
   const plan = provider === "chatgpt" ? d.chatgpt : provider === "claude" ? d.claude : undefined;
@@ -300,6 +304,10 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
   let first = await attempt(AVOIDED.get(avoidKey) ?? []);
   if (first.res.status === 403 && body["deferred_tools"] !== undefined && DEFERRAL_REFUSED.test(await first.res.clone().text())) {
     deferralRefused = true;
+    delete body["deferred_tools"];
+    first = await attempt(AVOIDED.get(avoidKey) ?? []);
+  } else if (first.res.status === 400 && body["deferred_tools"] !== undefined && MODEL_REFUSES_DEFERRAL.test(await first.res.clone().text())) {
+    NO_DEFERRAL_MODELS.add(model);
     delete body["deferred_tools"];
     first = await attempt(AVOIDED.get(avoidKey) ?? []);
   }
