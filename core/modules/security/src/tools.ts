@@ -96,11 +96,20 @@ export async function findingVerdict(input: unknown, ctx: HostApi): Promise<{ fi
   if (!seed.done) throw new Refused(`module_not_ready: finding_verdict waits for the seed of legacy's findings (${seed.rows} carried so far); no verdict can be saved until it is done, so stop judging rows and ask again later`);
   const ids = await resolveFindings(a, ctx);
   const by = ctx.call.ref?.agent ?? "unknown";
-  // One statement over every resolved id: the group's verdicts land together or not at all.
-  await ctx.db.query(
-    `with l as (select pg_advisory_xact_lock(hashtext('security.seq'))) update findings set verdict=$2, verdict_reason=$3, verdict_by=$4, verdict_at=now(), at_severity=severity, at_fixed_version=fixed_version, at_fix_state=fix_state, at_present=present, seq=nextval('seq'), changed_at=now() from l where finding_id = any($1::text[])`,
-    [ids, verdict, reason, String(by)],
-  );
+  // One all-or-nothing update, only for rows whose verdict, judged snapshot, or the evidence behind the sweep moved; the lock is its own statement so the update sees a scan that committed before it.
+  await ctx.db.tx(async ({ query }) => {
+    await query("select pg_advisory_xact_lock(hashtext('security.seq'))");
+    await query(
+      `update findings set verdict=$2, verdict_reason=$3, verdict_by=$4, verdict_at=now(), at_severity=severity, at_fixed_version=fixed_version, at_fix_state=fix_state, at_present=present, seq=nextval('seq'), changed_at=now() where finding_id = any($1::text[])
+         and ((verdict, verdict_reason, verdict_by, at_severity, at_fixed_version, at_fix_state, at_present) is distinct from ($2, $3, $4, severity, fixed_version, fix_state, present)
+           or changed_at > verdict_at
+           or exists (select 1 from zerowire z where z.published > findings.verdict_at and z.published >= now() - interval '30 days'
+             and (findings.vuln_id = any(z.cves) or findings.aliases && z.cves)
+             and z.exploitation ~* '(?<!no )(?<!not )(?<!never )(?<!without )(?<!unconfirmed )(?<!no known )(?<!not known )(known exploited|actively exploited|exploited in the wild|exploited by|exploitation (has been|was|is) (observed|confirmed|seen|reported)|exploitation (observed|confirmed|reported|is ongoing|continues|is under ?way))'
+             and z.exploitation !~* '(^|[.!?]\\s+)(no|not|never|without)\\M'))`,
+      [ids, verdict, reason, String(by)],
+    );
+  });
   return { finding_ids: ids, count: ids.length, verdict };
 }
 

@@ -149,6 +149,54 @@ test("finding_verdict records one verdict over a verified group, each row keepin
   await refused({ finding_ids: Array.from({ length: 201 }, (_, i) => `x${i}`) }, "1 to 200");
 });
 
+test("an identical finding_verdict rewrites nothing, while a changed finding records it again", async () => {
+  h = await fresh();
+  expect(await scanned(h, result([finding()]))).toEqual({ ok: { written: 1, failure: null, notes: 0 } });
+  const verdict = (reason = "reachable: the board terminates TLS with it") => tool(h, "finding_verdict", { finding_id: "f1", verdict: "confirmed", reason }, "security-watch");
+  const snapshot = async () => (await rows(h, "select verdict_reason, verdict_at, seq, changed_at from mod_security.findings where finding_id = 'f1'"))[0];
+  const first = await verdict();
+  const before = await snapshot();
+  // The same call over the same finding moves no verdict_at, seq or changed_at, so the feed does not re-deliver it.
+  expect(await verdict()).toEqual(first);
+  expect(await snapshot()).toEqual(before);
+  // A new reason is evidence the row keeps, so it is a real change and moves the row.
+  expect(await verdict("reachable: the board terminates TLS with it and ships the vulnerable build")).toEqual(first);
+  const reasonChanged = await snapshot();
+  expect(reasonChanged?.verdict_reason).toBe("reachable: the board terminates TLS with it and ships the vulnerable build");
+  expect(BigInt(String(reasonChanged?.seq)) > BigInt(String(before?.seq))).toBe(true);
+  // A worse severity lapses the verdict; recording the same verdict again judges the new evidence, so it moves the row.
+  expect(await scanned(h, result([finding({ severity: "critical" })]))).toEqual({ ok: { written: 1, failure: null, notes: 0 } });
+  expect(await rows(h, "select verdict, verdict_at from mod_security.findings")).toEqual([{ verdict: null, verdict_at: null }]);
+  expect(await verdict()).toEqual(first);
+  const after = await snapshot();
+  expect(after?.verdict_at).not.toBeNull();
+  expect(BigInt(String(after?.seq)) > BigInt(String(reasonChanged?.seq))).toBe(true);
+  expect(await rows(h, "select verdict, at_severity from mod_security.findings")).toEqual([{ verdict: "confirmed", at_severity: "critical" }]);
+  // A KEV listing that lands after the verdict is new evidence: the sweep would return the row, so the re-verdict refreshes it once.
+  expect(await scanned(h, result([finding({ severity: "critical", kev: true, kev_added: "2026-12-01" })]))).toEqual({ ok: { written: 1, failure: null, notes: 0 } });
+  const kevBefore = await snapshot();
+  expect(await verdict()).toEqual(first);
+  const kevAfter = await snapshot();
+  expect(kevAfter?.verdict_at).not.toBeNull();
+  expect(BigInt(String(kevAfter?.seq)) > BigInt(String(kevBefore?.seq))).toBe(true);
+  expect(await verdict()).toEqual(first);
+  expect(await snapshot()).toEqual(kevAfter);
+  // A briefing that reports no exploitation is not a signal: the same verdict stays a no-op.
+  const briefing = (guid: string, exploitation: string) => ({ guid, title: "CVE-2026-0001 briefing", cves: ["CVE-2026-0001"], exploitation, published: new Date().toISOString() });
+  expect(await scanned(h, result([finding({ severity: "critical", kev: true, kev_added: "2026-12-01" })], { zerowire: [briefing("zw-negative", "No exploitation has been observed.")] }))).toEqual({ ok: { written: 1, failure: null, notes: 0 } });
+  const negative = await snapshot();
+  expect(await verdict()).toEqual(first);
+  expect(await snapshot()).toEqual(negative);
+  // A briefing that reports exploitation is new evidence: it refreshes the row once, then the same call is a no-op again.
+  expect(await scanned(h, result([finding({ severity: "critical", kev: true, kev_added: "2026-12-01" })], { zerowire: [briefing("zw-positive", "Exploitation has been observed in the wild; a patch is not yet available, and exploitation is ongoing.")] }))).toEqual({ ok: { written: 1, failure: null, notes: 0 } });
+  const positive = await snapshot();
+  expect(await verdict()).toEqual(first);
+  const positiveAfter = await snapshot();
+  expect(BigInt(String(positiveAfter?.seq)) > BigInt(String(positive?.seq))).toBe(true);
+  expect(await verdict()).toEqual(first);
+  expect(await snapshot()).toEqual(positiveAfter);
+});
+
 test("a pass that scanned no target is recorded failed and keeps the findings it could not verify", async () => {
   h = await fresh();
   await scanned(h, result([finding()]));
