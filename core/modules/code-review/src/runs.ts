@@ -255,7 +255,8 @@ export async function onCheckFinished(input: unknown, ctx: HostApi): Promise<(Ca
       if (started.heads.length || started.posts.length) {
         b.kept.push(...(await ctx.db.tx(async (tx) => {
           const statuses = started.heads.length ? await statusFor(ctx, started.heads, last, tx) : [];
-          if (statuses.length) await storeTail(tx, last, statuses);
+          // The row holds exactly what is returned, so a replay re-files a tail post the kernel never recorded.
+          await storeTail(tx, last, [...statuses, ...started.posts]);
           return [...statuses, ...started.posts];
         })));
       }
@@ -264,7 +265,7 @@ export async function onCheckFinished(input: unknown, ctx: HostApi): Promise<(Ca
       await ctx.db.tx(async (tx) => {
         b.statuses.push(...(started.heads.length ? await statusFor(ctx, started.heads, last, tx) : []));
         b.tailPosts.push(...started.posts);
-        await tx.query("update deliveries set effects = $2::jsonb where position = $1", [last, JSON.stringify([...b.statuses, ...b.posts])]);
+        await tx.query("update deliveries set effects = $2::jsonb where position = $1", [last, JSON.stringify([...b.statuses, ...b.posts, ...b.tailPosts])]);
       });
     }
   }
