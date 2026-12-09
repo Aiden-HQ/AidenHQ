@@ -164,14 +164,17 @@ const refreshedBody = (current: string, rows: z.infer<typeof Remaining>[]): stri
   return begin >= 0 && end > begin ? `${current.slice(0, begin)}${body}${current.slice(end + END.length)}` : `${current}\n\n${body}`;
 };
 
+type Query = (sql: string, args: unknown[]) => Promise<{ rows: unknown[] }>;
+
 /** The imported writes still unknown: durable provenance, never a self-task, because an import files none. A resumed imported send is a new one. */
-async function remaining(store: Store): Promise<z.infer<typeof Remaining>[]> {
-  const { rows } = await store.pool.query(
+async function remaining(query: Query, ws: WorkspaceId): Promise<z.infer<typeof Remaining>[]> {
+  const { rows } = await query(
     `select w.workspace_id, w.id, w.connection, w.tool, t.number as task_number,
             w.origin->'request'->>'kind' as kind, w.origin->>'legacy' as legacy
      from core.writes w left join core.tasks t on t.workspace_id = w.workspace_id and t.id = w.task_id
-     where w.state = 'unknown' and w.origin->>'kind' = 'import' and w.origin->'request'->>'plan' = 'delivery' and w.effect_key like 'import:write:%'
+     where w.workspace_id = $1 and w.state = 'unknown' and w.origin->>'kind' = 'import' and w.origin->'request'->>'plan' = 'delivery' and w.effect_key like 'import:write:%'
      order by w.created_at, w.id`,
+    [ws],
   );
   return rows.map((r) => Remaining.parse(r));
 }
@@ -224,22 +227,29 @@ async function syncUncertain(d: { store: Store; work: WorkDeps }, tx: Tx, ws: Wo
 
 /** One owner item per workspace, built from what no proof settled; an open one is refreshed, and one with nothing left is closed. */
 async function syncUncertainItems(d: { store: Store; work: WorkDeps }): Promise<void> {
-  const rows = await remaining(d.store);
-  const groups = new Map<string, z.infer<typeof Remaining>[]>();
-  for (const r of rows) groups.set(r.workspace_id, [...(groups.get(r.workspace_id) ?? []), r]);
+  // Which workspaces to visit: those with an open item and those with an unproven write. The item's own list is read inside its transaction.
+  const pending = await d.store.pool.query(
+    `select distinct w.workspace_id::text as workspace_id from core.writes w
+     where w.state = 'unknown' and w.origin->>'kind' = 'import' and w.origin->'request'->>'plan' = 'delivery' and w.effect_key like 'import:write:%'`,
+  );
   const open = await d.store.pool.query(
     `select distinct t.workspace_id::text as workspace_id from core.tasks t join core.task_markers m on m.workspace_id = t.workspace_id and m.task_id = t.id
        join cutover.obligations o on o.workspace_id = t.workspace_id and o.task_id = t.id and o.disposition = 'imported' and o.key like $2
      where m.marker = $1 and t.status not in ('done', 'cancelled')`,
     [UNCERTAIN_MARKER, `${UNCERTAIN_TASK}%`],
   );
-  for (const r of open.rows) {
-    const ws = z.string().parse(r.workspace_id);
-    if (!groups.has(ws)) groups.set(ws, []);
-  }
-  for (const [raw, group] of groups) {
+  const workspaces = new Set([...pending.rows, ...open.rows].map((r) => z.string().parse(r.workspace_id)));
+  for (const raw of workspaces) {
     const ws = WorkspaceId.parse(raw);
-    await d.store.tx((tx) => syncUncertain(d, tx, ws, group));
+    try {
+      await d.store.tx(async (tx) => {
+        const rows = await remaining((sql, args) => tx.query(sql, args), ws);
+        await syncUncertain(d, tx, ws, rows);
+      });
+    } catch (err) {
+      // One workspace's failure never stops another's item from being refreshed or closed; the next pass retries this one.
+      console.error(`cutover: syncing uncertain writes for ${ws} failed`, err);
+    }
   }
 }
 

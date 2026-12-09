@@ -148,7 +148,7 @@ async function importRecord(ctx: StepCtx, r: LegacyRecord, counts: Counts): Prom
   // A settlement pass proves what it can before the owner sees the rest. Nothing here sends it again.
   if (delivery) {
     const id = WriteId.parse(randomUUID());
-    // A retry after the write committed but before the owner item was filed gets the same row back; its link must name it.
+    // A retry after the write committed gets the same row back; the settlement item's link must name it.
     let written = id;
     await store.tx(async (tx) => {
       written = await writes.importWrite(tx, ws, {
