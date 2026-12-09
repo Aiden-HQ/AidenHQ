@@ -1,12 +1,13 @@
 import { z } from "zod";
 import { Cursor } from "@aidenhq/core-sdk";
+import pg from "pg";
 import type { WorkspaceId } from "../kinds/index.ts";
 import { subscriptionDisposition } from "../work/index.ts";
-import type { Tx } from "../store/index.ts";
+import { sourceEmpty, type Tx } from "../store/index.ts";
 import { translateOffset } from "./decide.ts";
 import { eventScopes, loadSeqMap } from "./events.ts";
 import { listed, upsertMapped } from "./idmap.ts";
-import { openSqlite } from "./legacy.ts";
+import { openSqlite, readOnlyPg } from "./legacy.ts";
 import { READER } from "./map.ts";
 import { ADAPTER_ACCOUNT, adapterAccount } from "./connections.ts";
 import type { Counts, StepCtx } from "./step.ts";
@@ -108,7 +109,9 @@ export type SourceState = { source: string; account: string; approved?: string[]
 
 /**
  * One account and its scopes, not live: each scope keeps its cursor and `live_since`, and is due at `reopenAt`, so the first
- * pass after reopen is the gap sync. A source whose schema this workspace does not hold stops the import by name.
+ * pass after reopen is the gap sync. A scope whose source tables hold no rows is imported `starting` instead, so its first pass
+ * takes a fresh live cursor and walks the source's history: a cursor carried from legacy would claim rows the new core never got.
+ * A source whose schema this workspace does not hold stops the import by name.
  */
 export async function importSourceState(tx: Tx, ws: WorkspaceId, s: SourceState, reopenAt: Date): Promise<void> {
   const held = await tx.query("select 1 from core.source_schemas where workspace_id = $1 and source = $2", [ws, s.source]);
@@ -118,13 +121,64 @@ export async function importSourceState(tx: Tx, ws: WorkspaceId, s: SourceState,
      on conflict (workspace_id, source, account) do update set live_since = least(core.source_accounts.live_since, excluded.live_since), approved = coalesce(excluded.approved, core.source_accounts.approved)`,
     [ws, s.source, s.account, s.liveSince, s.approved ?? null],
   );
+  // A scope whose rows were not carried must not claim to be caught up: it starts over in history instead of live. A
+  // schema that was never applied has no tables to have carried rows, so it is not evidence either.
+  const probe = await sourceEmpty(tx, ws, s.source);
+  const carried = probe.applied && !probe.empty;
   for (const sc of s.scopes ?? []) {
+    // A feed scope has no history to recompute its rows from: only its saved cursor can read what arrived before reopen.
+    const keep = carried || sc.historyDays === 0;
     await tx.query(
       `insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live_since, live, history_days, every_ms, next_at)
-       values ($1, $2, $3, $4, 'live', $5, $6, $7, $8, $9, $10)
+       values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11)
        on conflict (workspace_id, source, account, scope) do nothing`,
-      [ws, s.source, s.account, sc.scope, sc.retire, sc.liveSince, JSON.stringify(Cursor.parse(sc.cursor)), sc.historyDays, sc.everyMs, reopenAt],
+      [ws, s.source, s.account, sc.scope, keep ? "live" : "starting", sc.retire, keep ? sc.liveSince : null, keep ? JSON.stringify(Cursor.parse(sc.cursor)) : null, sc.historyDays, sc.everyMs, reopenAt],
     );
+  }
+}
+
+/**
+ * A connection whose legacy source schemas held rows was ingesting, so it ends bulk-on: the new core's org and velocity scopes
+ * (which carry no `requiredBy` and are kept only with bulk ingest on) then run and re-baseline from the vendor. A connection
+ * with no such rows keeps the new default, bulk-off. A connection can feed several sources (`google_workspace` feeds `gmail`
+ * and `docs`), so every loaded source it serves is probed; the legacy writer's per-scope `scope` table is not evidence of data.
+ * A source whose module is not loaded is not mapped and not set.
+ */
+export async function carryIngest(ctx: StepCtx): Promise<Counts> {
+  const counts: Counts = { legacy: 0, imported: 0, dropped: {} };
+  // A legacy install with no warehouse has no source schema to hold rows, so no connection was ingesting.
+  if (ctx.src.warehouseUrl === null) return counts;
+  const bySource = new Map<string, Set<string>>();
+  const add = (source: string, connection: string) => bySource.set(source, new Set([...(bySource.get(source) ?? []), connection]));
+  for (const [connection, c] of Object.entries(ctx.connections ?? {})) add(c.source, connection);
+  for (const [source, connection] of Object.entries(ctx.modules?.sources?.() ?? {})) add(source, connection);
+  if (!bySource.size) return counts;
+  const wh = readOnlyPg(ctx.src.warehouseUrl, { timezone: "UTC", datestyle: "ISO" });
+  try {
+    const present = await wh.rows(z.object({ schema: z.string() }), "select nspname as schema from pg_namespace where nspname = any($1::text[])", [[...bySource.keys()].map((source) => `src_${source}`)]);
+    const ingested = new Set<string>();
+    for (const r of present) {
+      const tables = await wh.rows(z.object({ name: z.string() }), "select c.relname as name from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = $1 and c.relkind in ('r', 'p')", [r.schema]);
+      for (const t of tables) {
+        // The legacy writer's per-scope bookkeeping exists before any source row does; it is not evidence of ingestion.
+        if (t.name === "scope") continue;
+        const [has] = await wh.rows(z.object({ has: z.boolean() }), `select exists (select 1 from ${pg.escapeIdentifier(r.schema)}.${pg.escapeIdentifier(t.name)} limit 1) as has`);
+        if (has?.has) {
+          for (const connection of bySource.get(r.schema.slice("src_".length)) ?? []) ingested.add(connection);
+          break;
+        }
+      }
+    }
+    counts.legacy = ingested.size;
+    const connections = [...ingested];
+    const { rows } = await ctx.owner.pool.query("select name from core.connections where workspace_id = $1 and name = any($2::text[])", [ctx.ws, connections]);
+    const held = new Set(rows.map((x) => String(x.name)));
+    if (held.size < connections.length) counts.dropped.module_off = connections.length - held.size;
+    if (held.size) await ctx.owner.pool.query("update core.connections set bulk_ingest = true where workspace_id = $1 and name = any($2::text[]) and not bulk_ingest", [ctx.ws, [...held]]);
+    counts.imported = held.size;
+    return counts;
+  } finally {
+    await wh.end();
   }
 }
 
