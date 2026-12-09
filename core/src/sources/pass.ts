@@ -151,15 +151,10 @@ function withPassDeadline<T>(work: Promise<T>, began: Date, label: string, now: 
   ]).finally(() => clearTimeout(timer));
 }
 
-// A vendor call may outlast the engine's lease: the run's lease is renewed while it is in flight.
+// A vendor call may outlast the engine's lease; the pass's own heartbeat keeps the run alive while it is in flight.
 async function leased<T>(ctx: StepCtx, call: () => Promise<T>, deadlineMs: number): Promise<T> {
   await ctx.heartbeat();
-  const timer = setInterval(() => void ctx.heartbeat().catch(() => undefined), HEARTBEAT_MS);
-  try {
-    return await bounded(call(), deadlineMs, "the vendor call");
-  } finally {
-    clearInterval(timer);
-  }
+  return bounded(call(), deadlineMs, "the vendor call");
 }
 
 // Passes run only while the account is live and not disconnected and its connection is connected.
@@ -274,6 +269,9 @@ export function sourceHandler(deps: SourcesDeps) {
         }
         return { rows };
       };
+      // The engine's lease (120 s) must outlive every wait a pass makes, a database lock included: the SDK terminates the
+      // process at twice the lease without a heartbeat, which would land before this pass's own 10-minute bound.
+      const beat = setInterval(() => void ctx.heartbeat().catch(() => undefined), HEARTBEAT_MS);
       try {
         return await withPassDeadline(pass(), began, label, () => deps.now());
       } catch (err) {
@@ -285,6 +283,8 @@ export function sourceHandler(deps: SourcesDeps) {
         // A run that will not be retried releases its scope (S10), so a dead run never parks it.
         if (ctx.final) await deps.store.tx(async (tx) => transition(tx, input.ws, key, await loadScope(tx, input.ws, key, { lock: true }), { kind: "lost", run: ctx.runId }, { decl: src.decl, now: deps.now() }));
         throw err;
+      } finally {
+        clearInterval(beat);
       }
     },
   });
@@ -494,7 +494,8 @@ export async function dueSources(deps: SourcesDeps): Promise<void> {
   const orphans = await deps.store.pool.query(
     `select s.workspace_id, s.source, s.account, s.scope, s.live_run from core.source_scopes s
      left join core.engine_runs t on t.run = s.live_run
-     where s.live_run is not null and (t.run is null or t.outcome is not null or not t.alive) limit 500`,
+     left join core.engine_run_liveness l on l.run = s.live_run
+     where s.live_run is not null and (t.run is null or t.outcome is not null or not coalesce(l.alive, false)) limit 500`,
   );
   for (const o of orphans.rows.map((x) => Due.extend({ live_run: z.string() }).parse(x))) {
     const src = deps.source(o.source);
@@ -502,10 +503,16 @@ export async function dueSources(deps: SourcesDeps): Promise<void> {
     const key = keyOf(src, o.account, o.scope);
     try {
       // Never wait on a scope a pass is still writing: skip it and let the next pass release it, so one busy row cannot
-      // hold up the scheduler's spawns.
+      // hold up the scheduler's spawns. Liveness is re-read under the lock: the engine may have queued a retry for this
+      // same task since the scan, and that retry owns the scope now.
       const free = await deps.store.tx(async (tx) => {
         const locked = await tx.query(
-          "select 1 from core.source_scopes where workspace_id = $1 and source = $2 and account = $3 and scope = $4 and live_run = $5 for update skip locked",
+          `select s.live_run from core.source_scopes s
+            left join core.engine_runs t on t.run = s.live_run
+            left join core.engine_run_liveness l on l.run = s.live_run
+            where s.workspace_id = $1 and s.source = $2 and s.account = $3 and s.scope = $4 and s.live_run = $5
+              and (t.run is null or t.outcome is not null or not coalesce(l.alive, false))
+            for update of s skip locked`,
           [o.workspace_id, o.source, o.account, o.scope, o.live_run],
         );
         if (!locked.rowCount) return false;

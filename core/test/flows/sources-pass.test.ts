@@ -670,7 +670,7 @@ test("the orphan sweep releases a stale running lease or a missing run, never a 
       await s.w.q("update core.source_scopes set live_run = $1 where workspace_id = $2 and source = 'test' and account = 'acct' and scope = 'c1'", [task, s.w.ws]);
       return task;
     };
-    const alive = async (task: string) => (await s.w.q("select alive from core.engine_runs where run = $1", [task]))[0]?.alive;
+    const alive = async (task: string) => (await s.w.q("select alive from core.engine_run_liveness where run = $1", [task]))[0]?.alive;
     const live = await link("running", new Date(s.now().getTime() + HOUR));
     expect(await alive(live)).toBe(true);
     await s.api.due();
