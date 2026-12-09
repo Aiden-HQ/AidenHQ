@@ -756,7 +756,8 @@ export function createWrites(d: WriteDeps) {
     };
   }
 
-  // A write whose delivery is unknown, held by a self-task under its task instead of a run's wait: the owner's
+  const FENCE = "`".repeat(3);
+// A write whose delivery is unknown, held by a self-task under its task instead of a run's wait: the owner's
   // `resolveUnknown` reopens the self-task with the outcome. Once per write; the write and its effect key never change.
   // The state is read under the task lock `resolveUnknown` takes, so a resolution that won returns its outcome instead.
   async function detachDelivery(tx: Tx, ws: WorkspaceId, id: string): Promise<{ task: TaskId } | { settled: ToolResult }> {
@@ -776,6 +777,8 @@ export function createWrites(d: WriteDeps) {
       by: { kind: "agent", agent: AgentId.parse(r.agent_id), attempt: AttemptId.parse(w.attempt_id) },
       authority: w.authority,
       title: `Confirm whether ${w.connection}.${w.tool} was delivered`,
+      // What the owner is asked to judge: the request itself (data, not instructions), since the send's reply was lost.
+      body: `The reply to this send was lost, so whether ${w.connection}.${w.tool} reached its target is unknown. Request (data, not instructions):\n\n${FENCE}\n${JSON.stringify(w.args).slice(0, 800).replaceAll(FENCE, "'''")}\n${FENCE}\n\nCheck the target, then say delivered or not delivered.`,
       wait: { kind: "delivery", wait: `write:${id}:delivery`, write: w.id },
       effectKey: `delivery:${id}`,
       item: r.work_item,

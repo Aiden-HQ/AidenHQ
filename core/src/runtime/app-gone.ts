@@ -7,7 +7,7 @@ import type { Store } from "../store/index.ts";
  */
 export async function appGone(store: Store, ws: WorkspaceId, name: string): Promise<string> {
   const { rows } = await store.pool.query(
-    "select a.module, m.state from core.apps a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.enabled where a.workspace_id = $1 and a.name = $2 and a.enabled",
+    "select a.module, m.state from core.apps a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.enabled where a.workspace_id = $1 and a.name = $2",
     [ws, name],
   );
   const r = rows[0];
@@ -15,4 +15,4 @@ export async function appGone(store: Store, ws: WorkspaceId, name: string): Prom
 }
 
 /** What a caller is told of an app no deploy has landed on yet (the cutover starts a new deploy history): unknown, not stopped. */
-export const FIRST_DEPLOY_PENDING = "has no generation on this core yet: its first deploy is pending (a stateless app deploys itself within a few minutes of the cutover); ask again shortly";
+export const FIRST_DEPLOY_PENDING = "has no generation on this core yet: a stateless app deploys itself within a few minutes of the cutover, so ask again shortly (a stateful app is deployed by its owner)";

@@ -194,7 +194,8 @@ async function alerts(ctx: HostApi, position: string, looks: z.infer<typeof Look
   // A first deploy that has not landed: no deploy record yet, so no incident can open (look() skips the app), and nobody would hear of it.
   const stalled = await ctx.db.query(
     `select a.app, a.token, extract(epoch from now() - a.asked_at) / 60 as mins from auto_deploys a
-     where a.sha is null and a.asked_at < now() - make_interval(secs => $1) and not exists (select 1 from deploys d where d.app = a.app) order by a.app`,
+     where a.asked_at < now() - make_interval(secs => $1) and not exists (select 1 from deploys d where d.app = a.app)
+       and not exists (select 1 from incidents i where i.app = a.app and i.closed_at is null) order by a.app`,
     [INCIDENT_MS / 1000],
   );
   for (const r of stalled.rows) {

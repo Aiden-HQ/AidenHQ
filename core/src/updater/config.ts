@@ -138,8 +138,7 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
         const was = cur.foreign_env[n];
         if (was && !(n in env)) env[n] = was;
       }
-      // The door follows the enabled modules the kernel knows; while one is unknown, an open door stays open.
-      const door = (c.module_door ?? cur.module_door) || (cur.module_door && hold.size > 0);
+      const door = c.module_door ?? cur.module_door;
       const changedForeign = JSON.stringify(enabled) !== JSON.stringify([...cur.foreign_enabled].sort()) || JSON.stringify(env) !== JSON.stringify(cur.foreign_env) || sortedServices(services) !== sortedServices(cur.module_services) || door !== cur.module_door;
       const changedFront = !isDeepStrictEqual(front, cur.front);
       const stored: StoredConfig = { auto_update: bool(c.auto_update, cur.auto_update), timezone: typeof c.timezone === "string" && c.timezone ? c.timezone : cur.timezone, deadman_url: typeof c.deadman_url === "string" && c.deadman_url ? c.deadman_url : null, foreign_enabled: enabled, foreign_env: env, module_services: services, module_door: door, front, revision: c.revision };

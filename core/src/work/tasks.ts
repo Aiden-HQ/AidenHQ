@@ -949,7 +949,7 @@ export function taskWaits(deps: WorkDeps): TaskWaits {
     // A self-task under `parent`, already waiting on the owner for a write made elsewhere; once per effect key.
     async detach(tx, ws, o) {
       const w = at(tx, ws);
-      const id = await createTask(w, { title: o.title, assignee: { agent: o.agent }, parent: o.parent, by: o.by, authority: o.authority, effect: { key: o.effectKey, item: o.item }, waiting: o.wait });
+      const id = await createTask(w, { title: o.title, ...(o.body === undefined ? {} : { body: o.body }), assignee: { agent: o.agent }, parent: o.parent, by: o.by, authority: o.authority, effect: { key: o.effectKey, item: o.item }, waiting: o.wait });
       const { rows } = await tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [ws, id]);
       return { task: id, number: z.coerce.number().parse(rows[0]?.number) };
     },

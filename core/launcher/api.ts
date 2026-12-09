@@ -1017,8 +1017,9 @@ export function controlServer(cfg: Config, runtime: string) {
     }
     if (m === "POST" && sub === "request") {
       const a = AppRequestBody.parse(JSON.parse((await body(req, APP_REQUEST_MAX)).toString("utf8")));
+      const sentAt = Date.now();
       // A caller that gave up while the request waited for a lifecycle step never has it sent.
-      return json(res, 200, await shared(id, () => (req.socket.destroyed ? Promise.reject(new Problem(409, "caller_gone", "the caller stopped waiting")) : appRequest(id, a.gen, a.request, a.timeoutMs))));
+      return json(res, 200, await shared(id, () => (req.socket.destroyed ? Promise.reject(new Problem(409, "caller_gone", "the caller stopped waiting")) : appRequest(id, a.gen, a.request, Math.max(1, a.timeoutMs - (Date.now() - sentAt))))));
     }
     if (m !== "GET" || !sub) throw new Problem(404, "not_found");
     const b = latest(await boxes(id));
