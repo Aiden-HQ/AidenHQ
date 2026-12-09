@@ -29,7 +29,7 @@ const Args = z.strictObject({
 });
 
 /** What each named app became: declared by an enabled app of a loaded module (else nothing is written for it), its `calls`, and the rows now live. */
-type LegacyGate = Record<string, { declared: boolean; calls: boolean; stateful: boolean; roles: number; refused_roles: number; default: number; task: number }>;
+type LegacyGate = Record<string, { declared: boolean; calls: boolean; stateful: boolean; roles: number; refused_roles: number; default: number; refused_default: number; task: number }>;
 
 /** What the import writes for each named app; refused for any call but the apps platform's own legacy import. */
 export async function legacyGate(d: { ws: WorkspaceId; store: Store }, call: Pick<LiveCall, "op"> & { module: Pick<LiveCall["module"], "name"> }, raw: unknown): Promise<LegacyGate> {
@@ -45,19 +45,22 @@ export async function legacyGate(d: { ws: WorkspaceId; store: Store }, call: Pic
         [d.ws, a.name],
       );
       const decl = Decl.parse(rows[0]?.decl ?? {});
-      const r = { declared: Boolean(rows[0]), calls: Object.keys(decl.calls ?? {}).length > 0, stateful: decl.stateful === true, roles: 0, refused_roles: 0, default: 0, task: 0 };
+      const r = { declared: Boolean(rows[0]), calls: Object.keys(decl.calls ?? {}).length > 0, stateful: decl.stateful === true, roles: 0, refused_roles: 0, default: 0, refused_default: 0, task: 0 };
       out[a.name] = r;
       if (!rows[0]) continue;
-      // Rows already on the new core (an owner's change since a first run) are never overwritten.
-      if (a.default_role && ROLE.test(a.default_role) && a.default_role !== "admin")
-        r.default = (await tx.query("insert into core.app_access (workspace_id, app, default_role) values ($1, $2, $3) on conflict (workspace_id, app) do nothing", [d.ws, a.name, a.default_role])).rowCount ?? 0;
+      // Rows already on the new core (an owner's change since a first run) are never overwritten, and count as carried.
+      if (a.default_role && ROLE.test(a.default_role) && a.default_role !== "admin") {
+        await tx.query("insert into core.app_access (workspace_id, app, default_role) values ($1, $2, $3) on conflict (workspace_id, app) do nothing", [d.ws, a.name, a.default_role]);
+        r.default = 1;
+      } else if (a.default_role) r.refused_default = 1;
       for (const x of a.roles) {
         const email = x.email.trim().toLowerCase();
         if (!EMAIL.test(email) || !ROLE.test(x.role)) {
           r.refused_roles++;
           continue;
         }
-        r.roles += (await tx.query("insert into core.app_roles (workspace_id, app, email, role) values ($1, $2, $3, $4) on conflict (workspace_id, app, email) do nothing", [d.ws, a.name, email, x.role])).rowCount ?? 0;
+        await tx.query("insert into core.app_roles (workspace_id, app, email, role) values ($1, $2, $3, $4) on conflict (workspace_id, app, email) do nothing", [d.ws, a.name, email, x.role]);
+        r.roles++;
       }
       if (a.task)
         r.task = (await tx.query(

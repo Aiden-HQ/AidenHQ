@@ -20,7 +20,7 @@ queue, which the new kernel removed. Owner, 2026-12-08: "Codex for all agents no
 - **A task keeps its Codex thread.** CODEX_HOME is on the task's workspace volume. A run resumes the thread its task's
   last run left, under the handbook frozen when the thread began. A thread starts fresh after 20 runs or when the
   provider changes. A thread Codex can't find reruns the turn once, fresh, on the full prompt. A task's home goes with
-  its volume (1 day after it closes, 3 idle), as legacy. The branches its computer uploaded for `code.publish` and left
+  its volume (1 day after it closes, 3 idle, as legacy; at once, closed tasks first then the longest idle, while the disk has less than the updater's reserve free). The branches its computer uploaded for `code.publish` and left
   staged in the kernel's cache go with the volume: legacy's bundles lived in the workspace.
 - **An Engineer's repos** are the ones its task names that its computer may read, as legacy's clone grant: the agents
   orgs, the product repo, the repos the loaded official modules list (a setting's `repos` pointer: the Maintainer's and

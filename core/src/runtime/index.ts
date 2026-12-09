@@ -43,8 +43,10 @@ export type { FleetHost } from "./fleet-ops.ts";
 export { launcherApps, launcherClient, launcherJobs } from "../sandbox/index.ts";
 export { hostSources, workerSourceCalls, type DeclHost } from "./sources.ts";
 export { boxAppSessions } from "./app-sessions.ts";
-export { moduleFacts, securityPrsFrom, securityPrsKnown } from "./codehost.ts";
+export { moduleFacts, reviewModelsFrom, securityPrsFrom, securityPrsKnown } from "./codehost.ts";
 export { routineDue } from "./routine-due.ts";
+export { catalogsLoaded, configuredModels, mountCanary, startCanary } from "./canary.ts";
+export { runCanary } from "../sandbox/index.ts";
 export { bindCheckFns, bindLocalRepoFns, recipeOf, type Checks } from "./checks.ts";
 
 // The parts built on the core's own store and billing (the agent loop): its body, reviewer and failure reply.
@@ -109,7 +111,7 @@ type CoreDeps = {
   // runs on its worker. Absent both, no source runs.
   // The apps platform's deploy port (the launcher's `app` kind), its image builder and the app-facing caller address;
   // absent, the `apps.*` host functions are not registered and no app runs.
-  apps?: Pick<AppsHost, "port" | "images" | "toolsUrl" | "identityKeys" | "appUrl" | "jobs" | "renderImage" | "lookup" | "agentsOrgs" | "watchMs"> & { runWaitMs?: number };
+  apps?: Pick<AppsHost, "port" | "images" | "toolsUrl" | "identityKeys" | "appUrl" | "jobs" | "renderImage" | "lookup" | "agentsOrgs" | "watchMs" | "onFiling"> & { runWaitMs?: number };
   sources?: {
     ws: WorkspaceId;
     loaded: { module: string; connection: string; decl: unknown; listen?: boolean; webhook?: SourceWebhook; reads?: string[]; summon?: Summon; chats?: boolean }[];
@@ -172,6 +174,8 @@ export async function startCore(
   settings: Settings;
   view: SettingsView;
   modules?: ModuleHost;
+  /** The box gateway's deps, where computers run: the model canary sends through them. */
+  gateway?: GatewayDeps;
   // A module's box op as a session's box asks it (box-ops.ts), the same function the box route calls.
   boxOp?: ReturnType<typeof bindBoxOps>;
   // An agent box's MCP calls (ADR 0024), the same port the box route serves; absent when the core runs scripted bodies.
@@ -397,7 +401,11 @@ export async function startCore(
     const images = deps.apps.images ?? (sb && git ? appsPart.appImages({ ws: host.registry.ws, git, builds: appsPart.launcherBuilds({ url: sb.launcher.url, key: sb.launcher.key }), buildable, never: (repo) => repo.toLowerCase() === sb.publish?.instanceRepo()?.toLowerCase() }) : undefined);
     const ws = host.registry.ws;
     // `writes` is set once the engine starts; a deploy filed before then is refused and filed again on the next tick.
-    const moduleWrite: AppsHost["moduleWrite"] = async (w) => (writes ? writes.moduleWrite(ws, { ...w, authority: "external" }) : Promise.reject(new Error("the kernel's writes are not up yet")));
+    const moduleWrite: AppsHost["moduleWrite"] = (w) => {
+      const filing = writes ? writes.moduleWrite(ws, { ...w, authority: "external" }) : Promise.reject(new Error("the kernel's writes are not up yet"));
+      deps.apps?.onFiling?.(filing);
+      return filing;
+    };
     const filed: AppsHost["filed"] = async (module, key) => ((await store.pool.query("select 1 from core.writes where workspace_id = $1 and effect_key = $2", [ws, moduleEffectKey(module, key)])).rowCount ?? 0) > 0;
     const appsHost = { identityKeys: async () => identityKeys(g.vault), appUrl: (name: string) => appUrl(g, name), appUrls: () => appUrls(g), setting: g.setting, ...deps.apps, ...(images ? { images } : {}), moduleWrite, filed, closed: () => closing, ws, store, vault: g.vault, database: db };
     const bound = appsPart.bindAppHostFns(host, appsHost);
@@ -824,7 +832,9 @@ export async function startCore(
     if (!forBox) throw new Error("the engine has not started");
     return forBox(ref, item, sandbox);
   });
-  if (http && sb && git && reconciler) {
+  // The box gateway's deps: the box routes' and the model canary's, which sends through the same path.
+  const gateway = sb ? { limits, price: sb.price, ...(sb.resolve ? { resolve: sb.resolve } : {}), openrouterKey: sb.openrouterKey, ...(sb.chatgpt ? { chatgpt: sb.chatgpt } : {}), ...(sb.claude ? { claude: sb.claude } : {}), ...(sb.classify ? { classify: sb.classify } : {}), ...(deps.trueUp ? { trueUp: deps.trueUp } : {}), ...(sb.upstream ? { upstream: sb.upstream } : {}) } : undefined;
+  if (http && sb && git && reconciler && gateway) {
     const routes = sandboxRoutes(store, {
       launcherKey: sb.launcher.key,
       read: identity.readSandboxToken,
@@ -836,7 +846,7 @@ export async function startCore(
       ...(sb.publish ? { instanceRepo: sb.publish.instanceRepo } : {}),
       tools: readTools(store, tools, limits),
       render: resultText,
-      gateway: { limits, price: sb.price, ...(sb.resolve ? { resolve: sb.resolve } : {}), openrouterKey: sb.openrouterKey, ...(sb.chatgpt ? { chatgpt: sb.chatgpt } : {}), ...(sb.claude ? { claude: sb.claude } : {}), ...(sb.classify ? { classify: sb.classify } : {}), ...(deps.trueUp ? { trueUp: deps.trueUp } : {}), ...(sb.upstream ? { upstream: sb.upstream } : {}) },
+      gateway,
       // A box's container ended: the sandbox reconciler looks, and a runner's slot starts its next runner.
       wake: () => {
         reconciler.wake();
@@ -881,6 +891,7 @@ export async function startCore(
     settings,
     view,
     ...(host ? { modules: host } : {}),
+    ...(gateway ? { gateway: { ...gateway, store } } : {}),
     ...(boxOp ? { boxOp } : {}),
     ...(runners ? { runners } : {}),
     ...(notices ? { notices } : {}),

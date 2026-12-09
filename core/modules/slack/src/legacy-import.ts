@@ -2,7 +2,7 @@
 // carry into `bindings` and `channel_memory`, and the DM the owner paired in into `owner_dm` (the pairing itself is the core's own
 // step); what the old process still owed the kernel's log (an unsent outbox row, a `replay:` not attested yet) is owed once per
 // event id; everything else is listed with why. A re-run writes nothing new and returns the same result.
-import { legacyImport, legacyTime, z, type LegacyResult } from "@aidenhq/core-sdk";
+import { legacyImport, legacyTime, tally, z, type LegacyResult } from "@aidenhq/core-sdk";
 
 export const SLACK_DB = "data/modules/slack/slack-live/slack-live.sqlite";
 
@@ -35,7 +35,7 @@ const DROPPED_TABLES: Record<string, string> = {
 export default legacyImport("slack", async (run) => {
   const src = run.store(SLACK_DB);
   if (!src) return { counts: {} };
-  const counts: Record<string, number> = { bindings: 0, channel_memory: 0 };
+  const t = tally();
   const dropped: NonNullable<LegacyResult["dropped"]> = [];
   const obligations: NonNullable<LegacyResult["obligations"]> = [];
   const owe = (legacyRef: string, id: string, state: string) => {
@@ -50,8 +50,9 @@ export default legacyImport("slack", async (run) => {
   // The owner's command DM: owner notices go there.
   const [paired] = src.has("pair_owner") ? src.rows("select user_id, channel from pair_owner where id = 1") : [];
   if (paired?.user_id && paired.channel) {
+    t.read("owner_dm", 1);
     await run.db.query("insert into owner_dm (owner, channel) values ($1, $2) on conflict (owner) do nothing", [String(paired.user_id), String(paired.channel)]);
-    counts.owner_dm = 1;
+    t.carried("owner_dm");
   }
   const bound = new Map<string, string>();
   const notes: { channel: string; m: z.infer<typeof Memory> }[] = [];
@@ -68,11 +69,16 @@ export default legacyImport("slack", async (run) => {
     if (key.startsWith("bind:")) {
       const channel = key.slice("bind:".length);
       const agent = run.idmap.keys[Binding.parse(JSON.parse(String(v))).agent];
+      t.read("bindings", 1);
       if (CHANNEL.test(channel) && agent) bound.set(channel, agent);
-      else drop(["bind", "a binding to a channel or agent the new core does not have"]);
+      else {
+        drop(["bind", "a binding to a channel or agent the new core does not have"]);
+        t.skipped("bindings", "a channel or agent the new core does not have");
+      }
       continue;
     }
     if (key.startsWith("mem:")) {
+      t.read("channel_memory", 1);
       notes.push({ channel: key.slice("mem:".length), m: Memory.parse(JSON.parse(String(v))) });
       continue;
     }
@@ -81,21 +87,22 @@ export default legacyImport("slack", async (run) => {
   }
   for (const [channel, agent] of bound) {
     await run.db.query("insert into bindings (channel, agent) values ($1, $2) on conflict (channel) do nothing", [channel, agent]);
-    counts.bindings = (counts.bindings ?? 0) + 1;
+    t.carried("bindings");
   }
   // A note lives only beside its binding (legacy cleared it on unbind); an empty one is no note.
   for (const { channel, m } of notes) {
     if (!bound.has(channel) || !m.note) {
       drop(["mem", "a note on a channel no longer bound"]);
+      t.skipped("channel_memory", m.note ? "its channel is no longer bound" : "empty");
       continue;
     }
     await run.db.query("insert into channel_memory (channel, note, revision, updated_at, task) values ($1, $2, $3, $4, null) on conflict (channel) do nothing", [channel, m.note, Math.max(1, m.revision), legacyTime(m.updated_at) ?? new Date().toISOString()]);
-    counts.channel_memory = (counts.channel_memory ?? 0) + 1;
+    t.carried("channel_memory");
   }
   for (const [name, d] of kvDropped) dropped.push({ table: `kv.${name}`, why: `${d.n} rows: ${d.why}` });
   for (const [table, why] of Object.entries(DROPPED_TABLES)) {
     const [n] = src.has(table) ? src.rows(`select count(*) as n from "${table}"`) : [];
     if (Number(n?.n)) dropped.push({ table, why: `${Number(n?.n)} rows: ${why}` });
   }
-  return { counts, dropped, obligations };
+  return { counts: t.counts, dropped, obligations };
 });

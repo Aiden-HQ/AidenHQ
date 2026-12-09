@@ -56,7 +56,7 @@ test("the filed fix and build tasks, triaged issues, the day's runs and the deci
   h = await fresh();
   const root = legacy();
   const first = await legacyInvoke(h, "maintainer", root, [MAINTAINER_STATE]);
-  expect(first).toMatchObject({ ok: true, value: { counts: { filed: 3, decisions: 1, triage_runs: 3 } } });
+  expect(first).toMatchObject({ ok: true, value: { counts: { filed: { read: 3, carried: 3 }, decisions: { read: 1, carried: 1 } } } });
   const dropped = (first as { value: { dropped: { table: string; why: string }[] } }).value.dropped;
   expect(dropped.map((d) => d.table)).toEqual(expect.arrayContaining(["feed", "maintainer_prs", "repos.held", "repos.unsure", "repos.recent", "repos"]));
   expect((await rows(h, "select marker from mod_maintainer.filed order by marker")).map((r) => r.marker)).toEqual(["maintainer-build:acme/api#9", "maintainer-issue:acme/api#7", "maintainer-issue:acme/api#8"]);

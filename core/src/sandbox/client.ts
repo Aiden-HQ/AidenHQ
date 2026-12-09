@@ -1,6 +1,6 @@
 import { open, rm } from "node:fs/promises";
 import { z } from "zod";
-import { PutRun, RunResult, RunView } from "../../launcher/protocol.ts";
+import { DiskView, PutRun, RunResult, RunView } from "../../launcher/protocol.ts";
 
 // The kernel's typed client of the launcher's control API (`core/launcher/api.ts`). Every answer is parsed with the
 // shared protocol; a launcher that cannot be reached throws, and the reconciler tries again on its next tick.
@@ -23,6 +23,8 @@ export type LauncherClient = {
   removeImage(ref: string): Promise<boolean>;
   // Removes an agent's workspace volume; false when Docker keeps it because a container still mounts it.
   removeVolume(name: string): Promise<boolean>;
+  // Free and total bytes of the disk the launcher's state and Docker's volumes sit on.
+  disk(): Promise<DiskView>;
   // The same file streamed into `dest`: false when absent or larger than `max` (the partial file is removed).
   save(id: string, path: string, max: number, dest: string): Promise<boolean>;
   // The runner's progress lines from byte `after` (whole lines; `next` is where to read on). A box not running reads as none.
@@ -116,6 +118,11 @@ export function launcherClient(o: { url: string; key(): string; fetchImpl?: type
       if (res.ok) return true;
       if (res.status === 409) return false;
       return fail(`DELETE /volumes/${name}`, res);
+    },
+    async disk() {
+      const res = await call("GET", "/disk");
+      if (!res.ok) return fail("GET /disk", res);
+      return DiskView.parse(await res.json());
     },
     async save(id, rel, max, dest) {
       const res = await call("GET", `${path(id)}/files/${rel.split("/").map(encodeURIComponent).join("/")}`);

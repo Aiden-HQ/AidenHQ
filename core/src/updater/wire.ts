@@ -6,13 +6,13 @@ import { z } from "zod";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
-import type { ModuleServiceSpec } from "../kinds/index.ts";
+import { reserveBytes, type ModuleServiceSpec } from "../kinds/index.ts";
 import { type Exposure, type Front, PROJECT, Paths, RESERVED } from "./compose.ts";
 import { CoreManifest, chooseRelease, compareCore, runningOf } from "./decide.ts";
 import { applyConfig, configStore } from "./config.ts";
 import { ancestorSshSession, applyExposure, applyRoutes, chooseDefault, exposureStore, sshTunnel, switchExposure, syncFirewall, type ExposureOps, type HostFacts } from "./exposure.ts";
 import { publicIPv4Problem } from "./caddy.ts";
-import { composeServices, createHealth, publicPing } from "./health.ts";
+import { CanaryReport, composeServices, createHealth, publicPing } from "./health.ts";
 import { textfileDir, writeAtomic, writeHostMetrics } from "./host-metrics.ts";
 import { CommandFailed, dockerHost, exec, writeWhole } from "./host.ts";
 import type { InstallDeps } from "./install.ts";
@@ -259,7 +259,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     })),
     disk: async () => {
       const d = await host.disk();
-      return { free: d.free, reserve: Math.max(15_000_000_000, Math.ceil(d.total / 10)) };
+      return { free: d.free, reserve: reserveBytes(d.total) };
     },
     // A module's own services are every compose service the release does not reserve, as the health loop tells them apart. Calls
     // that arrive together share one listing.
@@ -313,6 +313,12 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     live: async () => good(await probe().get("http://127.0.0.1:3121/live")),
     ready: async () => good(await probe().get("http://127.0.0.1:3121/ready")),
     deadman: async () => cfg.read().deadman_url,
+    // The kernel's model canary: its report on the release it runs, behind the probe key like the route check's.
+    canary: async () => {
+      const key = envValue(join(paths.opt, "kernel.env"), "AIDENHQ_PROBE_KEY");
+      const r = await probe().get("http://127.0.0.1:3121/v1/canary", key ? { "x-aidenhq-probe": key } : undefined);
+      return "status" in r && r.status === 200 ? CanaryReport.parse(JSON.parse(r.body)) : undefined;
+    },
     // Every minute: services placed without runsc are placed again once the host has it, and a kernel the compose file recreated
     // (a new release, an exposure switch) joins its module networks again. Under the lock: a busy one skips the round.
     networks: () =>

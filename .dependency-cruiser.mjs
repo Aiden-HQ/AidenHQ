@@ -105,6 +105,13 @@ export default {
       to: { path: "^core/src/modhost/" },
     },
     {
+      name: "parts-opt-in",
+      severity: "error",
+      comment: "The runtime and the test fixture import the Board, apps and cutover parts as types only: a world composes the parts a test hands it (`parts: { board, apps, cutover }`), and a value import here would make every flow depend on them again. [R:core.parts-opt-in]",
+      from: { path: "^core/(src/runtime/index|test/fixture)\\.ts$" },
+      to: { path: "^core/src/(board|apps|cutover)/", dependencyTypesNot: ["type-only"] },
+    },
+    {
       name: "launcher-standalone",
       severity: "error",
       comment: "core/launcher is a separate process that keeps no state: it imports only its own files, zod and node:*. Pass what it needs over its HTTP API, and put shared shapes in core/launcher/protocol.ts. [R:core.sandbox-one-record]",

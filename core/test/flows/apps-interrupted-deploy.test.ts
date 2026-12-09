@@ -5,6 +5,7 @@ import { join } from "node:path";
 import type { AppPort, AppStatus } from "../../launcher/protocol.ts";
 import { fixtures, hostWorld, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
+import { appsPart } from "../../src/apps/index.ts";
 
 // A deploy the kernel's restart cut off between its start (which replaced the serving generation's route) and its own route: no
 // claim holds it, it stays `starting`, and visitors get no app. The health look records it failed and deploys again.
@@ -34,6 +35,7 @@ test("a deploy cut off before its route is recorded failed and deployed again, o
   const a = await hostWorld({
     livenessMs: 30_000,
     dirs: { official, local: join(fixtures, "apps-run", "local") },
+    parts: { apps: appsPart },
     apps: { port, images: { state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? "a".repeat(40), image: async (_app, sha) => ({ image: `example.test/dash@sha256:${String(++built).repeat(64).slice(0, 64)}`, sha: sha ?? "a".repeat(40) }) } },
   });
   h = a;

@@ -7,6 +7,7 @@ import { until } from "../../../test/until.ts";
 import { authNeed, forbiddenNeed, orgLevelForbidden } from "../src/api.ts";
 import { githubSource } from "../src/source.ts";
 import { config, fakeGithub } from "./fake-github.ts";
+import { boardPart } from "../../../src/board/index.ts";
 
 const MIN = 60_000;
 const T = Date.parse("2026-12-01T12:00:00Z");
@@ -36,7 +37,7 @@ async function setup(o: Opts = {}) {
   const w = await world({
     sources: { loaded: [{ module: "github", connection: "github", decl: source.decl }], calls, vault: memVault() },
     sourceNeeds: { bulkIngest: async () => needs.bulk, enabled: async () => ({ features: needs.features, appSources: [] }) },
-    ...(o.origin ? { board: { listen: { port: 0, hostname: "127.0.0.1" }, origin: o.origin } } : {}),
+    ...(o.origin ? { parts: { board: boardPart }, board: { listen: { port: 0, hostname: "127.0.0.1" }, origin: o.origin } } : {}),
   });
   await w.db.owner.tx(async (tx) => {
     await tx.query("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'github', 'official', 'd', 'loaded')", [w.ws]);
