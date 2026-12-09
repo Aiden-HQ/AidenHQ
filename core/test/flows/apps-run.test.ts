@@ -17,8 +17,16 @@ import { until } from "../until.ts";
 
 const MODULES = join(import.meta.dir, "../../modules");
 const RUN = join(fixtures, "apps-run");
-// The engine has run everything that was waiting (a watch that has seen its ask replaced ends, one re-armed for the tick ends).
-const quiet = (a: { q: (sql: string) => Promise<unknown[]> }) => until("the engine has nothing left to run", async () => (await a.q("select 1 from absurd.t_runs where state not in ('completed', 'failed', 'cancelled')")).length === 0 || undefined, 30_000);
+// The deploys a watch on a build has filed (`waited`), once `n` of them have ended: each is filed in the background, whatever the engine holds.
+const waitedDeploys = (a: { q: (sql: string, params?: unknown[]) => Promise<{ state: unknown }[]> }, n: number, since: Date) =>
+  until(`${n} deploys filed by a build watch have ended`, async () => {
+    const rows = await a.q("select state from core.writes where connection = 'apps' and tool = 'app_deploy' and args->>'waited' = 'true' and created_at > $1", [since]);
+    return rows.length >= n && rows.every((r) => r.state !== "intent" && r.state !== "sending") ? true : undefined;
+  }, 30_000);
+// Writes filed in the background (a build watch's deploy, the pass's) that have not ended yet.
+const filing = (a: { q: (sql: string) => Promise<unknown[]> }) => until("the writes filed in the background have ended", async () => (await a.q("select 1 from core.writes where state in ('intent', 'sending')")).length === 0 || undefined, 30_000);
+// The build watch's poll in these worlds.
+const WATCH_MS = 100;
 const digest = (n: number) => `example.test/dash@sha256:${String(n).repeat(64).slice(0, 64)}`;
 
 // The deploy port: records each start; an image in `bad` never answers healthy, one in `refused` is refused at start
@@ -109,7 +117,7 @@ async function makeWorld(o: { launcher?: boolean; review?: boolean }) {
     },
   } as AppImages;
   const review: ReviewHook = (...a) => (use.review ?? (() => { throw new Error("no review hook for this test"); }))(...a);
-  const w = await hostWorld({ ...(o.review ? { review } : {}), livenessMs: 30_000, dirs: { official, local: join(RUN, "local") }, ...(o.launcher === false ? {} : { apps: { port: fake.port, images, toolsUrl: "http://gate:3130/apps/v1", watchMs: 100 } }) });
+  const w = await hostWorld({ ...(o.review ? { review } : {}), livenessMs: 30_000, dirs: { official, local: join(RUN, "local") }, ...(o.launcher === false ? {} : { apps: { port: fake.port, images, toolsUrl: "http://gate:3130/apps/v1", watchMs: WATCH_MS } }) });
   const refused = [...w.host.registry.refused.entries()];
   if (refused.length) throw new Error(`refused: ${JSON.stringify(refused)}`);
   w.vault.put("apps/dash/DASH_SALT", "salt-value");
@@ -144,6 +152,7 @@ async function makeWorld(o: { launcher?: boolean; review?: boolean }) {
     branch.head = "a".repeat(40);
     use.images = defaultImages();
     use.review = undefined;
+    await filing(w);
     fake.reset();
     w.bodies.clear();
     const open = await w.q("select task_id, task_name, state from absurd.t_runs where state not in ('completed', 'failed', 'cancelled')");
@@ -244,10 +253,11 @@ test("a deploy whose image is still building deploys by itself once built, a new
 
   // An older ask whose build ends after a newer deploy never deploys over it.
   phase = "building";
+  const since = new Date();
   expect(await a.write("app_deploy", { name: "dash", sha: "e".repeat(40) })).toMatchObject({ building: true });
   expect(await a.write("app_deploy", { name: "dash", image: `example.test/dash@sha256:${"9".repeat(64)}` })).toMatchObject({ ok: true, gen: 2 });
   phase = "ready";
-  await quiet(a);
+  await waitedDeploys(a, 1, since);
   expect(a.fake.starts).toHaveLength(2);
 
   // A build that fails: its incident, once, and nothing deploys.
@@ -269,13 +279,15 @@ test("a built deploy that finds the app busy waits for the next tick, then deplo
     keep: async () => undefined,
   };
   const a = await runWorld({ images });
+  const since = new Date();
   expect(await a.write("app_deploy", { name: "dash" })).toMatchObject({ building: true });
   // Another operation holds the app.
   await a.db.owner.pool.query("insert into \"mod_apps-platform\".ops (app) values ('dash')");
   phase = "ready";
   await until("the busy deploy re-armed for the tick", async () => ((await a.db.owner.pool.query('select tries from "mod_apps-platform".pending_deploys')).rows[0]?.tries === 2 ? true : undefined), 30_000);
-  // Not filed again until a tick: no loop while the app stays busy.
-  await quiet(a);
+  // Not filed again until a tick: no loop while the app stays busy (a loop would file again within a few watch periods).
+  await waitedDeploys(a, 1, since);
+  await Bun.sleep(5 * WATCH_MS);
   expect((await a.db.owner.pool.query('select tries from "mod_apps-platform".pending_deploys')).rows).toEqual([{ tries: 2 }]);
   await a.db.owner.pool.query("delete from \"mod_apps-platform\".ops where app = 'dash'");
   await a.tick();

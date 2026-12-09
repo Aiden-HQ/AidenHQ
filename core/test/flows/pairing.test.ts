@@ -9,14 +9,18 @@ import type { UserId } from "../../src/kinds/index.ts";
 import { adapterClient, type AdapterCall, type AdapterClient } from "../../src/modhost/index.ts";
 import { AgentId, AttemptId, TaskId } from "../../src/kinds/index.ts";
 import { grant } from "../../src/work/index.ts";
-import { hostWorld, type HostWorld } from "../modhost-world.ts";
+import { accountsSynced, hostWorld, type HostWorld } from "../modhost-world.ts";
+import { snapshotTables } from "../shared-world.ts";
 import { until } from "../until.ts";
 
 // One world for the file: its module worker takes seconds to start, so each test starts from a reset of the two connections and the scripted adapter.
 let h: HostWorld | undefined;
 let env: Awaited<ReturnType<typeof setup>>;
+let restoreSources: () => Promise<void>;
 beforeAll(async () => {
   env = await setup();
+  await accountsSynced(env.w);
+  restoreSources = await snapshotTables(env.w.db.owner.pool, ["core.source_accounts", "core.source_scopes"]);
 }, 120_000);
 afterAll(async () => {
   await h?.close();
@@ -26,6 +30,7 @@ beforeEach(async () => {
   const { w, fake } = env;
   await until("the account syncs the last test started have run", async () => (await w.q("select 1 from absurd.t_runs where state not in ('completed', 'failed', 'cancelled')")).length === 0 && true);
   fake.reset();
+  await restoreSources();
   await w.q("update core.connections set status = 'needs_connect', account = null, problem = null where workspace_id = $1 and name in ('pair_tg', 'pair_wa')", [w.ws]);
 });
 
@@ -178,7 +183,6 @@ async function setup() {
 const CONNECT = "/api/connections/:id/connect";
 const PAIR = "/api/connections/:id/pair";
 
-// First: it needs no source account of the Telegram connection from an earlier test.
 test("a link starts the chat source's account and an unlink stops it", async () => {
   const { w, fake, call } = env;
   const accounts = () => w.q("select account, disconnected_at is null as on from core.source_accounts where workspace_id = $1 and source = 'paired' order by account", [w.ws]);
