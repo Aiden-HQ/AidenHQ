@@ -1,7 +1,7 @@
 import { createHash } from "node:crypto";
 import { closedIssues, z, type HostApi, REPO_NAME } from "@aidenhq/core-sdk";
 import { errorDetail, HttpError, parse, Refused, request, splitRepo, UNTRUSTED, type GitHub } from "./client.ts";
-import { checksOf, decide, HOLD_LABEL, isHold, MergeState, UNCHECKED, type Path, type Review } from "./merge-rule.ts";
+import { checksOf, decide, HOLD_LABEL, isHold, MergeState, UNCHECKED, type Path, type Review, type Rollup } from "./merge-rule.ts";
 import { openMemberComments } from "./member-comments.ts";
 import { reviewCommentId, threads } from "./reads.ts";
 import { MUTATIONS } from "./writes.ts";
@@ -99,6 +99,23 @@ const PrFile = z.array(z.looseObject({ filename: z.string(), status: z.string(),
 // GitHub lists at most 3,000 of a PR's files over REST; a longer list stays cut, which the merge rule reads as unscanned.
 const FILE_PAGES = 30;
 const REVIEW_PAGES = 50;
+const CHECK_PAGES = 20;
+
+/** A rollup's check contexts read to their end (or `CHECK_PAGES` more pages): a re-run adds a context per attempt, so the
+ *  newest run of a name may sit past the first hundred. A rollup left with `hasNextPage` is what the merge rule refuses on. */
+async function allContexts(gh: GitHub, at: { owner: string; name: string; number: number }, rollup: NonNullable<Rollup>, cursor: "headAfter" | "baseAfter"): Promise<NonNullable<Rollup>> {
+  let contexts = rollup.contexts;
+  for (let page = 0; page < CHECK_PAGES && contexts.pageInfo?.hasNextPage; page++) {
+    const after = contexts.pageInfo?.endCursor;
+    if (!after) break;
+    const pr = MergeState.parse(await gh.graphql("merge_state", { ...at, [cursor]: after })).repository?.pullRequest;
+    const next = cursor === "headAfter" ? pr?.commits?.nodes[0]?.commit.statusCheckRollup?.contexts : pr?.baseRef?.target?.statusCheckRollup?.contexts;
+    if (!next) break;
+    contexts = { pageInfo: next.pageInfo ?? { hasNextPage: false }, nodes: [...contexts.nodes, ...next.nodes] };
+  }
+  return { ...rollup, contexts };
+}
+
 /** The merge state, its file list paged in full when GraphQL's first 100 were cut (a skipped image scan reads it). */
 async function mergeStateOf(gh: GitHub, owner: string, name: string, number: number): Promise<MergeState> {
   const state = MergeState.parse(await gh.graphql("merge_state", { owner, name, number }));
@@ -109,6 +126,10 @@ async function mergeStateOf(gh: GitHub, owner: string, name: string, number: num
     if (!more) break;
     pr.latestOpinionatedReviews = { pageInfo: more.pageInfo ?? { hasNextPage: false }, nodes: [...pr.latestOpinionatedReviews.nodes, ...more.nodes] };
   }
+  const head = pr?.commits?.nodes[0]?.commit;
+  if (head?.statusCheckRollup) head.statusCheckRollup = await allContexts(gh, { owner, name, number }, head.statusCheckRollup, "headAfter");
+  const base = pr?.baseRef?.target;
+  if (base?.statusCheckRollup) base.statusCheckRollup = await allContexts(gh, { owner, name, number }, base.statusCheckRollup, "baseAfter");
   if (!pr?.files?.pageInfo.hasNextPage) return state;
   const nodes: { path: string; changeType: string }[] = [];
   let page = 1;

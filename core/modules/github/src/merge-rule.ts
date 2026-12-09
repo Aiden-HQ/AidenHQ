@@ -47,8 +47,8 @@ const Node = z.looseObject({
   isRequired: z.boolean().nullish(),
 });
 type Node = z.infer<typeof Node>;
-const Rollup = z.looseObject({ contexts: z.looseObject({ pageInfo: z.looseObject({ hasNextPage: z.boolean() }).optional(), nodes: z.array(Node) }) }).nullish();
-type Rollup = z.infer<typeof Rollup>;
+const Rollup = z.looseObject({ contexts: z.looseObject({ pageInfo: z.looseObject({ hasNextPage: z.boolean(), endCursor: z.string().nullish() }).optional(), nodes: z.array(Node) }) }).nullish();
+export type Rollup = z.infer<typeof Rollup>;
 
 export const MergeState = z.looseObject({
   repository: z

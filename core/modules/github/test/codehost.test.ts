@@ -1042,6 +1042,45 @@ test("pr_state says a writer approved even past the first page of opinions, and 
   expect(await g.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ result: { approved: false, open_threads: [] } });
 });
 
+test("a head's check contexts are read past the first hundred, so a re-run's newest run decides the merge", async () => {
+  g = await world("main", MAIN);
+  const w = g;
+  const run = (name: string, databaseId: number, conclusion: string, required = true) => ({ __typename: "CheckRun", databaseId, name, status: "COMPLETED", conclusion, startedAt: "2026-12-07T10:00:00Z", completedAt: "2026-12-07T10:05:00Z", isRequired: required });
+  const first = { pageInfo: { hasNextPage: true, endCursor: "K1" }, nodes: [run("ci-required", 1, "FAILURE"), ...Array.from({ length: 99 }, (_, i) => run(`check-${i}`, 100 + i, "SUCCESS"))] };
+  // The newer run of a name wins by its id; an informational red one on the same later page does not gate.
+  const rest = { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [run("ci-required", 500, "SUCCESS"), run("legacy-tree", 501, "FAILURE", false)] };
+  const state = (headAfter?: string) => {
+    const s = mergeState({ checks: [] });
+    const pr = s.data.repository.pullRequest;
+    return { data: { repository: { ...s.data.repository, pullRequest: { ...pr, commits: { nodes: [{ commit: { statusCheckRollup: { contexts: headAfter === "K1" ? rest : first } } }] } } } } };
+  };
+  w.vendor.state.answer = (r) => {
+    if (path(r) !== "/graphql") return { status: 404 };
+    const { headAfter } = z.object({ variables: z.object({ headAfter: z.string().nullish() }) }).parse(json(r)).variables;
+    return { status: 200, body: state(headAfter ?? undefined) };
+  };
+  expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "merge", method: "squash", via: "direct" } } });
+}, 60_000);
+
+test("a base's check contexts are read past the first hundred, so its aggregate gate on a later page is seen coming", async () => {
+  g = await world("main", MAIN);
+  const w = g;
+  const job = (name: string, databaseId: number) => ({ __typename: "CheckRun", databaseId, name, status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-12-07T10:00:00Z", completedAt: "2026-12-07T10:05:00Z" });
+  const first = { pageInfo: { hasNextPage: true, endCursor: "B1" }, nodes: Array.from({ length: 100 }, (_, i) => job(`job-${i}`, 100 + i)) };
+  const rest = { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [job("ci-required", 300)] };
+  const state = (baseAfter?: string) => {
+    const s = mergeState({ checks: [{ name: "lint", conclusion: "SUCCESS" }] });
+    const pr = s.data.repository.pullRequest;
+    return { data: { repository: { ...s.data.repository, pullRequest: { ...pr, baseRef: { target: { statusCheckRollup: { contexts: baseAfter === "B1" ? rest : first } } } } } } };
+  };
+  w.vendor.state.answer = (r) => {
+    if (path(r) !== "/graphql") return { status: 404 };
+    const { baseAfter } = z.object({ variables: z.object({ baseAfter: z.string().nullish() }) }).parse(json(r)).variables;
+    return { status: 200, body: state(baseAfter ?? undefined) };
+  };
+  expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "wait", why: "checks are still running on its head" } } });
+}, 60_000);
+
 test("only the checks the base branch requires gate a merge: a red non-required one is informational, and a branch that requires none gates on all", async () => {
   g = await world("nocr", { publish: {} });
   const ask = async (checks: { name: string; conclusion: string | null; required?: boolean }[]) => {
