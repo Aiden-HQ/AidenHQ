@@ -149,6 +149,55 @@ test("finding_verdict records one verdict over a verified group, each row keepin
   await refused({ finding_ids: Array.from({ length: 201 }, (_, i) => `x${i}`) }, "1 to 200");
 });
 
+test("finding_verdict refuses stale evidence, skips an identical resubmission, and records a new KEV listing", async () => {
+  h = await fresh();
+  await scanned(h, result([finding(), finding({ finding_id: "f2", package: "zlib", vuln_id: "CVE-2026-0002" })]));
+  const state = () => rows(h, "select finding_id, severity, verdict, verdict_at, seq, changed_at from mod_security.findings order by finding_id");
+  // The evidence version an agent reads is the finding row's own seq, not the view's warehouse cursor.
+  const seqs = async () => Object.fromEntries((await mirrored(h)).items.filter((i) => i.table === "finding").map((i) => [String(i.row.finding_id), String(i.row.finding_seq)]));
+  const verdict = (a: Record<string, unknown>) => tool(h as HostWorld, "finding_verdict", { verdict: "confirmed", reason: "reachable: the board terminates TLS with it", ...a }, "security-watch");
+
+  // One seq names one reading; the verdict records, and the row's seq moves.
+  const first = await seqs();
+  expect(first.f1).toBe(String((await state())[0]?.seq));
+  expect(await verdict({ finding_id: "f1", seq: first.f1 })).toEqual({ ok: { finding_ids: ["f1"], count: 1, verdict: "confirmed" } });
+  const recorded = await state();
+  const second = await seqs();
+  expect(second.f1).not.toBe(first.f1);
+  // The identical submission, at the seq it now has, writes nothing.
+  expect(await verdict({ finding_id: "f1", seq: second.f1 })).toEqual({ ok: { finding_ids: ["f1"], count: 1, verdict: "confirmed" } });
+  expect(await state()).toEqual(recorded);
+
+  // A group names each row's seq.
+  expect(await verdict({ finding_ids: ["f1", "f2"], seq: { f1: second.f1, f2: second.f2 } })).toEqual({ ok: { finding_ids: ["f1", "f2"], count: 2, verdict: "confirmed" } });
+
+  // A scan changes f2's severity: its verdict lapses and its seq moves.
+  await scanned(h, result([finding(), finding({ finding_id: "f2", package: "zlib", vuln_id: "CVE-2026-0002", severity: "critical" })]));
+  const beforeStale = await state();
+  const current = await seqs();
+  expect(current.f2).not.toBe(second.f2);
+  expect(await verdict({ finding_ids: ["f1", "f2"], seq: { f1: second.f1, f2: second.f2 } })).toEqual({ error: expect.stringContaining("re-read") });
+  expect(await state()).toEqual(beforeStale);
+  // The current seq records the group normally.
+  expect(await verdict({ finding_ids: ["f1", "f2"], seq: current })).toEqual({ ok: { finding_ids: ["f1", "f2"], count: 2, verdict: "confirmed" } });
+  expect(await rows(h, "select finding_id, verdict, at_severity from mod_security.findings order by finding_id")).toEqual([
+    { finding_id: "f1", verdict: "confirmed", at_severity: "high" },
+    { finding_id: "f2", verdict: "confirmed", at_severity: "critical" },
+  ]);
+
+  // A KEV listing the verdict did not see is new evidence: the same verdict writes once when it is reviewed.
+  await scanned(h, result([finding(), finding({ finding_id: "f2", package: "zlib", vuln_id: "CVE-2026-0002", severity: "critical", kev: true, kev_added: "2026-12-09" })]));
+  const withKev = await seqs();
+  expect(withKev.f2).not.toBe(current.f2);
+  expect(await verdict({ finding_id: "f2", seq: withKev.f2 })).toEqual({ ok: { finding_ids: ["f2"], count: 1, verdict: "confirmed" } });
+  expect(await rows(h, "select verdict, at_kev, to_char(at_kev_added, 'YYYY-MM-DD') as at_kev_added from mod_security.findings where finding_id = 'f2'")).toEqual([{ verdict: "confirmed", at_kev: true, at_kev_added: "2026-12-09" }]);
+  // The identical resubmission at the listing it judged moves nothing.
+  const reviewed = await state();
+  const reviewedSeq = await seqs();
+  expect(await verdict({ finding_id: "f2", seq: reviewedSeq.f2 })).toEqual({ ok: { finding_ids: ["f2"], count: 1, verdict: "confirmed" } });
+  expect(await state()).toEqual(reviewed);
+});
+
 test("a pass that scanned no target is recorded failed and keeps the findings it could not verify", async () => {
   h = await fresh();
   await scanned(h, result([finding()]));

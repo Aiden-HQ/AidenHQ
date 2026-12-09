@@ -5,6 +5,7 @@ import { seedState } from "./seed.ts";
 
 const SEVERITIES: readonly string[] = ["critical", "high", "medium", "low"];
 const VERDICTS: readonly string[] = ["confirmed", "not-affected"];
+const SEQUENCE = z.union([z.number().int().nonnegative().max(Number.MAX_SAFE_INTEGER), z.string().regex(/^\d+$/)]);
 
 function only(input: unknown, allowed: readonly string[], what: string): Record<string, unknown> {
   if (!isMap(input)) throw new Refused(`${what} takes an object`);
@@ -16,6 +17,27 @@ function need(o: Record<string, unknown>, key: string, max: number): string {
   const v = o[key];
   if (typeof v !== "string" || !v.trim() || v.length > max) throw new Refused(`${key} is required text of at most ${max} characters`);
   return v;
+}
+
+/** The `seq` each row had when the caller read it: one version for the group, or a map from finding_id to its own. */
+function evidenceVersion(a: Record<string, unknown>, ids: readonly string[]): Map<string, string> | undefined {
+  const v = a.seq;
+  if (v === undefined) return undefined;
+  const seq = (value: unknown, what: string): string => {
+    const parsed = SEQUENCE.safeParse(value);
+    if (!parsed.success) throw new Refused(`${what} is a non-negative integer`);
+    return String(BigInt(parsed.data));
+  };
+  if (!isMap(v)) {
+    const one = seq(v, "seq");
+    return new Map(ids.map((id) => [id, one]));
+  }
+  const named = new Set(Object.keys(v));
+  const extra = [...named].filter((id) => !ids.includes(id));
+  if (extra.length) throw new Refused(`seq names ${extra.join(", ")}, which this call does not name`);
+  const missing = ids.filter((id) => !named.has(id));
+  if (missing.length) throw new Refused(`seq is missing ${missing.join(", ")}: give each finding's seq, or one seq for the whole group`);
+  return new Map(ids.map((id) => [id, seq(v[id], `seq for ${id}`)]));
 }
 
 /** Records a finished round (its checks' passes, verified and merged) as one pass, once: a second call for the same round does nothing. */
@@ -87,7 +109,7 @@ async function resolveFindings(a: Record<string, unknown>, ctx: HostApi): Promis
 
 /** Security Watch's verdict on a finding, or a verified group, as it stands now; each row keeps its own at_* snapshot and the verdict lapses when its finding changes. */
 export async function findingVerdict(input: unknown, ctx: HostApi): Promise<{ finding_ids: string[]; count: number; verdict: string }> {
-  const a = only(input, ["finding_id", "finding_ids", "package", "version", "vuln_id", "targets", "verdict", "reason"], "finding_verdict");
+  const a = only(input, ["finding_id", "finding_ids", "package", "version", "vuln_id", "targets", "verdict", "reason", "seq"], "finding_verdict");
   const verdict = need(a, "verdict", 20);
   if (!VERDICTS.includes(verdict)) throw new Refused(`verdict is ${VERDICTS.join(" or ")}`);
   const reason = need(a, "reason", 2000);
@@ -95,12 +117,24 @@ export async function findingVerdict(input: unknown, ctx: HostApi): Promise<{ fi
   const seed = await seedState(ctx.db.query);
   if (!seed.done) throw new Refused(`module_not_ready: finding_verdict waits for the seed of legacy's findings (${seed.rows} carried so far); no verdict can be saved until it is done, so stop judging rows and ask again later`);
   const ids = await resolveFindings(a, ctx);
+  const evidence = evidenceVersion(a, ids);
   const by = ctx.call.ref?.agent ?? "unknown";
-  // One statement over every resolved id: the group's verdicts land together or not at all.
-  await ctx.db.query(
-    `with l as (select pg_advisory_xact_lock(hashtext('security.seq'))) update findings set verdict=$2, verdict_reason=$3, verdict_by=$4, verdict_at=now(), at_severity=severity, at_fixed_version=fixed_version, at_fix_state=fix_state, at_present=present, seq=nextval('seq'), changed_at=now() from l where finding_id = any($1::text[])`,
-    [ids, verdict, reason, String(by)],
-  );
+  // The evidence check and the all-or-nothing update share the scan's lock, so no scan commits between them.
+  // Only a row whose verdict or the snapshot it judged really changed moves (`seq`, `changed_at` included).
+  await ctx.db.tx(async ({ query }) => {
+    await query("select pg_advisory_xact_lock(hashtext('security.seq'))");
+    if (evidence) {
+      const rows = (await query("select finding_id, seq from findings where finding_id = any($1::text[])", [ids])).rows;
+      const stored = new Map(rows.map((r) => [String(r.finding_id), String(r.seq)]));
+      const stale = ids.filter((id) => stored.get(id) !== evidence.get(id));
+      if (stale.length) throw new Refused(`the evidence for ${stale.join(", ")} changed since it was read; nothing was written: re-read it from src_security.findings and record the verdict again`);
+    }
+    await query(
+    `update findings set verdict=$2, verdict_reason=$3, verdict_by=$4, verdict_at=now(), at_severity=severity, at_fixed_version=fixed_version, at_fix_state=fix_state, at_present=present, at_kev=kev, at_kev_added=kev_added, seq=nextval('seq'), changed_at=now() where finding_id = any($1::text[])
+         and (verdict, verdict_reason, verdict_by, at_severity, at_fixed_version, at_fix_state, at_present, at_kev, at_kev_added) is distinct from ($2, $3, $4, severity, fixed_version, fix_state, present, kev, kev_added)`,
+      [ids, verdict, reason, String(by)],
+    );
+  });
   return { finding_ids: ids, count: ids.length, verdict };
 }
 
