@@ -342,7 +342,7 @@ export function coreTools(store: Store, ports: SettingsPorts, now: () => Date) {
     // An owner-only change reaches the owner's own approval card as it is; the others wait on the owner's words.
     const theirs = r.rating === "owner_only" ? undefined : await ownerSet(tx, ws, r.effective, quote === undefined ? undefined : (key) => names(tx, ws, key, ctx).then((ns) => namesIn(quote, ns)));
     if (theirs) return theirs;
-    if (tool === "change_settings" && r.rating !== "plain") return refuse("needs_change_authority", `this change rates ${r.rating}: use core.change_authority, which the AI reviewer reads${r.rating === "owner_only" ? " and the owner decides" : ""}`);
+    if (tool === "change_settings" && r.rating !== "plain") return refuse("needs_change_authority", `this change rates ${r.rating}: use core.change_authority, which the AI reviewer reads${r.rating === "owner_only" ? " and the owner decides" : ""} (a chat is not offered it: file the change as your own task with task_create, assignee "me", and make it there)`);
     return r;
   }
 
