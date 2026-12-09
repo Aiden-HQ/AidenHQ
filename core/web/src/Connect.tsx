@@ -16,6 +16,8 @@ export interface Connectable {
   /** The connection's name. */
   id: string;
   label: string;
+  /** The module that owns the connection: where its setup is when Connect has no app of its own to sign in with yet. */
+  module?: string;
   /** Reconnect one account of it. */
   account?: string;
   /** `account` is a new one being added: the dialog closes once that account is saved, not when the connection's others read connected. */
@@ -142,7 +144,15 @@ function BrowserConnect({ c, launch: first, onClose }: { c: Connectable; launch:
     let live = true;
     launch.result.then(
       (r) => live && (wasDevice.current = "device" in r, setStarted(r)),
-      (e) => live && setError(e instanceof HttpStatusError ? e.body.why : message(e)),
+      (e) => {
+        if (!live) return;
+        // No sign-in app exists yet (`no_client`): its setup makes one, so Connect opens it instead of failing. Inside that setup the reason stays.
+        const setup = c.module ? `#/connections/setup/${c.module}` : undefined;
+        if (setup && e instanceof HttpStatusError && e.code === "no_client" && !location.hash.startsWith(setup)) {
+          location.hash = setup;
+          onClose();
+        } else setError(e instanceof HttpStatusError ? e.body.why : message(e));
+      },
     );
     return () => void (live = false);
   }, [launch]);

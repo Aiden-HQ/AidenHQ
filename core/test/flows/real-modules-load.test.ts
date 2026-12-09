@@ -325,5 +325,7 @@ describe("on the real modules' boot", () => {
       jira: "needs_connect", hubspot: "needs_connect", primer: "needs_connect", clickhouse: "needs_connect", microsoft_365: "needs_connect",
       github: "needs_connect", github_official: "needs_connect", telegram_bot: "needs_connect", telegram_account: "needs_connect", whatsapp_account: "needs_connect",
     });
+    // A module's `optional` extras are marked on their rows: the fleet's lost-connection check reads the mark.
+    expect((await h.q("select name from core.connections where optional order by name")).map((r) => String(r.name))).toContain("slack_app");
   }, 60_000);
 });

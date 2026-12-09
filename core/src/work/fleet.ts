@@ -105,6 +105,10 @@ const Silent = z.object({
 // An enabled module's connection to a vendor's own MCP server that no agent holds a tool of: connected (or not) but nobody can use it.
 const Ungranted = z.object({ connection: z.string(), module: z.string(), status: z.string() });
 
+// An optional extra (the module works without it, so the owner was never asked to connect it) that worked and stopped while an
+// agent holds a tool of it: the fleet's to repair. `since`: when it last worked. `problem` is the connection's own words (fenced by the tool).
+const Lost = z.object({ connection: z.string(), module: z.string(), status: z.string(), since: z.date(), problem: z.string().nullable(), agents: z.array(z.string()) });
+
 type List<T> = { items: T[]; more: boolean };
 type FleetStatus = {
   stuck: List<z.infer<typeof Task>>;
@@ -122,6 +126,7 @@ type FleetStatus = {
   all_sources_silent: List<z.infer<typeof Silent>>;
   degraded_modules: List<z.infer<typeof Degraded>>;
   ungranted_connections: List<z.infer<typeof Ungranted>>;
+  lost_connections: List<z.infer<typeof Lost>>;
 } & DetectorLists;
 
 async function list<T>(tx: Tx, schema: z.ZodType<T>, sql: string, params: unknown[]): Promise<List<T>> {
@@ -411,6 +416,19 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
       `select c.name as connection, c.module, c.status from core.connections c join core.modules m on m.workspace_id = c.workspace_id and m.name = c.module and m.state = 'loaded' and m.enabled
        where c.workspace_id = $1 and c.status <> 'disabled' and c.transport->>'kind' = 'mcp' and not exists (select 1 from core.grants g join core.agents a on a.workspace_id = g.workspace_id and a.id = g.agent_id and a.enabled where g.workspace_id = c.workspace_id and g.connection = c.name)
        order by c.name`,
+      [ws],
+    ),
+    // A short-lived credential nobody holds a tool of (Slack's 12-hour app setup token) is no row: lapsing is expected for it.
+    lost_connections: await list(
+      tx,
+      Lost,
+      `select c.name as connection, c.module, c.status, c.last_ok_at as since, left(c.problem, 300) as problem,
+         array(select distinct a.key from core.grants g join core.agents a on a.workspace_id = g.workspace_id and a.id = g.agent_id and a.enabled
+               where g.workspace_id = c.workspace_id and g.connection = c.name order by a.key) as agents
+       from core.connections c join core.modules m on m.workspace_id = c.workspace_id and m.name = c.module and m.state = 'loaded' and m.enabled
+       where c.workspace_id = $1 and c.optional and c.status in ('problem', 'needs_connect') and c.last_ok_at is not null
+         and exists (select 1 from core.grants g join core.agents a on a.workspace_id = g.workspace_id and a.id = g.agent_id and a.enabled where g.workspace_id = c.workspace_id and g.connection = c.name)
+       order by c.last_ok_at, c.name`,
       [ws],
     ),
     ...(await detectorLists(tx, ws, now)),

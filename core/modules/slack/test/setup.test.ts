@@ -65,10 +65,20 @@ test("the setup way follows slack_events and links straight to the app once it i
   const m = manifest();
   const flows = (mode: string, app = "") => setupFlows(hostOf(m, ["slack_live_bot_token"]), "slack", (module, key) => (key === "slack_events" ? mode : key === "slack_app_id" ? app : undefined));
   expect(flows("socket")?.map((f) => f.id)).toEqual(["slack", "slack-app-update"]);
-  expect(flows("http")?.map((f) => f.id)).toEqual(["slack-http", "slack-app-update"]);
+  expect(flows("http")?.map((f) => f.id)).toEqual(["slack-http", "slack-signing-secret", "slack-app-update"]);
   const appToken = (app: string) => flows("socket", app)?.[0]?.steps.find((s) => s.id === "slack_live_app_token")?.text ?? "";
   expect(appToken("A0123ABCDEF")).toContain("(https://api.slack.com/apps/A0123ABCDEF)");
   expect(appToken("")).toContain("(https://api.slack.com/apps/)");
   // The bot-token paste is needed only while unsaved: once the Allow saved it, the page passes it by.
   expect(flows("socket")?.[0]?.steps.find((s) => s.id === "slack_live_bot_token")).toMatchObject({ if_unsaved: true, saved: true });
+});
+
+// Regenerating the signing secret in Slack makes the saved one wrong: the way asks for it again even though one is saved, and only where Slack posts events.
+test("the signing secret can be replaced while one is saved, in the Events API mode only", () => {
+  const m = manifest();
+  const flow = (mode: string) => setupFlows(hostOf(m, ["slack_signing_secret"]), "slack", (_, key) => (key === "slack_events" ? mode : undefined))?.find((f) => f.id === "slack-signing-secret");
+  expect(flow("socket")).toBeUndefined();
+  const steps = flow("http")?.steps;
+  expect(steps?.map((s) => [s.id, s.kind, s.secret, s.saved])).toEqual([["slack_signing_secret", "paste", "slack_signing_secret", true]]);
+  expect(steps?.[0]?.if_unsaved).toBeUndefined();
 });

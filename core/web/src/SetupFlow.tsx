@@ -97,8 +97,8 @@ function Ways({ module, flows, connect, onPressed, done, pairings, inline, onDon
   const resume = (f: Flow) => {
     const at = f.steps.findIndex((s) => s.pairs !== undefined && s.pairs === pairing?.connection);
     const last = f.steps.findLastIndex((s, i) => i < at && s.kind === "paste" && s.saved);
-    // A paste still unsaved, or a confirmation no saved value proves, comes before the pairing: reopening keeps it.
-    const pending = f.steps.findIndex((s, i) => i > last && i < at && (s.kind === "paste" ? !s.saved : s.confirm !== undefined));
+    // A paste still unsaved after the last saved one, or a confirmation (no saved value proves it, wherever it sits), comes before the pairing: reopening keeps it.
+    const pending = f.steps.findIndex((s, i) => i < at && (s.kind === "paste" ? i > last && !s.saved : s.confirm !== undefined));
     return at < 0 ? 0 : pending >= 0 && pending < at ? pending : at;
   };
   const [finished, setFinished] = useState<Record<string, number>>(() => (pairing ? Object.fromEntries(flows.map((f) => [f.id, resume(f)])) : {}));

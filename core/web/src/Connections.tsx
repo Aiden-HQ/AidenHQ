@@ -27,7 +27,7 @@ export function actionOf(t: ConnectionTile, primary?: boolean) {
   const a = t.view.action;
   if (!a) return undefined;
   if (a.kind === "setup" || a.kind === "link") return <a className={`btn sm${primary ? " primary" : ""}`} href={a.href ?? `#/connections/setup/${t.module}`}>{a.label}</a>;
-  return canSignIn(t) ? <ConnectButton c={{ id: t.name, label: t.title, signin: t.signin }} word={a.label} size="sm" variant={primary ? "primary" : undefined} /> : undefined;
+  return canSignIn(t) ? <ConnectButton c={{ id: t.name, label: t.title, module: t.module, signin: t.signin }} word={a.label} size="sm" variant={primary ? "primary" : undefined} /> : undefined;
 }
 
 /** A tile's facts: who uses it, what needs fixing in its sign-in lines, and a problem's detail. */

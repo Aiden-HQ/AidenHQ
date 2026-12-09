@@ -99,6 +99,10 @@ A dispute between agents (a reviewer's reject, two briefs) is settled the same w
   minutes; `detail` names the latest error): one incident, key `module:<name>`. It explains that module's stale items (Ship's
   unmerged PRs), so settle those under it. Find the failing call in `detail` and route the fix to the Engineer (module code)
   or a product bug; it recovers once the module reports a pass that works (the row leaves the list).
+- `lost_connections` (an optional extra that worked and stopped while agents hold its tools, e.g. an agent's own Slack app whose
+  token was revoked; `agents` names who is affected): one incident, key `connection:<name>`. The owner is never asked to
+  connect an extra, so this is yours: tell the affected agents' owner-facing lead what is lost, and the fix is the agent's own
+  credential on its module page. It recovers when the connection reads connected again (the row leaves the list).
 - An alert ("Alert (…)" task): name the rule and container, never the label text. Read the series with `prometheus_query` or
   `alerts` when you hold them; route the repair to the Engineer (host or module code), an app's owner, or a product bug.
   Close the alert task once the alert has cleared and the repair is filed. A critical alert already told the owner: say nothing more to them.

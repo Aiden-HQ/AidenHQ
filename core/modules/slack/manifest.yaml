@@ -722,6 +722,20 @@ setup_flows:
         pending_on: slack_bot
         title: Pair with the bot
         text: Open the DM with the bot and send it the code below as your message. That DM becomes your chat with Aiden.
+  # The owner regenerated the app's Signing Secret in Slack: Slack signs with the new one at once, so events are refused until it is pasted here.
+  - id: slack-signing-secret
+    label: Replace the signing secret
+    when:
+      slack_events: http
+    steps:
+      - id: slack_signing_secret
+        kind: paste
+        secret: slack_signing_secret
+        title: New signing secret
+        text: |
+          Open [your app's Basic Information](https://api.slack.com/apps/{settings.slack_app_id}), find **Signing Secret** under **App Credentials**, press **Regenerate** if you haven't, then **Show**, copy it and paste it below.
+
+          Slack signs every event with the new secret from the moment it is regenerated, and this instance refuses events it can't verify, so Slack is deaf here until you save it.
   - id: slack-app-update
     label: Update the Slack app
     steps:

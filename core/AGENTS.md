@@ -154,7 +154,7 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   gets `core.agents.settler`. A question or failure nobody nearer answers (its delegator gone, or a schedule's or the system's
   task) goes to it (`src/work/requester.ts`), a subscriber's `create_task` with `prefer: fleet_ops` files for it (monitoring's
   alerts; the named agent while none is on), and it is offered `core.fleet_status` (`src/work/fleet.ts`; its `agent` review is the
-  settler's alone; its `deploy` is the updater's live status, `deployPort` in `src/lifecycle/updater-client.ts`) and may `task_assign` any open agent task (with
+  settler's alone; its `deploy` is the updater's live status, `deployPort` in `src/lifecycle/updater-client.ts`; its `lost_connections` are the optional extras (`core.connections.optional`, from the manifest's `optional: true`) that worked and stopped while an agent holds a tool of one: the owner is never asked to connect an extra, so the stopped ones are the fleet's, and a short-lived one nobody holds, Slack's 12-hour setup token, is no row) and may `task_assign` any open agent task (with
   `comment`, and `unblock` to drop its blockers). Granted `core.fleet_operate` (`src/runtime/fleet-ops.ts`, legacy `fleet_steward.fleet_operate`), the settler stops a
   task's live run (the task stays open) or restarts one of the modules' own compose services through the updater's `GET /services` and `POST /restart` (under its
   lock): a destructive write the AI reviewer reads, checked for the settler at prepare and again at execute. Rollback is no op: a failed update rolls back by itself and a

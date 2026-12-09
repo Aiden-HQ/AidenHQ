@@ -966,6 +966,24 @@ test("the settler hands an owner-held task to an agent with its comment; to and 
   expect(nh).toBeLessThan(no);
 }, 60_000);
 
+test("fleet_status lists an optional extra that worked and stopped while an agent holds a tool of it, never one nobody holds or one that never worked", async () => {
+  w = await world();
+  const eng = await w.agent("engineer");
+  await w.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'slack', 'official', 'd', 'loaded') on conflict do nothing", [w.ws]);
+  const conn = (n: string, status: string, optional: boolean, lastOk: string | null) => w!.q("insert into core.connections (workspace_id, name, module, transport, status, optional, last_ok_at) values ($1, $2, 'slack', '{\"kind\":\"http\"}', $3, $4, $5)", [w!.ws, n, status, optional, lastOk]);
+  await conn("slack_app", "needs_connect", true, "2026-12-09T10:00:00Z");
+  // The short-lived setup token lapsing is expected: no agent holds a tool of it. A required one pages the owner instead, and an extra never connected asks nothing.
+  await conn("slack_config", "needs_connect", true, "2026-12-09T09:00:00Z");
+  await conn("slack_user", "needs_connect", false, "2026-12-09T09:00:00Z");
+  await conn("slack_never", "needs_connect", true, null);
+  for (const n of ["slack_app", "slack_config", "slack_user", "slack_never"]) if (n !== "slack_config") await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, 'post')", [w.ws, eng, n]);
+  const lost = async () => (await w!.tx((x) => fleetStatus(x.tx, x.ws, new Date()))).lost_connections.items;
+  expect(await lost()).toEqual([{ connection: "slack_app", module: "slack", status: "needs_connect", since: new Date("2026-12-09T10:00:00Z"), problem: null, agents: ["engineer"] }]);
+  // It leaves the list once it reads connected again.
+  await w.q("update core.connections set status = 'connected' where workspace_id = $1 and name = 'slack_app'", [w.ws]);
+  expect(await lost()).toEqual([]);
+}, 60_000);
+
 test("fleet_status lists an enabled vendor-MCP connection no agent holds, and connectionGrants answers who can use a connection from the grant table", async () => {
   w = await world();
   const eng = await w.agent("engineer");
