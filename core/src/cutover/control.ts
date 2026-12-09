@@ -175,7 +175,10 @@ export async function signinCheck(d: Pick<ControlDeps, "ws" | "store" | "signin"
     for (const id of d.providers.ids) {
       if (connected.has(id)) continue;
       const r = await d.providers.test(id);
-      if (!r.ok && id === active) failed.push({ connection: id, problem: r.problem });
+      if (r.ok || id !== active) continue;
+      // A key the owner saved while this check ran is that save's to report: the carried key's failure is no longer theirs.
+      const now = await d.store.pool.query("select 1 from core.connections where workspace_id = $1 and name = $2 and status = 'connected'", [d.ws, id]);
+      if (!now.rowCount) failed.push({ connection: id, problem: r.problem });
     }
   }
   if (failed.length)

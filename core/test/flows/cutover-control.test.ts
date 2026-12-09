@@ -111,6 +111,10 @@ describe("the cutover's kernel verbs", () => {
     expect((await signinCheck(deps)).map((f) => f.connection)).toEqual([main.connection]);
     expect(asked).not.toContain(main.connection);
     expect((await open.q("select status from core.connections where name = $1", [main.connection]))[0].status).toBe("needs_connect");
+    // The owner connected it again since the report named it: it is the owner's sign-in now, checked like any other.
+    await open.q("update core.connection_accounts set connected_at = now() + interval '1 second' where connection = $1 and account = $2", [main.connection, main.account]);
+    expect((await signinCheck(deps)).map((f) => f.connection)).toEqual([]);
+    expect(asked).toContain(main.connection);
   });
 
   test("a connection this install never connected is not checked or named", async () => {

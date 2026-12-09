@@ -220,31 +220,48 @@ async function fillSettings(ctx: StepCtx, port: CredentialsPort, dir: string, co
 /**
  * The settings a key-signed connection's address and headers name, read from the module's own declaration (the kernel's view
  * already holds each unset one's default there). Each still empty that legacy kept in its vault under its own name is saved, and
- * the kernel's view is waited for; returns those still empty.
+ * the kernel's view is waited for until it shows every value set. Returns those still empty, and those whose value the
+ * connection does not show (a refused save, or a view that never caught up): a key saved then would be bound to no address.
  */
-async function keySettings(ctx: StepCtx, dir: string, m: Manifest, connection: string, port: CredentialsPort): Promise<string[]> {
-  const keys = waitingOn(m.connections?.[connection]);
-  const saved: string[] = [];
+async function keySettings(ctx: StepCtx, dir: string, m: Manifest, connection: string, port: CredentialsPort): Promise<{ empty: string[]; unresolved: string[] }> {
+  const want = new Map<string, string>();
   const empty: string[] = [];
-  for (const key of keys) {
+  const unresolved: string[] = [];
+  for (const key of waitingOn(m.connections?.[connection])) {
     const [cur] = await ctx.settings.read(ctx.ws, [{ kind: "setting", key }]);
+    if (typeof cur?.value === "string" && cur.value !== "") {
+      want.set(key, cur.value);
+      continue;
+    }
     if (cur && cur.value !== "" && cur.value !== null && cur.value !== undefined) continue;
     const value = text(dir, key);
     if (!value) {
       empty.push(key);
       continue;
     }
-    await saveIfDiffers(ctx, { kind: "setting", key }, value);
-    saved.push(value);
+    const r = await saveIfDiffers(ctx, { kind: "setting", key }, value);
+    if (r === "saved" || r === "same") want.set(key, value);
+    else unresolved.push(key);
   }
-  // The kernel's view of its settings follows a saved row a moment later: the connection's address and headers then carry each value.
-  const shows = () => {
-    const t = port.decl(connection)?.transport;
-    const texts = t?.kind === "mcp" ? [t.url, ...Object.values(t.headers ?? {})] : t?.kind === "http" ? [t.base] : [];
-    return saved.every((v) => texts.includes(v));
+  // The kernel's view of its settings follows a saved row a moment later: each address and header field the declaration builds from
+  // these settings then reads as the declaration with their values put in.
+  const fields = (t: Connection["transport"] | undefined): Record<string, string> =>
+    t?.kind === "mcp" ? { url: t.url, ...Object.fromEntries(Object.entries(t.headers ?? {}).map(([h, v]) => [`header:${h}`, v])) } : t?.kind === "http" ? { url: t.base } : {};
+  const declared = fields(m.connections?.[connection]?.transport);
+  const missing = () => {
+    const live = fields(port.decl(connection)?.transport);
+    return [...want].filter(([key]) =>
+      Object.entries(declared).some(([f, text]) => {
+        if (!text.includes(`\${settings.${key}}`)) return false;
+        const names = [...text.matchAll(SETTING)].map((x) => x[1] ?? "");
+        // A field that also names a setting not set here is the kernel's to fill: only the fields this step decides are compared.
+        if (!names.every((n) => want.has(n))) return false;
+        return live[f] !== text.replace(SETTING, (_, n: string) => want.get(n) ?? "");
+      }),
+    ).map(([key]) => key);
   };
-  for (let i = 0; i < 100 && !shows(); i++) await Bun.sleep(100);
-  return empty;
+  for (let i = 0; i < 100 && missing().length; i++) await Bun.sleep(100);
+  return { empty, unresolved: [...unresolved, ...missing()] };
 }
 
 /**
@@ -362,9 +379,22 @@ export async function importCredentials(ctx: StepCtx): Promise<Counts> {
       const signs = signingWith(m, name);
       // A key is bound to its connection's destination when it is saved: the address and header settings legacy kept in its vault
       // go in first, and the kernel's view follows them, or the key is bound to no address and reads signed out once they do.
+      let bound = true;
       for (const c of signs) {
-        const unset = await keySettings(ctx, dir, m, c, port);
-        if (unset.length) await list("connection", `${c}/${CARRIED_ACCOUNT}`, `legacy kept no value for the setting ${unset.join(", ")}, which the new connection reads: set it, then paste its key again`);
+        const { empty, unresolved } = await keySettings(ctx, dir, m, c, port);
+        const ref = `${c}/${CARRIED_ACCOUNT}`;
+        const why = [
+          empty.length ? `${NO_VALUE} ${empty.join(", ")}, which the new connection reads: set it, then paste its key again` : "",
+          unresolved.length ? `${NOT_READ} ${unresolved.join(", ")} yet: its key is not carried (a key saved now would be bound to no address); check the setting, then paste the key again` : "",
+        ].filter(Boolean).join("; ");
+        if (why) await list("connection", ref, why);
+        // An earlier run's line for this connection is settled once its settings read through.
+        else await ctx.store.pool.query("delete from cutover.report where workspace_id = $1 and kind = 'connection' and ref = $2 and (starts_with(why, $3) or starts_with(why, $4))", [ctx.ws, ref, NO_VALUE, NOT_READ]);
+        bound &&= !unresolved.length;
+      }
+      if (!bound) {
+        drop("unresolved");
+        continue;
       }
       // Saved whole by an earlier run of this stage (the key, and each connection's sign-in from it): saving again would log
       // the sign-in a second time.
@@ -453,11 +483,21 @@ export async function importCredentials(ctx: StepCtx): Promise<Counts> {
 
 // ---- verification
 
+/** The import report's words for a carried key whose connection lacks a setting it reads, or does not read it yet. */
+const NO_VALUE = "legacy kept no value for the setting";
+const NOT_READ = "the connection does not read the setting";
 /** The import report's words for a sign-in legacy itself had signed out (its row: kind `connection`, ref `<connection>/<account>`). */
 const LEGACY_SIGNED_OUT = "legacy itself had it signed out";
-/** The `<connection>/<account>` refs the import named as signed out in legacy: probing them only asks the vendor what legacy knew. */
+/**
+ * The `<connection>/<account>` refs the import named as signed out in legacy, still holding the sign-in it carried: probing them only
+ * asks the vendor what legacy knew. An account the owner connected again since (its sign-in saved after the report named it) is not one.
+ */
 export async function legacySignedOut(store: StepCtx["store"], ws: StepCtx["ws"]): Promise<Set<string>> {
-  const { rows } = await store.pool.query("select ref from cutover.report where workspace_id = $1 and kind = 'connection' and starts_with(why, $2)", [ws, LEGACY_SIGNED_OUT]);
+  const { rows } = await store.pool.query(
+    `select r.ref from cutover.report r where r.workspace_id = $1 and r.kind = 'connection' and starts_with(r.why, $2)
+       and not exists (select 1 from core.connection_accounts a where a.workspace_id = r.workspace_id and a.connection || '/' || a.account = r.ref and a.connected_at > r.at)`,
+    [ws, LEGACY_SIGNED_OUT],
+  );
   return new Set(rows.map((r) => String(r.ref)));
 }
 

@@ -250,7 +250,9 @@ async function carryOverride(ctx: StepCtx, key: string, row: z.infer<typeof Agen
   }
   if (field === "skills") {
     const s = z.object({ add: z.array(z.string()).default([]), remove: z.array(z.string()).default([]) }).catch({ add: [], remove: [] }).parse(value);
-    const has = new Set(row.skills ?? []);
+    // The skills every agent gets join the agent's own: one removed there is still the agent's.
+    const [every] = await ctx.settings.read(ctx.ws, [{ kind: "setting", key: "agent_skills_all" }]);
+    const has = new Set([...(row.skills ?? []), ...z.array(z.string()).catch([]).parse(every?.value)]);
     const off = [...s.add.filter((id) => !has.has(id)), ...s.remove.filter((id) => has.has(id))];
     return off.length ? `${off.join(", ")}: the new core adds a skill to an agent through a module's agent_skills (a library skill: the instance library's, which the agent changes with library_change), not an override` : undefined;
   }
