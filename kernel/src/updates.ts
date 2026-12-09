@@ -595,7 +595,9 @@ function cutoverPass(d: Deps, s: State, t: CutoverTarget, asked: Asked, now: Dat
       const back = res.phase === "rolled_back" || res.phase === "failed";
       event(s, `cutover-stopped:${res.at}`, back
         ? `The move to the new core (${t.release}) stopped, and this server runs as before (${res.phase}${res.why ? `: ${res.why}` : ""}). The night won't try it again; Update now in Settings > Instance does.`
-        : `The move to the new core (${t.release}) ended in ${res.phase}${res.why ? ` (${res.why})` : ""}: run \`sudo /usr/local/lib/aidenhq/aidenhq-updater cutover --legacy-root ${plain(d.product, 200)} --release ${t.release}\` on the server to resume it, or add --rollback.`);
+        : res.phase === "failed_forward"
+          ? `The move to the new core (${t.release}) passed its commit point but the new core did not become ready${res.why ? ` (${res.why})` : ""}. It stays on the new core: fix the cause, then run \`sudo /usr/local/lib/aidenhq/aidenhq-updater cutover --legacy-root ${plain(d.product, 200)} --release ${t.release}\` on the server.`
+          : `The move to the new core (${t.release}) stopped and legacy could not be restarted${res.why ? ` (${res.why})` : ""}. Run \`sudo /usr/local/lib/aidenhq/aidenhq-updater cutover --legacy-root ${plain(d.product, 200)} --release ${t.release} --rollback\` on the server to finish the rollback.`);
       s.failed = [...new Set([...(s.failed ?? []), t.release])];
       s.last = { release: t.release, outcome: "failed", why: res.why || res.phase, at: res.at, by: "cutover" };
     }

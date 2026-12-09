@@ -21,15 +21,16 @@ BIN_DIR=/usr/local/lib/aidenhq
 BIN="$BIN_DIR/aidenhq-updater"
 RESULT_DIR=/var/lib/aidenhq-cutover
 CORE_NAME='^core-[0-9]{4}\.[0-9]{1,2}\.[0-9]{1,2}(\.[0-9]+)?$'
-# A cutover the updater recorded and has not settled: resumed on the release it recorded (root's own file).
-inflight="$(node -e 'try { const s = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); if (s.settled === false && typeof s?.to?.release === "string") console.log(s.to.release); } catch {}' /var/lib/aidenhq/updater/cutover.json)"
+# A cutover the updater recorded and has not settled (its own rule, decide-cutover.ts cutoverSettled): resumed on the release it
+# recorded (root's own file). A terminal one is never retried here: only a new request does that.
+inflight="$(node -e 'try { const s = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); const done = ["failed", "failed_forward", "failed_hard"].includes(s.phase) || (["good", "rolled_back"].includes(s.phase) && s.settled); if (!done && typeof s?.to?.release === "string") console.log(s.to.release); } catch {}' /var/lib/aidenhq/updater/cutover.json)"
 if [[ "$inflight" =~ $CORE_NAME ]]; then
   release="$inflight"
 else
   read -r release asked < <(runuser -u "$user" -- head -c 120 "$request" 2>/dev/null || true) || true
   [[ "${release:-}" =~ $CORE_NAME ]] || { echo "aidenhq-cutover: no request to run"; exit 0; }
   # Answered already: the last result is from after this request.
-  answered="$(ASKED="${asked:-}" node -e 'try { const r = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); const a = Date.parse(process.env.ASKED); if (!Number.isNaN(a) && Date.parse(r.at) >= a) console.log("yes"); } catch {}' "$RESULT_DIR/result.json")"
+  answered="$(ASKED="${asked:-}" RELEASE="$release" node -e 'try { const r = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); const a = Date.parse(process.env.ASKED); if (r.release === process.env.RELEASE && !Number.isNaN(a) && Date.parse(r.at) >= a) console.log("yes"); } catch {}' "$RESULT_DIR/result.json")"
   [ "$answered" != yes ] || { echo "aidenhq-cutover: the request for $release was answered already"; exit 0; }
 fi
 
