@@ -40,6 +40,18 @@ export async function seedRows(q: Query, rows: Record<string, unknown>[]): Promi
      on conflict do nothing`,
     [JSON.stringify(usable)],
   );
+  // Legacy's verdicts (imported at the cutover) stand as its `findings` view showed them: while the finding still matches what the verdict
+  // saw, and a not-affected one for 30 days. Only rows without a verdict of their own, so a later verdict is never overwritten.
+  await q(
+    `update findings f set verdict = d.verdict, verdict_reason = d.reason, verdict_by = d.by_agent, verdict_at = d.decided_at,
+       at_severity = f.severity, at_fixed_version = f.fixed_version, at_fix_state = f.fix_state, at_present = f.present
+     from legacy_verdicts d
+     where d.finding_id = f.finding_id and f.verdict is null and f.finding_id = any($1::text[])
+       and d.at_severity is not distinct from f.severity and d.at_fixed_version is not distinct from f.fixed_version
+       and d.at_fix_state is not distinct from f.fix_state and d.at_present is not distinct from f.present
+       and (d.verdict <> 'not-affected' or d.decided_at > now() - interval '30 days')`,
+    [usable.map((x) => x.finding_id)],
+  );
   return r.rowCount;
 }
 

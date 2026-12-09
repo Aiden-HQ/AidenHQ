@@ -136,10 +136,10 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
       const assignee = held.found;
       // The push gate, asked when the task is filed (security work only): a fix task for a repo whose security fix PRs are off would
       // be built and refused at its push. For an agent it is refused here, naming where the finding goes; for the owner (where the
-      // refusal sends it) it is one item per cause, never one per task.
+      // refusal sends it) the task is filed as asked, deduplicated only by the agent's own `marker` (a repo is not a finding).
       const gate = e.filing ? await e.filing({ ws, task: a.task }, `${p.title}\n${p.body ?? ""}`) : undefined;
       if (gate && "agent" in assignee) return error("security_prs_off", `${gate.words}. Nothing was filed: leave \`assignee\` out, so one task goes to the owner's board for the finding. If the work also changes another repository, file that part as its own task without naming these repositories.`);
-      const marker = p.marker ?? (gate ? `security-prs-off:${gate.off.join(",")}`.slice(0, 200) : undefined);
+      const marker = p.marker;
       const fields = { title: p.title, needsRequest: true as const, ...(p.body ? { body: p.body } : {}), assignee, ...(p.project ? { project: p.project } : {}), ...(p.markers ? { markers: p.markers } : {}), ...(p.priority ? { priority: p.priority } : {}), ...(p.labels?.length ? { labels: p.labels } : {}), ...(parent ? { parent } : {}) };
       // Idempotent per `marker`, as legacy: under the numbering lock, the task already carrying it comes back unchanged.
       let id: TaskId;

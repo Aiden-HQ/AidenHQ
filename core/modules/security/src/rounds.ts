@@ -8,7 +8,7 @@ import { createHash } from "node:crypto";
 import { gunzipSync } from "node:zlib";
 import { isMap, text, z, type HostApi } from "@aidenhq/core-sdk";
 import { record } from "./record.ts";
-import { parseResult } from "./result.ts";
+import { findingId, kindOf, MAX_FINDINGS, parseResult } from "./result.ts";
 import { seedState } from "./seed.ts";
 
 const ANCHOR = "scan";
@@ -20,7 +20,8 @@ const RUNNING_HOURS = 4;
 const STRANDED = "15 minutes";
 
 export type CallEffect = { position: string; kind: "call"; connection: "security"; tool: "security_record_scan"; ref: string; args: { round: number } };
-type Target = { target: string; repo: string; branch?: string; anchor: boolean };
+// `also`: the other targets that name this same tree, which share its scan (each keeps its own findings under its own name).
+type Target = { target: string; repo: string; branch?: string; anchor: boolean; also: string[] };
 type Query = HostApi["db"]["query"];
 
 const Settings = z.record(z.string(), z.object({ value: z.unknown() }).optional());
@@ -34,15 +35,11 @@ async function targetsOf(ctx: HostApi): Promise<Target[]> {
     const v = set[k]?.value;
     return typeof v === "string" ? v.trim() : "";
   };
-  const all: Omit<Target, "anchor">[] = [
+  return [
     ...(repo("github_product_repo") ? [{ target: "repo:product", repo: repo("github_product_repo") }] : []),
     ...(repo("instance_repo") ? [{ target: "repo:instance", repo: repo("instance_repo") }] : []),
     ...AppRepos.parse(await ctx.host("checks.app_repos", {})).map((a) => ({ target: `app:${a.app}`, repo: a.repo, ...(a.branch ? { branch: a.branch } : {}) })),
-  ];
-  // One tree reached through two names is scanned once, under the first.
-  const seen = new Set<string>();
-  const key = (t: Omit<Target, "anchor">) => `${t.repo.toLowerCase()}@${t.branch ?? ""}`;
-  return all.filter((t) => !seen.has(key(t)) && (seen.add(key(t)), true)).map((t) => ({ ...t, anchor: false }));
+  ].map((t) => ({ ...t, anchor: false, also: [] }));
 }
 
 /** Starts a round when none is open and the last began over `EVERY_HOURS` ago. A round that cannot be laid is recorded as a failed pass, with why. */
@@ -56,15 +53,20 @@ async function maybeStart(ctx: HostApi): Promise<void> {
     targets = await targetsOf(ctx);
     if (!targets.length) return await failed("no scan ran: this install has no product repo, instance repo or app to inventory the host and images from");
     heads = Heads.parse(await ctx.host("checks.heads", { repos: targets.map((t) => ({ repo: t.repo, ...(t.branch ? { branch: t.branch } : {}) })) }));
-    // The same tree reached by two names (a repo's default branch and an app's explicit `main`) is scanned once, under the first.
-    const seen = new Set<string>();
+    // The same tree reached by two names (a repo's default branch and an app's explicit `main`) is scanned once, under the first, and
+    // its result is recorded under every name: each target keeps its own findings, settled by that one scan.
+    const first = new Map<string, Target>();
     targets = targets.filter((t) => {
       const sha = heads.find((h) => h.repo === t.repo && h.branch === t.branch)?.sha;
-      return !sha || !seen.has(`${t.repo.toLowerCase()}@${sha}`) && (seen.add(`${t.repo.toLowerCase()}@${sha}`), true);
+      const key = `${t.repo.toLowerCase()}@${sha ?? `branch:${t.branch ?? ""}`}`;
+      const kept = first.get(key);
+      if (kept) kept.also.push(t.target);
+      else first.set(key, t);
+      return !kept;
     });
     // The anchor, whose check also inventories the host and images, is the first target whose head could be read.
-    const first = targets.find((t) => heads.some((h) => h.repo === t.repo && h.branch === t.branch && h.sha));
-    if (first) first.anchor = true;
+    const anchor = targets.find((t) => heads.some((h) => h.repo === t.repo && h.branch === t.branch && h.sha));
+    if (anchor) anchor.anchor = true;
   } catch (e) {
     return await failed(`no scan ran: the targets could not be listed (${e instanceof Error ? e.message : String(e)})`);
   }
@@ -75,13 +77,13 @@ async function maybeStart(ctx: HostApi): Promise<void> {
     for (const t of targets) {
       const head = heads.find((h) => h.repo === t.repo && h.branch === t.branch);
       // A target whose head cannot be read is a failed scan of it, not a round that never starts.
-      await query("insert into scans (round, target, repo, sha, anchor, status, why) values ($1, $2, $3, $4, $5, $6, $7)", [id, t.target, t.repo, head?.sha ?? "", t.anchor, head?.sha ? "queued" : "failed", head?.sha ? null : `${t.repo}: ${head?.error ?? "no head"}`]);
+      await query("insert into scans (round, target, repo, sha, anchor, status, why, also) values ($1, $2, $3, $4, $5, $6, $7, $8)", [id, t.target, t.repo, head?.sha ?? "", t.anchor, head?.sha ? "queued" : "failed", head?.sha ? null : `${t.repo}: ${head?.error ?? "no head"}`, t.also]);
     }
   });
 }
 
-type Scan = { id: number; round: number; target: string; repo: string; sha: string; anchor: boolean; check_id: string | null; check_hash: string | null };
-const scanOf = (r: Record<string, unknown>): Scan => ({ id: Number(r.id), round: Number(r.round), target: text(r.target), repo: text(r.repo), sha: text(r.sha), anchor: r.anchor === true, check_id: typeof r.check_id === "string" ? r.check_id : null, check_hash: typeof r.check_hash === "string" ? r.check_hash : null });
+type Scan = { id: number; round: number; target: string; also: string[]; repo: string; sha: string; anchor: boolean; check_id: string | null; check_hash: string | null };
+const scanOf = (r: Record<string, unknown>): Scan => ({ id: Number(r.id), round: Number(r.round), target: text(r.target), also: Array.isArray(r.also) ? r.also.map(text) : [], repo: text(r.repo), sha: text(r.sha), anchor: r.anchor === true, check_id: typeof r.check_id === "string" ? r.check_id : null, check_hash: typeof r.check_hash === "string" ? r.check_hash : null });
 const sha256 = (s: string): string => createHash("sha256").update(s).digest("hex");
 
 /** Moves the open round on: running checks that ended are settled, one queued check starts when none runs, and a round with every check ended is owed its record. */
@@ -157,12 +159,24 @@ async function loadPart(ctx: HostApi, s: Scan): Promise<Part> {
   return part;
 }
 
+/** A target's entry as the same tree's other name: its findings carry that name's own id and kind. */
+function renameTarget(entry: Record<string, unknown>, name: string): Record<string, unknown> {
+  const findings = Array.isArray(entry.findings)
+    ? entry.findings.map((f) => (isMap(f) ? { ...f, target: name, finding_id: findingId(name, text(f.package), text(f.version), text(f.vuln_id)), target_kind: kindOf(name) } : f))
+    : entry.findings;
+  return { ...entry, target: name, ...(findings ? { findings } : {}) };
+}
+
 /** The round's parts as one inventory: the anchor's host, images and time (else the newest other's), every target once, a check that failed a target with its error. */
-export function merge(parts: { scan: Pick<Scan, "target" | "anchor">; part?: Part; error?: string }[]): unknown {
+export function merge(parts: { scan: Pick<Scan, "target" | "anchor"> & { also?: string[] }; part?: Part; error?: string }[]): unknown {
   const stamp = (p?: Part) => (typeof p?.finishedAt === "string" ? p.finishedAt : null);
   const anchor = parts.find((p) => p.scan.anchor);
   const newest = parts.map((p) => stamp(p.part)).filter((t): t is string => t !== null).sort().pop() ?? null;
-  const targets = parts.flatMap((p) => (p.part && Array.isArray(p.part.targets) ? p.part.targets : [{ target: p.scan.target, error: p.error ?? "no result" }]));
+  // A tree scanned once for several names answers under each: its entry again, renamed (a finding takes its entry's name when parsed).
+  const targets = parts.flatMap((p) => {
+    const own = p.part && Array.isArray(p.part.targets) ? p.part.targets : [{ target: p.scan.target, error: p.error ?? "no result" }];
+    return [...own, ...(p.scan.also ?? []).flatMap((name) => own.filter((t) => isMap(t) && t.target === p.scan.target).map((t) => renameTarget(t as Record<string, unknown>, name)))];
+  });
   const wires = new Map<string, unknown>();
   for (const p of parts) for (const b of Array.isArray(p.part?.zerowire) ? p.part.zerowire : []) if (isMap(b) && typeof b.guid === "string") wires.set(b.guid, b);
   return { finishedAt: stamp(anchor?.part) ?? newest, imagesComplete: anchor?.part?.imagesComplete === true, targets, zerowire: [...wires.values()] };
@@ -199,7 +213,8 @@ export async function recordRound(ctx: HostApi, round: number): Promise<{ round:
   if (parts.every((p) => !p.part)) return failRound(ctx, round, "failed: no target scanned (every check of the round failed)", notes);
   let result: ReturnType<typeof parseResult>;
   try {
-    result = parseResult(merge(parts));
+    // Each check's pass was already bounded to a pass's size; the round's whole may hold that many findings per check.
+    result = parseResult(merge(parts), MAX_FINDINGS * parts.length);
   } catch (e) {
     return failRound(ctx, round, `failed: the round's passes could not be settled (${e instanceof Error ? e.message : String(e)})`, notes);
   }

@@ -137,18 +137,20 @@ export function bindCheckFns(host: ModuleHost, d: { store: Store; ws: WorkspaceI
     },
     declaresChecks,
   );
-  // The repositories the install's apps build from (an app with none is left out), for a module that checks every one of them.
+  // The repositories the install's apps build from (an app with none, or one the module's checks may not read, is left out), for a module that checks every one of them.
   host.registerHostFn(
     "checks.app_repos",
     z.strictObject({}),
-    async () => {
+    async (call) => {
+      // As `checks.heads`: a module that is not official sees only the repos this install's checks may read, never the whole app catalog.
+      const listed = call.module.tier === "official" ? () => true : d.listed;
       const { rows } = await d.store.pool.query(
         `select a.name, coalesce(a.decl->>'own_repo', a.decl->>'repo') as repo, coalesce(a.decl->>'branch', 'main') as branch from core.apps a
            join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled
          where a.workspace_id = $1 and a.enabled order by a.name`,
         [d.ws],
       );
-      return rows.flatMap((r) => (typeof r.repo === "string" && Repo.safeParse(r.repo).success ? [{ app: String(r.name), repo: r.repo, ...(typeof r.branch === "string" && r.branch ? { branch: r.branch } : {}) }] : []));
+      return rows.flatMap((r) => (typeof r.repo === "string" && Repo.safeParse(r.repo).success && listed(r.repo) ? [{ app: String(r.name), repo: r.repo, ...(typeof r.branch === "string" && r.branch ? { branch: r.branch } : {}) }] : []));
     },
     declaresChecks,
   );

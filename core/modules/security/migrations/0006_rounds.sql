@@ -16,6 +16,8 @@ create table scans (
   status text not null default 'queued' check (status in ('queued', 'running', 'done', 'failed')),
   check_id text,
   check_hash text,
+  -- The other targets that name this same tree: its scan answers for them too.
+  also text[] not null default '{}',
   why text,
   started_at timestamptz,
   unique (round, target)
@@ -27,6 +29,11 @@ create table seeded (
   after text not null default '',
   rows integer not null default 0,
   done boolean not null default false
+);
+-- Legacy's verdicts (src_security.verdict, imported at the cutover), applied to the findings as `seedRows` carries them in.
+create table legacy_verdicts (
+  finding_id text primary key, verdict text not null, reason text not null, by_agent text not null, decided_at timestamptz not null,
+  at_severity text, at_fixed_version text, at_fix_state text, at_present boolean
 );
 -- The fix tasks a day has filed, so one pass never floods the fleet.
 create table task_days (

@@ -81,6 +81,8 @@ setup_flows:
       - id: app_auditor_cf_client_secret
         kind: paste
         secret: app_auditor_cf_client_secret
+legacy_import:
+  warehouse: [src_security.verdict]
 worker:
   entry: src/worker.ts
 # The round's record is Security Watch's granted work (its own tool, listed here and nowhere in an agent's grants).

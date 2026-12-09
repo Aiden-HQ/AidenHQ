@@ -43,3 +43,15 @@ test("heads are each repo's branch tip, with an unreachable repo's own error; ap
   for (const [name, decl, enabled] of apps) await store.pool.query("insert into core.apps (workspace_id, name, module, owner, decl, enabled) values ($1, $2, 'scanner', 'owner', $3, $4)", [h.ws, name, JSON.stringify(decl), enabled]);
   expect(await ask("apps", {})).toEqual({ ok: true, value: [{ app: "notes", repo: "acme/notes", branch: "dev" }, { app: "own", repo: "acme/own", branch: "main" }] });
 });
+
+test("a module that is not official sees only the app repos its checks may read", async () => {
+  const root = mkdtempSync(join(tmpdir(), "ahq-apps-"));
+  stub(root);
+  h = await hostWorld({ dirs: { official: mkdtempSync(join(tmpdir(), "ahq-none-")), local: root }, livenessMs: 10_000 });
+  const store = h.core.store, limits = h.core.settings.limits;
+  const reach: CodeHost = { reach: async () => true, reachable: async () => true, as: async () => ({ token: "", as: "app" }), defaultBranch: async () => "main", token: async () => ({ token: "", expiresAt: new Date(8.64e15) }), remote: (r) => `https://example.test/${r}.git`, openPulls: async () => [] };
+  bindCheckFns(h.host, { store, ws: h.ws, codeHost: reach, listed: (r) => r === "acme/notes", checks: { run: (b) => runCheck(store, b, { limits }), result: checkResult, verify: (r, b) => verifyReceipt("s".repeat(40), r, b), kept: async () => undefined } });
+  for (const [name, repo] of [["notes", "acme/notes"], ["secret", "acme/private"]] as const) await store.pool.query("insert into core.apps (workspace_id, name, module, owner, decl, enabled) values ($1, $2, 'scanner', 'owner', $3, true)", [h.ws, name, JSON.stringify({ repo })]);
+  const apps = await h.host.workers.invoke("scanner", "tool:scanner.apps", {}, 10_000, { bound: { connection: "scanner", account: "default" } });
+  expect(apps).toEqual({ ok: true, value: [{ app: "notes", repo: "acme/notes", branch: "main" }] });
+});

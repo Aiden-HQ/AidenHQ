@@ -1,4 +1,5 @@
 import { defineModule, isMap, objectSchema } from "@aidenhq/core-sdk";
+import legacyImport from "./legacy-import.ts";
 import { sourceOp } from "./source.ts";
 import { advance } from "./rounds.ts";
 import { onFinding } from "./subscriber.ts";
@@ -47,6 +48,7 @@ export default defineModule({
   hooks: { tools: () => DECLARED },
   ops: {
     source: sourceOp,
+    legacy_import: legacyImport,
     // `on_security`: the module's own events (a finding the mirror announced, the hourly tick); `on_check`: the kernel's `check.finished`.
     subscriber: async (rest, input, ctx) => {
       const events = isMap(input) && Array.isArray(input.events) ? input.events.filter(isMap) : [];

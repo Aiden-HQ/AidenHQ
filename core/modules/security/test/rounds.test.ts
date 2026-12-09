@@ -188,3 +188,50 @@ test("legacy's findings are carried so the first scan is no news: ids, verdicts 
   expect((await s.query("select verdict from findings where finding_id = 'image:a-f1'")).rows).toEqual([{ verdict: "not-affected" }]);
   s.release();
 });
+
+test("two names for one tree share one check, and each keeps its own findings", async () => {
+  h = await securityWorld();
+  const s = await store(h);
+  await s.query("insert into seeded (id, done) values (1, true) on conflict (id) do update set done = true");
+  const script: Script = { started: [], events: [], failing: new Set() };
+  const ctx = hostFor(s, script, { apps: [{ app: "twin", repo: "fleet/prod" }, { app: "notes", repo: "fleet/notes" }] });
+  await advance(ctx, "40");
+  expect(script.started.map((c) => c.spec.target)).toEqual(["repo:product", "repo:instance", "app:notes"]);
+  expect(await recordRound(ctx, 1)).toMatchObject({ written: 5, failure: null });
+  const rows = (await s.query("select target, finding_id, target_kind from findings where package = 'openssl' order by target")).rows;
+  expect(rows.map((r) => r.target)).toEqual(["app:notes", "app:twin", "repo:instance", "repo:product"]);
+  expect(new Set(rows.map((r) => r.finding_id)).size).toBe(4);
+  expect(rows.find((r) => r.target === "app:twin")?.target_kind).toBe("app");
+  s.release();
+});
+
+test("a legacy verdict that still stood is carried onto its finding, and a lapsed one is not", async () => {
+  h = await securityWorld();
+  const s = await store(h);
+  const row = (id: string, over: Row = {}) => ({ finding_id: id, target: "image:a", package: id, version: "1", vuln_id: `CVE-${id}`, severity: "high", fixed_version: null, fix_state: null, present: true, ...over });
+  await s.query("insert into legacy_verdicts (finding_id, verdict, reason, by_agent, decided_at, at_severity, at_present) values ('kept', 'not-affected', 'unreachable', 'security-watch', now(), 'high', true), ('changed', 'confirmed', 'x', 'security-watch', now(), 'low', true), ('old', 'not-affected', 'x', 'security-watch', now() - interval '31 days', 'high', true)");
+  await seedRows(s.query, [row("kept"), row("changed"), row("old"), row("none")]);
+  const got = (await s.query("select finding_id, verdict, verdict_reason, at_severity from findings order by finding_id")).rows;
+  expect(got).toEqual([
+    { finding_id: "changed", verdict: null, verdict_reason: null, at_severity: null },
+    { finding_id: "kept", verdict: "not-affected", verdict_reason: "unreachable", at_severity: "high" },
+    { finding_id: "none", verdict: null, verdict_reason: null, at_severity: null },
+    { finding_id: "old", verdict: null, verdict_reason: null, at_severity: null },
+  ]);
+  s.release();
+});
+
+test("a pass settles a target holding more findings than one page, creating, updating and resolving across pages", async () => {
+  h = await securityWorld();
+  const s = await store(h);
+  const { record } = await import("../src/record.ts");
+  const { parseResult } = await import("../src/result.ts");
+  const many = (n: number, skip = -1) => Array.from({ length: n }, (_, i) => finding("image:big", { finding_id: `big-${i}`, package: `pkg${String(i).padStart(5, "0")}`, vuln_id: `CVE-${i}` })).filter((_, i) => i !== skip);
+  const pass = (findings: unknown[]) => parseResult({ finishedAt: FRESH, imagesComplete: true, targets: [{ target: "image:big", findings }], zerowire: [] });
+  expect((await record(s.query, pass(many(4_500)), new Date())).written).toBe(4_500);
+  // Again: nothing new; one gone resolves; one new is created.
+  const next = [...many(4_500, 7), ...many(4_501).slice(4_500)];
+  expect((await record(s.query, pass(next), new Date())).written).toBe(2);
+  expect((await s.query("select count(*)::int as n from findings where present")).rows[0]?.n).toBe(4_500);
+  s.release();
+});
