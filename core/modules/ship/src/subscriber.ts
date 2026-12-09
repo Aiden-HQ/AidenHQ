@@ -368,6 +368,12 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
     regen: r.regen && s.generated?.ci && f.state === "open" ? { workflow: s.generated.ci, run: await workflowRun(ctx, e.repo, f.head, s.generated.ci), ageMs: r.head_age } : null,
   };
   const d = decide(s, book, leftover ? { ...f, dirty: true } : f, cfg.paused);
+  // A refusal lasts only while Ship's merge policy still lets it ask again: the owner leaving the merge to a person ends it,
+  // not just the hourly retry (health.ts reports a refusal as work still under way).
+  if (r.refused !== null && (f.tier ? s.by_tier[f.tier].merge : s.unwatched.merge) !== "ready") {
+    await q("update adoptions set refused = null, refused_at = null where repo = $1 and number = $2", [repo, n]);
+    r = { ...r, refused: null };
+  }
   if (d.kind === "done") {
     await q("update adoptions set state = 'closed' where repo = $1 and number = $2", [repo, n]);
     return closeFixes(q, e, repo, n, f.state);
@@ -457,11 +463,13 @@ async function note(q: Query, e: Ev, n: number, r: Row, d: Decision | { kind: "s
   const heldAgain = d.kind === "idle" && r.state === "held" && r.held_why !== null && r.held_kind !== null;
   const heldLine = r.held_for === "reapprove" ? statusLine({ kind: "reapprove" }) : r.held_kind !== null ? statusLine({ kind: "hold", hold: r.held_kind, why: r.held_why ?? "" }) : undefined;
   if (!member(r) && d.kind !== "hold" && !heldAgain) return [];
-  // An hourly ask after GitHub's refusal says nothing new: the refusal's own line stands until the merge or a new head.
-  if (d.kind === "merge" && r.refused !== null) return [];
+  // An hourly ask after GitHub's refusal says nothing new: the refusal's own line stands until the merge or a new head, and one
+  // whose post failed is sent again by a later round (a retry's own "asked to merge" line would say the wrong thing).
+  const refusal = r.refused === null ? undefined : statusLine({ kind: "refused", why: r.refused });
   // The hand-off line once, and again only when Ship works a PR it had said was held or paused.
   const resumed = r.saying === null && (r.said === null || r.said === PAUSED || r.said.startsWith(HELD));
-  const line = heldAgain ? heldLine : (statusLine(d) ?? (resumed && member(r) && r.state !== "held" ? statusLine({ kind: "adopted" }) : undefined));
+  const decided = d.kind === "merge" && r.refused !== null ? undefined : statusLine(d);
+  const line = heldAgain ? heldLine : (decided ?? refusal ?? (resumed && member(r) && r.state !== "held" ? statusLine({ kind: "adopted" }) : undefined));
   if (!line || line === r.said || line === r.saying) return [];
   const ref = noteRef(e.repo, n);
   await q("update adoptions set saying = $3, saying_ref = $4, saying_at = now() where repo = $1 and number = $2", [e.repo.toLowerCase(), n, line, ref]);

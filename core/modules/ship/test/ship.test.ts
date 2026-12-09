@@ -619,6 +619,40 @@ test("the fleet hears the latest refusal, whichever PR it is on", async () => {
   expect(await rows(h, "select count(*)::int as n from mod_ship.adoptions where refused_at is not null")).toEqual([{ n: 2 }]);
 });
 
+test("a refusal ends when the repo's settings leave the merge to a person", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ task: "t1" });
+  expect(await feed(h, event("pull_request.opened", { number: 24, head: "h1" }, { author: "aidenhq" }))).toEqual([merge(24, "h1")]);
+  expect(await outcome(h, "pr_merge", { repo: REPO, number: 24, head: "h1" }, "failed", "failed: the vendor refused the write: 403 missing workflows permission")).toEqual([]);
+  const health = async () => (await rows(h, "select detail from core.module_health where module = 'ship'"))[0]?.detail;
+  expect(await health()).toEqual(expect.stringContaining("403 missing workflows permission"));
+  // The owner leaves merges to a person: the retry hour comes, Ship asks nothing, and the refusal and its health row end.
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { preset: "cautious", by_tier: { standard: { merge: "off" } } } } });
+  await rows(h, "update mod_ship.adoptions set merge_asked_at = now() - interval '11 minutes' where number = 24");
+  expect(calls(await tick(h), "pr_merge")).toEqual([]);
+  expect((await rows(h, "select refused, refused_at from mod_ship.adoptions where number = 24"))[0]).toEqual({ refused: null, refused_at: null });
+  expect(await health()).toBeUndefined();
+});
+
+test("a refusal's note that failed to post is sent again by a later round", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await feed(h, event("pull_request.labeled", { number: 224, label: "ship", actor: "maya" }));
+  const first = await outcome(h, "pr_merge", { repo: REPO, number: 224, head: "h1" }, "failed", "failed: the vendor refused the write: 405 Required status check is expected");
+  const note = first.find((e) => e.kind === "call" && e.tool === "pr_note");
+  expect(note?.ref).toEqual(expect.stringMatching(/^note:/));
+  await said(h, String(note?.ref), "pr_note", "failed");
+  // Past the note wait, an ordinary round (its checks are pending, so no merge is asked) posts the refusal's line again.
+  await h.facts({ checks: { state: "pending", failing: 0 } });
+  await rows(h, "update mod_ship.adoptions set saying_at = now() - interval '11 minutes' where number = 224");
+  const retry = await feed(h, event("status", { head: "h1", prs: [224] }));
+  expect(calls(retry, "pr_merge")).toEqual([]);
+  expect(calls(retry, "pr_note")).toEqual([expect.objectContaining({ body: expect.stringContaining("GitHub refused Ship's merge of this pull request: 405 Required status check is expected. Ship asks again every hour.") })]);
+  // Delivered this time, so another round says nothing.
+  expect(calls(await feed(h, event("status", { head: "h1", prs: [224] })), "pr_note")).toEqual([]);
+});
+
 test("a member's PR is told GitHub's refusal once, and a new head clears it", async () => {
   h = await fresh();
   await h.setting("ship", ship);
