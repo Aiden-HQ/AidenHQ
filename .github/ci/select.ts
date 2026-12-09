@@ -8,7 +8,8 @@
 //   select.ts tier <name>          yes | no: whether a local/nightly tier (areas.json `tiers`) runs for this change
 //
 // Env: BASE (base.sh: the commit the change is judged against, empty when there is none), FULL=1 (main, the nightly or a manual
-// run: everything). A change that can't be diffed (no base, a failed diff) selects everything: selection fails closed.
+// run: every suite and flow test), NIGHTLY=1 (the nightly or a manual run: every tier too).
+// A change that can't be diffed (no base, a failed diff) selects everything: selection fails closed.
 //
 // A file counts when it is under an entry of the map's `markdown` list (Markdown and docs the checks read), when it is a module's
 // runtime content (a handbook, skill or prompt under core/modules/<name>/, which the loader reads and the suites assert), or is
@@ -108,9 +109,9 @@ function bunChanged(core: string, base: string, all: string[]): string[] | null 
 
 const git = (...args: string[]) => execFileSync("git", args, { encoding: "utf8", maxBuffer: 64 << 20 }).trim();
 // --no-renames: a moved file lists both its old and its new path, so the suites of both sides run.
-function changedFiles(): string[] | null {
+function changedFiles(full = process.env.FULL === "1"): string[] | null {
   const base = process.env.BASE;
-  if (process.env.FULL === "1") { console.error("Everything: a full run (main, the nightly or by hand)"); return null; }
+  if (full) { console.error("Everything: a full run (main, the nightly or by hand)"); return null; }
   if (!base || /^0+$/.test(base)) { console.error("Everything: there is no base commit to diff"); return null; }
   try { return git("diff", "--name-only", "--no-renames", base, "HEAD").split("\n").filter(Boolean); }
   catch { console.error(`Everything: the diff from ${base.slice(0, 12)} can't be computed`); return null; }
@@ -118,7 +119,7 @@ function changedFiles(): string[] | null {
 
 function cli(cmd: string | undefined, arg: string | undefined) {
   const map: AreaMap = JSON.parse(readFileSync(".github/ci/areas.json", "utf8"));
-  const files = changedFiles();
+  const files = cmd === "tier" ? null : changedFiles();
   if (cmd === "suites") {
     const sel = files === null ? { all: true, why: "everything", names: map.suites.map((s) => s.name) } : suitesFor(map, files);
     if (sel.all && sel.why) console.error(`Every suite: ${sel.why}`);
@@ -126,7 +127,9 @@ function cli(cmd: string | undefined, arg: string | undefined) {
     console.error(`Suites: ${mine.map((s) => s.name).join(" ") || "none"}`);
     process.stdout.write(`${JSON.stringify(mine.map((s) => ({ name: s.name, dir: s.dir ?? s.name, run: s.run, secs: s.secs ?? 5 })))}\n`);
   } else if (cmd === "tier") {
-    process.stdout.write(`${tierFor(map, arg ?? "", files) ? "yes" : "no"}\n`);
+    // A push to main runs a tier only for a change under its paths, like a pull request; the nightly and a manual run run every tier.
+    const own = process.env.NIGHTLY === "1" ? null : changedFiles(false);
+    process.stdout.write(`${tierFor(map, arg ?? "", own) ? "yes" : "no"}\n`);
   } else if (cmd === "core-scope") {
     process.stdout.write(`${coreScope(map, files)}\n`);
   } else if (cmd === "core") {

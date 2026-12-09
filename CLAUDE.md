@@ -98,8 +98,11 @@ editing any file `scripts/sync-shared.ts` lists (some SDK helpers, the design sy
 the CI template's supply-chain scripts), run `node scripts/sync-shared.ts` (a test fails on drift, the copies under
 `modules/` included). The caller check, the fence, the vendor kit, the Paperclip client and the source-store writer are not copied: every service imports `@aidenhq/sdk` from npm at an exact pin (`kernel/sdk/README.md`: an SDK change bumps `kernel/sdk/package.json`'s version, which the merge publishes; the services' pins move in a later PR), so a service folder with its own `package.json` installs with `bun install --frozen-lockfile --ignore-scripts` before its suite runs. The official modules are this repo's `modules/` (MIT by folder:
 `modules/LICENSE`, `NOTICE`, `LICENSES/`), so a change across the kernel and a module is one PR. CI (`.github/workflows/ci.yml`)
-tests core and the CI's own tooling: it runs the suites a PR touches (map: `.github/ci/areas.json`; a path under no suite runs
-everything) and all of them on main. The legacy tree (`kernel/`, `modules/`, `services/`, `scripts/`, `ops/`: areas.json `retired`)
+tests core and the CI's own tooling. Each job picks its own work with `.github/ci/select.ts` (map: `.github/ci/areas.json`; a path
+under no suite runs everything): a PR runs the small suites it touches and core's flow tests Bun's import graph links to it
+(`bun test --changed`) plus its modules' tests; core/src, core/sdk, migrations, lockfiles and CI itself run every flow test, as
+main does. The slow tiers (sandbox, release image, restart, bench: areas.json `tiers`) run for their own paths and nightly.
+core-pg's legs are balanced by `core/test/timings.json`; main publishes fresh numbers as the `core-timings` artifact. The legacy tree (`kernel/`, `modules/`, `services/`, `scripts/`, `ops/`: areas.json `retired`)
 has no suites of its own: a change there runs only the core suites that read it.
 
 The app starter (`modules/apps-platform/starter/`) is Vite + shadcn: `bun install --frozen-lockfile --ignore-scripts && bun run build` before serving it (apps-mcp's
