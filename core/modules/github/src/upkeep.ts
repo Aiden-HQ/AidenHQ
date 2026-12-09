@@ -80,15 +80,21 @@ const Run = z.looseObject({
 });
 // A run that ended red, including one whose jobs never started (startup_failure); a cancelled run is superseded, not red.
 const RED = new Set(["failure", "timed_out", "startup_failure"]);
-/** Every run at the head of any workflow and trigger, among which the PR's own are told by `prRun`. */
+/** Every run at the head of any workflow and trigger, among which the PR's own are told by `prRun`; a head with more than a page is read on. */
 async function runsAt(gh: GitHub, owner: string, name: string, at: string): Promise<z.infer<typeof Run>[]> {
   const path = `/repos/${owner}/${name}/actions/runs`;
-  const got = await gh.raw(path, { head_sha: at, per_page: 100 });
-  const body = parse(got.body);
-  // As the App where its installation claims the permission but the token lacks it: the identity that must be granted it is named.
-  if (got.status === 403 && /Resource not accessible by integration/.test(got.body)) throw new Refused(`GitHub refused ${owner}/${name}'s Actions runs as the ${got.app ? "install's App" : "GitHub sign-in"} (403: that token lacks the Actions permission): ${got.app ? "grant the App's installation the Actions permission in GitHub" : "reconnect GitHub with the workflow scope"}; nothing was re-run`);
-  if (got.status >= 300) throw new HttpError(got.status, `GitHub ${got.status} for GET ${path}: ${errorDetail(body)}`);
-  return z.object({ workflow_runs: z.array(Run) }).parse(body).workflow_runs.filter((r) => r.head_sha === at);
+  const out: z.infer<typeof Run>[] = [];
+  for (let page = 1; page <= RUN_PAGES; page++) {
+    const got = await gh.raw(path, { head_sha: at, per_page: 100, page });
+    const body = parse(got.body);
+    // As the App where its installation claims the permission but the token lacks it: the identity that must be granted it is named.
+    if (got.status === 403 && /Resource not accessible by integration/.test(got.body)) throw new Refused(`GitHub refused ${owner}/${name}'s Actions runs as the ${got.app ? "install's App" : "GitHub sign-in"} (403: that token lacks the Actions permission): ${got.app ? "grant the App's installation the Actions permission in GitHub" : "reconnect GitHub with the workflow scope"}; nothing was re-run`);
+    if (got.status >= 300) throw new HttpError(got.status, `GitHub ${got.status} for GET ${path}: ${errorDetail(body)}`);
+    const rows = z.object({ workflow_runs: z.array(Run) }).parse(body).workflow_runs;
+    out.push(...rows.filter((r) => r.head_sha === at));
+    if (rows.length < 100) break;
+  }
+  return out;
 }
 /** Whether GitHub ties a run to this PR: it names the PR, or it is a pull_request run naming none (a fork's). */
 const prRun = (r: z.infer<typeof Run>, n: number) => r.pull_requests.some((p) => p.number === n) || (r.event.startsWith("pull_request") && r.pull_requests.length === 0);
@@ -137,6 +143,7 @@ const WEDGED_MS = 3 * 60_000;
 /** A queued job's own timeout never applies: with a runner pickup this slow already filtered, past this long it is stuck. */
 const STALLED_MS = 5 * 60_000;
 const PROBES = 10;
+const RUN_PAGES = 5;
 const JOB_PAGES = 10;
 const RERUN_BATCH = 5;
 /** Every job of a run (up to a cap), or undefined when GitHub holds more, so a whole-run cancel never risks a job it could not see. */
@@ -237,9 +244,10 @@ export const upkeepWrites: Record<string, Write> = {
       if (!a.runs?.length && !a.jobs?.length && !a.cancel?.length) throw new Refused("the re-run was not checked: ask for it again");
       return {
         requests: [
-          ...(a.cancel ?? []).map((c) => request("POST", `/repos/${owner}/${name}/actions/runs/${c.run}/cancel`)),
           ...(a.runs ?? []).map((id) => request("POST", `/repos/${owner}/${name}/actions/runs/${id}/rerun-failed-jobs`)),
           ...(a.jobs ?? []).map((id) => request("POST", `/repos/${owner}/${name}/actions/jobs/${id}/rerun`)),
+          // Cancels last: a refusal from any earlier request stops the plan before a cancel that would need a queue row.
+          ...(a.cancel ?? []).map((c) => request("POST", `/repos/${owner}/${name}/actions/runs/${c.run}/cancel`)),
         ],
       };
     },

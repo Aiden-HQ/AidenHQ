@@ -425,3 +425,26 @@ test("after a full batch of cancellations drains, the tick asks for the stalled 
   expect(await tick("2")).toEqual([{ position: "2", kind: "call", connection: "github", tool: "pr_rerun", args: { repo: "acme/api", number: 7, head: HEAD } }]);
   expect((await w.h.db.owner.pool.query('select run from "mod_github".rerun_queue')).rows).toEqual([]);
 }, 90_000);
+
+test("a red run's refused re-run stops the plan before a queued run is cancelled", async () => {
+  const long = new Date(Date.now() - 10 * 60_000).toISOString();
+  const runs = [
+    { id: 81, workflow_id: 1, event: "pull_request", pull_requests: [{ number: 7 }], status: "in_progress", conclusion: null, run_attempt: 1, created_at: long, head_sha: HEAD },
+    { id: 82, workflow_id: 2, event: "pull_request", pull_requests: [{ number: 7 }], status: "completed", conclusion: "failure", run_attempt: 1, created_at: long, head_sha: HEAD },
+  ];
+  const answer = (r: Seen) => {
+    const p = path(r);
+    if (p === "/repos/acme/api/pulls/7") return { status: 200, body: pull() };
+    if (p === "/repos/acme/api/actions/runs") return { status: 200, body: { workflow_runs: runs } };
+    if (p === `/repos/acme/api/commits/${HEAD}/check-runs`) return { status: 200, body: { check_runs: [] } };
+    if (p === "/repos/acme/api/actions/runs/81/jobs") return { status: 200, body: { jobs: [{ id: 901, status: "queued", created_at: long, head_sha: HEAD }] } };
+    if (p === "/repos/acme/api/actions/runs/82/rerun-failed-jobs") return { status: 422, body: { message: "This workflow is already running" } };
+    return { status: 202, body: {} };
+  };
+  g = await pool("publish", { publish: {} });
+  const w = g;
+  w.vendor.state.answer = answer;
+  expect(await w.call("pr_rerun", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "failed" });
+  expect(sent(w).map((r) => path(r))).toEqual(["/repos/acme/api/actions/runs/82/rerun-failed-jobs"]);
+  expect((await w.h.db.owner.pool.query('select run from "mod_github".rerun_queue')).rows).toEqual([]);
+}, 90_000);
