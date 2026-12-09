@@ -78,10 +78,13 @@ async function latest(q: HostApi["db"]["query"]): Promise<number> {
   return Number(rows[0]?.top ?? 0);
 }
 
-/** The high-water mark of a one-time republish: rows at or below it go out as history so the mirror fills a new column. */
-async function republishHigh(q: HostApi["db"]["query"]): Promise<number | null> {
-  const { rows } = await q("select high from republish where id = 1");
-  return rows.length ? Number(rows[0]?.high) : null;
+/** A one-time republish: rows at or below `high` were moved by the migration, and a row whose old sequence is at or
+ * below `cursor` (the mirror's cursor when the republish began) is history; a row it never held is news. */
+async function republishMark(q: HostApi["db"]["query"]): Promise<{ high: number; cursor: number | null } | null> {
+  const { rows } = await q("select high, cursor from republish where id = 1");
+  if (!rows.length) return null;
+  const cursor = rows[0]?.cursor;
+  return { high: Number(rows[0]?.high), cursor: cursor === null || cursor === undefined ? null : Number(cursor) };
 }
 
 /** Rows past `after`, oldest first, from both tables (one sequence orders them). */
@@ -118,18 +121,23 @@ export async function sourceOp(rest: string, input: unknown, ctx: HostApi): Prom
     const token = typeof from.token === "string" ? from.token : "0";
     const after = Number(repair ? (typeof repair.page === "string" ? repair.page : "0") : token);
     if (!Number.isFinite(after) || !Number.isFinite(Number(token)) || Number(token) > (await latest(ctx.db.query))) return { cursorInvalid: true };
-    let rep = await republishHigh(ctx.db.query);
+    let rep = await republishMark(ctx.db.query);
     // The incoming cursor proves the previous page committed, so a retried page still goes out as history.
-    if (rep !== null && after >= rep) {
+    if (rep !== null && after >= rep.high) {
       await ctx.db.query("update findings set republish_seq = null where republish_seq is not null");
       await ctx.db.query("delete from republish where id = 1");
       rep = null;
+    } else if (rep !== null && rep.cursor === null) {
+      // Where the mirror stood when the republish began: a later page's cursor has moved past rows it never held.
+      await ctx.db.query("update republish set cursor = $1 where id = 1 and cursor is null", [after]);
+      rep.cursor = after;
     }
     const { all, more } = await since(ctx.db.query, after);
     const items = all.map((r) => {
       if (r._t === "zerowire") return { at: iso(r.published ?? new Date()), table: "zerowire_entry", row: zerowireRow(r) };
-      // Only a row the mirror already held (its old sequence is at or below the cursor) and that this migration moved is history.
-      const held = rep !== null && r.republish_seq !== null && Number(r.republish_seq) <= after && Number(r.seq) <= rep;
+      // Only a row the mirror already held (its old sequence is at or below the republish's starting cursor) and that
+      // this migration moved is history.
+      const held = rep !== null && rep.cursor !== null && r.republish_seq !== null && Number(r.republish_seq) <= rep.cursor && Number(r.seq) <= rep.high;
       return { at: held ? REPUBLISH_AT : iso(r.changed_at), table: "finding", row: findingRow(r) };
     });
     const lastSeq = all.length ? String(Number(all[all.length - 1]?.seq)) : String(after);

@@ -387,6 +387,30 @@ test("a store upgraded before finding_seq existed republishes its findings as hi
   }
 });
 
+test("a republish past its first page sends an unmirrored row as news", async () => {
+  h = await fresh();
+  const many = Array.from({ length: 600 }, (_, i) => finding({ finding_id: `r${String(i).padStart(3, "0")}`, package: `pkg${String(i).padStart(3, "0")}`, vuln_id: `CVE-2026-${1000 + i}` }));
+  expect(await scanned(h, result(many))).toEqual({ ok: { written: 600, failure: null, notes: 0 } });
+  const c = await h.db.owner.pool.connect();
+  try {
+    await c.query("set search_path to mod_security");
+    // The mirror's cursor stands one row short: the finding recorded last was never delivered.
+    const cursor = String((await c.query("select max(seq)::int - 1 as n from findings")).rows[0]?.n);
+    await c.query(readFileSync(new URL("../migrations/0009_republish_finding_seq.sql", import.meta.url), "utf8"));
+    const unmirrored = (await c.query("select finding_id from findings order by republish_seq desc limit 1")).rows[0]?.finding_id as string;
+    const first = (await op(h, "source:security.fetch", { account: "default", scope: "findings", from: { token: cursor }, mode: "live" })) as { page: { items: { at: string; table: string; row: Record<string, unknown> }[]; done: boolean; next: { token: string } } };
+    expect(first.page.done).toBe(false);
+    const second = (await op(h, "source:security.fetch", { account: "default", scope: "findings", from: { token: first.page.next.token }, mode: "live" })) as typeof first;
+    const items = [...first.page.items, ...second.page.items].filter((i) => i.table === "finding");
+    const byId = new Map(items.map((i) => [String(i.row.finding_id), i]));
+    // The row the mirror never held keeps its own time and is news, on the page after the first; the rows it held are history.
+    expect(byId.get(unmirrored)?.at).not.toBe("1970-01-01T00:00:00.000Z");
+    expect(items.filter((i) => i.at === "1970-01-01T00:00:00.000Z").length).toBe(599);
+  } finally {
+    c.release();
+  }
+});
+
 test("a malformed result is refused whole", async () => {
   h = await fresh();
   expect(await scanned(h, { targets: [{ target: "t", findings: [{ package: "p" }] }] })).toEqual({ error: expect.stringContaining("lacks its package") });

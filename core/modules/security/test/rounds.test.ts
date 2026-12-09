@@ -436,12 +436,13 @@ test("an import run after the seed applies the verdicts that still stand to the 
   // The seed is done: what the import applies now, it says.
   await s.query("insert into seeded (id, done) values (1, true) on conflict (id) do update set done = true");
   const newerSeq = (await s.query("select seq::text as seq from findings where finding_id = 'r-newer'")).rows[0]?.seq;
+  const changedSeq = (await s.query("select seq::text as seq from findings where finding_id = 'r-changed'")).rows[0]?.seq;
   const v = (id: string, over: Row = {}) => ({ finding_id: id, verdict: "confirmed", reason: "reachable", by_agent: "security-watch", decided_at: "2026-12-07T00:00:00.000Z", at_severity: "high", at_fixed_version: null, at_fix_state: null, at_present: true, ...over });
   const out = await legacyInvoke(h, "security", "/nonexistent", [], {}, { "src_security.verdict": [v("r-kept"), v("r-changed", { at_severity: "low" }), v("r-newer"), v("r-gone")] });
   expect(out).toMatchObject({ ok: true, value: { counts: { verdict: { read: 4, carried: 4 } }, notes: [expect.stringContaining("1 of the 4 verdicts applied")] } });
   // The verdict keeps legacy's author and time; the row moves for the mirror, its change time stays legacy's.
   expect((await s.query("select finding_id, verdict, verdict_reason, verdict_by, verdict_at, seq::text as seq, changed_at from findings where finding_id like 'r-%' order by finding_id")).rows).toEqual([
-    { finding_id: "r-changed", verdict: null, verdict_reason: null, verdict_by: null, verdict_at: null, seq: "0", changed_at: old },
+    { finding_id: "r-changed", verdict: null, verdict_reason: null, verdict_by: null, verdict_at: null, seq: changedSeq, changed_at: old },
     { finding_id: "r-kept", verdict: "confirmed", verdict_reason: "reachable", verdict_by: "security-watch", verdict_at: "2026-12-07T00:00:00.000Z", seq: "901", changed_at: old },
     { finding_id: "r-newer", verdict: "not-affected", verdict_reason: "judged since", verdict_by: "security-watch", verdict_at: "2026-12-09T07:00:00.000Z", seq: newerSeq, changed_at: old },
   ]);
