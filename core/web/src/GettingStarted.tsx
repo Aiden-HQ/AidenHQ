@@ -239,7 +239,7 @@ export function GetStartedCard({ gs, reload, onSignIn }: { gs: GetStarted; reloa
           <span>{summary(gs)}</span>
           {skipped.length > 0 && (
             <span className="gs-done-skipped">
-              {skipped.map((x) => <Button key={x.id} variant="quiet" size="sm" disabled={busy} onClick={() => void (x.state === "skipped" && x.id !== "model" ? skip(x.id, false) : Promise.resolve()).then(() => setReopened(true))}>Set up: {titleOf(x.id, gs)}</Button>)}
+              {skipped.map((x) => <Button key={x.id} variant="quiet" size="sm" disabled={busy} onClick={() => void (x.state === "skipped" && x.id !== "model" ? skip(x.id, false) : Promise.resolve()).then(() => (setOpen(x.id), setReopened(true)))}>Set up: {titleOf(x.id, gs)}</Button>)}
             </span>
           )}
         </div>

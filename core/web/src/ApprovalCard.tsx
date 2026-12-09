@@ -170,7 +170,7 @@ export function ApprovalCard({ d, open, inline, unfold, hold }: { d: DecisionRow
     const replaced = /replaced/i.test(d.reason ?? d.outcome ?? "");
     return (
       <li className="approval-folded">
-        <button type="button" className="folded-line" onClick={() => setUnfolded(true)} title={asks(d)}>
+        <button type="button" className="folded-line" onClick={() => (setUnfolded(true), setShown(true))} title={asks(d)}>
           {replaced ? "Replaced" : "Expired"} request: {asks(d)}
         </button>
       </li>
