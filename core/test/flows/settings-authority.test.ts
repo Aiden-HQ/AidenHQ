@@ -270,6 +270,45 @@ test("turning off a safeguard is the owner's", async () => {
   expect(notes.results[0]).toMatchObject({ kind: "ok" });
 });
 
+test("a stale base is refused before the reviewer reads it, with the current revision and value to send", async () => {
+  const { x, box } = await open();
+  const agent = await agentWith(x);
+  const first = await call(x, agent, "change_settings", { changes: [set("summon", "off", 0)] });
+  await x.settled(first.task);
+  expect(first.results[0]).toMatchObject({ kind: "ok" });
+  // Read at revision 0, filed at revision 1: refused at intent, so the reviewer never saw it.
+  const asked = box.seen.length;
+  const stale = await call(x, agent, "change_authority", { changes: [set("summon", "on", 0)] });
+  await x.settled(stale.task);
+  expect(stale.results[0]).toMatchObject({ kind: "refused", code: "stale_base" });
+  const why = JSON.stringify(stale.results[0]);
+  expect(why).toContain("setting:summon is at revision 1 now, not 0");
+  expect(why).toContain('its value: \\"off\\"');
+  expect(why).toContain("send base 1 if the change still stands");
+  expect(box.seen).toHaveLength(asked);
+  // What the subject already holds says there is nothing to do; sent again at the base it names, a change applies.
+  const same = await call(x, agent, "change_settings", { changes: [set("summon", "off", 0)] });
+  await x.settled(same.task);
+  expect(JSON.stringify(same.results[0])).toContain("already holds the value you asked for: nothing to change");
+  const again = await call(x, agent, "change_settings", { changes: [set("summon", "on", 1)] });
+  await x.settled(again.task);
+  expect(again.results[0]).toMatchObject({ kind: "ok" });
+  expect(await x.value("summon")).toBe("on");
+});
+
+test("a change that loses a race during review fails with the revision and value now, not a bare conflict", async () => {
+  const { x, box } = await open();
+  const agent = await agentWith(x);
+  // Another save of the subject lands while the reviewer reads: the base was right at intent and is stale when the change applies.
+  box.onReview = async () => void (await x.q("update core.subject_revs set rev = rev + 1 where subject_key = 'setting:summon'"));
+  const raced = await call(x, agent, "change_authority", { changes: [set("summon", "off", 0)] });
+  await x.settled(raced.task);
+  expect(raced.results[0]).toMatchObject({ kind: "failed" });
+  const said = JSON.stringify(raced.results[0]);
+  expect(said).toContain("stale_base: setting:summon is at revision 1 now, not 0");
+  expect(said).toContain("send base 1");
+});
+
 test("a changed rating refuses at execute", async () => {
   const { x, box } = await open();
   const agent = await agentWith(x);

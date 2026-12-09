@@ -199,7 +199,7 @@ const history: Check = async (c) => {
   problems.push(...queued.map((p) => `task ${p.id}: queued with no obligation`));
   // Imported events carry their route; the rest are owner notices, settings revisions, the carried sign-ins' own records (the
   // router reads them after reopen) and the import's own self-tasks.
-  const events = await c.rows(Pair, `${OWNED} select l.position::text as a, l.kind as b from events.log l where l.workspace_id = $1 and l.source <> 'import' and l.kind not in ('settings.changed', 'module.changed', 'connection.account', 'connection.status')
+  const events = await c.rows(Pair, `${OWNED} select l.position::text as a, l.kind as b from events.log l where l.workspace_id = $1 and l.source <> 'import' and l.kind not in ('settings.changed', 'module.changed', 'connection.account', 'connection.status', 'wake.set')
     and not exists (select 1 from core.event_routes r where r.workspace_id = l.workspace_id and r.position = l.position)
     and not (l.kind in ('task.created', 'task.waiting_owner') and l.task_id in (select id from selfs))
     and not (l.kind = 'comment.added' and (l.body->>'comment') in (select e.ref_id from core.effects e where e.workspace_id = $1 and e.effect_key like 'import:%' and e.ref_id is not null))`, [c.ws]);
