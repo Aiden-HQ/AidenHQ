@@ -13,6 +13,27 @@ const WORKFLOW = ".github/workflows/release-core.yml";
 const RUN_URL = /^https:\/\/github\.com\/Aiden-HQ\/aidenhq-distro\/actions\/runs\/(\d{1,20})$/;
 
 export class Refused extends Error {}
+/** GitHub's API budget for this server is used up: not a verdict on any release, so callers retry after `resetAt` (epoch ms). */
+export class RateLimited extends Error {
+  resetAt: number;
+  constructor(message: string, resetAt: number) {
+    super(message);
+    this.resetAt = resetAt;
+  }
+}
+
+/** The refusal GitHub sends when a budget is gone, as a RateLimited naming the reset: a 429, or a 403 with no calls remaining, a retry-after, or a rate-limit message (the secondary limits send no quota headers). Null for any other response. */
+export async function rateLimited(r: Response, url: string, now = Date.now()): Promise<RateLimited | null> {
+  if (r.status !== 403 && r.status !== 429) return null;
+  const after = Number(r.headers.get("retry-after"));
+  const spent = r.headers.get("x-ratelimit-remaining") === "0";
+  if (r.status === 403 && !spent && !(after > 0) && !/rate limit|abuse/i.test(await r.clone().text().catch(() => ""))) return null;
+  const reset = Number(r.headers.get("x-ratelimit-reset"));
+  // With no deadline from GitHub (a secondary limit), wait a conservative ten minutes.
+  const resetAt = after > 0 ? now + after * 1000 : spent && reset > 0 ? reset * 1000 : now + 600_000;
+  const mins = Math.max(1, Math.ceil((resetAt - now) / 60_000));
+  return new RateLimited(`GitHub's rate limit for this server is used up (${new URL(url).host}, ${r.headers.get("x-ratelimit-limit") ?? "60"} calls an hour without a token): it resets at ${new Date(resetAt).toISOString()} (in about ${mins} min), and the check is tried again then`, resetAt);
+}
 
 const short = (sha: string) => sha.slice(0, 12);
 
@@ -124,13 +145,42 @@ export async function verifyManifest(raw: unknown, ctx: VerifyCtx): Promise<Core
   return m;
 }
 
-/** The ReleaseSource over GitHub's API and release downloads (unauthenticated: about ten calls per verification). */
-export function github(get: typeof fetch = fetch): ReleaseSource {
+/**
+ * The ReleaseSource over GitHub: release downloads and raw.githubusercontent.com (public, no API budget) wherever they serve the
+ * read, and the API only for what nothing else answers (a tag's commit, a comparison, a workflow run, a release's flags, the list).
+ * The API is unauthenticated (60 calls an hour per address)
+ * unless the updater's environment holds AIDENHQ_UPDATER_GITHUB_TOKEN, an optional token of its own, never the owner's. API answers
+ * are kept with their ETag and asked again conditionally, which saves bytes; GitHub exempts a 304 from the quota only for an
+ * authenticated request, so the budget is kept by making fewer calls (the check verifies only newer releases).
+ */
+export function github(get: typeof fetch = fetch, o: { token?: string } = {}): ReleaseSource {
+  const token = o.token ?? process.env.AIDENHQ_UPDATER_GITHUB_TOKEN;
+  const seen = new Map<string, { etag: string; body: string }>();
+  // Once GitHub has refused, no API call goes out before its reset, whoever asks (the hourly check, Update now, a retry).
+  let limit: RateLimited | undefined;
   const call = async (url: string, accept: string): Promise<Response | null> => {
-    const r = await get(url, { headers: { accept, "user-agent": "aidenhq-updater" }, signal: AbortSignal.timeout(30_000) });
+    const api = new URL(url).host === "api.github.com";
+    if (api && limit && Date.now() < limit.resetAt) throw limit;
+    const key = `${accept} ${url}`;
+    const old = api ? seen.get(key) : undefined;
+    const headers: Record<string, string> = { accept, "user-agent": "aidenhq-updater" };
+    // The token goes to the API only, never to a download host.
+    if (api && token) headers.authorization = `Bearer ${token}`;
+    if (old) headers["if-none-match"] = old.etag;
+    const r = await get(url, { headers, signal: AbortSignal.timeout(30_000) });
+    if (r.status === 304 && old) return new Response(old.body);
     if (r.status === 404) return null;
+    const limited = await rateLimited(r, url);
+    if (limited) {
+      if (api) limit = limited;
+      throw limited;
+    }
     if (!r.ok) throw new Error(`GET ${url}: ${r.status}`);
-    return r;
+    const etag = r.headers.get("etag");
+    if (!api || !etag) return r;
+    const body = await r.text();
+    seen.set(key, { etag, body });
+    return new Response(body);
   };
   const json = async (path: string): Promise<Record<string, unknown> | null> => {
     const r = await call(`https://api.github.com/${path}`, "application/vnd.github+json");
@@ -161,7 +211,7 @@ export function github(get: typeof fetch = fetch): ReleaseSource {
     onMain: (repo, sha) => ahead(repo === "distro" ? DISTRO : PRODUCT, sha, "main"),
     descends: (from, to) => ahead(PRODUCT, from, to),
     async fileAt(commit, path) {
-      const r = await call(`https://api.github.com/repos/${DISTRO}/contents/${path}?ref=${commit}`, "application/vnd.github.raw+json");
+      const r = await call(`https://raw.githubusercontent.com/${DISTRO}/${commit}/${path}`, "text/plain");
       return r ? r.text() : null;
     },
     async release(name) {

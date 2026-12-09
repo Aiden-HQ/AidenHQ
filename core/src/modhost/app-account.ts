@@ -9,9 +9,16 @@ const APP_PREFIX = "app:";
 export const appAccount = (app: string) => `${APP_PREFIX}${app}`;
 export const appOf = (account: string | null | undefined): string | undefined => (account?.startsWith(APP_PREFIX) ? account.slice(APP_PREFIX.length) : undefined);
 type Level = "read" | "write";
+/** The App's own identity: its id and the bot login its events carry (`<slug>[bot]`). */
+export type AppIdentity = { id: string; login: string };
 /** The kernel's App: a token for one target and these permissions with the App's id, undefined where it doesn't cover them, a throw when it is set up but unusable. */
 // `fresh`: a cached "not covered" is read again (a write about to be filed as the owner).
-export type AppMint = { token(target: string, permissions: Record<string, Level>, o?: { fresh?: boolean }): Promise<{ token: string; app: string } | undefined>; forget(target: string): void };
+export type AppMint = {
+  token(target: string, permissions: Record<string, Level>, o?: { fresh?: boolean }): Promise<{ token: string; app: string } | undefined>;
+  forget(target: string): void;
+  /** The App's id and bot login, read once and cached; undefined when it is not set up, a throw when the read fails. */
+  identity?(): Promise<AppIdentity | undefined>;
+};
 /** Which of the install's Apps signs: its code host's own, or the second (the checker's). */
 export type GithubAppId = "install" | "checker";
 export type AppMints = Partial<Record<GithubAppId, AppMint>>;
