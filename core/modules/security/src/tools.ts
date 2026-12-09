@@ -104,9 +104,7 @@ export async function findingVerdict(input: unknown, ctx: HostApi): Promise<{ fi
          and ((verdict, verdict_reason, verdict_by, at_severity, at_fixed_version, at_fix_state, at_present) is distinct from ($2, $3, $4, severity, fixed_version, fix_state, present)
            or changed_at > verdict_at
            or exists (select 1 from zerowire z where z.published > findings.verdict_at and z.published >= now() - interval '30 days'
-             and (findings.vuln_id = any(z.cves) or findings.aliases && z.cves)
-             and z.exploitation ~* '(?<!no )(?<!not )(?<!never )(?<!without )(?<!unconfirmed )(?<!no known )(?<!not known )(known exploited|actively exploited|exploited in the wild|exploited by|exploitation (has been|was|is) (observed|confirmed|seen|reported)|exploitation (observed|confirmed|reported|is ongoing|continues|is under ?way))'
-             and z.exploitation !~* '(^|[.!?]\\s+)(no|not|never|without)\\M'))`,
+             and (findings.vuln_id = any(z.cves) or findings.aliases && z.cves)))`,
       [ids, verdict, reason, String(by)],
     );
   });

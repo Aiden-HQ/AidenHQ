@@ -155,6 +155,7 @@ test("an identical finding_verdict rewrites nothing, while a changed finding rec
   const verdict = (reason = "reachable: the board terminates TLS with it") => tool(h, "finding_verdict", { finding_id: "f1", verdict: "confirmed", reason }, "security-watch");
   const snapshot = async () => (await rows(h, "select verdict_reason, verdict_at, seq, changed_at from mod_security.findings where finding_id = 'f1'"))[0];
   const first = await verdict();
+  expect(first).toEqual({ ok: { finding_ids: ["f1"], count: 1, verdict: "confirmed" } });
   const before = await snapshot();
   // The same call over the same finding moves no verdict_at, seq or changed_at, so the feed does not re-deliver it.
   expect(await verdict()).toEqual(first);
@@ -181,20 +182,15 @@ test("an identical finding_verdict rewrites nothing, while a changed finding rec
   expect(BigInt(String(kevAfter?.seq)) > BigInt(String(kevBefore?.seq))).toBe(true);
   expect(await verdict()).toEqual(first);
   expect(await snapshot()).toEqual(kevAfter);
-  // A briefing that reports no exploitation is not a signal: the same verdict stays a no-op.
+  // A matching briefing ingested after the verdict is new evidence to review: it refreshes the row once, then stops.
   const briefing = (guid: string, exploitation: string) => ({ guid, title: "CVE-2026-0001 briefing", cves: ["CVE-2026-0001"], exploitation, published: new Date().toISOString() });
-  expect(await scanned(h, result([finding({ severity: "critical", kev: true, kev_added: "2026-12-01" })], { zerowire: [briefing("zw-negative", "No exploitation has been observed.")] }))).toEqual({ ok: { written: 1, failure: null, notes: 0 } });
-  const negative = await snapshot();
+  expect(await scanned(h, result([finding({ severity: "critical", kev: true, kev_added: "2026-12-01" })], { zerowire: [briefing("zw-briefing", "No exploitation has been observed.")] }))).toEqual({ ok: { written: 1, failure: null, notes: 0 } });
+  const briefingBefore = await snapshot();
   expect(await verdict()).toEqual(first);
-  expect(await snapshot()).toEqual(negative);
-  // A briefing that reports exploitation is new evidence: it refreshes the row once, then the same call is a no-op again.
-  expect(await scanned(h, result([finding({ severity: "critical", kev: true, kev_added: "2026-12-01" })], { zerowire: [briefing("zw-positive", "Exploitation has been observed in the wild; a patch is not yet available, and exploitation is ongoing.")] }))).toEqual({ ok: { written: 1, failure: null, notes: 0 } });
-  const positive = await snapshot();
+  const briefingAfter = await snapshot();
+  expect(BigInt(String(briefingAfter?.seq)) > BigInt(String(briefingBefore?.seq))).toBe(true);
   expect(await verdict()).toEqual(first);
-  const positiveAfter = await snapshot();
-  expect(BigInt(String(positiveAfter?.seq)) > BigInt(String(positive?.seq))).toBe(true);
-  expect(await verdict()).toEqual(first);
-  expect(await snapshot()).toEqual(positiveAfter);
+  expect(await snapshot()).toEqual(briefingAfter);
 });
 
 test("a pass that scanned no target is recorded failed and keeps the findings it could not verify", async () => {
