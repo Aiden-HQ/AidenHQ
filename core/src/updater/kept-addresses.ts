@@ -6,14 +6,15 @@
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import { DOOR_PORT, keptPorts, type Exposure } from "./compose.ts";
+import { DOOR_PORT, keptPorts, type AppPort, type Exposure } from "./compose.ts";
+import type { LegacyAppsNode } from "./apps-node.ts";
 import { checked, portProblem, tunnelHosts } from "./caddy.ts";
 import type { Switch } from "./exposure.ts";
 import { writeWhole } from "./host.ts";
 
 /** `host` is the tailnet name, the public IPv4 or (cloudflare) the domain. `board` and `admin` are a cloudflare install's own hostnames
  * where they are not `board.<domain>` and `signin.<domain>`. */
-export const Kept = z.object({ mode: z.enum(["tailscale", "public", "cloudflare"]), host: z.string(), port: z.number().int().optional(), redirect: z.array(z.number().int()), board: z.string().optional(), admin: z.string().optional() });
+export const Kept = z.object({ mode: z.enum(["tailscale", "public", "cloudflare"]), host: z.string(), port: z.number().int().optional(), redirect: z.array(z.number().int()), board: z.string().optional(), admin: z.string().optional(), apps: z.array(z.object({ port: z.number().int(), app: z.string() })).optional() });
 export type Kept = z.infer<typeof Kept>;
 
 export function keptStore(dir: string) {
@@ -33,7 +34,7 @@ export function withKept(e: Exposure, k: Kept | null): Exposure {
   if (!k || k.mode !== e.mode) return e;
   if (e.mode === "cloudflare") return k.host === e.domain ? { ...e, ...(k.board ? { board: k.board } : {}), ...(k.admin ? { admin: k.admin } : {}) } : e;
   const redirect = k.redirect.length ? { redirect: k.redirect } : {};
-  if (e.mode === "tailscale" && k.host === e.name) return { ...e, ...(k.port && k.port !== 443 ? { port: k.port } : {}), ...redirect };
+  if (e.mode === "tailscale" && k.host === e.name) return { ...e, ...(k.port && k.port !== 443 ? { port: k.port } : {}), ...redirect, ...(k.apps?.length ? { apps: k.apps } : {}) };
   if (e.mode === "public" && k.host === e.ip) return { ...e, ...redirect };
   return e;
 }
@@ -71,7 +72,7 @@ const RETIRED = /^https?:\/\/(127\.0\.0\.1|localhost):(3100|3120|3121)\/?$/;
 const usable = (p: number) => portProblem(p) === null;
 
 /** What legacy's `.env` and `tailscale serve` say about its addresses: `board` is `BOARD_LAN_URL`, `admin` `AIDENHQ_ADMIN_URL`. */
-export type LegacyAddresses = { board?: string | undefined; admin?: string | undefined; served: Served[] };
+export type LegacyAddresses = { board?: string | undefined; admin?: string | undefined; served: Served[]; /** The tailnet apps node: its old app URLs redirect to each app's page on the board. */ apps?: AppPort[] | undefined };
 
 /** The https port `url` names on `host`, or null when it is not an https address of this host. */
 function portOn(url: string | undefined, host: string): number | null {
@@ -94,8 +95,9 @@ export function carriedAddresses(mode: "tailscale" | "public", host: string, a: 
   const others = [portOn(a.admin, host), ...served.filter((r) => r.proxy !== null && RETIRED.test(r.proxy)).map((r) => r.port)];
   // 443 redirects by itself when the board kept another port (compose.ts redirectPorts); a public 443 is the board.
   const redirect = [...new Set(others.filter((p): p is number => p !== null && p !== port && p !== 443 && usable(p)))].sort((x, y) => x - y);
-  if (port === 443 && redirect.length === 0) return null;
-  return { mode, host, ...(port !== 443 ? { port } : {}), redirect };
+  const apps = mode === "tailscale" ? (a.apps ?? []) : [];
+  if (port === 443 && redirect.length === 0 && apps.length === 0) return null;
+  return { mode, host, ...(port !== 443 ? { port } : {}), redirect, ...(apps.length ? { apps } : {}) };
 }
 
 /** What legacy's tunnel routed (its compiled `config/cloudflared.yml`): the zone, the board's and the sign-in listener's hostnames, and
@@ -146,6 +148,9 @@ type CarryDeps = {
   /** Turns off legacy's `tailscale serve` rules that `pick` names, and only those. */
   retire(pick: (r: Served) => boolean): Promise<void>;
   switch(previous: Exposure, next: Exposure): Promise<Switch>;
+  /** Legacy's apps node (its old app URLs and identity), and keeping it alive as the redirecting node. */
+  appsNode(): Promise<LegacyAppsNode | null>;
+  startNode(node: LegacyAppsNode): Promise<void>;
 };
 
 /**
@@ -168,6 +173,10 @@ export async function carryExposure(d: CarryDeps): Promise<string[]> {
     if (k) d.kept.write(k);
   }
   const next = checked(withKept(fresh, k));
+  // The apps node's identity answers the old app URLs. Its failure is told, never a reason to leave the board on local.
+  const notes: string[] = [];
+  const node = k?.apps?.length && mode === "tailscale" ? await d.appsNode().catch(() => null) : null;
+  if (node) await d.startNode(node).catch((e: unknown) => void notes.push(`the old app URLs on ${node.name} do not redirect yet (${e instanceof Error ? e.message : String(e)})`));
   // Caddy binds 443 and the kept ports; the module door's 8447 only while a door exists, so a rule there goes only if it was legacy's
   // own door (scripts/host-serve.ts: https, mounted at /, to the gate on loopback), never another.
   const taken = new Set([443, ...keptPorts(next)]);
@@ -175,7 +184,7 @@ export async function carryExposure(d: CarryDeps): Promise<string[]> {
   if (mode === "tailscale") await d.retire((r) => taken.has(r.port) || legacyDoor(r));
   const r = await d.switch(d.current, next);
   if (!r.ok) throw new Error(`the board's ${mode} route did not verify (${r.hop}); it stays on local: run the installer with --exposure ${mode}`);
-  return r.notes;
+  return [...notes, ...r.notes];
 }
 
 /**

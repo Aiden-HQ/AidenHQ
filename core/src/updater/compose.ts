@@ -24,7 +24,7 @@ export type Exposure =
   | { mode: "public"; ip: string; redirect?: number[] | undefined }
   /** `port`: the board's https port when it is not 443 (a legacy install whose board was `https://<name>:8443`; it stays the origin,
    * so callbacks registered with vendors, push and installed apps keep working); `redirect`: ports that answer with a redirect to it. */
-  | { mode: "tailscale"; name: string; ip: string; port?: number | undefined; redirect?: number[] | undefined }
+  | { mode: "tailscale"; name: string; ip: string; port?: number | undefined; redirect?: number[] | undefined; apps?: AppPort[] | undefined }
   /** `hosts`: the app hostnames the tunnel also routes to the gate, wherever their zone (the domain's own are the wildcard's).
    * `board` and `admin`: a migrated install's own board and sign-in hostnames when they are not `board.<domain>` and `signin.<domain>`
    * (legacy's `board_hostname`, `admin_hostname`): the board keeps `board` as its origin and `admin` redirects to it. */
@@ -83,6 +83,18 @@ export function redirectPorts(e: Exposure): number[] {
   if (e.mode === "public") return e.redirect ?? [];
   return [];
 }
+
+/** One old apps-node URL: the port it was served on and the app. */
+export type AppPort = { port: number; app: string };
+/** The loopback port of Caddy's redirect site for the i-th old app URL. */
+export const APPS_BACKEND_BASE = 3300;
+export const APPS_MAX = 100;
+export const appsBackend = (i: number) => APPS_BACKEND_BASE + i;
+const APP = /^[a-z][a-z0-9-]{1,30}$/;
+export const appPortProblem = (a: AppPort): string | null => (Number.isInteger(a.port) && a.port >= 1 && a.port <= 65535 && APP.test(a.app) ? null : `${a.app}:${a.port} is not an app URL`);
+
+/** The page of an app on the board, where each old apps-node URL redirects (the core has no per-app address on a tailnet). */
+export const appPageOf = (e: Exposure, app: string): string => `${originOf(e)}/#/apps/${app}`;
 
 /** The https ports Caddy publishes besides 443 and the door: the board's kept port and the redirecting ones. */
 export function keptPorts(e: Exposure): number[] {
@@ -242,7 +254,7 @@ function caddy(m: CoreManifest, e: Exposure, paths: Paths, door: boolean, caddyf
   const ports = [loop(BOARD_PORT), loop(APPS_PORT)];
   if (e.mode === "local" && e.lan) ports.splice(1, 0, `${e.ip}:${BOARD_PORT}:${BOARD_PORT}`);
   if (e.mode === "public") ports.push("443:443", ...(door ? [`${DOOR_PORT}:${DOOR_PORT}`] : []), ...keptPorts(e).map((p) => `${p}:${p}`));
-  if (e.mode === "tailscale") ports.push(`${e.ip}:443:443`, ...(door ? [`${e.ip}:${DOOR_PORT}:${DOOR_PORT}`] : []), ...keptPorts(e).map((p) => `${e.ip}:${p}:${p}`));
+  if (e.mode === "tailscale") ports.push(`${e.ip}:443:443`, ...(door ? [`${e.ip}:${DOOR_PORT}:${DOOR_PORT}`] : []), ...keptPorts(e).map((p) => `${e.ip}:${p}:${p}`), ...(e.apps ?? []).map((_, i) => loop(APPS_BACKEND_BASE + i)));
   const volumes = [`${paths.opt}/Caddyfile:/etc/caddy/Caddyfile:ro`, `${paths.data}/caddy:/data`];
   if (e.mode === "tailscale") volumes.push("/var/run/tailscale/tailscaled.sock:/var/run/tailscale/tailscaled.sock");
   // The Caddyfile's digest is a label: Caddy reads its file once, so a changed file must change the service for compose to recreate it.

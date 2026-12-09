@@ -129,6 +129,14 @@ addresses() {
     code="$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 15 "$at/ready")"
     [ "$code" = "308 $origin/ready" ] && pass "addresses: the old address $at redirects to the board" || bad "addresses: the old address $at answered '$code' (308 to $origin expected)"
   done
+  # Legacy's tailnet apps node: each old app URL has a loopback redirect site to the app's board page (the node itself needs a tailnet).
+  local i=0 app
+  for app in $(jq -r '(.apps // [])[].app' "$U_DIR/kept.json"); do
+    code="$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 15 "http://127.0.0.1:$((3300 + i))/")"
+    [ "$code" = "302 $origin/#/apps/$app" ] && pass "addresses: the old app URL of $app redirects to its board page" || bad "addresses: the old app URL of $app answered '$code' (302 to $origin/#/apps/$app expected)"
+    i=$((i + 1))
+  done
+  [ "$i" = 0 ] || { systemctl is-active --quiet aidenhq-apps-node.service && pass "addresses: the apps node runs" || info "addresses: the apps node is not running (a rehearsal VM off the tailnet)"; }
 }
 
 # A cloudflare legacy keeps its tunnel and hostnames. A rehearsal VM has no live tunnel (no credentials Cloudflare would accept), so

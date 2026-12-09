@@ -55,7 +55,7 @@ const Stored = z.union([
   z.object({ mode: z.literal("local"), lan: z.literal(false) }),
   z.object({ mode: z.literal("local"), lan: z.literal(true), ip: z.string() }),
   z.object({ mode: z.literal("public"), ip: z.string(), redirect: Ports }),
-  z.object({ mode: z.literal("tailscale"), name: z.string(), ip: z.string(), port: z.number().int().optional(), redirect: Ports }),
+  z.object({ mode: z.literal("tailscale"), name: z.string(), ip: z.string(), port: z.number().int().optional(), redirect: Ports, apps: z.array(z.object({ port: z.number().int(), app: z.string() })).optional() }),
   z.object({ mode: z.literal("cloudflare"), domain: z.string(), hosts: z.array(z.string()).optional(), board: z.string().optional(), admin: z.string().optional() }),
 ]);
 

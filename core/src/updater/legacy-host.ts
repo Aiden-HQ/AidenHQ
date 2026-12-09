@@ -8,6 +8,7 @@ import { z } from "zod";
 import { type AppHostFacts, type CiFacts, type ConnectionHostFacts, type LegacyContainer, type LegacyUnit, RUNNER_UNIT, isLegacyUnit } from "./decide-cutover.ts";
 import { type Exec, exec as realExec, reason } from "./host.ts";
 import { holdLock } from "./state.ts";
+import { legacyAppsNode, type LegacyAppsNode, readOptional } from "./apps-node.ts";
 import { serveOff, servedRules, type LegacyAddresses, type Served } from "./kept-addresses.ts";
 
 /** `ops/aidenhq-freeze status`: what the drain waits on. */
@@ -56,6 +57,8 @@ export interface LegacyHost {
   exposureMode(): Promise<string | null>;
   /** Legacy's addresses: the board's and the admin listener's origins from its `.env`, and the host's `tailscale serve` rules. */
   addresses(): Promise<LegacyAddresses>;
+  /** Legacy's tailnet apps node (`apps-edge`): the old app URLs it served and where its identity is, or null. */
+  appsNode(): Promise<LegacyAppsNode | null>;
   /** Legacy's tunnel (cloudflare exposure): its compiled `config/cloudflared.yml`, and its credentials from the vault (read as the checkout's owner). */
   tunnel(): Promise<{ yaml: string; base: string | undefined; credentials(): Promise<string> }>;
   /** After the commit point, legacy's `tailscale serve` rules that `pick` names (where the core's Caddy takes over) turned off; others stay. */
@@ -336,6 +339,7 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
     const dir = raw.replace(/^~(?=\/|$)/, await home()).replace(/\$\{HOME\}|\$HOME(?![A-Za-z0-9_])/g, await home());
     return !dir.includes("$") && isAbsolute(dir) && existsSync(dir) ? dir : null;
   };
+  const appsNode = async () => legacyAppsNode(envValue("APPS_URL_BASE"), readOptional(join(data, "apps-edge", "serve", "serve.json")), join(data, "apps-edge", "state"));
   const vaultDir = async () => {
     const env = existsSync(join(root, ".env")) ? readFileSync(join(root, ".env"), "utf8") : "";
     const set = [...env.matchAll(/^\s*AIDENHQ_SECRETS_DIR=["']?([^"'\n]+)["']?\s*$/gm)].pop()?.[1];
@@ -496,8 +500,9 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
     },
     async addresses() {
       const status = await run(["tailscale", "serve", "status", "--json"]).catch(() => ({ code: 1, out: "" }));
-      return { board: envValue("BOARD_LAN_URL"), admin: envValue("AIDENHQ_ADMIN_URL"), served: status.code === 0 ? servedRules(status.out) : [] };
+      return { board: envValue("BOARD_LAN_URL"), admin: envValue("AIDENHQ_ADMIN_URL"), served: status.code === 0 ? servedRules(status.out) : [], apps: (await appsNode())?.ports };
     },
+    appsNode,
     async tunnel() {
       const file = join(root, "config", "cloudflared.yml");
       if (!existsSync(file)) throw new Error("legacy's config/cloudflared.yml is missing");

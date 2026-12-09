@@ -1,8 +1,8 @@
 import { expect, test } from "bun:test";
-import { existsSync, mkdtempSync, readFileSync } from "node:fs";
+import { existsSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { HEADER, Paths, applyExposure, carriedAddresses, carryExposure, checked, exposureStore, keptStore, legacyTunnel, originOf, renderCaddy, renderCloudflared, renderCompose, tunnelRoutes, serveOff, servedRules, type Served, verifyRoute, withKept, type Exec, type Exposure, type ExposureOps, type Kept, type Probe, type Reply } from "../../src/updater/index.ts";
+import { HEADER, Paths, applyExposure, carriedAddresses, carryExposure, checked, exposureStore, keptStore, appsNodeUnit, appsServeArgs, startAppsNode, legacyAppsNode, legacyTunnel, originOf, renderCaddy, renderCloudflared, renderCompose, tunnelRoutes, serveOff, servedRules, type Served, verifyRoute, withKept, type Exec, type Exposure, type ExposureOps, type LegacyAppsNode, type Kept, type Probe, type Reply } from "../../src/updater/index.ts";
 import { manifest } from "./world.ts";
 
 const NAME = "agents.tail1234.ts.net";
@@ -102,7 +102,7 @@ test("a settings push or a switch away and back resolves to the same kept addres
 
 // What the host serves at the cutover: legacy's rules, an owner's own one on 9000, and one on 8447 that is not legacy's gate.
 const RULES = [...OLD_LAYOUT.served, web(8443, "http://127.0.0.1:3121", "/old"), web(9000, "http://127.0.0.1:8080"), web(8447, "http://10.0.0.5:3130", "/x")];
-function carry(o: { current?: Exposure; mode?: string | null; kept?: Kept | null; addresses?: typeof OLD_LAYOUT; ok?: boolean; notes?: string[]; tunnel?: string } = {}) {
+function carry(o: { current?: Exposure; mode?: string | null; kept?: Kept | null; addresses?: typeof OLD_LAYOUT; ok?: boolean; notes?: string[]; tunnel?: string; node?: LegacyAppsNode; nodeFails?: boolean } = {}) {
   const log: string[] = [];
   let record = o.kept ?? null;
   const switched: Exposure[] = [];
@@ -112,6 +112,11 @@ function carry(o: { current?: Exposure; mode?: string | null; kept?: Kept | null
     current: o.current ?? ({ mode: "local", lan: false } as Exposure),
     addresses: async () => (log.push("addresses"), o.addresses ?? OLD_LAYOUT),
     resolve: async (mode: string, domain?: string) => (mode === "public" ? pub : mode === "cloudflare" ? { mode: "cloudflare" as const, domain: domain ?? "" } : ts),
+    appsNode: async () => o.node ?? null,
+    startNode: async (n: LegacyAppsNode) => {
+      log.push(`node ${n.name} ${n.ports.map((p) => p.port).join(",")}`);
+      if (o.nodeFails) throw new Error("tailscaled would not start");
+    },
     tunnel: async () => ({ yaml: o.tunnel ?? "", base: D, credentials: async () => (log.push("credentials"), '{"TunnelID":"x"}') }),
     vault: { get: (n: string) => vault.get(n), put: (n: string, v: string) => void (vault.set(n, v), log.push(`vault ${n}`)) },
     kept: { read: () => record, write: (k: Kept) => void ((record = k), log.push("keep")) },
@@ -309,4 +314,67 @@ test("the cloudflare route is verified at the board's own hostname, its callback
   const std = probe({});
   expect(await verifyRoute(cf(), std, { waitMs: 0 })).toEqual({ ok: true, url: `https://board.${D}`, notes: [] });
   expect(std.asked).toContain(`https://signin.${D}/google/callback?probe=1`);
+});
+
+// ---- the tailnet apps node
+
+const NODE: LegacyAppsNode = { name: "user-apps.tail1234.ts.net", ports: [{ port: 5001, app: "roadmap" }, { port: 5002, app: "velocity" }], state: "/data/apps-edge/state" };
+const SERVE = JSON.stringify({ TCP: { "5001": { HTTPS: true }, "5002": { HTTPS: true }, "9": { HTTPS: true } }, Web: { "${TS_CERT_DOMAIN}:5001": { Handlers: { "/": { Proxy: "http://edge-roadmap:3000" } } }, "${TS_CERT_DOMAIN}:5002": { Handlers: { "/": { Proxy: "http://edge-velocity:8080" } } }, "${TS_CERT_DOMAIN}:9": { Handlers: { "/": { Proxy: "http://elsewhere:1" } } } } });
+
+test("legacy's apps node is read from its serve config: each port and the app behind it; no node, no record", () => {
+  // The state dir does not exist here, as on a legacy install that never ran the node: nothing to keep.
+  expect(legacyAppsNode("https://user-apps.tail1234.ts.net", SERVE, "/nonexistent")).toBeNull();
+  const dir = mkdtempSync(join(tmpdir(), "ahq-node-"));
+  expect(legacyAppsNode("https://user-apps.tail1234.ts.net", SERVE, dir)).toEqual({ name: NODE.name, ports: NODE.ports, state: dir });
+  expect(legacyAppsNode(undefined, SERVE, dir)).toBeNull();
+  expect(legacyAppsNode("https://user-apps.tail1234.ts.net", "{}", dir)).toBeNull();
+});
+
+test("a tailnet install's old app URLs are kept: recorded, each answered by Caddy with a redirect to the app's board page, and the node started", async () => {
+  const c = carry({ node: NODE, addresses: { ...OLD_LAYOUT, board: `https://${NAME}`, admin: `https://${NAME}`, served: [], apps: NODE.ports } as typeof OLD_LAYOUT });
+  await carryExposure(c.deps);
+  expect(c.record()).toEqual({ mode: "tailscale", host: NAME, redirect: [], apps: NODE.ports });
+  expect(c.log).toContain("node user-apps.tail1234.ts.net 5001,5002");
+  const e = c.switched[0] as Exposure;
+  expect(e).toEqual({ ...ts, apps: NODE.ports });
+  const caddy = renderCaddy(e);
+  expect(caddy).toContain(`http://:3300 {\n\tredir https://${NAME}/#/apps/roadmap 302`);
+  expect(caddy).toContain(`http://:3301 {\n\tredir https://${NAME}/#/apps/velocity 302`);
+  const doc = JSON.parse(renderCompose(manifest(), e, { launcher: false, moduleDoor: false }).slice(HEADER.length)) as { services: Record<string, { ports?: string[] }> };
+  expect(doc.services["caddy"]?.ports).toEqual(expect.arrayContaining(["127.0.0.1:3300:3300", "127.0.0.1:3301:3301"]));
+  // The record survives later resolves and the stored exposure's own read.
+  expect(withKept(ts, c.record())).toEqual(e);
+  const expo = exposureStore(mkdtempSync(join(tmpdir(), "ahq-node-")));
+  expo.write(e);
+  expect(expo.read()).toEqual(e);
+  // The node: the host's own tailscale package, a second userspace daemon on the carried state, each port served to its redirect site.
+  expect(appsNodeUnit("/var/lib/aidenhq/apps-node")).toContain("--tun=userspace-networking --port=0 --state=/var/lib/aidenhq/apps-node/tailscaled.state");
+  expect(appsServeArgs(NODE.ports)[1]).toEqual(["tailscale", "--socket", "/run/aidenhq-apps-node/tailscaled.sock", "serve", "--bg", "--https=5002", "http://127.0.0.1:3301"]);
+  // Another app URL set, or a bad one, never reaches a config file.
+  expect(() => checked({ ...ts, apps: [{ port: 5001, app: "a" }, { port: 5001, app: "b" }] })).toThrow();
+  expect(() => checked({ ...ts, apps: [{ port: 0, app: "roadmap" }] })).toThrow(/not an app URL/);
+});
+
+test("a node that does not start is told but never leaves the board on local; an install without a node keeps nothing extra", async () => {
+  const c = carry({ node: NODE, nodeFails: true, addresses: { board: `https://${NAME}`, served: [], apps: NODE.ports } as unknown as typeof OLD_LAYOUT });
+  expect(await carryExposure(c.deps)).toEqual([`the old app URLs on ${NODE.name} do not redirect yet (tailscaled would not start)`]);
+  expect(c.switched).toHaveLength(1);
+  const none = carry({ addresses: { board: `https://${NAME}`, served: [] } as unknown as typeof OLD_LAYOUT });
+  await carryExposure(none.deps);
+  expect(none.record()).toBeNull();
+  expect(none.log.some((l) => l.startsWith("node"))).toBe(false);
+});
+
+test("starting the node copies the carried identity once, installs the unit and serves every old port", async () => {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-node-"));
+  const calls: string[] = [];
+  const run: Exec = async (argv) => (calls.push(argv.join(" ")), { code: 0, out: "", err: "" });
+  const copied: string[] = [];
+  const copy = async (from: string, to: string) => void (copied.push(`${from} -> ${to}`), writeFileSync(to, "state"));
+  await startAppsNode({ run, node: NODE, dir, unitDir: dir, copy });
+  await startAppsNode({ run, node: NODE, dir, unitDir: dir, copy });
+  expect(copied).toEqual([`/data/apps-edge/state/tailscaled.state -> ${dir}/tailscaled.state`]);
+  expect(readFileSync(join(dir, "aidenhq-apps-node.service"), "utf8")).toContain("RuntimeDirectory=aidenhq-apps-node");
+  expect(calls.filter((c) => c.includes("--https=")).length).toBe(4);
+  expect(calls[1]).toBe("systemctl enable --now aidenhq-apps-node.service");
 });

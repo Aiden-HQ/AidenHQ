@@ -690,6 +690,12 @@ addresses it had, so nothing registered elsewhere breaks:
    without a `domain` (from before it existed) fails the carry: the board stays on local, and the owner reruns the
    installer with `--exposure cloudflare --domain <domain>`.
 
+A tailnet install's apps node is kept too. The core has no per-app address on a tailnet, so each old app URL (`https://<user>-apps.<tailnet>:<port>`)
+answers with a 302 to the app's page on the board; visitors now sign in (legacy's were anonymous on the tailnet). The cutover copies
+`data/apps-edge/state/tailscaled.state` to `/var/lib/aidenhq/apps-node/`, runs the host's own tailscale package as a second userspace
+daemon (`aidenhq-apps-node.service`, its own socket), and serves each old port to a loopback Caddy site (3300 and up, one per app).
+A node that does not start is told to the owner; it never leaves the board on local.
+
 A new install has no record: its board is on 443, as before.
 
 **Inventory** (legacy URL, what the core serves there, and how):
@@ -708,7 +714,7 @@ A new install has no record: its board is on 443, as before.
 | `https://<app>.<ip-dashes>.sslip.io` (public) | app doors | app doors | yes: same address |
 | `http://localhost:3121` (local, SSH tunnel) | the board | the board | yes: same address |
 | `http://localhost:3120` (local) | the admin listener | nothing | no: sign-in is on the board at 3121 |
-| `https://<user>-apps.<tailnet>:<port>` (tailscale apps node) | agent-built apps | nothing: the apps node is not carried | no (issue #3945): apps reach people through app doors or `app_front` |
+| `https://<user>-apps.<tailnet>:<port>` (tailscale apps node) | agent-built apps (anonymous on the tailnet) | the old URL redirects (302) to the app's page on the board, where the visitor signs in | yes: the apps node's identity is kept and serves only the redirects |
 | `board_hostname`, `admin_hostname`, `door.<domain>`, `<app>.<domain>`, `my_apps.host` (cloudflare) | the board, sign-in, the door, My apps, apps | the same tunnel (its credentials come over) and the same names | yes: the board stays at its own hostname when it is not `board.<domain>`, the old sign-in name redirects to it when it is not `signin.<domain>`, and every app hostname stays routed |
 
 **What a moved install may still have to redo:**

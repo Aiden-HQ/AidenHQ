@@ -1,7 +1,7 @@
 // The Caddyfile and cloudflared config for each exposure mode (plan p7 Task 4), and the checks nothing a name or an address carries
 // passes without. A leaf both the host's render and the exposure switch use.
 import { isIPv4 } from "node:net";
-import { DOOR_PORT, originOf, redirectHost, redirectPorts, type Exposure, type Front } from "./compose.ts";
+import { APPS_BACKEND_BASE, APPS_MAX, DOOR_PORT, appPageOf, appPortProblem, originOf, redirectHost, redirectPorts, type Exposure, type Front } from "./compose.ts";
 
 const dashes = (ip: string) => ip.replaceAll(".", "-");
 /** The name a vendor that refuses an IP as its redirect host returns to: `0-signin.<ip-dashes>.sslip.io`. */
@@ -52,6 +52,15 @@ function keptProblem(e: Exposure): string | null {
   for (const p of [board, ...redirect]) {
     const why = portProblem(p);
     if (why) return why;
+  }
+  if (e.mode === "tailscale") {
+    const apps = e.apps ?? [];
+    if (apps.length > APPS_MAX) return `more than ${APPS_MAX} old app URLs`;
+    for (const a of apps) {
+      const why = appPortProblem(a);
+      if (why) return why;
+    }
+    if (new Set(apps.map((a) => a.port)).size !== apps.length) return "an old app port is listed twice";
   }
   if (redirect.includes(board)) return `port ${board} is the board's own and can't also redirect to it`;
   if (new Set(redirect).size !== redirect.length) return "a redirect port is listed twice";
@@ -233,7 +242,11 @@ https://${e.name}:${DOOR_PORT} {
 	import gate_outside
 	import response
 }
-` : ""}${redirectPorts(e).map((p) => redirectSite(p === 443 ? e.name : `${e.name}:${p}`, originOf(e))).join("")}`;
+` : ""}${redirectPorts(e).map((p) => redirectSite(p === 443 ? e.name : `${e.name}:${p}`, originOf(e))).join("")}${(e.apps ?? []).map((a, i) => `# The old apps-node URL of ${a.app}: the app's page on the board.
+http://:${APPS_BACKEND_BASE + i} {
+	redir ${appPageOf(e, a.app)} 302
+}
+`).join("")}`;
     case "cloudflare":
       // The tunnel reaches Caddy over the compose network: no inbound port, and the Host the visitor used is what the upstream sees.
       // The board and sign-in names go to the kernel; apps, doors and every other name under the domain go to the gate.

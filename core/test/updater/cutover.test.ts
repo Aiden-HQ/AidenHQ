@@ -129,6 +129,7 @@ function hosts(w: World): { legacy: LegacyHost; core: CoreSide } {
     exposureMode: async () => "tailscale",
     addresses: async () => ({ served: [] }),
     tunnel: async () => { throw new Error("no tunnel"); },
+    appsNode: async () => null,
     archiveVault: () => call("legacy.archiveVault", () => undefined),
     lockApply: () => call("legacy.lockApply", () => void (L.locked = true)),
     authSecret: () => call("legacy.authSecret", () => SECRET),

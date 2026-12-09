@@ -13,6 +13,7 @@ import { exec, writeWhole } from "./host.ts";
 import { archKey, replaceBinary } from "./run.ts";
 import { hostSetup } from "./setup.ts";
 import { seedFiles } from "./seed.ts";
+import { startAppsNode } from "./apps-node.ts";
 import { carryExposure } from "./kept-addresses.ts";
 import { type LegacyHost, type LegacyRecord, hasWarehouse, isWarehouse, legacyHost } from "./legacy-host.ts";
 import { Refused, fetchPublished, github, verifyManifest } from "./manifest.ts";
@@ -476,6 +477,8 @@ export async function cutoverCli(o: { root: string; release: string; owner?: str
           addresses: () => legacy.addresses(),
           resolve: (mode, domain) => install.exposure.resolve(mode, domain),
           tunnel: () => legacy.tunnel(),
+          appsNode: () => legacy.appsNode(),
+          startNode: (node) => startAppsNode({ run: exec, node, copy: async (from, to) => { mkdirSync(dirname(to), { recursive: true, mode: 0o700 }); copyFileSync(from, to); } }),
           vault: { get: (n) => (existsSync(join(w.paths.secrets, n)) ? readFileSync(join(w.paths.secrets, n), "utf8") : undefined), put: (n, v) => writeWhole(join(w.paths.secrets, n), `${v.trim()}\n`, 0o600) },
           kept: w.kept,
           retire: (ports) => legacy.retireServe(ports),
