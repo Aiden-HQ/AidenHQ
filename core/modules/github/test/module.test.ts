@@ -21,6 +21,8 @@ async function loaded(repos: string[]) {
   cpSync(new URL("..", import.meta.url).pathname, join(official, "github"), { recursive: true, filter: (from) => !from.includes("/github/test") });
   const gh = fakeGithub();
   for (const r of repos) gh.quietRepo(r);
+  gh.head("o/r", "a".repeat(40), 0);
+  const seen: Record<string, string>[] = [];
   const net: NetPolicy = {
     allowHttp: false,
     resolve: async () => [],
@@ -28,15 +30,17 @@ async function loaded(repos: string[]) {
       throw new Error("no websockets in this test");
     },
     request: async (url, o) => {
+      seen.push(o.headers);
       const r = await gh.http({ url: url.href, method: o.method, headers: o.headers });
       return { status: r.status, headers: r.headers, body: Buffer.from(r.body) };
     },
   };
-  return hostWorld({ dirs: { official }, net, credentials: { "github/acct": { authorization: "Bearer vendor-token" } } });
+  return { world: await hostWorld({ dirs: { official }, net, credentials: { "github/acct": { authorization: "Bearer vendor-token" } } }), seen };
 }
 
-test("the worker's scopes come from the module's settings, read through the host's settings.read", async () => {
-  h = await loaded(["acme/widgets"]);
+test("the module loads, declares its source and fetches through the host with the connection's credential; its scopes come from the module's settings, read through settings.read", async () => {
+  const l = await loaded(["acme/widgets", "o/r"]);
+  h = l.world;
   const scopes = async () => {
     const r = await h?.host.workers.invoke("github", "source:github.scopes", { account: "acct" }, 15_000, { bound: { connection: "github", account: "acct" } });
     if (!r || !("ok" in r)) throw new Error(`scopes: ${JSON.stringify(r)}`);
@@ -53,29 +57,6 @@ test("the worker's scopes come from the module's settings, read through the host
   await save("github_orgs", ["acme"]);
   await save("github_warehouse_coverage", ["acme/widgets"]);
   expect(await scopes()).toEqual(["emails:acme", "feed:acme/widgets", "org:acme", "velocity:acme/widgets"]);
-});
-
-test("the github module loads, declares its source and fetches through the host", async () => {
-  const official = mkdtempSync(join(tmpdir(), "ahq-github-"));
-  // A copy without its tests: the host loads a plain folder.
-  cpSync(new URL("..", import.meta.url).pathname, join(official, "github"), { recursive: true, filter: (from) => !from.includes("/github/test") });
-  const gh = fakeGithub();
-  gh.quietRepo("o/r");
-  gh.head("o/r", "a".repeat(40), 0);
-  const seen: Record<string, string>[] = [];
-  const net: NetPolicy = {
-    allowHttp: false,
-    resolve: async () => [],
-    websocket: () => {
-      throw new Error("no websockets in this test");
-    },
-    request: async (url, o) => {
-      seen.push(o.headers);
-      const r = await gh.http({ url: url.href, method: o.method, headers: o.headers });
-      return { status: r.status, headers: r.headers, body: Buffer.from(r.body) };
-    },
-  };
-  h = await hostWorld({ dirs: { official }, net, credentials: { "github/acct": { authorization: "Bearer vendor-token" } } });
   expect((await h.q("select state, why from core.modules where name = 'github'"))[0]).toMatchObject({ state: "loaded" });
   const decl = await h.host.workers.invoke("github", "source:github.decl", {}, 15_000);
   expect(decl).toMatchObject({ ok: true, value: { decl: { name: "github", cursor: "time" }, listen: false } });
@@ -86,5 +67,6 @@ test("the github module loads, declares its source and fetches through the host"
   const page = await h.host.workers.invoke("github", "source:github.fetch", { account: "acct", scope: "feed:o/r", from: { token: "" }, mode: "live", state: {} }, 15_000, { bound: { connection: "github", account: "acct" } });
   expect(page).toMatchObject({ ok: true, value: { page: { done: true, items: [{ events: [{ kind: "github.resync", resource: "o/r" }] }] } } });
   // The credential was the connection's, added by the host.
-  expect(seen[0]?.["authorization"]).toBe("Bearer vendor-token");
+  expect(l.seen.length).toBeGreaterThan(0);
+  expect(l.seen.every((x) => x["authorization"] === "Bearer vendor-token")).toBe(true);
 });

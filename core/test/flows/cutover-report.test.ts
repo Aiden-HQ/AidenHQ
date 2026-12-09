@@ -1,6 +1,6 @@
-import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { postReport } from "../../src/cutover/index.ts";
-import { importedWorld, type Imported } from "../cutover-world.ts";
+import { dropImportedTemplate, importedWorld, type Imported } from "../cutover-world.ts";
 
 // The post names at most MAX_NAMED rows per section; every other row is on one Board task assigned to the owner, and the
 // cut line names that task's page. A retry of the finish reuses both the task and the notice.
@@ -11,6 +11,7 @@ const TITLE = "Move to the new core: what wasn't carried";
 const BOARD = "https://board.test";
 let open: Imported | undefined;
 const savedOrigin = process.env.AIDENHQ_BOARD_ORIGIN;
+afterAll(dropImportedTemplate);
 afterEach(async () => {
   await open?.close();
   open = undefined;

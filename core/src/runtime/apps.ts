@@ -49,6 +49,8 @@ export type AppsHost = {
   setting?: (key: string) => unknown;
   /** Whether the kernel is closing: a watch on a build ends instead of filing into a closed store. */
   closed?: () => boolean;
+  /** How often a deploy waiting on its build looks at it (default 5 s). */
+  watchMs?: number;
 };
 
 const NAME = z.string().regex(/^[a-z][a-z0-9-]{1,30}$/);
@@ -375,7 +377,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
         // ignore: a launcher that doesn't answer now is asked again on the next round
         const s = await images().state(await sourceOf(a.name, Decl.parse(raw)), a.sha).catch(() => ({ state: "building" as const }));
         if (s.state !== "building") break;
-        await Bun.sleep(WATCH_MS);
+        await Bun.sleep(d.watchMs ?? WATCH_MS);
       }
       return true;
     } });

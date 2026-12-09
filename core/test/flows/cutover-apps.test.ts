@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
+import { afterAll, afterEach, describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
@@ -6,7 +6,7 @@ import { dirname, join } from "node:path";
 import { appsPlan, importLegacy, legacyApps, manifestApps, planLine, verifyImport } from "../../src/cutover/index.ts";
 import { manifestOf } from "../cutover-credentials.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
-import { AUTH, importedWorld, type Imported } from "../cutover-world.ts";
+import { AUTH, dropImportedTemplate, importedWorld, type Imported } from "../cutover-world.ts";
 
 setDefaultTimeout(60_000);
 
@@ -90,6 +90,7 @@ test("legacy's apps are read from the registry its platform served, its gate's a
 });
 
 let open: Imported | undefined;
+afterAll(dropImportedTemplate);
 afterEach(async () => {
   await open?.close();
   open = undefined;
