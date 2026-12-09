@@ -59,10 +59,7 @@ host's OS packages and upstream images).
 **One task per remediation, never per CVE.** What the owner can act on is a target: `host` OS packages install by themselves
 (unattended security updates), so a host task is a pending reboot, or a manual upgrade when the automatic updates are
 stuck; an upstream image is one version bump; an image we build is one rebuild or base-image bump; a repo or app is one
-dependency upgrade. The code files one task per source package version, covering every package built from it and every target
-(markers `finding:<finding_id>` and `finding-group:<hash>`): when one is open for a source version you triage, verify its
-rows and comment that target's findings on it, never filing a second task for the upgrade. The per-target task below is for
-a source version with no open code task: file at most one open fix task per target (marker `security:target:<target>`, or
+dependency upgrade. File at most one open fix task per target (marker `security:target:<target>`, or
 `security:private:<target>` for a private report, below), listing its confirmed findings; later findings for that target are
 comments on it. On a `host` target, comment only a change in the owner's step (step 6): a later finding that clears with
 the same upgrade and reboot belongs in the day's posture comment on your run task, not on the tracker. File at most 10 new

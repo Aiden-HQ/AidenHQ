@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { parseManifest } from "@aidenhq/core-sdk";
 import { parse } from "yaml";
@@ -116,6 +116,20 @@ test("a source package named only by another package's purl is in the task's que
   const body = String(effects[0]?.body);
   expect(body).toContain("package curl version 7.88.1-10");
   expect(body).toContain("upstream=curl or upstream=curl%407.88.1-10");
+});
+
+test("a per-vulnerability claim from before the source key neither files again nor blocks a new CVE", async () => {
+  h = await fresh();
+  // What the pre-upgrade code recorded for this finding's task.
+  const legacy = createHash("sha256").update("libcurl4|7.88.1-10|CVE-2026-0501").digest("hex").slice(0, 16);
+  await h.db.owner.pool.query("insert into mod_security.task_groups (grp) values ($1)", [legacy]);
+  const again = announced({ ...finding({ finding_id: "v1", package: "libcurl4", version: "7.88.1-10", vuln_id: "CVE-2026-0501", purl: "pkg:deb/ubuntu/libcurl4@7.88.1-10?arch=amd64&upstream=curl" }), present: true });
+  expect(await op(h, "subscriber:security.on_security", { events: [again] })).toEqual([]);
+  // The source group was not claimed, so a new CVE in that source version still files its one task.
+  const next = announced({ ...finding({ finding_id: "v2", package: "libcurl4", version: "7.88.1-10", vuln_id: "CVE-2026-0502", purl: "pkg:deb/ubuntu/libcurl4@7.88.1-10?arch=amd64&upstream=curl" }), present: true });
+  const effects = (await op(h, "subscriber:security.on_security", { events: [next] })) as Record<string, unknown>[];
+  expect(effects).toHaveLength(1);
+  expect(effects[0]?.markers).toEqual([expect.stringMatching(/^finding-group:/), "finding:v2"]);
 });
 
 test("security replay twice changes nothing", async () => {

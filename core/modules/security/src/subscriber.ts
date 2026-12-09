@@ -39,9 +39,9 @@ function taskFor(d: Record<string, unknown>, src: { name: string; version: strin
       text(d.url) ? `Advisory: ${text(d.url)}` : "",
       text(d.target).startsWith("image:") ? imageNote(text(d.target), true) : "",
       src.version
-        ? `This task stands for every critical or high finding of ${src.name} ${src.version}${text(d.pkg_type) ? ` (${text(d.pkg_type)})` : ""}, on any package built from it and any target; the subscriber files no other, and Security Watch's triage covers later rows. Query src_security.findings for the present ones (${text(d.pkg_type) ? `pkg_type ${text(d.pkg_type)}: ` : ""}package ${src.name} version ${src.version}, or a purl naming its source (${purls})) and file one fix task for the upgrade that clears them.`
+        ? `This task stands for every critical or high finding of ${src.name} ${src.version}${text(d.pkg_type) ? ` (${text(d.pkg_type)})` : ""}, on any package built from it and any target; the subscriber files no other, and Security Watch's triage covers later rows. Query src_security.findings for the present ones (${text(d.pkg_type) ? `pkg_type ${text(d.pkg_type)}: ` : ""}package ${src.name} version ${src.version}, or a purl naming its source (${purls})) and file the remediation task(s) that clear them.`
         : "",
-      "Verify it as your handbook's \"Each run\" says, record the verdict with finding_verdict, and file one fix task for the remediation. Close this task with the outcome.",
+      "Verify it as your handbook's \"Each run\" says, record the verdict with finding_verdict, and file the remediation task(s). Close this task with the outcome.",
     ].filter(Boolean).join("\n\n"),
   };
 }
@@ -76,6 +76,9 @@ export async function onFinding(input: unknown, ctx: HostApi): Promise<Effect[]>
           return [];
         }
         const src = sourceOf(d);
+        // A claim under the old per-vulnerability key means this finding already had its task.
+        const legacy = createHash("sha256").update(`${text(d.package)}|${text(d.version)}|${text(d.vuln_id)}`).digest("hex").slice(0, 16);
+        if ((await query("select 1 from task_groups where grp = $1", [legacy])).rowCount) return [];
         const group = groupOf(d, src);
         // A group is claimed once, ever; only a new group counts against the day.
         if (!(await query("insert into task_groups (grp) values ($1) on conflict do nothing", [group])).rowCount) return [];
