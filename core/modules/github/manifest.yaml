@@ -70,7 +70,8 @@ connections:
         - { path: "/repos/[^/]+/[^/]+/pulls(?:/(?!\\d+/merge-async$).*)?", permission: pull_requests }
         # A comment or label write on a pull request goes to GitHub's issues API, and a token that holds only `issues` is refused on
         # a PR (403 "Resource not accessible by integration"); the path can't tell a PR from an issue, so a comment or label write
-        # asks both. The label route comes before the generic issues rule, which stays `issues` only for the other issue paths.
+        # asks both. github_issue_label and github_issue_update narrow an ordinary issue's label write to `issues` alone; the label
+        # route comes before the generic issues rule, which stays `issues` only for the other issue paths.
         - { path: "/repos/[^/]+/[^/]+/issues/(?:\\d+/comments|comments/\\d+)", methods: [POST, PATCH, DELETE], permission: [issues, pull_requests] }
         - { path: "/repos/[^/]+/[^/]+/issues/\\d+/labels(?:/.*)?", methods: [POST, DELETE], permission: [issues, pull_requests] }
         - { path: "/repos/[^/]+/[^/]+/(?:issues|labels|milestones)(?:/.*)?", permission: issues }
