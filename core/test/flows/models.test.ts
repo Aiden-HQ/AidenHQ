@@ -67,7 +67,7 @@ describe("models: the OpenRouter provider", () => {
     }
     expect(or.requests).toHaveLength(ROLES.length);
     for (const r of or.requests) {
-      expect(r.body["provider"]).toEqual({ zdr: true, ignore: ["sail-research"] });
+      expect(r.body["provider"]).toEqual({ zdr: true });
       expect(r.body["store"]).toBe(false);
     }
   });
