@@ -174,7 +174,8 @@ export function madeNoCall(end: Pick<AgentRunEnd, "exit" | "final" | "steps">, s
 // `scheduled`: a schedule started the run, so its record, when it closed its task and changed nothing else, lists the reads behind it.
 export function codexOutcome(end: Pick<AgentRunEnd, "exit" | "final" | "why" | "stopReason">, state: RunState, scheduled = false): { reply?: string; notice?: string; failed?: string; close?: "done" | "cancelled" } {
   const close = state.close ? { close: state.close } : {};
-  if (end.stopReason && QUIET_STOPS.has(end.stopReason)) return {};
+  // A quiet stop posts no notice, but a tool's own note (a `task_block` comment, a report) was meant to be said: keep it.
+  if (end.stopReason && QUIET_STOPS.has(end.stopReason)) return state.reported ? { notice: state.reported } : {};
   const final = end.final.trim();
   // A run that ended on its words after its tool calls kept failing did not do its work, whatever it says: it fails, so the
   // fleet's failing agents list it. A run that closed its task stands.
@@ -324,7 +325,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
             );
             return true;
           });
-          if (pause.kind === "auth") return { reply: AUTH_STOPPED, ...(state.close ? { close: state.close } : {}), unfinished: "the model provider refused its key or sign-in" };
+          if (pause.kind === "auth") return { reply: [AUTH_STOPPED, state.reported].filter(Boolean).join("\n\n"), ...(state.close ? { close: state.close } : {}), unfinished: "the model provider refused its key or sign-in" };
           // Until the vendor's reset time when it names one, else PAUSE_MS.
           const at = z.number().parse(
             await a.step(`codex:${turn}:paused`, async () => {

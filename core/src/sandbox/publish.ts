@@ -50,8 +50,8 @@ const GITHUB = /(^|\/)\.github\//;
 const SHIP_SCRATCH = /^ship-pr-\d+$/;
 const inAgentsOrg = (repo: unknown, s: PublishState) => s.agentsOrgs.some((o) => same(orgOf(repo), o));
 
-/** A plain stall is the one hold a new head can clear; a reapproval stall waits for a person's review instead. */
-const resumable = (hold: ShipHold) => hold.kind === "stalled" || (hold.kind === "held" && hold.heldKind === "stall" && !hold.heldFor);
+/** A plain stall (or Ship's own repair hold) is the one a new head can clear; a reapproval stall waits for a person's review. */
+const resumable = (hold: ShipHold) => hold.kind === "stalled" || (hold.kind === "held" && hold.heldKind === "stall" && (!hold.heldFor || hold.heldFor === "repair"));
 
 /** Whether a hold admits this write: a stall admits only the push that resumes the adoption. */
 export function holdAdmits(hold: ShipHold, w: { push: boolean; task?: string }): boolean {

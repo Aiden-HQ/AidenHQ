@@ -63,8 +63,8 @@ description: "Sets how code is changed in any repository: starting the branch, P
     notes said, what you would change and what the change must do. Your final reply repeats the ids and question.
   - Publish again once a reply says what the change must do; meet any other reply with the same question.
 - **Code-review findings:** Ship owns a fleet PR once it adopts it (when it opens) and files a "Ship: fix …" task for each
-  finding, red check or conflict; until it has filed one, the task that opened the PR may still repair it, and when Ship holds
-  the PR its comment says what resumes it (`publish` says what it does). A "Ship: fix"
+  finding, red check or conflict; while it has no open one, the task that opened the PR may still repair it, and when Ship
+  holds the PR its comment says what resumes it (`publish` says what it does). A "Ship: fix"
   task works the kinds its brief names. The merge waits on each important finding (the wait reason, `code_review_findings`,
   or `github_pr_threads`, which lists the unresolved threads); answer each with `code_review_resolve` (`repo`, `number`, `id`,
   `word`, `reason`): `fixed` with `<what changed, commit>` after publishing the fix, or `disputed` with `<reason, file:line>`.

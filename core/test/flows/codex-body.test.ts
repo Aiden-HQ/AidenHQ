@@ -401,6 +401,8 @@ test("legacy's outcome: NO_REPLY posts nothing, a trailing NO_REPLY line is a no
   expect(codexOutcome(end("harness_failed", "", "codex app-server exited (1)\nmore"), s).notice).toBe("**Failed**: codex app-server exited (1) Say **continue** to pick up where it stopped.");
   // A tool's note (a `task_block` comment) is not lost when the run stops before its reply.
   expect(codexOutcome(end("timeout", "", null), { ...s, reported: "needs both" }).notice).toContain("The agent said: needs both");
+  // A quiet stop posts no notice, but still keeps the note the tool already made.
+  expect(codexOutcome(end("stopped", "", null, "stopped"), { ...s, reported: "needs both" })).toEqual({ notice: "needs both" });
   // A stop another actor made (the owner's Stop, a reassignment) is said where it happened.
   expect(codexOutcome(end("stopped", "", null, "stopped"), s)).toEqual({});
   // A run that ended on failing tool calls, or looped on one, failed whatever its words say; one that closed its task stands.

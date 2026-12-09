@@ -302,7 +302,7 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
       )).rowCount > 0;
     if (r.fork && r.head !== "" && r.state === "active" && f.state === "open") return hold(q, e, n, r, { kind: "hold", hold: "fork", why: "a new commit came from the fork, so it needs a new hand-off" }, out);
     // A new head starts its own counters, and resumes a PR held by a cap or a stalled fix; a retargeted PR's new head has its base.
-    await q("update adoptions set head = $3, head_at = now(), regen = $4, retargeted = false, wakes = 0, merge_asked = null, merge_asked_at = null, state = case when state = 'held' and held_kind in ('cap', 'stall') and held_for is distinct from 'reapprove' then 'active' else state end, held_kind = case when state = 'held' and held_kind in ('cap', 'stall') and held_for is distinct from 'reapprove' then null else held_kind end where repo = $1 and number = $2", [repo, n, f.head, regen]);
+    await q("update adoptions set head = $3, head_at = now(), regen = $4, retargeted = false, wakes = 0, merge_asked = null, merge_asked_at = null, state = case when state = 'held' and held_kind in ('cap', 'stall') and held_for is distinct from 'reapprove' then 'active' else state end, held_kind = case when state = 'held' and held_kind in ('cap', 'stall') and held_for is distinct from 'reapprove' then null else held_kind end, held_for = case when state = 'held' and held_kind in ('cap', 'stall') and held_for is distinct from 'reapprove' then null else held_for end where repo = $1 and number = $2", [repo, n, f.head, regen]);
     r = (await adoption(q, repo, n)) ?? r;
   }
   // A fork whose author stopped letting maintainers push: Ship can't work it.
@@ -360,9 +360,18 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
     ...partial,
     fork: r.fork,
     headAgeMs: r.head_age,
+    heldFor: r.held_for,
+    heldWhy: r.held_why,
     regen: r.regen && s.generated?.ci && f.state === "open" ? { workflow: s.generated.ci, run: await workflowRun(ctx, e.repo, f.head, s.generated.ci), ageMs: r.head_age } : null,
   };
   const d = decide(s, book, leftover ? { ...f, dirty: true } : f, cfg.paused);
+  if (d.kind === "repair") return [...out, ...(await note(q, e, n, r, { kind: "idle", why: d.why }))];
+  // A repair hold whose blocker cleared resumes as an ordinary active adoption; one still blocked returns above. A pause, a
+  // draft, the stop label or a closed PR leaves it as it is, so resuming re-reads the blocker.
+  if (r.held_for === "repair" && d.kind !== "hold" && !cfg.paused && s.enabled && f.state === "open" && !f.draft && !f.labels.includes(s.stop_label)) {
+    await q("update adoptions set state = 'active', held_kind = null, held_why = null, held_for = null where repo = $1 and number = $2", [repo, n]);
+    r = { ...r, state: "active", held_kind: null, held_why: null, held_for: null };
+  }
   if (d.kind === "done") {
     await q("update adoptions set state = 'closed' where repo = $1 and number = $2", [repo, n]);
     return closeFixes(q, e, repo, n, f.state === "merged" ? "merged" : "closed");
@@ -371,7 +380,6 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
   if (d.kind === "reapprove") {
     // The retry did not carry the approval: dismiss what could not be carried and ask those reviewers again (the module's one gated
     // action), and hold for the person's fresh review. A new approval at this head resumes it (above).
-    await q("update adoptions set held_for = 'reapprove' where repo = $1 and number = $2", [repo, n]);
     return hold(q, e, n, r, { kind: "hold", hold: "stall", why: "the approval check could not carry the earlier approval to this head, so a person's fresh review is asked", quiet: true }, [...out, call(e.position, DISMISS, { repo: e.repo, number: n, head: f.head })], { kind: "reapprove" });
   }
   if (d.kind === "resolve") {
@@ -464,8 +472,10 @@ async function note(q: Query, e: Ev, n: number, r: Row, d: Decision | { kind: "s
 /** A hold tells someone: a fleet PR's own task hears it (not for a merge GitHub would not make: its agent's push would cancel
  *  an approval); a member's PR gets its author assigned; both get the status note on the PR. */
 async function hold(q: Query, e: Ev, n: number, r: Row, d: Extract<Decision, { kind: "hold" }>, out: Effect[], said: Decision = d): Promise<Effect[]> {
-  await q("update adoptions set state = 'held', held_why = $3, held_kind = $4 where repo = $1 and number = $2", [e.repo.toLowerCase(), n, d.why, d.hold]);
-  if (r.task && !d.quiet) out.push({ position: e.position, kind: "comment", task: r.task, body: `Ship holds ${url(e.repo, n)}: ${d.why}. ${d.hold === "fork" ? "It needs a new hand-off." : "Push a new commit to it to resume."}` });
+  const heldFor = d.repair === true ? "repair" : said.kind === "reapprove" ? "reapprove" : null;
+  await q("update adoptions set state = 'held', held_why = $3, held_kind = $4, held_for = $5 where repo = $1 and number = $2", [e.repo.toLowerCase(), n, d.why, d.hold, heldFor]);
+  const resumes = d.hold === "cap" ? "A person lifts it, or a new hand-off resumes it." : d.hold === "fork" ? "It needs a new hand-off." : "Push a new commit to it to resume.";
+  if (r.task && !d.quiet) out.push({ position: e.position, kind: "comment", task: r.task, body: `Ship holds ${url(e.repo, n)}: ${d.why}. ${resumes}` });
   else if (!r.task && r.author && !/\[bot\]$/i.test(r.author)) out.push(call(e.position, ASSIGN, { repo: e.repo, number: n, login: r.author }));
   return [...out, ...(await note(q, e, n, r, said))];
 }
