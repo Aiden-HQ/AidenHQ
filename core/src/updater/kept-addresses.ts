@@ -7,11 +7,13 @@ import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { DOOR_PORT, keptPorts, type Exposure } from "./compose.ts";
-import { checked, portProblem } from "./caddy.ts";
+import { checked, portProblem, tunnelHosts } from "./caddy.ts";
 import type { Switch } from "./exposure.ts";
 import { writeWhole } from "./host.ts";
 
-export const Kept = z.object({ mode: z.enum(["tailscale", "public"]), host: z.string(), port: z.number().int().optional(), redirect: z.array(z.number().int()) });
+/** `host` is the tailnet name, the public IPv4 or (cloudflare) the domain. `board` and `admin` are a cloudflare install's own hostnames
+ * where they are not `board.<domain>` and `signin.<domain>`. */
+export const Kept = z.object({ mode: z.enum(["tailscale", "public", "cloudflare"]), host: z.string(), port: z.number().int().optional(), redirect: z.array(z.number().int()), board: z.string().optional(), admin: z.string().optional() });
 export type Kept = z.infer<typeof Kept>;
 
 export function keptStore(dir: string) {
@@ -29,6 +31,7 @@ export function keptStore(dir: string) {
 /** `e` with the kept addresses when they are this mode's on this host (the tailnet name, or the public IPv4); otherwise `e`. */
 export function withKept(e: Exposure, k: Kept | null): Exposure {
   if (!k || k.mode !== e.mode) return e;
+  if (e.mode === "cloudflare") return k.host === e.domain ? { ...e, ...(k.board ? { board: k.board } : {}), ...(k.admin ? { admin: k.admin } : {}) } : e;
   const redirect = k.redirect.length ? { redirect: k.redirect } : {};
   if (e.mode === "tailscale" && k.host === e.name) return { ...e, ...(k.port && k.port !== 443 ? { port: k.port } : {}), ...redirect };
   if (e.mode === "public" && k.host === e.ip) return { ...e, ...redirect };
@@ -95,6 +98,29 @@ export function carriedAddresses(mode: "tailscale" | "public", host: string, a: 
   return { mode, host, ...(port !== 443 ? { port } : {}), redirect };
 }
 
+/** What legacy's tunnel routed (its compiled `config/cloudflared.yml`): the zone, the board's and the sign-in listener's hostnames, and
+ * every hostname that went to the apps gate (the apps', My apps', the module door's, a shared app's previews'). */
+export type LegacyTunnel = { domain: string; board: string; admin?: string | undefined; hosts: string[] };
+
+const Ingress = z.object({ ingress: z.array(z.object({ hostname: z.string().optional(), service: z.string() }).loose()) }).loose();
+const BOARD_SERVICE = "http://127.0.0.1:3121";
+const ADMIN_SERVICE = "http://127.0.0.1:3120";
+
+/** The tunnel's routes from legacy's compiled cloudflared config. The zone is the last wildcard (`*.<domain>`, legacy's doors); an
+ * install without one has no domain, which the core's cloudflare mode needs, so it fails here and the owner reruns the installer. */
+export function legacyTunnel(yaml: string): LegacyTunnel {
+  const rules = Ingress.parse(Bun.YAML.parse(yaml)).ingress.flatMap((r) => (r.hostname ? [{ host: r.hostname, service: r.service }] : []));
+  const wild = rules.filter((r) => r.host.startsWith("*.")).at(-1)?.host.slice(2);
+  if (!wild) throw new Error("legacy's tunnel has no domain (no *.<domain> rule): run the installer with --exposure cloudflare --domain <domain>");
+  const board = rules.find((r) => r.service === BOARD_SERVICE)?.host;
+  if (!board) throw new Error("legacy's tunnel routes no board hostname");
+  const admin = rules.find((r) => r.service === ADMIN_SERVICE)?.host;
+  return { domain: wild, board, ...(admin ? { admin } : {}), hosts: rules.filter((r) => r.service.startsWith("unix:") && r.host !== `*.${wild}`).map((r) => r.host) };
+}
+
+/** The vault name `tunnelOf` (exposure.ts) reads the tunnel's credentials by. */
+export const TUNNEL_CREDENTIALS = "cloudflared_credentials.json";
+
 type CarryDeps = {
   /** Legacy's exposure mode (`config/exposure`), or null. */
   mode: string | null;
@@ -102,7 +128,11 @@ type CarryDeps = {
   current: Exposure;
   addresses(): Promise<LegacyAddresses>;
   /** The Exposure for a mode on this host (wire.ts resolve, which applies a kept record itself). */
-  resolve(mode: string): Promise<Exposure>;
+  resolve(mode: string, domain?: string): Promise<Exposure>;
+  /** Legacy's tunnel: its compiled config, and (read only when the core's vault has none) its credentials. */
+  tunnel(): Promise<{ yaml: string; credentials(): Promise<string> }>;
+  /** The core's vault: the tunnel's credentials go in once, in place. */
+  vault: { has(name: string): boolean; put(name: string, value: string): void };
   kept: { read(): Kept | null; write(k: Kept): void };
   /** Turns off legacy's `tailscale serve` rules that `pick` names, and only those. */
   retire(pick: (r: Served) => boolean): Promise<void>;
@@ -119,7 +149,8 @@ type CarryDeps = {
 export async function carryExposure(d: CarryDeps): Promise<string[]> {
   const mode = d.mode;
   // The guard comes first: a resume after the switch must not touch the new core's routes.
-  if ((mode !== "tailscale" && mode !== "public") || d.current.mode !== "local") return [];
+  if ((mode !== "tailscale" && mode !== "public" && mode !== "cloudflare") || d.current.mode !== "local") return [];
+  if (mode === "cloudflare") return carryTunnel(d);
   const fresh = await d.resolve(mode);
   const host = fresh.mode === "tailscale" ? fresh.name : fresh.mode === "public" ? fresh.ip : "";
   let k = d.kept.read();
@@ -135,5 +166,31 @@ export async function carryExposure(d: CarryDeps): Promise<string[]> {
   if (mode === "tailscale") await d.retire((r) => taken.has(r.port) || legacyDoor(r));
   const r = await d.switch(d.current, next);
   if (!r.ok) throw new Error(`the board's ${mode} route did not verify (${r.hop}); it stays on local: run the installer with --exposure ${mode}`);
+  return r.notes;
+}
+
+/**
+ * Legacy's cloudflare exposure carried onto the core: the same tunnel (its credentials, in the vault once), the same zone, the board at
+ * its own hostname and the sign-in hostname redirecting to it where they are not the core's `board.<domain>` and `signin.<domain>`, and
+ * the apps' hostnames routed until the kernel's first settings push names them. Legacy's cloudflared is stopped by then, so the tunnel
+ * has one connector.
+ */
+async function carryTunnel(d: CarryDeps): Promise<string[]> {
+  const legacy = await d.tunnel();
+  const t = legacyTunnel(legacy.yaml);
+  if (!d.vault.has(TUNNEL_CREDENTIALS)) d.vault.put(TUNNEL_CREDENTIALS, await legacy.credentials());
+  const board = t.board !== `board.${t.domain}` ? t.board : undefined;
+  const admin = t.admin !== undefined && t.admin !== `signin.${t.domain}` ? t.admin : undefined;
+  const have = d.kept.read();
+  if (board || admin) {
+    if (!have || have.mode !== "cloudflare" || have.host !== t.domain || have.board !== board || have.admin !== admin) d.kept.write({ mode: "cloudflare", host: t.domain, redirect: [], ...(board ? { board } : {}), ...(admin ? { admin } : {}) });
+  }
+  const fresh = await d.resolve("cloudflare", t.domain);
+  const hosts = tunnelHosts(t.domain, t.hosts);
+  const kept = withKept(fresh, d.kept.read());
+  if (kept.mode !== "cloudflare") throw new Error(`the core resolved ${kept.mode} for a cloudflare install`);
+  const next = checked({ mode: "cloudflare", domain: kept.domain, ...(hosts.length ? { hosts } : {}), ...(kept.board ? { board: kept.board } : {}), ...(kept.admin ? { admin: kept.admin } : {}) });
+  const r = await d.switch(d.current, next);
+  if (!r.ok) throw new Error(`the board's cloudflare route did not verify (${r.hop}); it stays on local: run the installer with --exposure cloudflare --domain ${t.domain}`);
   return r.notes;
 }

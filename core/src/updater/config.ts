@@ -123,12 +123,15 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
       // Only the tunnel reads them; stored as the names that need a rule of their own, so a name the domain's wildcard covers is no change.
       if (next.mode === "cloudflare") {
         const hosts = tunnelHosts(next.domain, c.app_hosts ?? []);
+        // A migrated install's own board and sign-in hostnames (kept-addresses.ts) come with the resolved exposure.
+        const { board, admin } = next;
+        const set = { mode: "cloudflare" as const, domain: next.domain, ...(hosts.length ? { hosts } : {}), ...(board ? { board } : {}), ...(admin ? { admin } : {}) };
         try {
-          checked({ mode: "cloudflare", domain: next.domain, hosts });
+          checked(set);
         } catch (e) {
           return failed(errText(e));
         }
-        next = { mode: "cloudflare", domain: next.domain, ...(hosts.length ? { hosts } : {}) };
+        next = set;
       }
       const previous = d.exposure.read();
       const kept = cur.foreign_enabled.filter((n) => hold.has(n) && !c.foreign_enabled.includes(n));
@@ -171,7 +174,7 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
           return failed(`the front door at ${front ? `${front.address}:${front.port}` : "its old address"} did not come up: ${errText(e)}${after}`);
         }
       }
-      const routesOnly = previous.mode === "cloudflare" && next.mode === "cloudflare" && previous.domain === next.domain;
+      const routesOnly = previous.mode === "cloudflare" && next.mode === "cloudflare" && previous.domain === next.domain && previous.board === next.board && previous.admin === next.admin;
       if (!sameExposure(previous, next) && routesOnly) {
         // Only the app hostnames changed: not an exposure switch, so no route to verify and no other container touched.
         try {

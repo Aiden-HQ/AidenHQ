@@ -9,7 +9,7 @@ import { APP_HOST_ENV, Connections, StageOut, type CutoverResult, type CutoverSt
 import { type CoreSide, type CutoverPaths, cutoverCore } from "./cutover-core.ts";
 import { adapterLine, adapterPlans } from "./adapters-plan.ts";
 import { serviceLine, servicePlans } from "./services-carry.ts";
-import { exec } from "./host.ts";
+import { exec, writeWhole } from "./host.ts";
 import { archKey, replaceBinary } from "./run.ts";
 import { hostSetup } from "./setup.ts";
 import { seedFiles } from "./seed.ts";
@@ -474,7 +474,9 @@ export async function cutoverCli(o: { root: string; release: string; owner?: str
           mode: await legacy.exposureMode(),
           current: w.expo.read(),
           addresses: () => legacy.addresses(),
-          resolve: (mode) => install.exposure.resolve(mode, undefined),
+          resolve: (mode, domain) => install.exposure.resolve(mode, domain),
+          tunnel: () => legacy.tunnel(),
+          vault: { has: (n) => existsSync(join(w.paths.secrets, n)), put: (n, v) => writeWhole(join(w.paths.secrets, n), `${v.trim()}\n`, 0o600) },
           kept: w.kept,
           retire: (ports) => legacy.retireServe(ports),
           switch: (previous, next) => install.exposure.switch(previous, next),

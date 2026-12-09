@@ -1,6 +1,6 @@
 // Route verification (plan p7 Task 4): no URL is printed that was not verified on its real route. Probes run from the host over the real
 // route, and every failure names the hop that failed. The only external dependency is the route itself: no hosted check.
-import { originOf, redirectPorts, type Exposure } from "./compose.ts";
+import { originOf, redirectHost, redirectPorts, type Exposure } from "./compose.ts";
 import { signinHost } from "./caddy.ts";
 import { errText } from "../kinds/index.ts";
 
@@ -58,6 +58,12 @@ async function boardHop(probe: Probe, origin: string, label: string): Promise<st
 async function redirectNotes(probe: Probe, e: Exposure, host: string): Promise<string[]> {
   const origin = originOf(e);
   const notes: string[] = [];
+  // A cloudflare install's old sign-in hostname answers on 443 only.
+  if (e.mode === "cloudflare" && host) {
+    const r = await probe.get(`https://${host}/ready`);
+    if (!answered(r)) notes.push(`the old address https://${host} did not answer (${r.error})`);
+    else if (r.status !== 308 || r.location !== `${origin}/ready`) notes.push(`the old address https://${host} answered ${r.status}${r.location ? ` to ${r.location}` : ""}, not a redirect to ${origin}`);
+  }
   for (const p of redirectPorts(e)) {
     const at = p === 443 ? `https://${host}` : `https://${host}:${p}`;
     const r = await probe.get(`${at}/ready`);
@@ -141,16 +147,19 @@ export async function verifyRoute(e: Exposure, probe: Probe, o: { waitMs?: numbe
       return { ok: true, url: board, notes: await redirectNotes(probe, e, e.name) };
     }
     case "cloudflare": {
-      const board = `https://board.${e.domain}`;
+      const board = originOf(e);
+      const name = new URL(board).host;
       const r = await waitReady(probe, `${board}/ready`, wait, ours);
-      if (!ours(r)) return fail(ready(r) ? elsewhere("cloudflare", `board.${e.domain}`) : answered(r) && (r.status === 530 || /1033|tunnel/i.test(r.body)) ? "cloudflare: tunnel not connected" : `cloudflare: board.${e.domain} did not answer`);
+      if (!ours(r)) return fail(ready(r) ? elsewhere("cloudflare", name) : answered(r) && (r.status === 530 || /1033|tunnel/i.test(r.body)) ? "cloudflare: tunnel not connected" : `cloudflare: ${name} did not answer`);
       const bh = await boardHop(probe, board, "cloudflare");
       if (bh) return fail(bh);
       const gh = o.gate === false ? null : await gateHop(probe, "cloudflare");
       if (gh) return fail(gh);
-      const cb = await callbackHop(probe, `https://signin.${e.domain}`);
+      // A migrated install's board is at its own hostname, which is the origin its callbacks are registered at: `signin.<domain>` may
+      // have no DNS record there.
+      const cb = await callbackHop(probe, e.board ? board : `https://signin.${e.domain}`);
       if (cb) return fail(cb);
-      return { ok: true, url: board, notes: [] };
+      return { ok: true, url: board, notes: await redirectNotes(probe, e, redirectHost(e) ?? "") };
     }
   }
 }

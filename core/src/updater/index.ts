@@ -10,9 +10,9 @@ export { adapterLine, adapterPlans, type AdapterFacts, type AdapterPlan } from "
 export { CI_NET_ENV, CommandFailed, buildCachePruneFile, dockerHost, exec, failure, outputTail, readBuildCachePrune, reason, type BuildCachePrune, type DockerHostOpts, type Exec, type Result } from "./host.ts";
 export { buildCacheCeilingGb, mergeDaemon } from "./daemon.ts";
 export { ancestorSshSession, applyExposure, applyRoutes, chooseDefault, exposureStore, recoverExposure, sshTunnel, switchExposure, syncFirewall, type ExposureOps, type Switch } from "./exposure.ts";
-export { checked, publicIPv4Problem, renderCaddy, renderCloudflared, tunnelHosts } from "./caddy.ts";
+export { checked, publicIPv4Problem, renderCaddy, renderCloudflared, tunnelHosts, tunnelRoutes } from "./caddy.ts";
 export { verifyRoute, type Probe, type Reply } from "./route.ts";
-export { Kept, carriedAddresses, carryExposure, keptStore, serveOff, servedRules, withKept, type LegacyAddresses, type Served } from "./kept-addresses.ts";
+export { Kept, carriedAddresses, carryExposure, keptStore, legacyTunnel, TUNNEL_CREDENTIALS, serveOff, servedRules, withKept, type LegacyAddresses, type LegacyTunnel, type Served } from "./kept-addresses.ts";
 export { Config, createApi, RestartUnknown, serveSocket, type Available, type ApiDeps } from "./api.ts";
 export { applyConfig, configStore, DEFAULTS } from "./config.ts";
 export { composeServices, createHealth, publicPing, startHealth, type HealthDeps } from "./health.ts";

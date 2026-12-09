@@ -7,7 +7,7 @@ import { isIP, isIPv4 } from "node:net";
 import { join } from "node:path";
 import { z } from "zod";
 import { DOOR_PORT, Paths, keptPorts, type Exposure } from "./compose.ts";
-import { checked, publicIPv4Problem, renderCaddy, renderCloudflared } from "./caddy.ts";
+import { checked, publicIPv4Problem, renderCaddy, renderCloudflared, tunnelRoutes } from "./caddy.ts";
 import { writeWhole, type Exec } from "./host.ts";
 import { errText } from "../kinds/index.ts";
 
@@ -56,7 +56,7 @@ const Stored = z.union([
   z.object({ mode: z.literal("local"), lan: z.literal(true), ip: z.string() }),
   z.object({ mode: z.literal("public"), ip: z.string(), redirect: Ports }),
   z.object({ mode: z.literal("tailscale"), name: z.string(), ip: z.string(), port: z.number().int().optional(), redirect: Ports }),
-  z.object({ mode: z.literal("cloudflare"), domain: z.string(), hosts: z.array(z.string()).optional() }),
+  z.object({ mode: z.literal("cloudflare"), domain: z.string(), hosts: z.array(z.string()).optional(), board: z.string().optional(), admin: z.string().optional() }),
 ]);
 
 const Switching = z.object({ previous: Stored, next: Stored });
@@ -125,7 +125,7 @@ const failed = (what: string, r: { code: number; out: string; err: string }) => 
 
 /** cloudflared's config for `e` and the tunnel, readable by the updater and the cloudflared runtime's group only. */
 function writeTunnelConfig(dir: string, e: Extract<Exposure, { mode: "cloudflare" }>, id: string) {
-  writeWhole(join(dir, "config.yml"), renderCloudflared(e.domain, id, e.hosts), 0o640);
+  writeWhole(join(dir, "config.yml"), renderCloudflared(e.domain, id, tunnelRoutes(e)), 0o640);
   asCloudflared(join(dir, "config.yml"));
 }
 
@@ -135,7 +135,7 @@ function tunnelOf(ops: ExposureOps, e: Extract<Exposure, { mode: "cloudflare" }>
   if (!creds) throw new Error("cloudflare: the vault has no cloudflared_credentials.json (link the tunnel first)");
   const id = z.object({ TunnelID: z.string() }).safeParse(JSON.parse(creds));
   if (!id.success) throw new Error("cloudflare: cloudflared_credentials.json carries no TunnelID");
-  renderCloudflared(e.domain, id.data.TunnelID, e.hosts);
+  renderCloudflared(e.domain, id.data.TunnelID, tunnelRoutes(e));
   return { creds, id: id.data.TunnelID };
 }
 

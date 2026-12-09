@@ -128,6 +128,7 @@ function hosts(w: World): { legacy: LegacyHost; core: CoreSide } {
     leftovers: () => call("legacy.leftovers", () => ({ home: "/home/u", root: "/home/u/aidenhq", scratch: [], rollback: [], volumes: [], images: [], protect: [] })),
     exposureMode: async () => "tailscale",
     addresses: async () => ({ served: [] }),
+    tunnel: async () => { throw new Error("no tunnel"); },
     archiveVault: () => call("legacy.archiveVault", () => undefined),
     lockApply: () => call("legacy.lockApply", () => void (L.locked = true)),
     authSecret: () => call("legacy.authSecret", () => SECRET),

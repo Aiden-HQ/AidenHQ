@@ -113,7 +113,7 @@ test("a reviewed update starts the run; a second one during it is busy; force ru
   expect(locked.started).toEqual([]);
 });
 
-function applier(o: { verifyOk?: (e: Exposure) => boolean; frontUp?: (address: string) => boolean; routesOk?: boolean; foreignFails?: (services: ModuleServiceSpec[]) => boolean } = {}) {
+function applier(o: { kept?: { board?: string; admin?: string }; verifyOk?: (e: Exposure) => boolean; frontUp?: (address: string) => boolean; routesOk?: boolean; foreignFails?: (services: ModuleServiceSpec[]) => boolean } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "ahq-cfg-"));
   const config = configStore(dir);
   const exposure = exposureStore(dir);
@@ -126,7 +126,7 @@ function applier(o: { verifyOk?: (e: Exposure) => boolean; frontUp?: (address: s
     resolve: async (mode, domain) => {
       if (mode === "public") return { mode: "public", ip: "203.0.113.7" };
       if (mode === "tailscale") return { mode: "tailscale", name: "h.ts.net", ip: "100.64.0.7" };
-      if (mode === "cloudflare" && domain) return { mode: "cloudflare", domain };
+      if (mode === "cloudflare" && domain) return { mode: "cloudflare", domain, ...(o.kept?.board ? { board: o.kept.board } : {}), ...(o.kept?.admin ? { admin: o.kept.admin } : {}) };
       if (mode === "local") return { mode: "local", lan: false };
       throw new Error(`${mode} needs a domain`);
     },
@@ -258,6 +258,21 @@ test("the updater refuses a night filing before the backoff and at the cap, and 
   expect((await w.call("POST", "/update", { release: TARGET.release, review, nightly: false })).status).toBe(202);
   await w.api.idle();
   expect(w.started).toEqual([TARGET.release, TARGET.release, TARGET.release]);
+});
+
+test("a migrated cloudflare install keeps its own board and sign-in hostnames through every settings push", async () => {
+  const a = applier({ kept: { board: "portal.example.test", admin: "login.example.test" } });
+  const cf = { exposure: "cloudflare", domain: "example.test" };
+  expect((await a.push({ ...cf, app_hosts: ["roadmap.other.test"] })).state).toBe("applied");
+  const want = { mode: "cloudflare" as const, domain: "example.test", hosts: ["roadmap.other.test"], board: "portal.example.test", admin: "login.example.test" };
+  expect(a.exposure.read()).toEqual(want);
+  // The same push again is no change; a routes-only push (another app host) keeps both names and recreates only cloudflared.
+  const before = a.calls.length;
+  await a.push({ ...cf, revision: "r2", app_hosts: ["roadmap.other.test"] });
+  expect(a.calls.length).toBe(before);
+  expect((await a.push({ ...cf, revision: "r3", app_hosts: ["apps.third.test"] })).state).toBe("applied");
+  expect(a.calls.at(-1)).toBe("routes apps.third.test");
+  expect(a.exposure.read()).toEqual({ ...want, hosts: ["apps.third.test"] });
 });
 
 test("app hostnames in other zones change only the tunnel's routes: no exposure switch, and a failure keeps the old routes", async () => {

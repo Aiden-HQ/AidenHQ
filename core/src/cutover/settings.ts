@@ -155,7 +155,7 @@ const ProviderState = z.object({ provider: z.string(), picks: z.record(z.string(
 const HOST_CARRIED: Record<string, (v: unknown) => unknown> = { timezone: (v) => v, auto_update: (v) => (v === "off" ? "off" : "on") };
 /** Why each other `edge` field is not carried. */
 const EDGE_DROPPED: Record<string, string> = {
-  tunnel_id: "legacy's own Cloudflare tunnel for shared apps: the new core runs a tunnel only in its cloudflare exposure, linked by the owner",
+  tunnel_id: "legacy's own Cloudflare tunnel: the updater carries it (its credentials and routes) when legacy's exposure was cloudflare, and the new core runs a tunnel only then",
 };
 
 export const readJson = <T>(path: string, schema: z.ZodType<T>): T | undefined => (existsSync(path) ? schema.parse(JSON.parse(readFileSync(path, "utf8"))) : undefined);

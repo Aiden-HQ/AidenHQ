@@ -57,6 +57,7 @@ function legacyFake(): LegacyHost {
     leftovers: async () => ({ home: "/home/u", root: "/home/u/aidenhq", scratch: [], rollback: [], volumes: [], images: [], protect: [] }),
     exposureMode: async () => "tailscale",
     addresses: async () => ({ served: [] }),
+    tunnel: async () => { throw new Error("no tunnel"); },
     archiveVault: nothing,
     lockApply: nothing,
     authSecret: async () => "legacy-secret",

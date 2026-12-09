@@ -56,6 +56,8 @@ export interface LegacyHost {
   exposureMode(): Promise<string | null>;
   /** Legacy's addresses: the board's and the admin listener's origins from its `.env`, and the host's `tailscale serve` rules. */
   addresses(): Promise<LegacyAddresses>;
+  /** Legacy's tunnel (cloudflare exposure): its compiled `config/cloudflared.yml`, and its credentials from the vault (read as the checkout's owner). */
+  tunnel(): Promise<{ yaml: string; credentials(): Promise<string> }>;
   /** After the commit point, legacy's `tailscale serve` rules that `pick` names (where the core's Caddy takes over) turned off; others stay. */
   retireServe(pick: (r: Served) => boolean): Promise<void>;
   /** Legacy's vault as a tar archive written to `file`, read as the checkout's owner (never root: the vault path is in its `.env`). */
@@ -495,6 +497,15 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
     async addresses() {
       const status = await run(["tailscale", "serve", "status", "--json"]).catch(() => ({ code: 1, out: "" }));
       return { board: envValue("BOARD_LAN_URL"), admin: envValue("AIDENHQ_ADMIN_URL"), served: status.code === 0 ? servedRules(status.out) : [] };
+    },
+    async tunnel() {
+      const file = join(root, "config", "cloudflared.yml");
+      if (!existsSync(file)) throw new Error("legacy's config/cloudflared.yml is missing");
+      return {
+        yaml: readFileSync(file, "utf8"),
+        // The credentials are the tunnel's secret: read as the checkout's owner and handed on, never logged.
+        credentials: async () => (await asUser(["cat", join(await vaultDir(), "cloudflared_credentials.json")], "reading legacy's cloudflared credentials")).out,
+      };
     },
     async retireServe(pick) {
       const status = await ok(["tailscale", "serve", "status", "--json"], "reading legacy's tailscale serve rules");

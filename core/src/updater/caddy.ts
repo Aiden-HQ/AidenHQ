@@ -1,7 +1,7 @@
 // The Caddyfile and cloudflared config for each exposure mode (plan p7 Task 4), and the checks nothing a name or an address carries
 // passes without. A leaf both the host's render and the exposure switch use.
 import { isIPv4 } from "node:net";
-import { DOOR_PORT, originOf, redirectPorts, type Exposure, type Front } from "./compose.ts";
+import { DOOR_PORT, originOf, redirectHost, redirectPorts, type Exposure, type Front } from "./compose.ts";
 
 const dashes = (ip: string) => ip.replaceAll(".", "-");
 /** The name a vendor that refuses an IP as its redirect host returns to: `0-signin.<ip-dashes>.sslip.io`. */
@@ -73,6 +73,10 @@ export function checked(e: Exposure): Exposure {
   if (e.mode === "local" && e.lan && !isIPv4(e.ip)) throw bad("LAN address", e.ip);
   if (e.mode === "cloudflare" && !HOST.test(e.domain)) throw bad("domain", e.domain);
   if (e.mode === "cloudflare") for (const h of e.hosts ?? []) if (!APP_HOST.test(h) || h !== h.toLowerCase()) throw bad("app hostname", h);
+  if (e.mode === "cloudflare") {
+    for (const [what, h] of [["board hostname", e.board], ["sign-in hostname", e.admin]] as const) if (h !== undefined && (!HOST.test(h) || h !== h.toLowerCase())) throw bad(what, h);
+    if (e.board !== undefined && e.board === e.admin) throw new Error("the board and sign-in hostnames must differ");
+  }
   return e;
 }
 
@@ -154,19 +158,23 @@ http://:3130 {
 const HEAD = "# written by aidenhq-updater; edits are replaced\n";
 const off = (global: string) => global.replace("auto_https disable_redirects", "auto_https off");
 
-/** A legacy address the install kept (a port the board or its admin listener once answered on): it sends the browser to the board,
- * and a Paperclip task link (`/<prefix>/issues/<identifier>`, old chat messages carry them) to that task on the board. */
-function redirectSite(host: string, origin: string, tls = ""): string {
-  return `# A legacy address of this install: it sends the browser to the board.
-https://${host} {
-${tls}	@task path_regexp task ^/[A-Za-z0-9_-]+/issues/([A-Za-z]+-[0-9]+)/?$
+/** What a legacy address does: a Paperclip task link (`/<prefix>/issues/<identifier>`, old chat messages carry them) opens that task on
+ * the board, and everything else goes to the same path on the board. */
+const redirectBody = (origin: string) => `	@task path_regexp task ^/[A-Za-z0-9_-]+/issues/([A-Za-z]+-[0-9]+)/?$
 	handle @task {
 		redir ${origin}/#/t/{re.task.1} 302
 	}
 	handle {
 		redir ${origin}{uri} 308
 	}
-	import response
+`;
+
+/** A legacy address the install kept (a port the board or its admin listener once answered on): it sends the browser to the board,
+ * and a Paperclip task link (`/<prefix>/issues/<identifier>`, old chat messages carry them) to that task on the board. */
+function redirectSite(host: string, origin: string, tls = ""): string {
+  return `# A legacy address of this install: it sends the browser to the board.
+https://${host} {
+${tls}${redirectBody(origin)}	import response
 }
 `;
 }
@@ -229,12 +237,17 @@ https://${e.name}:${DOOR_PORT} {
     case "cloudflare":
       // The tunnel reaches Caddy over the compose network: no inbound port, and the Host the visitor used is what the upstream sees.
       // The board and sign-in names go to the kernel; apps, doors and every other name under the domain go to the gate.
+      // A migrated install's own board hostname goes to the kernel too, and its old sign-in hostname redirects to the board.
+      const old = redirectHost(e);
       return `${HEAD}${off(GLOBAL)}${LOOPBACK}http://:${CLOUDFLARE_PORT} {
-	@kernel host board.${e.domain} signin.${e.domain}
+	@kernel host board.${e.domain} signin.${e.domain}${e.board ? ` ${e.board}` : ""}
 	handle @kernel {
 		import outside
 	}
-	handle {
+${old ? `	@legacy host ${old}
+	handle @legacy {
+${redirectBody(originOf(e)).replace(/^(?=.)/gm, "\t")}	}
+` : ""}	handle {
 		import gate_outside
 	}
 	import response
@@ -266,6 +279,9 @@ export function tunnelHosts(domain: string, hosts: string[]): string[] {
   const covered = (h: string) => h.endsWith(`.${domain}`) && !h.slice(0, -domain.length - 1).includes(".");
   return [...new Set(hosts)].filter((h) => !fixed.has(h) && !covered(h)).sort();
 }
+
+/** Every hostname the tunnel routes besides the domain's fixed names: the apps' and a migrated install's own board and sign-in names. */
+export const tunnelRoutes = (e: Extract<Exposure, { mode: "cloudflare" }>): string[] => [...(e.hosts ?? []), ...[e.board, e.admin].filter((h): h is string => h !== undefined)];
 
 /** cloudflared's config for a domain: every public name goes to Caddy. The tunnel id comes from the credentials the owner linked. */
 export function renderCloudflared(domain: string, tunnelId: string, hosts: string[] = []): string {

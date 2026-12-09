@@ -25,8 +25,10 @@ export type Exposure =
   /** `port`: the board's https port when it is not 443 (a legacy install whose board was `https://<name>:8443`; it stays the origin,
    * so callbacks registered with vendors, push and installed apps keep working); `redirect`: ports that answer with a redirect to it. */
   | { mode: "tailscale"; name: string; ip: string; port?: number | undefined; redirect?: number[] | undefined }
-  /** `hosts`: the app hostnames the tunnel also routes to the gate, wherever their zone (the domain's own are the wildcard's). */
-  | { mode: "cloudflare"; domain: string; hosts?: string[] | undefined };
+  /** `hosts`: the app hostnames the tunnel also routes to the gate, wherever their zone (the domain's own are the wildcard's).
+   * `board` and `admin`: a migrated install's own board and sign-in hostnames when they are not `board.<domain>` and `signin.<domain>`
+   * (legacy's `board_hostname`, `admin_hostname`): the board keeps `board` as its origin and `admin` redirects to it. */
+  | { mode: "cloudflare"; domain: string; hosts?: string[] | undefined; board?: string | undefined; admin?: string | undefined };
 
 /** Where a front door (a hosting platform that signs people in and passes a signed identity header) reaches the gate. */
 export type Front = { address: string; port: number };
@@ -68,9 +70,12 @@ export function originOf(e: Exposure): string {
     case "tailscale":
       return e.port && e.port !== 443 ? `https://${e.name}:${e.port}` : `https://${e.name}`;
     case "cloudflare":
-      return `https://board.${e.domain}`;
+      return `https://${e.board ?? `board.${e.domain}`}`;
   }
 }
+
+/** The hostname a migrated cloudflare install's old sign-in address answers on with a redirect to the board, or none. */
+export const redirectHost = (e: Exposure): string | undefined => (e.mode === "cloudflare" && e.admin && e.admin !== `signin.${e.domain}` ? e.admin : undefined);
 
 /** The ports that answer with a redirect to the board: 443 when the board kept another port, and a legacy install's other addresses. */
 export function redirectPorts(e: Exposure): number[] {
