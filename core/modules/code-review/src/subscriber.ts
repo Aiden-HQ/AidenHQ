@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import { deliverBatch, isMap, readTool, text, type HostApi } from "@aidenhq/core-sdk";
 import { authorKind, classify, factsOf, tooMany, TOO_MANY_FILES, type FileChange } from "../recipe/tiers.ts";
-import { entryOf, tierOf, type Combo, type TierCfg, type Entry, type Moment } from "./config.ts";
+import { entryOf, rowAuthorKind, tierOf, tierStamp, type Combo, type TierCfg, type Entry, type Moment } from "./config.ts";
 import { capped, openOnlyPr, verdict } from "./rubric.ts";
 import { loadConfig } from "./settings.ts";
 import { LINE, postOf, unplacedOf } from "./post.ts";
@@ -37,6 +37,9 @@ function prOf(body: unknown, kind: string): Pr | undefined {
   return { repo, number: d.number, head: d.head, base: typeof d.base === "string" && /^[0-9a-f]{40}$/.test(d.base) ? d.base : null, base_ref: text(d.base_ref), draft: d.draft === true, fork: d.fork === true, author: isMap(body) ? text(body.author) : "", association: d.author_kind === "owner" ? "MEMBER" : "", own: d.author_kind === "agent" && d.fork !== true, open: !closed, merged: closed && d.merged === true };
 }
 
+/** A PR's facts from its row: the inputs a head is classified by, without a live base commit. */
+const prFromRow = (repo: string, number: number, r: Record<string, unknown>): Pr => ({ repo, number, head: text(r.head), base: null, base_ref: text(r.base_ref), draft: r.draft === true, fork: r.fork === true, author: text(r.author), association: text(r.association), own: r.own === true, open: true, merged: false });
+
 
 /** The PR's changed files, every page the GitHub module's reader gives (at most TOO_MANY_FILES); null when the PR has more. */
 async function filesOf(ctx: HostApi, p: Pr): Promise<FileChange[] | null> {
@@ -52,13 +55,39 @@ async function filesOf(ctx: HostApi, p: Pr): Promise<FileChange[] | null> {
   return out.length > TOO_MANY_FILES ? null : out;
 }
 
-/** The head's tier, read again unless it was read at this head under these rules and, `retargeted` false, against this base. */
-async function classifyHead(ctx: HostApi, tx: Tx, entry: Entry, p: Pr, retargeted: boolean): Promise<void> {
+/**
+ * The head's tier, read again unless it was read at this head under these rules and, `retargeted` false, against this base.
+ * The update names the head it classified: a push that landed while the files were read is never overwritten with the older head's
+ * tier (the push event classifies its own). Whether this head is now classified (false: a newer head took it meanwhile).
+ */
+async function classifyHead(ctx: HostApi, tx: Tx, entry: Entry, p: Pr, retargeted: boolean): Promise<boolean> {
+  const author = authorKind(p.author, p.association, p.own, p.fork);
+  const stamp = tierStamp(entry, author);
   const row = (await tx.query("select tier_head, tier_config from prs where repo = $1 and number = $2", [p.repo, p.number])).rows[0];
-  if (!retargeted && row?.tier_head === p.head && row.tier_config === entry.hash) return;
+  if (!retargeted && row?.tier_head === p.head && row.tier_config === stamp) return true;
   const files = await filesOf(ctx, p);
-  const c = files ? classify(factsOf(files, { author: authorKind(p.author, p.association, p.own, p.fork), base: p.base_ref, repo_class: entry.repo_class }), entry.rules) : tooMany(TOO_MANY_FILES + 1);
-  await tx.query("update prs set tier = $3, tier_rule = $4, tier_why = $5, tier_head = $6, tier_config = $7 where repo = $1 and number = $2", [p.repo, p.number, c.tier, c.rule, c.why.slice(0, 500), p.head, entry.hash]);
+  const c = files ? classify(factsOf(files, { author, base: p.base_ref, repo_class: entry.repo_class }), entry.rules) : tooMany(TOO_MANY_FILES + 1);
+  const updated = await tx.query("update prs set tier = $3, tier_rule = $4, tier_why = $5, tier_head = $6, tier_config = $7 where repo = $1 and number = $2 and head = $6", [p.repo, p.number, c.tier, c.rule, c.why.slice(0, 500), p.head, stamp]);
+  if (!updated.rowCount) return false;
+  await retireObsolete(ctx, tx, entry, p, c.tier);
+  return true;
+}
+
+/**
+ * The head's mandatory runs the new tier no longer names stop gating: a queued or running one is skipped (its check box stopped, so
+ * the old tier's reviewer stops spending) and a failed one keeps its cause but is marked non-mandatory. A posted review keeps its
+ * findings, which gate whatever the tier.
+ */
+async function retireObsolete(ctx: HostApi, tx: Tx, entry: Entry, p: Pr, tier: string): Promise<void> {
+  const found = tierOf(entry, tier);
+  if (!found) return;
+  const { rows } = await tx.query("select id, moment, engine, model, effort from runs where repo = $1 and number = $2 and head = $3 and mandatory and kind <> 'oneoff' and status in ('queued', 'running', 'failed')", [p.repo, p.number, p.head]);
+  for (const r of rows) {
+    const named = (r.moment === "push" ? found.cfg.on_push : found.cfg.on_open).some((c) => c.mandatory && c.engine === r.engine && c.model === r.model && c.effort === r.effort);
+    if (named) continue;
+    await tx.query("update runs set mandatory = false where id = $1 and mandatory", [text(r.id)]);
+    await skipRun(tx, text(r.id), "superseded: the tier changed");
+  }
 }
 
 /**
@@ -213,7 +242,8 @@ async function queue(tx: Tx, entry: Entry | undefined, e: Delivered, overtaken: 
 
 /** The work pass for one due PR at its current head: the head's tier (GitHub's file list), superseded runs of older heads, and the reviews its moment asks for. */
 async function reviewDue(ctx: HostApi, tx: Tx, entry: Entry, p: Pr, d: { moment: Moment | null; retargeted: boolean; moved: boolean }): Promise<void> {
-  await classifyHead(ctx, tx, entry, p, d.retargeted);
+  // The claim holds the PR's row, so its head is the one read; a head that moved meanwhile is marked due again by its event.
+  if (!(await classifyHead(ctx, tx, entry, p, d.retargeted))) return;
   const tier = (await tx.query("select tier from prs where repo = $1 and number = $2", [p.repo, p.number])).rows[0]?.tier;
   const found = tierOf(entry, typeof tier === "string" ? tier : "");
   // Only a new head supersedes: an edit or a draft toggle at the same head leaves its reviews running.
@@ -256,8 +286,8 @@ const WHY = /^ {0,3}aiden why\b/i;
 /** An open PR's row and its risk tier: a backlog PR (open at the repo's first look, recorded unclassified) waits for an ask (legacy), its head is classified now. */
 async function openPrTier(ctx: HostApi, tx: Tx, entry: Entry, repo: string, number: number): Promise<{ pr: { head: string; tier: string }; found: NonNullable<ReturnType<typeof tierOf>> } | undefined> {
   let pr = (await tx.query("select head, open, tier, base_ref, draft, fork, author, association, own from prs where repo = $1 and number = $2", [repo, number])).rows[0];
-  if (pr?.open === true && typeof pr.head === "string" && pr.tier === null) {
-    await classifyHead(ctx, tx, entry, { repo, number, head: pr.head, base: null, base_ref: text(pr.base_ref), draft: pr.draft === true, fork: pr.fork === true, author: text(pr.author), association: text(pr.association), own: pr.own === true, open: true, merged: false }, false);
+  if (pr?.open === true && typeof pr.head === "string") {
+    await classifyHead(ctx, tx, entry, prFromRow(repo, number, pr), false);
     pr = (await tx.query("select head, open, tier from prs where repo = $1 and number = $2", [repo, number])).rows[0];
   }
   const found = pr && pr.open === true ? tierOf(entry, text(pr.tier)) : undefined;
@@ -513,8 +543,8 @@ export async function onPullRequest(input: unknown, ctx: HostApi): Promise<(Effe
 /** The mandatory opening reviews this open head's tier names that the PR never had: a settings change adds them, and nothing else would queue them before the next push. */
 async function queueOwedOpening(tx: Tx, entry: Entry | undefined, at: { repo: string; number: number; head: string }): Promise<void> {
   if (!entry) return;
-  const r = (await tx.query("select head, open, draft, fork, tier, tier_head, tier_config from prs where repo = $1 and number = $2", [at.repo, at.number])).rows[0];
-  const found = r && r.open === true && r.head === at.head && r.tier_head === at.head && r.tier_config === entry.hash ? tierOf(entry, text(r.tier)) : undefined;
+  const r = (await tx.query("select head, open, draft, fork, author, association, own, tier, tier_head, tier_config from prs where repo = $1 and number = $2", [at.repo, at.number])).rows[0];
+  const found = r && r.open === true && r.head === at.head && r.tier_head === at.head && r.tier_config === tierStamp(entry, rowAuthorKind(r)) ? tierOf(entry, text(r.tier)) : undefined;
   if (!found || (r?.draft === true && !entry.drafts) || (r?.fork === true && entry.forks === "manual")) return;
   const pr = { ...at, base: null, base_ref: "", draft: false, fork: false, author: "", association: "", own: false, open: true, merged: false };
   await queueRuns(tx, pr, (await owed(tx, found.cfg, pr, "open")).filter((o) => o.combo.mandatory), "auto");
@@ -622,13 +652,23 @@ async function work(ctx: HostApi, position: string, tick: boolean): Promise<Work
     out.push(...(await ctx.db.tx(async (tx) => {
       const mine: CallEffect[] = [];
       // A bounded random sample each minute, so a large fleet stays within one transaction and any PR is reached within a few ticks.
-      const prs = (await tx.query("select repo, number, head, draft, fork from prs where open and number > 0 and tier_head = head order by random() limit 100")).rows;
+      const prs = (await tx.query("select repo, number, head, draft, fork, base_ref, author, association, own, tier_config from prs where open and number > 0 and tier_head = head order by random() limit 100")).rows;
       for (const r of prs) {
         const entry = entryOf(cfg, text(r.repo));
         // A draft, and a fork's PR under `forks: manual` (each review is a member's `aiden review`), get no review by themselves.
         if (!entry || (r.draft === true && !entry.drafts) || (r.fork === true && entry.forks === "manual")) continue;
         const at = { repo: text(r.repo), number: Number(r.number), head: text(r.head) };
-        if (await heal(tx, entry, at)) mine.push(...(await statusCall(tx, entry, at, position)));
+        // A stored tier keyed by another config (a rules hash or a cache from before the author-kind stamp) re-reads here.
+        let reclassified = false;
+        if (r.tier_config !== tierStamp(entry, rowAuthorKind(r))) {
+          // One PR's failed read is its own: the sample's other PRs still heal, and this one is tried again next tick.
+          // A push that landed while the files were read is not overwritten with this sample's older head.
+          try {
+            if (!(await classifyHead(ctx, tx, entry, prFromRow(at.repo, at.number, r), false))) continue;
+            reclassified = true;
+          } catch { continue; }
+        }
+        if ((await heal(tx, entry, at)) || reclassified) mine.push(...(await statusCall(tx, entry, at, position)));
       }
       return kept(tx, mine);
     })));

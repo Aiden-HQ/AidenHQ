@@ -1,14 +1,29 @@
 import { readOwn, z, type HostApi } from "@aidenhq/core-sdk";
-import type { Config } from "./api.ts";
+import { client as sourceClient, type Config } from "./api.ts";
+import type { GitHub } from "./client.ts";
 import { entriesOf } from "./maintained.ts";
 import { watched } from "./needs.ts";
 import { rates } from "./rate.ts";
-import { githubSource } from "./source.ts";
+import { fleetRepoListed, githubSource } from "./source.ts";
 
 // The github source's ops (decl, scopes, start, fetch), answered from the source mapping over the host's http.fetch.
 // What to cover comes from the module's settings.
 const list = (v: unknown): string[] => z.array(z.string()).catch([]).parse(v);
 const Row = z.object({ value: z.unknown() });
+
+// Whether the change feed reports a repository's events: one the settings name, or one the fleet org's feed lists — a live,
+// non-fork repo of that org. The fleet-org answer comes from the org listing the feed declares its scopes from (the owner's
+// sign-in), not from a repository read the App answers.
+export async function feedWatches(gh: GitHub, ctx: HostApi, full: string): Promise<boolean> {
+  const cfg = configOf(ctx);
+  const key = full.toLowerCase();
+  if ((await cfg.repos()).some((x) => x.toLowerCase() === key)) return true;
+  const [owner = ""] = full.split("/");
+  const fleetOrg = (await cfg.fleetOrg?.()) ?? "";
+  if (!fleetOrg || owner.toLowerCase() !== fleetOrg.toLowerCase()) return false;
+  const source = sourceClient({ http: watched(ctx), now: () => Date.now() }, rates, "call", "tool", gh.api.rest);
+  return fleetRepoListed(source, fleetOrg, full);
+}
 
 // settings.read answers { key: { value, rev } } for the module's own keys (an unset one reads as its declared default).
 export function configOf(ctx: HostApi): Config {
