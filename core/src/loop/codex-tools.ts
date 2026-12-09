@@ -1,6 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
-import { errText, inputValidator, type AttemptRef } from "../kinds/index.ts";
+import { CODEX_OWN_TOOLS, errText, inputValidator, TOOL_SEARCH_LIMIT, type AttemptRef } from "../kinds/index.ts";
+import { recordNotice } from "../events/index.ts";
 import type { AgentCalls, AgentTool } from "../sandbox/index.ts";
 import { OwnerCall, questionRoute, subjectOf, type AttemptCtx } from "../work/index.ts";
 import { readContext } from "./context.ts";
@@ -61,6 +62,14 @@ export type RunState = z.infer<typeof RunState>;
 
 /** The tools a Codex run is offered, in the loop's order. */
 export const codexTools = (offered: readonly ToolView[], untrusted: boolean): ToolView[] => offered.filter((t) => !HELD(t) && (!untrusted || UNTRUSTED_OK(t)));
+
+/**
+ * The agents (this process) already told about an offered set at the model host's tool limit: the notice is once per agent ever
+ * (its key), so a restart only repeats the work of finding it recorded.
+ */
+const warned = new Set<string>();
+/** Whether a run offering this many tools sends a request at the limit, with Codex's own functions beside them. */
+export const overToolLimit = (offered: number): boolean => offered + CODEX_OWN_TOOLS >= TOOL_SEARCH_LIMIT;
 const asMcp = (t: ToolView): AgentTool => ({ name: t.name, description: t.description, inputSchema: t.parameters, ack: t.connection === "core" && t.access !== "read" });
 
 export type CodexCallsDeps = EnvDeps & {
@@ -81,7 +90,21 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
     const a = caller.item ? await d.attempt({ ...caller.ref, box: { sandbox: caller.sandbox, gen: caller.gen } }, caller.item, caller.sandbox) : undefined;
     if (!a) return undefined;
     const ctx = await store.tx((tx) => readContext(tx, a));
-    return { a, tools: codexTools(ctx.tools, caller.untrusted) };
+    const tools = codexTools(ctx.tools, caller.untrusted);
+    if (overToolLimit(tools.length) && !warned.has(a.agent)) {
+      warned.add(a.agent);
+      await warnTooMany(a, tools.length);
+    }
+    return { a, tools };
+  };
+  // Over the limit, OpenRouter may stand the tools behind its own search and lose their arguments: nothing is dropped, but the
+  // owner is told once which agent and how many, so its grants can be narrowed (a settings change, never a prompt rule).
+  const warnTooMany = async (a: AttemptCtx, offeredTools: number) => {
+    const key = (await store.tx((tx) => tx.query("select key, name from core.agents where workspace_id = $1 and id = $2", [a.ws, a.agent]))).rows[0];
+    const who = key ? `${String(key.name)} (${String(key.key)})` : a.agent;
+    const text = `${who} is offered ${offeredTools} tools, at or over the ${TOOL_SEARCH_LIMIT - CODEX_OWN_TOOLS} a run can carry beside Codex's own: the model host may then lose the arguments of its tool calls. Narrow its grants to the tools it uses.`;
+    console.warn(`codex tools: ${text}`);
+    await store.tx((tx) => recordNotice(tx, a.ws, { source: "tool-limit", key: `agent:${a.agent}`, actor: { kind: "system" }, notice: { kind: "info", text } }));
   };
   const STALE = { text: "error: stale_authority: this run no longer holds its task", isError: true };
   return {

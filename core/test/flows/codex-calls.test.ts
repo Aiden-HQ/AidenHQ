@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { AgentId, SandboxId, WorkspaceId, type TaskId } from "../../src/kinds/index.ts";
-import { REPEAT_MAX, RunState } from "../../src/loop/index.ts";
+import { overToolLimit, REPEAT_MAX, RunState } from "../../src/loop/index.ts";
 import { itemOwner } from "../../src/work/index.ts";
 import type { AgentCalls } from "../../src/sandbox/index.ts";
 import { loopWorld, type LoopWorld } from "../loop-world.ts";
@@ -19,8 +19,9 @@ afterEach(async () => {
 let SBX: SandboxId;
 
 // An agent whose attempt on a task waits on its agent box (no computer here: a stub launcher keeps the box launching).
-async function waiting(l: LoopWorld) {
+async function waiting(l: LoopWorld, extraTools = 0) {
   const agent = await l.agent("aiden");
+  for (let i = 0; i < extraTools; i++) await l.tool(agent, "bulk", `t${i}`);
   await l.tool(agent, "gh", "pr_read", { schema: { type: "object", properties: { q: { type: "string" } }, required: ["q"] } });
   await l.tool(agent, "gh", "pr_comment", { access: "write", fenced: false });
   const task = await l.task(agent, { title: "Look into it" });
@@ -99,6 +100,22 @@ test("a box's calls run the loop's tools as the attempt, detach writes, and keep
   await ac.call(caller(), "core__task_close", { status: "cancelled" });
   expect(await state()).toMatchObject({ close: "cancelled", worked: true, armed: true, created: 0, advice: 0, reads: ["gh.pr_read"], wrote: true });
 }, 30_000);
+
+// A request at OpenRouter's tool limit may lose the arguments of its tool calls: nothing is dropped from the run, but the owner is told
+// once, for the agent, how many tools it is offered.
+test("an agent offered tools at the model host's limit is reported to the owner once, and keeps every tool", async () => {
+  w = await loopWorld({ manualBoxes: true });
+  const l = w;
+  const { ac, caller } = await waiting(l, 75);
+  const first = await ac.tools(caller());
+  expect(overToolLimit(first?.length ?? 0)).toBe(true);
+  expect(first?.map((t) => t.name)).toContain("bulk__t74");
+  await ac.tools(caller());
+  const notices = await l.q("select body->>'text' as text from events.log where workspace_id = $1 and source = 'tool-limit'", [l.ws]);
+  expect(notices.length).toBe(1);
+  expect(String(notices[0]?.text)).toContain(`is offered ${first?.length} tools`);
+  expect(overToolLimit(10)).toBe(false);
+});
 
 test("the same call answered the same way four times in a row is not run a fifth time and marks the run looped; failing calls are counted", async () => {
   w = await loopWorld({ manualBoxes: true });

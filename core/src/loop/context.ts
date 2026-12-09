@@ -56,6 +56,8 @@ const ToolRow = z.object({
   input_schema: z.record(z.string(), z.unknown()),
   access: z.enum(["read", "write", "destructive"]),
   fenced: z.boolean(),
+  // Its connection has no sign-in (never connected, or signed out): no call to it can run.
+  offline: z.boolean(),
 });
 const PromptRow = z.object({ module: z.string(), id: z.string(), text: z.string(), applies: z.unknown(), first: z.boolean() });
 const TaskRow = z.object({ title: z.string(), body: z.string(), ptitle: z.string().nullable(), pbody: z.string().nullable(), chat: z.boolean(), aside_of: z.string().nullable() });
@@ -117,8 +119,9 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
 
   const granted = (
     await tx.query(
-      `select t.connection, t.tool, t.description, t.input_schema, t.access, t.fenced from core.grants g
+      `select t.connection, t.tool, t.description, t.input_schema, t.access, t.fenced, coalesce(c.status = 'needs_connect', false) as offline from core.grants g
        join core.tools t on t.workspace_id = g.workspace_id and t.connection = g.connection and t.tool = g.tool
+       left join core.connections c on c.workspace_id = g.workspace_id and c.name = g.connection
        where g.workspace_id = $1 and g.agent_id = $2 and t.drift is null order by t.connection, t.tool`,
       [ref.ws, ref.agent],
     )
@@ -126,17 +129,20 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
     const t = ToolRow.parse(r);
     // The catalog marks such a tool unavailable at its refresh; one loaded before that refresh is left out here.
     if (toolUnavailable(t.connection, t.tool, t.input_schema)) return [];
-    return [toolView(t.connection, t.tool, { description: t.description, parameters: withoutGoalArg(t.input_schema), access: t.access, fenced: t.fenced })];
+    return [{ offline: t.offline, view: toolView(t.connection, t.tool, { description: t.description, parameters: withoutGoalArg(t.input_schema), access: t.access, fenced: t.fenced }) }];
   });
+  // A connection with no sign-in offers no tools: its calls only fail, and "Connections down" tells the agent so. This also keeps
+  // a request under the model host's tool limit (TOOL_SEARCH_LIMIT) for every install, whatever it has connected.
+  const offered = granted.filter((g) => !g.offline).map((g) => g.view);
   const scope = await scopeOf(tx, ref.ws, item.work_item);
   // A recipe run is offered what its scope names plus its outcome tools; owner chat is never offered a destructive tool or
   // the coding tool (that work goes to a self-task, so the chat never waits on a decision or a box). [R:core.no-chat-suspension]
   const waits = (t: ToolView) => t.access === "destructive" || suspends(t);
   const inScope = (t: ToolView) => scope === null || scope.includes(`${t.connection}.${t.tool}`);
   // A granted local core tool comes with the grants above; the settler's own tools also come to the settler.
-  const held = new Set(granted.map((t) => `${t.connection}.${t.tool}`));
+  const held = new Set(granted.map((g) => g.view).map((t) => `${t.connection}.${t.tool}`));
   const local = d.coreTools().filter((l) => !l.granted || (agent.settler && l.settler && !held.has(`core.${l.view.tool}`)));
-  const tools = [...granted.filter(inScope), ...local.filter((l) => l.outcome || inScope(l.view)).map((l) => l.view)].filter((t) => !(chat && waits(t)));
+  const tools = [...offered.filter(inScope), ...local.filter((l) => l.outcome || inScope(l.view)).map((l) => l.view)].filter((t) => !(chat && waits(t)));
   const names = new Set<string>();
   for (const t of tools) {
     if (names.has(t.name)) throw new Error(`two tools are offered as ${t.name}`);
@@ -264,7 +270,7 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
       decisions: ownerDecisionsBlock(profile),
       task: { title: t.title, body: t.body, ...(t.ptitle !== null ? { parent: { title: t.ptitle, body: t.pbody ?? "" } } : {}), ...(about ? { about } : {}) },
       sources: await sourcesOf(tools, d.guides()),
-      down: await downOf(tx, ref.ws, tools),
+      down: await downOf(tx, ref.ws, [...tools, ...granted.filter((g) => g.offline && inScope(g.view)).map((g) => g.view)]),
       thread,
       ...(threadLeftOut ? { threadLeftOut } : {}),
       inputs,

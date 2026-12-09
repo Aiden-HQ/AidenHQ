@@ -108,6 +108,23 @@ test("ungranted tools are absent", async () => {
   expect(text(r ?? { instructions: "", tools: [], input: [] })).not.toContain("slack_delete_everything");
 });
 
+// A connection with no sign-in can run no call: its tools are not offered (every one is a function in the model request, and a
+// request at the model host's tool limit loses its tool arguments), and the context still names it as down.
+test("tools of a connection that needs connecting are not offered, and the connection is named down", async () => {
+  w = await world();
+  const { agent, seen } = await recorder("reader");
+  await tool("slack", "slack_history");
+  await tool("lightdash", "run_query");
+  await grant(agent, "slack", "slack_history");
+  await grant(agent, "lightdash", "run_query");
+  await w.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'slack', 'official', 'd', 'loaded'), ($1, 'lightdash', 'official', 'd', 'loaded')", [w.ws]);
+  await w.q("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'slack', 'slack', '{\"kind\":\"http\"}', 'connected'), ($1, 'lightdash', 'lightdash', '{\"kind\":\"http\"}', 'needs_connect')", [w.ws]);
+  await w.settled(await w.task(agent));
+  const [r] = seen;
+  expect(r?.tools.map((t) => t.name)).toEqual(["slack__slack_history"]);
+  expect(text(r ?? { instructions: "", tools: [], input: [] })).toContain("lightdash");
+});
+
 test("module prompts and skills reach the agent from any tier", async () => {
   w = await world();
   const root = mkdtempSync(join(tmpdir(), "kit-"));

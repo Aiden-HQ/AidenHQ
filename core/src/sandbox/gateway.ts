@@ -3,7 +3,7 @@ import { z } from "zod";
 import { GENERATION, refusalStatus, refusedInBand, OPENROUTER, OPENROUTER_WEB_SEARCH_TOKENS, OPENROUTER_WEB_SEARCH_USD, servedBy, ZDR_ROUTING, type CatalogModel, type Classified, type Provider } from "../models/index.ts";
 import { chargeChild, releaseChild, settleChild, stampChild, type LimitsOf, type SpendRef, type TrueUp } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
-import { isMap } from "../kinds/index.ts";
+import { isMap, TOOL_SEARCH_LIMIT } from "../kinds/index.ts";
 
 // A box's harness calls, passed through to the provider the session launched on and billed as children of its spend
 // envelope: OpenRouter with ZDR forced, or the ChatGPT plan's Codex backend (an agent run's Responses calls, as legacy's
@@ -164,7 +164,7 @@ function usageTap(sse: boolean, onGeneration: (id: string) => Promise<void>, onF
 const Body = z.looseObject({ model: z.string().min(1).max(200) });
 
 // OpenRouter's deferred-tool protocol, asking it to defer none of a request's tools (none, below its threshold).
-const NO_DEFERRAL = { profile: "universal", protocol: "v1", search: { type: "bm25", max_results: 5 }, validation: "runtime", min_deferred_tools: 100 } as const;
+const NO_DEFERRAL = { profile: "universal", protocol: "v1", search: { type: "bm25", max_results: 5 }, validation: "runtime", min_deferred_tools: TOOL_SEARCH_LIMIT } as const;
 // An account the protocol is not open to refuses it outright; such an account gets no managed search either, so it is not sent again.
 let deferralRefused = false;
 const DEFERRAL_REFUSED = /deferred-tool protocol is unavailable/i;
