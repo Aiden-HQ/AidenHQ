@@ -19,7 +19,7 @@ settings:
     title: Local Grafana MCP address
     default: http://aidenhq-monitoring-mcp-grafana-c0342eb0cf6cfd16:8000/mcp
     type: url
-  # Grafana's https address on the tailnet, e.g. https://host.tailnet.ts.net:8444. Links in Grafana use it; empty = http://localhost:3131.
+  # Grafana's own address, for its links. The updater sets it from the exposure (https://<board host>:8444, grafana.<domain>); this value only counts in local mode, where empty = http://localhost:3131.
   grafana_root_url:
     title: Grafana address
     default: ""

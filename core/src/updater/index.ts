@@ -29,3 +29,4 @@ export { seedFiles } from "./seed.ts";
 export { moduleVolume, volumeOwners } from "./module-services.ts";
 export { carryServices, serviceLine, servicePlans, type ServicePlan } from "./services-carry.ts";
 export { hostSetup } from "./setup.ts";
+export { TRUSTED_WEB, freeTailscalePort, trustedOf, type TrustedWeb } from "./trusted-web.ts";
