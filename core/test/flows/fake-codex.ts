@@ -2,7 +2,8 @@
 // notifies as Codex does. FAKE_CODEX_MODE: `steer` (a steer is read at once; the turn completes once FAKE_CODEX_STEERS were),
 // `refuse` (every steer is refused), `unread` (a steer is accepted, never read, and the turn completes), `missing` (the pinned
 // registry answers a tool the thread's catalog lacks with a failed function-call output), `missing-provider` (the provider refuses
-// it in an error notification); both never complete the turn. The turn ends by itself after FAKE_CODEX_HOLD_MS. Every steer's
+// it in an error notification), `reads-marker` (command output that merely mentions the refusal words, and the turn completes).
+// `missing` and `missing-provider` never complete the turn. The turn ends by itself after FAKE_CODEX_HOLD_MS. Every steer's
 // params are appended to FAKE_CODEX_LOG.
 import { appendFileSync } from "node:fs";
 import { createInterface } from "node:readline";
@@ -42,6 +43,12 @@ for await (const line of createInterface({ input: process.stdin })) {
       if (mode === "missing-provider") {
         // A resumed thread's provider says the tool is not in the conversation: an error notification.
         for (let i = 0; i < 2; i++) send({ method: "error", params: { error: { message: 'Tool "core__task_get" does not exist in this conversation' } } });
+        break;
+      }
+      if (mode === "reads-marker") {
+        // A grep or a cat of the harness itself: the words are in the output, but this is not the registry's refusal.
+        if (raw) send({ method: "rawResponseItem/completed", params: { item: { type: "function_call_output", output: "core/image/runner/harness-codex.ts:33: unsupported call: <name>\ncore/image/runner/harness-codex.ts:34: does not exist in this conversation" } } });
+        setTimeout(finish, hold);
         break;
       }
       send({ method: "item/started", params: { item: { type: "commandExecution", command: "bun test src/a.test.ts" } } });

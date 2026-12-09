@@ -96,6 +96,8 @@ export type CodeSessionSpec = z.infer<typeof CodeSessionSpec>;
 export const AGENT_REPOS_MAX = 5;
 /** A repo an agent run may name: `owner/name`, neither part starting with a dot. */
 export const AGENT_REPO = /^[\w-][\w.-]{0,99}\/[\w-][\w.-]{0,99}$/;
+/** The MCP tool names a harness registered for a thread's first turn: a digest of the sorted, deduplicated names and their count. */
+export const ToolCatalog = z.object({ hash: z.string().regex(/^[0-9a-f]{64}$/), count: z.number().int().nonnegative() }).strict();
 // An agent's own run (ADR 0024): one turn of its harness on the task's thread in its workspace volume, whose tools are its live
 // attempt's over MCP. The harness is the one legacy ran on the provider: Codex on OpenRouter and the ChatGPT plan, Claude Code on
 // the owner's Claude plan (legacy engine-claude), which calls Anthropic itself on the mounted login, held to `plan.budgetUsd`. `prompt` is the turn input on a resumed thread; `fullPrompt` the first-turn prompt when none resumes (absent: `prompt`).
@@ -112,9 +114,9 @@ export const AgentSessionSpec = z
     fresh: z.boolean(),
     // Which tools this run's attempt was offered (a digest of their names): a thread resumes only under the set it began with.
     toolSet: z.string().regex(/^[0-9a-f]{64}$/).optional(),
-    // The MCP tool names the harness registered for the thread's first turn (a digest and their count): a thread resumes only under
-    // that catalog, and a run that would serve another starts a fresh thread.
-    toolCatalog: z.object({ hash: z.string().regex(/^[0-9a-f]{64}$/), count: z.number().int().nonnegative() }).strict().optional(),
+    // The MCP tool names the harness registered for the thread's first turn: a thread resumes only under that catalog, and a run
+    // that would serve another starts a fresh thread.
+    toolCatalog: ToolCatalog.optional(),
     // The kernel replaced a box that went away: the thread its volume holds is resumed, never forgotten for `fresh`.
     replaced: z.boolean().optional(),
     repos: z.array(z.string().regex(AGENT_REPO, "owner/name")).max(AGENT_REPOS_MAX),

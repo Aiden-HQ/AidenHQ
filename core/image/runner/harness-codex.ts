@@ -30,17 +30,13 @@ export function codexArgv(spec: SessionSpec): string[] {
 
 // The items that are work done in the box: a command, a file change, a web search.
 const WORK_ITEMS = new Set(["commandExecution", "fileChange", "webSearch"]);
-// Codex refuses a tool its thread's cached catalog lacks: a resumed thread's provider says the tool is not in the conversation,
-// and the pinned registry answers a call it does not know with `unsupported call: <name>`, a function-call output to the model.
-// Such a call never reaches the kernel's MCP, so the repeat guard cannot see it: the run ends instead of trying again, and the
-// next run starts a fresh thread (never the incomplete catalog).
+// A tool the thread's catalog lacks ends the run: the provider says it is not in the conversation, or the pinned registry answers `unsupported call: <name>`, and the next run starts a fresh thread.
 const MISSING_TOOL = /does not exist in this conversation|unsupported call: /;
 type Turn = { id?: string; status?: string; error?: { message?: string } | null };
 type Item = { type?: string; text?: string; command?: string; server?: string; tool?: string; arguments?: unknown; query?: string; changes?: { path?: string }[]; content?: { text?: string }[]; error?: unknown; output?: unknown };
 type Message = { id?: number; method?: string; result?: unknown; error?: { message?: string }; params?: { turn?: Turn; error?: unknown; item?: Item; delta?: unknown } };
 const sleep = (ms: number, signal: AbortSignal) => new Promise<void>((ok) => (signal.aborted ? ok() : (signal.addEventListener("abort", () => ok(), { once: true }), void setTimeout(ok, ms))));
-// A function-call output's body: Codex 0.166.0 serializes it directly as a string or content items; an older build wrapped it
-// in `{ success, body }`. `success` is not serialized, so it is never required.
+// A function-call output's body: 0.166.0 serializes it directly as a string or content items, and an older build wrapped it in `{ success, body }`, whose `success` is never serialized.
 const ContentItem = z.looseObject({ text: z.string().optional() });
 const OutputBody = z.union([z.string(), z.array(ContentItem), z.looseObject({ body: z.union([z.string(), z.array(ContentItem)]).optional() })]);
 const outputText = (output: unknown): string | undefined => {
@@ -50,11 +46,12 @@ const outputText = (output: unknown): string | undefined => {
   return typeof body === "string" ? body : body?.map((c) => c.text ?? "").join("\n");
 };
 
-/** The pinned registry's miss is a failed function-call output to the model, never an error field. */
+/** The pinned registry's miss is its whole function-call output, one line naming the tool: command output that merely mentions it is not a miss. */
+const REFUSED_CALL = /^unsupported call: \S+$/;
 const refusedOutput = (item: Item | undefined): string | undefined => {
   if (item?.type !== "function_call_output") return undefined;
-  const said = outputText(item.output);
-  return said !== undefined && MISSING_TOOL.test(said) ? said.slice(0, 500) : undefined;
+  const said = outputText(item.output)?.trim();
+  return said !== undefined && REFUSED_CALL.test(said) ? said.slice(0, 500) : undefined;
 };
 
 /** The message of Codex's refusal: a tool absent from the thread's catalog is never text the run merely read. */
@@ -172,8 +169,7 @@ export const codex: Harness = {
       await call("initialize", { clientInfo: { name: "aidenhq", title: "AidenHQ", version: "1" }, capabilities: { experimentalApi: true } });
       proc.child.stdin?.write(`${JSON.stringify({ method: "initialized", params: {} })}\n`);
       const base = { cwd: o.workdir, approvalPolicy: "never", sandbox: "danger-full-access", model: spec.model };
-      // The pinned registry's miss arrives only as a raw Response item, which 0.166.0 emits only for a thread whose start opted
-      // in; `thread/resume` has no such field, so a resumed thread's miss is caught by the provider's own error below.
+      // The registry's miss arrives only as a raw Response item, which 0.166.0 emits only when `thread/start` opts in (`thread/resume` has no such field, so its miss is the provider error below).
       const started = await call(o.resume ? "thread/resume" : "thread/start", o.resume ? { ...base, threadId: o.resume, excludeTurns: true } : { ...base, experimentalRawEvents: true });
       const id = threadId(started);
       session = id;

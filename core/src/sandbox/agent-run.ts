@@ -1,6 +1,6 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { AGENT_REPO, AGENT_REPOS_MAX, AgentSessionSpec, SessionResult } from "../../launcher/protocol.ts";
+import { AGENT_REPO, AGENT_REPOS_MAX, AgentSessionSpec, SessionResult, ToolCatalog } from "../../launcher/protocol.ts";
 import { append } from "../events/index.ts";
 import { refuse, SandboxId, TaskId, type AttemptRef, type Refusal, type WorkspaceId } from "../kinds/index.ts";
 import { closeEnvelope, envelopeUsd, holds, reserveEnvelope, type LimitsOf, type TrueUp } from "../policy/index.ts";
@@ -108,7 +108,6 @@ export const agentVolume = (ws: string, agent: string, task: string) => `ws-${cr
 
 const Thread = z.object({ spec: z.unknown(), provider: z.string(), harness_session: z.string().nullable(), volume: z.string().nullable(), result: z.unknown().nullable() });
 const Frozen = z.looseObject({ handbook: z.string(), fresh: z.boolean() });
-const ToolCatalog = z.object({ hash: z.string(), count: z.number().int() }).strict();
 const ThreadSpec = z.looseObject({ toolSet: z.string().optional(), toolCatalog: ToolCatalog.optional() });
 
 /** What the model is offered, as one digest of the tool names: an untrusted task is offered only the core's. */
