@@ -5,7 +5,7 @@ import type { HostWorld } from "../../../test/modhost-world.ts";
 import { render } from "../src/post.ts";
 import { runId } from "../src/state.ts";
 import { sharedWorld } from "../../../test/shared-world.ts";
-import { finishCheck, newRuns, postOutcome, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
+import { finishCheck, newRuns, postOutcome, tick, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
 
 // One world for the file, emptied before each journey; journeys use their own PRs and filter what they read.
 const fresh = sharedWorld(bootReviewWorld, resetReviewWorld);
@@ -15,6 +15,11 @@ const [A, B] = ["a", "b"].map((x) => x.repeat(40)) as [string, string];
 const REPO = "acme/app";
 const T = '"mod_code_review"';
 const FILES = [{ filename: "src/a.ts", additions: 20, deletions: 5 }];
+const SMALL = [
+  { filename: "src/a.ts", additions: 3, deletions: 0 },
+  { filename: "src/b.ts", additions: 3, deletions: 0 },
+  { filename: "src/c.ts", additions: 2, deletions: 0 },
+];
 const GATE = { engine: "codex", model: "m/gate", effort: "low", mandatory: true };
 const WATCHED = { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { push_rounds: 1, on_open: [GATE] } } }] };
 
@@ -77,6 +82,35 @@ test("a rename's old path counts for the tier rules", async () => {
   h = await fresh({ code_review: { repos: [{ repo: REPO }] } }, [{ filename: "docs/ci.yml", previous_filename: ".github/workflows/ci.yml", additions: 3, deletions: 1 }]);
   await deliver(h, event("pull_request.opened", pr(7, A)));
   expect(await rows(h, `select tier from ${T}.prs`)).toEqual([{ tier: "sensitive" }]);
+});
+
+test("an author-kind change at the same head re-reads the row and tier from its edit and from a resync", async () => {
+  h = await fresh({ code_review: { repos: [{ repo: REPO }] } }, SMALL);
+  // An outsider's small change is sensitive under the default rules.
+  await deliver(h, event("pull_request.opened", pr(7, A, { author_kind: "outside" })));
+  expect(await rows(h, `select tier, author, association, own, tier_head from ${T}.prs`)).toEqual([{ tier: "sensitive", author: "dev", association: "", own: false, tier_head: A }]);
+  const sensitive = (await rows(h, `select count(*)::int as n from ${T}.runs where number = 7`))[0].n;
+  // Re-judged as the install's own App at the same head: the row and tier re-read, and the edit queues no review.
+  await deliver(h, event("pull_request.edited", pr(7, A, { author_kind: "agent" })));
+  expect(await rows(h, `select tier, author, association, own, tier_head, tier_config like '%:member' as restamped from ${T}.prs`)).toEqual([{ tier: "trivial", author: "dev", association: "", own: true, tier_head: A, restamped: true }]);
+  expect((await rows(h, `select count(*)::int as n from ${T}.runs where number = 7`))[0].n).toBe(sensitive);
+  expect(await rows(h, `select status, mandatory from ${T}.runs where number = 7`)).toEqual([{ status: "skipped", mandatory: false }]);
+  // The same event again changes nothing.
+  await deliver(h, event("pull_request.edited", pr(7, A, { author_kind: "agent" })));
+  expect(await rows(h, `select tier, author, association, own from ${T}.prs`)).toEqual([{ tier: "trivial", author: "dev", association: "", own: true }]);
+  expect((await rows(h, `select count(*)::int as n from ${T}.runs where number = 7`))[0].n).toBe(sensitive);
+  // The author kind returning names the sensitive tier again: the tick revives that same review as a required one.
+  await deliver(h, event("pull_request.edited", pr(7, A, { author_kind: "outside" })));
+  await tick(h);
+  expect(await rows(h, `select status <> 'skipped' as live, mandatory from ${T}.runs where number = 7`)).toEqual([{ live: true, mandatory: true }]);
+  // A resync names the same author change for a PR it opens: the synthesized edit re-reads it too.
+  await deliver(h, event("github.resync", { open: [pr(8, A, { author_kind: "outside" })] }));
+  expect(await rows(h, `select tier, author, association, own from ${T}.prs where number = 8`)).toEqual([{ tier: "sensitive", author: "dev", association: "", own: false }]);
+  await deliver(h, event("github.resync", { open: [pr(8, A, { author_kind: "agent" })] }));
+  expect(await rows(h, `select tier, author, association, own, tier_head from ${T}.prs where number = 8`)).toEqual([{ tier: "trivial", author: "dev", association: "", own: true, tier_head: A }]);
+  expect((await rows(h, `select count(*)::int as n from ${T}.runs where number = 8`))[0].n).toBe(1);
+  // The same resync again synthesizes nothing.
+  expect(await deliver(h, event("github.resync", { open: [pr(8, A, { author_kind: "agent" })] }))).toEqual([]);
 });
 
 test("an answer in a finding's own thread closes it, from the PR's author or a member; a lookalike thread or a stranger closes nothing", async () => {

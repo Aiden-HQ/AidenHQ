@@ -29,12 +29,14 @@ type Pr = { repo: string; number: number; head: string; base: string | null; bas
 // The GitHub source's event as it is logged: the repo is the event's `resource`, the login its `author`, and the PR's own facts are in
 // `data`; `author_kind` is owner (an owner, member or collaborator), agent (a PR our agents wrote) or outside. A PR is open for every
 // kind but `closed`. `agent` rests on a footer anyone can paste: only a same-repository PR (its author can push here) is own.
+/** The row facts a PR's author kind names, as `prOf` derives them: the inputs `authorKind` reads. */
+const authorFacts = (kind: unknown, fork: boolean): { association: string; own: boolean } => ({ association: kind === "owner" ? "MEMBER" : "", own: kind === "agent" && !fork });
 function prOf(body: unknown, kind: string): Pr | undefined {
   const d = isMap(body) && isMap(body.data) ? body.data : undefined;
   const repo = isMap(body) ? text(body.resource).toLowerCase() : "";
   if (!d || !repo || typeof d.number !== "number" || typeof d.head !== "string") return undefined;
   const closed = kind === "pull_request.closed";
-  return { repo, number: d.number, head: d.head, base: typeof d.base === "string" && /^[0-9a-f]{40}$/.test(d.base) ? d.base : null, base_ref: text(d.base_ref), draft: d.draft === true, fork: d.fork === true, author: isMap(body) ? text(body.author) : "", association: d.author_kind === "owner" ? "MEMBER" : "", own: d.author_kind === "agent" && d.fork !== true, open: !closed, merged: closed && d.merged === true };
+  return { repo, number: d.number, head: d.head, base: typeof d.base === "string" && /^[0-9a-f]{40}$/.test(d.base) ? d.base : null, base_ref: text(d.base_ref), draft: d.draft === true, fork: d.fork === true, author: isMap(body) ? text(body.author) : "", ...authorFacts(d.author_kind, d.fork === true), open: !closed, merged: closed && d.merged === true };
 }
 
 /** A PR's facts from its row: the inputs a head is classified by, without a live base commit. */
@@ -240,11 +242,13 @@ async function queue(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Delivere
 async function queueRuns(tx: Tx, p: { repo: string; number: number; head: string }, owedRuns: { combo: Combo; moment: Moment }[], kind: string): Promise<void> {
   for (const o of owedRuns) {
     const id = runId({ repo: p.repo, number: p.number, head: p.head, moment: o.moment, kind }, o.combo);
-    await tx.query(
+    const revived = await tx.query(
       `insert into runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, 'queued')
-       on conflict (id) do update set status = 'queued', why = null, check_id = null, check_hash = null, receipt = null, posted = null, partial = null, post_position = null, cause_position = null, started_at = null, ended_at = null, created_at = now() where runs.status = 'skipped'`,
+       on conflict (id) do update set status = 'queued', mandatory = excluded.mandatory, why = null, check_id = null, check_hash = null, receipt = null, posted = null, partial = null, post_position = null, cause_position = null, started_at = null, ended_at = null, created_at = now() where runs.status = 'skipped'`,
       [id, p.repo, p.number, p.head, o.moment, kind.split(":")[0], o.combo.engine, o.combo.model, o.combo.effort, o.combo.mandatory],
     );
+    // A run retired from its tier keeps its failed or posted record; a tier that names it again makes it required again.
+    if (!revived.rowCount) await tx.query("update runs set mandatory = $2 where id = $1 and status <> 'skipped' and mandatory is distinct from $2", [id, o.combo.mandatory]);
   }
 }
 
@@ -468,24 +472,30 @@ async function onResync(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Deliv
   const repo = text(b.resource).toLowerCase();
   const open = isMap(b.data) && Array.isArray(b.data.open) ? b.data.open.filter(isMap) : [];
   if (!entry || !open.length) return [];
-  const rows = new Map((await tx.query("select number, head, open, draft, base_ref from prs where repo = $1", [repo])).rows.map((r) => [Number(r.number), r]));
+  const rows = new Map((await tx.query("select number, head, open, draft, base_ref, author, association, own from prs where repo = $1", [repo])).rows.map((r) => [Number(r.number), r]));
   const out: (Effect | CallEffect)[] = [];
   for (const p of open) {
     if (typeof p.number !== "number" || typeof p.head !== "string") continue;
     const row = rows.get(p.number);
+    const facts = authorFacts(p.author_kind, p.fork === true);
+    const authorMoved = row !== undefined && (row.author !== text(p.author) || row.association !== facts.association || row.own !== facts.own);
+    const baseMoved = row !== undefined && row.base_ref !== text(p.base_ref);
     const kind = !row ? "pull_request.opened"
       : row.open !== true ? "pull_request.reopened"
       : row.head !== p.head ? "pull_request.synchronize"
       : row.draft === true && p.draft !== true ? "pull_request.ready_for_review"
       : row.draft !== true && p.draft === true ? "pull_request.converted_to_draft"
-      : row.base_ref !== text(p.base_ref) ? "pull_request.edited"
+      : baseMoved ? "pull_request.edited"
+      : authorMoved ? "pull_request.edited"
       : undefined;
     if (!kind) continue;
+    // An author-only change carries the same marker the feed's own event does; a head move or retarget still wins.
+    const data = kind === "pull_request.edited" && authorMoved && !baseMoved ? { ...p, changed: "author" } : p;
     // A PR never seen opened gets its title and description as its opening event would carry them: the review reads them as the PR's intent.
     // A read that fails leaves the review without them rather than holding up the whole resync.
     const said = kind === "pull_request.opened" ? await readTool(ctx, "github", "github_issue_read", { repo, number: p.number }).catch(() => undefined) : undefined;
     const words = isMap(said) && typeof said.title === "string" ? { text: `${said.title}\n\n${text(said.body)}`.slice(0, 2000) } : {};
-    out.push(...(await onEvent(ctx, tx, entry, { position: e.position, kind, body: { resource: repo, author: text(p.author), data: p, ...words } }, false)));
+    out.push(...(await onEvent(ctx, tx, entry, { position: e.position, kind, body: { resource: repo, author: text(p.author), data, ...words } }, false)));
   }
   return out;
 }
