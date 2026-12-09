@@ -382,7 +382,9 @@ test("slots across the freeze fire exactly once", async () => {
   expect((await x.w.q("select paused from core.schedules where id = $1", [checkIn]))[0].paused).toBe(true);
   expect((await x.w.q("select paused from core.schedules where id = $1", [brief]))[0].paused).toBe(false);
   await until("the owed slot files", async () => (await x.w.q("select 1 from core.tasks where title = 'kit.brief'")).length === 1);
-  await Bun.sleep(2500);
+  // Two more scheduler passes (not the clock's backstop): a slot filed twice would show by the second.
+  await x.w.core.pass();
+  await x.w.core.pass();
   const keys = (await x.w.q("select key from core.inputs where key like $1 order by key", [`schedule:${brief}:%`])).map((r) => r.key);
   // The owed slot once, plus any slot the clock reached since (a run that crosses a half-hour boundary files that one live).
   const slots: string[] = [];
