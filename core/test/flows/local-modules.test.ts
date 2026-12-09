@@ -3,8 +3,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cutoverPart, checkLocalModules } from "../../src/cutover/index.ts";
-import { appSources } from "../../src/modhost/index.ts";
-import { readNamed } from "../../src/modhost/registry.ts";
+import { appSources, readNamed } from "../../src/modhost/index.ts";
 import { loginPool } from "../../src/store/index.ts";
 import { fixtures, hostWorld, type HostWorld } from "../modhost-world.ts";
 import { testDecl } from "../sources-fixture.ts";
@@ -105,10 +104,13 @@ test("a library manifest the kernel wrote before manifests named their version s
 }, 60_000);
 
 test("turning an official module on while an unpinned third-party folder's manifest takes its name keeps it refused", async () => {
-  const w = await hostWorld();
+  const tp = mkdtempSync(join(tmpdir(), "tp-clash-"));
+  writeFileSync(join(tp, "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: probe\ntitle: Theirs\ndescription: A third-party module named like an official one.\n");
+  const w = await hostWorld({ dirs: { thirdParty: [tp] } });
   try {
-    const tp = mkdtempSync(join(tmpdir(), "tp-clash-"));
-    writeFileSync(join(tp, "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: probe\ntitle: Theirs\ndescription: A third-party module named like an official one.\n");
+    const why = async () => String((await w.q("select why from core.modules where workspace_id = $1 and name = 'probe'", [w.ws]))[0]?.why);
+    expect(await why()).toContain("probe is an official module's name, and the third-party module");
+    // Turned on while the host runs, the module is read again: the live read finds the same clash.
     const got = await readNamed(w.core.store, w.ws, { official: join(fixtures, "official"), thirdParty: [tp] }, "probe", { bundles: { lib: "", out: "", sdk: "", builder: "" }, sandbox: { unavailable: "test" } });
     expect(got?.why).toContain("probe is an official module's name, and the third-party module");
   } finally {
