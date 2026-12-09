@@ -39,7 +39,12 @@ function registerPairing(server: McpServer, auth: Auth, account: () => string | 
     if (linked) return { state: "linked", account: linked };
     if (s.state === "ok") return { state: "waiting" }; // linked; the account has not been read yet
     if (s.state === "reconnecting") return { state: "waiting" }; // a carried session reconnecting by itself
-    if (s.state === "pending") return { state: "waiting", step: s.code ? { kind: "code", value: s.code } : { kind: "qr", ...(s.qr ? { value: s.qr } : {}) } };
+    if (s.state === "pending") {
+      // Paired, with the account still being read: nothing is left for the owner to do.
+      if (s.code) return { state: "waiting", step: { kind: "code", value: s.code } };
+      if (s.qr) return { state: "waiting", step: { kind: "qr", value: s.qr } };
+      return { state: "waiting" };
+    }
     return { state: "failed", why: s.detail ?? (s.state === "idle" ? "No sign-in is in progress: press Connect." : `The sign-in ${s.state}: press Connect again.`) };
   });
   run(PAIR_SUBMIT_TOOL, "WhatsApp asks for nothing typed on the board: its code is typed in WhatsApp.", PairSubmitArgs, () => {
