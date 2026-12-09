@@ -374,6 +374,11 @@ owns an app); the Fleet Steward has one. Without one an agent delegates to its d
 and the chief of staff (role `kernel.fleet-admin`) to anyone in its company (`delegateIds`, kernel/src/outcomes.ts). After editing `kernel/src/proxy.ts`,
 run `node scripts/sync-shared.ts`.
 
+`kernel.fleet-settle` (the Fleet Steward) settles stuck work on any task an agent made, a module's task an agent holds, a
+routine run with a holder agent, or an agent's part of an owner task the owner closed, and never a person's own task or
+chat, a routine run with no holder agent, or a log task: a status through the finish gate, and `task_route` to any agent;
+kernel `cp.ts` scope `settle`.
+
 ## Apps
 
 An app is always part of a module (official or local): its module's `apps:` entry (fields: `modules/apps-platform/apps-mcp/src/registry.ts`)

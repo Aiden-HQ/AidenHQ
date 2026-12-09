@@ -167,6 +167,10 @@ test("a fleet settler's refusal names route and cancel for another agent's task,
   const { error, patches } = await handoff({ cur: { id: "cur", identifier: "WOR-2", title: "Someone else's", status: "in_progress", assigneeAgentId: "other", createdByAgentId: "other" } });
   assert.match(error, /task_route it to the agent that does the work, or cancel it with task_cancel; task_finish only once it waits in review/);
   assert.deepEqual(patches, []);
+  // A routine run's holder, not a creator agent, is who the settler routes it to.
+  const routine = await handoff({ cur: { id: "cur", identifier: "WOR-2", title: "Routine run", status: "in_progress", assigneeAgentId: "other", originKind: "routine_execution" } });
+  assert.match(routine.error, /task_route it to the agent that does the work, or cancel it with task_cancel; task_finish only once it waits in review/);
+  assert.deepEqual(routine.patches, []);
 });
 
 test("a fleet settler's refusal names no move on a task that is already closed", async () => {
@@ -193,11 +197,17 @@ test("a fleet settler's refusal offers task_finish for another agent's task only
   }
 });
 
-test("a fleet settler's refusal does not name a status change on a task no agent filed", async () => {
-  const { error, patches } = await handoff({ cur: { id: "cur", identifier: "WOR-2", title: "Owner's own task", status: "in_progress", assigneeAgentId: "other", createdByUserId: "owner" } });
-  assert.match(error, /not yours to change: comment on it with task_comment/);
-  assert.doesNotMatch(error, /task_finish|task_cancel/);
-  assert.deepEqual(patches, []);
+test("a fleet settler's refusal names the state that blocks a task it cannot settle, never a status change", async () => {
+  for (const [blocked, state] of [
+    [{ createdByUserId: "owner" }, /it is the owner's own task/],
+    [{ originKind: "routine_execution", assigneeAgentId: null }, /it has no agent to hold it/],
+    [{}, /no agent made it/],
+  ] as const) {
+    const { error, patches } = await handoff({ cur: { id: "cur", identifier: "WOR-2", title: "Blocked", status: "in_progress", assigneeAgentId: "other", ...blocked } });
+    assert.match(error, state);
+    assert.doesNotMatch(error, /task_finish|task_cancel|not yours to change|Fleet Steward/);
+    assert.deepEqual(patches, []);
+  }
 });
 
 test("a closed own-part is refused before its comment, so a handoff cannot reopen it", async () => {

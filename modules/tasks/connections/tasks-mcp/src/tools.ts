@@ -1737,15 +1737,21 @@ const TOOLS: Record<string, Tool> = {
         // Name only the paths this task has: a closed task takes none, a settler's finish on another agent's task waits for `in_review`, an owner-made task takes no status change.
         const me = (await api("GET", "/api/agents/me")).id;
         const closed = ["done", "cancelled"].includes(String(current.status ?? ""));
+        const settleable = Boolean(current.createdByAgentId || (current.originKind === "routine_execution" && current.assigneeAgentId));
+        const blocked = current.originKind === "routine_execution" && !current.assigneeAgentId
+          ? "it has no agent to hold it"
+          : current.createdByUserId
+            ? "it is the owner's own task"
+            : "no agent made it";
         const how = closed
           ? `it is ${current.status}, and a fleet settler moves open work only: leave it closed, file a new task for anything still wanted, or comment on it with task_comment`
           : current.assigneeAgentId === me
             ? "Finish it with task_finish, or cancel it with task_cancel"
-            : current.createdByAgentId
+            : settleable
               ? current.status === "in_review"
                 ? "task_finish it (it waits in review), task_route it to the agent that does the work, or cancel it with task_cancel"
                 : "task_route it to the agent that does the work, or cancel it with task_cancel; task_finish only once it waits in review"
-              : "it is not yours to change: comment on it with task_comment, or ask its holder or the Fleet Steward to pass it on";
+              : blocked;
         throw new Error(`Refused: task_handoff on a fleet-settle task hands off only your part of the user's task. ${how}.`);
       }
       // A settler's own part is handed off on the run's task: the wait is recorded there, else the part goes to `todo` with no wait and the idle sweep picks it up again.
