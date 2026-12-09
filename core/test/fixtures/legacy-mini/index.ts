@@ -1,4 +1,4 @@
-import { mkdirSync, readFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -25,12 +25,20 @@ export type LegacyMini = {
   close(): void;
 };
 
-/** Every store from `schema.json` under a fresh root (or only `stores`), empty and with the real tables and indexes. */
-export function buildLegacyMini(o: { stores?: string[] } = {}): LegacyMini {
+/**
+ * Every store from `schema.json` under a fresh root (or only `stores`), empty and with the real tables and indexes. `from` is
+ * another root (its stores closed) to copy whole instead: the stores come with their rows, and no DDL runs.
+ */
+export function buildLegacyMini(o: { stores?: string[]; from?: string } = {}): LegacyMini {
   const root = mkdtempSync(join(tmpdir(), "legacy-mini-"));
+  if (o.from) cpSync(o.from, root, { recursive: true });
   const open = new Map<string, DatabaseSync>();
   for (const [rel, ddl] of Object.entries(SCHEMA.sqlite)) {
     if (o.stores && !o.stores.includes(rel)) continue;
+    if (o.from) {
+      if (existsSync(join(root, rel))) open.set(rel, new DatabaseSync(join(root, rel)));
+      continue;
+    }
     mkdirSync(dirname(join(root, rel)), { recursive: true });
     const db = new DatabaseSync(join(root, rel));
     for (const sql of ddl) db.exec(sql);

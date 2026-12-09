@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { symmetricEncrypt } from "better-auth/crypto";
@@ -10,8 +10,10 @@ import { tableDdl } from "../src/sources/index.ts";
 import { syncModuleSubscriptions } from "../src/work/index.ts";
 import { world, type World } from "./fixture.ts";
 import { buildLegacyMini, paperclipSnapshot, type LegacyMini } from "./fixtures/legacy-mini/index.ts";
-import { emptyDb } from "./harness.ts";
+import { cloneDb, cloneEmptyDb, dbNameOf, dropByName, emptyDb, waitIdle } from "./harness.ts";
 import { credentialsPort, fullVault } from "./cutover-credentials.ts";
+import type { WorkspaceId } from "../src/kinds/index.ts";
+import type { UserId } from "../src/kinds/index.ts";
 
 // One seeded legacy install, imported through every stage into a held core: the clean state each verification test breaks
 // by one mutation. It holds an owner with a password and TOTP, one task with a comment, an open wake, three events with a
@@ -36,13 +38,84 @@ const at = "2026-11-01T10:00:00.000Z";
 
 export type Imported = Awaited<ReturnType<typeof importedWorld>>;
 
+// The import runs once per process, into a held core; its databases (the core's and the legacy warehouse's), its files and its
+// vault are then the template every `importedWorld()` clones: a test gets its own imported install for a database copy, not an
+// import. Nothing here depends on a test's input, so there is one template.
+type Proto = { core: string; legacy: string; root: string; logs: string; legacyVault: string; stage: string; vault: Map<string, string>; ws: WorkspaceId; ownerId: UserId; pc: PcIds };
+type PcIds = { work: string; user: string; chief: string; eng: string; issue: string; comment: string };
+let proto: Promise<Proto> | undefined;
+/** Drops the template (a file's `afterAll`); the next file in the process builds its own. */
+export async function dropImportedTemplate() {
+  const p = await proto?.catch(() => undefined);
+  proto = undefined;
+  if (!p) return;
+  await Promise.all([dropByName(p.core), dropByName(p.legacy)]);
+  for (const d of [p.root, p.logs, p.legacyVault, p.stage]) rmSync(d, { recursive: true, force: true });
+}
+
+// What the module host's import port is handed: every store goes to a module that declares it; Intake reports its offered item
+// as an owed obligation and one account's cursor.
+function moduleImports(dir: string): ModuleImports {
+  return {
+    files: () => STORES,
+    warehouse: () => ({}),
+    stage: () => ({ dir, at: "/legacy" }),
+    invoke: async (module) => ({
+      ok: true,
+      value:
+        module === "intake"
+          ? {
+              counts: { pending: 1 },
+              cursors: [{ source: "mail", account: "a@x.test", scope: "inbox", cursor: { kind: "token", token: "h1" }, liveSince: "2026-11-01T00:00:00Z", everyMs: 60_000, historyDays: 7, retire: "keep" }],
+              obligations: [{ legacyRef: "p1", key: "pending:p1", state: "pending.offered", file: INTAKE }],
+            }
+          : { counts: {} },
+    }),
+  };
+}
+
 export async function importedWorld() {
-  const legacy = await emptyDb();
+  proto ??= buildProto();
+  const p = await proto;
+  const [db, legacy] = await Promise.all([cloneDb(p.core), cloneEmptyDb(p.legacy)]);
   let opened = false;
-  let release: () => void = () => undefined;
-  const gate = new Promise<void>((r) => (release = r));
-  const w: World = await world({ reopen: { whenOpen: () => gate, isOpen: () => opened } });
-  void release;
+  const gate = new Promise<void>(() => undefined);
+  const w: World = await world({ reopen: { whenOpen: () => gate, isOpen: () => opened }, restart: { db, ws: p.ws, ownerId: p.ownerId } });
+  const mini = buildLegacyMini({ stores: STORES, from: p.root });
+  const logs = mkdtempSync(join(tmpdir(), "runner-logs-"));
+  const legacyVault = mkdtempSync(join(tmpdir(), "legacy-vault-"));
+  const dir = mkdtempSync(join(tmpdir(), "legacy-stage-"));
+  cpSync(p.logs, logs, { recursive: true });
+  cpSync(p.legacyVault, legacyVault, { recursive: true });
+  cpSync(p.stage, dir, { recursive: true });
+  const vault = fullVault();
+  for (const [k, v] of p.vault) vault.put(k, v);
+  const credentials = await credentialsPort({ store: w.core.store, ws: w.ws, vault, manifests: [] });
+  void opened;
+  return {
+    w,
+    mini,
+    src: { root: mini.root, pcSchema: "cutover_pc", warehouseUrl: legacy.url },
+    vault,
+    pc: p.pc,
+    legacy,
+    q: w.q,
+    owner: w.db.owner,
+    // What the import stages were given, for a test that runs one again (the cutover's control).
+    deps: { modules: moduleImports(dir), logs, legacyVault, credentials, connections: { [CONN]: { source: "test", account: ACCT } } },
+    async close() {
+      mini.close();
+      await w.close();
+      await legacy.drop();
+      for (const d of [mini.root, logs, legacyVault, dir]) rmSync(d, { recursive: true, force: true });
+    },
+  };
+}
+
+async function buildProto(): Promise<Proto> {
+  const legacy = await emptyDb();
+  const opened = false;
+  const w: World = await world({ reopen: { whenOpen: () => new Promise<void>(() => undefined), isOpen: () => opened } });
   const mini: LegacyMini = buildLegacyMini({ stores: STORES });
   const pc = { work: randomUUID(), user: "pcuser-1", chief: randomUUID(), eng: randomUUID(), issue: randomUUID(), comment: randomUUID() };
   const file = (rel: string, text: string) => {
@@ -125,25 +198,8 @@ export async function importedWorld() {
   file("data/applied-product", `${LEGACY_SHA}\n`);
   mini.insert(INTAKE, "pending", { id: "p1", conv: "slack:C1:1.0", refs: "[]", bytes: 1, low: 0, state: "offered", at: Date.now() });
 
-  // The module host: every store goes to a module that declares it; Intake reports its offered item as an owed obligation
-  // and one account's cursor.
   const dir = mkdtempSync(join(tmpdir(), "legacy-stage-"));
-  const modules: ModuleImports = {
-    files: () => STORES,
-    warehouse: () => ({}),
-    stage: () => ({ dir, at: "/legacy" }),
-    invoke: async (module) => ({
-      ok: true,
-      value:
-        module === "intake"
-          ? {
-              counts: { pending: 1 },
-              cursors: [{ source: "mail", account: "a@x.test", scope: "inbox", cursor: { kind: "token", token: "h1" }, liveSince: "2026-11-01T00:00:00Z", everyMs: 60_000, historyDays: 7, retire: "keep" }],
-              obligations: [{ legacyRef: "p1", key: "pending:p1", state: "pending.offered", file: INTAKE }],
-            }
-          : { counts: {} },
-    }),
-  };
+  const modules = moduleImports(dir);
   const src = { root: mini.root, pcSchema: "cutover_pc", warehouseUrl: legacy.url };
   const vault = fullVault();
   vault.put("auth_secret", LEGACY_SECRET);
@@ -173,22 +229,10 @@ export async function importedWorld() {
   await w.q("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'chat', 'watcher', '{}', 'connected')", [w.ws]);
   await w.q("insert into core.connection_accounts (workspace_id, connection, account, is_default) values ($1, 'chat', 'me', true)", [w.ws]);
   vault.put(`${connectionDir(w.ws, "chat")}/me.json`, JSON.stringify({ access_token: "tok", refresh_token: "r" }));
-  void opened;
-  return {
-    w,
-    mini,
-    src,
-    vault,
-    pc,
-    legacy,
-    q: w.q,
-    owner: w.db.owner,
-    // What the import stages were given, for a test that runs one again (the cutover's control).
-    deps: { modules, logs, legacyVault, credentials, connections: { [CONN]: { source: "test", account: ACCT } } },
-    async close() {
-      mini.close();
-      await w.close();
-      await legacy.drop();
-    },
-  };
+  // Nothing runs on these any more: the clones are made from them, once no session is left.
+  mini.close();
+  await w.stop();
+  await Promise.all([w.db.store.close(), w.db.owner.close(), legacy.store.close()]);
+  await Promise.all([waitIdle(dbNameOf(w.db.url)), waitIdle(dbNameOf(legacy.url))]);
+  return { core: dbNameOf(w.db.url), legacy: dbNameOf(legacy.url), root: mini.root, logs, legacyVault, stage: dir, vault: new Map(vault.all), ws: w.ws, ownerId: w.ownerId, pc };
 }

@@ -196,6 +196,9 @@ function mismatch(t: LegacyToken, decl: Connection, b: Binding, own: Binding): s
   return undefined;
 }
 
+/** The port's own wait, or real time. */
+const pause = (port: CredentialsPort, ms: number) => (port.pause ? port.pause(ms) : Bun.sleep(ms));
+
 const SETTING = /\$\{settings\.([A-Za-z0-9_.-]+)\}/g;
 /** The settings a connection's address and headers still wait on, as the kernel holds it now. */
 const waitingOn = (decl: Connection | undefined): string[] => {
@@ -214,7 +217,7 @@ async function fillSettings(ctx: StepCtx, port: CredentialsPort, dir: string, co
     if (value) await saveIfDiffers(ctx, { kind: "setting", key }, value);
   }
   // The kernel's view of its settings follows a saved row a moment later.
-  for (let i = 0; i < 100 && waitingOn(port.decl(connection)).length; i++) await Bun.sleep(100);
+  for (let i = 0; i < 100 && waitingOn(port.decl(connection)).length; i++) await pause(port, 100);
   return waitingOn(port.decl(connection));
 }
 
@@ -261,7 +264,7 @@ async function keySettings(ctx: StepCtx, dir: string, m: Manifest, connection: s
       }),
     ).map(([key]) => key);
   };
-  for (let i = 0; i < 100 && missing().length; i++) await Bun.sleep(100);
+  for (let i = 0; i < 100 && missing().length; i++) await pause(port, 100);
   return { empty, unresolved: [...unresolved, ...missing()] };
 }
 
@@ -306,7 +309,7 @@ async function carryAddress(ctx: StepCtx, port: CredentialsPort, connection: str
   const saved = await saveIfDiffers(ctx, { kind: "setting", key }, was);
   if (typeof saved === "object") return { binding: now, refused: "refused" in saved ? `setting ${key} would not take it: ${saved.refused}` : `no setting ${key}` };
   // The kernel's view of its settings follows a saved row a moment later.
-  for (let i = 0; i < 100 && port.binding(connection).endpoint !== was; i++) await Bun.sleep(100);
+  for (let i = 0; i < 100 && port.binding(connection).endpoint !== was; i++) await pause(port, 100);
   return { binding: port.binding(connection) };
 }
 
@@ -553,7 +556,7 @@ export async function carriedStates(d: { store: StepCtx["store"]; ws: StepCtx["w
     }
     let r = await d.port.probe(connection, health.tool, health.args ?? {});
     // One retry: a vendor's passing blip is not the carried token's fault.
-    if (r.kind === "failed") r = await Bun.sleep(2000).then(() => d.port.probe(connection, health.tool, health.args ?? {}));
+    if (r.kind === "failed") r = await pause(d.port, 2000).then(() => d.port.probe(connection, health.tool, health.args ?? {}));
     out.push(state(undefined, r.kind === "failed" ? `${health.tool} failed: ${(r.why ?? "").slice(0, 200)}` : r.kind));
   }
   return out;
