@@ -2,7 +2,7 @@ import { expect, test } from "bun:test";
 import { existsSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { computersOpts, listedRepos, provisionInstanceRepo } from "../src/runtime/index.ts";
+import { computersOpts, listedRepos, provisionInstanceRepo } from "../src/code/index.ts";
 import { fileVault } from "../src/modhost/index.ts";
 import type { Models } from "../src/models/index.ts";
 
@@ -63,7 +63,7 @@ test("listed repos: strings, { repo } entries and an object's keys at the declar
 
 test("an agent's prompt facts carry the fleet org and the product and instance repos the settings hold, live", async () => {
   const { kernelFacts } = await import("../src/lifecycle/index.ts");
-  const { repoSettings } = await import("../src/runtime/index.ts");
+  const { repoSettings } = await import("../src/code/index.ts");
   const held: Record<string, string> = {};
   const facts = kernelFacts((k) => held[k], repoSettings((k) => held[k]));
   expect(facts().agentsOrgs).toEqual(["local"]);

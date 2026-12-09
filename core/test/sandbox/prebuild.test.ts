@@ -10,6 +10,7 @@ import { codeHostFor, launcherClient, localCodeHost, type CodeResult } from "../
 import { comment, grant, type AttemptCtx } from "../../src/work/index.ts";
 import { world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
+import { codePart } from "../../src/code/index.ts";
 
 // Prebuilt repo images end to end: the prebuilder and reconciler (real Postgres), the real launcher, real Docker (runc), the
 // pinned rootless BuildKit in a build box fed the base as an OCI layout, and a session on the real runner over the result.
@@ -103,6 +104,7 @@ afterAll(() => {
 const limit = { max: 4 };
 async function kernel() {
   const k = await world({
+    parts: { code: codePart },
     http: { port: kernelPort },
     sandbox: {
       launcher: { url: `http://127.0.0.1:${controlPort}`, key: () => KEY, boxUrl: boxUrl() },

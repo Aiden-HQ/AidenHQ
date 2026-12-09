@@ -5,7 +5,8 @@ import { OnlyIf, toolsOf, type AgentDecl, type Manifest } from "@aidenhq/core-sd
 import { z } from "zod";
 import { AgentId, errText, type WorkspaceId } from "../kinds/index.ts";
 import { AgentModels } from "../models/index.ts";
-import { applies, loadSkills, type SkillIndex } from "../loop/index.ts";
+import { applies } from "../kinds/index.ts";
+import { loadSkills, type SkillIndex } from "./skills.ts";
 import type { Tx } from "../store/index.ts";
 import { readTeams, retractRoutineSubscriptions, type TeamMember, Selector, syncRoutineSubscription } from "../work/index.ts";
 import type { LoadedModule } from "./module.ts";

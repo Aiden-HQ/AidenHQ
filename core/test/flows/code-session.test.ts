@@ -8,6 +8,7 @@ import { codeHostFor, launcherClient, localCodeHost, markUntrusted, sandboxReten
 import { comment, grant, resumeWait, type AttemptCtx } from "../../src/work/index.ts";
 import { world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
+import { codePart } from "../../src/code/index.ts";
 
 // The launch step's refusals and provenance, on real Postgres and real git with no computer behind it: a stub launcher
 // records every call, so a refusal can be shown to have reached nothing. The sessions themselves run in
@@ -78,6 +79,7 @@ async function setup(o: { limits?: { dayUsd: number; monthUsd: number; taskUsd?:
   const shas = await repos(join(dir, "local"));
   const launcher = stubLauncher();
   w = await world({
+    parts: { code: codePart },
     ...(o.limits ? { limits: o.limits } : {}),
     sandbox: {
       launcher: { url: launcher.url, key: () => "launcher-key", boxUrl: "http://10.231.10.1:8200" },

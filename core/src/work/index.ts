@@ -17,3 +17,4 @@ export { rebalance } from "./rebalance.ts";
 export { resumeCapped } from "./capped.ts";
 export { needSubject, OWNER_CALL_DOC, OwnerCall, ownerGate, subjectOf } from "./owner-call.ts";
 export { questionRoute } from "./requester.ts";
+export { FRESH_MS, myChat, ownerWords } from "./owner-words.ts";

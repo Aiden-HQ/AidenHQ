@@ -3,7 +3,8 @@ import { cpSync, existsSync, mkdtempSync, readdirSync, readFileSync } from "node
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { applies, offeredCore, PromptApplies } from "../../src/loop/index.ts";
+import { offeredCore } from "../../src/loop/index.ts";
+import { applies, PromptApplies } from "../../src/kinds/index.ts";
 import { replyFor, validateDecl } from "../../src/sources/index.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
 import { expectOnlyOwed, importCheck } from "../upgrade-matrix.ts";

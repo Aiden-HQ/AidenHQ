@@ -12,7 +12,7 @@ import { action, canonical, coverage, effectful, SAME_ANSWER, sideEffect, toolMa
 import type { TapeCall } from "../../evals/cases.ts";
 import { lineKeys, NOT_RECORDED, recordedRun, same, tapeShell } from "../../evals/shell-tape.ts";
 import { sessionToolTimes } from "../../evals/codex.ts";
-import type { SkillIndex } from "../../src/loop/index.ts";
+import type { SkillIndex } from "../../src/modhost/index.ts";
 
 // The recorded-task eval on an invented two-workload store: no fixture text from the private store is used here.
 

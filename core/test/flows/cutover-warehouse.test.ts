@@ -103,6 +103,7 @@ describe("warehouse", () => {
     const seen: Record<string, Record<string, unknown>[]> = {};
     const dir = mkdtempSync(join(tmpdir(), "legacy-stage-"));
     const modules: ModuleImports = {
+      modules: () => [],
       files: () => undefined,
       warehouse: () => ({ "apps-platform": ["src_meta.person", "src_meta.person_identity", "src_meta.absent"] }),
       stage: () => ({ dir, at: "/legacy" }),
@@ -126,6 +127,8 @@ describe("warehouse", () => {
       { kind: "warehouse_table", ref: "src_meta.person_identity", why: "carried by module apps-platform's legacy_import" },
     ]);
     expect(report.counts.modules).toEqual({ legacy: 3, imported: 3, dropped: {}, kinds: { "apps-platform.person": { legacy: 1, imported: 1, dropped: {} }, "apps-platform.person_identity": { legacy: 2, imported: 2, dropped: {} } } });
+    // A declared table legacy's warehouse lacks is listed, so it never passes in silence.
+    expect(report.listed.filter((l) => l.kind === "source-absent")).toEqual([{ kind: "source-absent", ref: "src_meta.absent", why: "module apps-platform declares it; legacy has no data for it, so nothing was imported" }]);
     // The module is handed each table's rows as JSON (times in UTC ISO); a table legacy never had is absent.
     expect(handed[0]?.files).toEqual([]);
     expect(handed[0]?.warehouse).toEqual({ "src_meta.person": "/legacy/apps-platform/warehouse/src_meta.person", "src_meta.person_identity": "/legacy/apps-platform/warehouse/src_meta.person_identity" });

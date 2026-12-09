@@ -96,6 +96,7 @@ export const VIEW_CHUNKS = {
   teammate: () => import("./Teammate"),
   hire: () => import("./Hire"),
   decisions: () => import("./Decisions"),
+  design: () => import("./Design"),
 };
 
 export function prefetchView(view: string) {

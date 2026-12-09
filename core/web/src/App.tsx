@@ -16,7 +16,7 @@ import { QUERIES, VIEW_CHUNKS, hashPath, useQuery } from "./queries";
 import { HomeView } from "./Home";
 import { BriefDrawer } from "./Brief";
 import { bootedBuild, recheckBuild } from "./build-check";
-import { AskAiden, closeAsk, toggleAsk } from "./AskAiden";
+import { AskAiden, closeAsk, openAsk, toggleAsk } from "./AskAiden";
 import { PoweredBy } from "./components";
 import { ConnectionsView } from "./Connections";
 import { ReconnectBanner } from "./ReconnectBanner";
@@ -49,6 +49,7 @@ const AppsPage = lazy(() => VIEW_CHUNKS.appsPage().then((m) => ({ default: m.App
 const TeamView = lazy(() => VIEW_CHUNKS.teammates().then((m) => ({ default: m.TeamView })));
 const TeammateView = lazy(() => VIEW_CHUNKS.teammate().then((m) => ({ default: m.TeammateView })));
 const HireView = lazy(() => VIEW_CHUNKS.hire().then((m) => ({ default: m.Hire })));
+const DesignView = lazy(() => VIEW_CHUNKS.design().then((m) => ({ default: m.DesignView })));
 const DecisionsView = lazy(() => VIEW_CHUNKS.decisions().then((m) => ({ default: m.DecisionsView })));
 /** A page's place while its code arrives (rarely seen: it is warmed early). No spinner: the page paints in a moment. */
 const PageLoading = () => <main className="page wide" aria-busy="true" />;
@@ -81,6 +82,8 @@ export type Route =
   | { kind: "run"; id: string }
   | { kind: "brief" }
   | { kind: "help" }
+  /** #/design: the design kit's catalogue (fixture text only). */
+  | { kind: "design" }
   /** `back`: where Done returns (#/connections/setup/<module>?return=library:<entry> from the Library's "Connect first"). */
   | { kind: "setup"; module: string; back?: string };
 type TasksView = "mine" | "delegated" | "all";
@@ -97,7 +100,7 @@ const AGENT_PAGES = "all|hire|modules|library|costs|flow|decisions|m|t";
  * The addresses this port moved (the path after `#/` → where it lives now), first match wins; the query rides along unless
  * the row drops it. `#/t/`, `#/approvals/` and `#/r/` never move: agents' messages link them.
  */
-export const MOVED: { from: RegExp; to: (m: RegExpExecArray) => string; dropQuery?: true }[] = [
+export const MOVED: { from: RegExp; to: (m: RegExpExecArray, q: URLSearchParams) => string; dropQuery?: true }[] = [
   // The Apps page is a module page now (modules/apps-platform), with the Studio of an app and of a teammate being hired under it.
   { from: /^team\/hire\/([a-z0-9-]{1,64})$/, to: (m) => `agents/m/apps/hire/${m[1]}`, dropQuery: true },
   { from: /^apps$/, to: () => "agents/m/apps", dropQuery: true },
@@ -117,6 +120,15 @@ export const MOVED: { from: RegExp; to: (m: RegExpExecArray) => string; dropQuer
   { from: /^setup\/([a-z0-9-]{1,63})$/, to: (m) => `connections/setup/${m[1]}` },
   { from: /^tasks\/sessions(?:\/[A-Za-z0-9-]{1,40})?$/, to: () => "agents", dropQuery: true },
   { from: /^apps(?:\/.*)?$/, to: () => "agents", dropQuery: true },
+  // Old links the legacy Board's pages answered: Settings > Agents, the one-word Board, Costs and Flow, Sessions, and a connection's Connect.
+  { from: /^settings\/agents$/, to: () => "agents/all" },
+  { from: /^board$/, to: () => "tasks" },
+  { from: /^(costs|flow)(\/[a-z]+)?$/, to: (m) => `agents/${m[1]}${m[2] ?? ""}` },
+  { from: /^sessions(?:\/.*)?$/, to: () => "agents", dropQuery: true },
+  { from: /^connect\/([a-z0-9-]{1,63})$/, to: (m) => `connections?connect=${m[1]}` },
+  // The old Ask link (#/c/?text=…) opens Ask Aiden with that text (parseRoute does it) and lands on Home; ?to=… was the team.
+  { from: /^c\/?$/, to: (_m, q) => (q.has("to") ? "agents" : ""), dropQuery: true },
+  { from: /^c\/lane:[A-Za-z0-9-]{1,64}$/, to: () => "agents", dropQuery: true },
   // A chat link an agent already sent (#/c/<task>) opens that task.
   { from: /^c\/([A-Za-z0-9-]{1,40})$/, to: (m) => `t/${m[1]}` },
 ];
@@ -126,7 +138,10 @@ export function movedTo(h: string): string | null {
   const [path, query] = splitQuery(h);
   for (const row of MOVED) {
     const m = row.from.exec(path);
-    if (m) return `${row.to(m)}${query && !row.dropQuery ? `?${query}` : ""}`;
+    if (m) {
+      const to = row.to(m, new URLSearchParams(query));
+      return `${to}${query && !row.dropQuery ? `${to.includes("?") ? "&" : "?"}${query}` : ""}`;
+    }
   }
   return null;
 }
@@ -135,10 +150,26 @@ const AGENT_TABS = "overview|activity|handbook|settings";
 const KEY = "[a-z0-9-]+";
 const isTasksView = (v: string | null): v is TasksView => v === "mine" || v === "delegated" || v === "all";
 
+/** Ask Aiden's text from an old `#/c/?text=…` link: opened once the navigation (which closes the phone's sheet) is done. */
+let pendingAsk: { text?: string } | null = null;
+/** Opens Ask Aiden for the old Ask link parseRoute found, if any. */
+export function openPendingAsk(): void {
+  if (!pendingAsk) return;
+  const ask = pendingAsk;
+  pendingAsk = null;
+  openAsk(ask);
+}
+
 export function parseRoute(): Route {
   let h = hashPath();
   const moved = movedTo(h);
   if (moved !== null) {
+    // The old Ask link opens Ask Aiden with its text.
+    const ask = /^c\/?(?:\?([\s\S]*))?$/.exec(h);
+    if (ask) {
+      const p = new URLSearchParams(ask[1] ?? "");
+      if (!p.has("to")) pendingAsk = { text: p.get("text") ?? undefined };
+    }
     history.replaceState(null, "", `#/${moved}`);
     h = hashPath();
   }
@@ -165,7 +196,13 @@ export function parseRoute(): Route {
   if (agent) return { kind: "agent", key: agent[1]!, tab: (agent[2] as AgentTab | undefined) ?? "overview" };
   if (path === "agents/hire") {
     const v = (k: string, re: RegExp) => (re.test(params.get(k) ?? "") ? { [k]: params.get(k)! } : {});
-    return { kind: "hire", ...v("setup", /^[a-z0-9][a-z0-9-]{0,60}(@[a-z0-9][a-z0-9-]{0,60})?:[a-z0-9-]{1,63}$/), ...v("install", /^[a-z0-9][a-z0-9-]{0,60}(@[a-z0-9][a-z0-9-]{0,60})?$/) };
+    const found = { ...v("setup", /^[a-z0-9][a-z0-9-]{0,60}(@[a-z0-9][a-z0-9-]{0,60})?:[a-z0-9-]{1,63}$/), ...v("install", /^[a-z0-9][a-z0-9-]{0,60}(@[a-z0-9][a-z0-9-]{0,60})?$/) } as { setup?: string; install?: string };
+    // #/agents/hire?install=<module> opens that module's install: the Library's install dialog for it.
+    if (found.install && !found.setup) {
+      history.replaceState(null, "", `#/agents/library?entry=${encodeURIComponent(found.install)}`);
+      return { kind: "library", entry: found.install };
+    }
+    return { kind: "hire", ...found };
   }
   if (path === "agents/modules") return { kind: "modules" };
   const mod = /^agents\/modules\/([a-z0-9-]+(?:@[a-z0-9-]+)?)(?:\/(overview|contents|settings|changes))?$/.exec(path);
@@ -207,6 +244,7 @@ export function parseRoute(): Route {
   if (reset) return { kind: "reset", code: reset[1]! };
   if (path === "brief") return { kind: "brief" };
   if (path === "help") return { kind: "help" };
+  if (path === "design") return { kind: "design" };
   return { kind: "home" };
 }
 const go = (hash: string) => {
@@ -214,9 +252,10 @@ const go = (hash: string) => {
 };
 
 /** The page a route shows; "page" is a module's page (under Agents). */
-export type View = NavView | "page";
+/** "design" (#/design, the kit's catalogue) has no section of its own. */
+export type View = NavView | "page" | "design";
 /** The phone's top bar title for each page. */
-const TITLES: Record<View, string> = { home: "Home", tasks: "Tasks", scheduled: "Scheduled", teammates: "Agents", agents: "All agents", hire: "Hire", modules: "Modules", library: "Library", costs: "Costs", flow: "Flow", decisions: "Decisions", page: "Agents", connections: "Connections", settings: "Settings" };
+const TITLES: Record<View, string> = { home: "Home", tasks: "Tasks", scheduled: "Scheduled", teammates: "Agents", agents: "All agents", hire: "Hire", modules: "Modules", library: "Library", costs: "Costs", flow: "Flow", decisions: "Decisions", page: "Agents", connections: "Connections", settings: "Settings", design: "Design" };
 /** The page under a route; null for an overlay (a task, a run, help, a setup flow), which keeps the page under it. */
 export function viewOf(r: Route): View | null {
   switch (r.kind) {
@@ -234,6 +273,7 @@ export function viewOf(r: Route): View | null {
     case "page":
     case "connections":
     case "settings":
+    case "design":
       return r.kind;
     case "teammate":
       return "teammates";
@@ -391,6 +431,7 @@ export function App() {
       } else setRoute(r);
       // Below 1000px Ask Aiden is a full-screen sheet (shell.css): a link followed from it (a task, a run) shows at once.
       if (matchMedia("(max-width: 1000px)").matches) closeAsk();
+      openPendingAsk();
     };
     hash();
     window.addEventListener("hashchange", hash);
@@ -507,6 +548,7 @@ export function App() {
           <Suspense fallback={<PageLoading />}><ScheduledView onSignIn={signInNeeded} /></Suspense>
         </>
       )}
+      {view === "design" && <Suspense fallback={<PageLoading />}><DesignView /></Suspense>}
       {view === "decisions" && <Suspense fallback={<PageLoading />}><DecisionsView onSignIn={signInNeeded} /></Suspense>}
       {view === "settings" && <SettingsView cat={page.kind === "settings" ? page.cat : null} mobile={mobile} go={go} onSignIn={signInNeeded} />}
       {view === "connections" && <ConnectionsView add={page.kind === "connections" ? page.add : undefined} onSignIn={signInNeeded} />}
