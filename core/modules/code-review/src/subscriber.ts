@@ -132,7 +132,7 @@ async function supersede(ctx: HostApi, tx: Tx, p: Pr, cfg: TierCfg | undefined):
     if (stands) continue;
     const why = r.status === "queued" ? "superseded: a newer push" : "superseded: a newer head is being reviewed";
     // The guarded update names the box to stop: a check linked meanwhile is stopped by whichever of this and the starter sees the skip.
-    await skipRun(ctx, tx, r.id, why);
+    await skipRun(ctx, tx, text(r.id), why);
   }
 }
 
@@ -154,6 +154,7 @@ const intentOf = (e: Delivered): string | null => (e.kind === "pull_request.open
 
 async function queue(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Delivered, overtaken: boolean): Promise<Effect[]> {
   const p = prOf(e.body, e.kind);
+  if (p && !entry && e.kind === "pull_request.closed") await closeRuns(ctx, tx, p);
   if (!p || !entry) return [];
   const before = (await tx.query("select head, base_ref from prs where repo = $1 and number = $2", [p.repo, p.number])).rows[0];
   const was = before?.head;
@@ -172,6 +173,8 @@ async function queue(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Delivere
   }
   // A head the batch's later event has already replaced is neither classified nor reviewed (and takes no push round): the later event is the PR's head.
   if (overtaken) return [];
+  // A PR reopened at the head its close cut short gets those reviews again.
+  if (e.kind === "pull_request.reopened") await tx.query("update runs set status = 'queued', why = null, check_id = null, check_hash = null, receipt = null, posted = null, partial = null, post_position = null, started_at = null, ended_at = null, created_at = now() where repo = $1 and number = $2 and head = $3 and kind <> 'oneoff' and status = 'skipped' and why in ('the PR was closed', 'the PR was merged')", [p.repo, p.number, p.head]);
   await classifyHead(ctx, tx, entry, p, retargeted);
   const tier = (await tx.query("select tier from prs where repo = $1 and number = $2", [p.repo, p.number])).rows[0]?.tier;
   const found = tierOf(entry, typeof tier === "string" ? tier : "");

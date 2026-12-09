@@ -100,6 +100,15 @@ test("a PR closed or merged while its review runs stops it and drops its result;
   await h.db.owner.pool.query(`insert into ${T}.runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status) values ('queued-1', $1, 7, $2, 'push', 'auto', 'codex', 'm', 'low', true, 'queued')`, [REPO, B]);
   const boxes = (await h.db.owner.pool.query("select count(*)::int as n from core.sandboxes where kind = 'check'")).rows[0].n;
   await deliver(h, event("pull_request.edited", A, { number: 8 }));
-  expect((await h.db.owner.pool.query(`select status, why from ${T}.runs where id = 'queued-1'`)).rows).toEqual([{ status: "skipped", why: "the PR is closed" }]);
+  expect((await h.db.owner.pool.query(`select status, why from ${T}.runs where id = 'queued-1'`)).rows).toEqual([{ status: "skipped", why: "the PR was closed" }]);
   expect((await h.db.owner.pool.query("select count(*)::int as n from core.sandboxes where kind = 'check'")).rows[0].n).toBe(boxes);
+});
+
+test("a PR reopened at the head its close cut short gets that review again", async () => {
+  h = await fresh(watched({ push_rounds: 1 }), FILES);
+  await deliver(h, event("pull_request.opened", A));
+  await deliver(h, event("pull_request.closed", A));
+  expect((await runs(h)).map((r) => r.status)).toEqual(["skipped"]);
+  await deliver(h, event("pull_request.reopened", A));
+  expect(await runs(h)).toEqual([{ head: A, moment: "open", status: "running", why: null }]);
 });

@@ -92,7 +92,7 @@ export async function statusFor(ctx: HostApi, heads: Head[], position: string | 
 export async function startQueued(ctx: HostApi, position?: string): Promise<{ heads: Head[]; posts: CallEffect[] }> {
   const claimed = await ctx.db.tx(async (tx) => {
     // A review of a PR closed or merged since it was queued never starts (a one-off may name a merged PR, so it is left).
-    await tx.query("update runs set status = 'skipped', why = 'the PR is closed', ended_at = now() where check_id is null and status in ('queued', 'running') and kind <> 'oneoff' and exists (select 1 from prs p where p.repo = runs.repo and p.number = runs.number and not p.open)");
+    await tx.query("update runs set status = 'skipped', why = 'the PR was closed', ended_at = now() where check_id is null and status in ('queued', 'running') and kind <> 'oneoff' and exists (select 1 from prs p where p.repo = runs.repo and p.number = runs.number and not p.open)");
     return (
       await tx.query(
         `update runs set status = 'running', started_at = now() where id in (
