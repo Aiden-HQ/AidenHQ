@@ -1,16 +1,15 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import type { Seen } from "../../../test/fakes/http-vendor.ts";
-import { githubWorld, type GithubWorld } from "../../../test/github-world.ts";
+import { githubPool, type GithubWorld } from "../../../test/github-world.ts";
 
 // A PR's upkeep writes through the module's real worker against a fake GitHub: each gated one is bound to the head it was
 // decided at and checked again right before sending (the review hook runs in between, so a test moves GitHub there), and
 // the note is one comment found by its marker and edited in place. Synthetic data only.
 
 let g: GithubWorld | undefined;
-afterEach(async () => {
-  await g?.close();
-  g = undefined;
-}, 30_000);
+// One world per configuration, reset between tests (a boot is a second): each test owns its tasks, repos and branches.
+const pool = githubPool();
+afterAll(() => pool.closeAll(), 30_000);
 
 const HEAD = "a".repeat(40);
 const path = (r: Seen) => r.path.split("?")[0] ?? "";
@@ -20,14 +19,14 @@ const pull = (o: { head?: string; state?: string; fork?: boolean; canModify?: bo
 
 test("a branch update is sent bound to its head, never after the PR moved, and never onto a fork that refuses maintainers", async () => {
   let head = HEAD;
-  g = await githubWorld({ publish: {}, review: async () => void (head = "b".repeat(40)) });
+  g = await pool.get("publish", { publish: {} });
   const w = g;
+  w.hooks.review = async () => void (head = "b".repeat(40));
   let fork = false;
   w.vendor.state.answer = (r) => (path(r) === "/repos/acme/api/pulls/7" ? { status: 200, body: pull({ head, fork }) } : { status: 202, body: { message: "Updating pull request branch." } });
   expect(await w.call("pr_update_branch", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "failed", error: expect.stringContaining("moved") });
   expect(sent(w)).toHaveLength(0);
-  await g.close();
-  g = await githubWorld({ publish: {} });
+  g = await pool.get("publish", { publish: {} });
   const v = g;
   v.vendor.state.answer = (r) => (path(r) === "/repos/acme/api/pulls/7" ? { status: 200, body: pull({ fork }) } : { status: 202, body: {} });
   expect(await v.call("pr_update_branch", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "ok" });
@@ -35,10 +34,10 @@ test("a branch update is sent bound to its head, never after the PR moved, and n
   fork = true;
   expect(await v.call("pr_update_branch", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "refused", why: expect.stringContaining("fork") });
   expect(sent(v)).toHaveLength(1);
-  await g.close();
   // A fork that lets maintainers push gets the merge commit itself: its repository must be in the publish scope too.
-  g = await githubWorld({ publish: { listed: (repo) => repo.toLowerCase() === "acme/api" } });
+  g = await pool.get("publish", { publish: {} });
   const u = g;
+  u.hooks.listed = (repo) => repo.toLowerCase() === "acme/api";
   u.vendor.state.answer = (r) => (path(r) === "/repos/acme/api/pulls/7" ? { status: 200, body: pull({ fork: true, canModify: true }) } : { status: 202, body: {} });
   expect(await u.call("pr_update_branch", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "refused" });
   expect(sent(u)).toHaveLength(0);
@@ -59,21 +58,22 @@ test("a re-run asks only the newest red run of each workflow at the head, and no
     // Another PR at the same commit: its red run is not this PR's.
     { id: 61, workflow_id: 6, event: "pull_request", pull_requests: [{ number: 8 }], status: "completed", conclusion: "failure", created_at: "2026-12-07T10:00:00Z", head_sha: HEAD },
   ];
-  g = await githubWorld({ publish: {} });
+  g = await pool.get("publish", { publish: {} });
   const w = g;
   w.vendor.state.answer = (r) => (path(r) === "/repos/acme/api/pulls/7" ? { status: 200, body: pull() } : path(r) === "/repos/acme/api/actions/runs" ? { status: 200, body: { workflow_runs: runs } } : path(r).endsWith("/check-runs") ? { status: 200, body: { check_runs: [] } } : { status: 201, body: {} });
   expect(await w.call("pr_rerun", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "ok" });
   expect(sent(w).map((r) => path(r))).toEqual(["/repos/acme/api/actions/runs/12/rerun-failed-jobs", "/repos/acme/api/actions/runs/31/rerun-failed-jobs", "/repos/acme/api/actions/runs/41/rerun-failed-jobs"]);
-  await g.close();
-  g = await githubWorld({ publish: {}, review: async () => void (runs = runs.map((r) => (r.id === 12 ? { ...r, status: "in_progress", conclusion: "" } : r))) });
+  const answer = w.vendor.state.answer;
+  g = await pool.get("publish", { publish: {} });
   const v = g;
-  v.vendor.state.answer = w.vendor.state.answer;
+  v.hooks.review = async () => void (runs = runs.map((r) => (r.id === 12 ? { ...r, status: "in_progress", conclusion: "" } : r)));
+  v.vendor.state.answer = answer;
   expect(await v.call("pr_rerun", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "failed", error: expect.stringContaining("changed") });
   expect(sent(v)).toHaveLength(0);
 }, 90_000);
 
 test("a note is a new comment every time, opening with its marker and signed, never an edit; an assignment names its login", async () => {
-  g = await githubWorld({ publish: {} });
+  g = await pool.get("publish", { publish: {} });
   const w = g;
   w.vendor.state.answer = () => ({ status: 201, body: { id: 9 } });
   expect(await w.call("pr_note", { repo: "acme/api", number: 7, marker: "aidenhq-ship", body: "Ship is working on it." })).toMatchObject({ kind: "ok" });
@@ -95,7 +95,7 @@ test("a put note rewrites the one comment of ours that carries its marker, or a 
     { id: 4, body: "another PR's", issue_url: at(8), user: { login: "owner" } },
   ];
   let list = comments.filter((c) => c.id <= 2);
-  g = await githubWorld({ publish: {} });
+  g = await pool.get("publish", { publish: {} });
   const w = g;
   w.vendor.state.answer = (r) => {
     const p = path(r);
@@ -134,7 +134,7 @@ test("a quiet close is sent only while the PR is at its head, its reminder is on
   const comments: { user: { login: string }; created_at: string; updated_at: string; id: number; body: string }[] = [reminder];
   // The author writes after the close's intent was checked (two reads of the conversation) and before it is sent.
   let reads: number | undefined;
-  g = await githubWorld({ publish: {} });
+  g = await pool.get("publish", { publish: {} });
   const w = g;
   w.vendor.state.answer = (r) => {
     const p = path(r);
@@ -165,7 +165,7 @@ test("a quiet close is sent only while the PR is at its head, its reminder is on
 }, 60_000);
 
 test("a head bound short or in capitals is refused as asked, never read as moved", async () => {
-  g = await githubWorld({ publish: {} });
+  g = await pool.get("publish", { publish: {} });
   const w = g;
   w.vendor.state.answer = (r) => (path(r) === "/repos/acme/api/pulls/7" ? { status: 200, body: pull() } : { status: 200, body: {} });
   for (const head of [HEAD.slice(0, 12), HEAD.toUpperCase()])
@@ -188,7 +188,7 @@ test("a job that finished while its check still reads as running is re-run once,
     "601": { id: 601, status: "completed", head_sha: HEAD, completed_at: done, check_run_url: "https://api.github.com/repos/acme/api/check-runs/501" },
     "602": { id: 602, status: "in_progress", head_sha: HEAD, completed_at: null, check_run_url: "https://api.github.com/repos/acme/api/check-runs/502" },
   };
-  g = await githubWorld({ publish: {} });
+  g = await pool.get("publish", { publish: {} });
   const w = g;
   w.vendor.state.answer = (r) => {
     const p = path(r);
