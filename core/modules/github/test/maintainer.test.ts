@@ -70,6 +70,16 @@ test("the App's bot login with no performed_via_github_app is trusted, so commen
   ]);
 });
 
+test("a pull request without the fix label refuses the issue-only label and state writes, while a comment still goes through", async () => {
+  g = await githubWorld({ app: () => mint() });
+  await maintained();
+  serve(g, { timeline: [], issue: issue({ pr: true, labels: [] }) });
+  expect(await g.call("github_issue_label", { repo: "acme/api", number: 7, action: "add" })).toMatchObject({ kind: "refused", why: expect.stringContaining("pull request") });
+  expect(await g.call("github_issue_state", { repo: "acme/api", number: 7, state: "closed" })).toMatchObject({ kind: "refused", why: expect.stringContaining("pull request") });
+  expect(await g.call("github_issue_comment", { repo: "acme/api", number: 7, body: "A comment on the PR is fine." })).toMatchObject({ kind: "ok" });
+  expect(writes(g).map((r) => `${r.method} ${path(r)}`)).toEqual(["POST /repos/acme/api/issues/7/comments"]);
+});
+
 test("a label attributed to the App by performed_via_github_app.id is trusted too", async () => {
   g = await githubWorld({ app: () => mint() });
   await maintained();
@@ -110,6 +120,15 @@ test("a failed App identity read throws instead of trusting or reading as untrus
   await maintained();
   serve(g, { timeline: [labeled("agent-fix", APP.login)] });
   expect(await g.call("github_label_events", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "failed", error: expect.stringContaining("couldn't read the App") });
+});
+
+test("agent-build and pull requests refuse a bot label without consulting the App identity", async () => {
+  g = await githubWorld({ app: () => mint({ fail: new Error("couldn't read the App") }) });
+  await maintained();
+  serve(g, { timeline: [labeled("agent-build", APP.login)], issue: issue({ labels: ["agent-build"] }) });
+  expect(await g.call("github_label_events", { repo: "acme/api", number: 7, label: "agent-build" })).toMatchObject({ kind: "ok", result: { events: [{ actor: APP.login, trusted: false }] } });
+  serve(g, { timeline: [labeled("agent-fix", APP.login)], issue: issue({ pr: true }) });
+  expect(await g.call("github_label_events", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { events: [{ actor: APP.login, trusted: false }] } });
 });
 
 test("the App's bot login matches case-insensitively; another bot's label stays untrusted", async () => {

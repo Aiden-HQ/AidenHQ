@@ -86,11 +86,15 @@ export async function labelEvents(gh: GitHub, r: MaintainedRepo, number: number,
       const bot = e.performed_via_github_app != null || login?.toLowerCase().endsWith("[bot]") === true;
       let trusted = false;
       if (bot) {
-        const who = await identity();
-        const via = e.performed_via_github_app?.id;
-        const viaApp = who !== undefined && via != null && String(via) === who.id;
-        const loginApp = who !== undefined && login !== undefined && same(login, who.login);
-        trusted = (viaApp || loginApp) && !named(label, BUILD_LABEL) && !(await isPr());
+        // App trust applies only to an issue's label other than agent-build. For agent-build or a pull request a bot event is
+        // refused without consulting the App, so a failed identity read cannot turn one of those into a refusal.
+        if (!named(label, BUILD_LABEL) && !(await isPr())) {
+          const who = await identity();
+          const via = e.performed_via_github_app?.id;
+          const viaApp = who !== undefined && via != null && String(via) === who.id;
+          const loginApp = who !== undefined && login !== undefined && same(login, who.login);
+          trusted = viaApp || loginApp;
+        }
       } else if (login) {
         trusted = await trustedRole(gh, r, login);
       }
@@ -323,12 +327,13 @@ function labelFor(r: MaintainedRepo, label: string | undefined): string {
 
 export const maintainerWrites: Record<string, Write> = {
   github_issue_label: write(
-    "Add or remove the repo's fix label, needs-decision, or a verdict label (duplicate, invalid, fixed) on a maintained repo's issue, and no other label (agent-build is the owner's and is refused). Refused when the issue's current fix label is untrusted.",
+    "Add or remove the repo's fix label, needs-decision, or a verdict label (duplicate, invalid, fixed) on a maintained repo's issue, and no other label (agent-build is the owner's and is refused). Refused when the issue's current fix label is untrusted, and on a pull request (github_issue_comment answers pull requests).",
     LabelArgs,
     async (a, { gh, ctx }) => {
       const r = await target(ctx, a.repo);
       const which = labelFor(r, a.label);
       const cur = await assertTrusted(gh, r, a.number);
+      if (cur.pull_request) throw new Refused(`#${a.number} is a pull request; only issues may carry or lose a Maintainer label (github_issue_comment answers pull requests)`);
       const present = cur.labels.some((l) => named(l, which));
       const base = `/repos/${r.owner}/${r.name}/issues/${a.number}`;
       if (a.action === "add") {
@@ -342,14 +347,15 @@ export const maintainerWrites: Record<string, Write> = {
     async (a, { ctx }) => ({ ...a, label: labelFor(await target(ctx, a.repo), a.label) }),
   ),
   github_issue_state: write(
-    "Close a maintained repo's issue as completed or not_planned, or reopen it. A `note` is posted as a comment, signed by you, before the state change; reopening refuses one. An issue already in the requested state is refused (a closed issue keeps its reason: reopening it to change the reason would file its work again); comment on it with github_issue_comment instead. A note closing an issue cites its PR as owner/name#number. Refused when the issue's current fix label is untrusted.",
+    "Close a maintained repo's issue as completed or not_planned, or reopen it. A `note` is posted as a comment, signed by you, before the state change; reopening refuses one. An issue already in the requested state is refused (a closed issue keeps its reason: reopening it to change the reason would file its work again); comment on it with github_issue_comment instead. A note closing an issue cites its PR as owner/name#number. Refused when the issue's current fix label is untrusted, and on a pull request (github_issue_comment answers pull requests).",
     StateArgs,
     async (a, { gh, ctx }) => {
       const r = await target(ctx, a.repo);
       if (a.note !== undefined && a.state === "open") throw new Refused("a note is posted only when closing");
       const bad = a.note === undefined ? undefined : noteProblem(a.note, a.state);
       if (bad) throw new Refused(bad);
-      await assertTrusted(gh, r, a.number);
+      const trusted = await assertTrusted(gh, r, a.number);
+      if (trusted.pull_request) throw new Refused(`#${a.number} is a pull request; only issues may be closed or reopened (github_issue_comment answers pull requests)`);
       const base = `/repos/${r.owner}/${r.name}/issues/${a.number}`;
       const cur = await gh.get<GhIssue>(base);
       // Only a real state change is sent: a note alone would be an unreviewed comment, and changing a closed issue's reason

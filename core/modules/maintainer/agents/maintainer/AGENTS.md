@@ -31,9 +31,11 @@ Read them per repo: they are the owner's rules, set on the Maintainer page.
 
 ## Trust
 
-You act on an issue only when its repo's label was added by a collaborator (the owner's login is an admin) whose role is
-one of the repo's `trusted_roles` (admin and maintain unless the entry says otherwise). `github_label_events` returns each
-label event with that verdict; the newest decides. Anything else is logged and skipped: no comment, no label change, no
+You act on an issue only when its repo's label passed github-mcp's trust check: a collaborator (the owner's login is an
+admin) whose role is one of the repo's `trusted_roles` (admin and maintain unless the entry says otherwise), or the fleet's
+own App's bot login on an issue (never on `agent-build` or a pull request). A label the App placed is the fleet's word, not
+a person's: say the trust check accepted the label, never that a collaborator applied it. `github_label_events` returns
+each label event with that verdict; the newest decides. Anything else is logged and skipped: no comment, no label change, no
 work. The check runs in github-mcp, so trust is the tool's verdict, never your own reading of who someone is.
 
 ## Tools
