@@ -442,3 +442,51 @@ test("a file reused later the same day asks for the calendar around its edit, an
   const [m] = await run(h, [{ tool: "meeting_match", args: { source_id: String(v2?.source_id), calendar_status: "unavailable", events: [] } }]);
   expect(m).toMatchObject({ status: "pending" });
 }, 90_000);
+
+// A first-ever document is matched by its own title and attachment even when it is ingested long after the meeting;
+// the guards that stop a reused document claiming an earlier occurrence stay in place.
+test("a first-ever transcript ingested long after its meeting keeps its own attached occurrence", async () => {
+  h = await meetingsWorld();
+  const meeting = { ...EVENT, id: "evt-late", title: "Cascade session", start: "2026-11-20T06:00:00Z", end: "2026-11-20T07:00:00Z", attendees: [dana], attachments: attachedTo("doc-late") };
+  const [d] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-late" } }]);
+  const [m] = await run(h, [{ tool: "meeting_match", args: { source_id: String(d?.source_id), calendar_status: "ok", events: [meeting], hints: { title_guesses: [], people: ["Dana Example"] } } }]);
+  expect(m).toMatchObject({ status: "matched", event_id: "evt-late" });
+  expect(Number(m?.score)).toBeGreaterThanOrEqual(75);
+}, 60_000);
+
+test("a first-seen reused document still titled for an earlier occurrence does not claim it", async () => {
+  h = await meetingsWorld();
+  // Both titles are all stopwords and the text names nobody, so only the raw title evidence can tell them apart.
+  const week1 = { ...EVENT, id: "evt-week1", title: "Weekly Sync", start: "2026-11-30T06:00:00Z", end: "2026-11-30T06:45:00Z", attachments: attachedTo("doc-sync-late") };
+  const week2 = { ...EVENT, id: "evt-week2", title: "Weekly Sync", start: "2026-12-07T06:00:00Z", end: "2026-12-07T06:45:00Z", attendees: [] };
+  const [d] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-sync-late" } }]);
+  const [m] = await run(h, [{ tool: "meeting_match", args: { source_id: String(d?.source_id), calendar_status: "ok", events: [week1, week2], hints: { title_guesses: [], people: [] } } }]);
+  expect(m?.event_id).not.toBe("evt-week1");
+  expect(["needs_review", "unmatched"]).toContain(String(m?.status));
+}, 60_000);
+
+test("a first-seen late document does not overwrite a meeting another file already holds", async () => {
+  h = await meetingsWorld();
+  const meeting = { ...EVENT, id: "evt-held", title: "Launch review", start: "2026-12-06T06:00:00Z", end: "2026-12-06T06:45:00Z", attendees: [dana], attachments: attachedTo("doc-late-held") };
+  const [t] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-held-first" } }]);
+  const [first] = await run(h, [
+    { tool: "meeting_match", args: { source_id: String(t?.source_id), calendar_status: "ok", events: [meeting], hints: { title_guesses: [], people: ["Dana Example"] } } },
+    { tool: "meeting_publish", args: { source_id: String(t?.source_id), extraction: EXTRACTION } },
+  ]);
+  expect(first).toMatchObject({ status: "matched", event_id: "evt-held" });
+  const [d] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-late-held" } }]);
+  const [m] = await run(h, [{ tool: "meeting_match", args: { source_id: String(d?.source_id), calendar_status: "ok", events: [meeting] } }]);
+  expect(m?.event_id).not.toBe("evt-held");
+  expect(["needs_review", "unmatched"]).toContain(String(m?.status));
+}, 90_000);
+
+test("a first-ever late document is not claimed for one occurrence of a recurring series", async () => {
+  h = await meetingsWorld();
+  const week1 = { ...EVENT, id: "evt-series1", series_id: "series-weekly", title: "Product Weekly", start: "2026-11-30T06:00:00Z", end: "2026-11-30T06:45:00Z", attendees: [dana], attachments: attachedTo("doc-series-late") };
+  const week2 = { ...EVENT, id: "evt-series2", series_id: "series-weekly", title: "Design review", start: "2026-12-07T06:00:00Z", end: "2026-12-07T06:45:00Z", attendees: [dana] };
+  const [d] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-series-late" } }]);
+  const [m] = await run(h, [{ tool: "meeting_match", args: { source_id: String(d?.source_id), calendar_status: "ok", events: [week1, week2], hints: { title_guesses: [], people: ["Dana Example"] } } }]);
+  expect(m?.event_id).not.toBe("evt-series1");
+  expect(m?.event_id).not.toBe("evt-series2");
+  expect(["needs_review", "unmatched"]).toContain(String(m?.status));
+}, 60_000);

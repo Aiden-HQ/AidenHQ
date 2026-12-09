@@ -353,16 +353,19 @@ async function editOccurrences(q: Query, s: Source, candidates: ScoredCandidate[
   // A document this occurrence's note was already published from is not proof of ownership for a
   // later edit: a reused file's stale attachment must not overwrite a note that is already out.
   const everMatched = Boolean((await q("select 1 from sources o join decisions d on d.source_id = o.id where o.file_id = $1 and o.id <> $2 and d.status = 'matched' limit 1", [s.file_id, s.id])).rowCount);
+  // The scored title drops stopwords, so a title made of them ("Weekly Sync") scores zero while still
+  // naming the later meeting; matching the raw title catches that without letting a stray word count.
+  const ownTitle = normalizeTokens(s.hints.title_hint ?? s.title, new Set());
+  const named = (c: ScoredCandidate) => c.components.title > 0 || titleSimilarity(ownTitle, normalizeTokens(c.title, new Set())) >= 0.5;
+  // Only a later occurrence whose title names the document can be the revision target, never the earlier one. A first
+  // write past the lag treats any such title as evidence, even an all-stopword one that scores no points.
+  const laterThan = (id: string, start: number, minPoints = 10) =>
+    candidates.some((c) => c.event_id !== id && Date.parse(c.start) > start && named(c) && c.components.title + c.components.attendees >= minPoints);
   const attached = new Set<string>();
   if (sole) {
     const e = events.get(sole.event_id);
     const start = e ? Date.parse(e.start) : 0;
-    // The scored title drops stopwords, so a title made of them ("Weekly Sync") scores zero while still
-    // naming the later meeting; matching the raw title catches that without letting a stray word count.
-    const ownTitle = normalizeTokens(s.hints.title_hint ?? s.title, new Set());
-    const named = (c: ScoredCandidate) => c.components.title > 0 || titleSimilarity(ownTitle, normalizeTokens(c.title, new Set())) >= 0.5;
-    const later = candidates.some((c) => c.event_id !== sole.event_id && Date.parse(c.start) > start && named(c) && c.components.title + c.components.attendees >= 10);
-    if (e && e.series_id === undefined && lagFits(e) && !later && !everMatched && !(await otherSource(sole.event_id))) attached.add(sole.event_id);
+    if (e && e.series_id === undefined && lagFits(e) && !laterThan(sole.event_id, start) && !everMatched && !(await otherSource(sole.event_id))) attached.add(sole.event_id);
   }
   const keep = (c: ScoredCandidate) => edited.has(c.event_id) || attached.has(c.event_id);
   if (ev.dateHint !== undefined && ev.dateHint !== localParts(editMs, cfg.timezone).date) {
@@ -374,7 +377,14 @@ async function editOccurrences(q: Query, s: Source, candidates: ScoredCandidate[
     }
     if (everMatched) return [];
     const out: ScoredCandidate[] = [];
-    for (const c of candidates) if (titled.has(c.event_id) && lagFits(events.get(c.event_id)) && !(await otherSource(c.event_id))) out.push(c);
+    for (const c of candidates) {
+      const e = events.get(c.event_id);
+      const other = await otherSource(c.event_id);
+      // A first write saved well past the lag keeps its own attached, non-recurring occurrence: no revision of the
+      // file was ever matched, no other file holds the occurrence, and no later offered occurrence names the document.
+      const firstWrite = c.event_id === sole?.event_id && e?.series_id === undefined && !laterThan(c.event_id, e ? Date.parse(e.start) : 0, 0);
+      if (titled.has(c.event_id) && !other && (lagFits(e) || firstWrite)) out.push(c);
+    }
     return out;
   }
   const contradicts = edited.size > 0 && [...edited].every((id) => !titled.has(id) && !attached.has(id));
