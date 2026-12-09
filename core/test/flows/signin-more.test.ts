@@ -253,6 +253,9 @@ test("an install rides along an https sign-in of the module's own app and saves 
   const other = await s.authorize("sgn-install", { account: "other" });
   expect((await s.land(other.back)).status).toBe(200);
   expect(s.w.vault.vault.get("secrets/sgnvendor/bot_token")).toBe(BOT);
+  // The shape is checked on a value, never on clearing one.
+  expect(await s.w.host.saveSecret("sgnvendor", "bot_token", "")).toEqual({ ok: true });
+  expect(s.w.vault.vault.get("secrets/sgnvendor/bot_token")).toBeUndefined();
 });
 
 test("no install through the localhost address, nor before the module's app is known; a rotating bot token is never saved", async () => {

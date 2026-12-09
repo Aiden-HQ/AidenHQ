@@ -801,9 +801,9 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     if (!m || !pasteableSecrets(m).includes(name)) return { kind: "refused", code: "not_found", why: `${module} declares no secret ${name}` };
     const short = shortCredential(module, name, value);
     if (short) return short;
-    // A value of the wrong shape (a rotating `xoxe.xoxb-` where a lasting bot token belongs) is refused, never saved.
+    // A value of the wrong shape (a rotating `xoxe.xoxb-` where a lasting bot token belongs) is refused, never saved; an empty one clears it.
     const pattern = m.manifest.secrets?.[name]?.shape?.pattern;
-    if (pattern && !new RegExp(pattern).test(value)) return { kind: "refused", code: "invalid", why: `${name} doesn't have its declared shape` };
+    if (pattern && value && !new RegExp(pattern).test(value)) return { kind: "refused", code: "invalid", why: `${name} doesn't have its declared shape` };
     o.vault.remove(asideOf(module, name));
     return writeSecret(module, name, value);
   };
