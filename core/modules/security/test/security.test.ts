@@ -36,6 +36,7 @@ async function scanned(x: HostWorld, raw: unknown) {
   const c = await x.db.owner.pool.connect();
   try {
     await c.query("set search_path to mod_security");
+    await c.query("insert into seeded (id, done) values (1, true) on conflict (id) do update set done = true");
     const q = (sql: string, params: unknown[] = []) => c.query(sql, params).then((r) => ({ rows: r.rows.map((row) => Object.fromEntries(Object.entries(row).map(([k, v]) => [k, v instanceof Date ? v.toISOString() : v]))), rowCount: r.rowCount ?? 0 }));
     const r = await record(q, parseResult(raw), new Date());
     return { ok: { written: r.written, failure: r.failure, notes: r.plan.unverified.length + r.plan.skipped.length } };
@@ -92,6 +93,12 @@ test("security replay twice changes nothing", async () => {
   await scanned(h, result([finding({ kev: true, kev_added: "2026-11-02", epss: 0.2, epss_percentile: 0.9 }), finding({ package: "zlib", vuln_id: "CVE-2026-0002", finding_id: "f2" })]));
   const [after] = await rows(h, "select seq > $$" + String(before[0]?.seq) + "$$::bigint as moved from mod_security.findings where finding_id = 'f1'");
   expect(after).toEqual({ moved: true });
+});
+
+test("finding_verdict while the seed of legacy's findings is running is refused up front, naming what it waits on", async () => {
+  h = await securityWorld();
+  const r = await h.host.workers.invoke("security", "tool:security.finding_verdict", { finding_id: "f1", verdict: "confirmed", reason: "x" }, 20_000, { ...ctx, ref: { ws: h.ws, agent: AGENT, task: randomUUID(), attempt: "a1", fence: 1, authority: "owner" } as never });
+  expect(r).toMatchObject({ error: "refused", why: expect.stringContaining("module_not_ready") });
 });
 
 test("a finding that clears is resolved, one that comes back is present again, and a verdict lapses when the finding changes", async () => {
@@ -292,7 +299,7 @@ test("a stale inventory resolves only present rows, and never revives a row sett
 
 test("an image fix task names its build source; an image this release does not deploy files no task and carries a verdict saying so", async () => {
   h = await securityWorld();
-  const live = "image:ghcr.io/aiden-hq/voice-whisper@sha256:" + "a".repeat(64);
+  const live = "image:ghcr.io/aiden-hq/monitoring-node-exporter@sha256:" + "a".repeat(64);
   const retired = "image:aidenhq/paperclip:local";
   const scan = result([], { targets: [
     { target: live, findings: [finding({ target: live, finding_id: "w1", package: "libc6", vuln_id: "CVE-2026-1001" })] },
@@ -305,7 +312,7 @@ test("an image fix task names its build source; an image this release does not d
   const effects = (await op(h, "subscriber:security.on_security", { events: batch })) as Record<string, unknown>[];
   expect(effects).toHaveLength(1);
   const body = String(effects[0]?.body);
-  expect(body).toContain("core/modules/voice/whisper/Dockerfile");
+  expect(body).toContain("modules/monitoring/node-exporter/Dockerfile");
   expect(body).toContain("a Dockerfile edit alone changes nothing the host runs");
   expect(effects[0]?.markers).toEqual([expect.any(String), "finding:w1"]);
   expect(await rows(h, "select finding_id, verdict, verdict_reason from mod_security.findings where finding_id in ('p1','w1') order by finding_id")).toEqual([

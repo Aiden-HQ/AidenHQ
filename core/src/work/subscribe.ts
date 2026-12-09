@@ -166,6 +166,15 @@ async function routineTask(w: W, s: { id: string; agent_id: AgentId; task_id: Ta
 const MODULE_BATCH = 50;
 const HANDLE_MS = 30_000;
 const POISON_TRIES = 3;
+
+/** A handler's failure that cannot succeed before `at` (epoch ms), as the module said it (the SDK's `RetryAt`): the subscription waits for it, and no try is counted. */
+export class HandlerRetry extends Error {
+  readonly at: number;
+  constructor(message: string, at: number) {
+    super(message);
+    this.at = at;
+  }
+}
 const RELEASE = "release:";
 const OWNER_FIELDS = ["from_owner", "to_agent", "entry"] as const;
 const Body = z.looseObject({ resource: z.string().optional(), kind: z.string().optional(), author: z.string().optional(), labels: z.array(z.string()).optional(), text: z.string().optional(), bot: z.boolean().optional(), data: z.record(z.string(), z.unknown()).optional() });
@@ -365,10 +374,10 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     const canRead = new Map<string, boolean>();
     const out: { position: bigint; agent: AgentId; input: { sender: Actor; authority: Authority; body: unknown }; due?: Date; tools?: string[] }[] = [];
     for (const e of rows) {
-      // Attempt and work bookkeeping reaches only a subscription that names it, or two wildcard subscribers wake each other forever.
+      // Attempt, work and wake bookkeeping reaches only a subscription that names it, or two wildcard subscribers wake each other forever.
       // Its standing task's own lifecycle is bookkeeping too (a routine reading task.created would wake on its own filing).
       if (receipt(e)) continue;
-      if ((s.routine !== null && e.source === "core" && e.taskId !== undefined && e.taskId === s.task_id) || (e.actor.kind === "agent" && e.actor.agent === s.agent_id) || (!s.kinds.length && e.source === "core" && (e.kind.startsWith("attempt.") || e.kind.startsWith("work.")))) continue;
+      if ((s.routine !== null && e.source === "core" && e.taskId !== undefined && e.taskId === s.task_id) || (e.actor.kind === "agent" && e.actor.agent === s.agent_id) || (!s.kinds.length && e.source === "core" && (e.kind.startsWith("attempt.") || e.kind.startsWith("work.") || e.kind.startsWith("wake.")))) continue;
       const route = routes.get(e.position);
       // A summoned conversation's messages are its task's: routines never see them, only the hand-back.
       if (route === "held" || route === "pending") continue;
@@ -453,9 +462,14 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
   // Q2-Q3: the batch runs in the module's worker outside any transaction; its effects and the checkpoint then commit
   // together. A failure shrinks the batch to its first event, and a third failure on one event records it as poison and
   // moves past it, so a subscription never stalls.
+  // Each parked subscription's resume time. In memory: a restart asks the module again, and a module that still knows the reset answers at once.
+  const parked = new Map<string, number>();
   const modulePass = async (s: z.infer<typeof ModuleSub>) => {
     const calls = ports.subscribers;
     if (!calls) return;
+    const until = parked.get(s.id);
+    if (until !== undefined && until > deps.now().getTime()) return;
+    parked.delete(s.id);
     const batch = await store.tx(async (tx) => {
       const through = await ceiling(tx, s.workspace_id);
       if (through === undefined || through <= s.position) return undefined;
@@ -489,7 +503,11 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
         } else await tx.query("update core.subscriptions set tries = $3 where workspace_id = $1 and id = $2", [s.workspace_id, s.id, tries]);
       });
     const done = await runHandler(s, batch.events, calls);
-    if ("error" in done) return void (await failed(done.error));
+    if ("error" in done) {
+      // A reset the module knows is waited out: running again before it meets the same refusal, and three of them would poison the event.
+      if (done.retryAt !== undefined) return void parked.set(s.id, done.retryAt);
+      return void (await failed(done.error));
+    }
     // A call another process is still sending (a claim not yet abandoned) has no outcome yet: the batch is held as it is, with no
     // try counted, and runs again on a later pass, when the write has settled (delivered, failed, or found by its claim's sweep).
     if (done.effects.some((k) => k.result?.kind === "refused" && k.result.code === "in_flight")) return;
@@ -510,12 +528,12 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
 
   // The handler's answer, checked whole before anything is applied; its calls are filed under their effect keys before the
   // checkpoint commits, so a re-run batch files each once.
-  const runHandler = async (s: Pick<z.infer<typeof ModuleSub>, "id" | "workspace_id" | "module" | "handler">, events: Delivered[], calls: SubscriberCalls, keyOf: KeyOf = (p, n) => `sub:${s.id}:${p}:${n}`): Promise<{ effects: Keyed[] } | { error: string }> => {
+  const runHandler = async (s: Pick<z.infer<typeof ModuleSub>, "id" | "workspace_id" | "module" | "handler">, events: Delivered[], calls: SubscriberCalls, keyOf: KeyOf = (p, n) => `sub:${s.id}:${p}:${n}`): Promise<{ effects: Keyed[] } | { error: string; retryAt?: number }> => {
     let raw: unknown;
     try {
       raw = await calls.handle(s.module, s.handler, events, HANDLE_MS);
     } catch (err) {
-      return { error: err instanceof Error ? err.message.slice(0, 500) : String(err) };
+      return { error: err instanceof Error ? err.message.slice(0, 500) : String(err), ...(err instanceof HandlerRetry ? { retryAt: err.at } : {}) };
     }
     const parsed = z.array(Effect).max(500).safeParse(raw);
     if (!parsed.success) return { error: `the handler answered something that is not a list of effects: ${parsed.error.issues[0]?.message ?? "invalid"}` };

@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { z } from "zod";
+import { routineDue } from "../../src/runtime/index.ts";
 import type { ToolResult } from "../../src/writes/index.ts";
 import { googleWorld, type GoogleWorld } from "../google-world.ts";
 import { until } from "../until.ts";
@@ -67,4 +68,31 @@ test("doc_summaries_due lists the quiet, unsummarised Docs and Slides of every a
   const part = z.object({ files: z.array(z.object({ file_id: z.string() })), accounts_failed: z.array(z.object({ account: z.string() })) }).parse(partial.kind === "ok" ? partial.result : undefined);
   expect(part.files.map((f) => f.file_id)).toEqual(["workDocA00001"]);
   expect(part.accounts_failed.map((f) => f.account)).toEqual(["home"]);
+}, 60_000);
+
+test("the hourly run's pre-check lists in code as the routine's own agent: due while a document needs a summary, nothing due once it has one, and a refused check says due", async () => {
+  g = await googleWorld();
+  const { h, agent, vendor } = g;
+  // The recipe's agent belongs to another module (the chief of staff's), as in an install.
+  await h.db.owner.pool.query("update core.agents set module = 'chief-of-staff' where id = $1", [agent]);
+  await h.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'google_docs', 'doc_summaries_due'), ($1, $2, 'google_docs', 'doc_summary_save')", [h.ws, agent]);
+  const DOC = "application/vnd.google-apps.document";
+  const modifiedTime = new Date(Date.now() - 5 * 3_600_000).toISOString();
+  vendor.state.answer = () => ({ status: 200, body: { files: [{ id: "workDocA00001", name: "plan", mimeType: DOC, modifiedTime, version: "7" }] } });
+  const check = { tool: "google_docs.doc_summaries_due", nonempty: ["files"] };
+  const due = routineDue(h.host, h.core.store, h.ws);
+  expect(await due(agent, check)).toBe(true);
+  const call = async (tool: string, args: unknown): Promise<ToolResult> => {
+    let result: ToolResult | undefined;
+    h.bodies.set(agent, async (a) => ((result = await a.tool(tool, { connection: "google_docs", tool, args })), {}));
+    await h.task(agent);
+    return until(`${tool} to answer`, async () => result, 20_000);
+  };
+  expect(await call("doc_summary_save", { file_id: "workDocA00001", account: "work", title: "plan", mime: DOC, revision: modifiedTime, summary: "A plan." })).toMatchObject({ kind: "ok" });
+  expect(await due(agent, check)).toBe(false);
+  // The agent's own grants decide: one that lost the check's tool is refused, and a refused check never silences the routine.
+  await h.db.owner.pool.query("delete from core.grants where workspace_id = $1 and agent_id = $2 and tool = 'doc_summaries_due'", [h.ws, agent]);
+  expect(await due(agent, check)).toBe(true);
+  // An answer without the named key is not "nothing due".
+  expect(await due(agent, { tool: "google_docs.doc_summaries", nonempty: ["files"] })).toBe(true);
 }, 60_000);
