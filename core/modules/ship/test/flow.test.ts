@@ -66,6 +66,8 @@ async function shipWorld(ci: (n: number) => string, o: { ship?: unknown; comment
       return { status: 201, body: { id: 100 + n } };
     }
     if (/^\/repos\/acme\/api\/pulls\/\d+\/comments$/.test(p)) return { status: 200, body: [] };
+    // The changed files a merge reads when it is filed; none is a workflow, so the App may ask contents alone.
+    if (r.method === "GET" && /^\/repos\/acme\/api\/pulls\/\d+\/files$/.test(p)) return { status: 200, body: [{ filename: "src/a.ts", status: "modified" }] };
     if (/^\/repos\/acme\/api\/pulls\/\d+$/.test(p)) return { status: 200, body: { state: "open", user: { login: "zed" }, head: { sha: HEAD, repo: { full_name: "acme/api" } } } };
     if (p === "/repos/acme/api/actions/runs") return { status: 200, body: { workflow_runs: [{ id: 77, workflow_id: 1, event: "pull_request", status: "completed", conclusion: "failure", created_at: "2026-12-07T10:00:00Z", head_sha: HEAD }] } };
     if (/^\/repos\/acme\/api\/pulls\/\d+\/merge$/.test(p) && r.method === "PUT") return { status: 200, body: { merged: true, sha: "c".repeat(40) } };
