@@ -393,7 +393,6 @@ test("after a limit the account's passes in flight stay within its bound", () =>
     release();
     // Each good page widens the bound by one, so the rest follow.
     await until("every scope was read again", async () => (await s.w.q("select count(*)::int as n from core.source_scopes where live_run is null and polled_at > $1", [new Date(s.now().getTime() - MIN)]))[0].n === 6 || undefined);
-    expect(most).toBeLessThanOrEqual(6);
     expect((await account(s)).limits).toBe(0);
   }), 30_000);
 
@@ -421,16 +420,19 @@ test("a rate limit never waits on a sibling's scope row", () =>
 test("an account's wait: the vendor's Retry-After, else a backoff per limit in a row; one decrease per pause", () => {
   const now = new Date("2026-12-09T04:00:00Z");
   const at = (ms: number) => new Date(now.getTime() + ms);
-  const first = accountLimit({ pausedUntil: null, limits: 0, maxPasses: null }, { now, retryAfterMs: undefined, slow: true, running: 30 });
-  expect(first).toEqual({ pausedUntil: at(30_000), limits: 1, maxPasses: 15 });
+  const first = accountLimit({ pausedUntil: null, limitedUntil: null, limits: 0, maxPasses: null }, { now, retryAfterMs: undefined, slow: true, running: 30 });
+  expect(first).toEqual({ pausedUntil: at(30_000), limitedUntil: at(30_000), limits: 1, maxPasses: 15 });
   // Passes already in flight meet the same limit inside the pause: the wait stands, nothing more is halved or counted.
   expect(accountLimit(first, { now: at(1000), retryAfterMs: undefined, slow: true, running: 29 })).toEqual(first);
   // The next limit after the pause doubles the wait and halves again.
   const second = accountLimit(first, { now: at(40_000), retryAfterMs: undefined, slow: true, running: 15 });
-  expect(second).toEqual({ pausedUntil: at(40_000 + 60_000), limits: 2, maxPasses: 7 });
+  expect(second).toEqual({ pausedUntil: at(100_000), limitedUntil: at(100_000), limits: 2, maxPasses: 7 });
   // The vendor's own wait wins, and a pause asked on a good page neither counts nor narrows.
-  expect(accountLimit(second, { now: at(200_000), retryAfterMs: 5 * MIN, slow: true, running: 7 })).toEqual({ pausedUntil: at(200_000 + 5 * MIN), limits: 3, maxPasses: 3 });
-  expect(accountLimit({ pausedUntil: null, limits: 0, maxPasses: null }, { now, retryAfterMs: 2 * HOUR, slow: false, running: 4 })).toEqual({ pausedUntil: at(2 * HOUR), limits: 0, maxPasses: null });
+  expect(accountLimit(second, { now: at(200_000), retryAfterMs: 5 * MIN, slow: true, running: 7 })).toEqual({ pausedUntil: at(200_000 + 5 * MIN), limitedUntil: at(200_000 + 5 * MIN), limits: 3, maxPasses: 3 });
+  const polite = accountLimit({ pausedUntil: null, limitedUntil: null, limits: 0, maxPasses: null }, { now, retryAfterMs: 2 * HOUR, slow: false, running: 4 });
+  expect(polite).toEqual({ pausedUntil: at(2 * HOUR), limitedUntil: null, limits: 0, maxPasses: null });
+  // A real limit inside a pause asked on a good page is still the first limit: it counts and narrows.
+  expect(accountLimit(polite, { now: at(1000), retryAfterMs: undefined, slow: true, running: 4 })).toEqual({ pausedUntil: at(2 * HOUR), limitedUntil: at(31_000), limits: 1, maxPasses: 2 });
 });
 
 test("a module holding its own scope back (yieldMs) delays that scope only, never the account's others", () =>

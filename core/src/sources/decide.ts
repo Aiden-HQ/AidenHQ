@@ -49,14 +49,15 @@ const LIMIT_BACKOFF_MS = 30_000;
 /** Once an account's bound on passes in flight grows past this, it is lifted. */
 export const OPEN_PASSES = 32;
 
-export type AccountPace = { pausedUntil: Date | null; limits: number; maxPasses: number | null };
+// `limitedUntil`: the end of the pause the last counted limit set (a pause asked on a good page leaves it).
+type AccountPace = { pausedUntil: Date | null; limitedUntil: Date | null; limits: number; maxPasses: number | null };
 
 // A vendor's rate limit (or a pause it asked for on a good page, `slow` false) on an account: when its passes may start again
 // and how many may run at once. The first limit of a pause counts and halves the passes in flight (`running`, the account's
 // passes now, this one included); a limit met by a pass already in flight when the pause began only extends the wait, so a
 // burst of answers to one limit is one decrease. The vendor's Retry-After is honoured; without one, the wait backs off.
 export function accountLimit(a: AccountPace, o: { now: Date; retryAfterMs: number | undefined; slow: boolean; running: number }): AccountPace {
-  const fresh = !a.pausedUntil || a.pausedUntil <= o.now;
+  const fresh = !a.limitedUntil || a.limitedUntil <= o.now;
   const counts = o.slow && fresh;
   const limits = counts ? a.limits + 1 : a.limits;
   // Without the vendor's word, only the limit that counts sets a wait; one met inside the pause leaves it as it is.
@@ -64,7 +65,7 @@ export function accountLimit(a: AccountPace, o: { now: Date; retryAfterMs: numbe
   const until = new Date(o.now.getTime() + Math.max(wait, RATE_LIMIT_MIN_MS));
   const pausedUntil = a.pausedUntil && a.pausedUntil > until ? a.pausedUntil : until;
   const maxPasses = counts ? Math.max(1, Math.floor(Math.min(a.maxPasses ?? o.running, o.running) / 2)) : a.maxPasses;
-  return { pausedUntil, limits, maxPasses };
+  return { pausedUntil, limitedUntil: counts ? until : a.limitedUntil, limits, maxPasses };
 }
 
 export function backoff(fails: number, everyMs: number, retryAfterMs?: number): number {
