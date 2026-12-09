@@ -4,8 +4,17 @@ import assert from "node:assert/strict";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { engineTakesModel } from "../paperclip-model.ts";
 
 const script = join(dirname(fileURLToPath(import.meta.url)), "../paperclip-setup.ts");
+
+// An Engineer may name a role the provider resolves at admission; a plain model still has to carry the engine's prefix.
+test("an Engineer's role model passes the engine prefix check; a non-role model without the prefix fails", () => {
+  assert.equal(engineTakesModel("role:advisor", "openrouter/"), true);
+  assert.equal(engineTakesModel("openrouter/anthropic/claude-opus-4", "openrouter/"), true);
+  assert.equal(engineTakesModel("anthropic/claude-opus-4", "openrouter/"), false);
+  assert.equal(engineTakesModel("role:boss", "openrouter/"), false);
+});
 
 // The startup wait is bounded by elapsed time, not by a probe count: a server that accepts connections but stops answering
 // /api/health must not stretch it to a 30 s deadline per probe (it runs the stale-Postgres recovery at a minute and fails at

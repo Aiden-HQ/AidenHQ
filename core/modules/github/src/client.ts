@@ -156,8 +156,8 @@ export const parse = (s: string): unknown => {
   }
 };
 
-/** A JSON write request. */
-export const request = (method: string, path: PlanRequest["path"], body?: unknown): PlanRequest => ({ method, path, ...(body === undefined ? {} : { headers: { "content-type": "application/json" }, body }) });
+/** A JSON write request, optionally narrowed to the route permissions it needs. */
+export const request = (method: string, path: PlanRequest["path"], body?: unknown, permissions?: string[]): PlanRequest => ({ method, path, ...(body === undefined ? {} : { headers: { "content-type": "application/json" }, body }), ...(permissions === undefined ? {} : { permissions }) });
 
 /** The answer GitHub gives a write's read, or why it can't be read: a refusal (the request is wrong) stays thrown. */
 export async function optional<T>(fn: () => Promise<T>): Promise<{ value?: T; error?: string }> {

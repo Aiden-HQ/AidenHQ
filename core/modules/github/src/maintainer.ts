@@ -339,6 +339,8 @@ export const maintainerWrites: Record<string, Write> = {
       // A pull request's labels are no trust signal (the label watcher reads issues only), so only the issue path checks the fix label's author.
       const found = await gh.get<GhIssue>(`/repos/${r.owner}/${r.name}/issues/${a.number}`);
       const pr = Boolean(found.pull_request);
+      // An ordinary issue needs only `issues`; narrowing the route keeps an issues-only App as the actor.
+      const permissions = pr ? ["issues", "pull_requests"] : ["issues"];
       if (pr && which !== PR_LABEL) throw new Refused(`#${a.number} is a pull request; it takes only the ${PR_LABEL} label (github_issue_comment answers pull requests)`);
       if (!pr && which === PR_LABEL) throw new Refused(`#${a.number} is an issue; the ${PR_LABEL} label is for pull requests`);
       const cur = pr ? { labels: labelNames(found) } : await assertTrusted(gh, r, a.number);
@@ -346,10 +348,10 @@ export const maintainerWrites: Record<string, Write> = {
       const base = `/repos/${r.owner}/${r.name}/issues/${a.number}`;
       if (a.action === "add") {
         if (present) throw new Refused(`#${a.number} already carries ${which}`);
-        return { requests: [request("POST", `${base}/labels`, { labels: [which] })] };
+        return { requests: [request("POST", `${base}/labels`, { labels: [which] }, permissions)] };
       }
       if (!present) throw new Refused(`#${a.number} doesn't carry ${which}`);
-      return { requests: [request("DELETE", `${base}/labels/${encodeURIComponent(which)}`)] };
+      return { requests: [request("DELETE", `${base}/labels/${encodeURIComponent(which)}`, undefined, permissions)] };
     },
     // The label as the repo spells it, so the reviewer sees exactly what changes.
     async (a, { ctx }) => ({ ...a, label: labelFor(await target(ctx, a.repo), a.label) }),
