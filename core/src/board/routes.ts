@@ -427,10 +427,10 @@ export function boardRoutes(d: BoardDeps): AnyRoute[] {
         const made = await asOwner(ctx, async (tx, o) => {
           const t = await taskIn(tx, ctx.ws, ctx.params.id);
           if (!t) return notFound("task");
+          if (t.schedule) return { existing: t.schedule };
           // A task the owner holds repeats through an agent that runs each copy; an agent's own task repeats with its holder.
           const runner = t.agent ? undefined : AgentId.safeParse((await tx.query("select id from core.agents where workspace_id = $1 and id::text = $2 and enabled and not internal", [ctx.ws, ctx.input.agent ?? ""])).rows[0]?.id).data;
           if (!t.agent && !runner) return refuse("owner_task", "name the teammate that runs each copy of a task you hold");
-          if (t.schedule) return { existing: t.schedule };
           const made = await recur(w(tx, ctx.ws), t.id, { cron, tz, by: o.by, ...(runner ? { agent: runner } : {}) });
           return typeof made === "string" ? { schedule: made } : made;
         });

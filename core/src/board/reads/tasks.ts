@@ -216,7 +216,7 @@ export async function boardRead(tx: Tx, i: BoardIn): Promise<Board> {
   const sched = await tx.query(
     // One-off routines (trial, after_setup) have no cron: they are not recurring.
     `select s.id, s.task_template->>'title' as title, s.cron, s.tz, s.next_at, s.last_slot, s.paused, g.key, g.name,
-            (select t.id from core.tasks t where t.workspace_id = s.workspace_id and t.schedule_id = s.id limit 1) as task,
+            (select t.id from core.tasks t where t.workspace_id = s.workspace_id and t.schedule_id = s.id order by (s.key is null and s.task_template->>'body' like 'Definition: task #' || t.number || E'.\n%') desc, t.number limit 1) as task,
             (select to_jsonb(x) from (select a.id as run, a.state, a.why from core.attempts a join core.tasks t on t.workspace_id = a.workspace_id and t.id = a.task_id
                where a.workspace_id = s.workspace_id and t.schedule_id = s.id and a.state <> 'running' and a.state <> 'superseded' order by a.started_at desc limit 1) x) as last,
             ${waitingSql("s")} as waiting,
