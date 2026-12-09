@@ -225,3 +225,4 @@ export async function carryVerify(ctx: HostApi, repo: string, number: number, he
   if (a.kind !== "ok") return { pass: false, why: `the approval check could not be read: ${a.kind === "refused" ? a.why : a.kind === "failed" ? a.error : "no answer"}` };
   return z.object({ pass: z.boolean(), why: z.string() }).parse(a.result);
 }
+// ci timing probe
