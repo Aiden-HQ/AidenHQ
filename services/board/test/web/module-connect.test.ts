@@ -106,6 +106,77 @@ describe("the Connect dialog's per-connect address", () => {
   });
 });
 
+describe("the Connect dialog's device sign-in", () => {
+  it("keeps a saved address editable and starts the code only once Connect confirms it", async () => {
+    const v = { ...view("2026-12-03T00:00:00.000Z", false), mode: "device" as const };
+    const paths: string[] = [];
+    stubGlobal("fetch", vi.fn(async (url: string, init?: { method?: string }) => {
+      const path = new URL(String(url), "http://board").pathname;
+      const method = init?.method ?? "GET";
+      paths.push(`${method} ${path}`);
+      if (path === "/api/sign-ins/lightdash" && method === "GET") return { ok: true, status: 200, text: async () => JSON.stringify(v) };
+      if (path === "/api/sign-ins/lightdash/device" && method === "POST") return { ok: true, status: 200, text: async () => JSON.stringify({ user_code: "ABCD", verification_uri: "https://primer.example.com/device", expires_in: 600, interval: 5 }) };
+      if (path === "/api/sign-ins/lightdash/device" && method === "GET") return { ok: true, status: 200, text: async () => JSON.stringify({ state: "pending" }) };
+      return { ok: false, status: 404, text: async () => JSON.stringify({ error: "no such route" }) };
+    }));
+    stubGlobal("open", vi.fn(() => ({ location: { href: "" }, close: () => {} })));
+    const fast = globalThis.setTimeout;
+    vi.spyOn(globalThis, "setTimeout").mockImplementation(((fn: () => void, ms?: number) => { sleep.ms.push(ms ?? 0); return fast(fn, 0); }) as never);
+    const el = document.createElement("div");
+    document.body.appendChild(el);
+    root = createRoot(el);
+    await act(async () => root!.render(createElement(ConnectDialog, { c: { id: "lightdash", label: "Lightdash", signIn: { state: "ok", offer: undefined, fields: [], mode: undefined } as never }, error: null, onClose: () => {} })));
+    await flush();
+    // The saved address is still the dialog's first step, so a wrong hosted Primer can be corrected before the device code.
+    expect(el.querySelector<HTMLInputElement>("input")?.value).toBe(saved);
+    expect(paths).not.toContain("POST /api/sign-ins/lightdash/device");
+    const connect = [...el.querySelectorAll("button")].find((b) => b.textContent === "Connect") as HTMLButtonElement;
+    await act(async () => connect.click());
+    await flush();
+    expect(paths).toContain("POST /api/sign-ins/lightdash/device");
+    expect(el.querySelector("output")?.textContent).toBe("ABCD");
+  });
+
+  it("keeps a QR sign-in's credential fields ahead of its code", async () => {
+    const v = { ...view("2026-12-03T00:00:00.000Z", true), id: "telegram", label: "Telegram", connect: "/telegram/connect", mode: "qr" as const, fields: [{ secret: "telegram_api_id", label: "Telegram app id", pattern: "^[0-9]+$" }] };
+    const paths: string[] = [];
+    stubGlobal("fetch", vi.fn(async (url: string, init?: { method?: string }) => {
+      const path = new URL(String(url), "http://board").pathname;
+      paths.push(`${init?.method ?? "GET"} ${path}`);
+      if (path === "/api/sign-ins/telegram" && (init?.method ?? "GET") === "GET") return { ok: true, status: 200, text: async () => JSON.stringify(v) };
+      return { ok: false, status: 404, text: async () => JSON.stringify({ error: "no such route" }) };
+    }));
+    stubGlobal("open", vi.fn(() => ({ location: { href: "" }, close: () => {} })));
+    const el = document.createElement("div");
+    document.body.appendChild(el);
+    root = createRoot(el);
+    await act(async () => root!.render(createElement(ConnectDialog, { c: { id: "telegram", label: "Telegram", signIn: { state: "missing", offer: undefined, fields: [], mode: undefined } as never }, error: null, onClose: () => {} })));
+    await flush();
+    // Telegram refuses the QR sign-in without its app id and hash, so they are asked first, as they were before the device change.
+    expect(el.textContent).toContain("Telegram app id");
+    expect(el.querySelector("input")).not.toBeNull();
+    expect(paths.some((p) => p.includes("/device"))).toBe(false);
+  });
+
+  it("does not offer a scope picker that the fixed device grant cannot honour", async () => {
+    const v = { ...view("2026-12-03T00:00:00.000Z", false), mode: "device" as const, scopes: { supported: ["read", "write", "share"], recommended: ["read", "write", "share"] } };
+    stubGlobal("fetch", vi.fn(async (url: string, init?: { method?: string }) => {
+      const path = new URL(String(url), "http://board").pathname;
+      if (path === "/api/sign-ins/lightdash" && (init?.method ?? "GET") === "GET") return { ok: true, status: 200, text: async () => JSON.stringify(v) };
+      return { ok: false, status: 404, text: async () => JSON.stringify({ error: "no such route" }) };
+    }));
+    stubGlobal("open", vi.fn(() => ({ location: { href: "" }, close: () => {} })));
+    const el = document.createElement("div");
+    document.body.appendChild(el);
+    root = createRoot(el);
+    await act(async () => root!.render(createElement(ConnectDialog, { c: { id: "lightdash", label: "Lightdash", signIn: { state: "ok", offer: true, fields: [], mode: undefined } as never }, error: null, onClose: () => {} })));
+    await flush();
+    // The device flow always asks read, write and share: showing a picker would promise a narrower grant it cannot make.
+    expect(el.querySelectorAll("input[type=checkbox]")).toHaveLength(0);
+    expect(el.querySelector<HTMLInputElement>("input")?.value).toBe(saved);
+  });
+});
+
 describe("the Connect dialog's picker", () => {
   // A saved sign-in whose token response omitted `scope`: `granted` is absent, and the recommended set now includes a write.
   const offer = { supported: ["read:me", "read:jira:agent-interface", "write:jira:agent-interface"], recommended: ["read:me", "read:jira:agent-interface", "write:jira:agent-interface"] };

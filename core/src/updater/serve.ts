@@ -63,10 +63,12 @@ export async function serve(): Promise<void> {
   const server = serveSocket(socket, (req) => api.fetch(req), { gid: UID });
   const health = startHealth(w.health.tick);
   const metrics = startHostMetrics(w.hostMetrics);
+  const dockerDf = w.dockerDfReader();
   const grafana = startGrafanaToken({ secrets: w.secrets, run: w.ops.run, alert: (id, text) => w.store.alert(id, text) });
   const stop = () => {
     health.stop();
     metrics.stop();
+    dockerDf.stop();
     grafana.stop();
     server.stop();
     process.exit(0);
