@@ -143,7 +143,7 @@ export async function checkApp(ctx: HostApi, name: string, timeoutS = CHECK_TIME
   // No generation on this core yet is unconfirmed, not an outage: no finding is hard, and the answer says why nothing was checked.
   if (!f.running && gen === undefined && (await neverDeployed(ctx, name))) {
     const pending = probeResult("health", "containers", [{ hard: false, what: `the app ${PENDING_FIRST_DEPLOY}` }]);
-    return { app: name, ok: false, summary: summary([pending]), checks: [pending], pending_first_deploy: true, quality: { state: "unknown" as const, why: "the app has no generation yet" }, screenshot: NO_SCREENSHOT };
+    return { app: name, ok: false, summary: `not checked: the app ${PENDING_FIRST_DEPLOY}`, checks: [pending], pending_first_deploy: true, quality: { state: "unknown" as const, why: "the app has no generation yet" }, screenshot: NO_SCREENSHOT };
   }
   // Never the health url's path: it can carry a token in its path or query, and this text lands in deploy records.
   const health = probeResult("health", f.health_path ? "*" : "containers", f.healthy || (!f.health_path && f.state === "running") ? [] : [{ hard: true, what: f.running ? "the app isn't answering healthy" : "the app isn't running: deploy or restart it" }]);

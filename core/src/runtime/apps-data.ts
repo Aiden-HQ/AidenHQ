@@ -62,14 +62,14 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
     } else if (call.by) return { key: call.by.agent, module: call.by.module, ...(call.by.app !== undefined ? { app: call.by.app } : {}) };
     throw new HostRefused("this call acts for no agent");
   };
-  const appOf = async (name: string) => {
+  const appOf = async (name: string, who: { app?: string }) => {
     const { rows } = await d.store.pool.query(
       `select a.name, a.owner, a.decl, a.address, a.gen from core.apps a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled
        where a.workspace_id = $1 and a.name = $2 and a.enabled`,
       [d.ws, name],
     );
     const r = rows[0];
-    if (!r) throw new HostRefused(await appGone(d.store, d.ws, name));
+    if (!r) throw new HostRefused(await appGone(d.store, d.ws, name, () => who.app === undefined || who.app === name));
     const decl = Declared.parse(r.decl);
     return { name: String(r.name), owner: String(r.owner), address: typeof r.address === "string" ? r.address : null, gen: r.gen === null ? null : Number(r.gen), ...(decl.api ? { api: decl.api } : {}), ...(decl.checks ? { checks: decl.checks } : {}) };
   };
@@ -128,7 +128,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
   // `app_query`: GET under the app's `api.reads`, as a read-only identity named for the calling agent, for any agent granted it.
   add("apps.query", z.strictObject({ name: NAME, path: z.string().max(2000) }), async (call, a) => {
     const who = await whoOf(call);
-    const app = await appOf(a.name);
+    const app = await appOf(a.name, who);
     try {
       checkRead({ name: app.name, ...(app.api ? { api: app.api } : {}) }, a.path);
     } catch (e) {
@@ -145,7 +145,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
   add("apps.agent_probe", z.strictObject({ name: NAME, gen: z.number().int().positive().optional() }), async (call, a) => {
     const who = await whoOf(call);
     if (who.app !== undefined && who.app !== a.name) throw new HostRefused(`app ${who.app} looks only at itself, not at app ${a.name}`);
-    let app = await appOf(a.name);
+    let app = await appOf(a.name, who);
     if (a.gen !== undefined) {
       let lookup: string | undefined;
       const now = await d.port.status(a.name).catch((e: unknown) => ((lookup = `the launcher's status could not be read (${errText(e).slice(0, 120)})`), null));
@@ -204,7 +204,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
   add("apps.api", Deliver, (call, a) =>
     before(async () => {
       const who = await whoOf(call);
-      const app = await appOf(a.name);
+      const app = await appOf(a.name, who);
       // An app's own call (through `calls`) acts for its owner on that app alone.
       if (who.app !== undefined && who.app !== a.name) throw new HostRefused(`app ${who.app} acts only on itself, not on app ${a.name}`);
       try {
@@ -233,7 +233,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
   };
   add("apps.exec", z.strictObject({ name: NAME, script: z.string(), gen: z.number().int().positive() }), (call, a) => before(async () => {
     const who = await whoOf(call);
-    const app = await appOf(a.name);
+    const app = await appOf(a.name, who);
     if (who.app !== undefined || who.key !== app.owner) throw new HostRefused(`only ${app.name}'s owner (${app.owner}) can run commands in it`);
     if (!SCRIPT.test(a.script)) throw new HostRefused(`bad script name "${a.script}" (lowercase letters, digits, ':', '_', '-')`);
     const run = d.port.run;
@@ -254,7 +254,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
   // `app_run_result`: the run's result when it has finished, else (after one call's wait) `running` again. A run is lost when the kernel restarts.
   add("apps.exec_result", z.strictObject({ name: NAME, handle: z.string().regex(/^run_[0-9a-f]{16}$/) }), (call, a) => before(async () => {
     const who = await whoOf(call);
-    const app = await appOf(a.name);
+    const app = await appOf(a.name, who);
     if (who.app !== undefined || who.key !== app.owner) throw new HostRefused(`only ${app.name}'s owner (${app.owner}) can read a command's result in it`);
     const r = runs.get(a.handle);
     if (!r || r.app !== app.name) throw new HostRefused(`no run ${a.handle} of ${app.name} is known (the kernel restarted since, or it ended over an hour ago): check the app's logs and state before running it again`);
@@ -276,7 +276,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
   };
   const shared = async (call: LiveCall, name: string) => {
     const who = await whoOf(call);
-    const app = await appOf(name);
+    const app = await appOf(name, who);
     if (!maintains(call, who, app)) throw new HostRefused(`only ${app.owner} (its owner) or the apps platform's own agents handle ${name}'s people roles`);
     const { rows } = await d.store.pool.query("select host, default_role from core.app_access where workspace_id = $1 and app = $2", [d.ws, name]);
     if (!rows[0]?.host) throw new HostRefused(`${name} isn't a shared app: it has no people roles`);

@@ -191,8 +191,8 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
        where a.workspace_id = $1 and a.name = $2 and a.enabled`,
       [d.ws, name],
     );
-    if (!rows[0]) throw new HostRefused(await appGone(d.store, d.ws, name));
     const who = await callerOf(call);
+    if (!rows[0]) throw new HostRefused(await appGone(d.store, d.ws, name, (app) => mayAct(call, who, { name, owner: app.owner })));
     if (who.app !== undefined && who.app !== name) throw new HostRefused(`app ${who.app} acts only on itself, not on app ${name}`);
     if (!mayAct(call, who, { name, owner: String(rows[0].owner) })) throw new HostRefused(`only app ${name}'s owner (${String(rows[0].owner)}) or the apps platform's own agents act on it`);
     return Decl.parse(rows[0].decl);
@@ -486,7 +486,7 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
        where a.workspace_id = $1 and (a.name = $2 or p.name is not null) and a.enabled`,
       [d.ws, name],
     );
-    if (!rows[0]) throw new HostRefused(`${await appGone(d.store, d.ws, name)}: app_list names them`);
+    if (!rows[0]) throw new HostRefused(`${await appGone(d.store, d.ws, name, () => who.app === undefined || who.app === name)}: app_list names them`);
     const candidate = gen === undefined ? undefined : await d.port.status(name);
     const mine = candidate && candidate.gen === gen && candidate.state === "running" ? candidate : undefined;
     const address = gen === undefined ? z.string().nullable().parse(rows[0].address) : (mine?.address ?? null);

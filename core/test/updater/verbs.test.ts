@@ -1,24 +1,10 @@
-import { expect, mock, spyOn, test } from "bun:test";
-import { Refused } from "../../src/updater/manifest.ts";
-import * as real from "../../src/updater/wire.ts";
+import { expect, test } from "bun:test";
 
-// `aidenhq-updater update <release>` for a release whose assets are not published yet: the owner reads why and the command exits non-zero.
-mock.module("../../src/updater/wire.ts", () => ({
-  ...real,
-  wire: () => ({
-    verified: async () => {
-      throw new Refused("release not published yet: core-2026.12.30 has no asset core-2026.12.30.json (its publishing may still be running): try again shortly");
-    },
-  }),
-}));
-
-test("an unpublished release is named and the update command exits non-zero", async () => {
-  const { ownerVerb } = await import("../../src/updater/verbs.ts");
-  const err = spyOn(console, "error").mockImplementation(() => {});
-  try {
-    expect(await ownerVerb("update", ["core-2026.12.30"])).toBe(1);
-    expect(String(err.mock.calls[0]?.[0])).toContain("release not published yet: core-2026.12.30");
-  } finally {
-    err.mockRestore();
-  }
+// The owner's `aidenhq-updater update <release>` prints why it refused (a Refused such as an unpublished release is told the same way) and
+// exits non-zero, so a script or a person never reads a refusal as success.
+test("an update the updater refuses prints the reason and exits non-zero", async () => {
+  const p = Bun.spawn(["bun", `${import.meta.dir}/../../bin/updater.ts`, "update", "../../evil"], { stdout: "pipe", stderr: "pipe" });
+  const [err, code] = await Promise.all([new Response(p.stderr).text(), p.exited]);
+  expect(code).toBe(1);
+  expect(err).toContain("is not a core release name");
 });

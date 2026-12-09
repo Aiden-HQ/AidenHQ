@@ -193,13 +193,14 @@ async function alerts(ctx: HostApi, position: string, looks: z.infer<typeof Look
   }
   // A first deploy that has not landed: no deploy record yet, so no incident can open (look() skips the app), and nobody would hear of it.
   const stalled = await ctx.db.query(
-    `select a.app, a.token, extract(epoch from now() - a.asked_at) / 60 as mins from auto_deploys a
+    `select a.app, extract(epoch from now() - a.asked_at) / 60 as mins from auto_deploys a
      where a.asked_at < now() - make_interval(secs => $1) and not exists (select 1 from deploys d where d.app = a.app)
        and not exists (select 1 from incidents i where i.app = a.app and i.closed_at is null) order by a.app`,
     [INCIDENT_MS / 1000],
   );
   for (const r of stalled.rows) {
-    await once(`first-deploy:${String(r.app)}:${String(r.token)}`, {
+    // Once per app: a push that replaces the ask's token is the same stall.
+    await once(`first-deploy:${String(r.app)}`, {
       title: `App first deploy stalled: ${String(r.app)}`,
       body: `${String(r.app)} has had no generation on this core for ${Math.round(Number(r.mins))} minutes: its automatic first deploy has not landed, so nothing watches it yet and no incident can open.\n\n${HOW}`,
     });

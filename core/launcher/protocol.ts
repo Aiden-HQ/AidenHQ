@@ -263,7 +263,9 @@ export type AppPort = {
   request?(name: string, gen: number, req: AppRequest, o?: { timeoutMs?: number }): Promise<AppResponse>;
 };
 // What the kernel sends an app (`app_query`, `app_api`, app_check's schema probe) and what comes back, its body capped. The request
-// carries the caller's own time budget (an app that commits a write and answers late is still answered).
+// carries the caller's own time budget (an app that commits a write and answers late is still answered); one that names none (a kernel
+// from before the budget was sent) gets this default.
+export const APP_REQUEST_TIMEOUT_MS = 30_000;
 export const APP_BODY_CAP = 50_000;
 // The launcher's limit on one request's JSON envelope, in bytes; the kernel refuses a larger one before sending.
 export const APP_REQUEST_MAX = 4 * 1024 * 1024;
