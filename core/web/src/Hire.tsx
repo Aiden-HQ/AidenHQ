@@ -1,14 +1,17 @@
 // Agents › Hire (#/agents/hire): the teammates the modules declare (face, "Name · Job", what it says it does; Add turns its module
 // on, Start sets one on the team up, Connect goes to the Connections door), then the modules that bring one: what is on your team,
 // then what can be added (a module that is off turns on at once; one a marketplace lists installs from the Library).
-// Describing one that isn't listed is a message to Aiden. `?setup=<ref>` marks that teammate's card.
-import { useCallback, useEffect, useMemo, useState, type CSSProperties } from "react";
+// The bar at the top describes one that isn't listed: the Agent Architect looks for an existing teammate first, then builds one, and the
+// hire opens in its Studio (#/agents/m/apps/hire/<request>). `?setup=<ref>` marks that teammate's card.
+import { useCallback, useEffect, useMemo, useRef, useState, type CSSProperties } from "react";
 import { useEvents } from "./events";
 import { SignInRequired } from "./kernel";
 import { agentsApi, type TeammateRow } from "./kernel-agents";
+import { chatApi, sendRequests } from "./kernel-chat";
 import type { Listing, ModuleRow } from "./kernel-modules";
 import { ModuleStatus, moduleState, publisher, useModuleSwitch } from "./ModuleParts";
 import { SavedReceipt } from "./live-save";
+import { BUILDER_KEYS } from "./modules/apps-platform/data";
 import { QUERIES, useQuery } from "./queries";
 import { titleOf } from "./shared/library-title";
 import { SkeletonLines } from "./Skeleton";
@@ -48,6 +51,7 @@ export function Hire({ setup, onSignIn }: { setup?: string; onSignIn: () => void
   return (
     <Page className="hire" label="Hire a teammate">
       {header}
+      <HireBar onSignIn={onSignIn} />
       <div className="hire-controls">
         <label className="hire-search">
           <Input type="search" placeholder="Search by job, name or tool" aria-label="Search teammates" value={search} onChange={(e) => setSearch(e.target.value)} />
@@ -91,6 +95,52 @@ export function Hire({ setup, onSignIn }: { setup?: string; onSignIn: () => void
       )}
       {sw.dialog}
     </Page>
+  );
+}
+
+/**
+ * The page's one primary action: describe the job in a sentence and the Agent Architect looks for an existing teammate first, then
+ * designs one. "New teammate: <text>" goes to its chat; the owner lands in the hire's Studio, which holds the request open by its
+ * identifier until the Architect's record exists. Without the agent builder on the roster the bar says where to turn it on.
+ */
+function HireBar({ onSignIn }: { onSignIn: () => void }) {
+  const [builder, setBuilder] = useState<boolean | null>(null);
+  useEffect(() => void agentsApi.read().then((r) => setBuilder(r.roster.some((a) => a.key === BUILDER_KEYS.teammate)), (e) => (e instanceof SignInRequired ? onSignIn() : setBuilder(false))), [onSignIn]);
+  const [text, setText] = useState("");
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const requests = useRef(sendRequests());
+  const job = text.trim();
+  const file = async () => {
+    if (!job || busy) return;
+    setBusy(true);
+    setError("");
+    const words = `New teammate: ${job}`;
+    try {
+      const { identifier } = await chatApi.start(BUILDER_KEYS.teammate, words, requests.current.idFor(words));
+      location.hash = `#/agents/m/apps/hire/${identifier.toLowerCase()}`;
+    } catch (e) {
+      if (e instanceof SignInRequired) onSignIn();
+      else setError(`Couldn't ask the Agent Architect: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      setBusy(false);
+    }
+  };
+  return (
+    <form className="hire-bar" onSubmit={(e) => (e.preventDefault(), void file())}>
+      <label className="hire-bar-label" htmlFor="hire-describe">Describe the job in one sentence</label>
+      <div className="hire-bar-row">
+        <Input id="hire-describe" placeholder="e.g. Follow up on every open deal and tell me what is stuck" value={text} disabled={builder === false} onChange={(e) => setText(e.target.value)} />
+        <Button type="submit" variant="primary" disabled={!job || busy || !builder}>{busy ? "Asking…" : "Hire"}</Button>
+      </div>
+      {builder === false ? (
+        <p className="hire-bar-note">Describing a new teammate needs the agent builder. <a href="#/agents/modules">Turn it on in Modules</a>.</p>
+      ) : error ? (
+        <p className="hire-bar-note hire-bar-error" role="alert">{error}</p>
+      ) : (
+        <p className="hire-bar-note">The Agent Architect checks your team for a match first, then writes a design you can comment on and builds it.</p>
+      )}
+    </form>
   );
 }
 
