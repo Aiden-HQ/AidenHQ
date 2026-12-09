@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 import { fileVault } from "../../src/modhost/index.ts";
-import { computersOpts, repoSettings } from "../../src/runtime/index.ts";
+import { computersOpts, repoSettings } from "../../src/code/index.ts";
 import { importLegacy, legacyOffered, newInCore, stageCopy, verifyImport, type ImportReport } from "../../src/cutover/index.ts";
 import { AgentId, TaskId, type AgentId as AgentIdT } from "../../src/kinds/index.ts";
 import { reserveKeyed } from "../../src/policy/index.ts";

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { noteProblem } from "../../modules/github/src/maintainer.ts";
-import { securityPrsFrom, securityPrsKnown } from "../../src/runtime/index.ts";
+import { securityPrsFrom, securityPrsKnown } from "../../src/code/index.ts";
 import type { Seen } from "../fakes/http-vendor.ts";
 import { sharedGithub, type GithubWorld } from "../github-world.ts";
 

@@ -11,7 +11,8 @@ import { adapterClient, detectSandbox, fileVault, isolatedRunner, markSignedOut,
 import { keyCheck, providerReadiness, providerSignin } from "../board/index.ts";
 import { activeFromSettings, createChatGPT, EMBEDDING_MODEL, createClaude, createModels, createOpenRouter, launcherClaudeBox, PROVIDER_CONNECTIONS } from "../models/index.ts";
 import type { SettingsView } from "../settings/index.ts";
-import { computersOpts, installApps, listedRepos, provisionInstanceRepo, repoSettings, launcherApps, launcherClient, launcherJobs, startCore } from "../runtime/index.ts";
+import { startCore } from "../runtime/index.ts";
+import { codePart, computersOpts, installApps, listedRepos, provisionInstanceRepo, repoSettings, launcherApps, launcherClient, launcherJobs } from "../code/index.ts";
 import { MIGRATION_FILE, migrate, openStore, type Store } from "../store/index.ts";
 import { controlSocket, cutoverPart, hostCredentials, hostImports, kernelRunDir, serveCutover } from "../cutover/index.ts";
 import { adapterAt } from "./adapters.ts";
@@ -201,7 +202,7 @@ export async function runKernel(env: Env): Promise<void> {
     : undefined;
   const core = await startCore(cfg, {
     // The kernel composes every part.
-    parts: { board: boardPart, apps: appsPart, cutover: cutoverPart },
+    parts: { board: boardPart, apps: appsPart, cutover: cutoverPart, code: codePart },
     // What a call really cost, read back from the gateway's generation, so a close or the gateway books the true figure and not an estimate.
     trueUp: (g) => models.trueUp(g).catch(() => undefined),
     generation: (g) => models.generation(g),

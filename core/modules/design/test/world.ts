@@ -4,7 +4,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AppPort } from "../../../launcher/protocol.ts";
-import type { SandboxOpts } from "../../../src/runtime/index.ts";
+import type { SandboxOpts } from "../../../src/code/index.ts";
 import type { JobPort } from "../../../src/sandbox/index.ts";
 import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
 import { appsPart } from "../../../src/apps/index.ts";

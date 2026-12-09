@@ -9,6 +9,9 @@ export function inputSchema(schema: z.ZodType): Record<string, unknown> {
   return rest;
 }
 
+// The coding tools' connection, served by the core itself (its sandbox), not a module.
+export const CODE = "code";
+
 export const WorkspaceId = z.uuid().brand<"WorkspaceId">();
 export const AgentId = z.uuid().brand<"AgentId">();
 export const TaskId = z.uuid().brand<"TaskId">();
