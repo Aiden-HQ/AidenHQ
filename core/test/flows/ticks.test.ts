@@ -16,7 +16,7 @@ beforeAll(async () => {
   x = await hostWorld({ moduleTicks: true, dirs: { official: modules(true) }, livenessMs: 10_000 });
 }, 120_000);
 afterAll(async () => {
-  await x.close();
+  await x?.close();
 });
 
 const YEARLY = "0 3 1 1 *";
