@@ -1,4 +1,4 @@
-import { z, type HostApi, isMap } from "@aidenhq/core-sdk";
+import { z, type HostApi, isMap, Refused } from "@aidenhq/core-sdk";
 import { auditStep, type App, type Call, type Step } from "./auditor.ts";
 import { recordRound } from "./rounds.ts";
 import { seedState } from "./seed.ts";
@@ -7,21 +7,21 @@ const SEVERITIES: readonly string[] = ["critical", "high", "medium", "low"];
 const VERDICTS: readonly string[] = ["confirmed", "not-affected"];
 
 function only(input: unknown, allowed: readonly string[], what: string): Record<string, unknown> {
-  if (!isMap(input)) throw new Error(`${what} takes an object`);
+  if (!isMap(input)) throw new Refused(`${what} takes an object`);
   const extra = Object.keys(input).filter((k) => !allowed.includes(k));
-  if (extra.length) throw new Error(`${what} takes only ${allowed.join(", ")}: not ${extra.join(", ")}`);
+  if (extra.length) throw new Refused(`${what} takes only ${allowed.join(", ")}: not ${extra.join(", ")}`);
   return input;
 }
 function need(o: Record<string, unknown>, key: string, max: number): string {
   const v = o[key];
-  if (typeof v !== "string" || !v.trim() || v.length > max) throw new Error(`${key} is required text of at most ${max} characters`);
+  if (typeof v !== "string" || !v.trim() || v.length > max) throw new Refused(`${key} is required text of at most ${max} characters`);
   return v;
 }
 
 /** Records a finished round (its checks' passes, verified and merged) as one pass, once: a second call for the same round does nothing. */
 export async function recordScan(input: unknown, ctx: HostApi): Promise<unknown> {
   const a = only(input, ["round"], "security_record_scan");
-  if (typeof a.round !== "number" || !Number.isInteger(a.round) || a.round < 1) throw new Error("round is a round's number");
+  if (typeof a.round !== "number" || !Number.isInteger(a.round) || a.round < 1) throw new Refused("round is a round's number");
   return recordRound(ctx, a.round);
 }
 
@@ -53,7 +53,7 @@ async function resolveFindings(a: Record<string, unknown>, ctx: HostApi): Promis
     const v = a[key];
     if (v === undefined) return undefined;
     const parsed = z.array(z.string().min(1).max(300)).min(1).max(max).safeParse(v);
-    if (!parsed.success) throw new Error(`${key} is a list of 1 to ${max} texts`);
+    if (!parsed.success) throw new Refused(`${key} is a list of 1 to ${max} texts`);
     return parsed.data;
   };
   const one = (key: string, max: number): string | undefined => (a[key] === undefined ? undefined : need(a, key, max));
@@ -63,25 +63,25 @@ async function resolveFindings(a: Record<string, unknown>, ctx: HostApi): Promis
   const targets = list("targets", VERDICT_MAX_IDS);
   const scoped = pkg !== undefined || version !== undefined || vuln !== undefined;
   const explicit = id !== undefined ? [id] : ids;
-  if (id !== undefined && ids) throw new Error("give finding_id or finding_ids, not both");
-  if (explicit && scoped) throw new Error("give finding_id / finding_ids, or a package + version + vuln_id scope, not both");
-  if (scoped && (pkg === undefined || version === undefined || vuln === undefined)) throw new Error("an exact scope needs package, version and vuln_id together");
-  if (targets && !scoped) throw new Error("targets narrows the package + version + vuln_id scope; give that scope too");
+  if (id !== undefined && ids) throw new Refused("give finding_id or finding_ids, not both");
+  if (explicit && scoped) throw new Refused("give finding_id / finding_ids, or a package + version + vuln_id scope, not both");
+  if (scoped && (pkg === undefined || version === undefined || vuln === undefined)) throw new Refused("an exact scope needs package, version and vuln_id together");
+  if (targets && !scoped) throw new Refused("targets narrows the package + version + vuln_id scope; give that scope too");
   if (explicit) {
     const unique = [...new Set(explicit)];
-    if (unique.length > VERDICT_MAX_IDS) throw new Error(`${unique.length} finding ids is over the ${VERDICT_MAX_IDS} one call may record; split the group`);
+    if (unique.length > VERDICT_MAX_IDS) throw new Refused(`${unique.length} finding ids is over the ${VERDICT_MAX_IDS} one call may record; split the group`);
     const have = new Set((await ctx.db.query("select finding_id from findings where finding_id = any($1::text[])", [unique])).rows.map((r) => String(r.finding_id)));
     const missing = unique.filter((x) => !have.has(x));
-    if (missing.length) throw new Error(`no finding ${missing.join(", ")}`);
+    if (missing.length) throw new Refused(`no finding ${missing.join(", ")}`);
     return unique;
   }
-  if (!scoped) throw new Error("give finding_id, finding_ids, or package + version + vuln_id");
+  if (!scoped) throw new Refused("give finding_id, finding_ids, or package + version + vuln_id");
   const text = `${pkg} ${version} ${vuln}${targets ? ` on ${targets.join(", ")}` : ""}`;
   // count(*) over () counts the whole match before the limit, so a refusal can say how many rows the scope reaches.
   const r = await ctx.db.query(`select finding_id, count(*) over () as total from findings where package = $1 and version = $2 and vuln_id = $3${targets ? " and target = any($4::text[])" : ""} order by finding_id limit ${VERDICT_MAX_IDS + 1}`, targets ? [pkg, version, vuln, targets] : [pkg, version, vuln]);
   const total = Number(r.rows[0]?.total ?? 0);
-  if (!total) throw new Error(`no finding matches ${text}`);
-  if (total > VERDICT_MAX_IDS) throw new Error(`${total} findings match ${text}, over the ${VERDICT_MAX_IDS} one call may record; narrow it with targets or finding_ids`);
+  if (!total) throw new Refused(`no finding matches ${text}`);
+  if (total > VERDICT_MAX_IDS) throw new Refused(`${total} findings match ${text}, over the ${VERDICT_MAX_IDS} one call may record; narrow it with targets or finding_ids`);
   return r.rows.map((x) => String(x.finding_id));
 }
 
@@ -89,8 +89,11 @@ async function resolveFindings(a: Record<string, unknown>, ctx: HostApi): Promis
 export async function findingVerdict(input: unknown, ctx: HostApi): Promise<{ finding_ids: string[]; count: number; verdict: string }> {
   const a = only(input, ["finding_id", "finding_ids", "package", "version", "vuln_id", "targets", "verdict", "reason"], "finding_verdict");
   const verdict = need(a, "verdict", 20);
-  if (!VERDICTS.includes(verdict)) throw new Error(`verdict is ${VERDICTS.join(" or ")}`);
+  if (!VERDICTS.includes(verdict)) throw new Refused(`verdict is ${VERDICTS.join(" or ")}`);
   const reason = need(a, "reason", 2000);
+  // Rows still being carried in from legacy can't hold a verdict yet: stop at the door, naming what the store waits on.
+  const seed = await seedState(ctx.db.query);
+  if (!seed.done) throw new Refused(`module_not_ready: finding_verdict waits for the seed of legacy's findings (${seed.rows} carried so far); no verdict can be saved until it is done, so stop judging rows and ask again later`);
   const ids = await resolveFindings(a, ctx);
   const by = ctx.call.ref?.agent ?? "unknown";
   // One statement over every resolved id: the group's verdicts land together or not at all.
@@ -105,7 +108,7 @@ export async function findingVerdict(input: unknown, ctx: HostApi): Promise<{ fi
 export async function securityReport(input: unknown, ctx: HostApi): Promise<{ report: number }> {
   const a = only(input, ["target", "severity", "title", "proof", "impact", "suggested_fix"], "security_report");
   const severity = need(a, "severity", 10);
-  if (!SEVERITIES.includes(severity)) throw new Error(`severity is ${SEVERITIES.join(", ")}`);
+  if (!SEVERITIES.includes(severity)) throw new Refused(`severity is ${SEVERITIES.join(", ")}`);
   const fix = typeof a.suggested_fix === "string" && a.suggested_fix.trim() ? a.suggested_fix.slice(0, 4000) : null;
   const r = await ctx.db.query("insert into reports (target, severity, title, proof, impact, suggested_fix) values ($1,$2,$3,$4,$5,$6) returning id", [need(a, "target", 200), severity, need(a, "title", 300), need(a, "proof", 20_000), need(a, "impact", 4000), fix]);
   return { report: Number(r.rows[0]?.id) };
@@ -114,7 +117,7 @@ export async function securityReport(input: unknown, ctx: HostApi): Promise<{ re
 /** One App Auditor step over the apps the caller names (from `app_list`): the agents org's repos only, the fleet org's repos only. */
 export async function securityAppAudit(input: unknown, ctx: HostApi): Promise<Step> {
   const a = only(input, ["apps"], "security_app_audit");
-  if (!Array.isArray(a.apps) || a.apps.length > 200) throw new Error("apps is a list of at most 200 { name, repo }");
+  if (!Array.isArray(a.apps) || a.apps.length > 200) throw new Refused("apps is a list of at most 200 { name, repo }");
   const apps = a.apps.flatMap((x): App[] => (isMap(x) && typeof x.name === "string" && typeof x.repo === "string" ? [{ name: x.name, repo: x.repo }] : []));
   const set = z.record(z.string(), z.object({ value: z.unknown() }).optional()).parse(await ctx.host("settings.read", { keys: ["app_auditor_url", "github_fleet_org"] }));
   const url = set.app_auditor_url?.value;
@@ -128,7 +131,7 @@ export async function securityAppAudit(input: unknown, ctx: HostApi): Promise<St
 export async function securityAuditStarted(input: unknown, ctx: HostApi): Promise<{ repo: string }> {
   const a = only(input, ["repo", "job_id"], "security_audit_started");
   const repo = need(a, "repo", 200);
-  if (!/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/.test(repo)) throw new Error("repo is owner/name");
+  if (!/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/.test(repo)) throw new Refused("repo is owner/name");
   await ctx.db.query("insert into auditor (repo, job) values ($1, $2) on conflict (repo) do update set job = excluded.job", [repo, need(a, "job_id", 200)]);
   return { repo };
 }

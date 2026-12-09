@@ -1,6 +1,6 @@
 // The module's tools. Reads answer from its rows; the writes are its own: a check's result and the post's outcome
 // (granted to the PR reviewer), an answer to a finding, and the owner's dismissal.
-import { text, type HostApi, isMap } from "@aidenhq/core-sdk";
+import { text, type HostApi, isMap, Refused } from "@aidenhq/core-sdk";
 import { authorKind, classify, factsOf, tooMany, TOO_MANY_FILES, type FileChange } from "../recipe/tiers.ts";
 import { CATALOG, described, detect, whyNot, type Mode } from "./catalog.ts";
 import { ENGINES, entryOf, label, readConfig, type Entry } from "./config.ts";
@@ -18,12 +18,12 @@ async function config(ctx: HostApi) {
 function ref(a: unknown): { repo: string; number: number } {
   const repo = isMap(a) ? text(a.repo).toLowerCase() : "";
   const number = isMap(a) ? a.number : undefined;
-  if (!SLUG.test(repo) || typeof number !== "number" || !Number.isInteger(number)) throw new Error("give repo (owner/name) and number");
+  if (!SLUG.test(repo) || typeof number !== "number" || !Number.isInteger(number)) throw new Refused("give repo (owner/name) and number");
   return { repo, number };
 }
 const findingId = (a: unknown) => {
   const id = isMap(a) ? text(a.id) : "";
-  if (!FINDING_ID.test(id)) throw new Error("give the finding's id");
+  if (!FINDING_ID.test(id)) throw new Refused("give the finding's id");
   return id;
 };
 const by = (ctx: HostApi) => (ctx.call.ref ? `agent ${ctx.call.ref.agent}` : "owner");
@@ -34,7 +34,7 @@ export async function gate(input: unknown, ctx: HostApi) {
   // A run stranded before its check started (its worker stopped between the two) is started again here, as at every event.
   await startQueued(ctx);
   const head = isMap(input) ? text(input.head) : "";
-  if (!/^[0-9a-f]{7,64}$/.test(head)) throw new Error("give the head's sha");
+  if (!/^[0-9a-f]{7,64}$/.test(head)) throw new Refused("give the head's sha");
   const cfg = await config(ctx);
   const entry: Entry | undefined = entryOf(cfg, at.repo);
   const facts = await ctx.db.tx((tx) => factsFor(tx, entry, at, head, cfg.errors));
@@ -56,11 +56,11 @@ export const codeReviewCombos = async (a: unknown, ctx: HostApi) => {
   const repo = isMap(a) ? text(a.repo).toLowerCase() : "";
   const base = isMap(a) ? text(a.base) : "";
   const given = isMap(a) && Array.isArray(a.files) ? a.files : undefined;
-  if (!SLUG.test(repo) || !base || !given || given.length > TOO_MANY_FILES + 1) throw new Error("repo is owner/name, base a branch and files a list");
+  if (!SLUG.test(repo) || !base || !given || given.length > TOO_MANY_FILES + 1) throw new Refused("repo is owner/name, base a branch and files a list");
   const files: FileChange[] = given.flatMap((f) => (isMap(f) && typeof f.path === "string" ? [{ path: f.path, ...(typeof f.previous === "string" ? { previous: f.previous } : {}), additions: Number(f.additions) || 0, deletions: Number(f.deletions) || 0 }] : []));
   const cfg = await config(ctx);
   const entry = entryOf(cfg, repo) ?? readConfig({ repos: [{ repo }] }).repos[0];
-  if (!entry) throw new Error("repo is owner/name");
+  if (!entry) throw new Refused("repo is owner/name");
   // The instance's own App opens an Engineer's PR: a member's.
   const c = files.length > TOO_MANY_FILES ? tooMany(files.length) : classify(factsOf(files, { author: authorKind("", "MEMBER"), base, repo_class: entry.repo_class }), entry.rules);
   const mandatory = (l: { engine: string; model: string; effort: string; mandatory: boolean }[]) => l.filter((x) => x.mandatory).map(({ engine, model, effort }) => ({ engine, model, effort }));
@@ -82,7 +82,7 @@ export const codeReviewCatalog = async () => ({ options: CATALOG.map(described) 
 /** The options a repo's paths fit, which are ticked by default and why each other one cannot run. */
 export const codeReviewAvailable = async (a: unknown) => {
   const paths = isMap(a) && Array.isArray(a.paths) ? a.paths.filter((p): p is string => typeof p === "string") : undefined;
-  if (!paths) throw new Error("give paths: the repo's file paths");
+  if (!paths) throw new Refused("give paths: the repo's file paths");
   const mode: Mode = isMap(a) && a.mode === "continuous" ? "continuous" : "one_off";
   const fit = detect(paths, CATALOG, mode);
   return { mode, available: fit.available.map(described), recommended: fit.recommended, unavailable: CATALOG.flatMap((o) => { const why = whyNot(o, paths, mode); return why ? [{ id: o.id, why }] : []; }) };
@@ -94,7 +94,7 @@ export const codeReviewFindings = async (a: unknown, ctx: HostApi) => {
   const run = isMap(a) && typeof a.run === "string" ? a.run : undefined;
   if (run !== undefined) {
     const head = (await ctx.db.query("select head from runs where id = $1 and repo = $2 and number = $3 and receipt is not null", [run, at.repo, at.number])).rows[0]?.head;
-    if (typeof head !== "string") throw new Error(`no recorded review ${run} on ${at.repo}#${at.number}`);
+    if (typeof head !== "string") throw new Refused(`no recorded review ${run} on ${at.repo}#${at.number}`);
     const { rows } = await ctx.db.query(
       "select rf.id, rf.severity, rf.path, rf.line, rf.title, rf.why, rf.evidence, f.outcome from run_findings rf join findings f on f.repo = $1 and f.number = $2 and f.id = rf.id where rf.run = $3 order by rf.id",
       [at.repo, at.number, run],
@@ -117,7 +117,7 @@ async function answered(ctx: HostApi, at: { repo: string; number: number; id: st
 export const codeReviewResolve = async (a: unknown, ctx: HostApi) => {
   const at = { ...ref(a), id: findingId(a) };
   const ok = await ctx.db.tx((tx) => answer(tx, at, { word: isMap(a) ? text(a.word) : "", reason: isMap(a) ? text(a.reason) : "" }, by(ctx)));
-  if (!ok) throw new Error(`finding ${at.id} isn't open on ${at.repo}#${at.number}`);
+  if (!ok) throw new Refused(`finding ${at.id} isn't open on ${at.repo}#${at.number}`);
   await answered(ctx, at);
   return { resolved: at.id };
 };
@@ -125,7 +125,7 @@ export const codeReviewResolve = async (a: unknown, ctx: HostApi) => {
 export const codeReviewDismiss = async (a: unknown, ctx: HostApi) => {
   const at = { ...ref(a), id: findingId(a) };
   const ok = await ctx.db.tx((tx) => dismiss(tx, at, isMap(a) ? text(a.reason) : "", by(ctx)));
-  if (!ok) throw new Error(`finding ${at.id} isn't open on ${at.repo}#${at.number}`);
+  if (!ok) throw new Refused(`finding ${at.id} isn't open on ${at.repo}#${at.number}`);
   await answered(ctx, at);
   return { dismissed: at.id };
 };
