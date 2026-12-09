@@ -7,7 +7,7 @@ import type { ToolResult } from "../writes/index.ts";
 import { serialPass } from "./loop.ts";
 import { routineModel } from "./routine-model.ts";
 import { matches, Selector, type SelectedEvent } from "./selector.ts";
-import { applyPending, attachOnce, authorityFor, chatTask, claimEffect, comment, createTask, emit, enqueue, eventConversation, recordEffect, stop, type Conversation, type W, type WorkDeps } from "./tasks.ts";
+import { applyPending, attachOnce, authorityFor, chatTask, claimEffect, close, comment, createTask, emit, enqueue, eventConversation, notice, recordEffect, stop, type Conversation, type W, type WorkDeps } from "./tasks.ts";
 
 // An event as a subscriber receives it: owner fields from a connection that does not attest are stripped, and a held or
 // pending event (a summoned conversation's) is flagged for module subscribers, which still see it.
@@ -50,6 +50,8 @@ export const Effect = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("comment"), position, task: TaskId, body: z.string().min(1).max(100_000) }),
   // The same words, once, on each open task (open or waiting on the owner) carrying any of `markers`, the module's own key for the work: none is no error.
   z.strictObject({ kind: z.literal("comment_marked"), position, markers: z.array(z.string().min(1).max(500)).min(1).max(20), body: z.string().min(1).max(100_000) }),
+  // Closes each open task (open or waiting on the owner) carrying any of `markers` as done, with `why` left on it as a line that wakes no one: the work the module filed ended at its source (an alert that resolved). None open is no error.
+  z.strictObject({ kind: z.literal("close_marked"), position, markers: z.array(z.string().min(1).max(500)).min(1).max(20), why: z.string().min(1).max(2_000) }),
   // The owner's own reply from a source (a Slack tap), authored as the event's attested owner: refused unless that event
   // carries owner authority. With `wait`, it answers only that wait while the task still waits on it; without, it never
   // answers a question the task is waiting on the owner for. `exact` (a button's press): it answers that wait only while the task waits on it, and a question since answered refuses it. Its outcome comes back to the module alone, as its own `reply.outcome`
@@ -757,6 +759,21 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
           const assignee = AgentId.nullable().parse(row.assignee_agent_id ?? null);
           if (assignee) targets.set(`${assignee}:${task}`, { agent: assignee, task });
           await comment(w, task, { body: e.body, by: { kind: "system" }, effect: { key: `${k}:${i}`, item }, hold: true });
+        }
+        break;
+      }
+      case "close_marked": {
+        const open = await w.tx.query(
+          `select t.id from core.tasks t
+           where t.workspace_id = $1 and t.status in ('open', 'waiting_owner')
+             and exists (select 1 from core.task_markers m where m.workspace_id = t.workspace_id and m.task_id = t.id and m.marker = any($2::text[]))
+           order by t.id for no key update`,
+          [w.ws, e.markers],
+        );
+        for (const [i, row] of open.rows.entries()) {
+          const task = TaskId.parse(row.id);
+          await notice(w, task, { body: e.why, by: { kind: "system" }, effectKey: `${k}:${i}:note`, item });
+          await close(w, task, "done", { kind: "system" }, { key: `${k}:${i}`, item });
         }
         break;
       }

@@ -34,7 +34,7 @@ export function taskFor(a: Alert): { title: string; body: string } {
   const labels = Object.entries(a.labels).filter(([k]) => k !== "alertname" && k !== "severity").map(([k, v]) => `${k}=${v}`).join(", ");
   return {
     title: clip(`Alert (${a.severity}): ${what}`, 200),
-    body: [`${what}`, `Alert ${a.alertname}, severity ${a.severity}, firing since ${a.starts_at}.`, labels ? `Labels: ${labels}.` : "", "Find the cause with the host's metrics (prometheus_query), fix it or hand it to the agent that owns it, and close this task once the alert has cleared."].filter(Boolean).join("\n\n"),
+    body: [`${what}`, `Alert ${a.alertname}, severity ${a.severity}, firing since ${a.starts_at}.`, labels ? `Labels: ${labels}.` : "", "Find the cause with the host's metrics (prometheus_query), fix it or hand it to the agent that owns it. This task closes itself when Alertmanager reports the alert resolved: do not wait on it or check back."].filter(Boolean).join("\n\n"),
   };
 }
 

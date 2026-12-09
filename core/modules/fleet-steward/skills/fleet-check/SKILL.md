@@ -101,7 +101,8 @@ A dispute between agents (a reviewer's reject, two briefs) is settled the same w
   or a product bug; it recovers once the module reports a pass that works (the row leaves the list).
 - An alert ("Alert (…)" task): name the rule and container, never the label text. Read the series with `prometheus_query` or
   `alerts` when you hold them; route the repair to the Engineer (host or module code), an app's owner, or a product bug.
-  Close the alert task once the alert has cleared and the repair is filed. A critical alert already told the owner: say nothing more to them.
+  A disk alert: `fleet_status`'s `deploy.disk_used_by` names where the disk goes; judge the cause on it, never on timings.
+  The task closes itself when the alert resolves (no reminder or check-back needed); close it yourself once the repair is filed. A critical alert already told the owner: say nothing more to them.
 - A security report or fix task: skill `route-security-fix`.
 
 ## Owning an incident

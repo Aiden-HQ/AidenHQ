@@ -174,7 +174,7 @@ sources:
 subscribes:
   monitoring:
     handler: on_alert
-    filter: { kind: [monitoring.alert] }
+    filter: { kind: [monitoring.alert, monitoring.alert_resolved] }
   # A host service that stayed stopped (the updater's health loop, through the kernel): one task for the operator like any alert.
   core:
     handler: on_host_alert

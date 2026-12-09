@@ -110,6 +110,22 @@ test("comment_marked words each open task carrying the marker, and no one when n
     expect(await s.w.q("select 1 from core.comments where body = 'nobody has it'")).toEqual([]);
   }));
 
+test("close_marked closes each open task carrying the marker, with its line, and no one when none is open", () =>
+  run(async (s) => {
+    const agent = await s.w.agent("worker");
+    const open = await s.w.task(agent, { title: "an alert" });
+    const done = await s.w.task(agent, { title: "an old alert" });
+    for (const t of [open, done]) await s.w.q("insert into core.task_markers (workspace_id, marker, task_id) values ($1, 'alert:a1', $2)", [s.w.ws, t]);
+    await s.w.q("update core.tasks set status = 'done' where id = $1", [done]);
+    const sub = await s.sub();
+    s.ref.handle = async (events) => events.flatMap((e) => [{ kind: "close_marked", position: e.position, markers: ["alert:a1"], why: "it resolved" }, { kind: "close_marked", position: e.position, markers: ["alert:none"], why: "nobody has it" }]);
+    await s.post({ id: "c1" });
+    await drained(s, sub);
+    expect((await s.w.q("select status from core.tasks where id = $1", [open]))[0]).toMatchObject({ status: "done" });
+    expect((await s.w.q("select task_id from core.comments where body = 'it resolved'")).map((r) => r.task_id)).toEqual([open]);
+    expect(await s.w.q("select 1 from core.comments where body = 'nobody has it'")).toEqual([]);
+  }));
+
 test("a task naming a GitHub issue carries its issue marker, found by a module's comment_marked", () =>
   run(async (s) => {
     const agent = await s.w.agent("worker");

@@ -224,6 +224,11 @@ async function recipeNeeds({ admitted }: Load, man: Manifest): Promise<string[]>
   return out;
 }
 
+// A routine's own `needs`: each connection its slots wait on; `name?` is waited on only while a loaded module declares that connection,
+// so a routine that reads a source it may not have never holds for one this install lacks.
+const routineNeeds = ({ all }: Load, listed: readonly string[] | undefined): string[] =>
+  (listed ?? []).flatMap((raw) => (!optional(raw) ? [raw] : [...all.values()].some((a) => a.manifest.connections?.[bare(raw)] !== undefined) ? [bare(raw)] : []));
+
 const Template = z.object({ title: z.string(), body: z.string(), tools: z.array(z.string()).optional(), settings: z.record(z.string(), z.unknown()).optional(), concurrency: z.enum(["skip_if_active", "coalesce_if_active", "always_enqueue"]).optional(), only_if: OnlyIf.optional() });
 
 // Each of the module's own settings a routine's description names, with its declared default (the scheduler reads the
@@ -296,7 +301,7 @@ export async function refreshRecipes(c: Load, publishing?: LoadedModule) {
       }
       const template = Template.parse(row.task_template);
       const routine = r.manifest.routines?.[String(row.key).replace(/^[^.]+\./, "").replace(/#\d+$/, "")];
-      await c.tx.query("update core.schedules set task_template = $3, needs = $4 where workspace_id = $1 and id = $2", [c.ws, row.id, JSON.stringify({ ...template, tools }), [...new Set([...(routine?.needs ?? []), ...needs])].sort()]);
+      await c.tx.query("update core.schedules set task_template = $3, needs = $4 where workspace_id = $1 and id = $2", [c.ws, row.id, JSON.stringify({ ...template, tools }), [...new Set([...routineNeeds(c, routine?.needs), ...needs])].sort()]);
       await narrowOpen(c, String(row.id), tools);
     }
   }
@@ -390,7 +395,7 @@ async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
              and (x <> 'after_setup' or excluded.after_setup) and (x <> 'trial' or excluded.trial))
          where core.schedules.module = excluded.module
          returning id, (xmax = 0) as created, cron, tz`,
-        [ws, agentId, JSON.stringify(template), line.cron, line.tz, next, m.name, key, [...new Set([...(r.needs ?? []), ...needs])].sort(),
+        [ws, agentId, JSON.stringify(template), line.cron, line.tz, next, m.name, key, [...new Set([...routineNeeds(c, r.needs), ...needs])].sort(),
           first ? (r.after_connect ?? null) : null, first && r.after_setup === true, first && r.trial === true, paused],
       );
       const row = z.object({ id: z.string(), created: z.boolean(), cron: z.string().nullable(), tz: z.string().nullable() }).parse(up.rows[0] ?? refuse(`schedule ${key} belongs to another module`));

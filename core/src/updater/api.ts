@@ -62,7 +62,9 @@ export type ApiDeps = {
   available(): Available | null;
   /** Applies the owner's host settings; a failed exposure leaves the old mode and says why. */
   config(c: Config): Promise<ConfigResult>;
-  disk(): Promise<{ free: number; reserve: number }>;
+  disk(): Promise<{ free: number; reserve: number; total?: number }>;
+  /** Where the used disk goes, as the health loop last measured it on a crowded disk (null while it is not, or when it could not be read). */
+  usedBy?(): string | null;
   /** The modules' own services in the compose file (every service but the release's reserved ones), by compose name. */
   moduleServices(): Promise<string[]>;
   /** Recreates one compose service (`up -d --force-recreate --no-deps`); the caller holds the lock. */
@@ -115,7 +117,7 @@ export function createApi(d: ApiDeps) {
       failed: s && s.phase.startsWith("failed") ? s.to.release : null,
       retry: await retry(s),
       last_run: lastRun,
-      disk: await d.disk(),
+      disk: { ...(await d.disk()), used_by: d.usedBy?.() ?? null },
       alerts,
     };
   }

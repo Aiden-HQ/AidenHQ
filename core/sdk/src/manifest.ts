@@ -563,7 +563,8 @@ const Routine = z.strictObject({
   // Phase 4's event routines.
   event: z.record(z.string(), z.unknown()).optional(),
   status: z.enum(["active", "paused"]).optional(),
-  needs: z.array(name).optional(),
+  // Connections its slots wait on: a slot passes unrun, with its reason, while one is not connected; `name?` waits only while a loaded module declares it.
+  needs: z.array(z.string().regex(/^[a-z0-9][a-z0-9_-]*\??$/, "a connection name, with ? when optional")).optional(),
   after_connect: name.optional(),
   after_setup: z.boolean().optional(),
   trial: z.boolean().optional(),

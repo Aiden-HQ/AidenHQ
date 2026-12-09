@@ -7,6 +7,8 @@ import { publicIPv4Problem } from "./caddy.ts";
 import type { StateStore } from "./state.ts";
 
 const DISK_MS = 15 * 60_000;
+/** The share of the disk used from which the breakdown is measured: where the monitoring module's DiskSpaceLow also fires on a disk that is filling fast. */
+const CROWDED = 0.5;
 const USAGE_MS = 2 * 60_000;
 const CACHE_MS = 4 * 60 * 60_000;
 const LIVE_DOWN_MS = 5 * 60_000;
@@ -19,7 +21,7 @@ export const CanaryReport = z.object({ release: z.string(), problems: z.array(z.
 export type HealthDeps = {
   store: StateStore;
   now(): number;
-  disk(): Promise<{ free: number; reserve: number }>;
+  disk(): Promise<{ free: number; reserve: number; total?: number }>;
   /** Where the used disk goes, by product area (`diskUsage`), so a disk alert names the area that grew. */
   usage?(): Promise<string>;
   /** Frees unused images and build cache outside the running and previous releases. */
@@ -48,6 +50,8 @@ export function createHealth(d: HealthDeps) {
   let downSince: number | null = null;
   const stopped = new Map<string, number>();
   const told = new Set<string>();
+  // The last breakdown of a crowded disk (null while the disk is not crowded or it could not be read).
+  let usedBy: string | null = null;
   // One alert per episode: the id carries the episode's start, so a long outage tells once and a later one tells again.
   const once = async (id: string, text: string) => {
     if (told.has(id)) return;
@@ -56,6 +60,7 @@ export function createHealth(d: HealthDeps) {
   };
   const mb = (n: number) => `${Math.round(n / 1e6)} MB`;
   return {
+    usedBy: (): string | null => usedBy,
     async tick(): Promise<void> {
       const t = d.now();
       if (t - diskAt >= DISK_MS) {
@@ -64,13 +69,15 @@ export function createHealth(d: HealthDeps) {
         if (disk.free < disk.reserve) {
           await d.prune();
           disk = await d.disk();
-          const id = `disk:${new Date(t).toISOString().slice(0, 13)}`;
-          if (disk.free < disk.reserve && !told.has(id)) {
-            // The alert never waits long on the breakdown: a slow disk sends it without one.
-            const where = await Promise.race([d.usage?.().catch((e: unknown) => void console.error("updater: measuring disk usage failed", e)), Bun.sleep(USAGE_MS).then(() => undefined)]);
-            await once(id, `The disk is nearly full: ${mb(disk.free)} free, ${mb(disk.reserve)} needed for the next update.${where ? ` Used by: ${where}.` : ""} Free some space or grow the disk.`);
-          }
         }
+        const low = disk.free < disk.reserve;
+        // Measured whenever the disk is crowded, so the fleet's operator reads where it goes (`usedBy`, the fleet read) whatever raised the alarm.
+        // The measure never waits long: a slow disk goes without a breakdown.
+        usedBy = low || (disk.total !== undefined && 1 - disk.free / disk.total > CROWDED)
+          ? ((await Promise.race([d.usage?.().catch((e: unknown) => void console.error("updater: measuring disk usage failed", e)), Bun.sleep(USAGE_MS).then(() => undefined)])) ?? null)
+          : null;
+        const id = `disk:${new Date(t).toISOString().slice(0, 13)}`;
+        if (low && !told.has(id)) await once(id, `The disk is nearly full: ${mb(disk.free)} free, ${mb(disk.reserve)} needed for the next update.${usedBy ? ` Used by: ${usedBy}.` : ""} Free some space or grow the disk.`);
       }
       if (d.cache && t - cacheAt >= CACHE_MS) {
         cacheAt = t;

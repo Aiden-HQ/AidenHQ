@@ -260,9 +260,10 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       },
       alert: (id, text) => store.alert(id, text),
     })),
+    usedBy: () => health.usedBy(),
     disk: async () => {
       const d = await host.disk();
-      return { free: d.free, reserve: reserveBytes(d.total) };
+      return { free: d.free, reserve: reserveBytes(d.total), total: d.total };
     },
     // A module's own services are every compose service the release does not reserve, as the health loop tells them apart. Calls
     // that arrive together share one listing.
