@@ -122,6 +122,8 @@ async function world(o: { image?: boolean } = {}) {
   // The app builder's own write through its grants (the apps-run world's).
   const write = async (tool: string, args: Record<string, unknown>) => {
     const r = await w.core.writes.moduleWrite(w.ws, { module: "apps-platform", agent: "app-maintainer", authority: "external", key: `w${n++}`, connection: "apps", tool, args });
+    // A refusal the module documents as changing nothing is a failed write, in the module's words.
+    if (r.kind === "failed") return { ok: false, detail: r.error };
     if (r.kind !== "ok") throw new Error(`${tool}: ${JSON.stringify(r)}`);
     return r.result;
   };

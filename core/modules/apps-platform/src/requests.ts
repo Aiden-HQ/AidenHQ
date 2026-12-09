@@ -197,6 +197,8 @@ export async function appRoles(input: unknown, ctx: HostApi): Promise<unknown> {
 }
 
 const RoleSet = z.strictObject({ name: AppName, request_id: Id, email: z.string().max(200), role: z.string().regex(/^[a-z][a-z0-9-]{1,30}$/).nullable() });
+// The host's error for a call it refused before acting (the SDK's `ERR.refused`).
+const HostRefusal = z.object({ code: z.literal(1) });
 const RoleSetAnswer = z.object({ app: z.string(), email: z.string(), role: z.string().nullable(), was: z.string().nullable(), agent: z.string() });
 
 /** Sets a person's role on a shared app for the access request that asked; refused unless that requester is an admin of the app now. */
@@ -211,10 +213,10 @@ export async function appRoleSet(input: unknown, ctx: HostApi): Promise<unknown>
   const word = (w: string) => new RegExp(`(?<![a-z0-9@._-])${w.toLowerCase().replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}(?![a-z0-9@_-]|\\.[a-z0-9])`).test(asked);
   if (a.email.toLowerCase() !== str(row.email).toLowerCase() && !word(a.email)) throw new Refusal(`request ${a.request_id} doesn't name ${a.email}: a role changes only for the person the request asked about`);
   if (a.role !== null && !word(a.role)) throw new Refusal(`request ${a.request_id} doesn't ask for the role ${a.role}: a role is set only to what the request asked for`);
-  const got = await ctx.host("apps.role_set", { name: a.name, requester: str(row.email), email: a.email, role: a.role, request: a.request_id });
-  // The platform's own refusal (the requester is no admin now, no such role) changed nothing.
-  const no = z.object({ refused: z.string() }).safeParse(got);
-  if (no.success) throw new Refusal(no.data.refused);
+  // The platform's own refusal (the requester is no admin now, no such role) changed nothing: the host answers it with the refused code.
+  const got = await ctx.host("apps.role_set", { name: a.name, requester: str(row.email), email: a.email, role: a.role, request: a.request_id }).catch((e: unknown) => {
+    throw e instanceof Error && HostRefusal.safeParse(e).success ? new Refusal(e.message) : e;
+  });
   const r = RoleSetAnswer.parse(got);
   // The role has changed: whatever the audit does, this is an answer that it did (never a refusal).
   const audit = await ctx.db
