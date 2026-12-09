@@ -100,9 +100,9 @@ cite them) for any change under `core/`.
   it, and is never called unsigned. Enforced by: `core/sdk/test/manifest.test.ts`, `core/test/flows/executor.test.ts`.
 - **[R:core.zdr-one-builder]** One provider-neutral builder, `models` `buildRequest`, makes every model request body,
   for every caller; a provider's `send` only finishes that body for its vendor. The routing every OpenRouter body carries
-  is one value, `models` `ZDR_ROUTING` (`{ zdr: true, ignore: IGNORED_UPSTREAMS }`): the OpenRouter provider writes it
-  last, and the sandbox gateway, which passes a box's harness requests through unbuilt, overwrites any `provider` the box
-  sent with it. Enforced by: `core/test/flows/models.test.ts`, `core/test/flows/providers.test.ts`,
+  is one value, `models` `ZDR_ROUTING` (`{ zdr: true }`): the OpenRouter provider writes it last, and the sandbox gateway,
+  which passes a box's harness requests through unbuilt, overwrites any `provider` the box sent with it (adding only the
+  upstreams its run learned to avoid). Enforced by: `core/test/flows/models.test.ts`, `core/test/flows/providers.test.ts`,
   `core/test/flows/sandbox-gateway.test.ts`.
 - **[R:core.stable-prefix]** A model request's prefix is byte-stable per agent: the rules and loop (or chat) prompt, the
   `first` module prompts, the handbook, the other module prompts that apply, the skills index and the tools sorted by

@@ -7,7 +7,6 @@
 import { chownSync, closeSync, cpSync, existsSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync, writeSync, statSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { type CoreManifest, type UpdaterState } from "./decide.ts";
-import { z } from "zod";
 import { APP_HOST_ENV, type AppHostFacts, ArchiveOut, AppsPlanOut, CONNECTION_HOST_ENV, type ConnectionHostFacts, ConnectionsPlanOut, type Connections, LocalPortOut } from "./decide-cutover.ts";
 import { LEGACY_ARCHIVE, LOCAL_ARCHIVE } from "../kinds/index.ts";
 import { adapterVolume, HEADER, PROJECT, type Paths, UID } from "./compose.ts";
@@ -16,6 +15,7 @@ import { type Exec, reason, writeWhole } from "./host.ts";
 import type { LegacyHost, LegacyMounts, LocalRepo } from "./legacy-host.ts";
 import type { Host } from "./run.ts";
 import type { StateStore } from "./state.ts";
+import { GRAFANA_PASSWORD } from "./grafana-token.ts";
 import { carryServices, servicePlans } from "./services-carry.ts";
 
 /** The cutover's working paths (the argv contract with the importer). `dir` is root's (the held kernel mounts it read-only at the
@@ -89,9 +89,6 @@ export interface CoreSide {
   /** Each adapter's session and generated keys carried from legacy (stopped by now: one client per session) into the adapter's volume
    * and the vault, so it starts signed in; returns one line per adapter. Needs legacy's vault unpacked (`legacyVault`). `data` is legacy's data directory. */
   carryAdapters(release: CoreManifest, data: string): Promise<string[]>;
-  /** After open: a Viewer service-account token for the local Grafana, minted through its API with the admin password the vault holds and
-   * stored as `grafana_service_account_token` (legacy's Grafana database is not carried, so its token is gone). Idempotent; a line, or a throw. */
-  mintGrafanaToken(): Promise<string>;
   /** Each connection legacy had a sign-in or key for, and whether it carries (`import --connections-plan`), as a one-shot on the release's own manifests. */
   connectionsPlan(release: CoreManifest, facts: ConnectionHostFacts): Promise<ConnectionsPlanOut["connections"]>;
   /** Where the importer reads and writes (`--from`, `--ddl`, `--runner-logs`, `--connections`, `--legacy-vault`). */
@@ -173,18 +170,8 @@ export type CoreSideDeps = {
   exposure(): Promise<void>;
   now?(): Date;
   sleep?(ms: number): Promise<void>;
-  /** The HTTP client for Grafana's API (a test hands its own). */
-  fetch?: typeof fetch;
 };
 
-/** Grafana is published on the host's loopback here (monitoring's module). */
-export const GRAFANA_URL = "http://127.0.0.1:3131";
-const GRAFANA_PASSWORD = "grafana_admin_password";
-const GRAFANA_TOKEN = "grafana_service_account_token";
-const VIEWER = "aidenhq-viewer";
-const Made = z.object({ id: z.number().optional() });
-const Found = z.object({ serviceAccounts: z.array(z.object({ id: z.number(), name: z.string() })).default([]) });
-const Key = z.object({ key: z.string().optional() });
 
 export function cutoverCore(d: CoreSideDeps): CoreSide {
   const { paths, exec: run } = d;
@@ -425,42 +412,11 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
         if (p.copy) await copyAdapterSession(image, p.module, join(data, p.copy.from), p.copy.entries);
         lines.push(adapterLine(p));
       }
-      // Legacy's Grafana admin password, which the new Grafana reads and the token mint signs in with (legacy's database is not carried, its account is made again from this).
+      // Legacy's Grafana admin password, which the new Grafana starts with; the updater signs in with it to make the Viewer token (grafana-token.ts).
       if (names.includes(GRAFANA_PASSWORD) && !(await this.vaultRead(GRAFANA_PASSWORD))?.trim()) await vaultWrite(GRAFANA_PASSWORD, readFileSync(join(P.vault, GRAFANA_PASSWORD), "utf8"));
       return lines;
     },
 
-    async mintGrafanaToken() {
-      const password = (await this.vaultRead(GRAFANA_PASSWORD))?.trim();
-      if (!password) return "grafana: no admin password in the vault, so no local Grafana to mint a token for";
-      const http = d.fetch ?? fetch;
-      const auth = (user: string, pass: string) => ({ authorization: `Basic ${Buffer.from(`${user}:${pass}`).toString("base64")}`, "content-type": "application/json" });
-      const call = (path: string, init: RequestInit, headers: Record<string, string>) => http(`${GRAFANA_URL}${path}`, { ...init, headers, signal: AbortSignal.timeout(15_000) });
-      // Grafana starts a moment after `up`, and only a release that places monitoring has one at all.
-      let up = false;
-      for (let i = 0; i < 150 && !up; i++) {
-        up = await call("/api/health", {}, {}).then((r) => r.ok, () => false);
-        if (!up) await sleep(2_000);
-      }
-      if (!up) throw new Error("grafana did not answer within 5 minutes (the release places monitoring's services; until it does there is no local Grafana)");
-      // A token already stored that Grafana accepts is the answer: minting again would pile up tokens.
-      const have = (await this.vaultRead(GRAFANA_TOKEN))?.trim();
-      if (have && (await call("/api/user", {}, { authorization: `Bearer ${have}` }).then((r) => r.ok, () => false))) return "grafana: its Viewer service-account token is already in place";
-      const admin = auth("admin", password);
-      const made = await call("/api/serviceaccounts", { method: "POST", body: JSON.stringify({ name: VIEWER, role: "Viewer" }) }, admin);
-      let id: number | undefined;
-      if (made.ok) id = Made.parse(await made.json()).id;
-      else if (made.status === 400 || made.status === 409) {
-        const found = Found.parse(await (await call(`/api/serviceaccounts/search?query=${VIEWER}`, {}, admin)).json());
-        id = found.serviceAccounts?.find((a) => a.name === VIEWER)?.id;
-      } else throw new Error(`grafana refused the service account (HTTP ${made.status}): check grafana_admin_password`);
-      if (id === undefined) throw new Error("grafana made no service account id");
-      const tok = await call(`/api/serviceaccounts/${id}/tokens`, { method: "POST", body: JSON.stringify({ name: `aidenhq-${now().toISOString().replace(/[^0-9]/g, "")}` }) }, admin);
-      const key = tok.ok ? Key.parse(await tok.json()).key : undefined;
-      if (!key) throw new Error(`grafana made no token (HTTP ${tok.status})`);
-      await vaultWrite(GRAFANA_TOKEN, key);
-      return "grafana: minted a Viewer service-account token and stored it in the vault";
-    },
 
     async connectionsPlan(release, facts) {
       return ConnectionsPlanOut.parse(JSON.parse(await kernel(["import", "--connections-plan", "--from", (await d.legacy.mounts()).root], release, { [CONNECTION_HOST_ENV]: JSON.stringify(facts) }))).connections;

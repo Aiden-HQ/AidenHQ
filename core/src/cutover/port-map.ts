@@ -47,7 +47,8 @@ export const KEY_TABLE: Record<string, string> = {
 };
 
 const AGENT_KEEP = ["name", "title", "description", "model", "models", "reports_to", "skills", "connections", "max_parallel", "teammate"] as const;
-const AGENT_DROPPED: Record<string, string> = {
+/** Legacy agent keys the new core has no place for, each with why (the cutover lists an instance override of one with it too). */
+export const AGENT_DROPPED: Record<string, string> = {
   department: "display grouping: the Board derives teams from reports_to",
   timeout_sec: "run limits are the scheduler's lease deadline (phase 1), not an agent key",
   graded: "grading is the grading module's event routine on task.closed",
@@ -63,19 +64,18 @@ const AGENT_DROPPED: Record<string, string> = {
 };
 const AGENT_KEYS = new Set([...AGENT_KEEP, "reasoning_effort", "heartbeat", "web_search", ...Object.keys(AGENT_DROPPED)]);
 /** Legacy's `heartbeat: true` (every 4 hours) or `heartbeat: <hours>` (a divisor of 24) as the check-in routine the official modules declare for it. */
-const HEARTBEAT_HOURS = [1, 2, 3, 4, 6, 8, 12, 24];
-const checkIn = (key: string, hours: number): Obj => {
-  // A minute of its own per agent, so the check-ins of one install don't all start together.
-  const minute = [...key].reduce((n, c) => n + c.charCodeAt(0), 0) % 60;
-  return {
-    title: "Check in on open work",
-    agent: key,
-    description: 'A scheduled check-in on your open work (how you work, "Check-ins").',
-    concurrency: "skip_if_active",
-    schedules: [{ schedule: `${minute} ${hours === 24 ? "0" : `*/${hours}`} * * *`, timezone: "${settings.timezone}", label: hours === 1 ? "every hour" : `every ${hours} hours` }],
-  };
-};
-const ROUTINE_KEYS = new Set(["title", "agent", "schedules", "description", "concurrency", "wake", "event", "needs", "when", "after_setup", "after_connect", "trial", "status", "webhook", "model"]);
+export const HEARTBEAT_HOURS = [1, 2, 3, 4, 6, 8, 12, 24];
+/** The check-in's cron for an agent every `hours`: a minute of its own per agent, so the check-ins of one install don't all start together. */
+export const checkInCron = (key: string, hours: number): string => `${[...key].reduce((n, c) => n + c.charCodeAt(0), 0) % 60} ${hours === 24 ? "0" : `*/${hours}`} * * *`;
+const checkIn = (key: string, hours: number): Obj => ({
+  title: "Check in on open work",
+  agent: key,
+  description: 'A scheduled check-in on your open work (how you work, "Check-ins").',
+  concurrency: "skip_if_active",
+  only_if: "open_work",
+  schedules: [{ schedule: checkInCron(key, hours), timezone: "${settings.timezone}", label: hours === 1 ? "every hour" : `every ${hours} hours` }],
+});
+const ROUTINE_KEYS = new Set(["title", "agent", "schedules", "description", "concurrency", "only_if", "wake", "event", "needs", "when", "after_setup", "after_connect", "trial", "status", "webhook", "model"]);
 const CONNECTION_KEYS = new Set(["setup", "guide", "url", "auth", "tools", "returns", "model_as_caller", "events", "tool_timeout_sec", "health_probes", "upstream"]);
 const TOOL_KEYS = new Set(["read", "write", "destructive", "named", "app", "unreviewed", "signed", "owner"]);
 const UPSTREAM_KEYS = new Set(["url", "auth", "instructions", "lead", "deny", "timeout_s"]);

@@ -6,8 +6,9 @@ import { refuse, SandboxId, TaskId, type AttemptRef, type Refusal, type Workspac
 import { closeEnvelope, envelopeUsd, holds, reserveEnvelope, type LimitsOf, type TrueUp } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { AttemptCtx } from "../work/index.ts";
+import { whyText } from "./decide.ts";
 import { repoScope, type CodeHost } from "./codehost.ts";
-import { securityPrsNote, type PushScope } from "./push.ts";
+import { securityPrsNote, securityPrsOff, securityPrsWords, type PushScope } from "./push.ts";
 import { sandboxIdOf } from "./session.ts";
 
 // An agent's run as one turn of its harness in its computer (ADR 0024): Codex, or Claude Code on the owner's Claude plan (legacy
@@ -73,6 +74,29 @@ export function mentionedRepos(text: string): string[] {
 export type Named = { repos: string[]; notes: string[] };
 // The install's repo scope and push rules (the core's `sb.scope` and publish facts), for the repos an Engineer's task names.
 type NamedDeps = { codeHost: CodeHost; listed(repo: string): boolean } & Pick<PushScope, "agentsOrgs" | "holderTools" | "securityPrs">;
+
+/**
+ * The repos a task about to be filed names whose security fix PRs are off, when the filing work (`from`, the task filing it) is
+ * security-scoped: the push gate's answer, asked when the task is filed so the work is not built to be refused at its push. A read
+ * that fails answers none (the push gate still holds).
+ */
+export type FilingGate = (from: { ws: WorkspaceId; task: TaskId }, text: string) => Promise<{ off: string[]; words: string } | undefined>;
+export function filingGate(d: { store: Store; named: NamedDeps }): FilingGate {
+  return async (from, text) => {
+    try {
+      const repos: { repo: string; listed: boolean | undefined }[] = [];
+      for (const repo of mentionedRepos(text)) {
+        if (repos.length >= AGENT_REPOS_MAX) break;
+        if (AGENT_REPO.test(repo) && (await repoScope(repo, d.named))) repos.push({ repo, listed: await d.named.securityPrs(repo) });
+      }
+      const off = repos.length ? await d.store.tx((tx) => securityPrsOff(tx, from, repos, d.named)) : [];
+      return off.length ? { off: off.sort(), words: securityPrsWords(off, repos) } : undefined;
+    } catch (e) {
+      console.error("tasks: the push policy for a filing is not read", String(e).slice(0, 200));
+      return undefined;
+    }
+  };
+}
 
 /** The task's workspace volume: one per agent and task, kept across runs (its Codex thread and clones). */
 export const agentVolume = (ws: string, agent: string, task: string) => `ws-${createHash("sha256").update(`${ws}:${agent}:${task}`).digest("hex").slice(0, 12)}`;
@@ -219,11 +243,11 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; boxUrl: string; n
         let steps = 0;
         if (row.state === "exited" || row.state === "collected") {
           const r = SessionResult.partial().safeParse(row.result);
-          const raw = z.looseObject({ exit: z.string(), why: z.string().optional() }).safeParse(row.result);
+          const raw = z.looseObject({ exit: z.string(), why: z.string().optional(), top: z.array(z.string()).optional() }).safeParse(row.result);
           const e = raw.data?.exit;
           exit = e === "done" || e === "timeout" || e === "stopped" || e === "harness_failed" ? e : "lost";
           final = r.data?.final ?? "";
-          why = raw.data?.why ?? null;
+          why = raw.data ? whyText(raw.data) : null;
           steps = r.data?.steps ?? 0;
         } else {
           // Unobserved past both waits: lost, and its spend settles here.

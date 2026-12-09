@@ -16,7 +16,7 @@ import { FLEET_OPERATE, fleetOps, installFleetTools, type FleetHost } from "./fl
 import { validZone } from "../schedule/index.ts";
 import { importBody } from "../cutover/index.ts";
 import { applySchema, accountsHandler, connectAccount, disconnectAccount, dueSources, spawnAccountsSync, mountWebhooks, push, reconcileAll, reactions, reactTarget, reconcileScopes, replayEnvelopes, resync, isSummonReply, settleSummon, summonReplyTo, sourceHandler, sourceReader, sourcesRetention, warehouseReader, spawnSettle, startListeners, startRouter, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via , type Summon } from "../sources/index.ts";
-import { gitTokenGate, agentRuns, appCode, checkResult, CODE, codePush, githubPulls, ownerTickets, PublishArgs, publishRefusal, repoRefusal, codeSession, gitCache, localChanges, openPrFacts, type PublishFacts, type PushScope, installCodeTools, launcherClient, readTools, runCheck, sandboxRoutes, securityPrsOpen, startPrebuilder, startReconciler, stopSandbox, verifyReceipt, type AgentCalls, type AgentInbox, type AgentRuns, type Binding, type CheckRequest, type CheckView, type CodeHost, type CodeSession, type GatewayDeps, type GitCache, type SessionHarness } from "../sandbox/index.ts";
+import { gitTokenGate, agentRuns, filingGate, appCode, checkResult, CODE, codePush, githubPulls, ownerTickets, PublishArgs, publishRefusal, repoRefusal, codeSession, gitCache, localChanges, openPrFacts, type PublishFacts, type PushScope, installCodeTools, launcherClient, readTools, runCheck, sandboxRoutes, securityPrsOpen, startPrebuilder, startReconciler, stopSandbox, verifyReceipt, type AgentCalls, type AgentInbox, type AgentRuns, type Binding, type CheckRequest, type CheckView, type CodeHost, type CodeSession, type GatewayDeps, type GitCache, type SessionHarness } from "../sandbox/index.ts";
 import { migrate, openStore, type Store, type Tx } from "../store/index.ts";
 import { appEffectKey, createWrites, moduleEffectKey, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
 import { attemptHandler, boxAttempt, startConsumer, startScheduler, taskWaits, type AttemptBody, type AttemptCtx, type ConsumerPorts, type WorkDeps } from "../work/index.ts";
@@ -125,7 +125,7 @@ type CoreDeps = {
   sourceNeeds?: SourceNeeds;
   // Module subscriber code and `calls` lists for a build without the module host (tests, with `sources`, whose workspace
   // they serve); absent, the host's.
-  consumer?: Pick<ConsumerPorts, "subscribers" | "callsOf">;
+  consumer?: Pick<ConsumerPorts, "subscribers" | "callsOf" | "trusted">;
   // The apps gate (core/modules/apps-platform/gate), with the module host: `appOrigin` is AIDENHQ_APP_ORIGIN (each exposed
   // app's door, `{app}` in an origin; absent, no doors) and `url` the gate's visitor door the app-session relay reaches.
   appsGate?: { appOrigin?: string; doorOrigin?: string; url?: string };
@@ -321,7 +321,7 @@ export async function startCore(
       ? { run: (b) => runCheck(store, b, { now: now(), limits }), result: checkResult, verify: (receipt, binding) => verifyReceipt(deps.secret("receipt_secret"), receipt, binding), kept: (id, max) => launcher.file(id, "keep", max) }
       : undefined;
   if (host && sb && checks) {
-    bindCheckFns(host, { store, ws: host.registry.ws, checks, codeHost: sb.codeHost, listed: sb.scope.listed });
+    bindCheckFns(host, { store, ws: host.registry.ws, checks, codeHost: sb.codeHost, listed: sb.scope.listed, ...(git ? { git } : {}) });
     if (sb.localRepos) bindLocalRepoFns(host, { store, ws: host.registry.ws, changes: localChanges(sb.localRepos), checks, scope: sb.publish ? { ...sb.publish, holderTools, agentsOrgs: sb.scope.agentsOrgs } : undefined });
   }
   const code =
@@ -332,7 +332,7 @@ export async function startCore(
   // An Engineer's run brings the repos its task names that sessions may reach, with the push policy on them.
   const named = sb ? { codeHost: sb.codeHost, listed: sb.scope.clone ?? sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs, holderTools, securityPrs: publish?.securityPrs ?? (() => undefined) } : undefined;
   const runs = sb && launcher ? agentRuns({ store, limits, boxUrl: sb.launcher.boxUrl, now, ...(named ? { named } : {}), ...(host ? { reviewModels: reviewModelsFrom(host, ...(sb.resolve ? [sb.resolve] : [])) } : {}), log: (msg, f) => console.error(msg, f ?? {}), ...(deps.trueUp ? { trueUp: deps.trueUp } : {}) }) : undefined;
-  const loop = deps.loop?.({ store, billing, ...(runs ? { runs } : {}), ...(host ? { host: { modules: host.loaded, skills: host.skills, guides: host.guides, linkedState: linkedStateFrom(host), waits: moduleWaits(host, (msg, f) => console.error(msg, f ?? {})), setupGuide: (module) => setupGuide({ flows: (m) => setupFlows(host, m), connection: (m) => declsOf(host.registry.modules.values(), boardHttps ? new URL(boardHttps) : undefined).find((c) => c.module === m && c.signin)?.name, status: host.signin.status }, module, new URL(deps.board?.origin ?? "http://localhost").host) } } : {}) });
+  const loop = deps.loop?.({ store, billing, ...(runs ? { runs } : {}), ...(host ? { host: { modules: host.loaded, skills: host.skills, guides: host.guides, linkedState: linkedStateFrom(host), ...(named ? { filing: filingGate({ store, named }) } : {}), waits: moduleWaits(host, (msg, f) => console.error(msg, f ?? {})), setupGuide: (module) => setupGuide({ flows: (m) => setupFlows(host, m), connection: (m) => declsOf(host.registry.modules.values(), boardHttps ? new URL(boardHttps) : undefined).find((c) => c.module === m && c.signin)?.name, status: host.signin.status }, module, new URL(deps.board?.origin ?? "http://localhost").host) } } : {}) });
   const loopBody = loop?.body ?? deps.body;
   if (!loopBody) throw new Error("runtime: startCore needs a body or a loop");
   // An imported write's self-task runs its obligation, every other task the loop.

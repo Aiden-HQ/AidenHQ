@@ -6,6 +6,7 @@ import type { Store, Tx } from "../store/index.ts";
 import { plan, type Priority } from "./board.ts";
 import type { ToolAttempt, ToolResult, ToolStep } from "../writes/index.ts";
 import { requesterOf } from "./requester.ts";
+import { annotateClosedTasks } from "./stale-refs.ts";
 import { recordNotice } from "../events/index.ts";
 import {
   applyPending,
@@ -357,7 +358,7 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
     heartbeat: () => ctx.heartbeat(),
     model: deps.model({ ref, item: i.item, step: ctx.step, effectKey: (name) => effectKey(i.item, name) }),
     tool,
-    async conversationReply(name, text) {
+    async conversationReply(name, said) {
       const replyTo = deps.replyTo;
       if (!replyTo) return undefined;
       // A plain read, not a journal step (every run's final would carry one): a replay that finds another target records a
@@ -376,6 +377,8 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
       }
       // A claim with no account names no sign-in to answer as: nothing goes out as whichever is linked now.
       if (!to.account) return { kind: "refused", code: "no_account", why: "the conversation's claim names no account to answer as" };
+      // A closed task the words name carries its status now.
+      const text = await tx((w) => annotateClosedTasks(w.tx, w.ws, said));
       // The kernel names the conversation and the message answered; the agent gives only the words.
       // A chat never suspends on the write's approval or delivery: a self-task holds the wait.
       const send = (step: string, at: { connection: string; tool: string }) => tool(step, { connection: at.connection, tool: at.tool, args: { conversation: to.conversation, message: to.message, text }, account: to.account, ...(to.chat ? { detachDelivery: true } : {}) });

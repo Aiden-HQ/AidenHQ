@@ -4,7 +4,7 @@
 // read (a collaborator holding one of the repo's trusted roles; the event's own actor never decides). A task's text names
 // the repo and number, never the issue's words.
 import type { HostApi } from "@aidenhq/core-sdk";
-import { deliverOnce, z } from "@aidenhq/core-sdk";
+import { closedIssues, deliverOnce, z } from "@aidenhq/core-sdk";
 import { github } from "./github.ts";
 import { admit, DEFAULT_CAP, type Run } from "./rules.ts";
 
@@ -14,12 +14,12 @@ const BUILD = "agent-build";
 const REJECT = ["invalid", "duplicate"];
 const same = (a: string, b: string) => a.toLowerCase() === b.toLowerCase();
 
-export type Effect = { position: string; kind: "create_task"; agent: string; title: string; body: string; markers: string[] };
+export type Effect = { position: string; kind: "create_task"; agent: string; title: string; body: string; markers: string[] } | { position: string; kind: "comment_marked"; markers: string[]; body: string };
 
 const Repo = z.object({ repo: z.string(), fixes: z.boolean(), triage: z.string(), features: z.boolean(), fix_label: z.string(), triage_cap_per_author_day: z.number() });
 const Repos = z.object({ repos: z.array(Repo) });
 const Events = z.object({ events: z.array(z.object({ position: z.string(), kind: z.string(), body: z.unknown() })) });
-const Body = z.object({ resource: z.string().optional(), id: z.string().optional(), author: z.string().optional(), labels: z.array(z.string()).optional(), data: z.record(z.string(), z.unknown()).optional() });
+const Body = z.object({ resource: z.string().optional(), text: z.string().optional(), id: z.string().optional(), author: z.string().optional(), labels: z.array(z.string()).optional(), data: z.record(z.string(), z.unknown()).optional() });
 const LabelEvents = z.object({ events: z.array(z.object({ label: z.string(), action: z.string(), trusted: z.boolean() })) });
 const Decision = z.object({ trusted: z.boolean() });
 
@@ -49,6 +49,11 @@ async function onEvent(q: Query, ctx: HostApi, r: Repo, position: string, kind: 
   const number = Number(data.number);
   if (!Number.isInteger(number) || number < 1) return [];
   const ref = `${r.repo}#${number}`;
+  // A PR that says it closes an issue is that issue's fix in flight (not a fork's, nor an outsider's: neither is a claim on the work): the tasks the Maintainer keeps on the issue are told, so
+  // they follow it (or rebase onto it) instead of briefing another. The text names refs only, never the PR's words.
+  if (kind === "pull_request.opened" && data.fork !== true && data.author_kind !== "outside") {
+    return closedIssues(body.text ?? "", r.repo).map((n): Effect => ({ position, kind: "comment_marked", markers: [...["maintainer-issue", "maintainer-build", "maintainer-triage"].map((m) => `${m}:${r.repo}#${n}`), `issue:${r.repo.toLowerCase()}#${n}`], body: `${ref} is open and says it closes ${r.repo}#${n}. Follow it (see its state and review) instead of briefing or building a second fix; a task of yours already on this fix stops or rebases onto it, unless this PR is your own.` }));
+  }
   // The tables key a repo in lower case (a listed repo's own spelling may differ from the feed's, and from the legacy store's).
   const rk = r.repo.toLowerCase();
   const label = typeof data.label === "string" ? data.label : "";
@@ -110,7 +115,7 @@ export async function onGithub(input: unknown, ctx: HostApi): Promise<Effect[]> 
   const repos = Repos.parse(await github(ctx, "github_maintained_repos", {})).repos;
   return ctx.db.tx(async ({ query: q }) => {
     const out: Effect[] = [];
-    const Stored = z.array(z.object({ position: z.string(), kind: z.literal("create_task"), agent: z.string(), title: z.string(), body: z.string(), markers: z.array(z.string()) }));
+    const Stored = z.array(z.union([z.object({ position: z.string(), kind: z.literal("create_task"), agent: z.string(), title: z.string(), body: z.string(), markers: z.array(z.string()) }), z.object({ position: z.string(), kind: z.literal("comment_marked"), markers: z.array(z.string()), body: z.string() })]));
     for (const e of events) {
       const mine = await deliverOnce(q, e.position, (effects) => Stored.parse(effects), async () => {
         const body = Body.safeParse(e.body);

@@ -6,7 +6,7 @@
 #   checks.sh <stage>             one stage: core | apps | adapters | gvisor | codex (run codex at the reopen, beside the scenario)
 #   checks.sh library <marker>    after an agent made a `library_change` whose skill text carries <marker> (see the stage's own header)
 # Env: REHEARSAL_USER (the legacy service user, default: the owner of /home/*/aidenhq), REHEARSAL_APPS (apps the dry run listed as
-# carried, default "roadmap-keeper velocity"), REHEARSAL_COMPUTER_IMAGE (default: the computer image the host holds).
+# carried, default "roadmap-keeper velocity"), REHEARSAL_COMPUTER_IMAGE (default: the computer image the release manifest names).
 set -uo pipefail
 STAGE="${1:?after-good|after-reboot|core|apps|adapters|gvisor|codex|library <marker>}"
 fail=0
@@ -55,9 +55,17 @@ core() {
   info "imported report rows: $(sqlq "select count(*) from cutover.report")"
   info "vendor attempts (dropped): $(bash "$NFT" counters | tr '\n' ' ')"
 
-  # Grafana's Viewer token is minted after good (legacy's Grafana database is not carried).
-  local g; g="$(grep -h -E 'cutover: .*grafana|Grafana.s Viewer token' /srv/rehearsal/cutover-run-*.log 2>/dev/null | tail -1)"
-  [ -n "$g" ] && info "grafana: $g" || bad "no Grafana Viewer token line in the cutover log"
+  # Grafana's Viewer token: the updater makes it once monitoring's Grafana is up (legacy's Grafana database is not carried), within a
+  # few rounds of its 60 s loop. The check is the state: a token in the vault that Grafana itself accepts, when monitoring placed a Grafana (placed, not running: a crashed Grafana fails here).
+  local V=/var/lib/aidenhq/secrets gt i
+  if [ -n "$(docker ps -aq --filter label=com.docker.compose.service=monitoring-grafana)" ]; then
+    for i in $(seq 1 30); do
+      gt="$(cat "$V/grafana_service_account_token" 2>/dev/null)"
+      [ -n "$gt" ] && printf 'Authorization: Bearer %s\n' "$gt" | curl -fsS -o /dev/null -H @- http://127.0.0.1:3131/api/user 2>/dev/null && break
+      gt=""; sleep 10
+    done
+    [ -n "$gt" ] && pass "grafana: the Viewer token in the vault is accepted by Grafana" || bad "grafana: no Viewer token Grafana accepts after 5 minutes (journalctl -u aidenhq-updater | grep -i grafana)"
+  else info "grafana: monitoring is not placed here, so no local Grafana"; fi
 
   # The instance repo: a local remote only (nothing here can push to GitHub's instance repo).
   local d remotes
@@ -106,7 +114,7 @@ apps() {
 # healthy (its image build already proved the library loads), it holds the session's files open (TDLib's and whatsmeow's databases,
 # not a fresh empty one), it logged no halt or key error since it started, and the core knows the account.
 adapters() {
-  local svc c files src logs
+  local svc c files src logs unpaired
   for svc in telegram whatsapp; do
     c="$(docker ps --format '{{.Names}}' | grep -E "^aidenhq-${svc}-" | head -1)"
     if [ -z "$c" ]; then bad "$svc adapter container not running: foreign_enabled was not applied or the image did not start"; continue; fi
@@ -115,12 +123,24 @@ adapters() {
     src="$(docker inspect -f '{{range .Mounts}}{{if eq .Destination "/data"}}{{.Source}}{{end}}{{end}}' "$c")"
     [ -n "$src" ] || { bad "$svc adapter has no /data mount"; continue; }
     # Any process of the container (WhatsApp's Go bridge is a child of the Node one): files held open inside the data mount.
-    files="$(for p in $(docker top "$c" -eo pid 2>/dev/null | tail -n +2); do find /proc/"$p"/fd -type l -lname "$src/*" 2>/dev/null; done | wc -l)"
+    # A process's fd links name the path as the container sees it (/data/...), never the host volume path.
+    files="$(for p in $(docker top "$c" -eo pid 2>/dev/null | tail -n +2); do find /proc/"$p"/fd -type l -lname "/data/*" 2>/dev/null; done | wc -l)"
     [ "${files:-0}" -gt 0 ] && pass "$svc adapter holds its session folder open ($files files)" || bad "$svc adapter has no file open in its data folder"
     # WhatsApp's carried session is the bridge's own database (the Node process alone opens a cache even on an empty volume).
+    # Legacy with no session of its own (WhatsApp never paired) carries none: nothing to check there.
+    # Legacy's data folder as the cutover resolves it: AIDENHQ_DATA_DIR in the checkout's .env (relative to it), else data/, links followed.
+    unpaired=0
     if [ "$svc" = whatsapp ]; then
+      local co="/home/$U/aidenhq" dd; dd="$(sed -n 's/^[[:space:]]*AIDENHQ_DATA_DIR=["'"'"']\{0,1\}\([^"'"'"']*\).*/\1/p' "$co/.env" 2>/dev/null | tr -d '\r' | sed 's/[[:space:]]*$//' | tail -1)"
+      dd="${dd:-data}"; case "$dd" in /*) ;; *) dd="$co/$dd" ;; esac; dd="$(readlink -f "$dd")"
+      if [ ! -d "$dd" ]; then bad "legacy's data folder ($dd) cannot be read: whether WhatsApp had a session is unknown"; continue; fi
+      find -L "$dd" -path '*/wa/session.db' -size +0 2>/dev/null | grep -q . || unpaired=1
+    fi
+    if [ "$unpaired" = 1 ]; then
+      info "legacy's own wa/ holds no session: WhatsApp had none to carry (pair it on the board)"
+    elif [ "$svc" = whatsapp ]; then
       [ -s "$src/wa/session.db" ] && pass "whatsapp's carried session database exists ($(stat -c %s "$src/wa/session.db") bytes)" || bad "no non-empty wa/session.db in the whatsapp data folder: the session did not carry"
-      for p in $(docker top "$c" -eo pid 2>/dev/null | tail -n +2); do find /proc/"$p"/fd -type l -lname "$src/wa/session.db*" 2>/dev/null; done | grep -q . && pass "the bridge holds the session database open" || bad "no process holds wa/session.db open"
+      for p in $(docker top "$c" -eo pid 2>/dev/null | tail -n +2); do find /proc/"$p"/fd -type l -lname "/data/wa/session.db*" 2>/dev/null; done | grep -q . && pass "the bridge holds the session database open" || bad "no process holds wa/session.db open"
     fi
     # The logs are read once into a variable and searched there: a pipe closed at the first match could fail the producer, and a failed read must not look like clean logs.
     logs="$(docker logs "$c" 2>&1)" || { bad "$svc adapter's logs could not be read"; continue; }
@@ -128,6 +148,7 @@ adapters() {
       bad "$svc adapter logged a halt, key or permission error: $(grep -iE 'halted|revoked|wrong (database )?key|decrypt|database (is )?(locked|corrupt)|session expired|permission denied' <<<"$logs" | tail -1 | cut -c1-200)"
     else pass "$svc adapter logged no halt, key or permission error"; fi
     grep -q "$svc-adapter listening" <<<"$logs" && pass "$svc adapter reached listening" || bad "$svc adapter never logged '$svc-adapter listening'"
+    if [ "$unpaired" = 1 ]; then info "no $svc account expected: legacy had no session"; continue; fi
     [ "$(sqlq "select count(*) from core.source_accounts where source = '$svc'")" -ge 1 ] && pass "the core knows a $svc account" || bad "no $svc row in core.source_accounts (the session did not carry or the module is off)"
   done
   info "vendor attempts (dropped): $(bash "$NFT" counters | grep -iE 'telegram|meta' | tr '\n' ' ')"
@@ -139,10 +160,14 @@ adapters() {
 gvisor() {
   local img out plat
   docker info --format '{{json .Runtimes}}' 2>/dev/null | grep -q runsc || { bad "docker has no runsc runtime"; return; }
-  img="${REHEARSAL_COMPUTER_IMAGE:-$(docker images --format '{{.Repository}}@{{.Digest}}' | grep -E 'aidenhq-computer@sha256' | head -1)}"
-  [ -n "$img" ] || { bad "no aidenhq-computer image on this host (set REHEARSAL_COMPUTER_IMAGE)"; return; }
+  # The computer image the release names (prepull.sh fetched its manifest), never whichever digest the host happens to hold.
+  # The manifest of the release that runs: the one whose kernel image is the running kernel's.
+  local rel k; k="$(docker inspect -f '{{.Config.Image}}' aidenhq-kernel-1 2>/dev/null)"
+  rel="$(for f in /srv/rehearsal/release-*/core-*.json; do [ -n "$k" ] && [ "$(jq -r .images.aidenhq "$f" 2>/dev/null)" = "$k" ] && echo "$f"; done | head -1)"
+  img="${REHEARSAL_COMPUTER_IMAGE:-$([ -n "$rel" ] && jq -r '[.images[] | select(test("aidenhq-computer"))][0] // empty' "$rel")}"
+  [ -n "$img" ] || { bad "no aidenhq-computer image in the release manifest${rel:+ $rel} (set REHEARSAL_COMPUTER_IMAGE)"; return; }
   plat="$(ps -eo args 2>/dev/null | grep -o -- '--platform=[a-z]*' | head -1)"; info "runsc ${plat:-platform unknown}"
-  out="$(timeout 120 docker run --rm --init --network none --runtime=runsc --security-opt no-new-privileges --shm-size 1g --user 1000:1000 --memory 2048m --pids-limit 512 --entrypoint /opt/aidenhq/bin/chromium "$img" about:blank --dump-dom 2>&1)"
+  out="$(timeout 120 docker run --rm --init --network none --runtime=runsc --security-opt no-new-privileges --shm-size 1g --user 1000:1000 --memory 2048m --pids-limit 512 -e HOME=/tmp --entrypoint /opt/aidenhq/bin/chromium "$img" about:blank --dump-dom 2>&1)"
   case "$out" in *"<html"*) pass "chromium under gVisor printed the page" ;; *) bad "chromium under gVisor: ${out:0:300}" ;; esac
   out="$(timeout 120 docker run --rm --init --network none --runtime=runsc --security-opt no-new-privileges --user 1000:1000 --entrypoint /opt/chrome/chrome "$img" --version 2>&1)"
   case "$out" in *Chrome*) pass "chrome binary runs under gVisor: ${out:0:60}" ;; *) bad "chrome --version under gVisor: ${out:0:200}" ;; esac

@@ -7,8 +7,9 @@ owner only what needs their decision; the rest is summarised weekly. You never f
 
 A scan (code, no model) inventories the host's OS packages, every image a running container uses and the repo it runs on,
 matches them against vulnerability databases and records the hits, which the warehouse serves as `src_security`. Each new
-critical or high finding already has a task of yours, filed in code with the marker `finding:<finding_id>`: verify it (step 4)
-and file the remediation task (step 5); never file a second task for the same finding. It scans everything this install runs,
+critical or high vulnerability in a package version already has a task of yours, filed in code once for all the targets that carry it
+(markers `finding:<finding_id>` and `finding-group:<hash>`; a busy day files at most a few, and the rest are in `source_new`): verify it
+(step 4) and file the remediation task (step 5); never file a second task for the same finding. It scans everything this install runs,
 the product's own images and the agent computers included. Where security work may not open PRs on the product repo, a product
 target's fix is the owner's private task (step 5, "Where a fix may be a PR"): the product's fixes arrive by upgrading.
 
@@ -21,7 +22,7 @@ target's fix is the owner's private task (step 5, "Where a fix may be a PR"): th
 ## Tools
 
 - **`maintainer`:** `maintainer_config` (`effective.security_prs`: whether a maintained repo takes security fix PRs).
-- **`security`:** `scan_status` (the last recorded pass with its notes on what it could not verify, and the open findings by severity) `security_app_audit` (below) and `finding_verdict` (one call per `finding_id`: `confirmed` or `not-affected`, the evidence as its reason).
+- **`security`:** `scan_status` (the scanner's `state` and `why`, the last recorded pass with its notes on what it could not verify, and the open findings by severity) `security_app_audit` (below) and `finding_verdict` (one call per `finding_id`: `confirmed` or `not-affected`, the evidence as its reason).
 - **`apps`:** `source_new` / `source_ack` (new rows since your cursor), `warehouse_query` (read-only SQL;
   before the first query against a view in a run, read its columns from `information_schema.columns` and use only names
   that came back), `app_list`, `app_status` (an app's repo, deployed sha and handbook), `web_view`.

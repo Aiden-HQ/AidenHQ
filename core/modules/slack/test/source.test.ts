@@ -139,6 +139,39 @@ test("live copy and gap copy of one message are one event", async () => {
   for (const e of gap) expect<unknown>(e).toEqual(liveEvents[0]);
 });
 
+test("a live message carries its author's name, its channel's and the text its thread began with, as the warehouse holds them", async () => {
+  const reply = { team_id: "T1", authorizations: [{ is_bot: false }], event: { type: "message", channel: "C7", channel_type: "channel", user: "UOTHER", text: "agreed", ts: "1701000900.000200", thread_ts: "1701000900.000100" } };
+  const asked: string[] = [];
+  const read: Push["read"] = async (name, params) => {
+    asked.push(`${name}:${params.join(",")}`);
+    return name === "user_name" ? [{ name: "Remi" }] : name === "channel_name" ? [{ name: "platform" }] : name === "message_text" ? [{ text: "x".repeat(900) }] : [];
+  };
+  const live = await webhook(pushOf({ read }), { type: "events_api", payload: reply });
+  if (!("items" in live)) throw new Error("the live copy was refused");
+  const e = live.items.flatMap((i) => i.events ?? [])[0];
+  expect(e).toMatchObject({ author: "UOTHER", author_name: "Remi", data: { resource_name: "#platform", thread_root: "x".repeat(500) } });
+  expect(asked.filter((a) => !a.startsWith("bots"))).toEqual(["user_name:T1,UOTHER", "channel_name:T1,C7", "message_text:T1,C7,1701000900.000100"]);
+  // A thread's own first message has no root to read, and a name the directory does not hold yet is left out.
+  asked.length = 0;
+  const top = { ...reply, event: { ...reply.event, thread_ts: reply.event.ts } };
+  const bare = await webhook(pushOf({ read: async (name) => (asked.push(name), []) }), { type: "events_api", payload: top });
+  if (!("items" in bare)) throw new Error("refused");
+  expect(bare.items.flatMap((i) => i.events ?? [])[0]).not.toHaveProperty("author_name");
+  expect(asked.filter((a) => a !== "bots")).toEqual(["user_name", "channel_name"]);
+});
+
+test("a gap-synced message carries the same names, each warehouse read asked once for the page", async () => {
+  const asked: string[] = [];
+  const env = { ...homeEnv(tapeEnv()), read: async (name: string, params: unknown[]): Promise<Obj[]> => {
+    asked.push(name);
+    return name === "user_name" ? [{ name: "Remi" }] : name === "channel_name" ? [{ name: "dm-room" }] : [];
+  } };
+  const events = (await walk(env, "D1")).items.flatMap((i) => i.events ?? []);
+  expect(events.length).toBeGreaterThan(1);
+  for (const e of events) expect(e).toMatchObject({ author_name: "Remi", data: { resource_name: "#dm-room" } });
+  expect(asked.filter((n) => n === "user_name").length).toBeLessThan(events.length);
+});
+
 // The envelopes as each transport hands them over: Socket Mode's frame body as parsed; the signed request's raw body as
 // the kernel's webhook route parses it (a JSON body, a form, or the `payload` field of a form).
 function envelope(name: string): Obj {
@@ -265,7 +298,7 @@ test("the weekly scope tombstones what Slack no longer returns, and only after r
   if (!("page" in last)) throw new Error("no page");
   // 1701000299 is in no read; 1701000333 belongs to a thread this read never named, so it is left alone.
   expect(last.page.items.filter((i) => i.tombstone).map((i) => i.row?.ts)).toEqual(["1701000299.000100"]);
-  expect(last.page.state?.del).toContain("seen");
+  expect(last.page.state?.del).toContain("live.seen");
 });
 
 test("scopes: a DM stays on with bulk off, a channel needs bulk, and every scope is purged with its account", async () => {
@@ -518,7 +551,72 @@ test("a rate limit mid-page commits the messages read so far and resumes with th
   if (!("page" in again)) throw new Error("no page");
   expect(env.calls.filter((c) => c.startsWith("conversations.history"))).toHaveLength(1);
   expect(again.page.next?.page).toBe("D1p2");
-  expect(again.page.state?.set).toMatchObject({ pending: [], after: [] });
+  expect(again.page.state?.set).toMatchObject({ "live.pending": [], "live.after": [] });
+});
+
+// A pass reads the live walk first and then resumes a paused history walk, in one scope's shared module state.
+test("a live page between a history walk's pause and its resume leaves the walk's pending threads and next page alone", async () => {
+  const env = homeEnv(tapeEnv());
+  const api = env.api;
+  let limited = true;
+  const limit = { ...env, async api(method: string, params: Record<string, string> = {}) {
+    if (method === "conversations.replies" && limited) {
+      limited = false;
+      throw new RateLimited(7000);
+    }
+    return api(method, params);
+  } };
+  const until = ISO(NOW - 1000);
+  const paused = await fetchScope(limit, "D1", { ...from("D1"), until }, {});
+  if (!("page" in paused)) throw new Error("the page was dropped");
+  expect(paused.page.next?.page).toBe("threads");
+  const held = paused.page.state?.set ?? {};
+  expect(held["history.after"]).toEqual(["D1p2"]);
+  // The next pass's live walk runs first and finishes, clearing its own keys.
+  let state: Record<string, unknown> = held;
+  for (let page: string | undefined, done = false; !done; ) {
+    const live = await fetchScope(limit, "D1", from("D1", page), state);
+    if (!("page" in live)) throw new Error("no page");
+    state = { ...Object.fromEntries(Object.entries(state).filter(([k]) => !(live.page.state?.del ?? []).includes(k))), ...live.page.state?.set };
+    done = live.page.done;
+    page = live.page.next?.page;
+  }
+  expect(Object.keys(state).filter((k) => k.startsWith("live."))).toEqual([]);
+  expect(state["history.after"]).toEqual(["D1p2"]);
+  expect(state["history.pending"]).toEqual(held["history.pending"]);
+  // The history walk resumes where it paused: the threads it had left, then the page Slack named.
+  const again = await fetchScope(limit, "D1", { ...from("D1", "threads"), until }, state);
+  if (!("page" in again)) throw new Error("no page");
+  expect(again.page.next?.page).toBe("D1p2");
+});
+
+test("a walk paused before the live and history keys were split resumes from its unprefixed state; only the history walk clears it", async () => {
+  const env = homeEnv(tapeEnv());
+  const legacy = { pending: [], after: ["D1p2"], newest: ["1701000100"], readFrom: [tsAt(NOW)] };
+  for (const until of [undefined, ISO(NOW - 1000)]) {
+    const again = await fetchScope(env, "D1", { ...from("D1", "threads"), ...(until ? { until } : {}) }, legacy);
+    if (!("page" in again)) throw new Error("no page");
+    expect(again.page.next?.page).toBe("D1p2");
+    const last = await fetchScope(env, "D1", { ...from("D1", "D1p2"), ...(until ? { until } : {}) }, legacy);
+    if (!("page" in last)) throw new Error("no page");
+    if (until) expect(last.page.state?.del).toContain("after");
+    else expect(last.page.state?.del).not.toContain("after");
+  }
+});
+
+test("a live walk that is mid-way and finishes leaves a paused unprefixed history walk's keys for the walk that resumes them", async () => {
+  const env = homeEnv(tapeEnv());
+  const state = { pending: [], after: ["D1p2"], newest: ["1701000100"], readFrom: [tsAt(NOW)], "live.newest": ["1701000200"], "live.readFrom": [tsAt(NOW)] };
+  const last = await fetchScope(env, "D1", from("D1", "D1p2"), state);
+  if (!("page" in last)) throw new Error("no page");
+  expect(last.page.state?.del).toContain("live.after");
+  expect(last.page.state?.del).not.toContain("after");
+  // The same when the live walk itself resumed from the unprefixed keys (a walk paused before the upgrade): the history walk's keys stay.
+  const resumed = await fetchScope(env, "D1", from("D1", "D1p2"), { pending: [], after: ["D1p2"], newest: ["1701000100"], readFrom: [tsAt(NOW)] });
+  if (!("page" in resumed)) throw new Error("no page");
+  expect(resumed.page.state?.del).not.toContain("after");
+  expect(resumed.page.state?.del).not.toContain("pending");
+  expect(last.page.state?.del).not.toContain("pending");
 });
 
 test("conversations the live feed stored but the owner is not in are scopes too, so a disconnect purges them", async () => {

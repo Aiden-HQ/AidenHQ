@@ -29,6 +29,8 @@ export const Config = z.strictObject({
   // The local and third-party modules' own containers, each the kernel's closed `ModuleServiceSpec`: no mount, socket, secret or network
   // is named, the updater derives them and checks the spec again.
   module_services: z.array(ModuleServiceSpec).optional(),
+  // Enabled modules the kernel has not loaded: what the updater runs of them stays (see HostConfig.foreign_hold).
+  foreign_hold: z.array(z.string()).optional(),
 });
 export type Config = z.infer<typeof Config>;
 export type ConfigResult = { revision: string; state: "applied" | "failed"; detail?: string };

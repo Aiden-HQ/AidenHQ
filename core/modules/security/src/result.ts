@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { str, isMap } from "@aidenhq/core-sdk";
 // What the scan recipe hands the module: one pass's result, parsed here and never trusted (a worker holds no schema
 // library, so every field is checked by hand). A malformed target is refused whole, with the reason, never half-read.
@@ -28,9 +29,15 @@ type TargetScan = { target: string; error?: string; outOfScope?: string; commit?
 export type Briefing = { guid: string; title: string; url: string | null; published: string | null; summary: string | null; cves: string[]; exploitation: string | null };
 export type ScanResult = { finishedAt: string | null; imagesComplete: boolean; targets: TargetScan[]; zerowire: Briefing[] };
 
+// The scan recipe's own identity of a finding and kind of target (recipe/grype.ts; a test holds the two equal): a finding re-homed to another
+// name of the same tree (`renameTarget`) takes the id and kind its own target would have given it.
+export const findingId = (target: string, pkg: string, version: string, vuln: string): string => createHash("sha256").update(`${target}|${pkg}|${version}|${vuln}`).digest("hex").slice(0, 16);
+export const kindOf = (target: string): string => (target === "host" ? "host" : (target.split(":")[0] ?? "other"));
+
 export const SEVERITIES: readonly string[] = ["critical", "high", "medium", "low", "negligible", "unknown"];
 const MAX_TARGETS = 2_000;
-const MAX_FINDINGS = 200_000;
+/** One check's pass carries at most this many findings; a round's merged pass may carry that many per check (`parseResult`'s `max`). */
+export const MAX_FINDINGS = 200_000;
 
 const optStr = (v: unknown): string | null => (typeof v === "string" ? v : null);
 const optNum = (v: unknown): number | null => (typeof v === "number" && Number.isFinite(v) ? v : null);
@@ -56,7 +63,7 @@ function briefing(v: unknown): Briefing | undefined {
   return guid ? { guid, title: optStr(v.title) ?? "", url: optStr(v.url), published: optStr(v.published), summary: optStr(v.summary), cves: strs(v.cves), exploitation: optStr(v.exploitation) } : undefined;
 }
 
-export function parseResult(raw: unknown): ScanResult {
+export function parseResult(raw: unknown, max = MAX_FINDINGS): ScanResult {
   if (!isMap(raw) || !Array.isArray(raw.targets)) throw new Error("a scan result is { finishedAt, imagesComplete, targets: [...], zerowire?: [...] }");
   if (raw.targets.length > MAX_TARGETS) throw new Error(`a scan result lists at most ${MAX_TARGETS} targets`);
   let total = 0;
@@ -73,7 +80,7 @@ export function parseResult(raw: unknown): ScanResult {
     if (Array.isArray(t.findings)) {
       out.findings = t.findings.map((f) => finding(f, target));
       total += out.findings.length;
-      if (total > MAX_FINDINGS) throw new Error(`a scan result carries at most ${MAX_FINDINGS} findings`);
+      if (total > max) throw new Error(`a scan result carries at most ${max} findings`);
       const keys = new Set<string>();
       for (const f of out.findings) {
         const k = `${f.package}|${f.version}|${f.vuln_id}`;

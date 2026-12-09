@@ -78,7 +78,7 @@ function legacyFake(): LegacyHost {
   };
 }
 
-function setup(o: { fetch?: typeof fetch; fail?: (line: string) => { code: number; out: string; err: string } | undefined; now?: () => number } = {}) {
+function setup(o: { fail?: (line: string) => { code: number; out: string; err: string } | undefined; now?: () => number } = {}) {
   const fail = o.fail;
   const tmp = mkdtempSync(join(tmpdir(), "cutover-core-"));
   const paths: Paths = { opt: join(tmp, "opt"), data: join(tmp, "data"), secrets: join(tmp, "data/secrets"), dumps: join(tmp, "data/dumps"), run: join(tmp, "run") };
@@ -136,7 +136,6 @@ function setup(o: { fetch?: typeof fetch; fail?: (line: string) => { code: numbe
     updater: async () => void (updaters += 1),
     exposure: async () => void (exposures += 1),
     sleep: async () => undefined,
-    ...(o.fetch ? { fetch: o.fetch } : {}),
   }), disk, dockerDisk: disk };
   const store = cutoverStore(stateDir);
   // At the commit point: what /etc and /root held then.
@@ -442,35 +441,7 @@ describe("the adapters' sessions", () => {
   });
 });
 
-describe("Grafana's Viewer token", () => {
-  // A Grafana that answers the three calls the mint makes, recording what it was asked.
-  function grafana(o: { existing?: boolean; goodToken?: string } = {}) {
-    const asked: string[] = [];
-    const f = (async (url: string, init: RequestInit = {}) => {
-      const path = new URL(url).pathname;
-      const h = (init.headers ?? {}) as Record<string, string>;
-      asked.push(`${init.method ?? "GET"} ${path} ${h.authorization?.startsWith("Basic ") ? "admin" : h.authorization ? "bearer" : "anon"}`);
-      const json = (status: number, body: unknown) => new Response(JSON.stringify(body), { status });
-      if (path === "/api/health") return json(200, {});
-      if (path === "/api/user") return json(h.authorization === `Bearer ${o.goodToken}` ? 200 : 401, {});
-      if (path === "/api/serviceaccounts" && init.method === "POST") return o.existing ? json(400, {}) : json(201, { id: 7 });
-      if (path === "/api/serviceaccounts/search") return json(200, { serviceAccounts: [{ id: 7, name: "aidenhq-viewer" }] });
-      if (path === "/api/serviceaccounts/7/tokens") return json(200, { key: "glsa_NEW" });
-      return json(404, {});
-    }) as unknown as typeof fetch;
-    return { f, asked };
-  }
-  const put = (t: ReturnType<typeof setup>, name: string, v: string) => (mkdirSync(t.paths.secrets, { recursive: true }), writeFileSync(join(t.paths.secrets, name), v));
-
-  test("a Viewer service account and its token are made with the admin password and stored in the vault", async () => {
-    const g = grafana();
-    const t = setup({ fetch: g.f });
-    put(t, "grafana_admin_password", "pw");
-    expect(await t.core.mintGrafanaToken()).toContain("minted a Viewer service-account token");
-    expect(readFileSync(join(t.paths.secrets, "grafana_service_account_token"), "utf8")).toBe("glsa_NEW");
-    expect(g.asked).toEqual(["GET /api/health anon", "POST /api/serviceaccounts admin", "POST /api/serviceaccounts/7/tokens admin"]);
-  });
-
+describe("Grafana's admin password", () => {
   test("legacy's Grafana admin password is carried into the new vault, and one already there stays", async () => {
     const t = setup();
     const data = mkdtempSync(join(tmpdir(), "legacy-data-"));
@@ -482,21 +453,6 @@ describe("Grafana's Viewer token", () => {
     writeFileSync(join(t.core.cutoverPaths.vault, "grafana_admin_password"), "other");
     await t.core.carryAdapters(WITH_ADAPTERS, data);
     expect(readFileSync(join(t.paths.secrets, "grafana_admin_password"), "utf8")).toBe("legacy-pw");
-  });
-
-  test("an existing account is found, a token Grafana accepts is left alone, and no admin password means no local Grafana", async () => {
-    const g = grafana({ existing: true });
-    const t = setup({ fetch: g.f });
-    expect(await t.core.mintGrafanaToken()).toContain("no admin password");
-    put(t, "grafana_admin_password", "pw");
-    await t.core.mintGrafanaToken();
-    expect(g.asked).toContain("GET /api/serviceaccounts/search admin");
-    const again = grafana({ goodToken: "glsa_NEW" });
-    const t2 = setup({ fetch: again.f });
-    put(t2, "grafana_admin_password", "pw");
-    put(t2, "grafana_service_account_token", "glsa_NEW");
-    expect(await t2.core.mintGrafanaToken()).toContain("already in place");
-    expect(again.asked.some((a) => a.startsWith("POST"))).toBe(false);
   });
 });
 

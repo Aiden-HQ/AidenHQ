@@ -6,6 +6,7 @@ import type { warehouseReader } from "../sources/index.ts";
 import type { Store } from "../store/index.ts";
 import { agentProbes, authorize, checkRead, METHODS } from "./app-api.ts";
 import { agentSigner } from "./app-identity.ts";
+import { appGone, firstDeployPending } from "./app-gone.ts";
 import { errText } from "../kinds/index.ts";
 
 // The apps platform's data host functions (phase 3b Task 9): reaching an app's own API (`app_query`, `app_api`), one-off
@@ -38,6 +39,10 @@ const NAME = z.string().regex(/^[a-z][a-z0-9-]{1,30}$/);
 const EMAIL = z.string().max(200).transform((e) => e.trim().toLowerCase()).pipe(z.string().regex(/^[^@\s]+@[^@\s]+$/));
 
 const Declared = z.object({
+  repo: z.string().optional(),
+  own_repo: z.string().optional(),
+  stateful: z.boolean().optional(),
+  auto_deploy: z.boolean().optional(),
   checks: z.object({ agent: z.array(z.string()).optional() }).optional(),
   api: z
     .object({
@@ -61,16 +66,16 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
     } else if (call.by) return { key: call.by.agent, module: call.by.module, ...(call.by.app !== undefined ? { app: call.by.app } : {}) };
     throw new HostRefused("this call acts for no agent");
   };
-  const appOf = async (name: string) => {
+  const appOf = async (name: string, who: { app?: string }, tried = false) => {
     const { rows } = await d.store.pool.query(
       `select a.name, a.owner, a.decl, a.address, a.gen from core.apps a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.state = 'loaded' and m.enabled
        where a.workspace_id = $1 and a.name = $2 and a.enabled`,
       [d.ws, name],
     );
     const r = rows[0];
-    if (!r) throw new HostRefused(`no enabled app ${name}`);
+    if (!r) throw new HostRefused(await appGone(d.store, d.ws, name, () => who.app === undefined || who.app === name));
     const decl = Declared.parse(r.decl);
-    return { name: String(r.name), owner: String(r.owner), address: typeof r.address === "string" ? r.address : null, gen: r.gen === null ? null : Number(r.gen), ...(decl.api ? { api: decl.api } : {}), ...(decl.checks ? { checks: decl.checks } : {}) };
+    return { name: String(r.name), owner: String(r.owner), address: typeof r.address === "string" ? r.address : null, gen: r.gen === null ? null : Number(r.gen), pending: firstDeployPending(decl, tried), ...(decl.api ? { api: decl.api } : {}), ...(decl.checks ? { checks: decl.checks } : {}) };
   };
   // The app's owner, or the apps platform's own agents (the apps platform's rule for everything an app's people touch).
   const maintains = (call: LiveCall, who: { key: string; module: string; app?: string }, app: { name: string; owner: string }) => {
@@ -80,10 +85,12 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
 
   add("apps.who", z.strictObject({}), async (call) => whoOf(call));
 
-  const Deliver = z.strictObject({ name: NAME, method: z.enum(METHODS), path: z.string().max(2000), body: z.unknown().optional(), role: z.enum(["admin", "member"]).optional() });
+  // `tried`: the module's deploy history holds a deploy of the app (what its first-deploy answer must tell apart).
+  const Deliver = z.strictObject({ tried: z.boolean().optional(), name: NAME, method: z.enum(METHODS), path: z.string().max(2000), body: z.unknown().optional(), role: z.enum(["admin", "member"]).optional() });
   // One request to the app as `agent`, signed for exactly that method and path; `hide` takes the token out of what came back.
   async function send(app: Awaited<ReturnType<typeof appOf>>, agent: string, req: { method: (typeof METHODS)[number]; path: string; body?: unknown; deadline: number }, role: "admin" | "member") {
-    if (!app.address || app.gen === null) throw new HostRefused(`app ${app.name} isn't running: deploy or restart it first`);
+    if (app.gen === null) throw new HostRefused(`app ${app.name} ${app.pending}`);
+    if (!app.address) throw new HostRefused(`app ${app.name} isn't running: deploy or restart it first`);
     const request = d.port.request;
     if (!request) throw new HostRefused("this install's deploy port cannot reach an app's API");
     const base = "http://app.invalid";
@@ -124,9 +131,9 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
   }
 
   // `app_query`: GET under the app's `api.reads`, as a read-only identity named for the calling agent, for any agent granted it.
-  add("apps.query", z.strictObject({ name: NAME, path: z.string().max(2000) }), async (call, a) => {
+  add("apps.query", z.strictObject({ tried: z.boolean().optional(), name: NAME, path: z.string().max(2000) }), async (call, a) => {
     const who = await whoOf(call);
-    const app = await appOf(a.name);
+    const app = await appOf(a.name, who, a.tried);
     try {
       checkRead({ name: app.name, ...(app.api ? { api: app.api } : {}) }, a.path);
     } catch (e) {
@@ -143,7 +150,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
   add("apps.agent_probe", z.strictObject({ name: NAME, gen: z.number().int().positive().optional() }), async (call, a) => {
     const who = await whoOf(call);
     if (who.app !== undefined && who.app !== a.name) throw new HostRefused(`app ${who.app} looks only at itself, not at app ${a.name}`);
-    let app = await appOf(a.name);
+    let app = await appOf(a.name, who);
     if (a.gen !== undefined) {
       let lookup: string | undefined;
       const now = await d.port.status(a.name).catch((e: unknown) => ((lookup = `the launcher's status could not be read (${errText(e).slice(0, 120)})`), null));
@@ -202,7 +209,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
   add("apps.api", Deliver, (call, a) =>
     before(async () => {
       const who = await whoOf(call);
-      const app = await appOf(a.name);
+      const app = await appOf(a.name, who, a.tried);
       // An app's own call (through `calls`) acts for its owner on that app alone.
       if (who.app !== undefined && who.app !== a.name) throw new HostRefused(`app ${who.app} acts only on itself, not on app ${a.name}`);
       try {
@@ -231,7 +238,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
   };
   add("apps.exec", z.strictObject({ name: NAME, script: z.string(), gen: z.number().int().positive() }), (call, a) => before(async () => {
     const who = await whoOf(call);
-    const app = await appOf(a.name);
+    const app = await appOf(a.name, who);
     if (who.app !== undefined || who.key !== app.owner) throw new HostRefused(`only ${app.name}'s owner (${app.owner}) can run commands in it`);
     if (!SCRIPT.test(a.script)) throw new HostRefused(`bad script name "${a.script}" (lowercase letters, digits, ':', '_', '-')`);
     const run = d.port.run;
@@ -252,7 +259,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
   // `app_run_result`: the run's result when it has finished, else (after one call's wait) `running` again. A run is lost when the kernel restarts.
   add("apps.exec_result", z.strictObject({ name: NAME, handle: z.string().regex(/^run_[0-9a-f]{16}$/) }), (call, a) => before(async () => {
     const who = await whoOf(call);
-    const app = await appOf(a.name);
+    const app = await appOf(a.name, who);
     if (who.app !== undefined || who.key !== app.owner) throw new HostRefused(`only ${app.name}'s owner (${app.owner}) can read a command's result in it`);
     const r = runs.get(a.handle);
     if (!r || r.app !== app.name) throw new HostRefused(`no run ${a.handle} of ${app.name} is known (the kernel restarted since, or it ended over an hour ago): check the app's logs and state before running it again`);
@@ -274,7 +281,7 @@ export function bindAppDataHostFns(host: ModuleHost, d: AppsData): void {
   };
   const shared = async (call: LiveCall, name: string) => {
     const who = await whoOf(call);
-    const app = await appOf(name);
+    const app = await appOf(name, who);
     if (!maintains(call, who, app)) throw new HostRefused(`only ${app.owner} (its owner) or the apps platform's own agents handle ${name}'s people roles`);
     const { rows } = await d.store.pool.query("select host, default_role from core.app_access where workspace_id = $1 and app = $2", [d.ws, name]);
     if (!rows[0]?.host) throw new HostRefused(`${name} isn't a shared app: it has no people roles`);
