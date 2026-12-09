@@ -98,3 +98,4 @@
 .mod-share-list { margin: 0; padding-left: 18px; overflow-wrap: anywhere; }
 .mod-share-actions { display: flex; flex-wrap: wrap; gap: var(--sp-2); }
 .mod-share .mod-readme { max-height: 320px; overflow-wrap: anywhere; }
+.mods-ask { position: relative; z-index: 1; }

@@ -403,6 +403,11 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
     },
 
     async cancel(connection) {
+      // A browser sign-in's device code: stop waiting for it, so approving it later saves nothing.
+      if (!isAdapter(connection)) {
+        for (const [key, run] of devices) if (key.startsWith(`${connection}/`)) (run.cancel(), devices.delete(key));
+        return { ok: true };
+      }
       const a = adapterPair(connection);
       return "kind" in a ? a : a.pair.cancel(connection);
     },
