@@ -44,3 +44,15 @@ export async function expectLoadsWithout(off: string[]) {
     await h.close();
   }
 }
+
+/** A copy of just `names` of the official modules and what they `requires` (transitively): a test of a few modules loads those, not sixty. */
+export function officialOnly(names: string[]): string {
+  const root = mkdtempSync(join(tmpdir(), "ahq-official-"));
+  const want = new Set(names);
+  for (const n of want) {
+    const m = Man.parse(Bun.YAML.parse(readFileSync(join(official, n, "manifest.yaml"), "utf8")));
+    for (const r of m.requires ?? []) want.add(r);
+  }
+  for (const n of want) cpSync(join(official, n), join(root, n), { recursive: true, filter: (p) => !p.includes("node_modules") });
+  return root;
+}

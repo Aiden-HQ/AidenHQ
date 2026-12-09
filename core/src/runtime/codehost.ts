@@ -23,7 +23,7 @@ const ShipFacts = z.strictObject({
   baseRef: z.string().exactOptional(),
   current: z.number().int().nullable().exactOptional(),
   task: z.string().exactOptional(),
-  hold: z.strictObject({ kind: z.string(), reason: z.string().exactOptional() }).exactOptional(),
+  hold: z.strictObject({ kind: z.string(), heldKind: z.string().exactOptional(), heldFor: z.string().exactOptional(), reason: z.string().exactOptional() }).exactOptional(),
   filedOn: z.array(z.string()).exactOptional(),
 });
 const FiledAsk = z.strictObject({ repo: z.string().min(3).max(201), number: z.number().int(), branch: z.string().min(1).max(255) });
@@ -275,3 +275,6 @@ export function bindCreateCheckFn(host: ModuleHost, instanceRepo: (() => string 
     (m) => m.manifest.provides?.includes("publish_facts") === true,
   );
 }
+
+/** `codehost.deploy_branches`: the auto-deploying apps' branches a code host announces pushes of (none without the apps). */
+export const bindDeployBranches = (host: ModuleHost, list: () => Promise<{ repo: string; branch: string }[]>) => host.registerHostFn("codehost.deploy_branches", z.strictObject({}), list, (m) => m.tier !== "third-party");

@@ -3,7 +3,7 @@ import { cpSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AppPort } from "../../../launcher/protocol.ts";
-import { legacyGate } from "../../../src/runtime/apps-legacy.ts";
+import { legacyGate } from "../../../src/apps/apps-legacy.ts";
 import { buildLegacyMini } from "../../../test/fixtures/legacy-mini/index.ts";
 import { fixtures, hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
 import { legacyInvoke } from "../../../test/legacy-stage.ts";

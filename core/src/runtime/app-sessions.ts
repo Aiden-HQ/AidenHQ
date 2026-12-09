@@ -1,10 +1,9 @@
 import { createHash, randomBytes } from "node:crypto";
 import type { AttemptRef, SandboxId } from "../kinds/index.ts";
-import { GATE_HEADER, type Vault } from "../modhost/index.ts";
+import { agentSigner, READ_ONLY_MEMBER, GATE_HEADER, type Vault } from "../modhost/index.ts";
 import { authorize, type LimitsOf } from "../policy/index.ts";
 import { sandboxCaller } from "../sandbox/index.ts";
 import type { Store, Tx } from "../store/index.ts";
-import { agentSigner, READ_ONLY_MEMBER } from "./app-identity.ts";
 
 // A box's session at one of the apps (legacy's test-user session at the gate's canary listener): a UI review pass of an
 // AidenHQ app browses it signed in, as a member that may only read, the way app_view sees it. A module's box op asks for one

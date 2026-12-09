@@ -18,6 +18,8 @@ export const WriteId = z.uuid().brand<"WriteId">();
 export type WorkspaceId = z.infer<typeof WorkspaceId>;
 export type AgentId = z.infer<typeof AgentId>;
 export type TaskId = z.infer<typeof TaskId>;
+/** A task's identifier as people read it (`T-12`). */
+export const taskIdentifier = (number: number) => `T-${number}`;
 export type UserId = z.infer<typeof UserId>;
 export type AttemptId = z.infer<typeof AttemptId>;
 export type WriteId = z.infer<typeof WriteId>;

@@ -12,7 +12,7 @@ import { until } from "../../../test/until.ts";
 import { chat } from "../src/chat.ts";
 import { sendNotice } from "../src/notice.ts";
 import { FILE_FAILED, FILE_TOO_BIG, IMAGE_FORMAT, NOT_HEARD, VOICE_OFF } from "../src/media.ts";
-import { declsOf } from "../../../src/runtime/board.ts";
+import { declsOf } from "../../../src/board/index.ts";
 import { botLink } from "../src/pair.ts";
 import { listen, type ListenHost } from "../src/updates.ts";
 
