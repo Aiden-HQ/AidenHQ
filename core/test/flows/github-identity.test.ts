@@ -244,8 +244,9 @@ test("a private key pasted on one line (a single-line box took its line breaks o
   expect(await installApps(g.h.vault.vault, { api: g.vendor.url }).checker?.token("acme/api", { checks: "write" })).toEqual({ token: "checker-token", app: "123456" });
 });
 
-test("a direct merge needs contents and workflows: an installation short of workflows files it as the owner", async () => {
+test("a direct merge asks for workflows only when its PR changes one: an installation short of it still merges the rest as the App", async () => {
   const installed: Record<string, Record<string, string>> = { "acme/api": { contents: "write", metadata: "read" } };
+  let files = [{ filename: "src/index.ts", status: "modified" }];
   g = await pool("merge", {
     app: app({ installed }),
     publish: { listed: () => true },
@@ -275,18 +276,26 @@ test("a direct merge needs contents and workflows: an installation short of work
     if (p === "/repos/acme/api/installation") return { status: 200, body: { id: 7, permissions: installed["acme/api"] } };
     if (p === "/app/installations/7/access_tokens") return { status: 201, body: { token: "app-token", expires_at: new Date(Date.now() + 3_600_000).toISOString() } };
     if (p === "/graphql") return { status: 200, body: state };
+    if (r.method === "GET" && p === "/repos/acme/api/pulls/7/files") return { status: 200, body: files };
     if (r.method === "PUT" && p === "/repos/acme/api/pulls/7/merge") return { status: 200, body: { merged: true, sha: SHA } };
     return { status: 404, body: {} };
   };
+  const mints = () => g!.vendor.seen.filter((r) => path(r) === "/app/installations/7/access_tokens").map((r) => JSON.parse(r.body.toString()).permissions);
+  const account = async () => (await g!.h.q("select account from core.writes order by created_at desc limit 1"))[0]?.account;
+  // A PR that changes no workflow: the App merges it, asking contents alone.
   expect(await g.call("pr_merge", { repo: "acme/api", number: 7, head: SHA })).toMatchObject({ kind: "ok", result: { merged: true, sha: SHA } });
-  const owner = mutations(g).at(-1);
-  expect([path(owner!), owner?.headers.authorization]).toEqual(["/repos/acme/api/pulls/7/merge", OWNER]);
-  expect((await g.h.q("select account, state from core.writes order by created_at desc limit 1"))[0]).toEqual({ account: "default", state: "delivered" });
-  // The installation accepts workflows: the same write is filed as the App, and the mint asks exactly contents and workflows.
+  expect([path(mutations(g).at(-1)!), mutations(g).at(-1)?.headers.authorization]).toEqual(["/repos/acme/api/pulls/7/merge", APP]);
+  expect(await account()).toBe("app:12345");
+  expect(mints()).toEqual([{ contents: "write" }]);
+  // The same installation, a PR that changes .github/workflows/: filed as the owner, whose sign-in holds the workflow scope.
+  files = [{ filename: ".github/workflows/ci.yml", status: "modified" }];
+  expect(await g.call("pr_merge", { repo: "acme/api", number: 7, head: SHA })).toMatchObject({ kind: "ok" });
+  expect([path(mutations(g).at(-1)!), mutations(g).at(-1)?.headers.authorization]).toEqual(["/repos/acme/api/pulls/7/merge", OWNER]);
+  expect(await account()).toBe("default");
+  // The installation accepts workflows: that merge is the App's, asking exactly contents and workflows.
   installed["acme/api"] = { contents: "write", metadata: "read", workflows: "write" };
   expect(await g.call("pr_merge", { repo: "acme/api", number: 7, head: SHA })).toMatchObject({ kind: "ok" });
-  const byApp = mutations(g).at(-1);
-  expect([path(byApp!), byApp?.headers.authorization]).toEqual(["/repos/acme/api/pulls/7/merge", APP]);
-  expect(g.vendor.seen.filter((r) => path(r) === "/app/installations/7/access_tokens").map((r) => JSON.parse(r.body.toString()).permissions)).toEqual([{ contents: "write", workflows: "write" }]);
-  expect((await g.h.q("select account from core.writes order by created_at desc limit 1"))[0]?.account).toBe("app:12345");
+  expect([path(mutations(g).at(-1)!), mutations(g).at(-1)?.headers.authorization]).toEqual(["/repos/acme/api/pulls/7/merge", APP]);
+  expect(await account()).toBe("app:12345");
+  expect(mints()).toEqual([{ contents: "write" }, { contents: "write", workflows: "write" }]);
 }, 60_000);
