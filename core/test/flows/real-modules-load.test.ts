@@ -6,6 +6,7 @@ import { z } from "zod";
 import { applies, offeredCore, PromptApplies } from "../../src/loop/index.ts";
 import { replyFor, validateDecl } from "../../src/sources/index.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
+import { expectOnlyOwed, importCheck } from "../upgrade-matrix.ts";
 
 // The product's real core/modules on a fresh database. A module's optional grant on a connection another module
 // provides must not depend on which of them publishes first, so chief-of-staff loads on the very first start.
@@ -40,6 +41,8 @@ test("the default bundle boots on its own", async () => {
   expect(rows.length).toBe(bundle.length);
   // The Fleet Steward's `provides: [fleet_ops]` makes its agent the one settler.
   expect(await own.q("select key from core.agents where settler and enabled")).toEqual([{ key: "fleet-steward" }]);
+  // The upgrade matrix's whole-bundle part (test/upgrade-matrix.ts): a legacy install of every bundled module moves to it as it ran.
+  expectOnlyOwed(await importCheck(own, bundle));
 }, 120_000);
 
 const notLoaded = async (h: HostWorld, names: string[]) =>

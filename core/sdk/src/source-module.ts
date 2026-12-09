@@ -86,7 +86,7 @@ export function sourceOps(sources: Record<string, SourceImpl>): NonNullable<Modu
           // A vendor that refuses the page token it handed out is a dead cursor, as the runner repairs it; any other failure retries.
           if ("page" in a.from && a.from.page !== undefined && err instanceof Error && REJECTED_TOKEN.test(err.message)) return { cursorInvalid: true } satisfies FetchResult;
           if (err instanceof CursorInvalid) return { cursorInvalid: true } satisfies FetchResult;
-          if (err instanceof RateLimited) return { rateLimited: err.retryAfterMs === undefined ? {} : { retryAfterMs: err.retryAfterMs } } satisfies FetchResult;
+          if (err instanceof RateLimited) return { rateLimited: { ...(err.retryAfterMs === undefined ? {} : { retryAfterMs: err.retryAfterMs }), why: err.message.slice(0, 500) } } satisfies FetchResult;
           throw err;
         }
       }

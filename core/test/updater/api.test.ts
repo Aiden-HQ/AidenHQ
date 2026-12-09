@@ -219,6 +219,23 @@ test("foreign modules re-render only when the set changes, gateway is refused an
   expect((await a.push({ exposure: "cloudflare" })).detail).toBe("cloudflare needs a domain");
 });
 
+test("a module the kernel holds (enabled, not loaded) keeps its services, environment and door; one it no longer lists is stopped", async () => {
+  const a = applier();
+  const svc = { module: "svc", service: "echo", tier: "local", image: `registry.example/echo@sha256:${"1".repeat(64)}`, port: 8080, env: {}, volume: false, limits: { memoryMb: 128, cpus: 0.25, pids: 64 } } as const;
+  await a.push({ foreign_enabled: ["voice", "mon"], foreign_env: { mon: { A: "1" } }, module_services: [svc], module_door: true });
+  // A startup push before the modules loaded: everything held, nothing listed. Nothing is re-rendered.
+  const before = a.calls.length;
+  await a.push({ revision: "r2", foreign_enabled: [], foreign_env: {}, module_services: [], module_door: false, foreign_hold: ["voice", "mon", "svc"] });
+  expect(a.calls.length).toBe(before);
+  expect(a.config.read()).toMatchObject({ foreign_enabled: ["mon", "voice"], foreign_env: { mon: { A: "1" } }, module_services: [svc], module_door: true });
+  // Only voice is held now: mon is off (not held, not listed) and goes; the rest stays.
+  await a.push({ revision: "r3", foreign_enabled: [], foreign_env: {}, module_services: [], module_door: false, foreign_hold: ["voice", "svc"] });
+  expect(a.config.read()).toMatchObject({ foreign_enabled: ["voice"], foreign_env: {}, module_services: [svc], module_door: true });
+  // Nothing held and nothing listed: the intentional disable of the last modules removes them.
+  await a.push({ revision: "r4", foreign_enabled: [], foreign_env: {}, module_services: [], module_door: false });
+  expect(a.config.read()).toMatchObject({ foreign_enabled: [], module_services: [], module_door: false });
+});
+
 test("a front door address re-renders only when it changes, is a tailnet address, and a failed bring-up puts the old one back", async () => {
   const a = applier({ frontUp: (address) => address !== "100.64.0.9" });
   expect(await a.push({ app_front: "100.83.83.30:8445" })).toEqual({ revision: "r1", state: "applied" });

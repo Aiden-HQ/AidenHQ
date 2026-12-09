@@ -585,7 +585,7 @@ export function hostFns(d: HostDeps): Map<string, HostFn> {
   add("notify", AgentNotice.extend({ kind: AgentNotice.shape.kind.default("info"), key: z.string().min(1).max(200) }), () => true, async (call, a) => {
     // A source run tells the owner too (an adapter's session ended), once the kernel has bound it to a connection; any other call without an attempt has no task to tell it on.
     if (!call.ref && !(opParts(call.op)?.ns === "source" && call.bound)) refuse("notify runs only as an attempt or a bound source run: this call is neither");
-    await d.notify(call.ref, { key: a.key, notice: { kind: a.kind, text: a.text }, module: call.module.name });
+    await d.notify(call.ref, { key: a.key, notice: { kind: a.kind, text: a.text, ...(a.dedupe_key ? { dedupe_key: a.dedupe_key } : {}) }, module: call.module.name });
     return null;
   });
 

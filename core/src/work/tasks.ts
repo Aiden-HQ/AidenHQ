@@ -168,8 +168,10 @@ export async function applyPending(w: W, row: { agent: AgentId; task: TaskId }, 
 // `hold`: the input is owed but no attempt spawns until the caller applies `due` (a batch decides its spawn once).
 export async function enqueue(w: W, b: { agent: AgentId; task: TaskId; due?: Date; key?: string; input: Input; comment?: string; tools?: string[]; hold?: boolean }): Promise<{ revision: bigint; spawn?: string }> {
   const p = await loadPending(w, b.agent, b.task);
-  // Work a scoped run starts (a comment, `child.done`, a question, an assignment) wakes its reader inside the same scope.
-  const actorScope = await scopeOfActor(w, b.input.sender);
+  // Work a scoped run starts (a comment, `child.done`, a question, an assignment) wakes its reader inside the same scope. A
+  // subscription's delivery (an event, a module subscriber's input) is news its reader asked for, not work the event's actor
+  // started: only the subscription's own tools scope it.
+  const actorScope = delivered(b.input.body) ? null : await scopeOfActor(w, b.input.sender);
   const given = b.tools;
   const tools = given && actorScope ? given.filter((t) => actorScope.includes(t)) : (given ?? actorScope);
   const ins = await w.tx.query(
@@ -446,6 +448,11 @@ export async function correct(w: W, task: TaskId, b0: { text: string; reply?: st
 export type NewTask = { title: string; body?: string; assignee: Assignee; parent?: TaskId; project?: string; due?: Date; markers?: string[]; tools?: string[]; needsRequest?: boolean };
 
 // The recipe scope of the run an agent acts in: work it starts (a task, a comment's input) is narrowed the same way.
+const delivered = (body: unknown): boolean => {
+  const kind = z.object({ kind: z.string() }).safeParse(body).data?.kind;
+  return kind === "event" || kind === "subscriber";
+};
+
 async function scopeOfActor(w: W, by: Actor): Promise<string[] | null> {
   if (by.kind !== "agent") return null;
   const { rows } = await w.tx.query("select work_item from core.attempts where workspace_id = $1 and id = $2", [w.ws, by.attempt]);
@@ -952,7 +959,7 @@ export function taskWaits(deps: WorkDeps): TaskWaits {
     // A self-task under `parent`, already waiting on the owner for a write made elsewhere; once per effect key.
     async detach(tx, ws, o) {
       const w = at(tx, ws);
-      const id = await createTask(w, { title: o.title, assignee: { agent: o.agent }, parent: o.parent, by: o.by, authority: o.authority, effect: { key: o.effectKey, item: o.item }, waiting: o.wait });
+      const id = await createTask(w, { title: o.title, ...(o.body === undefined ? {} : { body: o.body }), assignee: { agent: o.agent }, parent: o.parent, by: o.by, authority: o.authority, effect: { key: o.effectKey, item: o.item }, waiting: o.wait });
       const { rows } = await tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [ws, id]);
       return { task: id, number: z.coerce.number().parse(rows[0]?.number) };
     },
