@@ -11,6 +11,8 @@ const WEEK_DAYS = 7;
 
 // The page cursor that continues a page whose thread reads a rate limit cut short.
 const THREADS = "threads";
+// What a walk keeps in the scope's module state between pages, each under its walk's prefix.
+const KEYS = ["newest", "readFrom", "seen", "threads", "pending", "after"];
 
 const MESSAGE = {
   name: "message",
@@ -69,6 +71,9 @@ const READS = {
   roots: "SELECT ts FROM src_slack.message WHERE workspace_id = $1 AND team_id = $2 AND channel_id = $3 AND NOT deleted AND (thread_ts IS NULL OR thread_ts = ts) AND source_ts > now() - $4::interval ORDER BY ts DESC LIMIT 100",
   stored: "SELECT channel_id, max(channel_type) AS channel_type FROM src_slack.message WHERE workspace_id = $1 AND team_id = $2 GROUP BY channel_id",
   bots: "SELECT user_id FROM src_slack.users WHERE workspace_id = $1 AND team_id = $2 AND is_bot",
+  user_name: "SELECT COALESCE(NULLIF(display_name, ''), handle) AS name FROM src_slack.users WHERE workspace_id = $1 AND team_id = $2 AND user_id = $3",
+  channel_name: "SELECT name FROM src_slack.channel WHERE workspace_id = $1 AND team_id = $2 AND channel_id = $3",
+  message_text: "SELECT text FROM src_slack.message WHERE workspace_id = $1 AND team_id = $2 AND channel_id = $3 AND ts = $4 AND NOT deleted",
   orphans: "SELECT DISTINCT channel_id FROM src_slack.message m WHERE workspace_id = $1 AND team_id = $2 AND NOT EXISTS (SELECT 1 FROM src_slack.channel c WHERE c.workspace_id = m.workspace_id AND c.team_id = m.team_id AND c.channel_id = m.channel_id)",
 };
 
@@ -189,6 +194,16 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
   const { team, extra, owner, route } = await who(env);
   const type = strings(state.type)[0] ?? guessType(channel) ?? conversationType(await conversation(env, channel));
   const first = from.page === undefined;
+  // The live and history walks of a scope share its module state across passes (a pass reads the live walk first, then resumes a
+  // paused history walk), so each walk keeps its own keys: a live page must never overwrite what a paused history walk is waiting on.
+  // `type` is the scope's, not a walk's. A walk paused before this split holds its keys unprefixed: the page that resumes it
+  // reads them, and ends by deleting them.
+  const walk = from.until === undefined ? "live" : "history";
+  const key = (k: string) => `${walk}.${k}`;
+  // The unprefixed keys of a walk paused before the split are cleared by the history walk's end alone: a live walk may read them to
+  // resume but never deletes them, so it can't take away what a paused history walk is waiting on.
+  const legacy = walk === "history";
+  const held = (k: string) => strings(state[key(k)] ?? (first ? undefined : state[k]));
   const now = env.now();
   const since = Date.parse(from.since);
   const oldest = tsAt(week ? now - WEEK_DAYS * DAY : since);
@@ -196,28 +211,29 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
   // After a rate limit mid-page the next fetch (`threads`) skips the history read: the threads not yet read, and where the
   // history continues, are in the scope's state.
   const resume = from.page === THREADS;
-  const r: Obj = resume ? { response_metadata: { next_cursor: strings(state.after)[0] ?? "" } } : await env.api("conversations.history", { channel, oldest, limit: "200", ...(latest ? { latest } : {}), ...(from.page ? { cursor: from.page } : {}) });
+  const r: Obj = resume ? { response_metadata: { next_cursor: held("after")[0] ?? "" } } : await env.api("conversations.history", { channel, oldest, limit: "200", ...(latest ? { latest } : {}), ...(from.page ? { cursor: from.page } : {}) });
 
   const items: Item[] = [];
-  const seen = new Set(first ? [] : strings(state.seen));
-  const threads = new Set(first ? [] : strings(state.threads));
-  let newest = first ? 0 : Number(strings(state.newest)[0] ?? 0);
-  const readFrom = first ? tsAt(now) : (strings(state.readFrom)[0] ?? tsAt(now));
-  const add = (m: Obj) => {
+  const seen = new Set(first ? [] : held("seen"));
+  const threads = new Set(first ? [] : held("threads"));
+  let newest = first ? 0 : Number(held("newest")[0] ?? 0);
+  const readFrom = first ? tsAt(now) : (held("readFrom")[0] ?? tsAt(now));
+  const context = memoized(env.read);
+  const add = async (m: Obj) => {
     const w = messageWrite(team, channel, m, type);
     const ts = String(m.ts);
     seen.add(ts);
     newest = Math.max(newest, Number(ts));
     // A pairing code in a possible DM is never an event.
     const keep = !w.tombstone && !(type !== "public" && type !== "private" && carriesCode(m));
-    const e = keep ? messageEvent(m, channel, type, undefined, { ownerId: owner, route, extra }) : null;
+    const e = keep ? await withContext(context, team.team, messageEvent(m, channel, type, undefined, { ownerId: owner, route, extra }), channel, ts) : null;
     items.push({ at: tsDate(ts) ?? iso(now), table: "message", row: w.row, ...(w.tombstone ? { tombstone: true as const } : {}), ...(e ? { events: [e] } : {}) });
   };
   const readThread = async (ts: string) => {
     try {
       for await (const m of pages(env, "conversations.replies", { channel, ts, ...(week ? {} : { oldest }), ...(latest ? { latest } : {}) }, "messages")) {
         if (m.ts === ts) continue; // the parent comes back with every page
-        add(m);
+        await add(m);
       }
       threads.add(ts);
     } catch (err) {
@@ -225,9 +241,9 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
     }
   };
 
-  const named = new Set<string>(resume ? strings(state.pending) : []);
+  const named = new Set<string>(resume ? held("pending") : []);
   for (const m of objs(r.messages)) {
-    add(m);
+    await add(m);
     if (Number(m.reply_count) > 0 && Number(m.latest_reply) > Number(oldest)) named.add(String(m.ts));
   }
   // A first reply to a parent older than the window never names a thread in the history: threads we hold with recent
@@ -237,9 +253,9 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
   // anywhere else (bounded: the newest stored roots of the last month).
   if (first && week) for (const row of await env.read("roots", [team.team, channel, "30 days"])) if (typeof row.ts === "string") named.add(row.ts);
   const more = str(isObj(r.response_metadata) ? r.response_metadata.next_cursor : undefined);
-  const out: Record<string, Json> = { type: [type], newest: [String(newest)], readFrom: [readFrom], pending: [], after: [] };
+  const out: Record<string, Json> = { type: [type], [key("newest")]: [String(newest)], [key("readFrom")]: [readFrom], [key("pending")]: [], [key("after")]: [] };
   // What the page has seen so far, read after its threads (they add to it): the weekly pass tombstones the rest.
-  const progress = (): Record<string, Json> => (week ? { seen: [...seen], threads: [...threads] } : {});
+  const progress = (): Record<string, Json> => (week ? { [key("seen")]: [...seen], [key("threads")]: [...threads] } : {});
   const todo = [...named];
   for (let i = 0; i < todo.length; i++) {
     try {
@@ -247,7 +263,7 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
     } catch (err) {
       if (!(err instanceof RateLimited)) throw err;
       // What was read is committed; the rest of the threads wait for the retry.
-      return { items, done: false as const, cursor: THREADS, retryAfterMs: err.retryAfterMs, state: { set: { ...out, ...progress(), pending: todo.slice(i), after: [more ?? ""] } }, newest };
+      return { items, done: false as const, cursor: THREADS, retryAfterMs: err.retryAfterMs, state: { set: { ...out, ...progress(), [key("pending")]: todo.slice(i), [key("after")]: [more ?? ""] } }, newest };
     }
   }
 
@@ -261,7 +277,7 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
       items.push({ at: tsDate(ts) ?? iso(now), table: "message", row: tombstone(team, channel, ts, type), tombstone: true });
     }
   }
-  return { items, done: true as const, cursor: undefined, state: { del: ["newest", "readFrom", "seen", "threads", "pending", "after"] }, newest, retryAfterMs: undefined };
+  return { items, done: true as const, cursor: undefined, state: { del: KEYS.flatMap((k) => (legacy ? [key(k), k] : [key(k)])) }, newest, retryAfterMs: undefined };
 }
 
 // The workspace's people, then its conversations (names and types), then the names of channels we hold messages of but
@@ -377,6 +393,32 @@ async function appWebhook(push: Push, payload: unknown): Promise<WebhookResult> 
   return { account, scope: str(ev.channel) ?? "-", items: [{ at: tsDate(ev.ts) ?? iso(push.now()), events: [e] }] };
 }
 
+const ROOT_CHARS = 500;
+// A page's reads of the warehouse, each asked once: the same author, channel or thread root comes up for many messages.
+const memoized = (read: Env["read"]): Env["read"] => {
+  const known = new Map<string, Promise<Obj[]>>();
+  return (name, params) => {
+    const key = JSON.stringify([name, params]);
+    const hit = known.get(key);
+    if (hit) return hit;
+    const got = read(name, params);
+    known.set(key, got);
+    return got;
+  };
+};
+
+// A message's reader needs who wrote it, where, and what the thread it answers began with: the names the warehouse already
+// holds, so no reader looks them up one call at a time. What the directory does not hold yet is left out.
+async function withContext(read: Env["read"], team: string, e: SourceEvent | null, channel: string | undefined, ts: string | undefined): Promise<SourceEvent | null> {
+  if (!e || !e.author || e.kind.startsWith("reaction_") || !e.text || !channel) return e;
+  const first = async (name: string, params: unknown[], column: string): Promise<string | undefined> => str((await read(name, [team, ...params]))[0]?.[column]) || undefined;
+  const author = e.author_name ?? (await first("user_name", [e.author], "name"));
+  const place = await first("channel_name", [channel], "name");
+  const root = e.thread && e.thread !== ts ? await first("message_text", [channel, e.thread], "text") : undefined;
+  const data: Record<string, Json> = { ...e.data, ...(place ? { resource_name: `#${place.slice(0, 80)}` } : {}), ...(root ? { thread_root: root.slice(0, ROOT_CHARS) } : {}) };
+  return { ...e, ...(author ? { author_name: author.slice(0, 200) } : {}), ...(Object.keys(data).length ? { data } : {}) };
+}
+
 export async function webhook(push: Push, envelope: { type: string; payload: unknown }): Promise<WebhookResult> {
   if (envelope.type === APP_EVENTS) return appWebhook(push, envelope.payload);
   const p = isObj(envelope.payload) ? envelope.payload : {};
@@ -405,7 +447,7 @@ export async function webhook(push: Push, envelope: { type: string; payload: unk
       return { ...nothing, scope: channel };
     }
     const route = await routeFor(push.read, team, owner);
-    const e = toSourceEvent(p, owner.user, route);
+    const e = await withContext(push.read, team, toSourceEvent(p, owner.user, route), str(ev.channel), str(ev.ts));
     const w = eventWrite(p, { team, domain: "" });
     if (!w) return { account, scope: channel, items: e ? [{ at: reactionAt(ev) ?? at, events: [e] }] : [] };
     // Without the workspace address the permalink is Slack's bare form, which resolves for the signed-in owner.

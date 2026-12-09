@@ -248,6 +248,12 @@ const askOf = (title: string): "merge" | "approve" | "review" => {
   return "review";
 };
 
+/** The ask's own line: the title, or the first line of the body when the title is a cut of it (a long first line leads the body whole, see `taskTitle`). */
+const askLine = (title: string, body: string): string => {
+  const first = body.split(/\r\n|[\n\r\u2028\u2029]/)[0] ?? "";
+  return title.endsWith("...") && first.startsWith(title.slice(0, -3)) ? first : title;
+};
+
 const Recheck = z.object({ id: z.string(), number: z.coerce.number(), title: z.string(), body: z.string(), status: z.string(), updated_at: z.date(), created_at: z.date(), by_kind: z.string().nullable(), reopened_at: z.date().nullable() });
 const ELIGIBLE = `t.workspace_id = $1 and u.role = 'owner' and t.status in ('open', 'waiting_owner') and t.merged_into is null and t.schedule_id is null and t.chat_agent is null
   and t.updated_at < $2 and not (t.labels && $3::text[])
@@ -294,7 +300,7 @@ export async function ownerRecheck(tx: Tx, ws: string, now: Date): Promise<Reche
       ...(i.reopened_at ? { reopened_at: i.reopened_at.toISOString() } : {}),
       // The event history is kept 14 days: an older task with no reopen in it may have been reopened before that, so its ask time is unknown.
       asked_at: i.reopened_at ? i.reopened_at.toISOString() : now.getTime() - i.created_at.getTime() <= EVENTS_KEPT_MS ? i.created_at.toISOString() : null,
-      finishes: askOf(i.title),
+      finishes: askOf(askLine(i.title, i.body)),
       ...(asks ? { asks } : {}),
       links,
     };

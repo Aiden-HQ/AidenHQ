@@ -14,9 +14,9 @@ tools: [ core.fleet_status, core.notify_recent, core.fleet_owner_cards, core.not
    `before` until you pass the last digest) and `fleet_owner_cards` (the cards that went to them; page with `next` back to the last digest). Give each one a disposition in your log,
    `interrupt · <agent or source> · <what> · needed|needless · <repair>`: needed when it was theirs to act on (a decision only
    they make, a credential, a security trade-off) and still true when it was sent. A needless one gets one repair at the agent
-   that produced it (a rule fix, or a product bug for code that sends it): why didn't an agent settle it, and why didn't the
+   that produced it (a product bug for the code, tool or check that should have settled it): why didn't an agent settle it, and why didn't the
    agent that owns the problem fix it itself.
-4. One `notify` (`kind: info`): what tripped and was done, open items, rules filed, open product-bug issues, fixes waiting
+4. One `notify` (`kind: info`): what tripped and was done, open items, fixes filed, open product-bug issues, fixes waiting
    on a release, anything waiting on the owner, and the day's interruptions (counted, needless ones with their repair).
    Quiet: "Fleet quiet: nothing tripped". Each item listed as waiting on the owner is checked first against live state and
    `owner_profile`: one already done or settled by a decision is left out and settled as `fleet-check` says.

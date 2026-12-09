@@ -44,13 +44,21 @@ export class NeedsAuthorization extends Error {
 // pass reads it). Every other read is credential-level (a user/org/account, a search, a listing): a 403 there is the sign-in's.
 const REPO_PATH = /^\/repos\/[^/]+\/[^/]+(?:[/?#]|$)/;
 
+// GitHub's words for a refusal: a 422 says only "Validation Failed" at the top; its cause (an org blocked by SAML SSO) is in `errors[].message`.
+function said(body: unknown): string {
+  const top = str(dig(body, "message"));
+  const errors = dig(body, "errors");
+  const each = Array.isArray(errors) ? errors.map((e) => (typeof e === "string" ? e : str(dig(e, "message")))).filter(Boolean) : [];
+  return each.length ? each.join("; ") : top;
+}
+
 // The need a REST refusal means, or undefined when it is an ordinary error. A 401 is a sign-in the owner reconnects; an org's
 // SAML SSO (the 422 search refusal, or the `x-github-sso: required` header on a 403) and an OAuth app it restricts are their
 // own pages; a GitHub App not installed is a 404 on an org read. A generic 403 only counts on a credential-level read (any
 // path that is not one repository's): on one repository it is that repo's grant, which a backoff would not fix. GitHub's own
 // words travel in `message`.
 export function authNeed(status: number, headers: Record<string, string>, body: unknown, path: string): AuthNeed | undefined {
-  const message = str(dig(body, "message"));
+  const message = said(body);
   const sso = headers["x-github-sso"] ?? "";
   const ssoUrl = /\burl=(\S+)/.exec(sso)?.[1];
   const org = /\/orgs\/([^/]+)\/sso/.exec(ssoUrl ?? "")?.[1];
@@ -132,17 +140,22 @@ type Answer = { status: number; body: unknown; headers: Record<string, string>; 
 // `tier` (rate.ts): a warehouse walk is `bulk` and holds off at half of a limit; the change feed reads to the last request.
 // The host's http call can't wait, so a bulk walk checks before its first request (Yield) and pauses its scope after its
 // page while a budget it read from is at the floor (`pause`).
-export function client(deps: Pick<Deps, "http" | "now">, rates: Rates, tier: Tier) {
+export function client(deps: Pick<Deps, "http" | "now">, rates: Rates, tier: Tier, who = "tool") {
   const touched = new Set<string>();
   let sent = false;
-  const refused = (status: number, h: Record<string, string>, body: unknown): RateLimited | undefined => {
+  const refused = (status: number, h: Record<string, string>, body: unknown, budget?: string): RateLimited | undefined => {
     const message = str(dig(body, "message"));
     const retry = Number(h["retry-after"]);
     const reset = Number(h["x-ratelimit-reset"]);
     const limited = status === 429 || (status === 403 && (h["x-ratelimit-remaining"] === "0" || Number.isFinite(retry) || /rate limit|abuse/i.test(message)));
     if (!limited) return undefined;
     const ms = Number.isFinite(retry) ? retry * 1000 : Number.isFinite(reset) ? Math.max(0, reset * 1000 - deps.now()) : undefined;
-    return new RateLimited(ms, `GitHub rate limit: ${status} ${message.slice(0, 120)}`.trim());
+    return new RateLimited(ms, `GitHub rate limit: ${status} ${message.slice(0, 120)}${spenders(budget)}`.trim());
+  };
+  // What this worker saw spent the budgets this walk read from: the scope that meets a limit is often not the one that spent it.
+  const spenders = (budget?: string): string => {
+    const named = rates.spenders(budget ? [budget] : touched);
+    return named ? ` (requests this window: ${named})` : "";
   };
   const parse = (r: HttpResponse): unknown => {
     if (!r.body) return null;
@@ -155,9 +168,12 @@ export function client(deps: Pick<Deps, "http" | "now">, rates: Rates, tier: Tie
   const done = (r: HttpResponse, path: string, graphql: boolean): Answer => {
     const body = parse(r);
     const key = rates.note(path, graphql, r);
-    if (key) touched.add(key);
+    if (key) {
+      touched.add(key);
+      rates.spend(key, who);
+    }
     // A rate limit is transient (the walk pauses its scope), never an authorization refusal the owner must clear.
-    const limited = refused(r.status, r.headers, body);
+    const limited = refused(r.status, r.headers, body, key);
     if (limited) throw limited;
     return { status: r.status, body, headers: r.headers, etag: r.headers["etag"] ?? "" };
   };
@@ -195,7 +211,7 @@ export function client(deps: Pick<Deps, "http" | "now">, rates: Rates, tier: Tie
       if (r.status >= 300) throw new Error(`GitHub GraphQL ${document}: ${r.status} ${str(dig(r.body, "message")).slice(0, 120)}`.trim());
       const errors = isRec(r.body) && Array.isArray(r.body["errors"]) ? r.body["errors"] : [];
       const text = JSON.stringify(errors).slice(0, 400);
-      if (errors.some((e) => str(dig(e, "type")) === "RATE_LIMITED")) throw new RateLimited(undefined, `GitHub rate limit: ${text.slice(0, 120)}`);
+      if (errors.some((e) => str(dig(e, "type")) === "RATE_LIMITED")) throw new RateLimited(undefined, `GitHub rate limit: ${text.slice(0, 120)}${spenders("owner/graphql")}`);
       if (REST_REJECTED.test(text)) throw new CursorRejected(text);
       // A GraphQL 200 carries its refusal inside `errors`: a FORBIDDEN the org's SSO or OAuth-app policy causes is the same
       // authorization refusal a REST 403 is, so the scope backs off rather than retrying every pass. An item's own refusal
@@ -205,6 +221,12 @@ export function client(deps: Pick<Deps, "http" | "now">, rates: Rates, tier: Tie
       if (forbidden && (!o.partial || deniedWhole(r.body)) && orgLevelForbidden(forbidden, variables)) throw new NeedsAuthorization(forbiddenNeed(forbidden, text, variables["org"]));
       if (errors.length && !o.partial) throw new Error(`GitHub answered with errors: ${text.slice(0, 300)}`);
       return { data: isRec(r.body) ? r.body["data"] : null, errors };
+    },
+    // How long a bulk read of `path` would wait for the floor of the budget it spends, when that budget is known before sending (none otherwise).
+    held: (path: string): number | undefined => {
+      const key = rates.keyOf(path, false);
+      const resetAt = key ? rates.heldTo(key, tier, deps.now()) : undefined;
+      return resetAt === undefined ? undefined : Math.max(1, resetAt - deps.now());
     },
     // How long a bulk scope waits before its next page while a budget it read from is at its floor (none otherwise).
     pause: (): number | undefined => {

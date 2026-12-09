@@ -118,3 +118,29 @@ test("a call refused before any generation consumes no budget", async () => {
     { try: 2, status: "settled", cost: 0.01, generation_id: null },
   ]);
 });
+
+test("a stream that fails before any output costs nothing; one that fails after output keeps its hold", async () => {
+  const db = await withDb();
+  const or = fakeServer({ models: { data: [listed("m")] } });
+  const models = createModels({ providers: [createOpenRouter({ secret: { secret: () => "k" }, upstream: or.url })], active: () => undefined, log: () => undefined });
+  stop.push(async () => {
+    models.close();
+    await or.stop();
+    await db.drop();
+  });
+  await models.refresh();
+  const a = await attempt(db.store);
+  const step = modelStep(db.store, a, { limits });
+  // An upstream's rate limit, reported in the stream after the generation was named (the advisor's 7 phantom $1.92 rows).
+  const limited = { type: "response.failed", response: { id: "gen-rl", status: "failed", error: { code: 429, message: "temporarily rate-limited upstream" } } };
+  // The same failure after some text was generated.
+  const midway = { type: "response.failed", response: { id: "gen-mid", status: "failed", error: { code: 502, message: "upstream went away" } } };
+  or.reply({ events: [{ type: "response.created", response: { id: "gen-rl" } }, limited] }, { events: [{ type: "response.created", response: { id: "gen-mid" } }, { type: "response.output_text.delta", delta: "half an ans" }, midway] });
+  await expect(step("advice", { schema: Turn, estimateUsd: 1.92, call: modelCall(models, req("m"), ports(db.store, a.ref.ws)) })).rejects.toThrow(/rate-limited/);
+  await expect(step("other", { schema: Turn, estimateUsd: 0.5, call: modelCall(models, req("m"), ports(db.store, a.ref.ws)) })).rejects.toThrow(/went away/);
+  const got = (await db.store.tx((tx) => tx.query("select step, status, cost_usd::float8 as cost, generation_id from core.spend where workspace_id = $1 order by step", [a.ref.ws]))).rows;
+  expect(got).toEqual([
+    { step: "advice", status: "settled", cost: 0, generation_id: "gen-rl" },
+    { step: "other", status: "reserved", cost: null, generation_id: "gen-mid" },
+  ]);
+});

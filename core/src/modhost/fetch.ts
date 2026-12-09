@@ -1,5 +1,5 @@
 // Pinned module sources, ported from scripts/compiler/sources.ts: a module comes from a git repository at a 40-character
-// sha, never a ref. Git fetches the sha into a cache (the host's credential helper passed per command, and only for a
+// sha, never a ref. Git fetches the sha into a cache (the install's credential for the repository passed per command in the environment, and only for a
 // repository the owner named), checks it is that commit, refuses symlinks, submodules and paths that leave the folder,
 // and extracts the tree. Nothing fetched is built or run here.
 import { createHash, randomBytes } from "node:crypto";
@@ -11,11 +11,12 @@ import type { Store } from "../store/index.ts";
 import { consentOf, type Consent } from "./consent.ts";
 import { treeDigest, type PinnedDir } from "./registry.ts";
 
-/** A git repository (https URL or, for the owner's own, a local absolute path), a folder in it, a commit. `owned`: the owner's settings name this repository, so the credential helper and local paths are allowed. */
+/** A git repository (https URL or, for the owner's own, a local absolute path), a folder in it, a commit. `owned`: the owner's settings name this repository, so the install's credential and local paths are allowed. */
 export type Where = { url: string; path: string; sha: string; owned?: boolean };
 /** Runs one command; it throws on a non-zero exit. Injected only to watch the commands. */
 export type Run = (argv: string[], o: { timeoutMs: number; env: Record<string, string> }) => Promise<Buffer>;
-export type FetchOpts = { cacheDir: string; credentialHelper?: string; run?: Run };
+/** `credential`: the token the install holds for an https repository the owner named (the instance repository above all), or undefined when it holds none. */
+export type FetchOpts = { cacheDir: string; credential?: (url: string) => Promise<string | undefined>; run?: Run };
 export type Marketplace = { name: string; at: Where };
 type Refused = { refused: string };
 
@@ -44,12 +45,21 @@ function gitEnv(): Record<string, string> {
   return { ...env, GIT_TERMINAL_PROMPT: "0" };
 }
 
-/** Git on a cache repository, bounded in time: every config that could reach a credential or another protocol is reset per command, and the helper and the file protocol come back only for a repository the owner named. */
-function git(f: FetchOpts, repo: string, args: string[], o: { owned?: boolean; timeoutMs?: number } = {}): Promise<Buffer> {
+// Git asks this script for the token, which travels in the environment: never on argv or in a log.
+const ASKPASS = `#!/bin/sh\ncase "$1" in Username*) echo x-access-token ;; *) printf '%s\\n' "$AIDENHQ_GIT_TOKEN" ;; esac\n`;
+function askpass(f: FetchOpts): string {
+  const file = join(f.cacheDir, ".askpass");
+  mkdirSync(f.cacheDir, { recursive: true });
+  writeFileSync(file, ASKPASS, { mode: 0o700 });
+  return file;
+}
+
+/** Git on a cache repository, bounded in time: every config that could reach a credential or another protocol is reset per command, and the install's credential for `url` and the file protocol come back only for a repository the owner named. */
+async function git(f: FetchOpts, repo: string, args: string[], o: { owned?: boolean; timeoutMs?: number; url?: string } = {}): Promise<Buffer> {
   const owned = o.owned === true;
-  const cred = owned && f.credentialHelper ? ["-c", `credential.helper=${f.credentialHelper}`, "-c", "credential.useHttpPath=true"] : [];
-  const argv = ["git", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", `protocol.file.allow=${owned ? "always" : "never"}`, "-c", "credential.helper=", ...cred, "--git-dir", repo, ...args];
-  return (f.run ?? spawnRun)(argv, { timeoutMs: o.timeoutMs ?? 30_000, env: gitEnv() });
+  const token = owned && o.url && f.credential ? await f.credential(o.url) : undefined;
+  const argv = ["git", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", `protocol.file.allow=${owned ? "always" : "never"}`, "-c", "credential.helper=", "--git-dir", repo, ...args];
+  return (f.run ?? spawnRun)(argv, { timeoutMs: o.timeoutMs ?? 30_000, env: token ? { ...gitEnv(), GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_ASKPASS: askpass(f), AIDENHQ_GIT_TOKEN: token } : gitEnv() });
 }
 async function has(f: FetchOpts, repo: string, sha: string): Promise<boolean> {
   try {
@@ -154,7 +164,7 @@ async function repoAt(w: Where, f: FetchOpts, deadline?: number): Promise<string
   if (!SHA.test(w.sha)) throw new Error(`${w.url}: ${JSON.stringify(w.sha)} is not a 40-character sha (a ref is refused)`);
   const repo = await bareRepo(w.url, f);
   if (!(await has(f, repo, w.sha))) {
-    const net = () => ({ owned: w.owned === true, timeoutMs: netMs(deadline) });
+    const net = () => ({ owned: w.owned === true, timeoutMs: netMs(deadline), url: w.url });
     try {
       await git(f, repo, ["fetch", "-q", "--no-tags", "--no-recurse-submodules", "--", w.url, w.sha], net());
     } catch {
@@ -171,7 +181,7 @@ const MIN_PIN_AGE_MS = 7 * 24 * 3600_000;
 /**
  * A branch, tag or sha of the owner's repository as the commit it names and that commit's date: what a marketplace is pinned at.
  * A branch or tag resolves to its newest commit at least 7 days old; a repository with none refuses. Only the owner's own address
- * comes here (their credential helper applies).
+ * comes here (the install's credential applies).
  */
 export async function resolveRef(f: FetchOpts, url: string, ref: string, now: () => number = Date.now): Promise<{ sha: string; date: string } | Refused> {
   try {
@@ -179,7 +189,7 @@ export async function resolveRef(f: FetchOpts, url: string, ref: string, now: ()
     // Into a ref of its own: FETCH_HEAD is shared by every fetch into this cache.
     const tmp = `refs/resolve/${randomBytes(8).toString("hex")}`;
     try {
-      await git(f, repo, ["fetch", "-q", "--no-tags", "--no-recurse-submodules", "--", url, `${ref}:${tmp}`], { owned: true, timeoutMs: NET_MS });
+      await git(f, repo, ["fetch", "-q", "--no-tags", "--no-recurse-submodules", "--", url, `${ref}:${tmp}`], { owned: true, timeoutMs: NET_MS, url });
       let sha = (await git(f, repo, ["rev-parse", "--verify", `${tmp}^{commit}`])).toString().trim();
       if (!SHA.test(ref)) {
         const old = (await git(f, repo, ["log", "-1", "--format=%H", `--before=${new Date(now() - MIN_PIN_AGE_MS).toISOString()}`, tmp])).toString().trim();
@@ -369,8 +379,10 @@ function digestOf(dir: string): string {
   return `sha256:${treeDigest(files)}`;
 }
 
-/** The instance repository the local modules come from: the owner's own, so the credential helper applies. */
+/** The instance repository the local modules come from: the owner's own, so the install's credential applies. */
 export type Instance = { url: string };
+/** Where a local pin's repository (`<owner>/<repo>`, the pin's own) is fetched from: the install's instance repository only, undefined for any other. */
+export type InstanceAt = (repo: string) => Instance | undefined;
 
 /**
  * A local module from the instance repository at `sha`: its `modules/<name>/` folder (in `module/`) and the
@@ -452,7 +464,7 @@ const PinRow = z.object({ name: z.string().regex(NAME), tier: z.enum(["official"
  * (recomputed, never trusted from the folder name), a third-party one at its sha. `loadModules` reads the result as
  * `pinned`; a source that can't be had is refused there, so the module stays off with the reason on its row.
  */
-export async function pinnedRoots(store: Store, ws: WorkspaceId, o: { root: string; fetch: FetchOpts; instance?: Instance; marketplaces: Marketplace[] }): Promise<PinnedDir[]> {
+export async function pinnedRoots(store: Store, ws: WorkspaceId, o: { root: string; fetch: FetchOpts; instance?: InstanceAt; marketplaces: Marketplace[] }): Promise<PinnedDir[]> {
   const { rows } = await store.pool.query("select name, tier, source from core.modules where workspace_id = $1 and enabled and source is not null order by name", [ws]);
   const out: PinnedDir[] = [];
   for (const raw of rows) {
@@ -463,15 +475,18 @@ export async function pinnedRoots(store: Store, ws: WorkspaceId, o: { root: stri
       continue;
     }
     const { source: s, tier } = r.data;
-    const got = await (async (): Promise<{ name: string; tier: "local" | "third-party"; dir: string } | Refused> => {
+    // `retry`: the refusal is about reaching the source, so a later pass may succeed.
+    const got = await (async (): Promise<{ name: string; tier: "local" | "third-party"; dir: string } | (Refused & { retry?: true })> => {
       if ("digest" in s) {
         if (tier !== "local") return { refused: `${name} is ${tier}: an instance-repo pin is a local module's` };
         if (s.path !== `modules/${name}`) return { refused: `${name}: its pin names ${s.path}, not modules/${name}` };
         const at = join(o.root, "local", name, s.digest.slice("sha256:".length));
         if (!existsSync(at)) {
-          if (!o.instance) return { refused: `${name}: no instance repository to fetch it from` };
-          const fetched = await fetchLocal(o.fetch, o.root, o.instance, name, s.sha);
-          if ("refused" in fetched) return fetched;
+          // A pin to a commit never placed here (a library commit an agent landed) is fetched from the instance repository, and only from it: local tier is the owner's own repository's.
+          const from = o.instance?.(s.repo);
+          if (!from) return { refused: `${name}: its pin names ${s.repo}, which is not an instance repository this install can fetch from`, retry: true };
+          const fetched = await fetchLocal(o.fetch, o.root, from, name, s.sha);
+          if ("refused" in fetched) return { ...fetched, retry: true };
         }
         const have = existsSync(at) ? (() => { try { return digestOf(at); } catch (e) { return errText(e); } })() : "missing";
         if (have !== s.digest) return { refused: `${name}: its files at ${s.sha.slice(0, 12)} differ from the approved digest` };
@@ -492,13 +507,13 @@ export async function pinnedRoots(store: Store, ws: WorkspaceId, o: { root: stri
           return { refused: errText(e) };
         }
         const fetched = await fetchThirdParty(o.fetch, o.root, name, w);
-        if ("refused" in fetched) return fetched;
+        if ("refused" in fetched) return { ...fetched, retry: true };
         dir = fetched.dir;
       }
       const bad = named(dir, name);
       return bad ? { refused: `${name}: ${bad}` } : { name, tier: "third-party", dir };
     })();
-    out.push("refused" in got ? { name, tier: tier === "local" ? "local" : "third-party", refused: got.refused } : got);
+    out.push("refused" in got ? { name, tier: tier === "local" ? "local" : "third-party", refused: got.refused, ...(got.retry ? { retry: true as const } : {}) } : got);
   }
   return out;
 }

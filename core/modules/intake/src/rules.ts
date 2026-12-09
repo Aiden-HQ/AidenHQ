@@ -107,6 +107,15 @@ export function conv(ev: Ev, ctx: Pick<Ctx, "sources">): string {
   return safe(`${sourceOf(ctx, ev.connection).prefix}:${ev.resource.replace(/@/g, "_")}:${thread}`);
 }
 
+/**
+ * What one alert a conversation an hour is counted over: the conversation, except a message of a chat source that names no
+ * thread, whose follow-ups are each their own conversation to the routing rules: that one counts over its chat or DM.
+ */
+export function alertScope(ev: Ev, ctx: Pick<Ctx, "sources">): string {
+  const threaded = ev.thread ?? str(ev.data?.thread);
+  return !threaded && sourceOf(ctx, ev.connection).channels ? safe(`chat:${ev.connection}:${ev.resource}`) : conv(ev, ctx);
+}
+
 /** The narrow keys an item counts toward for learned rules: its sender, and its channel when the source has channels. */
 export function keysOf(ev: Ev, ctx: Pick<Ctx, "sources">): { key: string; match: Match; name?: string }[] {
   const out: { key: string; match: Match; name?: string }[] = [];

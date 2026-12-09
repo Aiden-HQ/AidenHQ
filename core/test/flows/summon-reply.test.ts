@@ -2,7 +2,7 @@ import { afterEach, expect, setDefaultTimeout, test } from "bun:test";
 import { z } from "zod";
 import { append } from "../../src/events/index.ts";
 import type { AgentId, TaskId } from "../../src/kinds/index.ts";
-import { comment } from "../../src/work/index.ts";
+import { close, comment } from "../../src/work/index.ts";
 import { isSummonReply, summonReplyTo, type SourceCalls } from "../../src/sources/index.ts";
 import type { Executor, ReviewHook } from "../../src/writes/index.ts";
 import { fakeVendor } from "../fixtures/fake-source.ts";
@@ -183,6 +183,20 @@ test("a reply the reviewer rejects goes back to the agent with the reason, and t
   // The reason is fenced: a reviewer's quote of the conversation is data.
   expect(back).toContain("UNTRUSTED CONTENT from reply-refusal");
   expect(back).toContain("rejected: it names the customer");
+  expect(s.sent).toHaveLength(1);
+});
+
+test("a reply that names a closed task is posted with the task's status after it", async () => {
+  const s = await setup();
+  const old = await s.lw.task(s.ada, { title: "Pick the vendor" });
+  await s.lw.settled(old);
+  await s.lw.tx((x) => close(x, old, "done", s.lw.owner));
+  const n = Number((await s.lw.q("select number from core.tasks where id = $1", [old]))[0]?.["number"]);
+  s.lw.replyAs(s.ada, { events: answer(`#${n} is still waiting on your pick.`) });
+  await s.post({ connection: "telegram_account", id: "-1001:80", resource: "-1001", text: "cc Ada what is open?", owner: true });
+  const task = await s.filed();
+  await s.lw.settled(task);
+  expect(replyOf(await s.writes("telegram_summon_reply")).text).toBe(signed(`#${n} (done) is still waiting on your pick.`));
   expect(s.sent).toHaveLength(1);
 });
 

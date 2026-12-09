@@ -133,7 +133,7 @@ test("owner_tasks_recheck takes 20 owner tasks untouched 48 hours, least recentl
   // Filed by an agent: its `PR:` line is the ask.
   await w.q("update core.tasks set created_by = $2 where id = $1", [merge, JSON.stringify({ kind: "agent", agent: b, attempt: "a1" })]);
   const review = await owner("Look at the deck", "No links here.");
-  // The ask is read from the whole title, though the row shows its first 120 characters.
+  // The ask is read from the whole first line, though the title (and the row) keeps its first 120 characters.
   const long = await owner(`Review ${"x".repeat(130)} and merge`, "PR: https://github.com/acme/app/pull/14");
   await owner("Daily brief", "A report.", ["report"]);
   const fresh = await w.tx((x) => createTask(x, { title: "fresh", body: "", assignee: { user: w!.ownerId }, by: w!.owner, authority: "owner" }));
@@ -143,7 +143,7 @@ test("owner_tasks_recheck takes 20 owner tasks untouched 48 hours, least recentl
   const first = await w.tx((x) => ownerRecheck(x.tx, x.ws, new Date()));
   expect(first.due).toBe(3);
   expect(first.tasks.map((r) => r.task)).toEqual([await num(w, merge), await num(w, review), await num(w, long)]);
-  expect(first.tasks[2]).toMatchObject({ finishes: "merge", title: expect.stringMatching(/^Review x+$/) });
+  expect(first.tasks[2]).toMatchObject({ finishes: "merge", title: expect.stringMatching(/^Review x+\.\.\.$/) });
   expect(first.tasks[0]).toMatchObject({ status: "open", idle_days: 3, filed_by: "agent", asked_at: expect.any(String), finishes: "merge", asks: "https://github.com/acme/app/pull/12", links: ["https://github.com/acme/app/pull/12", "https://github.com/acme/app/pull/13"] });
   expect(first.tasks[1]?.links).toEqual([]);
   expect(first.tasks.map((r) => r.task)).not.toContain(await num(w, fresh));

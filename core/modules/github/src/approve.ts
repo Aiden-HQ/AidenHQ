@@ -35,7 +35,8 @@ export const approveWrites: Record<string, Write> = {
     async (a, { gh, ctx }, recheck) => {
       const { owner, name } = splitRepo(a.repo);
       const repo = `${owner}/${name}`;
-      if (!ctx.call.ref?.task && !a.ask) throw new Refused("an approval is a module's own filing: it names its ask");
+      // The tier's approval setting is Ship's subscriber's to apply: an agent's run never files one, whatever it holds.
+      if (ctx.call.ref?.task || !a.ask) throw new Refused("an approval is Ship's own filing (it names its ask), never an agent run's: label the PR `ship` instead");
       await publishable(ctx, repo);
       const got = await gh.raw(`/repos/${owner}/${name}/pulls/${a.number}`);
       if (got.status >= 300) throw new HttpError(got.status, `GitHub ${got.status} for GET /repos/${repo}/pulls/${a.number}: ${errorDetail(parse(got.body))}`);

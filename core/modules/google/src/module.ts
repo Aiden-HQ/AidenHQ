@@ -54,6 +54,7 @@ export function google(api: Api): ModuleDef {
       [CONNECTION]: Object.fromEntries(Object.entries(reads).map(([name, t]) => [name, (input: unknown, ctx: HostApi) => words(() => t.run(t.input.parse(input), ctxOf(ctx)))])),
       [SUMMARIES]: {
         doc_summaries: (input: unknown, ctx: HostApi) => summaryTools.doc_summaries.run(summaryTools.doc_summaries.input.parse(input), ctx),
+        doc_summaries_due: (input: unknown, ctx: HostApi) => summaryTools.doc_summaries_due.run(summaryTools.doc_summaries_due.input.parse(input), ctx),
         doc_summary_save: (input: unknown, ctx: HostApi) => summaryTools.doc_summary_save.run(summaryTools.doc_summary_save.input.parse(input), ctx),
       },
     },

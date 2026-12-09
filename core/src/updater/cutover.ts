@@ -306,8 +306,6 @@ async function finish(d: CutoverDeps, s: CutoverState) {
 export async function afterGood(d: Pick<CutoverDeps, "core" | "alerts" | "say">, s: CutoverState) {
   // Each connection's live sign-in check: a failure marks it needs_connect and is told once by the kernel.
   await d.core.kernel(["signin-check"], s.to).catch((e: unknown) => d.alerts.alert(said(s, "signin"), `A connection could not be checked after the cutover: ${why(e)}`));
-  // Legacy's Grafana database is not carried: the Viewer token agents read metrics with is made again, so nothing is left for the owner.
-  await d.core.mintGrafanaToken().then((line) => d.say?.(`cutover: ${line}`), (e: unknown) => d.alerts.alert(said(s, "grafana"), `Grafana's Viewer token could not be made after the cutover (${why(e)}): agents cannot read metrics until it is.`));
 }
 
 function tell(d: CutoverDeps, s: CutoverState) {
@@ -394,7 +392,7 @@ export async function cutoverDryRun(d: FactsDeps & { core: Pick<CoreSide, "appsP
     for (const c of await d.core.connectionsPlan(release, facts)) d.say(`dry run: connection ${c.line}`);
     // Legacy's CI runners as the import sets `ci_runners`: each org, its count and the runner group it registers in.
     for (const line of ciRunnerLines(f.legacyUnits, f.ci)) d.say(`dry run: ${line}`);
-    if (facts.files.includes("grafana_admin_password")) d.say("dry run: grafana: legacy's database is not carried; once the release has placed monitoring's Grafana, a Viewer service-account token is minted through its API with the admin password (carried) and stored in the vault (grafana_service_account_token)");
+    if (facts.files.includes("grafana_admin_password")) d.say("dry run: grafana: legacy's database is not carried; once the release has placed monitoring's Grafana, the updater makes a Viewer service-account token through its API with the admin password (carried) as soon as Grafana is up, and stores it in the vault (grafana_service_account_token)");
   } catch (e) {
     // The cutover reads the same plan, so a dry run that cannot is a failed one.
     const p = `the apps and connections could not be read: ${why(e)}`;

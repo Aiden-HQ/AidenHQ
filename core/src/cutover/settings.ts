@@ -10,6 +10,7 @@ import type { Subject } from "../settings/index.ts";
 import { listed } from "./idmap.ts";
 import { withSqlite } from "./legacy.ts";
 import { TOOL_RENAMES } from "./map.ts";
+import { AGENT_DROPPED, HEARTBEAT_HOURS, checkInCron } from "./port-map.ts";
 import type { Counts, StepCtx } from "./step.ts";
 
 // Plan Decision 8: only what differs from the new manifests' defaults is saved (`via: "import"`). Saving every value
@@ -45,6 +46,23 @@ export function legacyConnections(root: string, legacy: z.infer<typeof GrantsJso
   const installed = z.object({ mcp_servers: z.record(z.string(), z.unknown()).optional() }).parse(existsSync(file) ? Bun.YAML.parse(readFileSync(file, "utf8")) : {});
   return new Set([...Object.keys(installed.mcp_servers ?? {}), ...Object.values(legacy.agents).flatMap((g) => Object.keys(g.tools))]);
 }
+const RENAMED_CONNECTIONS: Record<string, string> = { "server-manager": "server_manager" };
+/**
+ * The grants the owner made themselves: an agent's connection that `overrides.agents.<key>.connections` names (a `name?` key is
+ * the connection `name`). Everything else in legacy's compiled grants is the legacy modules' own default, which the new
+ * manifests replace, so a tool they give an agent that legacy never did (an Engineer's PR tools, which legacy ran through its
+ * runner) is not held back by a copy of the old default saved as the owner's.
+ */
+export function ownerGrants(root: string): Set<string> {
+  const agents = readInstance(root)?.overrides?.agents ?? {};
+  const out = new Set<string>();
+  for (const [key, o] of Object.entries(agents)) {
+    const c = o?.["connections"];
+    // The legacy compiler read an override under a renamed connection's new name (scripts/modules.ts RENAMED_CONNECTIONS).
+    if (c && typeof c === "object" && !Array.isArray(c)) for (const name of Object.keys(c)) out.add(`${key}\0${RENAMED_CONNECTIONS[name] ?? name.replace(/\?$/, "")}`);
+  }
+  return out;
+}
 /** The `ci_runners` value the cutover verb passes: space-separated `org:count` (the verb's own check is the same). */
 export const CI_RUNNERS = /^[A-Za-z0-9][A-Za-z0-9-]{0,38}:[1-9][0-9]{0,2}( [A-Za-z0-9][A-Za-z0-9-]{0,38}:[1-9][0-9]{0,2})*$/;
 /** Legacy settings whose default the new core changed: an install that never set one ran legacy's default, which is carried. */
@@ -52,6 +70,19 @@ export const LEGACY_DEFAULTS: Record<string, unknown> = { primer_mode: "self-hos
 /** Legacy settings the new core declares under another name: the product repo is the github module's own (legacy's `@product`
  * runner grant and the product-bug destination alike). */
 const SETTING_RENAMES: Record<string, string> = { product_repo: "github_product_repo" };
+/** Legacy settings whose value changed shape in the new core: each converts legacy's value, and a value that is not legacy's shape
+ * passes through unchanged (the setting's own check then refuses it, listed in the report). The github module's `maintainer_repos`
+ * was a bare list of entries in legacy and is `{ repos: [...] }` now; the module's validate hook checks every entry on save. */
+const SETTING_SHAPES: Record<string, (v: unknown) => unknown> = {
+  maintainer_repos: (v) => (Array.isArray(v) ? { repos: v.map(legacyRepoEntry) } : v),
+};
+/** The forms legacy's parser read as the default or as text, which the new one refuses: a null `actions` or cap, a non-string `fix_label` (legacy took `String(value)`). */
+function legacyRepoEntry(e: unknown): unknown {
+  if (!e || typeof e !== "object" || Array.isArray(e)) return e;
+  // as: a legacy entry is a plain YAML mapping, checked above; its fields are only moved, never read as a type
+  const { actions, triage_cap_per_author_day: cap, fix_label: label, ...rest } = e as Record<string, unknown>;
+  return { ...rest, ...(actions == null ? {} : { actions }), ...(cap == null ? {} : { triage_cap_per_author_day: cap }), ...(label === undefined ? {} : { fix_label: String(label) }) };
+}
 /** Legacy `settings.edge` fields the new core keeps as settings of its own, each as that setting's value. */
 const EDGE_SETTINGS: Record<string, [string, (v: unknown) => unknown]> = {
   identity: ["app_identity", (v) => v],
@@ -138,30 +169,94 @@ export async function teamsFinal(ctx: StepCtx): Promise<Counts> {
   return counts;
 }
 
+/** Legacy `overrides.agents` fields the new core holds as the agent's own field of the same name. */
+const AgentField = z.enum(["name", "title", "description", "max_parallel"]);
+/** Why each legacy override the new core has no place for is not carried (port-map's reasons for the same agent keys). */
+const OVERRIDE_DROPPED: Record<string, string> = {
+  ...AGENT_DROPPED,
+  handbook_fork: "forks are dropped in the new core, which runs the module's handbook (the instance's rules for the agent are carried)",
+};
+const AgentRow = z.object({ id: AgentId, model: z.string(), effort: z.string().nullable(), skills: z.array(z.string()).nullable(), models: z.unknown() });
+
 /**
- * An instance's own title and description for an agent (`overrides.agents.<key>.title|description`) carry as the same overrides:
- * the module's text stays the agent's Reset default. After the teams step, so a team member's text lands on its row.
+ * An instance's own `overrides.agents.<key>` fields carry as the agent's own overrides (the module's value stays its Reset
+ * default): its name, title, description and max_parallel; its model and reasoning effort as its OpenRouter pick (legacy ran
+ * OpenRouter only); its heartbeat as its check-in's time or pause. Its skills were added by the instance's library, which the
+ * local-modules step ported: a skill change not in effect on the agent is listed. Every other field is listed with why. After the
+ * teams step, so a team member's fields land on its row; `connections` is the grants step's.
  */
-export async function agentTextFinal(ctx: StepCtx): Promise<Counts> {
+export async function agentOverridesFinal(ctx: StepCtx): Promise<Counts> {
   const counts = empty();
+  const issues: { ref: string; why: string }[] = [];
   const agents = readInstance(ctx.src.root)?.overrides?.agents ?? {};
-  for (const [key, fields] of Object.entries(agents)) {
-    for (const field of ["title", "description"] as const) {
-      const text = z.string().trim().min(1).safeParse(fields?.[field]);
-      if (!text.success) continue;
+  /** Saves each change in turn; the first refusal is why the field is not carried. */
+  const save = async (...changes: [Subject, unknown][]): Promise<string | undefined> => {
+    for (const [subject, value] of changes) {
+      const r = await saveIfDiffers(ctx, subject, value);
+      if (r !== "saved" && r !== "same") return "refused" in r ? r.refused : "the core has no such field";
+    }
+    return undefined;
+  };
+  // `overrides.all.skills` was the skills every agent got: the `agent_skills_all` setting now.
+  const every = z.object({ skills: z.object({ add: z.array(z.string()).default([]), remove: z.array(z.string()).default([]) }).nullish() }).loose().nullish().catch(undefined).parse(readInstance(ctx.src.root)?.overrides?.["all"])?.skills;
+  if (every) {
+    counts.legacy++;
+    const why = await save([{ kind: "setting", key: "agent_skills_all" }, every.add]);
+    if (why === undefined && !every.remove.length) counts.imported++;
+    else {
+      issues.push({ ref: "overrides.all.skills", why: why ?? `remove ${every.remove.join(", ")}: the new core has no skill removal for every agent` });
+      dropped(counts, "not_carried");
+    }
+  }
+  for (const [key, raw] of Object.entries(agents)) {
+    const fields = raw ?? {};
+    const found = (await ctx.owner.pool.query("select id, model, effort, skills, models from core.agents where workspace_id = $1 and key = $2", [ctx.ws, key])).rows[0];
+    const row = found ? AgentRow.parse(found) : undefined;
+    for (const [field, value] of Object.entries(fields)) {
+      // The model and its effort are one pick, carried on the model when both are set; connections are the grants step's.
+      if (field === "connections" || value == null || (field === "reasoning_effort" && fields.model != null)) continue;
       counts.legacy++;
-      const row = (await ctx.owner.pool.query("select id from core.agents where workspace_id = $1 and key = $2", [ctx.ws, key])).rows[0];
-      const id = AgentId.safeParse(row?.id);
-      const r = id.success ? await saveIfDiffers(ctx, { kind: "agent", agent: id.data, field }, text.data) : { missing: true as const };
-      if (r === "saved" || r === "same") counts.imported++;
+      const why = !row ? "the core has no such agent" : await carryOverride(ctx, key, row, field, value, fields, save);
+      if (why === undefined) counts.imported++;
       else {
-        const why = "refused" in r ? r.refused : "the core has no such agent";
-        await ctx.owner.tx((tx) => listed(tx, ctx.ws, ctx.stage, { kind: "setting", ref: `overrides.agents.${key}.${field}`, why }));
-        dropped(counts, "refused");
+        issues.push({ ref: `overrides.agents.${key}.${field}`, why });
+        dropped(counts, row ? "not_carried" : "no_agent");
       }
     }
   }
+  await ctx.owner.tx(async (tx) => {
+    for (const i of issues) await listed(tx, ctx.ws, ctx.stage, { kind: "setting", ...i });
+  });
   return counts;
+}
+
+/** One override field onto the agent: undefined when it is in effect, else why not. */
+async function carryOverride(ctx: StepCtx, key: string, row: z.infer<typeof AgentRow>, field: string, value: unknown, fields: Record<string, unknown>, save: (...changes: [Subject, unknown][]) => Promise<string | undefined>): Promise<string | undefined> {
+  const own = AgentField.safeParse(field);
+  if (own.success) return save([{ kind: "agent", agent: row.id, field: own.data }, typeof value === "string" ? value.trim() : value]);
+  if (field === "model" || field === "reasoning_effort") {
+    const model = String(fields.model ?? row.model).replace(/^openrouter\//, "");
+    if (model.startsWith("role:")) return `the agent runs its role's pick (${model}): choose its model in the agent's Models`;
+    const picks = z.record(z.string(), z.unknown()).catch({}).parse(row.models);
+    return save([{ kind: "agent", agent: row.id, field: "models" }, { ...picks, openrouter: { model, effort: String(fields.reasoning_effort ?? row.effort ?? "high") } }]);
+  }
+  if (field === "heartbeat") {
+    const hours = value === true ? 4 : value === false ? 0 : typeof value === "number" && HEARTBEAT_HOURS.includes(value) ? value : undefined;
+    if (hours === undefined) return `${JSON.stringify(value)} is not true, false or a number of hours dividing 24`;
+    const [line] = (await ctx.owner.pool.query("select id from core.schedules where workspace_id = $1 and agent_id = $2 and key ~ ('^[a-z0-9_-]+\\.' || $3 || '-check-in$')", [ctx.ws, row.id, key])).rows;
+    if (!line) return "the agent has no check-in in the new core";
+    const schedule = z.uuid().parse(line.id);
+    return hours ? save([{ kind: "schedule", schedule, field: "cron" }, checkInCron(key, hours)], [{ kind: "schedule", schedule, field: "paused" }, false]) : save([{ kind: "schedule", schedule, field: "paused" }, true]);
+  }
+  if (field === "skills") {
+    const s = z.object({ add: z.array(z.string()).default([]), remove: z.array(z.string()).default([]) }).catch({ add: [], remove: [] }).parse(value);
+    // The skills every agent gets join the agent's own: one removed there is still the agent's.
+    const [every] = await ctx.settings.read(ctx.ws, [{ kind: "setting", key: "agent_skills_all" }]);
+    const has = new Set([...(row.skills ?? []), ...z.array(z.string()).catch([]).parse(every?.value)]);
+    const off = [...s.add.filter((id) => !has.has(id)), ...s.remove.filter((id) => has.has(id))];
+    return off.length ? `${off.join(", ")}: the new core adds a skill to an agent through a module's agent_skills (a library skill: the instance library's, which the agent changes with library_change), not an override` : undefined;
+  }
+  return `${JSON.stringify(value)}: ${OVERRIDE_DROPPED[field] ?? "the new core has no such agent field"}`;
 }
 
 // ---- organisation
@@ -223,7 +318,25 @@ export async function settingsFinal(ctx: StepCtx): Promise<Counts> {
   const instance = readInstance(src.root);
   const catalog = s.catalog(ws);
   // A legacy default the new core does not share is carried as the value legacy ran (its self-hosted Primer).
-  const legacySettings = { ...LEGACY_DEFAULTS, ...(instance?.settings ?? {}) };
+  const legacySettings: Record<string, unknown> = { ...LEGACY_DEFAULTS, ...(instance?.settings ?? {}) };
+  // Legacy's per-channel approval settings (WhatsApp's and the Telegram bot's `<channel>_decide`) are one setting in the new core,
+  // `push_decide`, that every channel's Approve and Reject obey: it takes the narrowest of legacy's, so no channel decides more.
+  const RANK = ["none", "standard", "all"];
+  for (const k of CHANNEL_DECIDE) {
+    const v = legacySettings[k];
+    if (v === undefined) continue;
+    delete legacySettings[k];
+    const was = String(legacySettings.push_decide ?? catalog.decl("push_decide")?.decl.default ?? "all");
+    if (!RANK.includes(String(v)) || !RANK.includes(was)) {
+      list("setting", k, "not carried: not a value push_decide takes (all, standard or none)", "folded");
+      continue;
+    }
+    const narrowest = RANK[Math.min(RANK.indexOf(was), RANK.indexOf(String(v)))] ?? "none";
+    if (narrowest !== was) {
+      legacySettings.push_decide = narrowest;
+      list("setting", k, `carried into push_decide as ${narrowest}: in the new core one setting decides every channel's approvals, the phone's too`, "folded");
+    } else dropped(counts, "folded");
+  }
   for (const [legacyKey, value] of Object.entries(legacySettings)) {
     if (legacyKey === "edge") continue;
     const key = SETTING_RENAMES[legacyKey] ?? legacyKey;
@@ -237,7 +350,7 @@ export async function settingsFinal(ctx: StepCtx): Promise<Counts> {
       continue;
     }
     // Lists under a pattern hold text; legacy installs stored unquoted numeric chat ids there.
-    const was = HOST_CARRIED[key]?.(value) ?? value;
+    const was = HOST_CARRIED[key]?.(value) ?? SETTING_SHAPES[key]?.(value) ?? value;
     const carried = catalog.decl(key)?.decl.pattern !== undefined && Array.isArray(was) ? was.map((x) => (Number.isInteger(x) ? BigInt(x).toString() : x)) : was;
     const r = await saveIfDiffers(ctx, { kind: "setting", key }, carried);
     if (r === "saved") counts.imported++;
@@ -384,6 +497,7 @@ export async function grantsFinal(ctx: StepCtx): Promise<Counts> {
   // Legacy's installed connections (compiled `mcp_servers`): the compiler drops an agent's empty tool list, so the grants
   // alone cannot tell a connection with no grants from one legacy never had.
   const legacyConns = legacyConnections(ctx.src.root, legacy);
+  const owners = ownerGrants(ctx.src.root);
   for (const g of Object.values(legacy.agents)) {
     const found = agents.get(g.key);
     if (!found) {
@@ -400,7 +514,13 @@ export async function grantsFinal(ctx: StepCtx): Promise<Counts> {
     }
     const agent = found.id;
     const mine = new Map<string, Set<string>>();
+    // A tool the manifests moved to another connection: the owner's list decides that tool alone (kept, or revoked by leaving
+    // it out), never the rest of the connection it moved into, which legacy's list did not cover.
+    const moved = new Map<string, { keep: Set<string>; revoke: Set<string> }>();
+    const move = (connection: string) => moved.get(connection) ?? moved.set(connection, { keep: new Set(), revoke: new Set() }).get(connection)!;
     for (const [connection, tools] of Object.entries(g.tools)) {
+      // The legacy modules' own default is not carried (see ownerGrants): the new manifests are the default.
+      if (!owners.has(`${g.key}\0${connection}`)) continue;
       for (const tool of tools) {
         counts.legacy++;
         const to = renamed(connection, tool, known);
@@ -409,12 +529,22 @@ export async function grantsFinal(ctx: StepCtx): Promise<Counts> {
           issues.push({ kind: "grant", ref: `${g.key}:${key(connection, tool)}`, why: "the new manifests have no such tool: the grant is dropped" });
           continue;
         }
-        (mine.get(to.connection) ?? mine.set(to.connection, new Set()).get(to.connection))?.add(to.tool);
+        if (to.connection !== connection) move(to.connection).keep.add(to.tool);
+        else (mine.get(to.connection) ?? mine.set(to.connection, new Set()).get(to.connection))?.add(to.tool);
       }
+      for (const [from, to] of Object.entries(TOOL_RENAMES)) {
+        const at = to.indexOf(".");
+        if (from.startsWith(`${connection}.`) && !tools.includes(from.slice(connection.length + 1)) && to.slice(0, at) !== connection) move(to.slice(0, at)).revoke.add(to.slice(at + 1));
+      }
+    }
+    for (const [connection, m] of moved) {
+      const base = mine.get(connection) ?? new Set([...(held.get(`${agent}\0${connection}`) ?? [])].filter((t) => !m.revoke.has(t)));
+      for (const t of m.keep) base.add(t);
+      mine.set(connection, base);
     }
     for (const [k] of held) {
       const [a, connection = ""] = k.split("\0");
-      if (a === agent && legacyConns.has(connection) && !mine.has(connection)) mine.set(connection, new Set());
+      if (a === agent && legacyConns.has(connection) && owners.has(`${g.key}\0${connection}`) && !mine.has(connection)) mine.set(connection, new Set());
     }
     for (const [connection, all] of mine) {
       const has = held.get(`${agent}\0${connection}`) ?? new Set<string>();
@@ -446,9 +576,18 @@ export async function grantsFinal(ctx: StepCtx): Promise<Counts> {
 
 // ---- schedules
 
-const PcRoutine = z.object({ id: z.string(), status: z.string(), last_fired: z.date().nullable() });
+/** Legacy's per-channel approval settings, all folded into `push_decide`. */
+const CHANNEL_DECIDE = ["whatsapp_decide", "telegram_decide"];
+/** Legacy routines the new core runs under another key: Intake's day 0 and judgment are one standing routine. */
+export const ROUTINE_RENAMES: Record<string, string> = { "inbox-day0": "intake.intake-work", "intake-judgment": "intake.intake-work" };
+/** Legacy routines the new core does not run, each with why. */
+export const ROUTINES_RETIRED: Record<string, string> = {
+  "routing-review": "dropped deliberately in the core rebuild",
+  "fork-switchback": "the new core runs no forks: it runs the official code",
+};
+const PcRoutine = z.object({ id: z.string(), status: z.string(), triggers: z.array(z.object({ cron: z.string().nullable(), last_fired: z.coerce.date().nullable() })) });
 // A routine with no cron (an event or after-connect routine) has no slot to carry.
-const SchedRow = z.object({ id: z.uuid(), cron: z.string().nullable(), tz: z.string().nullable() });
+const SchedRow = z.object({ id: z.uuid(), cron: z.string().nullable(), tz: z.string().nullable() }).loose();
 
 /**
  * The loader seeds `core.schedules`; this carries only what the owner changed (`paused`) and where each routine stood, so a
@@ -465,44 +604,69 @@ export async function schedulesFinal(ctx: StepCtx): Promise<Counts> {
     (
       await tx.query(
         `select r.id::text as id, r.status,
-                (select max(t.last_fired_at) from ${pc}.routine_triggers t where t.routine_id = r.id and t.kind = 'schedule') as last_fired
+                coalesce((select json_agg(json_build_object('cron', t.cron_expression, 'last_fired', t.last_fired_at)) from ${pc}.routine_triggers t
+                          where t.routine_id = r.id and t.kind = 'schedule'), '[]') as triggers
          from ${pc}.routines r`,
       )
     ).rows.map((x) => PcRoutine.parse(x)),
   );
   const issues: { kind: string; ref: string; why: string }[] = [];
+  // Where each legacy routine runs now; a routine two legacy ones became stays paused only if both were.
+  const target = (key: string) => (Object.hasOwn(ROUTINE_RENAMES, key) ? (ROUTINE_RENAMES[key] ?? key) : key);
+  const running = new Set(routines.filter((r) => r.status !== "paused").flatMap((r) => (legacy.routine_keys[r.id] ? [target(legacy.routine_keys[r.id] ?? "")] : [])));
   for (const r of routines) {
-    const routineKey = legacy.routine_keys[r.id];
-    if (!routineKey) continue;
+    const legacyKey = legacy.routine_keys[r.id];
+    if (!legacyKey) continue;
     counts.legacy++;
-    // Legacy compiled an agent's `heartbeat` as `heartbeat-<agent>`; the new core declares it as `<module>.<agent>-check-in`.
-    const heartbeat = /(?:^|\.)heartbeat-([a-z0-9][a-z0-9_-]*)$/.exec(routineKey)?.[1];
-    const sched = await owner.tx(async (tx) => {
-      const exact = (await tx.query("select id, cron, tz from core.schedules where workspace_id = $1 and key = $2", [ws, routineKey])).rows[0];
-      if (exact || !heartbeat) return exact;
-      // The one check-in of that agent (an agent key holds no regex character but - and _, which are literal here).
-      const found = await tx.query(
-        `select s.id, s.cron, s.tz from core.schedules s join core.agents a on a.workspace_id = s.workspace_id and a.id = s.agent_id
-          where s.workspace_id = $1 and a.key = $2 and s.key ~ ('^[a-z0-9_-]+\\.' || $2 || '-check-in$')`,
-        [ws, heartbeat],
-      );
-      return found.rows.length === 1 ? found.rows[0] : undefined;
-    });
-    if (!sched) {
-      dropped(counts, "no_schedule");
-      issues.push({ kind: "schedule", ref: routineKey, why: "no schedule of this key in the new core: not carried" });
+    const retired = Object.hasOwn(ROUTINES_RETIRED, legacyKey) ? ROUTINES_RETIRED[legacyKey] : undefined;
+    if (retired) {
+      dropped(counts, "retired");
+      issues.push({ kind: "schedule", ref: legacyKey, why: `retired: ${retired}` });
       continue;
     }
-    const s = SchedRow.parse(sched);
-    // Only the owner's pause carries: legacy also disabled triggers while a needed connection was missing, which the new
-    // scheduler decides by itself.
-    if (r.status === "paused") {
-      const out = await saveIfDiffers(ctx, { kind: "schedule", schedule: s.id, field: "paused" }, true);
-      if (typeof out === "object" && "refused" in out) issues.push({ kind: "schedule", ref: routineKey, why: out.refused });
+    // Legacy keyed a routine bare (`brief`); the new core keys it `<module>.<key>`, a second schedule line `<module>.<key>#2`. A
+    // renamed routine's target is already the new core's full key.
+    const routineKey = target(legacyKey);
+    // Legacy compiled an agent's `heartbeat` as `heartbeat-<agent>`; the new core declares it as `<module>.<agent>-check-in`.
+    const heartbeat = /(?:^|\.)heartbeat-([a-z0-9][a-z0-9_-]*)$/.exec(routineKey)?.[1];
+    const lines = await owner.tx(async (tx) => {
+      const declared = (await tx.query(
+        `select id, cron, tz, module from core.schedules where workspace_id = $1 and module is not null
+          and (key in ($2, module || '.' || $2) or starts_with(key, $2 || '#') or starts_with(key, module || '.' || $2 || '#'))`,
+        [ws, routineKey],
+      )).rows;
+      if (declared.length || !heartbeat) return declared;
+      // The one check-in of that agent (an agent key holds no regex character but - and _, which are literal here).
+      return (await tx.query(
+        `select s.id, s.cron, s.tz, s.module from core.schedules s join core.agents a on a.workspace_id = s.workspace_id and a.id = s.agent_id
+          where s.workspace_id = $1 and a.key = $2 and s.key ~ ('^[a-z0-9_-]+\\.' || $2 || '-check-in$')`,
+        [ws, heartbeat],
+      )).rows;
+    });
+    const modules = new Set(lines.map((l) => String(l.module)));
+    if (!lines.length || modules.size !== 1) {
+      dropped(counts, "no_schedule");
+      issues.push({ kind: "schedule", ref: routineKey, why: lines.length ? `routines of this key in modules ${[...modules].sort().join(", ")}: not carried` : "no schedule of this key in the new core: not carried" });
+      continue;
     }
-    if (r.last_fired && s.cron && s.tz) {
-      const next = nextSlot(s.cron, s.tz, r.last_fired);
-      await ctx.store.tx((tx) => tx.query("update core.schedules set last_slot = $3, next_at = $4 where workspace_id = $1 and id = $2", [ws, s.id, r.last_fired, next]));
+    for (const line of lines) {
+      const s = SchedRow.parse(line);
+      // Only the owner's pause carries: legacy also disabled triggers while a needed connection was missing, which the new
+      // scheduler decides by itself.
+      if (r.status === "paused" && !running.has(routineKey)) {
+        const out = await saveIfDiffers(ctx, { kind: "schedule", schedule: s.id, field: "paused" }, true);
+        if (typeof out === "object" && "refused" in out) issues.push({ kind: "schedule", ref: routineKey, why: out.refused });
+      }
+      // Each line stands where its own legacy trigger (the same cron) stood; a lone line, where the routine's lone trigger did. A
+      // trigger that never fired, or a line with none of its own, starts as a new line does.
+      // Legacy kept a replaced trigger (disabled, same cron): among those of one cron the latest firing is where the line stood.
+      const same = r.triggers.filter((t) => t.cron === s.cron);
+      const own = same.length ? same : lines.length === 1 && r.triggers.length === 1 ? r.triggers : [];
+      const fired = own.map((t) => t.last_fired).reduce<Date | null>((a, b) => (b && (!a || b > a) ? b : a), null);
+      if (fired && s.cron && s.tz) {
+        const next = nextSlot(s.cron, s.tz, fired);
+        await ctx.store.tx((tx) => tx.query("update core.schedules set last_slot = $3, next_at = $4 where workspace_id = $1 and id = $2", [ws, s.id, fired, next]));
+      }
     }
     counts.imported++;
   }

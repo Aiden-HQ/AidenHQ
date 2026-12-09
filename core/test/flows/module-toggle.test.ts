@@ -1,7 +1,8 @@
 import { afterEach, expect, test } from "bun:test";
-import { appendFileSync, cpSync, mkdtempSync } from "node:fs";
+import { appendFileSync, cpSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { append } from "../../src/events/index.ts";
 import { fixtures, hostWorld, probe, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
 
@@ -77,3 +78,35 @@ test("a module off at start starts when the owner turns it on", async () => {
   expect(r).toMatchObject({ ok: true });
   expect(await subs()).toEqual(["on_note"]);
 }, 60_000);
+
+test("a module refused at start keeps its subscription's place and id, and takes up what was logged meanwhile when it loads", async () => {
+  const dir = probeDir();
+  h = await hostWorld({ dirs: { official: dir }, livenessMs: 30_000 });
+  const w = h;
+  const sub = async () => (await w.q("select id, position from core.subscriptions where workspace_id = $1 and module = 'probe'", [w.ws]))[0];
+  const parked = async () => (await w.q("select key from core.parked_cursors where workspace_id = $1 order by key", [w.ws])).map((r) => r.key);
+  const before = await sub();
+  expect(before).toBeDefined();
+  // The next release is broken: the module is refused at start, and its subscription goes with its declarations.
+  const file = join(dir, "probe", "manifest.yaml");
+  const good = readFileSync(file, "utf8");
+  writeFileSync(file, `${good}no_such_key: 1\n`);
+  const second = await w.restart();
+  extra.push(second);
+  expect((await w.q("select state from core.modules where name = 'probe'"))[0]?.state).toBe("refused");
+  expect(await sub()).toBeUndefined();
+  expect(await parked()).toEqual(["mark:probe", "module:probe:on_note"]);
+  // Events logged while it was refused.
+  await w.core.store.tx(async (tx) => {
+    await append(tx, w.ws, { source: "probe", sourceId: "n1", kind: "note", actor: { kind: "system" }, body: { text: "while refused" } });
+  });
+  await second.close();
+  extra.pop();
+  // The fixed release loads: the subscription is the one it was, where it stood, and nothing stays parked.
+  writeFileSync(file, good);
+  const third = await w.restart();
+  extra.push(third);
+  const after = await sub();
+  expect(after).toEqual(before);
+  expect(await parked()).toEqual([]);
+}, 90_000);
