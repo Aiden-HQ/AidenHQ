@@ -159,10 +159,10 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   task's live run (the task stays open) or restarts one of the modules' own compose services through the updater's `GET /services` and `POST /restart` (under its
   lock): a destructive write the AI reviewer reads, checked for the settler at prepare and again at execute. Rollback is no op: a failed update rolls back by itself and a
   healthy release is never downgraded. Fleet work (`fleetWork`: the settler's run, a task it holds or filed, or any task under
-  one, at any depth, short of the owner's own task) reaches the owner only as a typed owner call (`owner` on `ask`, `task_handoff` and `notify`, one gate:
+  one, at any depth, short of the owner's own task) reaches the owner only as a typed owner call (`owner` on `ask`, `task_handoff`, `notify` and `task_create` for a task on the owner's board, one gate:
   `ownerGate` in `src/work/owner-call.ts`), checked against live state when sent: `access` (the connection is not connected and no page on its
   `connection:<name>` subject is queued or delivered since it last worked or within a day, reports the named need, or the named write the vendor failed is still its latest word: no later success on that repository
-  and no release settled since), `limit` (an owner money limit; a named task must really be near its cap), `grant
+  and no release settled since), `limit` (`task_usd` with the capped `task`, which must really be near its cap; the day and month limits page the owner from the core), `grant
   {connection, tool}` ("no agent can": always refused with the way that is not the owner's hands: the agents that hold the
   tool, a grant proposed through `core.change_authority`, or a product gap to file) or, on an
   alert with no answers, `security` with its `signal` (`secret_exposed`, `outside_grants`); one-tap answers count as a
