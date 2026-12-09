@@ -5,6 +5,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
+import { PROVIDER_CONNECTIONS } from "./connections.ts";
 import { AgentState, Bucket, DecisionState, Explanation, Lane, NotifyTestResult as NotifyTestOut, Priority, SettingsSave, Teammates as TeammatesOut, WriteState } from "./contract.ts";
 import { type Actor, errText, type Refusal, refuse, type UserId, type WorkspaceId } from "../kinds/index.ts";
 import { FENCE_CLOSE, FENCE_OPEN } from "../loop/index.ts";
@@ -32,7 +33,7 @@ export type ModuleRow = { name: string; description: string; tier: "official" | 
 export type LibraryRow = { name: string; marketplace: string; title: string; description: string; sha: string };
 /** 3a's `Registry` and Task 7's catalog: the installed modules, and the saved marketplaces' modules to browse. */
 type ModulesPort = { list(ws: WorkspaceId): Promise<ModuleRow[]>; browse?(ws: WorkspaceId): Promise<LibraryRow[]> };
-type ConnectRow = { module: string; connection: string; title: string; status: "connected" | "needs_connect" | "problem" | "disabled"; problem?: string };
+type ConnectRow = { module: string; connection: string; title: string; status: "connected" | "needs_connect" | "problem" | "disabled"; problem?: string; /** When it last worked (ISO): present for a connection that stopped, absent for one never set up. */ since?: string };
 /** Task 9's connection tiles (`GET /api/connections`) over 3a's `core.connections`. */
 type ConnectPort = { tiles(ws: WorkspaceId): Promise<ConnectRow[]> };
 /** Phase 7's updater: Update now, and Retry of the refused update. `to: "retry"` re-runs the refused release itself. */
@@ -267,7 +268,7 @@ function boardTools(): OwnerTool[] {
   return [
     ownerTool({
       name: "status",
-      description: "What needs the owner now: tasks waiting on them, pending decisions, failed work, who they wait on, what changed since they last looked, Get started's state and the team. The place to start.",
+      description: "What needs the owner now: tasks waiting on them, pending decisions, failed work, who they wait on, what changed since they last looked, Get started's state and the team, and `connections`: each connection that is down or still to set up, the ones that stopped working first, each with the one board link that fixes it. The place to start.",
       input: z.object({ needs_from: z.number().int().min(0).max(100_000).optional().describe("Read the needs-you rows from this offset on (Home lists the newest ten; each answer's next_offset reads on)") }),
       access: "read",
       async run(c, a) {
@@ -285,7 +286,18 @@ function boardTools(): OwnerTool[] {
         const home = await c.call("GET", "/api/home");
         if (fail(home)) return home;
         const h = z.object({ needs: z.object({ total: z.number() }), waiting: z.object({ total: z.number() }) }).loose().parse(home);
-        return { text: `${h.needs.total} need you, ${h.waiting.total} waiting on others.`, data: Obj.parse(home) };
+        // Each connection that needs the owner, with its one link: the ones that worked and stopped first, then those never set up.
+        const down = (await (c.ports.connect?.tiles(c.ws) ?? [])).flatMap((t) => {
+          // A model provider is set on Model settings, not on a Connect page.
+          if ((t.status !== "needs_connect" && t.status !== "problem") || PROVIDER_CONNECTIONS.some((p) => p === t.connection)) return [];
+          const state = t.status === "problem" ? "not_working" : t.since ? "needs_reconnect" : "not_set_up";
+          return [{ connection: t.connection, title: t.title, state, ...(t.problem ? { problem: t.problem } : {}), ...(t.since ? { since: t.since } : {}), link: `${c.origin}/#/settings/connections?connect=${encodeURIComponent(t.connection)}` }];
+        });
+        const connections = [...down.filter((d) => d.state !== "not_set_up"), ...down.filter((d) => d.state === "not_set_up")];
+        const stopped = connections.filter((d) => d.state !== "not_set_up");
+        // Counts only: a module's own titles stay in the fenced data.
+        const words = [stopped.length ? ` ${stopped.length} connection${stopped.length === 1 ? "" : "s"} stopped working: reconnect from the links in \`connections\`.` : "", connections.length > stopped.length ? ` ${connections.length - stopped.length} still to set up.` : ""].join("");
+        return { text: `${h.needs.total} need you, ${h.waiting.total} waiting on others.${words}`, data: { ...Obj.parse(home), connections } };
       },
     }),
     ownerTool({

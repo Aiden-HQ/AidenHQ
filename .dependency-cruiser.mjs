@@ -63,6 +63,13 @@ export default {
       to: { path: "^core/(src|test|modules)/" },
     },
     {
+      name: "modules-through-sdk",
+      severity: "error",
+      comment: "Import the SDK (@aidenhq/core-sdk) or move the shared part into core/sdk; a module's tests may use core/test. [R:core.modules-through-sdk]",
+      from: { path: "^core/modules/[^/]+/", pathNot: "/test/" },
+      to: { path: "^core/(src|test)/" },
+    },
+    {
       name: "core-not-modules",
       severity: "error",
       comment: "core/src never imports core/modules: a module's behaviour is a declaration or worker code the host loads, so move shared code into core/src or the module's own folder. Fix: delete the import. [R:core.side-by-side]",

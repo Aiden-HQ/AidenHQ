@@ -123,7 +123,7 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
       assignee: z.union([z.string().min(1), z.object({ agent: z.string().min(1) })]).optional(),
       project: z.string().optional(),
       markers: z.array(z.string().min(1).max(300)).max(10).optional(),
-      marker: z.string().regex(/^[A-Za-z0-9:._/-]{3,200}$/, "a marker is 3 to 200 of A-Z a-z 0-9 : . _ / -").optional(),
+      marker: z.string().regex(/^[A-Za-z0-9:._/@-]{3,200}$/, "a marker is 3 to 200 of A-Z a-z 0-9 : . _ / @ -").optional(),
       related_markers: z.array(z.string().min(1).max(300)).max(10).optional(),
       dedupe_closed: z.boolean().optional(),
       labels: z.array(z.string().trim().min(1).max(60)).max(20).optional(),
