@@ -261,6 +261,27 @@ test("the head's tier comes from the PR's changed files, and a refused read fail
   expect(await rows(h, `select engine from ${T}.runs`)).toEqual([{ engine: "codex-native" }]);
 });
 
+test("a same-head author-kind change re-reads the tier", async () => {
+  const rules = { repos: [{ repo: REPO }] };
+  const entry = entryOf(readConfig(rules), REPO)!;
+  h = await fresh({ code_review: rules }, [
+    { filename: "src/a.ts", additions: 3, deletions: 0 },
+    { filename: "src/b.ts", additions: 3, deletions: 0 },
+    { filename: "src/c.ts", additions: 2, deletions: 0 },
+  ]);
+  // An outsider's small change is sensitive under the default rules: its opening review starts.
+  expect(await deliver(h, event("pull_request.opened", A, { author_kind: "outside" }))).toHaveLength(1);
+  expect(await rows(h, `select tier, tier_head, tier_config from ${T}.prs`)).toEqual([{ tier: "sensitive", tier_head: A, tier_config: `${entry.hash}:outsider` }]);
+  // The install's own App wrote the PR: the same head now reads as a member's small change, and starts no review.
+  expect(await deliver(h, event("pull_request.edited", A, { author_kind: "agent" }))).toEqual([]);
+  expect(await rows(h, `select tier, tier_head, tier_config from ${T}.prs`)).toEqual([{ tier: "trivial", tier_head: A, tier_config: `${entry.hash}:member` }]);
+  expect(await rows(h, `select head, engine from ${T}.runs`)).toEqual([{ head: A, engine: "codex-native" }]);
+  // A tier stored under the old rules-only key re-reads at its current head on the next tick.
+  await h.db.owner.pool.query(`update ${T}.prs set tier_config = '${entry.hash}' where repo = '${REPO}' and number = 7`);
+  await tick(h);
+  expect(await rows(h, `select tier, tier_head, tier_config from ${T}.prs`)).toEqual([{ tier: "trivial", tier_head: A, tier_config: `${entry.hash}:member` }]);
+});
+
 test("each head's aidenhq/review status is set when its verdict changes, and only then", async () => {
   h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
   const opened = await deliverAll(h, event("pull_request.opened", A));

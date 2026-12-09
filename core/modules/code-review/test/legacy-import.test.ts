@@ -5,7 +5,7 @@ import { legacyInvoke } from "../../../test/legacy-stage.ts";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { readConfig } from "../src/config.ts";
 import { CODE_REVIEW_DB } from "../src/legacy-import.ts";
-import { newRuns, reviewWorld } from "./world.ts";
+import { newRuns, reviewWorld, tick } from "./world.ts";
 
 let h: HostWorld | undefined;
 let mini: LegacyMini | undefined;
@@ -76,7 +76,7 @@ test("an open PR keeps its tier, its reviews, its push rounds and every finding'
   const run = () => legacyInvoke(h!, "code-review", mini!.root, [CODE_REVIEW_DB], { agents: { [AGENT_LEGACY]: AGENT_NEW } });
   expect(await run()).toMatchObject({ ok: true, value: { counts: { prs: { read: 1, carried: 1 }, runs: { carried: 5 }, findings: { carried: 3 } } } });
   expect(await rows(h, `select repo, number, head, base_ref, tier, tier_head, tier_config, base_sha, intent from ${T}.prs`)).toEqual([
-    { repo: REPO, number: 7, head: A, base_ref: "main", tier: "standard", tier_head: A, tier_config: ENTRY.hash, base_sha: BASE, intent: "Add a thing" },
+    { repo: REPO, number: 7, head: A, base_ref: "main", tier: "standard", tier_head: A, tier_config: `${ENTRY.hash}:member`, base_sha: BASE, intent: "Add a thing" },
   ]);
   expect(await rows(h, `select id, moment, kind, status, posted, partial from ${T}.runs order by created_at`)).toEqual([
     { id: "cr-open", moment: "open", kind: "auto", status: "done", posted: "posted", partial: null },
@@ -101,4 +101,15 @@ test("an open PR keeps its tier, its reviews, its push rounds and every finding'
   expect(await newRuns(h)).toEqual([]);
   // A second import changes nothing.
   expect(await run()).toMatchObject({ ok: true, value: { counts: { prs: { read: 1, carried: 1 }, runs: { carried: 5 }, findings: { carried: 3 } } } });
+});
+
+test("an imported tier whose recorded author kind the row can't reproduce is re-read", async () => {
+  h = await reviewWorld({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  mini = buildLegacyMini({ stores: [CODE_REVIEW_DB] });
+  const cls = JSON.stringify({ head: A, base: BASE, ref: "main", author: "member", association: "NONE", config: ENTRY.hash });
+  mini.insert(CODE_REVIEW_DB, "prs", { repo: REPO, number: 9, head: A, base: BASE, updated: "2026-12-01T10:00:00.000Z", author: "dev", open: 1, title: "Small change", tier: "trivial", rule: 0, why: "small", cls });
+  expect(await legacyInvoke(h, "code-review", mini.root, [CODE_REVIEW_DB], { agents: {} })).toMatchObject({ ok: true, value: { counts: { prs: { read: 1, carried: 1 } } } });
+  expect(await rows(h, `select tier, tier_head, tier_config from ${T}.prs where number = 9`)).toEqual([{ tier: null, tier_head: A, tier_config: null }]);
+  await tick(h);
+  expect(await rows(h, `select tier, tier_head, tier_config from ${T}.prs where number = 9`)).toEqual([{ tier: "standard", tier_head: A, tier_config: `${ENTRY.hash}:outsider` }]);
 });
