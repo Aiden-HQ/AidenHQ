@@ -299,6 +299,8 @@ test("an image fix task names its build source; an image this release does not d
     { target: retired, findings: [finding({ target: retired, finding_id: "p1", package: "libc6", vuln_id: "CVE-2026-1002" })] },
   ] });
   expect(await scanned(h, scan)).toMatchObject({ ok: { failure: null } });
+  // The rows stand in for ones carried from before the cutover: no core scan has verified the inventory yet.
+  await rows(h, "delete from mod_security.passes");
   const batch = (await mirrored(h)).items.map((i) => announced(i.row));
   const effects = (await op(h, "subscriber:security.on_security", { events: batch })) as Record<string, unknown>[];
   expect(effects).toHaveLength(1);
@@ -310,4 +312,14 @@ test("an image fix task names its build source; an image this release does not d
     { finding_id: "p1", verdict: "not-affected", verdict_reason: expect.stringContaining("Paperclip is retired") },
     { finding_id: "w1", verdict: null, verdict_reason: null },
   ]);
+});
+
+test("once a scan has listed an image as running, a Paperclip-named image is triaged like any other, never suppressed by its name", async () => {
+  h = await securityWorld();
+  const target = "image:aidenhq/paperclip:local";
+  expect(await scanned(h, result([], { targets: [{ target, findings: [finding({ target, finding_id: "p2", vuln_id: "CVE-2026-1003" })] }] }))).toMatchObject({ ok: { failure: null } });
+  const effects = (await op(h, "subscriber:security.on_security", { events: (await mirrored(h)).items.map((i) => announced(i.row)) })) as Record<string, unknown>[];
+  expect(effects).toHaveLength(1);
+  expect(String(effects[0]?.body)).toContain("docker ps");
+  expect(await rows(h, "select verdict from mod_security.findings where finding_id = 'p2'")).toEqual([{ verdict: null }]);
 });

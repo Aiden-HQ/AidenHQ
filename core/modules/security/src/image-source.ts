@@ -38,7 +38,7 @@ const KNOWN: [RegExp, (m: RegExpExecArray) => ImageFix][] = [
   [/^ci-runner$/, () => built("ci-runner", "core/modules/ci/runner/Dockerfile")],
   [/^voice-whisper$/, () => pinned("voice-whisper", "modules/voice/whisper/Dockerfile")],
   [/^primer-db$/, () => pinned("primer-db", "modules/primer/db/Dockerfile")],
-  [/^monitoring-(node-exporter|cadvisor|mcp-grafana)$/, (m) => pinned(`monitoring-${m[1]}`)],
+  [/^monitoring-(node-exporter|cadvisor|mcp-grafana)$/, (m) => pinned(`monitoring-${m[1]}`, `modules/monitoring/${m[1]}/Dockerfile`)],
   [/^pgvector\/pgvector$/, () => pinned("postgres")],
   [/^caddy$/, () => pinned("caddy")],
   [/^cloudflare\/cloudflared$/, () => pinned("cloudflared")],
@@ -64,12 +64,12 @@ export function imageFix(target: string): ImageFix {
 }
 
 /** The lines a fix task for an `image:` target opens with. */
-export function imageNote(target: string): string {
+export function imageNote(target: string, scanned = false): string {
   const f = imageFix(target);
   switch (f.kind) {
     case "built": return `Build source: ${f.dockerfile} (image ${f.image}). ${f.change}.`;
     case "pinned": return `Pinned image ${f.image}${f.source ? ` (built from ${f.source})` : ""}. ${f.change}.`;
-    case "retired": return `Not deployed: ${f.why}. Nothing to fix.`;
+    case "retired": return scanned ? `This release deploys no such image (${f.why}), yet the latest scan lists it running: check \`docker ps\` on the host before any work.` : `Not deployed: ${f.why}. Nothing to fix.`;
     case "unknown": return `Build source unknown: ${f.change}.`;
   }
 }

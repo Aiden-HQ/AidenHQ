@@ -26,7 +26,7 @@ function taskFor(d: Record<string, unknown>): { title: string; body: string } {
     body: [
       `${text(d.severity)} finding ${text(d.vuln_id)} (finding ${text(d.finding_id)}): ${where}. ${fix}`,
       text(d.url) ? `Advisory: ${text(d.url)}` : "",
-      text(d.target).startsWith("image:") ? imageNote(text(d.target)) : "",
+      text(d.target).startsWith("image:") ? imageNote(text(d.target), true) : "",
       `The same flaw may be in other targets: query src_security.findings for package ${text(d.package)}, version ${text(d.version)}, vuln_id ${text(d.vuln_id)}, and give them one verdict (finding_verdict takes that exact scope) and one fix task.`,
       "Verify it as your handbook's \"Each run\" says, record the verdict with finding_verdict, and file one fix task for the remediation. Close this task with the outcome.",
     ].filter(Boolean).join("\n\n"),
@@ -50,9 +50,11 @@ export async function onFinding(input: unknown, ctx: HostApi): Promise<Effect[]>
         const id = text(d.finding_id);
         // A resolved finding needs no task, and a reviewed false positive is not new work.
         if (!id || d.present !== true || !URGENT.has(text(d.severity)) || d.verdict === "not-affected") return [];
-        // An image this release does not deploy owes no work: the finding says so (a reviewed verdict, so nothing files a task for it) and no task is filed.
+        // An image this release does not deploy, in a store no core scan has verified yet (every row is carried from before the cutover),
+        // owes no work: the finding says so (a reviewed verdict, so nothing files a task for it) and no task is filed. Once a pass has
+        // run, a present row was listed running, so it is triaged like any other.
         const fix = text(d.target).startsWith("image:") ? imageFix(text(d.target)) : null;
-        if (fix?.kind === "retired") {
+        if (fix?.kind === "retired" && !(await query("select 1 from passes limit 1")).rowCount) {
           await query("select pg_advisory_xact_lock(hashtext('security.seq'))");
           await query(
             "update findings set verdict='not-affected', verdict_reason=$2, verdict_by='security', verdict_at=now(), at_severity=severity, at_fixed_version=fixed_version, at_fix_state=fix_state, at_present=present, seq=nextval('seq'), changed_at=now() where finding_id=$1 and verdict is null",
