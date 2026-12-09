@@ -241,6 +241,38 @@ test("a shortfall that never clears fails the pass instead of holding it forever
     expect((await w.rows("contact")).length).toBe(2);
   }), 120_000);
 
+test("a shortfall at one page does not spend a later page's retry budget", () => {
+  const attempts = new Map<string, number>();
+  return withWorld(contactsOnly, async (w, v) => {
+    v.spread(650);
+    v.pageCap = 150;
+    await w.connect();
+    await w.settle();
+    // Each page's first read is terminal-short; the retry finds the continuation the lagging index withheld. A counter
+    // carried from the resolved pages would cap a later page after a single retry and fail the whole walk.
+    for (let pass = 0; pass < 8; pass++) await w.advance(15 * MIN + 1_000);
+    const run = (await w.w.q("select finished, error from src_meta.ingest_run where source = 'hubspot' and scope = 'acct/contacts' order by finished_at desc limit 1"))[0];
+    expect(run).toMatchObject({ finished: true, error: null });
+    // A page short once is retried, not charged against the next page's budget: no pass may fail along the walk.
+    const failed = (await w.w.q("select count(*)::int as n from src_meta.ingest_run where source = 'hubspot' and scope = 'acct/contacts' and error is not null"))[0];
+    expect(Number(failed.n)).toBe(0);
+    const ids = (await w.rows("contact")).map((r) => String(r.contact_id));
+    expect(ids.length).toBe(650);
+    expect(new Set(ids).size).toBe(650);
+  }, {
+    wrap: (vendor) => (tool, args) => {
+      const spec = JSON.stringify(args);
+      if (tool !== "search_crm_objects" || !spec.includes('"operator":"LT"')) return vendor(tool, args);
+      const answer = vendor(tool, args);
+      const since = /"operator":"GTE","value":"([^"]+)"/.exec(spec)?.[1];
+      if (since === undefined || typeof answer !== "object" || answer === null || !("results" in answer) || !Array.isArray(answer.results)) return answer;
+      const attempt = (attempts.get(since) ?? 0) + 1;
+      attempts.set(since, attempt);
+      return attempt === 1 ? { ...answer, total: answer.results.length + 5, paging: undefined } : answer;
+    },
+  });
+}, 120_000);
+
 test("history counts only records before the live start", () =>
   withWorld(contactsOnly, async (w, v) => {
     v.liveOnly();

@@ -58,7 +58,7 @@ export function hubspotVendor() {
           const served = t?.operator !== "GTE" && tieRounds === 1 && this.hideFirstRound > 0 ? list.filter((r) => r.id >= 1000 + this.hideFirstRound) : list;
           const limit = Number(args.limit);
           const cap = t?.operator === "GTE" ? this.pageCap : this.tieCap;
-          const page = t?.operator === "GTE" ? gtePages++ : 0;
+          const page = t?.operator === "GTE" && until !== undefined ? ++gtePages : 0;
           const visible = t?.operator === "GTE" && page === 1 && this.hideFirstGte !== undefined ? served.filter((r) => r.id !== this.hideFirstGte) : served;
           const got = visible.slice(0, Math.min(limit, cap ?? limit));
           const next = got.length < visible.length ? got.length : undefined;
