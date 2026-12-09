@@ -9,11 +9,12 @@
 // from the request. Revising its own document is Tier 1: the AI reviewer decides.
 import { createHash } from "node:crypto";
 import type { Executor } from "@aidenhq/sdk/executor";
+import { agentOf, agentOfArgs, type PrimerAgent } from "./agent.js";
 import { fileLedger, type Ledger } from "./ledger.js";
 import { fileOwners, type Owner, type Owners } from "./owners.js";
 import { titleOf, type Call } from "./lookup.js";
 
-export type Publish = { title?: string; content: string; format: "markdown" | "html"; description?: string; documentId?: string; versionNote?: string; baseVersionNumber?: number; path?: string; own?: true; private?: true; repo_key?: string; by?: Owner };
+export type Publish = { title?: string; content: string; format: "markdown" | "html"; description?: string; documentId?: string; versionNote?: string; baseVersionNumber?: number; path?: string; own?: true; private?: true; repo_key?: string; by?: Owner; agent?: PrimerAgent };
 
 const str = (v: unknown) => (typeof v === "string" && v.trim() ? v : undefined);
 
@@ -136,7 +137,7 @@ function reasonOf(p: any): string {
 
 const byOf = (r: { agent?: string }, task: string): Owner | undefined => (r.agent && task ? { agent: r.agent, task } : undefined);
 
-export interface Private { makePrivate(documentId: string, title: string): Promise<void>; done: Ledger }
+export interface Private { makePrivate(documentId: string, title: string, agent?: PrimerAgent): Promise<void>; done: Ledger }
 /** A report's document is created with this title, before it is private: it names no repo. Its real title is set once private. */
 const NEUTRAL_TITLE = "Repo review";
 const PLACEHOLDER = "This private report is being prepared.";
@@ -148,6 +149,10 @@ export function publisher(call: Call, owners: Owners = fileOwners(), priv: Priva
       const args = normalise(req.args, req.requester?.kind === "job");
       const by = byOf(req.requester ?? {}, req.task);
       if (by) args.by = by;
+      // The acting agent travels in the record's args, so execute can send Primer-Agent on every write it makes. A record
+      // filed before that attribute existed must replan exactly as filed, or the kernel reads the approved write as stale.
+      const agent = req.revalidate === true ? agentOfArgs(req.args?.agent) : agentOf(req.requester);
+      if (agent) args.agent = agent;
       const owner = args.documentId ? owners.get(args.documentId) : undefined;
       if (owner && by && owner.agent === by.agent && owner.task === by.task) args.own = true;
       // A module's private report (module.yaml filed_by) only: its versions are the one report document's and stay at the floor; only a module identity, which no agent can hold, counts. An agent never repoints a repo's report.
@@ -158,7 +163,7 @@ export function publisher(call: Call, owners: Owners = fileOwners(), priv: Priva
       // A revised document is named by the title read from the document itself, never by a title the request carries: a
       // request can name one document's id and another's title, and the owner must approve the document that will change.
       // Unreadable (or past its deadline), the card says "the document" rather than guess.
-      const title = args.documentId ? await titleOf(call, args.documentId, req.revalidate === true) : undefined;
+      const title = args.documentId ? await titleOf(call, args.documentId, req.revalidate === true, req.requester) : undefined;
       const named = args.documentId ? (title ? `"${title}"` : "the document") : `"${args.title}"`;
       return {
         args,
@@ -179,7 +184,8 @@ export function publisher(call: Call, owners: Owners = fileOwners(), priv: Priva
     async execute(rec) {
       const a = normalise(rec.args, true);
       const by: Owner | undefined = rec.args?.by?.agent && rec.args.by.task ? { agent: String(rec.args.by.agent), task: String(rec.args.by.task) } : undefined;
-      if (!a.private) return write(a, by);
+      const agent = agentOfArgs(rec.args?.agent);
+      if (!a.private) return write(a, by, agent);
       // A new document per report, once: the report is keyed by its repo and version note (which names its batch), so a write filed
       // again (its answer lost, a restart) finds what the first one did. Created with a placeholder, made private, and only then
       // given the report: it has no collaborators until the owner shares it, so nobody else can read it, not even for a moment.
@@ -189,18 +195,18 @@ export function publisher(call: Call, owners: Owners = fileOwners(), priv: Priva
         if (had) return { ok: true, text: had };
         let id = priv.done.get(`${key}#doc`);
         if (!id) {
-          const made = await write({ ...a, content: PLACEHOLDER, description: undefined, title: NEUTRAL_TITLE }, undefined);
+          const made = await write({ ...a, content: PLACEHOLDER, description: undefined, title: NEUTRAL_TITLE }, undefined, agent);
           if (!made.ok) return made;
           id = /\(document ([A-Za-z0-9-]+)\)/.exec(made.text)?.[1];
           if (!id) return { ok: false, text: `${made.text}: its id wasn't in Primer's answer, so the report wasn't added` };
           priv.done.set(`${key}#doc`, id);
         }
         try {
-          await priv.makePrivate(id, a.title ?? `Repo review: ${a.repo_key}`);
+          await priv.makePrivate(id, a.title ?? `Repo review: ${a.repo_key}`, agent);
         } catch (e) {
           return { ok: false, text: `document ${id} (a placeholder) couldn't be made private (${(e as Error).message.slice(0, 200)}), so the report wasn't added` };
         }
-        const out = applied(await write({ ...a, documentId: id }, undefined));
+        const out = applied(await write({ ...a, documentId: id }, undefined, agent));
         if (out.ok) priv.done.set(key, out.text);
         return out;
       });
@@ -221,21 +227,21 @@ export function publisher(call: Call, owners: Owners = fileOwners(), priv: Priva
     return r.ok && /^No new version on Primer/.test(r.text) ? { ok: false, text: `${r.text} So the report wasn't published.` } : r;
   }
 
-  async function write(a: Publish, by: Owner | undefined) {
+  async function write(a: Publish, by: Owner | undefined, agent?: PrimerAgent) {
     if (a.documentId) {
       // A call that threw may have landed: read the versions back instead of publishing again.
-      const r = await call("primer_add_version", { documentId: a.documentId, content: a.content, format: a.format, ...(a.versionNote ? { versionNote: a.versionNote } : {}), ...(a.baseVersionNumber ? { baseVersionNumber: a.baseVersionNumber } : {}) }).catch(async (e: Error) => {
+      const r = await call("primer_add_version", { documentId: a.documentId, content: a.content, format: a.format, ...(a.versionNote ? { versionNote: a.versionNote } : {}), ...(a.baseVersionNumber ? { baseVersionNumber: a.baseVersionNumber } : {}) }, undefined, agent).catch(async (e: Error) => {
         // ignore: a failed read reads as none
-        const seen = a.versionNote && (await call("primer_list_versions", { documentId: a.documentId! }).catch(() => undefined))?.text.includes(a.versionNote);
+        const seen = a.versionNote && (await call("primer_list_versions", { documentId: a.documentId! }, undefined, agent).catch(() => undefined))?.text.includes(a.versionNote);
         return seen ? { text: "a version with this note is on Primer: read its versions for the number", isError: false } : { text: `outcome unknown (${e.message}): check the document's versions on Primer before publishing again`, isError: true };
       });
       return r.isError ? { ok: false, text: r.text.slice(0, 2000) } : { ok: true, text: versionResult(a.documentId, r.text) };
     }
-    const r = await call("primer_create_document", { title: a.title, content: a.content, format: a.format, ...(a.description ? { description: a.description } : {}) })
+    const r = await call("primer_create_document", { title: a.title, content: a.content, format: a.format, ...(a.description ? { description: a.description } : {}) }, undefined, agent)
       .catch((e: Error) => ({ text: `outcome unknown (${e.message}): look for the document on Primer before publishing again`, isError: true }));
     if (r.isError) return { ok: false, text: r.text.slice(0, 2000) };
     let ref = documentRef(r.text);
-    if (!ref.documentId && ref.url) ref = { ...ref, ...documentRef((await call("primer_resolve_url", { url: ref.url })).text) };
+    if (!ref.documentId && ref.url) ref = { ...ref, ...documentRef((await call("primer_resolve_url", { url: ref.url }, undefined, agent)).text) };
     if (ref.documentId && by) owners.set(ref.documentId, by);
     return { ok: true, text: `Published on Primer: ${ref.url ?? "(no link in Primer's answer)"}${ref.documentId ? ` (document ${ref.documentId})` : ""}` };
   }

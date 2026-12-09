@@ -30,8 +30,11 @@ export type Book = {
   mergeAsks: number;
   /** The PR was moved onto the default branch: its base is brought in before it merges (until a new head shows it in). */
   retargeted: boolean;
-  /** The fix asked at this head (whatever it covered): whether its task has ended (then it ended with nothing pushed). */
+  /** The fix asked at this head (whatever it covered), or one still at work from an earlier head: whether its task has ended
+   *  (then it ended with nothing pushed). */
   fixAsked: { ended: boolean } | null;
+  /** A Ship-filed fix task is still at work: the round waits for it even when nothing is wanted at this head. */
+  busy: boolean;
   /** What the approval check says while it fails (null when it doesn't, or the module isn't answering). */
   carry: Carry | null;
   /** The head the one smaller retry of the approval check was asked at; a later head that still fails is dismissed. */
@@ -138,6 +141,8 @@ export function decide(s: Settings, b: Book, f: Facts, paused: boolean): Decisio
   // A branch update asked at this head that still leaves it behind after a while did not land: a person looks.
   const behind = (): Decision =>
     b.asked.update === undefined ? update("it is behind its base") : b.asked.update >= LAND_MS ? { kind: "hold", hold: "stall", why: "GitHub's branch update did not bring the base in" } : { kind: "idle", why: "the branch is being updated" };
+  // A fix task still at work holds every branch update until it ends: its push may still change this head (a retarget's included).
+  if (b.busy) return { kind: "idle", why: "a fix task is still at work" };
   // Nothing moves on the head it was retargeted at: the update's new head (or GitHub's word that there is nothing to bring in,
   // subscriber.ts `onOutcome`) ends the wait.
   if (b.retargeted) return b.asked.update === undefined ? update("it must take the default branch in") : behind();
@@ -201,7 +206,11 @@ export function decide(s: Settings, b: Book, f: Facts, paused: boolean): Decisio
     return again(b, "approve", "the App's approval", { kind: "ask", ask: "approve" }, "the App's approval was asked for at this head");
   }
   // The code host's own verdict (checks, code review, receipts, the merge queue) comes first: a merge is asked only when it says merge.
-  if (!f.ready) return { kind: "idle", why: "waiting for the code host's merge verdict" };
+  // One it says needs something done (a branch rule, a change request, a skipped scan) holds the PR where a person and the Fleet
+  // Steward see why; waiting on it would never end. The hold is quiet: only a person can clear its blocker, and a push from the fix's
+  // agent would cancel an approval without clearing it (subscriber.ts rechecks the verdict as branch rules change).
+  if (!f.ready && f.verdict.do === "fail") return { kind: "hold", hold: "stall", why: refusesWhy(f.verdict.why), quiet: true };
+  if (!f.ready) return { kind: "idle", why: `waiting for the code host's merge verdict${f.verdict.why ? `: ${f.verdict.why}` : ""}` };
   // A repo code review doesn't watch has no tier: its own `unwatched` rule says whether Ship merges it.
   const rule = f.tier ? s.by_tier[f.tier].merge : s.unwatched.merge;
   if (rule !== "ready") return { kind: "idle", why: "this repo's settings leave the merge to a person" };
@@ -210,6 +219,10 @@ export function decide(s: Settings, b: Book, f: Facts, paused: boolean): Decisio
   return { kind: "merge" };
 }
 
+/** The start of a hold on the code host's `fail` verdict: it lifts at the same head once that verdict no longer fails (subscriber.ts). */
+export const REFUSES = "the code host won't merge it: ";
+/** Its words for one verdict, with the code host's own reason when it gave one. */
+export const refusesWhy = (why: string | undefined) => `${REFUSES}${why || "no reason given"}`;
 // A held or paused status: the next round that works the PR again says so with the hand-off line.
 export const HELD = "Ship stopped working on this pull request: ";
 export const PAUSED = "Ship is paused on this pull request (a draft or the stop label). Take it off to resume.";

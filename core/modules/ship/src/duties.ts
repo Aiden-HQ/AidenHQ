@@ -13,8 +13,9 @@ import type { HostApi } from "@aidenhq/core-sdk";
 import { retryAtOf, z } from "@aidenhq/core-sdk";
 import { CLOSE, DELETE_BRANCH, NOTE, readFacts, sweepPage } from "./codehost.ts";
 import { health, passKey } from "./health.ts";
+import { REFUSES } from "./round.ts";
 import { effective } from "./settings.ts";
-import { again, call, MERGE_WAIT, PUT_OFF, QUIET_MARKER, type Cfg, type Effect, type Query } from "./subscriber.ts";
+import { again, call, drainPending, MERGE_WAIT, pass, PUT_OFF, QUIET_MARKER, type Cfg, type Effect, type Query } from "./subscriber.ts";
 
 const DAILY = "20 hours";
 const WAITING_PER_TICK = 20;
@@ -22,6 +23,8 @@ const QUIET_PER_TICK = 100;
 const SWEEP_PER_TICK = 100;
 /** A reminder counts once GitHub holds it within this long of Ship asking for it (the wait runs from the ask). */
 const REMINDER_LAG_MS = 3_600_000;
+/** A held code-host refusal is rechecked this often: its rules change with no event of its own (a person lifts a rule). */
+const REFUSAL_RECHECK = "30 minutes";
 const DAILY_MS = 20 * 3_600_000;
 const nudgeWords = (days: number, closeIn: number, author: string) => `This pull request has been quiet for ${days} days. It will be closed in ${closeIn} more days unless there is new activity from @${author}.`;
 
@@ -151,33 +154,54 @@ async function sweep(q: Query, ctx: HostApi, position: string, cfg: Cfg, halt: H
 async function waiting(q: Query, ctx: HostApi, position: string, cfg: Cfg, halt: Halt): Promise<Effect[]> {
   // Only repos Ship works now, so a disabled repo's PRs never hold the page; each PR picked moves to the back, so one whose
   // round fails or waits on something else never starves the rest.
-  const repos = (await q(`select distinct repo from adoptions where state = 'active' or (state = 'held' and held_for = 'repair') or (state <> 'closed' and rounded_at = ${PUT_OFF})`)).rows.map((r) => String(r.repo)).filter((r) => effective(cfg.raw, r, cfg.fleet)?.enabled);
+  const repos = (await q(`select distinct repo from adoptions where state = 'active' or (state = 'held' and held_for = 'repair') or (state <> 'closed' and rounded_at = ${PUT_OFF}) or (state = 'held' and held_kind = 'stall' and held_why like $1)`, [`${REFUSES}%`])).rows.map((r) => String(r.repo)).filter((r) => effective(cfg.raw, r, cfg.fleet)?.enabled);
   if (!repos.length) return [];
   const { rows } = await q(
     `update adoptions a set rounded_at = now() from (
-       select a.repo, a.number, a.rounded_at as prior from adoptions a where a.repo = any($1) and (a.state = 'active' or (a.state = 'held' and a.held_for = 'repair') or (a.state <> 'closed' and a.rounded_at = ${PUT_OFF}))
+       select a.repo, a.number, a.rounded_at as prior from adoptions a where a.repo = any($1)
+         -- A PR with events still pending is rounded once they have landed (a hand-back among them must come first).
+         and not exists (select 1 from pending p where p.repo = a.repo and p.number = a.number)
+         and (a.state = 'active' or (a.state = 'held' and a.held_for = 'repair') or (a.state = 'held' and a.held_kind = 'stall' and a.held_why like $2 and (a.rounded_at is null or a.rounded_at < now() - interval '${REFUSAL_RECHECK}')) or (a.state <> 'closed' and a.rounded_at = ${PUT_OFF}))
          and (a.merge_asked_at < now() - interval '${MERGE_WAIT}' or a.rounded_at is null or a.rounded_at < now() - interval '30 minutes'
               or exists (select 1 from asks k where k.repo = a.repo and k.number = a.number and k.head = a.head and k.kind = 'rerun' and k.at < now() - interval '3 minutes' and (a.rounded_at is null or a.rounded_at < k.at + interval '3 minutes'))
               or exists (select 1 from repairs p where p.repo = a.repo and p.number = a.number and p.head = a.head and p.phase in ('check', 'apply') and p.started_at < now() - interval '5 minutes'))
        order by a.rounded_at nulls first limit ${WAITING_PER_TICK}) p
      where a.repo = p.repo and a.number = p.number
      returning a.repo, a.number, p.prior`,
-    [repos],
+    [repos, `${REFUSES}%`],
   );
   // A PR the tick never reached (GitHub's budget ran out) was stamped as rounded: it is due again at once, first in line (put off, so a held one stays due).
   const unreached = async (prs: { repo: string; number: number }[]) => void (await q(`update adoptions set rounded_at = ${PUT_OFF} where (repo, number) in (select * from unnest($1::text[], $2::int[]))`, [prs.map((p) => p.repo), prs.map((p) => p.number)]));
   // In the order picked (a round can be cut short by the call's room, subscriber.ts `again`): the longest waiting first.
   rows.sort((x, y) => (x.prior === null ? -1 : y.prior === null ? 1 : new Date(String(x.prior)).getTime() - new Date(String(y.prior)).getTime()));
-  return each("the round of", rows.map((r) => ({ repo: String(r.repo), number: Number(r.number) })), (pr) => again(q, ctx, position, pr, cfg, true), halt, unreached);
+  const putOff = new Set(rows.filter((r) => r.prior !== null && new Date(String(r.prior)).getTime() === 0).map((r) => `${String(r.repo)}#${String(r.number)}`));
+  // A full page of rounds events put off leaves more of them now: the pass asks for another (`pass.more`). Rounds due on time
+  // (a merge waited on, a stale round) stay one page a tick, so a large fleet never chains passes.
+  if (rows.length === WAITING_PER_TICK && putOff.size === rows.length) pass.more = true;
+  return each("the round of", rows.map((r) => ({ repo: String(r.repo), number: Number(r.number) })), async (pr) => {
+    try {
+      return await again(q, ctx, position, pr, cfg, true);
+    } catch (err) {
+      // A round an event put off stays due when its read fails (a held PR is rounded only while put off): the next pass tries again.
+      if (putOff.has(`${pr.repo}#${pr.number}`)) await unreached([pr]);
+      // A failing round asks for no pass at once: the tick tries it again.
+      pass.failed = true;
+      throw err;
+    }
+  }, halt, unreached);
 }
 
-/** The tick's handler: nothing runs while Ship is paused. Its effects stay within a subscriber reply's 500 (a daily duty
- *  pages: what it leaves is due on the next tick). */
-export async function onTick(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg): Promise<Effect[]> {
+/** The tick's handler, and `ship.due`'s (`asked`: the event handlers' ask, which runs no daily duty); nothing runs while Ship
+ *  is paused. Its effects stay within a subscriber reply's 500
+ *  (a daily duty pages: what it leaves is due on the next tick). */
+export async function onTick(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg, asked = false): Promise<Effect[]> {
   const position = z.object({ position: z.string() }).loose().parse(raw).position;
+  // Paused, nothing runs and the pending events wait (an opening or a hand-off adopts once Ship resumes, as it would have).
   if (cfg.paused) return [];
+  const pending = await drainPending(q, ctx, position, cfg);
   const halt: Halt = {};
-  const out = await waiting(q, ctx, position, cfg, halt);
+  const out = [...pending, ...(await waiting(q, ctx, position, cfg, halt))];
+  if (asked) return out;
   for (const [name, duty] of [["quiet", quiet], ["sweep", sweep]] as const) {
     // With GitHub's budget used up, a daily duty is not claimed (its reads would all be refused); one it stopped partway is claimed again by the next tick.
     if (halt.at !== undefined || !(await due(q, name))) continue;

@@ -115,7 +115,8 @@ if [ "$cmd" = ship ]; then
   dirty=$(git -C "$dir" status --porcelain) || { say "could not read the state of $dir"; exit 1; }
   [ -z "$dirty" ] || { say "$dir has uncommitted changes: commit them on a branch of your own and check out again"; exit 2; }
   # A fork's code is outside code: this box keeps its grants, so only a PR from this repository itself is checked out (a fork's goes to an untrusted task).
-  from=$(gh api "repos/$repo/pulls/$n" --jq '.head.repo.full_name // ""') || { say "could not read $link"; exit 1; }
+  pr=$(gh api "repos/$repo/pulls/$n" --jq '[.head.repo.full_name // "", .head.ref] | @tsv') || { say "could not read $link"; exit 1; }
+  from=$(printf '%s' "$pr" | cut -f1) ref=$(printf '%s' "$pr" | cut -f2)
   [ "$(lower "$from")" = "$(lower "$repo")" ] || { say "$link is from ${from:-a deleted fork}, not $repo: a fork's code is outside code and is never checked out here"; exit 2; }
   out=$(post application/json --data "$(jq -nc --arg r "$repo" '{repo: $r}')" "$AIDENHQ_GATEWAY_URL/git-token") || { say "the kernel didn't answer a token request"; exit 1; }
   [ "$(printf '%s' "$out" | tail -n 1)" = 200 ] || { say "no read token for $repo: $(printf '%s' "$out" | sed '$d' | head -c 300)"; exit 1; }
@@ -139,6 +140,7 @@ if [ "$cmd" = ship ]; then
   [ -z "$clash" ] || { say "$dir holds an ignored file the PR tracks ($clash), which a checkout would overwrite: move it away and check out again"; exit 2; }
   git -C "$dir" checkout --quiet -B "ship-pr-$n" "$head"
   git -C "$dir" update-ref "refs/ship/base/pr-$n" "$head" # the PR's own review covers what lands on top of this: self-review starts here
+  git -C "$dir" config "ship.pr-$n.branch" "$ref" # the PR's head branch, where the fix is published from: its self-review starts there too
   printf '%s: ship-pr-%s is checked out at %s in %s\n' "$link" "$n" "$(printf '%s' "$head" | cut -c1-12)" "$dir"
   exit 0
 fi

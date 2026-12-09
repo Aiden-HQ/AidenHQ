@@ -52,6 +52,10 @@ worker: { entry: src/main.ts }`,
   pr_state: async (a, ctx) => {
     await ctx.db.query("insert into asked (args) values ($1)", [JSON.stringify(a)]);
     const f = (await ctx.db.query("select f from facts")).rows[0].f;
+    if (f.readFails) {
+      await ctx.db.query("update facts set f = jsonb_set(f, '{readFails}', to_jsonb(($1::int) - 1))", [f.readFails]);
+      throw new Error("the read failed: a transient outage");
+    }
     const names = f.failingNames ?? Array.from({ length: f.checks.failing }, (_, i) => "ci" + i);
     const base = f.checks.state === "red" ? names.map((name) => ({ name, status: "failure" })) : [{ name: "ci", status: f.checks.state === "pending" ? "in_progress" : "success" }];
     // The approval check, as the code host lists it: the required context, or its neutral observe twin.
@@ -65,7 +69,7 @@ worker: { entry: src/main.ts }`,
     const next_checks_from = !cut && pages !== undefined && start + 1 < pages.length ? \`run:\${checks.at(-1)?.name}\` : undefined;
     const head = f.checksPagesMove && a.checks_from !== undefined ? "h2" : f.head;
     const ready = f.review.passed && f.checks.state === "green" && !f.retarget && !f.needsApproval;
-    return { state: f.state.toUpperCase(), head, head_ref: f.headRef ?? "agent/1/x", title: f.title ?? "feat: a change", author: f.author ?? "zed", draft: f.draft, fork: f.fork, head_repo: f.fork ? "zed/api" : "acme/api", can_modify: f.canModify ?? false, labels: f.labels, merge_state: f.dirty ? "DIRTY" : f.behind ? "BEHIND" : null, review_requested: f.reviewRequested ?? false, changes_requested: f.changesRequested ?? false, task: f.task ?? null, published: f.published ?? false, checks, ...((stuck ?? next_checks_from) ? { next_checks_from: stuck ?? next_checks_from } : {}), ...(cut ? { checks_cut: true } : {}), open_findings: f.review.open_findings, tier: f.tier ?? null, member_comments: f.member_comments, approved: f.approved ?? false, stale_app_approval: f.staleApproval ?? false, app_approved_here: f.appApproved ?? false, open_threads: (f.threads ?? []).map((t) => ({ id: t.id, comment: t.comment, path: t.path ?? "a.ts", author: "maya", can_resolve: t.canResolve ?? true })), merge: ready ? (f.queue ? { do: "merge", via: "queue" } : { do: "merge" }) : f.retarget ? { do: "wait", retarget: "main" } : f.needsApproval ? { do: "wait", approval: true } : { do: "wait" } };
+    return { state: f.state.toUpperCase(), head, head_ref: f.headRef ?? "agent/1/x", title: f.title ?? "feat: a change", author: f.author ?? "zed", draft: f.draft, fork: f.fork, head_repo: f.fork ? "zed/api" : "acme/api", can_modify: f.canModify ?? false, labels: f.labels, merge_state: f.dirty ? "DIRTY" : f.behind ? "BEHIND" : null, review_requested: f.reviewRequested ?? false, changes_requested: f.changesRequested ?? false, task: f.task ?? null, published: f.published ?? false, checks, ...((stuck ?? next_checks_from) ? { next_checks_from: stuck ?? next_checks_from } : {}), ...(cut ? { checks_cut: true } : {}), open_findings: f.review.open_findings, tier: f.tier ?? null, member_comments: f.member_comments, approved: f.approved ?? false, stale_app_approval: f.staleApproval ?? false, app_approved_here: f.appApproved ?? false, open_threads: (f.threads ?? []).map((t) => ({ id: t.id, comment: t.comment, path: t.path ?? "a.ts", author: "maya", can_resolve: t.canResolve ?? true })), merge: f.mergeFail ? { do: "fail", why: f.mergeFail } : ready ? (f.queue ? { do: "merge", via: "queue" } : { do: "merge" }) : f.retarget ? { do: "wait", retarget: "main" } : f.needsApproval ? { do: "wait", approval: true } : { do: "wait" } };
   },
   github_issue_read: () => ({}),
   repo_permission: (a) => ({ member: a.login === "maya" }),
@@ -90,7 +94,7 @@ worker: { entry: src/main.ts }`,
 /** The facts a test sets: the reduced shape the stand-in turns into pr_state. `failingNames` names the red checks. */
 type WorldFacts = {
   state: "open" | "closed" | "merged"; head: string; headRef: string; title?: string; author?: string; draft: boolean; fork: boolean; canModify?: boolean; labels: string[];
-  task: string | null; published?: boolean; dirty: boolean; behind?: boolean; retarget?: boolean; queue?: boolean; reviewRequested?: boolean; changesRequested?: boolean; checks: { state: "green" | "red" | "pending"; failing: number }; failingNames?: string[]; checksPages?: { name: string; status: string; required?: boolean }[][]; checksCut?: boolean; checksCutAt?: number; checksStuck?: boolean; checksPagesMove?: boolean;
+  task: string | null; published?: boolean; dirty: boolean; behind?: boolean; retarget?: boolean; queue?: boolean; reviewRequested?: boolean; changesRequested?: boolean; checks: { state: "green" | "red" | "pending"; failing: number }; failingNames?: string[]; mergeFail?: string; checksPages?: { name: string; status: string; required?: boolean }[][]; checksCut?: boolean; checksCutAt?: number; checksStuck?: boolean; checksPagesMove?: boolean; readFails?: number;
   tier: "skip" | "trivial" | "standard" | "sensitive" | null; review: { passed: boolean; open_findings: number }; member_comments: number; approved?: boolean; needsApproval?: boolean; staleApproval?: boolean; appApproved?: boolean; threads?: { id: string; comment: number; path?: string; canResolve?: boolean }[]; holds?: "pass" | "fail" | "pending" | "observe"; regenRun?: "none" | "running" | "done" | "failed";
 };
 const FACTS_OK: WorldFacts = { task: null, headRef: "agent/1/x", state: "open", head: "h1", draft: false, fork: false, labels: [], dirty: false, checks: { state: "green", failing: 0 }, tier: "standard", review: { passed: true, open_findings: 0 }, member_comments: 0 };
@@ -187,4 +191,17 @@ export async function resetShipWorld(h: ShipWorld): Promise<void> {
   h.checks.view = { state: "running", result: null, receipt: null };
   h.checks.kept = { none: true };
   await h.facts({});
+}
+
+let duePosition = 700_000;
+const isEmit = (e: unknown) => typeof e === "object" && e !== null && "kind" in e && e.kind === "emit";
+/** A subscriber call as the kernel makes it, then the work pass it asks for with its `ship.due` (the live subscription would run it next): the effects of both, the pass's after the call's. */
+export async function handled(h: ShipWorld, name: string, input: unknown, deadlineMs = 20_000): Promise<unknown[]> {
+  const r = await h.host.workers.invoke("ship", name, input, deadlineMs, {});
+  if (!("ok" in r)) throw new Error(`${name}: ${r.why}`);
+  const first = Array.isArray(r.value) ? r.value : [];
+  if (!first.some(isEmit)) return first;
+  const pass = await h.host.workers.invoke("ship", "subscriber:ship.on_ship", { events: [{ position: String(duePosition++), source: "ship", kind: "ship.due", actor: { kind: "system" }, body: {} }] }, 20_000, {});
+  if (!("ok" in pass)) throw new Error(`ship.due: ${pass.why}`);
+  return [...first.filter((e) => !isEmit(e)), ...(Array.isArray(pass.value) ? pass.value.filter((e) => !isEmit(e)) : [])];
 }

@@ -352,6 +352,17 @@ test("task_create files under this task, or under another task of the agent's ow
   expect(await childrenOf(w, theirs)).toEqual([]);
 });
 
+test("task_create refuses an agent's task with no brief, and files the owner's on its title alone", async () => {
+  w = await fresh();
+  const agent = await w.agent("filer");
+  await w.agent("other");
+  w.replyAs(agent, { events: calls(call("c1", "core__task_create", { title: "Fix the thing", assignee: { agent: "other" } }), call("c2", "core__task_create", { title: "Read the brief", assignee: "owner" })) }, { events: answer("NO_REPLY") });
+  const t = await w.task(agent, { title: "filing" });
+  await w.settled(t);
+  expect(outputs(w)).toContain("error: no_body: an agent's task needs its brief in `body` (what to do and what done looks like): nothing was filed, so call task_create again with it");
+  expect((await childrenOf(w, t)).length).toBe(1);
+});
+
 test("task_create asks the push policy when security work files a task: an agent's task for a repo with security PRs off is refused, and the owner's is filed once per finding", async () => {
   const asked: string[] = [];
   w = await alone({ filing: async (_from, text) => (asked.push(text), text.includes("off/repo") ? { off: ["off/repo"], words: "Security fix PRs are off for off/repo" } : undefined) });

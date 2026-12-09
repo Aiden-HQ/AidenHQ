@@ -3,7 +3,7 @@ import legacyImport from "./legacy-import.ts";
 import { onTick } from "./duties.ts";
 import { tracked } from "./health.ts";
 import page from "./page.html" with { type: "text" };
-import { handle, onOutcome } from "./subscriber.ts";
+import { DUE, handle, onOutcome } from "./subscriber.ts";
 import { checkArgs, shipTools, validateSettings } from "./tools.ts";
 
 const obj = (properties: Record<string, unknown>, required: string[] = []) => ({ type: "object", properties, required, additionalProperties: false });
@@ -33,7 +33,10 @@ export default defineModule({
     },
     // `subscriber:ship.<handler>`, the handler the `subscribes` entry names.
     // Each batch counts toward Ship's health (health.ts): a pass failing for 15 minutes reaches the fleet's settler.
-    subscriber: (rest, input, ctx) => tracked(rest, input, ctx, () => handle(rest.startsWith("ship.") ? rest.slice("ship.".length) : rest, input, ctx, { on_ship: (q, ctx, raw, cfg) => (z.object({ kind: z.string() }).loose().safeParse(raw).data?.kind === "call.outcome" ? onOutcome(q, ctx, raw, cfg) : onTick(q, ctx, raw, cfg)) })),
+    subscriber: (rest, input, ctx) => tracked(rest, input, ctx, () => handle(rest.startsWith("ship.") ? rest.slice("ship.".length) : rest, input, ctx, { on_ship: (q, ctx, raw, cfg) => {
+      const kind = z.object({ kind: z.string() }).loose().safeParse(raw).data?.kind;
+      return kind === "call.outcome" ? onOutcome(q, ctx, raw, cfg) : onTick(q, ctx, raw, cfg, kind === DUE);
+    } })),
     // The push gate's question (`codehost:facts`, kernel-routed to every module providing publish_facts): the adoption on
     // this branch as the code host's Ship type, or nothing when Ship does not hold it.
     "codehost": async (rest, input, ctx) => {
@@ -46,9 +49,12 @@ export default defineModule({
       // The kill switch stops pushes too, read live: work filed before the pause doesn't land while it holds.
       const paused = z.object({ ship_paused: z.object({ value: z.unknown() }).optional() }).parse(await ctx.host("settings.read", { keys: ["ship_paused"] })).ship_paused?.value === true;
       const hold = !q.task ? { kind: "no-task", reason: "the push names no task" } : paused ? { kind: "paused", reason: "Ship is paused" } : r.state === "active" ? undefined : { kind: String(r.state), ...(r.held_kind ? { heldKind: String(r.held_kind) } : {}), ...(r.held_for ? { heldFor: String(r.held_for) } : {}), ...(r.held_why ? { reason: String(r.held_why) } : {}) };
-      // Ship owns an active adoption once it has filed a fix task: only that generation's tasks push; a repair hold hands it back.
-      // A row without a task names no task that could push, so it never takes the opener's push away.
-      const filedRows = (await ctx.db.query("select task from fixes where repo = $1 and number = $2 and generation = $3 and task is not null and not ended", [q.repo.toLowerCase(), r.number, r.generation])).rows;
+      // Ship owns an active adoption once it has asked a fix: the tasks it filed that are still at work push, whatever hand-off
+      // asked them (a re-hand-off bumps the generation while an earlier fix may still change this branch). A legacy import's
+      // task has no end Ship can know, so it counts only at the hand-off its row names; otherwise a task finished before the
+      // import would take the opener's push away for good. A repair hold hands the opener's push back, and a row without a task
+      // names no task that could push, so it never takes the opener's push away.
+      const filedRows = (await ctx.db.query("select task from fixes where repo = $1 and number = $2 and (filed or generation = $3) and task is not null and not ended", [q.repo.toLowerCase(), r.number, r.generation])).rows;
       const fixes = [...new Set(filedRows.map((x) => String(x.task)))];
       const filed = typeof r.task === "string" && (r.state !== "active" || !fixes.length) ? [r.task, ...fixes] : fixes;
       return { ship: { ...(q.task ? { task: q.task } : {}), filedOn: filed, number: Number(r.number), generation: Number(r.generation), expected: String(r.head), head: String(r.head), headRef: String(r.head_ref), ...(r.fork === true ? { headRepo: typeof r.head_repo === "string" ? r.head_repo : null, canModify: r.can_modify === true } : {}), branch: q.branch, current: Number(r.generation), ...(hold ? { hold } : {}) } };
