@@ -61,8 +61,10 @@ const State = z.object({
   published: z.boolean().default(false),
   // `required` false: the base branch does not require it, so it is informational (never a CI failure to fix or wait on).
   checks: z.array(z.object({ name: z.string(), status: z.string(), required: z.boolean().default(true) })).default([]),
-  // `pr_state` pages its checks (a reply budget): the last name read, for the next page.
+  // `pr_state` pages its checks (a reply budget): the last check's key, for the next page.
   next_checks_from: z.string().optional(),
+  // The rollup was still cut when `pr_state` answered: `checks` is a part of the list, never the whole.
+  checks_cut: z.boolean().default(false),
   open_findings: z.number().int().min(0).nullish().transform((v) => v ?? 0),
   tier: z.enum(TIERS).nullish().transform((v) => v ?? null).catch(null),
   member_comments: z.number().int().min(0).default(0),
@@ -110,7 +112,8 @@ export type Facts = {
   /** A review is asked of someone, and a reviewer's latest verdict asks for changes. */
   reviewRequested: boolean;
   changesRequested: boolean;
-  checks: { state: "green" | "red" | "pending"; failing: string[] };
+  /** `complete: false`: the code host could not read every check page, so the state judges only part of the list. */
+  checks: { state: "green" | "red" | "pending"; failing: string[]; complete: boolean };
   tier: (typeof TIERS)[number] | null;
   open_findings: number;
   member_comments: number;
@@ -154,7 +157,7 @@ function factsOf(s: z.infer<typeof State>): Facts {
     behind: s.merge_state.toUpperCase() === "BEHIND",
     reviewRequested: s.review_requested,
     changesRequested: s.changes_requested,
-    checks: { state: failing.length ? "red" : pending ? "pending" : "green", failing },
+    checks: { state: failing.length ? "red" : pending ? "pending" : "green", failing, complete: !s.checks_cut },
     tier: s.tier,
     open_findings: s.open_findings,
     member_comments: s.member_comments,
@@ -181,19 +184,31 @@ export type Comments = { since: string; author?: string; ignore: string[] };
 
 export async function readFacts(ctx: HostApi, repo: string, number: number, comments?: Comments): Promise<Facts> {
   const args = { repo, number, ...(comments ? { comments: { since: comments.since, ...(comments.author ? { author: comments.author } : {}), ...(comments.ignore.length ? { ignore: comments.ignore } : {}) } } : {}) };
-  const first = State.parse(await readTool(ctx, STATE.connection, STATE.tool, args));
   // `pr_state` pages its checks to keep an agent's reply small; the facts judge every check, so each page is read too.
-  // A repeated cursor ends the walk rather than looping on an answer that did not advance.
-  let checks = first.checks;
-  let after = first.next_checks_from;
-  const seen = new Set<string>();
-  while (after !== undefined && !seen.has(after)) {
-    seen.add(after);
-    const more = State.parse(await readTool(ctx, STATE.connection, STATE.tool, { repo, number, checks_from: after }));
-    checks = [...checks, ...more.checks];
-    after = more.next_checks_from;
+  // The pages must all be the same head: a push between them starts the walk again, and one that keeps moving leaves the
+  // checks incomplete, which the rounds never act on.
+  let last: z.infer<typeof State> | undefined;
+  for (let attempt = 0; attempt < 2; attempt++) {
+    const first = State.parse(await readTool(ctx, STATE.connection, STATE.tool, args));
+    last = first;
+    let checks = first.checks;
+    let after = first.next_checks_from;
+    let moved = false;
+    // A repeated cursor ends the walk rather than looping on an answer that did not advance.
+    const seen = new Set<string>();
+    while (after !== undefined && !seen.has(after)) {
+      seen.add(after);
+      const more = State.parse(await readTool(ctx, STATE.connection, STATE.tool, { repo, number, checks_from: after }));
+      if (more.head !== first.head) {
+        moved = true;
+        break;
+      }
+      checks = [...checks, ...more.checks];
+      after = more.next_checks_from;
+    }
+    if (!moved) return factsOf({ ...first, checks });
   }
-  return factsOf({ ...first, checks });
+  return factsOf({ ...last!, checks_cut: true });
 }
 
 /** A branch-sweep page: the branches the code host says may go, each at the tip to delete it from. */

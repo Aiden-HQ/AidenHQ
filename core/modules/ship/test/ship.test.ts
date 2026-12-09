@@ -99,6 +99,26 @@ test("a red required check on pr_state's second page is still a CI failure", asy
   expect(tasks(out)).toEqual([]);
 }, 60_000);
 
+test("a cut check rollup asks for no CI work, however red its first page looks", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  // The merge rule refuses a cut rollup, so Ship must too: the failed run on the first page may have a green re-run past it.
+  await h.facts({ checks: { state: "red", failing: 1 }, checksCut: true });
+  const out = await feed(h, event("pull_request.labeled", { number: 7, label: "ship", actor: "maya" }));
+  expect(calls(out, "pr_rerun")).toEqual([]);
+  expect(tasks(out)).toEqual([]);
+}, 60_000);
+
+test("check pages at two heads are never joined: a moving head leaves the checks unread", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  // The first page is red, but a push lands before the second: judging the first head's red would ask a fix for a stale run.
+  await h.facts({ checksPages: [[{ name: "ci", status: "failure", required: true }], [{ name: "job", status: "success", required: true }]], checksPagesMove: true });
+  const out = await feed(h, event("pull_request.labeled", { number: 7, label: "ship", actor: "maya" }));
+  expect(calls(out, "pr_rerun")).toEqual([]);
+  expect(tasks(out)).toEqual([]);
+}, 60_000);
+
 test("a member's PR gets a status note at hand-off and a new one only when Ship's state changes, and a fleet PR none", async () => {
   h = await fresh();
   await h.setting("ship", ship);

@@ -261,12 +261,13 @@ export function decide(s: MergeState, head: string, now: number, review: Review,
   }
 }
 
-/** A PR head's checks by name as the merge rule judges them (each name's newest run that judged the head), as pr_state shows them; `required: false` marks an informational one (the base branch does not require it), which no merge waits on. The aggregate gate with no run that judged the head (its newest was skipped or cancelled, no run replacing it) is shown pending: `decide` waits on it, so a reader that only looks at `checks` (Ship's CI facts) must see a check still to finish, never a green head. */
-export function checksOf(pr: Pr): { name: string; status: string | null; required?: false }[] {
+/** A PR head's checks by name as the merge rule judges them (each name's newest run that judged the head), as pr_state shows them; `required: false` marks an informational one (the base branch does not require it), which no merge waits on. `key` names the entry across a check run and a status context of the same name, so a page cursor resumes after exactly the entry it names. The aggregate gate with no run that judged the head (its newest was skipped or cancelled, no run replacing it) is shown pending: `decide` waits on it, so a reader that only looks at `checks` (Ship's CI facts) must see a check still to finish, never a green head. */
+export type NamedCheck = { key: string; name: string; status: string | null; required?: false };
+export function checksOf(pr: Pr): NamedCheck[] {
   const all = contextChecks(rollupOf(pr)).filter((c) => !(c.name === REVIEW_STATUS && c.kind === "status"));
   const gates = new Set(gating(all));
-  const named: { name: string; status: string | null; required?: false }[] = latestChecks(judgedRuns(all)).map((c) => ({ name: c.name, status: c.status ?? null, ...(gates.has(c) ? {} : { required: false as const }) }));
+  const named: NamedCheck[] = latestChecks(judgedRuns(all)).map((c) => ({ key: `${c.kind}:${c.name}`, name: c.name, status: c.status ?? null, ...(gates.has(c) ? {} : { required: false as const }) }));
   // The aggregate is unsettled exactly when some spelling is on the head and no run of it survived judgement (judgedCheck's undefined).
-  if (all.some((c) => isGateCheck(c.name)) && !judgedCheck(all, GATE_CHECK)) named.push({ name: GATE_CHECK, status: "PENDING" });
+  if (all.some((c) => isGateCheck(c.name)) && !judgedCheck(all, GATE_CHECK)) named.push({ key: `run:${GATE_CHECK}`, name: GATE_CHECK, status: "PENDING" });
   return named;
 }

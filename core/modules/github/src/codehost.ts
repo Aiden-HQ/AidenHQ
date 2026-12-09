@@ -458,7 +458,7 @@ export const codehostReads: Record<string, Read> = {
   ),
   pr_state: read(
     "A pull request you know by number, read first (before any search): as the merge rule sees it: open, merged or closed, title, author, head commit and branch, draft, from a fork or not (its head repository, and whether maintainers may push to it), labels, whether a review is requested or changes are, whether a person with write access approved it (`approved`), its review threads still open (`open_threads`: id, `comment` for pr_resolve_thread, file, author, `can_resolve`), the task that opened it (`task`, null for a PR no task opened), whether the kernel opened it for the owner's own app code (`published`), GitHub's merge state, its checks by name (newest run each; ask again with `checks_from: next_checks_from` for the rest), code review's open important findings and risk tier (null when unknown), and `merge`: what pr_merge would do at its head now (merge, with `via` direct or the merge queue; wait, with `retarget` when the PR it was stacked on merged; fail or done; each with why). With `comments`, also `member_comments`: the members' review threads and conversation comments nobody has answered, and their ids.",
-    z.object({ repo: repoArg, number, comments: commentsArg.optional(), checks_from: z.string().min(1).optional().describe("The `next_checks_from` of the previous page: the last check's name, so a page boundary stays put when an earlier check drops out") }),
+    z.object({ repo: repoArg, number, comments: commentsArg.optional(), checks_from: z.string().min(1).optional().describe("The `next_checks_from` of the previous page: the last check's key, so a page boundary stays put when an earlier check drops out") }),
     async (a, { gh, ctx }) => {
       const { owner, name } = splitRepo(a.repo);
       const state = await mergeStateOf(gh, { owner, name, number: a.number });
@@ -484,11 +484,13 @@ export const codehostReads: Record<string, Read> = {
       // The cursor is the last name read, never an index: when a check earlier in the list drops out between calls a positional
       // cursor would skip the name that moved into its place, while a name cursor carries on after the one it names.
       const named = checksOf(pr);
-      const found = a.checks_from === undefined ? -1 : named.findIndex((c) => c.name === a.checks_from);
+      // The cursor key (kind and name) stays out of the reply: it is there to resume after the one entry it names, not to be read.
+      const shown = named.map(({ name, status, required }) => ({ name, status, ...(required === false ? { required: false as const } : {}) }));
+      const found = a.checks_from === undefined ? -1 : named.findIndex((c) => c.key === a.checks_from);
       const from = found + 1;
       let end = from, bytes = 0;
       for (; end < named.length; end++) {
-        const n = JSON.stringify(named[end]).length + 1;
+        const n = JSON.stringify(shown[end]).length + 1;
         if (end > from && bytes + n > CHECK_PAGE_BYTES) break;
         bytes += n;
       }
@@ -517,8 +519,10 @@ export const codehostReads: Record<string, Read> = {
         app_approved_here: appHere,
         open_threads,
         changes_requested: pr.reviewDecision === "CHANGES_REQUESTED" || (pr.latestOpinionatedReviews?.nodes ?? []).some((r) => r.state === "CHANGES_REQUESTED"),
-        checks: named.slice(from, end),
-        ...(end < named.length && end > 0 ? { next_checks_from: named[end - 1]?.name } : {}),
+        checks: shown.slice(from, end),
+        ...(end < shown.length && end > 0 ? { next_checks_from: named[end - 1]?.key } : {}),
+        // The rollup was left cut by a page GitHub would not answer (or kept moving): these checks are a part, never the whole.
+        ...(pr.commits?.nodes[0]?.commit.statusCheckRollup?.contexts.pageInfo?.hasNextPage === true ? { checks_cut: true } : {}),
         open_findings: seen.findings,
         tier: seen.tier,
         ...(comments ? { member_comments: comments.length, open_comments: comments.slice(0, 50) } : {}),

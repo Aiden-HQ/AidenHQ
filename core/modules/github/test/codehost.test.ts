@@ -1180,8 +1180,8 @@ test("pr_state pages a head's checks by name, so a head with hundreds of them st
   expect(one.result.checks.length).toBeLessThan(names(false).length);
   // The cursor is the last name on the page, so a check that drops out of the list between calls moves no boundary:
   // an index would start the next page one name later and skip the one that shifted into its place.
-  expect(one.result.next_checks_from).toBe(one.result.checks.at(-1)?.name);
-  const cursor = names(false).findIndex((n) => n === one.result.next_checks_from);
+  expect(one.result.next_checks_from).toBe(`run:${one.result.checks.at(-1)?.name}`);
+  const cursor = names(false).findIndex((n) => n === one.result.checks.at(-1)?.name);
   dropped = true;
   const two = await page(one.result.next_checks_from);
   expect(two.result.checks[0]?.name).toBe(names(false)[cursor + 1]);
