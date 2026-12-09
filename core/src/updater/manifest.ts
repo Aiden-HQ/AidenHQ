@@ -156,8 +156,11 @@ export async function verifyManifest(raw: unknown, ctx: VerifyCtx): Promise<Core
 export function github(get: typeof fetch = fetch, o: { token?: string } = {}): ReleaseSource {
   const token = o.token ?? process.env.AIDENHQ_UPDATER_GITHUB_TOKEN;
   const seen = new Map<string, { etag: string; body: string }>();
+  // Once GitHub has refused, no API call goes out before its reset, whoever asks (the hourly check, Update now, a retry).
+  let limit: RateLimited | undefined;
   const call = async (url: string, accept: string): Promise<Response | null> => {
     const api = new URL(url).host === "api.github.com";
+    if (api && limit && Date.now() < limit.resetAt) throw limit;
     const key = `${accept} ${url}`;
     const old = api ? seen.get(key) : undefined;
     const headers: Record<string, string> = { accept, "user-agent": "aidenhq-updater" };
@@ -168,7 +171,10 @@ export function github(get: typeof fetch = fetch, o: { token?: string } = {}): R
     if (r.status === 304 && old) return new Response(old.body);
     if (r.status === 404) return null;
     const limited = await rateLimited(r, url);
-    if (limited) throw limited;
+    if (limited) {
+      if (api) limit = limited;
+      throw limited;
+    }
     if (!r.ok) throw new Error(`GET ${url}: ${r.status}`);
     const etag = r.headers.get("etag");
     if (!api || !etag) return r;

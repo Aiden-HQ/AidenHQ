@@ -194,7 +194,13 @@ describe("github() and fetchPublished", () => {
   test("an API refusal with no calls left names the reset time, and is not a verdict on the release", async () => {
     const reset = Math.floor(Date.now() / 1000) + 25 * 60;
     const spent: typeof fetch = Object.assign(async () => new Response("rate limited", { status: 403, headers: { "x-ratelimit-remaining": "0", "x-ratelimit-limit": "60", "x-ratelimit-reset": String(reset) } }), { preconnect: () => {} });
-    const e = await github(spent).graduated().catch((x: unknown) => x);
+    let sent = 0;
+    const counted: typeof fetch = Object.assign(async (...a: Parameters<typeof fetch>) => (sent++, spent(...a)), { preconnect: () => {} });
+    const gh = github(counted);
+    const e = await gh.graduated().catch((x: unknown) => x);
+    // Refused once, it is not asked again before the reset.
+    expect(await gh.release("core-2026.12.20").catch((x: unknown) => x)).toBe(e);
+    expect(sent).toBe(1);
     expect(e).toBeInstanceOf(RateLimited);
     expect(e).not.toBeInstanceOf(Refused);
     expect((e as RateLimited).resetAt).toBe(reset * 1000);
