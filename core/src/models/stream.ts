@@ -74,9 +74,11 @@ export function refusedInBand(data: string): boolean {
   if (!f.success) return false;
   const u = f.data.response?.usage;
   if (u && ((u.input_tokens ?? 0) > 0 || (u.output_tokens ?? 0) > 0 || (u.cost ?? 0) > 0)) return false;
-  const code = Number(f.data.error?.code ?? f.data.response?.error?.code ?? f.data.code);
-  return Number.isInteger(code) && code >= 400 && code <= 499 && code !== 408;
+  return refusalStatus(Number(f.data.error?.code ?? f.data.response?.error?.code ?? f.data.code));
 }
+
+/** A status the vendor answers a call it refused, and never ran, with: a 4xx other than a timeout. */
+export const refusalStatus = (status: number): boolean => Number.isInteger(status) && status >= 400 && status <= 499 && status !== 408;
 
 /** The generation id on an event's or an error answer's envelope, never one nested in its output. */
 export function envelopeId(data: string): string | undefined {

@@ -131,16 +131,18 @@ describe("models: the OpenRouter provider", () => {
       err(503, "upstream overloaded"),
       err(402, "This request requires more credits, or fewer max_tokens"),
       err(503, "after it began", { "x-generation-id": "gen-9" }),
+      err(429, "temporarily rate-limited upstream", { "x-generation-id": "gen-10" }),
     );
     const kinds: string[] = [];
     const p = ports();
-    for (let i = 0; i < 5; i++) {
+    for (let i = 0; i < 6; i++) {
       const e = await errorOf(models, req("~deepseek/deepseek-flash-latest"), p.x);
       kinds.push(e instanceof ModelError ? e.kind : "none");
     }
-    expect(kinds).toEqual(["quota", "auth", "transient", "transient", "transient"]);
-    // The answer with a generation id began: it is stamped for the true-up and never released.
-    expect(p.log).toEqual(["release", "release", "release", "release", "stamp:gen-9"]);
+    expect(kinds).toEqual(["quota", "auth", "transient", "transient", "transient", "transient"]);
+    // The 5xx answer with a generation id began: it is stamped for the true-up and never released. A refusal ran nothing,
+    // whatever it named.
+    expect(p.log).toEqual(["release", "release", "release", "release", "stamp:gen-9", "stamp:gen-10", "release"]);
   });
 
   test("an in-band refusal before any output is classified and costs nothing; any other in-band failure keeps its hold", async () => {

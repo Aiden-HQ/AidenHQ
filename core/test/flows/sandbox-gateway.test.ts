@@ -437,7 +437,16 @@ test("a refused or unreachable upstream holds nothing", async () => {
   const w = await world();
   w.or.reply({ status: 400, body: JSON.stringify({ error: { message: "bad request" } }) });
   expect((await w.post("/api/v1/responses", { model: MODEL, input: "a" })).status).toBe(400);
-  expect(await w.children()).toEqual([{ status: "settled", cost: 0, generation_id: null }]);
+  // A refusal that named a generation ran nothing either; a 5xx that named one keeps its hold.
+  w.or.reply({ status: 429, headers: { "x-generation-id": "gen-429" }, body: JSON.stringify({ error: { message: "temporarily rate-limited upstream", code: 429 } }) });
+  expect((await w.post("/api/v1/responses", { model: MODEL, input: "b" })).status).toBe(429);
+  w.or.reply({ status: 503, headers: { "x-generation-id": "gen-503" }, body: JSON.stringify({ error: { message: "overloaded", code: 503 } }) });
+  expect((await w.post("/api/v1/responses", { model: MODEL, input: "c" })).status).toBe(503);
+  expect(await w.children()).toEqual([
+    { status: "settled", cost: 0, generation_id: null },
+    { status: "settled", cost: 0, generation_id: "gen-429" },
+    { status: "reserved", cost: null, generation_id: "gen-503" },
+  ]);
 });
 
 test("a stream that fails before any output costs nothing; one that fails after output is trued up", async () => {

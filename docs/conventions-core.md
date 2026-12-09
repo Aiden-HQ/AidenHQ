@@ -38,8 +38,8 @@ cite them) for any change under `core/`.
   the attempt, task, agent, grant, tool and spend rows. A write rechecks at its intent and again at its claim; a read's
   result is released only if authority still holds after it returns. Every paid call reserves spend before it runs,
   under one install-wide lock, against the install's day and month limits (summed over every workspace) and, for an
-  attempt, its task's cap (`ModelStep`, `billedCall`, `reserveKeyed`); a call refused before any generation started
-  settles at zero. Enforced by: `core/test/flows/policy.test.ts`, `core/test/flows/amendments.test.ts`.
+  attempt, its task's cap (`ModelStep`, `billedCall`, `reserveKeyed`); a call that ran nothing settles at zero: refused
+  (a 4xx other than a timeout, in its answer or in its stream before any output) or failed before any generation started. Enforced by: `core/test/flows/policy.test.ts`, `core/test/flows/amendments.test.ts`.
 - **[R:core.authority-from-sender]** Authority follows the verified sender (`authorityOf`): the owner's own session, or a
   connector that attests the owner; an agent carries the authority of the attempt that acted. An attempt runs with the
   lowest authority among its inputs, a reply only lowers it, and the stored attempt row is never raised by its caller. Enforced by: `core/test/flows/policy.test.ts`.

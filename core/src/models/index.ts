@@ -2,7 +2,7 @@ import { z } from "zod";
 import { COLD_PRICE, MIN_OUTPUT, createPriceCache, type PriceCache } from "./prices.ts";
 import { buildRequest } from "./request.ts";
 import { agentPick, resolveId } from "./roles.ts";
-import { GENERATION, StreamCut, StreamFailure, envelopeId, readStream, refusedInBand } from "./stream.ts";
+import { GENERATION, StreamCut, StreamFailure, envelopeId, readStream, refusalStatus, refusedInBand } from "./stream.ts";
 import {
   ModelError,
   type AgentModels,
@@ -28,7 +28,7 @@ export { createClaude, CLAUDE_PICKS, kindOf as claudeErrorKind, type BoxProcess 
 export { launcherClaudeBox } from "./providers/claude-box.ts";
 export { activeFromSettings, ModelPicksSetting } from "./live.ts";
 export { MAX_OUTPUT } from "./prices.ts";
-export { GENERATION, refusedInBand } from "./stream.ts";
+export { GENERATION, refusalStatus, refusedInBand } from "./stream.ts";
 export { AgentModels, ModelError, ModelErrorKind, ROLES, Turn } from "./types.ts";
 export type {
   CatalogModel,
@@ -219,7 +219,9 @@ export function createModels(o: ModelsOptions): Models {
         if (idle.signal.aborted) throw new ModelError("transient", "the model's error answer went quiet");
         const bodyGen = gen ? undefined : envelopeId(text);
         if (bodyGen) await x.stamp(bodyGen);
-        if (!gen && !bodyGen) await x.release();
+        // A refusal (a 4xx other than a timeout: an upstream's rate limit, no credit) ran nothing, even one that named a
+        // generation; any other error answer that named one may follow billed work.
+        if ((!gen && !bodyGen) || refusalStatus(res.status)) await x.release();
         throw await authError(p.id, startedAt, p.classify(res.status, text));
       }
       if (!res.body) throw new ModelError("transient", "the model call answered without a body");
