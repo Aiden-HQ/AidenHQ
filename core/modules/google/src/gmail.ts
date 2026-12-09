@@ -60,11 +60,11 @@ const Search = z.object({
 });
 /** A search reply (rows and cursor) stays about this big; a page that would be longer ends early and its cursor continues at the next row. */
 const SEARCH_REPLY_CHARS = 7_000;
-/** A search cursor is `<rows of Gmail's page already sent>:<Gmail's page token>`. */
-const searchCursor = (token: string | undefined): { skip: number; token: string | undefined } => {
-  const m = /^(\d+):(.*)$/s.exec(token ?? "");
+/** A search cursor is `<id of the first message of Gmail's page not yet sent, or empty>:<Gmail's page token>`: the id, not a row count, so a message deleted in between cannot shift the page and skip one. */
+const searchCursor = (token: string | undefined): { first: string | undefined; token: string | undefined } => {
+  const m = /^([0-9a-zA-Z]*):(.*)$/s.exec(token ?? "");
   if (token !== undefined && !m) throw new Error("page_token is not one this search gave: continue with a reply's next_page_token");
-  return { skip: Number(m?.[1] ?? 0), token: m?.[2] || undefined };
+  return { first: m?.[1] || undefined, token: m?.[2] || undefined };
 };
 const Thread = z.object({
   thread_id: z.string().min(5).max(200),
@@ -82,7 +82,10 @@ export const gmailReads: Record<string, Read> = {
       if (a.page_token !== undefined && a.account === undefined) throw new Error("page_token continues one account's search: pass that account too");
       const from = searchCursor(a.page_token);
       const listed = await c.g.get(Listed, `${gmail(c.g)}/messages`, { q: a.query, maxResults: a.max_results, pageToken: from.token });
-      const ids = (listed.messages ?? []).slice(from.skip);
+      const all = listed.messages ?? [];
+      const at = from.first === undefined ? 0 : all.findIndex((m) => m.id === from.first);
+      if (at < 0) throw new Error("the search results changed since that page: start the search again without page_token");
+      const ids = all.slice(at);
       const messages: unknown[] = [];
       let size = REPLY_ENVELOPE;
       let next: string | undefined;
@@ -102,12 +105,12 @@ export const gmailReads: Record<string, Read> = {
         };
         size += JSON.stringify(row, null, 2).length;
         if (messages.length && size > SEARCH_REPLY_CHARS) {
-          next = `${from.skip + messages.length}:${from.token ?? ""}`;
+          next = `${id}:${from.token ?? ""}`;
           break;
         }
         messages.push(row);
       }
-      if (!next && listed.nextPageToken) next = `0:${listed.nextPageToken}`;
+      if (!next && listed.nextPageToken) next = `:${listed.nextPageToken}`;
       return { notice: UNTRUSTED, account: bound, ...(next ? { next_page_token: next } : {}), messages };
     },
   ),

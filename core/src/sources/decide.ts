@@ -292,7 +292,9 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       if (!mine) return { refused: "superseded" };
       const next = e.unfinished ? now : s.everyMs === 0 ? null : new Date(now.getTime() + s.everyMs);
       // A vendor that asked for a pause on a good page is not called again before it.
-      const nextAt = e.delayMs && next ? new Date(Math.max(next.getTime(), now.getTime() + e.delayMs)) : next;
+      // A pause a sibling's rate limit put on the account while this pass ran also stands.
+      const held = s.nextAt && s.nextAt > now ? s.nextAt.getTime() : 0;
+      const nextAt = next ? new Date(Math.max(next.getTime(), held, e.delayMs ? now.getTime() + e.delayMs : 0)) : next;
       return { state: { ...s, liveRun: null, nextAt }, effects: [{ kind: "ingest_run", status: null, finished: !e.unfinished }] };
     }
     case "lost": {

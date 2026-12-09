@@ -54,8 +54,13 @@ test("a page whose rows are long is cut short and its token continues at the nex
   const { c } = setup({ subject: "x".repeat(4_000) });
   const one = await search(c, { max_results: 2 });
   expect(one.messages.map((m) => m.id)).toEqual(["m1"]);
-  expect(one.next_page_token).toBe("1:");
+  expect(one.next_page_token).toBe("m2:");
   expect(await walk(c, 2)).toEqual(IDS);
+});
+
+test("a continuation whose first unsent message left the page is refused, never resumed at a shifted row", async () => {
+  const { c } = setup();
+  await expect(search(c, { page_token: "gone:", account: "work" })).rejects.toThrow("start the search again");
 });
 
 test("a token continues only its own account's search", async () => {

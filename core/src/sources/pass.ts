@@ -212,15 +212,18 @@ async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: L
   };
   // The vendor's rate limit belongs to the account, not to the scope that met it: that scope waits what the vendor asked (and does not
   // count it as a failure), and so do the account's other scopes that were due sooner, instead of each one finding the same limit.
-  const limited = async (retryAfterMs: number | undefined) => {
-    await apply({ kind: "failed", run: ctx.runId, error: "rate limited", rateLimited: true, ...(retryAfterMs === undefined ? {} : { retryAfterMs }) });
+  const pauseAccount = (retryAfterMs: number | undefined) => {
     const until = new Date(deps.now().getTime() + Math.max(retryAfterMs ?? 0, RATE_LIMIT_MIN_MS));
-    await deps.store.tx((tx) =>
+    return deps.store.tx((tx) =>
       tx.query(
         `update core.source_scopes set next_at = $4 where workspace_id = $1 and source = $2 and account = $3 and state in ('starting', 'history', 'live') and next_at < $4`,
         [ws, key.source, key.account, until],
       ),
     );
+  };
+  const limited = async (retryAfterMs: number | undefined) => {
+    await apply({ kind: "failed", run: ctx.runId, error: "rate limited", rateLimited: true, ...(retryAfterMs === undefined ? {} : { retryAfterMs }) });
+    await pauseAccount(retryAfterMs);
     return stop;
   };
   // The vendor refused for authorization only: recorded as its own state (the provider's words and the page that fixes it), so
@@ -236,9 +239,11 @@ async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: L
   };
   try {
     // A run is queued with its scope due, so a later next_at is a pause a sibling's rate limit put on the account while this run waited:
-    // it waits out the same pause without a vendor call.
-    const paused = s.nextAt && s.nextAt.getTime() - deps.now().getTime();
-    if (paused && paused > 0) return limited(paused);
+    // it releases its run and waits out the same pause without a vendor call (the pause is already set: it is not extended or repeated).
+    if (s.nextAt && s.nextAt.getTime() > deps.now().getTime()) {
+      await apply({ kind: "ended", run: ctx.runId, unfinished: true });
+      return stop;
+    }
     if (s.state === "starting") {
       // S2: the live cursor is taken before any history page is read, so nothing between the two is missed.
       const liveSince = deps.now();
@@ -305,6 +310,8 @@ async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: L
       rows += out.rows;
       if (last) break;
     }
+    // A vendor that asks for a pause on a good page paces the whole account, not only this scope.
+    if (page.retryAfterMs) await pauseAccount(page.retryAfterMs);
     const measured = page.measured ? { ...(page.measured.total === undefined ? {} : { total: page.measured.total }), ...(page.measured.fetched === undefined ? {} : { fetched: page.measured.fetched }) } : undefined;
     return { walk, done: page.done, stop: false, rows, ...(page.retryAfterMs === undefined ? {} : { delayMs: page.retryAfterMs }), ...(measured ? { measured } : {}) };
   } catch (err) {
