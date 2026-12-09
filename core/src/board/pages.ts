@@ -280,7 +280,7 @@ export function pageRoutes(d: PagesDeps): AnyRoute[] {
     output: PagesList,
     handle: async (ctx) => {
       if (!ctx.user) return refuse("not_owner", "sign in as the owner");
-      return { pages: d.pages.pages(ctx.ws).map((p) => ({ id: p.id, title: p.title, icon: p.icon, order: p.order, module: p.module })) };
+      return { pages: d.pages.pages(ctx.ws).map((p) => ({ id: p.id, title: p.title, icon: p.icon, order: p.order, module: p.module, settings: p.settings ?? [] })) };
     },
   });
 

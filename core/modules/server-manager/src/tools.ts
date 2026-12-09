@@ -6,6 +6,7 @@ import { isMap } from "@aidenhq/core-sdk";
 import type { HostApi } from "@aidenhq/core-sdk";
 import { inWindow } from "../service/src/clock.ts";
 import { DEFAULTS, MACHINE_FIELDS, type Machine } from "../service/src/config.ts";
+import { proposeMachines } from "./draft.ts";
 import { dueFor } from "./schedule.ts";
 import { expired, rebootDue } from "./reboots.ts";
 import { fleet, ok, svc } from "./service.ts";
@@ -93,8 +94,16 @@ async function syncRuns(ctx: HostApi): Promise<void> {
   }
 }
 
-const config = async (_input: unknown, ctx: HostApi): Promise<Row> => {
+const config = async (input: unknown, ctx: HostApi): Promise<Row> => {
   const f = await fleet(ctx);
+  const edits = arg(input, "edits");
+  const draft = isMap(edits) ? edits.machines : undefined;
+  // The owner's page sends its whole draft list: a list the module accepts comes back as the one settings change the Board's bar saves,
+  // one it refuses comes back with its problems and no change. An agent has no draft to send.
+  if (draft !== undefined) {
+    ownerOnly(ctx);
+    return proposeMachines(draft, f.machines);
+  }
   return {
     machines: f.machines.map((m) => ({
       name: m.name,

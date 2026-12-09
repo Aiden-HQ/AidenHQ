@@ -453,7 +453,7 @@ pages:
   const cookie = signed.headers.getSetCookie().map((c) => c.split(";")[0]).filter((c) => c && !c.endsWith("=")).join("; ");
   const pages = async () => ((await (await fetch(`${http.url}/api/pages`, { headers: { cookie } })).json()) as { pages: unknown[] }).pages;
 
-  expect(await pages()).toEqual([{ id: "paged", title: "Paged view", icon: "list", order: 30, module: "paged" }]);
+  expect(await pages()).toEqual([{ id: "paged", title: "Paged view", icon: "list", order: 30, module: "paged", settings: [] }]);
   const subject = { kind: "module" as const, module: "paged" };
   const cur = (await h.core.settings.read(h.ws, [subject]))[0];
   expect(await h.core.settings.ownerSave(h.ws, user, [{ subject, value: { on: false }, base: cur?.rev ?? 0 }], "board")).toMatchObject({ revision: expect.any(String) });

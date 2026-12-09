@@ -2,7 +2,7 @@
 <!-- The Ship page: an MCP Apps view (text/html;profile=mcp-app) the ship connection serves as ui://ship/page.
      Its own parts only: the shared kit (core/src/board/page-kit.css and .js) is inlined where the markers sit.
      Calls only ship_config and ship_status (reads) and ship_configure, which only proposes: the board files it on the owner's Save.
-     ship_configure takes one repo's change (and the kill switch) per call, so the page holds one repo's draft at a time.
+     The page holds one draft for every repo it changes (and the kill switch) and sends it whole as `edits` on each change.
      Layout rules: modules/AGENTS.md "Settings pages". -->
 <html lang="en">
 <head>
@@ -13,6 +13,7 @@
   .wrap { width: 100%; max-width: 1360px; display: grid; gap: 14px; }
   .bar { display: flex; align-items: center; justify-content: space-between; gap: 10px 16px; flex-wrap: wrap; }
   .bar .intro { flex: 1 1 360px; }
+  .bar .acts { display: flex; gap: 8px; align-items: center; }
   .mc { --ctl: 340px; }
   .mc .top { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: center; gap: 10px 14px; padding: 14px clamp(14px, 2vw, 20px); background: var(--color-background-secondary, transparent); }
   .mc.open .top { border-bottom: 1px solid var(--line); }
@@ -39,7 +40,7 @@
   .days { display: flex; align-items: center; gap: 8px; white-space: nowrap; }
   .days input { width: 64px; text-align: right; }
   .sec.last { padding-bottom: 8px; }
-  .tag.edit { color: var(--accent); border-color: color-mix(in srgb, var(--accent) 50%, transparent); }
+  .tag.edit { color: var(--color-text-primary, CanvasText); border-color: color-mix(in srgb, var(--accent) 50%, transparent); }
   .state { --ctl: 340px; display: grid; grid-template-columns: minmax(0, 1fr) var(--ctl); gap: 8px 24px; align-items: center; padding: 14px clamp(14px, 2vw, 20px); }
   .state .st { font-size: 14.5px; font-weight: 600; display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
   .state.paused { background: color-mix(in srgb, var(--color-text-warning, orange) 10%, transparent); }
@@ -51,6 +52,16 @@
   .adder .add input { max-width: 360px; }
   .adder .msg { margin: 0; padding: 0 clamp(14px, 2vw, 20px) 14px; min-height: 20px; color: var(--soft); font-size: 13px; }
   .adder .msg.err { color: var(--color-text-danger, #b00020); }
+  .st .rs { margin-left: 8px; height: auto; padding: 0; border: 0; background: none; box-shadow: none; color: var(--accent); font-size: 12px; font-weight: 400; }
+  .st .rs:hover { text-decoration: underline; }
+  .sd .warn { color: var(--color-text-danger, #b00020); font-size: 12.5px; }
+  .srow.chg .st { color: var(--accent); }
+  .adder .from { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; padding: 0 clamp(14px, 2vw, 20px) 8px; }
+  .adder .from .fl { font-size: 12.5px; font-weight: 560; }
+  .adder .from select { width: auto; max-width: 260px; height: 28px; }
+  details.how { flex: 1 1 100%; color: var(--soft); font-size: 13px; }
+  details.how summary { cursor: pointer; width: fit-content; }
+  details.how p { margin: 6px 0 0; line-height: 1.45; }
   .problems { padding: 12px clamp(14px, 2vw, 20px); color: var(--color-text-danger, #b00020); }
   .problems ul { margin: 4px 0 0; padding-left: 18px; }
   @media (max-width: 1000px) { .mc { --ctl: 100%; } .srow, .state { grid-template-columns: minmax(0, 1fr); gap: 4px; } .ctl { margin-top: 6px; } }
@@ -60,17 +71,19 @@
 <body>
 <div class="wrap">
   <div class="bar"><p class="intro" id="intro">Ship carries a pull request from open to merged: it fixes red checks and review findings, and merges once the PR is ready. Changes that loosen Ship (more merging, higher limits, a new repo, resuming) are yours to save here.</p>
+    <div class="acts"><button type="button" id="refresh" title="Reload the saved settings. Your proposed edits stay until you Save in the bar above.">Refresh</button>
     <button type="button" class="primary" id="addbtn" aria-expanded="false" aria-controls="adder" disabled>+ Add repo</button></div>
+    <details class="how"><summary>How Ship works</summary><p>Ship carries a pull request from open to merged: it rebases, repairs conflicts and failing CI, answers review comments, and merges once the PR is ready. A PR reaches Ship when a member adds the <code>ship</code> label or comments <code>/ship</code> on it, or, if you choose, when any member opens one (see Which PRs). A PR from a fork waits for a member to hand it off.</p></details></div>
   <div class="card adder" id="adder" hidden></div>
   <div id="rows"><div class="card"><div class="empty">Loading Ship…</div></div></div>
   <div class="note" id="note" role="status"></div>
 </div>
 <script>
 /*kit:js*/
-  let cfg = null, holds = [], openRepo = null;
-  // The draft: one repo's change (a map of the fields changed, or null to take its entry off Ship) and the kill switch.
-  // ship_configure takes one repo per call, so a second repo can't be edited until the first is saved or discarded in the board's bar.
-  let cur = null, pausedDraft = null;
+  let cfg = null, holds = [], openRepo = null, from = { kind: "defaults", copy: null };
+  // The draft, one for the whole page: each repo's change (a map of the fields changed, or null to take its entry off Ship, "defaults"
+  // for the defaults entry) and the kill switch. It is sent whole as `edits` on every change; the board's bar saves it.
+  let pending = { repos: {}, paused: null };
   const NAME = /^[\w.-]{1,100}\/[\w.-]{1,100}$/;
   const HANDOFF = [["label", "Labelled"], ["all", "All"], ["none", "None"]];
   // What Ship's App does for each risk tier code review gives a PR (which PRs are in which tier is set on the Reviews page). `skip` has no review, so no approval.
@@ -79,65 +92,127 @@
   // Merging by tier: `skip` (no review) has a merge setting only, and `unwatched` is a repo code review doesn't watch, with no tier.
   const MERGE = [["off", "Off"], ["ready", "When ready"]];
   const MERGES = [["skip", "Skip", "No review. Only a rule you add picks it; the default rules never do."], ...TIERS, ["unwatched", "Unwatched", "A repo code review doesn't watch has no risk tier."]];
+  const CAPS = [["wakes_per_head", "Wake-ups per commit", "How many times Ship wakes an engineer for one head commit of a PR. Past it the PR goes on hold."], ["ci_rounds", "CI repairs per commit", "How many rounds of fixing failing checks one PR gets."], ["rounds", "Rounds per pull request", "The most repair rounds of any kind one PR gets."]];
   // A tier map laid over another, tier by tier and field by field, as the backend resolves it.
   const overTiers = (a, b) => Object.fromEntries(Object.keys({ ...a, ...b }).map((t) => [t, { ...a?.[t], ...b?.[t] }]));
-  const eqs = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+  const eqs = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
   const code = (t) => h("code", { textContent: t });
   const same = (a, b) => a.toLowerCase() === b.toLowerCase();
+  const get = (o, path) => path.split(".").reduce((x, k) => x?.[k], o);
+  // A leaf removed from a map, and the maps it leaves empty.
+  function drop(o, path) { const [k, ...rest] = path.split("."); if (rest.length) { if (!o[k]) return; drop(o[k], rest.join(".")); if (!Object.keys(o[k]).length) delete o[k]; } else delete o[k]; }
 
   // What the setting says about a repo and about the defaults, and the effective values a draft is laid over.
-  const entryOf = (repo) => { const k = Object.keys(cfg.setting.repos ?? {}).find((x) => same(x, repo)); const e = k === undefined ? undefined : cfg.setting.repos[k]; return typeof e === "string" ? { preset: e } : (e ?? {}); };
-  const defaultPreset = () => { const d = cfg.setting.defaults; return (typeof d === "string" ? d : d?.preset) ?? "cautious"; };
+  const entryOf = (repo) => { const e = repo === "defaults" ? cfg.setting.defaults : cfg.setting.repos?.[Object.keys(cfg.setting.repos ?? {}).find((x) => same(x, repo))]; return typeof e === "string" ? { preset: e } : (e ?? {}); };
+  const defaultPreset = () => entryOf("defaults").preset ?? "cautious";
   // A repo with no entry of its own (and no preset of its own yet) gets the defaults' preset with the defaults' own fields over it, as the backend resolves it.
   const inherited = (preset) => {
-    const d = cfg.setting.defaults, own = typeof d === "string" || !d ? {} : d, base = structuredClone(cfg.presets[preset]);
+    const own = entryOf("defaults"), base = structuredClone(cfg.presets[preset]);
     const { preset: _p, caps, by_tier, unwatched, generated, ...plain } = own;
     return { ...base, ...Object.fromEntries(Object.entries(plain).filter(([, v]) => v !== undefined)), caps: { ...base.caps, ...caps }, ...(by_tier ? { by_tier: overTiers(base.by_tier, by_tier) } : {}), ...(unwatched ? { unwatched } : {}), ...(generated !== undefined ? { generated } : {}) };
   };
-  const effOf = (repo) => Object.entries(cfg.repos).find(([k]) => same(k, repo))?.[1] ?? (draftOf(repo).preset ? cfg.presets[draftOf(repo).preset] : inherited(defaultPreset()));
+  const draftOf = (repo) => pending.repos[repo] ?? {};
+  const effOf = (repo) => repo === "defaults" ? inherited(draftOf(repo).preset ?? defaultPreset()) : Object.entries(cfg.repos).find(([k]) => same(k, repo))?.[1] ?? (draftOf(repo).preset ? cfg.presets[draftOf(repo).preset] : inherited(defaultPreset()));
   const presetOf = (repo) => entryOf(repo).preset ?? defaultPreset();
-  const repos = () => [...Object.keys(cfg.repos), ...(cur && !Object.keys(cfg.repos).some((r) => same(r, cur.repo)) && cur.repo !== "defaults" ? [cur.repo] : [])];
+  const repos = () => [...Object.keys(cfg.repos), ...Object.keys(pending.repos).filter((r) => r !== "defaults" && !Object.keys(cfg.repos).some((x) => same(x, r)))];
   const inFleet = (repo) => cfg.fleet.some((f) => { const [a, b] = f.toLowerCase().split("/"), [r, n] = repo.toLowerCase().split("/"); return (a === "*" || a === r) && (b === "*" || b === n); });
-  const draftOf = (repo) => (cur && same(cur.repo, repo) && cur.change !== null ? cur.change : {});
-  const val = (repo, field) => (field in draftOf(repo) ? draftOf(repo)[field] : field === "preset" ? presetOf(repo) : effOf(repo)[field]);
+  const resetsOf = (repo) => draftOf(repo).reset ?? [];
+  // Generated is one setting (an entry's value replaces the inherited one whole), so a reset of any part of it takes the whole of it.
+  const rootOf = (path) => (path.startsWith("generated.") ? "generated" : path);
+  const isReset = (repo, path) => resetsOf(repo).includes(rootOf(path));
+  // What a reset returns a field to: the defaults' settings for an entry with no preset of its own, else its preset's.
+  const baseOf = (repo) => (repo !== "defaults" && entryOf(repo).preset === undefined && draftOf(repo).preset === undefined ? inherited(defaultPreset()) : cfg.presets[val(repo, "preset")]);
+  const val = (repo, path) => {
+    const own = get(draftOf(repo), path);
+    if (own !== undefined) return own;
+    if (path === "preset") return presetOf(repo);
+    return isReset(repo, path) ? get(baseOf(repo), path) : get(effOf(repo), path);
+  };
+  // Whether the entry itself sets the field now: a pending edit, else a saved own field not being reset.
+  const has = (o, path) => { const x = get(o, path); return path.startsWith("generated.") ? (Array.isArray(x) ? x.length > 0 : Boolean(x)) : x !== undefined; };
+  const owns = (repo, path) => has(draftOf(repo), path) || (!isReset(repo, path) && has(entryOf(repo), path));
   // A tier's approval as saving would resolve it: the draft's own choice, else the saved one, else the defaults' own (for a repo that
-  // follows them), else the preset the repo will have then (the draft's, when it changes the preset).
+  // follows them), else the preset the repo will have then (the draft's, when it changes the preset). A reset goes straight to that base.
   const approveOf = (repo, tier) => {
-    const e = entryOf(repo), d = cfg.setting.defaults, follows = e.preset === undefined && draftOf(repo).preset === undefined;
+    if (isReset(repo, `by_tier.${tier}.approve`)) return get(baseOf(repo), `by_tier.${tier}.approve`);
+    const e = entryOf(repo), d = cfg.setting.defaults, follows = repo !== "defaults" && e.preset === undefined && draftOf(repo).preset === undefined;
     return draftOf(repo).by_tier?.[tier]?.approve ?? e.by_tier?.[tier]?.approve ?? (follows && d && typeof d === "object" ? d.by_tier?.[tier]?.approve : undefined) ?? cfg.presets[val(repo, "preset")].by_tier[tier].approve;
   };
   // A tier's merge (or the unwatched repos' merge) the same way: the draft, the saved entry, the defaults' own, then the preset.
+  const mergePath = (tier) => (tier === "unwatched" ? "unwatched.merge" : `by_tier.${tier}.merge`);
   const mergeOf = (repo, tier) => {
-    const e = entryOf(repo), d = cfg.setting.defaults, follows = e.preset === undefined && draftOf(repo).preset === undefined;
-    const at = (o) => (tier === "unwatched" ? o?.unwatched?.merge : o?.by_tier?.[tier]?.merge);
+    if (isReset(repo, mergePath(tier))) return get(baseOf(repo), mergePath(tier));
+    const e = entryOf(repo), d = cfg.setting.defaults, follows = repo !== "defaults" && e.preset === undefined && draftOf(repo).preset === undefined;
+    const at = (o) => get(o, mergePath(tier));
     return at(draftOf(repo)) ?? at(e) ?? (follows && d && typeof d === "object" ? at(d) : undefined) ?? at(cfg.presets[val(repo, "preset")]);
   };
   const setMerge = (repo, tier, x) => change(repo, tier === "unwatched" ? { unwatched: { merge: x } } : { by_tier: { ...draftOf(repo).by_tier, [tier]: { ...draftOf(repo).by_tier?.[tier], merge: x } } });
   // One tier's approval: the draft keeps every tier it already changed, and the change names only this tier's field.
   const setApprove = (repo, tier, x) => change(repo, { by_tier: { ...draftOf(repo).by_tier, [tier]: { ...draftOf(repo).by_tier?.[tier], approve: x } } });
 
-  // One draft at a time: a press on another repo says what to do first.
-  function claim(repo) {
-    if (cur && !same(cur.repo, repo)) { say(`Save or discard the change to ${cur.repo} in the bar above first, then change ${repo}.`, true); return false; }
-    return true;
-  }
+  // The leaf paths a patch sets (caps, tiers and unwatched field by field; generated and the rest whole): a reset of one of them is over.
+  const flat = (at, o) => Object.entries(o ?? {}).flatMap(([k, v]) => (v && typeof v === "object" && !Array.isArray(v) ? flat(`${at}.${k}`, v) : [`${at}.${k}`]));
+  const leaves = (patch) => Object.entries(patch).flatMap(([k, v]) => (["caps", "by_tier", "unwatched"].includes(k) ? flat(k, v) : [k]));
   // An empty call takes the last edit back: the board's bar clears.
   function propose() {
-    const args = { ...(cur ? { repo: cur.repo, change: cur.change } : {}), ...(pausedDraft === null ? {} : { paused: pausedDraft }) };
+    const has = Object.keys(pending.repos).length > 0 || pending.paused !== null;
+    const args = has ? { edits: { repos: pending.repos, ...(pending.paused === null ? {} : { paused: pending.paused }) } } : {};
     inOrder(async () => {
       try { const r = await tool("ship_configure", args); if ((r.changes ?? []).length) proposed(r); else say(""); }
       catch (e) { say(e.message, true); }
     });
   }
+  // Every change is one more field of that repo's entry in the draft; a draft left empty for a saved repo is no change at all.
   const change = (repo, patch, live) => {
-    if (!claim(repo)) return redraw();
-    cur = { repo, change: { ...draftOf(repo), ...patch } };
+    const next = { ...draftOf(repo), ...patch };
+    const set = leaves(patch);
+    if (next.reset) { next.reset = next.reset.filter((p) => !set.includes(p)); if (!next.reset.length) delete next.reset; }
+    if (!Object.keys(next).length && Object.keys(cfg.repos).some((r) => same(r, repo))) delete pending.repos[repo]; else pending.repos[repo] = next;
     if (!live) soon(redraw);
     propose();
   };
-  const setPaused = (on) => { pausedDraft = on; soon(redraw); propose(); };
+  // Back to the preset's (or the defaults') value: the edit is dropped and the field named in `reset`.
+  const resetField = (repo, path) => {
+    const next = structuredClone(draftOf(repo)), root = rootOf(path);
+    drop(next, root);
+    next.reset = [...new Set([...(next.reset ?? []), root])];
+    pending.repos[repo] = next;
+    soon(redraw);
+    propose();
+  };
+  const setPaused = (on) => { pending.paused = on === Boolean(cfg.paused) ? null : on; soon(redraw); propose(); };
 
-  const srow = (title, desc, ctl, extra) => h("div", { className: "srow" }, h("div", { className: "st", textContent: title }), h("div", { className: "sd" }, h("span", {}, ...desc), extra ?? null), h("div", { className: "ctl" }, ctl));
+  // Loosening: a higher or removed cap, more paths fixed or less protected, a branch rebased whenever it is behind; the backend refuses it from an agent, so only the owner's Save applies it.
+  const RANK = { handoff: ["none", "label", "all"], approve: ["off", "observe", "on"] };
+  const looser = (path, a, b) => {
+    if (path.startsWith("caps.")) return b === null ? a !== null : a !== null && b > a;
+    if (path === "enabled") return b === true && a !== true;
+    if (path === "handoff") return RANK.handoff.indexOf(b) > RANK.handoff.indexOf(a);
+    if (/^by_tier\..*\.approve$/.test(path)) return RANK.approve.indexOf(b) > RANK.approve.indexOf(a);
+    if (/\.merge$/.test(path)) return b === "ready" && a !== "ready";
+    if (path === "rebase") return b === "behind" && a !== "behind";
+    if (path === "dependabot") return b !== "off" && b !== a;
+    if (path === "quiet_pr_days") return b !== null && b !== undefined && (a === null || a === undefined || b < a);
+    if (path === "fix" || path === "generated.globs") return (b ?? []).some((x) => !(a ?? []).includes(x));
+    if (path === "protected") return (a ?? []).some((x) => !(b ?? []).includes(x));
+    if (path === "ignore_authors") return (b ?? []).some((x) => !(a ?? []).some((y) => y.toLowerCase() === x.toLowerCase()));
+    return false;
+  };
+  const fmt = (v) => (Array.isArray(v) ? (v.join(", ") || "none") : v === null || v === undefined || v === "" ? "none" : typeof v === "object" ? JSON.stringify(v) : String(v));
+
+  // One row: its title (with the field's Reset beside it once the entry sets it), what it means, the control, and the loosening warning.
+  const srow = (title, desc, ctl, ...extra) => h("div", { className: "srow" }, h("div", { className: "st" }, ...(Array.isArray(title) ? title : [title]).filter((t) => t !== null)), h("div", { className: "sd" }, h("span", {}, ...desc), ...extra.filter((x) => x)), h("div", { className: "ctl" }, ctl));
+  // A field of a repo's entry: `path` names it for Reset and for the loosening cue; `now` is the value the control shows.
+  const field = (repo, path, title, desc, ctl, now = val(repo, path), more = null) => {
+    const own = owns(repo, path), saved = repo === "defaults" || Object.keys(cfg.repos).some((r) => same(r, repo));
+    const loose = saved && Object.keys(draftOf(repo)).length > 0 && looser(path, get(effOf(repo), path), now);
+    const target = repo === "defaults" || entryOf(repo).preset !== undefined || draftOf(repo).preset !== undefined ? "the preset" : "the defaults";
+    const rs = own ? h("button", { type: "button", className: "rs", textContent: "Reset", ariaLabel: `Reset ${title} (${repo})`, title: `Back to ${target}: ${fmt(get(baseOf(repo), path))}` }) : null;
+    rs?.addEventListener("click", () => resetField(repo, path));
+    const row = srow([title, rs], desc, ctl, more, loose ? h("span", { className: "warn", textContent: "Loosens this guard: it needs the owner's Save." }) : null);
+    if (own) row.classList.add("chg");
+    return row;
+  };
   const seg = (repo, key, opts, value, set, name = key) => {
     const byLabel = Object.fromEntries(opts.map(([v, l]) => [l, v])), label = (opts.find(([v]) => v === value) ?? [])[1];
     return editor({ kind: "seg", label: name, f: `${repo}|${key}`, value: label, values: opts.map(([, l]) => l), set: (l) => set(byLabel[l]) });
@@ -145,7 +220,7 @@
   const sec = (title, ...rows) => h("div", { className: "sec" }, h("div", { className: "sech" }, h("h3", { textContent: title })), ...rows);
 
   function summary(repo) {
-    const e = effOf(repo), v = (f) => val(repo, f);
+    const v = (f) => val(repo, f);
     if (v("enabled") === false) return "Off: Ship leaves this repo alone.";
     const bits = [`${v("preset") === "full" ? "Full" : "Cautious"} preset`, { label: "takes PRs a member labels", all: "takes every member PR", none: "takes no person's PR" }[v("handoff")]];
     if (v("dependabot") === "failing") bits.push("merges green Dependabot bumps");
@@ -154,11 +229,6 @@
     if (q) bits.push(`closes quiet PRs after ${q} days`);
     return bits.join(" · ").replace(/^./, (c) => c.toUpperCase());
   }
-  const limits = (repo) => {
-    const c = effOf(repo).caps, n = (x, w) => (x === null ? `no limit on ${w}` : `${x} ${w}`);
-    return `Per pull request: ${n(c.rounds, "rounds")}; per commit: ${n(c.wakes_per_head, "wake-ups")}, ${n(c.ci_rounds, "CI repairs")}.`;
-  };
-
   function daysField(repo) {
     const q = val(repo, "quiet_pr_days");
     const inp = h("input", { type: "text", inputMode: "numeric", value: String(q), ariaLabel: `Days before closing (${repo})`, autocomplete: "off" });
@@ -169,60 +239,74 @@
     return h("label", { className: "days" }, "Nudge, then close after", inp, "days");
   }
 
+  // Generated files are one setting: a command or a CI workflow (not both), over the globs. Each edit replaces it whole.
+  function generate(repo, patch, live) {
+    const g = val(repo, "generated") ?? { globs: [], command: "" };
+    const next = { globs: g.globs ?? [], command: g.command ?? "", ...(g.ci ? { ci: g.ci } : {}), ...patch };
+    if (next.ci) next.command = ""; else delete next.ci;
+    if (patch.command) delete next.ci;
+    change(repo, { generated: next }, live);
+  }
+  const text = (repo, path, label, value, set, more = {}) => editor({ kind: "text", label: `${label} (${repo})`, f: `${repo}|${path}`, value, set, ...more });
+  const chips = (repo, path, label, value, set, placeholder) => editor({ kind: "chips", label: `${label} (${repo})`, f: `${repo}|${path}`, value, placeholder, set });
+
   function body(repo) {
-    const v = (f) => val(repo, f);
+    const v = (f) => val(repo, f), isDefaults = repo === "defaults";
     const quiet = v("quiet_pr_days"), closing = quiet !== null && quiet !== undefined;
+    const gen = v("generated");
     return [
       sec("Taking pull requests",
-        srow("Ship works this repo", ["Off leaves its pull requests alone; nothing else here applies."], seg(repo, "enabled", [[true, "On"], [false, "Off"]], v("enabled"), (x) => change(repo, { enabled: x }))),
-        srow("Which PRs", ["A member's PR reaches Ship with the ", code("ship"), " label or a ", code("/ship"), " comment. All takes every member PR, unasked."], seg(repo, "handoff", HANDOFF, v("handoff"), (x) => change(repo, { handoff: x }))),
-        srow("Preset", ["Cautious holds a PR at a limit (wake-ups, CI repairs, rounds) and keeps lockfiles and workflows out of the model's hands. Full has no limits."], seg(repo, "preset", [["cautious", "Cautious"], ["full", "Full"]], v("preset"), (x) => change(repo, { preset: x }))),
-        srow("Limits", [limits(repo)], h("span", { className: "soft", textContent: "Set by the preset" }))),
+        field(repo, "enabled", isDefaults ? "Ship works new repos" : "Ship works this repo", ["Off leaves its pull requests alone; nothing else here applies."], seg(repo, "enabled", [[true, "On"], [false, "Off"]], v("enabled"), (x) => change(repo, { enabled: x }))),
+        field(repo, "handoff", "Which PRs", ["A member's PR reaches Ship with the ", code("ship"), " label or a ", code("/ship"), " comment. All takes every member PR, unasked."], seg(repo, "handoff", HANDOFF, v("handoff"), (x) => change(repo, { handoff: x }))),
+        srow("Preset", ["Cautious holds a PR at a limit (wake-ups, CI repairs, rounds) and keeps lockfiles and workflows out of the model's hands. Full has no limits."], seg(repo, "preset", [["cautious", "Cautious"], ["full", "Full"]], v("preset"), (x) => change(repo, { preset: x })))),
       sec("Approval by risk tier",
         h("p", { className: "sintro" }, "Code review gives each PR a risk tier. Off leaves approval to a person; Report only says in Ship's report what it would approve; On has Ship's App approve once code review has passed the PR."),
-        ...TIERS.map(([tier, title, desc]) => srow(`${title} PRs`, [desc], seg(repo, `approve:${tier}`, APPROVE, approveOf(repo, tier), (x) => setApprove(repo, tier, x), `Approval of ${title.toLowerCase()} PRs (${repo})`)))),
+        ...TIERS.map(([tier, title, desc]) => field(repo, `by_tier.${tier}.approve`, `${title} PRs`, [desc], seg(repo, `approve:${tier}`, APPROVE, approveOf(repo, tier), (x) => setApprove(repo, tier, x), `Approval of ${title.toLowerCase()} PRs (${repo})`), approveOf(repo, tier)))),
       sec("Merging by risk tier",
         h("p", { className: "sintro" }, "When ready, Ship merges a PR of this kind once every gate has passed: checks, code review and approval. Off leaves the merge to a person."),
-        ...MERGES.map(([tier, title, desc]) => srow(`${title} PRs`, [desc], seg(repo, `merge:${tier}`, MERGE, mergeOf(repo, tier), (x) => setMerge(repo, tier, x), `Merge of ${title.toLowerCase()} PRs (${repo})`)))),
+        ...MERGES.map(([tier, title, desc]) => field(repo, mergePath(tier), `${title} PRs`, [desc], seg(repo, `merge:${tier}`, MERGE, mergeOf(repo, tier), (x) => setMerge(repo, tier, x), `Merge of ${title.toLowerCase()} PRs (${repo})`), mergeOf(repo, tier)))),
       sec("Repair",
-        srow("Rebase", ["When Ship brings a PR's branch up to its base."], seg(repo, "rebase", [["conflict", "On conflict"], ["behind", "When behind"]], v("rebase"), (x) => change(repo, { rebase: x }))),
-        srow("Ship may fix", ["Merge conflicts, failing checks, and review comments."], editor({ kind: "checks", label: `Ship may fix (${repo})`, f: `${repo}|fix`, value: v("fix"), values: ["conflicts", "ci", "review"], titles: { conflicts: "Merge conflicts", ci: "Failing checks", review: "Review comments" }, set: (x) => change(repo, { fix: x }) }))),
+        field(repo, "rebase", "Rebase", ["When Ship brings a PR's branch up to its base."], seg(repo, "rebase", [["conflict", "On conflict"], ["behind", "When behind"]], v("rebase"), (x) => change(repo, { rebase: x }))),
+        field(repo, "fix", "Ship may fix", ["Merge conflicts, failing checks, and review comments."], editor({ kind: "checks", label: `Ship may fix (${repo})`, f: `${repo}|fix`, value: v("fix"), values: ["conflicts", "ci", "review"], titles: { conflicts: "Merge conflicts", ci: "Failing checks", review: "Review comments" }, set: (x) => change(repo, { fix: x }) }))),
+      sec("Limits",
+        h("p", { className: "sintro" }, "A PR that reaches a limit goes on hold for a person. Leave a limit blank for no limit. How many times a PR is re-reviewed is code review's own setting."),
+        ...CAPS.map(([key, title, desc]) => field(repo, `caps.${key}`, title, [desc], editor({ kind: "num", label: `${title} (${repo})`, f: `${repo}|caps.${key}`, value: v(`caps.${key}`), placeholder: "no limit", set: (x, live) => change(repo, { caps: { ...draftOf(repo).caps, [key]: x } }, live) })))),
+      sec("Guards and generated files",
+        field(repo, "stop_label", "Stop label", ["While a PR carries this label Ship leaves it alone; removing it resumes."], text(repo, "stop_label", "Stop label", v("stop_label"), (x, live) => x.trim() && change(repo, { stop_label: x.trim() }, live), { placeholder: "ship:stop" })),
+        field(repo, "protected", "Protected paths", ["Paths a model fix may not touch, one glob per line. A fix that would touch one puts the PR on hold. Regenerating lockfiles is still allowed."], chips(repo, "protected", "Protected paths", v("protected") ?? [], (x, live) => change(repo, { protected: x }, live), "glob, then Enter")),
+        field(repo, "ignore_authors", "Ignored accounts", ["Automation accounts (GitHub logins) whose comments Ship never treats as a request to fix, such as a repo bot that replies to commands."], chips(repo, "ignore_authors", "Ignored accounts", v("ignore_authors") ?? [], (x, live) => change(repo, { ignore_authors: x }, live), "login, then Enter")),
+        field(repo, "generated.globs", "Generated files", ["Paths that are generated (lockfiles, snapshots), one glob each. On a conflict Ship takes the base side of them and has them regenerated instead of editing them by hand."], chips(repo, "generated.globs", "Generated files", gen?.globs ?? [], (x, live) => generate(repo, { globs: x }, live), "glob, then Enter"), gen?.globs ?? []),
+        field(repo, "generated.command", "Generate command", ["The command that regenerates the generated files, for example ", code("npm run generate"), ". Setting it replaces a CI workflow."], text(repo, "generated.command", "Generate command", gen?.command ?? "", (x, live) => generate(repo, { command: x.trim() }, live), { placeholder: "npm run generate" }), gen?.command),
+        field(repo, "generated.ci", "Regenerated by CI workflow", ["When a workflow in the repo's own CI regenerates the generated files, its file name in ", code(".github/workflows"), " (for example ", code("schema-generate.yml"), "): Ship runs no command and merges that head only once the workflow's newest run on it succeeded. Setting it replaces the command."], text(repo, "generated.ci", "CI workflow", gen?.ci ?? "", (x, live) => generate(repo, { ci: x.trim() }, live), { placeholder: "schema-generate.yml" }), gen?.ci)),
       h("div", { className: "sec last" }, h("div", { className: "sech" }, h("h3", { textContent: "Upkeep" })),
-        srow("Dependabot updates", ["Off takes none. Failing hands the bumps whose checks fail to an engineer and merges the green ones. All takes every one."], seg(repo, "dependabot", [["off", "Off"], ["failing", "Failing"], ["all", "All"]], v("dependabot"), (x) => change(repo, { dependabot: x }))),
-        srow("Quiet contributor PRs", ["A nudge, then closed after the same wait again. Drafts wait twice as long."], seg(repo, "quiet_pr_days:mode", [["off", "Leave open"], ["close", "Close"]], closing ? "close" : "off", (x) => change(repo, { quiet_pr_days: x === "close" ? (closing ? quiet : 14) : null })), closing ? daysField(repo) : null)),
+        field(repo, "dependabot", "Dependabot updates", ["Off takes none. Failing hands the bumps whose checks fail to an engineer and merges the green ones. All takes every one."], seg(repo, "dependabot", [["off", "Off"], ["failing", "Failing"], ["all", "All"]], v("dependabot"), (x) => change(repo, { dependabot: x }))),
+        field(repo, "quiet_pr_days", "Quiet contributor PRs", ["A nudge, then closed after the same wait again. Drafts wait twice as long."], seg(repo, "quiet_pr_days:mode", [["off", "Leave open"], ["close", "Close"]], closing ? "close" : "off", (x) => change(repo, { quiet_pr_days: x === "close" ? (closing ? quiet : 14) : null })), quiet, closing ? daysField(repo) : null)),
     ];
   }
 
   function card(repo) {
-    const open = openRepo === repo, gone = cur && same(cur.repo, repo) && cur.change === null;
-    const fresh = !Object.keys(cfg.repos).some((r) => same(r, repo));
-    const btn = (text, fn, cls = "") => { const b = h("button", { type: "button", textContent: text, className: cls, ariaLabel: `${text} ${repo}` }); b.addEventListener("click", fn); return b; };
-    const edited = cur && same(cur.repo, repo) && !gone;
+    const isDef = repo === "defaults", open = openRepo === repo, gone = pending.repos[repo] === null;
+    const fresh = !isDef && !Object.keys(cfg.repos).some((r) => same(r, repo));
+    const btn = (text, fn, cls = "") => { const b = h("button", { type: "button", textContent: text, className: cls, ariaLabel: `${text} ${isDef ? "defaults" : repo}` }); b.addEventListener("click", fn); return b; };
+    const edited = repo in pending.repos && !gone;
     const tags = [fresh ? h("span", { className: "tag edit", textContent: "Added on Save" }) : edited ? h("span", { className: "tag edit", textContent: "Edited" }) : null, gone ? h("span", { className: "tag failed", textContent: "Removed on Save" }) : null];
-    const acts = gone ? [btn("Keep", () => { cur = null; redraw(); propose(); })]
-      : open && fresh ? [btn("Discard", () => { cur = null; openRepo = null; redraw(); propose(); })]
-      : open ? [btn("Remove", () => { if (!claim(repo)) return; cur = { repo, change: null }; redraw(); propose(); }), btn("Done", () => { openRepo = null; redraw(); })]
+    const acts = gone ? [btn("Keep", () => { delete pending.repos[repo]; redraw(); propose(); })]
+      : open && fresh ? [btn("Discard", () => { delete pending.repos[repo]; openRepo = null; redraw(); propose(); })]
+      : open && isDef ? [btn("Done", () => { openRepo = null; redraw(); })]
+      : open ? [btn("Remove", () => { pending.repos[repo] = null; redraw(); propose(); }), btn("Done", () => { openRepo = null; redraw(); })]
       : [btn("Edit", () => { openRepo = repo; redraw(); })];
-    const top = h("div", { className: "top" }, h("div", { className: "who" }, h("div", { className: "name" }, h("b", { textContent: repo }), ...tags.filter(Boolean)), h("div", { className: "sum", textContent: gone ? (inFleet(repo) ? "Its own settings go once you save. Ship still works it as a fleet repo, on the defaults: choose Off to stop." : "Ship stops working this repo once you save.") : summary(repo) })), h("div", { className: "acts" }, ...acts));
-    return h("div", { className: `card mc${open && !gone ? " open" : ""}${val(repo, "enabled") === false ? " off" : ""}` }, top, ...(open && !gone ? body(repo) : []));
+    const sum = isDef ? "A repo without its own settings follows these." : gone ? (inFleet(repo) ? "Its own settings go once you save. Ship still works it as a fleet repo, on the defaults: choose Off to stop." : "Ship stops working this repo once you save.") : summary(repo);
+    const top = h("div", { className: "top" }, h("div", { className: "who" }, h("div", { className: "name" }, h("b", { textContent: isDef ? "Defaults for new repos" : repo }), ...tags.filter(Boolean)), h("div", { className: "sum", textContent: sum })), h("div", { className: "acts" }, ...acts));
+    return h("div", { className: `card mc${open && !gone ? " open" : ""}${!isDef && val(repo, "enabled") === false ? " off" : ""}` }, top, ...(open && !gone ? body(repo) : []));
   }
 
   function state() {
-    const paused = pausedDraft ?? cfg.paused;
+    const paused = pending.paused ?? cfg.paused;
     const ctl = editor({ kind: "seg", label: "Ship running or paused", f: "paused", value: paused ? "Paused" : "Running", values: ["Running", "Paused"], set: (l) => setPaused(l === "Paused") });
     return h("div", { className: `card state${paused ? " paused" : ""}` },
-      h("div", {}, h("div", { className: "st" }, paused ? "Ship is paused" : "Ship is running", pausedDraft !== null ? h("span", { className: "tag edit", textContent: "Changed on Save" }) : null),
+      h("div", {}, h("div", { className: "st" }, paused ? "Ship is paused" : "Ship is running", pending.paused !== null ? h("span", { className: "tag edit", textContent: "Changed on Save" }) : null),
         h("div", { className: "sd" }, h("span", { textContent: paused ? "Nothing is adopted, pushed or merged. Pull requests resume where they were when you resume Ship." : "Pause stops every adoption, push and merge at once. It does not touch the repos below." }))),
       h("div", { className: "ctl" }, ctl));
-  }
-
-  function defaults() {
-    const p = defaultPreset(), shown = cur && cur.repo === "defaults" ? cur.change.preset ?? p : p;
-    // A patch, never the bare preset name: that would replace the defaults' other overrides.
-    const pick = (x) => { if (!claim("defaults")) return redraw(); cur = { repo: "defaults", change: { preset: x } }; soon(redraw); propose(); };
-    return h("div", { className: "card mc" },
-      h("div", { className: "top" }, h("div", { className: "who" }, h("div", { className: "name" }, h("b", { textContent: "Defaults for new repos" }), cur && cur.repo === "defaults" ? h("span", { className: "tag edit", textContent: "Edited" }) : null), h("div", { className: "sum", textContent: "A repo without its own settings follows this preset." })),
-        h("div", { className: "ctl" }, seg("defaults", "preset", [["cautious", "Cautious"], ["full", "Full"]], shown, pick))));
   }
 
   function onHold() {
@@ -241,43 +325,65 @@
     const fleet = cfg.fleet.length ? h("p", { className: "intro" }, "Ship also works the fleet's own repos without an entry: ", ...cfg.fleet.flatMap((f, i) => [i ? ", " : "", code(f)]), ".") : null;
     $("rows").replaceChildren(h("div", { className: "wrap" }, bad, state(), ...all.map(card),
       ...(all.length ? [] : [h("div", { className: "card" }, h("div", { className: "empty" }, h("b", { textContent: "No repos of its own yet. " }), "Choose + Add repo above to put a repository on Ship."))]),
-      fleet, defaults(), onHold()));
+      fleet, card("defaults"), onHold()));
   }
   const redraw = () => keepFocus(draw);
 
-  // ---- Add repo: a name field under the header. It adds an entry that follows the defaults and opens it; Save applies it.
+  // ---- Add repo: a name field under the header and what it starts from (the defaults, a preset, or a copy of a listed repo's own settings). Save applies it.
+  const FROM = [["defaults", "Defaults"], ["cautious", "Cautious"], ["full", "Full"], ["copy", "Copy of…"]];
+  const FROM_HELP = { defaults: "Follows the Defaults card, including its later changes. Only the fields you set afterwards are the repo's own.", cautious: "Starts on the cautious preset: limits on rounds and wake-ups, protected files held for you.", full: "Starts on the full preset: no limits and no protected files.", copy: "Starts as a copy of a listed repo's own settings." };
+  // What the new repo's entry starts as. A copy is the source as the owner sees it: its saved fields with the proposed edits over them.
+  function startOf(v) {
+    if (from.kind === "defaults") return {};
+    if (from.kind !== "copy") return { preset: from.kind };
+    const src = from.copy ?? Object.keys(cfg.repos)[0], { reset: _r, ...own } = { ...structuredClone(entryOf(src)), ...structuredClone(draftOf(src)) };
+    return own;
+  }
   const nameError = (v) => !v ? "" : !NAME.test(v) ? "Use owner/name, for example acme/api." : repos().some((r) => same(r, v)) ? `${v} is already on Ship: change it below.` : "";
   function closeAdder() { $("adder").hidden = true; $("adder").replaceChildren(); $("addbtn").setAttribute("aria-expanded", "false"); }
   function openAdder() {
     if (!$("adder").hidden) return $("adder").querySelector("input").focus();
+    from = { kind: "defaults", copy: null };
     const input = h("input", { type: "text", placeholder: "owner/name", ariaLabel: "Repo to add", autocomplete: "off", spellcheck: false });
     const msg = h("p", { className: "msg", role: "status" }), go = h("button", { type: "button", className: "primary", textContent: "Add" }), cancel = h("button", { type: "button", textContent: "Cancel" });
-    const check = (typed) => { const v = input.value.trim(), bad = nameError(v); msg.textContent = bad && (typed || v) ? bad : "Adds the repo with the defaults' settings. Save in the bar above applies it."; msg.className = bad ? "msg err" : "msg"; return !bad && !!v; };
+    const check = (typed) => { const v = input.value.trim(), bad = nameError(v); msg.textContent = bad && (typed || v) ? bad : "Adds the repo with the settings you start from. Save in the bar above applies it."; msg.className = bad ? "msg err" : "msg"; return !bad && !!v; };
     const submit = () => {
       const v = input.value.trim();
       if (!v) { msg.textContent = "Type the repo as owner/name, for example acme/api."; msg.className = "msg err"; return input.focus(); }
       if (!check()) return input.focus();
-      if (cur) { msg.textContent = `Save or discard the change to ${cur.repo} in the bar above first, then add ${v}.`; msg.className = "msg err"; return; }
-      cur = { repo: v, change: {} }; openRepo = v; closeAdder(); redraw(); propose();
+      pending.repos[v] = startOf(v); openRepo = v; closeAdder(); redraw(); propose();
     };
     input.addEventListener("input", () => check(true));
     input.addEventListener("keydown", (e) => { if (e.key === "Enter") submit(); else if (e.key === "Escape") closeAdder(); });
     go.addEventListener("click", submit); cancel.addEventListener("click", closeAdder);
-    $("adder").replaceChildren(h("div", { className: "add" }, input, go, cancel), msg);
+    const kinds = FROM.filter(([k]) => k !== "copy" || Object.keys(cfg.repos).length);
+    const row = h("div", { className: "from" });
+    // Redrawn whole on each pick: the segmented control keeps the value it was built with.
+    const drawFrom = () => {
+      const pick = editor({ kind: "seg", label: "Start from", f: "adder|from", value: kinds.find(([k]) => k === from.kind)[1], values: kinds.map(([, l]) => l), titles: Object.fromEntries(kinds.map(([k, l]) => [l, FROM_HELP[k]])), set: (l) => { from = { kind: kinds.find(([, x]) => x === l)[0], copy: from.copy }; keepFocus(drawFrom); } });
+      const sel = h("select", { ariaLabel: "Repo to copy" }, ...Object.keys(cfg.repos).map((r) => h("option", { value: r, textContent: r, selected: r === (from.copy ?? Object.keys(cfg.repos)[0]) })));
+      sel.addEventListener("change", () => { from = { kind: "copy", copy: sel.value }; });
+      row.replaceChildren(h("span", { className: "fl", textContent: "Start from" }), pick, ...(from.kind === "copy" ? [sel] : []));
+    };
+    $("adder").replaceChildren(h("div", { className: "add" }, input, go, cancel), row, msg);
+    drawFrom();
     $("adder").hidden = false; $("addbtn").setAttribute("aria-expanded", "true"); check(); input.focus();
   }
   $("addbtn").addEventListener("click", openAdder);
 
-  async function load() {
+  // The saved settings and holds: the page starts over from them (`keep` leaves the proposal as it is, for Refresh).
+  async function load(keep) {
     try {
-      const [c, s] = [await tool("ship_config", {}), await tool("ship_status", {})];
-      cfg = c; holds = s.holds ?? []; cur = null; pausedDraft = null;
-      if (!openRepo || !Object.keys(cfg.repos).some((r) => same(r, openRepo))) openRepo = Object.keys(cfg.repos)[0] ?? null;
+      const [c, st] = [await tool("ship_config", {}), await tool("ship_status", {})];
+      cfg = c; holds = st.holds ?? [];
+      if (keep !== true) pending = { repos: {}, paused: null };
+      if (!openRepo || (openRepo !== "defaults" && !repos().some((r) => same(r, openRepo)))) openRepo = Object.keys(cfg.repos)[0] ?? null;
       $("addbtn").disabled = false;
       draw();
     } catch (e) { say(e.message, true); }
   }
-  start("ship", load);
+  $("refresh").addEventListener("click", () => { say(""); load(true); });
+  start("ship", () => load());
 </script>
 </body>
 </html>

@@ -1,9 +1,9 @@
 <!doctype html>
 <!-- The Servers page (server-manager): a view the frame serves as ui://server-manager/page, copied from the legacy module. Its own
-     parts only: the shared kit is inlined where the markers sit. It calls the module's owner tools (server_manager_config,
-     server_manager_status, server_manager_check, maintenance_run, server_manager_host_key_reset, server_manager_key_set and
-     server_manager_key_clear). The frame that serves it lands with the Board's page frames; until then the page is read-only for
-     settings (they are saved through the settings API) and the key form is still to wire. -->
+     parts only: the shared kit is inlined where the markers sit. It calls the module's owner tools: server_manager_config (read, and
+     with `edits.machines` the owner's whole draft as one settings change the Board's bar saves), server_manager_status,
+     server_manager_check, maintenance_run, server_manager_host_key_reset, and server_manager_key_set / server_manager_key_clear for
+     the private key a machine names (the key goes to the SSH service's own key file and is never shown again). -->
 <html lang="en">
 <head>
 <meta charset="utf-8">
@@ -45,6 +45,9 @@
   .adder .msg.err { color: var(--color-text-danger, #b00020); }
   .tkey { display: block; padding-top: 4px; overflow-wrap: anywhere; }
   .inl { display: flex; align-items: center; gap: 8px; }
+  .ctl textarea { width: 100%; padding: 6px 8px; border-radius: 6px; border: 1px solid var(--line); background: var(--color-background-primary, Canvas); color: inherit; font: 12px ui-monospace, SFMono-Regular, Menlo, monospace; resize: vertical; }
+  .ctl textarea:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+  .keybtns { margin-top: 8px; }
   @media (max-width: 1000px) { .mc { --ctl: 100%; } .srow { grid-template-columns: minmax(0, 1fr); gap: 4px; } .ctl { margin-top: 6px; } }
   @media (max-width: 520px) { .inl { flex-wrap: wrap; } .inl > input { width: auto; flex: 1 1 80px; } .mc .top { grid-template-columns: minmax(0, 1fr); } .sec, .mc .top { padding-left: 14px; padding-right: 14px; } .sech small { display: none; } .adv span { display: none; } }
 </style>
@@ -53,7 +56,7 @@
 <div class="wrap">
   <div class="bar">
     <p class="intro">The servers this module keeps patched. It checks and patches over SSH inside each machine's quiet window, and asks you before it reboots one you set to "ask me first".</p>
-    <button type="button" class="primary" id="addbtn" aria-expanded="false" aria-controls="adder" disabled title="Servers are listed in Settings">+ Add server</button>
+    <button type="button" class="primary" id="addbtn" aria-expanded="false" aria-controls="adder" disabled>+ Add server</button>
   </div>
   <div class="card adder" id="adder" hidden></div>
   <div id="rows"><div class="card"><div class="empty">Loading the servers…</div></div></div>
@@ -106,11 +109,51 @@
     });
     return out;
   }
-  // Settings edits are not sent from this page: the module's config tool takes no draft, and the servers are saved through the
-  // settings API (servers_machines, writer: owner). Wiring this page to that API is the handoff for the Board's page frames; until
-  // then the page is read-only for settings, and Add, Edit and Remove do not propose anything.
-  function propose() {
-    say("Servers are edited in Settings; this page shows them and runs checks and maintenance.");
+  // The draft, whole, as the owner's one settings change: the module checks each entry and returns the change the Board's bar saves.
+  function propose(live) {
+    const entry = (m) => { const e = drafts[m.name] ?? saved(m.name); const out = { name: m.name }; for (const k of Object.keys(e)) if (k !== "name" && e[k] !== "" && e[k] != null) out[k] = e[k]; return out; };
+    // A new server stays a local draft in its editor until it is complete and valid: only then does it join the proposal. An
+    // unfinished one is never sent, never refused and never rolled away; the owner is told what it still needs.
+    const unfinished = [];
+    const list = machines().filter((m) => !removing.has(m.name)).map(entry).filter((e) => {
+      if (!added.includes(e.name)) return true;
+      const bad = problemsOf([e]);
+      if (bad.length) unfinished.push(`${e.name}: ${bad[0].replace(/^Servers\[0\]: /, "")}`);
+      return !bad.length;
+    });
+    // Back to the last accepted draft for saved servers; the new servers' drafts and the list of them stay as typed.
+    const rollback = () => { const keep = Object.fromEntries(added.map((n) => [n, drafts[n]]).filter(([, d]) => d)); drafts = structuredClone(lastGood.drafts); Object.assign(drafts, keep); removing = new Set(lastGood.removing); redraw(); };
+    const hint = unfinished.length ? ` ${unfinished[0]}; a new server is proposed once it is complete.` : "";
+    // A draft that breaks a rule is not proposed: the bar keeps the last draft the module accepted, and the owner is told which
+    // value to fix. A committed edit (blur, Enter) drops back to that last draft, so what the bar carries is what the screen shows.
+    const local = problemsOf(list);
+    if (local.length) {
+      if (!live) rollback();
+      say(`${local[0]}. ${live ? "" : "The last good draft is what Save carries; "}Fix it to update the proposal.${hint}`, true);
+      return;
+    }
+    const changed = removing.size || list.some((e) => added.includes(e.name) || dirty(e.name));
+    // Nothing differs from what is saved (an unfinished new server alone): no proposal, so the bar offers no Save.
+    if (!changed && !proposedBefore) { say(hint.trim()); return; }
+    // Set when a change is sent, not when it is acknowledged: a discard right after must still send the withdrawal.
+    if (changed) proposedBefore = true;
+    const sent = { drafts: structuredClone(drafts), removing: new Set(removing), added: [...added] }, rev = ++sentRev;
+    inOrder(async () => {
+      try {
+        const out = await tool("server_manager_config", { edits: { machines: list } });
+        // A draft the module refuses comes back with its problems and no change: drop back to the last draft it accepted (so the
+        // bar's proposal is what is on screen) and say what is wrong. Never claim a refused draft is proposed.
+        if (out && Array.isArray(out.problems) && out.problems.length) {
+          if (rev === sentRev) { rollback(); say(`${out.problems[0].field} ${out.problems[0].message}. The last good draft is what Save carries.`, true); }
+          return;
+        }
+        lastGood = sent;
+        say(`${changed ? "Changes are proposed: Save in the bar above applies them." : ""}${hint}`, !changed && !!hint);
+      } catch (e) {
+        if (rev === sentRev) rollback();
+        say(e.message, true);
+      }
+    });
   }
   const change = (name, patch, live) => { Object.assign(draft(name), patch); if (!live) soon(redraw); propose(live); };
 
@@ -164,14 +207,16 @@
     advBtn.addEventListener("click", () => { adv ? advOpen.delete(name) : advOpen.add(name); redraw(); });
     const sec = (title, hint, ...rows) => h("div", { className: "sec" }, h("div", { className: "sech" }, h("h3", { textContent: title }), hint ? h("small", { textContent: hint }) : null), ...rows);
     const keyRow = h("div", { className: "st", textContent: "Key" });
-    const keyVal = h("span", { className: "sd" }, "Set or replaced with the key form, by name. Its value goes straight to the SSH service and is never shown again.");
-    const keyName = h("strong", { textContent: d.key || "not picked" });
+    const isSet = (cfg.keys ?? []).includes(d.key);
+    const keyVal = h("span", { className: "sd" }, "The name of the private key this server signs in with. Set or replace the key below: its value goes straight to the SSH service and is never shown again.");
+    const keyName = h("strong", { textContent: d.key ? `${d.key} (${isSet ? "key is set" : "no key stored yet"})` : "not picked" });
     return [
       sec("Connection", null,
         srow("Address", ["The host name or address this module connects to, with ", code("user"), " and the port."], addrField(name, d.address, (v, live) => change(name, { address: v }, live))),
         srow("User", ["The login it signs in as. It must allow that key and passwordless sudo for apt."], text(name, "user", "User", d.user, (v, live) => change(name, { user: v }, live))),
         srow("Port", ["SSH port; 22 by default."], num(name, "port", "Port", d.port, (v, live) => change(name, { port: v }, live), 1, 65535)),
         h("div", { className: "srow" }, keyRow, h("div", { className: "sd" }, keyVal, h("div", { className: "tkey" }, "Key name: ", keyName)), h("div", { className: "ctl" }, text(name, "key", "Key name", d.key, (v, live) => change(name, { key: v }, live), { placeholder: "e.g. vm-one" })))),
+      sec("Private key", null, keyForm(name, d.key, isSet)),
       sec("Schedule", null,
         srow("Check for updates", ["How often it looks for upgrades, in minutes (15 to 1440)."], num(name, "security_minutes", "Minutes", d.security_minutes, (v, live) => change(name, { security_minutes: v }, live), 15, 1440)),
         srow("Weekly full pass", ["Once a week, install every upgradable package, not only security updates."], h("div", { className: "inl" }, daySeg(name, d.weekly_day), time(name, "weekly_time", "Time", d.weekly_time, (v, live) => change(name, { weekly_time: v }, live)))),
@@ -182,6 +227,37 @@
         srow("Enabled", ["Off stops every check and run on this machine; it stays listed."], seg(name, "enabled", onoff, String(d.enabled), (v) => change(name, { enabled: v === "true" }))),
       ] : [])),
     ];
+  }
+  // The private key a machine names: typed here, sent once to server_manager_key_set and emptied; the page never keeps it and the service
+  // never shows it again. A key is stored by its name, so it can be set before the server is saved.
+  const keying = new Set();
+  function keyForm(name, keyName, isSet) {
+    const ta = h("textarea", { rows: 5, spellcheck: false, autocomplete: "off", ariaLabel: `Private key (${name})`, placeholder: "-----BEGIN OPENSSH PRIVATE KEY-----" });
+    ta.dataset.f = `${name}|private_key`;
+    const busy = keying.has(name);
+    const send = h("button", { type: "button", textContent: busy ? "Saving…" : isSet ? "Replace key" : "Set key", disabled: busy });
+    const clear = isSet ? h("button", { type: "button", className: "quiet", textContent: "Clear key", disabled: busy }) : null;
+    async function run(fn, done) {
+      keying.add(name); redraw();
+      try { await fn(); await refreshKeys(); say(done); }
+      catch (e) { say(e.message, true); }
+      finally { keying.delete(name); redraw(); }
+    }
+    send.addEventListener("click", () => {
+      const key = (keyName ?? "").trim();
+      if (!KEY_RE.test(key)) return say(`Name the key first, in "Key name" above. ${PROBLEMS.key}`, true);
+      if (!ta.value.trim()) return say("Paste the private key first: the whole key file, from its BEGIN line to its END line.", true);
+      const value = ta.value;
+      ta.value = "";
+      run(() => tool("server_manager_key_set", { key, private_key: value }), `The key ${key} is stored. It is never shown again; Replace key sets a new one.`);
+    });
+    clear?.addEventListener("click", () => run(() => tool("server_manager_key_clear", { key: keyName }), `The key ${keyName} is cleared.`));
+    return h("div", { className: "srow" }, h("div", { className: "st", textContent: "Private key" }),
+      h("div", { className: "sd" }, h("span", {}, "Paste the whole key file for ", code(keyName || "the key name above"), ". Its value goes straight to the SSH service's key file, never into this module's records, and is never shown again. A key a server still names can't be cleared.")),
+      h("div", { className: "ctl" }, ta, h("div", { className: "inl keybtns" }, send, clear)));
+  }
+  async function refreshKeys() {
+    try { cfg = { ...cfg, keys: (await tool("server_manager_config", {})).keys ?? [] }; } catch { /* the list stands */ }
   }
   // A day picked by its label (Mon) maps back to its key (mon).
   function daySeg(name, value) {
@@ -329,7 +405,7 @@
   function draw() {
     closeHelp();
     const all = machines();
-    if (!all.length) return $("rows").replaceChildren(h("div", { className: "card" }, h("div", { className: "empty" }, h("b", { textContent: "No servers yet. " }), "Choose + Add server above, then connect it here; set its private key with the key form.")));
+    if (!all.length) return $("rows").replaceChildren(h("div", { className: "card" }, h("div", { className: "empty" }, h("b", { textContent: "No servers yet. " }), "Choose + Add server above, then set its private key in its editor.")));
     if (!all.some((m) => m.name === openName)) openName = null;
     $("rows").replaceChildren(h("div", { className: "wrap" }, ...all.map(card)));
     drawn = true;
@@ -345,8 +421,9 @@
       let status = { servers: [] };
       try { status = await tool("server_manager_status", {}); } catch { /* the config still draws; a status read that fails says so below */ }
       stateOf = Object.fromEntries((status.servers ?? []).map((s) => [s.name, s]));
+      $("addbtn").disabled = false;
       drafts = {}; added = []; lastGood = { drafts: {}, removing: new Set(), added: [] }; removing = new Set(); proposedBefore = false; draw();
-      if (saved.length) say(`One saved server has a problem and isn't listed: ${saved[0].field} ${saved[0].message}. Fix it in the instance settings, or remove it there; this page won't drop it.`, true);
+      if (saved.length) say(`One saved server has a problem and isn't listed: ${saved[0].field} ${saved[0].message}. Fix it in the module's Settings tab, or remove it there; this page won't drop it.`, true);
     } catch (e) { say(e.message, true); }
   }
   start("server-manager", load);
