@@ -227,6 +227,20 @@ test("a single history page short of its total stays retryable", () =>
     expect(done).toMatchObject({ finished: true, error: null });
   }), 120_000);
 
+test("a shortfall that never clears fails the pass instead of holding it forever", () =>
+  withWorld(contactsOnly, async (w, v) => {
+    v.shortfall = true;
+    await w.connect();
+    await w.settle();
+    // The same page stays short across its retries; past the cap the pass fails loudly so a lagging index cannot
+    // hold the scope silently forever.
+    for (let pass = 0; pass < 4; pass++) await w.advance(15 * MIN + 1_000, { failures: true });
+    const failed = (await w.w.q("select finished, error from src_meta.ingest_run where source = 'hubspot' and scope = 'acct/contacts' order by finished_at desc limit 1"))[0];
+    expect(failed.finished).toBeNull();
+    expect(failed.error).toContain("HubSpot's index is behind");
+    expect((await w.rows("contact")).length).toBe(2);
+  }), 120_000);
+
 test("history counts only records before the live start", () =>
   withWorld(contactsOnly, async (w, v) => {
     v.liveOnly();

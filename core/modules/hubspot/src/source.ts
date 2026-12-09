@@ -126,7 +126,7 @@ const Packed = z.object({ s: z.number(), a: z.string().optional(), n: z.number()
 type Pack = z.infer<typeof Packed>;
 const pack = (p: Pack) => JSON.stringify(p);
 const MIN_LIMIT = 10;
-const TIE_RETRIES = 3;
+const INDEX_RETRIES = 3;
 
 export function hubspot(o: { now?: () => Date } = {}): SourceImpl {
   const now = o.now ?? callNow;
@@ -200,10 +200,12 @@ export function hubspot(o: { now?: () => Date } = {}): SourceImpl {
     // hold the walk at its own page checkpoint so the next pass re-reads the same range, not record it finished with
     // records missing. A higher total is no proof of completeness: indexing can add matches while a page under-serves.
     // Past the first page a shortfall also means earlier pages may have hidden records, so mark the walk to re-read
-    // the range from its start once this page resolves.
+    // the range from its start once this page resolves. A shortfall that keeps returning fails the pass instead of
+    // holding it forever.
     if (at?.a === undefined && !search.continued && search.returned < limit && search.total !== null && search.returned < search.total) {
-      const q = since > rangeStart ? (at?.q ?? 0) + 1 : at?.q;
-      return { items, done: false, next: { kind: "time", high, page: pack({ ...here, ...(q === undefined ? {} : { q }) }) }, measured, yieldMs: EVERY_MS };
+      const q = (at?.q ?? 0) + 1;
+      if (q > INDEX_RETRIES) throw new Error(`search_crm_objects (${kind}) served ${search.returned} of ${search.total} records from ${new Date(since).toISOString()} after ${INDEX_RETRIES} retries: HubSpot's index is behind`);
+      return { items, done: false, next: { kind: "time", high, page: pack({ ...here, q }) }, measured, yieldMs: EVERY_MS };
     }
     const lastId = search.records.at(-1)?.id;
     if (at?.a !== undefined) {
@@ -215,7 +217,7 @@ export function hubspot(o: { now?: () => Date } = {}): SourceImpl {
       const total = at.a === "0" ? search.total : (at.t ?? null);
       // The index counted more ids at this time than were served: some are unpublished, so the time is read again from its first id, never passed.
       if (total !== null && read < total) {
-        if ((at.k ?? 0) >= TIE_RETRIES) throw new Error(`search_crm_objects (${kind}) served ${read} of the ${total} records at one time: HubSpot's index is behind, will read again`);
+        if ((at.k ?? 0) >= INDEX_RETRIES) throw new Error(`search_crm_objects (${kind}) served ${read} of the ${total} records at one time: HubSpot's index is behind, will read again`);
         // Restart this tie: drop the id pages read so far and count the tie again from its first id.
         return move(items, { s: since, a: "0", ...carry, ...carryTotal, f: at.r ?? 0, r: at.r, k: (at.k ?? 0) + 1, l: lastSeen }, measured);
       }
@@ -234,7 +236,7 @@ export function hubspot(o: { now?: () => Date } = {}): SourceImpl {
     }
     // A short page earlier in this walk means the index was behind: re-read the range from its start before recording
     // history complete, so records an earlier page hid are picked up too.
-    if (here.q !== undefined) return move(items, { s: rangeStart, p: pollAt, ...(at?.n === undefined ? {} : { n: at.n }) }, measured);
+    if (here.q !== undefined && since > rangeStart) return move(items, { s: rangeStart, p: pollAt, ...(at?.n === undefined ? {} : { n: at.n }) }, measured);
     // No continuation token: this is the end of the search, whatever `total` says.
     return finish(items);
   }
