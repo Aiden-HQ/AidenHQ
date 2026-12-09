@@ -178,6 +178,14 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
       // A front door that needs the port the board holds now waits until the switch has released it.
       const frontNeedsRoom = changedFront && moving && withoutFront(previous, front).dropped.length > 0;
       if (frontNeedsRoom) {
+        // The old front door may hold a port the new exposure reclaims: release it before the switch can use that port.
+        if (cur.front && withoutFront(next, cur.front).dropped.length) {
+          try {
+            await d.front(null);
+          } catch (e) {
+            return failed(`releasing the old front door failed: ${errText(e)}${await undo()}`);
+          }
+        }
         const why = await switchTo();
         if (why) return failed(why);
         movedFirst = true;

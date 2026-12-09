@@ -179,6 +179,20 @@ test("a new front door waits until the exposure has released its port", async ()
   expect(a.calls.indexOf("rerender local")).toBeLessThan(a.calls.indexOf("front 100.64.0.7:8443"));
 });
 
+test("swapping a front door and the board's port releases both old holders first", async () => {
+  const a = applier({ kept: KEPT });
+  // The board keeps 8443; the front door on 8446 suppresses its redirect.
+  expect((await a.push({ exposure: "tailscale" })).state).toBe("applied");
+  expect((await a.push({ revision: "r2", exposure: undefined, app_front: "100.64.0.7:8446" })).state).toBe("applied");
+  expect(a.exposure.read()).toEqual({ mode: "tailscale", name: "h.ts.net", ip: "100.64.0.7", port: 8443 });
+  // Now the front door moves onto 8443 and the board reclaims 8446: neither can do so while the other holds its old port.
+  const before = a.calls.length;
+  expect((await a.push({ revision: "r3", exposure: undefined, app_front: "100.64.0.7:8443" })).state).toBe("applied");
+  expect(a.calls.slice(before)).toEqual(["front none", "rerender tailscale", "front 100.64.0.7:8443"]);
+  expect(a.exposure.read()).toEqual({ mode: "tailscale", name: "h.ts.net", ip: "100.64.0.7", redirect: [8446] });
+  expect(a.config.read().front).toEqual({ address: "100.64.0.7", port: 8443 });
+});
+
 test("a failed switch shows the old mode and tells the owner once", async () => {
   const a = applier({ verifyOk: (e) => e.mode !== "public" });
   const r = await a.push({ revision: "r2", exposure: "public" });
