@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import { join } from "node:path";
 import { startHttp, type Http } from "../../src/http/index.ts";
 import { UserId, WorkspaceId } from "../../src/kinds/index.ts";
@@ -9,21 +9,30 @@ import { fixtures, hostWorld, type HostWorld } from "../modhost-world.ts";
 // Phase 3b Task 9, the kernel's half of the apps gate: the route table, who a visitor is and their role, the Board's one-time
 // handoff to an app host's own session, app sessions, and the app caller route refused to anything but the gate's app door.
 
-let h: HostWorld | undefined;
-let extra: Http | undefined;
-afterEach(async () => {
-  await extra?.stop();
-  extra = undefined;
-  await h?.close();
-  h = undefined;
+// One world (apps loaded, the gate mounted on its own listener) for the file. Each test starts from the baseline the world
+// booted with: `gateWorld` puts back the rows a test changes (apps, their tokens, modules, users) and drops everything the gate
+// and the Board's sessions added.
+type Booted = Awaited<ReturnType<typeof boot>>;
+let booted: Promise<Booted> | undefined;
+afterAll(async () => {
+  const g = await booted?.catch(() => undefined);
+  await g?.extra.stop();
+  await g?.w.close();
 }, 30_000);
 
 const noCalls = { scopes: async () => [], start: async () => ({}), fetch: async () => ({}), summonCheck: async () => "ok", webhook: async () => ({}), listen: async () => ({}) };
 
-async function gateWorld(signedIn?: "owner") {
+const BASELINE = [
+  ["core.apps", ["workspace_id", "name"]],
+  ["core.app_tokens", ["workspace_id", "app"]],
+  ["core.modules", ["workspace_id", "name"]],
+  ["core.users", ["id"]],
+] as const;
+
+async function boot() {
   const w = await hostWorld({ http: true, livenessMs: 5_000, dirs: { local: join(fixtures, "apps") }, sources: { loaded: [], calls: noCalls, vault: { get: () => undefined, put: () => undefined } } });
-  h = w;
   const settings: Record<string, unknown> = {};
+  const who: { signedIn?: "owner" } = {};
   const deps: GateDeps = {
     store: w.core.store,
     ws: w.ws,
@@ -31,13 +40,31 @@ async function gateWorld(signedIn?: "owner") {
     signin: () => "https://board.example.com",
     appOrigin: "https://{app}.apps.example.com",
     setting: (k) => settings[k],
-    session: async (cookie) => (cookie === "board=ok" && signedIn ? { id: await boardSession(w), user: UserId.parse(await ownerId(w)), workspace: WorkspaceId.parse(w.ws), role: signedIn } : undefined),
+    session: async (cookie) => (cookie === "board=ok" && who.signedIn ? { id: await boardSession(w), user: UserId.parse(await ownerId(w)), workspace: WorkspaceId.parse(w.ws), role: who.signedIn } : undefined),
     // A box's session (runtime/app-sessions.ts): one live token, for alpha.
     boxSession: async (token, app) => (token === `ahqb_${"b".repeat(43)}` && app === "alpha" ? { identity: "signed.by.kernel", origin: "http://alpha.app-session.localhost:8200", until: 1 } : undefined),
   };
   const gate = createGate(deps);
-  extra = startHttp({ port: 0 });
+  const extra = startHttp({ port: 0 });
   gate.mount(extra);
+  const baseline = new Map<string, unknown>();
+  for (const [table] of BASELINE) baseline.set(table, (await w.q(`select coalesce(jsonb_agg(t), '[]') as rows from ${table} t`))[0]?.rows);
+  return { w, deps, gate, extra, settings, who, baseline };
+}
+
+async function gateWorld(signedIn?: "owner") {
+  booted ??= boot();
+  const { w, deps, gate, extra, settings, who, baseline } = await booted;
+  who.signedIn = signedIn;
+  for (const k of Object.keys(settings)) delete settings[k];
+  await w.db.owner.tx(async (tx) => {
+    await tx.query("delete from core.app_access_log; delete from core.app_roles; delete from core.app_access; delete from core.gate_handoffs; delete from core.gate_sessions; delete from auth.session");
+    for (const [table, pk] of [...BASELINE].reverse()) await tx.query(`delete from ${table} t where not exists (select 1 from jsonb_populate_recordset(null::${table}, $1::jsonb) b where ${pk.map((c) => `b.${c} = t.${c}`).join(" and ")})`, [JSON.stringify(baseline.get(table))]);
+    for (const [table, pk] of BASELINE) {
+      const cols = (await tx.query("select column_name from information_schema.columns where table_schema || '.' || table_name = $1 and column_name <> all($2) order by ordinal_position", [table, pk])).rows.map((r) => `${r.column_name} = excluded.${r.column_name}`);
+      await tx.query(`insert into ${table} select * from jsonb_populate_recordset(null::${table}, $1::jsonb) on conflict (${pk.join(", ")}) do update set ${cols.join(", ")}`, [JSON.stringify(baseline.get(table))]);
+    }
+  });
   const url = extra.url;
   const secret = gateSecret(w.vault.vault);
   const post = async (path: string, body: unknown, key = secret) => {
@@ -46,7 +73,7 @@ async function gateWorld(signedIn?: "owner") {
   };
   const share = async (app: string, host: string, defaultRole = "blocked") =>
     w.q("insert into core.app_access (workspace_id, app, host, default_role) values ($1, $2, $3, $4)", [w.ws, app, host, defaultRole]);
-  return { ...w, deps, gate, url, secret, post, share, settings };
+  return { ...w, deps, gate, extra, url, secret, post, share, settings };
 }
 
 // The Board's session row the handoff is bound to: what a sign-out deletes.
@@ -294,8 +321,7 @@ test("the app-session relay needs its header, reaches only the gate, and keeps a
   const seen: { host: string | null; url: string; session: string | null; auth: string | null }[] = [];
   const fakeGate = Bun.serve({ port: 0, hostname: "127.0.0.1", fetch: (req) => (seen.push({ host: req.headers.get("host"), url: new URL(req.url).pathname + new URL(req.url).search, session: req.headers.get("x-aidenhq-app-session"), auth: req.headers.get("x-aidenhq-gate") }), new Response(Bun.gzipSync("<p>app</p>"), { headers: { "content-type": "text/html", "content-encoding": "gzip" } })) });
   try {
-    if (!extra) throw new Error("no listener");
-    g.gate.relay(extra, `http://127.0.0.1:${fakeGate.port}`);
+    g.gate.relay(g.extra, `http://127.0.0.1:${fakeGate.port}`);
     const relay = (path: string, headers: Record<string, string> = {}) => fetch(`${g.url}${path}`, { headers });
     expect((await relay("/mcp/apps/alpha/x")).status).toBe(401);
     // A box's session never goes this way: only through the box relay.
