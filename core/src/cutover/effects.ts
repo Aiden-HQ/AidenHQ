@@ -256,7 +256,8 @@ async function importOwed(ctx: StepCtx, db: Sqlite, counts: Counts): Promise<voi
       const agent = await agentOf(tx, ws, wk.agent);
       const task = await taskOf(tx, ws, wk.task);
       if (!agent || !task) return void (await obligation(tx, ws, { key, store: KERNEL, state: `wakes.${wk.state}`, disposition: "history", payload: { why: "its task or agent was not carried" } }));
-      if (wk.until && stale(wk.until, now)) {
+      // A claimed wake's `until` is its dispatch lease, not a time it was scheduled for: only an open one can be stale.
+      if (wk.state === "open" && wk.until && stale(wk.until, now)) {
         await listed(tx, ws, "tail", { kind: "wake", ref: wk.key, why: `${wk.cause.slice(0, 120)}: ${staleWhy(wk.until)}` });
         await obligation(tx, ws, { key, store: KERNEL, state: `wakes.${wk.state}`, disposition: "history", task, payload: { why: "stale" } });
         counts.imported++;
@@ -386,7 +387,8 @@ async function importLanes(ctx: StepCtx, counts: Counts): Promise<void> {
         const holder = named ? (await tx.query("select assignee_agent_id from core.tasks where workspace_id = $1 and id = $2", [ws, named])).rows[0]?.assignee_agent_id : undefined;
         const parent = named && holder ? named : (agent ? await chatOf(tx, ws, needWork(ctx), agent) : undefined);
         if (!agent || !parent) return void (await obligation(tx, ws, { key, store: rel, state: o.state, disposition: "history", payload: { why: "no chat or task to remind on" } }));
-        if (due && stale(due, now)) {
+        // A continuation still owes the owner its answer, however late: only a reminder or a timed check expires.
+        if (o.body === undefined && due && stale(due, now)) {
           await listed(tx, ws, "tail", { kind: "reminder", ref: key, why: `${note.slice(0, 120)}: ${staleWhy(due)}` });
           await obligation(tx, ws, { key, store: rel, state: o.state, disposition: "history", task: parent, payload: { why: "stale" } });
           counts.imported++;

@@ -17,8 +17,7 @@ export type DoubtFacts = {
   pull?(repo: string, q: { number: number } | { branch: string }): Promise<PullFact>;
 };
 
-const Row = z.object({ id: z.string(), kind: z.string(), args: z.unknown(), status: z.string().nullable(), target: z.string().nullable() });
-const SetStatus = z.object({ status: z.enum(["done", "cancelled"]) });
+const Row = z.object({ id: z.string(), kind: z.string(), args: z.unknown(), status: z.string().nullable() });
 const Finish = z.object({ issue: z.string().optional() });
 const Pushes = z.object({ only: z.array(z.object({ repo: z.string(), branch: z.string() })).min(1) });
 const Merges = z.object({ prs: z.array(z.object({ repo: z.string(), number: z.number().int(), head: z.string().optional() })).min(1) });
@@ -46,20 +45,13 @@ async function judge(r: z.infer<typeof Row>, facts: DoubtFacts): Promise<Verdict
       if (!a.success || !facts.pull) return undefined;
       // A merge is bound to the head it was approved at: a pull request merged at another head is not this write's effect.
       const got = await Promise.all(a.data.prs.map(async (p) => ({ p, f: (await facts.pull?.(p.repo, { number: p.number })) ?? { state: "none" as const } })));
-      if (got.some(({ p, f }) => f.state === "merged" && p.head && f.head && p.head !== f.head)) return undefined;
+      if (got.some(({ p, f }) => f.state === "merged" && p.head && f.head !== p.head)) return undefined;
       return all(got.map(({ f }) => f.state), (s) => s === "merged", { yes: "each pull request is merged", no: "none of its pull requests is merged" });
     }
-    // A finish closes the task it names, else the write's own: done now means it took effect (anything else proves nothing either way).
-    case "paperclip_tasks.task_finish": {
-      const a = Finish.safeParse(r.args);
-      const status = a.success && a.data.issue ? r.target : r.status;
-      return status === "done" ? { outcome: "delivered", proof: "the task is done" } : undefined;
-    }
-    // Closing another task: it is as the write said now (the target is the task the issue names, kept under its legacy number).
-    case "paperclip_tasks.task_set_status": {
-      const a = SetStatus.safeParse(r.args);
-      return a.success && r.target === a.data.status ? { outcome: "delivered", proof: `the task is ${a.data.status}` } : undefined;
-    }
+    // A finish with no issue named closes the write's own task: done now means it took effect (anything else proves nothing). One that
+    // names another issue stays the owner's: the legacy identifier is not kept, so the task it means cannot be told with certainty.
+    case "paperclip_tasks.task_finish":
+      return Finish.safeParse(r.args).data?.issue === undefined && r.status === "done" ? { outcome: "delivered", proof: "the task is done" } : undefined;
     default:
       return undefined;
   }
@@ -71,9 +63,8 @@ async function judge(r: z.infer<typeof Row>, facts: DoubtFacts): Promise<Verdict
  */
 export async function settleDoubts(d: { store: Store; writes: Writes; work: WorkDeps; facts: DoubtFacts }): Promise<{ settled: number; kept: number }> {
   const { rows } = await d.store.pool.query(
-    `select w.workspace_id, w.id, w.args, w.origin->'request'->>'kind' as kind, t.status, x.status as target
+    `select w.workspace_id, w.id, w.args, w.origin->'request'->>'kind' as kind, t.status
      from core.writes w left join core.tasks t on t.workspace_id = w.workspace_id and t.id = w.task_id
-     left join core.tasks x on x.workspace_id = w.workspace_id and w.args->>'issue' ~ '^[A-Za-z]+-[0-9]+$' and x.number = regexp_replace(w.args->>'issue', '^.*-', '')::int
      where w.state = 'unknown' and w.origin->>'kind' = 'import' and w.wait_task is not null order by w.created_at`,
   );
   let settled = 0;

@@ -294,8 +294,11 @@ describe("cutover effects", () => {
     s.mini.insert(KERNEL, "wakes", { key: "recent", task: "pc-task", agent: "pc-ada", cause: "check again", at: days(2), state: "open", job: null, until: days(2) });
     s.mini.insert(LANE, "lane_wakes", { agent: "ada", due_at: days(21), note: "day check old", task: null, created_at: 1, fired_at: null, done_at: null });
     s.mini.insert(LANE, "lane_wakes", { agent: "ada", due_at: days(1), note: "day check recent", task: null, created_at: 1, fired_at: null, done_at: null });
+    // An answer still owed is never expired, however late.
+    s.mini.insert(LANE, "lane_owed", { agent: "ada", kind: "continue", ask: "finish the summary", due_at: days(21), created_at: 1, done_at: null, task: null } as never);
     await importObligations(s.ctx);
     await importObligations(s.ctx);
+    expect((await s.w.q("select title from core.tasks where title like 'finish the summary%'")).length).toBe(1);
     expect((await s.w.q("select key from core.wakes where key like 'import:wake:%' order by key")).map((r) => r.key)).toEqual(["import:wake:recent"]);
     expect((await s.w.q("select title from core.tasks where title like 'day check%'")).map((r) => r.title)).toEqual(["day check recent"]);
     const report = await s.w.q("select kind, ref, why from cutover.report where kind in ('wake', 'reminder') order by kind");
@@ -322,19 +325,18 @@ describe("cutover effects", () => {
       doubt(s, "other", "paperclip_tasks.task_comment", { body: "x" });
       // Merged, but at another head than the one the write was bound to: not this write's effect.
       doubt(s, "moved", "github.merge", { prs: [{ repo: "o/r", number: 9, head: "b".repeat(40) }] });
-      const [{ number }] = await s.w.q("select number from core.tasks where id = $1", [s.task]);
-      doubt(s, "closed-other", "paperclip_tasks.task_set_status", { issue: `WOR-${number}`, status: "done" });
+      doubt(s, "other-issue", "paperclip_tasks.task_finish", { issue: "WOR-1", comment: "done" });
       await importObligations(s.ctx);
       expect(await s.w.q("select 1 from core.tasks where status = 'waiting_owner' and waiting_on->>'kind' = 'delivery'")).toHaveLength(8);
       await s.w.q("update core.tasks set status = 'done' where id = $1", [s.task]);
-      expect(await settle(s, facts({ "o/r:made": "merged", "o/r#7": "merged", "o/r#8": "open", "o/r#9": { state: "merged", head: "c".repeat(40) } }))).toEqual({ settled: 6, kept: 2 });
-      expect(await Promise.all(["opened", "never", "merged", "open-pr", "finished", "other", "closed-other", "moved"].map((id) => stateOf(s, id)))).toEqual(["delivered", "failed", "delivered", "failed", "delivered", "unknown", "delivered", "unknown"]);
+      expect(await settle(s, facts({ "o/r:made": "merged", "o/r#7": { state: "merged", head: "b".repeat(40) }, "o/r#8": "open", "o/r#9": { state: "merged", head: "c".repeat(40) } }))).toEqual({ settled: 5, kept: 3 });
+      expect(await Promise.all(["opened", "never", "merged", "open-pr", "finished", "other", "other-issue", "moved"].map((id) => stateOf(s, id)))).toEqual(["delivered", "failed", "delivered", "failed", "delivered", "unknown", "unknown", "unknown"]);
       // The settled doubts' holders are closed, without waking anyone; the unproven one still waits on the owner.
       expect(await Promise.all(["opened", "never", "other"].map((id) => holderOf(s, id)))).toEqual(["done", "done", "waiting_owner"]);
       // The system's proof is the write's outcome, never sent again.
       expect((await writeOf(s, "opened")).outcome).toMatchObject({ resolvedBy: "proof" });
       expect(s.calls).toEqual([]);
-      expect(await settle(s, facts({}))).toEqual({ settled: 1, kept: 1 });
+      expect(await settle(s, facts({}))).toEqual({ settled: 1, kept: 2 });
     });
 
     test("a vendor that cannot be read leaves the doubt for the next pass, and a pass without a code host asks nothing", async () => {
