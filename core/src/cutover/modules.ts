@@ -164,6 +164,19 @@ async function stageWarehouse(owner: StepCtx["owner"], url: string, tables: read
   }
 }
 
+/**
+ * A module's declared warehouse tables, staged. A table of the module's own source missing from a source legacy set up: its rows
+ * went somewhere the import cannot see, so the import stops rather than carry nothing and call it done. A source never set up (no
+ * schema, or an empty one) has none.
+ */
+async function stageModuleWarehouse(ctx: Pick<StepCtx, "owner" | "ws">, url: string, module: string, tables: readonly string[], dir: string, at: string): Promise<Record<string, string>> {
+  const { staged, absent } = await stageWarehouse(ctx.owner, url, tables, dir, at);
+  const own = new Set((await ctx.owner.pool.query("select schema from core.source_schemas where workspace_id = $1 and module = $2", [ctx.ws, module])).rows.map((r) => String(r.schema)));
+  const lost = absent.filter((t) => own.has(t.split(".")[0] ?? ""));
+  if (lost.length) throw new Error(`module ${module}'s legacy source ${lost.join(", ")} is missing from legacy's warehouse, whose ${lost.map((t) => t.split(".")[0]).join(", ")} schema holds the source's other tables: nothing of it can be carried`);
+  return staged;
+}
+
 /** Runs every loaded module's `legacy_import` over snapshots of the legacy tables it owns and the warehouse tables it declares. */
 export async function importModuleStores(ctx: StepCtx): Promise<Counts> {
   const counts: Counts = { legacy: 0, imported: 0, dropped: {} };
@@ -214,12 +227,7 @@ export async function importModuleStores(ctx: StepCtx): Promise<Counts> {
         snapshot(join(ctx.src.root, s.rel), join(dir, s.rel), s.tables);
         return { rel: s.rel, path: `${stage.at}/${module}/${s.rel}` };
       });
-      const { staged: warehouse, absent } = await stageWarehouse(ctx.owner, ctx.src.warehouseUrl, tables, dir, `${stage.at}/${module}`);
-      // A table of the module's own source missing from a source legacy set up: its rows went somewhere the import cannot see, so
-      // the import stops rather than carry nothing and call it done. A source never set up (no schema, or an empty one) has none.
-      const own = new Set((await ctx.owner.pool.query("select schema from core.source_schemas where workspace_id = $1 and module = $2", [ctx.ws, module])).rows.map((r) => String(r.schema)));
-      const lost = absent.filter((t) => own.has(t.split(".")[0] ?? ""));
-      if (lost.length) throw new Error(`module ${module}'s legacy source ${lost.join(", ")} is missing from legacy's warehouse, whose ${lost.map((t) => t.split(".")[0]).join(", ")} schema holds the source's other tables: nothing of it can be carried`);
+      const warehouse = await stageModuleWarehouse(ctx, ctx.src.warehouseUrl, module, tables, dir, `${stage.at}/${module}`);
       const out = await port.invoke(module, { files, idmap: maps, warehouse });
       if (!("ok" in out)) throw new Error(`module ${module}'s legacy import failed (${out.error}): ${out.why}`);
       const r = Result.parse(out.value);
@@ -299,7 +307,7 @@ export async function reimportModuleWarehouse(ctx: IdmapCtx & { modules: ModuleI
   const dir = join(stage.dir, module);
   try {
     rmSync(dir, { recursive: true, force: true });
-    const { staged: warehouse } = await stageWarehouse(ctx.owner, ctx.warehouseUrl, tables, dir, `${stage.at}/${module}`);
+    const warehouse = await stageModuleWarehouse(ctx, ctx.warehouseUrl, module, tables, dir, `${stage.at}/${module}`);
     const out = await ctx.modules.invoke(module, { files: [], idmap: await idmaps(ctx), warehouse });
     if (!("ok" in out)) throw new Error(`module ${module}'s legacy import failed (${out.error}): ${out.why}`);
     const r = Result.parse(out.value);
