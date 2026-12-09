@@ -50,5 +50,7 @@ runs:
       run: |
         . ops/lib/bun.sh
         ensureBun
-        dirname "$(command -v bun)" >> "$GITHUB_PATH"
+        bin=$(dirname "$(command -v bun)")
+        [ -e "$bin/bunx" ] || ln -s bun "$bin/bunx" # `bunx`, which setup-bun linked and the jobs call
+        echo "$bin" >> "$GITHUB_PATH"
         bun --version
