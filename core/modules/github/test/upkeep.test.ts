@@ -403,9 +403,34 @@ test("a runs listing GitHub answers 404 names the missing access, never a bare n
   expect(sent(w)).toHaveLength(0);
 }, 90_000);
 
+test("a probe window that leaves candidates unexamined asks the tick to look again", async () => {
+  const long = new Date(Date.now() - 10 * 60_000).toISOString();
+  // Eleven active runs; only the first and the eleventh have a job queued past the threshold, so one cancel is found.
+  const runs = Array.from({ length: 11 }, (_, i) => ({ id: 200 + i, workflow_id: 1, event: "pull_request", pull_requests: [{ number: 7 }], status: "in_progress", conclusion: null as string | null, run_attempt: 1, created_at: long, head_sha: HEAD }));
+  const answer = (r: Seen) => {
+    const p = path(r);
+    if (p === "/repos/acme/api/pulls/7") return { status: 200, body: pull() };
+    if (p === "/repos/acme/api/actions/runs") return { status: 200, body: { workflow_runs: runs } };
+    if (p === `/repos/acme/api/commits/${HEAD}/check-runs`) return { status: 200, body: { check_runs: [] } };
+    const jobs = /^\/repos\/acme\/api\/actions\/runs\/(\d+)\/jobs$/.exec(p);
+    if (jobs && r.method === "GET") {
+      const id = Number(jobs[1]);
+      return { status: 200, body: { jobs: [{ id: 900 + id, status: id === 200 || id === 210 ? "queued" : "completed", created_at: long, head_sha: HEAD }] } };
+    }
+    return { status: 202, body: {} };
+  };
+  g = await pool("publish", { publish: {} });
+  const w = g;
+  w.vendor.state.answer = answer;
+  expect(await w.call("pr_rerun", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "ok" });
+  expect(sent(w).map((r) => path(r))).toEqual(["/repos/acme/api/actions/runs/200/cancel"]);
+  // What was not examined is still owed a look, even though only one run was cancelled.
+  expect((await w.h.db.owner.pool.query('select distinct more from "mod_github".rerun_queue')).rows).toEqual([{ more: true }]);
+}, 90_000);
+
 test("after a full batch of cancellations drains, the tick asks for the stalled runs beyond it", async () => {
   const long = new Date(Date.now() - 10 * 60_000).toISOString();
-  const runs = Array.from({ length: 5 }, (_, i) => ({ id: 100 + i, workflow_id: 1, event: "pull_request", pull_requests: [{ number: 7 }], status: "in_progress", conclusion: null as string | null, run_attempt: 1, created_at: long, head_sha: HEAD }));
+  const runs = Array.from({ length: 6 }, (_, i) => ({ id: 100 + i, workflow_id: 1, event: "pull_request", pull_requests: [{ number: 7 }], status: "in_progress", conclusion: null as string | null, run_attempt: 1, created_at: long, head_sha: HEAD }));
   const answer = (r: Seen) => {
     const p = path(r);
     if (p === "/repos/acme/api/pulls/7") return { status: 200, body: pull() };
@@ -430,7 +455,7 @@ test("after a full batch of cancellations drains, the tick asks for the stalled 
     return r.value as { position?: string; kind?: string; connection?: string; tool?: string; args?: Record<string, unknown> }[]; // as: the subscriber's effects are calls
   };
   // Each re-run landed (the later attempt is visible) and the last row drains: the tick asks pr_rerun to look past the batch.
-  for (const run of runs) {
+  for (const run of runs.slice(0, 5)) {
     run.status = "completed";
     run.conclusion = "cancelled";
     run.run_attempt = 2;
