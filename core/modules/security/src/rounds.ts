@@ -56,6 +56,12 @@ async function maybeStart(ctx: HostApi): Promise<void> {
     targets = await targetsOf(ctx);
     if (!targets.length) return await failed("no scan ran: this install has no product repo, instance repo or app to inventory the host and images from");
     heads = Heads.parse(await ctx.host("checks.heads", { repos: targets.map((t) => ({ repo: t.repo, ...(t.branch ? { branch: t.branch } : {}) })) }));
+    // The same tree reached by two names (a repo's default branch and an app's explicit `main`) is scanned once, under the first.
+    const seen = new Set<string>();
+    targets = targets.filter((t) => {
+      const sha = heads.find((h) => h.repo === t.repo && h.branch === t.branch)?.sha;
+      return !sha || !seen.has(`${t.repo.toLowerCase()}@${sha}`) && (seen.add(`${t.repo.toLowerCase()}@${sha}`), true);
+    });
     // The anchor, whose check also inventories the host and images, is the first target whose head could be read.
     const first = targets.find((t) => heads.some((h) => h.repo === t.repo && h.branch === t.branch && h.sha));
     if (first) first.anchor = true;
