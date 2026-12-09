@@ -23,7 +23,7 @@ const NAME = /^[A-Za-z0-9_][A-Za-z0-9_./-]*$/;
 
 export type DbVault = Vault & {
   /** The name's file made (empty when unset) and holding the stored value, for a container to mount. */
-  project(name: string): void;
+  project(name: string): Promise<void>;
   /** Resolves once every write so far is committed. */
   flush(): Promise<void>;
   close(): Promise<void>;
@@ -127,7 +127,7 @@ export async function openVault(o: { store: Pick<Store, "pool" | "listen">; ws: 
   const cache = new Map<string, string>();
   const pending = new Map<string, number>();
   let tail: Promise<void> = Promise.resolve();
-  const commit = (name: string, value: string | undefined): Promise<void> => {
+  const commit = (name: string, value: string | undefined, after?: () => void): Promise<void> => {
     pending.set(name, (pending.get(name) ?? 0) + 1);
     const box = value === undefined ? null : seal(o.key, o.ws, name, value);
     const run = async () => {
@@ -135,7 +135,7 @@ export async function openVault(o: { store: Pick<Store, "pool" | "listen">; ws: 
       for (let wait = 500; ; wait = Math.min(wait * 2, 30_000)) {
         try {
           await writer.query(box ? UPSERT : DELETE, box ? [o.ws, name, KEY_VERSION, box] : [o.ws, name]);
-          return;
+          break;
         } catch (e) {
           // An integrity or access-rule refusal (42xxx/23xxx) never clears by waiting: reject it so later writes and close() go on.
           if (/^(23|42)/.test(pgCode(e))) {
@@ -146,6 +146,7 @@ export async function openVault(o: { store: Pick<Store, "pool" | "listen">; ws: 
           await Bun.sleep(wait);
         }
       }
+      after?.();
     };
     // A permanent failure of an earlier write never skips this one: the chain carries on and each caller sees its own result.
     const done = tail.then(run, run).finally(() => {
@@ -205,6 +206,7 @@ export async function openVault(o: { store: Pick<Store, "pool" | "listen">; ws: 
   const fileOf = (name: string) => secretPath(o.dir, name);
   // Not followed: a link in a mounted name's place is refused by `writeFile`, never written through.
   const isFile = (path: string) => lstatSync(path, { throwIfNoEntry: false })?.isFile() === true;
+  const rowOf = async (name: string) => (await pool.query<Row>(`${ROWS} and name = $2`, [o.ws, name])).rows[0];
   return {
     get: (name) => cache.get(checked(name))?.trim() || undefined,
     list: () => [...cache.keys()].sort(),
@@ -215,19 +217,32 @@ export async function openVault(o: { store: Pick<Store, "pool" | "listen">; ws: 
       const unset = value.trim() === "";
       if (unset) cache.delete(name);
       else cache.set(name, value);
-      const done = commit(name, unset ? undefined : value);
-      if (isFile(path)) writeFile(path, unset ? "" : value, false);
-      return done;
+      // The file follows the commit: a projection can never write a value under it that the database does not hold.
+      return commit(name, unset ? undefined : value, () => {
+        if (isFile(path)) writeFile(path, unset ? "" : value, false);
+      });
     },
     remove(name) {
       const path = fileOf(name);
       cache.delete(name);
-      const done = commit(name, undefined);
-      rmSync(path, { force: true });
-      return done;
+      return commit(name, undefined, () => rmSync(path, { force: true }));
     },
-    project(name) {
-      writeFile(fileOf(name), cache.get(name) ?? "", true);
+    async project(name) {
+      const path = fileOf(name);
+      // A row committed by another process may be newer than this vault's cache; write what the row holds, then check that no
+      // write landed between the read and the write (a writer's own file write follows its commit, so this converges).
+      for (;;) {
+        if (!pending.has(name)) {
+          const row = await rowOf(name);
+          if (row) cache.set(name, unseal(o.key, o.ws, row));
+          else cache.delete(name);
+        }
+        const value = cache.get(name) ?? "";
+        writeFile(path, value, true);
+        if (pending.has(name)) return;
+        const now = await rowOf(name);
+        if ((now ? unseal(o.key, o.ws, now) : undefined) === (cache.get(name) ?? undefined)) return;
+      }
     },
     flush: () => tail,
     async close() {

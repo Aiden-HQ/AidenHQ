@@ -17,7 +17,7 @@ const KERNEL_KEYS = ["agent_token_key", "receipt_secret"];
  * never while the old encrypted vault is mounted there, so the updater asks for it only when it is not. */
 export function runProvision(env: Env, o: { gate: boolean; adapters: string[]; generate?: string[]; empty?: string[]; shared?: string[]; identityKeys?: boolean; prune?: boolean }): Promise<string[]> {
   const dir = env.AIDENHQ_SECRETS ?? "/var/lib/aidenhq/secrets";
-  return withVault(env, (v) => {
+  return withVault(env, async (v) => {
     const made: string[] = [];
     const mounted = new Set<string>();
     const vault = { ...v, project: (name: string) => (mounted.add(name), v.project(name)) };
@@ -31,23 +31,23 @@ export function runProvision(env: Env, o: { gate: boolean; adapters: string[]; g
       keys.keys(service);
       for (const name of generated.split(",").filter(Boolean)) mint(name, () => randomBytes(32).toString("base64url"));
       // The credentials the owner pastes later are files from the start (a single-file mount needs one), empty until then.
-      for (const name of [`adapter_${service}_key`, "send_auth_key.pub", ...secrets.split(","), ...generated.split(",")].filter(Boolean)) vault.project(name);
+      for (const name of [`adapter_${service}_key`, "send_auth_key.pub", ...secrets.split(","), ...generated.split(",")].filter(Boolean)) await vault.project(name);
       made.push(`adapter ${service}`);
     }
     if (o.gate) {
       mint("gate/secret", () => randomBytes(32).toString("base64url"));
       mint("identity/gate.pem", () => generateKeyPairSync("ed25519").privateKey.export({ type: "pkcs8", format: "pem" }).toString());
-      vault.project("gate/secret");
-      vault.project("identity/gate.pem");
+      await vault.project("gate/secret");
+      await vault.project("identity/gate.pem");
       made.push("gate");
     }
     // A module service's keys the owner never types (a database's password, a connector's token), random hex like legacy's generated
     // secrets; and files a later step fills (a token minted after the cutover), empty until then.
     for (const name of o.generate ?? []) mint(name, () => randomBytes(32).toString("hex"));
-    for (const name of [...(o.generate ?? []), ...(o.empty ?? [])]) vault.project(name);
+    for (const name of [...(o.generate ?? []), ...(o.empty ?? [])]) await vault.project(name);
     // A module service runs as its image's user, in the vault's group: each file it mounts is readable by that group, no other file is.
     for (const name of o.shared ?? []) {
-      vault.project(name);
+      await vault.project(name);
       chmodSync(secretPath(dir, name), 0o640);
     }
     if (o.generate?.length || o.empty?.length || o.shared?.length) made.push("module services");
@@ -61,7 +61,7 @@ export function runProvision(env: Env, o: { gate: boolean; adapters: string[]; g
       const kid = createHash("sha256").update(Buffer.from(x, "base64url")).digest("base64url").slice(0, 16);
       const keys = `${JSON.stringify({ keys: [{ iss: "aidenhq-gate", kid, kty: jwk.kty, crv: jwk.crv, x }] })}\n`;
       if (vault.get("identity/keys.json") !== keys.trim()) void vault.put("identity/keys.json", keys);
-      vault.project("identity/keys.json");
+      await vault.project("identity/keys.json");
       chmodSync(secretPath(dir, "identity/keys.json"), 0o640);
       made.push("identity keys");
     }

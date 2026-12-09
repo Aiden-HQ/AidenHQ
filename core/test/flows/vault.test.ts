@@ -68,7 +68,7 @@ test("a file with no row is taken in at open, a row is never replaced by a file,
   expect([readFileSync(join(files, "secrets/telegram/telegram_api_id"), "utf8"), v.get("secrets/telegram/telegram_api_id")]).toEqual(["", undefined]);
   await v.put("not_mounted", "x-value");
   expect(() => statSync(join(files, "not_mounted"))).toThrow();
-  v.project("gate/secret");
+  await v.project("gate/secret");
   expect(readFileSync(join(files, "gate/secret"), "utf8")).toBe("");
   await v.put("gate/secret", "gate-value");
   expect(readFileSync(join(files, "gate/secret"), "utf8")).toBe("gate-value");
@@ -79,13 +79,13 @@ test("a file with no row is taken in at open, a row is never replaced by a file,
   const outside = join(dir(), "victim");
   writeFileSync(outside, "keep");
   symlinkSync(outside, join(files, "linked"));
-  expect(() => v.project("linked")).toThrow();
+  await expect(v.project("linked")).rejects.toThrow();
   expect(readFileSync(outside, "utf8")).toBe("keep");
   // Nor a linked folder: nothing under it is taken in, written or removed.
   const away = dir();
   writeFileSync(join(away, "x"), "keep");
   symlinkSync(away, join(files, "linkdir"));
-  expect(() => v.project("linkdir/x")).toThrow("is not a folder");
+  await expect(v.project("linkdir/x")).rejects.toThrow("is not a folder");
   expect(() => v.remove("linkdir/x")).toThrow("is not a folder");
   await v.close();
   const reopened = await openVault({ store: db.store, ws, key, dir: files });
