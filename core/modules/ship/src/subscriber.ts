@@ -823,6 +823,9 @@ export async function handle(handler: string, input: unknown, ctx: HostApi, extr
   const out = handler === "on_ship" ? await deliverEach(ctx, events, stored, run) : await deliverBatch(ctx, events, stored, run);
   // The work pass asks for another only when it ran out of room or an outcome it heard put a PR off; else the tick takes what is
   // left (a PR put off in a repo Ship no longer works, or while it is paused, would otherwise ask again at once, forever).
-  const asks = handler !== "on_ship" || !roomFor(ctx) || (pass.more && !pass.failed) || events.some((e) => z.object({ kind: z.literal("call.outcome") }).loose().safeParse(e.raw).success);
-  return asks ? [...out, ...(await wake(ctx.db.query, events.at(-1)?.position))] : out;
+  const asks = handler !== "on_ship" || !roomFor(ctx) || events.some((e) => z.object({ kind: z.literal("call.outcome") }).loose().safeParse(e.raw).success);
+  const last = events.at(-1)?.position;
+  // A full page (pending events, or rounds put off or due on time) asks for the next pass whatever is marked: the next page moves on.
+  if (handler === "on_ship" && pass.more && !pass.failed && last) return [...out, { position: last, kind: "emit", event: DUE, body: {} }];
+  return asks ? [...out, ...(await wake(ctx.db.query, last))] : out;
 }
