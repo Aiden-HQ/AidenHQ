@@ -150,14 +150,14 @@ jobs:
       # AppArmor, so bwrap gets a profile that lets it create them.
       - if: steps.scope.outputs.run
         run: |
-          { if docker compose -f core/compose.dev.yaml up -d --wait; then echo 0; else echo 1; fi > "$RUNNER_TEMP/pg.done"; } > "$RUNNER_TEMP/pg.log" 2>&1 &
+          { if docker compose -f core/compose.dev.yaml up -d --wait; then s=0; else s=1; fi; echo $s > "$RUNNER_TEMP/pg.st"; mv "$RUNNER_TEMP/pg.st" "$RUNNER_TEMP/pg.done"; } > "$RUNNER_TEMP/pg.log" 2>&1 &
           bwrap_setup() {
             # The runner image's package lists are fresh enough to install from (the update is ~8 s); refresh them only if that fails.
             { sudo apt-get install -y -qq --no-install-recommends bubblewrap poppler-utils || { sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends bubblewrap poppler-utils; }; } &&
               printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile bwrap /usr/bin/bwrap flags=(unconfined) {\n  userns,\n}\n' | sudo tee /etc/apparmor.d/bwrap &&
               sudo apparmor_parser -r /etc/apparmor.d/bwrap
           }
-          { if bwrap_setup; then echo 0; else echo 1; fi > "$RUNNER_TEMP/apt.done"; } > "$RUNNER_TEMP/apt.log" 2>&1 &
+          { if bwrap_setup; then s=0; else s=1; fi; echo $s > "$RUNNER_TEMP/apt.st"; mv "$RUNNER_TEMP/apt.st" "$RUNNER_TEMP/apt.done"; } > "$RUNNER_TEMP/apt.log" 2>&1 &
       - id: bun
         if: steps.scope.outputs.run
         uses: ./.github/actions/bun
@@ -196,11 +196,12 @@ jobs:
           # --timings file: this shard's files only), for the `timings` job.
           cp test/timings.json "$RUNNER_TEMP/timings.json"
           bun test --parallel=4 --timeout 30000 --timings "$RUNNER_TEMP/timings.json" --update-timings --shard="$LEG/$LEGS" $(cat "$RUNNER_TEMP/files")
-      - if: ${{ !cancelled() && steps.files.outputs.run }}
+          mkdir -p "$RUNNER_TEMP/measured" && cp "$RUNNER_TEMP/timings.json" "$RUNNER_TEMP/measured/" # only a finished run's numbers
+      - if: steps.files.outputs.run
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: core-timings-${{ matrix.leg }}
-          path: ${{ runner.temp }}/timings.json
+          path: ${{ runner.temp }}/measured/timings.json
           retention-days: 7
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.leg == 1 && steps.bun.outcome == 'success' && steps.bun.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
@@ -274,7 +275,7 @@ jobs:
       # code_session end to end runs the kernel too, on Postgres: it starts with nftables, in the background.
       - if: steps.tier.outputs.run
         run: |
-          { if docker compose -f core/compose.dev.yaml up -d --wait; then echo 0; else echo 1; fi > "$RUNNER_TEMP/pg.done"; } > "$RUNNER_TEMP/pg.log" 2>&1 &
+          { if docker compose -f core/compose.dev.yaml up -d --wait; then s=0; else s=1; fi; echo $s > "$RUNNER_TEMP/pg.st"; mv "$RUNNER_TEMP/pg.st" "$RUNNER_TEMP/pg.done"; } > "$RUNNER_TEMP/pg.log" 2>&1 &
           sudo apt-get install -y -qq --no-install-recommends nftables || { sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends nftables; }
           sudo bash core/launcher/computer-net.sh
       - id: bun
@@ -377,7 +378,7 @@ jobs:
           case "$run" in yes) echo "run=1" >> "$GITHUB_OUTPUT" ;; no) echo "No change under the $TIER tier's paths." ;; *) exit 1 ;; esac
       - if: steps.tier.outputs.run
         run: |
-          { if docker compose -f core/compose.dev.yaml up -d --wait; then echo 0; else echo 1; fi > "$RUNNER_TEMP/pg.done"; } > "$RUNNER_TEMP/pg.log" 2>&1 &
+          { if docker compose -f core/compose.dev.yaml up -d --wait; then s=0; else s=1; fi; echo $s > "$RUNNER_TEMP/pg.st"; mv "$RUNNER_TEMP/pg.st" "$RUNNER_TEMP/pg.done"; } > "$RUNNER_TEMP/pg.log" 2>&1 &
       - id: bun
         if: steps.tier.outputs.run
         uses: ./.github/actions/bun
