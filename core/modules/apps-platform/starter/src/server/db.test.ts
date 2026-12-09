@@ -6,7 +6,6 @@ import { join } from "node:path"
 import { expect, test } from "bun:test"
 import { PGlite } from "@electric-sql/pglite"
 import { migrate, sql, type Queryable } from "./db.ts"
-import { readView, view } from "./sources.ts"
 
 // What pg's client does: values use the extended protocol, a bare statement list the simple one (several statements).
 const on = (pg: PGlite): Queryable => ({

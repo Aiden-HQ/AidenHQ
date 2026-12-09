@@ -1,8 +1,6 @@
 // useRows and the blocks bound to it: the rows come from the app's own API, loading and failure show in place, Try again reloads.
 import { afterEach, expect, test } from "bun:test"
-import { act, render, screen } from "@testing-library/react"
-import userEvent from "@testing-library/user-event"
-import { BarListFromRows } from "@/components/blocks/charts"
+import { render, screen } from "@testing-library/react"
 import { KpiFromRows } from "@/components/blocks/kpi"
 
 const real = globalThis.fetch
