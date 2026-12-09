@@ -268,7 +268,7 @@ type CheckedFacts = {
  * (`min_from`) predates the field and is left to the importer too. Any other release is out of a legacy install's reach. */
 export function checkpointRefusal(release: CoreManifest): string | null {
   if (release.legacy !== undefined || release.min_from === null) return null;
-  return `${release.release} needs ${release.min_from} installed first and carries no cutover: a legacy install moves onto the new core only through a release that names its legacy product (the manifest's legacy field). Run the same cutover command (same options, a dry run stays a dry run) with that release`;
+  return `${release.release} needs ${release.min_from} installed first and carries no cutover: a legacy install moves onto the new core only through a release that names its legacy product (the manifest's legacy field, which must be the sha in <legacy root>/data/applied-product), or through ${release.min_from} when that checkpoint imports it. Run the same cutover command (same options, a dry run stays a dry run) with that release`;
 }
 
 /** The host-side reasons `checked` stops (the release and owner verdict comes from the importer). Empty: go on. */
