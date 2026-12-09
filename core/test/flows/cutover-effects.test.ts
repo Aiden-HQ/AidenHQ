@@ -69,20 +69,35 @@ const rec = (s: Setup, r: Rec) =>
 const writeOf = async (s: Setup, id: string) => (await s.w.q("select * from core.writes where origin->>'legacy' = $1", [id]))[0];
 
 describe("cutover effects", () => {
-  test("claimed legacy write imports unknown and is never resent", async () => {
+  test("claimed legacy writes import unknown, are never resent, and make one owner item, not one card each", async () => {
     const s = await setup();
-    rec(s, { id: "r1", state: "claimed" });
+    rec(s, { id: "r1", state: "claimed", kind: "github.pr", args: { repo: "acme/app", number: 7 } });
+    for (const id of ["r2", "r3"]) rec(s, { id, state: "claimed" });
+    rec(s, { id: "r4", state: "unknown" });
     await importObligations(s.ctx);
-    const w = await writeOf(s, "r1");
-    expect(w.state).toBe("unknown");
-    const [self] = await s.w.q("select status, waiting_on, parent_id from core.tasks where id = $1", [w.wait_task]);
-    expect([self.status, self.waiting_on.kind, self.parent_id]).toEqual(["waiting_owner", "delivery", s.task]);
+    for (const id of ["r1", "r2", "r3", "r4"]) {
+      const w = await writeOf(s, id);
+      expect([w.state, w.wait_task]).toEqual(["unknown", null]);
+    }
+    // One owner item lists every uncertain write; no `Confirm whether` self-task exists for any of them.
+    expect(await s.w.q("select 1 from core.tasks where title like 'Confirm whether%'")).toEqual([]);
+    const owner = await s.w.q("select t.id, t.status, t.assignee_user_id, t.labels from core.tasks t join core.task_markers m on m.task_id = t.id where m.marker = 'import:uncertain'");
+    expect(owner).toHaveLength(1);
+    expect(owner[0]).toMatchObject({ status: "open", assignee_user_id: s.w.ownerId, labels: ["needs-response"] });
+    const [item] = await s.w.q("select body from core.tasks where id = $1", [owner[0].id]);
+    for (const id of ["r1", "r2", "r3", "r4"]) expect(item.body).toContain(`legacy record ${id}`);
+    expect(item.body).toContain("acme/app");
+    // A second run files nothing new and lists each record once.
+    await importObligations(s.ctx);
+    expect((await s.w.q("select 1 from core.tasks where id = $1", [owner[0].id])).length).toBe(1);
+    expect(await s.w.q("select 1 from core.tasks where title like 'Confirm whether%'")).toEqual([]);
     await s.reopen();
     await s.w.core.pass();
     expect(s.calls).toEqual([]);
-    // Only the owner's word moves it, and the self-task reports it.
+    // A single record's outcome is still the owner's to settle; the write stays unknown until then and sends nothing.
+    const w = await writeOf(s, "r1");
     await s.w.tx((x) => s.w.core.writes.resolveUnknown(x.tx, x.ws, w.id, "failed", { user: s.w.ownerId }));
-    await until("the self-task closes", async () => (await s.w.q("select 1 from core.tasks where id = $1 and status = 'done'", [w.wait_task])).length === 1);
+    expect((await writeOf(s, "r1")).state).toBe("failed");
     expect(s.calls).toEqual([]);
   });
 
