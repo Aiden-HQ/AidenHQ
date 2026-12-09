@@ -55,11 +55,12 @@ export function suitesFor(map: AreaMap, files: string[]): Selection {
 export const tierFor = (map: AreaMap, tier: string, files: string[] | null) =>
   files === null || files.some((f) => (map.tiers?.[tier] ?? []).some((p) => under(f, p)));
 
-// Core's flow tests (the core-pg legs): package.json's `test` roots, run on real Postgres. Paths that are no import of a test file
-// but that every test reads (migrations, the SDK workspace package, lockfiles, prompts, fixtures, the module bundle lists) or that
-// is the kernel itself run every file; a module's own directory runs its tests and the flows that load it, besides Bun's import
-// graph (`bun test --changed`), which sees no manifest, handbook or migration.
-const CORE_ALL = [/^core\/(src|sdk|migrations|prompts|test\/fixtures)\//, /^core\/(package\.json|bun\.lock|bunfig\.toml|tsconfig\.json|compose\.dev\.yaml)$/, /^core\/modules\/[^/]+$/];
+// Core's flow tests (the core-pg legs): package.json's `test` roots, run on real Postgres. A change runs the files Bun's import
+// graph links to it (`bun test --changed`, transitive), core/src included. Every file runs for the true roots: the kinds and the
+// store (every world stands on them), what is no import but every test reads (migrations, prompts, fixtures, the module bundle
+// lists, a non-TypeScript file under core/src), the SDK workspace package (Bun's graph does not follow it), and the package files.
+// A module's own directory also runs its tests and the flows that load it, which the graph cannot see (manifests, handbooks).
+const CORE_ALL = [/^core\/src\/(kinds|store)\//, /^core\/src\/.*(?<!\.tsx?)$/, /^core\/(sdk|migrations|prompts|test\/fixtures)\//, /^core\/(package\.json|bun\.lock|bunfig\.toml|tsconfig\.json|compose\.dev\.yaml)$/, /^core\/modules\/[^/]+$/];
 // Not core's flow tests: the Board web (its own suite), the tiers' tests, the image and release pins, the timings, docs.
 const CORE_NONE = [/^core\/web\//, /^core\/test\/(sandbox|image|restart|bench)\//, /^core\/image\//, /^core\/(Dockerfile[^/]*|release-pins\.json|test\/timings\.json)$/];
 const coreFile = (f: string) => f.startsWith("core/") && !CORE_NONE.some((r) => r.test(f)) && (!f.endsWith(".md") || runtimeMarkdown(f));

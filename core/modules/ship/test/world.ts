@@ -5,7 +5,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "@aidenhq/core-sdk";
 import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
-import { resetSettings } from "../../../test/shared-world.ts";
 
 const here = new URL("..", import.meta.url).pathname;
 
@@ -173,13 +172,8 @@ export async function shipWorld(o: { carry?: boolean } = {}): Promise<ShipWorld>
   });
 }
 
-/** Puts a shipWorld back to how it booted: no adoptions, rounds, stand-in records or saved settings; the clock real and every fact ordinary. One world serves a file of journeys, each under its own PR numbers. */
+/** Puts a shipWorld's memory back to how it booted (`sharedWorld` restores its tables): the clock real and every fact ordinary. One world serves a file of journeys, each under its own PR numbers. */
 export async function resetShipWorld(h: ShipWorld): Promise<void> {
-  const q = (sql: string) => h.db.owner.pool.query(sql);
-  await q("truncate table mod_ship.deliveries, mod_ship.adoptions, mod_ship.fixes, mod_ship.watched, mod_ship.repairs, mod_ship.asks, mod_ship.duties, mod_github.asked, mod_github.resolves");
-  await q(`update "mod_code-review".answers set f = '{"runs":[{"head":"h1","status":"running"},{"head":"h2","status":"running"}]}'`);
-  if (h.host.registry.modules.has("approval-carry")) await q(`truncate table "mod_approval-carry".verifies, "mod_approval-carry".dismissals; update "mod_approval-carry".answers set f = '{}'`);
-  await resetSettings(h);
   h.clock.offsetMs = 0;
   delete h.clock.frozenAt;
   h.checks.runs.length = 0;

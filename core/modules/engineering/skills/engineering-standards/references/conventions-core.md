@@ -208,7 +208,7 @@ cite them) for any change under `core/`.
   A CI runner (the launcher's `runner` kind) is handed one org's one-hour runner registration token, minted by the kernel as the
   owner, as a file copied into the fresh container before it starts and deleted by its entrypoint before it registers: never in
   argv, env, a label or a mount, and never to a box (legacy ci-runner parity).
-  Enforced by: `core/test/flows/sandbox-gateway.test.ts`, `core/test/flows/code-push.test.ts`, `core/test/sandbox/tools.test.ts`, `core/test/sandbox/launcher-runner.test.ts`,
+  Enforced by: `core/test/flows/sandbox-gateway.test.ts`, `core/test/flows/code-push.test.ts`, `core/test/sandbox/runner.test.ts`, `core/test/sandbox/launcher-runner.test.ts`,
   `core/test/flows/claude-argv.test.ts`, `core/test/flows/plan-session.test.ts`, `core/test/sandbox/launcher.test.ts`,
   `core/image/claude-check.ts`, `core/modules/design/test/design.test.ts`. See ADR 0022.
 - **[R:core.repo-declares-computer]** A repo's coding environment and evidence are declared in its own

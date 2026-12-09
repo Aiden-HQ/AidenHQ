@@ -1,7 +1,7 @@
 // A scriptable fake box for the launcher tests. It reads /aidenhq-out/session.json and runs the `;`-separated steps of its
-// `prompt`: progress, checkpoint, model, messages, env, connect=host:port,.., listen=port, symlink, linkresult=path, resumed, term, sleep=seconds, result. Steps run in order;
+// `prompt`: progress, checkpoint, model, messages, env, connect=host:port,.., listen=port, wait=name (writes at-<name> to the out folder, then waits for the test's go-<name>), symlink, linkresult=path, resumed, term, sleep=seconds, result. Steps run in order;
 // a prompt without `result` exits without one. The default is `progress;checkpoint;result`.
-import { appendFileSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer as httpServer } from "node:http";
 import { connect, createServer } from "node:net";
 
@@ -44,8 +44,9 @@ const steps: Record<string, (arg: string) => Promise<void> | void> = {
   // Everything in the box's environment, as a harness's Bash would see it.
   env: () => writeFileSync(`${out}/env.json`, JSON.stringify(process.env)),
   connect: async (arg) => {
-    const found: Record<string, boolean> = {};
-    for (const t of arg.split(",")) found[t] = await tryConnect(t);
+    // All at once: a refused target costs its whole timeout, so the targets are not tried one after another.
+    const targets = arg.split(",");
+    const found = Object.fromEntries(await Promise.all(targets.map(async (t) => [t, await tryConnect(t)] as const)));
     writeFileSync(`${out}/connect.json`, JSON.stringify(found));
   },
   listen: (arg) => void createServer((s) => s.end()).listen(Number(arg), "0.0.0.0"),
@@ -61,6 +62,10 @@ const steps: Record<string, (arg: string) => Promise<void> | void> = {
     writeFileSync(`${out}/term.json`, JSON.stringify({ address: "0.0.0.0", port: 7681, username: "aidenhq", credential: "s3cret" }));
     const want = `Basic ${Buffer.from("aidenhq:s3cret").toString("base64")}`;
     httpServer((req, res) => (req.headers.authorization === want ? res.writeHead(200).end("terminal") : res.writeHead(401).end("no"))).listen(7681, "0.0.0.0");
+  },
+  wait: async (arg) => {
+    writeFileSync(`${out}/at-${arg}`, "1");
+    while (!existsSync(`${out}/go-${arg}`)) await new Promise((r) => setTimeout(r, 50));
   },
   sleep: (arg) => new Promise((r) => setTimeout(r, Number(arg) * 1000)),
   result: () =>

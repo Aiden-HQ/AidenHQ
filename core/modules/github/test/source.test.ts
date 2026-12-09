@@ -57,6 +57,7 @@ async function setup(o: Opts = {}) {
     const before = Number((await scope(name)).runs);
     w.clock.offsetMs += 20 * MIN;
     ref.offsetMs = w.clock.offsetMs;
+    await api.due();
     await until(`another pass of ${name}`, async () => {
       const s = await scope(name);
       return Number(s.runs) > before && s.live_run === null;

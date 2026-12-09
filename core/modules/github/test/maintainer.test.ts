@@ -1,15 +1,14 @@
-import { afterAll, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import type { AppMint } from "../../../src/modhost/index.ts";
 import type { Seen } from "../../../test/fakes/http-vendor.ts";
-import { githubPool, type GithubWorld } from "../../../test/github-world.ts";
+import { sharedGithub, type GithubWorld } from "../../../test/github-world.ts";
 
 // The Maintainer's label trust against a fake GitHub: the fleet's own App bot login is the fleet's word on an issue, and
 // every guard around it stays (never a pull request, never agent-build, never another bot or a human stranger).
 
 let g: GithubWorld | undefined;
 // One world per configuration, reset between tests (a boot is a second): each test owns its tasks, repos and branches.
-const pool = githubPool();
-afterAll(() => pool.closeAll(), 30_000);
+const pool = sharedGithub();
 
 const APP = { id: "12345", login: "acme-automation[bot]" };
 const mint = (o: { identity?: { id: string; login: string }; fail?: Error } = {}): AppMint => ({
@@ -55,7 +54,7 @@ const maintained = async () => {
 };
 
 test("a pull request takes the legacy label and no other; an issue never takes it", async () => {
-  g = await pool.get("wea158f", { app: () => mint() });
+  g = await pool("wea158f", { app: () => mint() });
   await maintained();
   serve(g, { timeline: [], issue: issue({ pr: true, labels: [] }) });
   expect(await g.call("github_issue_label", { repo: "acme/api", number: 7, action: "add", label: "legacy" })).toMatchObject({ kind: "ok" });
@@ -66,7 +65,7 @@ test("a pull request takes the legacy label and no other; an issue never takes i
 });
 
 test("the App's bot login with no performed_via_github_app is trusted, so comment, label removal and state go through", async () => {
-  g = await pool.get("wea158f", { app: () => mint() });
+  g = await pool("wea158f", { app: () => mint() });
   await maintained();
   serve(g, { timeline: [labeled("agent-fix", APP.login)] });
   expect(await g.call("github_label_events", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { events: [{ actor: APP.login, app_id: null, trusted: true }] } });
@@ -81,7 +80,7 @@ test("the App's bot login with no performed_via_github_app is trusted, so commen
 });
 
 test("a pull request without the fix label refuses the issue-only label and state writes, while a comment still goes through", async () => {
-  g = await pool.get("wea158f", { app: () => mint() });
+  g = await pool("wea158f", { app: () => mint() });
   await maintained();
   serve(g, { timeline: [], issue: issue({ pr: true, labels: [] }) });
   expect(await g.call("github_issue_label", { repo: "acme/api", number: 7, action: "add" })).toMatchObject({ kind: "refused", why: expect.stringContaining("pull request") });
@@ -91,14 +90,14 @@ test("a pull request without the fix label refuses the issue-only label and stat
 });
 
 test("a label attributed to the App by performed_via_github_app.id is trusted too", async () => {
-  g = await pool.get("wea158f", { app: () => mint() });
+  g = await pool("wea158f", { app: () => mint() });
   await maintained();
   serve(g, { timeline: [labeled("agent-fix", "some-bot[bot]", { id: 12345, slug: "acme-automation" })] });
   expect(await g.call("github_label_events", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { events: [{ app_id: 12345, trusted: true }] } });
 });
 
 test("the same bot login on a pull request is untrusted, so every write refuses", async () => {
-  g = await pool.get("wea158f", { app: () => mint() });
+  g = await pool("wea158f", { app: () => mint() });
   await maintained();
   serve(g, { timeline: [labeled("agent-fix", APP.login)], issue: issue({ pr: true }) });
   expect(await g.call("github_label_events", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { events: [{ actor: APP.login, trusted: false }] } });
@@ -110,14 +109,14 @@ test("the same bot login on a pull request is untrusted, so every write refuses"
 });
 
 test("agent-build from the App's bot login is untrusted", async () => {
-  g = await pool.get("wea158f", { app: () => mint() });
+  g = await pool("wea158f", { app: () => mint() });
   await maintained();
   serve(g, { timeline: [labeled("agent-build", APP.login)], issue: issue({ labels: ["agent-build"] }) });
   expect(await g.call("github_label_events", { repo: "acme/api", number: 7, label: "agent-build" })).toMatchObject({ kind: "ok", result: { events: [{ actor: APP.login, trusted: false }] } });
 });
 
 test("a human stranger stays untrusted with the App configured", async () => {
-  g = await pool.get("wea158f", { app: () => mint() });
+  g = await pool("wea158f", { app: () => mint() });
   await maintained();
   serve(g, { timeline: [labeled("agent-fix", "stranger")], permission: { status: 404, body: {} } });
   expect(await g.call("github_label_events", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { events: [{ actor: "stranger", trusted: false }] } });
@@ -125,7 +124,7 @@ test("a human stranger stays untrusted with the App configured", async () => {
 });
 
 test("the App's bot login matches case-insensitively; another bot's label stays untrusted", async () => {
-  g = await pool.get("wea158f", { app: () => mint() });
+  g = await pool("wea158f", { app: () => mint() });
   await maintained();
   serve(g, {
     timeline: [
@@ -140,14 +139,14 @@ test("the App's bot login matches case-insensitively; another bot's label stays 
 });
 
 test("a failed App identity read throws instead of trusting or reading as untrusted", async () => {
-  g = await pool.get("w06d95d", { app: () => mint({ fail: new Error("couldn't read the App") }) });
+  g = await pool("w06d95d", { app: () => mint({ fail: new Error("couldn't read the App") }) });
   await maintained();
   serve(g, { timeline: [labeled("agent-fix", APP.login)] });
   expect(await g.call("github_label_events", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "failed", error: expect.stringContaining("couldn't read the App") });
 });
 
 test("agent-build and pull requests refuse a bot label without consulting the App identity", async () => {
-  g = await pool.get("w06d95d", { app: () => mint({ fail: new Error("couldn't read the App") }) });
+  g = await pool("w06d95d", { app: () => mint({ fail: new Error("couldn't read the App") }) });
   await maintained();
   serve(g, { timeline: [labeled("agent-build", APP.login)], issue: issue({ labels: ["agent-build"] }) });
   expect(await g.call("github_label_events", { repo: "acme/api", number: 7, label: "agent-build" })).toMatchObject({ kind: "ok", result: { events: [{ actor: APP.login, trusted: false }] } });
