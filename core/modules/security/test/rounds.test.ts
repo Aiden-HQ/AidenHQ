@@ -370,8 +370,41 @@ test("a verdict row with no legacy times keeps the verdict's time, so the mirror
   h = await fresh();
   const s = await store(h);
   const decided = "2026-11-20T03:00:00.000Z";
-  await seedRows(s.query, [{ finding_id: "inline", target: "image:a", package: "openssl", version: "1", vuln_id: "CVE-inline", severity: "high", verdict: "confirmed", verdict_at: decided }]);
-  expect((await s.query("select changed_at, seq::text as seq from findings where finding_id = 'inline'")).rows).toEqual([{ changed_at: decided, seq: "1" }]);
+  await seedRows(s.query, [{ finding_id: "inline", target: "image:a", package: "openssl", version: "1", vuln_id: "CVE-inline", severity: "high", kev: true, kev_added: "2026-12-01", verdict: "confirmed", verdict_at: decided }]);
+  expect((await s.query("select changed_at, seq::text as seq, at_kev, to_char(at_kev_added, 'YYYY-MM-DD') as at_kev_added from findings where finding_id = 'inline'")).rows).toEqual([{ changed_at: decided, seq: "1", at_kev: true, at_kev_added: "2026-12-01" }]);
+  s.release();
+});
+
+test("a legacy verdict the seed applies records the KEV listing its row shows, so the next scan keeps it", async () => {
+  h = await fresh();
+  const s = await store(h);
+  await s.query("insert into legacy_verdicts (finding_id, verdict, reason, by_agent, decided_at, at_severity, at_present) values ('kev', 'confirmed', 'reachable', 'security-watch', now(), 'high', true)");
+  await seedRows(s.query, [{ finding_id: "kev", target: "image:a", package: "openssl", version: "1", vuln_id: "CVE-kev", target_kind: "repo", severity: "high", fixed_version: null, fix_state: null, present: true, kev: true, kev_added: "2026-12-01" }]);
+  expect((await s.query("select verdict, at_kev, to_char(at_kev_added, 'YYYY-MM-DD') as at_kev_added from findings where finding_id = 'kev'")).rows).toEqual([{ verdict: "confirmed", at_kev: true, at_kev_added: "2026-12-01" }]);
+  const before = (await s.query("select verdict, seq::text as seq from findings where finding_id = 'kev'")).rows;
+  const { record } = await import("../src/record.ts");
+  const { parseResult } = await import("../src/result.ts");
+  const pass = parseResult({ finishedAt: FRESH, imagesComplete: true, targets: [{ target: "image:a", findings: [finding("image:a", { finding_id: "kev", version: "1", vuln_id: "CVE-kev", fixed_version: null, fix_state: null, kev: true, kev_added: "2026-12-01" })] }], zerowire: [] });
+  expect((await record(s.query, pass, new Date())).written).toBe(0);
+  expect((await s.query("select verdict, seq::text as seq from findings where finding_id = 'kev'")).rows).toEqual(before);
+  s.release();
+});
+
+test("a store upgraded with verdicts keeps them: the KEV snapshot migration backfills the listing each judged", async () => {
+  h = await fresh();
+  const s = await store(h);
+  await s.query(`insert into findings (finding_id, target, package, version, vuln_id, target_kind, severity, fixed_version, fix_state, present, kev, kev_added, verdict, verdict_reason, verdict_by, verdict_at, at_severity, at_fixed_version, at_fix_state, at_present)
+    values ('judged', 'image:a', 'openssl', '1', 'CVE-judged', 'repo', 'high', '3.0.2', 'fixed', true, true, '2026-12-01', 'confirmed', 'reachable', 'security-watch', now(), 'high', '3.0.2', 'fixed', true)`);
+  // The schema before this change had no KEV snapshot, so those columns arrive empty on every verdict already recorded.
+  await s.query("alter table findings drop column at_kev, drop column at_kev_added");
+  await s.query(readFileSync(new URL("../migrations/0007_verdict_kev.sql", import.meta.url), "utf8"));
+  expect((await s.query("select at_kev, to_char(at_kev_added, 'YYYY-MM-DD') as at_kev_added from findings where finding_id = 'judged'")).rows).toEqual([{ at_kev: true, at_kev_added: "2026-12-01" }]);
+  const before = (await s.query("select verdict, seq::text as seq from findings where finding_id = 'judged'")).rows;
+  const { record } = await import("../src/record.ts");
+  const { parseResult } = await import("../src/result.ts");
+  const pass = parseResult({ finishedAt: FRESH, imagesComplete: true, targets: [{ target: "image:a", findings: [finding("image:a", { finding_id: "judged", version: "1", vuln_id: "CVE-judged", kev: true, kev_added: "2026-12-01" })] }], zerowire: [] });
+  expect((await record(s.query, pass, new Date())).written).toBe(0);
+  expect((await s.query("select verdict, seq::text as seq from findings where finding_id = 'judged'")).rows).toEqual(before);
   s.release();
 });
 

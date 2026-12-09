@@ -126,7 +126,7 @@ version); each target to fix gets one task for the whole briefing, marker `secur
      reason), or `owner` (you can't judge it). Record `confirmed` and `not-affected` once over every row you verified
      together: one `finding_verdict` call names the group (the same package, version and vuln_id under several image
      targets is one verdict naming the targets), with reason = the evidence, with links. Pass each row's `finding_seq` as
-     `seq` when the view carries one — one value when every row was read at the same version, or a map from `finding_id` to `seq` when they differ — so
+     `seq` (the view always carries it) — one value when every row was read at the same version, or a map from `finding_id` to `seq` when they differ — so
      the verdict is bound to the evidence you reviewed; if a scan changed any of those rows first, the call refuses the whole group and says to
      re-read, so read them again and judge the new evidence. Name the targets you verified
      (`targets`) whenever that package, version and vuln_id also exists on a target you did not, so the scope never sweeps

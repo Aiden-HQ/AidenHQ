@@ -33,10 +33,11 @@ export async function seedRows(q: Query, rows: Record<string, unknown>[]): Promi
   await q("select pg_advisory_xact_lock(hashtext('security.seq'))");
   const names = COLS.map(([c]) => c).filter((c) => c !== "ingested_at" && c !== "first_seen_at" && c !== "last_seen");
   const r = await q(
-    `insert into findings (${names.join(", ")}, last_seen, first_seen_at, changed_at, at_severity, at_fixed_version, at_fix_state, at_present, seq)
+     `insert into findings (${names.join(", ")}, last_seen, first_seen_at, changed_at, at_severity, at_fixed_version, at_fix_state, at_present, at_kev, at_kev_added, seq)
      select ${names.map((c) => (c === "tool" ? "coalesce(tool, 'grype')" : c === "locations" || c === "aliases" ? `coalesce(${c}, '{}')` : c === "present" ? "coalesce(present, true)" : c === "severity" ? "coalesce(severity, 'unknown')" : c === "target_kind" ? "coalesce(target_kind, 'other')" : c)).join(", ")},
        coalesce(last_seen, ingested_at, now()), coalesce(first_seen_at, ingested_at, now()), coalesce(ingested_at, last_seen, verdict_at, now()),
        case when verdict is not null then severity end, case when verdict is not null then fixed_version end, case when verdict is not null then fix_state end, case when verdict is not null then coalesce(present, true) end,
+       case when verdict is not null then kev end, case when verdict is not null then kev_added end,
        case when verdict is not null then nextval('seq') else 0 end
      from jsonb_to_recordset($1::jsonb) as x(${DECLARE})
      on conflict do nothing`,
@@ -49,6 +50,7 @@ export async function seedRows(q: Query, rows: Record<string, unknown>[]): Promi
   await q(
     `update findings f set verdict = d.verdict, verdict_reason = d.reason, verdict_by = d.by_agent, verdict_at = d.decided_at,
        at_severity = f.severity, at_fixed_version = f.fixed_version, at_fix_state = f.fix_state, at_present = f.present,
+       at_kev = f.kev, at_kev_added = f.kev_added,
        seq = nextval('seq')
      from legacy_verdicts d
      where d.finding_id = f.finding_id and f.verdict is null and f.finding_id = any($1::text[])
