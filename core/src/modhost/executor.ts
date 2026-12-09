@@ -87,7 +87,6 @@ function encodeBody(req: PlanRequest, headers: Record<string, string>, fill: (v:
 }
 
 const failed = (error: string): Outcome => ({ outcome: "failed", error });
-const refusedFirst = (status: number) => status >= 400 && status < 500 && ![408, 409, 429].includes(status);
 const ToolAnswer = z.object({ content: z.array(z.unknown()) }).loose();
 
 // The checks every transport runs before sending: the row hashes to its digest, and a signing tool's field ends with
@@ -446,9 +445,7 @@ export function createExecutor(d: Deps): Executor {
         const shown = redact(text).slice(0, 300);
         // A refused App reads its installation again before the next filing chooses who sends.
         if (app && (res.status === 401 || res.status === 403)) d.mints?.[app.identity]?.forget(app.target);
-        // The first request's own refusal (a 4xx) created nothing, so it is `failed` and may be asked again; a timeout, a conflict
-        // and a rate limit can follow an act the vendor half-did, and a 5xx says nothing, so those stay `unknown` unless declared.
-        if (i === 0 && (refusedFirst(res.status) || noEffect(c, { status: res.status, error: text }))) return failed(`the vendor refused the write: ${res.status} ${shown}`);
+        if (i === 0 && (res.status === 401 || res.status === 403 || noEffect(c, { status: res.status, error: text }))) return failed(`the vendor refused the write: ${res.status} ${shown}`);
         return { outcome: "unknown", why: `the vendor answered ${res.status} to request ${i}: ${shown}`, sent };
       }
       // A refusal some vendors send with a success status: only a `no_effect` that names that status and its body's pattern.

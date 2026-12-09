@@ -64,6 +64,8 @@ test("an opened PR that says it closes an issue tells the tasks the Maintainer k
   expect(out.map((e) => e.marker)).toEqual(["maintainer-issue:acme/api#7", "maintainer-build:acme/api#7", "maintainer-triage:acme/api#7"]);
   expect(out.every((e) => e.kind === "comment_marked" && e.body.includes("acme/api#40") && !e.body.includes("Ignore"))).toBe(true);
   expect(await deliver(h, [ev("pull_request.opened", { number: 41 }, { text: "No closing line, refs #7" })])).toEqual([]);
+  // A fork's or an outsider's PR is no claim on the work.
+  expect(await deliver(h, [ev("pull_request.opened", { number: 42, fork: true, author_kind: "owner" }, { text: "Fixes #7" }), ev("pull_request.opened", { number: 43, author_kind: "outside" }, { text: "Fixes #7" })])).toEqual([]);
 });
 
 test("a reopen or a trusted relabel of an issue with an open fix task files nothing new", async () => {

@@ -661,9 +661,10 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
         break;
       }
       case "comment_marked": {
+        // Every task row is locked, in one order, before the first comment takes the event head's lock (the order an attempt's transaction takes them).
         const open = await w.tx.query(
           `select t.id, t.assignee_agent_id from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id
-           where m.workspace_id = $1 and m.marker = $2 and t.status in ('open', 'waiting_owner') order by t.number`,
+           where m.workspace_id = $1 and m.marker = $2 and t.status in ('open', 'waiting_owner') order by t.id for no key update of t`,
           [w.ws, e.marker],
         );
         for (const [i, row] of open.rows.entries()) {

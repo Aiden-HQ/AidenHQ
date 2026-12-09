@@ -78,10 +78,10 @@ async function active(w: W, schedule: string): Promise<boolean> {
   return (rowCount ?? 0) > 0;
 }
 
-// An agent has open work while a task of its own (not a routine's run, not a standing chat) is open or waits on the owner.
+// An agent has open work while a task of its own (not a routine's run of either kind, not a standing chat) is open or waits on the owner.
 async function hasOpenWork(w: W, agent: AgentId): Promise<boolean> {
   const { rowCount } = await w.tx.query(
-    "select 1 from core.tasks where workspace_id = $1 and assignee_agent_id = $2 and status in ('open', 'waiting_owner') and schedule_id is null and chat_agent is null and merged_into is null limit 1",
+    "select 1 from core.tasks where workspace_id = $1 and assignee_agent_id = $2 and status in ('open', 'waiting_owner') and schedule_id is null and coalesce(created_by->>'kind', '') <> 'schedule' and chat_agent is null and merged_into is null limit 1",
     [w.ws, agent],
   );
   return (rowCount ?? 0) > 0;
@@ -258,8 +258,10 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
         while (slot && slot <= now) {
           if (running) await emit(w, "schedule.skipped", { body: { schedule: s.id, slot: slot.toISOString(), why: "an earlier run is still active" } });
           else if (files && s.task_template.only_if === "open_work" && !(await hasOpenWork(w, s.agent_id))) await emit(w, "schedule.skipped", { body: { schedule: s.id, slot: slot.toISOString(), why: "the agent has no open work" } });
-          else if (files) await fileRun(w, s, { key: `schedule:${s.id}:${slot.toISOString()}`, body: { kind: "schedule", slot: slot.toISOString() } });
-          if (skipping) running = true;
+          else if (files) {
+            await fileRun(w, s, { key: `schedule:${s.id}:${slot.toISOString()}`, body: { kind: "schedule", slot: slot.toISOString() } });
+            if (skipping) running = true;
+          }
           last = slot;
           slot = nextSlot(s.cron, s.tz, slot);
         }

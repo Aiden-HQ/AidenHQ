@@ -133,7 +133,7 @@ test("a PR that closes an issue another open PR already closes is refused, namin
     const p = path(r);
     if (p === "/repos/acme/api") return { status: 200, body: { default_branch: "main" } };
     if (p === "/repos/acme/api/pulls" && r.method === "POST") return { status: 201, body: { number: 9, html_url: "https://github.com/acme/api/pull/9" } };
-    if (p === "/repos/acme/api/pulls") return { status: 200, body: [{ number: 4, title: "fix: a", body: "Closes #12\nand Refs #30", head: { ref: "owner-session" } }, { number: 5, title: "fix: b", body: "Fixes other/repo#31", head: { ref: "x" } }] };
+    if (p === "/repos/acme/api/pulls") return { status: 200, body: [{ number: 4, title: "fix: a", body: "Closes #12\nand Refs #30", head: { ref: "owner-session", repo: { full_name: "acme/api" } }, base: { ref: "main" } }, { number: 5, title: "fix: b", body: "Fixes other/repo#31", head: { ref: "x", repo: { full_name: "acme/api" } }, base: { ref: "main" } }] };
     if (isBranchQuery(r)) return branchPrs(r, () => []);
     return { status: 404 };
   };
@@ -145,6 +145,13 @@ test("a PR that closes an issue another open PR already closes is refused, namin
   expect((await open("Fixes other/repo#31")).result).toMatchObject({ kind: "ok" });
   expect((await open("Fixes #13")).result).toMatchObject({ kind: "ok" });
   expect(sent(g).filter((r) => r.method === "POST" && path(r) === "/repos/acme/api/pulls")).toHaveLength(3);
+  // A fork's PR and a backport into another branch are no claim on the issue.
+  const list = g.vendor.state.answer;
+  g.vendor.state.answer = (r) => (path(r) === "/repos/acme/api/pulls" && r.method === "GET" ? { status: 200, body: [{ number: 4, title: "x", body: "Closes #12", head: { ref: "patch", repo: { full_name: "stranger/api" } }, base: { ref: "main" } }, { number: 6, title: "x", body: "Fixes #12", head: { ref: "backport", repo: { full_name: "acme/api" } }, base: { ref: "release-1" } }] } : list(r, 0));
+  expect((await open("Fixes #12")).result).toMatchObject({ kind: "ok" });
+  // A 422 for a head GitHub can't read created nothing: failed, not unknown.
+  g.vendor.state.answer = (r) => (path(r) === "/repos/acme/api/pulls" && r.method === "POST" ? { status: 422, body: { message: "Validation Failed", errors: [{ message: "not all refs are readable" }] } } : list(r, 0));
+  expect((await open("Fixes #14")).result).toMatchObject({ kind: "failed" });
 }, 90_000);
 
 test("a branch the kernel records for an app's code, then the PR GitHub confirmed, make that PR the install's own, said at once, and no other", async () => {

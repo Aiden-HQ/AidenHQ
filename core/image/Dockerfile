@@ -44,6 +44,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
     done \
  && fv="$(dpkg-query -W -f='${Version}' ffmpeg)" && { dpkg --compare-versions "${fv:-0}" ge 7:9.1 || { echo "ffmpeg: ${fv:-not installed}, need >= 7:9.1" >&2; exit 1; }; } \
  && bwrap --version | grep -q 0.13.1 && tmux -V | grep -q 3.8 && ttyd --version | grep -q 1.7.7 && /usr/lib/postgresql/18/bin/postgres --version | grep -q ' 18\.' && test -f /usr/share/postgresql/18/extension/vector.control \
+ && pv="$(dpkg-query -W -f='${Version}' postgresql-18-pgvector)" && { dpkg --compare-versions "$pv" ge 0.8.7-1 || { echo "pgvector: $pv, need >= 0.8.7-1" >&2; exit 1; }; } \
  && rm -rf /var/lib/apt/lists/*
 ENV PATH=/usr/lib/postgresql/18/bin:$PATH
 COPY --from=node /usr/local /usr/local

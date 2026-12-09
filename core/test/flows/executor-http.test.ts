@@ -284,19 +284,6 @@ test("delivery is classified both ways: a documented no-effect rejection of the 
   expect(v.seen).toHaveLength(2);
 }, 30_000);
 
-test("a 4xx on the first request created nothing and is failed; a conflict, a rate limit or a 5xx there is unknown", async () => {
-  const { w, v, agent } = await setup();
-  v.state.answer = () => ({ status: 422, body: { message: "not all refs are readable" } });
-  const refused = await call(w, agent, { connection: "exhttp", tool: "make_sheet", args: { title: "T", values: [] } });
-  expect(refused.result).toMatchObject({ kind: "failed", error: expect.stringContaining("422") });
-  for (const [status, title] of [[409, "C"], [429, "R"], [502, "S"]] as const) {
-    v.state.answer = () => ({ status, body: { message: "later" } });
-    w.bodies.set(agent, async (a) => (await a.tool(`s${status}`, { connection: "exhttp", tool: "make_sheet", args: { title, values: [] } }), {}));
-    const task = await w.task(agent);
-    await until(`the ${status} write to be unknown`, async () => (await writesOf(w, task))[0]?.state === "unknown");
-  }
-}, 60_000);
-
 test("telegram's token reaches the vendor in the path and stays out of every table", async () => {
   const { w, v, agent } = await setup();
   const { result, task } = await call(w, agent, { connection: "tgbot", tool: "send_notice", args: { chat: "c1", text: "hello" } });
