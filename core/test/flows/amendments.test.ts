@@ -255,6 +255,42 @@ test("finish commits reply, notice and close together", async () => {
   expect((await inputsOf(parent, ptask)).filter((r) => r.body.kind === "child.done")).toHaveLength(1);
 });
 
+test("a child's progress replies wake its requester once, when it closes", async () => {
+  w = await world();
+  const parent = await w.agent("parent");
+  const child = await w.agent("child");
+  const kids: TaskId[] = [];
+  const seen: unknown[][] = [];
+  w.bodies.set(parent, async (ctx) => {
+    seen.push(ctx.inputs.map((n) => n.body));
+    if (ctx.inputs.some((n) => z.object({ kind: z.literal("assigned") }).safeParse(n.body).success)) kids.push(await ctx.createTask("kid", { title: "watch it", assignee: { agent: child } }));
+    return {};
+  });
+  let runs = 0;
+  w.bodies.set(child, async () => (++runs < 4 ? { reply: `progress ${runs}` } : { reply: "final", close: "done" }));
+  const ptask = await w.task(parent);
+  const kid = await until("the child task", async () => kids[0]);
+  await w.settled(kid);
+  for (let n = 2; n <= 3; n++) {
+    await w.tx((x) => comment(x, kid, { body: "go on", by: w?.owner ?? { kind: "system" } }));
+    await w.settled(kid, n);
+  }
+  // Three progress replies, and the scheduler's sweep starts nothing for them.
+  await w.core.pass();
+  expect((await w.attempts(ptask)).length).toBe(1);
+  await w.tx((x) => comment(x, kid, { body: "finish", by: w?.owner ?? { kind: "system" } }));
+  await w.settled(ptask, 2);
+  await w.core.pass();
+  expect((await w.attempts(ptask)).length).toBe(2);
+  const told = seen[1]?.filter((b) => z.object({ child: z.literal(kid) }).safeParse(b).success);
+  expect(told).toEqual([
+    { kind: "child.progress", child: kid, reply: "progress 1" },
+    { kind: "child.progress", child: kid, reply: "progress 2" },
+    { kind: "child.progress", child: kid, reply: "progress 3" },
+    { kind: "child.done", child: kid, reply: "final" },
+  ]);
+});
+
 test("failed reply only after the last retry", async () => {
   w = await world({ attempts: 2, failedReply: async () => "That didn't work; I'll need another go." });
   const a = await w.agent("a");
