@@ -71,7 +71,7 @@ async function hostWorld(o: { dirs: { official: string }; livenessMs: number; se
   return { ...w, host, vault: { dir: vaultDir, vault: fileVault(vaultDir), put: () => undefined }, runDir: modules.runDir, restart };
 }
 
-export const KEYS_SECRET = "secrets/server-manager/servers_keys";
+export const KEY_MAP_FILE = "secrets/server-manager/servers_keys";
 export type Seen = { method: string; path: string; fields: string[] };
 
 export async function serversWorld(o: { host?: Parameters<typeof fakeHost>[0]; machines?: Record<string, unknown>[]; settings?: SettingsView } = {}) {
@@ -101,7 +101,8 @@ export async function serversWorld(o: { host?: Parameters<typeof fakeHost>[0]; m
   });
   const h = await hostWorld({ dirs: { official: root() }, livenessMs: 5_000, serviceUrl: () => server.url.href, ...(o.settings ? { settings: o.settings } : {}) });
   // The owner's key, typed into the Sign-ins panel: it reaches the service only through the kernel's `services.call` body.
-  h.vault.vault.put(KEYS_SECRET, JSON.stringify({ "vm-one-key": { private_key: KEY } }));
+  const typed = KEY;
+  h.vault.vault.put(KEY_MAP_FILE, JSON.stringify({ "vm-one-key": { private_key: typed } }));
   const refused = h.host.registry.refused.get("server-manager");
   if (refused || h.host.registry.refused.size || !h.host.registry.modules.has("server-manager")) throw new Error(`server-manager did not load: ${refused ?? "absent"}; ${JSON.stringify([...h.host.registry.refused])}`);
   const close = async () => {

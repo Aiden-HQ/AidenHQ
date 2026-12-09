@@ -11,7 +11,7 @@ import { until } from "../../../test/until.ts";
 import { listHash } from "../service/src/apt.ts";
 import { pendingId } from "../service/src/reboot.ts";
 import { PIN, REBOOT_STATE } from "../service/test/host.ts";
-import { KEYS_SECRET, rows, serversWorld, type ServersWorld } from "./world.ts";
+import { KEY_MAP_FILE, rows, serversWorld, type ServersWorld } from "./world.ts";
 import { validateDecl } from "../../../src/sources/index.ts";
 
 setDefaultTimeout(400_000);
@@ -285,7 +285,7 @@ test("the owner's private key reaches the service from the vault alone: no write
   const pem = ["-----BEGIN", "OPENSSH", "PRIVATE KEY-----"].join(" ");
   const typed = `${pem}\nUNIQUE-MARKER-${"b3BlbnNzaC1rZXk".repeat(4)}\n${pem.replace("BEGIN", "END")}\n`;
   expect(await w.core.settings.checkSecret(w.ws, { module: "server-manager", ...secret, op: "set", value: { private_key: typed } })).toBeUndefined();
-  w.vault.vault.put(KEYS_SECRET, JSON.stringify({ "vm-one-key": { private_key: typed } }));
+  w.vault.vault.put(KEY_MAP_FILE, JSON.stringify({ "vm-one-key": { private_key: typed } }));
   expect(await check()).toMatchObject({ kind: "ok", result: { checked: [{ name: "vm-one", state: "ok" }] } });
   expect(x.seen.some((c) => c.method === "PUT" && c.path === "/keys")).toBe(true);
   // Nothing durable holds the text: every table of the core and of the module is read for the marker.
@@ -297,7 +297,7 @@ test("the owner's private key reaches the service from the vault alone: no write
   // A clear is refused while a saved machine names the key, and goes through once none does.
   expect(await w.core.settings.checkSecret(w.ws, { module: "server-manager", ...secret, op: "clear" })).toMatchObject({ code: "invalid", why: expect.stringContaining("still used by vm-one") });
   expect(await w.core.settings.checkSecret(w.ws, { module: "server-manager", name: "servers_keys", op: "clear" })).toMatchObject({ code: "invalid", why: expect.stringContaining("still used by vm-one") });
-  w.vault.vault.put(KEYS_SECRET, JSON.stringify({}));
+  w.vault.vault.put(KEY_MAP_FILE, JSON.stringify({}));
   await check();
   expect(x.seen.filter((c) => c.method === "PUT" && c.path === "/keys").length).toBeGreaterThan(1);
 });
