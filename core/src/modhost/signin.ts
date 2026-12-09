@@ -55,6 +55,8 @@ export type Signin = {
   // What Connect may ask for this connection: `readOnly`, the organisation's read-only shared app is its client in place (no optional scope group is asked), and
   // `granted`, per account, the optional groups its grant already holds (the picker starts from the account being connected), for the grants that record their scopes.
   access(connection: string): Promise<{ readOnly: boolean; granted?: Record<string, string[]>; defaultAccount?: string; /** The saved accounts: what the tile lists when no module reported its own. */ accounts?: string[] }>;
+  /** Asks each adapter connection still `needs_connect` whether its adapter is signed in already (a carried session): those that are read connected. Returns them. */
+  attestAdapters(): Promise<string[]>;
   stop(): void;
 };
 
@@ -550,6 +552,31 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       const defaultAccount = accounts.find((a) => a.isDefault)?.account;
       return { readOnly, ...(Object.keys(granted).length ? { granted } : {}), ...(defaultAccount ? { defaultAccount } : {}), ...(accounts.length ? { accounts: accounts.map((a) => a.account) } : {}) };
     },
+    async attestAdapters() {
+      const adapters = [...d.registry.modules.values()].flatMap((m) => Object.entries(m.manifest.connections ?? {}).filter(([, c]) => c.transport.kind === "adapter").map(([name]) => name));
+      if (!adapters.length) return [];
+      // Only rows that read signed out: a slow resume can never demote a connected one, and a disconnect (which signs the adapter out first) stays disconnected.
+      const { rows } = await d.store.pool.query("select name from core.connections where workspace_id = $1 and name = any($2) and status = 'needs_connect' order by name", [d.ws, adapters]);
+      const attested: string[] = [];
+      for (const r of rows) {
+        const name = z.string().parse(r.name);
+        const a = adapterPair(name);
+        if ("kind" in a) continue;
+        // Only a positive answer is applied, and only to a row still signed out when it lands: a pairing finished or a disconnect made meanwhile is never overwritten by this sweep.
+        const seen = await a.pair.status(name).catch(() => undefined);
+        if (!seen || !("state" in seen) || seen.state !== "linked" || !seen.account) continue;
+        const account = seen.account;
+        const done = await d.store.tx(async (tx) => {
+          const cur = await tx.query("select 1 from core.connections where workspace_id = $1 and name = $2 and status = 'needs_connect' for update", [d.ws, name]);
+          if (!cur.rowCount) return false;
+          await reportStatus(tx, d.ws, name, { status: "connected", account });
+          return true;
+        });
+        if (done) attested.push(name);
+      }
+      return attested;
+    },
+
     stop() {
       for (const r of devices.values()) r.cancel();
       devices.clear();
