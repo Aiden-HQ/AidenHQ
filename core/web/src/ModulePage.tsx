@@ -4,6 +4,7 @@ import { useCallback, useEffect, useState, type ReactNode } from "react";
 import { HttpStatusError, SignInRequired } from "./kernel";
 import { settingsApi, type RevisionRow } from "./kernel-settings";
 import { displayName } from "./connection-groups";
+import { actionOf } from "./Connections";
 import { modulesApi, type ModuleContents } from "./kernel-modules";
 import { cronText } from "./settings-format";
 import { useEvents } from "./events";
@@ -33,6 +34,8 @@ export function ModulePage({ name, tab, onSignIn }: { name: string; tab: ModuleT
   const pages = useQuery(QUERIES.pages, onSignIn).data?.pages ?? [];
   useEvents(["settings", "fleet"], q.reload);
   const sw = useModuleSwitch(q.reload, onSignIn);
+  const conns = useQuery(QUERIES.connections, onSignIn);
+  useEvents(["connections"], conns.reload);
   const [updating, setUpdating] = useState(false);
   const [problem, setProblem] = useState("");
   const m = q.data?.modules.find((x) => x.name === name);
@@ -49,6 +52,8 @@ export function ModulePage({ name, tab, onSignIn }: { name: string; tab: ModuleT
       </main>
     );
   const s = moduleState(m);
+  // The connection that still needs the owner (Set up, Connect, Reconnect) is the page's own action, next to the switch.
+  const need = [...(conns.data?.tiles ?? []), ...(conns.data?.added ?? [])].find((t) => t.module === m.name && t.view.action && t.view.state !== "connected" && t.view.state !== "disabled");
   const mine = pages.filter((p) => p.module === m.name);
   const pin = pinned(m);
   // Moves the module to the pin the banner showed; a listing that moved since is read again, never installed unseen.
@@ -77,7 +82,7 @@ export function ModulePage({ name, tab, onSignIn }: { name: string; tab: ModuleT
         title={m.title}
         status={<><ModuleStatus s={s} /><span className="mod-meta"><span>{publisher(m)}</span></span></>}
         sub={m.description}
-        actions={<span className="mod-switch">{m.on ? "On" : "Off"}{sw.switchFor(m)}</span>}
+        actions={<>{m.on && need && actionOf(need, true)}<span className="mod-switch">{m.on ? "On" : "Off"}{sw.switchFor(m)}</span></>}
       />
       {sw.dialog}
       {m.why && <Banner tone="danger">{m.why}</Banner>}
@@ -194,6 +199,18 @@ function Contents({ name, live, onSignIn, share }: { name: string; live: ReturnT
   return (
     <div className="mod-body">
       <div className="mod-main">
+        <Section title="Agents" count={c.agents.length || undefined}>
+          {!c.agents.length ? <p className="mod-none">No agents.</p> : (
+            <div className="mod-rows">
+              {c.agents.map((a) => (
+                <a key={a.key} className="mod-row" href={`#/agents/all/${a.key}`}>
+                  <span className="mod-row-title">{a.name}</span>
+                  <span className="mod-row-meta"><StatusDot tone={a.on ? "working" : "idle"}>{a.on ? "On" : "Paused or not hired"}</StatusDot></span>
+                </a>
+              ))}
+            </div>
+          )}
+        </Section>
         <Section title="Connections" count={c.connections.length || undefined}>
           {!c.connections.length ? <p className="mod-none">No connections.</p> : (
             <div className="mod-rows">

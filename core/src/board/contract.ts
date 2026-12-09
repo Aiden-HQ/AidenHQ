@@ -525,6 +525,8 @@ const ContentsRoutine = z.object({ id: Id, key: z.string(), title: z.string(), a
 export const ModuleContents = z.object({
   connections: z.array(z.object({ name: z.string(), status: z.enum(["connected", "needs_connect", "problem", "disabled"]), problem: z.string().nullable() })),
   routines: z.array(ContentsRoutine),
+  /** The agents this module brings, as hired (`on`: it is on the team now). */
+  agents: z.array(z.object({ key: z.string(), name: z.string(), on: z.boolean() })),
   readme: z.string().nullable(),
 });
 export type ModuleContents = z.infer<typeof ModuleContents>;

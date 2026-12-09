@@ -7,6 +7,7 @@ import { AppRequestRefused, type AppPort, type AppSpec, type AppStatus } from ".
 import { type Actor } from "../../src/kinds/index.ts";
 import { comment, createTask } from "../../src/work/index.ts";
 import { GATE_HEADER, appTokenSecret, gateSecret, identityKeys, refuseModule } from "../../src/modhost/index.ts";
+import { appsPart } from "../../src/apps/index.ts";
 import type { AppImages } from "../../src/apps/index.ts";
 import { external } from "../fixture.ts";
 import { fixtures, hostWorld } from "../modhost-world.ts";
@@ -75,7 +76,7 @@ async function makeWorld(o: { run?: boolean; runWaitMs?: number; hold?: Promise<
     http: true,
     livenessMs: 20_000,
     dirs: { official, local: LOCAL },
-    apps: { port, images, toolsUrl: "http://gate:3130/apps/v1", ...(o.runWaitMs === undefined ? {} : { runWaitMs: o.runWaitMs }) },
+    parts: { apps: appsPart }, apps: { port, images, toolsUrl: "http://gate:3130/apps/v1", ...(o.runWaitMs === undefined ? {} : { runWaitMs: o.runWaitMs }) },
     sources: { loaded: [{ module: "tracker", connection: "apps", decl: testDecl() }, { module: "tracker", connection: "apps", decl: usersDecl("slack") }, { module: "tracker", connection: "apps", decl: usersDecl("github") }], calls: noCalls, vault: sourceVault },
   });
   const refused = [...w.host.registry.refused.entries()];
@@ -125,14 +126,15 @@ async function makeWorld(o: { run?: boolean; runWaitMs?: number; hold?: Promise<
 }
 type DataWorld = Awaited<ReturnType<typeof makeWorld>>;
 const reset = (w: DataWorld) => w.reset();
-const tables = () => ["core.apps", "core.app_access", "core.app_roles", "core.app_access_log"];
+// The one table left out of the restore: see issue #3843.
+const keep = ["core.tools"];
 // The file's worlds: most tests share one; each of these needs a world of its own configuration, or leaves one unfit to reuse.
 const worlds = {
-  shared: sharedWorld(() => makeWorld(), reset, { tables }),
-  refusing: sharedWorld(() => makeWorld(), reset, { single: true, tables }),
-  slow: sharedWorld(() => makeWorld({ runWaitMs: 100 }), reset, { single: true, tables }),
-  noRun: sharedWorld(() => makeWorld({ run: false }), reset, { single: true, tables }),
-  late: sharedWorld(() => makeWorld({ answerAfterMs: 40 }), reset, { single: true, tables }),
+  shared: sharedWorld(() => makeWorld(), reset, { keep }),
+  refusing: sharedWorld(() => makeWorld(), reset, { single: true, keep }),
+  slow: sharedWorld(() => makeWorld({ runWaitMs: 100 }), reset, { single: true, keep }),
+  noRun: sharedWorld(() => makeWorld({ run: false }), reset, { single: true, keep }),
+  late: sharedWorld(() => makeWorld({ answerAfterMs: 40 }), reset, { single: true, keep }),
 };
 const dataWorld = (which: keyof typeof worlds = "shared") => worlds[which]();
 

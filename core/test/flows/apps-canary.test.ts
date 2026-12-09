@@ -4,6 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { AppPort, AppStatus } from "../../launcher/protocol.ts";
 import { GATE_HEADER, gateSecret } from "../../src/modhost/index.ts";
+import { appsPart } from "../../src/apps/index.ts";
 import type { AppImages } from "../../src/apps/index.ts";
 import type { JobOutcome, JobPort, JobRun } from "../../src/sandbox/index.ts";
 import { until } from "../until.ts";
@@ -62,7 +63,7 @@ async function makeWorld() {
   cpSync(join(MODULES, "apps-platform"), join(official, "apps-platform"), { recursive: true });
   const fake = fakeJobs();
   const images: AppImages = { state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? "a".repeat(40), image: async (_app, sha) => ({ image: `example.test/site@sha256:${"1".repeat(64)}`, sha: sha ?? "a".repeat(40) }) };
-  const w = await hostWorld({ http: true, livenessMs: 30_000, dirs: { official, local: join(RENDER, "local") }, apps: { port: fakePort(), images, toolsUrl: "http://gate:3131/apps/v1", jobs: fake.jobs, renderImage: IMAGE } });
+  const w = await hostWorld({ http: true, livenessMs: 30_000, dirs: { official, local: join(RENDER, "local") }, parts: { apps: appsPart }, apps: { port: fakePort(), images, toolsUrl: "http://gate:3131/apps/v1", jobs: fake.jobs, renderImage: IMAGE } });
   const refused = [...w.host.registry.refused.entries()];
   if (refused.length) throw new Error(`refused: ${JSON.stringify(refused)}`);
   const deployed = await w.core.writes.moduleWrite(w.ws, { module: "apps-platform", agent: "app-maintainer", authority: "external", key: "deploy-site", connection: "apps", tool: "app_deploy", args: { name: "site" } });
@@ -111,7 +112,7 @@ async function makeWorld() {
   const self = { ...w, fake, gate, setting, held, canary, sessions, events, reset };
   return self;
 }
-const world = sharedWorld(makeWorld, (w) => w.reset(), { tables: () => ["core.app_access", "core.test_sessions"] });
+const world = sharedWorld(makeWorld, (w) => w.reset());
 
 // The browser as the test door drives it: the handoff (spent once), a session check per request, and the page's feedback signal.
 const honestBrowser = (w: Awaited<ReturnType<typeof makeWorld>>, seen: { token?: string; code?: string; state?: string } = {}): Browser => async (_job, input) => {

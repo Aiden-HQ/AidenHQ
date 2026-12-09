@@ -26,3 +26,4 @@
   .conn-sources li { grid-template-columns: minmax(0, 1fr) auto; }
   .conn-src-why { grid-column: 1 / -1; }
 }
+.conn-add-account { display: flex; flex-wrap: wrap; gap: 8px 12px; align-items: end; }

@@ -38,7 +38,7 @@ export function ownerNotice(store: Store, ws: WorkspaceId, kind: "alert" | "info
   };
 }
 
-/** A stopped service as the kernel's own event, once per episode (its source id is the alert's): monitoring files the task. */
+/** An updater alert as the kernel's own event, once per episode (its source id is the alert's): monitoring files the task. */
 function hostAlert(store: Store, ws: WorkspaceId, now: () => Date) {
   return {
     /** Answers whether a module subscribes to it (monitoring on): with none, nobody files the task and the owner is told instead. */

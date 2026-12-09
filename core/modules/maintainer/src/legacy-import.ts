@@ -2,7 +2,7 @@
 // filed (`fired`, `built`: what keeps a relabel or a reopen from filing a second task), the triaged issues and the last day's
 // triage runs (the per-author cap), and the trusted needs-decision issues. The rest is bookkeeping of the legacy watcher (feed
 // cursors, held issues, a log-only `noted` set) or belongs to another module (the quiet-PR nudges are Ship's).
-import { legacyImport, z, type LegacyResult } from "@aidenhq/core-sdk";
+import { legacyImport, tally, z, type LegacyResult } from "@aidenhq/core-sdk";
 
 export const MAINTAINER_STATE = "data/modules/maintainer/maintainer/state.json";
 const Numbers = z.array(z.number().int().positive()).catch([]);
@@ -21,9 +21,8 @@ const State = z.object({ maintainer_issues: Json.pipe(z.object({ repos: z.record
 
 export default legacyImport("maintainer", async (run) => {
   const text = run.file(MAINTAINER_STATE);
-  const counts: Record<string, number> = {};
-  if (!text) return { counts };
-  const n = (table: string, k: number) => void (counts[table] = (counts[table] ?? 0) + k);
+  const t = tally();
+  if (!text) return { counts: t.counts };
   const state = State.parse(JSON.parse(text));
   let heldIssues = 0;
   let unsure = 0;
@@ -32,29 +31,59 @@ export default legacyImport("maintainer", async (run) => {
   await run.db.tx(async (q) => {
     for (const [name, raw] of Object.entries(state.maintainer_issues?.repos ?? {})) {
       const parsed = Repo.safeParse(raw ?? {});
+      t.read("repos", 1);
       if (!parsed.success) {
+        t.skipped("repos", "not in the legacy shape");
         malformed++;
         continue;
       }
       const repo = name.toLowerCase();
       const r = parsed.data;
+      t.carried("repos");
       heldIssues += r.held.length;
       unsure += r.unsure.length;
+      t.read("held", r.held.length);
+      t.skipped("held", "waiting on a freed triage slot: the new Maintainer holds none", r.held.length);
+      t.read("unsure", r.unsure.length);
+      t.skipped("unsure", "its needs-decision label is read again at its next event", r.unsure.length);
       const file = async (kind: string, numbers: number[]) => {
-        for (const num of numbers) n("filed", (await q.query("insert into filed (marker) values ($1) on conflict do nothing", [`${kind}:${repo}#${num}`])).rowCount);
+        t.read("filed", numbers.length);
+        for (const num of numbers) {
+          await q.query("insert into filed (marker) values ($1) on conflict do nothing", [`${kind}:${repo}#${num}`]);
+          t.carried("filed");
+        }
       };
       await file("maintainer-issue", r.fired);
       await file("maintainer-build", r.built);
-      for (const num of r.decisions) n("decisions", (await q.query("insert into decisions (repo, number) values ($1, $2) on conflict do nothing", [repo, num])).rowCount);
+      t.read("decisions", r.decisions.length);
+      for (const num of r.decisions) {
+        await q.query("insert into decisions (repo, number) values ($1, $2) on conflict do nothing", [repo, num]);
+        t.carried("decisions");
+      }
       // The last day's runs carry their author and verdict (the cap counts them); a triaged issue with no run is settled long ago: it
       // gets a run with no author, outside the day, so it is never triaged again and counts against nobody.
       const runs = new Map<number, z.infer<typeof Recent>>();
-      for (const x of r.recent) if (x.issue) runs.set(x.issue, x);
-      else orphanRuns++;
-      for (const [num, x] of runs)
-        n("triage_runs", (await q.query("insert into triage_runs (repo, number, author, at, reject_labels, closed_reject, answered) values ($1, $2, $3, $4, $5, $6, $7) on conflict do nothing", [repo, num, x.author.toLowerCase(), new Date(x.at).toISOString(), (x.reject_labels ?? []).map((l) => l.toLowerCase()), x.closed_reject === true, x.answered === true])).rowCount);
-      for (const num of r.triaged.filter((t) => !runs.has(t)))
-        n("triage_runs", (await q.query("insert into triage_runs (repo, number, author, at, answered) values ($1, $2, '', to_timestamp(0), true) on conflict do nothing", [repo, num])).rowCount);
+      t.read("recent", r.recent.length);
+      for (const x of r.recent) {
+        if (!x.issue) {
+          orphanRuns++;
+          t.skipped("recent", "no issue number to key it by");
+          continue;
+        }
+        if (runs.has(x.issue)) t.skipped("recent", "an earlier run of the same issue (the last one is kept)");
+        runs.set(x.issue, x);
+      }
+      for (const [num, x] of runs) {
+        await q.query("insert into triage_runs (repo, number, author, at, reject_labels, closed_reject, answered) values ($1, $2, $3, $4, $5, $6, $7) on conflict do nothing", [repo, num, x.author.toLowerCase(), new Date(x.at).toISOString(), (x.reject_labels ?? []).map((l) => l.toLowerCase()), x.closed_reject === true, x.answered === true]);
+        t.carried("recent");
+      }
+      const settled = r.triaged.filter((i) => !runs.has(i));
+      t.read("triaged", r.triaged.length);
+      t.carried("triaged", r.triaged.length - settled.length);
+      for (const num of settled) {
+        await q.query("insert into triage_runs (repo, number, author, at, answered) values ($1, $2, '', to_timestamp(0), true) on conflict do nothing", [repo, num]);
+        t.carried("triaged");
+      }
     }
   });
   const dropped: NonNullable<LegacyResult["dropped"]> = [
@@ -66,5 +95,5 @@ export default legacyImport("maintainer", async (run) => {
   if (unsure) dropped.push({ table: "repos.unsure", why: `${unsure} issue(s) whose needs-decision label was never read: the label is read again when its next event arrives` });
   if (orphanRuns) dropped.push({ table: "repos.recent", why: `${orphanRuns} triage run(s) with no issue number cannot be keyed; they only counted toward today's per-author cap` });
   if (malformed) dropped.push({ table: "repos", why: `${malformed} repo entr${malformed === 1 ? "y" : "ies"} not in the legacy shape` });
-  return { counts, dropped };
+  return { counts: t.counts, dropped };
 });

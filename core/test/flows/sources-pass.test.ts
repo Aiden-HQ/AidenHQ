@@ -5,6 +5,7 @@ import { world, type World } from "../fixture.ts";
 import { fakeVendor, type FakeVendor } from "../fixtures/fake-source.ts";
 import { memVault, testDecl } from "../sources-fixture.ts";
 import { until } from "../until.ts";
+import { boardPart } from "../../src/board/index.ts";
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -26,7 +27,7 @@ async function setup(o: Opts = {}) {
       vault: memVault(),
     },
     sourceNeeds: { bulkIngest: async () => needs.bulk, enabled: async () => ({ features: [...needs.features], appSources: needs.appSources }) },
-    ...(o.origin ? { board: { listen: { port: 0, hostname: "127.0.0.1" }, origin: o.origin } } : {}),
+    ...(o.origin ? { parts: { board: boardPart }, board: { listen: { port: 0, hostname: "127.0.0.1" }, origin: o.origin } } : {}),
   });
   ref.w = w;
   await w.db.owner.tx(async (tx) => {

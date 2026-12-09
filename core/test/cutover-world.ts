@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { symmetricEncrypt } from "better-auth/crypto";
 import { connectionDir } from "../src/modhost/index.ts";
-import { importLegacy, pgDumpSchema, type ModuleImports } from "../src/cutover/index.ts";
+import { cutoverPart, importLegacy, pgDumpSchema, type ModuleImports } from "../src/cutover/index.ts";
 import { createSettings, NO_MODULES } from "../src/settings/index.ts";
 import { tableDdl } from "../src/sources/index.ts";
 import { syncModuleSubscriptions } from "../src/work/index.ts";
@@ -65,7 +65,7 @@ function moduleImports(dir: string): ModuleImports {
       value:
         module === "intake"
           ? {
-              counts: { pending: 1 },
+              counts: { pending: { read: 1, carried: 1 } },
               cursors: [{ source: "mail", account: "a@x.test", scope: "inbox", cursor: { kind: "token", token: "h1" }, liveSince: "2026-11-01T00:00:00Z", everyMs: 60_000, historyDays: 7, retire: "keep" }],
               obligations: [{ legacyRef: "p1", key: "pending:p1", state: "pending.offered", file: INTAKE }],
             }
@@ -83,7 +83,7 @@ export async function importedWorld() {
   const [db, legacy] = await Promise.all([cloneDb(p.core), cloneEmptyDb(p.legacy)]);
   let opened = false;
   const gate = new Promise<void>(() => undefined);
-  const w: World = await world({ reopen: { whenOpen: () => gate, isOpen: () => opened }, restart: { db, ws: p.ws, ownerId: p.ownerId } });
+  const w: World = await world({ parts: { cutover: cutoverPart }, reopen: { whenOpen: () => gate, isOpen: () => opened }, restart: { db, ws: p.ws, ownerId: p.ownerId } });
   const mini = buildLegacyMini({ stores: STORES, from: p.root });
   const logs = mkdtempSync(join(tmpdir(), "runner-logs-"));
   const legacyVault = mkdtempSync(join(tmpdir(), "legacy-vault-"));
@@ -118,7 +118,7 @@ export async function importedWorld() {
 async function buildProto(): Promise<Proto> {
   const legacy = await emptyDb();
   const opened = false;
-  const w: World = await world({ reopen: { whenOpen: () => new Promise<void>(() => undefined), isOpen: () => opened } });
+  const w: World = await world({ parts: { cutover: cutoverPart }, reopen: { whenOpen: () => new Promise<void>(() => undefined), isOpen: () => opened } });
   const mini: LegacyMini = buildLegacyMini({ stores: STORES });
   const pc = { work: randomUUID(), user: "pcuser-1", chief: randomUUID(), eng: randomUUID(), issue: randomUUID(), comment: randomUUID() };
   const file = (rel: string, text: string) => {

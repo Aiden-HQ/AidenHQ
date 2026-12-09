@@ -236,7 +236,7 @@ describe("module page Contents", () => {
     const sent = kernel((p, m) => {
       if (p === "/api/modules") return { modules: [mod("github")], library: [], problems: [] };
       if (p === "/api/pages") return { pages: [] };
-      if (p === "/api/modules/github/contents") return { connections: [{ name: "github", status: "needs_connect", problem: null }], routines: [routine], readme: "# GitHub\nWatches your repos." };
+      if (p === "/api/modules/github/contents") return { connections: [{ name: "github", status: "needs_connect", problem: null }], routines: [routine], agents: [{ key: "watcher", name: "Watcher", on: true }], readme: "# GitHub\nWatches your repos." };
       if (p === "/api/settings" && m === "POST") return { revision: "rev-r", rev: {} };
       return undefined;
     });

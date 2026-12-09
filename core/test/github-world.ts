@@ -116,6 +116,7 @@ export async function githubWorld(o: { moduleTicks?: boolean; modules?: string[]
   return {
     h,
     db: h.db,
+    core: h.core,
     vendor,
     agent,
     hooks,
@@ -134,4 +135,4 @@ export type GithubWorld = Awaited<ReturnType<typeof githubWorld>>;
 
 // The world a github test file's tests share: `fresh(key, opts)` (see shared-world.ts) boots one per run of tests with the same key
 // (a test file lists its tests grouped by key), and each test names its own tasks, repos and branches.
-export const sharedGithub = () => sharedWorld<GithubWorld, [key: string, o?: Parameters<typeof githubWorld>[0]]>((...[, o]) => githubWorld(o), (w) => w.reset(), { key: (key) => key, tables: () => ["core.flow_churn"] });
+export const sharedGithub = () => sharedWorld<GithubWorld, [key: string, o?: Parameters<typeof githubWorld>[0]]>((...[, o]) => githubWorld(o), (w) => w.reset(), { key: (key) => key });

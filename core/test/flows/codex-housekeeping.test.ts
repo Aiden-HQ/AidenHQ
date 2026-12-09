@@ -26,24 +26,31 @@ function stubLauncher() {
   const calls: { at: number; call: string }[] = [];
   const inUse = new Set<string>();
   const gate: { hold?: Promise<void>; volumes?: Promise<void> } = {};
+  // The disk the launcher reports: roomy unless a test sets `free`; each volume removed frees `each` bytes.
+  const disk = { free: 400e9, total: 400e9, each: 0 };
   const server = Bun.serve({
     port: 0,
     async fetch(req) {
       const u = new URL(req.url);
       calls.push({ at: performance.now(), call: `${req.method} ${u.pathname}${u.search}` });
       if (u.pathname === "/runs") return Response.json([]);
+      if (u.pathname === "/disk") return Response.json({ free: disk.free, total: disk.total });
       if (u.pathname.endsWith("/result")) {
         if (gate.hold && u.pathname.startsWith("/runs/bld-")) await gate.hold;
         return Response.json({ result: null, checkpoint: null });
       }
       const v = /^\/volumes\/(.+)$/.exec(u.pathname);
       if (v && gate.volumes) await gate.volumes;
-      if (req.method === "DELETE" && v) return inUse.has(v[1] ?? "") ? Response.json({ error: "in_use" }, { status: 409 }) : Response.json({ removed: v[1] });
+      if (req.method === "DELETE" && v) {
+        if (inUse.has(v[1] ?? "")) return Response.json({ error: "in_use" }, { status: 409 });
+        disk.free += disk.each;
+        return Response.json({ removed: v[1] });
+      }
       return req.method === "DELETE" || u.pathname.endsWith("/context") ? Response.json({ ok: true }) : new Response("{}", { status: 503 });
     },
   });
   cleanup.push(() => void server.stop(true));
-  return { url: `http://127.0.0.1:${server.port}`, calls, inUse, gate };
+  return { url: `http://127.0.0.1:${server.port}`, calls, inUse, gate, disk };
 }
 
 async function setup(launcher: ReturnType<typeof stubLauncher>) {
@@ -109,6 +116,61 @@ test("an agent volume is reclaimed on legacy's schedule and never while a box us
   for (const [id, v] of [["sbx-just-closed-0", justClosed], ["sbx-recent-0", recent], ["sbx-resumed-1", resumed], ["sbx-stopping-1", stopping], ["sbx-busy-0", busy]] as const) expect(volumes[id]).toBe(v);
   expect(removed).not.toContain(stopping);
   expect(removed).not.toContain(resumed);
+});
+
+test("a nearly full disk reclaims closed tasks' volumes, then the longest idle, early; never a live one; and stops once there is room", async () => {
+  const launcher = stubLauncher();
+  const x = await setup(launcher);
+  const a: AgentId = await x.agent("eng");
+  const now = new Date();
+  const ago = (days: number) => new Date(now.getTime() - days * DAY);
+  const mk = async (name: string, c: { status?: "done" | "open"; closed?: number; state: string; ended: number }) => {
+    const task: TaskId = await x.task(a, { title: name });
+    await x.settled(task);
+    const volume = agentVolume(x.ws, a, task);
+    await x.db.owner.tx(async (t) => {
+      if (c.status === "done") await t.query("update core.tasks set status = 'done', updated_at = $3 where workspace_id = $1 and id = $2", [x.ws, task, ago(c.closed ?? 0)]);
+      const item = `wi-${name}`, live = ["launching", "running", "stopping"].includes(c.state);
+      await t.query("insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key, state) values ($1, $2, $3, $4, 0, 1, $2, 'open')", [x.ws, item, a, task]);
+      await t.query(
+        "insert into core.sandboxes (workspace_id, id, kind, work_item, agent_id, task_id, state, spec, ended_at, created_at, updated_at, volume, gen) values ($1, $2, 'session', $3, $4, $5, $6, '{}', $7, $8, $8, $9, 1)",
+        [x.ws, `sbx-${name}`, item, a, task, c.state, live ? null : ago(c.ended), ago(c.ended), volume],
+      );
+    });
+    return volume;
+  };
+  // Every one of these is inside its days: with room, none would go.
+  const closedNew = await mk("closed-new", { status: "done", closed: 0.1, state: "collected", ended: 0.1 });
+  const closedOld = await mk("closed-old", { status: "done", closed: 0.5, state: "collected", ended: 0.5 });
+  const idleLong = await mk("idle-long", { state: "collected", ended: 2 });
+  const idleShort = await mk("idle-short", { state: "collected", ended: 0.3 });
+  const idleNewest = await mk("idle-newest", { state: "collected", ended: 0.2 });
+  const live = await mk("live", { state: "running", ended: 0 });
+  const volumesOf = async () => Object.fromEntries((await x.q("select id, volume from core.sandboxes")).map((r) => [r.id, r.volume]));
+  const removed = () => launcher.calls.filter((c) => c.call.startsWith("DELETE /volumes/")).map((c) => c.call.replace("DELETE /volumes/", ""));
+  const client = launcherClient({ url: launcher.url, key: () => "k" });
+
+  await reclaimVolumes(x.core.store, client, now);
+  expect(removed()).toEqual([]);
+
+  // A 400 GB disk reserves 40 GB. With 30 GB free it is short, and each removal frees 10 GB: the closed volumes go first (the
+  // older close first), then the longest idle, and the pass stops at 1.5 x the reserve (60 GB) with the newest idle one kept.
+  // The oldest closed volume is one Docker keeps (a container still mounts it): the pass goes on past it.
+  launcher.inUse.add(closedOld);
+  launcher.disk.free = 30e9;
+  launcher.disk.each = 10e9;
+  // A batch of 2 bounds the days' pass; the pressure pass goes past it.
+  await reclaimVolumes(x.core.store, client, now, 2);
+  expect(removed()).toEqual([closedOld, closedNew, idleLong, idleShort]);
+  const after = await volumesOf();
+  expect(after["sbx-closed-old"]).toBe(closedOld);
+  expect(after["sbx-idle-newest"]).toBe(idleNewest);
+  expect(after["sbx-live"]).toBe(live);
+  expect(launcher.disk.free).toBe(60e9);
+
+  // Room again: nothing more goes, though a volume is still unreclaimed.
+  await reclaimVolumes(x.core.store, client, now);
+  expect(removed()).toHaveLength(4);
 });
 
 test("the branches a run uploaded and never published go when its volume is reclaimed, and not before", async () => {

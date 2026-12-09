@@ -258,7 +258,7 @@ test("a module page's contents: its connections, routines and README", async () 
   expect(ModuleContents.parse((await x.call("GET", "/api/modules/:name/contents", { params: { name: "probe" } })).body).routines[0]?.waiting).toEqual([]);
   expect(got.readme).toBe("# Probe\n\nWhat it does.");
   // A module not loaded here has no README to read.
-  expect((await x.call("GET", "/api/modules/:name/contents", { params: { name: "quiet" } })).body).toEqual({ connections: [], routines: [], readme: null });
+  expect((await x.call("GET", "/api/modules/:name/contents", { params: { name: "quiet" } })).body).toEqual({ connections: [], routines: [], agents: [], readme: null });
   expect((await x.call("GET", "/api/modules/:name/contents", { params: { name: "nothing" } })).status).toBe(404);
 });
 

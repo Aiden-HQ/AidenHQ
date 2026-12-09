@@ -12,14 +12,25 @@ import { close, comment, createTask, enqueue } from "../../src/work/index.ts";
 import { markUntrusted } from "../../src/sandbox/index.ts";
 import { external } from "../fixture.ts";
 import { answer, calls, fnCall, loopWorld, type LoopWorld } from "../loop-world.ts";
+import { sharedWorld } from "../shared-world.ts";
 import { until } from "../until.ts";
 import { channelChat } from "../chat-fixture.ts";
 
 // The core tools on the loop: tasks, reports, reminders, memory, skills, the advisor, fan-out and recipe scope.
 
+// One world serves every test that wants the default (a test names its own agents and tasks; the core's tables go back to how the
+// world booted before each); a test with its own wiring boots its own, closed after it.
 let w: LoopWorld | undefined;
+let own: LoopWorld | undefined;
+// A run still waiting (on a reminder, an answer) when its test ends is cancelled: it would wake into the next test's tables.
+const settle = async (l: LoopWorld) => {
+  for (const r of await l.q("select task_id from absurd.t_runs where state not in ('completed', 'failed', 'cancelled')")) await l.core.store.tx((tx) => l.core.engine.cancel(tx, String(r.task_id)));
+};
+const fresh = sharedWorld(() => loopWorld(), async (l) => l.forget(), { settle });
+const alone = async (o: Parameters<typeof loopWorld>[0]) => (own = w = await loopWorld(o));
 afterEach(async () => {
-  await w?.close();
+  await own?.close();
+  own = undefined;
   w = undefined;
 });
 
@@ -45,7 +56,7 @@ const say = (l: LoopWorld, task: TaskId, body: string) => {
 };
 
 test("a second reminder for the same minute is not armed twice, and another time is its own reminder", async () => {
-  w = await loopWorld();
+  w = await fresh();
   const { agent, chat } = await chatAgent(w, "aiden");
   const at = new Date(Math.floor((Date.now() + 3_600_000) / 60_000) * 60_000 + 5_000);
   const later = new Date(at.getTime() + 2 * 3_600_000);
@@ -57,7 +68,7 @@ test("a second reminder for the same minute is not armed twice, and another time
 });
 
 test("a reminder never blocks chat, and at its time wakes the task it was set on with its note", async () => {
-  w = await loopWorld();
+  w = await fresh();
   const { agent, chat } = await chatAgent(w, "aiden");
   const at = new Date(Date.now() + 3_600_000);
   w.replyAs(agent, { events: calls(call("c1", "core__remind_at", { at: at.toISOString(), note: "call the bank" })) }, { events: answer("Reminder set.") });
@@ -93,7 +104,7 @@ test("a reminder never blocks chat, and at its time wakes the task it was set on
 }, 20_000);
 
 test("a reminder set in the chat reaches the chat after a rollover", async () => {
-  w = await loopWorld();
+  w = await fresh();
   const { agent, chat } = await chatAgent(w, "aiden");
   const at = new Date(Date.now() + 3_600_000);
   w.replyAs(agent, { events: calls(call("c1", "core__remind_at", { at: at.toISOString(), note: "call the bank" })) }, { events: answer("Reminder set.") });
@@ -115,7 +126,7 @@ test("a reminder set in the chat reaches the chat after a rollover", async () =>
 }, 20_000);
 
 test("a reminder on a closed task is dropped", async () => {
-  w = await loopWorld();
+  w = await fresh();
   const agent = await w.agent("aria");
   const at = new Date(Date.now() + 3_600_000);
   w.replyAs(agent, { events: calls(call("c1", "core__remind_at", { at: at.toISOString(), note: "nudge Dana" }), call("c2", "core__task_close", { status: "done" })) }, { events: answer("Done.") });
@@ -133,7 +144,7 @@ test("a reminder on a closed task is dropped", async () => {
 }, 20_000);
 
 test("memory refuses what today refuses", async () => {
-  w = await loopWorld();
+  w = await fresh();
   const agent = await w.agent("a");
   const ws = w.ws;
   let n = 0;
@@ -163,7 +174,7 @@ test("memory refuses what today refuses", async () => {
 });
 
 test("a fact tied to a task stops steering once the task closes, and one tied to a time once it passes; lessons stay", async () => {
-  w = await loopWorld();
+  w = await fresh();
   const l = w;
   const { agent, chat } = await chatAgent(w, "steward");
   const numberOf = async (t: TaskId) => Number((await l.q("select number from core.tasks where id = $1", [t]))[0]?.number);
@@ -224,7 +235,7 @@ test("a fact tied to a task stops steering once the task closes, and one tied to
 }, 30_000);
 
 test("a rewrite keeps each line's end, and a changed condition is checked like a note's", async () => {
-  w = await loopWorld();
+  w = await fresh();
   const l = w;
   const agent = await l.agent("a");
   const now = new Date("2026-12-06T12:00:00Z");
@@ -256,7 +267,7 @@ test("a rewrite keeps each line's end, and a changed condition is checked like a
 });
 
 test("a full memory refuses a note, and a rewrite against the read digest compacts it; a dropped fact stays forgotten", async () => {
-  w = await loopWorld();
+  w = await fresh();
   const agent = await w.agent("a");
   const ws = w.ws;
   let n = 0;
@@ -294,7 +305,7 @@ test("a full memory refuses a note, and a rewrite against the read digest compac
 });
 
 test("a recipe run's core tools are its uses", async () => {
-  w = await loopWorld();
+  w = await fresh();
   const agent = await w.agent("recipe");
   const scoped = (title: string, tools: string[]) =>
     w?.tx(async (x) => {
@@ -317,7 +328,7 @@ test("a recipe run's core tools are its uses", async () => {
 });
 
 test("an event a scoped run caused reaches its subscriber in the subscriber's own scope; work the run starts keeps its scope", async () => {
-  w = await loopWorld();
+  w = await fresh();
   const docs = await w.agent("docs");
   const grader = await w.agent("grader");
   const by = w.owner;
@@ -343,7 +354,7 @@ test("an event a scoped run caused reaches its subscriber in the subscriber's ow
 });
 
 test("task_create files under this task, or under another task of the agent's own named by `parent`, never someone else's", async () => {
-  w = await loopWorld();
+  w = await fresh();
   const agent = await w.agent("filer");
   const other = await w.agent("other");
   const numberOf = async (id: string) => Number((await w?.q("select number from core.tasks where id = $1", [id]))?.[0]?.number);
@@ -369,7 +380,7 @@ test("task_create files under this task, or under another task of the agent's ow
 
 test("task_create asks the push policy when security work files a task: an agent's task for a repo with security PRs off is refused, and the owner's is filed once per finding", async () => {
   const asked: string[] = [];
-  w = await loopWorld({ filing: async (_from, text) => (asked.push(text), text.includes("off/repo") ? { off: ["off/repo"], words: "Security fix PRs are off for off/repo" } : undefined) });
+  w = await alone({ filing: async (_from, text) => (asked.push(text), text.includes("off/repo") ? { off: ["off/repo"], words: "Security fix PRs are off for off/repo" } : undefined) });
   const agent = await w.agent("filer");
   await w.agent("other");
   w.replyAs(agent, { events: answer("NO_REPLY") });
@@ -388,7 +399,7 @@ test("task_create asks the push policy when security work files a task: an agent
 });
 
 test("task_create from an untrusted run files untrusted tasks, on the run's own task and under a named parent", async () => {
-  w = await loopWorld();
+  w = await fresh();
   const agent = await w.agent("filer");
   const other = await w.agent("other");
   const numberOf = async (id: string) => Number((await w?.q("select number from core.tasks where id = $1", [id]))?.[0]?.number);
@@ -439,7 +450,7 @@ test("task_create from an untrusted run files untrusted tasks, on the run's own 
 });
 
 test("recipe scope reaches work on an existing task", async () => {
-  w = await loopWorld();
+  w = await fresh();
   const agent = await w.agent("intake");
   const reader = await w.agent("reader");
   await w.tool(agent, "slack", "slack_history");
@@ -476,7 +487,7 @@ test("skill_read serves only the agent's skills, and those every agent gets", as
     }
     mkdirSync(join(root, "skills", "brief", "references"), { recursive: true });
     writeFileSync(join(root, "skills", "brief", "references", "slack.md"), "SLACK REFERENCE\n");
-    w = await loopWorld({ skills: loadSkills([{ module: "kit", dir: root }]) });
+    w = await alone({ skills: loadSkills([{ module: "kit", dir: root }]) });
     const agent = await w.agent("a");
     await w.q("update core.agents set skills = '{kit.brief}' where id = $1", [agent]);
     // `kit.style` is on the owner's every-agent list, not on this agent's own.
@@ -497,7 +508,7 @@ test("skill_read serves only the agent's skills, and those every agent gets", as
 });
 
 test("a malformed every-agent skills value never stops an agent's run", async () => {
-  w = await loopWorld();
+  w = await fresh();
   const agent = await w.agent("a");
   await w.q("insert into core.settings (workspace_id, key, value) values ($1, 'agent_skills_all', '[1, true]')", [w.ws]);
   w.replyAs(agent, { events: answer("Done.") });
@@ -506,7 +517,7 @@ test("a malformed every-agent skills value never stops an agent's run", async ()
 });
 
 test("every run carries the owner's decisions from their profile, and nothing else of it", async () => {
-  w = await loopWorld();
+  w = await fresh();
   const agent = await w.agent("a");
   const profile = "## How I work\n\nShort messages, please.\n\n## Owner decisions\n\n- Ship on green CI. (2026-12-01)\n- No Friday deploys. (2026-12-02)\n";
   await w.q("insert into core.settings (workspace_id, key, value) values ($1, 'owner_profile', $2::jsonb)", [w.ws, JSON.stringify(profile)]);
@@ -529,7 +540,7 @@ test("the decisions block keeps the newest decisions past its size, and points t
 });
 
 test("the advisor answers up to five real briefs a run, each billed and saying how many are left", async () => {
-  w = await loopWorld();
+  w = await fresh();
   const agent = await w.agent("a");
   const brief = (i: number) => ({ question: `Which of the two rollout plans should go first, case ${i}?`, context: "Plan A is safer; plan B is faster." });
   const asks = [call("short", "core__advisor_ask", { question: "help?" }), ...Array.from({ length: 6 }, (_, i) => call(`c${i}`, "core__advisor_ask", brief(i)))];
@@ -552,7 +563,7 @@ test("the advisor answers up to five real briefs a run, each billed and saying h
 });
 
 test("the advisor retries an upstream's rate limit once, then gives up", async () => {
-  w = await loopWorld();
+  w = await fresh();
   const agent = await w.agent("a");
   const brief = { question: "Which of the two rollout plans should go first?", context: "Plan A is safer; plan B is faster, and the owner acts on the answer." };
   const limited = { status: 429, headers: { "retry-after": "0" }, body: JSON.stringify({ error: { code: 429, message: "Rate limit exceeded upstream" } }) };
@@ -578,7 +589,7 @@ test("an upstream's rate limit is read from its status or a stream's failure cod
 });
 
 test("fan-out covers each item once and marks failures", async () => {
-  w = await loopWorld();
+  w = await fresh();
   const agent = await w.agent("a");
   w.replyAs(
     agent,
@@ -599,7 +610,7 @@ test("fan-out covers each item once and marks failures", async () => {
 });
 
 test("Intake files once per conversation and closes on evidence", async () => {
-  w = await loopWorld();
+  w = await fresh();
   const intake = await w.agent("intake");
   w.replyAs(intake, { events: answer("NO_REPLY") });
   const standing = await w.task(intake, { title: "feed" });
@@ -630,7 +641,7 @@ test("Intake files once per conversation and closes on evidence", async () => {
 });
 
 test("task_search finds a task by the words of a request, open ones unless asked for closed, and needs a marker or words", async () => {
-  w = await loopWorld({ searchTasks: async (tx, ws, q, o) => (await search(tx, WorkspaceId.parse(ws), q, { ...o, vector: null, model: EMBEDDING_MODEL })).rows });
+  w = await alone({ searchTasks: async (tx, ws, q, o) => (await search(tx, WorkspaceId.parse(ws), q, { ...o, vector: null, model: EMBEDDING_MODEL })).rows });
   const intake = await w.agent("intake");
   const open = await w.tx((x) => createTask(x, { title: "Weekly invoice reconciliation", body: "Every Monday, reconcile the vendor invoices.", assignee: { user: w!.ownerId }, by: w!.owner, authority: "owner" }));
   const done = await w.tx((x) => createTask(x, { title: "Old invoice cleanup", assignee: { user: w!.ownerId }, by: w!.owner, authority: "owner" }));
@@ -659,7 +670,7 @@ test("task_search finds a task by the words of a request, open ones unless asked
 });
 
 test("a comment with reopen takes up a closed task the agent asked for, refuses one it didn't, and a plain one says the task stays closed", async () => {
-  w = await loopWorld();
+  w = await fresh();
   const lead = await w.agent("lead");
   const worker = await w.agent("worker");
   const boss = await w.agent("boss");
@@ -700,7 +711,7 @@ test("a comment with reopen takes up a closed task the agent asked for, refuses 
 });
 
 test("a standing task only ends the turn", async () => {
-  w = await loopWorld();
+  w = await fresh();
   const { agent, chat } = await chatAgent(w, "aiden");
   w.replyAs(agent, { events: calls(call("c1", "core__task_close", { status: "done" })) }, { events: answer("Here you go.") });
   await say(w, chat, "close this");
@@ -716,7 +727,7 @@ test("a standing task only ends the turn", async () => {
 });
 
 test("a report on a task that is part of none is the run's reply there", async () => {
-  w = await loopWorld();
+  w = await fresh();
   const { agent, chat } = await chatAgent(w, "aiden");
   w.replyAs(agent, { events: calls(call("r1", "core__report", { body: "Generation 5 is live and healthy." })) }, { events: answer("NO_REPLY") });
   await say(w, chat, "tell me when it is live");
@@ -731,7 +742,7 @@ test("a report on a task that is part of none is the run's reply there", async (
 });
 
 test("a run woken by its reminder that would end silent with nothing armed goes back once; the owner's word never does", async () => {
-  w = await loopWorld();
+  w = await fresh();
   const { agent, chat } = await chatAgent(w, "aiden");
   const at = new Date(Date.now() + 3_600_000);
   w.replyAs(agent, { events: calls(call("c1", "core__remind_at", { at: at.toISOString(), note: "check the deploy" })) }, { events: answer("Reminder set.") });
@@ -755,7 +766,7 @@ test("a run woken by its reminder that would end silent with nothing armed goes 
 }, 20_000);
 
 test("a task filed with a priority has it from the start, and an unknown priority files nothing", async () => {
-  w = await loopWorld();
+  w = await fresh();
   const agent = await w.agent("filer");
   w.replyAs(
     agent,
@@ -775,7 +786,7 @@ test("a task filed with a priority has it from the start, and an unknown priorit
 });
 
 test("an ask with choices carries them as the Board's form, one line that can't close the comment", async () => {
-  w = await loopWorld();
+  w = await fresh();
   const agent = await w.agent("asker");
   const questions = [{ question: "Which vendor?", options: ["Acme --> best", "Globex"] }];
   w.replyAs(agent, { events: calls(call("a1", "core__ask", { question: "Which vendor?", questions })) });
@@ -792,7 +803,7 @@ test("an ask with choices carries them as the Board's form, one line that can't 
 // Real gap: a box's ask goes through askAndWait (task-tools.ts), whose notice carries the form marker in its text and no one-tap
 // `questions`; the owned loop's ask used askNotice (work/attempt.ts), which strips the marker and offers the options as answers.
 test("an ask with choices tells the owner's channels the question without the form marker, and its options as answers", async () => {
-  w = await loopWorld();
+  w = await fresh();
   const agent = await w.agent("asker");
   const questions = [{ question: "Which vendor?", options: ["Acme --> best", "Globex"] }];
   w.replyAs(agent, { events: calls(call("a1", "core__ask", { question: "Which vendor?", questions })) });
@@ -804,7 +815,7 @@ test("an ask with choices tells the owner's channels the question without the fo
 });
 
 test("an agent's notices about one task stop at five until the owner writes there; a decision always goes", async () => {
-  w = await loopWorld();
+  w = await fresh();
   const agent = await w.agent("noisy");
   const notice = (n: number, kind: string) => call(`n${n}`, "core__notify", { kind, text: `Update ${n}` });
   w.replyAs(
@@ -828,7 +839,7 @@ test("an agent's notices about one task stop at five until the owner writes ther
 });
 
 test("notify carries legacy's questions, detail and one-tap actions, about this task or another of the agent's own", async () => {
-  w = await loopWorld();
+  w = await fresh();
   const agent = await w.agent("chaser");
   const other = await w.task(agent, { title: "my other part" });
   await w.settled(other);
@@ -874,7 +885,7 @@ test("notify carries legacy's questions, detail and one-tap actions, about this 
 });
 
 test("an operator-marked comment is not the owner writing: it never reopens the notice brake", async () => {
-  w = await loopWorld();
+  w = await fresh();
   const agent = await w.agent("noisy2");
   const notice = (n: number) => call(`m${n}`, "core__notify", { kind: "info", text: `Update ${n}` });
   w.replyAs(agent, { events: calls(...[1, 2, 3, 4, 5].map(notice)) }, { events: answer("NO_REPLY") });
@@ -892,7 +903,7 @@ test("an operator-marked comment is not the owner writing: it never reopens the 
 });
 
 test("an agent lists a task's attachments and reads a text one, and a binary one is refused", async () => {
-  w = await loopWorld();
+  w = await fresh();
   const agent = await w.agent("reader");
   const filed = await w.task(agent, { title: "has files" });
   await w.settled(filed);
@@ -929,7 +940,7 @@ test("an agent lists a task's attachments and reads a text one, and a binary one
 });
 
 test("task_get reads one comment in full by its id, and every comment since an instant, oldest first", async () => {
-  w = await loopWorld();
+  w = await fresh();
   const { agent, chat } = await chatAgent(w, "maintainer");
   await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'core', 'task_get')", [w.ws, agent]);
   const t = await w.tx((x) => createTask(x, { title: "long thread", assignee: { user: w!.ownerId }, by: w!.owner, authority: "owner" }));
@@ -965,7 +976,7 @@ test("task_get reads one comment in full by its id, and every comment since an i
 });
 
 test("task_get shows a task's latest runs: a silent run that ran, and one that failed with why", async () => {
-  w = await loopWorld();
+  w = await fresh();
   const { agent, chat } = await chatAgent(w, "steward");
   const worker = await w.agent("worker");
   // A wake that posts nothing: its run still shows.
@@ -990,7 +1001,7 @@ test("task_get shows a task's latest runs: a silent run that ran, and one that f
 });
 
 test("task_create is idempotent per marker: a task carrying it (or a related marker) comes back, a closed one only with dedupe_closed", async () => {
-  w = await loopWorld();
+  w = await fresh();
   const agent = await w.agent("filer");
   const other = await w.agent("other");
   w.replyAs(other, ...Array.from({ length: 4 }, () => ({ events: answer("NO_REPLY") })));
@@ -1029,7 +1040,7 @@ test("task_create is idempotent per marker: a task carrying it (or a related mar
 });
 
 test("task_create takes an assignee by key or display name, goes to the owner without one, and refuses an unclear name", async () => {
-  w = await loopWorld();
+  w = await fresh();
   const agent = await w.agent("filer");
   const other = await w.agent("other");
   await w.q("update core.agents set name = 'Olive Other' where id = $1", [other]);
@@ -1043,7 +1054,7 @@ test("task_create takes an assignee by key or display name, goes to the owner wi
 });
 
 test("a fact whose words name a task ends with it, a stored one by migration, and a rewrite counts the lines that remain", async () => {
-  w = await loopWorld();
+  w = await fresh();
   const l = w;
   const agent = await l.agent("a");
   l.replyAs(agent, { events: answer("NO_REPLY") }, { events: answer("NO_REPLY") });
@@ -1097,7 +1108,7 @@ test("a fact whose words name a task ends with it, a stored one by migration, an
 });
 
 test("task_comment with `note` is a line for the record: a scheduled run's note on its own task wakes no one, a plain comment does", async () => {
-  w = await loopWorld();
+  w = await fresh();
   const agent = await w.agent("steward");
   const numberOf = async (id: string) => Number((await w?.q("select number from core.tasks where id = $1", [id]))?.[0]?.number);
   w.replyAs(agent, { events: answer("NO_REPLY") });

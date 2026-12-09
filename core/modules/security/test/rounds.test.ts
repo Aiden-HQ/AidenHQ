@@ -375,16 +375,42 @@ test("a verdict row with no legacy times keeps the verdict's time, so the mirror
   s.release();
 });
 
-test("an install whose cutover did not stage src_security.verdict reports it, and a staged one imports its rows", async () => {
+test("an install that never had src_security.verdict carries nothing, and a staged one imports its rows", async () => {
   h = await fresh();
   const s = await store(h);
-  expect(await legacyInvoke(h, "security", "/nonexistent", [])).toMatchObject({
-    ok: true,
-    value: { counts: { verdict: 0 }, notes: [expect.stringContaining("not in the cutover copy")] },
-  });
+  expect(await legacyInvoke(h, "security", "/nonexistent", [])).toMatchObject({ ok: true, value: { counts: {} } });
   const verdict = { finding_id: "f1", verdict: "confirmed", reason: "reachable", by_agent: "security-watch", decided_at: "2026-12-01T00:00:00.000Z", at_severity: "high", at_fixed_version: null, at_fix_state: null, at_present: true };
-  expect(await legacyInvoke(h, "security", "/nonexistent", [], {}, { "src_security.verdict": [verdict] })).toMatchObject({ ok: true, value: { counts: { verdict: 1 } } });
+  const attempt = { target: "host", attempted_at: "2026-12-01T00:00:00.000Z" };
+  expect(await legacyInvoke(h, "security", "/nonexistent", [], {}, { "src_security.verdict": [verdict], "src_security.scan_attempt": [attempt] })).toMatchObject({
+    ok: true,
+    value: { counts: { verdict: { read: 1, carried: 1 }, scan_attempt: { read: 1, carried: 0, skipped: { "legacy's per-target retry clock: the new scanner keeps its own rounds": 1 } } } },
+  });
   expect((await s.query("select finding_id, verdict from legacy_verdicts")).rows).toEqual([{ finding_id: "f1", verdict: "confirmed" }]);
+  s.release();
+});
+
+test("an import run after the seed applies the verdicts that still stand to the findings carried, and moves only those rows", async () => {
+  h = await fresh();
+  const s = await store(h);
+  const old = "2026-12-01T03:00:00.000Z";
+  const row = (id: string, over: Row = {}) => ({ finding_id: id, target: "host", package: id, version: "1", vuln_id: `CVE-${id}`, severity: "high", fixed_version: null, fix_state: null, present: true, ingested_at: old, ...over });
+  await seedRows(s.query, [row("r-kept"), row("r-changed"), row("r-newer", { verdict: "not-affected", verdict_reason: "judged since", verdict_by: "security-watch", verdict_at: "2026-12-09T07:00:00.000Z" })]);
+  await s.query("select setval('seq', 900)");
+  // The seed is done: what the import applies now, it says.
+  await s.query("insert into seeded (id, done) values (1, true) on conflict (id) do update set done = true");
+  const newerSeq = (await s.query("select seq::text as seq from findings where finding_id = 'r-newer'")).rows[0]?.seq;
+  const v = (id: string, over: Row = {}) => ({ finding_id: id, verdict: "confirmed", reason: "reachable", by_agent: "security-watch", decided_at: "2026-12-07T00:00:00.000Z", at_severity: "high", at_fixed_version: null, at_fix_state: null, at_present: true, ...over });
+  const out = await legacyInvoke(h, "security", "/nonexistent", [], {}, { "src_security.verdict": [v("r-kept"), v("r-changed", { at_severity: "low" }), v("r-newer"), v("r-gone")] });
+  expect(out).toMatchObject({ ok: true, value: { counts: { verdict: { read: 4, carried: 4 } }, notes: [expect.stringContaining("1 of the 4 verdicts applied")] } });
+  // The verdict keeps legacy's author and time; the row moves for the mirror, its change time stays legacy's.
+  expect((await s.query("select finding_id, verdict, verdict_reason, verdict_by, verdict_at, seq::text as seq, changed_at from findings where finding_id like 'r-%' order by finding_id")).rows).toEqual([
+    { finding_id: "r-changed", verdict: null, verdict_reason: null, verdict_by: null, verdict_at: null, seq: "0", changed_at: old },
+    { finding_id: "r-kept", verdict: "confirmed", verdict_reason: "reachable", verdict_by: "security-watch", verdict_at: "2026-12-07T00:00:00.000Z", seq: "901", changed_at: old },
+    { finding_id: "r-newer", verdict: "not-affected", verdict_reason: "judged since", verdict_by: "security-watch", verdict_at: "2026-12-09T07:00:00.000Z", seq: newerSeq, changed_at: old },
+  ]);
+  // Again: nothing left to apply, nothing moves.
+  expect(await legacyInvoke(h, "security", "/nonexistent", [], {}, { "src_security.verdict": [v("r-kept")] })).toMatchObject({ ok: true, value: { counts: { verdict: { read: 1, carried: 1 } }, notes: [expect.stringContaining("0 of the 1 verdicts applied")] } });
+  expect((await s.query("select seq::text as seq from findings where finding_id = 'r-kept'")).rows).toEqual([{ seq: "901" }]);
   s.release();
 });
 

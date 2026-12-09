@@ -6,7 +6,7 @@ import { AddConnection } from "./AddConnection";
 import { ConnectButton } from "./Connect";
 import { HttpStatusError } from "./kernel";
 import { connectionsApi, type ConnectionTile } from "./kernel-connections";
-import { groupTiles, tileLine, tonesFor, canSignIn } from "./connection-groups";
+import { displayName, groupTiles, tileLine, tonesFor, canSignIn } from "./connection-groups";
 import { useEvents } from "./events";
 import type { AddedTile } from "./kernel-added";
 import { ListedPanel } from "./ListedConnections";
@@ -15,7 +15,7 @@ import { QUERIES, useQuery } from "./queries";
 import { SkeletonLines } from "./Skeleton";
 import { SourcesSection } from "./SourcesSection";
 import { Suggestions } from "./Suggestions";
-import { Banner, Button, Dialog, Disclosure, EmptyState, Facts, FieldRow, LinkButton, PageHeader, Section, StatusDot, Switch, Tag, Tile, TileGrid } from "./ui";
+import { Banner, Button, Dialog, Disclosure, EmptyState, Facts, Field, FieldRow, Input, LinkButton, PageHeader, Section, StatusDot, Switch, Tag, Tile, TileGrid } from "./ui";
 import { when } from "./util";
 import "./connections.css";
 
@@ -29,6 +29,21 @@ export function actionOf(t: ConnectionTile, primary?: boolean) {
   return canSignIn(t) ? <ConnectButton c={{ id: t.name, label: t.title, signin: t.signin }} word={a.label} size="sm" variant={primary ? "primary" : undefined} /> : undefined;
 }
 
+/** A tile's facts: who uses it, what needs fixing in its sign-in lines, and a problem's detail. */
+function factsOf(t: ConnectionTile) {
+  const fix = (t.lines ?? []).filter((l) => l.state !== "ok").length;
+  const who = t.kind === "service" ? "Engineer jobs" : t.view.label === "Built in" ? null : t.usedBy.length ? `${t.usedBy.length} agent${t.usedBy.length === 1 ? "" : "s"}` : "No agents yet";
+  const problem = t.view.state === "problem" && t.view.why ? <Disclosure summary="Details">{t.view.why}</Disclosure> : null;
+  if (!who && !fix && !problem) return undefined;
+  return (
+    <>
+      {who && <span>{who}</span>}
+      {fix > 0 && <span> · {fix} to fix</span>}
+      {problem}
+    </>
+  );
+}
+
 export function ConnectionsView({ add, onSignIn }: { add?: boolean; onSignIn: () => void }) {
   const q = useQuery(QUERIES.connections, onSignIn);
   useEvents(["connections", "settings"], q.reload);
@@ -40,13 +55,22 @@ export function ConnectionsView({ add, onSignIn }: { add?: boolean; onSignIn: ()
     if (wanted) setOpen(wanted);
   }, [wanted]);
   const [org, setOrg] = useState(false);
+  // The tab the board opened for a sign-in comes back as `?connected=<id>`: it closes itself (the one that pressed Connect has turned
+  // Connected by now) and, where the browser keeps it open, says so. A connection the owner just added says its tools arrive next job.
+  const done = new URLSearchParams(location.hash.split("?")[1] ?? "").get("connected");
+  useEffect(() => {
+    if (done) window.close();
+  }, [done]);
+  const [saved, setSaved] = useState<string | null>(null);
   const d = q.data;
   const all = d ? [...d.tiles, ...d.added] : [];
   const g = groupTiles(all);
   const added = new Set(d?.added.map((t) => t.name));
   // A healthy connection needs nothing; one that stopped working offers its fix, else a fresh check.
   const check = (t: ConnectionTile, primary?: boolean) => <Button size="sm" variant={primary ? "primary" : undefined} onClick={(e) => (e.stopPropagation(), void connectionsApi.test(t.name).finally(() => void q.reload()))}>Check again</Button>;
-  const tileAction = (t: ConnectionTile, primary?: boolean) => (t.view.state === "connected" ? undefined : actionOf(t, primary) ?? (t.view.state === "problem" ? check(t, primary) : undefined));
+  // An added connection that is signed in but lists no tools yet: its tools are the next step.
+  const addTools = (t: ConnectionTile) => (added.has(t.name) && t.view.state === "connected" && d?.added.find((x) => x.name === t.name)?.def.tools.length === 0 ? <Button size="sm" onClick={(e) => (e.stopPropagation(), setOpen(t.name))}>Add its tools</Button> : undefined);
+  const tileAction = (t: ConnectionTile, primary?: boolean) => (t.view.state === "connected" ? addTools(t) : actionOf(t, primary) ?? (t.view.state === "problem" ? check(t, primary) : undefined));
   const tileOf = (t: ConnectionTile, primary?: boolean) => (
     <Tile
       key={t.name}
@@ -57,7 +81,7 @@ export function ConnectionsView({ add, onSignIn }: { add?: boolean; onSignIn: ()
       status={t.view.state === "connected" ? undefined : <StatusDot tone={tonesFor(t.view.state)}>{t.view.label}</StatusDot>}
       foot={added.has(t.name) ? <Tag>Added by you</Tag> : undefined}
       action={tileAction(t, primary)}
-      facts={t.view.state === "problem" && t.view.why ? <Disclosure summary="Details">{t.view.why}</Disclosure> : undefined}
+      facts={factsOf(t)}
     >
       {tileLine(t)}
     </Tile>
@@ -73,7 +97,7 @@ export function ConnectionsView({ add, onSignIn }: { add?: boolean; onSignIn: ()
     <main className="ui-page conn-page">
       <PageHeader title="Connections" sub="The outside systems your team reads and writes: sign in once, and the agents you allow can use it." actions={add ? undefined : <><Button variant="quiet" onClick={() => void q.reload()}>Check again</Button><a className={`btn${d && !modelOff && !fixFirst ? " primary" : ""}`} href="#/connections/add">Add connection</a></>} />
       {add ? (
-        <AddConnection prefill={new URLSearchParams(location.hash.split("?")[1] ?? "")} onDone={(name) => void q.reload().then(() => (location.hash = "#/connections", setOpen(name)))} onCancel={() => (location.hash = "#/connections")} onSignIn={onSignIn} />
+        <AddConnection prefill={new URLSearchParams(location.hash.split("?")[1] ?? "")} onDone={(name, signIn) => void q.reload().then(() => (location.hash = "#/connections", setOpen(name), setSaved(signIn ? null : name)))} onCancel={() => (location.hash = "#/connections")} onSignIn={onSignIn} />
       ) : !d ? (
         q.error ? (
           <EmptyState action={<Button onClick={() => void q.reload()}>Try again</Button>}><strong>Couldn't load your connections.</strong> {q.error}</EmptyState>
@@ -82,6 +106,8 @@ export function ConnectionsView({ add, onSignIn }: { add?: boolean; onSignIn: ()
         )
       ) : (
         <>
+          {done && <Banner>{displayName(done)} is connected. You can close this tab.</Banner>}
+          {saved && <Banner action={<Button size="sm" onClick={() => setSaved(null)}>Dismiss</Button>}>{displayName(saved)} is saved. Agents get its tools on their next job.</Banner>}
           {modelOff && <Banner tone="warn" action={<LinkButton variant="primary" href="#/settings/model">Connect a model</LinkButton>}>Aiden needs a model to think with. Connect one first; the rest can wait.</Banner>}
           {g.needs.length > 0 && (
             <Section title="Needs you" count={g.needs.length}>
@@ -154,6 +180,15 @@ function Detail({ t, addedTile, onClose, reload, onSignIn }: { t: ConnectionTile
       setBusy(false);
     }
   };
+  const [newAccount, setNewAccount] = useState("");
+  // A module's setup: its own page again, and any other way it declares (an advanced one), reachable once it is done.
+  const [ways, setWays] = useState<{ id: string; label: string }[]>([]);
+  useEffect(() => {
+    if (!t.setup) return;
+    let live = true;
+    connectionsApi.flows(t.module).then((r) => live && setWays(r.flows.map((f) => ({ id: f.id, label: f.label }))), () => {});
+    return () => void (live = false);
+  }, [t.module, t.setup]);
   const connectedAny = t.view.state === "connected" || t.view.state === "needs_reconnect" || t.view.state === "problem";
   return (
     <Dialog open onClose={onClose} title={t.title} wide actions={<Button onClick={onClose}>Close</Button>}>
@@ -208,11 +243,31 @@ function Detail({ t, addedTile, onClose, reload, onSignIn }: { t: ConnectionTile
             </ul>
           </Section>
         )}
+        {t.signin?.many && canSignIn(t) && (
+          <div className="conn-add-account">
+            <Field label="Add another account" help="A short name for it: starts with a letter or digit, then letters, digits, dots, dashes (work, personal).">
+              {(id, d) => <Input id={id} aria-describedby={d} value={newAccount} onChange={(e) => setNewAccount(e.target.value.trim())} placeholder="work" autoComplete="off" />}
+            </Field>
+            {/^[A-Za-z0-9][A-Za-z0-9_.-]{0,63}$/.test(newAccount) && newAccount !== "default" && !t.accounts?.some((a) => a.id === newAccount) ? (
+              <ConnectButton c={{ id: t.name, label: t.title, signin: t.signin, account: newAccount, adding: true }} word={`Add ${newAccount}`} onClose={() => (setNewAccount(""), void reload())} />
+            ) : (
+              <Button disabled>Add account</Button>
+            )}
+          </div>
+        )}
         <FieldRow title="Ingest everything" help={`Agents always read ${t.title} live through its tools. Turn this on to also keep a full copy in your warehouse; a feature that needs the copy turns it on itself and says so.`}>
           <Switch on={t.bulkIngest} label="Ingest everything" onChange={(on) => void act(() => connectionsApi.ingest(t.name, on))} disabled={busy} />
         </FieldRow>
         {addedTile && <ListedPanel tile={addedTile} primary={t.view.state === "connected"} reload={reload} onRemoved={onClose} onSignIn={onSignIn} />}
         <Facts items={[["Connected", t.connectedAt ? when(t.connectedAt) : null], ["Last worked", t.lastOkAt ? when(t.lastOkAt) : null], ["Account", t.account]]} />
+        {t.setup && ways.length > 0 && (
+          <p className="setup-hint">
+            <a href={`#/connections/setup/${t.module}`}>{ways[0]!.label} setup</a>
+            {ways.slice(1).map((w) => (
+              <span key={w.id}>{" · "}<a href={`#/connections/setup/${t.module}?flow=${encodeURIComponent(w.id)}`}>Advanced: {w.label}</a></span>
+            ))}
+          </p>
+        )}
         {t.module && (
           <Disclosure summary="Details">
             <Facts items={[["Module", t.module], ["Name", t.name]]} />

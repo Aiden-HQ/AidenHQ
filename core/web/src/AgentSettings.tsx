@@ -12,7 +12,8 @@ import { settingsApi, type RevisionRow, type SettingRow } from "./kernel-setting
 import { QUERIES, useQuery } from "./queries";
 import { titleOf } from "./shared/library-title";
 import type { useLiveSave } from "./live-save";
-import { Button, Input, ModelPicker, Section, Select, Switch } from "./ui";
+import { ScheduleField } from "./ScheduleField";
+import { Button, Disclosure, Field, Input, ModelPicker, Section, Select, Switch } from "./ui";
 import { useModelCatalog } from "./useModelCatalog";
 import { ago, runAt as when } from "./util";
 
@@ -154,6 +155,7 @@ function Routines({ page, live, reload, onSignIn }: { page: AgentPage; live: Ret
             <span>{s.title}</span>
             <span className="agp-routine-when">{s.paused ? "Paused" : s.nextRunAt ? `Next ${when(s.nextRunAt)}` : ""}</span>
             <Switch on={!s.paused} label={`${s.title}: ${s.paused ? "paused" : "on"}`} disabled={live.busy} onChange={(on) => void live.save([{ subject: { kind: "schedule", schedule: s.id, field: "paused" }, value: !on, base: s.revs.paused }]).then(() => void load()).then(reload)} />
+            <RoutineTime key={`${s.revs.cron}.${s.revs.tz}`} s={s} live={live} done={() => void load().then(reload)} />
           </li>
         ))}
       </ul>
@@ -202,5 +204,35 @@ function Recent({ page, live }: { page: AgentPage; live: ReturnType<typeof useLi
         ))}
       </ul>
     </Section>
+  );
+}
+
+const validZone = (z: string) => {
+  try {
+    return new Intl.DateTimeFormat("en", { timeZone: z }).resolvedOptions().timeZone !== "";
+  } catch {
+    return false;
+  }
+};
+
+/** When one routine runs: its cron line and the time zone it is read in, saved together as the fields that changed. */
+export function RoutineTime({ s, live, done }: { s: ScheduledRow; live: ReturnType<typeof useLiveSave>; done: () => void }) {
+  const [cron, setCron] = useState(s.cron);
+  const [tz, setTz] = useState(s.tz);
+  const changes = [
+    ...(cron.trim() !== s.cron ? [{ subject: { kind: "schedule" as const, schedule: s.id, field: "cron" as const }, value: cron.trim(), base: s.revs.cron }] : []),
+    ...(tz.trim() !== s.tz ? [{ subject: { kind: "schedule" as const, schedule: s.id, field: "tz" as const }, value: tz.trim(), base: s.revs.tz }] : []),
+  ];
+  const bad = !validZone(tz.trim()) ? "Not a time zone (for example Asia/Dubai)." : !cron.trim() ? "A schedule needs a cron line." : "";
+  return (
+    <div className="agp-routine-time">
+      <Disclosure summary="Change when it runs">
+        <ScheduleField value={cron} onChange={setCron} zone={validZone(tz.trim()) ? tz.trim() : s.tz} />
+        <Field label="Time zone" error={validZone(tz.trim()) ? null : "Not a time zone (for example Asia/Dubai)."}>
+          {(id, d) => <Input id={id} aria-describedby={d} value={tz} onChange={(e) => setTz(e.target.value)} placeholder="Asia/Dubai" autoComplete="off" spellCheck={false} />}
+        </Field>
+        <Button size="sm" variant="primary" disabled={live.busy || !changes.length || Boolean(bad)} onClick={() => void live.save(changes).then(done)}>Save time</Button>
+      </Disclosure>
+    </div>
   );
 }
