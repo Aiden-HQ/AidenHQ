@@ -142,11 +142,11 @@ export type CheckView = { state: string; result: CheckResult | null; receipt: Re
 // A check's kept file (/aidenhq-out/keep) is read whole up to here: the worker protocol caps one host reply at 16 MiB encoded.
 export const KEPT_MAX = 16 * 1024 * 1024;
 
-// A finished check's kept file once its run folder was purged (reconcile removeFinished): the copy stored on its row then, or
-// none. Undefined while the folder is there (the launcher serves it).
+// A finished check's kept file as stored on its row before the run folder was purged (reconcile removeFinished), or none.
+// The copy is readable as soon as it is committed, so a reader that loses the folder mid-read still finds it.
 export async function storedKept(store: Store, ws: WorkspaceId, id: SandboxId): Promise<{ kept: Uint8Array | undefined } | undefined> {
-  const { rows } = await store.pool.query("select kept, purged_at from core.sandboxes where workspace_id = $1 and id = $2 and kind = 'check'", [ws, id]);
-  if (!rows[0]?.purged_at) return undefined;
+  const { rows } = await store.pool.query("select kept from core.sandboxes where workspace_id = $1 and id = $2 and kind = 'check'", [ws, id]);
+  if (!rows[0]) return undefined;
   const kept: unknown = rows[0].kept;
   return { kept: kept instanceof Uint8Array ? kept : undefined };
 }

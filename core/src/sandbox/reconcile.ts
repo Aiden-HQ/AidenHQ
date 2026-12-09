@@ -61,8 +61,13 @@ const UNLOCK = "select pg_advisory_unlock(hashtext('sandbox-reconciler'))";
 const RETAIN_BATCH = 25;
 const RUN_DAYS = 14;
 const PURGE_AFTER_MS = 60 * 60_000;
+// One folder per pass: a launch queued behind a purge waits for one delete, never for a backlog. Two attempts let a
+// failed purge skip to the next due folder without holding launches for a long run of launcher timeouts.
+const PURGE_PER_PASS = 1;
+const PURGE_ATTEMPTS = 2;
+const PURGE_CANDIDATES = 10;
 // A finished run whose folder nothing reads again ($1: removed before this, and a coding session's task closed before it).
-const PURGE_DUE = `s.purged_at is null and s.removed_at < $1 and (
+const PURGE_DUE = `s.purged_done_at is null and s.removed_at < $1 and (
   (s.kind in ('check', 'build') and s.state = 'exited')
   or (s.kind = 'session' and s.state = 'collected' and (s.spec->>'mode' = 'agent'
     or exists (select 1 from core.tasks t where t.workspace_id = s.workspace_id and t.id = s.task_id and t.status in ('done', 'cancelled') and t.updated_at < $1))))`;
@@ -473,7 +478,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
   }
 
   // A finished run's containers go at once (collect reads only its row and folder). Its folder goes an hour after that
-  // (PURGE_AFTER_MS), a few per pass so a backlog never holds up launches, once nothing reads it again: a check or build
+  // (PURGE_AFTER_MS), one per pass so a launch never waits behind a backlog, once nothing reads it again: a check or build
   // (the kernel read its result when it exited; a check's kept file is stored on its row first, where `checks.kept` finds
   // it), an agent's collected run (its publish reads the uploaded branch and its next run the volume, never the folder), and
   // a coding session's once its task closed (push and `continue` read its checkpoint until then; a later `continue` is refused).
@@ -488,20 +493,28 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
       }
     }
     const cutoff = new Date(d.now().getTime() - PURGE_AFTER_MS);
-    const done = await store.pool.query(`select s.workspace_id, s.id, s.gen, s.receipt is not null as served from core.sandboxes s where ${PURGE_DUE} limit 10`, [cutoff]);
+    const done = await store.pool.query(`select s.workspace_id, s.id, s.gen, s.purged_at, s.receipt is not null as served from core.sandboxes s where ${PURGE_DUE} order by s.removed_at, s.id limit ${PURGE_CANDIDATES}`, [cutoff]);
+    let purged = 0, attempts = 0;
     for (const r of done.rows) {
+      if (purged >= PURGE_PER_PASS || attempts >= PURGE_ATTEMPTS) break;
       const id = z.string().parse(r.id);
+      const claimedNow = r.purged_at === null;
       try {
         // Only a check with a receipt has its kept file served (`checks.kept`).
         const kept = r.served === true ? await d.launcher.file(id, "keep", KEPT_MAX) : undefined;
         if (kept) await store.pool.query("update core.sandboxes set kept = $3 where workspace_id = $1 and id = $2", [r.workspace_id, id, Buffer.from(kept)]);
-        // Marked first, still due: a task reopened since is no longer due, and a `continue` after the mark is refused.
-        const marked = await store.pool.query(`update core.sandboxes s set purged_at = now() where s.workspace_id = $2 and s.id = $3 and ${PURGE_DUE}`, [cutoff, r.workspace_id, id]);
+        // Claimed first (still due: a task reopened since is no longer due, and a `continue` after the claim is refused), so
+        // a restart mid-purge leaves the claim and the next pass retries the delete.
+        const marked = await store.pool.query(`update core.sandboxes s set purged_at = coalesce(s.purged_at, now()) where s.workspace_id = $2 and s.id = $3 and ${PURGE_DUE}`, [cutoff, r.workspace_id, id]);
         if (!marked.rowCount) continue;
+        attempts++;
         await d.launcher.stop(id, z.number().parse(r.gen), "purge").catch(async (e: unknown) => {
-          await store.pool.query("update core.sandboxes set purged_at = null where workspace_id = $1 and id = $2", [r.workspace_id, id]);
+          // A claim this pass made goes with the failed delete; one left by an interrupted earlier pass stands for its retry.
+          if (claimedNow) await store.pool.query("update core.sandboxes set purged_at = null where workspace_id = $1 and id = $2", [r.workspace_id, id]);
           throw e;
         });
+        await store.pool.query("update core.sandboxes set purged_done_at = now() where workspace_id = $1 and id = $2", [r.workspace_id, id]);
+        purged++;
       } catch (e) {
         console.error(`sandbox: ${id}'s run folder could not be purged`, e);
       }
