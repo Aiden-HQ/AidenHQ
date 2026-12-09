@@ -367,9 +367,9 @@ describe("a held kernel", () => {
     await save(Date.now() - 1000);
     expect(await port.get("notion")).toBeUndefined();
     expect(asked).toBe(0);
-    // Open, the same expired token is refreshed.
+    // Open, the same expired token is refreshed; the vendor's 500 is an outage, never a sign-out.
     held = false;
-    await port.get("notion");
+    await expect(port.get("notion")).rejects.toThrow("Notion could not renew its sign-in");
     expect(asked).toBe(1);
   });
 });
