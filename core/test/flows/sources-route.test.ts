@@ -845,8 +845,9 @@ test("routing lines to two tasks while another transaction holds one of them and
     const overlap = (post: () => Promise<unknown>) =>
       s.w.tx(async (x) => {
         await x.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 for no key update", [x.ws, tb.id]);
+        const me = Number((await x.tx.query("select pg_backend_pid() as pid")).rows[0].pid);
         await post();
-        await until("the routing waits for the task", async () => ((await s.w.db.owner.pool.query("select 1 from pg_stat_activity where wait_event_type = 'Lock' and query like '%from core.tasks%for no key update%'")).rowCount ? true : undefined));
+        await until("the routing waits for the task", async () => ((await s.w.db.owner.pool.query("select 1 from pg_stat_activity where datname = current_database() and $1 = any(pg_blocking_pids(pid))", [me])).rowCount ? true : undefined));
         // The head is free to take while the routing waits for the task: a routing that held it there never lets go.
         await until("the event head is free", async () => {
           await x.tx.query("savepoint head");
