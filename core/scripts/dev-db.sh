@@ -10,14 +10,18 @@ if command -v docker >/dev/null 2>&1; then exec docker compose -f compose.dev.ya
 port=54318
 dir=/dev/shm/aidenhq-pg
 [ -w /dev/shm ] || dir="${TMPDIR:-/tmp}/aidenhq-pg"
-# One start at a time: a second caller waits here, then finds the server the first one started.
+pg_isready -q -h 127.0.0.1 -p "$port" && exit 0
+# One start at a time: a second caller waits here, then finds the server the first one started. A lock whose holder died is taken over.
 n=0
 until mkdir "$dir.lock" 2>/dev/null; do
+  holder=$(cat "$dir.lock/pid" 2>/dev/null || true)
+  if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then rm -rf "$dir.lock"; continue; fi
   n=$((n + 1))
   [ "$n" -le 120 ] || { echo "dev-db: $dir.lock is held; remove it if no start is running" >&2; exit 1; }
   sleep 1
 done
-trap 'rmdir "$dir.lock"' EXIT
+echo $$ >"$dir.lock/pid"
+trap 'rm -rf "$dir.lock"' EXIT
 pg_isready -q -h 127.0.0.1 -p "$port" && exit 0
 rm -rf "$dir"
 mkdir -p "$dir"

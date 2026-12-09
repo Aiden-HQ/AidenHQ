@@ -78,7 +78,7 @@ A publish opens or updates a PR; it never merges. A PR Ship adopted (a fleet tas
 itself once the merge rule is met at the head you published (checks green, code review passing, GitHub able to merge), and it
 files the "Ship: fix …" tasks for its findings, red checks and conflicts. Once Ship has filed one, your pushes to the PR are
 refused. Your task only watches: end the run with `remind_at` a later time, and close the task when Ship's **Done** notice or
-its comment says the PR merged or closed. When Ship holds the PR it says what push resumes it, and you make that push. `pr_state` (`repo`, `number`) says where a PR
+its comment says the PR merged or closed. When Ship holds the PR its comment says what resumes it: do that and nothing else. `pr_state` (`repo`, `number`) says where a PR
 stands; its `merge` field is what `pr_merge` would do at its head now.
 
 Merge one yourself with `pr_merge` (`repo`, `number`, `head`: the full 40-hex head the publish named; it merges only that
