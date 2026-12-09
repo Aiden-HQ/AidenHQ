@@ -1,4 +1,4 @@
-export { checkVerdict, codeStatus, desiredRun, sandboxStep, type ItemOwner, type SandboxEvent, type SandboxState } from "./decide.ts";
+export { checkVerdict, codeStatus, desiredRun, sandboxStep, whyText, type ItemOwner, type SandboxEvent, type SandboxState } from "./decide.ts";
 
 export { sandboxCaller, verifySandboxToken } from "./token.ts";
 export { codeHostFor, githubCodeHost, localCodeHost, repoScope, type CodeHost } from "./codehost.ts";

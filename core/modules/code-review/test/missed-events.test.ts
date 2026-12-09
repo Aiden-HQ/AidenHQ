@@ -33,20 +33,21 @@ const gate = async (x: HostWorld, number: number, head: string) => {
   return r.value as { verdict: string; reasons: { code: string }[] };
 };
 
-test("a resync reviews a PR the module never saw opened and a head it never saw pushed; at a repo's first look only the newest", async () => {
+test("a resync reviews a PR the module never saw opened and a head it never saw pushed; at a repo's first look every open PR gets its opening review", async () => {
   h = await reviewWorld({ code_review: WATCHED }, FILES, { title: "Add the widget", body: "It does one thing." });
-  // First look: two open PRs, none announced. The newest is reviewed; the older one is recorded and left for its next push.
+  // First look: two open PRs, none announced. Each gets its opening review once.
   await deliver(h, event("github.resync", { open: [pr(7, A), pr(8, A)] }));
   await newRuns(h);
-  expect(await rows(h, `select number, head, moment from ${T}.runs order by number`)).toEqual([{ number: 8, head: A, moment: "open" }]);
-  expect(await rows(h, `select number, tier, intent from ${T}.prs order by number`)).toEqual([{ number: 7, tier: null, intent: null }, { number: 8, tier: "standard", intent: "Add the widget\n\nIt does one thing." }]);
+  expect(await rows(h, `select number, head, moment from ${T}.runs order by number`)).toEqual([{ number: 7, head: A, moment: "open" }, { number: 8, head: A, moment: "open" }]);
+  expect(await rows(h, `select number, tier, intent from ${T}.prs order by number`)).toEqual([{ number: 7, tier: "standard", intent: "Add the widget\n\nIt does one thing." }, { number: 8, tier: "standard", intent: "Add the widget\n\nIt does one thing." }]);
   // A later resync changes nothing for what matches, reviews a PR opened while nobody watched, and a head pushed meanwhile.
   await deliver(h, event("github.resync", { open: [pr(7, A), pr(8, A)] }));
   expect((await newRuns(h)).length).toBe(0);
   await deliver(h, event("github.resync", { open: [pr(7, B), pr(8, A), pr(9, A, { author_kind: "outside" })] }));
   await newRuns(h);
-  expect(await rows(h, `select number, head, moment from ${T}.runs order by number`)).toEqual([
-    { number: 7, head: B, moment: "open" },
+  expect(await rows(h, `select number, head, moment from ${T}.runs order by number, head`)).toEqual([
+    { number: 7, head: A, moment: "open" },
+    { number: 7, head: B, moment: "push" },
     { number: 8, head: A, moment: "open" },
     { number: 9, head: A, moment: "open" },
   ]);
@@ -56,18 +57,6 @@ test("a resync reviews a PR the module never saw opened and a head it never saw 
   await deliver(h, event("github.resync", { open: [pr(7, B), pr(8, A), pr(9, A, { author_kind: "outside" }), pr(10, A)] }));
   await newRuns(h);
   expect(await rows(h, `select number from ${T}.runs where number = 10`)).toEqual([{ number: 10 }]);
-});
-
-test("aiden review on a PR left as backlog at the repo's first look classifies its head and reviews it (legacy)", async () => {
-  h = await reviewWorld({ code_review: WATCHED }, FILES);
-  await deliver(h, event("github.resync", { open: [pr(7, A), pr(8, A)] }));
-  await newRuns(h);
-  expect(await rows(h, `select number, tier from ${T}.prs order by number`)).toEqual([{ number: 7, tier: null }, { number: 8, tier: "standard" }]);
-  await deliver(h, event("issue_comment.created", { number: 7, pr: true, author_kind: "owner" }, { author: "maint", text: "aiden review" }));
-  await newRuns(h);
-  expect(await rows(h, `select tier from ${T}.prs where number = 7`)).toEqual([{ tier: "standard" }]);
-  expect(await rows(h, `select head, moment, mandatory from ${T}.runs where number = 7`)).toEqual([{ head: A, moment: "open", mandatory: true }]);
-  expect((await gate(h, 7, A)).reasons.map((r) => r.code)).toEqual(["running"]);
 });
 
 test("a retarget at the same head reads the tier again and queues the mandatory opening review the new base's tier owes", async () => {

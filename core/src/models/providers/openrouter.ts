@@ -5,11 +5,8 @@ import type { CatalogModel, Classified, Picks, Provider, RequestBody, SecretPort
 export const OPENROUTER = "https://openrouter.ai/api/v1";
 /** The vault secret holding the pasted OpenRouter key. */
 export const OPENROUTER_KEY = "openrouter_key";
-// One upstream answers DeepSeek Flash's tool calls with `arguments: {}` often enough to break every parameterized tool
-// (49 of 60 sampled empty calls came from it; 0 of 60 normal ones): never route a call there.
-export const IGNORED_UPSTREAMS = ["sail-research"] as const;
-/** The one OpenRouter routing every call carries: zero data retention, and never an ignored upstream. */
-export const ZDR_ROUTING: Readonly<{ zdr: true; ignore: readonly string[] }> = Object.freeze({ zdr: true, ignore: Object.freeze([...IGNORED_UPSTREAMS]) });
+/** The one OpenRouter routing every call carries: zero data retention. */
+export const ZDR_ROUTING: Readonly<{ zdr: true }> = Object.freeze({ zdr: true });
 // OpenRouter's hosted search (its `openrouter:web_search` server tool, billed per search on the generation), on Exa, a
 // few results and at most two searches a call, so one `web.search` stays a few cents.
 const OPENROUTER_WEB_SEARCH = Object.freeze({ type: "openrouter:web_search", parameters: Object.freeze({ engine: "exa", max_results: 5, max_uses: 2 }) });
@@ -85,6 +82,31 @@ function classifyOpenRouter(status: number, text: string): Classified {
 }
 
 const Generation = z.looseObject({ data: z.looseObject({ total_cost: z.number().optional() }).optional() });
+const ProviderList = z.looseObject({ data: z.array(z.looseObject({ name: z.string(), slug: z.string().min(1).max(200) })) });
+const ServedBy = z.looseObject({ data: z.looseObject({ provider_name: z.string().min(1).max(200) }) });
+
+/**
+ * The upstream that served a generation, as the slug OpenRouter's `provider.ignore` takes (its Responses answers carry none;
+ * its generation record gives a display name, which its provider list maps to the slug).
+ * Its record appears a few seconds after the answer ends, so a missing one is asked again until `deadlineMs` passes or
+ * `signal` aborts; undefined when it never says.
+ */
+export async function servedBy(o: { upstream: string; key: string; generation: string; deadlineMs?: number; waitMs?: number; signal?: AbortSignal }): Promise<string | undefined> {
+  const signal = AbortSignal.any([AbortSignal.timeout(o.deadlineMs ?? 15_000), ...(o.signal ? [o.signal] : [])]);
+  for (let first = true; !signal.aborted; first = false) {
+    if (!first) await Bun.sleep(o.waitMs ?? 1000);
+    if (signal.aborted) break;
+    const res = await fetch(`${o.upstream}/generation?id=${encodeURIComponent(o.generation)}`, { headers: { authorization: `Bearer ${o.key}` }, signal }).catch(() => undefined);
+    if (!res || res.status === 404) continue;
+    if (!res.ok) return undefined;
+    const g = ServedBy.safeParse(await res.json().catch(() => undefined));
+    if (!g.success) return undefined;
+    const list = await fetch(`${o.upstream}/providers`, { headers: { authorization: `Bearer ${o.key}` }, signal }).catch(() => undefined);
+    const known = list?.ok ? ProviderList.safeParse(await list.json().catch(() => undefined)) : undefined;
+    return known?.success ? known.data.data.find((p) => p.name === g.data.data.provider_name)?.slug : undefined;
+  }
+  return undefined;
+}
 
 export function createOpenRouter(o: { secret: SecretPort; upstream?: string }): Provider {
   const upstream = o.upstream ?? OPENROUTER;
@@ -103,7 +125,7 @@ export function createOpenRouter(o: { secret: SecretPort; upstream?: string }): 
     },
     send(body: RequestBody, x) {
       const model = String(body["model"]);
-      // ZDR and the ignore list are written last, so nothing in the body can unset them.
+      // ZDR is written last, so nothing in the body can unset it.
       const b: RequestBody = { ...body, provider: ZDR_ROUTING };
       if (Array.isArray(b["tools"])) b["tools"] = b["tools"].map((t: unknown) => (t && typeof t === "object" && "type" in t && t.type === "web_search" ? OPENROUTER_WEB_SEARCH : t));
       // Anthropic caches only at explicit breakpoints; a body marking its own is left alone (one more passes the limit of 4).
@@ -122,7 +144,7 @@ export function createOpenRouter(o: { secret: SecretPort; upstream?: string }): 
       return fetch(`${upstream}/embeddings`, {
         method: "POST",
         headers: { "content-type": "application/json", authorization: `Bearer ${key()}` },
-        body: JSON.stringify({ model, input: texts, provider: { zdr: true, ignore: [...IGNORED_UPSTREAMS] } }),
+        body: JSON.stringify({ model, input: texts, provider: ZDR_ROUTING }),
         signal: x.signal,
       });
     },
