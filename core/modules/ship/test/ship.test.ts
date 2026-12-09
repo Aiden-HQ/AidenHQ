@@ -343,6 +343,17 @@ test("a fix row whose task never linked is dropped, and the cap counters its fil
   expect((await rows(h, "select wakes, rounds from mod_ship.adoptions where number = 34"))[0]).toMatchObject({ wakes: 0, rounds: 0 });
 });
 
+test("the cap counters a dropped row gives back are the ones its round decides with", async () => {
+  h = await fresh();
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { caps: { wakes_per_head: 1 } } } });
+  await h.facts({ review: { passed: false, open_findings: 1 } });
+  expect(tasks(await feed(h, event("pull_request.labeled", { number: 30, label: "ship", actor: "maya" })))).toHaveLength(1);
+  // The kernel refused the create: past the window the row goes, and the same round retries instead of holding at its cap.
+  await h.db.owner.pool.query("update mod_ship.fixes set at = now() - interval '11 minutes' where number = 30");
+  await h.facts({ review: { passed: false, open_findings: 1 } });
+  expect(tasks(await feed(h, event("status", { head: "h1", prs: [30] })))).toEqual([expect.objectContaining({ markers: [`ship:fix:${REPO}#30:h1:g1:review`] })]);
+});
+
 test("a retargeted PR waits for a fix at work instead of updating its branch under it", async () => {
   h = await fresh();
   await h.setting("ship", ship);

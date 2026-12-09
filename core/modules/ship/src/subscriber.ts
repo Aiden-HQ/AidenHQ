@@ -324,7 +324,10 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
   // A task the kernel refused to create (no enabled Engineer) would keep the PR waiting forever: drop it so the fix is asked again.
   const dropped = await q("delete from fixes where repo = $1 and number = $2 and filed and task is null and not ended and at < now() - interval '10 minutes' returning marker", [repo, n]);
   // Filing the fix spent a wake and a round; a row no task ever linked must give them back, so its retry is not judged on the cap.
-  if (dropped.rowCount) await q("update adoptions set wakes = greatest(wakes - $1, 0), rounds = greatest(rounds - $1, 0) where repo = $2 and number = $3", [dropped.rowCount, repo, n]);
+  if (dropped.rowCount) {
+    await q("update adoptions set wakes = greatest(wakes - $1, 0), rounds = greatest(rounds - $1, 0) where repo = $2 and number = $3", [dropped.rowCount, repo, n]);
+    r = (await adoption(q, repo, n)) ?? r;
+  }
   // One fix at a time on a PR's branch, whatever it covers and at whatever head or hand-off it was asked (any push moves the head).
   // A row with no task yet is the brief window of its create; only a row Ship filed counts, never an import with a closed task.
   const busy = (await q("select 1 from fixes where repo = $1 and number = $2 and filed and not ended and (task is not null or at > now() - interval '10 minutes')", [repo, n])).rowCount > 0;
