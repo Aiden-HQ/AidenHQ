@@ -15,7 +15,7 @@ setDefaultTimeout(60_000);
 // primer-server service, and its sign-in the token that server seeds (never printed).
 const SECRET = "c0ffee".repeat(10) + "abcd";
 const ADDRESS = `http://${serviceName("primer", "primer-server")}:3000/mcp`;
-const PRIMER = manifestOf(`
+const PRIMER_YAML = `
 protocol: 2
 name: primer
 title: Primer
@@ -29,7 +29,10 @@ settings:
   primer_mode: { title: How Primer runs, default: connect, values: [self-host, connect] }
 services:
   primer-server: { image: "ghcr.io/aiden-hq/primer-server@sha256:${"1".repeat(64)}", port: 3000, when: { primer_mode: self-host }, limits: { memory: 1g, cpus: 1 } }
-`);
+`;
+const PRIMER = manifestOf(PRIMER_YAML);
+
+const PRIMER_NO_SERVER = manifestOf(PRIMER_YAML.replace(/services:[\s\S]*$/, ""));
 
 let open: Imported | undefined;
 afterEach(async () => {
@@ -49,7 +52,7 @@ const settingsOver = (values: Map<string, unknown>) =>
     },
   }) as unknown as ReturnType<typeof createSettings>;
 
-async function run(o: { mode?: string; token?: boolean; password?: boolean }) {
+async function run(o: { mode?: string; token?: boolean; password?: boolean; noService?: boolean }) {
   open = await importedWorld();
   const i = open;
   const instance = mkdtempSync(join(tmpdir(), "legacy-instance-"));
@@ -60,9 +63,11 @@ async function run(o: { mode?: string; token?: boolean; password?: boolean }) {
   if (o.token !== false) writeFileSync(join(dir, "primer_connector_token"), `${SECRET}\n`);
   if (o.password !== false) writeFileSync(join(dir, "primer_db_password"), "pw\n");
   const values = new Map<string, unknown>();
-  const port = await credentialsPort({ store: i.w.core.store, ws: i.w.ws, vault: i.vault, manifests: [PRIMER], settings: values });
+  const port = await credentialsPort({ store: i.w.core.store, ws: i.w.ws, vault: i.vault, manifests: [o.noService ? PRIMER_NO_SERVER : PRIMER], settings: values });
+  // `again`: the same stage run once more, with the release's Primer server present.
+  const again = async () => importLegacy(i.w.core.store, i.owner, i.src, "tail", { now: () => new Date(), settings: settingsOver(values), only: ["self-hosted"], legacyVault: dir, vault: i.vault, credentials: await credentialsPort({ store: i.w.core.store, ws: i.w.ws, vault: i.vault, manifests: [PRIMER], settings: values }) });
   const go = () => importLegacy(i.w.core.store, i.owner, i.src, "tail", { now: () => new Date(), settings: settingsOver(values), only: ["self-hosted"], legacyVault: dir, vault: i.vault, credentials: port });
-  return { i, values, go };
+  return { i, values, go, again };
 }
 const tokenOf = (i: Imported) => JSON.parse(i.vault.get(`${connectionDir(i.w.ws, "primer")}/default.json`) ?? "null") as Record<string, unknown> | null;
 
@@ -96,4 +101,15 @@ test("an organization's Primer (connect mode), or no token or database password 
     await open?.close();
     open = undefined;
   }
+});
+
+test("a retry that ends differently replaces the earlier outcome's report row, so the owner is told one thing", async () => {
+  const kinds = async (i: Imported) => (await i.q("select kind from cutover.report where ref = 'primer/default' order by kind")).map((r) => r.kind);
+  // Failed first (the release has no Primer server): the owner is told to connect it.
+  const failed = await run({ noService: true });
+  await failed.go();
+  expect(await kinds(failed.i)).toEqual(["connection"]);
+  // Then a retry that carries it: only the carried row remains.
+  await failed.again();
+  expect(await kinds(failed.i)).toEqual(["primer_carried"]);
 });

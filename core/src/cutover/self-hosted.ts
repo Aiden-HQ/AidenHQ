@@ -35,8 +35,16 @@ export async function importSelfHosted(ctx: StepCtx): Promise<Counts> {
   // Legacy never ran its Primer (the module off, or never applied), or its data is not carried: nothing to point the connection at.
   if (!m || !secret || !password) return counts;
   counts.legacy++;
-  const list = (why: string) => ctx.store.tx((tx) => listed(tx, ctx.ws, "tail", { kind: "connection", ref: `${MODULE}/${CARRIED_ACCOUNT}`, why }));
-  const carriedNote = (why: string) => ctx.store.tx((tx) => listed(tx, ctx.ws, "tail", { kind: "primer_carried", ref: `${MODULE}/${CARRIED_ACCOUNT}`, why }));
+  // One row per ref: a retry that ends differently replaces the earlier outcome's row, so the report never says both "reconnect it"
+  // and "carried".
+  const record = (kind: "connection" | "primer_carried", other: "connection" | "primer_carried", why: string) =>
+    ctx.store.tx(async (tx) => {
+      const ref = `${MODULE}/${CARRIED_ACCOUNT}`;
+      await tx.query("delete from cutover.report where workspace_id = $1 and kind = $2 and ref = $3", [ctx.ws, other, ref]);
+      await listed(tx, ctx.ws, "tail", { kind, ref, why });
+    });
+  const list = (why: string) => record("connection", "primer_carried", why);
+  const carriedNote = (why: string) => record("primer_carried", "connection", why);
   const svc = m.services?.[SERVICE];
   if (!svc) {
     counts.dropped["no service"] = (counts.dropped["no service"] ?? 0) + 1;
