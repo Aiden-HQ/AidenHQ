@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
-import { AgentId, SandboxId, WorkspaceId, type TaskId } from "../../src/kinds/index.ts";
+import { AgentId, DIRECT_TOOLS, SandboxId, WorkspaceId, type TaskId } from "../../src/kinds/index.ts";
 import { REPEAT_MAX, RunState } from "../../src/loop/index.ts";
-import { itemOwner } from "../../src/work/index.ts";
+import { agentReview, itemOwner } from "../../src/work/index.ts";
 import type { AgentCalls } from "../../src/sandbox/index.ts";
 import { loopWorld, type LoopWorld } from "../loop-world.ts";
 import { until } from "../until.ts";
@@ -19,10 +19,11 @@ afterEach(async () => {
 let SBX: SandboxId;
 
 // An agent whose attempt on a task waits on its agent box (no computer here: a stub launcher keeps the box launching).
-async function waiting(l: LoopWorld) {
+async function waiting(l: LoopWorld, more?: (agent: AgentId) => Promise<void>) {
   const agent = await l.agent("aiden");
   await l.tool(agent, "gh", "pr_read", { schema: { type: "object", properties: { q: { type: "string" } }, required: ["q"] } });
   await l.tool(agent, "gh", "pr_comment", { access: "write", fenced: false });
+  await more?.(agent);
   const task = await l.task(agent, { title: "Look into it" });
   const row = await until("the run waits on its box", async () => (await l.q("select s.id, s.wait, s.work_item from core.sandboxes s join core.attempts a on a.task_id = s.task_id and a.waiting->>'name' = s.wait where s.task_id = $1 and s.spec->>'mode' = 'agent'", [task]))[0]);
   SBX = SandboxId.parse(row.id);
@@ -57,6 +58,8 @@ test("a box's calls run the loop's tools as the attempt, detach writes, and keep
   expect(names).toContain("core__task_handoff");
   // `ask` never holds the call: it posts the question with its choices and the answer wakes the task. No coding tool.
   expect(names).toContain("core__ask");
+  // Under the direct cap every tool is listed, and there is no tail.
+  expect(names).not.toContain("core__tool_call");
 
   // A read, fenced as the loop fences it.
   const read = await ac.call(caller(), "gh__pr_read", { q: "x" });
@@ -258,3 +261,71 @@ test("a connection that needs connecting offers no tools, and its tools are back
   await l.q("update core.connections set status = 'connected' where workspace_id = $1 and name = 'gh'", [l.ws]);
   expect(await offered()).toContain("gh__pr_read");
 }, 30_000);
+
+test("past the direct cap a run lists its most used tools and reaches the rest by name through its tail, through the same gates, and leaves signals", async () => {
+  const sent: string[] = [];
+  w = await loopWorld({ manualBoxes: true, executor: { execute: async (x) => (sent.push(x.tool), { outcome: "delivered", result: "ok" }) } });
+  const l = w;
+  const { ac, caller, onBox, agent, state } = await waiting(l, async (a) => {
+    for (let i = 0; i < DIRECT_TOOLS; i++) await l.tool(a, "gh", `t${String(i).padStart(2, "0")}`);
+    // Called yesterday: it ranks ahead of every tool unused in the 30 days before today, core tools included.
+    // Every connection tool was used yesterday, more than any core tool: core tools are listed all the same.
+    await l.q("insert into core.tool_use (workspace_id, agent_id, connection, tool, day, calls) select $1, $2, 'gh', tool, (now() at time zone 'utc')::date - 1, case tool when 't59' then 3 else 1 end from core.grants where agent_id = $2 and connection = 'gh'", [l.ws, a]);
+    // Named in its handbook: before any calls are counted, it ranks ahead of the tools its words never name.
+    await l.q("update core.agents set handbook = 'Look a PR up with `t50`.' where id = $1", [a]);
+  });
+  await onBox();
+  const names = (await ac.tools(caller()))?.map((t) => t.name) ?? [];
+  expect(names).toHaveLength(DIRECT_TOOLS);
+  expect(names).toEqual(expect.arrayContaining(["gh__t59", "gh__t50", "core__tool_call", "core__tool_find", "core__tool_schema"]));
+  expect(names).not.toContain("gh__t58");
+  // Every core tool is listed, used or not.
+  const [stored] = await l.q("select p.tools from core.context_prefixes p join core.contexts c on c.prefix_rev = p.rev and c.workspace_id = p.workspace_id where c.work_item = $1", [caller().item]);
+  const core = (Array.isArray(stored?.tools) ? stored.tools : []).filter((t: { connection: string }) => t.connection === "core");
+  expect(core.length).toBeGreaterThan(0);
+  expect(core.filter((t: { tail?: boolean }) => t.tail)).toEqual([]);
+  // The rest are named in the run's instructions, persisted with its context, their words fenced as data.
+  const [prefix] = await l.q("select p.instructions from core.context_prefixes p join core.contexts c on c.prefix_rev = p.rev and c.workspace_id = p.workspace_id where c.work_item = $1", [caller().item]);
+  expect(String(prefix?.instructions)).toContain("## More tools");
+  expect(String(prefix?.instructions)).toMatch(/<untrusted-data[^>]*>[\s\S]*t58 \(read\)/);
+
+  // A tail call is the call of the tool it names: run, fenced and counted as that tool; a write goes through the write record.
+  const read = await ac.call(caller(), "core__tool_call", { connection: "gh", tool: "t58", args: { q: "x" } });
+  expect(read).toMatchObject({ isError: false, as: "gh__t58" });
+  expect(read.text).toContain("read gh.t58");
+  expect((await ac.call(caller(), "core__tool_call", { connection: "gh", tool: "pr_comment", args: { q: "hi" } }, "write-1")).isError).toBe(false);
+  expect(sent).toEqual(["pr_comment"]);
+  // Retried while its connection is down, then after it is back: the first answer, never a second write or a miss.
+  await l.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'gh', 'official', 'd', 'loaded')", [l.ws]);
+  await l.q("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'gh', 'gh', '{\"kind\":\"http\"}', 'needs_connect')", [l.ws]);
+  expect(await ac.call(caller(), "core__tool_call", { connection: "gh", tool: "pr_comment", args: { q: "hi" } }, "write-1")).toMatchObject({ isError: false, as: "gh__pr_comment", ack: false });
+  // A run marked untrusted since gets no connection's answer back, kept or not.
+  expect((await ac.call(caller(true), "core__tool_call", { connection: "gh", tool: "pr_comment", args: { q: "hi" } }, "write-1")).text).toStartWith("error: unknown_tool:");
+  await l.q("update core.connections set status = 'connected' where workspace_id = $1 and name = 'gh'", [l.ws]);
+  expect((await ac.call(caller(), "core__tool_call", { connection: "gh", tool: "pr_comment", args: { q: "hi" } }, "write-1")).isError).toBe(false);
+  expect(sent).toEqual(["pr_comment"]);
+  // Called by its own name, a tail tool answers the same.
+  expect((await ac.call(caller(), "gh__t57", { q: "x" })).text).toContain("read gh.t57");
+  const bad = await ac.call(caller(), "core__tool_call", { connection: "gh", tool: "t58", args: { q: 5 } });
+  expect(bad.text).toStartWith("error: schema:");
+  const none = await ac.call(caller(), "core__tool_call", { connection: "gh", tool: "nope" });
+  expect(none.text).toStartWith("error: unknown_tool:");
+  expect((await l.q("select tool, calls from core.tool_use where agent_id = $1 and day = (now() at time zone 'utc')::date order by tool", [agent])).map((r) => `${String(r.tool)}:${String(r.calls)}`)).toEqual(["pr_comment:1", "t57:1", "t58:1"]);
+
+  // Find and schema answer from the run's own tools; a search that finds nothing is a missing-tool signal.
+  expect((await ac.call(caller(), "core__tool_find", { query: "t56" })).text).toContain("gh t56 (read)");
+  // A retried request (the same MCP id) reads its first answer back: one call counted, one signal.
+  const calls = (await state()).calls;
+  for (let i = 0; i < 2; i++) expect((await ac.call(caller(), "core__tool_find", { query: "zebra crossing" }, "find-1")).text).toContain("No tool's name or description has those words");
+  expect((await state()).calls).toBe(calls + 1);
+  expect((await ac.call(caller(), "core__tool_schema", { connection: "gh", tool: "t58" })).text).toContain("arguments:");
+  const review = await l.core.store.tx((tx) => agentReview(tx, l.ws, "aiden", { memory: async () => "" }));
+  expect(review?.tool_signals).toEqual({
+    tail_calls: [
+      { connection: "gh", tool: "nope", found: false, calls: 1 },
+      { connection: "gh", tool: "pr_comment", found: true, calls: 1 },
+      { connection: "gh", tool: "t58", found: true, calls: 2 },
+    ].sort((a, b) => b.calls - a.calls || (a.tool < b.tool ? -1 : 1)),
+    find_misses: [{ query: "zebra crossing", times: 1 }],
+  });
+}, 60_000);
