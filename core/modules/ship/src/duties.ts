@@ -25,16 +25,24 @@ const REMINDER_LAG_MS = 3_600_000;
 const DAILY_MS = 20 * 3_600_000;
 const nudgeWords = (days: number, closeIn: number, author: string) => `This pull request has been quiet for ${days} days. It will be closed in ${closeIn} more days unless there is new activity from @${author}.`;
 
-/** One item's part of the tick: a vendor read that fails is logged and that item skipped, never the tick (the next one tries again). */
-async function each<T>(what: string, items: T[], fn: (item: T) => Promise<Effect[]>): Promise<Effect[]> {
+/** Set when a read met a budget GitHub said is used up (its reset, epoch ms): the rest of the tick waits for the next one. */
+type Halt = { at?: number };
+
+/** One item's part of the tick: a vendor read that fails is logged and that item skipped, never the tick (the next one tries again). A read refused until a reset ends the loop: `undo` gets the items it never reached. */
+async function each<T>(what: string, items: T[], fn: (item: T) => Promise<Effect[]>, halt: Halt, undo?: (unreached: T[]) => Promise<void>): Promise<Effect[]> {
   const out: Effect[] = [];
-  for (const item of items) {
+  for (const [i, item] of items.entries()) {
     try {
       out.push(...(await fn(item)));
       health.passed(`${what} ${passKey(item)}`);
     } catch (err) {
       // A budget GitHub said is used up refuses every read until its reset: the rest of the tick would only meet it again.
-      if (retryAtOf(err) !== undefined) break;
+      const at = retryAtOf(err);
+      if (at !== undefined) {
+        halt.at = at;
+        await undo?.(items.slice(i));
+        break;
+      }
       health.failed(`${what} ${passKey(item)}`, err);
       console.error(`ship: the tick skipped ${what} ${JSON.stringify(item)}: ${err instanceof Error ? err.message.slice(0, 300) : String(err)}`);
     }
@@ -64,7 +72,7 @@ const Watched = z.object({
   overdue_ms: z.number().nullable(),
 });
 
-async function quiet(q: Query, ctx: HostApi, position: string, cfg: Cfg): Promise<Effect[]> {
+async function quiet(q: Query, ctx: HostApi, position: string, cfg: Cfg, halt: Halt): Promise<Effect[]> {
   const { rows } = await q(
     `select repo, number, author, draft, to_json(activity) #>> '{}' as activity, (extract(epoch from now() - activity) * 1000)::float8 as quiet_ms,
        to_json(nudged_at) #>> '{}' as nudged_at, (extract(epoch from now() - nudged_at) * 1000)::float8 as nudged_ms, nudge_head,
@@ -113,12 +121,12 @@ async function quiet(q: Query, ctx: HostApi, position: string, cfg: Cfg): Promis
     }
     if (out.length && ++count >= QUIET_PER_TICK) full = true;
     return out;
-  });
+  }, halt);
   if (full) await release(q, "quiet");
   return out;
 }
 
-async function sweep(q: Query, ctx: HostApi, position: string, cfg: Cfg): Promise<Effect[]> {
+async function sweep(q: Query, ctx: HostApi, position: string, cfg: Cfg, halt: Halt): Promise<Effect[]> {
   // The repos Ship works: its own entries and every repo it has adopted a PR on (the fleet's `org/*` names no list).
   const listed = z.object({ repos: z.record(z.string(), z.unknown()).optional() }).loose().catch({}).parse(cfg.raw).repos ?? {};
   const adopted = (await q("select distinct repo from adoptions")).rows.map((r) => String(r.repo));
@@ -134,12 +142,12 @@ async function sweep(q: Query, ctx: HostApi, position: string, cfg: Cfg): Promis
     } while (after && out.length < left);
     left -= out.length;
     return out;
-  });
+  }, halt);
   if (left <= 0) await release(q, "sweep");
   return out;
 }
 
-async function waiting(q: Query, ctx: HostApi, position: string, cfg: Cfg): Promise<Effect[]> {
+async function waiting(q: Query, ctx: HostApi, position: string, cfg: Cfg, halt: Halt): Promise<Effect[]> {
   // Only repos Ship works now, so a disabled repo's PRs never hold the page; each PR picked moves to the back, so one whose
   // round fails or waits on something else never starves the rest.
   const repos = (await q("select distinct repo from adoptions where state = 'active'")).rows.map((r) => String(r.repo)).filter((r) => effective(cfg.raw, r, cfg.fleet)?.enabled);
@@ -154,7 +162,9 @@ async function waiting(q: Query, ctx: HostApi, position: string, cfg: Cfg): Prom
      returning repo, number`,
     [repos],
   );
-  return each("the round of", rows.map((r) => ({ repo: String(r.repo), number: Number(r.number) })), (pr) => again(q, ctx, position, pr, cfg));
+  // A PR the tick never reached (GitHub's budget ran out) was stamped as rounded: it is due again at once, first in line.
+  const unreached = async (prs: { repo: string; number: number }[]) => void (await q("update adoptions set rounded_at = null where (repo, number) in (select * from unnest($1::text[], $2::int[]))", [prs.map((p) => p.repo), prs.map((p) => p.number)]));
+  return each("the round of", rows.map((r) => ({ repo: String(r.repo), number: Number(r.number) })), (pr) => again(q, ctx, position, pr, cfg), halt, unreached);
 }
 
 /** The tick's handler: nothing runs while Ship is paused. Its effects stay within a subscriber reply's 500 (a daily duty
@@ -162,8 +172,13 @@ async function waiting(q: Query, ctx: HostApi, position: string, cfg: Cfg): Prom
 export async function onTick(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg): Promise<Effect[]> {
   const position = z.object({ position: z.string() }).loose().parse(raw).position;
   if (cfg.paused) return [];
-  const out = await waiting(q, ctx, position, cfg);
-  if (await due(q, "quiet")) out.push(...(await quiet(q, ctx, position, cfg)));
-  if (await due(q, "sweep")) out.push(...(await sweep(q, ctx, position, cfg)));
+  const halt: Halt = {};
+  const out = await waiting(q, ctx, position, cfg, halt);
+  for (const [name, duty] of [["quiet", quiet], ["sweep", sweep]] as const) {
+    // With GitHub's budget used up, a daily duty is not claimed (its reads would all be refused); one it stopped partway is claimed again by the next tick.
+    if (halt.at !== undefined || !(await due(q, name))) continue;
+    out.push(...(await duty(q, ctx, position, cfg, halt)));
+    if (halt.at !== undefined) await release(q, name);
+  }
   return out;
 }

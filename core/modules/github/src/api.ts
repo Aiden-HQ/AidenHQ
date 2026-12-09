@@ -212,9 +212,11 @@ export function client(deps: Pick<Deps, "http" | "now">, rates: Rates, tier: Tie
       const errors = isRec(r.body) && Array.isArray(r.body["errors"]) ? r.body["errors"] : [];
       const text = JSON.stringify(errors).slice(0, 400);
       if (errors.some((e) => str(dig(e, "type")) === "RATE_LIMITED")) {
-        // GitHub names the window's reset on this answer too: the scope waits for it, not the scheduler's minimum pause.
+        // GitHub names the wait on this answer too: Retry-After for a secondary limit, else the window's reset once the budget is spent; never the scheduler's minimum.
+        const retry = Number(r.headers["retry-after"]);
         const reset = Number(r.headers["x-ratelimit-reset"]);
-        throw new RateLimited(Number.isFinite(reset) ? Math.max(0, reset * 1000 - deps.now()) : undefined, `GitHub rate limit: ${text.slice(0, 120)}${spenders("owner/graphql")}`);
+        const wait = Number.isFinite(retry) ? retry * 1000 : r.headers["x-ratelimit-remaining"] === "0" && Number.isFinite(reset) ? Math.max(0, reset * 1000 - deps.now()) : undefined;
+        throw new RateLimited(wait, `GitHub rate limit: ${text.slice(0, 120)}${spenders("owner/graphql")}`);
       }
       if (REST_REJECTED.test(text)) throw new CursorRejected(text);
       // A GraphQL 200 carries its refusal inside `errors`: a FORBIDDEN the org's SSO or OAuth-app policy causes is the same

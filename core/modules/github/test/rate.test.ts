@@ -121,3 +121,11 @@ test("a GraphQL RATE_LIMITED inside a 200 answer pauses the account to the reset
   const r = await source.fetch("velocity:acme/api", { since: "2025-12-07T10:00:00Z", until: "2026-12-07T10:00:00Z" }, "history", {});
   expect(r).toMatchObject({ rateLimited: { retryAfterMs: RESET_S * 1000 - NOW } });
 });
+
+test("a GraphQL RATE_LIMITED that carries Retry-After waits that long, not for the unrelated primary window", async () => {
+  const gh = fakeGithub();
+  gh.gql("pr_window", () => ({ errors: [{ type: "RATE_LIMITED", message: "secondary" }] }));
+  const http = async (req: HttpRequest) => ({ ...(await gh.http(req)), headers: { ...budget(4000), "retry-after": "30" } });
+  const source = githubSource({ http, now: () => NOW, config: config(), rates: new Rates() });
+  expect(await source.fetch("velocity:acme/api", { since: "2025-12-07T10:00:00Z", until: "2026-12-07T10:00:00Z" }, "history", {})).toMatchObject({ rateLimited: { retryAfterMs: 30_000 } });
+});

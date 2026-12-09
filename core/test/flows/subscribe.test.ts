@@ -265,12 +265,12 @@ test("poison event is isolated and skipped visibly", () =>
 test("a failure that names a reset parks the subscription until then: no retry before it, no try counted, nothing poisoned", () =>
   run(async (s) => {
     const sub = await s.sub();
-    const reset = Date.now() + 1_500;
+    const reset = s.w.clock.offsetMs + Date.now() + 600_000;
     let runs = 0;
     const seen: string[] = [];
     s.ref.handle = async (events) => {
       runs++;
-      if (Date.now() < reset) throw new HandlerRetry("failed: pr_state failed: rate_limited: used up", reset);
+      if (s.w.clock.offsetMs + Date.now() < reset) throw new HandlerRetry("failed: pr_state failed: rate_limited: used up", reset);
       seen.push(...ids(events));
       return [];
     };
@@ -280,7 +280,7 @@ test("a failure that names a reset parks the subscription until then: no retry b
     expect(runs).toBe(1);
     expect((await s.subRow(sub)).tries).toBe(0);
     expect(await s.w.q("select 1 from core.dispositions where outcome = 'poison'")).toHaveLength(0);
-    await Bun.sleep(1_600);
+    s.w.clock.offsetMs += 601_000;
     await drained(s, sub);
     expect(seen.sort()).toEqual(["e1", "e2", "e3", "e4"]);
     expect(await s.w.q("select 1 from core.dispositions where outcome = 'poison'")).toHaveLength(0);

@@ -468,7 +468,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     const calls = ports.subscribers;
     if (!calls) return;
     const until = parked.get(s.id);
-    if (until !== undefined && until > Date.now()) return;
+    if (until !== undefined && until > deps.now().getTime()) return;
     parked.delete(s.id);
     const batch = await store.tx(async (tx) => {
       const through = await ceiling(tx, s.workspace_id);

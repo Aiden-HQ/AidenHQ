@@ -121,8 +121,8 @@ export class RetryAt extends Error {
 /** Whether `err` is a `RetryAt`, by name as well as class: a module's bundle may carry its own copy of the SDK. */
 export const retryAtOf = (err: unknown): number | undefined => (err instanceof Error && err.name === "RetryAt" && "at" in err && typeof err.at === "number" ? err.at : undefined);
 
-// A tool's rate-limit failure names its reset as `rate_limited: <what>; <whose> rate limit resets at <ISO time>` (the github module's own words).
-const RATE_LIMITED = /^rate_limited:.*\bresets at (\d{4}-\d{2}-\d{2}T[\d:.]+Z)\s*$/s;
+// A tool's rate-limit failure names its reset on its first line as `rate_limited: <what>; <whose> rate limit resets at <ISO time>` (the github module's own words; a hint may follow on later lines).
+const RATE_LIMITED = /^rate_limited:[^\n]*\bresets at (\d{4}-\d{2}-\d{2}T[\d:.]+Z)(?:\s|$)/;
 
 export async function readTool(ctx: Pick<HostApi, "tools">, connection: string, tool: string, args: unknown): Promise<unknown> {
   const r = z
