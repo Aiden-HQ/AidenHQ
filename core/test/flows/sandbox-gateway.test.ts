@@ -280,6 +280,12 @@ test("an upstream that drops a tool call's required arguments is asked around on
     [0.01, "gen-bad1"],
     [0.01, "gen-good1"],
   ]);
+  // The loss is counted: one event with the agent, model, tool and tool count, never the arguments.
+  const lost = await until("the lost call is recorded", async () => {
+    const r = (await w.db.store.pool.query("select body from events.log where workspace_id = $1 and kind = 'tool.args_lost'", [w.ws])).rows;
+    return r.length ? r : undefined;
+  });
+  expect(lost.map((r) => r.body)).toEqual([{ agent: "a", model: MODEL, tool: "slack_read", offered: 2 }]);
 
   // The run's next call avoids the upstream; an empty call to a tool that requires nothing is passed on as it is.
   w.or.reply(reply("gen-exec", "{}", "exec"));

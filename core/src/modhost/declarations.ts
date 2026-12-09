@@ -146,6 +146,8 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
       [ws, key, a.name, a.model ?? "role:default", a.effort ?? null, [...new Set([...heldSkills(a.skills, skills), ...extraOf(key)])], m.name, a.description ?? ""],
     );
     const id = AgentId.parse(Row.parse(up.rows[0] ?? refuse(`agent ${key} belongs to another module`)).id);
+    // `internal` is the module's own routing declaration, not an owner-editable subject: it never takes a task.
+    await tx.query("update core.agents set internal = $3 where workspace_id = $1 and id = $2", [ws, id, a.internal === true]);
     const seeds: [Extract<Subject, { kind: "agent" }>["field"], unknown][] = [
       ["name", a.name],
       ["models", a.models ?? {}],

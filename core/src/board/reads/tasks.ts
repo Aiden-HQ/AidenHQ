@@ -165,11 +165,12 @@ export async function boardRead(tx: Tx, i: BoardIn): Promise<Board> {
   );
   const buckets: Board["buckets"] = { triage: [], today: [], tomorrow: [], later: [], backlog: [] };
   for (const r of mine) buckets[bucketOf(r, today) ?? "triage"].push(cardOf(r, c));
-  const people = await tx.query("select id, name, model, enabled from core.agents where workspace_id = $1 order by name", [i.ws]);
+  const people = await tx.query("select id, name, model, enabled, internal from core.agents where workspace_id = $1 order by name", [i.ws]);
   const owner = await tx.query("select name from core.users where workspace_id = $1 and id = $2", [i.ws, i.user]);
   const assignees: Assignee[] = [
     { key: "me", kind: "me", name: z.string().catch("You").parse(owner.rows[0]?.name) },
-    ...people.rows.filter((a) => a.enabled === true).map((a) => ({ key: z.string().parse(a.id), kind: "agent" as const, name: z.string().parse(a.name), model: z.string().parse(a.model) })),
+    // A module's own identity is enabled for its calls but is not a work target.
+    ...people.rows.filter((a) => a.enabled === true && a.internal !== true).map((a) => ({ key: z.string().parse(a.id), kind: "agent" as const, name: z.string().parse(a.name), model: z.string().parse(a.model) })),
   ];
   const projects = await tx.query("select id, name from core.projects where workspace_id = $1 order by name", [i.ws]);
   const sched = await tx.query(
