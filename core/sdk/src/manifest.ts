@@ -21,13 +21,16 @@ export const MODULE_API = "1.0.0";
 const SEMVER = /^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)(-[0-9A-Za-z.-]+)?$/;
 // One or more caret ranges (`^1.2.0`, or `^1.4.0 || ^2.0.0` across a deprecation window): a major from a minimum version.
 const CORE_RANGE = /^\^\d+\.\d+\.\d+( \|\| \^\d+\.\d+\.\d+)*$/;
-const nums = (v: string) => v.split(/[.-]/).slice(0, 3).map(Number) as [number, number, number];
+const triple = (v: string) => {
+  const [major = 0, minor = 0, patch = 0] = v.split(/[.-]/).map(Number);
+  return { major, minor, patch };
+};
 /** Whether a `core:` range covers a module API version: some caret term has its major and is at or below it. */
 export function coreCovers(range: string, api: string = MODULE_API): boolean {
-  const [M, m, p] = nums(api);
+  const a = triple(api);
   return range.split(" || ").some((term) => {
-    const [tM, tm, tp] = nums(term.slice(1));
-    return tM === M && (tm < m || (tm === m && tp <= p));
+    const t = triple(term.slice(1));
+    return t.major === a.major && (t.minor < a.minor || (t.minor === a.minor && t.patch <= a.patch));
   });
 }
 /** The Board's own page names under its agent paths: an agent (teammate) key can't be one. */
@@ -565,8 +568,7 @@ const Routine = z.strictObject({
   // A slot files a run only while its pre-check finds something to do (`OnlyIf`); otherwise the slot passes with one
   // `schedule.skipped` event saying so, so a routine that has nothing to do costs no model run.
   only_if: OnlyIf.optional(),
-  // Keys a later phase owns: live vs scheduled wake, its run/not-run selector and legacy webhook.
-  // Accepted typed-loose (the `Later` pattern) so every module ports; each owner replaces its entry with a strict schema.
+  // Live vs scheduled wake, its run/not-run selector and legacy webhook.
   wake: z.string().optional(),
   when: z.record(z.string(), z.unknown()).optional(),
   webhook: z.union([z.boolean(), z.string()]).optional(),

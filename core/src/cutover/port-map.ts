@@ -693,7 +693,9 @@ function mapSubscribes(L: Obj, f: Findings, out: Obj): void {
   const subs: Obj = {};
   for (const [conn, sel] of Object.entries(L.subscribes)) {
     if (isObj(sel)) f.closed(["subscribes", conn], sel, SELECTOR_KEYS);
-    subs[conn] = { handler: `on_${slug(optional(conn)).replace(/-/g, "_")}`, filter: sel };
+    // A filter takes resources as a list (or "*"): one read from a setting is a person's to write out.
+    const filter = isObj(sel) && isObj(sel.resource) ? { ...sel, resource: todo(`resource reads setting ${String(sel.resource.setting)}: list the resources, or "*"`) } : sel;
+    subs[conn] = { handler: `on_${slug(optional(conn)).replace(/-/g, "_")}`, filter };
   }
   f.note(["subscribes"], "each subscription names a worker handler", "export a handler with that name from the worker (a subscriber returns keyed work, never a write)");
   out.subscribes = subs;
@@ -727,11 +729,11 @@ function mapMisc(L: Obj, f: Findings, out: Obj): void {
   if (L.provides !== undefined) f.note(["provides"], `provides ${JSON.stringify(L.provides)} is a legacy role: protocol 2 provides only publish_facts, review_gate and fleet_ops`, "declare provides by hand on the module that answers it");
   for (const k of ["codehost", "isolation"]) if (L[k] !== undefined) f.note([k], `${k} is retired: ${KEY_TABLE[k]?.slice("retired: ".length) ?? ""}`, "nothing to do");
   if (L.summon !== undefined) f.note(["summon"], "summon is declared on the source that reads the conversation now", "write it under sources.<name>.summon");
-  for (const k of ["journeys", "apps", "kind", "needs", "uses", "web_search", "group", "sample", "labels", "points", "default_grants", "calls"]) {
+  for (const k of ["apps", "kind", "needs", "uses", "web_search", "group", "sample", "labels", "points", "default_grants", "calls"]) {
     if (k === "uses" && isObj(L.uses)) out.uses = coreUses(L.uses, f);
     else if (L[k] !== undefined) out[k] = k === "default_grants" ? list(L[k]).map((g, i) => (isObj(g) ? { ...g, ...(g.when === undefined ? {} : { when: selector(g.when, ["default_grants", i, "when"], f) }), ...(g.unless === undefined ? {} : { unless: selector(g.unless, ["default_grants", i, "unless"], f) }) } : g)) : L[k];
   }
-  if (L.journeys !== undefined) f.note(["journeys"], "journeys correlate by subject, head and parent fields now", "add the head and parent field names each journey reads (code host task)");
+  if (L.journeys !== undefined) f.note(["journeys"], "legacy journeys are not carried: a journey is keyed by name and starts and ends on one event kind each now", "write journeys by hand in the manifest's shape (core/sdk/src/manifest.ts Journeys)");
   if (L.apps !== undefined) {
     f.note(["apps"], "apps are carried as declared; their code folder moves with the apps platform port", "port the app folder with the apps platform");
     // A malformed list is kept as written, so the schema names it.
