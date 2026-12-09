@@ -164,10 +164,12 @@ async function watch(q: Query, e: Ev, n: number, fleet: boolean): Promise<Effect
   return [];
 }
 
-/** A closed PR's open fix tasks are told there is nothing left to do (no effect closes another agent's task). */
+/** A closed PR's open fix tasks, and the task that opened it, are told there is nothing left to do (no effect closes another agent's task). */
 async function closeFixes(q: Query, e: Ev, repo: string, n: number, how: string): Promise<Effect[]> {
   const { rows } = await q("update fixes set ended = true where repo = $1 and number = $2 and task is not null and not ended returning task", [repo, n]);
-  return rows.map((r) => ({ position: e.position, kind: "comment" as const, task: String(r.task), body: `${url(e.repo, n)} was ${how}: nothing is left to fix on it. Close this task.` }));
+  // The opener's task is told once, and only when the PR ended: a hand-back to a person leaves it be.
+  const opener = how.startsWith("handed back") ? [] : (await q("with was as (select task from adoptions where repo = $1 and number = $2 and task is not null for update) update adoptions a set task = null from was where a.repo = $1 and a.number = $2 returning was.task", [repo, n])).rows;
+  return [...rows, ...opener].map((r) => ({ position: e.position, kind: "comment" as const, task: String(r.task), body: `${url(e.repo, n)} was ${how}: nothing is left to fix on it. Close this task.` }));
 }
 
 async function onPr(q: Query, ctx: HostApi, e: Ev, n: number, cfg: Cfg, later = false): Promise<Effect[]> {

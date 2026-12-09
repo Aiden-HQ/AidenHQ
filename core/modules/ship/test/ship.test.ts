@@ -339,10 +339,17 @@ test("a fleet PR's hold comments on its own task, and a cap hold clears at a new
   const out = await throughRepair(h, event("pull_request.opened", { number: 11, head: "h1" }, { author: "aidenhq" }));
   expect(out).toEqual(expect.arrayContaining([expect.objectContaining({ kind: "comment", task: "t1", body: expect.stringContaining("cap") }), expect.objectContaining({ tool: "pr_note" })]));
   expect(calls(out, "pr_assign")).toEqual([]);
+  // Held, the opener may push to resume it; once Ship rounds it again, only the fix tasks Ship files may push.
+  const pushes = () => op(h as ShipWorld, "codehost:facts", { repo: REPO, branch: "agent/1/x", task: "t1" });
+  expect(await pushes()).toMatchObject({ ship: { filedOn: ["t1"] } });
   await h.setting("ship", ship);
   await h.facts({ task: "t1", head: "h2", dirty: true });
   expect(tasks(await throughRepair(h, event("pull_request.synchronize", { number: 11 })))).toHaveLength(1);
   expect((await rows(h, "select state from mod_ship.adoptions"))[0]?.state).toBe("active");
+  expect(await pushes()).toMatchObject({ ship: { filedOn: [] } });
+  // The PR ending tells the opener's task, once.
+  const ended = await feed(h, event("codehost.pr_changed", { number: 11, change: "merged" }));
+  expect(ended).toEqual([expect.objectContaining({ kind: "comment", task: "t1", body: expect.stringContaining("was merged") })]);
 });
 
 test("a stacked PR moves onto the default branch, then takes it in once; a behind PR is updated; a queued merge is a wait", async () => {

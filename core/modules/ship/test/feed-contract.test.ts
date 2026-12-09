@@ -81,8 +81,8 @@ test("Ship reads the GitHub source's own events: fleet PRs by the task record, D
   ]);
   // Only a person's PR is watched for the quiet-PR duty: never a bot's or a fleet task's.
   expect(await q("select number from mod_ship.watched")).toEqual([{ number: 33 }]);
-  // The task that opened the fleet PR keeps pushing to it once Ship holds it.
+  // Ship owns an active PR: the task that opened it is not among the tasks that may push (only the fix tasks Ship files are).
   const facts = await h.host.workers.invoke("ship", "codehost:facts", { repo: REPO, branch: "branch-32", task: "t32" }, 20_000, {});
   if (!("ok" in facts)) throw new Error(facts.why);
-  expect(facts.value).toMatchObject({ ship: { number: 32, filedOn: ["t32"] } });
+  expect(facts.value).toMatchObject({ ship: { number: 32, task: "t32", filedOn: [] } });
 }, 60_000);
