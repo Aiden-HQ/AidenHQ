@@ -128,6 +128,9 @@ subscribes:
     filter:
       kind:
         - call.outcome
+        # The module's tick (`ticks:` below): an opening review a PR is owed is queued, and a mandatory review that failed or
+        # wasn't posted runs again by itself after a backoff (src/subscriber.ts onTick).
+        - code-review.tick
   # A check the module started has ended: its result is read from the kernel, verified and recorded (src/runs.ts).
   core:
     handler: on_check_finished
@@ -151,6 +154,9 @@ subscribes:
         # A repo's resync (the feed's first read, as after a cutover) names nothing to classify: its delivery starts the reviews
         # already queued, such as one the cutover carried, without waiting for a pull request event.
         - github.resync
+ticks:
+  heal:
+    schedule: "* * * * *"
 # The review is a step of the pull request's journey (the github module's `journeys:`): the kernel records its check's start and end.
 checks:
   code-review:
