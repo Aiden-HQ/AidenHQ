@@ -599,11 +599,12 @@ test("a re-run GitHub refused goes on to the CI fix at once, not after its grace
   const fallback = await said(h, `rerun:${REPO}#26@h1`, "pr_rerun", "failed", 'the vendor refused the write: 403 {"message":"This workflow run cannot be retried"}');
   expect(calls(fallback, "pr_rerun")).toEqual([]);
   expect(tasks(fallback)).toEqual([expect.objectContaining({ markers: [`ship:fix:${REPO}#26:h1:g1:ci`] })]);
-  // Runs someone else re-ran between the decision and the send: their re-run is under way, so the grace stands.
+  // The red runs changed between the decision and the send, so nothing was sent: the re-run is asked again with the runs as they are.
   await h.facts({ task: "t1", head: "h2", checks: { state: "red", failing: 1 } });
   expect(calls(await feed(h, event("pull_request.synchronize", { number: 26, head: "h2" })), "pr_rerun")).toHaveLength(1);
-  expect(await said(h, `rerun:${REPO}#26@h2`, "pr_rerun", "refused", "acme/api#26's red runs or wedged jobs changed since the re-run was decided: nothing was sent")).toEqual([]);
-  expect(tasks(await feed(h, event("check_run.completed", { head: "h2", prs: [26] })))).toEqual([]);
+  const retry = await said(h, `rerun:${REPO}#26@h2`, "pr_rerun", "refused", "acme/api#26's red runs or wedged jobs changed since the re-run was decided: nothing was sent");
+  expect(calls(retry, "pr_rerun")).toEqual([{ repo: REPO, number: 26, head: "h2" }]);
+  expect(tasks(retry)).toEqual([]);
   // A refusal for a head Ship no longer holds asks nothing.
   expect(await said(h, `rerun:${REPO}#26@h0`, "pr_rerun", "refused", "no red Actions run")).toEqual([]);
 });

@@ -313,14 +313,14 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
     await q("update adoptions set head = $3, head_at = now(), regen = $4, retargeted = false, wakes = 0, merge_asked = null, merge_asked_at = null, state = case when state = 'held' and held_kind in ('cap', 'stall') and held_for is distinct from 'reapprove' then 'active' else state end, held_kind = case when state = 'held' and held_kind in ('cap', 'stall') and held_for is distinct from 'reapprove' then null else held_kind end where repo = $1 and number = $2", [repo, n, f.head, regen]);
     r = (await adoption(q, repo, n)) ?? r;
   }
-  // A fork whose author stopped letting maintainers push: Ship can't work it.
-  if (r.fork && !f.canModify && f.state === "open" && r.state === "active") return hold(q, e, n, r, { kind: "hold", hold: "fork", why: "its fork no longer lets maintainers push" }, out);
-  // A PR held for a person's fresh review resumes once an approval lands at the same head and the approval check passes it.
   // A hold on the code host's refusal lifts once it no longer refuses at that head (a change request dismissed, a rule changed).
   if (r.state === "held" && r.held_kind === "stall" && r.held_why?.startsWith(REFUSES) && f.state === "open" && f.head === r.head && f.verdict.do !== "fail") {
     await q("update adoptions set state = 'active', held_kind = null, held_why = null where repo = $1 and number = $2", [repo, n]);
     r = { ...r, state: "active", held_kind: null, held_why: null };
   }
+  // A fork whose author stopped letting maintainers push: Ship can't work it.
+  if (r.fork && !f.canModify && f.state === "open" && r.state === "active") return hold(q, e, n, r, { kind: "hold", hold: "fork", why: "its fork no longer lets maintainers push" }, out);
+  // A PR held for a person's fresh review resumes once an approval lands at the same head and the approval check passes it.
   if (r.state === "held" && r.held_for === "reapprove" && f.state === "open" && f.approved && f.holds === "pass" && f.head === r.head) {
     await q("update adoptions set state = 'active', held_for = null, held_kind = null, held_why = null where repo = $1 and number = $2", [repo, n]);
     r = { ...r, state: "active", held_for: null, held_kind: null };
@@ -590,8 +590,13 @@ export async function onOutcome(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg):
     // A re-run that was not made (GitHub refused it, or no red run was left to re-run) is past its grace: the PR is rounded now,
     // and a red head goes on to the CI fix instead of waiting on a re-run that will never come.
     if (kind === "rerun") {
-      // Runs that changed since it was decided were re-run by someone else meanwhile: the grace stands.
-      if ((o.data.body.outcome !== "failed" && o.data.body.outcome !== "refused") || /changed since the re-run was decided/.test(o.data.body.why)) return [];
+      if (o.data.body.outcome !== "failed" && o.data.body.outcome !== "refused") return [];
+      // The red runs changed between the decision and the send (re-run by someone, or another went red): nothing was sent, so the
+      // re-run is asked again with the runs as they are now.
+      if (/changed since the re-run was decided/.test(o.data.body.why)) {
+        const gone = await q("delete from asks where repo = $1 and number = $2 and head = $3 and kind = 'rerun' returning kind", [repo, n, head]);
+        return gone.rowCount ? again(q, ctx, o.data.position, { repo, number: n }, cfg) : [];
+      }
       const moved = await q("update asks set at = least(at, now() - interval '1 hour') where repo = $1 and number = $2 and head = $3 and kind = 'rerun' returning kind", [repo, n, head]);
       return moved.rowCount ? again(q, ctx, o.data.position, { repo, number: n }, cfg) : [];
     }
