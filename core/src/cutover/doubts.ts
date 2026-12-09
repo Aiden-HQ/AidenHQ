@@ -32,6 +32,10 @@ const COMMENT_PROOF_MIN = 40;
 const SYSTEM: Actor = { kind: "system" };
 const UNCERTAIN_MARKER = "import:uncertain";
 const UNCERTAIN_TITLE = "Move to the new core: writes with an unknown outcome";
+const UNCERTAIN_TASK = "import:uncertain-task";
+const KERNEL = "data/kernel/kernel.db";
+const BEGIN = "<!-- import:uncertain:begin -->";
+const END = "<!-- import:uncertain:end -->";
 
 /** The imported tasks as their writes named them: a legacy identifier by the number the import kept, Paperclip's id by the import's map. */
 type Tasks = {
@@ -142,22 +146,31 @@ async function judge(r: z.infer<typeof Row>, facts: DoubtFacts, tasks: Tasks): P
 
 const uncertainBody = (rows: z.infer<typeof Remaining>[]): string => {
   const lines = rows.map((r) => `- \`${r.connection}.${r.tool}\` (${r.kind}, legacy record ${r.legacy})${r.task_number === null ? "" : ` on T-${r.task_number}`}: its outcome is unknown — [open the exact request and record whether it arrived](#/approvals/${r.id})`);
-  return [
+  return [BEGIN,
     `${rows.length} write${rows.length === 1 ? "" : "s"} made before the move to the new core may or may not have reached ${rows.length === 1 ? "its vendor" : "their vendors"}. None of them was sent again, and none will be.`,
     "",
     "Each is recorded as unknown. Open its card to see the exact stored request (whatever its place in Agents › Decisions) and record whether it arrived. Nothing is re-sent automatically: if one did not arrive, ask for it again on its task. Close this task once every write has been checked.",
     "",
     ...lines,
+    END,
   ].join("\n");
 };
 
-/** The imported writes still unknown: durable provenance, never a self-task, because an import files none. */
+/** Replace only the generated list, keeping notes the owner wrote outside it. */
+const refreshedBody = (current: string, rows: z.infer<typeof Remaining>[]): string => {
+  const body = uncertainBody(rows);
+  const begin = current.indexOf(BEGIN);
+  const end = current.indexOf(END);
+  return begin >= 0 && end > begin ? `${current.slice(0, begin)}${body}${current.slice(end + END.length)}` : `${current}\n\n${body}`;
+};
+
+/** The imported writes still unknown: durable provenance, never a self-task, because an import files none. A resumed imported send is a new one. */
 async function remaining(store: Store): Promise<z.infer<typeof Remaining>[]> {
   const { rows } = await store.pool.query(
     `select w.workspace_id, w.id, w.connection, w.tool, t.number as task_number,
             w.origin->'request'->>'kind' as kind, w.origin->>'legacy' as legacy
      from core.writes w left join core.tasks t on t.workspace_id = w.workspace_id and t.id = w.task_id
-     where w.state = 'unknown' and w.origin->>'kind' = 'import' and w.effect_key like 'import:write:%'
+     where w.state = 'unknown' and w.origin->>'kind' = 'import' and w.origin->'request'->>'plan' = 'delivery' and w.effect_key like 'import:write:%'
      order by w.created_at, w.id`,
   );
   return rows.map((r) => Remaining.parse(r));
@@ -166,8 +179,9 @@ async function remaining(store: Store): Promise<z.infer<typeof Remaining>[]> {
 async function syncUncertain(d: { store: Store; work: WorkDeps }, tx: Tx, ws: WorkspaceId, rows: z.infer<typeof Remaining>[]): Promise<void> {
   const open = await tx.query(
     `select t.id, t.body from core.tasks t join core.task_markers m on m.workspace_id = t.workspace_id and m.task_id = t.id
+       join cutover.obligations o on o.workspace_id = t.workspace_id and o.task_id = t.id and o.disposition = 'imported' and o.key like $3
      where t.workspace_id = $1 and m.marker = $2 and t.status not in ('done', 'cancelled') order by t.number desc limit 1`,
-    [ws, UNCERTAIN_MARKER],
+    [ws, UNCERTAIN_MARKER, `${UNCERTAIN_TASK}%`],
   );
   const current = open.rows[0] ? z.object({ id: TaskId, body: z.string().nullable() }).parse(open.rows[0]) : undefined;
   if (!rows.length) {
@@ -176,7 +190,8 @@ async function syncUncertain(d: { store: Store; work: WorkDeps }, tx: Tx, ws: Wo
   }
   const body = uncertainBody(rows);
   if (current) {
-    if (current.body !== body) await tx.query("update core.tasks set body = $3, updated_at = now() where workspace_id = $1 and id = $2", [ws, current.id, body]);
+    const next = refreshedBody(current.body ?? "", rows);
+    if (next !== current.body) await tx.query("update core.tasks set body = $3, updated_at = now() where workspace_id = $1 and id = $2", [ws, current.id, next]);
     return;
   }
   const owner = UserId.optional().parse((await tx.query("select id from core.users where workspace_id = $1 and role = 'owner' order by created_at limit 1", [ws])).rows[0]?.id);
@@ -195,6 +210,10 @@ async function syncUncertain(d: { store: Store; work: WorkDeps }, tx: Tx, ws: Wo
     effect: { key: `${UNCERTAIN_MARKER}:${oldest.id}`, item: UNCERTAIN_MARKER },
   });
   await tx.query("update core.tasks set labels = array_append(labels, 'needs-response') where workspace_id = $1 and id = $2 and not ('needs-response' = any(labels))", [ws, task]);
+  await tx.query(
+    "insert into cutover.obligations (workspace_id, key, store, legacy_state, disposition, task_id, payload) values ($1, $2, $3, $4, 'imported', $5, $6) on conflict do nothing",
+    [ws, `${UNCERTAIN_TASK}:${oldest.id}`, KERNEL, "records.uncertain", task, "{}"],
+  );
 }
 
 /** One owner item per workspace, built from what no proof settled; an open one is refreshed, and one with nothing left is closed. */
@@ -204,8 +223,9 @@ async function syncUncertainItems(d: { store: Store; work: WorkDeps }): Promise<
   for (const r of rows) groups.set(r.workspace_id, [...(groups.get(r.workspace_id) ?? []), r]);
   const open = await d.store.pool.query(
     `select distinct t.workspace_id::text as workspace_id from core.tasks t join core.task_markers m on m.workspace_id = t.workspace_id and m.task_id = t.id
+       join cutover.obligations o on o.workspace_id = t.workspace_id and o.task_id = t.id and o.disposition = 'imported' and o.key like $2
      where m.marker = $1 and t.status not in ('done', 'cancelled')`,
-    [UNCERTAIN_MARKER],
+    [UNCERTAIN_MARKER, `${UNCERTAIN_TASK}%`],
   );
   for (const r of open.rows) {
     const ws = z.string().parse(r.workspace_id);
@@ -226,7 +246,7 @@ export async function settleDoubts(d: { store: Store; writes: Writes; work: Work
   const { rows } = await d.store.pool.query(
     `select w.workspace_id, w.id, w.task_id::text as task_id, w.created_at, w.args, w.origin->'request'->>'kind' as kind, t.status
      from core.writes w left join core.tasks t on t.workspace_id = w.workspace_id and t.id = w.task_id
-     where w.state = 'unknown' and w.origin->>'kind' = 'import' and w.effect_key like 'import:write:%' order by w.created_at`,
+     where w.state = 'unknown' and w.origin->>'kind' = 'import' and w.origin->'request'->>'plan' = 'delivery' and w.effect_key like 'import:write:%' order by w.created_at`,
   );
   const tasks = storeTasks(d.store);
   let settled = 0;
