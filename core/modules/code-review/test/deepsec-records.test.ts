@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,17 +7,15 @@ import { gunzipSync, gzipSync } from "node:zlib";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { layCarried, leave } from "../recipe/deepsec.ts";
 import { INPUT_MAX, mergeRecords, mergeText } from "../src/deepsec-store.ts";
-import { finishCheck, keptFiles, reviewWorld, type ReviewWorld } from "./world.ts";
+import { sharedWorld } from "../../../test/shared-world.ts";
+import { finishCheck, keptFiles, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
 
 // deepsec's records between runs (legacy deepsec-store.ts and the engine's `deepsecData`/`absorbDeepsec`): handed in as a check input
 // (base64 text of the gzip), the changed ones laid over the held ones when the check ends.
 
-let h: ReviewWorld | undefined;
-afterEach(async () => {
-  await h?.close();
-  h = undefined;
-  keptFiles.clear();
-});
+// One world for the file, emptied before each journey; journeys use their own PRs and filter what they read.
+const fresh = sharedWorld(bootReviewWorld, resetReviewWorld);
+let h: ReviewWorld;
 
 const A = "a".repeat(40);
 const B = "b".repeat(40);
@@ -92,7 +90,7 @@ const specOf = async (x: HostWorld, run: string) => ((await x.core.store.pool.qu
 const stored = async (x: HostWorld) => (await x.db.owner.pool.query(`select data from ${T}.deepsec_records where repo = $1`, [REPO])).rows[0]?.data as string | undefined;
 
 test("a deepsec run is handed the repo's earlier records and its changed ones are laid over them, whatever the review came to", async () => {
-  h = await reviewWorld({ code_review: { repos: [{ repo: REPO, rules: [{ tier: "standard" }] }] } });
+  h = await fresh({ code_review: { repos: [{ repo: REPO, rules: [{ tier: "standard" }] }] } });
   const first = await deepsecAudit(h, A);
   // Nothing is held yet: the run starts with no records.
   expect((await specOf(h, first)).deepsec_data).toBe("");
@@ -121,13 +119,13 @@ test("a deepsec run is handed the repo's earlier records and its changed ones ar
 });
 
 test("records more than a check input holds are not handed in: the run starts afresh", async () => {
-  h = await reviewWorld({ code_review: { repos: [{ repo: REPO, rules: [{ tier: "standard" }] }] } });
+  h = await fresh({ code_review: { repos: [{ repo: REPO, rules: [{ tier: "standard" }] }] } });
   await h.db.owner.pool.query(`insert into ${T}.deepsec_records (repo, data) values ($1, $2)`, [REPO, "A".repeat(INPUT_MAX + 1)]);
   expect((await specOf(h, await deepsecAudit(h, A))).deepsec_data).toBe("");
 });
 
 test("records that grow past the cap are dropped, so the next run starts afresh instead of replaying a stale snapshot", async () => {
-  h = await reviewWorld({ code_review: { repos: [{ repo: REPO, rules: [{ tier: "standard" }] }] } });
+  h = await fresh({ code_review: { repos: [{ repo: REPO, rules: [{ tier: "standard" }] }] } });
   const first = await deepsecAudit(h, A);
   await h.db.owner.pool.query(`insert into ${T}.deepsec_records (repo, data) values ($1, $2)`, [REPO, text({ records: { "src/a.ts": rec("src/a.ts", t1) } })]);
   // A kept file whose merge is over the cap (incompressible text).

@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
+import { afterAll, afterEach, describe, expect, setDefaultTimeout, spyOn, test } from "bun:test";
 import { mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -6,7 +6,7 @@ import { connectionsFor, credentialsCheck, importLegacy, verifyImport } from "..
 import { connectionDir, type NetPolicy } from "../../src/modhost/index.ts";
 import { createSettings, NO_MODULES, urlProblem } from "../../src/settings/index.ts";
 import { credentialsPort, manifestOf } from "../cutover-credentials.ts";
-import { EVENTS as KERNEL_EVENTS, importedWorld, KERNEL, type Imported } from "../cutover-world.ts";
+import { EVENTS as KERNEL_EVENTS, dropImportedTemplate, importedWorld, KERNEL, type Imported } from "../cutover-world.ts";
 
 setDefaultTimeout(60_000);
 
@@ -79,6 +79,7 @@ connections:
 const token = (o: Record<string, unknown> = {}) => JSON.stringify({ access_token: `at-${SECRET}`, refresh_token: `rt-${SECRET}`, expires_at: FAR, client_id: "c1", token_endpoint: "https://t.example/token", ...o });
 
 let open: Imported | undefined;
+afterAll(dropImportedTemplate);
 afterEach(async () => {
   await open?.close();
   open = undefined;
@@ -366,9 +367,9 @@ describe("a held kernel", () => {
     await save(Date.now() - 1000);
     expect(await port.get("notion")).toBeUndefined();
     expect(asked).toBe(0);
-    // Open, the same expired token is refreshed.
+    // Open, the same expired token is refreshed; the vendor's 500 is an outage, never a sign-out.
     held = false;
-    await port.get("notion");
+    await expect(port.get("notion")).rejects.toThrow("Notion could not renew its sign-in");
     expect(asked).toBe(1);
   });
 });

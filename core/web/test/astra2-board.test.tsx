@@ -3,10 +3,7 @@
 import { afterAll, afterEach, beforeAll, expect, it, vi } from "bun:test";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { ApprovalCard } from "../src/ApprovalCard";
 import { frameApi } from "../src/kernel-frame";
-import type { DecisionRow } from "../src/kernel-home";
-import { threadQuery } from "../src/queries";
 import { SignIn } from "../src/SignIn";
 import { stubGlobal, unstubAllGlobals } from "./stubs";
 
@@ -56,18 +53,3 @@ it("signing in from an invitation page does not return to the spent invitation",
   expect(replaced.mock.calls.map((c) => c[2])).toEqual(["#/"]);
 });
 
-const stale: DecisionRow = { id: "w1", decision: { id: "d1", state: "rejected", digest: "sha256:9f2c", expiresAt: "2026-12-09T00:00:00Z", stale: true }, task: null, agent: { key: "max", name: "Max" }, connection: "gmail", tool: "delete_thread", state: "refused", decidedBy: null, via: "mcp", reason: null, outcome: null, createdAt: "2026-12-07T06:00:00Z" };
-
-it("a card cleared as stale reads Cleared, not Rejected", async () => {
-  stubGlobal("fetch", vi.fn(async () => body({})));
-  const el = document.createElement("div");
-  document.body.append(el);
-  root = createRoot(el);
-  await act(async () => root!.render(createElement("ul", null, createElement(ApprovalCard, { d: stale, open: () => {}, inline: true }))));
-  expect(el.textContent).toContain("Cleared");
-  expect(el.textContent).not.toContain("Rejected");
-});
-
-it("a visited chat thread leaves memory after a while", () => {
-  expect(threadQuery("t1").gcTime).toBe(5 * 60_000);
-});

@@ -29,6 +29,8 @@ export const AGENT_KEY = /^[a-z0-9][a-z0-9-]{0,62}$/;
 export const THIRD_PARTY_HOSTS: readonly string[] = ["github.com"];
 const NET_MS = 120_000;
 const short = (s: string) => createHash("sha256").update(s).digest("hex").slice(0, 16);
+// A repository's address may carry `.git` or a trailing slash, and equal addresses must compare equal.
+const sameRepo = (a: string, b: string) => a.replace(/\/+$/, "").replace(/\.git$/, "") === b.replace(/\/+$/, "").replace(/\.git$/, "");
 // Third-party text: one line, control characters dropped, capped.
 const plainText = (v: unknown, max: number) => (typeof v === "string" ? v : "").replace(/[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, " ").replace(/\s+/g, " ").trim().slice(0, max);
 
@@ -102,7 +104,7 @@ export function sourceOf(src: unknown, where: string, within?: Where, sha?: unkn
     return { url: within.url, path: posix.join(within.path, relPath(src, where)).replace(/^\.$/, ""), sha: within.sha, ...(within.owned ? { owned: true } : {}) };
   }
   const w = remoteOf(src, where, sha);
-  if (owned) return { ...w, owned: true };
+  if (owned || (within?.owned === true && w.url.startsWith("https://") && sameRepo(w.url, within.url))) return { ...w, owned: true };
   if (!THIRD_PARTY_HOSTS.includes(/^https:\/\/([\w.-]+)\//.exec(w.url)?.[1] ?? "")) throw new Error(`${where}: a marketplace may point a module only at https on ${THIRD_PARTY_HOSTS.join(", ")} (got ${w.url})`);
   return w;
 }
@@ -147,11 +149,25 @@ export function marketplaceEntries(json: unknown, where: string): { name: string
   return json.plugins.flatMap((p) => (isMap(p) && typeof p.name === "string" && NAME.test(p.name) ? [{ name: p.name, source: p.source }] : []));
 }
 
-const cacheRepo = (url: string, f: FetchOpts) => join(f.cacheDir, "git", `${short(url)}.git`);
+// Objects a credentialed fetch fills live apart from the public cache, so an unowned source never reads them.
+const trust = (owned: boolean) => (owned ? "owned" : "public");
+const cacheRepo = (url: string, owned: boolean, f: FetchOpts) => join(f.cacheDir, "git", trust(owned), `${short(url)}.git`);
 
-// The bare cache repository of `url`; one cut off mid-init has no HEAD and is initialised again.
-async function bareRepo(url: string, f: FetchOpts): Promise<string> {
-  const repo = cacheRepo(url, f);
+// The bare cache repository of `url` for a fetch of this trust; one cut off mid-init has no HEAD and is initialised again.
+async function bareRepo(url: string, owned: boolean, f: FetchOpts): Promise<string> {
+  const repo = cacheRepo(url, owned, f);
+  // A cache fetched before the trust split lives at `git/<short>.git`; it may hold the owner's objects, so only an owned fetch moves it.
+  if (owned && !existsSync(join(repo, "HEAD"))) {
+    const legacy = join(f.cacheDir, "git", `${short(url)}.git`);
+    if (existsSync(join(legacy, "HEAD")) && !existsSync(repo)) {
+      mkdirSync(join(repo, ".."), { recursive: true });
+      try {
+        renameSync(legacy, repo);
+      } catch {
+        // Another writer moved it first: its repo is read below.
+      }
+    }
+  }
   if (!existsSync(join(repo, "HEAD"))) {
     mkdirSync(repo, { recursive: true });
     await (f.run ?? spawnRun)(["git", "init", "-q", "--bare", repo], { timeoutMs: 30_000, env: gitEnv() });
@@ -159,10 +175,11 @@ async function bareRepo(url: string, f: FetchOpts): Promise<string> {
   return repo;
 }
 
-/** The bare cache repository of `w.url`, holding `w.sha` (fetched by sha, else every branch) and checked to be that commit. */
+/** The bare cache repository of `w.url` for `w`'s trust, holding `w.sha` (fetched by sha, else every branch) and checked to be that commit. */
 async function repoAt(w: Where, f: FetchOpts, deadline?: number): Promise<string> {
   if (!SHA.test(w.sha)) throw new Error(`${w.url}: ${JSON.stringify(w.sha)} is not a 40-character sha (a ref is refused)`);
-  const repo = await bareRepo(w.url, f);
+  const owned = w.owned === true;
+  const repo = await bareRepo(w.url, owned, f);
   if (!(await has(f, repo, w.sha))) {
     const net = () => ({ owned: w.owned === true, timeoutMs: netMs(deadline), url: w.url });
     try {
@@ -185,7 +202,7 @@ const MIN_PIN_AGE_MS = 7 * 24 * 3600_000;
  */
 export async function resolveRef(f: FetchOpts, url: string, ref: string, now: () => number = Date.now): Promise<{ sha: string; date: string } | Refused> {
   try {
-    const repo = await bareRepo(url, f);
+    const repo = await bareRepo(url, true, f);
     // Into a ref of its own: FETCH_HEAD is shared by every fetch into this cache.
     const tmp = `refs/resolve/${randomBytes(8).toString("hex")}`;
     try {
@@ -259,7 +276,7 @@ async function staged(dest: string, fill: (tmp: string) => Promise<void>): Promi
 
 /** The tree at `w` in the cache, extracted once per sha and path: marketplace indexes and listed modules. */
 async function cachedTree(w: Where, f: FetchOpts, deadline?: number): Promise<string> {
-  const dest = join(f.cacheDir, "trees", `${w.sha}-${short(`${w.url}\0${w.path}`)}`);
+  const dest = join(f.cacheDir, "trees", trust(w.owned === true), `${w.sha}-${short(`${w.url}\0${w.path}`)}`);
   if (!existsSync(dest)) await staged(dest, (tmp) => extract(w, f, tmp, deadline));
   return dest;
 }
@@ -280,10 +297,18 @@ const named = (dir: string, name: string): string | undefined => {
   return m.name === name ? undefined : `its manifest names ${typeof m.name === "string" ? plainText(m.name, 63) : "no module"}, not ${name}`;
 };
 
-// A third-party module's folder: one per repository, folder and commit, so a pin never reads another source's tree.
-const thirdPartyDir = (root: string, name: string, w: Where) => join(root, "third-party", name, `${w.sha}-${short(`${w.url}\0${w.path}`)}`);
+// A third-party module's folder, one per repository, folder, commit and trust; owned keeps the older path, unowned lives under `.public`.
+const thirdPartyDir = (root: string, name: string, w: Where) => join(root, "third-party", ...(w.owned === true ? [] : [".public"]), name, `${w.sha}-${short(`${w.url}\0${w.path}`)}`);
 
-/** A third-party module at its pin, in `<root>/third-party/<name>/<sha>-<source>/`, its manifest naming it `name`. */
+/** An installed pin's tree: its own trust's path, else the same tree at the other trust's path. */
+function installedTree(root: string, name: string, w: Where): string | undefined {
+  const dir = thirdPartyDir(root, name, w);
+  if (existsSync(dir)) return dir;
+  const other = thirdPartyDir(root, name, { ...w, owned: w.owned !== true });
+  return existsSync(other) ? other : undefined;
+}
+
+/** A third-party module at its pin, under `third-party/<name>/` or `third-party/.public/<name>/` by trust, its manifest naming it `name`. */
 export async function fetchThirdParty(f: FetchOpts, root: string, name: string, w: Where): Promise<{ dir: string } | Refused> {
   if (!NAME.test(name)) return { refused: `${JSON.stringify(name)} is not a module name` };
   if (!SHA.test(w.sha)) return { refused: `${name}: ${JSON.stringify(w.sha)} is not a 40-character sha (a ref is refused)` };
@@ -493,16 +518,19 @@ export async function pinnedRoots(store: Store, ws: WorkspaceId, o: { root: stri
         return { name, tier: "local", dir: join(at, "module") };
       }
       if (tier !== "third-party") return { refused: `${name} is ${tier}: a marketplace pin is a third-party module's` };
+      // The marketplace only says whether that repository is the owner's own (its credentials and local paths); without
+      // it, the pin recovers as any public source does.
+      const m = o.marketplaces.find((x) => x.name === s.marketplace);
+      const owned = Boolean(m?.at.owned && sameRepo(s.url, m.at.url));
       // Exactly the repository, folder and commit the owner approved, never where the marketplace lists the module now.
-      let dir = thirdPartyDir(o.root, name, { url: s.url, path: s.path, sha: s.sha });
-      if (!existsSync(dir)) {
-        // The marketplace only says whether that repository is the owner's own (its credentials and local paths); without
-        // it, the pin recovers as any public source does.
-        const m = o.marketplaces.find((x) => x.name === s.marketplace);
+      const where = { url: s.url, path: s.path, sha: s.sha, ...(owned ? { owned: true } : {}) };
+      // An installed tree keeps loading: its own trust's path, or the same tree at the other trust's path.
+      let dir = installedTree(o.root, name, where);
+      if (dir === undefined || !existsSync(dir)) {
         let w: Where;
         try {
           const path = s.path === "" ? "" : relPath(s.path, name);
-          w = m?.at.owned && s.url === m.at.url ? { url: s.url, path, sha: s.sha, owned: true } : { ...sourceOf({ source: "url", url: s.url, sha: s.sha }, name), path };
+          w = owned ? { url: s.url, path, sha: s.sha, owned: true } : { ...sourceOf({ source: "url", url: s.url, sha: s.sha }, name), path };
         } catch (e) {
           return { refused: errText(e) };
         }

@@ -15,7 +15,6 @@ export const board = {
   agentsActive: 0, google: null, signIns: [], schedules: [], timeFormat: "24h", appHosts: {}, spend: null,
 };
 
-const face = (key: string, name: string, job: string) => ({ key, name, job, face: null, state: "needs" as const });
 export const card = {
   id: "k-00000000000000a1", identifier: "WOR-818", action: "deploy", target: "invoices", digest: "sha256:9f2c", sentence: "Deploy the invoices app",
   reads: "Read only", changes: "", cost: "", details: "", requestedBy: "Iris", state: "pending", tier: 2, reason: "", review: null, decidedBy: null,

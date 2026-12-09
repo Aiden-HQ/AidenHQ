@@ -1,4 +1,4 @@
-import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
+import { afterAll, afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { chmodSync, cpSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,7 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { archiveLegacy, postReport, runStage, stageCopy, storeCensus, type ControlDeps } from "../../src/cutover/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
 import { buildLegacyMini, type LegacyMini } from "../fixtures/legacy-mini/index.ts";
-import { CONN, importedWorld, KERNEL, LEGACY_SHA, type Imported } from "../cutover-world.ts";
+import { CONN, dropImportedTemplate, importedWorld, KERNEL, LEGACY_SHA, type Imported } from "../cutover-world.ts";
 
 // Legacy data no official module owns (a local module's store, a table the map does not name in a store it does) is never a
 // reason to stop the cutover: it is copied untouched into the archive, listed in the report, and reported once by the chief of staff.
@@ -16,6 +16,7 @@ setDefaultTimeout(60_000);
 const RELAY = "data/modules/relay/relay/relay.sqlite";
 let mini: LegacyMini | undefined;
 let open: Imported | undefined;
+afterAll(dropImportedTemplate);
 afterEach(async () => {
   mini?.close();
   mini = undefined;

@@ -10,7 +10,8 @@ import { join, relative } from "node:path";
 export const KIT_KINDS = ["connection", "agent", "feature", "app", "service", "recipe", "pr-review-chaser", "digest-writer", "triage-bot"] as const;
 export type KitKind = (typeof KIT_KINDS)[number];
 const NAME = /^[a-z][a-z0-9-]{0,40}$/;
-const TOKEN = /(?<![A-Za-z0-9_])kit(?![A-Za-z0-9_])/g;
+// The shared page kit's `/*kit:css*/` and `/*kit:js*/` markers (core/src/board/pages.ts) are the frame's, never the module's name.
+const TOKEN = /(?<![A-Za-z0-9_])kit(?![A-Za-z0-9_]|:(?:css|js)\*\/)/g;
 
 /** The kit of `kind` in module folder `dir`, renamed to `name`, or why not. */
 export function kitFiles(dir: string, kind: KitKind, name: string, o: { org?: string } = {}): { files: { path: string; text: string }[] } | { refused: string } {

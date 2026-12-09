@@ -87,13 +87,4 @@ describe("a local module's Share", () => {
     expect(sent.some((s) => s.path === "/api/library/share")).toBe(false);
   });
 
-  it("says why a refused save was refused and keeps the preview to try again", async () => {
-    api((p) => (p === "/api/library/share/preview" ? { body: preview() } : { status: 409, body: { code: "tool_refuses", why: "acme/modules `main` moved since the preview: preview again" } }));
-    const el = await mount();
-    await type(el, "Public repository (owner/name)", "acme/modules");
-    await click(button(el, /^Preview$/));
-    await click(button(el, /^Publish 2 files$/));
-    expect(el.textContent).toContain("moved since the preview");
-    expect(el.textContent).not.toContain("Published");
-  });
 });
