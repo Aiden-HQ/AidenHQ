@@ -285,4 +285,12 @@ test("a PR opened by the install's own App is the agent's (never an outsider), b
   };
   expect(await kindsOf(async () => "Acme-Fleet[bot]")).toEqual({ 1: "agent", 2: "outside" });
   expect(await kindsOf(async () => undefined)).toEqual({ 1: "outside", 2: "outside" });
+  // An identity that can't be read is no reason to refuse a human's PR.
+  const human = pr(3, { user: "dev" });
+  const gh = fakeGithub();
+  const scope = scopeDriver(githubSource({ http: gh.http, now: () => T0, config: config({ repos: ["o/r"] }), appLogin: () => Promise.reject(new Error("GitHub 500")) }), "feed:o/r");
+  gh.quietRepo("o/r", { pulls: [human] });
+  gh.head("o/r", human.head.sha, 3);
+  gh.head("o/r", "a".repeat(40), 0);
+  expect((await scope.pass()).items.length).toBe(1);
 });

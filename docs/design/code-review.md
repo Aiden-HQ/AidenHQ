@@ -140,7 +140,7 @@ code review's service and recipe, and the computer image.
   nothing): `lines` (additions plus deletions over every file but generated files and lockfiles; tests and docs count), `files`
   (how many count), `paths` (every changed path, a rename's old one and generated files included), `author`, `base` (the base
   branch) and `repo_class` (`critical`, `standard`, `sandbox`: only an input to the rules). `author` is `member` for the
-  instance's own App and for an `OWNER`, `MEMBER` or `COLLABORATOR` association (github-mcp raises a private-org member whose
+  instance's own App (the feed names its PRs `agent` by the App's bot login, read from the App's identity, never by name) and for an `OWNER`, `MEMBER` or `COLLABORATOR` association (github-mcp raises a private-org member whose
   association reads lower when write access shows it), `bot` for Dependabot and Renovate (never from a fork), else `outsider`.
 - **Snapshot.** github-mcp's `snapshot` reads the PR (head, base, author, `changed_files`), every page of its files, then the PR
   again; a moved head or base, or pages that don't hold `changed_files` files, drop it and the next poll tries again. Until a head

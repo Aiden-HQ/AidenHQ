@@ -200,7 +200,7 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
   }
   let app: Promise<string | undefined> | undefined;
   async function kindOf(who: string, association: string, body: unknown): Promise<Kind> {
-    if (hasFooter(str(body)) || (who !== "" && who.toLowerCase() === (await (app ??= appLogin()))?.toLowerCase())) return "agent";
+    if (hasFooter(str(body)) || (bot(who) && who.toLowerCase() === (await (app ??= appLogin()))?.toLowerCase())) return "agent";
     return (await isMember(who, association)) ? "owner" : "outside";
   }
 
@@ -245,7 +245,8 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
   };
   for (const p of open) {
     const before = was[String(p.n)];
-    p.author_kind = before?.author_kind ?? (await kindOf(p.author, p.association, p.body));
+    // A kept `outside` is judged again for a bot (the install's App may have been unknown when it was first read).
+    p.author_kind = before?.author_kind && !(before.author_kind === "outside" && bot(p.author)) ? before.author_kind : await kindOf(p.author, p.association, p.body);
     now_[String(p.n)] = p;
     const base = pull(p);
     if (!before) {
