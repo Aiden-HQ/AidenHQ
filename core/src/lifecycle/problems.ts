@@ -26,7 +26,8 @@ const LINE_MAX = 300;
 const LINK_MAX = 1_200;
 const NOTICE_MAX = 3_800;
 // Refusals that are the owner's settings or the run being replaced, not a defect.
-const NOT_A_DEFECT = new Set(["superseded", "spend_limit", "task_limit", "paused"]);
+// A run refused because its authority changed under it (a setting, a freeze) is the kernel working as meant, not a defect.
+const NOT_A_DEFECT = new Set(["superseded", "spend_limit", "task_limit", "paused", "stale_authority"]);
 /** The cutover report's rows that are a problem: what legacy had that the new core did not carry as legacy ran it. */
 const CUTOVER_KINDS = ["module", "setting", "grant", "schedule", "module-store", "module-table", "module-work", "local_module"];
 // Rows the import lists by design (the host carries its own settings; a retired agent or a module left off keeps no grants;
@@ -43,6 +44,18 @@ const fp = (...parts: string[]) => `product-bug:upgrade-${parts.map(slug).filter
 const cut = (s: string) => (s.length > LINE_MAX ? `${s.slice(0, LINE_MAX - 1)}…` : s);
 type Tier = "official" | "local" | "third-party";
 const Tiers = z.enum(["official", "local", "third-party"]);
+
+/**
+ * The import report's reason as a class: its own words can echo what legacy held (a value, a profile line, a key), so only
+ * the kind of reason leaves the install, never the text.
+ */
+function reasonOf(why: string): string {
+  if (/no module declares|no module of this name|no schedule of this key|no such tool/.test(why)) return "the new core has nothing of this name";
+  if (/not carried|dropped|not imported|stopped/.test(why)) return "not carried";
+  return "refused by the new core's check of it";
+}
+/** An official module's own load error with any quoted text taken out (a setting's value can sit in quotes). */
+const loadError = (why: string) => cut(why.replace(/"[^"]*"|`[^`]*`|'[^']*'/g, "…"));
 
 /** A problem per subject, its lines merged: the same fingerprint seen twice (two rows of one module) is one report. */
 function group(items: { key: string; module: string; title: string; check: string; line: string }[]): Problem[] {
@@ -64,7 +77,7 @@ async function refusedModules(q: Q, ws: WorkspaceId): Promise<Problem[]> {
   return group(rows.map((r) => {
     const tier = Tiers.parse(r.tier);
     const name = tier === "official" ? String(r.name) : tier;
-    return { key: fp("module", name), module: tier === "official" ? name : "kernel", title: `Upgrade: the ${tier === "official" ? `${name} module` : `a ${tier} module`} is refused at load`, check: "the loaded modules (core.modules) after the update", line: tier === "official" ? cut(String(r.why)) : `a ${tier} module was refused at load` };
+    return { key: fp("module", name), module: tier === "official" ? name : "kernel", title: `Upgrade: the ${tier === "official" ? `${name} module` : `a ${tier} module`} is refused at load`, check: "the loaded modules (core.modules) after the update", line: tier === "official" ? loadError(String(r.why)) : `a ${tier} module was refused at load` };
   }));
 }
 
@@ -83,7 +96,7 @@ async function cutoverRows(q: Q, ws: WorkspaceId, c: { decl: Decl; tiers: Map<st
     if (kind === "setting") {
       // A declared setting names its module; a key no module declares is the install's own word and is not told.
       const m = official(decl(ref));
-      items.push({ key: fp("setting", m ?? "undeclared"), module: m ?? "kernel", title: `Upgrade: legacy settings${m ? ` of ${m}` : ""} not carried by the cutover`, check, line: m ? `${ref}: ${cut(why)}` : "legacy settings no module of the new core declares were not carried" });
+      items.push({ key: fp("setting", m ?? "undeclared"), module: m ?? "kernel", title: `Upgrade: legacy settings${m ? ` of ${m}` : ""} not carried by the cutover`, check, line: m ? `${ref}: ${reasonOf(why)}` : "legacy settings no module of the new core declares were not carried" });
     } else if (kind === "grant") {
       // `agent:connection` (a refused save) or `agent:connection.tool`: named only when the agent and the connection are official.
       const [agent = "", target = ""] = ref.split(":");
@@ -92,19 +105,19 @@ async function cutoverRows(q: Q, ws: WorkspaceId, c: { decl: Decl; tiers: Map<st
       // A legacy tool with no name in the new core: a retired connection (legacy's task bridge) is by design; a connection the
       // core still has is a rename the import missed.
       if (UNKNOWN_TOOL.test(why) && !official(connections.get(target.split(".")[0] ?? ""))) continue;
-      items.push({ key: fp("grant", m ?? "local"), module: m ?? "kernel", title: `Upgrade: legacy grants${m ? ` of ${m}` : ""} not carried by the cutover`, check, line: named ? `${cut(ref)}: ${cut(why)}` : m ? `${agent}: a grant on a connection of another tier was not carried` : "an agent of a local module lost a grant" });
+      items.push({ key: fp("grant", m ?? "local"), module: m ?? "kernel", title: `Upgrade: legacy grants${m ? ` of ${m}` : ""} not carried by the cutover`, check, line: named ? `${cut(ref)}: ${reasonOf(why)}` : m ? `${agent}: a grant on a connection of another tier was not carried` : "an agent of a local module lost a grant" });
     } else if (kind === "schedule") {
       const m = official(ref.split(".")[0]) ?? official([...tiers.keys()].find((x) => ref.startsWith(`${x}.`)));
-      items.push({ key: fp("schedule", m ?? "legacy"), module: m ?? "kernel", title: `Upgrade: legacy routines${m ? ` of ${m}` : ""} not carried by the cutover`, check, line: m ? `${ref}: ${cut(why)}` : "a legacy routine with no module-qualified key was not carried" });
+      items.push({ key: fp("schedule", m ?? "legacy"), module: m ?? "kernel", title: `Upgrade: legacy routines${m ? ` of ${m}` : ""} not carried by the cutover`, check, line: m ? `${ref}: ${reasonOf(why)}` : "a legacy routine with no module-qualified key was not carried" });
     } else if (kind === "module") {
       const m = official(ref);
-      items.push({ key: fp("module-carry", m ?? "other"), module: m ?? "kernel", title: `Upgrade: a legacy module${m ? ` (${m})` : ""} was not carried as legacy ran it`, check, line: m ? cut(why) : "a module legacy ran has no counterpart in the new core" });
+      items.push({ key: fp("module-carry", m ?? "other"), module: m ?? "kernel", title: `Upgrade: a legacy module${m ? ` (${m})` : ""} was not carried as legacy ran it`, check, line: m ? reasonOf(why) : "a module legacy ran has no counterpart in the new core" });
     } else if (kind === "local_module") {
       items.push({ key: fp("local-module-port"), module: "kernel", title: "Upgrade: a local module could not be ported by the cutover", check, line: "a local module the cutover could not port" });
     } else {
       // module-store, module-table, module-work: the module's own legacy import stopped short.
       const m = official(ref.match(/^(?:data\/modules\/)?([a-z][a-z0-9-]*)[./:]/)?.[1]);
-      items.push({ key: fp("import", m ?? "local"), module: m ?? "kernel", title: `Upgrade: ${m ? `the ${m} module's` : "a module's"} legacy data was not fully imported`, check, line: m ? `${kind}: ${cut(why)}` : `${kind}: a local module's legacy data` });
+      items.push({ key: fp("import", m ?? "local"), module: m ?? "kernel", title: `Upgrade: ${m ? `the ${m} module's` : "a module's"} legacy data was not fully imported`, check, line: m ? `${kind}: ${reasonOf(why)}` : `${kind}: a local module's legacy data` });
     }
   }
   return group(items);
@@ -238,8 +251,10 @@ export function upgradeProblems(d: ProblemDeps) {
         for (const f of found) {
           const scope = f.scope === "cutover" ? "cutover" : release;
           const body = compose(f.problem, ctx);
-          const fresh = await tx.query("insert into core.upgrade_problems (workspace_id, scope, fingerprint, body) values ($1, $2, $3, $4) on conflict do nothing", [d.ws, scope, f.problem.fingerprint, JSON.stringify(body)]);
-          if (fresh.rowCount) await append(tx, d.ws, { source: "core", sourceId: `upgrade.problem:${scope}:${f.problem.fingerprint}`, kind: "upgrade.problem", actor: { kind: "system" }, body });
+          const fresh = await tx.query("insert into core.upgrade_problems (workspace_id, scope, fingerprint, body, at) values ($1, $2, $3, $4, $5) on conflict do nothing", [d.ws, scope, f.problem.fingerprint, JSON.stringify(body), now]);
+          if (!fresh.rowCount) continue;
+          const e = await append(tx, d.ws, { source: "core", sourceId: `upgrade.problem:${scope}:${f.problem.fingerprint}`, kind: "upgrade.problem", actor: { kind: "system" }, body });
+          if ("position" in e) await tx.query("update core.upgrade_problems set position = $4 where workspace_id = $1 and scope = $2 and fingerprint = $3", [d.ws, scope, f.problem.fingerprint, e.position.toString()]);
         }
       });
     }
@@ -272,7 +287,7 @@ export function upgradeProblems(d: ProblemDeps) {
   async function tell(release: string, now: Date): Promise<void> {
     const rows = await q(
       `select p.scope, p.fingerprint, p.body from core.upgrade_problems p where p.workspace_id = $1 and (p.scope = $2 or p.scope = 'cutover') and not p.told and p.at <= $3
-         and not exists (select 1 from events.log e where e.workspace_id = $1 and e.kind = 'call.outcome' and e.at >= p.at and e.body->>'ref' = p.fingerprint and e.body->>'outcome' = 'delivered')
+         and not exists (select 1 from events.log e where e.workspace_id = $1 and e.kind = 'call.outcome' and e.position > p.position and e.body->>'ref' = p.fingerprint and e.body->>'outcome' = 'delivered')
        order by p.at, p.fingerprint`,
       [d.ws, release, new Date(now.getTime() - FILE_WAIT_MS)],
     );

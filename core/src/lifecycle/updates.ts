@@ -26,12 +26,14 @@ export function socketClient(path: string): FullClient | undefined {
   return existsSync(dirname(path)) ? updaterClient(socketCall(path)) : undefined;
 }
 
-/** An owner alert recorded once (refusals and updater alerts are never muted or digested; the event's source id is the notice id), for the owner's channels to deliver. */
-export function ownerNotice(store: Store, ws: WorkspaceId): OwnerNotice {
+/**
+ * An owner notice recorded once (the event's source id is the notice id), for the owner's channels to deliver: an alert
+ * (refusals and updater alerts, never muted or digested), or `info` for what needs no answer now.
+ */
+export function ownerNotice(store: Store, ws: WorkspaceId, kind: "alert" | "info" = "alert"): OwnerNotice {
   return {
-
     async once(id, text) {
-      await store.tx((tx) => recordNotice(tx, ws, { source: "core", key: `notice:${id}`, actor: { kind: "system" }, notice: { kind: "alert", text } }));
+      await store.tx((tx) => recordNotice(tx, ws, { source: "core", key: `notice:${id}`, actor: { kind: "system" }, notice: { kind, text } }));
     },
   };
 }
@@ -108,7 +110,8 @@ function loopDeps(d: Deps) {
     problems: upgradeProblems({
       store: d.store,
       ws: d.ws,
-      owner: ownerNotice(d.store, d.ws),
+      // A report link to file needs no answer now: an info notice, never a page.
+      owner: ownerNotice(d.store, d.ws, "info"),
       decl: (key) => d.settings?.catalog(d.ws).decl(key)?.module,
       // The owner's product repo when set, else the repository this release was built from.
       repo: () => {

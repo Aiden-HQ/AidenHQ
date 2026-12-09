@@ -29,7 +29,7 @@ const OWN_CRON = "17 3 * * *";
 const yaml = (file: string): unknown => (existsSync(file) ? Bun.YAML.parse(readFileSync(file, "utf8")) : undefined);
 export const BUNDLE = z.object({ bundle: z.array(z.string()) }).parse(JSON.parse(readFileSync(join(CORE, "defaults.json"), "utf8"))).bundle;
 
-const CoreManifest = z.object({ requires: z.array(z.string()).default([]), settings: z.record(z.string(), z.object({ type: z.string().optional(), default: z.unknown().optional() }).loose()).default({}) }).loose();
+const CoreManifest = z.object({ requires: z.array(z.string()).default([]), settings: z.record(z.string(), z.object({ type: z.string().optional(), default: z.unknown().optional(), values: z.array(z.unknown()).optional() }).loose()).default({}) }).loose();
 const coreOf = (m: string) => CoreManifest.parse(yaml(join(CORE, m, "manifest.yaml")) ?? {});
 /** `picks` and every module they require, transitively. */
 function closure(picks: string[]): string[] {
@@ -58,8 +58,10 @@ const shape = (v: unknown) => (Array.isArray(v) ? "array" : v === null ? "null" 
 const TEXT = ["string", "url", "timezone"];
 
 /**
- * The legacy settings an install of `mods` holds, at the shape legacy took: each legacy default that is set and, where it
- * is empty, a sample of legacy's shape when the new core declares another (a list legacy took that the core keeps as text).
+ * The legacy settings an install of `mods` holds, at the shape legacy took: each legacy default that is set (a switch the
+ * other way, a choice another of the core's values, so the owner's own value is saved and not skipped as the default) and,
+ * where it is empty, a sample of legacy's shape when the new core declares another (a list legacy took that the core keeps
+ * as text).
  */
 function legacySettings(mods: string[]): Record<string, unknown> {
   const core = new Map(mods.flatMap((m) => Object.entries(coreOf(m).settings)));
@@ -67,11 +69,12 @@ function legacySettings(mods: string[]): Record<string, unknown> {
   for (const m of mods) {
     for (const [key, s] of Object.entries(legacyOf(m).settings)) {
       if (typeof s.default === "string" && s.default.includes("${")) continue;
+      const c = core.get(key);
       if (!empty(s.default)) {
-        out[key] = s.default;
+        const other = c?.values?.find((v) => v !== s.default);
+        out[key] = typeof s.default === "boolean" ? !s.default : other !== undefined && c?.values?.includes(s.default) ? other : s.default;
         continue;
       }
-      const c = core.get(key);
       const was = shape(s.default ?? "");
       const now = c?.type ?? (c?.default === undefined ? "string" : shape(c.default));
       if (!c || was === "null" || was === now || (was === "string" && TEXT.includes(now))) continue;

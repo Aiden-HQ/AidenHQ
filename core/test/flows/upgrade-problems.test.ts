@@ -20,11 +20,10 @@ afterEach(async () => {
 type Q = (sql: string, params?: unknown[]) => Promise<Record<string, unknown>[]>;
 const opened = (owner: Q) => owner("insert into core_meta.reopened (release, at) values ($1, now() - interval '1 hour')", [RELEASE]);
 
-test("a module refused after an update is filed on the product repo once, and the owner is not told", async () => {
+test("with GitHub connected a problem is filed once; with no product repo set the owner gets the link instead", async () => {
   const g: GithubWorld = await githubWorld();
   close = g.close;
   const h = g.h;
-  await g.setting("github_product_repo", "upstream-org/product");
   const posted: unknown[] = [];
   g.vendor.state.answer = (r) => {
     const path = r.path.split("?")[0];
@@ -33,22 +32,35 @@ test("a module refused after an update is filed on the product repo once, and th
     return { status: 404, body: {} };
   };
   const owner: Q = async (sql, p = []) => (await h.db.owner.pool.query(sql, p)).rows;
+  const refused = (name: string) => owner("insert into core.modules (workspace_id, name, tier, digest, state, why) values ($1, $2, 'official', 'd', 'refused', 'agent kit lists skill other.thing, which no loaded module has')", [h.ws, name]);
+  const outcomes = async (outcome: string) => (await h.q("select 1 from events.log where kind = 'call.outcome' and body->>'outcome' = $1", [outcome])).length;
+  const notices = async () => (await h.q("select 1 from events.log where kind = 'notice.owner'")).length;
   await opened(owner);
-  await owner("insert into core.modules (workspace_id, name, tier, digest, state, why) values ($1, 'kit', 'official', 'd', 'refused', 'agent kit lists skill other.thing, which no loaded module has')", [h.ws]);
   let now = new Date();
-  const check = upgradeProblems({ store: h.core.store, ws: h.ws, owner: ownerNotice(h.core.store, h.ws), decl: () => undefined, repo: () => "upstream-org/product", now: () => now });
+  const check = upgradeProblems({ store: h.core.store, ws: h.ws, owner: ownerNotice(h.core.store, h.ws, "info"), decl: () => undefined, repo: () => "upstream-org/product", now: () => now });
+  // No product repo set (a fresh install's default): the tool refuses, and past the wait the owner gets the link.
+  await refused("kit");
+  await check.run(RELEASE, PRODUCT);
+  await until("the refused call's outcome", async () => (await outcomes("refused")) === 1 || undefined, 20_000);
+  now = new Date(now.getTime() + 11 * MIN);
+  await check.run(RELEASE, PRODUCT);
+  expect(await notices()).toBe(1);
+  // With the repo set, the next problem is filed, on the same subscription, and the owner hears nothing more.
+  await g.setting("github_product_repo", "upstream-org/product");
+  await refused("kit2");
+  now = new Date(now.getTime() + 11 * MIN);
   await check.run(RELEASE, PRODUCT);
   await until("the issue is posted", async () => posted.length === 1 || undefined, 20_000);
-  expect(posted[0]).toMatchObject({ title: "Upgrade: the kit module is refused at load" });
-  expect(JSON.stringify(posted[0])).toContain("product-bug:upgrade-module-kit");
-  // The next passes find the same problem: nothing new is filed and, the report delivered, the owner hears nothing.
-  await until("the call's outcome", async () => (await h.q("select 1 from events.log where kind = 'call.outcome' and body->>'outcome' = 'delivered'")).length === 1 || undefined, 20_000);
+  expect(posted[0]).toMatchObject({ title: "Upgrade: the kit2 module is refused at load" });
+  // The tool's scrub keeps what the report is for: the fingerprint, the release and the official modules on.
+  for (const part of ["product-bug:upgrade-module-kit2", RELEASE, "**Modules on:**", "github@"]) expect(JSON.stringify(posted[0])).toContain(part);
+  await until("the delivered outcome", async () => (await outcomes("delivered")) === 1 || undefined, 20_000);
   now = new Date(now.getTime() + 11 * MIN);
   await check.run(RELEASE, PRODUCT);
   expect(posted.length).toBe(1);
-  expect(await h.q("select 1 from events.log where kind = 'upgrade.problem'")).toHaveLength(1);
-  expect(await h.q("select 1 from events.log where kind = 'notice.owner'")).toHaveLength(0);
-}, 60_000);
+  expect(await h.q("select 1 from events.log where kind = 'upgrade.problem'")).toHaveLength(2);
+  expect(await notices()).toBe(1);
+}, 90_000);
 
 test("with no filer the owner gets each problem once as a link, and nothing names the install", async () => {
   const w = await world();
@@ -63,14 +75,14 @@ test("with no filer the owner gets each problem once as a link, and nothing name
   await opened(owner);
   await owner(
     `insert into core.modules (workspace_id, name, tier, digest, state, why) values
-       ($1, 'kit', 'official', 'd', 'refused', 'agent kit lists skill other.thing, which no loaded module has'),
+       ($1, 'kit', 'official', 'd', 'refused', 'agent kit lists skill other.thing, which no loaded module has: setting kit_url is "https://acme-private.example"'),
        ($1, 'acme-ledger', 'local', 'd', 'refused', 'agent ledger reports to ada@acme.test at 10.1.2.3'),
        ($1, 'chat', 'official', 'd', 'loaded', null)`,
     [w.ws],
   );
   await owner(
     `insert into cutover.report (workspace_id, kind, ref, why, stage) values
-       ($1, 'setting', 'chat_mode', 'chat_mode: one value, not a list', 'final'),
+       ($1, 'setting', 'chat_mode', 'chat_mode: must match ^x$ (was "acme-private" for ada@acme.test)', 'final'),
        ($1, 'setting', 'acme_private_key', 'no module declares this setting in the new core: not carried', 'final'),
        ($1, 'setting', 'timezone', 'a host setting: the cutover verb carries the host''s own configuration', 'final'),
        ($1, 'grant', 'ledger:acme-private', 'refused: beyond what acme-private allows this agent', 'final'),
@@ -79,7 +91,7 @@ test("with no filer the owner gets each problem once as a link, and nothing name
   );
   await owner("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'chat', 'chat', '{}', 'needs_connect')", [w.ws]);
   let now = new Date();
-  const check = upgradeProblems({ store: w.core.store, ws: w.ws, owner: ownerNotice(w.core.store, w.ws), decl: (k) => (k === "chat_mode" ? "chat" : undefined), repo: () => "Aiden-HQ/AidenHQ", now: () => now });
+  const check = upgradeProblems({ store: w.core.store, ws: w.ws, owner: ownerNotice(w.core.store, w.ws, "info"), decl: (k) => (k === "chat_mode" ? "chat" : undefined), repo: () => "Aiden-HQ/AidenHQ", now: () => now });
   await check.run(RELEASE, PRODUCT);
   const problems = (await w.q("select body from events.log where kind = 'upgrade.problem' order by source_id")).map((r) => r.body as { fingerprint: string });
   expect(problems.map((p) => p.fingerprint).sort()).toEqual([
