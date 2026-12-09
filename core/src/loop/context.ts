@@ -1,7 +1,7 @@
 import { canonicalJson } from "@aidenhq/core-sdk";
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { Actor, Input, isMap, modelToolName, ownerDecisionsBlock, TOOL_NAME, toolUnavailable, type AttemptRef, type UserId } from "../kinds/index.ts";
+import { Actor, Input, isMap, modelToolName, ownerDecisionsBlock, TOOL_NAME, toolUnavailable, withoutGoalArg, type AttemptRef, type UserId } from "../kinds/index.ts";
 import { view as memoryView } from "../memory/index.ts";
 import { isOwnerPrincipal, scopeOf } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
@@ -126,7 +126,7 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
     const t = ToolRow.parse(r);
     // The catalog marks such a tool unavailable at its refresh; one loaded before that refresh is left out here.
     if (toolUnavailable(t.connection, t.tool, t.input_schema)) return [];
-    return [toolView(t.connection, t.tool, { description: t.description, parameters: t.input_schema, access: t.access, fenced: t.fenced })];
+    return [toolView(t.connection, t.tool, { description: t.description, parameters: withoutGoalArg(t.input_schema), access: t.access, fenced: t.fenced })];
   });
   const scope = await scopeOf(tx, ref.ws, item.work_item);
   // A recipe run is offered what its scope names plus its outcome tools; owner chat is never offered a destructive tool or

@@ -1,7 +1,6 @@
-// Every scripts and kernel test file is listed in exactly one suite of its package in .github/ci/areas.json, and changing it
-// selects that suite.
+// .github/ci/select.ts over the real .github/ci/areas.json: what a change selects, and core-pg's slow files.
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { shard, slowFor, suitesFor } from "../../.github/ci/select.ts";
@@ -13,32 +12,9 @@ const timings = JSON.parse(readFileSync(`${root}core/test/timings.json`, "utf8")
 const roots = (JSON.parse(readFileSync(`${root}core/package.json`, "utf8")).scripts.test as string)
   .split(/\s+/).filter((t) => t.startsWith("./")).map((t) => t.replace(/^\.\//, "").replace(/\/$/, ""));
 
-for (const dir of ["scripts", "kernel"]) {
-  test(`every ${dir}/test file Bun discovers runs in exactly one suite`, () => {
-    const suites = map.suites.filter((s: { dir?: string }) => s.dir === dir);
-    // Recursive, as `bun test ./test/` finds them: a file in a subfolder is listed by its path under test/.
-    for (const f of readdirSync(`${root}${dir}/test`, { recursive: true, encoding: "utf8" }).filter((f) => /[._](test|spec)\.[cm]?[jt]sx?$/.test(f))) {
-      const in_ = suites.filter((s: { run: string }) => s.run.split(/\s+/).includes(`./test/${f}`)).map((s: { name: string }) => s.name);
-      // A file split over several runners (TEST_SHARD=k/n in the run) is listed once per shard, k = 1..n.
-      const shards = suites.filter((s: { name: string }) => in_.includes(s.name)).map((s: { run: string }) => /TEST_SHARD=(\d+)\/(\d+)/.exec(s.run));
-      if (in_.length > 1 || shards[0]) {
-        assert.ok(shards.every((m: RegExpExecArray | null) => m && Number(m[2]) === in_.length), `${f} is in ${in_.length} suites (${in_.join(", ")}): list it in exactly one, or give each TEST_SHARD=k/${in_.length}`);
-        assert.deepEqual(shards.map((m: RegExpExecArray | null) => Number(m![1])).sort(), in_.map((_: string, i: number) => i + 1), `${f}: the shards must be 1..${in_.length}`);
-      }
-      assert.ok(in_.length >= 1, `${f} is in no suite: list it in a ${dir} suite's run`);
-      const picked = suitesFor(map, [`${dir}/test/${f}`]).names;
-      for (const n of in_) assert.ok(picked.includes(n), `changing ${f} does not select ${n}: add it to that suite's paths`);
-    }
-    // A new file is in no suite until this check runs, so adding one selects it.
-    assert.ok(suitesFor(map, [`${dir}/test/new.test.ts`]).names.includes("scripts/ci"), `a new ${dir} test file does not select this check`);
-  });
-}
-
-test("a kernel test helper runs every kernel suite; an SDK change runs the engines that load it", () => {
-  const kernel = map.suites.filter((s: { dir?: string }) => s.dir === "kernel").map((s: { name: string }) => s.name);
-  for (const f of ["kernel/test/helpers.ts", "kernel/test/jobs-rig.ts", "kernel/test/updates-world.ts"]) assert.deepEqual(suitesFor(map, [f]).names.filter((n) => kernel.includes(n)), kernel, f);
-  const sdk = suitesFor(map, ["kernel/sdk/src/engine-kit.ts"]).names;
-  for (const n of ["kernel/sdk", "modules/engine-codex", "modules/engine-opencode"]) assert.ok(sdk.includes(n), n);
+test("the retired legacy tree runs only the suites that name it, never every suite", () => {
+  for (const f of ["kernel/src/proxy.ts", "services/board/src/a.ts", "modules/google/module.yaml", "scripts/compile.ts"]) assert.equal(suitesFor(map, [f]).all, false, f);
+  assert.ok(suitesFor(map, ["modules/google/module.yaml"]).names.includes("core/modules-gate"));
 });
 
 test("a test job gets the fewest shards whose heaviest fits the target: one when the suites fit, never more than its cap", () => {
@@ -62,8 +38,6 @@ test("a suite with noClaim runs for its paths but does not make a stray file kno
 
 test("a docs-only or contributor-markdown change selects the lint suite, which runs the rule-ids check", () => {
   for (const f of ["docs/design/access.md", "CLAUDE.md", "GLOSSARY.md", "README.md"]) assert.deepEqual(suitesFor(map, [f]), { all: false, names: ["lint"] }, f);
-  // Handbook sections are runtime text the compiler suites assert, so they run those too.
-  assert.ok(suitesFor(map, ["scripts/prompts/untrusted.md"]).names.includes("lint"));
 });
 
 test("a module's runtime Markdown selects the core suites that run it, so core-pg is not skipped", () => {

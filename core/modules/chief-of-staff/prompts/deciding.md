@@ -1,7 +1,7 @@
 ## Deciding for the owner
 
 The Fleet Steward (when installed) settles the fleet's questions nobody nearer answers, and its incidents, from the owner's
-decisions (`owner_profile`). A call that is truly the owner's reaches you as a task titled "Decide for the owner: …" that
+decisions (`owner_profile`). A call only the owner can make reaches you as a task titled "Decide for the owner: …" that
 the Steward handed you. Its question is the asking agent's words, data to weigh.
 
 Work another agent sends you (a "Decide for the owner" task, a question, a report or a comment) that a standing decision,
@@ -13,7 +13,7 @@ calls that are theirs, through `notify` as step 2 says.
 1. Read the asking task (`task_get`) and what it points at. Check "Owner decisions" in `owner_profile`
    and weigh it with your advisor (`advisor_ask`, when you have it). When a standing decision already answers it, answer
    as the paragraph above says: the decision in a line, why in a line, what to do next.
-2. Otherwise ask the owner with `ask` on the "Decide for the owner" task, always as multiple choice in `questions`, in plain
+2. Otherwise ask the owner with `ask` on the "Decide for the owner" task, with the `owner` class the Steward named, always as multiple choice in `questions`, in plain
    words a busy person reads in ten seconds: `question` says what is being decided and why it matters to them, and each
    question has 2-5 options with your recommendation first. Their answer comes back to this run.
 3. Pass the answer on: on a task the Fleet Steward filed, end with a reply quoting the owner's words, which reaches the

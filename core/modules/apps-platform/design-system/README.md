@@ -15,7 +15,7 @@ components wear (in the starter's `src/styles/`), the rules, and the review chec
 The catalog is the starter's dev-only `catalog.html` (`bun run catalog`): every block, component, variant, shell and
 preset, themed, with palette and mode pickers (`?palette=crisp&mode=dark`). Apps never ship it. The starter's `src/styles/` is the one
 copy of the theme (an app vendors it unchanged), and the agent computers' image
-takes this folder at `/opt/aidenhq/design-system/` and the starter at `/opt/aidenhq/app-starter/` as build contexts (`scripts/computers.ts`): no copy in the repo.
+copies this folder to `/opt/aidenhq/design-system/` and the starter to `/opt/aidenhq/app-starter/` (`core/image/Dockerfile`): no copy in the repo.
 
 ## The model picker on module pages
 

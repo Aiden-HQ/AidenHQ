@@ -83,6 +83,9 @@ export type ModuleHostOpts = {
   ws: WorkspaceId;
   dirs: ModuleDirs;
   runDir: string;
+  // Where module bundles are cached (default `<runDir>/bundles`). Each bundle is keyed by its content and written by rename, so
+  // several hosts may share one folder (the tests do: a module is bundled once per run, not once per world).
+  bundleDir?: string;
   vault: Vault;
   // Defaults: the platform's sandbox, the kernel's credential store, the public-internet net policy.
   sandbox?: Sandbox | { unavailable: string };
@@ -338,7 +341,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   let shipped: Facts[] | undefined;
   // Where modules are read from now: the folders, with every enabled module's saved pin ahead of them.
   const dirsNow = async (): Promise<ModuleDirs> => ({ ...o.dirs, pinned: [...(await pinnedNow()), ...(o.dirs.pinned ?? [])] });
-  const bundles = { lib, out: join(o.runDir, "bundles"), sdk, builder: new URL("./bundle.ts", import.meta.url).pathname };
+  const bundles = { lib, out: o.bundleDir ?? join(o.runDir, "bundles"), sdk, builder: new URL("./bundle.ts", import.meta.url).pathname };
   // Where the event log stood before the load: a module revision from here on is applied live (`converge`).
   const headBefore = z.coerce.bigint().parse((await store.pool.query("select coalesce((select position from events.heads where workspace_id = $1), 0) as p", [o.ws])).rows[0]?.p);
   // The owner's connections' module name is the kernel's: no folder may take it. A module recorded under that name
@@ -582,6 +585,9 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       return toolHost.readFor(undefined, { ...c, account: call.bound.account, uncapped: true }, call);
     }
     if (localComputeRead(registry, call, c)) return toolHost.readFor(undefined, { ...c, account: "default", uncapped: true, ownTimeout: true }, call);
+    // A tool the kernel called for an agent outside an attempt (a routine's pre-check) reads on as that agent, through its grants; an
+    // app's or the owner's call never does.
+    if (call.by && call.by.agent !== OWNER_CALL && !call.by.app) return readAs(call.by, c, "external", call);
     const as = call.module.manifest.calls?.as;
     if (typeof as !== "string") return { kind: "refused", code: "no_identity", why: `module ${call.module.name} declares no calls.as agent for calls outside an attempt` };
     return readAs({ module: call.module.name, agent: as }, c, "external", call);

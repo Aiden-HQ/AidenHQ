@@ -11,10 +11,11 @@ import { appSources, appUrl, appUrls, asText, createGate, gateSecret, identityKe
 import { createNotices, type Channel, type Notices } from "../notify/index.ts";
 import { authorize, authorizeAgent, billedCall, modelStep, reconcileSpend, reserveKeyed, settleEstimates, settleKeyed, type BilledOpts, type GenerationLookup, type KeyedStatus, type LimitsOf, type Receipt, type TrueUp } from "../policy/index.ts";
 import { CORE_CONNECTION, createSettings, installCoreTools, NO_MODULES, phoneDecides, reviewWrapper, seedDefault, signatureOf, startHostApply, summonsOn, startSettingsView, type Settings, type SettingsPorts, type SettingsView, type UpdaterClient } from "../settings/index.ts";
+import { routineDue } from "./routine-due.ts";
 import { bindSettingsHostFns, registrySettingsPorts } from "./settings-host.ts";
 import { FLEET_OPERATE, fleetOps, installFleetTools, type FleetHost } from "./fleet-ops.ts";
 import { validZone } from "../schedule/index.ts";
-import { githubDoubtFacts, importBody, settleDoubts } from "../cutover/index.ts";
+import { githubDoubtFacts, importBody, repairOwnerProfile, settleDoubts } from "../cutover/index.ts";
 import { applySchema, accountsHandler, connectAccount, disconnectAccount, dueSources, spawnAccountsSync, mountWebhooks, push, reconcileAll, reactions, reactTarget, reconcileScopes, replayEnvelopes, resync, isSummonReply, settleSummon, summonReplyTo, sourceHandler, sourceReader, sourcesRetention, warehouseReader, spawnSettle, startListeners, startRouter, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via , type Summon } from "../sources/index.ts";
 import { gitTokenGate, agentRuns, filingGate, appCode, checkResult, CODE, codePush, githubPulls, ownerTickets, PublishArgs, publishRefusal, repoRefusal, codeSession, gitCache, localChanges, openPrFacts, type PublishFacts, type PushScope, installCodeTools, launcherClient, readTools, runCheck, sandboxRoutes, securityPrsOpen, startPrebuilder, startReconciler, stopSandbox, verifyReceipt, type AgentCalls, type AgentInbox, type AgentRuns, type Binding, type CheckRequest, type CheckView, type CodeHost, type CodeSession, type GatewayDeps, type GitCache, type SessionHarness } from "../sandbox/index.ts";
 import { migrate, openStore, type Store, type Tx } from "../store/index.ts";
@@ -52,6 +53,7 @@ export { launcherApps, launcherClient, launcherJobs } from "../sandbox/index.ts"
 export { hostSources, workerSourceCalls, type DeclHost } from "./sources.ts";
 export { boxAppSessions } from "./app-sessions.ts";
 export { moduleFacts, securityPrsFrom, securityPrsKnown } from "./codehost.ts";
+export { routineDue } from "./routine-due.ts";
 export { bindCheckFns, bindLocalRepoFns, recipeOf, type Checks } from "./checks.ts";
 
 // The parts built on the core's own store and billing (the agent loop): its body, reviewer and failure reply.
@@ -377,7 +379,7 @@ export async function startCore(
   };
   const attests = host ? host.registry.attests : (deps.attests ?? (() => false));
   const origin = deps.board?.origin;
-  const base = { now: deps.now ?? (() => new Date()), attests, ...(failedReply ? { failedReply } : {}), ...(origin ? { taskLink: (n: number) => `${origin}/#/t/${taskIdentifier(n)}` } : {}) };
+  const base = { now: deps.now ?? (() => new Date()), attests, ...(host ? { due: routineDue(host, store, host.registry.ws) } : {}), ...(failedReply ? { failedReply } : {}), ...(origin ? { taskLink: (n: number) => `${origin}/#/t/${taskIdentifier(n)}` } : {}) };
   const sourceList = new Map<string, LoadedSource>();
   if (host) bindOwnerWords(host, { store, ws: host.registry.ws, work: base });
   if (host) registerSourceOps(host);
@@ -850,6 +852,24 @@ export async function startCore(
     });
     // The listener's reopen gate answers 503 before it is open: nothing bills spend from a held kernel, and the harness retries.
     for (const r of routes) http.route(r.method, r.pattern, r.handler, { ...(r.maxBody ? { maxBody: r.maxBody } : {}), ...(r.stream ? { stream: true } : {}) });
+  }
+  // An install that crossed before the cutover carried `owner/profile.md` gets it at this start (once; see cutover/profile-repair.ts).
+  if (sb && git && deps.modules) {
+    const repo = sb.publish?.instanceRepo;
+    void repairOwnerProfile({
+      store,
+      settings,
+      ws: deps.modules.ws,
+      log: (m) => console.error(`kernel: ${m}`),
+      instanceProfile: async () => {
+        const name = repo?.();
+        if (!name) throw new Error("no instance repository is set");
+        const entry = (await git.tree(name, (await git.fetch(name)).head, "owner", 1024 * 1024))?.find((e) => e.path === "profile.md");
+        if (!entry) return "";
+        if (!entry.bytes) throw new Error("owner/profile.md is not a readable file under 1 MiB");
+        return entry.bytes.toString("utf8");
+      },
+    }).catch((e: unknown) => console.error("kernel: the owner profile repair failed", e));
   }
   return {
     store,

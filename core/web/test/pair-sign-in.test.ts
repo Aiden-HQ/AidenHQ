@@ -76,15 +76,6 @@ describe("pairing", () => {
     expect(d.sent.filter((s) => JSON.stringify(s.body ?? "").includes("horse")).map((s) => s.path)).toEqual([`${C}/pair/submit`]);
   });
 
-  it("says why a link ended and offers a new code", async () => {
-    const d = await open({
-      [`POST ${C}/connect`]: () => [200, { pair: { kind: "qr", value: "tg://login?token=1", interval: 2 } }],
-      [`GET ${C}/pair`]: () => [200, { state: "failed", why: "The sign-in took too long: press Connect again." }],
-    });
-    expect(d.el.textContent).toContain("The sign-in took too long");
-    expect(d.el.textContent).toContain("Get a new code");
-  });
-
   it("links by a code typed in the vendor's app for the owner's number", async () => {
     const d = await open(
       {

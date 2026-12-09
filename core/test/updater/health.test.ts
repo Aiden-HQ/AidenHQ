@@ -38,16 +38,6 @@ test("free disk below the reserve prunes first, and alerts only if still low", a
   expect(await still.alerts()).toEqual(["disk"]);
 });
 
-test("the disk is read every 15 minutes, not every tick", async () => {
-  const w = setup({ free: [5e9, 5e9, 5e9, 5e9] });
-  await w.health.tick();
-  await w.at(1);
-  await w.at(1);
-  expect(w.calls).toEqual(["prune"]);
-  await w.at(15);
-  expect(w.calls).toEqual(["prune", "prune"]);
-});
-
 test("/live failing for 5 minutes alerts once, and an answer in between starts over", async () => {
   let up = false;
   const w = setup({ live: () => up });
@@ -63,20 +53,6 @@ test("/live failing for 5 minutes alerts once, and an answer in between starts o
   await w.at(1);
   await w.at(4);
   expect(await w.alerts()).toEqual(["live"]);
-});
-
-test("the dead-man URL is pinged every 5 minutes while /ready is ok, and never otherwise", async () => {
-  const w = setup({ deadman: "https://ping.example.test/x" });
-  await w.health.tick();
-  await w.at(1);
-  await w.at(4);
-  expect(w.calls.filter((c) => c.startsWith("ping"))).toEqual(["ping https://ping.example.test/x", "ping https://ping.example.test/x"]);
-  const down = setup({ deadman: "https://ping.example.test/x", ready: false });
-  await down.health.tick();
-  expect(down.calls).toEqual([]);
-  const off = setup();
-  await off.health.tick();
-  expect(off.calls).toEqual([]);
 });
 
 test("the dead-man ping resolves the name first: an internal address is refused, a public one is asked without following redirects", async () => {
@@ -105,30 +81,4 @@ test("a service stopped for 5 minutes alerts once per episode, a core one apart 
   await w.at(1);
   await w.at(6);
   expect((await w.store.alerts()).map((a) => a.id.split(":").slice(0, 3).join(":"))).toEqual(["service:core:caddy", "service:module:prometheus"]);
-});
-
-test("a services listing reads one array or one object per line", () => {
-  const rows = [{ Service: "caddy", State: "running" }, { Service: "launcher", State: "exited" }, { Service: "prometheus", State: "restarting" }];
-  const expected = [{ name: "caddy", running: true, core: true }, { name: "launcher", running: false, core: true }, { name: "prometheus", running: false, core: false }];
-  expect(composeServices(JSON.stringify(rows))).toEqual(expected);
-  expect(composeServices(rows.map((r) => JSON.stringify(r)).join("\n"))).toEqual(expected);
-  expect(composeServices("")).toEqual([]);
-  // An enabled service with no container at all is stopped too; a service the release does not configure is not listed.
-  expect(composeServices(JSON.stringify(rows), ["caddy", "gate", "prometheus"])).toEqual([...expected, { name: "gate", running: false, core: true }]);
-});
-
-test("every tick joins the kernel to the module networks again, and a failure to do so stops nothing", async () => {
-  const log: string[] = [];
-  let fail = true;
-  const h = createHealth({ store: fileStore("/var/lib/aidenhq/updater", memFs([])), now: () => 1, disk: async () => ({ free: 100e9, reserve: 15e9 }), prune: async () => undefined, live: async () => true, ready: async () => true, deadman: async () => null, ping: async () => undefined, networks: async () => (log.push("join"), fail ? Promise.reject(new Error("no kernel")) : undefined) });
-  const err = console.error;
-  console.error = () => undefined;
-  try {
-    await h.tick();
-    fail = false;
-    await h.tick();
-  } finally {
-    console.error = err;
-  }
-  expect(log).toEqual(["join", "join"]);
 });

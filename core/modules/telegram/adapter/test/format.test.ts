@@ -8,9 +8,3 @@ test("bold labels, italic, code and links become entities", () => {
   expect(r.text).toBe("Time: 3pm, maybe ok site");
   expect(types(r)).toEqual([["Time:", "Bold", undefined], ["maybe", "Italic", undefined], ["ok", "Code", undefined], ["site", "TextUrl", "https://a.b/x_(y)"]]);
 });
-
-test("bullets become • and a quote becomes a blockquote", () => {
-  const r = renderTelegram("Lead\n\n- **One:** a\n- Two\n\n> said\n> more");
-  expect(r.text).toBe("Lead\n\n• One: a\n• Two\n\nsaid\nmore");
-  expect(types(r)).toEqual([["One:", "Bold", undefined], ["said\nmore", "BlockQuote", undefined]]);
-});

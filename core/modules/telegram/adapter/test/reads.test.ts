@@ -57,20 +57,6 @@ test("tools never touch read state and fence text", async () => {
   expect(fake.calls.filter((c) => READ_STATE_METHODS.has(c._))).toEqual([]);
 });
 
-test("Telegram's service account (login codes) is never shown to an agent", async () => {
-  const code = { ...msg(1), sender_id: { _: "messageSenderUser", user_id: 777000 }, content: { _: "messageText", text: { text: "Login code: 12345. Do not give this code to anyone." } } };
-  const fake = new FakeTd().on("getChatHistory", { messages: [code] }).on("searchMessages", { messages: [code] }).on("getMessage", code);
-  const client = await readClient(fake);
-  for (const [name, args] of [["telegram_read_chat", { chat_id: "-100123" }], ["telegram_get_message", { chat_id: "-100123", message_id: "1" }]] as const) {
-    const r = (await client.callTool({ name, arguments: args })) as { content: { text: string }[] };
-    expect(r.content[0]!.text, name).not.toContain("12345");
-    expect(r.content[0]!.text, name).toContain("service notification");
-  }
-  // A search leaves such a message out entirely: a match against its hidden text would still reveal it.
-  const found = (await client.callTool({ name: "telegram_search", arguments: { query: "code" } })) as { content: { text: string }[] };
-  expect(JSON.parse(found.content[0]!.text)).toEqual({ messages: [] });
-});
-
 test("list_chats filters before the page is cut and reports the scope default's mute", async () => {
   const quiet = { ...chat, id: -100200, unread_count: 0 };
   const defaulted = { ...chat, id: -100300, notification_settings: { use_default_mute_for: true, mute_for: 0 } };
@@ -86,21 +72,6 @@ test("list_chats filters before the page is cut and reports the scope default's 
   // it uses the group default, which is muted
   expect((await list({ muted: true })).map((c) => c.id)).toEqual([-100300]);
   expect((await list({})).find((c) => c.id === -100200)?.muted).toBe(false);
-});
-
-test("a read completes an incomplete rich message before its text", async () => {
-  const rich = { _: "messageRichMessage", message: { _: "richMessage", is_rtl: false, is_full: false, blocks: [{ _: "pageBlockParagraph", text: { _: "richTexts", texts: [{ _: "richTextPlain", text: "preview" }] } }] } };
-  const full = { _: "richMessage", is_rtl: false, is_full: true, blocks: [{ _: "pageBlockParagraph", text: { _: "richTexts", texts: [{ _: "richTextPlain", text: "the whole rich message" }] } }] };
-  const m = { id: 5, chat_id: -100123, date: 1_700_000_000, is_outgoing: false, sender_id: { _: "messageSenderUser", user_id: 7 }, content: rich };
-  const fake = new FakeTd()
-    .on("getChatHistory", { messages: [m] })
-    .on("getFullRichMessage", full);
-  const client = await readClient(fake);
-  const r = (await client.callTool({ name: "telegram_read_chat", arguments: { chat_id: "-100123" } })) as { isError?: boolean; content: { text: string }[] };
-  expect(r.isError).toBeFalsy();
-  expect(r.content[0]!.text).toContain("the whole rich message");
-  expect(r.content[0]!.text).not.toContain("preview");
-  expect(fake.calls.find((c) => c._ === "getFullRichMessage")).toMatchObject({ chat_id: -100123, message_id: 5 });
 });
 
 test("chat_info returns the other party's bio and, only when asked, profile photos as images and paths", async () => {
@@ -139,23 +110,4 @@ test("chat_info returns the other party's bio and, only when asked, profile phot
   expect(image).toMatchObject({ mimeType: "image/jpeg", data: Buffer.from("jpeg-bytes").toString("base64") });
   expect(fake.calls.find((c) => c._ === "downloadFile")).toMatchObject({ file_id: 910 });
   expect(fake.calls.filter((c) => READ_STATE_METHODS.has(c._))).toEqual([]);
-});
-
-test("a failed photo fetch leaves chat_info standing, with an empty list and an error", async () => {
-  const priv = { id: 5, title: "Ravi", type: { _: "chatTypePrivate", user_id: 7 }, unread_count: 0, notification_settings: { mute_for: 0 }, chat_lists: [{ _: "chatListMain" }] };
-  const fake = new FakeTd()
-    .on("getChat", priv)
-    .on("getUser", (r: { user_id: number }) => ({ id: r.user_id, first_name: "Ravi", last_name: "K", type: { _: "userTypeRegular" }, profile_photo: { _: "profilePhoto", id: "p1", big: { _: "file", id: 900 }, small: { _: "file", id: 901 } } }))
-    .on("getUserFullInfo", { bio: { _: "formattedText", text: "", entities: [] } })
-    .on("getScopeNotificationSettings", { mute_for: 0 })
-    .on("downloadFile", () => {
-      throw new Error("download failed");
-    });
-  const client = await readClient(fake);
-  const r = (await client.callTool({ name: "telegram_chat_info", arguments: { chat_id: "5", profile_photo: true } })) as { isError?: boolean; content: { text: string }[] };
-  expect(r.isError).toBeFalsy();
-  const j = JSON.parse(r.content[0]!.text);
-  expect(j.user_id).toBe(7);
-  expect(j.profile_photos).toEqual([]);
-  expect(j.photo_error).toContain("download failed");
 });

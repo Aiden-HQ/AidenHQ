@@ -41,6 +41,16 @@ test("the guard refuses a write approved for another account, and one for no acc
   expect(await send(token("acct-1", "k4"))).toEqual({ outcome: "refused", why: "wrong_account" });
 });
 
+test("aidenhq_status answers a write's state from the ledger by its effect key", async () => {
+  const keys = generateKeyPairSync("ed25519");
+  const guard = adapterGuard({ workspace: "w", connection: "c", publicKey: keys.publicKey, ledger: effectLedger(join(dir(), "e.sqlite")) });
+  const args = { text: "x" };
+  const tok = signSendAuth(keys.privateKey, { workspace: "w", writeId: "w1", effectKey: "k1", connection: "c", tool: "t", digest: argsDigest(args), exp: Date.now() + 60_000, signature: "" });
+  await guard.send("t", { none: "a test write with no text" }, { args, meta: { "aidenhq/auth": tok } }, async () => ({ outcome: "delivered", result: { message_id: 1 } }));
+  expect(guard.status({ workspace: "w", effectKey: "k1" })).toEqual({ state: "delivered", result: { message_id: 1 } });
+  expect(guard.status({ workspace: "w", effectKey: "never-seen" }).state).toBe("failed");
+});
+
 test("a pacing file written before pacing was kept per account opens in place and keeps its hour", () => {
   const path = join(dir(), "pacing.sqlite");
   const old = new DatabaseSync(path);

@@ -1,7 +1,7 @@
 import type { HostApi } from "@aidenhq/core-sdk";
 import { z, isMap } from "@aidenhq/core-sdk";
 import { createHash } from "node:crypto";
-import { Refusal, pageRows, parse, who } from "./util.ts";
+import { Refused, pageRows, parse, who } from "./util.ts";
 
 // The warehouse tools (ported from apps-mcp sources.ts): every source view is readable by every agent granted them, as the
 // agents' reader login (the kernel's `warehouse.read`), whose grants are the real control. `source_new` and `source_ack` keep
@@ -55,7 +55,7 @@ const Query = z.strictObject({ sql: z.string().min(1).max(20_000), limit: z.numb
 export async function warehouseQuery(input: unknown, ctx: HostApi): Promise<unknown> {
   const a = parse(Query, input, "warehouse_query");
   const body = a.sql.trim().replace(/;\s*$/, "");
-  if (!body) throw new Refusal("empty query");
+  if (!body) throw new Refused("empty query");
   const inner = `SELECT row_number() OVER () AS n, ${rowText("_q")} AS r FROM (${body}\n) _q LIMIT ${ROWS + 1}`;
   const raw = await read(ctx, capped(inner, BYTES), [], [await ownSchema(ctx), "src_meta"]);
   const got = parseRows(raw.slice(0, ROWS));
@@ -80,12 +80,12 @@ async function viewsOf(ctx: HostApi, schema: string): Promise<Map<string, Stream
 }
 async function pick(ctx: HostApi, name: string): Promise<{ stream: Stream; siblings: Map<string, Stream> }> {
   const m = VIEW.exec(name);
-  if (!m?.[1]) throw new Refusal("view is a source view as schema.view, like src_github.issues");
+  if (!m?.[1]) throw new Refused("view is a source view as schema.view, like src_github.issues");
   const siblings = await viewsOf(ctx, m[1]);
   const stream = siblings.get(name);
   if (!stream) {
     const some = siblings.size ? [...siblings.keys()].sort() : [];
-    throw new Refusal(`unknown view ${name} (${some.length ? `${m[1]} has ${some.join(", ")}` : `no readable ${m[1]}: is the source on?`})`);
+    throw new Refused(`unknown view ${name} (${some.length ? `${m[1]} has ${some.join(", ")}` : `no readable ${m[1]}: is the source on?`})`);
   }
   return { stream, siblings };
 }
@@ -133,11 +133,11 @@ export function newRowsSql(s: Stream, f: Filter, cursor: number | null, limit: n
     const list = f[k];
     if (!list?.length) continue;
     const col = columnOf(s, candidates);
-    if (!col) throw new Refusal(`${s.schema}.${s.view} has no ${k} filter (it needs a ${candidates.join(", ")} column)`);
+    if (!col) throw new Refused(`${s.schema}.${s.view} has no ${k} filter (it needs a ${candidates.join(", ")} column)`);
     where.push(`${ident(col)} = ANY(${p(list)}::text[])`);
   }
   if (f.q) {
-    if (!s.cols.has("tsv")) throw new Refusal(`${s.schema}.${s.view} has no full-text column; q works on views with a tsv column`);
+    if (!s.cols.has("tsv")) throw new Refused(`${s.schema}.${s.view} has no full-text column; q works on views with a tsv column`);
     where.push(`tsv @@ websearch_to_tsquery('simple', ${p(f.q)})`);
   }
   return { text: capped(`SELECT seq AS n, ${rowText("v", SOURCE_ROW_CHARS)} AS r FROM ${view} v ${where.length ? `WHERE ${where.join(" AND ")}` : ""} ORDER BY seq LIMIT ${p(limit)}`, SOURCE_BYTES), values };
@@ -166,7 +166,7 @@ async function checkScopes(ctx: HostApi, s: Stream, f: Filter, siblings: Map<str
     }
     if (missing.length > 5) bad.push(`and ${missing.length - 5} more`);
   }
-  if (bad.length) throw new Refusal(`${s.schema}.${s.view}: nothing ingested for ${bad.join("; ")}. Filter only by values that exist (look them up with warehouse_query); nothing was read.`);
+  if (bad.length) throw new Refused(`${s.schema}.${s.view}: nothing ingested for ${bad.join("; ")}. Filter only by values that exist (look them up with warehouse_query); nothing was read.`);
 }
 
 const NewArgs = Filter.extend({ view: z.string().max(100), limit: z.number().int().min(1).max(500).optional() }).strict();
@@ -219,11 +219,11 @@ export async function sourceAck(input: unknown, ctx: HostApi): Promise<{ view: s
   const agent = (await who(ctx)).key;
   const { stream: s } = await pick(ctx, a.view);
   const m = TOKEN.exec(a.cursor);
-  if (!m) throw new Refusal("cursor must be the cursor source_new returned");
+  if (!m) throw new Refused("cursor must be the cursor source_new returned");
   // A cursor past the view's newest row is not a position in it: refuse it, so a bad ack can't wedge the read again.
   const top = await read(ctx, `SELECT max(seq) AS seq FROM ${ident(s.schema)}.${ident(s.view)}`);
   const newest = top[0]?.seq == null ? null : Number(top[0].seq);
-  if (newest === null || Number(m[1]) > newest) throw new Refusal(`cursor is past the newest row in ${a.view}; pass the cursor source_new returned`);
+  if (newest === null || Number(m[1]) > newest) throw new Refused(`cursor is past the newest row in ${a.view}; pass the cursor source_new returned`);
   // Forward only, but a stored position already past the view's newest row (a seq reset or a foreign value) is replaced.
   await ctx.db.query(
     `insert into cursors (agent, view, filter_key, seq) values ($1, $2, $3, $4::bigint)
@@ -257,11 +257,11 @@ export async function sourceSample(input: unknown, ctx: HostApi): Promise<unknow
   const views = new Map(cols.map((r) => [String(r.v), z.array(z.string()).parse(r.c)]));
   const types = new Map(cols.map((r) => [String(r.v), z.array(z.string()).parse(r.t)]));
   if (!a.view) {
-    if (!views.size) throw new Refusal(`no readable source ${schema}: call source_sample with no source for the list`);
+    if (!views.size) throw new Refused(`no readable source ${schema}: call source_sample with no source for the list`);
     return { source: schema, views: [...views.keys()] };
   }
   const columns = views.get(a.view);
-  if (!columns) throw new Refusal(`no readable view ${schema}.${a.view}; views of ${schema}: ${[...views.keys()].join(", ") || "none (no such source)"}`);
+  if (!columns) throw new Refused(`no readable view ${schema}.${a.view}; views of ${schema}: ${[...views.keys()].join(", ") || "none (no such source)"}`);
   // The newest first: by the view's commit order where it has one, else by its ingest time.
   const order = columns.includes("seq") ? "seq" : ["ingested_at", "observed_at", "updated_at"].find((c) => columns.includes(c));
   // Each field is cut in the database, one character past the limit (so a cut one is seen as cut), keeping the row whole.

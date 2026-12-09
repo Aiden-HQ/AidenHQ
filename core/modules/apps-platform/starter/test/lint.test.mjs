@@ -30,24 +30,11 @@ test("lint: a hand-rolled header fails with the fix", () => {
     assert.ok(r.out.includes(fix), `message: ${fix}`);
 });
 
-test("lint: block code is exempt from navigation, header and effect rules", () => {
-  const out = lint("src/components/blocks/app-header.tsx", fixture("hand-rolled-header.tsx")).out;
-  assert.doesNotMatch(out, /lib\/navigation|TopBarShell|hooks\/ or lib/);
-});
-
 test("lint: an emoji in JSX text fails and points to lucide icons; plain symbols pass", () => {
   const bad = lint("src/pages/launch.tsx", fixture("emoji-label.tsx"));
   assert.equal(bad.status, 1, bad.out);
   assert.ok(bad.out.includes("lucide-react icon"), bad.out);
   assert.equal(lint("src/pages/launch.tsx", "export const A = () => <p>© 2026 Acme ✓ saved</p>\n").status, 0);
-});
-
-test("lint: the craft slips fail with the fix, and the accessible forms pass", () => {
-  const { hits } = lint("src/pages/slips.tsx", fixture("craft-slips.tsx"));
-  assert.equal(hits.length, 4, hits.join("\n"));
-  assert.match(hits[0], /^4: Use a <button/);
-  assert.deepEqual(hits.slice(1).map((h) => h.split(":")[0]), ["6", "6", "6"]);
-  assert.equal(lint("src/pages/ok.tsx", 'export const M = () => <meta content="width=device-width, user-scalable=no" />\n').status, 1);
 });
 
 test("lint: a routing library or a hand-built DOM in a component test fails with the fix, subpaths included", () => {

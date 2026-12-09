@@ -5,11 +5,8 @@ import { argsDigest, canonicalJson, writeDigest } from "../src/index.ts";
 // strands every write recorded before the change.
 const ARGS = { text: "hello\n\nSent by Gate", chat_id: "42", n: 1.5, nested: { b: [1, "é", null], a: true } };
 
-test("canonical JSON sorts keys and keeps exact values", () => {
+test("canonical JSON sorts keys and keeps exact values, and the args digest an adapter checks", () => {
   expect(canonicalJson(ARGS)).toBe('{"chat_id":"42","n":1.5,"nested":{"a":true,"b":[1,"é",null]},"text":"hello\\n\\nSent by Gate"}');
-});
-
-test("the args digest an adapter checks", () => {
   expect(argsDigest(ARGS)).toBe("3e795a894b183b3f508e7f51f54d943e6b8672465886b0dccfa2ef812449c11f");
 });
 

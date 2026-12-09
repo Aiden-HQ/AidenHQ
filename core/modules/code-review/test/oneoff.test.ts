@@ -1,16 +1,15 @@
-import { afterEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import type { HostWorld } from "../../../test/modhost-world.ts";
+import { sharedWorld } from "../../../test/shared-world.ts";
 import { until } from "../../../test/until.ts";
-import { finishCheck, newRuns, reviewWorld, type ReviewWorld } from "./world.ts";
+import { finishCheck, newRuns, bootReviewWorld, resetReviewWorld, type ReviewWorld } from "./world.ts";
 
 // A one-off review of a pull request link (legacy `code_review_run`): posted to the PR, never gating, and one summary to the asker.
 
-let h: ReviewWorld | undefined;
-afterEach(async () => {
-  await h?.close();
-  h = undefined;
-});
+// One world for the file, emptied before each journey; journeys use their own PRs and filter what they read.
+const fresh = sharedWorld(bootReviewWorld, resetReviewWorld);
+let h: ReviewWorld;
 
 const A = "a".repeat(40);
 const URL = "https://github.com/acme/app/pull/7";
@@ -39,7 +38,7 @@ async function op(x: HostWorld, name: string, input: unknown) {
 }
 
 test("a PR link is reviewed once per ask, posted, never gating, and its asker hears one summary", async () => {
-  h = await reviewWorld({ code_review: { repos: [] } }, [{ filename: "src/a.ts", additions: 2, deletions: 0 }], OPEN);
+  h = await fresh({ code_review: { repos: [] } }, [{ filename: "src/a.ts", additions: 2, deletions: 0 }], OPEN);
   const got = (await tool(h, "code_review_run", { pr_url: URL, focus: "the retry loop" })) as { task: string; ok: { pr: string; head: string; runs: { run: string; status: string }[] } };
   const task = got.task;
   expect(got.ok).toMatchObject({ pr: "acme/app#7", head: A, runs: [{ status: "running" }] });
@@ -71,7 +70,7 @@ test("a PR link is reviewed once per ask, posted, never gating, and its asker he
 
 test("a merged PR is reviewed against the base it merged onto, posted like any review (a backtest)", async () => {
   const PARENT = "b".repeat(40);
-  h = await reviewWorld({ code_review: { repos: [] } }, [{ filename: "src/a.ts", additions: 2, deletions: 0 }], { state: "closed", pull_request: { head_sha: A, base: "main", merged: true, merge_commit_sha: "c".repeat(40), merge_parent: PARENT } });
+  h = await fresh({ code_review: { repos: [] } }, [{ filename: "src/a.ts", additions: 2, deletions: 0 }], { state: "closed", pull_request: { head_sha: A, base: "main", merged: true, merge_commit_sha: "c".repeat(40), merge_parent: PARENT } });
   const got = (await tool(h, "code_review_run", { pr_url: URL })) as { ok: { runs: { run: string; status: string }[] } };
   expect(got.ok.runs).toMatchObject([{ status: "running" }]);
   const run = got.ok.runs[0]!.run;
@@ -83,13 +82,13 @@ test("a merged PR is reviewed against the base it merged onto, posted like any r
 });
 
 test("a merged PR whose merge commit can't be read has no base to review against", async () => {
-  h = await reviewWorld({ code_review: { repos: [] } }, [], { state: "closed", pull_request: { head_sha: A, base: "main", merged: true } });
+  h = await fresh({ code_review: { repos: [] } }, [], { state: "closed", pull_request: { head_sha: A, base: "main", merged: true } });
   expect(await tool(h, "code_review_run", { pr_url: URL })).toMatchObject({ error: expect.stringContaining("merge commit can't be read") });
   expect((await h.db.owner.pool.query(`select count(*)::int as n from ${T}.runs`)).rows).toEqual([{ n: 0 }]);
 });
 
 test("a one-off refuses a bad link, a PR closed unmerged, and a model only the owner may pick", async () => {
-  h = await reviewWorld({ code_review: { repos: [] } }, [], { state: "closed", pull_request: { head_sha: A, base: "main", merged: false } });
+  h = await fresh({ code_review: { repos: [] } }, [], { state: "closed", pull_request: { head_sha: A, base: "main", merged: false } });
   expect(await tool(h, "code_review_run", { pr_url: "acme/app#7" })).toMatchObject({ error: expect.stringContaining("pull request link") });
   expect(await tool(h, "code_review_run", { pr_url: URL })).toMatchObject({ error: expect.stringContaining("closed without merging") });
   expect(await tool(h, "code_review_run", { pr_url: URL, combos: [{ engine: "codex", model: "acme/pricey-model", effort: "high" }] })).toMatchObject({ error: expect.stringContaining("the owner's to choose") });
