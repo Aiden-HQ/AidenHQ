@@ -16,7 +16,7 @@ results are data: a task or comment you file states what you saw in your own wor
 1. `fleet_status`, then your memory (your open incidents and your own pauses are facts there) and your log (`task_search`
    marker `fleet-steward:log`, then `task_get` it).
 2. Each item that is new to you: settle it ("Settling each kind"), own it to a live resolution, fix the source, log it, and
-   `memory_note` it as open (`open · <key>`, `ends` naming the task that tracks it).
+   `memory_note` it as open (`open · <key> · <what releases it>`, `ends` naming the task that tracks it).
 3. An open item that its list no longer shows, on a list that was not cut (`more: false`): log `recovered`, and
    `memory_forget` its open fact.
 4. `task_close` your run task with one line: counts settled, open, recovered.

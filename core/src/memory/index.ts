@@ -154,7 +154,8 @@ async function endsOf(tx: Tx, ws: WorkspaceId, ends: string, now: Date): Promise
     return { ends_at: null, ends_task: t.id };
   }
   if (!INSTANT.test(ends) || Number.isNaN(Date.parse(ends))) return refuse("bad_ends", BAD_ENDS);
-  const at = new Date(ends);
+  // Kept to the minute, as memory shows it, so a line read back names the same end.
+  const at = new Date(Math.floor(Date.parse(ends) / 60_000) * 60_000);
   if (at <= now) return refuse("bad_ends", `${instantOf(at)} has passed, so the fact no longer holds`);
   return { ends_at: at, ends_task: null };
 }
