@@ -14,6 +14,8 @@ export interface Flow {
   fields?: { secret: string }[];
   present?: Record<string, boolean>;
   signedIn?: boolean;
+  /** The sign-in it connects (board.signins id): the module's other connections are set up on its advanced path. */
+  signin?: string;
   /** Its optional second path (board.setup_flows `mode: advanced`): reached from the connection in Settings, Connections. */
   advanced?: { title: string };
 }

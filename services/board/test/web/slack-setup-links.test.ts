@@ -108,9 +108,9 @@ it("the bot row's Set up opens the bot's page, not the sign-in page that already
     ...conns,
     connections: [
       { ...conns.connections[0]!, signIn: { id: "slack", state: "ok", configured: true, since: "2026-12-05T00:00:00.000Z" } },
-      { name: "slack_live", module: "slack", kind: "connection", transport: "http slack-live:8089", tools: { read: 2, write: 1 }, grants: [], setup: "Set it up on the board.", probe: { ok: false, detail: "Bot not set up: Slack triage and 📌 tasks need it." } },
+      { name: "slack_live", module: "slack", kind: "connection", transport: "http slack-live:8089", tools: { read: 2, write: 1 }, grants: [], setup: "Set it up on the board.", signIn: null, probe: { ok: false, detail: "Bot not set up: Slack triage and 📌 tasks need it.", checkedAt: "2026-12-09T00:00:00.000Z" } },
     ],
-  } as ConnectionsData;
+  };
   const done = { ...flows, flows: [{ ...flows.flows[0]!, present: { slack_client_id: true }, signedIn: true, done: true }] };
   stubGlobal("EventSource", FakeEventSource);
   stubGlobal(
