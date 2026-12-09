@@ -237,7 +237,10 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
           throw err instanceof SignInUnavailable ? err : new SignInUnavailable(`${vendorOf(connection)} could not renew its sign-in: ${errText(err)}`);
         }
         if ("refused" in next) {
-          await lapsed(connection, account, tx, `${vendorOf(connection)} refused to renew it`);
+          // `refresh` refuses locally too (a saved endpoint that isn't https, no refresh grant): name the vendor only when
+          // it answered. Its own words are never logged; a local refusal's are AidenHQ's and safe.
+          const local = next.refused === "the saved token endpoint isn't https" || next.refused === "the sign-in has no refresh token";
+          await lapsed(connection, account, tx, local ? `its saved sign-in can't be renewed (${next.refused})` : `${vendorOf(connection)} refused to renew it`);
           return undefined;
         }
         // The answer replaces the expiry too: one it omits is no longer the old token's.

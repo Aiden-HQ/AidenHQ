@@ -190,16 +190,16 @@ test("a sign-in lost after an update pages the owner once, as its lender, unless
   expect(await alerts()).toHaveLength(1);
 }, 60_000);
 
-// The delivery ledger is what makes a page a page: a notice only recorded (no ledger row yet), or one whose send ended
-// `unknown` and was never retried, may never have reached the owner, so it must not suppress the reconnect alert.
-test("only a page the delivery ledger holds suppresses the next page", async () => {
+// A page is a notice on its way (recorded and not yet taken in, queued, or delivered). One whose send ended `unknown` may never
+// have reached the owner, and `notify` stops trying it, so it must not suppress the reconnect alert.
+test("a page on its way or delivered suppresses the next; an unknown one does not", async () => {
   const w = await world();
   close = w.close;
   const at = new Date(Date.now() - MIN);
   const subjects = ["connection:slack"];
-  // Recorded, but not yet taken in by `notify`: no ledger row, so nothing reached the owner.
+  // Recorded, not yet taken in by `notify`: intake is about to queue it, so the next page still waits on it.
   await w.core.store.tx((tx) => recordNotice(tx, w.ws, { source: "test", key: "page", actor: { kind: "system" }, notice: { kind: "alert", text: "Slack needs connecting again.", subject: "connection:slack" } }));
-  expect(await pagedSince(w.core.store.pool, w.ws, subjects, at)).toBeUndefined();
+  expect(await pagedSince(w.core.store.pool, w.ws, subjects, at)).toBeInstanceOf(Date);
   // Queued (on its way) and delivered both count.
   await w.q("insert into core.notices (workspace_id, source, kind, text, dedupe_key, state, subject, channels) values ($1, 'test:page', 'alert', 'Slack needs connecting again.', 'k', 'queued', 'connection:slack', '{}')", [w.ws]);
   expect(await pagedSince(w.core.store.pool, w.ws, subjects, at)).toBeInstanceOf(Date);
@@ -207,5 +207,10 @@ test("only a page the delivery ledger holds suppresses the next page", async () 
   expect(await pagedSince(w.core.store.pool, w.ws, subjects, at)).toBeInstanceOf(Date);
   // A send whose outcome is unknown may never have arrived, and `notify` stops trying: not a page.
   await w.q("update core.notices set state = 'unknown' where workspace_id = $1 and source = 'test:page'", [w.ws]);
+  expect(await pagedSince(w.core.store.pool, w.ws, subjects, at)).toBeUndefined();
+  // A notice with one-tap answers asks the owner now whatever its kind says; an ordinary digest line does not.
+  await w.q("update core.notices set kind = 'info', questions = '[\"Reconnect\"]', state = 'queued' where workspace_id = $1 and source = 'test:page'", [w.ws]);
+  expect(await pagedSince(w.core.store.pool, w.ws, subjects, at)).toBeInstanceOf(Date);
+  await w.q("update core.notices set questions = null, state = 'digested' where workspace_id = $1 and source = 'test:page'", [w.ws]);
   expect(await pagedSince(w.core.store.pool, w.ws, subjects, at)).toBeUndefined();
 }, 30_000);

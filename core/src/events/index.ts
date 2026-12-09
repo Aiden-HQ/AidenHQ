@@ -64,14 +64,24 @@ export async function recordNotice(tx: Tx, ws: WorkspaceId, n: { source: string;
 }
 
 /**
- * When the owner was last paged (an alert or a decision) about any of `subjects` after `since`, from any producer; undefined if
- * not. A page is a notice the delivery ledger holds queued (on its way) or delivered: one whose send is `unknown` may never
- * have arrived, and `notify` stops trying it, so it is not a page.
+ * When the owner was last paged (an alert or a decision, or a notice with one-tap answers) about any of `subjects` after
+ * `since`, from any producer; undefined if not. A page is a notice the delivery ledger holds queued (on its way) or delivered,
+ * or one recorded and not yet in the ledger (intake is about to queue it). One whose send is `unknown` may never have arrived,
+ * and `notify` stops trying it, so it is not a page; neither is one the ledger dropped as a duplicate.
  */
 export async function pagedSince(db: Pick<Tx, "query">, ws: WorkspaceId, subjects: string[], since: Date): Promise<Date | undefined> {
   const { rows } = await db.query(
-    "select max(created_at) as at from core.notices where workspace_id = $1 and created_at > $2 and kind in ('alert', 'decision') and subject = any($3) and state in ('queued', 'delivered')",
-    [ws, since, subjects],
+    `select max(at) as at from (
+       select created_at as at from core.notices
+        where workspace_id = $1 and created_at > $2 and subject = any($3) and state in ('queued', 'delivered')
+          and (kind in ('alert', 'decision') or questions is not null)
+       union all
+       select at from events.log e
+        where workspace_id = $1 and at > $2 and kind = $4 and body->>'subject' = any($3)
+          and (body->>'kind' in ('alert', 'decision') or body ? 'questions')
+          and not exists (select 1 from core.notices n where n.workspace_id = e.workspace_id and n.source = e.source || ':' || e.source_id)
+     ) pages`,
+    [ws, since, subjects, NOTICE_EVENT],
   );
   const at = rows[0]?.at;
   return at instanceof Date ? at : undefined;
