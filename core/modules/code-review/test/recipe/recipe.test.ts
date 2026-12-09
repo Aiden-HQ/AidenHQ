@@ -13,6 +13,7 @@ import { scrub } from "../../recipe/brief.ts";
 import { page, tools } from "../../recipe/review-tools.ts";
 import { execFileSync, spawnSync } from "node:child_process";
 import { plan, runEngine } from "../../recipe/engines.ts";
+import { engineError } from "../../recipe/proc.ts";
 
 const A = "a".repeat(40), B = "b".repeat(40), C = "c".repeat(40);
 const lay = (dir, files) => { for (const [f, t] of Object.entries(files)) (mkdirSync(dirname(join(dir, f)), { recursive: true }), writeFileSync(join(dir, f), t)); };
@@ -28,6 +29,20 @@ function box({ head, base, from }) {
 const combo = (p = {}) => JSON.stringify({ engine: "codex", model: "~deepseek/deepseek-flash-latest", effort: "high", max_nits: 1, ignore: ["docs/**"], ...p });
 const spec = (p = {}) => ({ repo: "acme/app", head: A, base: B, incremental_from: B, pr: "7", focus: "", combo: combo(), ...p });
 const F = (o) => ({ severity: "important", path: "src/pay.js", line: 2, title: "Refund adds instead of subtracting", failure_scenario: "refund(10, 5) returns 15", why: "w", evidence: "e", fix_brief: "f", ...o });
+
+test("a failed engine's error is kept whole, with its JSON code and request id", () => {
+  const requestId = `req_${"a".repeat(40)}`;
+  const body = JSON.stringify({ error: { message: `No endpoint supports deferred tools for this model. ${"detail ".repeat(50)}`, code: 400, metadata: { request_id: requestId, route: "/api/v1/responses" } } });
+  const said = `no finder finished: part 1 of 1 (src/a.js): the engine stopped (exit 1): ${body}`;
+  assert.ok(said.length > 300);
+  const line = engineError(new Error(`${said}\n  a second line`));
+  assert.ok(line.startsWith(said), "the whole message is kept");
+  assert.ok(line.includes(`request_id ${requestId}`));
+  assert.ok(line.includes("code 400"));
+  assert.doesNotMatch(line, /\n/);
+  const long = "x".repeat(600);
+  assert.equal(engineError(new Error(long)), long, "a long plain error is not cut");
+});
 
 test("guidePaths keeps the root's rules and conventions before the scoped handbooks the 80k budget can drop", () => {
   // Both loaders keep the first ~80k characters of guidance (review.ts guidance, self-review.ts guides). A change across many

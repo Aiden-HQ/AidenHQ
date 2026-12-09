@@ -37,7 +37,7 @@ import { changed, generatedRules, guidePaths, place, scope } from "./scope.ts";
 import type { Changed } from "./scope.ts";
 import { asker, comboProblem, plan, runEngine } from "./engines.ts";
 import { setupPath } from "./deepsec.ts";
-import { plain, readSmall } from "./proc.ts";
+import { engineError, plain, readSmall } from "./proc.ts";
 import { INSTRUCTIONS, matches, PROSE } from "./tiers.ts";
 import { page, tools } from "./review-tools.ts";
 import type { Combo, EngineResult } from "./engines.ts";
@@ -420,7 +420,7 @@ export async function review({ spec, ws, out, run: engine = runEngine }: { spec:
     const rel = (p: string) => (p.startsWith(`${root}/`) ? p.slice(root.length + 1) : p).replace(/^\.\//, "");
     async function ask1(chunk: typeof ask) {
       const v = await run(by.engine, { prompt: recheckPrompt(chunk), instructions, model: combo.model, effort: by.effort, root: ws, base: h.from, minutes, scratch })
-        .catch((e): EngineResult => ({ message: "", read: false, cause: String(e.message).slice(0, 200) }));
+        .catch((e): EngineResult => ({ message: "", read: false, cause: engineError(e) }));
       const j = answer(v.message);
       // A malformed `still` is no usable answer (never read as "nothing is still there").
       if (!(j && Array.isArray(j.fixed) && Array.isArray(j.still) && j.still.every((x: unknown) => typeof x === "string"))) {
@@ -495,7 +495,7 @@ export async function review({ spec, ws, out, run: engine = runEngine }: { spec:
   const finderMinutes = combo.engine === "deepsec" ? Math.max(1, CHECK_MINUTES - RESERVE_MINUTES - (Date.now() - started) / 60_000) : minutes;
   const n = how.finders;
   const answers = await Promise.all(Array.from({ length: n }, (_, i) => run(combo.engine, { prompt: finderPrompt(n === 1 ? LENSES.join("; ") : LENSES[i % LENSES.length]!), instructions, model: combo.model, effort: combo.effort, root: ws, base: h.from, trusted: h.base, minutes: finderMinutes, scratch, own: true, files: priority(reviewed, tree ? spec.unseen : undefined), left: [...out_], ...engineSpec })
-    .catch((e): EngineResult => ({ message: "", read: false, cause: String(e.message).slice(0, 200) }))));
+    .catch((e): EngineResult => ({ message: "", read: false, cause: engineError(e) }))));
   // A finder's answer counts only with its findings list (no list is no answer, never a clean one).
   const good = answers.map((a) => { const j = a.read ? answer(a.message) : undefined; return j && Array.isArray(j.findings) ? j : undefined; });
   const failed = answers.filter((a, i) => !good[i]);
@@ -531,7 +531,7 @@ export async function review({ spec, ws, out, run: engine = runEngine }: { spec:
   // The verifier keeps a finding only where it confirmed it at file:line; it may lower a severity, never raise one.
   if (how.verify && candidates.length) {
     const v = await run(combo.engine, { prompt: verifierPrompt(candidates), instructions, model: combo.model, effort: combo.effort, root: ws, base: h.from, minutes, scratch })
-      .catch((e): EngineResult => ({ message: "", read: false, cause: String(e.message).slice(0, 200) }));
+      .catch((e): EngineResult => ({ message: "", read: false, cause: engineError(e) }));
     const j = answer(v.message);
     const rel = (p: string) => (p.startsWith(`${root}/`) ? p.slice(root.length + 1) : p).replace(/^\.\//, "");
     const looked = new Set((v.calls ?? []).filter((c) => c.path).map((c) => rel(c.path!)));
@@ -639,7 +639,7 @@ if (import.meta.url === pathToFileURL(process.argv[1] ?? "").href) {
     writeFileSync(resultFile!, JSON.stringify(r));
     console.error(`code-review: ${r.findings.length} findings (${r.coverage.reviewed.length} files reviewed${r.coverage.incomplete ? `; incomplete: ${r.coverage.incomplete}` : ""})`);
   } catch (e) {
-    console.error(`code-review: no review: ${String((e as Error).message ?? e).split("\n")[0]!.slice(0, 300)}`);
+    console.error(`code-review: no review: ${engineError(e)}`);
     process.exit(1);
   }
 }

@@ -416,6 +416,23 @@ test("aiden review from someone with write access runs the head's mandatory revi
   expect((await gate(h, A)).ok.reasons.map((r) => r.code)).not.toContain("failed");
 });
 
+test("a failed run stores the engine's whole error, its request id and route included", async () => {
+  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const [first] = await deliver(h, event("pull_request.opened", A));
+  const run = first!.markers[0]!.replace("review:", "");
+  const requestId = "req_0123456789abcdef";
+  const error = JSON.stringify({ error: { message: `No endpoint supports deferred tools for this model. ${"route detail ".repeat(40)}`, code: 400, metadata: { request_id: requestId, route: "/api/v1/responses" } } });
+  const summary = `code-review failed (exit 1): code-review: no review: no finder finished: part 1 of 1 (src/a.ts): the engine stopped (exit 1): ${error}`;
+  expect(summary.length).toBeGreaterThan(500);
+  await finishCheck(h, run, {}, { verdict: "fail", summary });
+  const d = (await tool(h, "code_review_run_detail", { id: run })) as { ok: { run: { status: string; why: string } } };
+  expect(d.ok.run.status).toBe("failed");
+  expect(d.ok.run.why).toBe(`the review check failed: ${summary}`);
+  expect(d.ok.run.why).toContain(requestId);
+  expect(d.ok.run.why).toContain("/api/v1/responses");
+  expect(d.ok.run.why.length).toBeGreaterThan(500);
+});
+
 test("the catalog lists the ready-made reviewers, says which fit a repo, and an audit can run one", async () => {
   h = await fresh({ code_review: WATCHED });
   const all = (await tool(h, "code_review_catalog", {})) as { ok: { options: { id: string; name: string }[] } };

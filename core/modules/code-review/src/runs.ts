@@ -137,14 +137,14 @@ async function settle(ctx: HostApi, run: { id: string; repo: string; number: num
   const result = isMap(view) && isMap(view.result) && typeof view.result.result === "string" ? view.result.result : undefined;
   // Only a run still waiting on its check fails: one the other path (the event, or the start after a late link) settled stays.
   const fail = async (why: string) => {
-    await ctx.db.tx((tx) => tx.query("update runs set status = 'failed', why = $2, ended_at = now() where id = $1 and status = 'running' and check_id = $3", [run.id, why.slice(0, 500), run.check]));
+    await ctx.db.tx((tx) => tx.query("update runs set status = 'failed', why = $2, ended_at = now() where id = $1 and status = 'running' and check_id = $3", [run.id, why, run.check]));
     return [];
   };
   if (!isMap(receipt)) return fail("the review check ended with no receipt");
   // deepsec's records are kept whatever the review came to (a failed or capped run still analysed files).
   const engine = (await ctx.db.tx((tx) => tx.query("select engine from runs where id = $1", [run.id]))).rows[0]?.engine;
   if (engine === "deepsec") await absorbDeepsec(ctx, run);
-  if (receipt.verdict !== "pass" || result === undefined) return fail(`the review check failed: ${text(receipt.summary).slice(0, 300)}`);
+  if (receipt.verdict !== "pass" || result === undefined) return fail(`the review check failed: ${text(receipt.summary)}`);
   const binding = { repo: run.repo, head: run.head, run: CHECK, hash: run.hash, result: createHash("sha256").update(result).digest("hex") };
   const v = await ctx.host("checks.verify", { receipt, binding, id: run.check });
   if (!isMap(v) || v.ok !== true) return fail(`the review's receipt is refused: ${isMap(v) ? text(v.why) : "no answer"}`);

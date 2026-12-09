@@ -35,7 +35,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { deepsec } from "./deepsec.ts";
-import { rolloutError, run, stopped, untilNotLimited, upstreamLimit } from "./proc.ts";
+import { engineError, rolloutError, run, stopped, untilNotLimited, upstreamLimit } from "./proc.ts";
 import { answer, clean, downgrade } from "./brief.ts";
 import type { Severity } from "./brief.ts";
 import { place } from "./scope.ts";
@@ -241,7 +241,7 @@ async function deepsecEngine({ model, effort, root, base, trusted, minutes, scra
     const { review, setup } = await deepsec({ root, target: target ?? "pr", base, trusted: trusted ?? base, model, effort, max_cost_usd, scratch, setupFiles, minutes, carried, keep });
     return { message: JSON.stringify({ findings: review.findings, stale_guidance: [] }), read: true, covered: review.covered, ...(review.incomplete ? { incomplete: review.incomplete } : {}), ...(setup ? { setup } : {}) };
   } catch (e) {
-    return { message: "", read: false, cause: String((e as Error).message ?? e).slice(0, 300) };
+    return { message: "", read: false, cause: engineError(e) };
   }
 }
 
@@ -690,7 +690,7 @@ async function codexNative({ instructions, model, effort, root, files, head, lef
     }
     g.files.forEach((p) => unreviewed.add(p));
     // The engine's own error (its session log's) says why; the exit code and stderr's tail only say that it stopped.
-    failed.push(`part ${i + 1} of ${groups.length} (${g.files.slice(0, 3).join(", ")}${g.files.length > 3 ? ", …" : ""}): ${r.code === 0 && !r.timedOut ? "codex review gave no review" : `${stopped(r, said)}${logged ? `: ${logged.slice(0, 300)}` : ""}`}`);
+    failed.push(`part ${i + 1} of ${groups.length} (${g.files.slice(0, 3).join(", ")}${g.files.length > 3 ? ", …" : ""}): ${r.code === 0 && !r.timedOut ? "codex review gave no review" : `${stopped(r, said)}${logged ? `: ${logged}` : ""}`}`);
   }
   const note = failed.length ? failed.join("; ") : undefined;
   if (groups.length && !ok) return { message: "", read: true, cause: note };
