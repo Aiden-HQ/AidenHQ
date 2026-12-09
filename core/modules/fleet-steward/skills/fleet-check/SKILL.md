@@ -103,7 +103,8 @@ A dispute between agents (a reviewer's reject, two briefs) is settled the same w
   hourly and the row leaves once each merges.
 - An alert ("Alert (…)" task): name the rule and container, never the label text. Read the series with `prometheus_query` or
   `alerts` when you hold them; route the repair to the Engineer (host or module code), an app's owner, or a product bug.
-  Close the alert task once the alert has cleared and the repair is filed. A critical alert already told the owner: say nothing more to them.
+  A disk alert: `fleet_status`'s `deploy.disk_used_by` breaks down the data disk (/var/lib/aidenhq) only; another mount's cause is read on that mount (its `mountpoint`, `du -x`), never on timings.
+  An Alertmanager alert task closes itself when the alert resolves (no reminder or check-back needed); a host alert (`host.alert`: a service, the updater's disk) has no resolve signal, so close it yourself once the repair is filed. A critical alert already told the owner: say nothing more to them.
 - A security report or fix task: skill `route-security-fix`.
 
 ## Owning an incident

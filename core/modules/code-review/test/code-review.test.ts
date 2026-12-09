@@ -256,7 +256,7 @@ test("the review gate is an op the merge rule reads", async () => {
 test("the head's tier comes from the PR's changed files, and a refused read fails the delivery", async () => {
   h = await fresh({ code_review: { repos: [{ repo: REPO }] } }, [{ filename: ".github/workflows/ci.yml", additions: 3, deletions: 1 }]);
   await deliver(h, event("pull_request.opened", A));
-  // The default rules make a change to .github/ sensitive: the sensitive tier's opening combo (Codex review, Sol) is queued.
+  // The default rules make a change to .github/ sensitive: the sensitive tier's opening combo (Codex review, Terra) is queued.
   expect(await rows(h, `select tier from ${T}.prs`)).toEqual([{ tier: "sensitive" }]);
   expect(await rows(h, `select engine from ${T}.runs`)).toEqual([{ engine: "codex-native" }]);
 });
@@ -405,7 +405,7 @@ test("a post outcome replay carries a failed run's whole-cause comment", async (
   const run = (await deliver(h, event("pull_request.opened", A)))[0]!.markers[0]!.replace("review:", "");
   await finishCheck(h, run, { findings: [] });
   // Another mandatory reviewer failed at the head: the post outcome's status recompute is the first to claim its cause.
-  await rows(h, `insert into ${T}.runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status, why) values ('cr-other', '${REPO}', 7, '${A}', 'open', 'auto', 'claude-code', 'other/model', 'low', true, 'failed', 'no finder finished')`);
+  await rows(h, `insert into ${T}.runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status, why) values ('cr-other', '${REPO}', 7, '${A}', 'open', 'auto', 'codex', '~deepseek/deepseek-flash-latest', 'medium', true, 'failed', 'no finder finished')`);
   const outcome = (position: string) => op(h!, "subscriber:code-review.on_post_outcome", { events: [{ position, kind: "call.outcome", body: { ref: run, connection: "github", tool: "github_pr_review", outcome: "refused", why: "403" } }] }) as Promise<{ tool?: string; args?: { body: string } }[]>;
   const first = await outcome("out:cause");
   expect(first.filter((e) => e.tool === "github_issue_comment")).toHaveLength(1);
@@ -419,7 +419,7 @@ test("a check.finished replay keeps a failed run's cause ahead of a settled revi
   h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
   const run = (await deliver(h, event("pull_request.opened", A)))[0]!.markers[0]!.replace("review:", "");
   const check = String((await rows(h, `select check_id from ${T}.runs where id = '${run}'`))[0]!.check_id);
-  await rows(h, `insert into ${T}.runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status, why) values ('cr-other', '${REPO}', 7, '${A}', 'open', 'auto', 'claude-code', 'other/model', 'low', true, 'failed', 'no finder finished')`);
+  await rows(h, `insert into ${T}.runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status, why) values ('cr-other', '${REPO}', 7, '${A}', 'open', 'auto', 'codex', '~deepseek/deepseek-flash-latest', 'medium', true, 'failed', 'no finder finished')`);
   const first = (await finishCheck(h, run, { findings: [] }, { position: "check:ord" })) as { tool?: string }[];
   const causeAt = first.findIndex((e) => e.tool === "github_issue_comment");
   const postAt = first.findIndex((e) => e.tool === "github_pr_review");
@@ -481,7 +481,7 @@ test("an Engineer's box may call the models the gate's reviews run: every watche
   h = await fresh({ code_review: { repos: [{ repo: REPO, by_tier: { standard: { on_open: [{ engine: "codex", model: "acme/special-model", effort: "low", mandatory: true }, { engine: "codex", model: "acme/optional", effort: "low", mandatory: false }], on_push: [] } } }] } });
   const got = (await op(h, "review:models", {})) as string[];
   expect(got).toContain("acme/special-model");
-  expect(got).toContain("openai/gpt-6.2-sol");
+  expect(got).toContain("~openai/gpt-terra-latest");
   expect(got).not.toContain("acme/optional");
   // The canary probes every combo on its engine's route, mandatory or not.
   const targets = await op(h, "review:targets", {});

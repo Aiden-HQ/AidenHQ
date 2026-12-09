@@ -1,5 +1,5 @@
 import { expect, test } from "bun:test";
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { parseManifest } from "@aidenhq/core-sdk";
 import { parse } from "yaml";
@@ -65,8 +65,12 @@ test("a scan files one fix task per new finding", async () => {
   const batch = page.items.map((i) => announced(i.row));
   const effects = (await op(h, "subscriber:security.on_security", { events: batch })) as Record<string, unknown>[];
   // The medium finding waits for the weekly summary; each of the others gets one task, marked by its finding.
-  expect(effects.map((e) => e.markers)).toEqual([[expect.stringMatching(/^finding-group:/), "finding:f1"], [expect.stringMatching(/^finding-group:/), "finding:f2"]]);
-  expect(effects[0]).toMatchObject({ kind: "create_task", agent: "security-watch", title: expect.stringContaining("CVE-2026-0001") });
+  expect(effects.map((e) => e.markers)).toEqual([
+    [expect.stringMatching(/^finding-group:/), "finding:f1", "security:source::openssl@3.0.1"],
+    [expect.stringMatching(/^finding-group:/), "finding:f2", "security:source::zlib@3.0.1"],
+  ]);
+  expect(effects[0]).toMatchObject({ kind: "create_task", agent: "security-watch", title: expect.stringContaining("openssl 3.0.1") });
+  expect(String(effects[0]?.body)).toContain("Fixed in 3.0.2 for openssl 3.0.1");
   // A batch delivered again returns the same effects; a changed row or a repeat scan under new positions asks for nothing more:
   // the vulnerability's task was decided (and the kernel files nothing twice for the same marker).
   expect(effects.every((e) => e.once === true)).toBe(true);
@@ -77,6 +81,68 @@ test("a scan files one fix task per new finding", async () => {
   const gone = announced({ ...finding({ finding_id: "f9" }), present: false });
   const cleared = announced({ ...finding({ finding_id: "f8" }), present: true, verdict: "not-affected" });
   expect(await op(h, "subscriber:security.on_security", { events: [gone, cleared] })).toEqual([]);
+});
+
+test("one source package version files one fix task, whatever its vulnerabilities, packages and targets", async () => {
+  h = await fresh();
+  // A kernel's modules and bpftool (purls naming `upstream=linux`, one at its own version) on the host, plus a second CVE.
+  const kernel = (id: string, pkg: string, version: string, purl: string, vuln: string) => finding({ finding_id: id, target: "host", package: pkg, version, purl, vuln_id: vuln });
+  const batch = [
+    kernel("k1", "linux-modules-7.0.0-48-generic", "7.0.0-48.48", "pkg:deb/ubuntu/linux-modules-7.0.0-48-generic@7.0.0-48.48?arch=amd64&upstream=linux", "CVE-2026-0201"),
+    kernel("k2", "bpftool", "7.7.0+7.0.0-48.48", "pkg:deb/ubuntu/bpftool@7.7.0%2B7.0.0-48.48?arch=amd64&upstream=linux%407.0.0-48.48", "CVE-2026-0201"),
+    kernel("k3", "linux-modules-7.0.0-48-generic", "7.0.0-48.48", "pkg:deb/ubuntu/linux-modules-7.0.0-48-generic@7.0.0-48.48?arch=amd64&upstream=linux", "CVE-2026-0202"),
+    // Another kernel version is another upgrade, and a package with no upstream is its own source.
+    kernel("k4", "linux-modules-7.0.0-44-generic", "7.0.0-44.44", "pkg:deb/ubuntu/linux-modules-7.0.0-44-generic@7.0.0-44.44?upstream=linux", "CVE-2026-0201"),
+    finding({ finding_id: "n1", package: "stdlib", version: "go1.25.0", vuln_id: "GO-2026-0001" }),
+    // The same name and version in another ecosystem, and an undecodable qualifier, are their own upgrades.
+    finding({ finding_id: "n2", package: "stdlib", version: "go1.25.0", vuln_id: "GO-2026-0001", pkg_type: "binary" }),
+    finding({ finding_id: "n3", package: "zlib", version: "1.3", vuln_id: "CVE-2026-0300", purl: "pkg:deb/x/zlib@1.3?upstream=%E0%A4%A" }),
+    // A finding with no version (an App Auditor row) names no upgrade: each vulnerability is its own task.
+    finding({ finding_id: "a1", target: "app:notes", package: "(app)", version: "", vuln_id: "AUD-1" }),
+    finding({ finding_id: "a2", target: "app:notes", package: "(app)", version: "", vuln_id: "AUD-2" }),
+  ].map((f) => announced({ ...f, present: true }));
+  const effects = (await op(h, "subscriber:security.on_security", { events: batch })) as Record<string, unknown>[];
+  expect(effects.map((e) => (e.markers as string[])[1])).toEqual(["finding:k1", "finding:k4", "finding:n1", "finding:n2", "finding:n3", "finding:a1", "finding:a2"]);
+  // A later CVE in the opening source version finds this task by its source marker.
+  expect(effects[0]?.markers).toContain("security:source::linux@7.0.0-48.48");
+  expect(effects[0]).toMatchObject({ title: expect.stringContaining("linux 7.0.0-48.48") });
+  const body = String(effects[0]?.body);
+  expect(body).toContain("package linux version 7.0.0-48.48");
+  expect(body).toContain("upstream=linux or upstream=linux%407.0.0-48.48");
+});
+
+test("a source package named only by another package's purl is in the task's query scope", async () => {
+  h = await fresh();
+  // libcurl4 names its source `upstream=curl`; the curl package itself carries no qualifier but shares the group.
+  const libcurl = announced({ ...finding({ finding_id: "u1", package: "libcurl4", version: "7.88.1-10", vuln_id: "CVE-2026-0401", purl: "pkg:deb/ubuntu/libcurl4@7.88.1-10?arch=amd64&upstream=curl" }), present: true });
+  const curl = announced({ ...finding({ finding_id: "u2", package: "curl", version: "7.88.1-10", vuln_id: "CVE-2026-0402" }), present: true });
+  const effects = (await op(h, "subscriber:security.on_security", { events: [libcurl, curl] })) as Record<string, unknown>[];
+  expect(effects).toHaveLength(1);
+  expect(effects[0]?.markers).toContain("security:source::curl@7.88.1-10");
+  const body = String(effects[0]?.body);
+  expect(body).toContain("package curl version 7.88.1-10");
+  expect(body).toContain("upstream=curl or upstream=curl%407.88.1-10");
+});
+
+test("a per-vulnerability claim from before the source key no longer blocks its source-version task", async () => {
+  h = await fresh();
+  // The pre-upgrade code recorded this claim even when the day cap meant the finding never got a task.
+  const legacy = createHash("sha256").update("libcurl4|7.88.1-10|CVE-2026-0501").digest("hex").slice(0, 16);
+  await h.db.owner.pool.query("insert into mod_security.task_groups (grp) values ($1)", [legacy]);
+  const again = announced({ ...finding({ finding_id: "v1", package: "libcurl4", version: "7.88.1-10", vuln_id: "CVE-2026-0501", purl: "pkg:deb/ubuntu/libcurl4@7.88.1-10?arch=amd64&upstream=curl" }), present: true });
+  const effects = (await op(h, "subscriber:security.on_security", { events: [again] })) as Record<string, unknown>[];
+  expect(effects).toHaveLength(1);
+  expect(effects[0]?.markers).toEqual([expect.stringMatching(/^finding-group:/), "finding:v1", "security:source::curl@7.88.1-10"]);
+  // The claim cannot prove a task exists, so this possible no-op spends no slot.
+  expect((await h.db.owner.pool.query("select n from mod_security.task_days")).rows).toEqual([]);
+  // The finding's own task marker is what the kernel's `once` uses, so a legacy task that does exist still files nothing twice.
+  // Another CVE in the same source version is covered by this one task.
+  const next = announced({ ...finding({ finding_id: "v2", package: "libcurl4", version: "7.88.1-10", vuln_id: "CVE-2026-0502", purl: "pkg:deb/ubuntu/libcurl4@7.88.1-10?arch=amd64&upstream=curl" }), present: true });
+  expect(await op(h, "subscriber:security.on_security", { events: [next] })).toEqual([]);
+  // A group with no legacy claim still counts against the day.
+  const other = announced({ ...finding({ finding_id: "v3", package: "zlib", version: "1.3", vuln_id: "CVE-2026-0503" }), present: true });
+  expect(await op(h, "subscriber:security.on_security", { events: [other] })).toHaveLength(1);
+  expect((await h.db.owner.pool.query("select n from mod_security.task_days")).rows).toEqual([{ n: 1 }]);
 });
 
 test("security replay twice changes nothing", async () => {
@@ -612,7 +678,7 @@ test("an image fix task names its build source; an image this release does not d
   const body = String(effects[0]?.body);
   expect(body).toContain("modules/monitoring/node-exporter/Dockerfile");
   expect(body).toContain("a Dockerfile edit alone changes nothing the host runs");
-  expect(effects[0]?.markers).toEqual([expect.any(String), "finding:w1"]);
+  expect(effects[0]?.markers).toEqual([expect.any(String), "finding:w1", "security:source::libc6@3.0.1"]);
   expect(await rows(h, "select finding_id, verdict, verdict_reason from mod_security.findings where finding_id in ('p1','w1') order by finding_id")).toEqual([
     { finding_id: "p1", verdict: "not-affected", verdict_reason: expect.stringContaining("Paperclip is retired") },
     { finding_id: "w1", verdict: null, verdict_reason: null },

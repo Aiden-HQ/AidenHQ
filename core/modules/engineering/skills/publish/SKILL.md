@@ -74,10 +74,15 @@ A cancelled task's PR stays open for a successor and you publish to the branch i
 
 ## Merging
 
-A publish opens or updates a PR; it never merges. A PR Ship adopted (a fleet task's PR, once opened) merges by itself once
-the merge rule is met at the head you published (checks green, code review passing, GitHub able to merge), and its **Done**
-notice wakes you: end the run with `remind_at` a later time and merge nothing. `pr_state` (`repo`, `number`) says where a PR
-stands; its `merge` field is what `pr_merge` would do at its head now.
+A publish opens or updates a PR; it never merges. A PR Ship adopted (a fleet task's PR, once opened) is Ship's: it merges by
+itself once the merge rule is met at the head you published (checks green, code review passing, GitHub able to merge), and it
+files the "Ship: fix …" tasks for the findings, red checks and conflicts its settings cover. While it has an open such task
+for the PR, only that task pushes. Until then your pushes are allowed: repair what it reports, including a blocker its
+settings do not cover. Your task also watches: end the run with `remind_at` a later time, and act on its comment. When Ship
+holds the PR, its comment says what resumes it: a stall hold's new commit is yours to push; a cap or fork hold needs a person.
+Close the task when its **Done** notice says the PR merged; a comment saying it closed without merging leaves
+the task open.
+`pr_state` (`repo`, `number`) says where a PR stands; its `merge` field is what `pr_merge` would do at its head now.
 
 Merge one yourself with `pr_merge` (`repo`, `number`, `head`: the full 40-hex head the publish named; it merges only that
 head) for a Dependabot PR, a notice asking you to merge by hand, a task whose PR Ship did not adopt, or a repository that
