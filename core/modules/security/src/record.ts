@@ -114,8 +114,8 @@ async function zerowire(q: Query, rows: ScanResult["zerowire"]): Promise<number>
   let written = 0;
   for (const b of rows) {
     const r = await q(
-      `insert into zerowire (guid, title, url, published, summary, cves, exploitation) values ($1,$2,$3,$4,$5,$6,$7)
-       on conflict (guid) do update set title=excluded.title, url=excluded.url, published=excluded.published, summary=excluded.summary, cves=excluded.cves, exploitation=excluded.exploitation, seq=nextval('seq')
+      `insert into zerowire (guid, title, url, published, summary, cves, exploitation, ingested_at) values ($1,$2,$3,$4,$5,$6,$7,now())
+       on conflict (guid) do update set title=excluded.title, url=excluded.url, published=excluded.published, summary=excluded.summary, cves=excluded.cves, exploitation=excluded.exploitation, ingested_at=now(), seq=nextval('seq')
        where (zerowire.title, zerowire.url, zerowire.published, zerowire.summary, zerowire.cves, zerowire.exploitation) is distinct from (excluded.title, excluded.url, excluded.published, excluded.summary, excluded.cves, excluded.exploitation)`,
       [b.guid, b.title, b.url, b.published, b.summary, b.cves, b.exploitation],
     );
