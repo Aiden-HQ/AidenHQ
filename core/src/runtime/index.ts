@@ -45,7 +45,7 @@ export { hostSources, workerSourceCalls, type DeclHost } from "./sources.ts";
 export { boxAppSessions } from "./app-sessions.ts";
 export { moduleFacts, reviewModelsFrom, securityPrsFrom, securityPrsKnown } from "./codehost.ts";
 export { routineDue } from "./routine-due.ts";
-export { configuredModels, mountCanary, startCanary } from "./canary.ts";
+export { catalogsLoaded, configuredModels, mountCanary, startCanary } from "./canary.ts";
 export { runCanary } from "../sandbox/index.ts";
 export { bindCheckFns, bindLocalRepoFns, recipeOf, type Checks } from "./checks.ts";
 

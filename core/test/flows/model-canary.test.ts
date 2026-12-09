@@ -25,7 +25,7 @@ beforeAll(async () => void (db = await withDb()), 120_000);
 afterAll(async () => void (await db?.drop()), 60_000);
 const on = (model: string, provider: "openrouter" | "chatgpt" = "openrouter") => ({ model, provider });
 
-async function world(o: { dayUsd?: number } = {}) {
+async function world(o: { dayUsd?: number; priceIn?: number; classify?: GatewayDeps["classify"] } = {}) {
   const ws = WorkspaceId.parse(crypto.randomUUID());
   await db.owner.tx((tx) => tx.query("insert into core.workspaces (id) values ($1)", [ws]));
   // One model's endpoint refuses what the others take; another is rate limited.
@@ -44,10 +44,10 @@ async function world(o: { dayUsd?: number } = {}) {
   const gateway: GatewayDeps = {
     store: db.store,
     limits: () => ({ ...limits, ...(o.dayUsd === undefined ? {} : { dayUsd: o.dayUsd }) }),
-    price: (m) => (m.startsWith("vendor/") ? PRICE(m) : "unlisted"),
+    price: (m) => (m.startsWith("vendor/") ? { ...PRICE(m), ...(o.priceIn === undefined ? {} : { in: o.priceIn, out: o.priceIn }) } : "unlisted"),
     openrouterKey: () => "or-key",
     upstream: or.url,
-    classify: (_p, status, text) => createOpenRouter({ secret: { secret: () => "k" } }).classify(status, text),
+    classify: o.classify ?? ((_p, status, text) => createOpenRouter({ secret: { secret: () => "k" } }).classify(status, text)),
   };
   const logs: string[] = [];
   const deps = { store: db.store, ws, gateway, release: "core-2026.12.20", log: (m: string) => void logs.push(m) };
@@ -91,6 +91,14 @@ test("a stream that fails before any output is a refusal, one that fails after o
   const w = await world();
   const report = await runCanary(w.deps, [on("vendor/early"), on("vendor/late")]);
   expect(report.problems).toEqual([{ model: "vendor/early", status: 200, error: "stream refused" }]);
+});
+
+test("the gateway's own spend refusal is never the model's, even for a provider that reads a 402 as a refusal", async () => {
+  // A model priced so its call cannot fit under the day limit: the gateway answers 402 without contacting the vendor.
+  const w = await world({ dayUsd: 0.05, priceIn: 1e6, classify: (_p, _s, text) => ({ kind: "refused", message: text }) });
+  const report = await runCanary(w.deps, [on(GOOD)]);
+  expect(w.or.requests).toHaveLength(0);
+  expect(report.problems).toEqual([]);
 });
 
 test("a canary that no model refuses raises nothing, and one over the spend limit is skipped, not unhealthy", async () => {

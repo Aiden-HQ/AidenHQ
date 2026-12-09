@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { Http } from "../http/index.ts";
-import { AgentModels, ROLES, type Models } from "../models/index.ts";
+import { AgentModels, ROLES, type Models, type ProviderId } from "../models/index.ts";
 import { probeAuthorized } from "../modhost/index.ts";
 import type { CanaryReport, CanaryTarget } from "../sandbox/index.ts";
 import type { Store } from "../store/index.ts";
@@ -39,6 +39,12 @@ export async function configuredModels(d: { store: Store; ws: WorkspaceId; model
   }
   for (const model of await (d.review?.() ?? Promise.resolve([])).catch(() => [])) out.push({ model, provider: "openrouter" });
   return out;
+}
+
+/** Waits until the price lists of these providers have loaded (a probe sent before its list is cold goes nowhere), at most `timeoutMs`; the probes run either way. */
+export async function catalogsLoaded(models: Pick<Models, "catalog">, providers: ProviderId[], o: { timeoutMs?: number; pollMs?: number } = {}): Promise<void> {
+  const end = Date.now() + (o.timeoutMs ?? 60_000);
+  while (Date.now() < end && providers.some((p) => models.catalog(p) === "cold")) await Bun.sleep(o.pollMs ?? 500);
 }
 
 /** Runs the canary once, in the background, and keeps its report for `mountCanary`; a run that fails is logged and reports nothing. */

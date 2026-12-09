@@ -1,4 +1,4 @@
-import { refusedInBand, refusalStatus } from "../models/index.ts";
+import { refusalStatus } from "../models/index.ts";
 import { closeEnvelope, reserveEnvelope } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
 import { errText, isMap, type WorkspaceId } from "../kinds/index.ts";
@@ -29,36 +29,39 @@ const MESSAGE_MAX = 300;
 
 type Answer = { status: number; text: string };
 
-const producedOutput = (data: string): boolean => {
+/** A stream event as the gateway reads it: whether it carries output, and whether it is a failure the stream reports (`error`, `response.failed`). */
+function eventOf(data: string): { output: boolean; failure: boolean } {
   try {
     const j: unknown = JSON.parse(data);
-    return isMap(j) && emitted(j);
+    if (!isMap(j)) return { output: false, failure: false };
+    return { output: emitted(j), failure: j["type"] === "error" || j["type"] === "response.failed" || isMap(j["error"]) };
   } catch {
-    return false;
+    return { output: false, failure: false };
   }
-};
+}
 
-/** The problem a probe's answer shows, or undefined when the model took the request or the answer says nothing about it. */
+/**
+ * The problem a probe's answer shows, or undefined when the model took the request or the answer says nothing about it. The provider's
+ * own reading (`classify`) decides what a refusal is, so what the canary alerts on is what the gateway would pause a run for.
+ */
 export function problemOf(model: string, provider: BoxProvider, a: Answer, classify: GatewayDeps["classify"]): CanaryProblem | undefined {
-  const read = (status: number, text: string) => classify?.(provider, status, text);
+  if (!classify) return undefined;
   if (a.status >= 200 && a.status < 300) {
-    // A failed stream rides a 200: its failure event, when it is the vendor refusing a call it never ran (output before it means it ran).
+    // A failed stream rides a 200: a failure event before any output is the vendor refusing a call it never ran.
     for (const line of a.text.split("\n")) {
       const data = line.startsWith("data:") ? line.slice(5).trim() : "";
-      if (!data) continue;
-      // The gateway's own reading of an event that carries output: a stream that produced some ran, whatever failed after it.
-      if (producedOutput(data)) return undefined;
-      if (!refusedInBand(data)) continue;
-      const c = read(a.status, data);
-      if (!c || c.kind === "refused") return { model, status: a.status, error: (c?.message ?? data).slice(0, MESSAGE_MAX) };
+      const e = data ? eventOf(data) : undefined;
+      if (!e) continue;
+      if (e.output) return undefined;
+      const c = e.failure ? classify(provider, a.status, data) : undefined;
+      if (c?.kind === "refused") return { model, status: a.status, error: c.message.slice(0, MESSAGE_MAX) };
     }
     return undefined;
   }
-  if (!refusalStatus(a.status)) return undefined;
-  const c = read(a.status, a.text);
-  // A provider that cannot read its refusals: a lost sign-in, no credit and a rate limit are the statuses that are not the model's.
-  if (c ? c.kind !== "refused" : [401, 402, 429].includes(a.status)) return undefined;
-  return { model, status: a.status, error: (c?.message ?? a.text).slice(0, MESSAGE_MAX) };
+  // 402 is the gateway's own spend refusal (or a vendor's no-credit): never the model's.
+  if (!refusalStatus(a.status) || a.status === 402) return undefined;
+  const c = classify(provider, a.status, a.text);
+  return c.kind === "refused" ? { model, status: a.status, error: c.message.slice(0, MESSAGE_MAX) } : undefined;
 }
 
 export type CanaryDeps = {
