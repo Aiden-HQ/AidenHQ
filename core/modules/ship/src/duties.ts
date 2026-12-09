@@ -11,10 +11,10 @@
 //            long enough are looked at for wedged jobs).
 import type { HostApi } from "@aidenhq/core-sdk";
 import { retryAtOf, z } from "@aidenhq/core-sdk";
-import { carryVerify, CLOSE, DELETE_BRANCH, MERGE, NOTE, readFacts, sweepPage } from "./codehost.ts";
+import { CLOSE, DELETE_BRANCH, NOTE, readFacts, sweepPage } from "./codehost.ts";
 import { health, passKey } from "./health.ts";
 import { effective } from "./settings.ts";
-import { again, call, MERGE_WAIT, mergeRef, QUIET_MARKER, type Cfg, type Effect, type Query } from "./subscriber.ts";
+import { again, call, MERGE_WAIT, QUIET_MARKER, type Cfg, type Effect, type Query } from "./subscriber.ts";
 
 const DAILY = "20 hours";
 const WAITING_PER_TICK = 20;
@@ -168,29 +168,6 @@ async function waiting(q: Query, ctx: HostApi, position: string, cfg: Cfg, halt:
   return each("the round of", rows.map((r) => ({ repo: String(r.repo), number: Number(r.number) })), (pr) => again(q, ctx, position, pr, cfg), halt, unreached);
 }
 
-/** How long a merge GitHub refused waits before it is asked again, and how many are asked on one tick. */
-const REFUSED_AGAIN = "1 hour";
-const REFUSED_PER_TICK = 5;
-
-/** A merge GitHub refused (held `refused`: a missing App permission, a branch rule) is asked again hourly while the PR still holds at
- *  that head and the code host says it would merge it: one GitHub now takes merges it; a refusal again changes nothing (subscriber.ts
- *  `onOutcome` holds only an active PR). Pushes and new hand-offs end the hold as before. */
-async function refused(q: Query, ctx: HostApi, position: string, cfg: Cfg, halt: Halt): Promise<Effect[]> {
-  const { rows } = await q(
-    `update adoptions set merge_asked_at = now() where (repo, number) in (
-       select repo, number from adoptions where state = 'held' and held_for = 'refused' and coalesce(merge_asked_at, 'epoch') < now() - interval '${REFUSED_AGAIN}' order by merge_asked_at nulls first limit ${REFUSED_PER_TICK})
-     returning repo, number, head`,
-  );
-  return each("the merge retry of", rows.map((r) => ({ repo: String(r.repo), number: Number(r.number), head: String(r.head) })), async (pr) => {
-    if (!effective(cfg.raw, pr.repo, cfg.fleet)?.enabled) return [];
-    const f = await readFacts(ctx, pr.repo, pr.number);
-    // A new head brings its own round (it ends the hold); a PR the code host would not merge now waits for the next hour.
-    if (f.state !== "open" || f.head !== pr.head || !f.ready) return [];
-    if (!(await carryVerify(ctx, pr.repo, pr.number, pr.head, { absentOk: f.holds === "absent" })).pass) return [];
-    return [call(position, MERGE, { repo: pr.repo, number: pr.number, head: pr.head, ask: `ship:${position}` }, mergeRef(pr.repo, pr.number, pr.head))];
-  }, halt);
-}
-
 /** The tick's handler: nothing runs while Ship is paused. Its effects stay within a subscriber reply's 500 (a daily duty
  *  pages: what it leaves is due on the next tick). */
 export async function onTick(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg): Promise<Effect[]> {
@@ -198,7 +175,6 @@ export async function onTick(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg): Pr
   if (cfg.paused) return [];
   const halt: Halt = {};
   const out = await waiting(q, ctx, position, cfg, halt);
-  if (halt.at === undefined) out.push(...(await refused(q, ctx, position, cfg, halt)));
   for (const [name, duty] of [["quiet", quiet], ["sweep", sweep]] as const) {
     // With GitHub's budget used up, a daily duty is not claimed (its reads would all be refused); one it stopped partway is claimed again by the next tick.
     if (halt.at !== undefined || !(await due(q, name))) continue;

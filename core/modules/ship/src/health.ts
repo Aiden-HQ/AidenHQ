@@ -36,10 +36,10 @@ export class Health {
   }
 
   /** Tells the kernel when the state, or the pass it names, changed (and once after a start). Never fails the pass it follows.
-   *  `held`: PRs held on a refusal no fix of the fleet's lifts (health.ts `refusedHolds`), degraded while any is. */
-  async report(ctx: HostApi, now = Date.now(), held?: State): Promise<void> {
+   *  `refused`: the PRs whose merge GitHub refuses (`refusedMerges`), degraded while any is. */
+  async report(ctx: HostApi, now = Date.now(), refused?: State): Promise<void> {
     const mine = this.state(now);
-    const s = mine.state === "ok" && held ? held : mine;
+    const s = mine.state === "ok" && refused ? refused : mine;
     const said = s.state === "ok" ? "ok" : `degraded ${s.what}`;
     if (said === this.told) return;
     try {
@@ -53,14 +53,15 @@ export class Health {
 
 export const health = new Health();
 
-/** The PRs held because GitHub refused their merge, as Ship's degraded state: the fleet's settler reads it (fleet_status
- *  `degraded_modules`) and sees to the cause (an App permission, a branch rule) while the tick asks the merge again hourly. Read from
- *  Ship's own rows, so it holds across restarts and ends when the hold does. */
-export async function refusedHolds(ctx: HostApi): Promise<State | undefined> {
-  const { rows } = await ctx.db.query("select repo, number, held_why from adoptions where state = 'held' and held_for = 'refused' order by number");
+/** The PRs whose merge GitHub refuses (a missing App permission, a branch rule: subscriber.ts `onOutcome`), as Ship's degraded state:
+ *  the fleet's settler reads it (fleet_status `degraded_modules`) and sees to the cause while Ship asks again hourly. Read from Ship's
+ *  rows, so it holds across restarts, names GitHub's latest words, and ends once each merges, moves on or leaves Ship. */
+export async function refusedMerges(ctx: HostApi): Promise<State | undefined> {
+  const { rows } = await ctx.db.query("select repo, number, refused from adoptions where state = 'active' and refused is not null order by number");
   const first = rows[0];
   if (!first) return undefined;
-  return { state: "degraded", what: `refused ${rows.map((r) => `${String(r.repo)}#${String(r.number)}`).join(",")}`, detail: `${rows.length} PR merge${rows.length === 1 ? "" : "s"} refused by GitHub (asked again hourly); ${String(first.repo)}#${String(first.number)}: ${String(first.held_why)}`.slice(0, 300) };
+  const detail = `${rows.length} PR merge${rows.length === 1 ? "" : "s"} refused by GitHub (asked again hourly); ${String(first.repo)}#${String(first.number)}: ${String(first.refused)}`.slice(0, 300);
+  return { state: "degraded", what: detail, detail };
 }
 
 /** What a pass is about: a PR (`repo#number`) or a repo. */
@@ -94,6 +95,6 @@ export async function tracked<T>(handler: string, input: unknown, ctx: HostApi, 
     if (retryAtOf(err) === undefined) for (const k of keys) h.failed(k, err);
     throw err;
   } finally {
-    await h.report(ctx, Date.now(), await refusedHolds(ctx).catch(() => undefined));
+    await h.report(ctx, Date.now(), await refusedMerges(ctx).catch(() => undefined));
   }
 }
