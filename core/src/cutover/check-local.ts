@@ -91,7 +91,7 @@ export function checkLocalModules(localDir: string, officialDir: string): { modu
         }
         for (const t of read.tools) {
           const [c = "", tool = ""] = t.split(/\.(.*)/s);
-          if (c === "core" || defaults.has(t) || Object.hasOwn(a.connections ?? {}, `${c}?`)) continue;
+          if (c === "core" || defaults.has(t)) continue;
           const g = conns.get(c);
           const listed = (x: string) => g === "read" || g === "write" || (Array.isArray(g) && g.includes(x));
           if (g === undefined || !(listed(tool) || [...(companions.get(t) ?? [])].some(listed))) problems.push(`${m.name}: agent ${key} lists skill ${s}, which calls ${t}: grant ${key} that tool under connections, or drop the skill`);

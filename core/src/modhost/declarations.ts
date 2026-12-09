@@ -673,9 +673,10 @@ export async function seedGrants(l: Load, seed: Seed, publishing?: LoadedModule)
 }
 
 // A skill names the tools its steps call (`tools:` in its frontmatter): an agent listing it must reach each one.
-// A tool of an optional connection (`name?`) the agent holds nothing on is not checked: the connection's module is off, or
+// A tool of an optional connection (`name?`) with no tools loaded is not checked: the connection's module is off, or
 // not published yet (the order modules publish in, a hard cycle can force it, never refuses the agent).
-async function checkSkillTools({ tx, ws }: Load, key: string, a: AgentDecl, skills: SkillIndex) {
+async function checkSkillTools(l: Load, key: string, a: AgentDecl, skills: SkillIndex) {
+  const { tx, ws } = l;
   if (!a.skills?.length) return;
   // What the manifest grants (the seeds just written) as well as what the agent holds now: a grant the owner saved, or one imported
   // from before the tool existed, is the owner's to edit and never refuses the module whose skill needs the tool.
@@ -685,7 +686,9 @@ async function checkSkillTools({ tx, ws }: Load, key: string, a: AgentDecl, skil
     [ws, key],
   );
   const reach = new Set(rows.map((r) => String(r.t)));
-  const awaited = (conn: string) => Object.hasOwn(a.connections ?? {}, `${conn}?`) && ![...reach].some((t) => t.startsWith(`${conn}.`));
+  const loaded = new Map<string, boolean>();
+  for (const conn of Object.keys(a.connections ?? {}).filter(optional).map(bare)) loaded.set(conn, (await toolsOn(l, conn)) !== undefined);
+  const awaited = (conn: string) => loaded.get(conn) === false;
   for (const id of heldSkills(a.skills, skills)) {
     const file = skills.get(id)?.file;
     if (!file) continue;
