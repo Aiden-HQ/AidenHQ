@@ -125,6 +125,15 @@ test("a repo audit runs its lenses on request", async () => {
   expect(await tool(h, "code_review_audit", { repo: REPO, commit: "main" })).toMatchObject({ error: expect.stringContaining("40-character") });
 });
 
+test("a repo audit takes the owner's one model and effort for the checks that call one, and an agent can't", async () => {
+  h = await fresh({ code_review: WATCHED });
+  const combo = { model: "openai/gpt-5", effort: "high" };
+  expect(await tool(h, "code_review_audit", { repo: REPO, commit: A, lenses: ["security"], combo })).toMatchObject({ error: expect.stringContaining("owner's to choose") });
+  expect(await tool(h, "code_review_audit", { repo: REPO, commit: A, lenses: ["security"], combo: { model: "openai/gpt-5", effort: "max" } }, "owner")).toMatchObject({ error: expect.stringContaining("efforts are") });
+  await tool(h, "code_review_audit", { repo: REPO, commit: A, lenses: ["security"], combo }, "owner");
+  expect(await rows(h, `select engine, model, effort from ${T}.runs`)).toEqual([{ engine: "codex", model: "openai/gpt-5", effort: "high" }]);
+});
+
 test("a run's detail carries its review, findings with outcomes and the open PR's gate; a repo review's report reads the audit's findings", async () => {
   h = await fresh({ code_review: WATCHED });
   const [queued] = (await deliver(h, event("pull_request.opened", A))).filter((e) => "run" in e) as unknown as { run: string }[];
@@ -176,11 +185,11 @@ test("a run stores its review whole: run detail returns it, and the report reads
   h = await fresh({ code_review: WATCHED });
   const [queued] = (await deliver(h, event("pull_request.opened", A))).filter((e) => "run" in e) as unknown as { run: string }[];
   const run = queued?.run ?? (await rows(h, `select id from ${T}.runs`))[0]?.id;
-  await finishCheck(h, run, { findings: [imp("f1")], coverage: { reviewed: ["src/a.ts"], excluded: [], incomplete: null }, cost_usd: 0.42, withheld: { important: 0, nit: 0, pre_existing: 0 }, stale_guidance: [] });
+  await finishCheck(h, run, { findings: [imp("f1")], coverage: { reviewed: ["src/a.ts"], excluded: ["bun.lock (lockfile)"], incomplete: null }, cost_usd: 0.42, withheld: { important: 0, nit: 0, pre_existing: 0 }, stale_guidance: [] });
   await postOutcome(h, run);
   // The default reply carries a summary (cost, coverage gaps, withheld), the findings and the gate; the stored review itself reads a page at a time.
-  const d = (await tool(h, "code_review_run_detail", { id: run })) as { ok: { run: { review?: unknown }; review: { cost_usd: number; coverage: { incomplete: string | null }; stored_chars: number }; findings: unknown[] } };
-  expect(d.ok.review).toMatchObject({ cost_usd: 0.42, coverage: { incomplete: null } });
+  const d = (await tool(h, "code_review_run_detail", { id: run })) as { ok: { run: { review?: unknown }; review: { cost_usd: number; coverage: { incomplete: string | null; excluded: string[] }; stored_chars: number }; findings: unknown[] } };
+  expect(d.ok.review).toMatchObject({ cost_usd: 0.42, coverage: { incomplete: null, excluded: ["bun.lock (lockfile)"] } });
   expect(d.ok.run.review).toBeUndefined();
   expect(d.ok.findings).toHaveLength(1);
   const paged = (await tool(h, "code_review_run_detail", { id: run, review_from: 0 })) as { ok: { review: { text: string; total: number; next_from: number | null } } };

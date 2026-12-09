@@ -26,7 +26,7 @@ const StaleKey = z.object({ workspace_id: WorkspaceId, id: TaskId });
 const RunRow = z.object({ fence: z.number(), authority: Authority });
 // `settings`: each setting the body names (`${settings.<key>}`) with its declared default, so a run reads the saved value.
 // `authority`: a task made recurring keeps the authority it was made with; a routine's runs are the owner's.
-const Template = z.object({ title: z.string(), body: z.string().default(""), tools: z.array(z.string()).optional(), model: z.string().optional(), settings: z.record(z.string(), z.unknown()).optional(), authority: Authority.optional(), concurrency: z.enum(["skip_if_active", "coalesce_if_active", "always_enqueue"]).optional(), only_if: OnlyIf.optional() });
+const Template = z.object({ title: z.string(), body: z.string().default(""), tools: z.array(z.string()).optional(), settings: z.record(z.string(), z.unknown()).optional(), authority: Authority.optional(), concurrency: z.enum(["skip_if_active", "coalesce_if_active", "always_enqueue"]).optional(), only_if: OnlyIf.optional() });
 const Schedule = z.object({ workspace_id: WorkspaceId, id: z.uuid(), agent_id: AgentId, task_template: Template, cron: z.string().nullable(), tz: z.string().nullable(), next_at: z.date(), last_slot: z.date().nullable(), needs: z.array(z.string()), paused: z.boolean(), module: z.string().nullable(), key: z.string().nullable() });
 const OneOff = z.object({ id: z.uuid(), agent_id: AgentId, key: z.string(), task_template: Template, tz: z.string().nullable() });
 
@@ -64,7 +64,7 @@ async function fileRun(w: W, s: { id: string; agent_id: AgentId; task_template: 
     ...(markers ? { markers } : {}),
   });
   await w.tx.query("update core.tasks set schedule_id = $3 where workspace_id = $1 and id = $2 and schedule_id is null", [w.ws, id, s.id]);
-  await routineModel(w, id, s.task_template.model);
+  await routineModel(w, id, s.id);
   return id;
 }
 
@@ -111,7 +111,7 @@ export async function runNow(w: W, schedule: string, b: { request: string; by: A
     effect: { key, item: key },
     input: { key, body: { kind: "run_now" } },
   });
-  await routineModel(w, id, t.model);
+  await routineModel(w, id, schedule);
   return id;
 }
 

@@ -9,6 +9,7 @@ import { connectionsApi, type ConnectionTile } from "./kernel-connections";
 import { displayName, groupTiles, tileLine, tonesFor, canSignIn } from "./connection-groups";
 import { useEvents } from "./events";
 import type { AddedTile } from "./kernel-added";
+import { ConnectionTools } from "./ConnectionTools";
 import { ListedPanel } from "./ListedConnections";
 import { OrganisationPicker } from "./Organisation";
 import { QUERIES, useQuery } from "./queries";
@@ -34,11 +35,13 @@ function factsOf(t: ConnectionTile) {
   const fix = (t.lines ?? []).filter((l) => l.state !== "ok").length;
   const who = t.kind === "service" ? "Engineer jobs" : t.view.label === "Built in" ? null : t.usedBy.length ? `${t.usedBy.length} agent${t.usedBy.length === 1 ? "" : "s"}` : "No agents yet";
   const problem = t.view.state === "problem" && t.view.why ? <Disclosure summary="Details">{t.view.why}</Disclosure> : null;
-  if (!who && !fix && !problem) return undefined;
+  const tools = t.kind === "connection" && t.view.label !== "Built in" && t.tools.read + t.tools.write > 0 ? `${t.tools.read} read, ${t.tools.write} write tools` : null;
+  if (!who && !fix && !problem && !tools) return undefined;
   return (
     <>
       {who && <span>{who}</span>}
       {fix > 0 && <span> · {fix} to fix</span>}
+      {tools && <span>{who ? " · " : ""}{tools}</span>}
       {problem}
     </>
   );
@@ -289,6 +292,7 @@ function Detail({ t, failure, addedTile, onClose, reload, onSignIn }: { t: Conne
         <FieldRow title="Ingest everything" help={`Agents always read ${t.title} live through its tools. Turn this on to also keep a full copy in your warehouse; a feature that needs the copy turns it on itself and says so.`}>
           <Switch on={t.bulkIngest} label="Ingest everything" onChange={(on) => void act(() => connectionsApi.ingest(t.name, on))} disabled={busy} />
         </FieldRow>
+        {!addedTile && t.tools.read + t.tools.write > 0 && <ConnectionTools connection={t.name} title={t.title} />}
         {addedTile && <ListedPanel tile={addedTile} primary={t.view.state === "connected"} reload={reload} onRemoved={onClose} onSignIn={onSignIn} />}
         <Facts items={[["Connected", t.connectedAt ? when(t.connectedAt) : null], ["Last worked", t.lastOkAt ? when(t.lastOkAt) : null], ["Account", t.account]]} />
         {t.setup && ways.length > 0 && (

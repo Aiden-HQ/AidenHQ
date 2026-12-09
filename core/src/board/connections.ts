@@ -246,7 +246,13 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     return out;
   }
 
-  const tile = (j: Joined & { bulk: boolean; dismissed: string[]; skipped: boolean }, users: Map<string, ConnectionTile["usedBy"]>, access: Map<string, { readOnly: boolean; granted?: Record<string, string[]>; defaultAccount?: string; accounts?: string[] }>, paired: Set<string>): ConnectionTile => {
+  // How many tools each connection offers, read and write: one grouped read.
+  async function toolCounts(ws: WorkspaceId): Promise<Map<string, ConnectionTile["tools"]>> {
+    const { rows } = await store.pool.query("select connection, count(*) filter (where access = 'read') as reads, count(*) filter (where access <> 'read') as writes from core.tools where workspace_id = $1 group by connection", [ws]);
+    return new Map(rows.map((r) => [z.string().parse(r.connection), { read: Number(r.reads), write: Number(r.writes) }]));
+  }
+
+  const tile = (j: Joined & { bulk: boolean; dismissed: string[]; skipped: boolean }, users: Map<string, ConnectionTile["usedBy"]>, counts: Map<string, ConnectionTile["tools"]>, access: Map<string, { readOnly: boolean; granted?: Record<string, string[]>; defaultAccount?: string; accounts?: string[] }>, paired: Set<string>): ConnectionTile => {
     const decl = j.decl;
     const view = connectionView({ status: j.row.status, problem: j.row.problem, lastOkAt: j.row.last_ok_at }, decl ?? {});
     const held = access.get(j.name);
@@ -284,6 +290,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       setup: decl?.setup ? { ...decl.setup, skipped: j.skipped && !decl.setup.done } : null,
       ...(pairing ? { pairing } : {}),
       bulkIngest: j.bulk,
+      tools: counts.get(j.name) ?? { read: 0, write: 0 },
       usedBy: users.get(j.name) ?? [],
     };
   };
@@ -298,6 +305,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       const ds = decls(ctx.ws);
       const rows = await store.tx((tx) => joined(tx, ctx.ws, ds));
       const users = await usedBy(ctx.ws);
+      const counts = await toolCounts(ctx.ws);
       const paired = new Set((await store.pool.query("select connection from core.connection_owners where workspace_id = $1", [ctx.ws])).rows.map((r) => String(r.connection)));
       const defs = new Map((await (d.added?.list() ?? Promise.resolve([]))).map((r) => [r.name, r]));
       const mine = rows.filter((j) => !isProvider(j.name) && listed(j.decl, j.row.status));
@@ -309,11 +317,11 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       const picked = z.string().catch("").parse(chosen?.value);
       const domain = z.string().catch("").parse(email?.value).split("@")[1]?.toLowerCase() ?? "";
       return {
-        tiles: mine.filter((j) => !j.decl?.added).map((j) => tile(j, users, access, paired)),
+        tiles: mine.filter((j) => !j.decl?.added).map((j) => tile(j, users, counts, access, paired)),
         added: mine.flatMap((j) => {
           const r = defs.get(j.name);
           if (!j.decl?.added || !r) return [];
-          return [{ ...tile(j, users, access, paired), title: r.label || j.name, def: { label: r.label, kind: r.kind, url: r.url, auth: r.auth, tools: r.tools, guide: r.guide ?? null, reviewAll: r.reviewAll === true, testPath: r.testPath ?? null, revision: r.revision } }];
+          return [{ ...tile(j, users, counts, access, paired), title: r.label || j.name, def: { label: r.label, kind: r.kind, url: r.url, auth: r.auth, tools: r.tools, guide: r.guide ?? null, reviewAll: r.reviewAll === true, testPath: r.testPath ?? null, revision: r.revision } }];
         }),
         organisations: orgs.map((o) => ({ id: o.id, name: o.name, domains: o.domains, connections: [...new Set(o.clients.map((c) => c.module))] })),
         organisation: {
