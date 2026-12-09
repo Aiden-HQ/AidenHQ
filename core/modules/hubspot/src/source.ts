@@ -122,7 +122,7 @@ const scopeOf = (kind: string) => (isActivity(kind) ? `activity:${kind}` : kind)
 const call = async (ctx: HostApi, tool: string, args: Record<string, unknown>) => toolJson(tool, await readTool(ctx, CONNECTION, tool, args));
 // Where a walk is: the time it reads from, the id it is past inside one time (a bulk edit), the page size, and for an id walk the
 // total its first query counted, how many ids it has read and how many times it started over.
-const Packed = z.object({ s: z.number(), a: z.string().optional(), n: z.number().optional(), t: z.number().optional(), d: z.number().optional(), c: z.number().optional(), k: z.number().optional(), f: z.number().optional(), r: z.number().optional(), b: z.array(z.string()).optional(), l: z.number().optional(), p: z.number().optional(), m: z.boolean().optional() });
+const Packed = z.object({ s: z.number(), a: z.string().optional(), n: z.number().optional(), t: z.number().optional(), d: z.number().optional(), c: z.number().optional(), k: z.number().optional(), f: z.number().optional(), r: z.number().optional(), b: z.array(z.string()).optional(), l: z.number().optional(), p: z.number().optional(), m: z.boolean().optional(), q: z.number().optional() });
 type Pack = z.infer<typeof Packed>;
 const pack = (p: Pack) => JSON.stringify(p);
 const MIN_LIMIT = 10;
@@ -139,6 +139,7 @@ export function hubspot(o: { now?: () => Date } = {}): SourceImpl {
     if (!def) throw new Error(`no object type ${kind}`);
     const at = "page" in from && from.page !== undefined ? Packed.parse(JSON.parse(from.page)) : undefined;
     const since = at?.s ?? ("since" in from ? Date.parse(from.since) : now().getTime());
+    const rangeStart = "since" in from ? Date.parse(from.since) : since;
     // The first page's poll time anchors a live walk: a resumed walk that finishes after an outage must not move the
     // high-water mark past the overlap that still covers the outage.
     const pollAt = at?.p ?? now().getTime();
@@ -149,7 +150,7 @@ export function hubspot(o: { now?: () => Date } = {}): SourceImpl {
       s: since, p: pollAt, ...(at?.a === undefined ? {} : { a: at.a }), ...(at?.n === undefined ? {} : { n: at.n }), ...(at?.t === undefined ? {} : { t: at.t }),
       ...(at?.c === undefined ? {} : { c: at.c }), ...(at?.k === undefined ? {} : { k: at.k }), ...(at?.d === undefined ? {} : { d: at.d }),
       ...(at?.f === undefined ? {} : { f: at.f }), ...(at?.r === undefined ? {} : { r: at.r }), ...(at?.b === undefined ? {} : { b: at.b }),
-      ...(at?.l === undefined ? {} : { l: at.l }), ...(at?.m === true ? { m: true } : {}),
+      ...(at?.l === undefined ? {} : { l: at.l }), ...(at?.m === true ? { m: true } : {}), ...(at?.q === undefined ? {} : { q: at.q }),
     };
     const high = new Date("since" in from ? Date.parse(from.since) + (mode === "live" ? OVERLAP_MS : 0) : now().getTime()).toISOString();
     const move = (items: Item[], p: Pack, measured?: Page["measured"]): Page => ({ items, done: false, next: { kind: "time", high, page: pack(p) }, ...(measured === undefined ? {} : { measured }) });
@@ -181,7 +182,7 @@ export function hubspot(o: { now?: () => Date } = {}): SourceImpl {
       items.push({ at: when === undefined ? stamp() : new Date(when).toISOString(), table, row });
       if (when !== undefined && when > last) last = when;
     }
-    const carry = { p: pollAt, ...(at?.n === undefined ? {} : { n: at.n }), ...(at?.m === true ? { m: true } : {}) };
+    const carry = { p: pollAt, ...(at?.n === undefined ? {} : { n: at.n }), ...(at?.m === true ? { m: true } : {}), ...(at?.q === undefined ? {} : { q: at.q }) };
     const fetched = at?.a !== undefined ? (at?.f ?? 0) + search.records.length : (at?.f ?? 0) + added;
     const lastSeen = Math.max(at?.l ?? since, last);
     // Keep the first page's `total`: later time-based pages count only what remains.
@@ -196,10 +197,13 @@ export function hubspot(o: { now?: () => Date } = {}): SourceImpl {
       ...(mode === "live" ? { next: { kind: "time" as const, high: new Date(pollAt).toISOString() } } : {}),
     });
     // A short time page with no continuation that reports more matches than it served is an unresolved shortfall:
-    // hold the walk (no page, so the next pass re-reads the same range) instead of recording it finished. A total
-    // above the walk's first-page count has drifted past its range, so that page still ends the search.
-    if (at?.a === undefined && !search.continued && search.returned < limit && search.total !== null && search.returned < search.total && search.total <= (at?.d ?? search.total)) {
-      return { items, done: false, next: { kind: "time", high }, measured, yieldMs: EVERY_MS };
+    // hold the walk at its own page checkpoint so the next pass re-reads the same range, not record it finished with
+    // records missing. A higher total is no proof of completeness: indexing can add matches while a page under-serves.
+    // Past the first page a shortfall also means earlier pages may have hidden records, so mark the walk to re-read
+    // the range from its start once this page resolves.
+    if (at?.a === undefined && !search.continued && search.returned < limit && search.total !== null && search.returned < search.total) {
+      const q = since > rangeStart ? (at?.q ?? 0) + 1 : at?.q;
+      return { items, done: false, next: { kind: "time", high, page: pack({ ...here, ...(q === undefined ? {} : { q }) }) }, measured, yieldMs: EVERY_MS };
     }
     const lastId = search.records.at(-1)?.id;
     if (at?.a !== undefined) {
@@ -228,6 +232,9 @@ export function hubspot(o: { now?: () => Date } = {}): SourceImpl {
       const base = fetched - new Set([...counted, ...atSince]).size;
       return move(items, { s: since, a: "0", ...carry, ...carryTotal, f: base, r: base, l: lastSeen }, measured);
     }
+    // A short page earlier in this walk means the index was behind: re-read the range from its start before recording
+    // history complete, so records an earlier page hid are picked up too.
+    if (here.q !== undefined) return move(items, { s: rangeStart, p: pollAt, ...(at?.n === undefined ? {} : { n: at.n }) }, measured);
     // No continuation token: this is the end of the search, whatever `total` says.
     return finish(items);
   }

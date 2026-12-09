@@ -26,8 +26,9 @@ export function hubspotVendor() {
   const MODIFIED: Record<string, string> = { contacts: "lastmodifieddate" };
   const modOf = (type: string, r: Rec) => Date.parse(String(r.properties[MODIFIED[type] ?? "hs_lastmodifieddate"]));
   const withUrl = (rows: Rec[], type: string) => ({ results: rows, urlTemplate: `https://app.hubspot.com/contacts/1/${type}/{id}?utm=x` });
-  // `pageCap`/`tieCap` make a short page that still carries a continuation; `drift` changes a page's reported total.
-  const flags: { shortfall: boolean; hideFirstRound: number; pageCap?: number; tieCap?: number; drift?: (page: number, total: number) => number } = {
+  // `pageCap`/`tieCap` make a short page that still carries a continuation; `drift` changes a page's reported total;
+  // `hideFirstGte` hides one id from the first time page while its continuation still reports the full set.
+  const flags: { shortfall: boolean; hideFirstRound: number; hideFirstGte?: number; pageCap?: number; tieCap?: number; drift?: (page: number, total: number) => number } = {
     shortfall: false,
     hideFirstRound: 0,
   };
@@ -57,9 +58,10 @@ export function hubspotVendor() {
           const served = t?.operator !== "GTE" && tieRounds === 1 && this.hideFirstRound > 0 ? list.filter((r) => r.id >= 1000 + this.hideFirstRound) : list;
           const limit = Number(args.limit);
           const cap = t?.operator === "GTE" ? this.pageCap : this.tieCap;
-          const got = served.slice(0, Math.min(limit, cap ?? limit));
-          const next = got.length < served.length ? got.length : undefined;
           const page = t?.operator === "GTE" ? gtePages++ : 0;
+          const visible = t?.operator === "GTE" && page === 1 && this.hideFirstGte !== undefined ? served.filter((r) => r.id !== this.hideFirstGte) : served;
+          const got = visible.slice(0, Math.min(limit, cap ?? limit));
+          const next = got.length < visible.length ? got.length : undefined;
           const reported = t?.operator === "GTE" && this.drift ? this.drift(page, total) : total;
           return {
             ...withUrl(got, type),
