@@ -397,6 +397,12 @@ test("a routine whose last 3 jobs failed is an incident (never paused by code); 
   const r2 = await checks({ kernel: streak, kv: kvOf(), apps: async () => [], alerts: async () => [], openKeys: () => [], now: () => NOW }).routine();
   assert.deepEqual(r2.map((i) => i.key), ["r1"], "a machinery kill inside a failure streak does not reset it");
   assert.match(r2[0].reason, /its last 3 runs failed/);
+  // A SIGTERM stop (exit 143: a restart or box replaced) is no failure.
+  const stopped = { ...kernel, call: async (_m, p) => (p === "/v1/work?pauses=1" ? { pauses: [] } : p.startsWith("/v1/work?agent=a1") ? { jobs: [1, 2, 3].map((n) => ({ ...job(`s${n}`, "a1", "failed", n * 10), exit: 143 })) } : { final: "" }) };
+  assert.deepEqual(await checks({ kernel: stopped, kv: kvOf(), apps: async () => [], alerts: async () => [], openKeys: () => [], now: () => NOW }).routine(), [], "three SIGTERM stops are not three failed routine runs");
+  // Three real failures (exit 1) still flag the routine.
+  const real = { ...kernel, call: async (_m, p) => (p === "/v1/work?pauses=1" ? { pauses: [] } : p.startsWith("/v1/work?agent=a1") ? { jobs: [1, 2, 3].map((n) => ({ ...job(`e${n}`, "a1", "failed", n * 10), exit: 1 })) } : { final: "" }) };
+  assert.deepEqual((await checks({ kernel: real, kv: kvOf(), apps: async () => [], alerts: async () => [], openKeys: () => [], now: () => NOW }).routine()).map((i) => i.key), ["r1"], "three real failures still flag the routine");
 });
 
 test("notices (the Steward's checks, and the owner's two lines) are marked told only once sent: a failed critical alert, stall or unreachable notice is tried again; recoveries are trimmed only once filed", async () => {
