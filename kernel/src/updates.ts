@@ -60,7 +60,7 @@ class NeedsHop extends Behind {}
 const CANDIDATE_ENV = "AIDENHQ_UPDATE_CANDIDATE";
 /** The rehearsal's exception for the cutover target: a core pre-release, named on the host's own CLI check only. */
 const CUTOVER_CANDIDATE_ENV = "AIDENHQ_CUTOVER_CANDIDATE";
-const CORE_NAME = /^core-\d{4}\.\d{1,2}\.\d{1,2}(\.\d+)?$/;
+export const CORE_NAME = /^core-\d{4}\.\d{1,2}\.\d{1,2}(\.\d+)?$/;
 const compareCore = (a: string, b: string) => {
   const [x, y] = [a, b].map((n) => n.slice(5).split(".").map(Number));
   for (let i = 0; i < 4; i++) { const v = (x![i] ?? 0) - (y![i] ?? 0); if (v) return Math.sign(v); }

@@ -23,7 +23,7 @@ import type { AdminSession, Step } from "./accounts.ts";
 import { ORG, manifest, type MadeApp } from "./github-app.ts";
 import type { Api } from "./channels.ts";
 import { NIGHT, hourWords } from "./clock.ts";
-import type { State as UpdateState } from "./updates.ts";
+import { CORE_NAME, type State as UpdateState } from "./updates.ts";
 import { NAME as RELEASE_NAME } from "../../scripts/compiler/release.ts";
 import { OidcRefusal, type Oidc } from "./oidc.ts";
 
@@ -144,7 +144,7 @@ function updatesPage(u: UpdateState, form: (inner: string) => string): string {
     ? `<section class="card form"><h2>Install ${esc(pin.name)} again</h2><p class="muted">Files ${esc(pin.name)} as an apply again, like any change to this server.</p>${form(`<input type="hidden" name="reapply" value="1"><button class="btn${a ? "" : " primary"}" data-pending="Filing…">Install ${esc(pin.name)} again</button>`)}</section>`
     : "";
   const avail = a
-    ? `<section class="card form"><h2>${esc(a.name)} is available</h2>${a.notes.length ? `<ul class="plain">${a.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}${form(`<input type="hidden" name="release" value="${esc(a.name)}"><button class="btn primary" data-pending="Filing…">Update now</button>`)}<p class="muted">Checked against the official release. Update now files it as an apply: the AI reviewer checks it while auto-updates are on, else it waits for your approval; a failed health check puts this server back on ${esc(a.from.name)}. <a href="${esc(a.compare)}" target="_blank" rel="noopener">Every change since ${esc(a.from.name)}</a></p></section>`
+    ? `<section class="card form"><h2>${esc(a.name)} is available</h2>${a.notes.length ? `<ul class="plain">${a.notes.map((n) => `<li>${esc(n)}</li>`).join("")}</ul>` : ""}${form(`<input type="hidden" name="release" value="${esc(a.name)}"><button class="btn primary" data-pending="Filing…">Update now</button>`)}${CORE_NAME.test(a.name) ? `<p class="muted">Update now moves this server onto the new core right away: no approval card follows. Writers pause while your data is copied; if anything fails, the server stays on ${esc(a.from.name)} and you're told. <a href="${esc(a.compare)}" target="_blank" rel="noopener">The release</a></p>` : `<p class="muted">Checked against the official release. Update now files it as an apply: the AI reviewer checks it while auto-updates are on, else it waits for your approval; a failed health check puts this server back on ${esc(a.from.name)}. <a href="${esc(a.compare)}" target="_blank" rel="noopener">Every change since ${esc(a.from.name)}</a></p>`}</section>`
     : `<section class="card"><p>${u.error ? `<span class="err">${esc(u.error)}</span>` : "Nothing newer is out."}</p></section>`;
   const last = u.last ? `<p class="foot">Last update: ${esc(u.last.release)}, ${u.last.outcome === "installed" ? "installed" : `failed (${esc(u.last.why ?? "")})`}, ${esc(when(u.last.at))}, by ${esc(u.last.by)}.</p>` : "";
   return `${head}${reapply}${avail}<p class="foot">${auto} Change it in the board's Settings.</p>${last}${details}`;
@@ -619,7 +619,8 @@ ${form("/auth/enrol", `<ol class="how"><li>Open your authenticator app and add a
               said = await d.updates.requestPin(by);
               log("update re-apply", { by });
             } else {
-              if (!RELEASE_NAME.test(release)) throw new Refusal(400, "which release?");
+              // A core release is the bridge's move to the new core, offered once one imports what this server runs.
+              if (!RELEASE_NAME.test(release) && !CORE_NAME.test(release)) throw new Refusal(400, "which release?");
               said = d.updates.requestNow(release, by);
               log("update now", { release, by });
             }
