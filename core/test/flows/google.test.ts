@@ -14,7 +14,7 @@ let one: GoogleWorld;
 let two: GoogleWorld;
 let g: GoogleWorld;
 beforeAll(async () => {
-  [one, two] = await Promise.all([googleWorld(), googleWorld({ accounts: ["work", "home"] })]);
+  await Promise.all([googleWorld().then((x) => (one = x)), googleWorld({ accounts: ["work", "home"] }).then((x) => (two = x))]);
 }, 120_000);
 afterAll(async () => {
   await Promise.all([one?.close(), two?.close()]);
