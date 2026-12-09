@@ -1,4 +1,4 @@
-import { afterAll, beforeAll } from "bun:test";
+import { afterAll, afterEach, beforeAll } from "bun:test";
 import type pg from "pg";
 import { until } from "./until.ts";
 
@@ -44,12 +44,12 @@ export function sharedWorld<W extends World, A extends unknown[] = []>(
     await (await w)?.world.close();
   };
   afterAll(close, 60_000);
+  // A world one test uses is closed with it: every open world holds database connections, and the server's are few.
+  if (o.single) afterEach(close, 60_000);
   if (!o.single && !o.key) beforeAll(async () => void (await (open ??= boot("", make, o, [] as unknown as A))), 120_000);
   return async (...args: A): Promise<W> => {
     const key = o.key?.(...args) ?? "";
     if (open && (await open).key !== key) await close();
-    // A world one test uses is closed with it, before the next asks.
-    if (open && used && o.single) await close();
     open ??= boot(key, make, o, args);
     const w = await open;
     if (used) {
@@ -79,9 +79,17 @@ async function boot<W extends World, A extends unknown[]>(key: string, make: (..
     columns.push(String(c.rows[0]?.cols));
     await pool.query(`create table ${schema}.t${i} as select ${columns[i]} from ${t}`);
   }
-  // Identity and serial counters go back too (a truncate would restart them): a journey counts its ids from where a fresh world does.
-  const schemas = [...new Set(tables.map((t) => t.split(".")[0]))].map((t) => String(t).replaceAll('"', ""));
-  const seqs = (await pool.query("select format('%I.%I', schemaname, sequencename) as s, last_value, start_value from pg_sequences where schemaname = any($1)", [schemas])).rows;
+  // Identity and serial counters of these tables go back too (a truncate would restart them): a journey counts its ids from where a
+  // fresh world does. Counters of tables not restored (a journal) stay where they are.
+  const seqs: { name: string; last: string; called: boolean }[] = [];
+  for (const t of tables) {
+    const own = await pool.query("select distinct pg_get_serial_sequence($1, attname) as s from pg_attribute where attrelid = $1::regclass and attnum > 0 and not attisdropped", [t]);
+    for (const r of own.rows) {
+      if (!r.s) continue;
+      const v = (await pool.query(`select last_value, is_called from ${String(r.s)}`)).rows[0];
+      seqs.push({ name: String(r.s), last: String(v?.last_value), called: Boolean(v?.is_called) });
+    }
+  }
   // Rows are replaced with the foreign keys and triggers switched off (a restore is not a write the system would see), by
   // row deletes, not truncate: a worker still finishing the last test's write must not deadlock on a table lock.
   const restore = async () => {
@@ -93,7 +101,7 @@ async function boot<W extends World, A extends unknown[]>(key: string, make: (..
         await c.query(`delete from ${t}`);
         await c.query(`insert into ${t} (${columns[i]}) overriding system value select ${columns[i]} from ${schema}.t${i}`);
       }
-      for (const q of seqs) await c.query("select setval($1, $2, $3)", [q.s, q.last_value ?? q.start_value, q.last_value !== null]);
+      for (const q of seqs) await c.query("select setval($1, $2, $3)", [q.name, q.last, q.called]);
       await c.query("delete from events.log where position > $1", [base]);
       await c.query("commit");
     } catch (err) {

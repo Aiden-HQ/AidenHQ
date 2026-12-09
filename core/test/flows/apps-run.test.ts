@@ -149,7 +149,6 @@ async function makeWorld(o: { launcher?: boolean; review?: boolean }) {
     branch.head = "a".repeat(40);
     use.images = defaultImages();
     use.review = undefined;
-    await filing(w);
     fake.reset();
     w.bodies.clear();
     await w.db.owner.pool.query("update core.modules set enabled = true where workspace_id = $1 and name in ('dash', 'pad')", [w.ws]);
@@ -165,6 +164,7 @@ async function makeWorld(o: { launcher?: boolean; review?: boolean }) {
 const tables = () => ["core.apps", "core.app_access"];
 // No run left waiting from an earlier test.
 const settle = async (w: Awaited<ReturnType<typeof makeWorld>>) => {
+  await filing(w);
   const open = await w.q("select task_id, task_name, state from absurd.t_runs where state not in ('completed', 'failed', 'cancelled')");
   for (const r of open) await w.core.store.tx((tx) => w.core.engine.cancel(tx, String(r.task_id)));
 };
