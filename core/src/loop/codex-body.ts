@@ -367,7 +367,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
           return { unfinished: "only wrote a message, with no code change" };
         }
         // A run the progress watchdog stopped comes back later, as legacy's scheduled retry did, and says nothing until the last try.
-        if (end.stopReason === "progress" && end.exit !== "done" && !state.close && (await retryLater(a, turn))) return { unfinished: stalledWhy(state), retrying: true };
+        if (end.stopReason === "progress" && end.exit !== "done" && !state.close && (await retryLater(a, turn))) return { unfinished: stalledWhy(state) };
         const out = codexOutcome(end, state, scheduled(a.inputs));
         // What the turns read of the comments that arrived while they ran is answered by this run, once the run finished: no second
         // run starts for them. A run that failed leaves them owed.
