@@ -90,8 +90,10 @@ esac
 tell "$phase" "$why"
 if [ "$phase" = good ]; then
   # The new core runs: this trigger's work is done.
-  systemctl disable aidenhq-cutover.path aidenhq-cutover.service >/dev/null 2>&1 || true
+  # No reload from inside this run: a reload drops this service's own unit, and systemd would then time its start out at the
+  # default bound and kill it (rehearsal, 2026-12-09). The next reload (any unit change, a boot) forgets it.
+  systemctl disable --no-reload aidenhq-cutover.path aidenhq-cutover.service >/dev/null 2>&1 || true
+  systemctl stop --no-block aidenhq-cutover.path >/dev/null 2>&1 || true
   rm -f /etc/systemd/system/aidenhq-cutover.path /etc/systemd/system/aidenhq-cutover.service /usr/local/sbin/aidenhq-cutover
-  systemctl daemon-reload || true
 fi
 [ "$code" = 0 ] || exit 1
