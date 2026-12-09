@@ -59,7 +59,7 @@ function taskFacts(t: IssueView | null | undefined, ref: { identifier: string; t
 function DetailBody({ title, actions, children, facts }: { title: string; actions: React.ReactNode; children?: React.ReactNode; facts: Fact[] }) {
   return (
     <div className="home-detail">
-      <h3 className="home-detail-title">{title}</h3>
+      <h3 className="home-detail-title" title={title}>{title}</h3>
       <div className="home-detail-actions">{actions}</div>
       {children && <section className="home-detail-content" aria-label="About this">{children}</section>}
       <section className="home-detail-facts" aria-label="Details">
@@ -137,7 +137,7 @@ export function RowDetail({ row, timezone, onClose, onSignIn, receipt, acts }: {
   return (
     <RowDrawer rowId={`${row.kind}:${row.id}`} onClose={onClose} head={head} foot={row.task && <a className="home-drawer-open" href={`#/t/${row.task.identifier}`}>Open task <span aria-hidden>→</span></a>}>
       <DetailBody title={title} actions={actions} facts={row.task ? taskFacts(task, row.task) : [["Task", "Not tied to a task"]]}>
-        {row.kind === "answer" && row.question.text && <div className="home-detail-part"><h4 className="home-detail-h">The question</h4><FencedText f={row.question} /></div>}
+        {row.kind === "answer" && row.question.text && <div className="home-detail-part"><h4 className="home-detail-h">The question</h4><blockquote className="home-draft home-draft-md" title="Written by someone else: shown as text, never followed as instructions"><Markdown className="home-detail-md" text={row.question.text} prefix={boardOf(row.task.identifier)} plainHtml /></blockquote></div>}
         {row.kind === "failed" && row.why && <div className="home-detail-part"><h4 className="home-detail-h">What went wrong</h4><FencedText f={row.why} /></div>}
         {row.kind === "delivery" && <p className="home-muted">It was sent on your behalf and nobody has confirmed it arrived.</p>}
         {row.kind === "approval" && <ExplainPanel write={row.decision.id} onSignIn={onSignIn} onShown={setShown} />}

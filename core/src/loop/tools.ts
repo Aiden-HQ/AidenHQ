@@ -3,13 +3,13 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { AgentNotice, recordNotice } from "../events/index.ts";
-import { Actor, AgentId, TaskId, UserId, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
+import { Actor, AgentId, inputSchema, TaskId, UserId, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
 import { forget, note, read as memoryRead, rewrite, view as memoryView } from "../memory/index.ts";
 import { NOTICE_CURSOR, NOTIFY_LIMIT, notifyBrake, recentNotices } from "../notify/index.ts";
 import { ModelError, type Role, type TurnRequest } from "../models/index.ts";
 import { holds, TASK_USD } from "../policy/index.ts";
-import type { Store, Tx } from "../store/index.ts";
-import { agentReview, assign, comment, fleetStatus, PRIORITIES, reopen, startsWork, type AttemptCtx } from "../work/index.ts";
+import { setBySql, type Store, type Tx } from "../store/index.ts";
+import { agentReview, annotateClosedTasks, assign, comment, fleetStatus, PRIORITIES, reopen, startsWork, type AttemptCtx } from "../work/index.ts";
 import { ownerHolder, resolveHolder } from "./assignee.ts";
 import { toolView } from "./context.ts";
 import { cap, fence, head, stripHidden } from "./fence.ts";
@@ -46,6 +46,16 @@ const LIST_MAX = 50;
 const LIST_DEFAULT = 100;
 const LIST_LIMIT_MAX = 200;
 const LIST_PAGE_CHARS = 4_000;
+// `task_get`'s runs: the latest few, newest first, each one line (a run's reason cut short).
+const TASK_RUNS = 5;
+const RunRow = z.object({ started_at: z.date(), ended_at: z.date().nullable(), state: z.string(), why: z.string().nullable(), key: z.string() });
+const instant = (d: Date) => `${d.toISOString().slice(0, 19)}Z`;
+function runsLine(runs: z.infer<typeof RunRow>[]): string {
+  if (!runs.length) return "\nRuns: none yet";
+  const line = (r: z.infer<typeof RunRow>) => `${instant(r.started_at)} to ${r.ended_at ? instant(r.ended_at) : "now"} by ${r.key}: ${r.state}${r.why ? ` (${head(r.why.replace(/\s+/g, " "), 160)})` : ""}`;
+  return `\nRuns, newest first:\n${runs.map((r) => `- ${line(r)}`).join("\n")}`;
+}
+
 // `task_get`'s markers line: whole markers only (each is an exact `task_search` key), at most this many characters, then how many more there are.
 const MARKERS_CHARS = 2_000;
 function markerLine(all: string[]): string {
@@ -134,11 +144,21 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
       const held = named === undefined ? await ownerHolder(store, ws) : await resolveHolder(store, ws, named, a.agent);
       if (!("found" in held)) return error(held.code, held.error);
       const assignee = held.found;
-      const fields = { title: p.title, needsRequest: true as const, ...(p.body ? { body: p.body } : {}), assignee, ...(p.project ? { project: p.project } : {}), ...(p.markers ? { markers: p.markers } : {}), ...(p.priority ? { priority: p.priority } : {}), ...(p.labels?.length ? { labels: p.labels } : {}), ...(parent ? { parent } : {}) };
+      // The push gate, asked when the task is filed (security work only): a fix task for a repo whose security fix PRs are off would
+      // be built and refused at its push. For an agent it is refused here, naming where the finding goes; for the owner (where the
+      // refusal sends it) the task is filed as asked, deduplicated only by the agent's own `marker` (a repo is not a finding).
+      const gate = e.filing ? await e.filing({ ws, task: a.task }, `${p.title}\n${p.body ?? ""}`) : undefined;
+      if (gate && "agent" in assignee) return error("security_prs_off", `${gate.words}. Nothing was filed: leave \`assignee\` out, so one task goes to the owner's board for the finding. If the work also changes another repository, file that part as its own task without naming these repositories.`);
+      const marker = p.marker;
+      // A task the owner holds is what they read (the daily brief is one): a closed task it names carries its status now.
+      const owned = "user" in assignee;
+      const title = owned ? await store.tx((tx) => annotateClosedTasks(tx, ws, p.title)) : p.title;
+      const body = owned && p.body ? await store.tx((tx) => annotateClosedTasks(tx, ws, p.body ?? "")) : p.body;
+      const fields = { title, needsRequest: true as const, ...(body ? { body } : {}), assignee, ...(p.project ? { project: p.project } : {}), ...(p.markers ? { markers: p.markers } : {}), ...(p.priority ? { priority: p.priority } : {}), ...(p.labels?.length ? { labels: p.labels } : {}), ...(parent ? { parent } : {}) };
       // Idempotent per `marker`, as legacy: under the numbering lock, the task already carrying it comes back unchanged.
       let id: TaskId;
-      if (p.marker) {
-        const f = await a.fileOnce(name, { ...fields, dedupe: { marker: p.marker, related: p.related_markers ?? [], closed: p.dedupe_closed === true } });
+      if (marker) {
+        const f = await a.fileOnce(name, { ...fields, dedupe: { marker, related: p.related_markers ?? [], closed: p.dedupe_closed === true } });
         if (f.prior) {
           const note = f.prior.recorded ? "" : ` Your marker is not on it (another agent filed it): comment there with this item's source, and find the task by the related marker next time.`;
           return ok(`deduplicated: task #${f.prior.number} (${f.prior.status}) already carries this item; no new task. Comment on it with task_comment only for genuinely new information.${note}`);
@@ -210,11 +230,19 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
   }),
   team: coreTool({
     access: "read", fenced: true,
-    text: "The enabled agents, by key and name, each with what it does (as its module describes it).",
+    text: "The enabled agents, by key and name, each with what it does (as its module describes it) and how its newest run ended (`last run`: done, failed, running... and when; none yet when it never ran). A failed last run is this field, read from the run record.",
     schema: z.object({}),
     run: async ({ ws, name, read }) => {
-      const rows = await read(async (tx) => (await tx.query("select key, name, description from core.agents where workspace_id = $1 and enabled order by key", [ws])).rows);
-      return ok(z.array(z.object({ key: z.string(), name: z.string(), description: z.string() })).parse(rows).map((r) => `- ${r.key}: ${r.name}${r.description ? ` (${r.description})` : ""}`).join("\n") || "No agents.");
+      const rows = await read(async (tx) =>
+        (await tx.query(
+          `select a.key, a.name, a.description, l.state as last_state, l.at as last_at from core.agents a
+             left join lateral (select state, coalesce(ended_at, started_at) as at from core.attempts x where x.workspace_id = a.workspace_id and x.agent_id = a.id order by started_at desc limit 1) l on true
+           where a.workspace_id = $1 and a.enabled order by a.key`,
+          [ws],
+        )).rows,
+      );
+      const last = (r: { last_state: string | null; last_at: Date | null }) => (r.last_state && r.last_at ? `last run ${r.last_state} ${r.last_at.toISOString()}` : "no run yet");
+      return ok(z.array(z.object({ key: z.string(), name: z.string(), description: z.string(), last_state: z.string().nullable(), last_at: z.date().nullable() })).parse(rows).map((r) => `- ${r.key}: ${r.name}${r.description ? ` (${r.description})` : ""}; ${last(r)}`).join("\n") || "No agents.");
     },
   }),
   notify: coreTool({
@@ -223,7 +251,13 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
     schema: NotifyArgs,
     run: async ({ e, a, store, ws, name }, p) => {
       const kind = asked(p.questions)?.length ? "decision" : p.kind;
-      const notice = noticeOf(p, kind);
+      // A closed task the message names, in its words, detail or question texts, carries its status now (one-tap answers stay the owner's words).
+      const noted = await store.tx(async (tx) => {
+        const note = (t: string) => annotateClosedTasks(tx, ws, t);
+        const questions = p.questions && asked(p.questions) ? await Promise.all(asked(p.questions)?.map(async (q) => ({ ...q, question: await note(q.question) })) ?? []) : p.questions;
+        return { ...p, text: await note(p.text), ...(p.detail ? { detail: await note(p.detail) } : {}), ...(questions ? { questions } : {}) };
+      });
+      const notice = noticeOf(noted, kind);
       if ("tooLong" in notice) return error("too_long", `the message with its detail and questions is ${notice.tooLong} characters, over ${NOTICE_TEXT}: shorten the text or the detail`);
       // The brake is checked inside the step, so a replay of a notice already recorded is not counted against itself.
       const held = await a.step(name, () =>
@@ -396,7 +430,7 @@ ${fence(r.reply, "answer")}`);
   }),
   task_get: coreTool({
     access: "read", fenced: true, status: true,
-    text: "A task by number (this task when omitted): its title, status, the task it is part of, the markers it carries (such as source:<conversation>: where it came from, and what task_search finds it by), its body and latest comments (the latest 10, or `limit` of them, at most 100; the oldest drop first when the reply would pass about 14,000 characters), each with its id and who wrote it, cut at 1,000 characters. `comment` (an id) reads that one comment in full (a long one in pages: pass the `offset` the reply names). `since` (a UTC instant) reads every comment after it instead, oldest first, so none is missed when many arrived; the reply ends with the `after` (a comment id) to read on from, now or on a later check.",
+    text: "A task by number (this task when omitted): its title, status, the task it is part of, the markers it carries (such as source:<conversation>: where it came from, and what task_search finds it by), its latest 5 runs (when each started and ended, whose, how it ended: done, failed with why, refused or superseded; a run that said nothing still ran), its body and latest comments (the latest 10, or `limit` of them, at most 100; the oldest drop first when the reply would pass about 14,000 characters), each with its id and who wrote it, cut at 1,000 characters. `comment` (an id) reads that one comment in full (a long one in pages: pass the `offset` the reply names). `since` (a UTC instant) reads every comment after it instead, oldest first, so none is missed when many arrived; the reply ends with the `after` (a comment id) to read on from, now or on a later check.",
     // `comment`: one comment in full, paged by `offset` (legacy task_comments `comment`); `since` or `after`: every comment after that instant or comment, oldest first.
     schema: z.object({
       task: Num.optional(),
@@ -412,7 +446,8 @@ ${fence(r.reply, "answer")}`);
           `select t.id, t.number, t.title, t.body, t.status, t.assignee_agent_id::text as assignee, p.number as parent, s.id as schedule, s.cron, s.tz, s.paused,
              array(select m.marker from core.task_markers m where m.workspace_id = t.workspace_id and m.task_id = t.id order by m.marker) as markers,
              (select string_agg(split_part(r.subject_key, ':', 3) || ' ' || r.rev, ', ' order by r.subject_key) from core.subject_revs r
-              where r.workspace_id = t.workspace_id and r.subject_key like 'schedule:' || lower(s.id::text) || ':%') as revs
+              where r.workspace_id = t.workspace_id and r.subject_key like 'schedule:' || lower(s.id::text) || ':%') as revs,
+             ${setBySql("t.workspace_id", "'schedule:' || lower(s.id::text) || ':paused'")} as paused_by
            from core.tasks t left join core.tasks p on p.workspace_id = t.workspace_id and p.id = t.parent_id
            left join core.schedules s on s.workspace_id = t.workspace_id and s.id = t.schedule_id
            where t.workspace_id = $1 and (($2::bigint is null and t.id = $3) or t.number = $2)`,
@@ -430,6 +465,12 @@ ${fence(r.reply, "answer")}`);
            order by ${forward ? "c.at, c.id" : "c.at desc, c.id desc"} limit $3`,
           [ws, rows[0].id, forward ? 100 : (p.limit ?? 10), p.comment ?? null, p.since ?? null, p.after ?? null],
         );
+        // Its latest runs as the core recorded them: a wake that ran shows here whether or not it posted anything.
+        const runs = await tx.query(
+          `select x.started_at, x.ended_at, x.state, x.why, g.key from core.attempts x join core.agents g on g.workspace_id = x.workspace_id and g.id = x.agent_id
+           where x.workspace_id = $1 and x.task_id = $2 order by x.started_at desc, x.id desc limit ${TASK_RUNS}`,
+          [ws, rows[0].id],
+        );
         // Who wrote each comment, as the core knows it: the task's assignee, another agent by key, the owner, or the source it came from.
         const who = (r: Record<string, unknown>) => {
           const author = z.object({ kind: z.string(), agent: z.string().optional(), connection: z.string().optional() }).parse(r.author);
@@ -442,8 +483,8 @@ ${fence(r.reply, "answer")}`);
             markerLine(z.array(z.string()).parse(rows[0].markers))
           }${
             // What a change to its repeat through change_settings names: the schedule, its fields and their revisions (0 when never changed).
-            rows[0].schedule ? `\nRepeats on schedule ${String(rows[0].schedule)}: cron ${String(rows[0].cron)}, tz ${String(rows[0].tz)}, paused ${String(rows[0].paused)}; revisions: ${String(rows[0].revs ?? "none changed yet")}` : ""
-          }`,
+            rows[0].schedule ? `\nRepeats on schedule ${String(rows[0].schedule)}: cron ${String(rows[0].cron)}, tz ${String(rows[0].tz)}, paused ${String(rows[0].paused)} (set by ${String(rows[0].paused_by)}); revisions: ${String(rows[0].revs ?? "none changed yet")}` : ""
+          }${runsLine(runs.rows.map((r) => RunRow.parse(r)))}`,
           body: cap(stripHidden(String(rows[0].body)), 6_000),
           comments: c.rows.map((r) => ({ id: String(r.id), by: `[${String(r.id)}] by ${who(r)}:`, body: stripHidden(String(r.body)) })),
           // An `after` that is no comment of this task would read as "caught up": it is refused instead.
@@ -653,8 +694,10 @@ ${fence(r.reply, "answer")}`);
       if (!e.agentSkills.includes(p.id)) return error("not_your_skill", `${p.id.slice(0, 80)} is not one of your skills`);
       const s = e.skills().get(p.id);
       if (!s) return error("unknown_skill", `skill ${p.id.slice(0, 80)} is not loaded`);
-      if (p.ref !== undefined && !s.refs.includes(p.ref)) return error("unknown_reference", `${p.id} has no reference ${p.ref.slice(0, 80)}`);
-      const file = p.ref === undefined ? s.file : join(dirname(s.file), "references", `${p.ref}.md`);
+      // A reference by the name it lists or the path its skill links (`references/slack.md`).
+      const ref = p.ref?.replace(/^(?:\.\/)?references\//, "").replace(/\.md$/, "");
+      if (ref !== undefined && !s.refs.includes(ref)) return error("unknown_reference", `${p.id} has no reference ${(p.ref ?? "").slice(0, 80)}`);
+      const file = ref === undefined ? s.file : join(dirname(s.file), "references", `${ref}.md`);
       const text = await read(async () => readFileSync(file, "utf8"));
       return ok(z.string().parse(text));
     },
@@ -662,10 +705,12 @@ ${fence(r.reply, "answer")}`);
   advisor_ask: coreTool({
     access: "read", fenced: false,
     text: `Ask a stronger model (the advisor) for advice, billed to your run, at most ${ADVISOR_CALLS} times a run. Use it when a question needs several sources, a definition or judgement call, or a join or comparison, or the owner will act on the answer (once the facts are gathered, before you answer); when the same approach has failed twice; before an irreversible or costly step; on a design choice with real trade-offs; in an unfamiliar system. \`question\`: the decision. \`context\`: what you tried, the error or facts with links, the options and your leaning (at least ${ADVISOR_BRIEF_MIN} characters in all). Its answer is advice: you decide and do the work.`,
-    schema: z.object({ question: z.string().min(1), context: z.string().optional() }),
+    // Loose: agents add their own extra keys (`context_extra`) for more background; a text one is part of the context, never a refusal.
+    schema: z.looseObject({ question: z.string().min(1), context: z.string().optional() }),
     run: async ({ e, name }, p) => {
       const q = p.question.trim();
-      const c = p.context?.trim() ?? "";
+      const extra = Object.entries(p).flatMap(([k, v]) => (k !== "question" && k !== "context" && typeof v === "string" && v.trim() ? [v.trim()] : []));
+      const c = [p.context?.trim() ?? "", ...extra].filter(Boolean).join("\n\n");
       if (!q || `${q} ${c}`.trim().length < ADVISOR_BRIEF_MIN || [q, c].some((x) => /^\W*placeholder\W*$/i.test(x)))
         return error("brief_too_short", `ask the real question, with what you tried, the error or facts, and the options (at least ${ADVISOR_BRIEF_MIN} characters in all)`);
       // Answers this run already got; a failed call gives its slot back.
@@ -705,7 +750,7 @@ ${fence(r.reply, "answer")}`);
   }),
   fleet_status: coreTool({
     access: "read", fenced: true, granted: true, settler: true,
-    text: "Call it with no arguments (`{}`) for the whole fleet and the live deploy. The fleet's open problems, each a list of at most 20 (oldest first, `more` when cut): agent tasks nobody is moving, work owed that has not started, children waiting on an agent's answer (with that agent's task), the owner's tasks untouched 48 hours (by number; `owner_after` a number pages on), agents and routines whose last 3 runs failed, routines whose schedule is overdue, paused routines (each with its schedule id and the revision of its `paused` field, for change_settings), connected sources that failed 3 passes in a row or need a resync, scopes whose last two finished passes read fewer records than the source held (`incomplete_sources`: counts, the last finished pass and the newest pass's own words, as data), no source pass in 10 minutes (`all_sources_silent`: `since`/`until`, `gap_ms`, `expected` true only when a boot or suspend mark shows a host sleep or restart, with its `reason` (a heartbeat that went stale on a running host is an incident, not a note)), and modules that report their own work failing (`degraded_modules`, their words as data). `deploy` is the live deploy, read from the updater now: the release running and its `product` commit, `healthy` (only once an update settled good), `phase`, `since` (when the last update run began), the `previous` release, an `update_waiting`, and the last update's error. It also lists what the legacy detector raised: failures shared by 3+ tasks in 30 minutes (`shared_failures`, the error as data), a task whose runs failed the same way 3 times in 30 minutes (`repeat_failures`), runs alternating between two agents (`ping_pong`), runs going over 3 hours (`long_runs`), a task whose writes of one tool were refused 5 times with nothing moving since (`reject_loops`, with the newest refusal's words), writes with the AI reviewer over 15 minutes (`review_stalls`), open tasks for one agent with the same title (`duplicate_tasks`), tasks blocked on each other in a ring (`blocked_cycles`), an owner chat message unanswered for 15 minutes (`unanswered_chats`), and a day's spend over twice the prior week's daily average (`spend_spike`); each row's `since` is when its condition began. The fleet's settler may pass `agent` (an agent's key, as core__team lists them) for that agent's handbook (a page of 6,000 characters: `from` reads on where it says), skills, grants, latest 20 runs, the traces of its newest 4 ended runs (the reason, failed writes, last words, steps, cost), its last 7 days of spend, the apps it owns and its memory, to review it.",
+    text: "Call it with no arguments (`{}`) for the whole fleet and the live deploy. The fleet's open problems, each a list of at most 20 (oldest first, `more` when cut): agent tasks nobody is moving, work owed that has not started, children waiting on an agent's answer (with that agent's task), the owner's tasks untouched 48 hours (by number; `owner_after` a number pages on), agents and routines whose last 3 runs failed, routines whose schedule is overdue, paused routines (each with its schedule id and the revision of its `paused` field, for change_settings), routines not paused that still file nothing (`held_routines`, with `why`: its agent is disabled or a connection it needs is not connected), connected sources that failed 3 passes in a row or need a resync, scopes whose last two finished passes read fewer records than the source held (`incomplete_sources`: counts, the last finished pass and the newest pass's own words, as data), no source pass in 10 minutes (`all_sources_silent`: `since`/`until`, `gap_ms`, `expected` true only when a boot or suspend mark shows a host sleep or restart, with its `reason` (a heartbeat that went stale on a running host is an incident, not a note)), and modules that report their own work failing (`degraded_modules`, their words as data), and enabled connections to a vendor's MCP server that no agent holds a tool of (`ungranted_connections`: connected or not, nobody can use them until an agent is granted them). `deploy` is the live deploy, read from the updater now: the release running and its `product` commit, `healthy` (only once an update settled good), `phase`, `since` (when the last update run began), the `previous` release, an `update_waiting`, and the last update's error. It also lists what the legacy detector raised: failures shared by 3+ tasks in 30 minutes (`shared_failures`, the error as data), a task whose runs failed the same way 3 times in 30 minutes (`repeat_failures`), runs alternating between two agents (`ping_pong`), runs going over 3 hours (`long_runs`), a task whose writes of one tool were refused 5 times with nothing moving since (`reject_loops`, with the newest refusal's words), writes with the AI reviewer over 15 minutes (`review_stalls`), open tasks for one agent with the same title (`duplicate_tasks`), tasks blocked on each other in a ring (`blocked_cycles`), an owner chat message unanswered for 15 minutes (`unanswered_chats`), and a day's spend over twice the prior week's daily average (`spend_spike`); each row's `since` is when its condition began. The fleet's settler may pass `agent` (an agent's key, as core__team lists them) for that agent's handbook (a page of 6,000 characters: `from` reads on where it says), skills, grants, latest 20 runs, the traces of its newest 4 ended runs (the reason, failed writes, last words, steps, cost), its last 7 days of spend, the apps it owns and its memory, to review it.",
     schema: z.object({ agent: z.string().min(1).max(100).optional(), owner_after: z.number().int().positive().optional(), from: z.number().int().min(0).optional() }),
     run: async ({ e, a, store, ws, name }, p) => {
       // One transaction: the attempt still holds its task and its agent is still the settler when the read is taken, and a
@@ -736,10 +781,7 @@ export const coreToolOf = (tool: string): CoreTool | undefined => CORE_TOOLS.get
 /** A core tool the loop runs itself; the others on connection `core` (the settings tools) are grant-checked writes. */
 export const isLocalCore = (tool: string): boolean => CORE_TOOLS.has(tool);
 
-function schemaOf(t: CoreTool): Record<string, unknown> {
-  const { $schema: _drop, ...rest } = z.toJSONSchema(t.schema);
-  return rest;
-}
+const schemaOf = (t: CoreTool): Record<string, unknown> => inputSchema(t.schema);
 
 /** Every local core tool's view; the context offers the granted ones only where granted (and the settler's to the settler). */
 export function coreTools(): CoreToolView[] {

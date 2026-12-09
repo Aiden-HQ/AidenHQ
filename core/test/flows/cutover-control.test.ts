@@ -4,6 +4,8 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { accountsLive, askKernel, LEGACY_VAPID, postReport, runStage, serveCutover, signinCheck, stageCopy, type ControlDeps } from "../../src/cutover/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
+import { connectionStatusPort, PROVIDER_CONNECTIONS, providerSignin } from "../../src/board/index.ts";
+import { seedProviders } from "../../src/runtime/index.ts";
 import { AUTH, CONN, importedWorld, KERNEL, LEGACY_SHA, type Imported } from "../cutover-world.ts";
 
 setDefaultTimeout(60_000);
@@ -71,6 +73,18 @@ describe("the cutover's kernel verbs", () => {
     await expect(askKernel(sock, "/import", { ...req, legacyVault: undefined, stage: "final" })).rejects.toThrow("the kernel is open");
   });
 
+  test("the report asked over the socket is posted by the kernel and closes the move's gate", async () => {
+    open = await importedWorld();
+    const sock = join(mkdtempSync(join(tmpdir(), "ctl-")), "cutover.sock");
+    stop = serveCutover(sock, control(open)).stop;
+    const gate = () => open!.q("select status from core.tasks where title = 'The move to the new core is finishing'");
+    expect(await gate()).toEqual([{ status: "open" }]);
+    expect((await askKernel(sock, "/report", {})) as { text: string }).toMatchObject({ text: expect.stringContaining("The move to the new core is done") });
+    expect(await gate()).toEqual([{ status: "done" }]);
+    await askKernel(sock, "/report", {});
+    expect(await open.q("select count(*)::int as n from events.log where source = 'import' and source_id = 'report'")).toEqual([{ n: 1 }]);
+  });
+
   test("a stage refuses a vault that is not a copy inside the new vault, and a staged copy of another release", async () => {
     open = await importedWorld();
     const legacyOwn = mkdtempSync(join(tmpdir(), "legacy-own-vault-"));
@@ -95,6 +109,66 @@ describe("the cutover's kernel verbs", () => {
     expect(await signinCheck({ ...control(open, { failing: "chat" }) })).toEqual([{ connection: "chat", problem: "token revoked" }]);
     const [told] = await open.q("select body from events.log where source = 'import' and source_id = 'signin-check'");
     expect(told?.body).toMatchObject({ kind: "alert", text: expect.stringContaining("chat") });
+  });
+
+  test("a connection whose main account legacy itself had signed out is not asked again, and is named to connect again", async () => {
+    open = await importedWorld();
+    const [main] = await open.q("select connection, account from core.connection_accounts where is_default limit 1");
+    expect(main).toBeDefined();
+    const ws = (await open.q("select id from core.workspaces"))[0].id;
+    await open.q("insert into cutover.report (workspace_id, kind, ref, why, stage) values ($1, 'connection', $2, 'legacy itself had it signed out (expired): carried as it was; connect it again', 'tail')", [ws, `${main.connection}/${main.account}`]);
+    const asked: string[] = [];
+    const base = control(open);
+    const deps = { ...base, signin: { ...base.signin, serves: () => true, check: async (c: string) => (asked.push(c), { ok: true as const }) } };
+    expect((await signinCheck(deps)).map((f) => f.connection)).toEqual([main.connection]);
+    expect(asked).not.toContain(main.connection);
+    expect((await open.q("select status from core.connections where name = $1", [main.connection]))[0].status).toBe("needs_connect");
+    // The owner connected it again since the report named it: it is the owner's sign-in now, checked like any other.
+    await open.q("update core.connection_accounts set connected_at = now() + interval '1 second' where connection = $1 and account = $2", [main.connection, main.account]);
+    expect((await signinCheck(deps)).map((f) => f.connection)).toEqual([]);
+    expect(asked).toContain(main.connection);
+  });
+
+  test("a connection this install never connected is not checked or named", async () => {
+    open = await importedWorld();
+    const i = open;
+    const [mod] = await i.q("select module from core.connections limit 1");
+    await i.q("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'never_had', $2, '{}', 'needs_connect')", [i.w.ws, mod.module]);
+    const asked: string[] = [];
+    const base = control(i);
+    const deps = { ...base, signin: { ...base.signin, serves: () => true, check: async (c: string) => (asked.push(c), { ok: false as const, problem: "not connected", fix: "connect" }) } };
+    const failed = await signinCheck(deps);
+    expect(asked).not.toContain("never_had");
+    expect(failed.map((f) => f.connection)).not.toContain("never_had");
+  });
+
+  test("a model provider whose key the cutover carried reads connected once its own check passes, so the model is ready", async () => {
+    open = await importedWorld();
+    const i = open;
+    // The provider row as a held install has it: the key carried into the vault, the connection never checked.
+    await seedProviders(i.w.core.store, i.w.ws);
+    i.vault.put("openrouter_key", "sk-or-carried");
+    const settings = createSettings(i.w.core.store, NO_MODULES);
+    const signin = providerSignin({ store: i.w.core.store, credentials: { secret: (n) => i.vault.get(n), saveSecret: (n, v) => i.vault.put(n, v) }, now: () => Date.now(), log: () => undefined, keys: { openrouter: { secret: "openrouter_key", check: async (k) => (k === "sk-or-carried" ? true : { kind: "auth" as const, message: "no" }) } } });
+    const providers = {
+      ids: PROVIDER_CONNECTIONS.filter((p) => p === "openrouter"),
+      test: async (id: string) => {
+        const r = await signin.test(i.w.ws, "openrouter");
+        return "kind" in r ? { ok: false as const, problem: r.why } : { ok: true as const };
+      },
+    };
+    const port = connectionStatusPort(i.w.core.store, settings);
+    expect((await port.facts(i.w.ws)).model.ready).toBe(false);
+    expect(await signinCheck({ ...control(i), providers })).toEqual([]);
+    expect((await port.facts(i.w.ws)).model.ready).toBe(true);
+    // A connected provider is not checked again (the owner's own save checked it).
+    i.vault.put("openrouter_key", "sk-or-revoked");
+    expect(await signinCheck({ ...control(i), providers })).toEqual([]);
+    expect((await port.facts(i.w.ws)).model.ready).toBe(true);
+    // A carried key the provider refuses is named, and the connection stays signed out.
+    await i.q("update core.connections set status = 'needs_connect' where name = 'openrouter'");
+    expect((await signinCheck({ ...control(i), providers })).map((f) => f.connection)).toEqual(["openrouter"]);
+    expect((await port.facts(i.w.ws)).model.ready).toBe(false);
   });
 
   test("a connection to its module's own service is asked again until that service has started, and named only if it never answers", async () => {

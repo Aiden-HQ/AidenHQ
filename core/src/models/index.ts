@@ -2,12 +2,13 @@ import { z } from "zod";
 import { COLD_PRICE, MIN_OUTPUT, createPriceCache, type PriceCache } from "./prices.ts";
 import { buildRequest } from "./request.ts";
 import { agentPick, resolveId } from "./roles.ts";
-import { GENERATION, StreamCut, StreamFailure, envelopeId, readStream } from "./stream.ts";
+import { GENERATION, StreamCut, StreamFailure, envelopeId, readStream, refusalStatus, refusedInBand } from "./stream.ts";
 import {
   ModelError,
   type AgentModels,
   type CatalogModel,
   type Classified,
+  type GenerationRecord,
   type Log,
   type ModelPick,
   type Picks,
@@ -28,11 +29,12 @@ export { createClaude, CLAUDE_PICKS, kindOf as claudeErrorKind, type BoxProcess 
 export { launcherClaudeBox } from "./providers/claude-box.ts";
 export { activeFromSettings, ModelPicksSetting } from "./live.ts";
 export { MAX_OUTPUT } from "./prices.ts";
-export { GENERATION } from "./stream.ts";
+export { GENERATION, refusalStatus, refusedInBand } from "./stream.ts";
 export { AgentModels, ModelError, ModelErrorKind, ROLES, Turn } from "./types.ts";
 export type {
   CatalogModel,
   Classified,
+  GenerationRecord,
   Item,
   ModelPick,
   Picks,
@@ -66,7 +68,7 @@ type TurnPorts = {
   effectKey: string;
   /** Names the generation on this try's reservation, before the first delta. */
   stamp(gen: string): Promise<void>;
-  /** Settles this try's reservation at 0: only for a failure before any generation started. */
+  /** Settles this try's reservation at 0: only for a call that produced nothing billable (refused, in its answer or its stream before any output, or unreachable). */
   release(): Promise<void>;
   onText?(d: string): void;
 };
@@ -77,6 +79,8 @@ export type Models = {
   turn(r: TurnRequest, x: TurnPorts): Promise<{ value: Turn; receipt: Receipt }>;
   estimateUsd(r: TurnRequest, room: number): { usd: number; maxOutput: number };
   trueUp(gen: string): Promise<number | undefined>;
+  /** The vendor's record of a generation: its cost, `absent` when it has none, undefined when it cannot say now. */
+  generation(gen: string): Promise<GenerationRecord | undefined>;
   resolve(modelOrRole: string): ModelPick;
   /** One vector per text, with the call's receipt. A provider with no embeddings, or a failed call, throws a ModelError. */
   embed(texts: string[], x: { effectKey: string; signal?: AbortSignal }): Promise<{ vectors: number[][]; receipt: Receipt }>;
@@ -219,7 +223,9 @@ export function createModels(o: ModelsOptions): Models {
         if (idle.signal.aborted) throw new ModelError("transient", "the model's error answer went quiet");
         const bodyGen = gen ? undefined : envelopeId(text);
         if (bodyGen) await x.stamp(bodyGen);
-        if (!gen && !bodyGen) await x.release();
+        // A refusal (a 4xx other than a timeout: an upstream's rate limit, no credit) ran nothing, even one that named a
+        // generation; any other error answer that named one may follow billed work.
+        if ((!gen && !bodyGen) || refusalStatus(res.status)) await x.release();
         throw await authError(p.id, startedAt, p.classify(res.status, text));
       }
       if (!res.body) throw new ModelError("transient", "the model call answered without a body");
@@ -244,6 +250,9 @@ export function createModels(o: ModelsOptions): Models {
       if (idle.signal.aborted && !x.signal.aborted) throw new ModelError("transient", "the model's stream went quiet");
       if (x.signal.aborted) throw e;
       if (e instanceof StreamFailure) {
+        // The vendor refusing in the stream before any output (an upstream's rate limit) ran nothing: it cost nothing, though
+        // a generation id was already named. Any other failure keeps its hold for the true-up.
+        if (!e.produced && refusedInBand(e.data)) await x.release();
         throw await authError(p.id, startedAt, p.classify(200, e.data));
       }
       if (e instanceof StreamCut) throw new ModelError("transient", e.message);
@@ -298,6 +307,10 @@ export function createModels(o: ModelsOptions): Models {
         if (e instanceof ModelError) throw e;
         throw new ModelError("transient", `the embedding call failed: ${String(e instanceof Error ? e.message : e).slice(0, 300)}`);
       }
+    },
+    async generation(gen) {
+      const p = o.providers.find((x) => x.generation);
+      return p?.generation ? p.generation(gen) : undefined;
     },
     async trueUp(gen) {
       // Generation ids are issued by the one provider that reads them back, whichever is active now.

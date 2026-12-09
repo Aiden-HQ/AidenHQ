@@ -6,6 +6,7 @@ import type { Store, Tx } from "../store/index.ts";
 import { plan, type Priority } from "./board.ts";
 import type { ToolAttempt, ToolResult, ToolStep } from "../writes/index.ts";
 import { requesterOf } from "./requester.ts";
+import { annotateClosedTasks } from "./stale-refs.ts";
 import { recordNotice } from "../events/index.ts";
 import {
   applyPending,
@@ -91,7 +92,11 @@ export type AttemptCtx = {
 // `reply` is posted once by finish, and reaches an agent requester as `child.done`; `close` closes the attempt's own task
 // at finish, the only point where that cannot refuse its own outcome.
 // `note` (legacy's silent reply) is posted on the task by finish too, relayed to no channel, and is the requester's `child.done`.
-export type AttemptBody = (a: AttemptCtx) => Promise<{ reply?: string; note?: string; close?: "done" | "cancelled" }>;
+// `unfinished`: the run did not finish (its box was stopped, timed out or its harness failed) and says why: the attempt is
+// recorded `failed`, while finish still posts what the body returned (the body already said how it stopped and that the
+// owner's "continue" picks it up, or armed its own retry). Its work item is finished: a Retry of the same item would collect
+// the same box (its sandbox is keyed by the item), so new input runs it again instead.
+export type AttemptBody = (a: AttemptCtx) => Promise<{ reply?: string; note?: string; close?: "done" | "cancelled"; unfinished?: string }>;
 type AttemptDeps = WorkDeps & {
   store: Store;
   mint(attempt: AttemptId, fence: number): string;
@@ -143,6 +148,17 @@ async function auth(tx: Tx, ref: AttemptRef): Promise<void> {
   if (!rowCount || !(await boxHolds(tx, ref))) throw new Stale("stale_authority");
 }
 
+/** The plain words for a run's end code; other reasons are already words. */
+const WHY = new Map([
+  ["stale_authority", "the run no longer held the task (it was reassigned or closed, or its agent was turned off)"],
+  ["spend_limit", "the install's spend limit is reached (raise it in Settings to go on)"],
+]);
+/** A refusal the owner must act on (their own limit); every other refusal is an authority decision the owner is never paged for. */
+const OWNER_REFUSALS = new Set(["spend_limit"]);
+/** What the requester reads when a run fails or is refused: which task, whose run, and why, never a bare code. */
+const failedNotice = (number: number, agent: string, state: "refused" | "failed", why: string): string =>
+  `Task #${number}: ${agent.slice(0, 80)}'s run ${state === "refused" ? "was refused" : "failed"}: ${(WHY.get(why) ?? why).slice(0, 1000)}`;
+
 // A4 and A6, then P4: the item stays retryable, and the requester hears once when this run still owned the row.
 export async function end(w: W, ref: AttemptRef, o: { state: "refused" | "failed"; why: string; actor: Actor }): Promise<Outcome> {
   const { state, why, actor } = o;
@@ -161,10 +177,18 @@ export async function end(w: W, ref: AttemptRef, o: { state: "refused" | "failed
   const before = await w.tx.query("select live_run from core.pending where workspace_id = $1 and agent_id = $2 and task_id = $3", [w.ws, ref.agent, ref.task]);
   await applyPending(w, { agent: ref.agent, task: ref.task }, { kind: "failed", run: ref.attempt, now: w.now() });
   await emit(w, `attempt.${state}`, { actor, task: ref.task, body: { why }, sourceId: `attempt.${state}:${ref.attempt}:${ref.fence}` });
-  if (before.rows[0]?.live_run === ref.attempt) {
+  // An attempt that lost its task (reassigned or closed) failed nothing: whoever holds it now reports on it. A disabled agent that still holds an open task
+  // is stranded, so an agent that asked for it hears.
+  const lost = why === "stale_authority" && !(await w.tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id = $3 and status not in ('done', 'cancelled')", [w.ws, ref.task, ref.agent])).rowCount;
+  // A refusal is an authority decision, not a failure: it goes to an agent that asked, never to the owner (unless it is the owner's own
+  // limit). A failure reaches the owner.
+  const ownerHears = state === "failed" || OWNER_REFUSALS.has(why);
+  if (before.rows[0]?.live_run === ref.attempt && !lost) {
     const item = z.string().parse((await w.tx.query("select work_item from core.attempts where workspace_id = $1 and id = $2", [w.ws, ref.attempt])).rows[0]?.work_item);
-    const body = { kind: "child.failed", child: ref.task, number: await numberOf(w, ref.task), why };
-    await tellRequester(w, ref.task, { key: `failed:${ref.attempt}`, item, title: "A delegated task failed", body, notice: { kind: "alert", text: `A task failed: ${String(why).slice(0, 1000)}` }, by: actor, authority: ref.authority, noticeDirectOwner: true });
+    const number = await numberOf(w, ref.task);
+    const body = { kind: "child.failed", child: ref.task, number, why };
+    const agent = String((await w.tx.query("select name from core.agents where workspace_id = $1 and id = $2", [w.ws, ref.agent])).rows[0]?.name ?? "its agent");
+    await tellRequester(w, ref.task, { key: `failed:${ref.attempt}`, item, title: "A delegated task failed", body, notice: { kind: "alert", text: failedNotice(number, agent, state, why) }, by: actor, authority: ref.authority, noticeDirectOwner: ownerHears, ownerNever: !ownerHears });
   }
   // A5/P4 runs only after the engine's last retry, so the failure reply is posted once per failed attempt.
   const reply = state === "failed" && w.failedReply ? await w.failedReply(w.tx, ref) : undefined;
@@ -272,13 +296,14 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
           tx(async (w): Promise<Outcome> => {
             await lockTask(w.tx, ref);
             if (out.close) await lockQuestions(w, i.task);
+            const ended: Outcome = out.unfinished === undefined ? { kind: "done" } : { kind: "failed", why: out.unfinished };
             const done = await w.tx.query(
-              `update core.attempts a set state = 'done', outcome = '{"kind":"done"}', waiting = null, ended_at = $4
+              `update core.attempts a set state = $5, outcome = $6, why = $7, waiting = null, ended_at = $4
                from core.tasks t, core.agents g
                where a.workspace_id = $1 and a.id = $2 and a.state = 'running' and a.fence = $3
                  and t.workspace_id = a.workspace_id and t.id = a.task_id and t.assignee_agent_id = a.agent_id and t.status not in ('done', 'cancelled')
                  and g.workspace_id = a.workspace_id and g.id = a.agent_id and g.enabled`,
-              [w.ws, ref.attempt, ref.fence, w.now()],
+              [w.ws, ref.attempt, ref.fence, w.now(), ended.kind, JSON.stringify(ended), out.unfinished ?? null],
             );
             if (!done.rowCount) return (await superseded(w, ref)) ? { kind: "refused", code: "superseded", why: "a newer run owns this attempt" } : end(w, ref, { state: "refused", why: "stale_authority", actor });
             if (out.reply) {
@@ -293,18 +318,25 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
             }
             if (out.note) await notice(w, i.task, { body: out.note, by: actor, effectKey: effectKey(i.item, "finish:note"), item: i.item });
             const next = await applyPending(w, { agent: i.agent, task: i.task }, { kind: "finished", run: ref.attempt, now: w.now() });
-            // The requesting agent hears the answer in this same transaction; a child ending NO_REPLY tells nobody.
+            // The requesting agent hears the outcome in this same transaction: the answer, or, from a child that did not finish, that it
+            // failed (as `end` tells it, under the same key), so it never waits on a child that stopped. A child ending NO_REPLY tells nobody.
             const answer = out.reply || out.note;
-            const requester = answer ? await requesterOf(w, i.task) : undefined;
-            if (answer && requester?.kind === "agent") {
-              const body = { kind: "child.done", child: i.task, reply: answer };
-              await enqueue(w, { agent: requester.agent, task: requester.task, key: `done:${i.item}`, input: { sender: actor, authority: ref.authority, body } });
+            const requester = answer || ended.kind === "failed" ? await requesterOf(w, i.task) : undefined;
+            if (requester?.kind === "agent") {
+              if (ended.kind === "failed") {
+                const body = { kind: "child.failed", child: i.task, number: await numberOf(w, i.task), why: ended.why };
+                await enqueue(w, { agent: requester.agent, task: requester.task, key: `failed:${ref.attempt}`, input: { sender: actor, authority: ref.authority, body } });
+              } else if (answer) {
+                const body = { kind: "child.done", child: i.task, reply: answer };
+                await enqueue(w, { agent: requester.agent, task: requester.task, key: `done:${i.item}`, input: { sender: actor, authority: ref.authority, body } });
+              }
             }
             // After P3, and only when nothing newer is owed: input that arrived during the run is the next item's, and closing
             // now would ack it unread.
             if (out.close && next.revision <= next.acked) await close(w, i.task, out.close, actor);
-            await emit(w, "attempt.done", { actor, task: i.task, sourceId: `attempt.done:${ref.attempt}` });
-            return { kind: "done" };
+            if (ended.kind === "failed") await emit(w, "attempt.failed", { actor, task: i.task, body: { why: ended.why }, sourceId: `attempt.failed:${ref.attempt}:${ref.fence}` });
+            else await emit(w, "attempt.done", { actor, task: i.task, sourceId: `attempt.done:${ref.attempt}` });
+            return ended;
           }),
         );
       } catch (err) {
@@ -357,7 +389,7 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
     heartbeat: () => ctx.heartbeat(),
     model: deps.model({ ref, item: i.item, step: ctx.step, effectKey: (name) => effectKey(i.item, name) }),
     tool,
-    async conversationReply(name, text) {
+    async conversationReply(name, said) {
       const replyTo = deps.replyTo;
       if (!replyTo) return undefined;
       // A plain read, not a journal step (every run's final would carry one): a replay that finds another target records a
@@ -376,6 +408,8 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
       }
       // A claim with no account names no sign-in to answer as: nothing goes out as whichever is linked now.
       if (!to.account) return { kind: "refused", code: "no_account", why: "the conversation's claim names no account to answer as" };
+      // A closed task the words name carries its status now.
+      const text = await tx((w) => annotateClosedTasks(w.tx, w.ws, said));
       // The kernel names the conversation and the message answered; the agent gives only the words.
       // A chat never suspends on the write's approval or delivery: a self-task holds the wait.
       const send = (step: string, at: { connection: string; tool: string }) => tool(step, { connection: at.connection, tool: at.tool, args: { conversation: to.conversation, message: to.message, text }, account: to.account, ...(to.chat ? { detachDelivery: true } : {}) });

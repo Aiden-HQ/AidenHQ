@@ -437,7 +437,72 @@ test("a refused or unreachable upstream holds nothing", async () => {
   const w = await world();
   w.or.reply({ status: 400, body: JSON.stringify({ error: { message: "bad request" } }) });
   expect((await w.post("/api/v1/responses", { model: MODEL, input: "a" })).status).toBe(400);
-  expect(await w.children()).toEqual([{ status: "settled", cost: 0, generation_id: null }]);
+  // A refusal that named a generation ran nothing either; a 5xx that named one keeps its hold.
+  w.or.reply({ status: 429, headers: { "x-generation-id": "gen-429" }, body: JSON.stringify({ error: { message: "temporarily rate-limited upstream", code: 429 } }) });
+  expect((await w.post("/api/v1/responses", { model: MODEL, input: "b" })).status).toBe(429);
+  w.or.reply({ status: 503, headers: { "x-generation-id": "gen-503" }, body: JSON.stringify({ error: { message: "overloaded", code: 503 } }) });
+  expect((await w.post("/api/v1/responses", { model: MODEL, input: "c" })).status).toBe(503);
+  expect(await w.children()).toEqual([
+    { status: "settled", cost: 0, generation_id: null },
+    { status: "settled", cost: 0, generation_id: "gen-429" },
+    { status: "reserved", cost: null, generation_id: "gen-503" },
+  ]);
+});
+
+test("a 402 costs nothing in every shape the vendor sends it: an answer, a typed stream failure, a chat-shaped error chunk", async () => {
+  const w = await world();
+  const credits = { error: { code: 402, message: "Insufficient credits" } };
+  w.or.reply({ status: 402, headers: { "x-generation-id": "gen-402a" }, body: JSON.stringify(credits) });
+  expect((await w.post("/api/v1/responses", { model: MODEL, input: "a" })).status).toBe(402);
+  w.or.reply(sse({ type: "response.created", response: { id: "gen-402b" } }, { type: "response.failed", response: { id: "gen-402b", status: "failed", error: { code: 402, message: "Insufficient credits" } } }));
+  expect(await (await w.post("/api/v1/responses", { model: MODEL, input: "b", stream: true })).text()).toContain("response.failed");
+  // OpenRouter's mid-stream failure carries no event type: the id, a finish reason and a top-level error.
+  w.or.reply(sse({ id: "gen-402c", choices: [{ delta: { role: "assistant", content: "" } }] }, { id: "gen-402c", choices: [{ finish_reason: "error", delta: { content: "" } }], error: credits.error }));
+  expect(await (await w.post("/api/v1/responses", { model: MODEL, input: "c", stream: true })).text()).toContain("Insufficient credits");
+  expect(await until("all settled", async () => {
+    const k = await w.children();
+    return k.every((c) => c.status === "settled") && k.length === 3 ? k : undefined;
+  })).toEqual([
+    { status: "settled", cost: 0, generation_id: "gen-402a" },
+    { status: "settled", cost: 0, generation_id: "gen-402b" },
+    { status: "settled", cost: 0, generation_id: "gen-402c" },
+  ]);
+});
+
+test("a stream that fails before any output costs nothing; one that fails after output is trued up", async () => {
+  const w = await world();
+  // An upstream's rate limit, reported in the stream after the generation was named: nothing ran, so nothing is owed.
+  w.or.reply(sse({ type: "response.created", response: { id: "gen-rl" } }, { type: "response.failed", response: { id: "gen-rl", status: "failed", error: { code: 429, message: "temporarily rate-limited upstream" } } }));
+  expect(await (await w.post("/api/v1/responses", { model: MODEL, input: "a", stream: true })).text()).toContain("response.failed");
+  // The same refusal after some output, and a 5xx before any: either may follow billed work, so the provider's record says
+  // what it cost (the test's true-up answers 0.25).
+  w.or.reply(sse({ type: "response.created", response: { id: "gen-mid" } }, { type: "response.output_text.delta", delta: "half" }, { type: "response.failed", response: { id: "gen-mid", status: "failed", error: { code: 429, message: "rate-limited" } } }));
+  expect(await (await w.post("/api/v1/responses", { model: MODEL, input: "b", stream: true })).text()).toContain("response.failed");
+  w.or.reply(sse({ type: "response.created", response: { id: "gen-5xx" } }, { type: "error", code: 502, message: "upstream went away" }));
+  expect(await (await w.post("/api/v1/responses", { model: MODEL, input: "c", stream: true })).text()).toContain("went away");
+  expect(await until("all settled", async () => {
+    const k = await w.children();
+    return k.every((c) => c.status === "settled") && k.length === 3 ? k : undefined;
+  })).toEqual([
+    { status: "settled", cost: 0, generation_id: "gen-rl" },
+    { status: "settled", cost: 0.25, generation_id: "gen-mid" },
+    { status: "settled", cost: 0.25, generation_id: "gen-5xx" },
+  ]);
+});
+
+test("the box's own token never reaches the model, wherever it shows up in the call", async () => {
+  const w = await world({ agent: {} });
+  w.or.reply(sse({ type: "response.created", response: { id: "gen-t1" } }, { type: "response.completed", response: { id: "gen-t1", usage: { input_tokens: 1, output_tokens: 1, cost: 0.001 } } }));
+  // A command that printed the environment, as its output comes back to the model.
+  const printed = `AIDENHQ_RUN_TOKEN=${w.token}\nOPENROUTER_API_KEY=${w.token}`;
+  // Spelt with JSON's \u escapes, as any serializer may: masked all the same.
+  const spelt = JSON.stringify({ model: MODEL, stream: true, input: [{ type: "function_call_output", call_id: "c1", output: printed }] }).replaceAll("ahqs_", "\\u0061hqs_");
+  const r = await fetch(`${w.http.url}/sandbox/api/v1/responses`, { method: "POST", headers: { "content-type": "application/json", ...w.headers() }, body: spelt });
+  expect(r.status).toBe(200);
+  await r.text();
+  const sent = JSON.stringify(w.or.requests[0]?.body);
+  expect(sent).not.toContain(w.token);
+  expect(sent).toContain("AIDENHQ_RUN_TOKEN=[this computer's AidenHQ token]");
 });
 
 test("stale or foreign tokens get nothing", async () => {
@@ -496,6 +561,8 @@ test("bundles serve only the session's repos", async () => {
   const get = (path: string) => fetch(`${w.http.url}/sandbox/git/${path}`, { headers: w.headers() });
   expect((await get("acme/secret/bundle")).status).toBe(403);
   expect((await get("acme/lib/bundle")).status).toBe(200);
+  // A repo named in other capitals is the same repo (its fetch may fail here: the fake remote is a path, which is case-sensitive on Linux).
+  expect((await get("Acme/Lib/bundle")).status).not.toBe(403);
   expect((await get("acme/app/bundle?have=nope")).status).toBe(400);
   // With `have`, the bundle needs it and carries only the newer commits.
   const r = await get(`acme/app/bundle?have=${shas[1]}`);
@@ -1313,7 +1380,7 @@ test("an agent box's gateway allows the code-review models the module names, bil
   const SOL = "openai/gpt-6.2-sol";
   const w = await world({ agent: {}, price: (m) => (m === SOL ? { ...PRICE, id: SOL } : "unlisted") });
   const at = { ws: w.ws, agent: w.agent, task: w.task, attempt: w.ref.attempt, fence: 1, item: "w1", authority: "owner" as const, origKey: "o" } as never;
-  const ask = { prompt: "p", fullPrompt: "p", handbook: "", model: MODEL, effort: "high", skills: [], repos: ["acme/app"], notes: [], web: false, agentName: "A", provider: "openrouter" as const };
+  const ask = { prompt: "p", fullPrompt: "p", handbook: "", model: MODEL, effort: "high", skills: [], repos: ["acme/app"], notes: [], tools: [], web: false, agentName: "A", provider: "openrouter" as const };
   const runs = agentRuns({ store: w.db.store, limits: async () => limits, boxUrl: "http://10.0.0.1:8200", now: () => new Date(), reviewModels: async () => [SOL] });
   const launched = await runs.launch(at, ask, "codex:1");
   if ("kind" in launched) throw new Error(launched.why);

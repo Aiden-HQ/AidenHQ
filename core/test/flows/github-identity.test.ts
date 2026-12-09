@@ -86,7 +86,7 @@ const reviewed = (w: GithubWorld) => w.h.q("update core.tools set review = 'ai' 
 
 test("an installation not accepting the permission files as the owner; one removed after filing sends nothing", async () => {
   const clock = { now: Date.now() };
-  const installed: Record<string, Record<string, string>> = { "acme/api": { issues: "read" }, "acme/web": { issues: "write" } };
+  const installed: Record<string, Record<string, string>> = { "acme/api": { issues: "read" }, "acme/web": { issues: "write", pull_requests: "write" } };
   let armed = false;
   const w = (g = await githubWorld({ app: app({ installed, clock }), review: async () => {
     if (!armed) return;
@@ -104,13 +104,23 @@ test("an installation not accepting the permission files as the owner; one remov
 }, 60_000);
 
 test("a write filed as one App is never sent as a replacement App", async () => {
-  const installed = { "acme/web": { issues: "write" } };
+  const installed = { "acme/web": { issues: "write", pull_requests: "write" } };
   const secrets: Record<string, string> = {};
   const w = (g = await githubWorld({ app: app({ installed, secrets }), review: async () => void (secrets["github-app/app_id"] = "999") }));
   answers(w, { installed });
   await reviewed(w);
   expect(await w.call("github_issue_comment", { url: "acme/web#7", body: "Looks fixed." })).toMatchObject({ kind: "failed", error: expect.stringContaining("replaced") });
   expect(mutations(w)).toEqual([]);
+}, 60_000);
+
+test("a write GitHub refuses for a permission the token lacks names what is missing, and the next one is refused when filed, sending nothing", async () => {
+  const installed = { "acme/api": { issues: "write", pull_requests: "write" } };
+  g = await githubWorld({ app: app({ installed }) });
+  answers(g, { installed, write: () => ({ status: 403, body: { message: "Resource not accessible by integration" } }) });
+  expect(await g.call("github_issue_comment", { url: "acme/api#7", body: "one" })).toMatchObject({ kind: "failed", error: expect.stringContaining("asked for issues write and pull_requests write on acme/api") });
+  const sent = mutations(g).length;
+  expect(await g.call("github_issue_comment", { url: "acme/api#7", body: "two" })).toMatchObject({ kind: "refused", code: "app_lacks", why: expect.stringContaining("asked for issues write and pull_requests write on acme/api") });
+  expect(mutations(g).length).toBe(sent);
 }, 60_000);
 
 test("a broken App refuses the write when it is filed; nothing is sent", async () => {

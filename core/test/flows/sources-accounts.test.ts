@@ -6,19 +6,23 @@ import { fakeVendor } from "../fixtures/fake-source.ts";
 import { hostSources, type DeclHost } from "../../src/runtime/index.ts";
 import { memVault, sourcesDb, testDecl } from "../sources-fixture.ts";
 
+// What the test's own deps say of a source's needs. The world's runner reconciles every account's scopes on its own (its first
+// pass can land after a test inserted its rows), so it reads the same needs, or it retires the scope this declares as unneeded.
+const NEEDS = { bulkIngest: async () => true, enabled: async () => ({ features: [] as string[], appSources: [] as string[] }) };
+
 // More account syncs at once than the store's pool holds connections (pg's default, 10): each must finish, and the
 // source's accounts end as one connected account.
 test("more concurrent account syncs than pooled connections all finish", async () => {
   const vendor = fakeVendor({ cursor: "time", overlapMs: 0, pageSize: 2, now: () => new Date() });
   const decl = testDecl({ historyDays: 0 });
-  const w = await world({ sources: { loaded: [{ module: "test", connection: "test", decl }], calls: vendor.calls, vault: memVault() } });
+  const w = await world({ sources: { loaded: [{ module: "test", connection: "test", decl }], calls: vendor.calls, vault: memVault() }, sourceNeeds: NEEDS });
   try {
     const src: LoadedSource = { module: "test", connection: "test", decl: SourceDecl.parse(decl), listen: false, reads: [] };
     const deps: SourcesDeps = {
       store: w.core.store,
       engine: w.core.engine,
       calls: vendor.calls,
-      needs: { bulkIngest: async () => true, enabled: async () => ({ features: [], appSources: [] }) },
+      needs: NEEDS,
       now: () => new Date(),
       attests: () => false,
       source: (n) => (n === src.decl.name ? src : undefined),
@@ -38,14 +42,14 @@ test("more concurrent account syncs than pooled connections all finish", async (
 test("a saved sign-in clears a backoff only for the account it names", async () => {
   const vendor = fakeVendor({ cursor: "time", overlapMs: 0, pageSize: 2, now: () => new Date() });
   const decl = testDecl({ historyDays: 0 });
-  const w = await world({ sources: { loaded: [{ module: "test", connection: "test", decl }], calls: vendor.calls, vault: memVault() } });
+  const w = await world({ sources: { loaded: [{ module: "test", connection: "test", decl }], calls: vendor.calls, vault: memVault() }, sourceNeeds: NEEDS });
   try {
     const src: LoadedSource = { module: "test", connection: "test", decl: SourceDecl.parse(decl), listen: false, reads: [] };
     const deps: SourcesDeps = {
       store: w.core.store,
       engine: w.core.engine,
       calls: vendor.calls,
-      needs: { bulkIngest: async () => true, enabled: async () => ({ features: [], appSources: [] }) },
+      needs: NEEDS,
       now: () => new Date(),
       attests: () => false,
       source: (n) => (n === src.decl.name ? src : undefined),
@@ -85,14 +89,14 @@ test("a saved sign-in clears a backoff only for the account it names", async () 
 test("a saved sign-in clears a run of refusals before it reaches the bound", async () => {
   const vendor = fakeVendor({ cursor: "time", overlapMs: 0, pageSize: 2, now: () => new Date() });
   const decl = testDecl({ historyDays: 0 });
-  const w = await world({ sources: { loaded: [{ module: "test", connection: "test", decl }], calls: vendor.calls, vault: memVault() } });
+  const w = await world({ sources: { loaded: [{ module: "test", connection: "test", decl }], calls: vendor.calls, vault: memVault() }, sourceNeeds: NEEDS });
   try {
     const src: LoadedSource = { module: "test", connection: "test", decl: SourceDecl.parse(decl), listen: false, reads: [] };
     const deps: SourcesDeps = {
       store: w.core.store,
       engine: w.core.engine,
       calls: vendor.calls,
-      needs: { bulkIngest: async () => true, enabled: async () => ({ features: [], appSources: [] }) },
+      needs: NEEDS,
       now: () => new Date(),
       attests: () => false,
       source: (n) => (n === src.decl.name ? src : undefined),

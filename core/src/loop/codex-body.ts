@@ -10,11 +10,11 @@ import type { AttemptBody, AttemptCtx } from "../work/index.ts";
 import type { TaskWaits } from "./core-kit.ts";
 import { ACK, CONTINUE, CONTINUE_TRIES, deferred, FOLLOW_UP, FOLLOW_UP_CONTINUE, PROMISE, REPLY_TRIES, replyFixable, replyNotPosted, replyRefused } from "./chat.ts";
 import type { codexInbox } from "./codex-input.ts";
-import { RunState } from "./codex-tools.ts";
+import { codexTools, RunState } from "./codex-tools.ts";
 import { contextStep, loadContext, readContext, type ContextDeps } from "./context.ts";
 import { checkedNote, resultText, scheduled } from "./dispatch.ts";
 import { runEnv, type EnvDeps } from "./env.ts";
-import { fence } from "./fence.ts";
+import { fence, head } from "./fence.ts";
 import { leaksMarkup, NO_REPLY } from "./parse.ts";
 import { searchesWeb } from "./web.ts";
 import { fromComputer, suspends, type Context } from "./render.ts";
@@ -57,6 +57,8 @@ const HELD = { base: 30_000, max: 5 * 60_000 };
 const RETRY_NOTE = "Your last run on this task ended before finishing (the progress watchdog stopped it)";
 // Stops another actor made (the owner's Stop, a reassignment, a closed task): the stop is already said where it happened.
 const QUIET_STOPS = new Set(["stopped", "superseded", "reassigned", "disabled", "closed"]);
+// Why the progress watchdog stopped the run, as its attempt records it.
+const stalledWhy = (state: RunState) => `stopped for making no progress${state.stalled ? `: ${head(state.stalled, 300)}` : ""}`;
 
 /**
  * The providers an agent's run goes to, each on the harness legacy ran there: a Codex turn on OpenRouter and on the ChatGPT plan
@@ -147,9 +149,10 @@ export function madeNoChange(end: Pick<AgentRunEnd, "exit" | "final" | "steps">,
 }
 
 /** What a finished Codex run posts, as legacy's `outcome()` decides it; a notice says how a run that did not finish stopped. */
-// `failed`: the notice says the run did not finish; in a chat it is the reply (the lane's failure reply), never a silent note.
+// `failed`: why the run did not finish (the attempt's recorded reason); the notice says so, and in a chat it is the reply (the
+// lane's failure reply), never a silent note.
 // `scheduled`: a schedule started the run, so its record, when it closed its task and changed nothing else, lists the reads behind it.
-export function codexOutcome(end: Pick<AgentRunEnd, "exit" | "final" | "why" | "stopReason">, state: RunState, scheduled = false): { reply?: string; notice?: string; failed?: true; close?: "done" | "cancelled" } {
+export function codexOutcome(end: Pick<AgentRunEnd, "exit" | "final" | "why" | "stopReason">, state: RunState, scheduled = false): { reply?: string; notice?: string; failed?: string; close?: "done" | "cancelled" } {
   const close = state.close ? { close: state.close } : {};
   if (end.stopReason && QUIET_STOPS.has(end.stopReason)) return {};
   const final = end.final.trim();
@@ -168,13 +171,14 @@ export function codexOutcome(end: Pick<AgentRunEnd, "exit" | "final" | "why" | "
     return { ...(reply ? { reply } : {}), ...(notice ? { notice } : {}), ...close };
   }
   // Legacy's progress judge: the run was stopped for making none, and the notice says what it last did.
-  if (end.stopReason === "progress" && end.exit !== "done") return { notice: `**Stopped:** ${state.stalled ?? "the run made no progress"}. Rethink the approach, or ${AGAIN.charAt(0).toLowerCase()}${AGAIN.slice(1)}`, failed: true };
-  if (end.exit === "timeout" || end.stopReason === "deadline") return { notice: `**Timed out.** ${AGAIN}`, failed: true };
-  if (end.exit === "harness_failed") return { notice: `**Failed**${end.why ? `: ${end.why.split("\n")[0]?.slice(0, 300)}` : "."} ${AGAIN}`, failed: true };
-  if (end.exit === "lost" && end.why === "no_computer") return { notice: `**Couldn't start:** no computer could be started for this run. ${AGAIN}`, failed: true };
-  if (end.exit === "lost" && end.why === "claude_signed_out") return { notice: `**Couldn't start:** Claude isn't signed in on this server: sign in again on the model step. ${AGAIN}`, failed: true };
-  if (end.exit === "lost" && end.why === "untrusted") return { notice: "**Couldn't start:** this task holds code from outside its repositories, and the Claude plan's login never goes to such a computer.", failed: true };
-  return { notice: `**Stopped before finishing:** the agent ended without a reply. ${AGAIN}`, failed: true };
+  if (end.stopReason === "progress" && end.exit !== "done") return { notice: `**Stopped:** ${state.stalled ?? "the run made no progress"}. Rethink the approach, or ${AGAIN.charAt(0).toLowerCase()}${AGAIN.slice(1)}`, failed: stalledWhy(state) };
+  if (end.exit === "timeout" || end.stopReason === "deadline") return { notice: `**Timed out.** ${AGAIN}`, failed: "timed out" };
+  const failure = end.why === null ? undefined : head(end.why.split("\n")[0] ?? "", 300);
+  if (end.exit === "harness_failed") return { notice: `**Failed**${failure ? `: ${failure}` : "."} ${AGAIN}`, failed: `the harness failed${failure ? `: ${failure}` : ""}` };
+  if (end.exit === "lost" && end.why === "no_computer") return { notice: `**Couldn't start:** no computer could be started for this run. ${AGAIN}`, failed: "no computer could be started" };
+  if (end.exit === "lost" && end.why === "claude_signed_out") return { notice: `**Couldn't start:** Claude isn't signed in on this server: sign in again on the model step. ${AGAIN}`, failed: "Claude isn't signed in" };
+  if (end.exit === "lost" && end.why === "untrusted") return { notice: "**Couldn't start:** this task holds code from outside its repositories, and the Claude plan's login never goes to such a computer.", failed: "untrusted code on the Claude plan" };
+  return { notice: `**Stopped before finishing:** the agent ended without a reply. ${AGAIN}`, failed: end.exit === "done" ? "ended without a reply" : `ended ${end.exit}${end.why ? `: ${head(end.why, 300)}` : ""}` };
 }
 
 export function createCodexBody(d: CodexBodyDeps): AttemptBody {
@@ -234,7 +238,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
     // An Engineer (one that codes and publishes) gets the repos its task names, as legacy's engineer profile did.
     const engineer = ctx.tools.some((t) => suspends(t) || fromComputer(t));
     const named = engineer ? Named.parse(await a.step("codex:repos", () => d.runs.named(a))) : { repos: [], notes: [] };
-    const ask: Omit<AgentRunAsk, "prompt" | "fullPrompt" | "provider"> & { provider: ProviderId } = { handbook: ctx.instructions, model: pick.model, effort: pick.effort, skills: env.agentSkills, ...named, web: searchesWeb(ctx.tools), agentName: p.name, provider, ...(taskSince ? { since: taskSince } : {}) };
+    const ask: Omit<AgentRunAsk, "prompt" | "fullPrompt" | "provider"> & { provider: ProviderId } = { handbook: ctx.instructions, model: pick.model, effort: pick.effort, skills: env.agentSkills, ...named, tools: codexTools(ctx.tools, false).map((t) => ({ name: t.name, core: t.connection === "core" })), web: searchesWeb(ctx.tools), agentName: p.name, provider, ...(taskSince ? { since: taskSince } : {}) };
 
     // The lane's acknowledgement: a chat answer still owed after 8 s gets "On it", once, whatever restarts in between.
     let suspended = false;
@@ -261,10 +265,11 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
           // with none, they stay owed.
           const close = carried?.close ? { close: carried.close } : {};
           if (carried?.close) for (let t = 1; t < turn; t++) await a.step(`codex:${t}:read`, () => d.inbox.settle({ ws: a.ws, agent: a.agent, task: a.task, attempt: a.attempt, item: a.item, authority: a.authority }, sandboxIdOf(a.item, `codex:${t}`)));
-          if (chat) return { reply: said, ...close };
+          const unfinished = `couldn't start: ${head(end.why, 300)}`;
+          if (chat) return { reply: said, ...close, unfinished };
           await a.notice(`refused:${turn}`, said);
           const record = carried?.reported ?? carried?.closeNote;
-          return { ...(record ? { reply: record } : {}), ...close };
+          return { ...(record ? { reply: record } : {}), ...close, unfinished };
         }
         const own = RunState.parse(end.runState ?? {});
         const state = carried
@@ -291,7 +296,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
             );
             return true;
           });
-          if (pause.kind === "auth") return { reply: AUTH_STOPPED, ...(state.close ? { close: state.close } : {}) };
+          if (pause.kind === "auth") return { reply: AUTH_STOPPED, ...(state.close ? { close: state.close } : {}), unfinished: "the model provider refused its key or sign-in" };
           // Until the vendor's reset time when it names one, else PAUSE_MS.
           const at = z.number().parse(
             await a.step(`codex:${turn}:paused`, async () => {
@@ -317,11 +322,12 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
             continue;
           }
           const close = state.close ? { close: state.close } : {};
-          if (chat) return { reply: `${MARKUP_STOPPED} ${AGAIN}`, ...close };
+          const unfinished = "wrote a tool call as text instead of making it";
+          if (chat) return { reply: `${MARKUP_STOPPED} ${AGAIN}`, ...close, unfinished };
           await a.notice(`outcome:${turn}`, `${MARKUP_STOPPED} ${AGAIN}`);
           // The run's own record stands: its report, else its close note.
           const record = state.reported ?? state.closeNote;
-          return { ...(record ? { reply: record } : {}), ...close };
+          return { ...(record ? { reply: record } : {}), ...close, unfinished };
         }
         // A chat answer that only promises the answer goes back once or twice on the same thread, unless the work was filed.
         if (chat && end.exit === "done" && PROMISE.test(end.final) && state.created === 0 && turn <= CONTINUE_TRIES) {
@@ -358,16 +364,16 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
             continue;
           }
           await a.notice(`outcome:${turn}`, NO_WORK_STOPPED);
-          return {};
+          return { unfinished: "only wrote a message, with no code change" };
         }
         // A run the progress watchdog stopped comes back later, as legacy's scheduled retry did, and says nothing until the last try.
-        if (end.stopReason === "progress" && end.exit !== "done" && !state.close && (await retryLater(a, turn))) return {};
+        if (end.stopReason === "progress" && end.exit !== "done" && !state.close && (await retryLater(a, turn))) return { unfinished: stalledWhy(state) };
         const out = codexOutcome(end, state, scheduled(a.inputs));
         // What the turns read of the comments that arrived while they ran is answered by this run, once the run finished: no second
         // run starts for them. A run that failed leaves them owed.
         if (end.exit === "done" && !out.failed) for (let t = 1; t <= turn; t++) await a.step(`codex:${t}:read`, () => d.inbox.settle({ ws: a.ws, agent: a.agent, task: a.task, attempt: a.attempt, item: a.item, authority: a.authority }, sandboxIdOf(a.item, `codex:${t}`)));
         // A chat is told how its run failed where it asked (legacy's failure reply); a task gets the notice.
-        if (chat && out.failed && out.notice) return { reply: out.notice, ...(out.close ? { close: out.close } : {}) };
+        if (chat && out.failed && out.notice) return { reply: out.notice, ...(out.close ? { close: out.close } : {}), unfinished: out.failed };
         // A summoned task's answer goes into its conversation; what the conversation refuses goes back, on the same thread, to fix.
         // Only the run's final words go out: never a report or a close note, and nothing for NO_REPLY.
         const words = end.final.trim();
@@ -387,7 +393,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
         // A finished run's note goes with its outcome (finish posts it and tells a requesting agent); a failure notice goes now.
         const note = out.notice && !out.failed ? out.notice : undefined;
         if (out.notice && !note) await a.notice(`outcome:${turn}`, out.notice);
-        return { ...(out.reply ? { reply: out.reply } : {}), ...(note ? { note } : {}), ...(out.close ? { close: out.close } : {}) };
+        return { ...(out.reply ? { reply: out.reply } : {}), ...(note ? { note } : {}), ...(out.close ? { close: out.close } : {}), ...(out.failed ? { unfinished: out.failed } : {}) };
       }
     } catch (e) {
       // Waiting on the box unwinds the body; the acknowledgement stays armed across that wait.
@@ -445,8 +451,9 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
       const at = z.number().parse(await a.step(`${name}:held:${held}`, async () => d.now().getTime() + Math.min((d.pauseMs ?? HELD.base) * 2 ** held, HELD.max)));
       await a.sleepUntil(`${name}:held:${held}`, new Date(at));
     }
-    // The install's limit itself ends the attempt: refused, its work item left to retry.
-    if ("kind" in launched && launched.code === "spend_limit") throw new PolicyRefused("spend_limit", launched.why);
+    // The install's limit itself ends the attempt: refused, its work item left to retry. The task's own cap fails it the same
+    // way as a model call's does, so the item is retried by itself once the counted spend is back under the cap.
+    if ("kind" in launched && (launched.code === "spend_limit" || launched.code === "task_limit")) throw new PolicyRefused(launched.code, launched.why);
     if ("kind" in launched) return launched;
     const id = launched.id;
     const deadline = new Date(launched.deadline).getTime();

@@ -50,8 +50,8 @@ function branchPrs(r: Seen, prs: (branch: string) => { number: number; repo: str
 const isBranchQuery = (r: Seen) => path(r) === "/graphql" && String(json(r).query).includes("associatedPullRequests");
 
 // GitHub's merge state for a PR at HEAD: open on main, `ci` and the review status as given, mergeable as given.
-function mergeState(o: { checks?: { name: string; conclusion: string | null }[]; head?: string; merge?: string; fork?: boolean; labels?: string[]; filesCut?: boolean; base?: string; queue?: boolean; queued?: boolean } = {}) {
-  const nodes = (o.checks ?? [{ name: "ci", conclusion: "SUCCESS" }]).map((c, i) => ({ __typename: "CheckRun", databaseId: 10 + i, name: c.name, status: c.conclusion ? "COMPLETED" : "IN_PROGRESS", conclusion: c.conclusion, startedAt: "2026-12-07T10:00:00Z", completedAt: "2026-12-07T10:05:00Z" }));
+function mergeState(o: { checks?: { name: string; conclusion: string | null; required?: boolean }[]; head?: string; merge?: string; fork?: boolean; labels?: string[]; filesCut?: boolean; base?: string; queue?: boolean; queued?: boolean } = {}) {
+  const nodes = (o.checks ?? [{ name: "ci", conclusion: "SUCCESS" }]).map((c, i) => ({ __typename: "CheckRun", databaseId: 10 + i, name: c.name, status: c.conclusion ? "COMPLETED" : "IN_PROGRESS", conclusion: c.conclusion, startedAt: "2026-12-07T10:00:00Z", completedAt: "2026-12-07T10:05:00Z", ...(c.required === undefined ? {} : { isRequired: c.required }) }));
   return {
     data: {
       repository: {
@@ -125,6 +125,33 @@ test("a PR opens from the task's own branch, signed, and records its task once; 
   expect(instance.result).toMatchObject({ kind: "refused", why: expect.stringContaining("changes only through apply") });
   expect(sent(g)).toHaveLength(1);
   expect((await g.h.db.owner.pool.query("select 1 from mod_github.pr_tasks")).rowCount).toBe(1);
+}, 90_000);
+
+test("a PR that closes an issue another open PR already closes is refused, naming that PR; a different issue or repo's is not", async () => {
+  g = await githubWorld({ publish: { instanceRepo: "acme/instance" } });
+  g.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/repos/acme/api") return { status: 200, body: { default_branch: "main" } };
+    if (p === "/repos/acme/api/pulls" && r.method === "POST") return { status: 201, body: { number: 9, html_url: "https://github.com/acme/api/pull/9" } };
+    if (p === "/repos/acme/api/pulls") return { status: 200, body: [{ number: 4, title: "fix: a", body: "Closes #12\nand Refs #30", head: { ref: "owner-session", repo: { full_name: "acme/api" } }, base: { ref: "main" } }, { number: 5, title: "fix: b", body: "Fixes other/repo#31", head: { ref: "x", repo: { full_name: "acme/api" } }, base: { ref: "main" } }] };
+    if (isBranchQuery(r)) return branchPrs(r, () => []);
+    return { status: 404 };
+  };
+  const open = (body: string) => callIn(g!, "pr_open", (n) => ({ repo: "acme/api", head: `agent/${n}/fix`, title: "Fix", body }));
+  expect((await open("fixes #12 in the engine")).result).toMatchObject({ kind: "refused", why: expect.stringContaining("#4 is already open and closes #12") });
+  expect((await open("Fixes acme/api#12")).result).toMatchObject({ kind: "refused", why: expect.stringContaining("#4") });
+  // Refs is not a closing keyword, and another repository's issue number is not this repo's.
+  expect((await open("Refs #30")).result).toMatchObject({ kind: "ok" });
+  expect((await open("Fixes other/repo#31")).result).toMatchObject({ kind: "ok" });
+  expect((await open("Fixes #13")).result).toMatchObject({ kind: "ok" });
+  expect(sent(g).filter((r) => r.method === "POST" && path(r) === "/repos/acme/api/pulls")).toHaveLength(3);
+  // A fork's PR and a backport into another branch are no claim on the issue.
+  const list = g.vendor.state.answer;
+  g.vendor.state.answer = (r) => (path(r) === "/repos/acme/api/pulls" && r.method === "GET" ? { status: 200, body: [{ number: 4, title: "x", body: "Closes #12", head: { ref: "patch", repo: { full_name: "stranger/api" } }, base: { ref: "main" } }, { number: 6, title: "x", body: "Fixes #12", head: { ref: "backport", repo: { full_name: "acme/api" } }, base: { ref: "release-1" } }] } : list(r, 0));
+  expect((await open("Fixes #12")).result).toMatchObject({ kind: "ok" });
+  // A 422 for a head GitHub can't read created nothing: failed, not unknown.
+  g.vendor.state.answer = (r) => (path(r) === "/repos/acme/api/pulls" && r.method === "POST" ? { status: 422, body: { message: "Validation Failed", errors: [{ message: "not all refs are readable" }] } } : list(r, 0));
+  expect((await open("Fixes #14")).result).toMatchObject({ kind: "failed" });
 }, 90_000);
 
 test("a branch the kernel records for an app's code, then the PR GitHub confirmed, make that PR the install's own, said at once, and no other", async () => {
@@ -506,6 +533,28 @@ test("a task updates only a PR it opened", async () => {
   expect(results).toMatchObject([{ kind: "ok" }, { kind: "ok" }]);
   const other = await callIn(w, "pr_update", () => ({ repo: "acme/api", number: 7, title: "Taken over" }));
   expect(other.result).toMatchObject({ kind: "refused", why: expect.stringContaining("isn't a pull request this task opened") });
+  expect(sent(w).filter((r) => r.method === "PATCH")).toHaveLength(1);
+}, 60_000);
+
+test("a Ship fix task edits the text of the PR it fixes, though another task opened it; any other task may not", async () => {
+  g = await githubWorld({
+    publish: {},
+    stubs: { ship: { manifest: "provides: [publish_facts]\nworker: { entry: src/main.ts }", main: `export default { ops: { codehost: (rest, input) => input.branch === "agent/9/fix" ? { ship: { number: 7, generation: 1, expected: "e", current: 1, filedOn: [input.task] } } : {} } };` } },
+  });
+  const w = g;
+  let branch = "agent/9/fix";
+  w.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/repos/acme/api/pulls/7" && r.method === "GET") return { status: 200, body: { title: "t", head: { ref: branch } } };
+    if (p === "/repos/acme/api/pulls/7" && r.method === "PATCH") return { status: 200, body: { number: 7 } };
+    return { status: 404 };
+  };
+  expect((await callIn(w, "pr_update", () => ({ repo: "acme/api", number: 7, body: "Now says what the PR does." }))).result).toMatchObject({ kind: "ok" });
+  expect(sent(w).filter((r) => r.method === "PATCH")).toHaveLength(1);
+  // Its base stays the opener's to change.
+  expect((await callIn(w, "pr_update", () => ({ repo: "acme/api", number: 7, base: "other" }))).result).toMatchObject({ kind: "refused" });
+  branch = "agent/9/elsewhere";
+  expect((await callIn(w, "pr_update", () => ({ repo: "acme/api", number: 7, body: "Taken over." }))).result).toMatchObject({ kind: "refused", why: expect.stringContaining("isn't a pull request this task opened") });
   expect(sent(w).filter((r) => r.method === "PATCH")).toHaveLength(1);
 }, 60_000);
 
@@ -960,6 +1009,24 @@ test("pr_state says a writer approved even past the first page of opinions, and 
   // Without any approval on any page, it is not approved.
   g.vendor.state.answer = (r) => (path(r) === "/graphql" ? { status: 200, body: mergeState() } : { status: 404 });
   expect(await g.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ result: { approved: false, open_threads: [] } });
+});
+
+test("only the checks the base branch requires gate a merge: a red non-required one is informational, and a branch that requires none gates on all", async () => {
+  g = await githubWorld();
+  const ask = async (checks: { name: string; conclusion: string | null; required?: boolean }[]) => {
+    g!.vendor.state.answer = (r) => (path(r) === "/graphql" ? { status: 200, body: mergeState({ checks }) } : { status: 404 });
+    return (await g!.call("pr_state", { repo: "acme/api", number: 7 })) as { result: { checks: { name: string; status: string; required?: false }[]; merge: { do: string; why?: string } } };
+  };
+  // (This world has no code review module, so a merge that passes the checks waits on its verdict, never on a check.)
+  const red = await ask([{ name: "ci-required", conclusion: "SUCCESS", required: true }, { name: "legacy-tree", conclusion: "FAILURE", required: false }]);
+  expect(red.result.merge.why).not.toContain("check");
+  expect(red.result.checks).toEqual([{ name: "ci-required", status: "SUCCESS" }, { name: "legacy-tree", status: "FAILURE", required: false }]);
+  // A required one still red, or still running, holds; a non-required one still running holds nothing.
+  expect((await ask([{ name: "ci-required", conclusion: "FAILURE", required: true }, { name: "legacy-tree", conclusion: "SUCCESS", required: false }])).result.merge.do).toBe("fail");
+  expect((await ask([{ name: "ci-required", conclusion: "SUCCESS", required: true }, { name: "docs", conclusion: null, required: false }])).result.merge.why).not.toContain("still running");
+  expect((await ask([{ name: "ci-required", conclusion: null, required: true }])).result.merge.why).toContain("still running");
+  // No check required here: every one gates.
+  expect((await ask([{ name: "ci", conclusion: "SUCCESS", required: false }, { name: "lint", conclusion: "FAILURE", required: false }])).result.merge.do).toBe("fail");
 });
 
 test("a failed approval check holds the merge rule like any red check; one still being judged, and the observe twin, do not", async () => {

@@ -221,7 +221,7 @@ async function recipeNeeds({ admitted }: Load, man: Manifest): Promise<string[]>
   return out;
 }
 
-const Template = z.object({ title: z.string(), body: z.string(), tools: z.array(z.string()).optional(), model: z.string().optional(), settings: z.record(z.string(), z.unknown()).optional(), concurrency: z.enum(["skip_if_active", "coalesce_if_active", "always_enqueue"]).optional() });
+const Template = z.object({ title: z.string(), body: z.string(), tools: z.array(z.string()).optional(), model: z.string().optional(), settings: z.record(z.string(), z.unknown()).optional(), concurrency: z.enum(["skip_if_active", "coalesce_if_active", "always_enqueue"]).optional(), only_if: z.literal("open_work").optional() });
 
 // Each of the module's own settings a routine's description names, with its declared default (the scheduler reads the
 // saved value). A key the module does not declare is never filled in: a routine reads only its own module's settings.
@@ -352,7 +352,7 @@ async function writeRoutines(c: Load, m: LoadedModule, o: DeclOpts) {
     const agentId = Row.parse(agent.rows[0]).id;
     const tools = await recipeTools(c, man, agentId);
     const settings = settingDefaults(man, r.description);
-    const template = Template.parse({ title: r.title, body: r.description, ...(tools ? { tools } : {}), ...(r.model ? { model: r.model } : {}), ...(settings ? { settings } : {}), ...(r.concurrency ? { concurrency: r.concurrency } : {}) });
+    const template = Template.parse({ title: r.title, body: r.description, ...(tools ? { tools } : {}), ...(r.model ? { model: r.model } : {}), ...(settings ? { settings } : {}), ...(r.concurrency ? { concurrency: r.concurrency } : {}), ...(r.only_if ? { only_if: r.only_if } : {}) });
     // A routine runs in the install's timezone or a named one, never both: a timezone change moves all its lines or none.
     const inherited = (r.schedules ?? []).map((s) => s.timezone === undefined || s.timezone === "${settings.timezone}");
     if (inherited.includes(true) && inherited.includes(false)) refuse(`${at}: its schedules mix the install's timezone with a named one; give a routine one zone`);
@@ -643,6 +643,7 @@ export async function seedGrants(l: Load, seed: Seed, publishing?: LoadedModule)
   }
   // An agent whose module is in this load but not admitted yet keeps its seeded grants until its own publish: only a
   // module refused or gone loses them.
+  if (publishing) await checkCallsAs(publishing, rows, desired, tools);
   const pending = new Set(rows.filter((a) => !admitted.has(a.module) && l.all.has(a.module)).map((a) => a.id));
   const seeded = (await tx.query("select agent_id, connection, tools from core.grant_seeds where workspace_id = $1", [ws])).rows.map((r) =>
     z.object({ agent_id: AgentId, connection: z.string(), tools: z.array(z.string()) }).parse(r),
@@ -670,6 +671,25 @@ export async function seedGrants(l: Load, seed: Seed, publishing?: LoadedModule)
   }
   // Team members (the `teams` setting) copy their templates as every grant pass leaves them.
   await syncTeams(tx, ws, seed);
+}
+
+// A module's own calls outside an attempt run as its `calls.as` agent, through that agent's grants (authorizeAgent): when the
+// module declares that agent, its seeded grants hold every tool `calls` lists on a loaded connection, or each such call would be
+// refused at run time. (An agent the module does not declare is refused at run time by name; the shipped modules' gate test
+// holds each to an agent of its own.)
+async function checkCallsAs(m: LoadedModule, rows: z.infer<typeof AgentRow>[], desired: Map<string, string[]>, tools: (c: string) => Promise<ToolRow[] | undefined>) {
+  const calls = m.manifest.calls;
+  const as = calls?.["as"];
+  if (!calls || typeof as !== "string") return;
+  if (!m.manifest.agents?.[as]) return;
+  const agent = rows.find((a) => a.key === as && a.module === m.name && !a.template);
+  if (!agent) return;
+  for (const [c, listed] of Object.entries(calls)) {
+    if (c === "as" || c === "paused_by" || !Array.isArray(listed) || !(await tools(c))) continue;
+    const held = new Set(desired.get(`${agent?.id}\0${c}`) ?? []);
+    const missing = listed.filter((t) => !held.has(t));
+    if (missing.length) refuse(`calls.${c} lists ${missing.join(", ")}, which agent ${as} (calls.as) is not granted: grant it under the agent's connections`);
+  }
 }
 
 // A skill names the tools its steps call (`tools:` in its frontmatter): an agent listing it must reach each one.

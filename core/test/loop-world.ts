@@ -6,7 +6,7 @@ import { AgentId, SandboxId, TaskId, WorkspaceId } from "../src/kinds/index.ts";
 import { createLoop, loadPrompts, PROMPTS_DIR, type CodexPrompt, type DeployPort, type PageFetch, type SetupGuidePort, type SkillIndex, type TaskSearch, type TaskWaits, type StreamBus } from "../src/loop/index.ts";
 import { isolatedRunner } from "../src/modhost/index.ts";
 import { createModels, createOpenRouter, OPENROUTER_PICKS, type ProviderId } from "../src/models/index.ts";
-import { codeHostFor, localCodeHost } from "../src/sandbox/index.ts";
+import { codeHostFor, localCodeHost, type FilingGate } from "../src/sandbox/index.ts";
 import { itemOwner, resumeWait } from "../src/work/index.ts";
 import { closeEnvelope } from "../src/policy/index.ts";
 import type { Executor, ReviewHook, SendGate, ToolPorts, ToolResult } from "../src/writes/index.ts";
@@ -63,6 +63,8 @@ export async function loopWorld(
     setupGuide?: SetupGuidePort;
     // What the loaded modules say about a task's waits (the runtime asks each module's `hook:waits`).
     waits?: TaskWaits;
+    // The push policy asked when a task is filed.
+    filing?: FilingGate;
     deploy?: DeployPort;
     fetchPage?: PageFetch;
     searchTasks?: TaskSearch;
@@ -131,7 +133,7 @@ export async function loopWorld(
     ...o.sandbox,
   };
   const w = await world({
-    loop: (x) => loop.build({ ...x, ...(o.deploy ? { deploy: o.deploy } : {}), ...(o.setupGuide || o.waits ? { host: { modules: () => [], skills: () => o.skills ?? new Map(), guides: () => new Map(), ...(o.setupGuide ? { setupGuide: o.setupGuide } : {}), ...(o.waits ? { waits: o.waits } : {}) } } : {}) }),
+    loop: (x) => loop.build({ ...x, ...(o.deploy ? { deploy: o.deploy } : {}), ...(o.setupGuide || o.waits || o.filing ? { host: { modules: () => [], skills: () => o.skills ?? new Map(), guides: () => new Map(), ...(o.setupGuide ? { setupGuide: o.setupGuide } : {}), ...(o.waits ? { waits: o.waits } : {}), ...(o.filing ? { filing: o.filing } : {}) } } : {}) }),
     tools,
     ...(o.executor ? { executor: o.executor } : {}),
     ...(o.review ? { review: o.review } : {}),

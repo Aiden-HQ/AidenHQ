@@ -3,7 +3,8 @@ import { mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parseTargets, readSbomBatch } from "../recipe/batch.ts";
-import { findingId, parseGrype } from "../recipe/grype.ts";
+import { findingId, kindOf, parseGrype } from "../recipe/grype.ts";
+import * as moduleSide from "../src/result.ts";
 import { failureMessage, grypeScan } from "../recipe/grype-run.ts";
 import { scanBatch, type Deps } from "../recipe/scan.ts";
 import { parseFeed } from "../recipe/zerowire.ts";
@@ -142,4 +143,21 @@ test("a pass whose targets all failed names each cause once, whatever the target
     Date.parse(at),
   );
   expect(plan.failure).toBe("failed: no target scanned (4 targets: …db is corrupt, signal SIGKILL, no room)");
+});
+
+test("a pass names its repo target from the spec and is packed as a digest-checked kept file", async () => {
+  const { packResult, relabel } = await import("../recipe/scan.ts");
+  const { createHash } = await import("node:crypto");
+  const { gunzipSync } = await import("node:zlib");
+  const batch = { finishedAt: null, imagesComplete: true, targets: [{ target: "repo:fleet/prod", file: "a.json" }, { target: "host", file: "h.json" }, { target: "image:x", file: "i.json" }] };
+  expect(relabel(batch, "repo:product").targets.map((t) => t.target)).toEqual(["repo:product", "host", "image:x"]);
+  const result = { finishedAt: "2026-12-09T00:00:00.000Z", imagesComplete: true, targets: [{ target: "repo:product", findings: [] }], zerowire: [] };
+  const packed = packResult(result);
+  expect(packed.result).toMatchObject({ sha256: createHash("sha256").update(packed.keep).digest("hex"), bytes: packed.keep.length, targets: 1, imagesComplete: true });
+  expect(JSON.parse(gunzipSync(Buffer.from(packed.keep, "base64")).toString("utf8"))).toEqual(result);
+});
+
+test("the module's identity of a finding and kind of target is the recipe's", () => {
+  expect(moduleSide.findingId("app:notes", "openssl", "3.0.1", "CVE-2026-1")).toBe(findingId("app:notes", "openssl", "3.0.1", "CVE-2026-1"));
+  for (const t of ["host", "image:x", "repo:product", "app:notes"]) expect(moduleSide.kindOf(t)).toBe(kindOf(t));
 });

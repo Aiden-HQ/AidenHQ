@@ -8,6 +8,8 @@ import type { PolicyInput } from "./decide.ts";
 // midnight starts a new day and month of spend; absent, the database's.
 export type Limits = { dayUsd: number; monthUsd: number; taskUsd?: number; timezone?: string };
 export const TASK_USD = 20;
+// The start of the refusal a task's attempt fails with at its cap; `cappedTasks` finds those attempts by it.
+export const CAP_REFUSAL = "Task spend cap reached";
 export type TrueUp = (generationId: string) => Promise<number | undefined>;
 export type Receipt = { generationId?: string; costUsd?: number; model: string; tokens: object };
 export type BilledOpts<T> = {
@@ -132,9 +134,17 @@ async function reserve(store: Store, ref: AttemptRef, name: string, key: string,
   });
 }
 
-// What a task has spent toward its cap: its live spend since `since` (a standing task's day; null for its whole life), and
-// for a whole-life cap what retention pruned and what the legacy install spent on it. `$1` is the workspace.
-const taskSpent = (task: string, since: string) => `((select coalesce(sum(${HELD}), 0) from core.spend s join core.attempts a on a.workspace_id = s.workspace_id and a.id = s.attempt_id
+// What a row (alias `s`, its attempt `a`) counts toward a task's cap: what it settled at, or while a call is really running
+// its reservation. A reservation whose attempt and sandbox are gone is stale, and a call closed at its estimate was never
+// priced: neither is spend, so neither can hold a task at its cap.
+const TASK_HELD = `case when s.status = 'estimated' then 0
+  when s.status <> 'reserved' then s.cost_usd
+  when a.state = 'running' or exists (select 1 from core.sandboxes x where x.workspace_id = s.workspace_id and x.envelope = coalesce(s.parent_id, s.id) and x.state not in ('exited', 'collected')) then ${HELD}
+  else 0 end`;
+
+// What a task has spent toward its cap: its settled spend and running calls since `since` (a standing task's day; null for its
+// whole life), and for a whole-life cap what retention pruned and what the legacy install spent on it. `$1` is the workspace.
+const taskSpent = (task: string, since: string) => `((select coalesce(sum(${TASK_HELD}), 0) from core.spend s join core.attempts a on a.workspace_id = s.workspace_id and a.id = s.attempt_id
      where s.workspace_id = $1 and a.task_id = ${task} and (${since} is null or s.at >= ${since}))
   + case when ${since} is null then coalesce((select usd from core.task_spend_pruned where workspace_id = $1 and task_id = ${task}), 0)
       + coalesce((select sum(usd) from core.spend_imported where workspace_id = $1 and task_id = ${task}), 0) else 0 end)`;
@@ -150,7 +160,7 @@ async function taskOver(tx: Tx, ws: WorkspaceId, task: string, usd: number, limi
   const was = z.number().parse(rows[0]?.spent).toFixed(2);
   return refuse(
     "task_limit",
-    `Task spend cap reached: this task's calls have spent $${was} of $${cap.toFixed(2)} (settings.task_usd), so its agent stops here. Split what is left into new tasks, or the owner can raise task_usd in Settings.`,
+    `${CAP_REFUSAL}: this task's settled spend and running calls come to $${was} of $${cap.toFixed(2)} (settings.task_usd) and its next call needs $${usd.toFixed(2)}, so its agent stops here. It runs again by itself once there is room for that; otherwise split what is left into new tasks, or the owner can raise task_usd in Settings.`,
   );
 }
 
@@ -167,7 +177,7 @@ export async function openTaskSpend(tx: Tx, ws: WorkspaceId, o: { now: Date; tim
        from core.tasks t
        where t.workspace_id = $1 and t.status not in ('done', 'cancelled')),
      live as (
-       select o.id, coalesce(sum(${HELD}) filter (where o.since is null or s.at >= o.since), 0) as usd
+       select o.id, coalesce(sum(${TASK_HELD}) filter (where o.since is null or s.at >= o.since), 0) as usd
        from o join core.attempts a on a.workspace_id = $1 and a.task_id = o.id join core.spend s on s.workspace_id = a.workspace_id and s.attempt_id = a.id
        group by o.id),
      before as (
@@ -238,11 +248,12 @@ export async function stampGeneration(tx: Tx, ws: WorkspaceId, reservationId: st
   await tx.query("update core.spend set generation_id = $3 where workspace_id = $1 and id = $2 and status = 'reserved'", [ws, reservationId, generationId]);
 }
 
-// A call refused before any generation started (402, 401, 4xx, connect error, 5xx with no generation id) cost nothing,
-// even when a retry or the reconciler already closed its reservation at the estimate.
+// A call that produced nothing billable cost nothing: refused (a 4xx other than a timeout, in its answer or in its stream
+// before any output, even after it named a generation), or failed before any generation started (a connect error, a 5xx
+// with no generation id), even when a retry or the reconciler already closed its reservation at the estimate.
 export async function releaseUnstarted(tx: Tx, ws: WorkspaceId, reservationId: string): Promise<void> {
   await tx.query(
-    "update core.spend set status = 'settled', cost_usd = 0, tokens = '{}' where workspace_id = $1 and id = $2 and status in ('reserved', 'estimated') and generation_id is null",
+    "update core.spend set status = 'settled', cost_usd = 0, tokens = '{}' where workspace_id = $1 and id = $2 and status in ('reserved', 'estimated')",
     [ws, reservationId],
   );
 }
@@ -461,11 +472,11 @@ export async function stampChild(store: Store, c: SpendRef, generationId: string
   );
 }
 
-// Phase 2's releaseUnstarted rule for a child: refused or unreachable before any generation started, it cost nothing.
+// Phase 2's releaseUnstarted rule for a child: refused or unreachable, it cost nothing.
 export async function releaseChild(store: Store, c: SpendRef): Promise<void> {
   await store.tx((tx) =>
     tx.query(
-      "update core.spend set status = 'settled', cost_usd = 0, tokens = '{}' where workspace_id = $1 and id = $2 and parent_id is not null and status in ('reserved', 'estimated') and generation_id is null",
+      "update core.spend set status = 'settled', cost_usd = 0, tokens = '{}' where workspace_id = $1 and id = $2 and parent_id is not null and status in ('reserved', 'estimated')",
       [c.ws, c.id],
     ),
   );
@@ -507,4 +518,77 @@ export async function interruptChildren(tx: Tx, env: SpendRef, o: { trueUp?: Tru
       cost ?? r.reserved_usd,
     ]);
   }
+}
+
+/** What a vendor says of a generation id: its cost, or `absent` when it has no such generation (it never billed one). */
+export type GenerationRecord = { cost: number } | "absent";
+export type GenerationLookup = (generationId: string) => Promise<GenerationRecord | undefined>;
+// A record can lag its call, so a lookup waits this long; a row that names no generation and reported no usage never
+// started one, and a vendor that cannot answer for a named one is left this long before the row stops counting.
+const LOOKUP_AFTER = "1 hour";
+const UNNAMED_ZERO_AFTER = "24 hours";
+const UNVERIFIED_ZERO_AFTER = "7 days";
+const LOOKUPS_AT_ONCE = 8;
+const Estimated = z.object({ workspace_id: z.string(), id: z.string(), generation_id: z.string().nullable(), unnamed_old: z.boolean(), unverified_old: z.boolean() });
+
+/**
+ * Settles the calls closed at their reservation because nothing priced them (`estimated`): at the vendor's own cost when its
+ * record of the generation has one, at nothing when it has no such generation, and, when it cannot say, at nothing once
+ * the row is old enough that no call can still be running (recorded on the row). A row that reported usage is left. Never
+ * invents a cost; returns how many rows it settled, at most `limit` oldest first.
+ */
+export async function settleEstimates(store: Store, lookup: GenerationLookup | undefined, limit = 200): Promise<number> {
+  const { rows } = await store.tx((tx) =>
+    tx.query(
+      `select workspace_id, id, generation_id, (at < now() - interval '${UNNAMED_ZERO_AFTER}') as unnamed_old, (at < now() - interval '${UNVERIFIED_ZERO_AFTER}') as unverified_old
+       from core.spend where status = 'estimated' and at < now() - interval '${LOOKUP_AFTER}'
+         and coalesce((tokens->>'input')::numeric, 0) + coalesce((tokens->>'output')::numeric, 0) = 0
+       order by at limit $1`,
+      [limit],
+    ),
+  );
+  const todo = rows.map((r) => Estimated.parse(r));
+  let settled = 0;
+  const zero = async (r: z.infer<typeof Estimated>, why: string) => {
+    await store.tx((tx) =>
+      tx.query(
+        "update core.spend set status = 'settled', cost_usd = 0, tokens = coalesce(tokens, '{}'::jsonb) || jsonb_build_object('reconciled', $3::text) where workspace_id = $1 and id = $2 and status = 'estimated'",
+        [r.workspace_id, r.id, why],
+      ),
+    );
+    settled++;
+  };
+  const one = async (r: z.infer<typeof Estimated>) => {
+    const rec = r.generation_id && lookup ? await lookup(r.generation_id).catch(() => undefined) : undefined;
+    if (rec && rec !== "absent") {
+      await store.tx((tx) => tx.query("update core.spend set status = 'interrupted', cost_usd = $3 where workspace_id = $1 and id = $2 and status = 'estimated'", [r.workspace_id, r.id, rec.cost]));
+      settled++;
+    } else if (rec === "absent") await zero(r, "the provider has no record of this generation: it never billed one");
+    else if (!r.generation_id && r.unnamed_old) await zero(r, "no generation was started and no usage was reported");
+    else if (r.generation_id && r.unverified_old) await zero(r, "the provider could not price this generation for 7 days and no usage was reported");
+  };
+  for (let i = 0; i < todo.length; i += LOOKUPS_AT_ONCE) await Promise.all(todo.slice(i, i + LOOKUPS_AT_ONCE).map(one));
+  return settled;
+}
+
+/**
+ * The open tasks whose last attempt failed at the per-task cap, that are waiting for a retry, and whose counted spend has
+ * since fallen back far enough (settled spend and running calls, as the cap counts them) to take another step.
+ */
+export async function cappedTasks(tx: Tx, ws: WorkspaceId, o: { now: Date; timezone: string; cap: number }): Promise<{ agent: string; task: string }[]> {
+  const { rows } = await tx.query(
+    // Room for what the refused call said it needs (its refusal names it) and for at least a step: a launch asks a cent and is sized to what is left.
+    `with o as (
+       select t.id, p.agent_id, l.why, case when t.chat_agent is not null or exists (select 1 from core.subscriptions b where b.workspace_id = t.workspace_id and b.task_id = t.id)
+         then date_trunc('day', $2::timestamptz at time zone $3) at time zone $3 end as since
+       from core.tasks t join core.pending p on p.workspace_id = t.workspace_id and p.task_id = t.id
+       join lateral (select a.state, a.why from core.attempts a where a.workspace_id = t.workspace_id and a.task_id = t.id order by a.started_at desc limit 1) l
+         on l.state = 'failed' and l.why like $4 || '%'
+       where t.workspace_id = $1 and t.status not in ('done', 'cancelled') and t.merged_into is null
+         and p.live_run is null and p.failed_rev is not null and p.item is not null)
+     select o.id as task, o.agent_id as agent from o
+     where ${taskSpent("o.id", "o.since")} + greatest(coalesce(substring(o.why from 'needs [$]([0-9.]+)')::numeric, 0), least($5::numeric, $6::numeric / 2)) <= $6::numeric`,
+    [ws, o.now, o.timezone, CAP_REFUSAL, envelopeStepUsd, o.cap],
+  );
+  return rows.map((r) => z.object({ task: z.string(), agent: z.string() }).parse(r));
 }

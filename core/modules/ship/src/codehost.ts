@@ -59,7 +59,8 @@ const State = z.object({
   task: z.string().nullable().default(null),
   // Opened by the kernel for the owner's own app code (`code.publish_app`): no task, but the install's own PR as a task's is.
   published: z.boolean().default(false),
-  checks: z.array(z.object({ name: z.string(), status: z.string() })).default([]),
+  // `required` false: the base branch does not require it, so it is informational (never a CI failure to fix or wait on).
+  checks: z.array(z.object({ name: z.string(), status: z.string(), required: z.boolean().default(true) })).default([]),
   open_findings: z.number().int().min(0).nullish().transform((v) => v ?? 0),
   tier: z.enum(TIERS).nullish().transform((v) => v ?? null).catch(null),
   member_comments: z.number().int().min(0).default(0),
@@ -124,7 +125,7 @@ const DONE = new Set(["success", "neutral", "skipped"]);
 
 function factsOf(s: z.infer<typeof State>): Facts {
   // The approval check is not CI work: it is judged apart (`holds`), so a red one is never a re-run or a CI fix.
-  const own = s.checks.filter((c) => c.name !== HOLDS);
+  const own = s.checks.filter((c) => c.name !== HOLDS && c.required);
   const holds = s.checks.find((c) => c.name === HOLDS);
   const failing = own.filter((c) => FAILED.has(c.status.toLowerCase())).map((c) => c.name);
   const pending = own.some((c) => !FAILED.has(c.status.toLowerCase()) && !DONE.has(c.status.toLowerCase()));

@@ -302,6 +302,15 @@ async function importRecords(ctx: StepCtx, db: Sqlite, counts: Counts): Promise<
   await fileUncertain(ctx, uncertain);
 }
 
+/**
+ * A timed wake or reminder more than the legacy record's week past its time is history: legacy would have run it long ago, so one
+ * still waiting had been abandoned there (or the freeze outlasted it), and running it now would wake agents for a moment that has
+ * passed (a cutover once started 22 three-week-old day checks within seconds). It is listed in the report with its time, so nothing
+ * is lost silently. One within the week runs at once, as legacy's own catch-up would.
+ */
+const stale = (due: Date, now: Date): boolean => now.getTime() - due.getTime() > TTL_MS;
+const staleWhy = (due: Date) => `it was due ${due.toISOString().slice(0, 10)}, long before the cutover: it is not run now`;
+
 const interrupted = (cause: string) => ({ kind: "import.interrupted", cause });
 
 /** Wakes, interrupted jobs, waits, owner notices and board moves: each owed once by its key, due when legacy owed it. */
@@ -324,6 +333,13 @@ async function importOwed(ctx: StepCtx, db: Sqlite, counts: Counts): Promise<voi
       const agent = await agentOf(tx, ws, wk.agent);
       const task = await taskOf(tx, ws, wk.task);
       if (!agent || !task) return void (await obligation(tx, ws, { key, store: KERNEL, state: `wakes.${wk.state}`, disposition: "history", payload: { why: "its task or agent was not carried" } }));
+      // A claimed wake's `until` is its dispatch lease, not a time it was scheduled for: only an open one can be stale.
+      if (wk.state === "open" && wk.until && stale(wk.until, now)) {
+        await listed(tx, ws, "tail", { kind: "wake", ref: wk.key, why: `${wk.cause.slice(0, 120)}: ${staleWhy(wk.until)}` });
+        await obligation(tx, ws, { key, store: KERNEL, state: `wakes.${wk.state}`, disposition: "history", task, payload: { why: "stale" } });
+        counts.imported++;
+        return;
+      }
       const authority = await wakeAuthority(tx, ws, db, wk.key);
       const w: W = { ...needWork(ctx), tx, ws };
       // A timed wake keeps its time: it never fires early. Any other is owed now.
@@ -448,6 +464,13 @@ async function importLanes(ctx: StepCtx, counts: Counts): Promise<void> {
         const holder = named ? (await tx.query("select assignee_agent_id from core.tasks where workspace_id = $1 and id = $2", [ws, named])).rows[0]?.assignee_agent_id : undefined;
         const parent = named && holder ? named : (agent ? await chatOf(tx, ws, needWork(ctx), agent) : undefined);
         if (!agent || !parent) return void (await obligation(tx, ws, { key, store: rel, state: o.state, disposition: "history", payload: { why: "no chat or task to remind on" } }));
+        // A continuation still owes the owner its answer, however late: only a reminder or a timed check expires.
+        if (o.body === undefined && due && stale(due, now)) {
+          await listed(tx, ws, "tail", { kind: "reminder", ref: key, why: `${note.slice(0, 120)}: ${staleWhy(due)}` });
+          await obligation(tx, ws, { key, store: rel, state: o.state, disposition: "history", task: parent, payload: { why: "stale" } });
+          counts.imported++;
+          return;
+        }
         // A reminder on a named task wakes that task's agent on it; one on the chat is a self-task that reports the note there.
         // Neither can show a verified sender, so neither carries the owner's authority.
         if (named && holder) await wake({ ...needWork(ctx), tx, ws }, { agent: AgentId.parse(holder), task: named, due: due ?? now, note, key, sender: SYSTEM, authority: "external" });

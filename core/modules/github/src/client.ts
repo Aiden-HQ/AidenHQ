@@ -67,6 +67,8 @@ export class HttpError extends Error {
 
 export type GitHub = {
   api: Api;
+  /** The App this connection writes as: its id and bot login; undefined when no App is set up. A failed read throws. */
+  appIdentity(): Promise<{ id: string; login: string } | undefined>;
   /** A REST read as the connection; `path` is from the API root. */
   get<T = unknown>(path: string, query?: Record<string, string | number>): Promise<T>;
   /** A REST read's raw answer (status and headers too, and the App when it went as one), for a redirect such as a job log's. */
@@ -76,6 +78,8 @@ export type GitHub = {
   /** A link outside api.github.com (a log download), fetched with no credential. */
   download(url: string, headers?: Record<string, string>): Promise<{ status: number; headers: Record<string, string>; body: string }>;
 };
+
+const AppIdentity = z.object({ id: z.string().min(1), login: z.string().min(1) });
 
 const GraphqlAnswer = z.object({ data: z.unknown().optional(), errors: z.array(z.object({ message: z.string().optional(), type: z.string().optional() }).loose()).optional() }).loose();
 const HEADERS = { accept: "application/vnd.github+json", "x-github-api-version": "2022-11-28" };
@@ -101,7 +105,8 @@ export function client(ctx: HostApi, api: Api, rates: Rates): GitHub {
     const resetAt = key ? rates.heldTo(key, "call", now) : undefined;
     if (resetAt !== undefined) throw new RateLimitedRead(resetAt, `GitHub's budget for this read is used up`);
     const r = await watch(req);
-    rates.note(path, graphql, r);
+    const spent = rates.note(path, graphql, r);
+    if (spent) rates.spend(spent, "tool");
     const refused = rateRefusalReset(r, Date.now());
     if (refused !== undefined) throw new RateLimitedRead(refused, `GitHub refused the read for its rate limit (${r.status})`);
     return r;
@@ -113,6 +118,10 @@ export function client(ctx: HostApi, api: Api, rates: Rates): GitHub {
   };
   return {
     api,
+    async appIdentity() {
+      const got = await ctx.host("app.identity", {});
+      return got == null ? undefined : AppIdentity.parse(got);
+    },
     async get(path, query) {
       const r = await raw(path, query);
       // GitHub answers 404 for private repositories the account can't see.

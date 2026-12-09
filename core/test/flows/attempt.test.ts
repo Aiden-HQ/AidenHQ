@@ -2,7 +2,7 @@ import { afterEach, expect, spyOn, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
 import { AttemptId, type Actor, type AgentId, type TaskId } from "../../src/kinds/index.ts";
-import { assign, comment, createTask, partitionUpkeep, retry, startScheduler, type AttemptCtx } from "../../src/work/index.ts";
+import { assign, comment, createTask, fleetStatus, partitionUpkeep, retry, startScheduler, type AttemptCtx } from "../../src/work/index.ts";
 import { external, world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
 
@@ -290,6 +290,26 @@ test("a replayed ask finds the stored answer", async () => {
   expect((await w.q("select 1 from core.inputs where body->>'kind' = 'child.needs'")).length).toBe(1);
 });
 
+test("a refused run is an authority decision: its agent still holds the task, and the owner is told nothing", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  const hold = latch();
+  const inside = latch();
+  w.bodies.set(a, async () => {
+    inside.resolve();
+    await hold.promise;
+    return { reply: "outcome" };
+  });
+  const task = await w.task(a);
+  await inside.promise;
+  // The agent is turned off mid-run: its outcome is refused, and the task stays its own.
+  await w.q("update core.agents set enabled = false where id = $1", [a]);
+  hold.resolve();
+  await w.settled(task);
+  expect((await w.attempts(task))[0]).toMatchObject({ state: "refused", why: "stale_authority" });
+  expect((await w.events("notice.owner")).length).toBe(0);
+});
+
 test("reassignment immediately before finish refuses the outcome", async () => {
   w = await world();
   const a = await w.agent("a");
@@ -307,6 +327,8 @@ test("reassignment immediately before finish refuses the outcome", async () => {
   hold.resolve();
   await w.settled(task);
   expect((await w.attempts(task))[0]?.why).toBe("stale_authority");
+  // An attempt that lost its task failed nothing: the owner is told nothing.
+  expect((await w.events("notice.owner")).length).toBe(0);
   expect([(await w.events("attempt.done")).length, (await w.q("select 1 from core.comments where body = 'outcome'")).length]).toEqual([0, 0]);
   expect((await w.pending(a, task)).acked).toBe("0");
 
@@ -451,6 +473,30 @@ test("missed schedule slots fire once", async () => {
   expect(new Date((await w.q("select last_slot from core.schedules"))[0].last_slot).getTime()).toBe(minute);
 });
 
+test("slots a routine cannot file pass with one skip event per pass saying why, and fleet status lists the routine", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  const off = await w.agent("off");
+  await w.q("update core.agents set enabled = false where id = $1", [off]);
+  const minute = Math.floor(Date.now() / 60_000) * 60_000;
+  const add = (agent: AgentId, key: string, needs: string[]) =>
+    w!.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at, module, key, needs) values ($1, $2, '{\"title\": \"held\"}', '* * * * *', 'UTC', $3, 'm', $4, $5)", [w!.ws, agent, new Date(minute - 2 * 60_000), key, needs]);
+  await add(off, "m.disabled", []);
+  await add(a, "m.unmet", ["zeta", "alpha"]);
+  const s = startScheduler(w.core.store, { engine: w.core.engine, now: () => new Date(minute), attests: () => false });
+  await s.pass();
+  await s.close();
+  expect(await w.q("select 1 from core.tasks where title = 'held'")).toEqual([]);
+  const skipped = (await w.events("schedule.skipped")).map((e) => z.object({ slots: z.number(), why: z.string(), slot: z.string() }).parse(e.body));
+  expect(skipped.map((b) => [b.slots, b.why]).sort()).toEqual([[3, "its agent is disabled"], [3, "needs alpha, zeta connected"]]);
+  expect(skipped.every((b) => b.slot === new Date(minute - 2 * 60_000).toISOString())).toBe(true);
+  const status = await w.tx((x) => fleetStatus(x.tx, x.ws, new Date(minute)));
+  expect(status.held_routines.items.map((r) => [r.routine, r.agent, r.why])).toEqual([
+    ["m.disabled", "off", "its agent off is disabled"],
+    ["m.unmet", "a", "needs alpha, zeta connected"],
+  ]);
+});
+
 test("skip_if_active: an overlapping slot is skipped and recorded, a slot after the run ends files", async () => {
   w = await world();
   const a = await w.agent("a");
@@ -493,6 +539,34 @@ test("skip_if_active: an overlapping slot is skipped and recorded, a slot after 
   // Both lines are due again: one files, the other sees it running.
   expect(await titles()).toHaveLength(2);
   expect(await w.events("schedule.skipped")).toHaveLength(5);
+});
+
+test("only_if open_work: a slot passes unrun, with its reason, until the agent has an open task of its own", async () => {
+  w = await world();
+  const a = await w.agent("a");
+  const minute = Math.floor(Date.now() / 60_000) * 60_000;
+  await w.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at, module, key) values ($1, $2, '{\"title\": \"check\", \"only_if\": \"open_work\"}', '* * * * *', 'UTC', $3, 't', 't.check')", [w.ws, a, new Date(minute - 60_000)]);
+  let at = new Date(minute);
+  const s = startScheduler(w.core.store, { engine: w.core.engine, now: () => at, attests: () => false });
+  await s.pass();
+  expect(await w.q("select 1 from core.tasks where title = 'check'")).toHaveLength(0);
+  expect((await w.events("schedule.skipped")).length).toBeGreaterThan(0);
+  expect(JSON.stringify(await w.events("schedule.skipped"))).toContain("no open work");
+  // An open task of the agent's own (here one its body leaves running) is open work: the next slot files.
+  const gate = latch();
+  w.bodies.set(a, async () => {
+    await gate.promise;
+    return {};
+  });
+  await w.task(a);
+  const before = (await w.events("schedule.skipped")).length;
+  w.bodies.set(a, async () => ({}));
+  at = new Date(minute + 60_000);
+  await s.pass();
+  await s.close();
+  expect(await w.q("select 1 from core.tasks where title = 'check'")).toHaveLength(1);
+  expect((await w.events("schedule.skipped")).length).toBe(before);
+  gate.resolve();
 });
 
 test("retention prunes metadata, never domain rows", async () => {

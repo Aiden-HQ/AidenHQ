@@ -10,14 +10,15 @@ FROM python:3.12.16-slim-trixie@sha256:5b5fe805d367f8f5a359ded6ab2652b7f9a206453
 LABEL org.opencontainers.image.source="https://github.com/ahmetoner/whisper-asr-webservice"
 
 ENV DEBIAN_FRONTEND=noninteractive
-# glibc 2.41-12+deb13u5 fixes CVE-2026-19499 and CVE-2026-5435, which the base still carries. Naming a package is what upgrades it;
-# libc-bin depends on libc6, so both are named and asserted, so a stale mirror fails the build.
+# glibc 2.41-12+deb13u6 fixes CVE-2026-84243 (DSA-6693-1) and includes the u5 fixes for CVE-2026-19499 and CVE-2026-5435,
+# which the base still lacks. Naming a package is what upgrades it; libc-bin depends on libc6, so both are named and
+# asserted, so a stale mirror fails the build.
 RUN apt-get update \
  && apt-get -y upgrade \
  && apt-get install -y --no-install-recommends libpq5 libpq-dev libc6 libc-bin \
  && for p in libc6 libc-bin; do \
-      v="$(dpkg-query -W -f='${Version}' "$p")" && dpkg --compare-versions "${v:-0}" ge 2.41-12+deb13u5 \
-        || { echo "glibc: $p is ${v:-not installed}, need >= 2.41-12+deb13u5" >&2; exit 1; }; \
+      v="$(dpkg-query -W -f='${Version}' "$p")" && dpkg --compare-versions "${v:-0}" ge 2.41-12+deb13u6 \
+        || { echo "glibc: $p is ${v:-not installed}, need >= 2.41-12+deb13u6" >&2; exit 1; }; \
     done \
  && rm -rf /var/lib/apt/lists/*
 

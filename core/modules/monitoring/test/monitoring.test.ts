@@ -36,10 +36,10 @@ test("an alert files one task and a critical one notifies once", async () => {
   const warn = announced(firing("w1", "warning"));
   const crit = announced(firing("c1", "critical"));
   const first = (await call(h, "subscriber:monitoring.on_alert", { events: [warn, crit] }, false)) as Record<string, unknown>[];
-  expect(first.map((e) => e.kind)).toEqual(["create_task", "create_task", "call"]);
+  expect(first.map((e) => e.kind)).toEqual(["create_task", "create_task", "notify"]);
   expect(first[0]).toMatchObject({ position: warn.position, agent: "chief-of-staff", prefer: "fleet_ops", markers: ["alert:w1:2026-12-06T10:00:00.000Z"] });
   expect(first[1]).toMatchObject({ position: crit.position, markers: ["alert:c1:2026-12-06T10:00:00.000Z"] });
-  expect(first[2]).toMatchObject({ position: crit.position, connection: "core", tool: "notify", args: { urgency: "high" } });
+  expect(first[2]).toMatchObject({ position: crit.position, kind: "notify", notice: { kind: "alert" } });
   // The same batch delivered again (a crash before the checkpoint) returns the same effects, so a claimed alert never loses its task.
   expect(await call(h, "subscriber:monitoring.on_alert", { events: [warn, crit] }, false)).toEqual(first);
   // Alertmanager repeating the alert (a second announcement, a changed row, a re-delivered batch) files and notifies nothing.
