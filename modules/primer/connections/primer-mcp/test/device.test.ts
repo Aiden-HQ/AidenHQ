@@ -98,6 +98,33 @@ describe("Primer's device sign-in configuration", () => {
     expect(calls.some((c) => c.url === `${issuer}/oauth/register`)).toBe(true);
   });
 
+  it("names the upgrade when Primer's metadata omits the device grant", async () => {
+    const old = vendor({
+      metadata: {
+        issuer: ISSUER,
+        authorization_endpoint: `${ISSUER}/oauth/authorize`,
+        token_endpoint: `${ISSUER}/oauth/token`,
+        registration_endpoint: REGISTER,
+        response_types_supported: ["code"],
+        grant_types_supported: ["authorization_code", "refresh_token"],
+      },
+    });
+    await expect(primerDevice(dir(), old.fetch).endpoint(ISSUER)).rejects.toThrow(/does not support the device sign-in grant.*RFC 8628/);
+  });
+
+  it("names the upgrade when Primer's registration refuses a device client", async () => {
+    const fetchImpl = (async (url: string) => {
+      if (String(url).includes("/.well-known/oauth-authorization-server")) {
+        return Response.json({ issuer: ISSUER, device_authorization_endpoint: DEVICE, registration_endpoint: REGISTER, grant_types_supported: [GRANT, "refresh_token"] });
+      }
+      if (String(url) === REGISTER) {
+        return Response.json({ error: "invalid_client_metadata", error_description: "grant_type not supported: urn:ietf:params:oauth:grant-type:device_code" }, { status: 400 });
+      }
+      return new Response("{}", { status: 404 });
+    }) as unknown as typeof globalThis.fetch;
+    await expect(primerDevice(dir(), fetchImpl).client_id(ISSUER)).rejects.toThrow(/does not support the device sign-in grant.*RFC 8628/);
+  });
+
   it("shares one registration between concurrent first sign-ins and retries a failed one", async () => {
     const home = dir();
     let fail = 1;

@@ -5,7 +5,7 @@
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import { publicFetch } from "@aidenhq/sdk/vendor/oauth";
+import { publicFetch, SignInError } from "@aidenhq/sdk/vendor/oauth";
 
 export const DEVICE_SCOPES = ["read", "write", "share"] as const;
 const DEVICE_GRANT = "urn:ietf:params:oauth:grant-type:device_code";
@@ -15,6 +15,7 @@ const Metadata = z.looseObject({
   issuer: z.string().optional(),
   device_authorization_endpoint: z.string().optional(),
   registration_endpoint: z.string().optional(),
+  grant_types_supported: z.array(z.string()).optional(),
 });
 
 interface Endpoints { device: string; register: string }
@@ -46,6 +47,9 @@ async function discover(issuer: string, fetchImpl: typeof fetch): Promise<Endpoi
     `${is.origin}${path}/.well-known/openid-configuration`,
     `${is.origin}/.well-known/oauth-authorization-server`,
   ];
+  // A server that publishes its grants and leaves ours out cannot issue a device code: say that plainly, before a
+  // registration or token request would answer a bare 400. One whose metadata is absent may still serve the documented path.
+  let unsupported: string | undefined;
   for (const u of metadata) {
     try {
       const r = await fetchImpl(u, { headers: { accept: "application/json" }, signal: AbortSignal.timeout(10_000) });
@@ -53,6 +57,10 @@ async function discover(issuer: string, fetchImpl: typeof fetch): Promise<Endpoi
       const p = Metadata.safeParse(await r.json());
       if (!p.success || (p.data.issuer !== undefined && !sameIssuer(p.data.issuer, issuer))) continue;
       const device = p.data.device_authorization_endpoint, register = p.data.registration_endpoint;
+      if (!device && p.data.grant_types_supported && !p.data.grant_types_supported.includes(DEVICE_GRANT)) {
+        unsupported = `Primer at ${base} does not support the device sign-in grant yet (its OAuth metadata names ${p.data.grant_types_supported.join(", ") || "no grants"}); upgrade Primer to a release with RFC 8628 device authorization`;
+        continue;
+      }
       return {
         device: device && secure(device) ? device : fallback.device,
         register: register && secure(register) ? register : fallback.register,
@@ -61,6 +69,7 @@ async function discover(issuer: string, fetchImpl: typeof fetch): Promise<Endpoi
       // That URL didn't answer: try the next metadata location, then Primer's documented paths.
     }
   }
+  if (unsupported) throw new SignInError(unsupported);
   return fallback;
 }
 
@@ -95,7 +104,16 @@ export function clientId(issuer: string, stateDir: string, register: () => Promi
       body: JSON.stringify({ client_name: "AidenHQ", grant_types: [DEVICE_GRANT, "refresh_token"], token_endpoint_auth_method: "none" }),
       signal: AbortSignal.timeout(10_000),
     });
-    if (!r.ok) throw new Error(`Primer refused to register the connector (${r.status})`);
+    if (!r.ok) {
+      const body = z.looseObject({ error: z.string().optional(), error_description: z.string().optional() }).safeParse(await r.json().catch(() => ({})));
+      const said = body.success ? (body.data.error_description ?? body.data.error ?? "") : "";
+      // Primer's current registration refuses a device client (it needs redirect_uris and names auth-code only): an owner on
+      // that server is told to upgrade it, rather than left with a bare 400.
+      if (r.status === 400 && /redirect_uris|grant_type/i.test(said)) {
+        throw new SignInError(`Primer at ${bare(issuer)} does not support the device sign-in grant yet (registration: ${said.slice(0, 200)}); upgrade Primer to a release with RFC 8628 device authorization`);
+      }
+      throw new Error(`Primer refused to register the connector (${r.status})`);
+    }
     const p = z.looseObject({ client_id: z.string().min(1) }).safeParse(await r.json());
     if (!p.success) throw new Error("Primer's client registration answered no client_id");
     save(stateDir, { issuer, client_id: p.data.client_id });
