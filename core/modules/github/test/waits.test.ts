@@ -84,6 +84,44 @@ test("an unmerged close and the code host's own close end a wait too", async () 
   expect(e?.body).toBe("GitHub: Acme/Api#9 closed without merging.");
 }, 120_000);
 
+test("a fleet-org repo the feed lists arms the wait and its close wakes it, while one the feed skips is refused", async () => {
+  g = await pool("fleet");
+  const w = g;
+  await w.setting("github_fleet_org", "acme-agents");
+  const liveRepo = { full_name: "acme-agents/app", fork: false, archived: false, disabled: false, owner: { login: "acme-agents" } };
+  let repo: Record<string, unknown> = { ...liveRepo };
+  w.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/repos/acme-agents/app") return { status: 200, body: repo };
+    if (p === "/repos/acme-agents/app/issues/12") return { status: 200, body: { state: "open", pull_request: {} } };
+    if (p === "/repos/acme-agents/app/pulls/14") return { status: 200, body: { state: "open", merged: false } };
+    return { status: 404, body: {} };
+  };
+  expect(await w.call("github_wait", { repo: "acme-agents/app", number: 12 })).toMatchObject({ kind: "ok", result: { armed: true } });
+  const task = String((await w.h.db.owner.pool.query('select task from "mod_github".task_waits')).rows[0]?.task);
+  // The feed's close for that repo ends the wait: no settings list names it.
+  expect(await deliver(w, [closed("1", "pull_request.closed", { number: 12, merged: true }, "Acme-Agents/App")])).toEqual([
+    { position: "1", kind: "comment", task, body: "GitHub: Acme-Agents/App#12 merged." },
+  ]);
+  // The fleet-org feed lists no fork, archived or disabled repo, so a wait on one is still refused.
+  for (const skip of [{ fork: true }, { archived: true }, { disabled: true }]) {
+    repo = { ...liveRepo, ...skip };
+    expect(await w.call("github_wait", { repo: "acme-agents/app", number: 13 })).toMatchObject({ kind: "failed", error: expect.stringContaining("does not watch acme-agents/app") });
+  }
+  // Another owner's repo is still refused from the settings alone, with no repo read.
+  expect(await w.call("github_wait", { repo: "acme/other", number: 13 })).toMatchObject({ kind: "failed", error: expect.stringContaining("does not watch acme/other") });
+  expect(w.vendor.seen.filter((r) => path(r) === "/repos/acme/other")).toEqual([]);
+  // A deployed wait on a fleet-org pull request becomes ready at its merge, not at the next deploy: the feed it gets is read.
+  repo = { ...liveRepo };
+  expect(await settled(w, "2", "core-2", "2222222222222222222222222222222222222222", "acme-agents/app")).toEqual([]);
+  expect(await w.call("github_wait", { repo: "acme-agents/app", number: 14, until: "deployed" })).toMatchObject({ kind: "ok", result: { armed: true } });
+  const deployTask = String((await w.h.db.owner.pool.query('select task from "mod_github".task_deploy_waits')).rows[0]?.task);
+  expect(await settled(w, "3", "core-3", "3333333333333333333333333333333333333333", "acme-agents/app")).toEqual([]);
+  expect(await deliver(w, [closed("4", "pull_request.closed", { number: 14, merged: true }, "Acme-Agents/App")])).toEqual([
+    { position: "4", kind: "comment", task: deployTask, body: expect.stringContaining("release core-3") },
+  ]);
+}, 120_000);
+
 test("a commit not yet on the default branch arms the wait; the branch move that brings it ends it once, and one already there answers at once", async () => {
   g = await pool("bare");
   const w = g;
