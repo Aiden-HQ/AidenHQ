@@ -1,9 +1,10 @@
+import { randomUUID } from "node:crypto";
 import { createParser } from "eventsource-parser";
 import { z } from "zod";
 import { GENERATION, refusalStatus, refusedInBand, OPENROUTER, OPENROUTER_WEB_SEARCH_TOKENS, OPENROUTER_WEB_SEARCH_USD, servedBy, ZDR_ROUTING, type CatalogModel, type Classified, type Provider } from "../models/index.ts";
 import { chargeChild, releaseChild, settleChild, stampChild, type LimitsOf, type SpendRef, type TrueUp } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
-import { recordNotice } from "../events/index.ts";
+import { append, recordNotice } from "../events/index.ts";
 import { isMap, TOOL_SEARCH_LIMIT, type WorkspaceId } from "../kinds/index.ts";
 
 // A box's harness calls, passed through to the provider the session launched on and billed as children of its spend
@@ -193,6 +194,27 @@ async function reportAtLimit(store: Store, ws: WorkspaceId, affinity: string | u
   }
 }
 
+/**
+ * An answer called tools without the arguments their schemas require: one `tool.args_lost` event per call in the event log
+ * (its agent, model, tool and the request's tool count, never the arguments) and one log line. Count them per agent and model
+ * with `select body->>'agent', body->>'model', count(*) from events.log where kind = 'tool.args_lost' group by 1, 2`. Best
+ * effort: it never holds a call up.
+ */
+async function recordLostArguments(store: Store, ws: WorkspaceId, lost: { affinity: string | undefined; model: string; tools: string[]; offered: number }): Promise<void> {
+  const { model, tools, offered } = lost;
+  const agent = lost.affinity?.startsWith("agent:") ? lost.affinity.slice("agent:".length) : undefined;
+  try {
+    const row = agent ? (await store.tx((tx) => tx.query("select key from core.agents where workspace_id = $1 and id = $2", [ws, agent]))).rows[0] : undefined;
+    const key = row ? String(row.key).slice(0, 80) : "unknown";
+    for (const tool of tools) {
+      console.warn(`sandbox gateway: lost arguments: agent ${key} model ${model} tool ${tool.slice(0, 80)} (${offered} tools offered)`);
+      await store.tx((tx) => append(tx, ws, { source: "gateway", sourceId: `tool.args_lost:${randomUUID()}`, kind: "tool.args_lost", actor: { kind: "system" }, body: { agent: key, model, tool: tool.slice(0, 80), offered } }));
+    }
+  } catch (e) {
+    console.error("sandbox gateway: recording lost tool arguments failed", e);
+  }
+}
+
 const positive = (v: unknown) => (typeof v === "number" && Number.isInteger(v) && v > 0 ? v : undefined);
 
 // The request as it goes upstream, and what it may cost: its input at the list price (bytes / 3 as tokens) plus its
@@ -287,7 +309,9 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
   const needs = provider === "openrouter" && route === "responses" ? needsArguments(body["tools"]) : new Set<string>();
   if (!needs.size || !first.res.ok || !first.res.body) return first.res;
   const held = await hold(first.res.body, d.holdMs ?? HOLD_MS);
-  if (!held.whole || !droppedArguments(new TextDecoder().decode(Buffer.concat(held.chunks)), (first.res.headers.get("content-type") ?? "").includes("text/event-stream"), needs)) return replay(first.res, held);
+  const lost = held.whole ? droppedArguments(new TextDecoder().decode(Buffer.concat(held.chunks)), (first.res.headers.get("content-type") ?? "").includes("text/event-stream"), needs) : [];
+  if (!lost.length) return replay(first.res, held);
+  void recordLostArguments(d.store, env.ws, { affinity: call.affinity, model, tools: lost, offered: functionCount(body["tools"]) });
   const generation = first.generation();
   const upstream = generation && key ? await servedBy({ upstream: d.upstream ?? OPENROUTER, key, generation, signal: req.signal }) : undefined;
   if (!upstream) {
@@ -508,8 +532,8 @@ function streamFailed(text: string): boolean {
   return failed;
 }
 
-// Whether a whole Responses answer (its SSE events, or its JSON body) calls one of `needs` with no arguments.
-function droppedArguments(text: string, sse: boolean, needs: Set<string>): boolean {
+// The tools a whole Responses answer (its SSE events, or its JSON body) calls with no arguments, of those in `needs`.
+function droppedArguments(text: string, sse: boolean, needs: Set<string>): string[] {
   const items: unknown[] = [];
   const collect = (data: string) => {
     let j: unknown;
@@ -525,7 +549,7 @@ function droppedArguments(text: string, sse: boolean, needs: Set<string>): boole
   };
   if (sse) createParser({ onEvent: (e) => collect(e.data) }).feed(text);
   else collect(text);
-  return items.some((it) => isMap(it) && it["type"] === "function_call" && needs.has(`${typeof it["namespace"] === "string" ? it["namespace"] : ""}/${String(it["name"])}`) && noArguments(it["arguments"]));
+  return items.flatMap((it) => (isMap(it) && it["type"] === "function_call" && needs.has(`${typeof it["namespace"] === "string" ? it["namespace"] : ""}/${String(it["name"])}`) && noArguments(it["arguments"]) ? [String(it["name"])] : []));
 }
 
 // An answer read ahead before any of it goes on: `whole` when it ended inside the bound, else what is left to read (`pending`:
