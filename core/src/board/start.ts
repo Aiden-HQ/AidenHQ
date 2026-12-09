@@ -15,7 +15,7 @@ import { reachRoutes } from "./reach.ts";
 import { sseRoutes, startHub, type StreamBus } from "./sse.ts";
 import { startSearchIndexer, type SearchPorts } from "./search.ts";
 import type { ModelsPort, SourcesPort } from "./ports.ts";
-import type { WhyHit } from "./contract.ts";
+import type { UpdateStatus, WhyHit } from "./contract.ts";
 import type { Http, HttpOptions } from "../http/index.ts";
 import type { Identity } from "../identity/index.ts";
 import { refuse, type Actor, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
@@ -34,7 +34,7 @@ import { resync as resyncSubscription, runAfterSetup, type WorkDeps } from "../w
 import type { Writes } from "../writes/index.ts";
 
 /** The update loop as the Board asks it (lifecycle `ownerUpdates`). */
-export type OwnerUpdates = { updateNow(): Promise<string>; retryRefused(manifestSha256?: string): Promise<string>; refused(): Promise<{ release: string; manifestSha256: string; reason: string; at: Date } | undefined>; status(): Promise<{ running: string | null; available: { release: string; notes: string[] } | null; phase: string; settled: boolean; error: string | null }> };
+export type OwnerUpdates = { updateNow(): Promise<string>; retryRefused(manifestSha256?: string): Promise<string>; refused(): Promise<{ release: string; manifestSha256: string; reason: string; at: Date } | undefined>; status(): Promise<NonNullable<UpdateStatus>> };
 
 export type BoardOpts = {
   // The one workspace this Board serves (the module host's, when one runs).
@@ -75,7 +75,7 @@ type Parts = {
   modules?: ModuleHost;
   // The vault holding `vapid.json` and the notice queue, for the devices card.
   vault?: { get(name: string): string | undefined; put(name: string, value: string): void };
-  notices?: { test(module: string): Promise<{ sent: boolean; off?: true; reason?: string }> };
+  notices?: { test(module: string): Promise<{ sent: boolean; off?: true; reason?: string }>; ready(): Promise<{ module: string; up: boolean }[]> };
   // The source runner's resync (absent where no runner runs) and the consumer's replay; the rest of `SourcesPort` is built here from the store.
   sources?: { resync?: SourcesPort["resync"]; replay: (ws: WorkspaceId, subscription: string, position: bigint, by: Actor) => Promise<void | Refusal> };
   // The apps gate's app sessions, for the owner MCP's `app_session`.
