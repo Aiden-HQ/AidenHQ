@@ -1156,9 +1156,10 @@ export async function tellRequester(
   task: TaskId,
   // `notice`: what the owner reads when the notice reaches them (the `notice.owner` body's kind and text).
   // `ownerNever`: the owner is never noticed, even as the last-resort requester (a refusal is no page).
-  o: { key: string; item: string; title: string; body: Record<string, unknown>; notice: { kind: "decision" | "alert"; text: string }; by: Actor; authority: Authority; noticeDirectOwner: boolean; ownerNever?: boolean },
+  // `ownerCall`: a question's (questionRoute): false sends one that is no owner call to the settler, never the owner.
+  o: { key: string; item: string; title: string; body: Record<string, unknown>; notice: { kind: "decision" | "alert"; text: string; subject?: string }; by: Actor; authority: Authority; noticeDirectOwner: boolean; ownerNever?: boolean; ownerCall?: boolean },
 ): Promise<Requester> {
-  const r = await requesterOf(w, task, { told: true });
+  const r = await requesterOf(w, task, { told: true, ...(o.ownerCall === undefined ? {} : { ownerCall: o.ownerCall }) });
   const input = { sender: o.by, authority: o.authority, body: o.body };
   switch (r.kind) {
     case "agent":

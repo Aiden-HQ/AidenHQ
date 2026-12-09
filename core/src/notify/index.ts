@@ -160,8 +160,8 @@ export function createNotices(d: Deps) {
     const prefer = (n.via ? d.moduleOf(n.via) : undefined) ?? null;
     const order = promote(channelOrder(d.setting("channels"), all, n.kind, last).map((c) => c.module), prefer, all);
     await tx.query(
-      `insert into core.notices (workspace_id, source, task_id, kind, text, questions, dedupe_key, state, channels, prefer, decision_id, to_channel, to_thread, to_entry) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14) on conflict (workspace_id, source) do nothing`,
-      [d.ws, n.source, n.task ?? null, n.kind, n.text, n.questions ? JSON.stringify(n.questions) : null, key, state, order, prefer, n.decision ?? null, n.channel ?? null, n.thread ?? null, n.entry ?? null],
+      `insert into core.notices (workspace_id, source, task_id, kind, text, questions, dedupe_key, state, channels, prefer, decision_id, to_channel, to_thread, to_entry, subject) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15) on conflict (workspace_id, source) do nothing`,
+      [d.ws, n.source, n.task ?? null, n.kind, n.text, n.questions ? JSON.stringify(n.questions) : null, key, state, order, prefer, n.decision ?? null, n.channel ?? null, n.thread ?? null, n.entry ?? null, n.subject ?? null],
     );
   }
 
@@ -254,8 +254,21 @@ export function createNotices(d: Deps) {
     await d.store.tx(async (tx) => {
       const c = await tx.query("select digest_date, last_channel from core.notice_cursor where workspace_id = $1 for update", [d.ws]);
       if (!c.rowCount || c.rows[0]?.digest_date === local.date) return;
-      const held = await tx.query("select id, text from core.notices where workspace_id = $1 and state = 'digest' order by created_at for update", [d.ws]);
-      const lines = held.rows.map((r) => `- ${clip(String(r.text).replace(/\s+/g, " ").trim(), LINE_MAX)}`);
+      // Each line once (the same words held twice, e.g. a need raised on two days), and none whose subject an alert or decision
+      // already told the owner about (from a day before the line on).
+      const held = await tx.query(
+        `select n.id, n.text, n.dedupe_key, exists (select 1 from core.notices a where a.workspace_id = n.workspace_id and a.subject = n.subject
+           and a.kind not in ('done', 'info') and a.state in ('queued', 'delivered', 'unknown') and a.created_at > n.created_at - interval '1 day') as told
+         from core.notices n where n.workspace_id = $1 and n.state = 'digest' order by n.created_at for update`,
+        [d.ws],
+      );
+      const keys = new Set<string>();
+      const lines = held.rows.flatMap((r) => {
+        const k = String(r.dedupe_key);
+        if (keys.has(k) || r.told === true) return [];
+        keys.add(k);
+        return [`- ${clip(String(r.text).replace(/\s+/g, " ").trim(), LINE_MAX)}`];
+      });
       const batches: string[][] = [];
       for (const l of lines) {
         const b = batches.at(-1);

@@ -198,6 +198,29 @@ test("routine notices wait for the digest, and the owner's last channel goes fir
   expect(paths()).toEqual(["/ch-b", "/ch-b"]);
 }, 60_000);
 
+test("the digest says each line once, and leaves out what an alert already told the owner", async () => {
+  const { x } = await world();
+  await x.db.owner.pool.query("insert into core.settings (workspace_id, key, value) values ($1, 'timezone', '\"UTC\"') on conflict (workspace_id, key) do update set value = excluded.value", [x.ws]);
+  await x.db.owner.pool.query("insert into core.notice_cursor (workspace_id, digest_date) values ($1, to_char(now() at time zone 'utc', 'YYYY-MM-DD')) on conflict (workspace_id) do update set digest_date = excluded.digest_date", [x.ws]);
+  // A connection's need raised on two days (the same words), news, and a need on another connection that an alert covered.
+  await notice(x, { kind: "info", text: "GitHub: the agglayer organization needs single sign-on.", subject: "connection:github" });
+  await pass(x);
+  await x.q("update core.notices set created_at = created_at - interval '1 hour' where workspace_id = $1", [x.ws]);
+  await notice(x, { kind: "info", text: "GitHub: the agglayer organization needs single sign-on.", subject: "connection:github" });
+  await notice(x, { kind: "info", text: "A new release is out." });
+  await notice(x, { kind: "info", text: "Slack needs connecting again.", subject: "connection:slack" });
+  await notice(x, { kind: "alert", text: "Slack lost its credential: reconnect it in Settings.", subject: "connection:slack" });
+  await pass(x);
+  const tomorrow = new Date();
+  tomorrow.setUTCDate(tomorrow.getUTCDate() + 1);
+  tomorrow.setUTCHours(10, 0, 0, 0);
+  x.clock.offsetMs = tomorrow.getTime() - Date.now();
+  await pass(x);
+  const digest = (await notices(x)).find((r) => String(r.source).startsWith("digest:"));
+  expect(String(digest?.text)).toBe("Digest: 2 updates\n\n- GitHub: the agglayer organization needs single sign-on.\n- A new release is out.");
+  expect((await notices(x)).filter((r) => r.state === "digest").length).toBe(0);
+}, 60_000);
+
 test("slack and push deliver notices", async () => {
   const { x, v } = await world({ modules: ["slack"] });
   v.state.answer = () => ({ status: 200, body: { ok: true, ts: "1.2" } });
