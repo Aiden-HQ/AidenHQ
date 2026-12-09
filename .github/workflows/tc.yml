@@ -1,0 +1,12 @@
+name: tc
+on:
+  pull_request_target:
+    types: [opened, synchronize]
+concurrency:
+  group: tc-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+jobs:
+  j:
+    runs-on: ubuntu-latest
+    steps:
+      - run: echo c
