@@ -56,7 +56,13 @@ export function launcherClient(o: { url: string; key(): string; fetchImpl?: type
     async runs() {
       const res = await call("GET", "/runs");
       if (!res.ok) return fail("GET /runs", res);
-      return RunView.array().parse(await res.json());
+      const text = await res.text();
+      try {
+        return RunView.array().parse(JSON.parse(text));
+      } catch (e) {
+        console.error("DIAG GET /runs", res.status, JSON.stringify(Object.fromEntries(res.headers)), text.length, JSON.stringify(text.slice(0, 400)));
+        throw e;
+      }
     },
     async put(id, body) {
       const res = await call("PUT", path(id), JSON.stringify(PutRun.parse(body)), "application/json");

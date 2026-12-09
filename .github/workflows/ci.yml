@@ -250,7 +250,7 @@ jobs:
   # one file at a time (they share the host's Docker and firewall). The network test fails, never skips, on Linux without nft or
   # sudo. Runs PR code with no token or secret, like `suites`.
   core-sandbox:
-    name: core-sandbox (${{ matrix.leg }}/5)
+    name: core-sandbox (${{ matrix.leg }}/30)
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
@@ -258,7 +258,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        leg: [1, 2, 3, 4, 5]
+        leg: [1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -293,7 +293,12 @@ jobs:
           cd core && bun install --frozen-lockfile --ignore-scripts --silent
           until [ -f "$RUNNER_TEMP/pg.done" ]; do sleep 0.5; done
           [ "$(cat "$RUNNER_TEMP/pg.done")" = 0 ] || { cat "$RUNNER_TEMP/pg.log"; exit 1; }
-          bun test --timeout 180000 --timings test/timings.json --shard="$LEG/5" ./test/sandbox/
+          bad=0
+          for i in $(seq 1 8); do
+            bun test --timeout 180000 ./test/sandbox/gate.test.ts > "$RUNNER_TEMP/it-$i.log" 2>&1 || { bad=$((bad+1)); echo "ITER $i FAILED"; grep -n "DIAG\|(fail)\|SyntaxError" "$RUNNER_TEMP/it-$i.log" | cut -c1-600; }
+          done
+          echo "failed iterations: $bad"
+          [ "$bad" = 0 ]
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.leg == 1 && steps.bun.outcome == 'success' && steps.bun.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

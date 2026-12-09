@@ -67,6 +67,13 @@ function startProxy() {
       const r = await fetch(`http://127.0.0.1:${controlPort}${s.path}`, { method: req.method, headers: req.headers, ...(body ? { body } : {}) }).catch(() => undefined);
       if (!r) return new Response("launcher down", { status: 502 });
       const out = await r.arrayBuffer();
+      if (req.method === "GET" && u.pathname === "/runs") {
+        try {
+          JSON.parse(new TextDecoder().decode(out));
+        } catch {
+          console.error("DIAG proxy: the launcher's GET /runs body is not JSON", r.status, JSON.stringify(Object.fromEntries(r.headers)), out.byteLength, JSON.stringify(new TextDecoder().decode(out).slice(0, 400)));
+        }
+      }
       s.status = r.status;
       await proxy.after?.(s);
       return new Response(out, { status: r.status, headers: r.headers });
