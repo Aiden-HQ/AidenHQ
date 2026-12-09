@@ -16,7 +16,7 @@ const DECLARED = {
       input_schema: objectSchema({ round: { type: "integer", minimum: 1, description: "the round's number" } }, ["round"]),
     },
     finding_verdict: {
-      description: "Record your verdict on a finding (from src_security.findings) or a verified group: not-affected (a false positive; drops out of source_new until the finding changes or 30 days pass) or confirmed. Name the rows with finding_id, finding_ids, or the exact package + version + vuln_id scope, optionally narrowed by targets: exact strings, at most 200 rows, an empty match errors. Pass each row's seq as evidence version (finding_seq in src_security.findings): one value, or a map from finding_id to seq; and the highest zerowire_seq among the matching briefings you read (0 when none). A scan that changed any row, or a matching briefing ingested after that version, first refuses the whole call and writes nothing. Each row keeps its own verdict and at_* snapshot; one reason (the evidence, with links) covers the group. Only `security-watch` holds this.",
+      description: "Record your verdict on a finding (from src_security.findings) or a verified group: not-affected (a false positive; drops out of source_new until the finding changes or 30 days pass) or confirmed. Name the rows with finding_id, finding_ids, or the exact package + version + vuln_id scope, optionally narrowed by targets: exact strings, at most 200 rows, an empty match errors. Pass each row's seq as evidence version (finding_seq in src_security.findings): one value, or a map from finding_id to seq. Pass, for each row, the highest zerowire_seq among the briefings matching it that you read (0 when none): a map from finding_id, or one value when the call names one finding. A scan that changed any row, or a matching briefing ingested after that row's version, first refuses the whole call and writes nothing. Each row keeps its own verdict and at_* snapshot; one reason (the evidence, with links) covers the group. Only `security-watch` holds this.",
       input_schema: objectSchema({
         finding_id: { type: "string", maxLength: 64 },
         finding_ids: { type: "array", minItems: 1, maxItems: 200, items: { type: "string", maxLength: 64 }, description: "explicit finding ids, at most 200 per call" },
@@ -27,7 +27,7 @@ const DECLARED = {
         verdict: { enum: ["not-affected", "confirmed"] },
         reason: { type: "string", maxLength: 2000, description: "the evidence, with links" },
         seq: {
-          description: "the finding's evidence version (finding_seq in src_security.findings): one value, or a map from finding_id to its seq",
+          description: "the finding's evidence version (finding_seq in src_security.findings), required: one value, or a map from finding_id to its seq",
           anyOf: [
             { type: "integer", minimum: 0 },
             { type: "string", pattern: "^[0-9]+$" },
@@ -35,10 +35,14 @@ const DECLARED = {
           ],
         },
         zerowire_seq: {
-          description: "the highest zerowire_seq among the Zero Wire briefings matching these findings (src_security.zerowire): 0 when you read none",
-          anyOf: [{ type: "integer", minimum: 0 }, { type: "string", pattern: "^[0-9]+$" }],
+          description: "the highest zerowire_seq among the Zero Wire briefings matching each finding (src_security.zerowire): a map from finding_id to it (0 when you read none), or one value when the call names one finding",
+          anyOf: [
+            { type: "integer", minimum: 0 },
+            { type: "string", pattern: "^[0-9]+$" },
+            { type: "object", additionalProperties: { anyOf: [{ type: "integer", minimum: 0 }, { type: "string", pattern: "^[0-9]+$" }] } },
+          ],
         },
-      }, ["verdict", "reason"]),
+      }, ["verdict", "reason", "seq", "zerowire_seq"]),
     },
     security_report: {
       description: "The Red Teamer's report of what it broke: the finding and its proof of concept. { target, severity (critical, high, medium or low), title, proof, impact, suggested_fix? }. It takes no patch and writes to no code. Returns the report's number.",

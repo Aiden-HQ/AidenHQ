@@ -26,9 +26,9 @@ function sequence(value: unknown, what: string): string {
 }
 
 /** The `seq` each row had when the caller read it: one version for the group, or a map from finding_id to its own. */
-function evidenceVersion(a: Record<string, unknown>, ids: readonly string[]): Map<string, string> | undefined {
+function evidenceVersion(a: Record<string, unknown>, ids: readonly string[]): Map<string, string> {
   const v = a.seq;
-  if (v === undefined) return undefined;
+  if (v === undefined) throw new Refused("seq is required: give each finding's finding_seq, one value for the whole group or a map from finding_id");
   if (!isMap(v)) {
     const one = sequence(v, "seq");
     return new Map(ids.map((id) => [id, one]));
@@ -39,6 +39,27 @@ function evidenceVersion(a: Record<string, unknown>, ids: readonly string[]): Ma
   const missing = ids.filter((id) => !named.has(id));
   if (missing.length) throw new Refused(`seq is missing ${missing.join(", ")}: give each finding's seq, or one seq for the whole group`);
   return new Map(ids.map((id) => [id, sequence(v[id], `seq for ${id}`)]));
+}
+
+/**
+ * The highest Zero Wire briefing version the caller read for each finding, as a map from finding_id to it: one value only
+ * when the call names one finding, since a maximum taken across separate reads can hide a lower briefing another finding's
+ * read passed.
+ */
+function zerowireVersion(a: Record<string, unknown>, ids: readonly string[]): Map<string, string> {
+  const v = a.zerowire_seq;
+  if (v === undefined) throw new Refused("zerowire_seq is required: give the highest matching briefing version read for each finding (0 when none)");
+  if (!isMap(v)) {
+    if (ids.length !== 1) throw new Refused(`zerowire_seq is a map from finding_id to the highest matching briefing version read for it when this call names ${ids.length} findings; a single value only names one finding`);
+    const one = sequence(v, "zerowire_seq");
+    return new Map(ids.map((id) => [id, one]));
+  }
+  const named = new Set(Object.keys(v));
+  const extra = [...named].filter((id) => !ids.includes(id));
+  if (extra.length) throw new Refused(`zerowire_seq names ${extra.join(", ")}, which this call does not name`);
+  const missing = ids.filter((id) => !named.has(id));
+  if (missing.length) throw new Refused(`zerowire_seq is missing ${missing.join(", ")}: give each finding's highest matching briefing version (0 when none)`);
+  return new Map(ids.map((id) => [id, sequence(v[id], `zerowire_seq for ${id}`)]));
 }
 
 /** Records a finished round (its checks' passes, verified and merged) as one pass, once: a second call for the same round does nothing. */
@@ -119,23 +140,23 @@ export async function findingVerdict(input: unknown, ctx: HostApi): Promise<{ fi
   if (!seed.done) throw new Refused(`module_not_ready: finding_verdict waits for the seed of legacy's findings (${seed.rows} carried so far); no verdict can be saved until it is done, so stop judging rows and ask again later`);
   const ids = await resolveFindings(a, ctx);
   const evidence = evidenceVersion(a, ids);
-  const zerowireSeq = a.zerowire_seq === undefined ? undefined : sequence(a.zerowire_seq, "zerowire_seq");
+  const zerowire = zerowireVersion(a, ids);
   const by = ctx.call.ref?.agent ?? "unknown";
-  await ctx.db.tx(({ query }) => writeVerdict(query, ids, { verdict, reason, by: String(by), ...(evidence ? { findings: evidence } : {}), ...(zerowireSeq === undefined ? {} : { zerowire: zerowireSeq }) }));
+  await ctx.db.tx(({ query }) => writeVerdict(query, ids, { verdict, reason, by: String(by), findings: evidence, zerowire }));
   return { finding_ids: ids, count: ids.length, verdict };
 }
 
 /**
  * Writes one verdict over `ids` in the caller's transaction. The lock is its own statement, so the update sees a scan that
  * committed before it took the lock; an `evidence` version read by the caller is checked under that same lock, so a scan
- * that changed a row first refuses the whole call. `zerowireSeq` is the highest briefing version the caller read: a matching
- * briefing ingested after it is new evidence, so the same lock refuses the whole call rather than recording a verdict that
- * never saw it. `verdict_at` is the transaction's start (`now()`), the moment the caller began the verdict; a scan that
+ * that changed a row first refuses the whole call. `zerowire` is the highest briefing version the caller read for each
+ * finding: a matching briefing ingested after that finding's read is new evidence, so the same lock refuses the whole call
+ * rather than recording a verdict that never saw it. `verdict_at` is the transaction's start (`now()`), the moment the caller began the verdict; a scan that
  * committed after that start left a later `changed_at`, and `greatest` keeps it rather than dating the change back to the
  * verdict, so the row stays in the sweep and a later verdict judges it. Rows whose verdict, judged snapshot and evidence
  * are unchanged move nothing.
  */
-export async function writeVerdict(query: HostApi["db"]["query"], ids: string[], w: { verdict: string; reason: string; by: string; findings?: Map<string, string>; zerowire?: string }): Promise<void> {
+export async function writeVerdict(query: HostApi["db"]["query"], ids: string[], w: { verdict: string; reason: string; by: string; findings?: Map<string, string>; zerowire?: Map<string, string> }): Promise<void> {
   const { verdict, reason, by, findings, zerowire } = w;
   await query("select pg_advisory_xact_lock(hashtext('security.seq'))");
   if (findings) {
@@ -144,14 +165,15 @@ export async function writeVerdict(query: HostApi["db"]["query"], ids: string[],
     const stale = ids.filter((id) => stored.get(id) !== findings.get(id));
     if (stale.length) throw new Refused(`the evidence for ${stale.join(", ")} changed since it was read; nothing was written: re-read it from src_security.findings and record the verdict again`);
   }
-  if (zerowire !== undefined) {
+  if (zerowire) {
     const briefings = (await query(
-      `select distinct z.guid from zerowire z join findings f on f.finding_id = any($1::text[])
-         and (f.vuln_id = any(z.cves) or f.aliases && z.cves)
-       where z.seq > $2::bigint and z.ingested_at >= now() - interval '30 days'`,
-      [ids, zerowire],
+      `select distinct v.finding_id, z.guid from unnest($1::text[], $2::text[]) as v(finding_id, seen)
+         join findings f on f.finding_id = v.finding_id
+         join zerowire z on (f.vuln_id = any(z.cves) or f.aliases && z.cves)
+       where z.seq > v.seen::bigint and z.ingested_at >= now() - interval '30 days'`,
+      [ids, ids.map((id) => zerowire.get(id) ?? "0")],
     )).rows;
-    if (briefings.length) throw new Refused(`a Zero Wire briefing ${briefings.map((r) => String(r.guid)).join(", ")} matching the finding was ingested since it was read; nothing was written: re-read src_security.zerowire and record the verdict again`);
+    if (briefings.length) throw new Refused(`a Zero Wire briefing ${briefings.map((r) => `${String(r.guid)} for ${String(r.finding_id)}`).join(", ")} was ingested since it was read; nothing was written: re-read src_security.zerowire and record the verdict again`);
   }
   await query(
     `update findings set verdict=$2, verdict_reason=$3, verdict_by=$4, verdict_at=now(), at_severity=severity, at_fixed_version=fixed_version, at_fix_state=fix_state, at_present=present, at_kev=kev, at_kev_added=kev_added, seq=nextval('seq'), changed_at=greatest(changed_at, now()) where finding_id = any($1::text[])

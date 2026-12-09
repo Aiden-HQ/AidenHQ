@@ -104,7 +104,8 @@ test("finding_verdict while the seed of legacy's findings is running is refused 
 test("a finding that clears is resolved, one that comes back is present again, and a verdict lapses when the finding changes", async () => {
   h = await fresh();
   await scanned(h, result([finding()]));
-  expect(await tool(h, "finding_verdict", { finding_id: "f1", verdict: "confirmed", reason: "reachable: the board terminates TLS with it" }, "security-watch")).toEqual({ ok: { finding_ids: ["f1"], count: 1, verdict: "confirmed" } });
+  const seq = String((await rows(h, "select seq from mod_security.findings where finding_id = 'f1'"))[0]?.seq);
+  expect(await tool(h, "finding_verdict", { finding_id: "f1", verdict: "confirmed", reason: "reachable: the board terminates TLS with it", seq, zerowire_seq: 0 }, "security-watch")).toEqual({ ok: { finding_ids: ["f1"], count: 1, verdict: "confirmed" } });
   expect(await rows(h, "select verdict, verdict_by from mod_security.findings")).toEqual([{ verdict: "confirmed", verdict_by: AGENT }]);
   // The same finding, a worse severity: the verdict no longer holds.
   await scanned(h, result([finding({ severity: "critical" })]));
@@ -124,14 +125,18 @@ test("finding_verdict records one verdict over a verified group, each row keepin
   const batch = { finishedAt: FRESH, imagesComplete: true, targets: [{ target: "image:a:1", findings: [two("g1", "image:a:1", "critical")] }, { target: "image:b:2", findings: [two("g2", "image:b:2", "high")] }, { target: "host", findings: [two("g3", "host", "low")] }], zerowire: [] };
   await scanned(h, batch);
   const verdict = (a: Record<string, unknown>) => tool(h as HostWorld, "finding_verdict", { verdict: "not-affected", reason: "the build never links it", ...a }, "security-watch");
-  expect(await verdict({ finding_ids: ["g1", "g2", "g1"] })).toEqual({ ok: { finding_ids: ["g1", "g2"], count: 2, verdict: "not-affected" } });
+  const read = async (ids: string[]) => Object.fromEntries((await rows(h, `select finding_id, seq::text as seq from mod_security.findings where finding_id = any('{${ids.join(",")}}')`)).map((r) => [String(r.finding_id), String(r.seq)]));
+  const none = (ids: string[]) => Object.fromEntries(ids.map((id) => [id, "0"]));
+  const firstRead = await read(["g1", "g2"]);
+  expect(await verdict({ finding_ids: ["g1", "g2", "g1"], seq: firstRead, zerowire_seq: none(["g1", "g2"]) })).toEqual({ ok: { finding_ids: ["g1", "g2"], count: 2, verdict: "not-affected" } });
   expect(await rows(h, "select finding_id, verdict, at_severity, verdict_by from mod_security.findings order by finding_id")).toEqual([
     { finding_id: "g1", verdict: "not-affected", at_severity: "critical", verdict_by: AGENT },
     { finding_id: "g2", verdict: "not-affected", at_severity: "high", verdict_by: AGENT },
     { finding_id: "g3", verdict: null, at_severity: null, verdict_by: null },
   ]);
   // The exact package + version + vuln_id scope, narrowed by targets.
-  expect(await verdict({ verdict: "confirmed", package: "ffmpeg", version: "7.1", vuln_id: "CVE-2026-0100", targets: ["host", "image:b:2"] })).toEqual({ ok: { finding_ids: ["g2", "g3"], count: 2, verdict: "confirmed" } });
+  const scoped = await read(["g2", "g3"]);
+  expect(await verdict({ verdict: "confirmed", package: "ffmpeg", version: "7.1", vuln_id: "CVE-2026-0100", targets: ["host", "image:b:2"], seq: scoped, zerowire_seq: none(["g2", "g3"]) })).toEqual({ ok: { finding_ids: ["g2", "g3"], count: 2, verdict: "confirmed" } });
   expect(await rows(h, "select finding_id, verdict, at_severity from mod_security.findings order by finding_id")).toEqual([
     { finding_id: "g1", verdict: "not-affected", at_severity: "critical" },
     { finding_id: "g2", verdict: "confirmed", at_severity: "high" },
@@ -143,6 +148,11 @@ test("finding_verdict records one verdict over a verified group, each row keepin
   await refused({ finding_ids: ["g1"], package: "ffmpeg" }, "not both");
   await refused({ targets: ["host"] }, "targets narrows");
   await refused({}, "give finding_id");
+  // Both evidence versions are required at the boundary, and a group names each finding's own briefing version.
+  const after = await read(["g1", "g2"]);
+  await refused({ finding_ids: ["g1"] }, "seq is required");
+  await refused({ finding_ids: ["g1"], seq: { g1: after.g1 } }, "zerowire_seq is required");
+  await refused({ finding_ids: ["g1", "g2"], seq: after, zerowire_seq: "0" }, "zerowire_seq is a map");
   // One unknown id refuses the whole set: the known row is not written either.
   await scanned(h, result([finding({ finding_id: "g9", package: "zlib" })]));
   await refused({ finding_ids: ["g9", "nope"], verdict: "confirmed" }, "no finding nope");
@@ -161,26 +171,26 @@ test("finding_verdict refuses stale evidence, skips an identical resubmission, a
   // One seq names one reading; the verdict records, and the row's seq moves.
   const first = await seqs();
   expect(first.f1).toBe(String((await state())[0]?.seq));
-  expect(await verdict({ finding_id: "f1", seq: first.f1 })).toEqual({ ok: { finding_ids: ["f1"], count: 1, verdict: "confirmed" } });
+  expect(await verdict({ finding_id: "f1", seq: first.f1, zerowire_seq: 0 })).toEqual({ ok: { finding_ids: ["f1"], count: 1, verdict: "confirmed" } });
   const recorded = await state();
   const second = await seqs();
   expect(second.f1).not.toBe(first.f1);
   // The identical submission, at the seq it now has, writes nothing.
-  expect(await verdict({ finding_id: "f1", seq: second.f1 })).toEqual({ ok: { finding_ids: ["f1"], count: 1, verdict: "confirmed" } });
+  expect(await verdict({ finding_id: "f1", seq: second.f1, zerowire_seq: 0 })).toEqual({ ok: { finding_ids: ["f1"], count: 1, verdict: "confirmed" } });
   expect(await state()).toEqual(recorded);
 
   // A group names each row's seq.
-  expect(await verdict({ finding_ids: ["f1", "f2"], seq: { f1: second.f1, f2: second.f2 } })).toEqual({ ok: { finding_ids: ["f1", "f2"], count: 2, verdict: "confirmed" } });
+  expect(await verdict({ finding_ids: ["f1", "f2"], seq: { f1: second.f1, f2: second.f2 }, zerowire_seq: { f1: 0, f2: 0 } })).toEqual({ ok: { finding_ids: ["f1", "f2"], count: 2, verdict: "confirmed" } });
 
   // A scan changes f2's severity: its verdict lapses and its seq moves.
   await scanned(h, result([finding(), finding({ finding_id: "f2", package: "zlib", vuln_id: "CVE-2026-0002", severity: "critical" })]));
   const beforeStale = await state();
   const current = await seqs();
   expect(current.f2).not.toBe(second.f2);
-  expect(await verdict({ finding_ids: ["f1", "f2"], seq: { f1: second.f1, f2: second.f2 } })).toEqual({ error: expect.stringContaining("re-read") });
+  expect(await verdict({ finding_ids: ["f1", "f2"], seq: { f1: second.f1, f2: second.f2 }, zerowire_seq: { f1: 0, f2: 0 } })).toEqual({ error: expect.stringContaining("re-read") });
   expect(await state()).toEqual(beforeStale);
   // The current seq records the group normally.
-  expect(await verdict({ finding_ids: ["f1", "f2"], seq: current })).toEqual({ ok: { finding_ids: ["f1", "f2"], count: 2, verdict: "confirmed" } });
+  expect(await verdict({ finding_ids: ["f1", "f2"], seq: current, zerowire_seq: { f1: 0, f2: 0 } })).toEqual({ ok: { finding_ids: ["f1", "f2"], count: 2, verdict: "confirmed" } });
   expect(await rows(h, "select finding_id, verdict, at_severity from mod_security.findings order by finding_id")).toEqual([
     { finding_id: "f1", verdict: "confirmed", at_severity: "high" },
     { finding_id: "f2", verdict: "confirmed", at_severity: "critical" },
@@ -190,12 +200,12 @@ test("finding_verdict refuses stale evidence, skips an identical resubmission, a
   await scanned(h, result([finding(), finding({ finding_id: "f2", package: "zlib", vuln_id: "CVE-2026-0002", severity: "critical", kev: true, kev_added: "2026-12-09" })]));
   const withKev = await seqs();
   expect(withKev.f2).not.toBe(current.f2);
-  expect(await verdict({ finding_id: "f2", seq: withKev.f2 })).toEqual({ ok: { finding_ids: ["f2"], count: 1, verdict: "confirmed" } });
+  expect(await verdict({ finding_id: "f2", seq: withKev.f2, zerowire_seq: 0 })).toEqual({ ok: { finding_ids: ["f2"], count: 1, verdict: "confirmed" } });
   expect(await rows(h, "select verdict, at_kev, to_char(at_kev_added, 'YYYY-MM-DD') as at_kev_added from mod_security.findings where finding_id = 'f2'")).toEqual([{ verdict: "confirmed", at_kev: true, at_kev_added: "2026-12-09" }]);
   // The identical resubmission at the listing it judged moves nothing.
   const reviewed = await state();
   const reviewedSeq = await seqs();
-  expect(await verdict({ finding_id: "f2", seq: reviewedSeq.f2 })).toEqual({ ok: { finding_ids: ["f2"], count: 1, verdict: "confirmed" } });
+  expect(await verdict({ finding_id: "f2", seq: reviewedSeq.f2, zerowire_seq: 0 })).toEqual({ ok: { finding_ids: ["f2"], count: 1, verdict: "confirmed" } });
   expect(await state()).toEqual(reviewed);
 });
 
@@ -220,10 +230,38 @@ test("finding_verdict refuses a matching briefing ingested after the evidence wa
   expect(await rows(h, "select verdict from mod_security.findings where finding_id = 'f1'")).toEqual([{ verdict: "confirmed" }]);
 });
 
+test("a group names each finding's own briefing read, so a lower briefing another finding's read passed is still refused", async () => {
+  h = await fresh();
+  const one = finding({ finding_id: "a1", package: "openssl", vuln_id: "CVE-2026-0001" });
+  const two = finding({ finding_id: "b1", package: "zlib", vuln_id: "CVE-2026-0002" });
+  const brief = (guid: string, cve: string) => ({ guid, title: `${cve} briefing`, cves: [cve], exploitation: "Exploitation observed." });
+  const seq = async (id: string) => String((await rows(h, `select seq from mod_security.findings where finding_id = '${id}'`))[0]?.seq);
+  const wire = async (guid: string) => String((await rows(h, `select seq from mod_security.zerowire where guid = '${guid}'`))[0]?.seq);
+  // The caller reads a1's briefings, an a1 briefing lands, then it reads b1's and takes that higher version as one maximum.
+  await scanned(h, result([one, two], { zerowire: [brief("zw-a", "CVE-2026-0001")] }));
+  const readA = await wire("zw-a");
+  await scanned(h, result([one, two], { zerowire: [brief("zw-a2", "CVE-2026-0001")] }));
+  const unseen = await wire("zw-a2");
+  await scanned(h, result([one, two], { zerowire: [brief("zw-b", "CVE-2026-0002")] }));
+  const readB = await wire("zw-b");
+  expect(Number(unseen) > Number(readA)).toBe(true);
+  expect(Number(readB) > Number(unseen)).toBe(true);
+  const verdict = (a: Record<string, unknown>) => tool(h as HostWorld, "finding_verdict", { finding_ids: ["a1", "b1"], verdict: "confirmed", reason: "reachable", ...a }, "security-watch");
+  const seqs = { a1: await seq("a1"), b1: await seq("b1") };
+  expect(await verdict({ seq: seqs, zerowire_seq: { a1: readA, b1: readB } })).toEqual({ error: expect.stringContaining("zw-a2 for a1") });
+  expect(await rows(h, "select finding_id, verdict from mod_security.findings order by finding_id")).toEqual([{ finding_id: "a1", verdict: null }, { finding_id: "b1", verdict: null }]);
+  // Reading the briefing that landed in between binds the verdict to it.
+  expect(await verdict({ seq: seqs, zerowire_seq: { a1: unseen, b1: readB } })).toEqual({ ok: { finding_ids: ["a1", "b1"], count: 2, verdict: "confirmed" } });
+});
+
 test("an identical finding_verdict rewrites nothing, while a changed finding records it again", async () => {
   h = await fresh();
   expect(await scanned(h, result([finding()]))).toEqual({ ok: { written: 1, failure: null, notes: 0 } });
-  const verdict = (reason = "reachable: the board terminates TLS with it") => tool(h, "finding_verdict", { finding_id: "f1", verdict: "confirmed", reason }, "security-watch");
+  const read = async () => ({
+    seq: String((await rows(h, "select seq from mod_security.findings where finding_id = 'f1'"))[0]?.seq),
+    zerowire_seq: String((await rows(h, "select coalesce(max(seq), 0) as seq from mod_security.zerowire"))[0]?.seq ?? 0),
+  });
+  const verdict = async (reason = "reachable: the board terminates TLS with it") => tool(h, "finding_verdict", { finding_id: "f1", verdict: "confirmed", reason, ...(await read()) }, "security-watch");
   const snapshot = async () => (await rows(h, "select verdict_reason, verdict_at, seq, changed_at from mod_security.findings where finding_id = 'f1'"))[0];
   const first = await verdict();
   expect(first).toEqual({ ok: { finding_ids: ["f1"], count: 1, verdict: "confirmed" } });
@@ -267,7 +305,11 @@ test("an identical finding_verdict rewrites nothing, while a changed finding rec
 test("a briefing published before the verdict but ingested after it is new evidence, and a scan that commits under the verdict keeps its later change_at", async () => {
   h = await fresh();
   expect(await scanned(h, result([finding()]))).toEqual({ ok: { written: 1, failure: null, notes: 0 } });
-  const verdict = (reason = "reachable: the board terminates TLS with it") => tool(h, "finding_verdict", { finding_id: "f1", verdict: "confirmed", reason }, "security-watch");
+  const read = async () => ({
+    seq: String((await rows(h, "select seq from mod_security.findings where finding_id = 'f1'"))[0]?.seq),
+    zerowire_seq: String((await rows(h, "select coalesce(max(seq), 0) as seq from mod_security.zerowire"))[0]?.seq ?? 0),
+  });
+  const verdict = async (reason = "reachable: the board terminates TLS with it") => tool(h, "finding_verdict", { finding_id: "f1", verdict: "confirmed", reason, ...(await read()) }, "security-watch");
   const snapshot = async () => (await rows(h, "select verdict_at, changed_at, seq from mod_security.findings where finding_id = 'f1'"))[0];
   expect(await verdict()).toEqual({ ok: { finding_ids: ["f1"], count: 1, verdict: "confirmed" } });
   const before = await snapshot();
