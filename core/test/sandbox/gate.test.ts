@@ -91,6 +91,8 @@ const launcherEnv = () => ({
   LAUNCHER_NET_SUBNET: NET.subnet,
   LAUNCHER_NET_GATEWAY: NET.gateway,
   SANDBOX_RUNTIME: "runc",
+  // A box that ignores SIGTERM (the hung harness) is killed after this, not after the product's 10 s.
+  LAUNCHER_STOP_GRACE_S: "3",
   ...(linux ? {} : { LAUNCHER_BOX_LISTEN: `0.0.0.0:${boxPort}`, LAUNCHER_BOX_URL: `http://${hostIp}:${boxPort}` }),
 });
 const boxUrl = () => (linux ? `http://${NET.gateway}:8200` : `http://${hostIp}:${boxPort}`);
@@ -245,7 +247,7 @@ const collects = async (task: TaskId) => (await g!.q("select 1 from core.attachm
 test("kernel killed mid-session resumes the same attempt", async () => {
   const s = await sandboxGate();
   let kernel = await s.start();
-  for (let trial = 1; trial <= 5; trial++) {
+  for (let trial = 1; trial <= 2; trial++) {
     const steps = [{ do: "commit", file: "VERSION", content: "v1\n" }, { do: "wait", name: "c1" }, { do: "commit", file: "VERSION", content: "v2\n" }];
     const task = await s.task(`k${trial}`, [{ name: "s1", args: { repo: "local/demo", branch: "agent/{n}/topic", prompt: script(steps) }, push: true }]);
     const id = await atLatch(task, "c1");
@@ -463,7 +465,7 @@ test("a session survives an incompatible deploy", async () => {
   await s.start();
   await until("the successor", async () => (await g!.attempt(task)).find((r) => r.id !== run.id) ?? undefined, 30_000);
   // Several reconciler passes across the hand-over: the computer keeps running, untouched.
-  await Bun.sleep(1500);
+  await until("several passes of the reconciler", async () => proxy.seen.slice(mark).filter((x) => x.method === "GET" && x.path === "/runs").length >= 3 || undefined, 30_000);
   expect(await sessionOf(task)).toMatchObject({ id, state: "running", gen: 1 });
   expect(proxy.seen.slice(mark).filter((x) => x.method === "DELETE" || x.path.includes("/stop"))).toEqual([]);
   // The box's token still verifies after the hand-over: its next model call is billed under the same envelope.

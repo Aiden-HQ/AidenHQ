@@ -44,8 +44,9 @@ const steps: Record<string, (arg: string) => Promise<void> | void> = {
   // Everything in the box's environment, as a harness's Bash would see it.
   env: () => writeFileSync(`${out}/env.json`, JSON.stringify(process.env)),
   connect: async (arg) => {
-    const found: Record<string, boolean> = {};
-    for (const t of arg.split(",")) found[t] = await tryConnect(t);
+    // All at once: a refused target costs its whole timeout, so the targets are not tried one after another.
+    const targets = arg.split(",");
+    const found = Object.fromEntries(await Promise.all(targets.map(async (t) => [t, await tryConnect(t)] as const)));
     writeFileSync(`${out}/connect.json`, JSON.stringify(found));
   },
   listen: (arg) => void createServer((s) => s.end()).listen(Number(arg), "0.0.0.0"),
@@ -70,6 +71,8 @@ const steps: Record<string, (arg: string) => Promise<void> | void> = {
     ),
 };
 
+// A harness that is told to stop stops; the run ends without waiting out Docker's stop grace.
+process.on("SIGTERM", () => process.exit(0));
 for (const step of String(spec.prompt || "progress;checkpoint;result").split(";")) {
   const [name = "", arg = ""] = step.trim().split("=");
   const run = steps[name];

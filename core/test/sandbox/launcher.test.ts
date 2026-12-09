@@ -69,6 +69,12 @@ function stubKernel() {
         server?.closeAllConnections();
         server ? server.close(() => resolve()) : resolve();
       }),
+    // A kernel that is down as a restarting one is: connections are refused (closed at once), and each try is counted.
+    refuse: (port: number) => {
+      const tries = { n: 0 };
+      const dead = createServer((s) => (tries.n++, s.destroy()));
+      return new Promise<{ tries: { n: number }; close: () => Promise<void> }>((resolve) => dead.listen(port, "127.0.0.1", () => resolve({ tries, close: () => new Promise<void>((r) => dead.close(() => r())) })));
+    },
   };
 }
 
@@ -275,9 +281,12 @@ test("forwarder holds through a kernel restart", async () => {
   const id = `${RUN}e`;
   await kernel.stop();
   const before = kernel.seen.length;
+  const down = await kernel.refuse(kernelPort);
   await put(id, session(id, "model"));
-  await Bun.sleep(20_000);
+  // The launcher tries again and again (it holds the box's call, never answers it) until the kernel is back.
+  await until("the launcher's second try at the kernel", async () => down.tries.n >= 2 || undefined, 60_000);
   expect(kernel.seen.length).toBe(before);
+  await down.close();
   await kernel.start(kernelPort);
   expect(await exited(id)).toMatchObject({ exitCode: 0 });
   const calls = kernel.seen.slice(before).filter((s) => s.url === "/sandbox/api/v1/responses");

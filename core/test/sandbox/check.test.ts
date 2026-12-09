@@ -1,7 +1,7 @@
 import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { execFileSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { type AddressInfo, createServer } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -66,6 +66,21 @@ function makeRepo() {
   writeFileSync(join(judge, "rule.txt"), "the recipe's own file\n");
 }
 
+// The host scan reads the OS package list (/var/lib/dpkg) and /etc, which is all these tests look at: every other entry of the
+// root, of /var and of /var/lib is left out (the runner's toolchains take minutes), so a scan is a couple of seconds, not tens.
+const hostSkip = () => {
+  const keep: Record<string, string[]> = { "/": ["etc", "var"], "/var": ["lib"], "/var/lib": ["dpkg"] };
+  return Object.keys(keep).flatMap((dir) => readdirSync(dir).filter((n) => !keep[dir]?.includes(n)).map((n) => join(dir, n))).join(",");
+};
+// What else runs on this host (CI's compose Postgres): a stack of its own. The release's stack is the one that holds it, so
+// its image is the product's (left out of an install that may not push to the product source, as the release's would be).
+const bystanders = () => {
+  const ids = sh("docker", ["ps", "-q", "--no-trunc"]).split("\n").filter(Boolean);
+  const rows = ids.length ? sh("docker", ["inspect", "-f", '{{.Config.Image}}|{{index .Config.Labels "com.docker.compose.project"}}', ...ids]).split("\n").filter(Boolean) : [];
+  return rows.map((r) => r.split("|") as [string, string]).filter(([, project]) => project !== "");
+};
+let stack = { project: "aidenhq", images: [] as string[] };
+
 const launcherEnv = () => ({
   ...process.env,
   LAUNCHER_STATE: state,
@@ -77,8 +92,10 @@ const launcherEnv = () => ({
   LAUNCHER_NET_SUBNET: NET.subnet,
   LAUNCHER_NET_GATEWAY: NET.gateway,
   SANDBOX_RUNTIME: "runc",
-  // The check's own image is the release's (the product's) here.
-  LAUNCHER_PRODUCT_IMAGES: IMAGE,
+  // The check's own image is the release's (the product's) here, with the stack beside it.
+  LAUNCHER_PRODUCT_IMAGES: [IMAGE, ...stack.images].join(","),
+  LAUNCHER_COMPOSE_PROJECT: stack.project,
+  ...(linux ? { LAUNCHER_HOST_SKIP: hostSkip() } : {}),
   // Room is not what these tests are about (a small runner must still scan); the floor has its own test.
   LAUNCHER_SBOM_MIN_FREE_GB: "0",
   ...(linux ? {} : { LAUNCHER_BOX_LISTEN: `0.0.0.0:${boxPort}`, LAUNCHER_BOX_URL: `http://${hostIp}:${boxPort}` }),
@@ -93,6 +110,8 @@ beforeAll(async () => {
   sh("docker", ["build", "-q", "-f", join(core, "test/sandbox/fake/check.Dockerfile"), "-t", IMAGE, root]);
   if (!linux) hostIp = sh("docker", ["run", "--rm", "--entrypoint", "getent", IMAGE, "hosts", "host.docker.internal"]).split(/\s+/)[0] ?? "";
   makeRepo();
+  const others = bystanders();
+  stack = { project: others[0]?.[1] ?? "aidenhq", images: others.filter(([, p]) => p === others[0]?.[1]).map(([i]) => i) };
   proc = Bun.spawn(["bun", "launcher/main.ts"], { cwd: core, env: launcherEnv(), stdout: "ignore", stderr: "inherit" });
   await until("the launcher's health", async () => (await fetch(`http://127.0.0.1:${controlPort}/health`).catch(() => undefined))?.ok, 30_000);
 }, 300_000);

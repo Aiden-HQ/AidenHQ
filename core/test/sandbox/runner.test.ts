@@ -39,6 +39,7 @@ function makeRepo() {
   git(work, "commit", "-q", "-am", "dependencies changed");
   later = git(work, "rev-parse", "HEAD");
   git(tmp, "clone", "-q", "--bare", work, bare);
+  git(bare, "bundle", "create", join(tmp, "served.bundle"), "--all");
 }
 
 beforeAll(() => {
@@ -52,9 +53,7 @@ beforeAll(() => {
       // The run's tools: served at once (the agent run waits until they are).
       if (url.pathname === "/mcp") return Response.json({ jsonrpc: "2.0", id: 1, result: {} });
       if (!/^\/git\/acme\/demo\/bundle$/.test(url.pathname)) return new Response("no", { status: 404 });
-      const file = join(tmp, "served.bundle");
-      git(bare, "bundle", "create", file, "--all");
-      return new Response(Bun.file(file));
+      return new Response(Bun.file(join(tmp, "served.bundle")));
     },
   });
   const built = spawnSync("docker", ["build", "-q", "-f", join(ROOT, "core/test/sandbox/fake/runner.Dockerfile"), "-t", IMAGE, ROOT], { encoding: "utf8" });
@@ -120,7 +119,7 @@ const status = (box: Box) => execFileSync("git", ["status", "--porcelain"], { cw
 
 const repoOf = (box: Box) => join(box.ws, "repo");
 
-test("evidence is bound to the head", async () => {
+test.concurrent("evidence is bound to the head", async () => {
   const computer = { evidence: { test: "grep -qx v2 VERSION" } };
   const { box, result } = await run({ computer, declared: ["test"], script: [{ do: "commit", file: "VERSION", content: "v1\n" }, { do: "commit", file: "VERSION", content: "v2\n" }] });
   const head = git(repoOf(box), "rev-parse", "HEAD");
@@ -140,10 +139,9 @@ test("evidence is bound to the head", async () => {
   expect(mutating.result.evidence[0]?.output).toContain("not bound");
 }, 180_000);
 
-// Waits until the fake has made its changes and a checkpoint has followed them, then kills the container.
+// Waits until the fake has made its changes and a checkpoint holds them (it says `ready` then), then kills the container.
 async function killAfterCheckpoint(box: Box) {
-  await until("the fake's changes", async () => existsSync(join(box.out, "ready")), 60_000);
-  await Bun.sleep(2500);
+  await until("the fake's changes in a checkpoint", async () => existsSync(join(box.out, "ready")), 60_000);
   execFileSync("docker", ["kill", box.name]);
   expect(existsSync(join(box.out, "result.json"))).toBe(false);
 }
@@ -156,15 +154,15 @@ function resume(from: Box, branch: string) {
   return start({ box: next, branch, resumeFrom: { sandbox: from.name, checkpoint: n } });
 }
 
-test("a session resumes from its checkpoint", async () => {
+test.concurrent("a session resumes from its checkpoint", async () => {
   const first = start({
     script: [
+      { do: "state", content: "harness state" },
       { do: "commit", file: "VERSION", content: "v1\n" },
       { do: "write", file: "package.json", content: "unstaged\n" },
       { do: "stage", file: "staged.txt", content: "staged\n" },
       { do: "delete", file: ".githooks/pre-commit" },
       { do: "write", file: "untracked.txt", content: "untracked\n" },
-      { do: "state", content: "harness state" },
       { do: "ready" },
       { do: "sleep", ms: 300_000 },
     ],
@@ -184,7 +182,7 @@ test("a session resumes from its checkpoint", async () => {
   expect(resultOf(second)).toMatchObject({ exit: "done", harnessSession: resumed.resume });
 }, 240_000);
 
-test("a checkpoint before the first commit restores", async () => {
+test.concurrent("a checkpoint before the first commit restores", async () => {
   const first = start({ script: [{ do: "write", file: "VERSION", content: "edited\n" }, { do: "stage", file: "new.txt", content: "new\n" }, { do: "write", file: "loose.txt", content: "loose\n" }, { do: "ready" }, { do: "sleep", ms: 300_000 }] });
   await killAfterCheckpoint(first);
   const before = status(first);
@@ -199,7 +197,7 @@ test("a checkpoint before the first commit restores", async () => {
   expect(resumed.log.trim()).toBe(base);
 }, 240_000);
 
-test("deadline still writes a result", async () => {
+test.concurrent("deadline still writes a result", async () => {
   const { box, result } = await run({ deadlineMs: 10_000, script: [{ do: "write", file: "work.txt", content: "w\n" }, { do: "sleep", ms: 120_000 }] });
   expect(result.exit).toBe("timeout");
   expect(result.dirty).toBe(true);
@@ -207,7 +205,7 @@ test("deadline still writes a result", async () => {
   expect(existsSync(join(box.out, "checkpoint", String(result.checkpoint), "state.bundle"))).toBe(true);
 }, 120_000);
 
-test("setup reruns only when the cache key changed", async () => {
+test.concurrent("setup reruns only when the cache key changed", async () => {
   const computer = { setup: "echo ran >> /workspace/setup-count", cache_key: ["package.json"] };
   const count = (box: Box) => readFileSync(join(box.ws, "setup-count"), "utf8").trim().split("\n").length;
   const first = await run({ computer, branch: "agent/s1" });
@@ -228,13 +226,13 @@ test("setup reruns only when the cache key changed", async () => {
   expect(count(redeclared.box)).toBe(3);
 }, 240_000);
 
-test("service never ready fails loudly", async () => {
+test.concurrent("service never ready fails loudly", async () => {
   const { result } = await run({ computer: { services: [{ name: "db", start: "sleep 600", ready: "false" }] }, env: { AIDENHQ_SERVICE_READY_MS: "2000" } });
   expect(result.exit).toBe("harness_failed");
   expect(result.why).toContain("service db not ready");
 }, 120_000);
 
-test("commits carry the trailer and the repo's pre-commit hook runs", async () => {
+test.concurrent("commits carry the trailer and the repo's pre-commit hook runs", async () => {
   const { box, result } = await run({ script: [{ do: "commit", file: "ok.txt", content: "ok\n", message: "fine" }, { do: "commit", file: "BLOCK", content: "x\n", message: "blocked" }] });
   const commits = readFileSync(join(box.out, "commits.jsonl"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
   expect(commits[0].code).toBe(0);
@@ -244,14 +242,14 @@ test("commits carry the trailer and the repo's pre-commit hook runs", async () =
   expect(git(repoOf(box), "log", "-1", "--format=%B")).toContain("Co-authored-by: AidenHQ Engineer <noreply@aidenhq.ai>");
 }, 120_000);
 
-test("a uid with no passwd entry gets a name and the image's package defaults", async () => {
+test.concurrent("a uid with no passwd entry gets a name and the image's package defaults", async () => {
   const { box, result } = await run({ computer: { setup: 'id -un > /workspace/whoami && cat "$HOME/.npmrc" > /workspace/seeded' } });
   expect(result.exit).toBe("done");
   expect(readFileSync(join(box.ws, "whoami"), "utf8").trim()).toBe("aidenhq");
   expect(readFileSync(join(box.ws, "seeded"), "utf8")).toBe("min-release-age=7\n");
 }, 120_000);
 
-test("also repos live under their full identity and are read-only", async () => {
+test.concurrent("also repos live under their full identity and are read-only", async () => {
   const first = await run({ also: ["acme/demo"] });
   expect(first.result.exit).toBe("done");
   expect(readFileSync(join(first.box.ws, "also", "acme", "demo", "VERSION"), "utf8")).toBe("v0\n");
@@ -261,13 +259,13 @@ test("also repos live under their full identity and are read-only", async () => 
   expect(refused.result.why).toContain("not owner/repo");
 }, 180_000);
 
-test("setup is killed at the session deadline and a result is written", async () => {
-  const { result } = await run({ deadlineMs: 20_000, computer: { setup: "sleep 600" } });
+test.concurrent("setup is killed at the session deadline and a result is written", async () => {
+  const { result } = await run({ deadlineMs: 10_000, computer: { setup: "sleep 600" } });
   expect(result.exit).toBe("harness_failed");
   expect(result.why).toContain("deadline");
 }, 120_000);
 
-test("an app-server that exits fails the turn instead of hanging it", async () => {
+test.concurrent("an app-server that exits fails the turn instead of hanging it", async () => {
   const bin = join(tmp, "stubbin");
   mkdirSync(bin);
   writeFileSync(join(bin, "codex"), "#!/bin/sh\nexit 3\n", { mode: 0o755 });
@@ -288,13 +286,13 @@ test("an app-server that exits fails the turn instead of hanging it", async () =
   }
 }, 60_000);
 
-test("a failed final checkpoint fails the completion", async () => {
+test.concurrent("a failed final checkpoint fails the completion", async () => {
   const { result } = await run({ script: [{ do: "lock" }, { do: "write", file: "late.txt", content: "late\n" }] });
   expect(result.exit).toBe("harness_failed");
   expect(result.why).toContain("final checkpoint");
 }, 120_000);
 
-test("a tracked file that is ignored survives a checkpoint restore", async () => {
+test.concurrent("a tracked file that is ignored survives a checkpoint restore", async () => {
   const first = start({
     script: [
       { do: "commit", file: "ign.txt", content: "a\n" },
@@ -315,7 +313,7 @@ test("a tracked file that is ignored survives a checkpoint restore", async () =>
 }, 240_000);
 
 // ADR 0024: the real runner's agent path in the image, on the workspace volume a task keeps across its runs.
-test("an agent run takes its handbook, its task's repos and its Codex thread from the workspace volume", async () => {
+test.concurrent("an agent run takes its handbook, its task's repos and its Codex thread from the workspace volume", async () => {
   const first = newBox();
   mkdirSync(join(first.in, "skills", "s1"), { recursive: true });
   writeFileSync(join(first.in, "skills", "s1", "SKILL.md"), "skill\n");

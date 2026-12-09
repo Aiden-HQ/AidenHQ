@@ -43,6 +43,8 @@ const Env = z.object({
   LAUNCHER_COMPOSE_PROJECT: z.string().min(1).default("aidenhq"),
   // The room a scan target needs on the launcher's disk, in GB (legacy's floor): under it the target is a skipped line, not a scan.
   LAUNCHER_SBOM_MIN_FREE_GB: z.coerce.number().int().nonnegative().default(30),
+  // Seconds a box gets to end on SIGTERM before Docker kills it (the stop of a computer that is done, over its limit or stopped by the owner).
+  LAUNCHER_STOP_GRACE_S: z.coerce.number().int().positive().default(10),
   LAUNCHER_HOST_SKIP: z.string().default("").transform((v) => v.split(",").filter(Boolean)).pipe(z.array(z.string().refine(isAbsolute, "an absolute path"))),
 });
 
@@ -75,6 +77,7 @@ export function loadConfig(env: Record<string, string | undefined>) {
     productImages: new Set(e.LAUNCHER_PRODUCT_IMAGES),
     composeProject: e.LAUNCHER_COMPOSE_PROJECT,
     sbomMinFreeGb: e.LAUNCHER_SBOM_MIN_FREE_GB,
+    stopGraceS: e.LAUNCHER_STOP_GRACE_S,
     apps: { members: parseMembers(e.LAUNCHER_APP_MEMBERS), pool: parsePool(e.LAUNCHER_APP_POOL) },
     network: { name: e.LAUNCHER_NETWORK, bridge: e.LAUNCHER_NET_BRIDGE, subnet: e.LAUNCHER_NET_SUBNET, gateway: e.LAUNCHER_NET_GATEWAY },
   };

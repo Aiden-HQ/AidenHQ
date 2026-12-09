@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { type AddressInfo, createServer } from "node:net";
@@ -88,9 +88,11 @@ beforeAll(async () => {
   makeRepo();
   proc = Bun.spawn(["bun", "launcher/main.ts"], { cwd: core, env: launcherEnv(), stdout: "ignore", stderr: "inherit" });
   await until("the launcher's health", async () => (await fetch(`http://127.0.0.1:${controlPort}/health`).catch(() => undefined))?.ok, 30_000);
+  x = await kernel();
 }, 300_000);
 
-afterAll(() => {
+afterAll(async () => {
+  await x?.close();
   proc?.kill();
   for (const n of sh("docker", ["ps", "-aq", "--filter", `ancestor=${IMAGE}`]).split("\n").filter(Boolean)) sh("docker", ["rm", "-f", "-v", n]);
   for (const i of sh("docker", ["images", "-q", "aidenhq-repo/local-demo"]).split("\n").filter(Boolean)) sh("docker", ["rmi", "-f", i]);
@@ -100,16 +102,12 @@ afterAll(() => {
   rmSync(data, { recursive: true, force: true });
 });
 
-let w: World | undefined;
-afterEach(async () => {
-  limit.max = 4;
-  await w?.close();
-  w = undefined;
-});
-
+// One kernel for the file: the tests are one journey over the same repo and its images, each building on the last (a build is
+// seconds of BuildKit in a box, so a world per test would build the same images again).
+let x: World;
 const limit = { max: 4 };
 async function kernel() {
-  const x = await world({
+  const k = await world({
     http: { port: kernelPort },
     sandbox: {
       launcher: { url: `http://127.0.0.1:${controlPort}`, key: () => KEY, boxUrl: boxUrl() },
@@ -125,9 +123,8 @@ async function kernel() {
     },
   });
   // The repo the prebuilder covers: a project's.
-  await x.tx((t) => t.tx.query("insert into core.projects (workspace_id, name, repos) values ($1, 'demo', '{local/demo}')", [t.ws]));
-  w = x;
-  return x;
+  await k.tx((t) => t.tx.query("insert into core.projects (workspace_id, name, repos) values ($1, 'demo', '{local/demo}')", [t.ws]));
+  return k;
 }
 // The test reads the launcher directly (its port is known once the suite starts).
 const launcher = () => launcherClient({ url: `http://127.0.0.1:${controlPort}`, key: () => KEY });
@@ -163,7 +160,6 @@ async function prebuild(x: World) {
 }
 
 test("a changed cache key builds once", async () => {
-  const x = await kernel();
   // One computer: a build that is staging its base holds it, and still starts on it once staged.
   limit.max = 1;
   await prebuild(x);
@@ -183,19 +179,19 @@ test("a changed cache key builds once", async () => {
   expect(sh("docker", ["image", "inspect", "-f", "{{index .Config.Labels \"ai.aidenhq.keep\"}}", newest]).trim()).toBe("true");
 
   // A session on a new task starts from the newest image: the marker is there and setup did not run.
-  const { agent, got } = await engineer(x, "eng", () => [{ name: "s1", args: { repo: "local/demo", branch: "agent/p1/topic", prompt: script([{ do: "commit", file: "VERSION", content: "v9\n" }]) } }]);
+  const { agent, got } = await engineer(x, "eng1", () => [{ name: "s1", args: { repo: "local/demo", branch: "agent/p1/topic", prompt: script([{ do: "commit", file: "VERSION", content: "v9\n" }]) } }]);
   const task = await x.task(agent);
   await settled(x, task);
   expect(statusOf(got.get("s1"))).toBe("done");
   const row = await sessionOf(x, task);
   expect(row.image).toBe(newest);
   expect(await launcher().file(row.id, "setup.log", 1 << 20)).toBeUndefined();
+  limit.max = 4;
 }, 60 * 60_000);
 
 test("a failed setup is visible, and sessions keep the previous image", async () => {
-  const x = await kernel();
-  await prebuild(x);
-  const [good] = await images(x);
+  const good = (await images(x)).filter((r) => r.state === "ready").at(-1);
+  const builds = (await x.q("select 1 from core.sandboxes where kind = 'build'")).length;
   writeFileSync(join(work, ".aidenhq", "computer.yaml"), "setup: echo broken >&2; exit 3\ncache_key: [lock.txt]\nevidence:\n  test: \"true\"\n");
   git(work, "commit", "-q", "-am", "break setup");
   git(work, "push", "-q", "bare", "main");
@@ -205,29 +201,26 @@ test("a failed setup is visible, and sessions keep the previous image", async ()
   expect(failed?.why).toContain("broken");
   // A failed key is not built again until it changes.
   await prebuild(x);
-  expect(await x.q("select 1 from core.sandboxes where kind = 'build'")).toHaveLength(2);
-  const { agent } = await engineer(x, "eng", () => [{ name: "s1", args: { repo: "local/demo", branch: "agent/p2/topic", prompt: script([{ do: "commit", file: "VERSION", content: "v9\n" }]) } }]);
+  expect(await x.q("select 1 from core.sandboxes where kind = 'build'")).toHaveLength(builds + 1);
+  const { agent } = await engineer(x, "eng2", () => [{ name: "s1", args: { repo: "local/demo", branch: "agent/p2/topic", prompt: script([{ do: "commit", file: "VERSION", content: "v9\n" }]) } }]);
   const task = await x.task(agent);
   await settled(x, task);
   expect((await sessionOf(x, task)).image).toBe(good?.image);
 }, 60 * 60_000);
 
 test("image retention keeps two and never a used one", async () => {
-  const x = await kernel();
   // The setup the previous test broke, mended.
   writeFileSync(join(work, ".aidenhq", "computer.yaml"), "setup: echo built > .setup-marker\ncache_key: [lock.txt]\nevidence:\n  test: test -f .setup-marker\n");
   git(work, "commit", "-q", "-am", "mend setup");
-  for (const n of ["a", "b", "c"]) {
-    commit("lock.txt", `${n}\n`);
-    await prebuild(x);
-  }
+  commit("lock.txt", "a\n");
+  await prebuild(x);
   // A container (stopped) still uses the oldest: Docker keeps it, and so does the row.
   const ready = await images(x);
   const oldest = z.string().parse(ready.find((r) => r.state === "ready")?.image);
   const holder = `ahq-hold-${RUN}`;
   sh("docker", ["create", "--name", holder, oldest, "true"]);
   try {
-    commit("lock.txt", "d\n");
+    commit("lock.txt", "b\n");
     await prebuild(x);
     const kept = (await images(x)).filter((r) => r.state === "ready").map((r) => r.image);
     expect(kept).toContain(oldest);
@@ -241,7 +234,7 @@ test("image retention keeps two and never a used one", async () => {
 
   // A repo image Docker lost: the session starts on the computer image, and the stale row goes.
   for (const i of left) sh("docker", ["rmi", "-f", z.string().parse(i)]);
-  const { agent, got } = await engineer(x, "eng", () => [{ name: "s1", args: { repo: "local/demo", branch: "agent/p3/topic", prompt: script([{ do: "commit", file: "VERSION", content: "v8\n" }]) } }]);
+  const { agent, got } = await engineer(x, "eng3", () => [{ name: "s1", args: { repo: "local/demo", branch: "agent/p3/topic", prompt: script([{ do: "commit", file: "VERSION", content: "v8\n" }]) } }]);
   const task = await x.task(agent);
   await settled(x, task);
   expect(statusOf(got.get("s1"))).toBe("done");
