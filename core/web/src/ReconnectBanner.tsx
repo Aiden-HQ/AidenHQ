@@ -12,7 +12,7 @@ const words = (names: string[]) => (names.length < 2 ? names.join("") : `${names
 function Reconnect({ connection }: { connection: string }) {
   const tiles = useQuery(QUERIES.connections);
   const tile = [...(tiles.data?.tiles ?? []), ...(tiles.data?.added ?? [])].find((t) => t.name === connection);
-  if (tile && canSignIn(tile)) return <ConnectButton c={{ id: tile.name, label: tile.title, signin: tile.signin }} word="Reconnect" />;
+  if (tile && canSignIn(tile)) return <ConnectButton c={{ id: tile.name, label: tile.title, module: tile.module, signin: tile.signin }} word="Reconnect" />;
   return <a className="btn" href="#/connections">Reconnect</a>;
 }
 

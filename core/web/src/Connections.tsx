@@ -27,7 +27,7 @@ export function actionOf(t: ConnectionTile, primary?: boolean) {
   const a = t.view.action;
   if (!a) return undefined;
   if (a.kind === "setup" || a.kind === "link") return <a className={`btn sm${primary ? " primary" : ""}`} href={a.href ?? `#/connections/setup/${t.module}`}>{a.label}</a>;
-  return canSignIn(t) ? <ConnectButton c={{ id: t.name, label: t.title, signin: t.signin }} word={a.label} size="sm" variant={primary ? "primary" : undefined} /> : undefined;
+  return canSignIn(t) ? <ConnectButton c={{ id: t.name, label: t.title, module: t.module, signin: t.signin }} word={a.label} size="sm" variant={primary ? "primary" : undefined} /> : undefined;
 }
 
 /** A tile's facts: who uses it, what needs fixing in its sign-in lines, and a problem's detail. */
@@ -77,6 +77,12 @@ export function ConnectionsView({ add, onSignIn }: { add?: boolean; onSignIn: ()
   useEffect(() => {
     if (wanted) setOpen(wanted);
   }, [wanted]);
+  // A setup page opened from here (Connect with no app of its own yet) sits over this door: its detail dialog must not stay in front of it.
+  useEffect(() => {
+    const go = () => location.hash.startsWith("#/connections/setup/") && setOpen(null);
+    addEventListener("hashchange", go);
+    return () => removeEventListener("hashchange", go);
+  }, []);
   const [org, setOrg] = useState(false);
   // A sign-in that failed at the vendor's tab comes back as `?error=<why>` (with `connect=<id>` when the kernel knew which): said once, until dismissed.
   const [failed, setFailed] = useState(() => {

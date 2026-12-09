@@ -8,6 +8,8 @@ export type Reply = {
   events?: Record<string, unknown>[];
   /** Waits before the response headers. */
   headersMs?: number;
+  /** Holds the response headers until this settles (a race a test orders itself, with no clock). */
+  headersGate?: Promise<void>;
   /** Waits before the first event. */
   firstEventMs?: number;
   /** Sends this many events, then stays open and silent. */
@@ -78,6 +80,7 @@ export function fakeServer(o: { prefix?: string; models?: unknown; modelsMs?: nu
       requests.push({ path, body, headers: req.headers, at });
       const r = o.route?.(req.headers, body, path) ?? script.shift() ?? { events: answer("ok") };
       if (r.headersMs) await sleep(r.headersMs);
+      if (r.headersGate) await r.headersGate;
       if (r.body !== undefined || !r.events) return new Response(r.body ?? "", { status: r.status ?? 500, ...(r.headers ? { headers: r.headers } : {}) });
       const events = r.events;
       const stream = new ReadableStream<Uint8Array>({

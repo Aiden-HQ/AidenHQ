@@ -1,11 +1,12 @@
 // primer.reply (module.yaml writes.reply), the executor side: a reply on a comment thread (primer_reply_to_thread) or marking it resolved (primer_resolve_thread); a `body` is a reply, none resolves. A reply is shown to everyone who can read the document, so it is Tier 1 (AI reviewer) only when this agent published the document on this task (owners.ts) AND the document's comments (primer_get_comments' `comments`, or `live.comments`, parsed as data) hold a comment whose `thread_id` is exactly that thread; an unparseable answer or no exact match is Tier 2. The document_id is for this check only: the upstream tools take just the thread.
 // The card names the thread without ids: the document's title and the thread's first comment (lookup.ts), so two cards are told apart.
 import type { Executor } from "@aidenhq/sdk/executor";
+import { agentOf, agentOfArgs, type PrimerAgent } from "./agent.js";
 import { fileOwners, type Owners } from "./owners.js";
 import { few, threadOf, type Call as Lookup } from "./lookup.js";
 
-type Call = (tool: string, args: Record<string, unknown>, document?: string) => Promise<{ text: string; isError?: boolean }>;
-export type Reply = { document_id: string; thread_id: string; body?: string };
+type Call = Lookup;
+export type Reply = { document_id: string; thread_id: string; body?: string; agent?: PrimerAgent };
 
 const str = (v: unknown) => (typeof v === "string" && v.trim() ? v.trim() : undefined);
 
@@ -21,11 +22,15 @@ export function replier(call: Call, owners: Owners = fileOwners()): Executor {
   return {
     async plan(req) {
       const args = normaliseReply(req.args);
+      // The acting agent travels in the record's args, so execute can send Primer-Agent on every write it makes. A record
+      // filed before that attribute existed must replan exactly as filed, or the kernel reads the approved write as stale.
+      const acting = req.revalidate === true ? agentOfArgs(req.args?.agent) : agentOf(req.requester);
+      if (acting) args.agent = acting;
       const agent = req.requester?.agent;
       const owner = owners.get(args.document_id);
       // The comment check is this plan's Tier answer and its card's target: one bounded read (comments on the latest version,
       // and a live document's own threads), reused when the kernel plans the record again.
-      const thread = await threadOf(call as Lookup, args.document_id, args.thread_id, req.revalidate === true);
+      const thread = await threadOf(call, args.document_id, args.thread_id, req.revalidate === true, req.requester);
       // Revalidation is the kernel re-planning an approved record to compare it (writes.ts runOnce); the tier was decided at
       // filing and is not decided again, so this plan keeps the filed decision rather than raising on a read it didn't make.
       const deciding = req.revalidate !== true;
@@ -57,7 +62,8 @@ export function replier(call: Call, owners: Owners = fileOwners()): Executor {
     },
     async execute(rec) {
       const a = normaliseReply(rec.args);
-      const r = await (a.body ? call("primer_reply_to_thread", { thread_id: a.thread_id, body: a.body }, a.document_id) : call("primer_resolve_thread", { thread_id: a.thread_id }, a.document_id))
+      const acting = agentOfArgs(rec.args?.agent);
+      const r = await (a.body ? call("primer_reply_to_thread", { thread_id: a.thread_id, body: a.body }, a.document_id, acting) : call("primer_resolve_thread", { thread_id: a.thread_id }, a.document_id, acting))
         .catch((e: Error) => ({ text: `outcome unknown (${e.message}): read the thread on Primer before replying again`, isError: true }));
       return r.isError ? { ok: false, text: r.text.slice(0, 2000) } : { ok: true, text: a.body ? `Replied on thread ${a.thread_id}.` : `Resolved thread ${a.thread_id}.` };
     },

@@ -125,6 +125,8 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
   // "paste": the sign-in is open; waiting for the address it ended on. `link`: where it is, when the browser refused a tab.
   // "wait": the sign-in is open in its tab and returns to the board by itself. "paste": it ends on an address that doesn't load; waiting for it.
   const [phase, setPhase] = useState<"ask" | "wait" | "paste">(started ? "wait" : "ask");
+  // A device sign-in starts its code only once the address dialog is done: a saved address stays editable before Connect.
+  const [device, setDevice] = useState(false);
   const [link, setLink] = useState<string | null>(started === "link" ? abs(connectPath(c.connect ?? `/${c.id}/connect`, c)) : null);
   const [pasted, setPasted] = useState("");
   const [values, setValues] = useState<Record<string, string>>({});
@@ -199,7 +201,8 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
 
   const connect = async () => {
     setTouched(true);
-    if (!view || busy || view.preflight || bad.length || (on && !on.size && view.state !== "missing")) return;
+    // A device grant asks its fixed scopes (Primer's read, write and share), so its Connect never waits on a picker's selection.
+    if (!view || busy || view.preflight || bad.length || (view.mode !== "device" && on && !on.size && view.state !== "missing")) return;
     // A device or QR sign-in continues in this dialog once its fields are saved: no tab.
     const inDialog = view.mode === "device" || view.mode === "qr";
     const w = inDialog ? null : newTab();
@@ -228,7 +231,12 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
         // An address edit isn't a completed sign-in: a token bound to the old one can still read ok, so continue to the vendor
         // (Jira's token is for the shared Atlassian endpoint, not the site, and reads ok after a new site is saved).
         if (fresh.state === "ok" && !moved) return (w?.close(), onClose());
-        if (inDialog) return (setView(fresh), setBusy(""));
+        if (inDialog) {
+          setView(fresh);
+          if (view.mode === "device") setDevice(true);
+          setBusy("");
+          return;
+        }
         now = fresh;
         // Its scopes are on offer only once it knows its address: the picker comes now, and Connect again. A never-connected
         // sign-in opens it too when `firstPick` (its recommended set includes a write the owner can untick), rather than a tab.
@@ -240,6 +248,8 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
           return;
         }
       }
+      // A device sign-in has no vendor address to open: its code starts here once the saved address is confirmed.
+      if (view.mode === "device") return (setDevice(true), setBusy(""));
       const path = connectPath(view.connect, c, on ? picked() : undefined);
       if (w) w.location.href = abs(path);
       setLink(w ? null : abs(path));
@@ -256,7 +266,11 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
 
   const label = view?.label ?? c.label;
   // A device sign-in: a code to type on the vendor's page, followed here until it lands (nothing opens, nothing to paste).
-  if ((view?.mode === "device" || view?.mode === "qr") && !(view.asks && fields.length)) return <DeviceSignIn c={c} label={label} phone={view.phone} onClose={onClose} />;
+  // Its address editor keeps the first step while it has one, saved or not, so a wrong hosted Primer can be corrected; Connect
+  // saves it and then starts the code. A QR sign-in keeps its own credential step before the code (Telegram's app id and hash).
+  const deviceSignIn = view?.mode === "device" && (device || !fields.length);
+  const qrSignIn = view?.mode === "qr" && !(view.asks && fields.length);
+  if (deviceSignIn || qrSignIn) return <DeviceSignIn c={c} label={label} phone={view.phone} onClose={onClose} />;
   return (
     <Dialog
       open
@@ -350,7 +364,7 @@ export function ConnectDialog({ c, error, started, onClose }: { c: Connectable; 
           </label>
         );
       })}
-      {phase === "ask" && view?.scopes && on && (view.state !== "missing" || view.firstPick) && <Picker offer={view.scopes} on={on} setOn={setOn} />}
+      {phase === "ask" && view?.scopes && on && (view.state !== "missing" || view.firstPick) && view.mode !== "device" && <Picker offer={view.scopes} on={on} setOn={setOn} />}
       {phase === "ask" && view && !fields.length && !view.scopes && !problem && <p>{label} opens in a new tab. Sign in there and allow access.</p>}
     </Dialog>
   );

@@ -11,14 +11,14 @@ const memory = (): Owners => {
 
 describe("primer.publish executor", () => {
   it("plans either request shape into the document it publishes, and publishes exactly that once approved", async () => {
-    const calls: [string, Record<string, unknown>][] = [];
-    const ex = publisher(async (name, args) => {
-      calls.push([name, args]);
+    const calls: [string, Record<string, unknown>, unknown][] = [];
+    const ex = publisher(async (name, args, _document, agent) => {
+      calls.push([name, args, agent]);
       return { text: name === "primer_create_document" ? '{"url":"https://primer.example/d/01a1-doc0"}' : '{"versionId":"v-9","versionNumber":4,"url":"https://primer.example/d/01a1-doc0/v/4","reconciliation":[{"status":"applied"},{"status":"applied"},{"status":"suggested","suggestionId":"s1"}]}' };
     }, memory());
     // The runner's request (path is a label) and an agent's primer_create_document call plan the same way.
     const plan = await ex.plan({ kind: "primer.publish", args: { title: "Report", content: "# Report\n", format: "markdown", path: ".aidenhq/primer.md", junk: 1 }, requester, task: "T-1" });
-    expect(plan.args).toEqual({ title: "Report", content: "# Report\n", format: "markdown", path: ".aidenhq/primer.md", by: { agent: "a1", task: "T-1" } });
+    expect(plan.args).toEqual({ title: "Report", content: "# Report\n", format: "markdown", path: ".aidenhq/primer.md", by: { agent: "a1", task: "T-1" }, agent: { key: "engineer", name: "Ada" } });
     // The kernel validates the planned args against the kind's schema (additionalProperties false): every field must be in it.
     const schema = JSON.parse(readFileSync(new URL("../../../schemas/publish.json", import.meta.url), "utf8"));
     for (const k of Object.keys(plan.args as object)) expect(Object.keys(schema.properties)).toContain(k);
@@ -27,7 +27,8 @@ describe("primer.publish executor", () => {
     expect(calls).toEqual([]);
     expect(await ex.execute({ id: "k-0000000000000001", kind: "primer.publish", args: plan.args, digest: "d", idempotency_key: "k-0000000000000001" }))
       .toEqual({ ok: true, text: "Published on Primer: https://primer.example/d/01a1-doc0 (document 01a1-doc0)" });
-    expect(calls).toEqual([["primer_create_document", { title: "Report", content: "# Report\n", format: "markdown" }]]);
+    // The acting agent travels with the write, so the connector sends it as Primer-Agent.
+    expect(calls).toEqual([["primer_create_document", { title: "Report", content: "# Report\n", format: "markdown" }, { key: "engineer", name: "Ada" }]]);
     // An agent's primer_add_version call: a version of that document, merged onto the version the agent read.
     const v = await ex.plan({ kind: "primer.publish", args: { documentId: "01a1-doc0", content: "<h1>v2</h1>", format: "html", versionNote: "v2", baseVersionNumber: 3 }, requester, task: "T-2" });
     for (const k of Object.keys(v.args as object)) expect(Object.keys(schema.properties)).toContain(k);
@@ -42,7 +43,7 @@ describe("primer.publish executor", () => {
     expect(await ex.execute({ id: "k-0000000000000002", kind: "primer.publish", args: v.args, digest: "d", idempotency_key: "k-0000000000000002" })).toEqual({
       ok: true, text: 'New version v4 on Primer (document 01a1-doc0, version v-9): https://primer.example/d/01a1-doc0/v/4\nOf the 3 changed parts: parts 1–2 went in as written; part 3 became a suggestion for a person to decide, so leave it to them (publishing it again adds nothing).',
     });
-    expect(calls.at(-1)).toEqual(["primer_add_version", { documentId: "01a1-doc0", content: "<h1>v2</h1>", format: "html", versionNote: "v2", baseVersionNumber: 3 }]);
+    expect(calls.at(-1)).toEqual(["primer_add_version", { documentId: "01a1-doc0", content: "<h1>v2</h1>", format: "html", versionNote: "v2", baseVersionNumber: 3 }, { key: "engineer", name: "Ada" }]);
   });
 
   it("tiers a version by who published the document: the agent's own is the AI reviewer's, any other the owner's", async () => {
@@ -113,6 +114,15 @@ describe("primer.publish executor", () => {
     const out = (await ex2.execute({ id: "k-0000000000000006", kind: "primer.publish", args: { documentId: "01a1-doc0", content: "x", format: "markdown" }, digest: "d", idempotency_key: "k-0000000000000006" })).text;
     expect(out.length).toBeLessThan(2400);
     expect(out).toContain("parts 10–80 also conflicted and didn't apply");
+  });
+
+  it("replans an older pending record exactly as filed, without adding the agent it never carried", async () => {
+    const ex = publisher(async () => ({ text: '{"url":"https://primer.example/d/01a1-doc0"}' }), memory());
+    const filed = { title: "Report", content: "# Report\n", format: "markdown", by: { agent: "a1", task: "T-1" } };
+    const again = await ex.plan({ kind: "primer.publish", args: filed, requester, task: "T-1", revalidate: true });
+    // The kernel compares the replanned args with the filed record: a new field would read as a changed approval.
+    expect(again.args).toEqual(filed);
+    expect((again.args as { agent?: unknown }).agent).toBeUndefined();
   });
 
 });
