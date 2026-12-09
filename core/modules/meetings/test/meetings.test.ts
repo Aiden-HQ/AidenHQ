@@ -501,6 +501,23 @@ test("a first-ever late document is not vetoed when the one shared word is a tit
   expect(m).toMatchObject({ status: "matched", event_id: "evt-cascade-sync" });
 }, 60_000);
 
+test("a first-ever late document is not vetoed by a later meeting titled with one shared word", async () => {
+  h = await meetingsWorld();
+  const meeting = { ...EVENT, id: "evt-sync-own", title: "Cascade Sync", start: "2026-11-20T06:00:00Z", end: "2026-11-20T07:00:00Z", attendees: [dana], attachments: attachedTo("doc-late-sync") };
+  const later = { ...EVENT, id: "evt-sync-later", series_id: "series-sync", title: "Sync", start: "2026-12-07T06:00:00Z", end: "2026-12-07T07:00:00Z", attendees: [dana] };
+  const [d] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-late-sync" } }]);
+  const [m] = await run(h, [{ tool: "meeting_match", args: { source_id: String(d?.source_id), calendar_status: "ok", events: [meeting, later], hints: { title_guesses: [], people: ["Dana Example"] } } }]);
+  expect(m).toMatchObject({ status: "matched", event_id: "evt-sync-own" });
+}, 60_000);
+
+test("a first-ever late document keeps its filename title when the agent guesses another title", async () => {
+  h = await meetingsWorld();
+  const meeting = { ...EVENT, id: "evt-late", title: "Cascade session", start: "2026-11-20T06:00:00Z", end: "2026-11-20T07:00:00Z", attendees: [dana], attachments: attachedTo("doc-late") };
+  const [d] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-late" } }]);
+  const [m] = await run(h, [{ tool: "meeting_match", args: { source_id: String(d?.source_id), calendar_status: "ok", events: [meeting], hints: { title_guesses: ["Dana follow-up"], people: ["Dana Example"] } } }]);
+  expect(m).toMatchObject({ status: "matched", event_id: "evt-late" });
+}, 60_000);
+
 test("an unrelated meeting that fits the edit time does not displace a first-ever late attachment", async () => {
   h = await meetingsWorld();
   const meeting = { ...EVENT, id: "evt-late", title: "Cascade session", start: "2026-11-20T06:00:00Z", end: "2026-11-20T07:00:00Z", attendees: [dana], attachments: attachedTo("doc-late") };

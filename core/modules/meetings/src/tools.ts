@@ -400,7 +400,7 @@ async function editOccurrences(q: Query, s: Source, candidates: ScoredCandidate[
   // The scored title drops stopwords, so a title made of them ("Weekly Sync") scores zero while still
   // naming the later meeting. Match every title hint raw, requiring at least half its words shared and at
   // least two shared words unless one title contains the other whole, so a single shared word cannot veto.
-  const ownTitles = (ev.titleHints.length ? ev.titleHints : [s.title]).map((t) => normalizeTokens(t, new Set()));
+  const ownTitles = [...ev.titleHints, ...(ev.filenameTitle ? [ev.filenameTitle] : [])].map((t) => normalizeTokens(t, new Set()));
   const named = (c: ScoredCandidate) => {
     const target = normalizeTokens(c.title, new Set());
     return ownTitles.some((own) => {
@@ -409,13 +409,23 @@ async function editOccurrences(q: Query, s: Source, candidates: ScoredCandidate[
       return contained || (shared >= 2 && titleSimilarity(own, target) >= 0.5);
     });
   };
+  // A later offered occurrence needs at least two shared title words (or the same title) to veto an attachment:
+  // one generic word ("Sync") inside a longer document title is not enough to claim the document for a later meeting.
+  const namedLater = (c: ScoredCandidate) => {
+    const target = normalizeTokens(c.title, new Set());
+    return ownTitles.some((own) => {
+      const shared = sharedTokens(own, target);
+      if (shared === own.length && shared === target.length) return true;
+      return shared >= 2 && (shared === own.length || shared === target.length || titleSimilarity(own, target) >= 0.5);
+    });
+  };
   // The legacy in-lag check stays looser than the late-upload rule: any scored title word, or a raw title
   // at least half its words, names the later occurrence a running document moved to.
   const ownTitle = normalizeTokens(s.hints.title_hint ?? s.title, new Set());
   const inLagNamed = (c: ScoredCandidate) => c.components.title > 0 || titleSimilarity(ownTitle, normalizeTokens(c.title, new Set())) >= 0.5;
   // Only a later occurrence whose title names the document can be the revision target, never the earlier one. A first
   // write past the lag treats any such title as evidence, even an all-stopword one that scores no points.
-  const laterThan = (id: string, start: number, minPoints = 10, matches: (c: ScoredCandidate) => boolean = named) =>
+  const laterThan = (id: string, start: number, minPoints = 10, matches: (c: ScoredCandidate) => boolean = namedLater) =>
     candidates.some((c) => c.event_id !== id && Date.parse(c.start) > start && matches(c) && c.components.title + c.components.attendees >= minPoints);
   const attached = new Set<string>();
   if (sole) {
