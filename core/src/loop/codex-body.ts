@@ -504,7 +504,8 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
   async function ackIfOwed(a: AttemptCtx, fromOwner: boolean) {
     const { rows } = await store.pool.query(
       `select 1 from core.sandboxes s where s.workspace_id = $1 and s.work_item = $2 and s.spec->>'mode' = 'agent' and s.state in ('launching', 'running')
-         and ($3 or exists (select 1 from core.comments c where c.workspace_id = s.workspace_id and c.id::text in (select jsonb_array_elements_text(s.run_state->'read'->'ids'))
+         and ($3 or exists (select 1 from core.comments c where c.workspace_id = s.workspace_id and (s.run_state->'read'->>'gen')::int = s.gen
+           and c.id::text in (select jsonb_array_elements_text(s.run_state->'read'->'ids'))
            and c.kind = 'comment' and c.authority = 'owner' and c.author->>'kind' in ('user', 'connector')))`,
       [a.ws, a.item, fromOwner],
     );
