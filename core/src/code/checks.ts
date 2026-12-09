@@ -239,7 +239,7 @@ export function bindCheckFns(host: ModuleHost, d: { store: Store; ws: WorkspaceI
     async (call, args) => {
       const a = VerifyArgs.parse(args);
       // The hash must be the caller's recipe as installed now: a receipt of an older recipe, or of another module's, never passes.
-      if (recipeOf(call.module, a.binding.run).hash !== a.binding.hash) return { ok: false, why: "it was checked by another version of the recipe" };
+      if (recipeOf(call.module, a.binding.run).hash !== a.binding.hash) return { ok: false, stale: true, why: "it was checked by another version of the recipe" };
       if (a.id !== undefined && z.looseObject({ check: z.string() }).safeParse(a.receipt).data?.check !== a.id) return { ok: false, why: "it is another check's receipt" };
       return d.checks.verify(a.receipt, a.binding);
     },

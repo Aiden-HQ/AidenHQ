@@ -147,6 +147,8 @@ async function settle(ctx: HostApi, run: { id: string; repo: string; number: num
   if (receipt.verdict !== "pass" || result === undefined) return fail(`the review check failed: ${failureText(result) ?? text(receipt.summary)}`);
   const binding = { repo: run.repo, head: run.head, run: CHECK, hash: run.hash, result: createHash("sha256").update(result).digest("hex") };
   const v = await ctx.host("checks.verify", { receipt, binding, id: run.check });
+  // The recipe changed under the review (an update landed while it ran): it starts over on the new recipe, as the same run (no round spent).
+  if (isMap(v) && v.stale === true) return requeue(ctx, run);
   if (!isMap(v) || v.ok !== true) return fail(`the review's receipt is refused: ${isMap(v) ? text(v.why) : "no answer"}`);
   let review: unknown;
   try {
@@ -169,6 +171,12 @@ async function settle(ctx: HostApi, run: { id: string; repo: string; number: num
   const deepsec = done && run.number === 0 && isMap(review) && review.setup !== undefined && (await ctx.db.tx(async (tx) => (await tx.query("select engine from runs where id = $1", [run.id])).rows[0]?.engine)) === "deepsec";
   const setup = deepsec && isMap(review) ? await setupCall(ctx, run.repo, review.setup, position) : [];
   return [...owed, ...setup];
+}
+
+/** A review checked by a recipe that is no longer installed is queued again as it was: a new check key, the next start runs it. Only a run still waiting on that check. */
+async function requeue(ctx: HostApi, run: { id: string; check: string }): Promise<CallEffect[]> {
+  await ctx.db.tx((tx) => tx.query("update runs set status = 'queued', why = null, check_id = null, check_hash = null, receipt = null, posted = null, partial = null, post_position = null, started_at = null, ended_at = null, created_at = now() where id = $1 and status = 'running' and check_id = $2", [run.id, run.check]));
+  return [];
 }
 
 /** A failed review's whole engine error: its result file carries it past the receipt's 12,000-character summary. */

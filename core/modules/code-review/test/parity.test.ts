@@ -161,3 +161,19 @@ test("recording a done run again files nothing", async () => {
   expect(await rows(h, `select id from ${T}.findings`)).toEqual([{ id: "f1" }]);
 });
 
+
+// An update of the install while a review ran changed the recipe under it: the review's receipt was refused and the mandatory
+// review failed for good, for a person or Ship to retrigger.
+test("a review whose recipe changed under it starts over on the new recipe, as the same run", async () => {
+  h = await fresh({ code_review: WATCHED }, FILES);
+  const [t] = await deliver(h, event("pull_request.opened", A));
+  const run = runOf(t);
+  const before = (await rows(h, `select check_id from ${T}.runs where id = '${run}'`))[0]?.check_id;
+  // The recipe the check ran under is no longer the installed one.
+  await h.db.owner.pool.query(`update ${T}.runs set check_hash = 'an-older-recipe' where id = '${run}'`);
+  await finishCheck(h, run, { findings: [] });
+  await until("the run to start again", async () => (await rows(h!, `select 1 from ${T}.runs where id = '${run}' and status = 'running' and check_id is not null and check_id <> '${before}'`)).length === 1 || undefined, 20_000);
+  expect(await rows(h, `select status, why from ${T}.runs where id = '${run}'`)).toEqual([{ status: "running", why: null }]);
+  await record(h, run, []);
+  expect(await rows(h, `select status from ${T}.runs where id = '${run}'`)).toEqual([{ status: "done" }]);
+});
