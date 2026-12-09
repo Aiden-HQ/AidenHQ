@@ -47,6 +47,12 @@ export function causeBody(c: FailureCause): string {
   ].join("\n");
 }
 
+/** A pending status for a head whose verdict is being read again (a retarget's new tier): an earlier success no longer stands. */
+export function pendingStatus(entry: Entry | undefined, at: Ref & { head: string }, position: string, description: string): CallEffect[] {
+  if (!(entry && gatesAny(entry))) return [];
+  return [{ position, kind: "call", connection: "github", tool: "github_commit_status", args: { repo: at.repo, sha: at.head, context: CONTEXT, state: "pending", description } }];
+}
+
 /** The status call a head's verdict owes now: none when the repo is not gated or nothing is known. Every state change asks again, so a write GitHub refused is repaired by the next one. */
 export async function statusCall(tx: Tx, entry: Entry | undefined, at: Ref & { head: string }, position: string): Promise<CallEffect[]> {
   if (!(entry && gatesAny(entry))) return [];

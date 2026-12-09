@@ -79,6 +79,7 @@ test("with no filer the owner gets each problem once as a link, and nothing name
   // The chat connection said connected before the release opened (the check's first release: no kept set) and asks for a
   // sign-in after it.
   await w.core.store.tx((tx) => append(tx, w.ws, { source: "connections", sourceId: "chat:x", kind: "connection.status", actor: { kind: "system" }, body: { connection: "chat", module: "chat", status: "connected" } }));
+  await w.core.store.tx((tx) => append(tx, w.ws, { source: "connections", sourceId: "extra:x", kind: "connection.status", actor: { kind: "system" }, body: { connection: "extra", module: "chat", status: "connected" } }));
   await owner("update events.log set at = now() - interval '2 hours' where source_id = 'chat:x'");
   await opened(owner);
   await owner(
@@ -98,6 +99,9 @@ test("with no filer the owner gets each problem once as a link, and nothing name
     [w.ws],
   );
   await owner("insert into core.connections (workspace_id, name, module, transport, status, last_ok_at) values ($1, 'chat', 'chat', '{}', 'needs_connect', now() - interval '2 hours')", [w.ws]);
+  // An optional extra that stopped is the fleet's, never the owner's: no page and no upgrade problem for it.
+  await owner("update events.log set at = now() - interval '2 hours' where source_id = 'extra:x'");
+  await owner("insert into core.connections (workspace_id, name, module, transport, status, last_ok_at, optional) values ($1, 'extra', 'chat', '{}', 'needs_connect', now() - interval '2 hours', true)", [w.ws]);
   let now = new Date();
   const check = upgradeProblems({ store: w.core.store, ws: w.ws, owner: ownerNotice(w.core.store, w.ws, "info"), decl: (k) => (k === "chat_mode" ? "chat" : undefined), repo: () => "Aiden-HQ/AidenHQ", now: () => now });
   await check.run(RELEASE, PRODUCT);

@@ -2,7 +2,7 @@
 // the kernel plans a write under its own 30 s deadline and plans the record again just before execution, so a cosmetic
 // read must never hold either up (a card that times out is never filed). What was read is kept, bounded, so the second plan
 // reuses it instead of reading again: the same record must name the same document twice.
-export type Call = (tool: string, args: Record<string, unknown>) => Promise<{ text: string; isError?: boolean }>;
+export type Call = (tool: string, args: Record<string, unknown>, document?: string, caller?: unknown) => Promise<{ text: string; isError?: boolean }>;
 
 export const LOOKUP_MS = 3_000;
 const KEEP = 500;
@@ -33,10 +33,10 @@ export function keep<K, V>(m: Map<K, V>, k: K, v: V): void {
 const titles = new Map<string, string>();
 
 /** A document's title from primer_get_document, or undefined when Primer doesn't answer with one in time. `reuse` (the kernel's revalidation plan) reads nothing and names the document from what the filing plan read; a filing always reads, so a renamed document is named as it is now. */
-export async function titleOf(call: Call, id: string, reuse = false): Promise<string | undefined> {
+export async function titleOf(call: Call, id: string, reuse = false, caller?: unknown): Promise<string | undefined> {
   if (reuse) return titles.get(id);
   // ignore: a failed read reads as none
-  const r = await within(call("primer_get_document", { documentId: id }).catch(() => undefined));
+  const r = await within(call("primer_get_document", { documentId: id }, undefined, caller).catch(() => undefined));
   const j = r && !r.isError ? parsed(r.text) : undefined;
   const t = j?.title ?? j?.document?.title;
   if (typeof t !== "string" || !t.trim()) return undefined;
@@ -48,14 +48,14 @@ export type Thread = { has: boolean; title?: string; excerpt?: string };
 const threads = new Map<string, Thread>();
 
 /** A thread's document title and first comment (primer_get_document and primer_get_comments, bounded, read side by side). `has`: the comments array (or a live document's `live.comments`) holds a comment whose `thread_id` is exactly this thread. `reuse` reads nothing and answers `has: false` (its tier is already decided). */
-export async function threadOf(call: Call, documentId: string, threadId: string, reuse = false): Promise<Thread> {
+export async function threadOf(call: Call, documentId: string, threadId: string, reuse = false, caller?: unknown): Promise<Thread> {
   const key = `${documentId}|${threadId}`;
   if (reuse) return threads.get(key) ?? { has: false };
   const [doc, comments] = await Promise.all([
     // ignore: a failed lookup reads as none
-    within(call("primer_get_document", { documentId }).catch(() => undefined)),
+    within(call("primer_get_document", { documentId }, undefined, caller).catch(() => undefined)),
     // ignore: a failed lookup reads as none
-    within(call("primer_get_comments", { documentId }).catch(() => undefined)),
+    within(call("primer_get_comments", { documentId }, undefined, caller).catch(() => undefined)),
   ]);
   const j = doc && !doc.isError ? parsed(doc.text) : undefined;
   const t = j?.title ?? j?.document?.title;

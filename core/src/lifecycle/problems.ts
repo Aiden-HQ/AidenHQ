@@ -130,7 +130,7 @@ async function cutoverRows(q: Q, ws: WorkspaceId, c: { decl: Decl; tiers: Map<st
 async function brokenConnections(q: Q, ws: WorkspaceId, before: string[]): Promise<Problem[]> {
   const rows = await q(
     `select c.name, c.status, m.tier, c.module from core.connections c join core.modules m on m.workspace_id = c.workspace_id and m.name = c.module
-      where c.workspace_id = $1 and c.status in ('problem', 'needs_connect') and m.enabled and m.state = 'loaded' and c.name = any($2) order by c.name`,
+      where c.workspace_id = $1 and c.status in ('problem', 'needs_connect') and not c.optional and m.enabled and m.state = 'loaded' and c.name = any($2) order by c.name`,
     [ws, before],
   );
   return group(rows.map((r) => {
@@ -268,14 +268,14 @@ export function upgradeProblems(d: ProblemDeps) {
    * Each sign-in connected under the release before that needs connecting now: one alert while no page about it is queued or
    * delivered, and a later pass records a new one if the earlier send ended unknown. A connection that borrows another's
    * sign-in is told as its lender, so Slack and its user connection are one page. Skipped when the owner was already paged about
-   * it (an agent's access page) since it last worked, or within the last day, and for a connection the owner disconnected (its
+   * it (an agent's access page) since it last worked, or within the last day, for an optional extra (the fleet's, never the owner's), and for a connection the owner disconnected (its
    * last success cleared): that was their own word, not the update.
    */
   async function lostSignIns(release: string, before: string[], now: Date): Promise<void> {
     const rows = await q(
       `select coalesce(c.transport->'auth'->>'credential', c.name) as signin, max(c.last_ok_at) as last_ok from core.connections c
          join core.modules m on m.workspace_id = c.workspace_id and m.name = c.module
-        where c.workspace_id = $1 and c.status = 'needs_connect' and c.last_ok_at is not null and m.enabled and m.state = 'loaded' and c.name = any($2) group by 1 order by 1`,
+        where c.workspace_id = $1 and c.status = 'needs_connect' and not c.optional and c.last_ok_at is not null and m.enabled and m.state = 'loaded' and c.name = any($2) group by 1 order by 1`,
       [d.ws, before],
     );
     for (const r of rows) {

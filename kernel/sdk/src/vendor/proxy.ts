@@ -3,6 +3,7 @@
 // /auth/* (board sign-in with the board key; /auth/check does one live read upstream), /healthz.
 // Not signed in: still starts, lists last-seen tools as stand-ins, and every call answers needs_owner (needs.ts).
 // Modules import it from npm (@aidenhq/sdk/vendor/proxy) at an exact pin: a change here needs a package.json version bump, which publishes it.
+import { AsyncLocalStorage } from "node:async_hooks";
 import { timingSafeEqual } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { createServer, type IncomingMessage, type Server as HttpServer, type ServerResponse } from "node:http";
@@ -52,6 +53,8 @@ export interface ProxyOptions {
   authKey?: string;
   /** Checks the kernel's caller assertion on a tools/call to /mcp; throws to refuse. */
   caller(req: IncomingMessage): Promise<unknown>;
+  /** Headers for the vendor's request(s) of one call, from that call's verified caller (Primer's Primer-Agent). */
+  callerHeaders?(caller: unknown): Record<string, string> | undefined;
   instructions: string;
   /** How long one tool call may take (ClickHouse's queries run up to two minutes); default: the MCP SDK's 60 seconds. */
   callTimeoutMs?: number;
@@ -65,8 +68,8 @@ export interface ProxyOptions {
 }
 
 export type VendorProxy = HttpServer & {
-  /** One tool call from this service's own code (a warehouse sync, an executor), through the same sign-in and hooks; `readOnly`: the read endpoint's rule. */
-  call(name: string, args: Record<string, unknown>, readOnly?: boolean): Promise<CallToolResult>;
+  /** One tool call from this service's own code (a warehouse sync, an executor), through the same sign-in and hooks; `readOnly`: the read endpoint's rule; `caller` carries its per-call headers (the executor's requester). */
+  call(name: string, args: Record<string, unknown>, readOnly?: boolean, caller?: unknown): Promise<CallToolResult>;
   /** A new sign-in saved elsewhere (another proxy's Connect): the session opened with the old one is retired. */
   signedIn(): Promise<void>;
   list(): Promise<Tool[] | undefined>;
@@ -86,6 +89,17 @@ const refusal = (text: string): CallToolResult => ({ isError: true, content: [{ 
 // Reads run unattended in Codex as read-only, closed-world tools; the hints only stop the harness asking a person.
 const READ_HINTS = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 const WRITE_HINTS = { readOnlyHint: false, destructiveHint: false, openWorldHint: false };
+
+/** One call's headers, carried through the session's shared transport so concurrent callers keep their own. */
+const callHeaders = new AsyncLocalStorage<Record<string, string>>();
+const withCallHeaders = <T>(headers: Record<string, string> | undefined, fn: () => Promise<T>): Promise<T> => (headers ? callHeaders.run(headers, fn) : fn());
+const outboundFetch: typeof fetch = (input, init) => {
+  const extra = callHeaders.getStore();
+  if (!extra) return fetch(input, { ...init, redirect: "error" });
+  const headers = new Headers(init?.headers);
+  for (const [name, value] of Object.entries(extra)) headers.set(name, value);
+  return fetch(input, { ...init, headers, redirect: "error" });
+};
 
 export function createVendorProxy(o: ProxyOptions): VendorProxy {
   const { log, auth, hooks = {} } = o;
@@ -122,7 +136,7 @@ export function createVendorProxy(o: ProxyOptions): VendorProxy {
     const client = new Client({ name: `aidenhq-${o.name.toLowerCase()}-proxy`, version: "0.2.0" });
     try {
       // No redirect: the token goes only to the address it was issued for.
-      await client.connect(new StreamableHTTPClientTransport(o.upstream, { requestInit: { headers: await auth.headers() }, fetch: (url, init) => fetch(url, { ...init, redirect: "error" }) }));
+      await client.connect(new StreamableHTTPClientTransport(o.upstream, { requestInit: { headers: await auth.headers() }, fetch: outboundFetch }));
       const tools: Tool[] = [];
       let cursor: string | undefined;
       do {
@@ -319,22 +333,25 @@ export function createVendorProxy(o: ProxyOptions): VendorProxy {
     return names.map((name) => ({ name, description: notConnected(), inputSchema: { type: "object" as const } }));
   }
 
-  async function call(name: string, args: Record<string, unknown>, readOnly = false): Promise<CallToolResult> {
+  async function call(name: string, args: Record<string, unknown>, readOnly = false, caller?: unknown): Promise<CallToolResult> {
     if (denied(name)) throw new Error(`${name} is not available through AidenHQ`);
-    if (hooks.call) return hooks.call(name, args, readOnly);
-    return withUpstream(async (u) => {
-      const tool = u.tools.find((t) => t.name === name);
-      // Only what the upstream lists: its schema is what the hooks pin arguments against.
-      if (!tool) throw new Error(`${o.name} doesn't offer ${name}`);
-      // Checked on the dispatching session: a reconnect may drop the tool's read-only mark.
-      if (readOnly && !servesRead(tool)) {
-        log.warn({ tool: name }, "refused a write on the read endpoint");
-        return refusal(`Tool ${name} is not a read: the read endpoint serves reads only.`);
-      }
-      const sent = hooks.args ? hooks.args(name, args, tool) : args;
-      const result = (await u.client.callTool({ name, arguments: sent }, undefined, o.callTimeoutMs ? { timeout: o.callTimeoutMs } : undefined)) as CallToolResult;
-      return hooks.result ? hooks.result(result, name) : result;
-    });
+    const run = async (): Promise<CallToolResult> => {
+      if (hooks.call) return hooks.call(name, args, readOnly);
+      return withUpstream(async (u) => {
+        const tool = u.tools.find((t) => t.name === name);
+        // Only what the upstream lists: its schema is what the hooks pin arguments against.
+        if (!tool) throw new Error(`${o.name} doesn't offer ${name}`);
+        // Checked on the dispatching session: a reconnect may drop the tool's read-only mark.
+        if (readOnly && !servesRead(tool)) {
+          log.warn({ tool: name }, "refused a write on the read endpoint");
+          return refusal(`Tool ${name} is not a read: the read endpoint serves reads only.`);
+        }
+        const sent = hooks.args ? hooks.args(name, args, tool) : args;
+        const result = (await u.client.callTool({ name, arguments: sent }, undefined, o.callTimeoutMs ? { timeout: o.callTimeoutMs } : undefined)) as CallToolResult;
+        return hooks.result ? hooks.result(result, name) : result;
+      });
+    };
+    return withCallHeaders(caller === undefined ? undefined : o.callerHeaders?.(caller), run);
   }
 
   function buildServer(readOnly: boolean): Server {
@@ -485,9 +502,10 @@ export function createVendorProxy(o: ProxyOptions): VendorProxy {
       if (req.method !== "POST") return void res.writeHead(405).end();
       const body = await readJson(req, 8 * 1024 * 1024);
       const msgs = (Array.isArray(body) ? body : [body]) as { id?: unknown; method?: unknown }[];
+      let caller: unknown;
       if (!readOnly && msgs.some((m) => m?.method === "tools/call")) {
         try {
-          await o.caller(req);
+          caller = await o.caller(req);
         } catch (err) {
           const reason = (err as Error).message;
           log.warn({ reason }, "tool call refused");
@@ -502,7 +520,7 @@ export function createVendorProxy(o: ProxyOptions): VendorProxy {
         void server.close();
       });
       await server.connect(transport);
-      await transport.handleRequest(req, res, body);
+      await withCallHeaders(caller === undefined ? undefined : o.callerHeaders?.(caller), () => transport.handleRequest(req, res, body));
     } catch (err) {
       log.error({ err: (err as Error).message, path: url.pathname }, "request failed");
       if (!res.headersSent) res.writeHead(500).end();

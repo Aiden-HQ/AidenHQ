@@ -122,7 +122,7 @@ const BATCH = 100;
 // (`host.alert`: its text and severity, which monitoring files for the fleet's operator), the host's own idle reboot (`host.reboot`: its text, for the fleet's log), and a release that settled healthy
 // (`deploy.settled`: release, product commit, previous, time, repository), and a problem the kernel's own check found after
 // an update (`upgrade.problem`: a public-safe report, src/lifecycle/problems.ts).
-const PUBLIC_CORE = new Set(["task.created", "task.assigned", "task.owner_replied", "task.done", "task.cancelled", "check.finished", "host.alert", "host.reboot", "deploy.settled", "upgrade.problem"]);
+const PUBLIC_CORE = new Set(["task.created", "task.assigned", "task.owner_replied", "task.done", "task.cancelled", "task.reopened", "check.finished", "host.alert", "host.reboot", "deploy.settled", "upgrade.problem"]);
 // A run starting on a task: reaches a module subscription only when its selector names the kind (a module that owns the work
 // can end a task whose cause is gone before it works); a `core` subscription naming no kinds never gets it.
 const NAMED_CORE = new Set(["attempt.started"]);
