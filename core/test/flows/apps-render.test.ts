@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { createPrivateKey, createPublicKey, verify } from "node:crypto";
 import { cpSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,7 +7,8 @@ import type { AppPort, AppStatus } from "../../launcher/protocol.ts";
 import type { AppImages } from "../../src/runtime/index.ts";
 import type { JobOutcome, JobPort, JobRun } from "../../src/sandbox/index.ts";
 import { identityProbes } from "../../modules/apps-platform/src/checks.ts";
-import { fixtures, hostWorld, type HostWorld } from "../modhost-world.ts";
+import { fixtures, hostWorld } from "../modhost-world.ts";
+import { eventsMark, moduleTables, sharedWorld, snapshotTables } from "../shared-world.ts";
 import { until } from "../until.ts";
 
 // Phase 3b Task 9, the page tools: app_view, web_view and app_check through the real apps-platform module and the
@@ -30,11 +31,11 @@ let stopFails = false;
 // its start (the route's) and not to the next (the check's).
 const ops: string[] = [];
 const flaky = new Set<string>();
-function fakePort(): AppPort {
+function fakePort() {
   const now = new Map<string, AppStatus>();
   const images = new Map<number, string>();
   const reads = new Map<number, number>();
-  return {
+  const port: AppPort = {
     async request(name, gen, r) {
       const a = { name, gen, method: r.method, path: r.path, headers: r.headers };
       asked.push(a);
@@ -61,6 +62,22 @@ function fakePort(): AppPort {
       return "";
     },
   };
+  // Back to what the launcher held when the world was set up.
+  const kept = { now: new Map<string, AppStatus>(), images: new Map<number, string>() };
+  return {
+    port,
+    keep: () => {
+      for (const [k, v] of now) kept.now.set(k, v);
+      for (const [k, v] of images) kept.images.set(k, v);
+    },
+    reset: () => {
+      now.clear();
+      images.clear();
+      reads.clear();
+      for (const [k, v] of kept.now) now.set(k, v);
+      for (const [k, v] of kept.images) images.set(k, v);
+    },
+  };
 }
 
 // The launcher's job kind: each run recorded; `answer` writes the job's result file from what the run was given.
@@ -78,18 +95,14 @@ function fakeJobs() {
       return { exitCode: 0, timedOut: false, output: out === undefined ? null : JSON.stringify(out), log: "" };
     },
   };
-  return { jobs, runs, answer: (f: typeof answer) => (answer = f) };
+  const first = jobs.run;
+  const idle = answer;
+  return { jobs, runs, answer: (f: typeof answer) => (answer = f), reset: () => ((jobs.run = first), (answer = idle), (runs.length = 0)) };
 }
 
 const dns: Record<string, string[]> = { "example.com": ["93.184.215.14"], "v6.example": ["2606:4700::1111"], "dual.example": ["2606:4700::1111", "93.184.215.14"], "rebind.example": ["93.184.215.14", "192.168.20.5"], kernel: ["172.18.0.4"] };
 
-let h: HostWorld | undefined;
-afterEach(async () => {
-  await h?.close();
-  h = undefined;
-}, 30_000);
-
-async function world(o: { image?: boolean } = {}) {
+async function makeWorld(o: { image?: boolean } = {}) {
   asked.length = 0;
   ops.length = 0;
   flaky.clear();
@@ -99,11 +112,12 @@ async function world(o: { image?: boolean } = {}) {
   cpSync(join(RUN, "official"), official, { recursive: true });
   cpSync(join(MODULES, "apps-platform"), join(official, "apps-platform"), { recursive: true });
   const fake = fakeJobs();
+  const launcher = fakePort();
   const images: AppImages = { state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? "a".repeat(40), image: async (_app, sha) => ({ image: `example.test/site@sha256:${"1".repeat(64)}`, sha: sha ?? "a".repeat(40) }) };
   const w = await hostWorld({
     livenessMs: 30_000,
     dirs: { official, local: join(RENDER, "local") },
-    apps: { port: fakePort(), images, toolsUrl: "http://gate:3131/apps/v1", jobs: fake.jobs, ...(o.image === false ? {} : { renderImage: IMAGE }), lookup: async (host) => (dns[host] ?? []).map((address) => ({ address })) },
+    apps: { port: launcher.port, images, toolsUrl: "http://gate:3131/apps/v1", jobs: fake.jobs, ...(o.image === false ? {} : { renderImage: IMAGE }), lookup: async (host) => (dns[host] ?? []).map((address) => ({ address })) },
   });
   const refused = [...w.host.registry.refused.entries()];
   if (refused.length) throw new Error(`refused: ${JSON.stringify(refused)}`);
@@ -112,6 +126,23 @@ async function world(o: { image?: boolean } = {}) {
   // The deploy's own post-deploy check is not what the tests below look at.
   fake.runs.length = 0;
   asked.length = 0;
+  launcher.keep();
+  // The file's worlds: each test starts from the app as the setup deployed it, with the launcher and renderer as they were.
+  const restore = await snapshotTables(w.db.owner.pool, [...(await moduleTables(w.db.owner.pool, "apps-platform")), "core.apps", "core.app_access"]);
+  const mark = await eventsMark(w.db.owner.pool);
+  const reset = async () => {
+    asked.length = 0;
+    ops.length = 0;
+    flaky.clear();
+    stopFails = false;
+    reply = () => ({ status: 200, body: '{"tools":[]}' });
+    fake.reset();
+    launcher.reset();
+    await restore();
+    await mark.rewind();
+  };
+  // Events since the test began (the world is shared, so earlier tests' are not this one's).
+  const events = (kind: string) => w.q("select * from events.log where kind = $1 and position > $2 order by position", [kind, mark.base]);
   const read = (tool: string, args: Record<string, unknown>, agent = "scout") => w.host.readAs({ module: "viewer", agent }, { connection: "apps", tool, args }, "external");
   const ok = async (tool: string, args: Record<string, unknown>, agent = "scout") => {
     const r = await read(tool, args, agent);
@@ -127,14 +158,15 @@ async function world(o: { image?: boolean } = {}) {
     if (r.kind !== "ok") throw new Error(`${tool}: ${JSON.stringify(r)}`);
     return r.result;
   };
-  return { ...w, fake, read, ok, write };
+  return { ...w, fake, read, ok, write, events, reset };
 }
+const world = sharedWorld(() => makeWorld(), (w) => w.reset());
+const bareWorld = sharedWorld(() => makeWorld({ image: false }), (w) => w.reset());
 
 const claims = (token: string) => JSON.parse(Buffer.from(token.split(".")[1] ?? "", "base64url").toString());
 
 test("app_view renders the app on its own network as a read-only member, and the identity never comes back", async () => {
   const w = await world();
-  h = w;
   let token = "";
   w.fake.answer((_job, input) => {
     token = String((input.headers as Record<string, string>)["x-aidenhq-identity"]);
@@ -160,7 +192,6 @@ test("app_view renders the app on its own network as a read-only member, and the
 
 test("a page's answer is capped, and a bad path, width or stopped renderer is refused before any render", async () => {
   const w = await world();
-  h = w;
   w.fake.answer(() => ({ status: 200, url: "http://x/", title: "t".repeat(5000), timed_out: false, snapshot: "s".repeat(50_000), truncated: false, png: "A".repeat(800 * 1024) }));
   const r = await w.ok("app_view", { name: "site" });
   expect(r).toMatchObject({ truncated: true, screenshot_left_out: expect.any(String) });
@@ -177,7 +208,6 @@ test("a page's answer is capped, and a bad path, width or stopped renderer is re
 
 test("a screenshot rides in the text answer only when the whole answer fits what the model keeps of a tool result", async () => {
   const w = await world();
-  h = w;
   w.fake.answer(() => ({ status: 200, url: "http://x/", title: "T", timed_out: false, snapshot: "- heading", truncated: false, png: "A".repeat(30_000) }));
   const r = await w.ok("app_view", { name: "site", screenshot: true });
   expect(JSON.stringify(r).length).toBeLessThan(16_000);
@@ -192,7 +222,6 @@ test("app_check probes every declared agent API prefix", () => {
 
 test("an agent not granted the page tools is refused, and the canary signs in only on an agent's own task", async () => {
   const w = await world();
-  h = w;
   for (const tool of ["app_view", "web_view", "app_check", "app_page_canary"]) expect(await w.read(tool, { name: "site", url: "https://example.com/", text: "hi" }, "site-bot"), tool).toMatchObject({ kind: "refused" });
   // A read as the agent's grants, outside any attempt, has no task of its own: no session, no browser.
   expect(await w.read("app_page_canary", { name: "site", action: "send-feedback", text: "hi" })).toMatchObject({ kind: "failed", error: expect.stringContaining("own task") });
@@ -201,7 +230,6 @@ test("an agent not granted the page tools is refused, and the canary signs in on
 
 test("web_view renders a public page on the boxes network with no identity; a private address never reaches the launcher", async () => {
   const w = await world();
-  h = w;
   await w.ok("web_view", { url: "https://example.com/a?b=1" });
   // The renderer's network has no IPv6: a host with only AAAA records is refused before a render starts.
   expect(await w.read("web_view", { url: "http://v6.example/" })).toMatchObject({ kind: "failed", error: expect.stringContaining("only IPv6") });
@@ -217,14 +245,12 @@ test("web_view renders a public page on the boxes network with no identity; a pr
 }, 60_000);
 
 test("without the computer image no page renders, and the answer says why", async () => {
-  const w = await world({ image: false });
-  h = w;
+  const w = await bareWorld();
   expect(await w.read("web_view", { url: "https://example.com/" })).toMatchObject({ kind: "failed", error: expect.stringContaining("no computer image") });
 }, 60_000);
 
 test("app_check passes an app that refuses a forged or missing identity, and fails one that serves without it", async () => {
   const w = await world();
-  h = w;
   // The app's door refuses every probe; its front page loads with a console error; its health reports two checks.
   w.fake.answer((_job, input) => ({
     probes: (input.probes as unknown[]).map(() => ({ status: 401 })),
@@ -297,7 +323,6 @@ test("app_check passes an app that refuses a forged or missing identity, and fai
 
 test("app_check renders the declared pages and reads the declared agent paths, strictly", async () => {
   const w = await world();
-  h = w;
   await w.q(`update core.apps set decl = decl || '{"checks":{"render":["/","/audit"],"agent":["/api/agent/meta"]}}'::jsonb where workspace_id = $1 and name = 'site'`, [w.ws]);
   w.fake.answer((_job, input) => ({ probes: (input.probes as unknown[]).map(() => ({ status: 401 })), quality: null, pages: [{ path: "/", status: 200, contentType: "text/html" }, { path: "/audit", status: 404 }] }));
   // A declared page the renderer began and never finished (no status, no error) did not answer: hard, not passed.
@@ -325,12 +350,11 @@ test("app_check renders the declared pages and reads the declared agent paths, s
 // health, and a hard finding fails it into the rollback. A rollback target is judged by health and its identity gate alone.
 const IMG = (c: string) => `example.test/site@sha256:${c.repeat(64)}`;
 const refusing = (input: Record<string, unknown>, page: Record<string, unknown> = { path: "/", status: 200, contentType: "text/html" }) => ({ probes: (input.probes as unknown[]).map(() => ({ status: 401 })), quality: null, pages: [page] });
-const inDeploys = async (w: Awaited<ReturnType<typeof world>>, sql: string) => (await w.db.owner.pool.query(`select ${sql} from "mod_apps-platform".deploys where app = 'site' order by gen`)).rows;
-const statuses = async (w: Awaited<ReturnType<typeof world>>) => (await inDeploys(w, "gen, kind, state, image")).map((r) => `${r.gen} ${r.kind} ${r.state} ${String(r.image).slice(-1)}`);
+const inDeploys = async (w: Awaited<ReturnType<typeof makeWorld>>, sql: string) => (await w.db.owner.pool.query(`select ${sql} from "mod_apps-platform".deploys where app = 'site' order by gen`)).rows;
+const statuses = async (w: Awaited<ReturnType<typeof makeWorld>>) => (await inDeploys(w, "gen, kind, state, image")).map((r) => `${r.gen} ${r.kind} ${r.state} ${String(r.image).slice(-1)}`);
 
 test("a deploy whose page check finds a hard problem fails and rolls back; a warning passes, and the record carries only generated text", async () => {
   const w = await world();
-  h = w;
   // Gen 2 serves an error page: hard. The rollback to gen 1's image is judged by its identity gate alone and passes.
   let checks = 0;
   w.fake.answer((_job, input) => (checks++ === 0 ? refusing(input, { path: "/", status: 502 }) : refusing(input)));
@@ -345,7 +369,8 @@ test("a deploy whose page check finds a hard problem fails and rolls back; a war
     expect(b).toBeLessThanOrEqual(75_000);
   }
   expect(await w.events("app.incident")).toHaveLength(0);
-  expect(await w.events("app.deployed")).toHaveLength(1);
+  // Only the setup deploy announced itself: the failed one and its rollback did not (events here are counted from the test's start).
+  expect(await w.events("app.deployed")).toHaveLength(0);
   // A warning (a console error) is not a failure; the record says so in words made here, never the page's.
   w.fake.answer((_job, input) => refusing(input, { path: "/", status: 200, contentType: "text/html", console: ["boom <script>"] }));
   expect(await w.write("app_deploy", { name: "site", image: IMG("3") })).toMatchObject({ ok: true, gen: 4 });
@@ -364,7 +389,6 @@ test("a deploy whose page check finds a hard problem fails and rolls back; a war
 
 test("a rollback is judged by its identity gate only: a broken page does not fail it, an open target is stopped, one that couldn't be probed is routed", async () => {
   const w = await world();
-  h = w;
   await w.write("app_deploy", { name: "site", image: IMG("2") });
   // The older image's pages are not judged: a 502 front page still rolls back.
   w.fake.answer((_job, input) => refusing(input, { path: "/", status: 502 }));
@@ -386,7 +410,6 @@ test("a rollback is judged by its identity gate only: a broken page does not fai
 
 test("a candidate that answers without sign-in is checked at its own address and never routed", async () => {
   const w = await world();
-  h = w;
   // What the gate routes to while each check runs: the candidate is reached directly, so the route must still be the old generation's.
   const seen: { gen: unknown; address: unknown; url: unknown; network: unknown }[] = [];
   let checks = 0;
@@ -407,20 +430,16 @@ test("a candidate that answers without sign-in is checked at its own address and
 
 test("a restart runs no page check, and an install with no renderer deploys with a note that nothing was checked", async () => {
   const w = await world();
-  h = w;
   w.fake.runs.length = 0;
   expect(await w.write("app_restart", { name: "site" })).toMatchObject({ ok: true });
   expect(w.fake.runs).toHaveLength(0);
-  const bare = await world({ image: false });
-  h = bare;
+  const bare = await bareWorld();
   const rows = await inDeploys(bare, "state, detail");
   expect(rows).toEqual([{ state: "healthy", detail: expect.stringContaining("renders no pages") }]);
-  await w.close();
 }, 90_000);
 
 test("page renders queue for a slot with no refusal, in order, as long as their call lives", async () => {
   const w = await world();
-  h = w;
   const gates: (() => void)[] = [];
   w.fake.jobs.run = async (job) => {
     w.fake.runs.push(job);
@@ -444,7 +463,6 @@ test("page renders queue for a slot with no refusal, in order, as long as their 
 
 test("a probe that stops short still convicts an app it saw serving without sign-in; a rollback runs only the identity gate; a stuck stop still withdraws the route", async () => {
   const w = await world();
-  h = w;
   await w.write("app_deploy", { name: "site", image: IMG("2") });
   // Rollback verification asks no agent API: only the sign-in gate.
   w.fake.answer((_job, input) => refusing(input));
@@ -462,7 +480,6 @@ test("a probe that stops short still convicts an app it saw serving without sign
 
 test("an image found open on a deploy is condemned with its older records: the recovery runs another one, and the health path never reaches a record", async () => {
   const w = await world();
-  h = w;
   await w.write("app_deploy", { name: "site", image: IMG("2") });
   await w.write("app_deploy", { name: "site", image: IMG("3") });
   let checks = 0;
@@ -480,7 +497,6 @@ test("an image found open on a deploy is condemned with its older records: the r
 
 test("a rollback target that stops answering healthy between its check and its route is not healthy, and a deploy found open stops before the rollback starts", async () => {
   const w = await world();
-  h = w;
   await w.write("app_deploy", { name: "site", image: IMG("2") });
   // The target's health read by the route (after its check) fails: the rollback does not count as healthy.
   flaky.add(IMG("1"));

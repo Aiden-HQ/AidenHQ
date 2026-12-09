@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { expect, test } from "bun:test";
 import { cpSync, mkdtempSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -7,7 +7,8 @@ import { GATE_HEADER, gateSecret } from "../../src/modhost/index.ts";
 import type { AppImages } from "../../src/runtime/index.ts";
 import type { JobOutcome, JobPort, JobRun } from "../../src/sandbox/index.ts";
 import { until } from "../until.ts";
-import { fixtures, hostWorld, type HostWorld } from "../modhost-world.ts";
+import { fixtures, hostWorld } from "../modhost-world.ts";
+import { eventsMark, moduleTables, sharedWorld, snapshotTables } from "../shared-world.ts";
 
 // app_page_canary (legacy apps-mcp canary.ts, kernel test-session.ts): the kernel mints a test-user session for the calling
 // agent's own open task, runs its own renderer on the canary's network with the one-time handoff code only in the job's
@@ -43,7 +44,8 @@ type Browser = (job: JobRun, input: Record<string, unknown>) => Promise<{ output
 function fakeJobs() {
   const runs: JobRun[] = [];
   // Until a test says otherwise: a page check (the deploy's own) finds the app refusing every probe, any other job has no browser.
-  let browser: Browser = async (_job, input) => ({ output: Array.isArray(input.probes) ? { probes: input.probes.map(() => ({ status: 401 })), quality: null, pages: [{ path: "/", status: 200, contentType: "text/html" }] } : { error: "no browser" } });
+  const idle: Browser = async (_job, input) => ({ output: Array.isArray(input.probes) ? { probes: input.probes.map(() => ({ status: 401 })), quality: null, pages: [{ path: "/", status: 200, contentType: "text/html" }] } : { error: "no browser" } });
+  let browser = idle;
   const jobs: JobPort = {
     async run(job): Promise<JobOutcome> {
       runs.push(job);
@@ -51,23 +53,16 @@ function fakeJobs() {
       return { exitCode: 0, timedOut: false, output: r.output === undefined ? null : JSON.stringify(r.output), log: r.log ?? "" };
     },
   };
-  return { jobs, runs, browser: (f: Browser) => (browser = f) };
+  return { jobs, runs, browser: (f: Browser) => (browser = f), reset: () => ((browser = idle), (runs.length = 0)) };
 }
 
-let h: HostWorld | undefined;
-afterEach(async () => {
-  await h?.close();
-  h = undefined;
-}, 30_000);
-
-async function world() {
+async function makeWorld() {
   const official = mkdtempSync(join(tmpdir(), "ahq-apps-canary-"));
   cpSync(join(RUN, "official"), official, { recursive: true });
   cpSync(join(MODULES, "apps-platform"), join(official, "apps-platform"), { recursive: true });
   const fake = fakeJobs();
   const images: AppImages = { state: async () => ({ state: "missing" as const }), keep: async () => undefined, commit: async (_app, sha) => sha ?? "a".repeat(40), image: async (_app, sha) => ({ image: `example.test/site@sha256:${"1".repeat(64)}`, sha: sha ?? "a".repeat(40) }) };
   const w = await hostWorld({ http: true, livenessMs: 30_000, dirs: { official, local: join(RENDER, "local") }, apps: { port: fakePort(), images, toolsUrl: "http://gate:3131/apps/v1", jobs: fake.jobs, renderImage: IMAGE } });
-  h = w;
   const refused = [...w.host.registry.refused.entries()];
   if (refused.length) throw new Error(`refused: ${JSON.stringify(refused)}`);
   const deployed = await w.core.writes.moduleWrite(w.ws, { module: "apps-platform", agent: "app-maintainer", authority: "external", key: "deploy-site", connection: "apps", tool: "app_deploy", args: { name: "site" } });
@@ -103,11 +98,27 @@ async function world() {
   const canary = async (ref: unknown, args: Record<string, unknown>) =>
     w.host.workers.invoke("apps-platform", "tool:apps.app_page_canary", args, 60_000, { ref: ref as never, bound: { connection: "apps", account: "default" } });
   const sessions = () => w.q("select app, host, email, mode, revoked_at is not null as revoked, revoke_reason, token_hash is not null as redeemed, code_hash is null as spent from core.test_sessions where workspace_id = $1 order by created_at", [w.ws]);
-  return { ...w, fake, gate, setting, held, canary, sessions };
+  // The file's one world: each test starts from the deployed, shared app with no test user, no sessions and no signals before it.
+  const tables = [...(await moduleTables(w.db.owner.pool, "apps-platform")), "core.app_access", "core.test_sessions"];
+  const restore = await snapshotTables(w.db.owner.pool, tables);
+  const setting0 = JSON.stringify(w.core.view.get(w.ws, "test_user"));
+  const mark = await eventsMark(w.db.owner.pool);
+  const reset = async () => {
+    fake.reset();
+    await restore();
+    await w.db.owner.pool.query("delete from core.settings where workspace_id = $1 and key = 'test_user'", [w.ws]);
+    await w.db.owner.pool.query("select pg_notify('core_settings', $1)", [w.ws]);
+    await until("the test user setting is gone", async () => JSON.stringify(w.core.view.get(w.ws, "test_user")) === setting0);
+    await mark.rewind();
+  };
+  // Events since the test began (the world is shared, so earlier tests' are not this one's).
+  const events = (kind: string) => w.q("select * from events.log where kind = $1 and position > $2 order by position", [kind, mark.base]);
+  return { ...w, fake, gate, setting, held, canary, sessions, events, reset };
 }
+const world = sharedWorld(makeWorld, (w) => w.reset());
 
 // The browser as the test door drives it: the handoff (spent once), a session check per request, and the page's feedback signal.
-const honestBrowser = (w: Awaited<ReturnType<typeof world>>, seen: { token?: string; code?: string; state?: string } = {}): Browser => async (_job, input) => {
+const honestBrowser = (w: Awaited<ReturnType<typeof makeWorld>>, seen: { token?: string; code?: string; state?: string } = {}): Browser => async (_job, input) => {
   const code = String(input.code), state = String(input.state);
   Object.assign(seen, { code, state });
   const redeemed = await w.gate("/v1/gate/test-session/redeem", { code, app: "site", state });
