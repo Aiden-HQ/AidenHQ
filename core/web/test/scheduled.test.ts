@@ -39,7 +39,9 @@ const row: ScheduledRow = {
   paused: false,
   waiting: [],
   task: null,
-  revs: { paused: 3, cron: 0, tz: 0 },
+  model: null,
+  modelDefault: null,
+  revs: { paused: 3, cron: 0, tz: 0, model: 0 },
 };
 const board = { buckets: { triage: [], today: [], tomorrow: [], later: [], backlog: [] }, work: [], done: [], schedules: [row], assignees: [], labels: [], projects: [], asOf: "2026-12-07T08:00:00Z", timezone: "UTC", timeFormat: "24h", appHosts: {}, agentsActive: 0, spend: null };
 const reply = (status: number, body: unknown) => ({ ok: status < 400, status, text: async () => JSON.stringify(body) });

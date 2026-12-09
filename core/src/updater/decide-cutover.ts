@@ -222,6 +222,10 @@ export const KEPT_UNITS: readonly string[] = [
   "aidenhq-kernel-updates.service",
   "aidenhq-kernel-updates.timer",
   "aidenhq-graduation-vm.service",
+  // The bridge release's root trigger (ops/units/aidenhq-cutover.*): it runs this verb, so the verb never stops it; the trigger
+  // removes itself once the cutover is good.
+  "aidenhq-cutover.path",
+  "aidenhq-cutover.service",
 ];
 
 /** The table's name for a found unit: a template's instance (`aidenhq-ci-runner@3.service`) is its template. */
@@ -259,11 +263,12 @@ type CheckedFacts = {
   runnerImage?: boolean;
 };
 
-/** A legacy install has reached no core release, so a release that declares a checkpoint (`min_from`) is out of its reach: it moves
- * onto the new core only through that checkpoint, whose release carries the cutover. The checkpoint is whatever the manifest names. */
+/** Whether a legacy install may cut over to `release`. A release that names the legacy product its importer reads (`legacy`)
+ * carries the cutover for that product: the importer checks the host runs exactly it. One with neither `legacy` nor a checkpoint
+ * (`min_from`) predates the field and is left to the importer too. Any other release is out of a legacy install's reach. */
 export function checkpointRefusal(release: CoreManifest): string | null {
-  if (release.min_from === null) return null;
-  return `${release.release} needs ${release.min_from} installed first: a legacy install moves onto the new core through that checkpoint. Run the same cutover command (same options, a dry run stays a dry run) with --release ${release.min_from}`;
+  if (release.legacy !== undefined || release.min_from === null) return null;
+  return `${release.release} needs ${release.min_from} installed first and carries no cutover: a legacy install moves onto the new core only through a release that names its legacy product (the manifest's legacy field, which must be the sha in <legacy root>/data/applied-product), or through ${release.min_from} when that checkpoint imports it. Run the same cutover command (same options, a dry run stays a dry run) with that release`;
 }
 
 /** The host-side reasons `checked` stops (the release and owner verdict comes from the importer). Empty: go on. */

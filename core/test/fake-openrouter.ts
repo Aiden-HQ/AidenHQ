@@ -41,8 +41,8 @@ export function answer(text: string, o: { items?: Record<string, unknown>[]; cos
   ];
 }
 
-// `route` answers a request before the shared script (a per-caller script, keyed by its headers).
-export function fakeServer(o: { prefix?: string; models?: unknown; modelsMs?: number; token?: () => unknown; /** The token endpoint refuses instead (a revoked refresh token). */ tokenFails?: { status: number; body: unknown }; route?: (headers: Headers, body: Record<string, unknown>) => Reply | undefined } = {}) {
+// `route` answers a request before the shared script (a per-caller script, keyed by its headers); `path` is after the prefix (`/responses`, `/messages`, …).
+export function fakeServer(o: { prefix?: string; models?: unknown; modelsMs?: number; token?: () => unknown; /** The token endpoint refuses instead (a revoked refresh token). */ tokenFails?: { status: number; body: unknown }; route?: (headers: Headers, body: Record<string, unknown>, path: string) => Reply | undefined } = {}) {
   const prefix = o.prefix ?? "/api/v1";
   const requests: Recorded[] = [];
   const served = new Map<string, { name: string; lag: number }>();
@@ -76,7 +76,7 @@ export function fakeServer(o: { prefix?: string; models?: unknown; modelsMs?: nu
       const raw: unknown = await req.json();
       const body = typeof raw === "object" && raw !== null && !Array.isArray(raw) ? Object.fromEntries(Object.entries(raw)) : {};
       requests.push({ path, body, headers: req.headers, at });
-      const r = o.route?.(req.headers, body) ?? script.shift() ?? { events: answer("ok") };
+      const r = o.route?.(req.headers, body, path) ?? script.shift() ?? { events: answer("ok") };
       if (r.headersMs) await sleep(r.headersMs);
       if (r.body !== undefined || !r.events) return new Response(r.body ?? "", { status: r.status ?? 500, ...(r.headers ? { headers: r.headers } : {}) });
       const events = r.events;

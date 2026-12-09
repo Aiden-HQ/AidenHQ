@@ -16,6 +16,8 @@ export const pushApi = {
   },
   rename: (id: string, label: string) => kernel.patch<Of<typeof C.Ok>>(path`/api/push/${id}`, { label } satisfies In<typeof C.PushRename>),
   remove: (id: string) => kernel.del<Of<typeof C.Ok>>(path`/api/push/${id}`),
+  /** Every installed notice transport and whether it can send now. */
+  channels: () => kernel.get<Of<typeof C.NotifyChannels>>("/api/notify/channels"),
   /** One fixed test message through one channel alone (the channel's module name), and what it answered. */
   test: (transport: string) => kernel.post<NotifyTestResult>("/api/notify/test", { transport } satisfies In<typeof C.NotifyTestInput>),
 };

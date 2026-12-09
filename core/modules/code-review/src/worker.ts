@@ -6,7 +6,7 @@ import { report, runDetail } from "./detail.ts";
 import legacyImport from "./legacy-import.ts";
 import { overview } from "./overview.ts";
 import page from "./page.html" with { type: "text" };
-import { codeReviewAvailable, codeReviewCatalog, codeReviewCombos, codeReviewConfig, codeReviewRepoOptions, codeReviewDismiss, codeReviewFindings, codeReviewGate, codeReviewResolve, gate, reviewModels } from "./tools.ts";
+import { codeReviewAvailable, codeReviewCatalog, codeReviewCombos, codeReviewConfig, codeReviewRepoOptions, codeReviewDismiss, codeReviewFindings, codeReviewGate, codeReviewResolve, gate, reviewModels, reviewTargets } from "./tools.ts";
 import { onCheckFinished } from "./runs.ts";
 import { onHeadChanged, onPostOutcome, onPullRequest, reviewFork } from "./subscriber.ts";
 
@@ -74,7 +74,7 @@ const DECLARED = {
     },
     code_review_audit: {
       description:
-        "A repository audit: one review run per lens over the whole tree at one commit: { repo: owner/name, commit: the full 40-character sha, lenses? (some of correctness, security, maintainability, performance, ui; default all), options? (catalog option ids, code_review_catalog lists them: each is its own run instead of the lenses), paths? (the repo's file paths, to check each option fits) }. Posts no review and gates no merge (a deepsec option on a repo not yet set up can open its setup pull request, a gated GitHub write). Returns each run's id; code_review_runs shows what each came to.",
+        "A repository audit: one review run per lens over the whole tree at one commit: { repo: owner/name, commit: the full 40-character sha, lenses? (some of correctness, security, maintainability, performance, ui; default all), options? (catalog option ids, code_review_catalog lists them: each is its own run instead of the lenses), paths? (the repo's file paths, to check each option fits), combo? ({ model, effort }: one model for every check that calls one, in place of each option's own; the owner's to choose, so an agent leaves it out) }. Posts no review and gates no merge (a deepsec option on a repo not yet set up can open its setup pull request, a gated GitHub write). Returns each run's id; code_review_runs shows what each came to.",
       input_schema: objectSchema(
         {
           repo: REPO,
@@ -82,6 +82,7 @@ const DECLARED = {
           lenses: { type: "array", items: { enum: ["correctness", "security", "maintainability", "performance", "ui"] } },
           options: { type: "array", minItems: 1, items: { type: "string" }, description: "catalog option ids" },
           paths: { type: "array", items: { type: "string" }, description: "the repo's file paths" },
+          combo: objectSchema({ model: { type: "string", maxLength: 200 }, effort: { type: "string", maxLength: 20 } }, ["model", "effort"]),
         },
         ["repo", "commit"],
       ),
@@ -137,6 +138,7 @@ export default defineModule({
     // The merge rule's one read: has the review gate passed for this repo, PR and head.
     review: (rest, input, ctx) => {
       if (rest === "models") return reviewModels(ctx);
+      if (rest === "targets") return reviewTargets(ctx);
       if (rest !== "gate") throw new Error(`code-review has no review op ${rest}`);
       return gate(input, ctx);
     },

@@ -13,7 +13,7 @@ const DEADMAN_MS = 5 * 60_000;
 const SERVICE_DOWN_MS = 5 * 60_000;
 
 /** The kernel's model canary report (`GET /v1/canary`): the models whose endpoint refused the release's minimal request. */
-export const CanaryReport = z.object({ release: z.string(), problems: z.array(z.object({ model: z.string(), status: z.number(), error: z.string() })) });
+export const CanaryReport = z.object({ release: z.string(), problems: z.array(z.object({ model: z.string(), route: z.enum(["responses", "chat/completions", "messages"]), status: z.number(), error: z.string() })) });
 
 export type HealthDeps = {
   store: StateStore;
@@ -95,7 +95,7 @@ export function createHealth(d: HealthDeps) {
       const canary = await d.canary?.().catch(() => undefined);
       for (const p of canary?.problems ?? []) {
         const release = canary?.release ?? "";
-        await once(`model:${release}:${p.model}`, `After updating to ${release}, the model ${p.model} refuses requests (HTTP ${p.status}): ${p.error}. Agents set to it fail until it is fixed: choose another model in Settings, or update again once a fix is out.`);
+        await once(`model:${release}:${p.route}:${p.model}`, `After updating to ${release}, the model ${p.model} refuses requests on its ${p.route} route (HTTP ${p.status}): ${p.error}. Agents set to it fail until it is fixed: choose another model in Settings, or update again once a fix is out.`);
       }
       const url = await d.deadman();
       if (url && t - deadmanAt >= DEADMAN_MS && (await d.ready())) {

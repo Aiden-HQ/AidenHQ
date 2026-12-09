@@ -174,6 +174,36 @@ test("teammates come from manifests: the list, the roster's card, and start resu
   expect(await start()).toEqual({ status: 200, body: { resumed: 0 } });
   // Once ever: a second start files no second first look.
   expect(await looks()).toHaveLength(2);
+  // Its first look: running until its runs end; a failed run is run again once per press, and a finished one is left alone.
+  const trial = async () => (await x.call("GET", "/api/teammates/:ref/trial", { params: { ref: "probe:aide" } })).body;
+  const retry = async () => (await x.call("POST", "/api/teammates/:ref/retry", { params: { ref: "probe:aide" } })).body;
+  expect(await trial()).toEqual({ state: "running", found: [] });
+  expect(await retry()).toEqual({ retried: 0 });
+  const attempt = async (marker: string, state: string) => {
+    await x.q(
+      `insert into core.work_items (workspace_id, id, agent_id, task_id, from_rev, to_rev, origin_key)
+       select m.workspace_id, m.marker, t.assignee_agent_id, t.id, 0, 1, m.marker from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id where m.workspace_id = $1 and m.marker = $2`,
+      [x.ws, marker],
+    );
+    await x.q(
+      `insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, state)
+       select m.workspace_id, 'att-' || m.marker, t.assignee_agent_id, t.id, m.marker, m.marker, 'owner', $3 from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id where m.workspace_id = $1 and m.marker = $2`,
+      [x.ws, marker, state],
+    );
+  };
+  await attempt("run:trial:probe.own", "done");
+  await attempt("run:trial:probe.staff", "failed");
+  expect(await trial()).toEqual({ state: "failed", found: [] });
+  // Home reads the same look: the staff's failed run counts.
+  expect(z.object({ getStarted: z.object({ teammate: z.object({ look: z.string() }) }) }).parse((await x.call("GET", "/api/home")).body).getStarted.teammate.look).toBe("failed");
+  expect(await retry()).toEqual({ retried: 1 });
+  expect(await retry()).toEqual({ retried: 0 });
+  expect((await looks()).map((r) => r.marker)).toContain("run:trial:probe.staff:retry:1");
+  expect(await trial()).toEqual({ state: "running", found: [] });
+  await attempt("run:trial:probe.staff:retry:1", "done");
+  expect(await trial()).toEqual({ state: "done", found: [] });
+  expect((await x.call("GET", "/api/teammates/:ref/trial", { params: { ref: "probe:nobody" } })).status).toBe(404);
+  expect((await x.call("POST", "/api/teammates/:ref/retry", { params: { ref: "probe:shy" } })).body).toMatchObject({ code: "not_on_team" });
   expect((await x.call("POST", "/api/teammates/:ref/start", { params: { ref: "probe:shy" } })).body).toMatchObject({ code: "not_on_team" });
   expect((await x.call("POST", "/api/teammates/:ref/start", { params: { ref: "probe:nobody" } })).status).toBe(404);
   expect((await x.call("POST", "/api/teammates/:ref/start", { params: { ref: "probe:aide" }, user: null })).status).toBe(403);

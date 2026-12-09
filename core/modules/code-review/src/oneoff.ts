@@ -112,5 +112,6 @@ export async function runsOf(input: unknown, ctx: HostApi) {
      where ($1 = '' or r.repo = $1) and (($2::int is null and r.number > 0) or r.number = $2) and ($3::int is null or r.created_at > now() - make_interval(days => $3)) order by r.created_at desc limit $4`,
     [repo, number ?? null, days, limit],
   );
-  return { runs: rows.map((r) => ({ ...r, title: text(r.title).slice(0, 200) })) };
+  // The list shows a reason's head; the run's detail keeps it whole.
+  return { runs: rows.map((r) => ({ ...r, why: typeof r.why === "string" ? r.why.slice(0, 500) : r.why, title: text(r.title).slice(0, 200) })) };
 }
