@@ -212,7 +212,7 @@ export async function boardRead(tx: Tx, i: BoardIn): Promise<Board> {
   };
 }
 
-const CommentRow = z.object({ id: z.string(), body: z.string(), kind: z.enum(["comment", "notice"]), authority: z.enum(["owner", "external"]), at: z.date(), author: z.object({ kind: z.string(), user: z.string().optional(), connection: z.string().optional(), externalId: z.string().optional() }), user_name: z.string().nullable(), agent_name: z.string().nullable(), corrected: z.boolean() });
+const CommentRow = z.object({ id: z.string(), body: z.string(), kind: z.enum(["comment", "notice"]), authority: z.enum(["owner", "external"]), at: z.date(), author: z.object({ kind: z.string(), user: z.string().optional(), connection: z.string().optional(), externalId: z.string().optional(), attempt: z.string().optional() }), user_name: z.string().nullable(), agent_name: z.string().nullable(), corrected: z.boolean() });
 
 // The task as the drawer shows it. Everything not the owner's own words is marked untrusted.
 export async function issueRead(tx: Tx, i: BoardIn, id: string): Promise<IssueView | undefined> {
@@ -263,7 +263,7 @@ export async function issueRead(tx: Tx, i: BoardIn, id: string): Promise<IssueVi
       const me = k === "user" && m.author.user === i.user;
       const kind = me ? "me" : k === "user" || k === "agent" || k === "connector" || k === "schedule" ? k : "system";
       const name = me ? "You" : (m.user_name ?? m.agent_name ?? m.author.externalId ?? m.author.connection ?? kind);
-      return { id: m.id, body: m.body, kind: m.kind, author: { kind, name }, untrusted: !(k === "user" && m.authority === "owner") && k !== "system" && k !== "schedule", corrected: m.corrected, createdAt: iso(m.at) };
+      return { id: m.id, body: m.body, kind: m.kind, author: { kind, name }, untrusted: !(k === "user" && m.authority === "owner") && k !== "system" && k !== "schedule", corrected: m.corrected, ...(k === "agent" && m.author.attempt ? { attempt: m.author.attempt } : {}), createdAt: iso(m.at) };
     }),
     files: files.rows.map((f) => z.object({ id: z.string(), name: z.string(), mime: z.string(), size: Num }).transform((x) => ({ id: x.id, name: x.name, type: x.mime, size: x.size })).parse(f)),
     parentRef: parent?.rows[0] ? ref(parent.rows[0]) : null,

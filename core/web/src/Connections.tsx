@@ -62,7 +62,8 @@ export function ConnectionsView({ add, onSignIn }: { add?: boolean; onSignIn: ()
       {tileLine(t)}
     </Tile>
   );
-  const sel = all.find((t) => t.name === open);
+  // An old link names a module (#/connect/<module>): its first tile opens.
+  const sel = all.find((t) => t.name === open) ?? all.find((t) => t.module === open);
   // The page's one primary action is the thing that matters most: a model for Aiden, else a connection that stopped working; with neither,
   // adding a connection. Optional ones that were never set up are quiet rows.
   const activeModel = d?.model.providers.find((p) => p.id === d.model.active);

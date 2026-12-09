@@ -99,13 +99,14 @@ export function HomeView({ card, name, onSignIn, toast, mobile, timezone, front,
   const reload = q.reload;
   const [pane, setPane] = useState<Pane>(null);
   // Home is open (or comes back to the front): what the phone showed is read, so its notifications and badge clear.
+  const shownHome = !!data && !q.stale;
   useEffect(() => {
-    if (!front) return;
+    if (!front || !shownHome) return;
     const clear = () => document.visibilityState === "visible" && void clearDelivered();
     clear();
     document.addEventListener("visibilitychange", clear);
     return () => document.removeEventListener("visibilitychange", clear);
-  }, [front]);
+  }, [front, shownHome]);
   const [notify, setNotify] = useState(() => {
     try {
       return pushSupported() && !hereId() && localStorage.getItem(NOTIFY_KEY) !== "no";
@@ -178,7 +179,7 @@ export function HomeView({ card, name, onSignIn, toast, mobile, timezone, front,
   useEffect(() => {
     if (reviewing && !picked.length) setReviewing(false);
   }, [reviewing, picked.length]);
-  const stopSelecting = () => (setSelecting(false), setTicked(new Set()), setReviewing(false), setRejectAsk(false));
+  const stopSelecting = () => (setSelecting(false), setTicked(new Set()), setReviewing(false), setRejectAsk(false), setReason(""));
   const tick = (k: string) => setTicked((t) => { const n = new Set(t); if (n.has(k)) n.delete(k); else n.add(k); return n; });
 
   // Home is marked seen once its Since card has been on screen: the visit's first snapshot, then only a later one that lists
@@ -288,7 +289,7 @@ export function HomeView({ card, name, onSignIn, toast, mobile, timezone, front,
     }
     setRejecting(false);
     if (failed) toast(`${failed} could not be rejected: they changed or were already handled`);
-    else (stopSelecting(), setReason(""));
+    else stopSelecting();
     void reload();
   };
   // ignore: a failed key action was already said by fail()
@@ -395,7 +396,7 @@ export function HomeView({ card, name, onSignIn, toast, mobile, timezone, front,
                       <form className="home-batch-reject" onSubmit={(e) => (e.preventDefault(), void rejectPicked())}>
                         <Input value={reason} onChange={(e) => setReason(e.target.value)} maxLength={500} placeholder="Why not? (optional, each agent is told)" aria-label="Reason for rejecting" autoFocus />
                         <Button type="submit" size="sm" variant="danger" disabled={!picked.length || rejecting}>{rejecting ? "Rejecting…" : `Reject ${picked.length}`}</Button>
-                        <Button size="sm" variant="quiet" disabled={rejecting} onClick={() => setRejectAsk(false)}>Cancel</Button>
+                        <Button size="sm" variant="quiet" disabled={rejecting} onClick={() => (setRejectAsk(false), setReason(""))}>Cancel</Button>
                       </form>
                     ) : (
                       <>

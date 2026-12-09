@@ -166,7 +166,7 @@ export function ApprovalCard({ d, open, inline, unfold, hold }: { d: DecisionRow
   // An expired card (timed out, or replaced by a newer request) folds to one muted line; a tap shows it whole.
   const [unfolded, setUnfolded] = useState(false);
   const who = d.agent?.name ?? "An agent";
-  if (!inline && d.decision?.state === "expired" && !unfolded && !unfold) {
+  if (d.decision?.state === "expired" && !seenPending && !unfolded && !unfold) {
     const replaced = /replaced/i.test(d.reason ?? d.outcome ?? "");
     return (
       <li className="approval-folded">

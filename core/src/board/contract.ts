@@ -173,6 +173,8 @@ export const CommentView = z.object({
   untrusted: z.boolean(),
   /** An agent reply the owner marked "Not right". */
   corrected: z.boolean(),
+  /** The run an agent reply was written in (an attempt of this task), when it names one. */
+  attempt: Id.optional(),
   createdAt: At,
 });
 export type CommentView = z.infer<typeof CommentView>;

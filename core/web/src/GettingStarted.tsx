@@ -57,7 +57,7 @@ const LOOK: Record<NonNullable<GetStarted["teammate"]>["look"], (name: string) =
   failed: (name) => `${name}'s first look didn't finish. Open their page to see why.`,
 };
 
-function Item({ n, step, title, tag, status, href, retry, open, onToggle, children }: { n: number; step: Step; title: string; tag?: string; status?: string; href?: string; retry?: ReactNode; open: boolean; onToggle: () => void; children: ReactNode }) {
+function Item({ n, step, title, tag, status, href, open, onToggle, children }: { n: number; step: Step; title: string; tag?: string; status?: string; href?: string; open: boolean; onToggle: () => void; children: ReactNode }) {
   const done = step.state === "done";
   const skipped = step.state === "skipped";
   return (
@@ -71,7 +71,7 @@ function Item({ n, step, title, tag, status, href, retry, open, onToggle, childr
       </button>
       <div className="gs-body" hidden={!open}>{done ? <p className="gs-text">All set.</p> : children}</div>
       {/* The teammate's first look stays in view (not folded into the step) while its trial runs or after it fails. */}
-      {status && <p className="gs-text gs-look">{status} {retry} {href && <a href={href}>Open their page</a>}</p>}
+      {status && <p className="gs-text gs-look">{status} {href && <a href={href}>Open their page</a>}</p>}
     </li>
   );
 }
@@ -138,9 +138,7 @@ function useStart(row: TeammateRow | null, reload: () => Promise<unknown>, onSig
   return { busy, error, start };
 }
 
-const SETUP_ID = /^[a-z0-9-]{1,63}$/;
-
-/** The recommended teammate: what it does, what it reads (each connection with its Set up), and Start. Once started, its first look. */
+/** The recommended teammate: what it does, what it reads (each connection opens its Connect), and Start. Once started, its first look. */
 function TeammateItem({ t, modelReady, onSignIn, reload }: { t: NonNullable<GetStarted["teammate"]>; modelReady: boolean; onSignIn: () => void; reload: () => Promise<unknown> }) {
   const row = useTeammateRow(t.key, onSignIn);
   const { busy, error, start } = useStart(row, reload, onSignIn);
@@ -153,7 +151,7 @@ function TeammateItem({ t, modelReady, onSignIn, reload }: { t: NonNullable<GetS
           {row.connections.map((m) => (
             <li key={m}>
               <span>{moduleTitle(m)}</span>
-              <LinkButton size="sm" href={SETUP_ID.test(m) ? `#/connections/setup/${m}` : "#/connections"}>Set up</LinkButton>
+              <LinkButton size="sm" href={`#/connections?connect=${encodeURIComponent(m)}`}>Connect</LinkButton>
             </li>
           ))}
         </ul>
@@ -164,18 +162,6 @@ function TeammateItem({ t, modelReady, onSignIn, reload }: { t: NonNullable<GetS
         {startable && !modelReady && <span className="gs-hint">{t.name} takes a first look as soon as a model is connected.</span>}
       </div>
       {error && <p className="gs-error" role="alert">{error}</p>}
-    </>
-  );
-}
-
-/** The first look failed: it can be tried again from Home (the same Start the Hire page has). */
-function RetryLook({ t, reload, onSignIn }: { t: NonNullable<GetStarted["teammate"]>; reload: () => Promise<unknown>; onSignIn: () => void }) {
-  const row = useTeammateRow(t.key, onSignIn);
-  const { busy, error, start } = useStart(row, reload, onSignIn);
-  return (
-    <>
-      <Button size="sm" disabled={busy || !row} onClick={() => void start()}>{busy ? "Starting…" : "Retry"}</Button>
-      {error && <span className="gs-error" role="alert"> {error}</span>}
     </>
   );
 }
@@ -244,7 +230,7 @@ export function GetStartedCard({ gs, reload, onSignIn }: { gs: GetStarted; reloa
   };
   if (gs.phase === "done" && !reopened) {
     if (dismissed) return null;
-    const skipped = steps.filter((x) => x.state === "skipped");
+    const skipped = steps.filter((x) => x.state !== "done");
     return (
       <section className="gs-card gs-done enter" aria-label="Get started">
         <span className="gs-done-mark" aria-hidden><Check /></span>
@@ -253,7 +239,7 @@ export function GetStartedCard({ gs, reload, onSignIn }: { gs: GetStarted; reloa
           <span>{summary(gs)}</span>
           {skipped.length > 0 && (
             <span className="gs-done-skipped">
-              {skipped.map((x) => <Button key={x.id} variant="quiet" size="sm" disabled={busy} onClick={() => void skip(x.id as "teammate" | "reach", false).then(() => setReopened(true))}>Set up: {titleOf(x.id, gs)}</Button>)}
+              {skipped.map((x) => <Button key={x.id} variant="quiet" size="sm" disabled={busy} onClick={() => void (x.state === "skipped" && x.id !== "model" ? skip(x.id, false) : Promise.resolve()).then(() => setReopened(true))}>Set up: {titleOf(x.id, gs)}</Button>)}
             </span>
           )}
         </div>
@@ -284,7 +270,7 @@ export function GetStartedCard({ gs, reload, onSignIn }: { gs: GetStarted; reloa
         {steps.map((s, i) => {
           const skippable = s.id === "model" ? null : s.id;
           return (
-          <Item key={s.id} n={i + 1} step={s} title={titleOf(s.id, gs)} open={shown === s.id} onToggle={() => setOpen(shown === s.id ? null : s.id)} tag={s.id === "model" ? "Required" : undefined} status={s.id === "teammate" && gs.teammate && s.state === "done" ? LOOK[gs.teammate.look](gs.teammate.name) : undefined} href={gs.teammate ? `#/agents/t/${gs.teammate.key}` : undefined} retry={s.id === "teammate" && gs.teammate?.look === "failed" ? <RetryLook t={gs.teammate} reload={reload} onSignIn={onSignIn} /> : undefined}>
+          <Item key={s.id} n={i + 1} step={s} title={titleOf(s.id, gs)} open={shown === s.id} onToggle={() => setOpen(shown === s.id ? null : s.id)} tag={s.id === "model" ? "Required" : undefined} status={s.id === "teammate" && gs.teammate && s.state === "done" ? LOOK[gs.teammate.look](gs.teammate.name) : undefined} href={gs.teammate ? `#/agents/t/${gs.teammate.key}` : undefined}>
             {!skippable ? (
               <Body id={s.id} gs={gs} onSignIn={onSignIn} reload={reload} />
             ) : s.state === "skipped" ? (

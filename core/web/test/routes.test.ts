@@ -1,7 +1,7 @@
 // Every address this port moved lands on its new door once (App.tsx MOVED), the addresses agents link never move, closing
 // an overlay goes back to the page under it, and the Agents door's sidebar lists the module pages after its own.
 import { afterEach, describe, expect, it } from "bun:test";
-import { MOVED, movedTo, parseRoute, type Route } from "../src/App";
+import { MOVED, movedTo, openPendingAsk, parseRoute, type Route } from "../src/App";
 import { resetAskForTest } from "../src/AskAiden";
 import { sidebarOf } from "../src/Shell";
 import { unmountApp } from "./app-fixture";
@@ -78,8 +78,10 @@ describe("the old Ask link", () => {
     try {
       location.hash = "#/c/?text=what%20is%20due";
       parseRoute();
+      openPendingAsk();
       location.hash = "#/c/?to=open-loops";
       parseRoute();
+      openPendingAsk();
     } finally {
       window.removeEventListener("aidenhq:ask", on);
       resetAskForTest();

@@ -3,10 +3,10 @@
 import type { CommentView, Thread } from "./kernel-chat";
 
 /** The speaker of a comment, as the chat draws it: the owner's bubble, an agent's reply, text from someone else, or a progress note. */
-export type Line = { id: string; at: string; who: "me" | "agent" | "other" | "note"; name: string; text: string; fenced: boolean; /** An agent reply the owner marked "Not right". */ corrected: boolean };
+export type Line = { id: string; at: string; who: "me" | "agent" | "other" | "note"; name: string; text: string; fenced: boolean; /** An agent reply the owner marked "Not right". */ corrected: boolean; /** The run the reply was written in. */ attempt?: string };
 
 export function lineOf(c: CommentView): Line {
-  const base = { id: c.id, at: c.createdAt, name: c.author.name, text: c.body, corrected: c.corrected };
+  const base = { id: c.id, at: c.createdAt, name: c.author.name, text: c.body, corrected: c.corrected, ...(c.attempt ? { attempt: c.attempt } : {}) };
   if (c.kind === "notice" || c.author.kind === "system" || c.author.kind === "schedule") return { ...base, who: "note", fenced: false };
   if (c.author.kind === "me") return { ...base, who: "me", fenced: false };
   if (c.author.kind === "agent") return { ...base, who: "agent", fenced: false };
@@ -81,16 +81,11 @@ export function shortTitle(title: string, max = 56): string {
   return `${(space > max * 0.6 ? cut.slice(0, space) : cut).replace(/[\s,:;(—–-]+$/, "")}…`;
 }
 
-/** The run a reply came from: the newest attempt that had started by the reply and had not ended before it, as "Ran for 12s". */
-export function runOf(attempts: { id: string; startedAt: string; endedAt: string | null }[], at: string): { id: string; seconds: number } | null {
-  const t = Date.parse(at);
-  let best: (typeof attempts)[number] | null = null;
-  for (const a of attempts) {
-    const start = Date.parse(a.startedAt);
-    if (!a.endedAt || start > t || Date.parse(a.endedAt) < t - 2_000) continue;
-    if (!best || start > Date.parse(best.startedAt)) best = a;
-  }
-  return best ? { id: best.id, seconds: Math.max(0, Math.round((Date.parse(best.endedAt!) - Date.parse(best.startedAt)) / 1000)) } : null;
+/** The run an agent reply was written in, as "Ran for 12s": its attempt on this task, once the attempt has ended. */
+export function runOf(attempts: { id: string; startedAt: string; endedAt: string | null }[], attempt: string | undefined): { id: string; seconds: number } | null {
+  const a = attempt ? attempts.find((x) => x.id === attempt) : undefined;
+  if (!a?.endedAt) return null;
+  return { id: a.id, seconds: Math.max(0, Math.round((Date.parse(a.endedAt) - Date.parse(a.startedAt)) / 1000)) };
 }
 
 /** "12s", or "3m 4s" from a minute on. */

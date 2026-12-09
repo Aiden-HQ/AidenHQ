@@ -188,7 +188,7 @@ export function Conversation({ agent: asked, task, mobile, mates, go, onSignIn, 
         return (
           <div key={"type" in l ? l.key : l.id} className="conv-item">
             {sep && <div className="day-sep">{dayLabel(at)}</div>}
-            {"type" in l ? <NoteFold lines={l.items} from={l.at} until={l.until} prefix={prefix} /> : <LineView l={l} mates={mates} prefix={prefix} notRight={notRight} run={l.who === "agent" ? runOf(thread?.attempts ?? [], l.at) : null} />}
+            {"type" in l ? <NoteFold lines={l.items} from={l.at} until={l.until} prefix={prefix} /> : <LineView l={l} mates={mates} prefix={prefix} notRight={notRight} run={l.who === "agent" ? runOf(thread?.attempts ?? [], l.attempt) : null} />}
           </div>
         );
       }),

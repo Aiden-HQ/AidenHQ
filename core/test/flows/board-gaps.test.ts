@@ -272,6 +272,11 @@ test("Not right files a correction tied to the reply, as the owner's word on the
   // The drawer marks the reply that was corrected, and only it.
   const view = z.object({ comments: z.array(z.object({ id: z.string(), corrected: z.boolean() })) }).parse((await x.call("GET", "/api/tasks/:id", { params: { id: task } })).body);
   expect(view.comments.filter((c) => c.corrected).map((c) => c.id)).toEqual([reply]);
+  // An agent's reply names the run it was written in, so the chat can link its trace.
+  const named = z.object({ comments: z.array(z.object({ id: z.string(), attempt: z.string().optional() })), attempts: z.array(z.object({ id: z.string() })) }).parse((await x.call("GET", "/api/tasks/:id", { params: { id: task } })).body);
+  const ran = named.comments.find((c) => c.id === reply)?.attempt;
+  expect(ran).toBeString();
+  expect(named.attempts.map((a) => a.id)).toContain(ran!);
   // The owner's word is input: the agent runs again.
   await x.settled(task, 2);
   // A reply that isn't an agent's on this task is refused, and nothing is filed.

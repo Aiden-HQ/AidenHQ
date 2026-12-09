@@ -150,6 +150,16 @@ const AGENT_TABS = "overview|activity|handbook|settings";
 const KEY = "[a-z0-9-]+";
 const isTasksView = (v: string | null): v is TasksView => v === "mine" || v === "delegated" || v === "all";
 
+/** Ask Aiden's text from an old `#/c/?text=…` link: opened once the navigation (which closes the phone's sheet) is done. */
+let pendingAsk: { text?: string } | null = null;
+/** Opens Ask Aiden for the old Ask link parseRoute found, if any. */
+export function openPendingAsk(): void {
+  if (!pendingAsk) return;
+  const ask = pendingAsk;
+  pendingAsk = null;
+  openAsk(ask);
+}
+
 export function parseRoute(): Route {
   let h = hashPath();
   const moved = movedTo(h);
@@ -158,7 +168,7 @@ export function parseRoute(): Route {
     const ask = /^c\/?(?:\?([\s\S]*))?$/.exec(h);
     if (ask) {
       const p = new URLSearchParams(ask[1] ?? "");
-      if (!p.has("to")) openAsk({ text: p.get("text") ?? undefined });
+      if (!p.has("to")) pendingAsk = { text: p.get("text") ?? undefined };
     }
     history.replaceState(null, "", `#/${moved}`);
     h = hashPath();
@@ -421,6 +431,7 @@ export function App() {
       } else setRoute(r);
       // Below 1000px Ask Aiden is a full-screen sheet (shell.css): a link followed from it (a task, a run) shows at once.
       if (matchMedia("(max-width: 1000px)").matches) closeAsk();
+      openPendingAsk();
     };
     hash();
     window.addEventListener("hashchange", hash);
