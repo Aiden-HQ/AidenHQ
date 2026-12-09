@@ -90,6 +90,23 @@ test("a numeric chat id a legacy list held unquoted is carried as text", async (
   expect(report.listed.map((l) => l.ref)).not.toContain("chat_exclude_chats");
 });
 
+test("legacy's bare maintainer_repos list is carried as the github module's { repos } object", async () => {
+  const entries = [{ repo: "Aiden-HQ/AidenHQ", security_prs: true, triage: "new+backlog", actions: { duplicate: "close", invalid: "label", fixed: "label" }, no_reply_days: 1 }, "Aiden-HQ/other"];
+  const kit = moduleFacts("gh", { settings: { maintainer_repos: { title: "Repos", type: "object", default: { repos: [] } } } });
+  const x = await open({ modulesFacts: [kit], modules: [{ name: "gh", enabled: true }], instance: `settings:\n  maintainer_repos: ${JSON.stringify(entries)}\n` });
+  const report = await x.run();
+  expect(await x.w.value("maintainer_repos")).toEqual({ repos: entries });
+  expect(report.listed.map((l) => l.ref)).not.toContain("maintainer_repos");
+});
+
+test("a maintainer_repos value that is not legacy's list is left as it is, so the setting refuses it", async () => {
+  const kit = moduleFacts("gh", { settings: { maintainer_repos: { title: "Repos", type: "object", default: { repos: [] } } } });
+  const x = await open({ modulesFacts: [kit], modules: [{ name: "gh", enabled: true }], instance: "settings:\n  maintainer_repos: nonsense\n" });
+  const report = await x.run();
+  expect(await x.w.value("maintainer_repos")).toEqual({ repos: [] });
+  expect(report.listed.map((l) => l.ref)).toContain("maintainer_repos");
+});
+
 test("Slack's events mode is what legacy used: its own slack_events, else legacy's default, Socket Mode", async () => {
   const slack = () => [moduleFacts("slack", { settings: { slack_events: { title: "Slack events", default: "socket", values: ["socket", "http"] } } })];
   const hosted = await open({ modulesFacts: slack(), modules: [{ name: "slack", enabled: true }], instance: "settings:\n  slack_events: http\n" });
