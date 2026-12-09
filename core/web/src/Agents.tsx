@@ -1,14 +1,17 @@
 // Agents › All agents (#/agents/all): every agent as an org tree, where it stands, what it is on now, its next scheduled run and its
 // last result; a row opens in place to the rest. Above it, what needs attention: failed work, work with nothing to wake it and
 // subscriptions that fell behind (Resync). "Pause every agent" is one save with Undo.
-import { useState, type CSSProperties, type MouseEvent } from "react";
+import { useEffect, useState, type CSSProperties, type MouseEvent } from "react";
 import { useLive } from "./events";
-import { agentChange, agentsApi, enabledRev, takesChat, type BehindRow, type RosterAgent } from "./kernel-agents";
+import { agentChange, agentsApi, enabledRev, takesChat, type BehindRow, type RosterAgent, type Scorecard, type TaskRef } from "./kernel-agents";
 import { SignInRequired } from "./kernel";
 import { SavedReceipt, useLiveSave } from "./live-save";
 import { QUERIES, useQuery } from "./queries";
 import { FleetSkeleton, Updating } from "./Skeleton";
-import { Button, Dialog, Face, ListRow, ListRows, StatusDot, faceStateOf, type StatusTone } from "./ui";
+import { useBuildInClaude } from "./modules/apps-platform/build-in-claude";
+import { usdShort } from "./format";
+import { Button, Dialog, Face, LinkButton, ListRow, ListRows, StatusDot, faceStateOf, type StatusTone } from "./ui";
+import { titleOf } from "./shared/library-title";
 import { ago, elapsed, runAt as when } from "./util";
 import "./agent-work.css";
 
@@ -71,6 +74,8 @@ export function CrewView({ onSignIn }: { onSignIn: () => void }) {
   const [open, setOpen] = useState<Set<string>>(new Set());
   const [ask, setAsk] = useState(false);
   const [busy, setBusy] = useState(false);
+  const home = useQuery(QUERIES.home, onSignIn).data;
+  const claude = useBuildInClaude("teammate");
   const roster = q.data?.roster;
   const header = (sub: string) => (
     <header className="page-head">
@@ -81,6 +86,8 @@ export function CrewView({ onSignIn }: { onSignIn: () => void }) {
       <span className="spacer" />
       <SavedReceipt live={live} />
       {roster?.some((a) => a.state !== "paused") && <Button variant="quiet" onClick={() => setAsk(true)}>Pause every agent</Button>}
+      <Button variant="quiet" title="Copies a prompt for your own Claude Code or Codex session; the agent lands here when it is done" onClick={() => void claude.start()}>Build in Claude</Button>
+      <LinkButton variant="primary" href="#/agents/hire">New agent</LinkButton>
     </header>
   );
   if (!roster)
@@ -107,24 +114,42 @@ export function CrewView({ onSignIn }: { onSignIn: () => void }) {
       setAsk(false);
     }
   };
+  const needsOf = (key: string) => home?.needs.rows.filter((n) => n.agent?.key === key) ?? [];
+  // Home carries only the newest Needs-you rows: an agent's count from them is a floor, and none found proves nothing.
+  const needsPartial = !home || home.needs.total > home.needs.rows.length;
+  const platform = roster.filter((a) => !a.own);
+  const mine = roster.filter((a) => a.own);
+  const table = (label: string, agents: RosterAgent[]) => (
+    <section className="fleet-section" aria-label={label}>
+      <h2 className="fleet-section-head">{label}</h2>
+      <ul className="fleet" role="list" aria-label={label}>
+        <li className="fleet-cols" aria-hidden="true">
+          <span>Agent</span>
+          <span>Status</span>
+          <span>Now</span>
+          <span>Next run</span>
+          <span>Last result</span>
+          <span />
+        </li>
+        {orgTree(agents).map(({ a, depth }) => <AgentRow key={a.id} a={a} depth={depth} now={now} open={open.has(a.id)} toggle={() => toggle(a.id)} needs={needsOf(a.key)} partial={needsPartial} />)}
+      </ul>
+    </section>
+  );
   return (
     <main className="page wide">
       {header(`${roster.length} agents, ${working ? `${working} working now` : "none working now"}${needing ? `, ${needing} need${needing === 1 ? "s" : ""} you` : ""}`)}
+      {claude.panel}
       <FleetAttention attention={q.data!.attention} onChange={q.reload} onSignIn={onSignIn} />
       {q.error && <div className="offline">Offline: {q.error}. Retrying…</div>}
-      <section className="fleet-section" aria-label="Agents">
-        <ul className="fleet" role="list" aria-label="Agents">
-          <li className="fleet-cols" aria-hidden="true">
-            <span>Agent</span>
-            <span>Status</span>
-            <span>Now</span>
-            <span>Next run</span>
-            <span>Last result</span>
-            <span />
-          </li>
-          {orgTree(roster).map(({ a, depth }) => <AgentRow key={a.id} a={a} depth={depth} now={now} open={open.has(a.id)} toggle={() => toggle(a.id)} />)}
-        </ul>
-      </section>
+      {platform.length > 0 && table("Platform agents", platform)}
+      {mine.length > 0 ? (
+        table("Your agents", mine)
+      ) : (
+        <section className="fleet-section" aria-label="Your agents">
+          <h2 className="fleet-section-head">Your agents</h2>
+          <p className="empty-state">Agents you add show here. Use New agent to describe one; the Agent Architect designs it with you.</p>
+        </section>
+      )}
       <Dialog
         open={ask}
         onClose={() => setAsk(false)}
@@ -180,7 +205,9 @@ function FleetAttention({ attention, onChange, onSignIn }: { attention: { failed
   );
 }
 
-function AgentRow({ a, depth, now, open, toggle }: { a: RosterAgent; depth: number; now: number; open: boolean; toggle: () => void }) {
+const taskLink = (t: TaskRef) => <a key={t.id} href={`#/t/${t.id}`} title={t.title}>{t.identifier} {t.title}</a>;
+
+function AgentRow({ a, depth, now, open, toggle, needs, partial }: { a: RosterAgent; depth: number; now: number; open: boolean; toggle: () => void; needs: { task: TaskRef | null }[]; partial: boolean }) {
   const st = standing(a, now);
   const next = nextRun(a);
   const last = a.lastRunStatus ? outcome(a.lastRunStatus) : null;
@@ -194,7 +221,7 @@ function AgentRow({ a, depth, now, open, toggle }: { a: RosterAgent; depth: numb
           <span className="crew-portrait"><Face seed={a.key} state={faceStateOf(a)} size={36} label={a.name} /></span>
           <div className="fleet-name">
             <h3><span className="fleet-name-text">{a.name}</span></h3>
-            {a.key === "chief-of-staff" && <p>Your chief of staff</p>}
+            {(a.key === "chief-of-staff" ? "Your chief of staff" : a.title || a.teammate?.job) && <p title={a.description || undefined}>{a.key === "chief-of-staff" ? "Your chief of staff" : a.title || a.teammate?.job}</p>}
           </div>
         </div>
         <div className="fleet-status">
@@ -203,7 +230,13 @@ function AgentRow({ a, depth, now, open, toggle }: { a: RosterAgent; depth: numb
         </div>
         <div className={`fleet-now${busy ? "" : " is-empty"}`}>
           <span className="fleet-label">Now</span>
-          {busy && <span className="fleet-line">{[a.running ? `${a.running} running` : "", a.queued ? `${a.queued} queued` : ""].filter(Boolean).join(", ")}</span>}
+          {busy && (
+            <span className="fleet-line fleet-clip">
+              {a.now[0] ? taskLink(a.now[0]) : a.running ? `${a.running} running` : null}
+              {a.running > 1 && <span className="muted"> +{a.running - 1} more</span>}
+              {a.queued > 0 && <span className="muted">{a.now[0] ? ", " : ""}{a.queued} queued</span>}
+            </span>
+          )}
         </div>
         <div className={`fleet-next${next ? "" : " is-empty"}`}>
           <span className="fleet-label">Next</span>
@@ -218,7 +251,7 @@ function AgentRow({ a, depth, now, open, toggle }: { a: RosterAgent; depth: numb
           <span className="fleet-label">Last</span>
           {last && (
             <span className="fleet-line">
-              <span className={`run-status run-${last.tone}`}>{last.text}</span>
+              {a.lastTask ? <a className={`run-status run-${last.tone}`} href={`#/t/${a.lastTask.id}`} title={a.lastTask.title}>{last.text}</a> : <span className={`run-status run-${last.tone}`}>{last.text}</span>}
               {a.lastRunAt && <span className="time">{ago(a.lastRunAt, now)}</span>}
             </span>
           )}
@@ -232,6 +265,10 @@ function AgentRow({ a, depth, now, open, toggle }: { a: RosterAgent; depth: numb
           <section>
             <h4>About</h4>
             <dl className="fleet-facts">
+              <dt>From</dt>
+              <dd>{a.module ? `${titleOf(a.module)} module` : "Your agent"}</dd>
+              <dt>Today</dt>
+              <dd><TodaySpend id={a.key} /></dd>
               <dt>Model</dt>
               <dd title={a.model}>{a.model || "the default"}</dd>
               <dt>Parallel jobs</dt>
@@ -243,13 +280,42 @@ function AgentRow({ a, depth, now, open, toggle }: { a: RosterAgent; depth: numb
                 </>
               )}
             </dl>
+            {needs.length > 0 ? (
+              <p className="fleet-route"><b>{partial ? "At least " : ""}{needs.length} need{needs.length === 1 && !partial ? "s" : ""} you{needs[0]!.task ? ":" : ""}</b> {needs[0]!.task && taskLink(needs[0]!.task)}</p>
+            ) : partial ? null : (
+              <p className="fleet-empty">Nothing needs you.</p>
+            )}
             <div className="ap-bar">
               <a className="btn primary" href={`#/agents/all/${a.key}`}>Open {a.name}'s page</a>
               {takesChat(a) && a.state !== "paused" && <a className="btn" href={`#/agents/t/${a.key}`}>Chat with {a.name}</a>}
             </div>
           </section>
+          <section>
+            <h4>Running now</h4>
+            {a.now.length || a.queued ? (
+              <div className="fleet-jobs">
+                {a.now.map((t) => <div key={t.id} className="crew-job">{taskLink(t)}</div>)}
+                {a.running > a.now.length && <p className="muted">+{a.running - a.now.length} more running</p>}
+                {a.queued > 0 && <p className="agent-queued"><span className="queued-dot" /> {a.queued} queued</p>}
+              </div>
+            ) : (
+              <p className="fleet-empty">Nothing right now.</p>
+            )}
+          </section>
         </div>
       )}
     </li>
   );
+}
+
+/** Today's spend: the scorecard's last day, read once the row is open. */
+function TodaySpend({ id }: { id: string }) {
+  const [card, setCard] = useState<Scorecard | null | undefined>(undefined);
+  useEffect(() => {
+    let live = true;
+    agentsApi.scorecard(id).then((c) => live && setCard(c), () => live && setCard(null));
+    return () => void (live = false);
+  }, [id]);
+  const today = card?.daily.at(-1)?.costUsd;
+  return <>{card === undefined ? "…" : today === undefined ? "–" : usdShort(today)}</>;
 }

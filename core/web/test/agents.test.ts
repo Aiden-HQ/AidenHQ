@@ -4,6 +4,7 @@ import { afterEach, describe, expect, it, vi } from "bun:test";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { clearCache } from "../src/cache";
+import { CrewView } from "../src/Agents";
 import { Hire } from "../src/Hire";
 import { TeamView } from "../src/Team";
 import { TeammateView } from "../src/Teammate";
@@ -25,7 +26,7 @@ const settle = async (n = 8) => {
   for (let i = 0; i < n; i++) await act(async () => void (await new Promise((r) => setTimeout(r, 5))));
 };
 const agent = (key: string, name: string, over: Record<string, unknown> = {}) => ({
-  id: `id-${key}`, key, name, model: "openai/gpt-luna-latest", reportsTo: null, state: "idle", running: 0, queued: 0, workingSince: null, maxParallel: 2, schedules: [], lastRunAt: null, lastRunStatus: null, hasChat: false, ...over,
+  id: `id-${key}`, key, name, model: "openai/gpt-luna-latest", reportsTo: null, state: "idle", running: 0, queued: 0, workingSince: null, maxParallel: 2, schedules: [], lastRunAt: null, lastRunStatus: null, hasChat: false, module: null, own: true, title: "", description: "", now: [], lastTask: null, ...over,
 });
 const none = { failed: [], idle: [], behind: [] };
 const home = { asOf: "2026-12-07T08:00:00Z", greeting: { needs: 0 }, needs: { total: 0, rows: [] }, waiting: { total: 0, rows: [] }, since: { position: "0", from: "0", clamped: false, total: 0, items: [] }, team: [] };
@@ -182,10 +183,79 @@ describe("Hire: teammates", () => {
     expect(location.hash).toBe("#/agents/m/apps/hire/wor-77");
   });
 
+  it("?install=<module> opens that module's teammate pane, with its connection to set up and the owner's one action", async () => {
+    kernel((p) => {
+      if (p === "/api/modules") return { modules: [{ name: "sales", title: "Sales", description: "d", tier: "official", on: false, running: false, why: null, source: null, rev: 1, requires: ["crm"], neededBy: [], advisories: [], newer: null }], library: [], problems: [] };
+      if (p === "/api/teammates") return { rows: [mate({ onTeam: false, connections: [] })], first: null };
+      if (p === "/api/session") return { user: "u", name: "Mudit", role: "owner", ready: true, login: "password", build: "" };
+      return undefined;
+    });
+    const el = await mount(createElement(Hire, { install: "sales", onSignIn: () => {} }));
+    const dialog = document.querySelector("dialog[open]");
+    expect(dialog?.textContent).toContain("Cleo · Closes deals");
+    expect(dialog?.textContent).toContain("Needs crm turned on too");
+    expect([...dialog!.querySelectorAll("button")].map((b) => b.textContent)).toContain("Add Cleo");
+    expect(el.textContent).toContain("Advanced");
+  });
+
+  it("filters the marketplace listings by the marketplace they come from", async () => {
+    const listing = (marketplace: string, name: string) => ({ name, marketplace, title: name, description: "", sha: "a".repeat(40), from: { url: "https://x", path: name }, consent: { lines: [], needs: [], settings: [], sample: "", recipe: false } });
+    kernel((p) => (p === "/api/modules" ? { modules: [], library: [listing("acme", "alpha"), listing("zed", "beta")], problems: [] } : p === "/api/teammates" ? { rows: [], first: null } : undefined));
+    const el = await mount(createElement(Hire, { onSignIn: () => {} }));
+    expect(el.textContent).toContain("alpha");
+    expect(el.textContent).toContain("beta");
+    await act(async () => button(el, "Zed").click());
+    expect(el.textContent).not.toContain("alpha");
+    expect(el.textContent).toContain("beta");
+  });
+
   it("says where to turn on the agent builder when it is not on the roster", async () => {
     kernel((p) => (p === "/api/modules" ? { modules: [], library: [], problems: [] } : p === "/api/teammates" ? { rows: [], first: null } : p === "/api/agents" ? { roster: [], attention: none } : undefined));
     const el = await mount(createElement(Hire, { onSignIn: () => {} }));
     expect(el.querySelector(".hire-bar-note a")?.getAttribute("href")).toBe("#/agents/modules");
     expect(button(el, "Hire").disabled).toBe(true);
+  });
+});
+
+describe("All agents", () => {
+  it("splits the platform's agents from yours, links what an agent is on and has last done, and offers New agent", async () => {
+    kernel((p) => {
+      if (p === "/api/agents") {
+        return {
+          roster: [
+            agent("cos", "Aiden", { own: false, module: "core", state: "working", running: 1, now: [{ id: "t-1", identifier: "WOR-1", title: "Plan the week" }], lastRunAt: "2026-12-07T07:00:00Z", lastRunStatus: "succeeded", lastTask: { id: "t-0", identifier: "WOR-0", title: "Earlier" } }),
+            agent("mine", "Mira", { title: "Keeps my notes" }),
+          ],
+          attention: none,
+        };
+      }
+      if (p === "/api/home") return home;
+      return undefined;
+    });
+    const el = await mount(createElement(CrewView, { onSignIn: () => {} }));
+    expect([...el.querySelectorAll("h2.fleet-section-head")].map((h) => h.textContent)).toEqual(["Platform agents", "Your agents"]);
+    expect(el.querySelector('.fleet-now a')?.getAttribute("href")).toBe("#/t/t-1");
+    expect(el.querySelector('.fleet-last a')?.getAttribute("href")).toBe("#/t/t-0");
+    expect(el.textContent).toContain("Keeps my notes");
+    expect(el.querySelector(".page-head a.btn.primary")?.textContent).toBe("New agent");
+  });
+
+  it("says nothing needs the owner only when Home showed every Needs-you row", async () => {
+    const roster = { roster: [agent("mine", "Mira", { title: "Keeps my notes" })], attention: none };
+    const withNeeds = (total: number) => kernel((p) => (p === "/api/agents" ? roster : p === "/api/home" ? { ...home, needs: { total, rows: [] } } : undefined));
+    withNeeds(0);
+    let el = await mount(createElement(CrewView, { onSignIn: () => {} }));
+    await act(async () => (el.querySelector(".fleet button, .fleet [role=button]") as HTMLElement | null)?.click());
+    const open = () => el.textContent!.includes("Nothing needs you.");
+    const full = open();
+    act(() => root?.unmount());
+    root = undefined;
+    document.body.innerHTML = "";
+    clearCache();
+    withNeeds(12);
+    el = await mount(createElement(CrewView, { onSignIn: () => {} }));
+    await act(async () => (el.querySelector(".fleet button, .fleet [role=button]") as HTMLElement | null)?.click());
+    expect(full).toBe(true);
+    expect(open()).toBe(false);
   });
 });

@@ -103,11 +103,11 @@ export type TaskRef = z.infer<typeof TaskRef>;
 export const FaceRef = z.object({ key: z.string(), name: z.string() });
 export type FaceRef = z.infer<typeof FaceRef>;
 /** "me" is the owner; any other key is an agent id. */
-export const Assignee = z.object({ key: z.string(), kind: z.enum(["me", "agent"]), name: z.string(), model: z.string().optional() });
+export const Assignee = z.object({ key: z.string(), kind: z.enum(["me", "agent"]), name: z.string(), model: z.string().optional(), /** The agent's routing description (one line): what the assign picker shows under the name and matches a task's title against. */ role: z.string().optional() });
 export type Assignee = z.infer<typeof Assignee>;
 export const Working = z.object({ agent: z.string(), since: At.nullable(), queued: z.boolean() });
 export type Working = z.infer<typeof Working>;
-export const Recurring = z.object({ schedule: Id, cron: z.string(), tz: z.string(), nextRunAt: At.nullable(), paused: z.boolean() });
+export const Recurring = z.object({ schedule: Id, cron: z.string(), tz: z.string(), nextRunAt: At.nullable(), paused: z.boolean(), definition: z.boolean().optional() });
 export type Recurring = z.infer<typeof Recurring>;
 
 export const Card = z.object({
@@ -135,7 +135,14 @@ export const Card = z.object({
 });
 export type Card = z.infer<typeof Card>;
 /** One agent task in its lane; `failed` marks work that stopped on an error and waits for a retry. */
-export const WorkCard = Card.extend({ lane: Lane, failed: z.boolean(), openChildren: z.number(), closedAt: At.nullable() });
+export const WorkCard = Card.extend({
+  lane: Lane,
+  failed: z.boolean(),
+  openChildren: z.number(),
+  closedAt: At.nullable(),
+  /** What the card's one line points at: the write whose card waits on the owner, the run that failed, the task it is blocked on. */
+  attention: z.object({ approval: Id.optional(), run: Id.optional(), blocker: TaskRef.optional() }).optional(),
+});
 export type WorkCard = z.infer<typeof WorkCard>;
 /** `task`: the per-task cap (`task_usd`) and the open tasks that have spent the most against it. */
 export const SpendNow = z.object({
@@ -159,6 +166,8 @@ export const Board = z.object({
   timeFormat: z.enum(["12h", "24h"]),
   /** Per connection: web host → the vendor's id for it, as its connected accounts reported them. Links to those hosts open in the vendor's app. */
   appHosts: z.record(z.string(), z.record(z.string(), z.string())),
+  /** The read lists the newest tasks only and the board holds more than it listed. */
+  incomplete: z.boolean().optional(),
   agentsActive: z.number(),
   spend: SpendNow.nullable(),
 });
@@ -207,6 +216,29 @@ export const DecisionRow = z.object({
 });
 export type DecisionRow = z.infer<typeof DecisionRow>;
 
+/** One task in a family: who holds it, what it ran on and what it cost. `depth` 1 is a sub-task of the task asked about. */
+export const LineageRow = z.object({
+  task: TaskRef,
+  depth: z.number(),
+  parent: Id.nullable(),
+  agent: z.string().nullable(),
+  model: z.string().nullable(),
+  state: z.enum(["working", "needs_you", "blocked", "queued", "failed", "done", "cancelled"]),
+  /** How it ended, when it failed or was refused (the run's own words, shown as data). */
+  latest: Fenced.nullable(),
+  tokens: z.number(),
+  usd: z.number(),
+  startedAt: At.nullable(),
+  endedAt: At.nullable(),
+});
+export type LineageRow = z.infer<typeof LineageRow>;
+export const Lineage = z.object({
+  rows: z.array(LineageRow),
+  /** The task and every task under it: billed spend, runs, and the span from the first run's start to the last end (`running`: one is still going). */
+  total: z.object({ tasks: z.number(), usd: z.number(), tokens: z.number(), runs: z.number(), firstAt: At.nullable(), lastAt: At.nullable(), running: z.boolean(), /** The family is larger or deeper than a read walks: the totals leave some out. */ partial: z.boolean().optional() }),
+});
+export type Lineage = z.infer<typeof Lineage>;
+
 export const IssueView = Card.extend({
   description: z.string(),
   bucket: Bucket.nullable(),
@@ -234,6 +266,8 @@ export const IssueView = Card.extend({
   modelPaused: z.object({ state: z.enum(["quota", "auth"]), message: z.string() }).nullable(),
   /** One line per module read declared under `board.task_lines` that has something to say about this task. */
   lines: z.array(z.object({ id: z.string(), label: z.string(), text: z.string(), tone: z.enum(["ok", "bad", "warn"]).optional() })),
+  /** The work this task started: its sub-tasks and theirs, with what each cost, and the whole family's totals. Left out of a read that skips it. */
+  lineage: Lineage.optional(),
 });
 export type IssueView = z.infer<typeof IssueView>;
 
@@ -256,7 +290,8 @@ export const TaskComment = z.object({ body: z.string().trim().min(1).max(20_000)
 export const TaskAssign = z.object({ to: z.string(), note: z.string().trim().max(20_000).optional() });
 export const TaskClose = z.object({ as: z.enum(["done", "cancelled"]).default("done") });
 export const TaskAttach = z.object({ name: z.string().min(1).max(200), mime: z.string().min(1).max(100), data: z.string() });
-export const TaskRecurring = z.object({ cron: z.string().min(1).max(100), tz: z.string().min(1).max(60) });
+// `agent`: the agent that runs the copies of a task the owner holds (an agent's own task repeats with its holder).
+export const TaskRecurring = z.object({ cron: z.string().min(1).max(100), tz: z.string().min(1).max(60), agent: z.string().max(80).optional() });
 export const WriteResolve = z.object({ outcome: z.enum(["delivered", "failed"]) });
 export const ScheduleRun = z.object({ request: z.uuid() });
 // `request` is made once per send and resent on a retry: a repeat returns the message already posted.
@@ -279,6 +314,7 @@ export const RefsQuery = z.object({ ids: z.string().max(2000) });
 export const Resolved = z.object({ id: Id });
 export const RunStarted = z.object({ task: Id });
 export const RecurringSet = z.object({ schedule: Id });
+export const RecurringStopped = z.object({ stopped: z.boolean() });
 
 /** A multiple-choice question an agent asks (its recommended option first); the owner may always answer in their own words. */
 export const Question = z.object({ question: z.string(), options: z.array(z.string()), multi: z.boolean().optional() });
@@ -414,6 +450,15 @@ export const RosterAgent = z.object({
   lastRunAt: At.nullable(),
   lastRunStatus: z.string().nullable(),
   hasChat: z.boolean(),
+  /** The module that declared it (null: made by hand). `own`: not an official module's agent, so the owner's ("Your agents"; the rest is the platform's). */
+  module: z.string().nullable(),
+  own: z.boolean(),
+  /** Its title and one-line description, as its module or the owner wrote them (empty when none). */
+  title: z.string(),
+  description: z.string(),
+  /** The tasks its running attempts are on (three at most) and the task of its latest attempt. */
+  now: z.array(TaskRef),
+  lastTask: TaskRef.nullable(),
   /** Null for hidden staff, and when no module registry is wired. */
   teammate: TeammateCard.nullable(),
   revs: AgentRevs,
@@ -431,7 +476,8 @@ export type Attention = z.infer<typeof Attention>;
 export const Agents = z.object({ roster: z.array(RosterAgent), attention: Attention });
 export type Agents = z.infer<typeof Agents>;
 /** `rev`: the grant subject's revision, the `base` a save of it sends. */
-export const GrantConnection = z.object({ id: z.string(), rev: z.number(), tools: z.array(z.object({ name: z.string(), class: z.enum(["read", "write", "destructive"]), granted: z.boolean() })) });
+/** `defaults`: the tools its module granted at its last load (what Reset puts back), null when the module granted none on this connection. */
+export const GrantConnection = z.object({ id: z.string(), rev: z.number(), defaults: z.array(z.string()).nullable(), tools: z.array(z.object({ name: z.string(), class: z.enum(["read", "write", "destructive"]), granted: z.boolean() })) });
 export type GrantConnection = z.infer<typeof GrantConnection>;
 export const TaskRow = z.object({ task: TaskRef, status: TaskStatus, updatedAt: At });
 export type TaskRow = z.infer<typeof TaskRow>;

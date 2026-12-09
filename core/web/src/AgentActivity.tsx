@@ -1,6 +1,8 @@
 // The agent page's Activity tab: each run of this agent, newest first, as it ended: its task, outcome, how long it took, what it
 // cost, the error it stopped on and the writes it filed; Open run reads it step by step. A routine's run that found nothing is
 // left out. Agent text is shown as plain text, never as markdown.
+import { useState } from "react";
+import { Explain } from "./Explain";
 import { duration, usdMin } from "./format";
 import type { AgentPage } from "./kernel-agents";
 import { TONE } from "./Run";
@@ -18,7 +20,7 @@ const dayOf = (iso: string) => {
   return days === 0 ? "Today" : days === 1 ? "Yesterday" : d.toLocaleDateString(undefined, { weekday: "long", month: "short", day: "numeric" });
 };
 
-export function AgentActivity({ page }: { page: AgentPage }) {
+export function AgentActivity({ page, onSignIn }: { page: AgentPage; onSignIn?: () => void }) {
   const info = "Each time this agent woke up: what it did, how it ended and what it cost.";
   if (!page.runs.length) return <Section title="Activity" info={info}><EmptyState>Nothing yet. Each time it wakes up, what happened shows up here.</EmptyState></Section>;
   const days: [string, RunRow[]][] = [];
@@ -56,7 +58,7 @@ export function AgentActivity({ page }: { page: AgentPage }) {
                     {r.why && <p className={`tl-why${r.state === "failed" || r.state === "refused" ? " bad" : ""}`}>{r.why.text.slice(0, 300)}</p>}
                     {r.writes.length > 0 && (
                       <ul className="tl-writes">
-                        {r.writes.map((w) => <li key={w.id}><code>{w.connection}.{w.tool}</code> <span className="muted">{w.state.replace(/_/g, " ")}</span></li>)}
+                        {r.writes.map((w) => <WriteLine key={w.id} w={w} onSignIn={onSignIn} />)}
                       </ul>
                     )}
                   </div>
@@ -67,5 +69,17 @@ export function AgentActivity({ page }: { page: AgentPage }) {
         ))}
       </div>
     </Section>
+  );
+}
+
+/** One write the run filed, with Explain: who decided it, why and the exact request, read on demand. */
+function WriteLine({ w, onSignIn }: { w: RunRow["writes"][number]; onSignIn?: () => void }) {
+  const [open, setOpen] = useState(false);
+  return (
+    <li>
+      <code>{w.connection}.{w.tool}</code> <span className="muted">{w.state.replace(/_/g, " ")}</span>{" "}
+      <button type="button" className="link-btn" aria-expanded={open} onClick={() => setOpen(!open)}>{open ? "Hide" : "Explain"}</button>
+      {open && <Explain id={w.id} version={w.state} onSignIn={onSignIn} />}
+    </li>
   );
 }
