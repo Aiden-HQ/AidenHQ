@@ -13,7 +13,7 @@ import type { HttpResponse } from "@aidenhq/core-sdk";
 export type Tier = "bulk" | "call";
 const SHARE: Record<Tier, number> = { bulk: 0.5, call: 0 };
 
-type Budget = { limit: number; remaining: number; reset: number };
+type Budget = { limit: number; remaining: number; reset: number; spent: Map<string, number> };
 const REPO = /^\/repos\/([^/]+)\/[^/]+(?:[/?#]|$)/;
 
 export class Rates {
@@ -35,8 +35,23 @@ export class Rates {
     if (!Number.isFinite(limit) || limit <= 0 || !Number.isFinite(remaining) || !Number.isFinite(reset)) return undefined;
     const resource = r.headers["x-ratelimit-resource"] || (graphql ? "graphql" : path.startsWith("/search/") ? "search" : "core");
     const key = `${who}/${resource}`;
-    this.budgets.set(key, { limit, remaining, reset: reset * 1000 });
+    // What each reader spent is counted per window: a new reset starts the count over.
+    const was = this.budgets.get(key);
+    this.budgets.set(key, { limit, remaining, reset: reset * 1000, spent: was && was.reset === reset * 1000 ? was.spent : new Map() });
     return key;
+  }
+
+  /** One request by `who` (a scope, or the tools) spent the budget under `key`. */
+  spend(key: string, who: string): void {
+    const spent = this.budgets.get(key)?.spent;
+    spent?.set(who, (spent.get(who) ?? 0) + 1);
+  }
+
+  /** Who spent the budgets under `keys` this window, most first, for a refusal's words. */
+  spenders(keys: Iterable<string>): string {
+    const total = new Map<string, number>();
+    for (const k of keys) for (const [who, n] of this.budgets.get(k)?.spent ?? []) total.set(who, (total.get(who) ?? 0) + n);
+    return [...total].sort((a, b) => b[1] - a[1]).slice(0, 3).map(([who, n]) => `${who} ${n}`).join(", ");
   }
 
   /** To when `tier` holds off the budget under `key` (its reset), or undefined when it may read now. */
