@@ -2011,7 +2011,10 @@ export function createApp(opts: AppOptions): Server & { sweep(): Promise<void>; 
     const signedIn = (module: string) => { const x = allSignIns().find((i) => i.id === module); if (!x) return true; return ["ok", "none"].includes(signIns?.find((i) => i.id === module)?.status?.state ?? ""); };
     return (module) => Boolean(catalog.find((m) => m.name === module && m.enabled)) && (!flowed(module) || (flows !== undefined && flows.filter((f) => f.module === module).every((f) => f.done))) && signedIn(module);
   }
-  const settingsFiles = () => ({ compiled: process.env.BOARD_PAPERCLIP_CONFIG ?? "/config/paperclip.yaml", catalog: process.env.BOARD_MODULES_FILE ?? "/config/modules.json", grants: process.env.AIDENHQ_GRANTS_FILE });
+  const settingsFiles = () => {
+    const compiled = process.env.BOARD_PAPERCLIP_CONFIG ?? "/config/paperclip.yaml";
+    return { compiled, catalog: process.env.BOARD_MODULES_FILE ?? "/config/modules.json", grants: process.env.AIDENHQ_GRANTS_FILE, engines: join(dirname(compiled), "engines.json") };
+  };
 
   /** The owner's `time_format` setting (kernel/settings.json) as the last apply compiled it; the file is re-read only when it changes. */
   let formatRead: { mtime: number; format: TimeFormat } | undefined;

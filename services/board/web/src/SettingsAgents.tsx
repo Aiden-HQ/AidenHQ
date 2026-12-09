@@ -61,11 +61,11 @@ function Field({ title, value, def, filed, children }: { title: string; value: R
 }
 
 /** A text or select input with Review change: files `item(value)` when it differs from `current`. */
-function Edit({ label, current, item, options, models }: { label: string; current: string; item: (v: string) => SettingChange; input?: "text"; options?: { value: string; label: string }[]; models?: string[] }) {
+function Edit({ label, current, item, options, models, prefix: enginePrefix }: { label: string; current: string; item: (v: string) => SettingChange; input?: "text"; options?: { value: string; label: string }[]; models?: string[]; /** The engine's model prefix, when the model runs on a router. */ prefix?: string }) {
   const [v, setV] = useState(current);
   const [review, setReview] = useState(false);
   const [catalog, refreshCatalog] = useModelCatalog();
-  const prefix = prefixOf(current);
+  const prefix = enginePrefix ?? prefixOf(current);
   return (
     <div className="st-change">
       <label className="ui-field">
@@ -124,7 +124,7 @@ export function AgentDetails({ a, data, reload }: { a: AgentSettings; data: Sett
       </Group>
       <Group title="How it thinks">
         <Field title="Model" value={<code>{a.model ? modelShort(a.model) : "the runner's"}</code>} def={dflt("model", a.model, (v) => <code>{modelShort(String(v))}</code>)} filed={fModel}>
-          {() => <Edit label="Model" current={a.model} item={(v) => ({ kind: "agent", agent: a.key, field: "model", value: v })} models={data.choices.models} />}
+          {() => <Edit label="Model" current={a.model} prefix={a.modelPrefix} item={(v) => ({ kind: "agent", agent: a.key, field: "model", value: v })} models={data.choices.models} />}
         </Field>
         <Field title="Effort" value={a.effort || "the model's default"} def={dflt("reasoning_effort", a.effort, String)} filed={fEffort}>
           {() => <Edit label="Effort" current={a.effort} item={(v) => ({ kind: "agent", agent: a.key, field: "reasoning_effort", value: v })} options={a.efforts.length ? a.efforts.map((x) => ({ value: x, label: x })) : undefined} />}
@@ -149,7 +149,7 @@ export function AgentDetails({ a, data, reload }: { a: AgentSettings; data: Sett
           </Field>
         )}
         {routines.map((r) => (
-          <RoutineField key={`${r.key}:${JSON.stringify([r.schedules, r.model])}`} r={r} models={data.choices.models} agentModel={a.model} zone={data.instance.boardTimezone} reload={reload} />
+          <RoutineField key={`${r.key}:${JSON.stringify([r.schedules, r.model])}`} r={r} models={data.choices.models} agentModel={a.model} agentPrefix={a.modelPrefix} zone={data.instance.boardTimezone} reload={reload} />
         ))}
         {a.recurring.map((r) => (
           <Row
@@ -194,7 +194,7 @@ const triggersOf = (list: unknown, zone: string): string[] =>
  * A routine: schedule (plain English and timezone) and model in one editor, filed as one `routine` change per field changed; pause and
  * resume are its live controls here (Paperclip's status, no settings change).
  */
-function RoutineField({ r, models, agentModel, zone, reload }: { r: Routine; models: string[]; agentModel: string; zone: string; reload?: () => void }) {
+function RoutineField({ r, models, agentModel, agentPrefix, zone, reload }: { r: Routine; models: string[]; agentModel: string; agentPrefix: string; zone: string; reload?: () => void }) {
   const filed = useFiled((c) => c.kind === "routine" && c.routine === r.key);
   const initial = r.schedules.map((s) => ({ schedule: scheduleText(s.cron), timezone: s.timezone, label: s.label }));
   const [sched, setSched] = useState(initial);
@@ -227,7 +227,7 @@ function RoutineField({ r, models, agentModel, zone, reload }: { r: Routine; mod
   const matching = Object.entries(rest).map(([k, v]) => `${k}: ${Array.isArray(v) ? v.join(", ") : typeof v === "object" ? JSON.stringify(v) : String(v)}`).join("; ");
   const when = r.schedules.length ? r.schedules.map((s) => cronText(s.cron)).join(", ") : w ? `wakes on ${source}` : r.webhook ? "on an event" : "when asked";
   const [catalog, refreshCatalog] = useModelCatalog();
-  const prefix = prefixOf(r.model ?? agentModel);
+  const prefix = agentPrefix || prefixOf(r.model ?? agentModel);
   return (
     <Row
       title={r.title}

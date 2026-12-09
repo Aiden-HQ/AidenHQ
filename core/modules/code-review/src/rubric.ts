@@ -54,8 +54,20 @@ const newestCombo = (runs: Run[]) => {
 export function waitsOn(cfg: TierCfg, rounds: number, runs: Run[], head: string): { runs: Run[]; missing: Combo[] } {
   const opening = cfg.on_open.filter((c) => c.mandatory);
   const standing = openOnlyPr(cfg, rounds);
+  // The newest attempt of each combo first, so dropping a retired one cannot resurrect an older attempt of it.
+  // A failed or refused run of a combo the tier no longer names (a model the settings or a release replaced) is no
+  // reviewer to wait on once every mandatory reviewer of that moment has tried this head, or the tier names none any
+  // more: until then it keeps the head waiting, so the tick queues the replacement instead of letting a spent push round
+  // stand on an unreviewed head. Another reviewer already there is no replacement for the one that retired.
+  const named = (r: Run) => [...cfg.on_open, ...cfg.on_push].some((c) => sameCombo(r, c));
+  const settled = (r: Run) => r.status === "failed" || (r.status === "done" && r.posted === "refused");
+  const wanted = (moment: Run["moment"]) => (moment === "open" ? cfg.on_open : cfg.on_push).filter((c) => c.mandatory);
+  const replaced = (r: Run) => {
+    const combos = wanted(r.moment);
+    return !combos.length || combos.every((c) => runs.some((x) => x.head === head && x.moment === r.moment && sameCombo(x, c)));
+  };
   // A later attempt at the head decides over an earlier one whichever moment it ran at: an opening combo does not outrank a push.
-  const atHead = newestCombo(runs.filter((r) => r.head === head));
+  const atHead = newestCombo(runs.filter((r) => r.head === head)).filter((r) => !settled(r) || named(r) || !replaced(r));
   // An opening review whose post GitHub refused at an earlier head was never seen: it is missing, and is queued again at this head.
   const open = opening.map((c) => {
     const r = newestCombo(runs.filter((x) => x.moment === "open" && sameCombo(x, c)))[0];

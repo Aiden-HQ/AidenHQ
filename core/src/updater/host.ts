@@ -11,7 +11,8 @@ import { CoreManifest } from "./decide.ts";
 import { errText, serviceName, type ModuleServiceSpec } from "../kinds/index.ts";
 import { HEADER, PROJECT, Paths, UID, provisionPlan, renderCompose, type Exposure, type Front } from "./compose.ts";
 import { renderCaddy, renderFrontCaddy } from "./caddy.ts";
-import { PLACED_RESOLV, placedResolv, placeModuleServices, volumeOwners } from "./module-services.ts";
+import { appOwns, freeTailscalePort, trustedOf, type TrustedWeb } from "./trusted-web.ts";
+import { PLACED_RESOLV, isModuleServices, placedResolv, placeModuleServices, volumeOwners } from "./module-services.ts";
 import { seedSecrets } from "./seed.ts";
 import apparmor from "./profiles/aidenhq-kernel.apparmor" with { type: "text" };
 import seccomp from "./profiles/kernel.seccomp" with { type: "text" };
@@ -170,9 +171,10 @@ const Services = z.object({ services: z.object({ kernel: z.object({ image: z.str
 const ImageRow = z.object({ ID: z.string(), Digest: z.string() });
 
 /** The Host, plus `installProfiles` (what `up` does first), which the worker-boundary test calls on its own. */
-export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promise<void>; render(release: CoreManifest): Promise<void>; bootstrap(release: CoreManifest): Promise<void>; networkUp(): Promise<{ ci: boolean }>; rerender(e: Exposure, foreignEnabled?: string[], foreignEnv?: Record<string, Record<string, string>>, moduleServices?: ModuleServiceSpec[]): Promise<void>; joinModuleNetworks(): Promise<void>; reconcilePlacement(): Promise<void>; applyDaemonConfig(runscPath: string): Promise<boolean> } {
+export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promise<void>; render(release: CoreManifest): Promise<void>; bootstrap(release: CoreManifest): Promise<void>; networkUp(): Promise<{ ci: boolean }>; rerender(e: Exposure, foreignEnabled?: string[], foreignEnv?: Record<string, Record<string, string>>, moduleServices?: ModuleServiceSpec[]): Promise<void>; joinModuleNetworks(): Promise<void>; reconcilePlacement(): Promise<void>; applyDaemonConfig(runscPath: string): Promise<boolean>; /** The modules' web services the last render published. */ published(): TrustedWeb[] } {
   const paths = o.paths ?? Paths;
   const run = o.exec ?? exec;
+  let published: TrustedWeb[] = [];
   const now = o.now ?? (() => Date.now());
   // The host daemon's build cache (app images build there, core/launcher/appbuild.ts), as legacy ops/prune-docker.sh: what no
   // build used for 7 days goes, then the cache is cut to its ceiling (daemon.ts buildCacheCeilingGb).
@@ -300,10 +302,35 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
     }
     // The module door exists as the kernel last said (a settings push in flight is already the state's).
     const door = (await o.state()).moduleDoor ?? false;
-    const caddy = renderCaddy(exposure, door);
+    // The modules' own web services Caddy fronts. On a tailnet each port is Caddy's alone: a `tailscale serve` rule left on it is removed,
+    // or (anything but legacy's Grafana proxy) leaves that site unbound rather than failing the release.
+    const web: TrustedWeb[] = [];
+    for (const t of trustedOf(enabled).filter((t) => isModuleServices(release.foreign[t.module]))) {
+      // The first render after an upgrade runs before the kernel's host list (no `apps` yet): publish no module site rather
+      // than guess, so a name an app already holds is never taken while that list is unknown.
+      if (exposure.mode === "cloudflare" && exposure.apps === undefined) continue;
+      // In cloudflare an app already shared at the module's tunnel name keeps it: the site would take a live app's address.
+      if (exposure.mode === "cloudflare" && appOwns(t, exposure.domain, exposure.apps)) {
+        await o.disabled?.(t.module, "web", `its address ${t.label}.${exposure.domain} is an app's; move the app to another hostname and apply again`);
+        continue;
+      }
+      // The front door (app_front) binds a tailnet address and port of its own; that socket is not Caddy's to take.
+      // (A public Caddy publishes the port on every address, the tailnet's included.)
+      if (front?.port === t.port && (exposure.mode === "public" || (exposure.mode === "tailscale" && front.address === exposure.ip))) {
+        await o.disabled?.(t.module, "web", `its address ${t.port} is the app front door's (app_front); change one of them`);
+        continue;
+      }
+      if (exposure.mode === "tailscale" && !(await freeTailscalePort(run, t.port))) {
+        await o.disabled?.(t.module, "web", `its address ${t.port} is held by another tailscale serve rule; remove it (tailscale serve --https=${t.port} off) and apply again`);
+        continue;
+      }
+      web.push(t);
+    }
+    published = web;
+    const caddy = renderCaddy(exposure, door, web);
     const frontCaddy = front ? renderFrontCaddy(front) : undefined;
     const digest = (t: string) => createHash("sha256").update(t).digest("hex");
-    const compose_ = renderCompose(release, exposure, { launcher, moduleDoor: door, caddyfile: digest(caddy), ...(frontCaddy ? { frontCaddyfile: digest(frontCaddy) } : {}), foreignEnabled: enabled, foreignEnv: env, moduleServices: modules, runsc, memoryBytes: totalmem(), ...(workspace ? { workspace } : {}), ...(front ? { front } : {}) }, paths);
+    const compose_ = renderCompose(release, exposure, { launcher, moduleDoor: door, caddyfile: digest(caddy), ...(frontCaddy ? { frontCaddyfile: digest(frontCaddy) } : {}), foreignEnabled: enabled, foreignEnv: env, web, moduleServices: modules, runsc, memoryBytes: totalmem(), ...(workspace ? { workspace } : {}), ...(front ? { front } : {}) }, paths);
     const current = join(paths.opt, "manifest.json");
     if (existsSync(current) && JSON.parse(readFileSync(current, "utf8")).release !== release.release) writeWhole(join(paths.opt, "manifest.prev.json"), readFileSync(current, "utf8"));
     writeWhole(join(paths.opt, "Caddyfile"), caddy);
@@ -412,6 +439,7 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
   };
 
   return {
+    published: () => published,
     installProfiles: loadProfiles,
     networkUp,
     // The compose file and Caddyfile for `release`, written without starting anything (a cutover names each service it starts).

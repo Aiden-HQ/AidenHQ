@@ -138,6 +138,20 @@ function ownerClock(zone: string, at: Date): { date: string; hour: number } {
   return { date: `${p.year}-${p.month}-${p.day}`, hour: Number(p.hour) };
 }
 
+/**
+ * Records the owner's own board task as the page for a connection outage: the task is the work they already have, so a
+ * later producer's request about the same connection is refused as already told, with no second message on a channel.
+ * `source` is the filing's stable key, so a replay records nothing new.
+ */
+export async function recordBoardPage(tx: Tx, ws: WorkspaceId, o: { source: string; task: TaskId; text: string; subject: string }): Promise<void> {
+  const dedupe = sha256(`${o.task}\nkey:board:${o.subject}`);
+  await tx.query(
+    `insert into core.notices (workspace_id, source, task_id, kind, text, dedupe_key, state, channels, subject)
+     values ($1, $2, $3, 'alert', $4, $5, 'delivered', '{}', $6) on conflict (workspace_id, source) do nothing`,
+    [ws, o.source, o.task, o.text, dedupe, o.subject],
+  );
+}
+
 export function createNotices(d: Deps) {
   const now = d.now ?? (() => new Date());
 

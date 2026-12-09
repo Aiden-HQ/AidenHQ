@@ -26,7 +26,7 @@ const UpdaterStatus = z.object({
   failed: z.string().nullable().default(null),
   retry: z.object({ release: z.string(), attempts: z.number(), after: z.string() }).nullable().default(null),
   last_run: z.object({ phases: z.record(z.string(), z.number()), error: z.string().optional() }),
-  disk: z.object({ free: z.number(), reserve: z.number() }),
+  disk: z.object({ free: z.number(), reserve: z.number(), used_by: z.string().nullable().default(null) }),
   alerts: z.array(Alert),
 });
 type UpdaterStatus = z.infer<typeof UpdaterStatus>;
@@ -44,7 +44,7 @@ export function deployPort(client: Pick<FullClient, "state">): DeployPort {
   return async () => {
     const s = await client.state();
     const waiting = s.available && s.available.release !== s.running ? { release: s.available.release, product: s.available.kernel } : null;
-    return { release: s.running, product: s.running_kernel, healthy: s.phase === "good" && s.settled, phase: s.phase, since: s.started, previous: s.previous, update_waiting: waiting, last_error: s.why ?? s.last_run.error ?? null };
+    return { release: s.running, product: s.running_kernel, healthy: s.phase === "good" && s.settled, phase: s.phase, since: s.started, previous: s.previous, update_waiting: waiting, last_error: s.why ?? s.last_run.error ?? null, disk_used_by: s.disk.used_by };
   };
 }
 
