@@ -943,7 +943,8 @@ const ConnectionAction = z.object({ kind: z.enum(["connect", "reconnect", "setup
 /** What a connection means for the owner, derived once on the server (`connectionView`). */
 export const ConnectionStateView = z.object({ state: ConnState, label: z.string(), why: z.string().optional(), action: ConnectionAction.optional(), since: z.string().optional() });
 export type ConnectionStateView = z.infer<typeof ConnectionStateView>;
-const ConnLine = z.object({ label: z.string(), value: z.string(), time: z.string().optional(), state: z.enum(["ok", "warn", "error"]), hint: z.string().optional() });
+/** `key`: a line a module raised as a need (a suggestion): the owner can dismiss it (`POST /api/connections/:id/dismiss`). */
+const ConnLine = z.object({ label: z.string(), value: z.string(), time: z.string().optional(), state: z.enum(["ok", "warn", "error"]), hint: z.string().optional(), key: z.string().optional() });
 const ConnAccount = z.object({ id: z.string(), label: z.string(), detail: z.string().optional(), state: z.enum(["ok", "expired", "unknown"]), primary: z.boolean().optional() });
 /** An optional scope group Connect may ask for: its words, the vendor scopes it adds, and whether the picker starts it ticked. */
 const ScopeGroupView = z.object({ id: z.string(), label: z.string(), scopes: z.array(z.string()), on: z.boolean() });
@@ -960,7 +961,8 @@ export const ConnectionTile = z.object({
   lastOkAt: z.string().nullable(),
   /** `groups`: optional scope groups Connect may ask for (`granted`: per account, the groups its grant holds, where it records them; `readOnly`: the organisation's read-only app is the client, so none is asked); `many`: Connect may name another account to add. */
   signin: z.object({ id: z.string(), mode: z.enum(["redirect", "device", "qr", "none"]), offer: z.boolean(), phone: z.boolean(), groups: z.array(ScopeGroupView), granted: z.record(z.string(), z.array(z.string())), readOnly: z.boolean(), many: z.boolean() }).nullable(),
-  setup: z.object({ flow: z.string(), done: z.boolean() }).nullable(),
+  /** `skipped`: the owner set the setup aside ("Skip this step"): it is theirs to come back to. */
+  setup: z.object({ flow: z.string(), done: z.boolean(), skipped: z.boolean() }).nullable(),
   /** Present when the connection works but a setup step still pairs the owner's own account on it: whether that pairing has landed on `connection`, the attesting one. */
   pairing: z.object({ paired: z.boolean(), connection: z.string() }).optional(),
   /** The "Ingest everything" toggle (phase 4 reads it). */
@@ -1069,6 +1071,10 @@ export const PairSubmit = z.object({ value: z.string().min(1).max(256) });
 /** `code`: what the vendor showed after sign-in (Claude's paste-back); `url`: the address a loopback sign-in ended on. */
 /** `account`: the account a device sign-in was started for, so its dialog reads its own attempt. */
 export const ConnectionTestInput = z.object({ code: z.string().max(4096).optional(), url: z.string().max(8192).optional(), account: z.string().max(200).optional() });
+/** The key of a line the connection's sign-in report raised as a suggestion. */
+export const ConnectionDismiss = z.object({ key: z.string().min(1).max(120) });
+/** `skipped: false` takes the skip back. */
+export const SetupSkip = z.object({ skipped: z.boolean().default(true) });
 /** `account`: which account of a connection holding several; absent, the default one. */
 export const PrimaryInput = z.object({ account: z.string().min(1).max(200) });
 export const DisconnectInput = z.object({ account: z.string().max(200).optional() });
@@ -1087,7 +1093,7 @@ export const ConnectionTested = z.object({ state: z.enum(["pending", "connected"
 export const ConnectionSetupFlows = z.object({
   module: z.string(),
   redirect: z.object({ url: z.string(), via: z.enum(["callback", "loopback"]) }).optional(),
-  flows: z.array(z.object({ id: z.string(), label: z.string(), steps: z.array(z.object({ id: z.string(), kind: z.enum(["paste", "choose", "action", "wait"]), title: z.string().optional(), text: z.string().optional(), pairs: z.string().optional(), check: z.array(z.string()).optional(), ask: z.array(z.string()).optional(), secret: z.string().optional(), saved: z.boolean().optional(), values: z.array(z.string()).optional() })) })),
+  flows: z.array(z.object({ id: z.string(), label: z.string(), steps: z.array(z.object({ id: z.string(), kind: z.enum(["paste", "choose", "action", "wait"]), title: z.string().optional(), text: z.string().optional(), pairs: z.string().optional(), link: z.object({ label: z.string(), href: z.string() }).optional(), confirm: z.string().optional(), check: z.array(z.string()).optional(), ask: z.array(z.string()).optional(), secret: z.string().optional(), saved: z.boolean().optional(), values: z.array(z.string()).optional() })) })),
 });
 /** `request`: this press's own id; an action sent again with it runs once. */
 export const ConnectionSetupStep = z.object({ flow: z.string().max(80), step: z.string().max(80), input: z.record(z.string(), z.unknown()).default({}), request: z.string().min(8).max(100).optional() });
