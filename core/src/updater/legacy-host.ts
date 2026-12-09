@@ -319,7 +319,8 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
     const file = join(await envDir("AIDENHQ_CONFIG_DIR", join(root, "config")), "runner.yaml");
     const doc = z.record(z.string(), z.unknown()).safeParse(existsSync(file) ? Bun.YAML.parse(readFileSync(file, "utf8")) : null);
     const value = doc.success ? doc.data[key] : undefined;
-    const set = typeof value === "string" && value ? value : fallback;
+    if (value !== undefined && value !== null && (typeof value !== "string" || !value)) throw new Error(`${file}: ${key} is not a folder path`);
+    const set = typeof value === "string" ? value : fallback;
     return set.startsWith("~/") ? join(await home(), set.slice(2)) : isAbsolute(set) ? set : join(root, set);
   };
   const runnerLogs = async () => join(await runnerDir("state_dir", "~/.local/state/aidenhq-runner"), "logs");

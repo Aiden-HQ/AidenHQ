@@ -80,11 +80,14 @@ export function planLegacyReclaim(left: Leftovers, protect: string[], attempt: s
     const at = [p, join(disk.real(dirname(p)) ?? dirname(p), basename(p))];
     if (keep.some((k) => at.some((x) => k === x || under(k, x)))) return void kept.push({ ref: p, stage, why: "it is data the new core keeps" });
     if (keep.some((k) => at.some((x) => under(x, k)))) return void disk.children(p).forEach((c) => path(join(p, c), stage));
-    const late = stage === "final" && rollback.some((r) => r === p || under(p, r));
+    const late = stage === "final" && rollback.some((r) => r === p || under(p, r) || under(r, p));
     items.push({ kind: "path", ref: p, stage: late ? "window" : stage, base, baseReal: disk.real(base) ?? base });
   };
   for (const p of left.scratch) path(p, "final");
   for (const p of left.rollback) path(p, "window");
+  // A path inside another of the same stage goes with it (and is counted once).
+  const covered = (i: Item) => i.kind === "path" && items.some((o) => o.kind === "path" && o.stage === i.stage && under(o.ref, i.ref));
+  items.splice(0, items.length, ...items.filter((i) => !covered(i)));
   for (const ref of left.images) items.push({ kind: "image", ref, stage: "final", base: null, baseReal: null });
   for (const ref of left.volumes) items.push({ kind: "volume", ref, stage: "window", base: null, baseReal: null });
   return { attempt, items, kept, done: { final: null, window: null } };
@@ -139,8 +142,10 @@ const disk: DiskView = {
   children: (p) => {
     try {
       return readdirSync(p);
-    } catch {
-      return [];
+    } catch (e) {
+      // Only a folder that is not there is empty: any other failure stops the plan before it is saved.
+      if (e instanceof Error && "code" in e && e.code === "ENOENT") return [];
+      throw e;
     }
   },
 };
