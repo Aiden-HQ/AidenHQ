@@ -171,6 +171,7 @@ test("a review whose recipe changed under it starts over on the new recipe, as t
   const before = (await rows(h, `select check_id from ${T}.runs where id = '${run}'`))[0]?.check_id;
   // The recipe the check ran under is no longer the installed one.
   await h.db.owner.pool.query(`update ${T}.runs set check_hash = 'an-older-recipe' where id = '${run}'`);
+  await h.core.store.pool.query("update core.sandboxes set spec = jsonb_set(spec, '{recipe,hash}', '\"an-older-recipe\"') where id = $1", [before]);
   await finishCheck(h, run, { findings: [] });
   await until("the run to start again", async () => (await rows(h!, `select 1 from ${T}.runs where id = '${run}' and status = 'running' and check_id is not null and check_id <> '${before}'`)).length === 1 || undefined, 20_000);
   expect(await rows(h, `select status, why from ${T}.runs where id = '${run}'`)).toEqual([{ status: "running", why: null }]);

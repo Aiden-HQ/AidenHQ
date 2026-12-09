@@ -173,9 +173,9 @@ async function settle(ctx: HostApi, run: { id: string; repo: string; number: num
   return [...owed, ...setup];
 }
 
-/** A review checked by a recipe that is no longer installed is queued again as it was: a new check key, the next start runs it. Only a run still waiting on that check. */
+/** A review checked by a recipe that is no longer installed is queued again as it was (an audit keeps the target its `why` names): a new check key, the next start runs it. Only a run still waiting on that check. */
 async function requeue(ctx: HostApi, run: { id: string; check: string }): Promise<CallEffect[]> {
-  await ctx.db.tx((tx) => tx.query("update runs set status = 'queued', why = null, check_id = null, check_hash = null, receipt = null, posted = null, partial = null, post_position = null, started_at = null, ended_at = null, created_at = now() where id = $1 and status = 'running' and check_id = $2", [run.id, run.check]));
+  await ctx.db.tx((tx) => tx.query("update runs set status = 'queued', check_id = null, check_hash = null, receipt = null, posted = null, partial = null, post_position = null, started_at = null, ended_at = null, created_at = now() where id = $1 and status = 'running' and check_id = $2", [run.id, run.check]));
   return [];
 }
 
