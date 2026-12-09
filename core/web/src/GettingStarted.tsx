@@ -57,7 +57,7 @@ const LOOK: Record<NonNullable<GetStarted["teammate"]>["look"], (name: string) =
   failed: (name) => `${name}'s first look didn't finish. Open their page to see why.`,
 };
 
-function Item({ n, step, title, tag, status, href, open, onToggle, children }: { n: number; step: Step; title: string; tag?: string; status?: string; href?: string; open: boolean; onToggle: () => void; children: ReactNode }) {
+function Item({ n, step, title, tag, status, href, after, open, onToggle, children }: { n: number; step: Step; title: string; tag?: string; status?: string; href?: string; after?: ReactNode; open: boolean; onToggle: () => void; children: ReactNode }) {
   const done = step.state === "done";
   const skipped = step.state === "skipped";
   return (
@@ -71,7 +71,7 @@ function Item({ n, step, title, tag, status, href, open, onToggle, children }: {
       </button>
       <div className="gs-body" hidden={!open}>{done ? <p className="gs-text">All set.</p> : children}</div>
       {/* The teammate's first look stays in view (not folded into the step) while its trial runs or after it fails. */}
-      {status && <p className="gs-text gs-look">{status} {href && <a href={href}>Open their page</a>}</p>}
+      {status && <p className="gs-text gs-look">{status} {href && <a href={href}>Open their page</a>}{after}</p>}
     </li>
   );
 }
@@ -125,13 +125,14 @@ function useStart(row: TeammateRow | null, reload: () => Promise<unknown>, onSig
   const [noModel, setNoModel] = useState(false);
   // The start landed: said at once, since Home's own first-look state may stay "none" (a teammate without a first-look routine).
   const [started, setStarted] = useState(false);
-  const start = async () => {
+  const run = (go: (ref: string) => Promise<unknown>) => async () => {
     if (!row) return;
     setBusy(true);
     setError("");
     setNoModel(false);
     try {
-      await agentsApi.start(row.ref);
+      const r = await go(row.ref);
+      if (r && typeof r === "object" && "retried" in r && !r.retried) throw new Error(`${row.name}'s first look couldn't start again: check that what it reads is still connected.`);
       setStarted(true);
       await reload();
     } catch (e) {
@@ -140,7 +141,19 @@ function useStart(row: TeammateRow | null, reload: () => Promise<unknown>, onSig
     }
     setBusy(false);
   };
-  return { busy, error, noModel, started, start };
+  return { busy, error, noModel, started, start: run(agentsApi.start), retry: run(agentsApi.retry) };
+}
+
+/** A first look that didn't finish: runs it again (the kernel files its failed runs once per press), then Home reads the look anew. */
+function TryAgain({ t, onSignIn, reload }: { t: NonNullable<GetStarted["teammate"]>; onSignIn: () => void; reload: () => Promise<unknown> }) {
+  const row = useTeammateRow(t.key, onSignIn);
+  const { busy, error, retry } = useStart(row, reload, onSignIn);
+  return (
+    <>
+      <Button size="sm" className="press" disabled={busy || !row} onClick={() => void retry()}>{busy ? "Starting…" : "Try again"}</Button>
+      {error && <span className="gs-error" role="alert">{error}</span>}
+    </>
+  );
 }
 
 /** The recommended teammate: what it does, what it reads (each connection opens its Connect), and Start. Once started, its first look. */
@@ -164,6 +177,7 @@ function TeammateItem({ t, modelReady, onSignIn, reload }: { t: NonNullable<GetS
       {t.look !== "none" && <p className="gs-text">{LOOK[t.look](t.name)}</p>}
       <div className="gs-actions">
         {startable ? <Button variant="primary" className="press" disabled={busy || !modelReady} onClick={() => void start()}>{busy ? "Starting…" : `Start ${t.name}`}</Button> : <LinkButton variant="primary" href={`#/agents/t/${t.key}`}>Open {t.name}</LinkButton>}
+        {t.look === "failed" && <TryAgain t={t} onSignIn={onSignIn} reload={reload} />}
         {startable && !modelReady && <span className="gs-hint">{t.name} takes a first look as soon as a model is connected.</span>}
       </div>
       {started && t.look === "none" && <p className="gs-text" role="status">{t.name} is started.</p>}
@@ -278,7 +292,7 @@ export function GetStartedCard({ gs, reload, onSignIn }: { gs: GetStarted; reloa
         {steps.map((s, i) => {
           const skippable = s.id === "model" ? null : s.id;
           return (
-          <Item key={s.id} n={i + 1} step={s} title={titleOf(s.id, gs)} open={shown === s.id} onToggle={() => setOpen(shown === s.id ? null : s.id)} tag={s.id === "model" ? "Required" : undefined} status={s.id === "teammate" && gs.teammate && s.state === "done" ? LOOK[gs.teammate.look](gs.teammate.name) : undefined} href={gs.teammate ? `#/agents/t/${gs.teammate.key}` : undefined}>
+          <Item key={s.id} n={i + 1} step={s} title={titleOf(s.id, gs)} open={shown === s.id} onToggle={() => setOpen(shown === s.id ? null : s.id)} tag={s.id === "model" ? "Required" : undefined} status={s.id === "teammate" && gs.teammate && s.state === "done" ? LOOK[gs.teammate.look](gs.teammate.name) : undefined} href={gs.teammate ? `#/agents/t/${gs.teammate.key}` : undefined} after={s.id === "teammate" && gs.teammate?.look === "failed" && s.state === "done" ? <TryAgain t={gs.teammate} onSignIn={onSignIn} reload={reload} /> : undefined}>
             {!skippable ? (
               <Body id={s.id} gs={gs} onSignIn={onSignIn} reload={reload} />
             ) : s.state === "skipped" ? (

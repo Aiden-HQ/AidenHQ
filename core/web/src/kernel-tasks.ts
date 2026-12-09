@@ -78,7 +78,7 @@ export const tasksApi = {
   recurring: (id: string, cron: string, tz: string, agent?: string) => kernel.post<Of<typeof C.RecurringSet>>(path`/api/tasks/${id}/recurring`, { cron, tz, ...(agent ? { agent } : {}) }),
   /** Ends the schedule a task made for itself. */
   stopRecurring: (id: string) => kernel.post<Of<typeof C.RecurringStopped>>(path`/api/tasks/${id}/recurring/stop`),
-  search: (q: string, limit = 30) => kernel.get<SearchResult>("/api/search", { q, limit }),
+  search: (q: string, limit = 30, offset = 0) => kernel.get<SearchResult>("/api/search", { q, limit, offset }),
 };
 
 /** The task prefix the identifiers carry (WOR in WOR-12), for linking task references in text. */

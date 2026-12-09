@@ -4,7 +4,7 @@ import { z } from "zod";
 import { append, prune } from "../events/index.ts";
 import { AgentId, AttemptId, Authority, TaskId, WorkspaceId, type Actor } from "../kinds/index.ts";
 import { lowest } from "../policy/index.ts";
-import type { Store } from "../store/index.ts";
+import type { Store, Tx } from "../store/index.ts";
 import { lastSlot, nextSlot } from "../schedule/index.ts";
 import { end } from "./attempt.ts";
 import { serialPass } from "./loop.ts";
@@ -163,6 +163,58 @@ export async function runAfterSetup(w: W): Promise<number> {
 export async function runTrial(w: W, module: string, agents: AgentId[]): Promise<number> {
   await owe(w, "trial", "trial and module = $2 and agent_id = any($3)", [module, agents]);
   return fileOwed(w);
+}
+
+export type TrialRun = { key: string; agent: AgentId; task: TaskId; createdAt: Date; state: "running" | "done" | "failed" };
+const TrialRow = z.object({ key: z.string(), agent: AgentId, task: TaskId, created_at: z.date(), state: z.string() });
+/**
+ * The latest run of each trial routine of the module's agents, and when its first run was filed. Only the scheduler's own
+ * tasks count (an agent can put any marker on a task). A run is running while its task has no attempt and is still open, done
+ * when its last attempt (or its task, with no attempt left) is, and failed otherwise.
+ */
+export async function trialRuns(tx: Tx, ws: WorkspaceId, module: string, agents: AgentId[]): Promise<{ latest: TrialRun[]; since: Date | null; tasks: TaskId[] }> {
+  const { rows } = await tx.query(
+    `select r.key, r.agent_id as agent, r.task_id as task, r.created_at,
+       case coalesce((select a.state from core.attempts a where a.workspace_id = $1 and a.task_id = r.task_id order by a.started_at desc limit 1),
+                     case r.status when 'done' then 'done' when 'cancelled' then 'failed' else 'running' end)
+         when 'running' then 'running' when 'done' then 'done' else 'failed' end as state
+     from (select regexp_replace(m.marker, '^run:trial:([^:]+).*$', '\\1') as key, t.assignee_agent_id as agent_id, t.id as task_id, t.created_at, t.status
+           from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id
+           where m.workspace_id = $1 and m.marker like 'run:trial:%' and t.created_by->>'kind' = 'schedule' and t.assignee_agent_id = any($3)) r
+       join core.schedules s on s.workspace_id = $1 and s.key = r.key and s.module = $2
+     order by r.created_at desc`,
+    [ws, module, agents],
+  );
+  const runs = rows.map((r) => TrialRow.parse(r));
+  const seen = new Set<string>();
+  const latest = runs.filter((r) => !seen.has(r.key) && seen.add(r.key)).map((r) => ({ key: r.key, agent: r.agent, task: r.task, createdAt: r.created_at, state: z.enum(["running", "done", "failed"]).parse(r.state) }));
+  return { latest, since: runs.length ? runs[runs.length - 1]!.created_at : null, tasks: runs.map((r) => r.task) };
+}
+
+/**
+ * Re-runs the trial of each routine of the module's agents whose latest trial run failed (the Retry of a first look that did
+ * not finish), when the routine could run now: not paused, its agent on, its connections connected. The run is a new task
+ * under its own marker, `run:trial:<routine>:retry:<n>`, so a resent press files it once. Returns how many filed.
+ */
+export async function retryTrial(w: W, module: string, agents: AgentId[]): Promise<number> {
+  await lockDeclarations(w);
+  const { rows } = await w.tx.query(
+    `select id, agent_id, key, task_template, tz from core.schedules s where workspace_id = $1 and trial and module = $2 and agent_id = any($3) and not paused
+       and exists (select 1 from core.agents a where a.workspace_id = s.workspace_id and a.id = s.agent_id and a.enabled)
+       and not exists (select 1 from unnest(s.needs) n where not exists (select 1 from core.connections c where c.workspace_id = s.workspace_id and c.name = n and c.status = 'connected'))
+     order by id for update`,
+    [w.ws, module, agents],
+  );
+  const { latest } = await trialRuns(w.tx, w.ws, module, agents);
+  let filed = 0;
+  for (const s of rows.map((r) => OneOff.parse(r))) {
+    if (latest.find((l) => l.key === s.key)?.state !== "failed") continue;
+    const n = (await w.tx.query("select count(*)::int as n from core.task_markers where workspace_id = $1 and (marker = $2 or starts_with(marker, $2 || ':retry:'))", [w.ws, `run:trial:${s.key}`])).rows[0]?.n;
+    const marker = `run:trial:${s.key}:retry:${z.number().parse(n)}`;
+    await fileRun(w, s, { key: marker, body: { kind: "schedule", run: "trial" } }, [marker]);
+    filed++;
+  }
+  return filed;
 }
 
 // `due` adds another module's due pass to this one loop (the source runner's spawns), and `retain` its hourly retention.

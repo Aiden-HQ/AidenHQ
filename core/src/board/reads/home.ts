@@ -120,9 +120,9 @@ async function since(tx: Tx, ws: WorkspaceId, user: UserId): Promise<Home["since
   return { position: h.position, from, clamped, total: clamped ? null : total, items };
 }
 
-async function getStarted(tx: Tx, ws: WorkspaceId, user: UserId, f: StatusFacts, order: string[] | undefined): Promise<GetStarted> {
+async function getStarted(tx: Tx, ws: WorkspaceId, user: UserId, f: StatusFacts, order: string[] | undefined, staff: ReadonlyMap<string, string[]> | undefined): Promise<GetStarted> {
   // Its step is done once the recommended teammate has run.
-  const t = await recommended(tx, ws, f.connected, order);
+  const t = await recommended(tx, ws, f.connected, order, staff);
   const mine = (await tx.query("select skipped, tips_hidden, tips_dismissed from core.get_started where workspace_id = $1 and user_id = $2", [ws, user])).rows[0];
   const skipped = new Set(z.array(z.string()).catch([]).parse(mine?.skipped));
   const state = (done: boolean, id: string) => (done ? ("done" as const) : skipped.has(id) ? ("skipped" as const) : ("todo" as const));
@@ -147,7 +147,7 @@ async function brief(tx: Tx, ws: WorkspaceId): Promise<Home["brief"]> {
   return r.success ? { task: r.data.id, identifier: identifier(r.data.number) } : undefined;
 }
 
-type HomeIn = { ws: WorkspaceId; user: UserId; now: Date; status?: StatusFacts | undefined; today?: Today | undefined; order?: string[] | undefined };
+type HomeIn = { ws: WorkspaceId; user: UserId; now: Date; status?: StatusFacts | undefined; today?: Today | undefined; order?: string[] | undefined; staff?: ReadonlyMap<string, string[]> | undefined };
 export async function homeRead(tx: Tx, i: HomeIn): Promise<Home> {
   const n = await needs(tx, i.ws, i.user, i.now);
   const b = await brief(tx, i.ws);
@@ -160,7 +160,7 @@ export async function homeRead(tx: Tx, i: HomeIn): Promise<Home> {
     waiting: await waiting(tx, i.ws, i.user, i.now),
     since: await since(tx, i.ws, i.user),
     ...(i.today ? { today: i.today } : {}),
-    ...(i.status ? { getStarted: await getStarted(tx, i.ws, i.user, i.status, i.order) } : {}),
+    ...(i.status ? { getStarted: await getStarted(tx, i.ws, i.user, i.status, i.order, i.staff) } : {}),
     team,
   };
 }
