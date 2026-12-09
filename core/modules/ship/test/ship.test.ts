@@ -365,6 +365,28 @@ test("an imported fix row does not wait at this head, and a new fix re-files it"
   expect((await rows(h, "select filed, task, ended, threads from mod_ship.fixes where number = 31"))[0]).toEqual({ filed: true, task: null, ended: false, threads: [101] });
 });
 
+test("an imported fix task at work can still push to its PR", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  // The import carries the task that was asked at this head; it is still at work, so its push must land.
+  await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation, task) values ('ship:fix:acme/api#38:h1:g1:review', 'acme/api', 38, 'h1', 1, 'legacy-task')");
+  await h.facts({ review: { passed: true, open_findings: 0 } });
+  await feed(h, event("pull_request.labeled", { number: 38, label: "ship", actor: "maya" }));
+  expect(await op(h, "codehost:facts", { repo: REPO, branch: "agent/1/x", task: "legacy-task" })).toMatchObject({ ship: { filedOn: ["legacy-task"] } });
+});
+
+test("an imported row from an earlier hand-off never takes the opener's push", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  // The import cannot know its task ended: a row from the old hand-off must not outlive it.
+  await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation, task) values ('ship:fix:acme/api#39:h1:g1:review', 'acme/api', 39, 'h1', 1, 'legacy-task')");
+  await h.facts({ task: "t1", checks: { state: "pending", failing: 0 } });
+  await feed(h, event("pull_request.opened", { number: 39, head: "h1" }, { author: "aidenhq" }));
+  await feed(h, event("issue_comment.created", { number: 39, pr: true }, { author: "maya", text: "/ship" }));
+  expect((await rows(h, "select generation from mod_ship.adoptions where number = 39"))[0]).toEqual({ generation: 2 });
+  expect(await op(h, "codehost:facts", { repo: REPO, branch: "agent/1/x", task: "t1" })).toMatchObject({ ship: { filedOn: ["t1"] } });
+});
+
 test("a reopened fix stays ended while a newer fix is at work", async () => {
   h = await fresh();
   await h.setting("ship", ship);
