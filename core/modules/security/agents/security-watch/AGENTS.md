@@ -149,7 +149,7 @@ over several runs instead of never.
    - title `Security fix (<critical|high|medium>): <target>: <the one change, e.g. apt upgrade / postgres 17.x → 17.y / bump zod>`;
    - description: the vuln ids and severity, your verdict and evidence (links), where it is, and the exact change. A repo or
      app (`repo:*`, `app:*`) is a code change in that repo (name it `owner/name`); an image we build is a rebuild or
-     base-image bump in `Aiden-HQ/AidenHQ` (modules live under `modules/<name>/`) or in an app repo, proven by the check
+     base-image bump in the file the finding's task names as its build source (no note: an image named in `core/release-pins.json` is a digest bump there, any other of ours is built from a `core/` Dockerfile by `release-core.yml`), or in an app repo, proven by the check
      that repository runs: `image-scan` (scans lock files and pinned base images without building, fails on fixable high or
      critical CVEs) and `ci-required` with the registry's data for the tag and digest the PR pins. A package a RUN step
      installs isn't covered by the scan, so its fix is proven by your next scan of the deployed image; Engineers have no

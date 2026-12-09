@@ -215,6 +215,26 @@ test("a carried session: an adapter already signed in is attested by Test and th
   expect(w.ws).toBeTruthy();
 });
 
+test("a carried session needs no owner visit: asking the adapters reads a signed-in one connected, starts its source's account, and leaves an unlinked one alone", async () => {
+  const { w, fake, row } = await setup();
+  const accounts = () => w.q("select account, disconnected_at is null as on from core.source_accounts where workspace_id = $1 and source = 'paired' order by account", [w.ws]);
+  fake.s.tg.step = "linked"; // the session came with the move; nothing on this core ever paired it
+  expect((await row("pair_tg")).status).toBe("needs_connect");
+  expect(await w.host.signin.attestAdapters()).toEqual(["pair_tg"]);
+  expect(await row("pair_tg")).toEqual({ status: "connected", account: "telegram:42" });
+  expect((await row("pair_wa")).status).toBe("needs_connect");
+  expect(fake.log.some((x) => x.tool === PAIR_START_TOOL)).toBe(false);
+  await until("the carried account's source is connected", async () => {
+    await w.core.pass();
+    const a = await accounts();
+    return a.length ? a : undefined;
+  });
+  expect(await accounts()).toEqual([{ account: "telegram:42", on: true }]);
+  // Connected rows are not asked again: a later sign-out reads as a problem only through Test, never demoted by this sweep.
+  fake.s.tg.step = "idle";
+  expect(await w.host.signin.attestAdapters()).toEqual([]);
+});
+
 test("a reconnecting adapter's check waits without downgrading a link that held", async () => {
   const { w, fake, call, row } = await setup();
   const TEST = "/api/connections/:id/test";

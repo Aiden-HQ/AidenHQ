@@ -204,6 +204,8 @@ test("task_handoff: an owner's task goes back to them, the agent's part waits fo
   l.replyAs(rhea, { events: calls(call("h", "core__task_handoff", { comment: "Two venues fit; pick one.", questions })) });
   const given = await agentTask(l, rhea, { title: "Book the venue" });
   await l.settled(given);
+  // The box records its call after the commit that supersedes the run: `run` below counts calls from now.
+  await until("the hand-back call is recorded", async () => l.calls(rhea).length >= 1);
   expect(await l.q("select assignee_agent_id, assignee_user_id from core.tasks where id = $1", [given])).toEqual([{ assignee_agent_id: null, assignee_user_id: l.ownerId }]);
   expect((await l.comments(given)).map((c) => c.body)).toEqual(["Two venues fit; pick one.\n\n**Which venue?**\n- Hilltop (recommended)\n- Lakeside"]);
   expect((await l.attempts(given)).map((x) => x.state)).toEqual(["superseded"]);

@@ -582,6 +582,9 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       return toolHost.readFor(undefined, { ...c, account: call.bound.account, uncapped: true }, call);
     }
     if (localComputeRead(registry, call, c)) return toolHost.readFor(undefined, { ...c, account: "default", uncapped: true, ownTimeout: true }, call);
+    // A tool the kernel called for an agent outside an attempt (a routine's pre-check) reads on as that agent, through its grants; an
+    // app's or the owner's call never does.
+    if (call.by && call.by.agent !== OWNER_CALL && !call.by.app) return readAs(call.by, c, "external", call);
     const as = call.module.manifest.calls?.as;
     if (typeof as !== "string") return { kind: "refused", code: "no_identity", why: `module ${call.module.name} declares no calls.as agent for calls outside an attempt` };
     return readAs({ module: call.module.name, agent: as }, c, "external", call);

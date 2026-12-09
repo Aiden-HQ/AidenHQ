@@ -106,6 +106,20 @@ test("a valid key at finish reports OpenRouter connected, so Home's model fact i
   expect(w.vault.get("openrouter_key")).toBe(KEY);
 }, 60_000);
 
+test("a key the installer seeded in the vault is recorded at finish with no key typed, so Home's model fact is ready", async () => {
+  w = await setup({ keyCheck: async () => true });
+  w.vault.set("openrouter_key", KEY);
+  await seedProviders(w.db.store, w.ws);
+  const status = connectionStatusPort(w.db.store, createSettings(w.db.store, NO_MODULES));
+  expect((await status.facts(w.ws)).model.ready).toBe(false);
+  const token = await w.link();
+  await w.account(token);
+  const t = await w.totp(token);
+  expect((await w.finish(token, await code(String(t.body.uri)), { openrouter_key: undefined })).status).toBe(200);
+  expect(w.vault.get("openrouter_key")).toBe(KEY);
+  expect((await status.facts(w.ws)).model.ready).toBe(true);
+}, 60_000);
+
 test("an unreachable OpenRouter at finish keeps the key, reports problem, and still finishes", async () => {
   w = await setup({ keyCheck: async () => ({ kind: "transient", message: "OpenRouter couldn't be reached" }) });
   await seedProviders(w.db.store, w.ws);

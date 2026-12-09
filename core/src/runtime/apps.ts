@@ -232,6 +232,16 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
       };
     });
   });
+  // How many enabled apps `apps.list` leaves out for this caller (it acts on its own apps only): app_list says so instead of answering
+  // an empty list as if no app existed.
+  add("apps.hidden", z.strictObject({}), async (call) => {
+    const who = await callerOf(call);
+    const { rows } = await d.store.pool.query(
+      `select a.name, a.owner from core.apps a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.enabled where a.workspace_id = $1 and a.enabled`,
+      [d.ws],
+    );
+    return { count: rows.filter((r) => !mayAct(call, who, { name: String(r.name), owner: String(r.owner) })).length };
+  });
   // `stats`: with the app's CPU and memory (one `docker stats` read: app_status asks, a deploy's health wait never does).
   add("apps.status", z.strictObject({ name: NAME, stats: z.boolean().optional() }), async (call, a) => {
     await live(call, a.name);
