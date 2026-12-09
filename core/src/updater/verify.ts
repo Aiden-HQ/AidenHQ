@@ -13,8 +13,10 @@ const rowsOf = (out: string) => {
   return z.array(PsRow).parse(text.startsWith("[") ? JSON.parse(text) : text ? text.split("\n").map((line) => JSON.parse(line)) : []);
 };
 
-/** Checks the rendered services are present, running, and attached to the network each address names. Throws with the names. */
-export async function verifyForeignServices(o: { exec: Exec; compose: string[]; expected: ForeignService[]; timeoutMs?: number }): Promise<void> {
+/** Checks the rendered services are present, running, and attached to the network each address names. Throws with the names.
+ * `tolerate` names services already down before this push: they are still required in the render, but their pre-existing outage
+ * does not veto an unrelated change. */
+export async function verifyForeignServices(o: { exec: Exec; compose: string[]; expected: ForeignService[]; tolerate?: string[]; timeoutMs?: number }): Promise<void> {
   if (!o.expected.length) return;
   const timeoutMs = o.timeoutMs ?? 30_000;
   const listed = await o.exec([...o.compose, "config", "--services"], { timeoutMs });
@@ -26,13 +28,15 @@ export async function verifyForeignServices(o: { exec: Exec; compose: string[]; 
   const ps = await o.exec([...o.compose, "ps", "--all", "--format", "json"], { timeoutMs });
   if (ps.code !== 0) throw new Error(`listing the module services failed: ${(ps.err || ps.out).trim().slice(0, 300)}`);
   const running = new Map(composeServices(ps.out).map((s) => [s.name, s.running]));
-  const stopped = o.expected.filter((s) => running.get(s.compose) !== true).map((s) => s.compose);
+  const skip = new Set(o.tolerate ?? []);
+  const stopped = o.expected.filter((s) => running.get(s.compose) !== true && !skip.has(s.compose)).map((s) => s.compose);
   if (stopped.length) throw new Error(`module services are not running: ${stopped.join(", ")}`);
 
   // Docker Compose reports attached networks as a comma-separated list (the project prefixes network keys). Absent in older
   // output, the check is skipped rather than guessed at.
   const reported = new Map(rowsOf(ps.out).flatMap((row) => (row.Networks === undefined ? [] : [[row.Service, row.Networks] as const])));
   const detached = o.expected.filter((s) => {
+    if (skip.has(s.compose)) return false;
     const networks = reported.get(s.compose);
     return networks !== undefined && !networks.split(",").map((n) => n.trim()).some((n) => n === s.network || n.endsWith(`_${s.network}`) || n.endsWith(`-${s.network}`));
   });

@@ -39,7 +39,7 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
   let lastSent: string | null = null;
   // A forced full push (a reapply) has not reached the updater yet: it is retried on the next pass rather than lost with its signature.
   let forced = false;
-  const signature = (b: HostConfig) => JSON.stringify([b.app_hosts ?? [], b.foreign_enabled, b.foreign_env, b.module_services, b.module_door]);
+  const signature = (b: HostConfig) => JSON.stringify([b.app_hosts ?? [], b.foreign_enabled, b.foreign_env, b.module_services, b.module_door, b.retain ?? []]);
 
   const changesOf = async (tx: Tx, ws: WorkspaceId, id: string) => {
     const rows = (await tx.query("select subject_key, subject, after, rev from core.revision_changes where workspace_id = $1 and revision_id = $2", [ws, id])).rows.map((r) => ChangeRow.parse(r));
@@ -84,6 +84,7 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
     const own: string[] = [];
     // An enabled module whose manifest has not loaded, so its environment cannot be resolved: the set is incomplete.
     let partial = false;
+    const deferred: string[] = [];
     for (const name of [...new Set([...factByName.keys(), ...rowByName.keys()])].sort()) {
       const fact = factByName.get(name);
       const row = rowByName.get(name);
@@ -112,6 +113,7 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
       // the owner's exclusions. Defer it (the push prunes nothing, so it keeps running); the next sync places it with its settings.
       if (!fact && official && !hasServices(row?.services) && adapters.has(name)) {
         partial = true;
+        deferred.push(name);
         continue;
       }
       (official ? foreign : own).push(name);
@@ -177,7 +179,7 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
     // Pull request previews answer at pr-<n>.<host> of each shared app (runtime/app-previews.ts): one wildcard rule per app.
     const previews = out.app_previews === true ? hosts.rows.map((r) => String(r.host)).filter((h) => DNS_NAME.test(h)).map((h) => `*.${h}`).sort() : [];
     const opt = (k: string) => (out[k] === null || out[k] === undefined ? {} : { [k]: out[k] });
-    return HostConfig.parse({ revision: r.id, auto_update: out.auto_update ?? null, timezone: out.timezone ?? null, exposure: out.exposure ?? null, ...opt("domain"), ...opt("app_front"), app_hosts: [...appHosts, ...previews], ...opt("deadman_url"), foreign_enabled: foreign, module_door: moduleDoor, foreign_env: foreignEnv, module_services: services, ...(partial ? { keep_orphans: true } : {}) });
+    return HostConfig.parse({ revision: r.id, auto_update: out.auto_update ?? null, timezone: out.timezone ?? null, exposure: out.exposure ?? null, ...opt("domain"), ...opt("app_front"), app_hosts: [...appHosts, ...previews], ...opt("deadman_url"), foreign_enabled: foreign, module_door: moduleDoor, foreign_env: foreignEnv, module_services: services, ...(partial ? { keep_orphans: true, retain: deferred.sort() } : {}) });
   }
 
   // What the host last ran for a subject: its latest change applied before r, else its value before the first change.

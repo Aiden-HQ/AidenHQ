@@ -300,18 +300,18 @@ test("an unloaded adapter is deferred until its manifest can name its environmen
   cleanups.push(() => host.close());
   await host.kick();
   // No manifest facts: its adapter_env cannot be resolved, so it is not restarted with an empty exclusion list.
-  expect(u.pushes.map((p) => [p.foreign_enabled, p.reapply, p.keep_orphans])).toEqual([[[], true, true]]);
+  expect(u.pushes.map((p) => [p.foreign_enabled, p.reapply, p.keep_orphans, p.retain])).toEqual([[[], true, true, ["telegram"]]]);
   // An ordinary host revision while it is unresolved is marked incomplete, so the updater prunes nothing.
   const saved = await x.s.ownerSave(x.ws, x.ownerId, [set("auto_update", "off", 0)], "board");
   if ("kind" in saved) throw new Error(saved.why);
   await host.kick();
-  expect(u.pushes.find((p) => p.revision === saved.revision)).toMatchObject({ foreign_enabled: [], keep_orphans: true });
+  expect(u.pushes.find((p) => p.revision === saved.revision)).toMatchObject({ foreign_enabled: [], keep_orphans: true, retain: ["telegram"] });
   x.facts.push(moduleFacts("telegram", { foreign: true, adapterEnv: { OWNER_EMAIL: "${settings.owner_email}" } }));
   await host.kick();
-  expect(u.pushes.map((p) => [p.foreign_enabled, p.foreign_env, p.reapply, p.keep_orphans])).toEqual([
-    [[], {}, true, true],
-    [[], {}, undefined, true],
-    [["telegram"], { telegram: { OWNER_EMAIL: "owner@example.test" } }, undefined, undefined],
+  expect(u.pushes.map((p) => [p.foreign_enabled, p.foreign_env, p.reapply, p.keep_orphans, p.retain])).toEqual([
+    [[], {}, true, true, ["telegram"]],
+    [[], {}, undefined, true, ["telegram"]],
+    [["telegram"], { telegram: { OWNER_EMAIL: "owner@example.test" } }, undefined, undefined, undefined],
   ]);
 });
 

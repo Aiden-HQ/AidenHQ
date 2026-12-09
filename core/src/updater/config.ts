@@ -64,7 +64,7 @@ type ApplyDeps = {
   resolve(mode: string, domain: string | undefined): Promise<Exposure>;
   /** Re-renders compose for these foreign-runtime modules and the local and third-party modules' own services, starting or stopping only theirs.
    * `removeOrphans: false` (a reapply) only adds and starts what is missing: it never prunes a service the render no longer names. */
-  foreign(enabled: string[], env: Record<string, Record<string, string>>, services: ModuleServiceSpec[], door: boolean, o?: { removeOrphans?: boolean }): Promise<void>;
+  foreign(enabled: string[], env: Record<string, Record<string, string>>, services: ModuleServiceSpec[], door: boolean, o?: { removeOrphans?: boolean; retain?: string[]; stop?: string[] }): Promise<void>;
   /** Re-renders compose for this front door (null: none) and recreates Caddy; throws when it doesn't come up. */
   front(f: Front | null, o?: { keepOrphans?: boolean }): Promise<void>;
   /** The tunnel's routes only (the same exposure, other app hostnames): its config again and cloudflared recreated, nothing else. */
@@ -134,17 +134,31 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
       const enabled = [...c.foreign_enabled].sort();
       const env = c.foreign_env ?? cur.foreign_env;
       const door = c.module_door ?? cur.module_door;
+      // The kernel names the enabled modules it cannot resolve yet. What the host already ran for them stays rendered, with the
+      // environment it last had: an incomplete push never drops a running service the owner did not disable.
+      const retain = [...new Set(c.retain ?? [])].filter((n) => !enabled.includes(n)).sort();
+      const carried = retain.filter((n) => cur.foreign_enabled.includes(n));
+      const renderEnabled = [...new Set([...enabled, ...carried])].sort();
+      // Previously rendered, still wanted by neither the new set nor the deferred one: an explicit disable. An incomplete set must
+      // still stop it rather than let it keep running as an orphan.
+      const stop = cur.foreign_enabled.filter((n) => !renderEnabled.includes(n)).sort();
+      const renderEnv = { ...env };
+      // A carried module keeps the environment it last had; one that never had any adds none.
+      for (const n of carried) {
+        const v = env[n] ?? cur.foreign_env[n];
+        if (v) renderEnv[n] = v;
+      }
       // A kernel start or module convergence replays the complete state: render and start it even when config.json already matches,
       // so an apply that once left compose without its module services is repaired without a same-value settings save.
       const reapply = c.reapply === true;
       // A set the kernel knows is incomplete adds services but prunes none. A reapply of a complete set prunes, so an install
       // left with stale services is reconciled to the owner's set rather than only adding what is missing.
       const keepOrphans = c.keep_orphans === true;
-      const changedForeign = JSON.stringify(enabled) !== JSON.stringify([...cur.foreign_enabled].sort()) || JSON.stringify(env) !== JSON.stringify(cur.foreign_env) || sortedServices(services) !== sortedServices(cur.module_services) || door !== cur.module_door;
+      const changedForeign = JSON.stringify(renderEnabled) !== JSON.stringify([...cur.foreign_enabled].sort()) || JSON.stringify(renderEnv) !== JSON.stringify(cur.foreign_env) || sortedServices(services) !== sortedServices(cur.module_services) || door !== cur.module_door;
       // A complete set after an incomplete one prunes what the incomplete apply had to retain (a module disabled before it loaded).
       const replayForeign = changedForeign || reapply || (cur.incomplete && !keepOrphans);
       const changedFront = !isDeepStrictEqual(front, cur.front);
-      const stored: StoredConfig = { auto_update: bool(c.auto_update, cur.auto_update), timezone: typeof c.timezone === "string" && c.timezone ? c.timezone : cur.timezone, deadman_url: typeof c.deadman_url === "string" && c.deadman_url ? c.deadman_url : null, foreign_enabled: enabled, foreign_env: env, module_services: services, module_door: door, front, incomplete: keepOrphans, revision: c.revision };
+      const stored: StoredConfig = { auto_update: bool(c.auto_update, cur.auto_update), timezone: typeof c.timezone === "string" && c.timezone ? c.timezone : cur.timezone, deadman_url: typeof c.deadman_url === "string" && c.deadman_url ? c.deadman_url : null, foreign_enabled: renderEnabled, foreign_env: renderEnv, module_services: services, module_door: door, front, incomplete: keepOrphans, revision: c.revision };
       // The foreign set first, the front door next, the exposure switch last (it verifies a real route), and the settings after
       // them: a revision that reports failed leaves neither a new route nor new settings, and a switch cut short is undone at the
       // next start.
@@ -158,7 +172,7 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
       if (replayForeign) {
         try {
           // An incomplete set never prunes; a complete one, including a reapply, does, so a retained service cannot outlive its module.
-          await d.foreign(enabled, env, services, door, { removeOrphans: !keepOrphans });
+          await d.foreign(renderEnabled, renderEnv, services, door, { removeOrphans: !keepOrphans, retain: carried, ...(keepOrphans ? { stop } : {}) });
         } catch (e) {
           // A half-applied set (compose written, `up` cut short) goes back to the old one before the revision is reported failed.
           if (changedForeign) await d.foreign([...cur.foreign_enabled].sort(), cur.foreign_env, cur.module_services, cur.module_door, { removeOrphans: !keepOrphans }).catch(() => undefined);

@@ -93,6 +93,8 @@ export const HostConfig = z.strictObject({
   reapply: z.boolean().optional(),
   // This set is known to be incomplete (an enabled module's manifest has not loaded): start what it names, but prune nothing.
   keep_orphans: z.boolean().optional(),
+  // Enabled modules whose desired state the kernel could not resolve yet: keep what the host already runs for them, never prune it.
+  retain: z.array(z.string()).optional(),
   auto_update: z.enum(["on", "off"]).nullable(),
   timezone: z.string().nullable(),
   exposure: z.enum(["public", "tailscale", "cloudflare", "local", "gateway"]).nullable(),

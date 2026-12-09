@@ -222,24 +222,61 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       resolve,
       routes: (e) => applyRoutes(ops, e),
       foreign: async (enabled, env, services, door, o) => {
-        const was = staged?.door ?? cfg.read().module_door;
+        const prev = cfg.read();
+        const was = staged?.door ?? prev.module_door;
+        const retain = o?.retain ?? [];
+        const running = CoreManifest.parse(JSON.parse(readFileSync(join(paths.opt, "manifest.json"), "utf8")));
+        const entriesOf = (names: string[], values: Record<string, Record<string, string>>) => {
+          const out: { compose: string; address: string; network: string }[] = [];
+          for (const name of names) {
+            try {
+              out.push(...foreignServiceEntries(running, [name], values, paths));
+            } catch {
+              // A module the running release no longer defines has no service to name; its container is removed as an orphan when
+              // the set is complete, and an incomplete set has nothing to stop.
+            }
+          }
+          return out;
+        };
+        // An explicit disable must still stop while another module is unresolved: those names are in neither the new set nor the
+        // retained one, so their containers are stopped here, before the render no longer defines them.
+        if (o?.removeOrphans === false) {
+          const gone = entriesOf(o?.stop ?? [], prev.foreign_env).map((s) => s.compose);
+          if (gone.length) {
+            const rm = await exec([...compose, "rm", "-s", "-f", ...gone]);
+            if (rm.code !== 0) throw new Error(`stopping the disabled module services failed: ${(rm.err || rm.out).trim().slice(0, 300)}`);
+          }
+        }
         staged = { enabled, env, services, door };
         await host.rerender(expo.read(), enabled, env, services);
         // A reapply adds and starts what is missing but never prunes: only a settings change (which knows its set is the owner's
         // complete desired state) removes orphans. This keeps a transiently partial restore from deleting a running module service.
+        // A service that was already down before this push does not veto an unrelated change; a newly enabled one still must run.
+        const ps = await exec([...compose, "ps", "--all", "--format", "json"]);
+        const tolerated = new Set<string>();
+        if (ps.code === 0) {
+          const before = new Map(composeServices(ps.out).map((s) => [s.name, s.running]));
+          for (const name of prev.foreign_enabled) {
+            const names = entriesOf([name], prev.foreign_env).map((s) => s.compose);
+            if (retain.includes(name)) for (const s of names) tolerated.add(s);
+            else for (const s of names) if (before.get(s) !== true) tolerated.add(s);
+          }
+        }
         const r = await exec([...compose, "up", "-d", ...(o?.removeOrphans === false ? [] : ["--remove-orphans"])]);
         if (r.code !== 0) throw new Error(`starting the foreign modules failed: ${(r.err || r.out).trim().slice(0, 300)}`);
         // The complete enabled set was rendered: a service it names must be in the file and running on its module network, or the
-        // revision fails (and rolls back) instead of reporting a stripped install as applied.
-        const running = CoreManifest.parse(JSON.parse(readFileSync(join(paths.opt, "manifest.json"), "utf8")));
-        await verifyForeignServices({ exec, compose, expected: foreignServiceEntries(running, enabled, env, paths) });
+        // revision fails (and rolls back) instead of reporting a stripped install as applied. A service already down before this
+        // push is reported but does not turn an unrelated settings change into a failure.
+        await verifyForeignServices({ exec, compose, expected: foreignServiceEntries(running, enabled, env, paths), tolerate: [...tolerated] });
         // 8447 opens and closes with the door: compose republished Caddy's ports above, and the host firewall follows.
         if (door !== was) await syncFirewall(ops, expo.read());
       },
       front: async (front, o) => {
         // Clearing the front door removes its own container: the incomplete-set guard skips `--remove-orphans`, so the compose
         // on disk still defines it and `up` alone would leave its listener running at the address the owner removed.
-        if (!front && cfg.read().front) {
+        // The staged listener counts too: a push that adds a front door and then fails verification must remove the one it started,
+        // even though the committed config had none.
+        if (!front && (stagedFront ? stagedFront.front : cfg.read().front)) {
           const rm = await exec([...compose, "rm", "-s", "-f", "front"]);
           if (rm.code !== 0) throw new Error(`removing the front door's listener failed: ${(rm.err || rm.out).trim().slice(0, 300)}`);
         }

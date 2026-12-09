@@ -19,6 +19,8 @@ export const Config = z.strictObject({
   reapply: z.boolean().optional(),
   // The kernel could not resolve an enabled module yet: start this set but do not prune what it leaves out.
   keep_orphans: z.boolean().optional(),
+  // Enabled modules the kernel could not resolve yet: their last-known services and environment stay rendered and running.
+  retain: z.array(z.string()).optional(),
   auto_update: z.unknown(),
   timezone: z.unknown(),
   exposure: z.unknown(),

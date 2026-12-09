@@ -177,7 +177,7 @@ function applier(o: { verifyOk?: (e: Exposure) => boolean; frontUp?: (address: s
       if (o.routesOk === false) throw new Error("cloudflared did not restart");
     },
     foreign: async (names, env, services, door, opt) => {
-      calls.push(`foreign ${names.join(",")}${door ? " door" : ""}${Object.keys(env).length ? ` ${JSON.stringify(env)}` : ""}${services.length ? ` svc:${services.map((x) => `${x.module}/${x.service}`).join(",")}` : ""}${opt?.removeOrphans === false ? " keep-orphans" : ""}`);
+      calls.push(`foreign ${names.join(",")}${door ? " door" : ""}${Object.keys(env).length ? ` ${JSON.stringify(env)}` : ""}${services.length ? ` svc:${services.map((x) => `${x.module}/${x.service}`).join(",")}` : ""}${opt?.removeOrphans === false ? " keep-orphans" : ""}${opt?.retain?.length ? ` retain:${opt.retain.join(",")}` : ""}${opt?.stop?.length ? ` stop:${opt.stop.join(",")}` : ""}`);
       if (o.foreignFails?.(services)) throw new Error("docker compose up failed");
     },
     front: async (f, opt) => {
@@ -241,32 +241,54 @@ test("a reapply renders and starts the same foreign set again, without a setting
   expect(a.calls.filter((c) => c.startsWith("foreign"))).toEqual(["foreign voice", "foreign voice", "foreign "]);
 });
 
+test("a deferred module keeps its last-known place in the stored state a later release renders", async () => {
+  const a = applier();
+  await a.push({ foreign_enabled: ["telegram", "voice"] });
+  // Telegram is enabled but its manifest has not loaded: the kernel names it as retained, so the stored state keeps it and a later
+  // release start renders it instead of pruning its container.
+  expect(await a.push({ revision: "r2", foreign_enabled: ["voice"], keep_orphans: true, retain: ["telegram"] })).toEqual({ revision: "r2", state: "applied" });
+  expect(a.config.read().foreign_enabled).toEqual(["telegram", "voice"]);
+  // Nothing changed on the render, so nothing restarted; once the module is really gone a complete set prunes it.
+  expect(a.calls.filter((c) => c.startsWith("foreign"))).toEqual(["foreign telegram,voice"]);
+  await a.push({ revision: "r3", foreign_enabled: ["voice"] });
+  expect(a.calls.filter((c) => c.startsWith("foreign")).at(-1)).toBe("foreign voice");
+});
+
+test("an explicit disable still stops during an incomplete apply", async () => {
+  const a = applier();
+  await a.push({ foreign_enabled: ["telegram", "voice", "whatsapp"] });
+  // WhatsApp is turned off while Telegram is still unresolved: Telegram is retained, WhatsApp is named to stop.
+  expect(await a.push({ revision: "r2", foreign_enabled: ["voice"], keep_orphans: true, retain: ["telegram"] })).toEqual({ revision: "r2", state: "applied" });
+  expect(a.config.read().foreign_enabled).toEqual(["telegram", "voice"]);
+  expect(a.calls.filter((c) => c.startsWith("foreign")).at(-1)).toBe("foreign telegram,voice keep-orphans retain:telegram stop:whatsapp");
+});
+
 test("a complete set after an incomplete one prunes what the incomplete apply retained", async () => {
   const a = applier();
   await a.push({ foreign_enabled: ["voice"] });
-  // The module was enabled but not loaded, so its service is retained and not named.
-  await a.push({ revision: "r2", foreign_enabled: [], keep_orphans: true });
+  // The module was enabled but not loaded, so it is retained in the stored state.
+  await a.push({ revision: "r2", foreign_enabled: [], keep_orphans: true, retain: ["voice"] });
   // Disabling it before it loads sends the same empty set, now complete: the retained service must stop.
   expect(await a.push({ revision: "r3", foreign_enabled: [] })).toEqual({ revision: "r3", state: "applied" });
-  expect(a.calls.filter((c) => c.startsWith("foreign"))).toEqual(["foreign voice", "foreign  keep-orphans", "foreign "]);
+  expect(a.calls.filter((c) => c.startsWith("foreign"))).toEqual(["foreign voice", "foreign "]);
 });
 
 test("an incomplete set starts what it names but prunes nothing", async () => {
   const a = applier();
   await a.push({ foreign_enabled: ["voice"] });
-  expect(await a.push({ revision: "r2", foreign_enabled: [], keep_orphans: true })).toEqual({ revision: "r2", state: "applied" });
-  expect(a.config.read().foreign_enabled).toEqual([]);
-  expect(a.calls.filter((c) => c.startsWith("foreign"))).toEqual(["foreign voice", "foreign  keep-orphans"]);
+  expect(await a.push({ revision: "r2", foreign_enabled: [], keep_orphans: true, retain: ["voice"] })).toEqual({ revision: "r2", state: "applied" });
+  expect(a.config.read().foreign_enabled).toEqual(["voice"]);
   // A later complete set still prunes: the kernel says it has every module again.
   await a.push({ revision: "r3", foreign_enabled: ["voice"] });
   expect(await a.push({ revision: "r4", foreign_enabled: [], keep_orphans: false })).toEqual({ revision: "r4", state: "applied" });
-  expect(a.calls.filter((c) => c.startsWith("foreign"))).toEqual(["foreign voice", "foreign  keep-orphans", "foreign voice", "foreign "]);
+  // The first complete set replays (and so prunes what the incomplete one retained); the last removes voice.
+  expect(a.calls.filter((c) => c.startsWith("foreign"))).toEqual(["foreign voice", "foreign voice", "foreign "]);
 });
 
 test("an incomplete set keeps orphans through a front-door or exposure change and its rollback", async () => {
   const a = applier();
   await a.push({ foreign_enabled: ["voice"] });
-  expect(await a.push({ revision: "r2", foreign_enabled: [], keep_orphans: true, app_front: "100.83.83.30:8445", exposure: "tailscale" })).toEqual({ revision: "r2", state: "applied" });
+  expect(await a.push({ revision: "r2", foreign_enabled: [], keep_orphans: true, retain: ["voice"], app_front: "100.83.83.30:8445", exposure: "tailscale" })).toEqual({ revision: "r2", state: "applied" });
   expect(a.calls).toContain("front 100.83.83.30:8445 keep-orphans");
   const ups = a.calls.filter((c) => c.startsWith("compose") && c.includes("up"));
   expect(ups.length).toBeGreaterThan(0);
@@ -274,9 +296,9 @@ test("an incomplete set keeps orphans through a front-door or exposure change an
 
   const b = applier({ frontUp: () => false });
   await b.push({ foreign_enabled: ["voice"] });
-  expect((await b.push({ revision: "r2", foreign_enabled: [], keep_orphans: true, app_front: "100.83.83.30:8445" })).state).toBe("failed");
+  expect((await b.push({ revision: "r2", foreign_enabled: [], keep_orphans: true, retain: ["voice"], app_front: "100.83.83.30:8445" })).state).toBe("failed");
   expect(b.calls.filter((c) => c.startsWith("front"))).toEqual(["front 100.83.83.30:8445 keep-orphans", "front none keep-orphans"]);
-  expect(b.calls.filter((c) => c.startsWith("foreign"))).toEqual(["foreign voice", "foreign  keep-orphans", "foreign voice keep-orphans"]);
+  expect(b.calls.filter((c) => c.startsWith("foreign"))).toEqual(["foreign voice"]);
 });
 
 test("a front door address re-renders only when it changes, is a tailnet address, and a failed bring-up puts the old one back", async () => {

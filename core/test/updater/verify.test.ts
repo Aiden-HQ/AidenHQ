@@ -27,3 +27,15 @@ test("verification accepts a present, running service on its module network and 
   // Older compose output without a Networks field is not guessed at.
   await verifyForeignServices({ exec: run("monitor-prom\n", ps("monitor-prom", "running", undefined)), compose: ["docker", "compose"], expected: expected() });
 });
+
+test("a service already down before the push is still required in the render, but does not veto the change", async () => {
+  const ps = JSON.stringify([{ Service: "monitor-prom", State: "exited", Networks: "aidenhq_module-monitor" }]);
+  const run = (configured: string): Exec => async (argv) => {
+    if (argv.includes("config") && argv.includes("--services")) return { code: 0, out: configured, err: "" };
+    if (argv.includes("ps")) return { code: 0, out: ps, err: "" };
+    return { code: 0, out: "", err: "" };
+  };
+  await verifyForeignServices({ exec: run("monitor-prom\n"), compose: ["docker", "compose"], expected: expected(), tolerate: ["monitor-prom"] });
+  // Tolerating its runtime state never tolerates dropping it from the render.
+  await expect(verifyForeignServices({ exec: run("kernel\n"), compose: ["docker", "compose"], expected: expected(), tolerate: ["monitor-prom"] })).rejects.toThrow("missing monitor-prom");
+});
