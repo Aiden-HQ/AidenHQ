@@ -25,6 +25,10 @@ const MAX_RESULT = 1024 * 1024;
 export const oversized = (connection: string, tool: string, n: number) =>
   `oversized-result: ${connection}.${tool} answered ${n} bytes, over the ${MAX_RESULT}-byte limit an agent is handed. The call ran; ask for less (a narrower query, a page, a field list), and don't repeat a write.`;
 const REFRESH_MS = 10 * 60_000;
+// The startup catalog pass waits on each worker's `hook:tools` before the kernel reports prepared. A module's list is
+// local code and answers at once; the bound keeps a hook that never does from holding start past the updater's 180 s
+// readiness deadline (core/src/updater/run.ts GATE_MS), which would turn one broken module into a rollback.
+const START_CATALOG_MS = 30_000;
 // The problem text a drift writes, so the catalog clears its own problem and never another (hanging, a refused module).
 const DRIFT = "upstream changed: ";
 
@@ -453,7 +457,7 @@ export function createToolHost(d: Deps): ToolHost {
 
   // One connection's tool list: the vendor's complete tools/list for MCP, or the worker's `hook:tools` for code
   // connections. Undefined when it can't be had whole, so a partial list never counts as the vendor's.
-  async function listOf(name: string, m: LoadedModule, c: Connection): Promise<Listed[] | undefined> {
+  async function listOf(name: string, m: LoadedModule, c: Connection, timeoutMs?: number): Promise<Listed[] | "no_list" | undefined> {
     if (c.transport.kind === "mcp") {
       const tools = await listAll(d.mcp, name);
       if (!tools) return undefined;
@@ -462,7 +466,9 @@ export function createToolHost(d: Deps): ToolHost {
     }
     if (c.transport.kind === "http" && m.name === ADDED_MODULE) return RAW_TOOLS;
     if (!m.bundle || c.transport.kind === "adapter") return undefined;
-    const r = await d.workers.invoke(m.name, "hook:tools", {}, d.timeoutOf(name), {});
+    const r = await d.workers.invoke(m.name, "hook:tools", {}, timeoutMs ?? d.timeoutOf(name), {});
+    // The hook is optional: a module with none keeps its stored schemas, and that is not a list that failed to load.
+    if ("error" in r && r.error === "no_handler") return "no_list";
     const declared = "ok" in r ? Declared.safeParse(r.value) : undefined;
     if (!declared?.success) return undefined;
     return Object.entries(declared.data[name] ?? {}).map(([tool, t]) => ({ name: tool, ...(t.description ? { description: t.description } : {}), ...(t.input_schema ? { inputSchema: t.input_schema } : {}) }));
@@ -486,14 +492,20 @@ export function createToolHost(d: Deps): ToolHost {
     }
   }
 
-  async function refreshOne(name: string, m: LoadedModule, c: Connection, live: boolean): Promise<void> {
+  async function refreshOne(name: string, m: LoadedModule, c: Connection, o: { live: boolean; deadline?: number }): Promise<void> {
+    const { live, deadline } = o;
     const vendor = c.transport.kind === "mcp";
-    const listedLive = live ? await listOf(name, m, c) : undefined;
+    // A worker's list is local module code, not a vendor: read it in the non-live pass so its schemas land before start
+    // returns. That pass is bounded by `deadline`; a list it could not read leaves the tools unavailable until a refresh.
+    const startupLeft = !live && c.transport.kind === "worker" && deadline !== undefined ? Math.min(d.timeoutOf(name), deadline - Date.now()) : undefined;
+    const got = (live || c.transport.kind === "worker") && (startupLeft === undefined || startupLeft > 0) ? await listOf(name, m, c, startupLeft) : undefined;
+    const listedNow = Array.isArray(got) ? got : undefined;
+    const noList = got === "no_list";
     await d.store.tx(async (tx) => {
       const prev = await tx.query("select tools_seen, checked_at from core.connections where workspace_id = $1 and name = $2 for update", [d.ws, name]);
       const before = z.array(Listed).catch([]).parse(prev.rows[0]?.tools_seen);
       // At start the vendor's last complete list is checked against today's manifest before anything is served.
-      const listed = listedLive ?? (!live && vendor && prev.rows[0]?.checked_at ? before : undefined);
+      const listed = listedNow ?? (!live && vendor && prev.rows[0]?.checked_at ? before : undefined);
       const heldRows = await tx.query("select tool, drift, input_schema from core.tools where workspace_id = $1 and connection = $2", [d.ws, name]);
       const held = new Map(heldRows.rows.map((r) => [String(r.tool), typeof r.drift === "string" ? r.drift : null]));
       const stored = new Map(heldRows.rows.map((r): [string, unknown] => [String(r.tool), r.input_schema]));
@@ -503,7 +515,7 @@ export function createToolHost(d: Deps): ToolHost {
         const writes = declared.filter((t) => t.access !== "read");
         const has = (tool: string) => listed.some((l) => l.name === tool);
         const hidden = vendor && writes.length > 0 && writes.every((t) => !has(t.tool)) && declared.some((t) => t.access === "read" && has(t.tool));
-        if (vendor && listedLive) await tx.query("update core.connections set tools_seen = $3, checked_at = now() where workspace_id = $1 and name = $2", [d.ws, name, JSON.stringify(listed)]);
+        if (vendor && listedNow) await tx.query("update core.connections set tools_seen = $3, checked_at = now() where workspace_id = $1 and name = $2", [d.ws, name, JSON.stringify(listed)]);
         for (const t of toolsOf(c)) {
           const up = listed.find((l) => l.name === t.tool);
           // A code connection declares its own tools, so only a vendor's list can drift under the manifest.
@@ -531,10 +543,16 @@ export function createToolHost(d: Deps): ToolHost {
         }
       } else {
         // With no list to read: a worker connection whose module has no worker can't be called, and a tool's name or
-        // stored schema can still make it uncallable. A vendor's own drift stands until its next list.
+        // stored schema can still make it uncallable. A vendor's own drift stands until its next list, and a worker's
+        // tools stay unavailable once the startup pass could not read their list (and the hook is not simply absent), so
+        // no tool is served without a schema it could not read; a later pass that reads the list clears it, a failed one
+        // keeps it.
         const noWorker = c.transport.kind === "worker" && !m.manifest.worker ? `module ${m.name} has no worker yet: its tools are not implemented` : undefined;
+        const unread = (tool: string) => `tool ${tool}: its module did not answer its tool list, so it is unavailable until a refresh reads it`;
+        const workerList = c.transport.kind === "worker" && m.manifest.worker;
         for (const t of toolsOf(c)) {
-          const off = noWorker ?? toolUnavailable(name, t.tool, stored.get(t.tool));
+          const kept = workerList && held.get(t.tool) === unread(t.tool);
+          const off = noWorker ?? (workerList && !noList && (!live || kept) ? unread(t.tool) : undefined) ?? toolUnavailable(name, t.tool, stored.get(t.tool));
           if (off || !vendor) await tx.query("update core.tools set drift = $4 where workspace_id = $1 and connection = $2 and tool = $3", [d.ws, name, t.tool, off ?? null]);
         }
       }
@@ -567,21 +585,26 @@ export function createToolHost(d: Deps): ToolHost {
     return running;
   };
   async function pass(live: boolean, only: { module?: string; connection?: string } = {}, strict = false): Promise<void> {
+    // The startup pass waits on worker hooks before prepared: bound it, so a broken module's hook cannot hold the kernel
+    // past the updater's readiness gate, and refresh the connections together so one hanging hook does not starve the rest.
+    const deadline = live ? undefined : Date.now() + START_CATALOG_MS;
+    const started: Promise<void>[] = [];
     for (const m of d.registry.modules.values()) {
       if (only.module !== undefined && m.name !== only.module) continue;
       for (const [name, c] of Object.entries(m.manifest.connections ?? {})) {
         if (only.connection !== undefined && name !== only.connection) continue;
         // Only the connections whose tools the revision's worker lists; vendors' lists stay on the background refresh.
         if (only.module !== undefined && (c.transport.kind === "mcp" || c.transport.kind === "adapter")) continue;
-        try {
-          await lane(name, () => refreshOne(name, m, c, live));
-        } catch (err) {
+        const run = lane(name, () => refreshOne(name, m, c, { live, ...(deadline === undefined ? {} : { deadline }) })).catch((err: unknown) => {
           if (strict) throw err;
           // One vendor's failure never stops the others; the next pass tries again.
           console.error(`modhost: refreshing ${name}'s tools failed`, err);
-        }
+        });
+        if (live) await run;
+        else started.push(run);
       }
     }
+    if (started.length) await Promise.all(started);
   }
   const timer = setInterval(() => void refresh(), REFRESH_MS);
 
