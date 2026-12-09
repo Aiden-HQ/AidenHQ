@@ -93,8 +93,10 @@ test("a vault that cannot be opened, or a release without the table, leaves ever
   // Files that cannot be written once the old vault is gone: it is mounted again and everything starts on it, nothing removed.
   const half = world({ pruneFails: true });
   await expect(half.host.tidySecrets(none)).rejects.toThrow("the database went away");
-  expect(half.log.slice(-3)).toEqual(["systemctl enable --now aidenhq-core-vault.service", "mounted?", "compose up -d"]);
-  expect(Object.values(half.gone()).filter((g) => g)).toEqual([true]);
+  expect(half.log.slice(-4)).toEqual(["systemctl enable --now aidenhq-core-vault.service", "systemctl daemon-reload", "mounted?", "compose up -d"]);
+  // Nothing removed, Docker's vault drop-in included: that one goes back with the old vault.
+  expect(Object.values(half.gone()).filter((g) => g)).toEqual([]);
+  expect(existsSync(half.files.dropIn)).toBe(true);
   // A dump that fails (a full disk) stops it before anything is stopped or removed.
   const full = world();
   await expect(full.host.tidySecrets(async () => Promise.reject(new Error("no space left")))).rejects.toThrow("no space left");

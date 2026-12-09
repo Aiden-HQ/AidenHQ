@@ -75,12 +75,8 @@ jobs:
         run: |
           { if docker compose -f core/compose.dev.yaml up -d --wait; then s=0; else s=1; fi; echo $s > "$RUNNER_TEMP/pg.st"; mv "$RUNNER_TEMP/pg.st" "$RUNNER_TEMP/pg.done"; } > "$RUNNER_TEMP/pg.log" 2>&1 &
           for ref in $(grep -ohE '(FROM |--from=)[^ ]+@sha256:[0-9a-f]{64}' core/test/sandbox/fake/*Dockerfile | sed -E 's/^(FROM |--from=)//' | sort -u); do docker pull -q "$ref" > /dev/null 2>&1 & done
-          # A failed install (a stale list, a mirror mid-sync) refreshes the lists and retries, up to 4 times with growing pauses.
-          for i in 1 2 3 4; do
-            sudo apt-get install -y -qq --no-install-recommends nftables && break
-            [ "$i" -lt 4 ] || exit 1
-            sudo apt-get update || true; sleep $((i * 15))
-          done
+          # nft is on the runner image (no apt on the hot path: its index is the intermittent failure, see .github/ci/poppler.sh).
+          command -v nft > /dev/null || { echo "::error::nft is not on this runner image any more: add it to the image's installed packages (a cached .deb as in ci.yml's core-pg)"; exit 1; }
           sudo bash core/launcher/computer-net.sh
       - id: bun
         if: steps.tier.outputs.run

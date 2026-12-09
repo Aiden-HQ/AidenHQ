@@ -250,6 +250,7 @@ services:
       - ${AIDENHQ_CONFIG_DIR:-./config}/system.yaml:/config/system.yaml:ro
       - ${AIDENHQ_CONFIG_DIR:-./config}/modules.json:/config/modules.json:ro # Settings: Modules, setting defaults and docs
       - ${AIDENHQ_CONFIG_DIR:-./config}/paperclip.yaml:/config/paperclip.yaml:ro # Settings: settings, agents, connections (no secrets)
+      - ${AIDENHQ_CONFIG_DIR:-./config}/engines.json:/config/engines.json:ro # each engine's model id prefix: the Settings model pickers keep it
       - ${AIDENHQ_DATA_DIR:-./data}/paperclip/instances/default/companies:/paperclip-companies:ro
       - ${AIDENHQ_CONFIG_DIR:-./config}/grants:/grants:ro
       - ${AIDENHQ_CONFIG_DIR:-./config}/faces:/config/faces:ro # teammates' faces (GET /api/faces/<key>)

@@ -65,8 +65,8 @@ export { ownerAction } from "./setup.ts";
 export { readOrganisations } from "./organisations.ts";
 export { ceilingOf, readRoutineEvent, readSkillTools, syncTeams, type Seed, type Subject } from "./declarations.ts";
 export { type LoadedModule, type ModuleDirs, type Registry, type SettingsView } from "./registry.ts";
-export { resolveRoute, signinOrigin, SIGNIN_LOOPBACK, type Redirect, type Route, type RouteInput } from "./route.ts";
-export { KERNEL_DIGEST, loadModules, notReadOnly, readNamed, refuseModule, seedKernelModule } from "./registry.ts";
+export { callbackOrigin, resolveRoute, signinOrigin, SIGNIN_LOOPBACK, type Redirect, type Route, type RouteInput } from "./route.ts";
+export { hasSettingRef, KERNEL_DIGEST, loadModules, notReadOnly, readNamed, refuseModule, seedKernelModule } from "./registry.ts";
 export { browse, fetchListed, fetchLocal, fetchThirdParty, libraryListings, listedAt, placeLocal, marketplacesOf, pinnedRoots, resolveRef, savedMarketplaces, SHA, sourceOf, type FetchOpts, type Instance, type Listing, type Marketplace, type Run, type Where } from "./fetch.ts";
 export { bwrapSandbox, detectSandbox, isolatedRunner, type IsolatedRun, type Sandbox } from "./sandbox.ts";
 export { catalogue, suggestions, type Facts, type Suggestion } from "./suggest.ts";
@@ -76,7 +76,7 @@ export { mountSignin, probeAuthorized, signins, type Signin, type SigninCheck } 
 export { type Pairing } from "./pairing.ts";
 export { accountIdentityFns } from "./account-identity.ts";
 export { shareFns, type Finding, type MarketplaceHeads, type RepoTrees } from "./share.ts";
-export { markSignedOut, reportNeed, reportStatus, STATUS_COLS, StatusRow, type Status, type StatusReport } from "./status.ts";
+export { LEGACY_SIGNED_OUT, legacySignedOut, markSignedOut, reportNeed, reportStatus, STATUS_COLS, StatusRow, type Status, type StatusReport } from "./status.ts";
 export { loadSkills, type Skill, type SkillIndex } from "./skills.ts";
 export { oversized } from "./tools.ts";
 export { normaliseToolSchema } from "./tool-schema.ts";
@@ -365,6 +365,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       if (!("ok" in r)) return r;
       code.commit();
       registry.modules.set(m.name, m);
+      // A provider turned on, or one dropping its last connection, settles the optional needs of routines already declared.
+      await settleDeclarations(store, o.ws, registry.modules, decl.seed);
       skills = skillIndex();
       unfinished.add(m.name);
       await finish(m.name);
@@ -696,7 +698,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   // A tool is callable only while a loaded module of this workspace serves its connection: a module removed or refused
   // since its rows were written serves nothing.
   const toolHost = createToolHost({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, ...(o.mints ? { mints: o.mints } : {}), timeoutOf, ...(o.adapter?.account ? { adapterAccount: o.adapter.account } : {}), ...(o.adapter?.read ? { adapterRead: o.adapter.read } : {}) });
-  const executor = createExecutor({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, ...(o.mints ? { mints: o.mints } : {}), vault: o.vault, timeoutOf, ...(o.adapter ? { adapter: o.adapter } : {}) });
+  const executor = createExecutor({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, ...(o.mints ? { mints: o.mints } : {}), vault: o.vault, timeoutOf, ...(o.adapter ? { adapter: o.adapter } : {}), saveSecret: (module, name, value) => ownSecret(module, name, value) });
   const added = addedConnections({ store, ws: o.ws, vault: o.vault, net, creds, runDir: o.runDir, publish, refreshTools: (connection) => toolHost.refresh({ live: true, connection }), resetSessions: (c) => mcp.reset(c), ...(addedTaken ? { unavailable: addedTaken } : {}) });
   const mine = addedTaken ? undefined : await added.module();
   if (mine && "kind" in mine) console.error(`modhost: the owner's connections can't be served: ${mine.why}`);
@@ -720,6 +722,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     ...(o.adapter?.pair ? { pair: o.adapter.pair } : {}),
     ...(o.board ? { board: httpsBoard(o.board) } : {}),
     probe: (connection, tool, args) => toolHost.readFor(undefined, { connection, tool, args }),
+    setting: (module, key) => declaredSetting.get(module, key),
+    saveSecret: (module, name, value) => ownSecret(module, name, value),
     shared: (module, idSecret) => sharedApp({ store, ws: o.ws, vault: o.vault, orgs: () => readOrganisations(join(o.dirs.official, "organisations.json"), registry.modules.values()) }, module, idSecret),
   });
 
@@ -751,6 +755,18 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     return { ok: true };
   };
   const asideOf = (module: string, name: string) => `secrets-aside/${module}/${name}`;
+  // The owner's own value now (pasted, or issued by the vendor to the owner's own press): an organisation's later return to own apps keeps it.
+  const ownSecret = async (module: string, name: string, value: string): Promise<{ ok: true } | Refusal> => {
+    const m = registry.modules.get(module);
+    if (!m || !pasteableSecrets(m).includes(name)) return { kind: "refused", code: "not_found", why: `${module} declares no secret ${name}` };
+    const short = shortCredential(module, name, value);
+    if (short) return short;
+    // A value of the wrong shape (a rotating `xoxe.xoxb-` where a lasting bot token belongs) is refused, never saved; an empty one clears it.
+    const pattern = m.manifest.secrets?.[name]?.shape?.pattern;
+    if (pattern && value && !new RegExp(pattern).test(value)) return { kind: "refused", code: "invalid", why: `${name} doesn't have its declared shape` };
+    await o.vault.remove(asideOf(module, name));
+    return writeSecret(module, name, value);
+  };
 
   return {
     registry,
@@ -801,15 +817,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     secretMaps: secretMaps(o.vault),
     signin,
     added,
-    async saveSecret(module, name, value) {
-      const m = registry.modules.get(module);
-      if (!m || !pasteableSecrets(m).includes(name)) return { kind: "refused", code: "not_found", why: `${module} declares no secret ${name}` };
-      const short = shortCredential(module, name, value);
-      if (short) return short;
-      // The owner's own value now: an organisation's later return to own apps keeps it.
-      await o.vault.remove(asideOf(module, name));
-      return writeSecret(module, name, value);
-    },
+    saveSecret: ownSecret,
     secretSaved: (module, name) => (o.vault.get(`secrets/${module}/${name}`) ?? "") !== "",
     organisations: () => readOrganisations(join(o.dirs.official, "organisations.json"), registry.modules.values()),
     catalogue: () => (shipped ??= catalogue(o.dirs.official)),

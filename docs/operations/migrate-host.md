@@ -654,3 +654,61 @@ an agent computer's run time and an app's response time against systrap. Keep it
 Measured on a dedicated host (computer-engineer image, 4 CPUs, 3 runs each): box start 330 to 270 ms, an `agent-browser`
 screenshot 1.9 to 1.3 s, a headless Chrome screenshot 1.1 to 0.65 s, `tsc` -22%, `git add` of 300 files -30%, a Vite
 build -10%; copying a large tree was 35% slower. Overall about 13% faster on a build-and-screenshot pass.
+
+## Moving onto the core: addresses
+
+The bridge moves a legacy install onto the core on the same host (`aidenhq-updater cutover`). The install keeps the
+addresses it had, so nothing registered elsewhere breaks:
+
+- vendors' redirect lists (the owner's Google client, a Slack app, HubSpot's connector, an Entra app);
+- Web Push subscriptions and the installed phone app (both are bound to the origin, port included);
+- MCP client configs (Claude Code, Claude Desktop, other agents);
+- bookmarks, and links in old chat messages and tasks.
+
+**How it works** (`core/src/updater/kept-addresses.ts`):
+
+1. Before any `tailscale serve` rule is touched, the cutover reads legacy's addresses:
+   - `BOARD_LAN_URL` and `AIDENHQ_ADMIN_URL` from its `.env`;
+   - the host's `tailscale serve status --json`.
+2. It records them in `/var/lib/aidenhq/updater/kept.json`:
+   - the board's port, when it was not 443;
+   - every other address of legacy's on this host, which will redirect to the board.
+3. Legacy's board origin stays the board's origin (`AIDENHQ_BOARD_ORIGIN`): Caddy serves the board there.
+4. Each other address answers with a 308 to the same path on the board. A Paperclip task link (`/<prefix>/issues/<id>`)
+   opens that task on the board.
+5. Every later resolve of the same mode on the same host applies the record: a settings push, an installer rerun, or a
+   switch to local and back. Switching to another mode, or a renamed node, uses that mode's own addresses.
+6. The cutover turns off legacy's `tailscale serve` rules only on the ports the core's Caddy now binds: 443, the kept
+   ports and the module door's 8447. Any other rule stays (an owner's own, or Grafana's 8444, which monitoring's own
+   site takes over).
+7. The route check after the switch proves the board and its sign-in callbacks at the kept origin. Each redirect is
+   probed too; a miss is a note, not a failed route.
+
+A new install has no record: its board is on 443, as before.
+
+**Inventory** (legacy URL, what the core serves there, and how):
+
+| Legacy address | Legacy served | Core | Kept |
+|---|---|---|---|
+| `https://<name>:8443` (tailscale, installs from before the board moved to 443) | the board (3121), its `/mcp`, the sign-in callbacks | the board, its `/mcp`, the callbacks | yes: stays the board's origin (an MCP client signs in once more: legacy's MCP tokens are not carried) |
+| `https://<name>` (443) on those installs | Paperclip (3100) | 308 to the board; `/<prefix>/issues/<id>` opens the task | yes: redirect |
+| `https://<name>` (443) on `ops/setup.sh` installs | the board | the board | yes: same origin |
+| `https://<name>:8446`, `https://<ip>:8446` | the kernel's admin listener (sign-in, set-password and setup links, the owner MCP's OAuth issuer) | 308 to the board (sign-in lives on the board) | yes: redirect (public: published and opened in ufw by the updater) |
+| any other `tailscale serve` port to 3100, 3120 or 3121 | Paperclip, the admin listener or the board | 308 to the board | yes: redirect |
+| `https://<name>:8447`, `https://<ip>:8447` | the module door (3130) | the module door | yes: same address |
+| `https://<name>:8444` | Grafana (3131), by a hand-made serve rule | the serve rule, left in place, to the core's Grafana on 3131 | yes: the cutover never touches it (monitoring's own site takes the port over once the release has one) |
+| `https://<ip>` (public) | the board | the board | yes: same origin |
+| `https://0-signin.<ip-dashes>.sslip.io` (public) | named-host sign-in callbacks | the same | yes: same address |
+| `https://<app>.<ip-dashes>.sslip.io` (public) | app doors | app doors | yes: same address |
+| `http://localhost:3121` (local, SSH tunnel) | the board | the board | yes: same address |
+| `http://localhost:3120` (local) | the admin listener | nothing | no: sign-in is on the board at 3121 |
+| `https://<user>-apps.<tailnet>:<port>` (tailscale apps node) | agent-built apps | nothing: the apps node is not carried | no (issue #3945): apps reach people through app doors or `app_front` |
+| `board_hostname`, `admin_hostname`, `door.<domain>`, `<app>.<domain>` (cloudflare) | the board, sign-in, the door, apps | the cutover does not carry cloudflare: the board stays on local | no (issue #3944): rerun the installer with `--exposure cloudflare --domain <domain>`; the board becomes `board.<domain>` |
+
+**What a moved install may still have to redo:**
+
+- A dynamically registered client (Notion, Linear, Lightdash, Jira and other `register` sign-ins) registers again at
+  its next sign-in. Its tokens came with the move.
+- A hand-made client (`preregistered`: Google, HubSpot, Microsoft, Slack) still lists the board's callback at the same
+  origin. The core does not yet know that this client signed in through it, so a reconnect takes the paste-back way
+  (`http://localhost:3121`). A client that lists only the board's callback refuses that until issue #3943 is fixed.

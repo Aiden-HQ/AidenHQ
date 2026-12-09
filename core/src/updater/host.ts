@@ -8,10 +8,11 @@ import { dirname, join } from "node:path";
 import { z } from "zod";
 import { buildCacheCeilingGb, dataRootOf, diskBytesAt, mergeDaemon, replaceOldCap } from "./daemon.ts";
 import { CoreManifest } from "./decide.ts";
-import { serviceName, type ModuleServiceSpec } from "../kinds/index.ts";
+import { errText, serviceName, type ModuleServiceSpec } from "../kinds/index.ts";
 import { HEADER, PROJECT, Paths, UID, masterKeyFile, provisionPlan, renderCompose, type Exposure, type Front } from "./compose.ts";
 import { renderCaddy, renderFrontCaddy } from "./caddy.ts";
-import { PLACED_RESOLV, placedResolv, placeModuleServices, volumeOwners } from "./module-services.ts";
+import { appOwns, freeTailscalePort, trustedOf, type TrustedWeb } from "./trusted-web.ts";
+import { PLACED_RESOLV, isModuleServices, placedResolv, placeModuleServices, volumeOwners } from "./module-services.ts";
 import { seedMasterKey } from "./seed.ts";
 import apparmor from "./profiles/aidenhq-kernel.apparmor" with { type: "text" };
 import seccomp from "./profiles/kernel.seccomp" with { type: "text" };
@@ -174,16 +175,43 @@ export function writeWhole(path: string, text: string, mode = 0o644) {
   fsyncPath(dirname(path));
 }
 
+const BuildCachePruneState = z.object({ last_run: z.number(), last_success: z.number().nullable() });
+export type BuildCachePrune = z.infer<typeof BuildCachePruneState>;
+
+/** Where `capBuildCache` records its outcome, which `docker.prom` reads (`aidenhq_docker_build_cache_prune_*`). */
+export const buildCachePruneFile = (paths: Pick<Paths, "data">) => join(paths.data, "updater", "build-cache-prune.json");
+
+export function readBuildCachePrune(path: string): BuildCachePrune | null {
+  try {
+    return BuildCachePruneState.parse(JSON.parse(readFileSync(path, "utf8")));
+  } catch {
+    return null;
+  }
+}
+
 const Services = z.object({ services: z.object({ kernel: z.object({ image: z.string(), environment: z.object({ AIDENHQ_RELEASE: z.string() }) }) }) });
 const ImageRow = z.object({ ID: z.string(), Digest: z.string() });
 
 /** The Host, plus `installProfiles` (what `up` does first), which the worker-boundary test calls on its own. */
-export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<void>; stopServices(): Promise<void>; installProfiles(): Promise<void>; render(release: CoreManifest, x?: { provision?: boolean }): Promise<void>; bootstrap(release: CoreManifest): Promise<void>; networkUp(): Promise<{ ci: boolean }>; rerender(e: Exposure, foreignEnabled?: string[], foreignEnv?: Record<string, Record<string, string>>, moduleServices?: ModuleServiceSpec[]): Promise<void>; joinModuleNetworks(): Promise<void>; reconcilePlacement(): Promise<void>; applyDaemonConfig(runscPath: string): Promise<boolean> } {
+export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<void>; stopServices(): Promise<void>; installProfiles(): Promise<void>; render(release: CoreManifest, x?: { provision?: boolean }): Promise<void>; bootstrap(release: CoreManifest): Promise<void>; networkUp(): Promise<{ ci: boolean }>; rerender(e: Exposure, foreignEnabled?: string[], foreignEnv?: Record<string, Record<string, string>>, moduleServices?: ModuleServiceSpec[]): Promise<void>; joinModuleNetworks(): Promise<void>; reconcilePlacement(): Promise<void>; applyDaemonConfig(runscPath: string): Promise<boolean>; /** The modules' web services the last render published. */ published(): TrustedWeb[] } {
   const paths = o.paths ?? Paths;
   const run = o.exec ?? exec;
+  let published: TrustedWeb[] = [];
+  const now = o.now ?? (() => Date.now());
   // The host daemon's build cache (app images build there, core/launcher/appbuild.ts), as legacy ops/prune-docker.sh: what no
   // build used for 7 days goes, then the cache is cut to its ceiling (daemon.ts buildCacheCeilingGb).
   const capBuildCache = async () => {
+    const startedAt = Math.floor(now() / 1000);
+    const file = buildCachePruneFile(paths);
+    const record = (lastSuccess: number | null) => {
+      try {
+        writeWhole(file, `${JSON.stringify({ last_run: startedAt, last_success: lastSuccess })}\n`);
+      } catch (e) {
+        console.error("updater: recording the build-cache prune failed:", errText(e));
+      }
+    };
+    // The attempt is recorded before the prune starts: a restart mid-prune must not hide that it ran.
+    record(readBuildCachePrune(file)?.last_success ?? null);
     // Bounded as legacy's (`timeout -k`): `timeout` kills its whole process group, the buildx plugin docker hands the prune to
     // included, so a daemon that stops answering never holds the updater's lock.
     const prune = (...a: string[]) => run(["timeout", "-k", "30s", "15m", "docker", "builder", "prune", "-af", ...a]);
@@ -195,6 +223,7 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
     if (capped.code !== 0) capped = await prune("--keep-storage", `${gb}GB`);
     for (const [what, r] of [["the week's unused build cache", aged], ["the build cache over its ceiling", capped]] as const)
       if (r.code !== 0) throw new Error(`pruning ${what} failed (${r.code}): ${r.err.trim().slice(0, 300)}`);
+    record(Math.floor(now() / 1000));
   };
   const composeFile = join(paths.opt, "compose.yaml");
   const project = o.project ?? PROJECT;
@@ -207,7 +236,6 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
   const dumpFile = join(paths.dumps, "pre-upgrade.dump");
   const partial = `${dumpFile}.partial`;
   const rolesFile = rolesOf(paths);
-  const now = o.now ?? (() => Date.now());
   const backoff = o.pullBackoff ?? ((attempt: number) => new Promise<void>((r) => setTimeout(r, 2 ** (attempt - 1) * 1_000 * (1 + Math.random() * 0.5))));
 
   const ok = async (argv: string[], what: string, x: Parameters<Exec>[1] = {}) => {
@@ -301,10 +329,35 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
     }
     // The module door exists as the kernel last said (a settings push in flight is already the state's).
     const door = (await o.state()).moduleDoor ?? false;
-    const caddy = renderCaddy(exposure, door);
+    // The modules' own web services Caddy fronts. On a tailnet each port is Caddy's alone: a `tailscale serve` rule left on it is removed,
+    // or (anything but legacy's Grafana proxy) leaves that site unbound rather than failing the release.
+    const web: TrustedWeb[] = [];
+    for (const t of trustedOf(enabled).filter((t) => isModuleServices(release.foreign[t.module]))) {
+      // The first render after an upgrade runs before the kernel's host list (no `apps` yet): publish no module site rather
+      // than guess, so a name an app already holds is never taken while that list is unknown.
+      if (exposure.mode === "cloudflare" && exposure.apps === undefined) continue;
+      // In cloudflare an app already shared at the module's tunnel name keeps it: the site would take a live app's address.
+      if (exposure.mode === "cloudflare" && appOwns(t, exposure.domain, exposure.apps)) {
+        await o.disabled?.(t.module, "web", `its address ${t.label}.${exposure.domain} is an app's; move the app to another hostname and apply again`);
+        continue;
+      }
+      // The front door (app_front) binds a tailnet address and port of its own; that socket is not Caddy's to take.
+      // (A public Caddy publishes the port on every address, the tailnet's included.)
+      if (front?.port === t.port && (exposure.mode === "public" || (exposure.mode === "tailscale" && front.address === exposure.ip))) {
+        await o.disabled?.(t.module, "web", `its address ${t.port} is the app front door's (app_front); change one of them`);
+        continue;
+      }
+      if (exposure.mode === "tailscale" && !(await freeTailscalePort(run, t.port))) {
+        await o.disabled?.(t.module, "web", `its address ${t.port} is held by another tailscale serve rule; remove it (tailscale serve --https=${t.port} off) and apply again`);
+        continue;
+      }
+      web.push(t);
+    }
+    published = web;
+    const caddy = renderCaddy(exposure, door, web);
     const frontCaddy = front ? renderFrontCaddy(front) : undefined;
     const digest = (t: string) => createHash("sha256").update(t).digest("hex");
-    const compose_ = renderCompose(release, exposure, { launcher, moduleDoor: door, caddyfile: digest(caddy), ...(frontCaddy ? { frontCaddyfile: digest(frontCaddy) } : {}), foreignEnabled: enabled, foreignEnv: env, moduleServices: modules, runsc, memoryBytes: totalmem(), ...(workspace ? { workspace } : {}), ...(front ? { front } : {}) }, paths);
+    const compose_ = renderCompose(release, exposure, { launcher, moduleDoor: door, caddyfile: digest(caddy), ...(frontCaddy ? { frontCaddyfile: digest(frontCaddy) } : {}), foreignEnabled: enabled, foreignEnv: env, web, moduleServices: modules, runsc, memoryBytes: totalmem(), ...(workspace ? { workspace } : {}), ...(front ? { front } : {}) }, paths);
     const current = join(paths.opt, "manifest.json");
     if (existsSync(current) && JSON.parse(readFileSync(current, "utf8")).release !== release.release) writeWhole(join(paths.opt, "manifest.prev.json"), readFileSync(current, "utf8"));
     writeWhole(join(paths.opt, "Caddyfile"), caddy);
@@ -425,6 +478,7 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
   };
 
   return {
+    published: () => published,
     installProfiles: loadProfiles,
     networkUp,
     // The compose file and Caddyfile for `release`, written without starting anything (a cutover names each service it starts);
@@ -555,18 +609,28 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
         await backup();
         writeFileSync(backedUp, "");
       }
+      // Docker's requirement that the old vault be up: put back when a move rolls back, so a reboot never starts Docker without it.
+      const dropin = join(etc, "systemd", "system", "docker.service.d", "aidenhq-core-vault.conf");
+      const savedDropin = existsSync(dropin) ? readFileSync(dropin, "utf8") : undefined;
+      const restoreDropin = async () => {
+        if (savedDropin === undefined) return;
+        mkdirSync(dirname(dropin), { recursive: true });
+        writeWhole(dropin, savedDropin);
+        await ok(["systemctl", "daemon-reload"], "reloading systemd");
+      };
       if (await mounted()) {
         // Nothing may hold a file of the old vault's view while it goes: every service but Postgres stops, and starts again on the files
         // the vault writes.
         await stopServices();
         try {
           // Docker no longer requires the vault (or stopping it would stop Docker), then the view goes.
-          rmSync(join(etc, "systemd", "system", "docker.service.d", "aidenhq-core-vault.conf"), { force: true });
+          rmSync(dropin, { force: true });
           await ok(["systemctl", "daemon-reload"], "reloading systemd");
           await ok(["systemctl", "disable", "--now", VAULT_UNIT], "stopping the old vault");
           if (await mounted()) throw new Error(`the old vault is still mounted at ${paths.secrets}`);
         } catch (e) {
-          // Still mounted: everything starts again as it was.
+          // Still mounted: everything starts again as it was, Docker's requirement included.
+          await restoreDropin();
           if (await mounted()) await run([...compose, "up", "-d"]);
           throw e;
         }
@@ -581,6 +645,7 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
         // starts on a missing file, which Docker would make a folder).
         for (const f of readdirSync(paths.secrets)) rmSync(join(paths.secrets, f), { recursive: true, force: true });
         await run(["systemctl", "enable", "--now", VAULT_UNIT]);
+        await restoreDropin();
         if (await mounted()) await run([...compose, "up", "-d"]);
         throw e;
       }
@@ -595,10 +660,11 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
     },
 
     // Into an empty database, never a `--clean` restore: that would leave the migration's new objects behind.
-    async restoreDump() {
+    async restoreDump(x: { roles?: boolean } = {}) {
       if (!existsSync(dumpFile)) throw new Error(`there is no dump at ${dumpFile} to restore`);
-      // The roles the dump's owners and grants name, as they were (a migration since may have renamed or dropped one).
-      if (existsSync(rolesFile)) await inPg(`psql -v ON_ERROR_STOP=1 -q -U ${USER} -d postgres`, "restoring the roles", { stdinFile: rolesFile });
+      // The roles the dump's owners and grants name, as they were (a migration since may have renamed or dropped one). A record
+      // from before roles were kept has none: this cluster's own roles stand.
+      if (x.roles !== false && existsSync(rolesFile)) await inPg(`psql -v ON_ERROR_STOP=1 -q -U ${USER} -d postgres`, "restoring the roles", { stdinFile: rolesFile });
       await inPg(`dropdb -U ${USER} --force --if-exists ${DB}`, "dropping the database");
       // --create from template1 (never the dropped database, even when it is named postgres) recreates the database with its archived privileges (migration 0002 revokes PUBLIC's CONNECT).
       await inPg(`pg_restore -U ${USER} -d template1 --create --exit-on-error`, "pg_restore", { stdinFile: dumpFile });
@@ -626,12 +692,12 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
       return n;
     },
 
-    async up(release: CoreManifest) {
+    async up(release: CoreManifest, x: { force?: boolean } = {}) {
       const s = await o.state();
       await render(release, s.exposure, s.foreignEnabled ?? [], s.launcher, s.front, s.foreignEnv ?? {}, s.moduleServices ?? []);
       await loadProfiles();
       if (s.launcher) await networkUp();
-      await ok([...compose, "up", "-d", "--remove-orphans"], `starting ${release.release}`);
+      await ok([...compose, "up", "-d", "--remove-orphans", ...(x.force ? ["--force-recreate"] : [])], `starting ${release.release}`);
       // The health tick joins again within a minute, so an upgrade is not held on it.
       await joinModuleNetworks().catch((e: unknown) => console.error("updater: joining the kernel to the module networks failed", e));
     },

@@ -1,14 +1,15 @@
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { errText, inputValidator, modelToolName, type AttemptRef } from "../kinds/index.ts";
-import type { AgentCalls, AgentTool } from "../sandbox/index.ts";
-import { OwnerCall, questionRoute, subjectOf, type AttemptCtx } from "../work/index.ts";
+import { catalogDigest, type AgentCalls, type AgentTool } from "../sandbox/index.ts";
+import { holds, PolicyRefused } from "../policy/index.ts";
+import { lockNumbering, OwnerCall, pageSpendLimit, questionRoute, subjectOf, type AttemptCtx } from "../work/index.ts";
 import { readContext } from "./context.ts";
 import { callKind, runCall } from "./dispatch.ts";
 import { runEnv, type EnvDeps } from "./env.ts";
 import { suspends, type ToolView } from "./render.ts";
 import { coreToolOf } from "./tools.ts";
-import { formMarker, Questions } from "./core-kit.ts";
+import { formMarker, Questions, refOf } from "./core-kit.ts";
 import { askAndWait } from "./task-tools.ts";
 import { countUse, legacyHint, TAIL_TOOLS, tailCall, tailSignal } from "./tail.ts";
 
@@ -72,6 +73,8 @@ export const listedTools = (tools: readonly ToolView[]): ToolView[] => {
   const direct = tools.filter((t) => !t.tail);
   return direct.length < tools.length ? [...direct, ...TAIL_TOOLS] : direct;
 };
+/** The MCP tool names a run registers: what its harness lists under the trust it serves. */
+export const catalogTools = (tools: readonly ToolView[], untrusted: boolean): string[] => listedTools(codexTools(tools, untrusted)).map((t) => t.name);
 const asMcp = (t: ToolView): AgentTool => ({ name: t.name, description: t.description, inputSchema: t.parameters, ack: t.connection === "core" && t.access !== "read" });
 
 export type CodexCallsDeps = EnvDeps & {
@@ -99,6 +102,21 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
     async tools(caller) {
       const got = await offered(caller);
       return got && listedTools(got.tools).map(asMcp);
+    },
+    async listed(caller, names) {
+      // What Codex registers for the thread is the catalog its own tools/list served, recorded on the box that served it. A
+      // box that starts a replacement thread (Codex could not find the session it resumed) lists again, and its own catalog
+      // replaces the one the run meant to resume: the record follows the thread the harness actually started, not `fresh`.
+      const catalog = catalogDigest(names);
+      await store.tx((tx) =>
+        tx.query(
+          // The box keeps the catalog of the thread it started: a later listing in the same generation (a connection disabled
+          // for a moment) must not replace it, while a replacement box (a new generation) records the thread it started.
+          `update core.sandboxes set spec = jsonb_set(jsonb_set(spec, '{toolCatalog}', $4::jsonb, true), '{toolCatalogGen}', to_jsonb($3::int), true)
+           where workspace_id = $1 and id = $2 and gen = $3 and spec->>'toolCatalogGen' is distinct from $3::text`,
+          [caller.ws, caller.sandbox, caller.gen, JSON.stringify(catalog)],
+        ),
+      );
     },
     async offers(caller, name) {
       return (await offered(caller))?.tools.some((t) => t.name === name) === true;
@@ -211,6 +229,17 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
     } catch (e) {
       // The attempt lost the task (fenced, reassigned, closed) or a step failed: the call is answered, never left hanging.
       const why = errText(e);
+      // A spend limit hit inside a tool call (a write's review, a billed call a tool makes) is answered here, so it never
+      // ends the attempt: the owner is paged here instead.
+      if (e instanceof PolicyRefused && e.code === "spend_limit") {
+        try {
+          await store.tx(async (tx) => {
+            if (await holds(tx, refOf(a))) await pageSpendLimit(tx, a.ws, a);
+          });
+        } catch (pageError) {
+          console.error("spend-limit page failed; the call is still answered", String(pageError).slice(0, 200));
+        }
+      }
       return /stale_authority|no longer holds/.test(why) ? STALE : { text: `error: failed: ${why.slice(0, 500)}`, isError: true };
     }
     const counted = await store.tx(async (tx) => {
@@ -258,6 +287,9 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
   async function askLater(a: AttemptCtx, step: string, p: z.infer<typeof AskArgs>) {
     const refused = z.string().nullable().parse(
       await a.act(step, async (w, by) => {
+        // The settler task a question files takes the task-number lock; take it before the owner-call check's sign-in lock,
+        // the order a filing takes them.
+        await lockNumbering(w.tx, w.ws);
         const route = await questionRoute(w, a.task, p.owner);
         if ("kind" in route) return `error: ${route.code}: ${route.why}`;
         const n = Number((await w.tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [a.ws, a.task])).rows[0]?.number);

@@ -638,6 +638,8 @@ export interface AgentSettings {
   module: string;
   model: string;
   models: string[];
+  /** Its engine's model id prefix (a router's): the picker adds it back to a pick, and a role's own value has none. */
+  modelPrefix: string;
   effort: string;
   heartbeatHours: number | null;
   /** An Engineer's parallel jobs. */

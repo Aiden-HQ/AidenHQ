@@ -564,6 +564,15 @@ export async function conversationChat(w: W, agent: AgentId, by: Actor, conversa
   return createTask(w, { title: title ?? `Chat with ${z.string().parse(rows[0].name)}`, assignee: { agent }, by, authority: await authorityFor(w, by), hold: true, chat: agent, conversation, ...(input ? { input } : {}) });
 }
 
+/**
+ * The task-numbering lock every new task takes: `createTask`, `priorFiling`, an assignment's note and a filing. Take it
+ * after a task's own row lock and before any sign-in page lock, so a filing and a question that files for the settler take
+ * their locks in the same order and two reporters of one outage never wait on each other's locks.
+ */
+export async function lockNumbering(tx: Pick<Tx, "query">, ws: WorkspaceId): Promise<void> {
+  await tx.query("select pg_advisory_xact_lock(hashtext('core.tasks.number:' || $1))", [ws]);
+}
+
 export async function createTask(
   w: W,
   b: NewTask & {
@@ -605,14 +614,12 @@ export async function createTask(
   b = { ...b, title: t.title, ...(t.body === undefined ? {} : { body: t.body }) };
   const routed = b.route && "agent" in b.assignee && !(b.by.kind === "agent" && b.by.agent === b.assignee.agent) ? await routeTo(w.tx, w.ws, b.assignee.agent, { title: b.title, body: b.body ?? "", parent: b.parent ?? null }) : undefined;
   const assignee: Assignee = routed ? { agent: routed.agent } : b.assignee;
-  await w.tx.query("select pg_advisory_xact_lock(hashtext('core.tasks.number:' || $1))", [w.ws]);
+  await lockNumbering(w.tx, w.ws);
   // Under the workspace's numbering lock, which every new task takes, so two filings of one marker cannot both pass.
   if (b.once && b.markers?.length) {
     const prior = await w.tx.query(
       `select m.task_id from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id
-       where m.workspace_id = $1 and m.marker = any($2) and t.created_by->>'kind' = 'system'
-         and (select i.body->>'module' from core.inputs i where i.workspace_id = t.workspace_id and i.task_id = t.id and i.body->>'kind' = 'subscriber'
-              order by i.revision limit 1) = $3
+       where m.workspace_id = $1 and m.marker = any($2) and ${filedByModule("$3")}
        limit 1`,
       [w.ws, b.markers, b.once.module],
     );
@@ -880,6 +887,13 @@ async function tellBlocked(w: W, task: TaskId, record: string): Promise<void> {
   const text = `Task #${number} is blocked: ${why.replace(/^Blocked: /, "")} Enable a member, or give it to someone else.`;
   await tellRequester(w, task, { key: `team-blocked:${task}`, item: "", title: `Team has no member for task #${number}`, body: { kind: "child.blocked", child: task, number, why: text }, notice: { kind: "alert", text }, by: { kind: "system" }, authority: "external", noticeDirectOwner: true });
 }
+/** SQL: task `t` was filed by module `param`'s own subscriber: a create_task effect names it, and the input that filing put
+ *  on it (the effect's own key) names the module. Input a module later enqueues on a task never makes the task its own; an
+ *  agent's task_create may set any marker, so its tasks never count. */
+export const filedByModule = (param: string) =>
+  `exists (select 1 from core.effects fx join core.inputs fi on fi.workspace_id = fx.workspace_id and fi.task_id = t.id and fi.key = fx.effect_key
+     where fx.workspace_id = t.workspace_id and fx.kind = 'create_task' and fx.ref_id = t.id::text and fi.body->>'kind' = 'subscriber' and fi.body->>'module' = ${param})`;
+
 // Closes a task and supersedes its live run (A7). With `effect`, a rerun of the same step changes nothing.
 export async function close(w: W, task: TaskId, as: "done" | "cancelled", by: Actor, effect?: { key: string; item: string }): Promise<void> {
   if (effect && !(await claimEffect(w, effect.key, effect.item, "close")).fresh) return;
@@ -1159,7 +1173,7 @@ export const filingKey = (marker: string) => `source:${marker.trim().replace(/^(
  * on it when the same agent filed it; otherwise `recorded` is false, so the caller can say the new marker is not on it.
  */
 export async function priorFiling(w: W, d: { marker: string; related: string[]; closed: boolean }, by: Actor): Promise<{ id: TaskId; number: number; status: string; recorded: boolean } | undefined> {
-  await w.tx.query("select pg_advisory_xact_lock(hashtext('core.tasks.number:' || $1))", [w.ws]);
+  await lockNumbering(w.tx, w.ws);
   const marker = filingKey(d.marker);
   const { rows } = await w.tx.query(
     `select t.id, t.number, t.status, t.created_by, m.marker from core.task_markers m join core.tasks t on t.workspace_id = m.workspace_id and t.id = m.task_id

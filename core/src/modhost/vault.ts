@@ -29,8 +29,10 @@ export type DbVault = Vault & {
   close(): Promise<void>;
 };
 
+/** No `.` or `..` segment: either maps two names to one file, and `..` would leave the folder. */
+const valid = (name: string) => NAME.test(name) && !name.split("/").some((s) => s === "." || s === "..");
 const checked = (name: string) => {
-  if (!NAME.test(name) || name.split("/").includes("..")) throw new Error(`bad secret name ${name}`);
+  if (!valid(name)) throw new Error(`bad secret name ${name}`);
   return name;
 };
 
@@ -74,7 +76,7 @@ function filesIn(dir: string): [string, string][] {
       const name = rel ? `${rel}/${e.name}` : e.name;
       if (name === STAGED) continue;
       if (e.isDirectory()) walk(name);
-      else if (e.isFile() && NAME.test(name)) out.push([name, readFileSync(join(dir, name), "utf8")]);
+      else if (e.isFile() && valid(name)) out.push([name, readFileSync(join(dir, name), "utf8")]);
     }
   };
   if (existsSync(dir)) walk("");
@@ -112,6 +114,10 @@ const UPSERT = `with w as (
   returning name)
 select pg_notify('${CHANNEL}', name) from w`;
 const DELETE = `with d as (delete from core.secrets where workspace_id = $1 and name = $2 returning name) select pg_notify('${CHANNEL}', name) from d`;
+/** A failure the next attempt can cure: a connection, a shutdown, an exhausted pool. Everything else (a full disk, a
+ *  constraint, a missing column) is permanent, and is reported to the caller rather than acknowledged as saved. */
+const pgCode = (e: unknown): string => (typeof e === "object" && e !== null && "code" in e && typeof e.code === "string" ? e.code : "");
+const retryable = (e: unknown) => /^(ECONNREFUSED|ECONNRESET|EPIPE|ETIMEDOUT|ENOTFOUND|EAI_AGAIN|08000|08001|08003|08004|08006|53300|57P01|57P02|57P03)$/.test(pgCode(e));
 const ROWS = "select name, key_version, box from core.secrets where workspace_id = $1";
 
 export async function openVault(o: { store: Pick<Store, "pool" | "listen">; ws: WorkspaceId; key: Buffer; dir: string; listen?: boolean; log?(line: string): void }): Promise<DbVault> {
@@ -129,18 +135,24 @@ export async function openVault(o: { store: Pick<Store, "pool" | "listen">; ws: 
     pending.set(name, (pending.get(name) ?? 0) + 1);
     const box = value === undefined ? null : seal(o.key, o.ws, name, value);
     const run = async () => {
-      // A failed write is tried again until it lands (the database is the only copy), and said each time; never its value.
+      // A connection failure is tried again until it lands (the database is the only copy), and said each time; never its value.
+      // A permanent one is said once and thrown to the caller: acknowledging it would say a single-use token was saved.
       for (let wait = 500; ; wait = Math.min(wait * 2, 30_000)) {
         try {
           await writer.query(box ? UPSERT : DELETE, box ? [o.ws, name, KEY_VERSION, box] : [o.ws, name]);
           return;
         } catch (e) {
+          if (!retryable(e)) {
+            log(`vault: saving ${name} failed and is not retried (${errText(e)})`);
+            throw e;
+          }
           log(`vault: saving ${name} failed (${errText(e)}); trying again in ${wait / 1000} s`);
           await Bun.sleep(wait);
         }
       }
     };
-    const done = tail.then(run).finally(() => {
+    // A rejected write never skips the ones queued after it: each caller sees its own result, and the chain carries on.
+    const done = tail.then(run, run).finally(() => {
       const n = (pending.get(name) ?? 1) - 1;
       if (n > 0) pending.set(name, n);
       else pending.delete(name);
@@ -208,9 +220,9 @@ export async function openVault(o: { store: Pick<Store, "pool" | "listen">; ws: 
     remove(name) {
       const path = fileOf(name);
       cache.delete(name);
-      const done = commit(name, undefined);
+      // The file goes first: a crash before the row's delete leaves a value with no file, never a file the next open re-adopts.
       rmSync(path, { force: true });
-      return done;
+      return commit(name, undefined);
     },
     project(name) {
       writeFile(fileOf(name), cache.get(name) ?? "", true);

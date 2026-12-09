@@ -164,6 +164,10 @@ test("task_block waits on tasks and resumes by itself once the last one closes; 
   const { task, out } = await run(l, eng, () => agentTask(l, eng, { title: "after a and b" }), ["task_block", { blocked_by: [await numberOf(l, a), await numberOf(l, b)], comment: "needs both" }]);
   expect(out[0]).toContain("waits on");
   expect((await l.q("select count(*)::int as n from core.task_blockers where task_id = $1", [task]))[0]?.n).toBe(2);
+  // One comment per run: the block's note and the run's final words are one post.
+  const said = await l.q("select body from core.comments where task_id = $1 and body like '%needs both%'", [task]);
+  expect(said).toHaveLength(1);
+  expect(said[0]?.body).toContain("Done.");
   // A blocker can't wait on the task it blocks.
   expect(await l.tx((x) => block(x, a, [task], { actor: l.owner, authority: "owner" }))).toMatchObject({ code: "cycle" });
   // A wait keeps the least authority any of its blocks had, whichever blocker closes first.
@@ -499,7 +503,7 @@ test("fleet_catalog reads a module's setup for chat: its ways first, one way's s
   expect(r.out[3]).toContain("unknown_module");
   expect(r.out[4]).toContain("need_module");
   // An action step is a button on the board's setup page, said so.
-  expect(r.out[5]).toContain("create_app (action, a button the owner presses on the board's setup page)");
+  expect(r.out[5]).toContain("Create the app (action, a button the owner presses on the board's setup page)");
 }, 30_000);
 
 test("task_list holds up to 200 tasks and pages with a cursor; task_get shows markers that task_search finds", async () => {

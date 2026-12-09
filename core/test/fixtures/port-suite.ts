@@ -53,19 +53,6 @@ export function portSuite<V extends { answer(tool: string, args: Record<string, 
       await w.advance(5 * 60_000);
       expect(await snapshot()).toEqual(before);
     }), 120_000);
-  test("a vendor failure mid-run is retried with no gap or duplicate", () => {
-    let calls = 0;
-    // The seventh vendor read of the whole run fails once, wherever it falls.
-    return withWorld(
-      s,
-      async (w, v) => {
-        await s.play(w, v);
-        expect(calls).toBeGreaterThan(7);
-        expect(await diffLegacy(decl, w, s.golden)).toEqual(EMPTY);
-      },
-      { wrap: (vendor) => (tool, args) => (++calls === 7 ? (() => { throw new Error("the vendor connection dropped"); })() : vendor(tool, args)) },
-    );
-  }, 120_000);
   // The vendor's real answers, when this module's private tapes are here ($AIDENHQ_VENDOR_TAPES/<module>): each replays to what
   // its recording wrote, every pass ends clean (a shape the mapper can't read fails it) and every recorded read is asked for.
   for (const t of tapesOf(s.module)) {

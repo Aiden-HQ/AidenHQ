@@ -31,9 +31,9 @@ export type GrafanaTokenDeps = {
   alert(id: string, text: string): Promise<void>;
   /** The admin password Grafana refused: not tried again for an hour or until the vault holds another, so a stale one never trips Grafana's brute-force lockout. */
   refused?: { password?: string; at?: number };
-  /** The token as last read or made (`at`): read from the vault again every ten minutes, so the round checks the token
-   * monitoring is handed (a restore or a hand edit changes it), not one this process remembers. */
-  held?: { token?: string | undefined; at?: number };
+  /** The token and admin password as last read or made (`at`): read from the vault again every ten minutes, so the round checks
+   * the token monitoring is handed (a restore or a hand edit changes it), not one this process remembers. */
+  held?: { token?: string | undefined; at?: number; password?: string | undefined; passwordAt?: number };
 };
 
 /** Whether monitoring's Grafana container of this install is running: the credentials go only to the listener it publishes. */
@@ -58,7 +58,8 @@ export async function ensureGrafanaToken(d: GrafanaTokenDeps): Promise<string | 
     const check = await call("/api/user", {}, { authorization: `Bearer ${have}` }).catch(() => null);
     if (!check || check.status !== 401) return null;
   }
-  const password = await d.secrets.get(GRAFANA_PASSWORD);
+  if (held.password === undefined || now - (held.passwordAt ?? 0) >= REREAD_MS) Object.assign(held, { password: await d.secrets.get(GRAFANA_PASSWORD), passwordAt: now });
+  const password = held.password;
   if (!password || (password === d.refused?.password && (d.now?.() ?? new Date()).getTime() - (d.refused.at ?? 0) < REFUSED_MS)) return null;
   const admin = { authorization: `Basic ${Buffer.from(`admin:${password}`).toString("base64")}`, "content-type": "application/json" };
   const told = async (what: string) => {

@@ -4,7 +4,7 @@ import { importBody } from "./resume.ts";
 export { census, storeCensus, owedIn, type Archived, type Census, type Owed, type Unclassified } from "./census.ts";
 export { archiveLegacy, ArchivedItem, ArchiveOut, archiveTail } from "./archive.ts";
 export { approvalCarries, checkRelease, historyState, mappedKind, pickOwner, taskStatus, toolArgs, type LegacyAccount } from "./decide.ts";
-export { DRAINED, JSON_STATE, KIND_TOOLS, LEGACY_RELEASE, NOT_CARRIED, STORE_PREFIXES, STORES, TOOL_RENAMES, WRITE_MAPS, type Fate } from "./map.ts";
+export { DRAINED, JSON_STATE, KIND_TOOLS, LEGACY_RELEASE, NOT_CARRIED, STORE_PREFIXES, STORES, TOOL_RENAMES, VAULT_NAMES, WRITE_MAPS, type Fate } from "./map.ts";
 export type { LegacySources } from "./legacy.ts";
 export type { Counts, DumpSchema, ImportReport, ImportStep, Stage, StepCtx } from "./step.ts";
 export { pgDumpSchema, warehouseDiff } from "./warehouse.ts";

@@ -50,8 +50,8 @@ const GITHUB = /(^|\/)\.github\//;
 const SHIP_SCRATCH = /^ship-pr-\d+$/;
 const inAgentsOrg = (repo: unknown, s: PublishState) => s.agentsOrgs.some((o) => same(orgOf(repo), o));
 
-/** A plain stall is the one hold a new head can clear; a reapproval stall waits for a person's review instead. */
-const resumable = (hold: ShipHold) => hold.kind === "stalled" || (hold.kind === "held" && hold.heldKind === "stall" && !hold.heldFor);
+/** A plain stall (or Ship's own repair hold) is the one a new head can clear; a reapproval stall waits for a person's review. */
+const resumable = (hold: ShipHold) => hold.kind === "stalled" || (hold.kind === "held" && hold.heldKind === "stall" && (!hold.heldFor || hold.heldFor === "repair"));
 
 /** Whether a hold admits this write: a stall admits only the push that resumes the adoption. */
 export function holdAdmits(hold: ShipHold, w: { push: boolean; task?: string }): boolean {
@@ -65,7 +65,7 @@ export function shipRefusal(x: Ship, ref: string): Part | undefined {
   if (x.hold && !holdAdmits(x.hold, { push: x.branch !== undefined, ...(x.task ? { task: x.task } : {}) })) {
     return REJECT("ship-generation", `${ref} is on hold by ship (${x.hold.kind}${resumable(x.hold) ? ": only the push that resumes it may land" : ""}): ${x.hold.reason ?? "no reason given"}`);
   }
-  if (x.task && !(x.filedOn ?? []).includes(x.task)) return REJECT("ship-scope", `${ref}: the write isn't on the adoption's task`);
+  if (x.task && !(x.filedOn ?? []).includes(x.task)) return REJECT("ship-scope", `${ref}: Ship owns this adopted PR and only the fix tasks it files for it may change it; leave its findings, checks and conflicts to Ship, which files a fix task when one is needed`);
   if (x.branch !== undefined && (x.headRepo === null || (x.headRepo !== undefined && !same(x.headRepo, ref.split("#")[0]) && !x.canModify))) return REJECT("ship-fork", `${ref}: its head is in a fork whose author doesn't allow maintainers to push: hold it with a note`);
   if (x.bound !== undefined && x.bound !== x.baseRef) return REJECT("ship-scope", `${ref}'s base changed: it now targets \`${String(x.baseRef ?? "")}\`, not \`${x.bound}\`: read it again`);
   if (x.branch !== undefined && x.branch !== x.headRef) return REJECT("ship-scope", `${ref}: \`${x.branch}\` isn't the PR's head branch`);

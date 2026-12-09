@@ -127,6 +127,12 @@ test("guidePaths keeps the root's rules and conventions before the scoped handbo
   assert.deepEqual(guidePaths(["README.md"]), ["REVIEW.md", "AGENTS.md", "CLAUDE.md", "docs/conventions-code.md", "docs/conventions-design.md", "docs/conventions-safety-delivery.md"]);
 });
 
+test("a tier's reason reads by a member and by an outsider", () => {
+  const facts = (author) => factsOf([{ path: "src/a.ts", additions: 2, deletions: 0 }], { author, base: "main", repo_class: "standard" });
+  assert.match(classify(facts("outsider"), DEFAULT_RULES).why, /by an outsider/);
+  assert.match(classify(facts("member"), DEFAULT_RULES).why, /by a member/);
+});
+
 test("a folder's linked rule files are instructions for the tier too: a small edit to one stays sensitive", () => {
   // guidePaths loads them as guidance, so a member's two-line edit must not fall to `trivial`: the tier list holds the same paths.
   for (const path of ["modules/agent-anatomy.md", "modules/teammates.md"]) {

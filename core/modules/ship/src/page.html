@@ -313,7 +313,7 @@
   function onHold() {
     const rows = holds.map((x) => h("div", { className: "hold" },
       link(`https://github.com/${x.repo}/pull/${x.number}`, `${x.repo} #${x.number}`),
-      h("span", { className: `tag ${x.state === "held" ? "needs" : ""}`, textContent: x.state === "held" ? "On hold" : "Stopped" }),
+      h("span", { className: `tag ${x.state === "held" ? "needs" : ""}`, textContent: x.state === "held" ? "On hold" : x.state === "active" ? "Retrying" : "Stopped" }),
       h("span", { className: "why", textContent: x.why ?? "No reason recorded." })));
     return h("div", { className: "card" }, h("div", { className: "head" }, h("b", { textContent: "On hold" }), h("small", { textContent: holds.length ? `${holds.length} pull request${holds.length === 1 ? "" : "s"} need${holds.length === 1 ? "s" : ""} a look` : "" })),
       ...(rows.length ? rows : [h("div", { className: "empty", textContent: "Nothing is on hold. Ship holds a pull request when a limit is reached or a person is needed, and stops one that carries the stop label." })]));

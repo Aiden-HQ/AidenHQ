@@ -201,7 +201,7 @@ outcomes:
 - **Overrides** change a fixed set of fields on things that exist: agents (`model`, `reasoning_effort`, `timeout_sec`,
   `computer`, `max_parallel` for a bigger host, and the routing text `title` and `description`: how other agents describe the
   agent and route work to it) and routines (`schedules`, `status`, `model`, `autonomy`). Anything else is refused.
-- **Waiting for connections:** `needs: [<connection>, ...]` on a routine: its schedules fire only while each connection is ready (its `/healthz` answers ok, or `state: "expired"`; `missing` or `empty` waits). The kernel alone switches those schedule triggers (`kernel/src/routine-needs.ts`): setup creates them off, the kernel turns them on (Paperclip moves the next run to the next tick from now) at start, every 10 minutes and on the board's Connect. The module page shows the routine as "Waits for <connection>". Compile warns about a connection that isn't installed. Design: `docs/design/featureful-start.md`.
+- **Waiting for connections:** `needs: [<connection>, ...]` on a routine (`name?` waits only while a loaded module declares that connection, so a routine that reads a source an install may lack never holds for it): its schedules fire only while each connection is ready (its `/healthz` answers ok, or `state: "expired"`; `missing` or `empty` waits). The kernel alone switches those schedule triggers (`kernel/src/routine-needs.ts`): setup creates them off, the kernel turns them on (Paperclip moves the next run to the next tick from now) at start, every 10 minutes and on the board's Connect. The module page shows the routine as "Waits for <connection>". Compile warns about a connection that isn't installed. Design: `docs/design/featureful-start.md`.
 - **A first run after onboarding:** `after_setup: true` on a routine that is not a trial: the board runs it once through Paperclip's `/run` with the fixed key `aidenhq-after-setup:<routine>` when the owner finishes onboarding (Get started's finish) and a model is connected. E.g. the chief of staff's `daily-brief`.
 - **A first run after Connect:** `after_connect: <connection>` on a routine (any schedule or event stays): the kernel runs it once, the first time that connection connects (the board's Connect, `connection-state.ts`), through Paperclip's `/run` with the fixed key `after_connect:<routine>`; only a connect (the board's Connect) starts it, never a successful call's self-heal; a start Paperclip refused is retried on the next connect and every 10 minutes until it answers. A name no installed connection has never fires. E.g. the chief of staff's `daily-brief` after `google_workspace`.
 - **A trial routine:** `trial: true` on a product module's routine with no `schedules` and no `event` (compile refuses
@@ -444,15 +444,15 @@ is the same as an empty list.
 
 Agents run on the instance's model provider (OpenRouter by default, `modules/models-openrouter`). An agent without its own
 `model:` runs the provider's default; a model may also be a role (`role:default`, `role:checker`, `role:advisor`,
-`role:chat`). On OpenRouter the defaults are (an instance can override them):
+`role:vision`, `role:chat`). On OpenRouter the defaults are (an instance can override them):
 
 | Role | Default model |
 |---|---|
 | Aiden, the Agent Architect and most agents | `~deepseek/deepseek-flash-latest` (high effort) |
 | UI/UX Designer (mockups) | `~deepseek/deepseek-flash-latest` at high effort |
-| UI Reviewer (screenshot reviews of UI PRs) | `role:advisor` (`~openai/gpt-sol-latest`) at medium effort |
+| UI Reviewer (screenshot reviews of UI PRs) | `role:vision` (`~openai/gpt-sol-latest`) at medium effort |
 | Red Teamer (fewer refusals on offensive security work) | `~z-ai/glm-flash-latest` (high effort) |
-| Advisor (`advisor_ask`, and `aidenhq advise` for Engineers: a second opinion at a decision point) | `~openai/gpt-sol-latest` |
+| Advisor (`advisor_ask`, and `aidenhq advise` for Engineers: a second opinion at a decision point) | `~openai/gpt-sol-latest` (the core: `amazon/ergo-1.0` at medium, ADR 0030) |
 | Engineers (coding jobs in agent computers) | `~deepseek/deepseek-flash-latest`, with a picker of others in `modules/engineering/module.yaml` |
 | AI reviewer (Tier 1 approvals) and grader | `~openai/gpt-luna-latest` (medium effort), or `~deepseek/deepseek-flash-latest` (high) for an OpenAI-family requester: never the requesting model's family |
 | Chat lane | `~z-ai/glm-flash-latest` |
@@ -462,7 +462,7 @@ setup page asks which provider to use. A new install starts working ([design/fea
 routines and heartbeats run as their modules declare, each routine that needs a connection once it is connected, and every
 model call through the gateway stops at the install's spend limit (`spend_day_usd` 50 USD a day, `spend_month_usd` 1000 USD a month; one task
 at `task_usd`, 20 USD) until the owner raises it (settings below). Typical daily spend: one owner's full fleet ran about
-$30-50 a day before cost tuning. Most agents run on DeepSeek Flash; the expensive part is GPT Sol advisor calls. Raise the
+$30-50 a day before cost tuning. Most agents run on DeepSeek Flash; the expensive part is advisor calls. Raise the
 limits accordingly for a full fleet. The board's Costs page shows the real figures. A job on an engine that calls its vendor itself (the Claude plan provider) is not metered per call: the kernel reserves a job budget against the same limits and settles it from the engine's report ([engine-claude](../modules/engine-claude/README.md)). Paperclip shows OpenRouter runs as
 unpriced, so Paperclip budgets stay at 0 (any budget pauses the agent at $0); spend is limited in the kernel's gateway.
 

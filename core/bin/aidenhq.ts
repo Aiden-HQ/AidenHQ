@@ -5,7 +5,7 @@
 //   migrate                     apply the packaged migrations in one transaction (and make the install's workspace row)
 //   schema --packaged           print how many migrations this image packages (no database)
 //   schema --modules            print the fingerprint of the official modules' migrations this image packages (no database)
-//   secret get <name> | put <name>   one vault secret: printed (exit 3 when unset), or set from stdin (empty unsets it)
+//   secret get <name> [--out <file>] | put <name>   one vault secret: printed or written to a root-only file (exit 3 when unset), or set from stdin (empty unsets it)
 //   prepared                    exit 0 when the held kernel passed its gate (asks the listener)
 //   open --release <r>          insert core_meta.reopened for <r> (idempotent) and wake the held kernel
 //   ready                       exit 0 when the kernel is open and ready
@@ -39,7 +39,7 @@
 //   says legacy has none (no warehouse container or data): the warehouse steps then carry nothing and say so in the report)
 //   launcher                    the sandbox launcher (the compose service `launcher`)
 import { z } from "zod";
-import { mkdtempSync, rmSync } from "node:fs";
+import { closeSync, constants, mkdtempSync, openSync, rmSync, writeSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Manifest } from "@aidenhq/core-sdk";
@@ -66,7 +66,7 @@ function portedLocal(from: string, to?: string): { modules: LocalModule[]; manif
     if (!to) rmSync(scratch, { recursive: true, force: true });
   }
 }
-const usage = "usage: aidenhq kernel | migrate | schema --packaged | schema --modules | secret get|put <name> | prepared | open --release <r> | ready | provision | sandbox-args official [-- <cmd...>] | setup-link [--hash h] [--email e] [--name n] | reset <email> | verify --from <legacy root> [--pc-schema s] [--warehouse-url u | --no-warehouse] | import (--check | --apps | --connections-plan | --local-modules | --stage-copy | --archive | --stage <s> | --module <m> | --report --post) … | accounts --live | signin-check | launcher";
+const usage = "usage: aidenhq kernel | migrate | schema --packaged | schema --modules | secret get|put <name> [--out <file>] | prepared | open --release <r> | ready | provision | sandbox-args official [-- <cmd...>] | setup-link [--hash h] [--email e] [--name n] | reset <email> | verify --from <legacy root> [--pc-schema s] [--warehouse-url u | --no-warehouse] | import (--check | --apps | --connections-plan | --local-modules | --stage-copy | --archive | --stage <s> | --module <m> | --report --post) … | accounts --live | signin-check | launcher";
 const flag = (name: string) => {
   const at = args.indexOf(name);
   return at >= 0 ? args[at + 1] : undefined;
@@ -112,7 +112,16 @@ switch (cmd) {
     }
     const value = await withVault(process.env, (v) => v.get(name));
     if (value === undefined) process.exit(3);
-    process.stdout.write(value);
+    // `--out`: a root-owned file on a mounted folder, so a container's log (the updater's one-offs log to the journal) never holds it.
+    const out = flag("--out");
+    if (out) {
+      const fd = openSync(out, constants.O_WRONLY | constants.O_TRUNC | constants.O_NOFOLLOW);
+      try {
+        writeSync(fd, value);
+      } finally {
+        closeSync(fd);
+      }
+    } else process.stdout.write(value);
     break;
   }
   case "prepared":

@@ -95,8 +95,21 @@ function wanted(a: Record<string, unknown>): { manifest: Manifest; agent?: { key
   return { manifest };
 }
 
+/** The instance's app: Slack's answer carries its credentials, which the tool's `save` keeps for the sign-in (never an agent's app's). */
 export function createApp(input: unknown): PlanResult {
   const a = argsOf(input);
+  if (a.agent !== undefined) throw new Refused("create_app makes the instance's app: an agent's own is create_agent_app");
+  return created(a);
+}
+
+/** An agent's own app: its tokens are pasted on the Slack page, and the instance's sign-in is never touched. */
+export function createAgentApp(input: unknown): PlanResult {
+  const a = argsOf(input);
+  if (!isMap(a.agent)) throw new Refused("name the agent: { key, name }");
+  return created(a);
+}
+
+function created(a: Record<string, unknown>): PlanResult {
   const w = wanted(a);
   const manifest = w.agent ? agentNamed(w.manifest, w.agent.name) : named(w.manifest, slugOf(str(a, "name") ?? ""));
   return { requests: [{ method: "POST", path: "/apps.manifest.create", headers: JSON_HEADERS, body: { manifest: JSON.stringify(manifest) } }] };

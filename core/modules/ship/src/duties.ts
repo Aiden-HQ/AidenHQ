@@ -14,7 +14,7 @@ import { retryAtOf, z } from "@aidenhq/core-sdk";
 import { CLOSE, DELETE_BRANCH, NOTE, readFacts, sweepPage } from "./codehost.ts";
 import { health, passKey } from "./health.ts";
 import { effective } from "./settings.ts";
-import { again, call, MERGE_WAIT, QUIET_MARKER, type Cfg, type Effect, type Query } from "./subscriber.ts";
+import { again, call, MERGE_WAIT, PUT_OFF, QUIET_MARKER, type Cfg, type Effect, type Query } from "./subscriber.ts";
 
 const DAILY = "20 hours";
 const WAITING_PER_TICK = 20;
@@ -105,7 +105,8 @@ async function quiet(q: Query, ctx: HostApi, position: string, cfg: Cfg, halt: H
       return out;
     }
     // A PR waiting on a reviewer, or a ready one with nothing left to its author, is the maintainers' to move: no nudge, no close.
-    if (f.reviewRequested || !(f.draft || f.checks.state === "red" || f.changesRequested || f.dirty)) return out;
+    // A red list that could not be read whole may hide the green re-run that judges the head: it is never the author's work to nudge or close.
+    if (f.reviewRequested || !(f.draft || (f.checks.state === "red" && f.checks.complete) || f.changesRequested || f.dirty)) return out;
     if (remind) {
       out.push(call(position, NOTE, { ...pr, marker: QUIET_MARKER, body: nudgeWords(Math.floor(w.quiet_ms / 86_400_000), days.quiet_pr_days * (w.draft ? 2 : 1), w.author) }));
       await q("update watched set nudged_at = now(), nudge_head = $3, close_by = now() + $4 * interval '1 millisecond' where repo = $1 and number = $2", [...where, f.head, window]);
@@ -150,21 +151,24 @@ async function sweep(q: Query, ctx: HostApi, position: string, cfg: Cfg, halt: H
 async function waiting(q: Query, ctx: HostApi, position: string, cfg: Cfg, halt: Halt): Promise<Effect[]> {
   // Only repos Ship works now, so a disabled repo's PRs never hold the page; each PR picked moves to the back, so one whose
   // round fails or waits on something else never starves the rest.
-  const repos = (await q("select distinct repo from adoptions where state = 'active'")).rows.map((r) => String(r.repo)).filter((r) => effective(cfg.raw, r, cfg.fleet)?.enabled);
+  const repos = (await q(`select distinct repo from adoptions where state = 'active' or (state = 'held' and held_for = 'repair') or (state <> 'closed' and rounded_at = ${PUT_OFF})`)).rows.map((r) => String(r.repo)).filter((r) => effective(cfg.raw, r, cfg.fleet)?.enabled);
   if (!repos.length) return [];
   const { rows } = await q(
-    `update adoptions set rounded_at = now() where (repo, number) in (
-       select a.repo, a.number from adoptions a where a.state = 'active' and a.repo = any($1)
+    `update adoptions a set rounded_at = now() from (
+       select a.repo, a.number, a.rounded_at as prior from adoptions a where a.repo = any($1) and (a.state = 'active' or (a.state = 'held' and a.held_for = 'repair') or (a.state <> 'closed' and a.rounded_at = ${PUT_OFF}))
          and (a.merge_asked_at < now() - interval '${MERGE_WAIT}' or a.rounded_at is null or a.rounded_at < now() - interval '30 minutes'
               or exists (select 1 from asks k where k.repo = a.repo and k.number = a.number and k.head = a.head and k.kind = 'rerun' and k.at < now() - interval '3 minutes' and (a.rounded_at is null or a.rounded_at < k.at + interval '3 minutes'))
               or exists (select 1 from repairs p where p.repo = a.repo and p.number = a.number and p.head = a.head and p.phase in ('check', 'apply') and p.started_at < now() - interval '5 minutes'))
-       order by a.rounded_at nulls first limit ${WAITING_PER_TICK})
-     returning repo, number`,
+       order by a.rounded_at nulls first limit ${WAITING_PER_TICK}) p
+     where a.repo = p.repo and a.number = p.number
+     returning a.repo, a.number, p.prior`,
     [repos],
   );
-  // A PR the tick never reached (GitHub's budget ran out) was stamped as rounded: it is due again at once, first in line.
-  const unreached = async (prs: { repo: string; number: number }[]) => void (await q("update adoptions set rounded_at = null where (repo, number) in (select * from unnest($1::text[], $2::int[]))", [prs.map((p) => p.repo), prs.map((p) => p.number)]));
-  return each("the round of", rows.map((r) => ({ repo: String(r.repo), number: Number(r.number) })), (pr) => again(q, ctx, position, pr, cfg), halt, unreached);
+  // A PR the tick never reached (GitHub's budget ran out) was stamped as rounded: it is due again at once, first in line (put off, so a held one stays due).
+  const unreached = async (prs: { repo: string; number: number }[]) => void (await q(`update adoptions set rounded_at = ${PUT_OFF} where (repo, number) in (select * from unnest($1::text[], $2::int[]))`, [prs.map((p) => p.repo), prs.map((p) => p.number)]));
+  // In the order picked (a round can be cut short by the call's room, subscriber.ts `again`): the longest waiting first.
+  rows.sort((x, y) => (x.prior === null ? -1 : y.prior === null ? 1 : new Date(String(x.prior)).getTime() - new Date(String(y.prior)).getTime()));
+  return each("the round of", rows.map((r) => ({ repo: String(r.repo), number: Number(r.number) })), (pr) => again(q, ctx, position, pr, cfg, true), halt, unreached);
 }
 
 /** The tick's handler: nothing runs while Ship is paused. Its effects stay within a subscriber reply's 500 (a daily duty

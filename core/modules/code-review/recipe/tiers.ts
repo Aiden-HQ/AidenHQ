@@ -138,11 +138,13 @@ export function classify(f: Facts, rules: Rule[]): { tier: Tier; rule: number; w
 /** A PR whose files list GitHub can't give whole: sensitive, unread. */
 export const tooMany = (n: number) => ({ tier: "sensitive" as Tier, rule: -1, why: `too many files to read (${n} changed; GitHub lists at most ${TOO_MANY_FILES})` });
 
+const by = (author: AuthorKind) => `by ${author === "outsider" ? "an" : "a"} ${author}`;
+
 function why(f: Facts, w: When | undefined): string {
-  if (!w) return `${f.lines} line${f.lines === 1 ? "" : "s"} in ${f.files} file${f.files === 1 ? "" : "s"}, by a ${f.author}`;
+  if (!w) return `${f.lines} line${f.lines === 1 ? "" : "s"} in ${f.files} file${f.files === 1 ? "" : "s"}, ${by(f.author)}`;
   const parts: string[] = [];
   if (w.repo_class) parts.push(`the repo is ${w.repo_class}`);
-  if (w.author) parts.push(`by a ${w.author}`);
+  if (w.author) parts.push(by(w.author));
   if (w.paths) parts.push(`touches ${f.paths.find((p) => matches(p, w.paths!))}`);
   if (w.only_paths) parts.push(`only ${f.paths.length === 1 ? f.paths[0] : `${f.paths.length} matching files`}`);
   if (w.lines_min !== undefined || w.lines_max !== undefined) parts.push(`${f.lines} line${f.lines === 1 ? "" : "s"}${f.lines === 0 && w.lines_max === 0 ? " of code (only generated files, lockfiles, binaries or renames)" : ""}`);

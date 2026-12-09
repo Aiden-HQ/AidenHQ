@@ -158,10 +158,18 @@ test("a graduation candidate whose land lost to another change on main is prepar
   await u.tick();
   await check({ ...w.d, now: () => DAY }, { release: "2026.11.3", by: "graduate" }, "2026.11.3");
   await u.poll();
+  // Another change lands on the instance's main first, so the release branch is prepared again on the new tip.
+  const g = (...a: string[]) => execFileSync("git", ["-C", w.d.inst, "-c", "user.name=t", "-c", "user.email=t@example.com", ...a], { encoding: "utf8" }).trim();
+  writeFileSync(join(w.d.inst, "notes.md"), "another change\n");
+  g("add", "notes.md");
+  g("commit", "-qm", "another change");
+  g("push", "-q", "origin", "HEAD:main");
+  const tip = g("rev-parse", "HEAD");
   w.records[filed[0].record] = { state: "failed", outcome: { text: "Not applied: the instance's main moved on since this commit's base" } };
   await u.poll();
   assert.deepEqual([filed.length, filed[1]?.release, filed[1]?.candidate], [2, "2026.11.3", w.D2]);
   assert.equal(readState(w.d.dir).error, undefined);
+  assert.equal(g("--git-dir", join(w.d.inst, "..", "inst.git"), "rev-parse", `${filed[1].sha}^`), tip);
 });
 
 test("a release apply that did not install closes its task cancelled; one that installed closes it done", async () => {

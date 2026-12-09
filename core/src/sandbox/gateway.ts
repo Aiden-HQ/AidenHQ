@@ -4,7 +4,7 @@ import { z } from "zod";
 import { GENERATION, refusalStatus, refusedInBand, OPENROUTER, OPENROUTER_WEB_SEARCH_TOKENS, OPENROUTER_WEB_SEARCH_USD, servedBy, ZDR_ROUTING, type CatalogModel, type Classified, type Provider } from "../models/index.ts";
 import { chargeChild, leaveUnpriced, releaseChild, settleChild, stampChild, type LimitsOf, type SpendRef, type TrueUp } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
-import { append, recordNotice } from "../events/index.ts";
+import { append } from "../events/index.ts";
 import { isMap, TOOL_SEARCH_LIMIT, type WorkspaceId } from "../kinds/index.ts";
 
 // A box's harness calls, passed through to the provider the session launched on and billed as children of its spend
@@ -36,6 +36,8 @@ export type GatewayDeps = {
   classify?(provider: BoxProvider, status: number, text: string): Classified;
   // A `role:<name>` the box names (a review combo may) as the model id the role is on this install; any other id as it is.
   resolve?(model: string): string;
+  /** How long a call waits for the model list to load before it is refused as loading (default 15 s). */
+  listWaitMs?: number;
   openrouterKey(): string | undefined;
   trueUp?: TrueUp;
   upstream?: string;
@@ -180,24 +182,24 @@ const MODEL_REFUSES_DEFERRAL = /no endpoint supports deferred tools/i;
 // The functions a request offers, a namespace's members counted one by one.
 const functionCount = (tools: unknown): number => (Array.isArray(tools) ? tools.reduce<number>((n, t) => n + (isMap(t) && t["type"] === "namespace" && Array.isArray(t["tools"]) ? t["tools"].length : 1), 0) : 0);
 
-// The agents (this process) already told about a request at the limit: one info notice each, so a run that keeps its tools does not repeat it.
+// The agents (this process) already recorded at the limit: one event each, so a run that keeps its tools does not repeat it.
 const toldAtLimit = new Set<string>();
 /**
- * A request of an agent run at the limit goes up as it came (nothing is dropped from its tools), and the owner is told once which
- * agent and how many, so its grants can be narrowed. Never fails the call.
+ * A request of an agent run at the limit goes up as it came (nothing is dropped from its tools). A run lists at most DIRECT_TOOLS
+ * tools (loop/tail.ts), so one at the limit is an engineering defect, not something the owner can act on: it is one
+ * `tool.over_limit` event in the event log (agent and count) and a log line, never an owner notice. Never fails the call.
  */
 async function reportAtLimit(store: Store, ws: WorkspaceId, affinity: string | undefined, functions: number): Promise<void> {
   const agent = affinity?.startsWith("agent:") ? affinity.slice("agent:".length) : undefined;
   if (!agent || toldAtLimit.has(agent)) return;
   try {
-    const row = (await store.tx((tx) => tx.query("select name, key from core.agents where workspace_id = $1 and id = $2", [ws, agent]))).rows[0];
-    const who = row ? `${String(row.name).slice(0, 80)} (${String(row.key).slice(0, 80)})` : "An agent";
-    const text = `${who} sent a request of ${functions} tools, at or over the ${TOOL_SEARCH_LIMIT} OpenRouter can carry: it may lose the arguments of its tool calls. Narrow its grants to the tools it uses.`;
-    console.warn(`sandbox gateway: ${text}`);
-    await store.tx((tx) => recordNotice(tx, ws, { source: "tool-limit", key: `agent:${agent}`, actor: { kind: "system" }, notice: { kind: "info", text } }));
+    const row = (await store.tx((tx) => tx.query("select key from core.agents where workspace_id = $1 and id = $2", [ws, agent]))).rows[0];
+    const key = row ? String(row.key).slice(0, 80) : "unknown";
+    console.warn(`sandbox gateway: agent ${key} sent a request of ${functions} tools, at or over the ${TOOL_SEARCH_LIMIT} OpenRouter can carry`);
+    await store.tx((tx) => append(tx, ws, { source: "gateway", sourceId: `tool.over_limit:${agent}`, kind: "tool.over_limit", actor: { kind: "system" }, body: { agent: key, offered: functions } }));
     toldAtLimit.add(agent);
   } catch (e) {
-    console.error("sandbox gateway: reporting an agent at the tool limit failed", e);
+    console.error("sandbox gateway: recording an agent at the tool limit failed", e);
   }
 }
 
@@ -274,6 +276,18 @@ export type Pause = { kind: "quota" | "auth"; resetAt?: string; message: string 
 // `token`: the box's own credential, which reaches the box's shell (its `aidenhq` and `gh` commands call the kernel with it):
 // wherever it shows up in what the model is sent (a command that printed the environment, a file read), it goes up masked,
 // so the model never holds it to repeat, store or work around its tools with.
+/** How long a call waits for the model list to load (a call right after a start); the lookup itself starts the load. */
+const LIST_WAIT_MS = 15_000;
+/** The price once the list has it, still `cold` after the wait, or `cancelled` when the client went away before any call. */
+async function priced(d: GatewayDeps, model: string, provider: BoxProvider, signal?: AbortSignal): Promise<CatalogModel | "cold" | "unlisted" | "cancelled"> {
+  const end = Date.now() + (d.listWaitMs ?? LIST_WAIT_MS);
+  for (;;) {
+    if (signal?.aborted) return "cancelled";
+    const p = d.price(model, provider);
+    if (p !== "cold" || Date.now() >= end) return p;
+    await new Promise((r) => setTimeout(r, 500));
+  }
+}
 export async function forwardModel(call: { env: SpendRef; models: readonly string[] | null; route: ModelRoute; req: Request; token: string; web?: boolean; provider?: BoxProvider; affinity?: string; paused?(p: Pause): Promise<void> }, d: GatewayDeps): Promise<Response> {
   const { env, models, route, req } = call;
   let provider = call.provider ?? "openrouter";
@@ -291,10 +305,15 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
   if (models && !models.includes(model)) return error(400, "model_not_allowed", `this session may not call ${model}`);
   // The Claude plan serves only its own models: a review combo naming an OpenRouter model goes to OpenRouter, under the same
   // envelope (the plan's own Claude Code calls never come here).
-  if (provider === "claude" && d.price(model, "claude") === "unlisted") provider = "openrouter";
-  const listed = d.price(model, provider);
+  if (provider === "claude") {
+    const onClaude = await priced(d, model, "claude", req.signal);
+    if (onClaude === "cancelled") return error(499, "client_closed_request", "the client closed the request");
+    if (onClaude === "unlisted") provider = "openrouter";
+  }
+  const listed = await priced(d, model, provider, req.signal);
+  if (listed === "cancelled") return error(499, "client_closed_request", "the client closed the request");
   if (listed === "unlisted") return error(400, "model_not_allowed", `${LABEL[provider]} lists no model ${model}`);
-  // Before the list loads there is no known output ceiling to send: the harness retries shortly.
+  // Still cold after the wait: there is no known output ceiling to send, and the harness retries shortly.
   if (listed === "cold") return error(503, "prices_loading", "the model list is still loading; retry shortly");
   const prepared = prepare(route, raw, parsed, listed, call.web === true, provider);
   if (prepared instanceof Response) return prepared;
@@ -304,6 +323,8 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
   const sse = body["stream"] === true;
   const key = provider === "openrouter" ? d.openrouterKey() : undefined;
   const plan = provider === "chatgpt" ? d.chatgpt : provider === "claude" ? d.claude : undefined;
+  // The client went away while the body was prepared: no upstream call is started for it (one already under way is read out and billed).
+  if (req.signal.aborted) return error(499, "client_closed_request", "the client closed the request");
   const avoidKey = `${env.ws}:${env.id}`;
   let first = await attempt(AVOIDED.get(avoidKey) ?? []);
   if (first.res.status === 403 && body["deferred_tools"] !== undefined && DEFERRAL_REFUSED.test(await first.res.clone().text())) {

@@ -581,6 +581,7 @@ async function world(d: ReplayDeps, agentKey: string, o: { ownerName: string; cl
   // The box's MCP calls as the loop answers them, each recorded as the agent asked it; the shell's tool is answered here.
   const recording = (inner: AgentCalls): AgentCalls => ({
     tools: (caller) => inner.tools(caller),
+    listed: (caller, names) => inner.listed(caller, names),
     offers: (caller, name) => inner.offers(caller, name),
     async call(caller, name, args) {
       const isShell = name === EVAL_SHELL;

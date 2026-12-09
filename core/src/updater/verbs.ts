@@ -46,10 +46,12 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
         return 0;
       }
       case "update": {
-        const release = args[0];
-        if (!release) throw new Error("usage: aidenhq-updater update <release>");
+        const release = args.find((a) => !a.startsWith("--"));
+        const force = args.includes("--force");
+        if (!release) throw new Error("usage: aidenhq-updater update <release> [--force]");
         const { manifest, sha256 } = await w.verified(release, true);
-        const end = await withLock(w.dir, () => runUpgrade(w.host, w.store, manifest, { origin: "cli", manifestSha256: sha256 }));
+        // `--force` re-runs the running release: after `restore-dump` stopped it, the same release has no newer version to update to.
+        const end = await withLock(w.dir, () => runUpgrade(w.host, w.store, manifest, { origin: "cli", manifestSha256: sha256, force }));
         console.log(`${manifest.release}: ${end.phase}${end.why ? ` (${end.why})` : ""}`);
         return end.phase === "good" ? 0 : 1;
       }
@@ -63,9 +65,15 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
           if (!rec || !from) throw new Error("this dump records no release it belongs to: it is not restored by hand");
           // The record binds the dump it was written for: a dump replaced after it (a kill between the two writes) is refused.
           if ((await sha256File(join(w.paths.dumps, "pre-upgrade.dump"))) !== rec.sha256) throw new Error("the dump on disk is not the one its release record was written for: it is not restored by hand");
+          // Its roles file too, before anything stops: `restoreDump` applies it ahead of the dump, and a newer file than the one
+          // recorded can drop a role the dump's grants name. A record written before roles were kept has none: this cluster's own
+          // roles are the ones the dump expects.
+          const roles = rolesOf(w.paths);
+          const haveRoles = rec.roles !== undefined;
+          if (haveRoles && (!existsSync(roles) || (await sha256File(roles)) !== rec.roles)) throw new Error("the roles file on disk is not the one its release record was written for: the dump and its roles are from different backups");
           // Every service but Postgres: none keeps a container file open while the files are replaced.
           await w.host.stopServices();
-          await w.host.restoreDump();
+          await w.host.restoreDump({ roles: haveRoles });
           // The secrets are the restored database's: a container file written since (no row for it there) must not be taken in again.
           // The old encrypted vault, while it is still mounted, is that release's own and stays.
           if ((await exec(["mountpoint", "-q", w.paths.secrets])).code !== 0) clearFolder(w.paths.secrets);
@@ -118,7 +126,9 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
           if (process.getuid?.() === 0) chownSync(masterKeyFile(w.paths), 0, UID);
           // This server's own container files go; the release's start writes each one again from the restored vault.
           clearFolder(w.paths.secrets);
-          await w.host.up(dumped);
+          // The installed manifest, not the record's copy, and every container recreated: none keeps a single-file mount of the
+          // old vault after the files and key changed.
+          await w.host.up(running, { force: true });
           await w.host.ready(180_000);
         });
         console.log(`restored ${dumped.release}'s database and secrets; the board is up`);

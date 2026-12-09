@@ -110,6 +110,55 @@ test("comment_marked words each open task carrying the marker, and no one when n
     expect(await s.w.q("select 1 from core.comments where body = 'nobody has it'")).toEqual([]);
   }));
 
+test("close_marked ends the open tasks this module's subscriber filed with the marker, with a notice that wakes no one, and leaves anyone else's", () =>
+  run(async (s) => {
+    const agent = await s.w.agent("worker");
+    const sub = await s.sub();
+    s.ref.handle = async (events) => events.flatMap((e) => ["Fix PR 9", "Send the PR 9 note"].map((title) => ({ kind: "create_task", position: e.position, agent: "worker", title, markers: ["fix:a#9"] })));
+    await s.post({ id: "c1" });
+    await drained(s, sub);
+    const byTitle = async (title: string) => TaskId.parse((await s.w.q("select id from core.tasks where title = $1", [title]))[0]?.id);
+    const filed = await byTitle("Fix PR 9");
+    // A send whose delivery is unknown waits on the owner: that task is the owner's to resolve, not the module's to end.
+    const sending = await byTitle("Send the PR 9 note");
+    await s.w.q(`update core.tasks set status = 'waiting_owner', waiting_on = '{"kind": "delivery"}' where id = $1`, [sending]);
+    // An agent's own task may carry the same marker: it is not the module's to end.
+    const own = await s.w.task(agent, { title: "mine" });
+    await s.w.q("insert into core.task_markers (workspace_id, marker, task_id) values ($1, 'fix:a#9', $2)", [s.w.ws, own]);
+    // A system task the module only enqueued work on (its first subscriber input is the module's) is not the module's either.
+    const enqueued = await s.w.task(agent, { title: "an app's conversation" });
+    await s.w.q(`update core.tasks set created_by = '{"kind": "system"}' where id = $1`, [enqueued]);
+    await s.w.q("insert into core.task_markers (workspace_id, marker, task_id) values ($1, 'fix:a#9', $2)", [s.w.ws, enqueued]);
+    s.ref.handle = async (events) => events.map((e) => ({ kind: "enqueue", position: e.position, agent: "worker", task: enqueued, body: { look: true } }));
+    await s.post({ id: "c1b" });
+    await drained(s, sub);
+    s.ref.handle = async (events) => events.map((e) => ({ kind: "close_marked", position: e.position, markers: ["fix:a#9"], body: "PR 9 merged: nothing is left to fix." }));
+    await s.post({ id: "c2" });
+    await drained(s, sub);
+    const status = async (t: TaskId) => (await s.w.q("select status from core.tasks where id = $1", [t]))[0]?.status;
+    expect(await status(filed)).toBe("cancelled");
+    expect(await status(own)).toBe("open");
+    expect(await status(sending)).toBe("waiting_owner");
+    expect(await status(enqueued)).toBe("open");
+    expect(await s.w.q("select kind, body from core.comments where task_id = $1", [filed])).toEqual([{ kind: "notice", body: "PR 9 merged: nothing is left to fix." }]);
+    expect(await s.w.q("select 1 from core.attempts where task_id = $1 and state = 'running'", [filed])).toEqual([]);
+    // A redelivery, or a second close of the same marker, changes nothing.
+    await s.post({ id: "c3" });
+    await drained(s, sub);
+    expect(await s.w.q("select 1 from core.comments where task_id = $1", [filed])).toHaveLength(1);
+  }));
+
+test("a module subscribed to attempt.started hears each run start with its task", () =>
+  run(async (s) => {
+    const agent = await s.w.agent("worker");
+    await s.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "watcher", [{ handler: "on_task", filter: { connection: "core", resource: "*", kind: ["attempt.started"] } }]));
+    const sub = z.string().parse((await s.w.q("select id from core.subscriptions where module = 'watcher'"))[0]?.id);
+    const t = await s.w.task(agent, { title: "run me" });
+    await until("the run started", async () => (await s.w.q("select 1 from events.log where kind = 'attempt.started' and task_id = $1", [t])).length > 0 || (await s.w.core.pass(), false));
+    await drained(s, sub);
+    expect(s.handled.flat().filter((e) => e.kind === "attempt.started").map((e) => e.taskId)).toContain(t);
+  }));
+
 test("a task naming a GitHub issue carries its issue marker, found by a module's comment_marked", () =>
   run(async (s) => {
     const agent = await s.w.agent("worker");
@@ -260,6 +309,59 @@ test("poison event is isolated and skipped visibly", () =>
     expect(poison).toHaveLength(1);
     expect(poison[0]?.source_id).toBe("e5");
     expect(BigInt((await s.subRow(sub)).position)).toBeGreaterThanOrEqual(await s.position("e10"));
+  }));
+
+test("a batch that fails only as a whole is worked through one event at a time, past rows it doesn't select, with no second failure", () =>
+  run(async (s) => {
+    const sub = await s.sub();
+    let failures = 0;
+    const seen: string[] = [];
+    // Too much together (a handler past its deadline), fine alone.
+    s.ref.handle = async (events) => {
+      if (events.length > 1) {
+        failures++;
+        throw new Error("the call ended");
+      }
+      seen.push(...ids(events));
+      return [];
+    };
+    // Its events between rows of another connection, which the subscription never selects.
+    await s.postAll(Array.from({ length: 8 }, (_, i) => [{ id: `e${i}` }, { id: `x${i}`, connection: "other" }]).flat());
+    for (let i = 0; i < 40 && BigInt((await s.subRow(sub)).position) < (await s.head()); i++) await s.w.core.pass();
+    expect(seen).toEqual(Array.from({ length: 8 }, (_, i) => `e${i}`));
+    expect(failures).toBe(1);
+    expect(await s.w.q("select 1 from core.dispositions where outcome = 'poison'")).toHaveLength(0);
+    // Once past the failed rows, batches are whole again.
+    await s.postAll([{ id: "f1" }, { id: "f2" }]);
+    await s.w.core.pass();
+    expect(failures).toBe(2);
+  }));
+
+test("a subscription for a rare kind catches up over many pages of other events in one pass", () =>
+  run(async (s) => {
+    await s.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "watcher", [{ handler: "on_chat", filter: { connection: CONN, resource: "*", kind: ["rare"] } }]));
+    const sub = z.string().parse((await s.w.q("select id from core.subscriptions where module = 'watcher'"))[0]?.id);
+    // 1,000 events of another kind, one rare event every 100: twenty log pages, one page of matches.
+    await s.w.tx(async (x) => {
+      for (let i = 0; i < 1000; i++) {
+        const kind = i % 100 === 99 ? "rare" : "message";
+        await append(x.tx, x.ws, { source: CONN, sourceId: `m${i}`, kind, actor: { kind: "connector", connection: CONN, externalId: "U9", attestedOwner: false }, body: { id: `m${i}`, kind, resource: "C1", text: `m${i}`, author: "U9", connection: CONN } });
+      }
+    });
+    await s.w.core.pass();
+    expect(BigInt((await s.subRow(sub)).position)).toBe(await s.head());
+    expect(s.handled.flatMap(ids)).toEqual(Array.from({ length: 10 }, (_, i) => `m${i * 100 + 99}`));
+    // One page of matching rows, not a hundred pages of the log.
+    expect(s.handled).toHaveLength(1);
+  }));
+
+test("a subscription behind by many pages drains them on one kick", () =>
+  run(async (s) => {
+    const sub = await s.sub();
+    await s.postAll(Array.from({ length: 120 }, (_, i) => ({ id: `b${i}` })));
+    await s.w.core.pass();
+    expect(BigInt((await s.subRow(sub)).position)).toBe(await s.head());
+    expect(s.handled.map((b) => b.length)).toEqual([50, 50, 20]);
   }));
 
 test("a failure that names a reset parks the subscription until then: no retry before it, no try counted, nothing poisoned", () =>

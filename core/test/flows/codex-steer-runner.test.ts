@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { AgentSessionSpec, SessionResult } from "../../launcher/protocol.ts";
 import { kernelInbox, kernelStream, runAgent } from "../../image/runner/agent.ts";
 import { codex } from "../../image/runner/harness-codex.ts";
-import type { Harness, Inbox } from "../../image/runner/harness.ts";
+import { loadSession, type Harness, type Inbox } from "../../image/runner/harness.ts";
 import { withArg } from "../../image/runner/steps.ts";
 
 // ADR 0024: a comment that arrives while the turn runs is sent into it with `turn/steer` and counted read once Codex has taken it
@@ -44,7 +44,7 @@ function scripted(batches: ({ id: string; text: string }[] | Error)[]) {
   return { inbox, acked, polls };
 }
 
-async function turn(env: Record<string, string>, inbox: Inbox) {
+async function turn(env: Record<string, string>, inbox: Inbox, resume: string | null = null) {
   const state = mkdtempSync(join(tmp, "home-"));
   const work = mkdtempSync(join(tmp, "work-"));
   const log = join(tmp, `steers-${Math.random().toString(36).slice(2)}.jsonl`);
@@ -57,11 +57,11 @@ async function turn(env: Record<string, string>, inbox: Inbox) {
   const deltas: string[] = [];
   try {
     const result = await codex.run(spec(), {
-      workdir: work, stateDir: state, resume: null, prompt: "go", deadline: new Date(Date.now() + 30_000), token: "tok", abort: new AbortController().signal,
+      workdir: work, stateDir: state, resume, prompt: "go", deadline: new Date(Date.now() + 30_000), token: "tok", abort: new AbortController().signal,
       progress: (l) => said.push(l), step: (t) => steps.push(t), log() {}, inbox, delta: (t) => deltas.push(t),
     });
     const steers = readFileSync(log, "utf8").split("\n").filter(Boolean).map((l) => JSON.parse(l));
-    return { result, steps, said, steers, deltas };
+    return { result, steps, said, steers, deltas, state };
   } finally {
     process.env.PATH = saved.path;
     for (const k of Object.keys(env)) {
@@ -191,4 +191,33 @@ test("a tool call's step names what it is about, and two calls differing in any 
   expect(page("a")).toStartWith("aidenhq · project_read: is:open #");
   // No argument names it: a digest of them all.
   expect(withArg("x · y", { n: 1 })).toMatch(/^x · y: [0-9a-f]{8}$/);
+});
+
+test("a tool the thread's catalog lacks ends the run on the pinned registry's answer, and no thread comes back", async () => {
+  const { inbox } = scripted([]);
+  // A fresh thread: 0.166.0 emits a function-call output only on the raw item stream its start opted into.
+  const { result, state } = await turn({ FAKE_CODEX_MODE: "missing" }, inbox);
+  // The turn never completes: the harness ends it on Codex's failed function-call output, not letting the run try again.
+  expect(result.exit).toBe("failed");
+  expect(result.final).toContain("unsupported call: core__task_get");
+  // No thread comes back, so the next run can't resume the incomplete catalog.
+  expect(result.session).toBeNull();
+  expect(loadSession(state)).toBeNull();
+});
+
+test("a resumed thread's provider error for a tool absent from it also ends the run", async () => {
+  const { inbox } = scripted([]);
+  const { result, state } = await turn({ FAKE_CODEX_MODE: "missing-provider" }, inbox, "thr-1");
+  expect(result.exit).toBe("failed");
+  expect(result.final).toContain("does not exist in this conversation");
+  expect(result.session).toBeNull();
+  expect(loadSession(state)).toBeNull();
+});
+
+test("a tool's own output leaves the run and its thread alone even when it is the refusal text", async () => {
+  const { inbox } = scripted([]);
+  const { result, state } = await turn({ FAKE_CODEX_MODE: "reads-marker" }, inbox);
+  expect(result.exit).toBe("done");
+  expect(result.session).toBe("thr-1");
+  expect(loadSession(state)).toBe("thr-1");
 });

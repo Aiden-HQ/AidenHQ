@@ -260,4 +260,18 @@ describe("Model and provider", () => {
     expect(k.sent.some((x) => x.path === "/api/secrets")).toBe(false);
     expect(k.sent.filter((x) => x.path === "/api/connections").length).toBeGreaterThan(before);
   });
+
+  it("saves a role's model pick in the kernel's { model, effort } shape", async () => {
+    const k = kernel(MODEL, { providers: PROVIDERS });
+    const el = await mount(k, "model");
+    const trigger = [...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.getAttribute("aria-label")?.startsWith("Vision model:"));
+    await click(trigger);
+    const list = el.querySelector<HTMLElement>('[role="listbox"][aria-label="Vision model"]');
+    const pick = [...(list?.querySelectorAll<HTMLElement>('[role="option"]') ?? [])].find((o) => o.textContent?.includes("or-model"));
+    expect(pick).toBeDefined();
+    await act(async () => pick!.click());
+    await settle(3);
+    await click(button(el, "Save"));
+    expect(k.posts()[0]!.body.changes).toEqual([{ subject: { kind: "setting", key: "model_picks" }, value: { openrouter: { vision: { model: "or-model" } } }, base: 1 }]);
+  });
 });

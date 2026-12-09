@@ -63,6 +63,10 @@ lets in. Everything else on that interface is dropped, and 80 is closed in every
 - **Admin and board listeners stay loopback** (the kernel's 3120 and 3129; the board's 3121, 3122); the front door
   reaches 3121 and 3120 there. The one exception: a LAN-only VM in `local` mode with `AIDENHQ_PUBLIC_IF=none` may publish
   3121 on the LAN.
+- **A migrated install keeps the addresses it had** (`docs/operations/migrate-host.md`, "Moving onto the core: addresses").
+  A legacy board that answered on another port (for example `8443`) keeps it as the board's origin, and 443 and the admin
+  listener's `8446` answer there with a redirect; the same Caddy listener therefore publishes the kept ports and, in
+  `public`, the updater opens and closes them in ufw. A new install is unchanged.
 - **443 and 8446 open only once a Caddy front door is compiled** (a `caddy` service in `compose.modules.yaml`). Until
   then `public` keeps the firewall at `local`, and setup says so. An active ufw gets `allow 443/tcp` and `8446/tcp` only
   then.

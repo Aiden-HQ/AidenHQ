@@ -2,6 +2,7 @@ import { createHash } from "node:crypto";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { Http } from "../http/index.ts";
+import { parse } from "yaml";
 import { MIGRATION_FILE, type Store } from "../store/index.ts";
 
 // The reopen gate (plan p7, "Rollback rule"). A new kernel starts held: it reports `prepared` and opens its writers only when
@@ -87,12 +88,17 @@ export function packagedSchema(dir: URL): number {
   return readdirSync(dir).filter((f) => MIGRATION_FILE.test(f)).length;
 }
 
-/** One fingerprint of every official module's packaged migrations (names and contents): two images with the same one bring the
- * same module migrations, so an update between them needs no pre-upgrade dump for the modules' sake. */
+/** One fingerprint of every official module's packaged migrations (names, contents and whether its manifest activates them):
+ *  two images with the same one bring the same module migrations, so an update between them needs no pre-upgrade dump for the
+ *  modules' sake. A manifest turning `migrations: true` changes it even when the SQL files were already shipped. */
 export function moduleMigrations(modules: string): string {
   const h = createHash("sha256");
   for (const m of readdirSync(modules).sort()) {
     const dir = join(modules, m, "migrations");
+    const manifest = join(modules, m, "manifest.yaml");
+    const active = existsSync(manifest) && parse(readFileSync(manifest, "utf8"))?.migrations === true;
+    if (!existsSync(dir) && !active) continue;
+    h.update(`${m}\0migrations:${active}\0`);
     if (!existsSync(dir)) continue;
     for (const f of readdirSync(dir).filter((n) => n.endsWith(".sql")).sort()) h.update(`${m}/${f}\0`).update(readFileSync(join(dir, f))).update("\0");
   }

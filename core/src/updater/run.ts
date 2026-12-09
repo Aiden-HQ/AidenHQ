@@ -16,7 +16,7 @@ export interface Host {
   /** The one pre-upgrade dump: written to a .partial, checked, renamed; a failure deletes the .partial and keeps the old dump. */
   dump(of?: CoreManifest): Promise<void>;
   /** Drop and recreate the database, then restore the dump into it. */
-  restoreDump(): Promise<void>;
+  restoreDump(o?: { roles?: boolean }): Promise<void>;
   /** The target image's `migrate`, run beside the stopped kernel. */
   migrate(image: string): Promise<void>;
   /** Returns once no migrator this updater started is still running (it outlives a killed updater or a lost reply). */
@@ -24,7 +24,7 @@ export interface Host {
   /** How many migrations core_meta.migrations holds (0 when the table is absent). */
   installedSchema(): Promise<number>;
   /** Render compose with this release's digests and start it. */
-  up(release: CoreManifest): Promise<void>;
+  up(release: CoreManifest, o?: { force?: boolean }): Promise<void>;
   /** The held kernel passed its gate (`aidenhq prepared`) within the time. */
   prepared(timeoutMs: number): Promise<void>;
   /** `aidenhq open --release <r>` on the target image: inserts its reopen row (idempotent). */

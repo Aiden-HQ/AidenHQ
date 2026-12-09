@@ -9,6 +9,7 @@ import type { Store, Tx } from "../store/index.ts";
 import type { ToolResult } from "../writes/index.ts";
 import { ADDED_CALLBACK } from "./added.ts";
 import { ACCOUNT, connectionDir, type CredentialStore } from "./credentials.ts";
+import { pointerGet } from "./plan-check.ts";
 import type { AdapterPairing } from "./adapter-client.ts";
 import type { Vault } from "./moddb.ts";
 import type { NetPolicy } from "./netpolicy.ts";
@@ -16,7 +17,7 @@ import { authorize, deviceStart, devicePoll, discover, exchange, register, revok
 import { hasSettingRef, type LoadedModule, type Registry } from "./registry.ts";
 import { hostMatches } from "./host-api.ts";
 import { resolveRoute, type Redirect, type Route } from "./route.ts";
-import { reportStatus } from "./status.ts";
+import { legacySignedOut, reportStatus } from "./status.ts";
 
 // Sign-ins for a module's connections, held by the kernel: the browser flow (PKCE state single use, 10 minutes, bound
 // to its callback path and redirect), the device flow, and the live check. The owner's routes call these; the
@@ -58,6 +59,12 @@ export type Signin = {
   // What Connect may ask for this connection: `readOnly`, the organisation's read-only shared app is its client in place (no optional scope group is asked), and
   // `granted`, per account, the optional groups its grant already holds (the picker starts from the account being connected), for the grants that record their scopes.
   access(connection: string): Promise<{ readOnly: boolean; granted?: Record<string, string[]>; defaultAccount?: string; /** The saved accounts: what the tile lists when no module reported its own. */ accounts?: string[] }>;
+  /**
+   * Re-checks every connection that reads signed out but still has a saved account: one that was only expired while the
+   * kernel was held refreshes now and reads connected again. A vendor outage is returned in `retry`, for a later pass; a
+   * refusal is left for the owner.
+   */
+  resumeSignins(o?: { only?: string[] }): Promise<{ resumed: string[]; retry: string[] }>;
   /** Asks each adapter connection still `needs_connect` whether its adapter is signed in already (a carried session): those that are read connected. Returns them. */
   attestAdapters(): Promise<string[]>;
   stop(): void;
@@ -73,7 +80,7 @@ const RETURN_TO = /^\/(?![/\\])[^\s\\]*$/;
 const StateRow = z.object({ connection: z.string(), account: z.string(), callback_path: z.string(), redirect_uri: z.string(), verifier: z.string(), client_id: z.string(), token_endpoint: z.string(), issuer: z.string(), binding: z.string(), return_to: z.string().nullable(), live: z.boolean() });
 const SavedClient = z.object({ client_id: z.string(), client_secret: z.string().optional(), redirect_uri: z.string(), issuer: z.string() });
 
-export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; registry: Registry; net: NetPolicy; creds: CredentialStore; board?: URL; pair?: AdapterPairing; probe(connection: string, tool: string, args: unknown): Promise<ToolResult>; shared?(module: string, idSecret: string): Promise<{ read_only: boolean; desktop: boolean } | undefined>; deviceWaitMs?(interval: number): number }): Signin {
+export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; registry: Registry; net: NetPolicy; creds: CredentialStore; board?: URL; pair?: AdapterPairing; probe(connection: string, tool: string, args: unknown): Promise<ToolResult>; shared?(module: string, idSecret: string): Promise<{ read_only: boolean; desktop: boolean } | undefined>; deviceWaitMs?(interval: number): number; /** A module's setting as saved, else its default (an `install`'s `when`). */ setting?(module: string, key: string): unknown; /** Saves a vendor-issued value as the module's secret (an `install`'s `save`). */ saveSecret?(module: string, name: string, value: string): Promise<{ ok: true } | Refusal> }): Signin {
   const net = { net: d.net };
   const devices = new Map<string, DeviceState & { cancel(): void }>();
 
@@ -122,8 +129,18 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
     const name = account === "default" && saved.some((a) => a.account === "default") ? "default" : c?.accounts === "many" && account !== undefined && account !== "default" ? account : (saved.find((a) => a.isDefault)?.account ?? "default");
     return ACCOUNT.test(name) ? name : refuse("bad_account", "an account name is letters, digits, '.', '_' and '-'");
   };
+  // The bot install belongs to the main account: a second workspace signs in as the user only, asking no admin to approve the bot.
+  const isDefaultAccount = async (connection: string, account: string) => {
+    const saved = await d.creds.accounts(connection);
+    return saved.length === 0 || saved.some((a) => a.account === account && a.isDefault);
+  };
   // The organisation's shared app, while it is this sign-in's client: a Desktop one takes loopback only, a read-only one asks no optional scopes.
   const sharedOf = async (t: Target) => (t.oauth.client?.id_secret ? d.shared?.(t.m.name, t.oauth.client.id_secret) : undefined);
+  // The install rides along only for an https redirect, the module's own client and its `when` setting (Slack refuses bot scopes on localhost).
+  const installs = (t: Target, redirectUri: string, shared: Shared) => {
+    const when = t.oauth.install?.when;
+    return when !== undefined && redirectUri.startsWith("https:") && !shared && Boolean(d.setting?.(t.m.name, when));
+  };
   const redirectOf = (t: Target): Redirect => (t.decl.route.https_only ? "https" : t.decl.route.loopback_only ? "loopback" : t.oauth.register === "dynamic" ? "register" : "preregistered");
   const routeFor = async (t: Target, account: string, host: string, paste: boolean, shared: Shared): Promise<Route> => {
     const client = t.oauth.register === "preregistered" ? preregistered(t) : undefined;
@@ -158,9 +175,11 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
     // One end-to-end deadline, under the listener's 10 s idle timeout: discovery and the revoke share it.
     const until = Date.now() + 7000;
     const declared = t.oauth.endpoints?.revoke;
-    // A declared endpoint serves only a grant issued under the manifest's current token endpoint; a discovered one must be on
-    // the issuer the token came from. A grant from another provider's configuration is never sent anywhere.
-    if (declared && held.token_endpoint !== t.oauth.endpoints?.token) return undefined;
+    // A declared endpoint serves only a grant issued by the host of the manifest's current token endpoint (Slack's grants from
+    // before its move to oauth.v2.access too); a discovered one must be on the issuer the token came from. A grant from another
+    // provider's configuration is never sent anywhere.
+    const sameHost = (a?: string, b?: string) => !!a && !!b && URL.canParse(a) && URL.canParse(b) && new URL(a).origin === new URL(b).origin;
+    if (declared && !sameHost(held.token_endpoint, t.oauth.endpoints?.token)) return undefined;
     const found = declared ?? (await Promise.race([discoverFor(t).then((e) => e.revoke), new Promise<undefined>((r) => void setTimeout(r, 7000))]).catch(() => undefined));
     if (!found || (!declared && (!held.issuer || !URL.canParse(held.issuer) || new URL(found).origin !== new URL(held.issuer).origin))) return undefined;
     const { client_secret: secret, ...bare } = held;
@@ -310,13 +329,15 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
           }
         }
         const resource = d.creds.binding(connection).resource;
+        const install = installs(t, redirectUri, shared) && (await isDefaultAccount(connection, account));
         const p = await authorize(ep, {
           client: client.id,
           redirectUri,
           ...(resource ? { resource } : {}),
           scopes: scopesOf(t, o.groups, shared),
           ...(t.oauth.scope_separator ? { separator: t.oauth.scope_separator } : {}),
-          ...(t.oauth.authorize_params ? { params: t.oauth.authorize_params } : {}),
+          ...(t.oauth.scope_param ? { scopeParam: t.oauth.scope_param } : {}),
+          params: { ...t.oauth.authorize_params, ...(install ? t.oauth.install?.params : {}) },
         });
         await d.store.pool.query(
           `with gone as (delete from core.signin_states where workspace_id = $1 and expires_at < now() and (used_at is null or used_at < now() - interval '5 minutes'))
@@ -365,7 +386,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
         return lost("bad_callback", "the sign-in answer came from another server than the one it started with; start again from the board");
       }
       // The grant is for the destination the sign-in started with: one that changed since is refused, never relabelled.
-      if (row.binding !== JSON.stringify(d.creds.binding(row.connection))) {
+      if (!d.creds.bindingMatches(row.connection, row.binding)) {
         await spend();
         return lost("changed", `${row.connection}'s address changed since this sign-in started; start again from the board`);
       }
@@ -389,19 +410,33 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       }
       const resource = d.creds.binding(row.connection).resource;
       let pair: Pair;
+      let answer: Record<string, unknown> = {};
       try {
-        pair = await exchange(net, row.token_endpoint, { code, verifier: row.verifier, redirectUri: row.redirect_uri, client, ...(resource ? { resource } : {}), ...(t.oauth.token_in ? { tokenIn: t.oauth.token_in } : {}) });
+        pair = await exchange(net, row.token_endpoint, { code, verifier: row.verifier, redirectUri: row.redirect_uri, client, ...(resource ? { resource } : {}), ...(t.oauth.token_in ? { tokenIn: t.oauth.token_in } : {}), answer: (raw) => (answer = raw) });
       } catch (err) {
         await spend();
         return lost("vendor", `the vendor refused the sign-in: ${words(err)}`);
       }
-      const saved = await d.creds.put(row.connection, row.account, tokenFor(pair, client, { token: row.token_endpoint, issuer: row.issuer }), async (tx) => row.binding === JSON.stringify(d.creds.binding(row.connection)) && !replaced() && (await spend(tx)).rowCount === 1);
+      const saved = await d.creds.put(row.connection, row.account, tokenFor(pair, client, { token: row.token_endpoint, issuer: row.issuer }), async (tx) => d.creds.bindingMatches(row.connection, row.binding) && !replaced() && (await spend(tx)).rowCount === 1);
       if (!saved) return lost("disconnected", `${row.connection} was disconnected or its address changed while this sign-in finished; connect again from the board`);
       await d.store.pool.query(
         `insert into core.signin_redirects (workspace_id, connection, client_id, origin) values ($1, $2, $3, $4)
          on conflict (workspace_id, connection, client_id) do update set origin = excluded.origin, landed_at = now()`,
         [d.ws, row.connection, row.client_id, new URL(row.redirect_uri).origin],
       );
+      // What the install added (Slack's bot token) belongs to the default account only: a second workspace never replaces it.
+      const isDefault = (await d.creds.accounts(row.connection)).some((a) => a.account === row.account && a.isDefault);
+      const installed = isDefault && !replaced() && installs(t, row.redirect_uri, await sharedOf(t));
+      for (const [at, secret] of installed ? Object.entries(t.oauth.install?.save ?? {}) : []) {
+        const value = pointerGet(answer, at);
+        if (typeof value !== "string" || !value) continue;
+        try {
+          const r = await d.saveSecret?.(t.m.name, secret, value);
+          if (r && "kind" in r) console.error(`signin: ${row.connection} could not save ${secret}: ${r.why}`);
+        } catch (err) {
+          console.error(`signin: ${row.connection} could not save ${secret}: ${errText(err)}`);
+        }
+      }
       return { ok: true, connection: row.connection, account: row.account, ...(row.return_to ? { returnTo: row.return_to } : {}) };
     },
 
@@ -588,6 +623,41 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       }
       const defaultAccount = accounts.find((a) => a.isDefault)?.account;
       return { readOnly, ...(Object.keys(granted).length ? { granted } : {}), ...(defaultAccount ? { defaultAccount } : {}), ...(accounts.length ? { accounts: accounts.map((a) => a.account) } : {}) };
+    },
+    async resumeSignins(o: { only?: string[] } = {}) {
+      const { rows } = await d.store.pool.query(
+        `select c.name, a.account from core.connections c
+           join core.connection_accounts a on a.workspace_id = c.workspace_id and a.connection = c.name and a.is_default
+         where c.workspace_id = $1 and c.status = 'needs_connect'
+         order by c.name`,
+        [d.ws],
+      );
+      const only = o.only ? new Set(o.only) : undefined;
+      const resumed: string[] = [];
+      const retry: string[] = [];
+      const signedOut = await legacySignedOut(d.store.pool, d.ws);
+      for (const r of rows) {
+        const name = z.string().parse(r.name);
+        const account = z.string().parse(r.account);
+        if (only && !only.has(name)) continue;
+        // A connection legacy itself had signed out waits for the owner, as its import report says, whatever token it carried.
+        if (signedOut.has(`${name}/${account}`)) continue;
+        const c = d.registry.ownerOf(name)?.manifest.connections?.[name];
+        if (!c || c.transport.kind === "adapter") continue;
+        const auth = c.transport.kind === "mcp" || c.transport.kind === "http" ? c.transport.auth : "none";
+        if (auth === "none" || (typeof auth === "object" && "secret_map" in auth)) continue;
+        // An outage or an unreadable token leaves the row as it is and is tried again; a refusal (no credential) waits for the owner.
+        const cred = await d.creds.get(name).catch((err: unknown) => {
+          if (!(err instanceof SignInUnavailable)) console.error(`modhost: re-checking ${name}'s saved sign-in failed`, err);
+          retry.push(name);
+          return undefined;
+        });
+        if (!cred) continue;
+        // Only a positive answer, and only to rows still signed out with the account saved when it lands. A borrowing
+        // connection has no account of its own, so its row is restored with the lending one.
+        if (await d.creds.resume(name)) resumed.push(name);
+      }
+      return { resumed, retry };
     },
     async attestAdapters() {
       const adapters = [...d.registry.modules.values()].flatMap((m) => Object.entries(m.manifest.connections ?? {}).filter(([, c]) => c.transport.kind === "adapter").map(([name]) => name));

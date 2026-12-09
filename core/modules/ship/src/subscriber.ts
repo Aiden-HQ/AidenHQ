@@ -11,7 +11,7 @@
 //   tick       the daily duties (quiet PRs, the branch sweep) and the PRs waiting on time (duties.ts).
 import type { HostApi } from "@aidenhq/core-sdk";
 import { randomUUID } from "node:crypto";
-import { deliverOnce, z } from "@aidenhq/core-sdk";
+import { deliverEach, z } from "@aidenhq/core-sdk";
 import { repairConflict } from "./repair.ts";
 import { APPROVE, ASSIGN, carryVerify, carryWhy, DISMISS, forkReviewBegan, FORK_REVIEW, isMember, MERGE, NOTE, readFacts, RERUN, RESOLVE_THREAD, RETARGET, RETITLE, UPDATE_BRANCH, workflowRun, type Facts } from "./codehost.ts";
 import { parseEvent, prsOf, type Ev } from "./events.ts";
@@ -30,11 +30,13 @@ const SHIP_COMMAND = /^\/ship\s*$/;
 export type Effect =
   | { position: string; kind: "create_task"; agent: string; title: string; body: string; markers: string[] }
   | { position: string; kind: "call"; connection: string; tool: string; args: Record<string, unknown>; ref?: string | undefined }
-  | { position: string; kind: "comment"; task: string; body: string };
+  | { position: string; kind: "comment"; task: string; body: string }
+  | { position: string; kind: "close_marked"; markers: string[]; body: string };
 const Stored = z.array(z.union([
   z.object({ position: z.string(), kind: z.literal("create_task"), agent: z.string(), title: z.string(), body: z.string(), markers: z.array(z.string()) }),
   z.object({ position: z.string(), kind: z.literal("call"), connection: z.string(), tool: z.string(), args: z.record(z.string(), z.unknown()), ref: z.string().optional() }),
   z.object({ position: z.string(), kind: z.literal("comment"), task: z.string(), body: z.string() }),
+  z.object({ position: z.string(), kind: z.literal("close_marked"), markers: z.array(z.string()), body: z.string() }),
 ]));
 export const call = (position: string, t: { connection: string; tool: string }, args: Record<string, unknown>, ref?: string): Effect => ({ position, kind: "call", connection: t.connection, tool: t.tool, args, ...(ref ? { ref } : {}) });
 
@@ -72,6 +74,7 @@ const RowSchema = z.object({
   held_for: z.string().nullable(),
   held_why: z.string().nullable(),
   regen: z.boolean(),
+  refused: z.string().nullable(),
   head_age: z.number(),
   handed_at: z.string(),
 });
@@ -79,10 +82,12 @@ type Row = z.infer<typeof RowSchema>;
 // A merge asked this recently is waited for; after it the ask is made again at the same head (a refusal such as a pending gate is
 // definite and must not skip the PR for good, and the code host's merge is bound to the head, so a repeat after a merge does nothing).
 export const MERGE_WAIT = "10 minutes";
+/** How long after GitHub refused a direct merge it is asked again. */
+const REFUSED_WAIT = "1 hour";
 // A status note sent and not yet heard delivered holds back a repeat of itself this long; after it the next round sends it again.
 const NOTE_WAIT = "10 minutes";
 async function adoption(q: Query, repo: string, number: number): Promise<Row | undefined> {
-  const r = (await q(`select state, via, head, generation, wakes, rounds, merge_asked, stack_head, merge_asks, coalesce(merge_asked_at > now() - interval '${MERGE_WAIT}', false) as merge_recent, fork, can_modify, task, author, said, case when saying_at > now() - interval '${NOTE_WAIT}' then saying end as saying, held_kind, retargeted, carry_head, held_for, held_why, regen, (extract(epoch from now() - head_at) * 1000)::float8 as head_age, to_json(at) #>> '{}' as handed_at from adoptions where repo = $1 and number = $2`, [repo, number])).rows[0];
+  const r = (await q(`select state, via, head, generation, wakes, rounds, merge_asked, stack_head, merge_asks, coalesce(merge_asked_at > now() - interval '${MERGE_WAIT}', false) as merge_recent, fork, can_modify, task, author, said, case when saying_at > now() - interval '${NOTE_WAIT}' then saying end as saying, held_kind, retargeted, carry_head, held_for, held_why, regen, refused, (extract(epoch from now() - head_at) * 1000)::float8 as head_age, to_json(at) #>> '{}' as handed_at from adoptions where repo = $1 and number = $2`, [repo, number])).rows[0];
   return r ? RowSchema.parse(r) : undefined;
 }
 
@@ -120,11 +125,11 @@ function fixTask(e: Ev, n: number, at: { head: string; generation: number }, fix
 async function adopt(q: Query, e: Ev, n: number, via: string, by: string | null, pr?: Facts): Promise<void> {
   const author = pr ? pr.author || null : e.kind === "pull_request.opened" && e.author ? e.author : null;
   await q(
-    `insert into adoptions (repo, number, state, via, head, handed_by, author, fork, can_modify, head_repo) values ($1, $2, 'active', $3, $4, $5, $6, $7, $8, $9)
+    `insert into adoptions (repo, number, state, via, head, handed_by, author, fork, can_modify, head_repo, task) values ($1, $2, 'active', $3, $4, $5, $6, $7, $8, $9, $10)
      on conflict (repo, number) do update set state = 'active', via = excluded.via, handed_by = excluded.handed_by, generation = adoptions.generation + 1, head = excluded.head, regen = false, carry_head = null, held_for = null,
-       wakes = 0, rounds = 0, merge_asked = null, held_why = null, held_kind = null, said = null, saying = null, saying_ref = null, saying_at = null, at = now(), fork = excluded.fork or adoptions.fork,
-       can_modify = excluded.can_modify, head_repo = coalesce(excluded.head_repo, adoptions.head_repo), author = coalesce(excluded.author, adoptions.author)`,
-    [e.repo.toLowerCase(), n, via, e.data.head ?? "", by, author, pr?.fork === true, pr?.fork === true && pr.canModify, pr?.fork ? pr.headRepo : null],
+       wakes = 0, rounds = 0, merge_asked = null, refused = null, refused_at = null, held_why = null, held_kind = null, said = null, saying = null, saying_ref = null, saying_at = null, at = now(), fork = excluded.fork or adoptions.fork,
+       can_modify = excluded.can_modify, head_repo = coalesce(excluded.head_repo, adoptions.head_repo), author = coalesce(excluded.author, adoptions.author), task = coalesce(excluded.task, adoptions.task)`,
+    [e.repo.toLowerCase(), n, via, e.data.head ?? "", by, author, pr?.fork === true, pr?.fork === true && pr.canModify, pr?.fork ? pr.headRepo : null, pr?.task ?? null],
   );  // A new hand-off tries again each code-made write a hold may have come from (one that did not land); the head's one re-run stays spent, and so does a landed fork review (the head has been reviewed).
   await q("delete from asks where repo = $1 and number = $2 and kind <> 'rerun' and not (kind = 'fork_review' and landed)", [e.repo.toLowerCase(), n]);
 }
@@ -164,10 +169,27 @@ async function watch(q: Query, e: Ev, n: number, fleet: boolean): Promise<Effect
   return [];
 }
 
-/** A closed PR's open fix tasks are told there is nothing left to do (no effect closes another agent's task). */
-async function closeFixes(q: Query, e: Ev, repo: string, n: number, how: string): Promise<Effect[]> {
-  const { rows } = await q("update fixes set ended = true where repo = $1 and number = $2 and task is not null and not ended returning task", [repo, n]);
-  return rows.map((r) => ({ position: e.position, kind: "comment" as const, task: String(r.task), body: `${url(e.repo, n)} was ${how}: nothing is left to fix on it. Close this task.` }));
+type CloseHow = "merged" | "closed" | "handed back";
+const CLOSE_WORDS: Record<CloseHow, string> = { merged: "merged", closed: "closed without being merged", "handed back": "handed back" };
+
+/** A closed PR's open fix tasks end in code (the kernel closes the tasks Ship filed and stops their computers): an agent is
+ *  never woken to close its own. By marker, so a fix whose task Ship has not heard of yet ends too. The task that opened the
+ *  PR is told what the close means (no effect closes another agent's task). */
+async function closeFixes(q: Query, e: Ev, repo: string, n: number, how: CloseHow): Promise<Effect[]> {
+  const { rows } = await q("update fixes set ended = true where repo = $1 and number = $2 and not ended returning marker", [repo, n]);
+  const markers = rows.map((r) => String(r.marker));
+  const what = how === "handed back" && e.data.actor ? `handed back by @${e.data.actor}` : CLOSE_WORDS[how];
+  const body = `${url(e.repo, n)} was ${what}: nothing is left to fix on it.`;
+  // The kernel takes up to 20 markers an effect.
+  const out: Effect[] = Array.from({ length: Math.ceil(markers.length / 20) }, (_, i) => ({ position: e.position, kind: "close_marked" as const, markers: markers.slice(i * 20, i * 20 + 20), body }));
+  // The opener's task is told once, and only when the PR ended: a hand-back to a person leaves it be.
+  const opener = how === "handed back" ? [] : (await q("with was as (select task from adoptions where repo = $1 and number = $2 and task is not null for update) update adoptions a set task = null from was where a.repo = $1 and a.number = $2 returning was.task", [repo, n])).rows;
+  // A close without a merge did not land the opener's change, so its task is not done (a replacement PR may still carry it).
+  const openerBody = how === "merged" ? `${url(e.repo, n)} was merged: nothing is left to fix on it.` : `${url(e.repo, n)} was ${what}: its change has not landed, so this task is not done.`;
+  return [
+    ...out,
+    ...opener.map((r) => ({ position: e.position, kind: "comment" as const, task: String(r.task), body: openerBody })),
+  ];
 }
 
 async function onPr(q: Query, ctx: HostApi, e: Ev, n: number, cfg: Cfg, later = false): Promise<Effect[]> {
@@ -187,7 +209,7 @@ async function onPr(q: Query, ctx: HostApi, e: Ev, n: number, cfg: Cfg, later = 
   const stopLabel = s.stop_label;
   const closed = e.kind === "pull_request.closed" || (e.kind === "codehost.pr_changed" && (e.data.change === "merged" || e.data.change === "closed"));
   if (closed) {
-    if (row) await q("update adoptions set state = 'closed' where repo = $1 and number = $2", [repo, n]);
+    if (row) await q("update adoptions set state = 'closed', refused = null, refused_at = null where repo = $1 and number = $2", [repo, n]);
     return [...out, ...(await closeFixes(q, e, repo, n, e.data.merged === true || e.data.change === "merged" ? "merged" : "closed"))];
   }
   switch (e.kind) {
@@ -195,7 +217,7 @@ async function onPr(q: Query, ctx: HostApi, e: Ev, n: number, cfg: Cfg, later = 
       if (!adopting) break;
       if (ours) {
         // Adopted already by the code host's word that it opened (below): its opening adds nothing.
-        if (!row) await adopt(q, e, n, "task", null);
+        if (!row) await adopt(q, e, n, "task", null, opening);
       } else if (isDependabot(e) && s.dependabot !== "off") {
         await adopt(q, e, n, "dependabot", null);
         if (s.dependabot === "all") {
@@ -209,7 +231,7 @@ async function onPr(q: Query, ctx: HostApi, e: Ev, n: number, cfg: Cfg, later = 
       break;
     case "codehost.pr_changed":
       // The code host's word that the kernel opened this PR for the owner's app code: adopted now, whether or not the feed's own opening comes.
-      if (e.data.change === "opened" && adopting && ours && !row) await adopt(q, e, n, "task", null);
+      if (e.data.change === "opened" && adopting && ours && !row) await adopt(q, e, n, "task", null, opening);
       break;
     case "pull_request.labeled": {
       const label = e.data.label ?? "";
@@ -222,8 +244,8 @@ async function onPr(q: Query, ctx: HostApi, e: Ev, n: number, cfg: Cfg, later = 
       // A member taking `ship` off hands the PR back (legacy): the adoption ends and its fix tasks are told, until a fresh hand-off
       // adopts it again as a new generation. A task's own PR stays its task's.
       else if (e.data.label === "ship" && row && row.state !== "closed" && row.via !== "task" && row.task === null && !e.bot && (await isMember(ctx, e.repo, e.data.actor ?? ""))) {
-        await q("update adoptions set state = 'closed', held_for = 'handback' where repo = $1 and number = $2", [repo, n]);
-        return [...out, ...(await closeFixes(q, e, repo, n, `handed back by @${e.data.actor}`))];
+        await q("update adoptions set state = 'closed', held_for = 'handback', refused = null, refused_at = null where repo = $1 and number = $2", [repo, n]);
+        return [...out, ...(await closeFixes(q, e, repo, n, "handed back"))];
       }
       break;
     case "issue_comment.created":
@@ -245,9 +267,15 @@ async function onPr(q: Query, ctx: HostApi, e: Ev, n: number, cfg: Cfg, later = 
   }
   row = await adoption(q, repo, n);
   if (cfg.paused || !row || row.state === "closed") return out;
-  // A check or status event changes nothing of its own: it only asks for a round. A later one of this batch about the same PR asks
-  // for the same round, which reads the PR as it is then, so a batch of a PR's checks makes one round.
-  if (later && (e.kind === "check_run.completed" || e.kind === "status")) return out;
+  // Each event's own change (a hand-off, a stop, a close) is made above; the round is the PR's, read as it is then. A later event of
+  // this batch about the same PR makes that round, so a batch makes one round per PR, whatever its events.
+  if (later) return out;
+  // A round started with too little of the call left could run the batch past the kernel's deadline (the whole batch then fails):
+  // the PR is due on the tick instead, first in line (a held one too: its round may resume it).
+  if (!roomFor(ctx)) {
+    await q(`update adoptions set rounded_at = ${PUT_OFF} where repo = $1 and number = $2`, [repo, n]);
+    return out;
+  }
   return [...out, ...(await round(q, ctx, e, n, s, cfg, row))];
 }
 
@@ -255,6 +283,14 @@ async function onPr(q: Query, ctx: HostApi, e: Ev, n: number, cfg: Cfg, later = 
 async function isStopped(q: Query, repo: string, n: number): Promise<boolean> {
   return (await q("select 1 from adoptions where repo = $1 and number = $2 and state = 'stopped'", [repo, n])).rowCount > 0;
 }
+
+/** The `rounded_at` of a PR whose round a call had no room for: older than any real round, so the tick takes it first (a held or
+ *  stopped one too, which the tick otherwise leaves alone). */
+export const PUT_OFF = "'epoch'::timestamptz";
+/** The part of a subscriber call a round may not start in: one round's reads fit in it, and so does the commit after the last. */
+const ROUND_RESERVE_MS = 15_000;
+/** Whether this call has room to start another round. */
+const roomFor = (ctx: HostApi) => ctx.call.deadline() - Date.now() > ROUND_RESERVE_MS;
 
 const member = (r: Row) => r.via === "label" || r.via === "comment";
 
@@ -290,7 +326,7 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
       )).rowCount > 0;
     if (r.fork && r.head !== "" && r.state === "active" && f.state === "open") return hold(q, e, n, r, { kind: "hold", hold: "fork", why: "a new commit came from the fork, so it needs a new hand-off" }, out);
     // A new head starts its own counters, and resumes a PR held by a cap or a stalled fix; a retargeted PR's new head has its base.
-    await q("update adoptions set head = $3, head_at = now(), regen = $4, retargeted = false, wakes = 0, merge_asked = null, merge_asked_at = null, state = case when state = 'held' and held_kind in ('cap', 'stall') and held_for is distinct from 'reapprove' then 'active' else state end, held_kind = case when state = 'held' and held_kind in ('cap', 'stall') and held_for is distinct from 'reapprove' then null else held_kind end where repo = $1 and number = $2", [repo, n, f.head, regen]);
+    await q("update adoptions set head = $3, head_at = now(), regen = $4, retargeted = false, wakes = 0, merge_asked = null, merge_asked_at = null, refused = null, refused_at = null, state = case when state = 'held' and held_kind in ('cap', 'stall') and held_for is distinct from 'reapprove' then 'active' else state end, held_kind = case when state = 'held' and held_kind in ('cap', 'stall') and held_for is distinct from 'reapprove' then null else held_kind end, held_for = case when state = 'held' and held_kind in ('cap', 'stall') and held_for is distinct from 'reapprove' then null else held_for end where repo = $1 and number = $2", [repo, n, f.head, regen]);
     r = (await adoption(q, repo, n)) ?? r;
   }
   // A fork whose author stopped letting maintainers push: Ship can't work it.
@@ -348,18 +384,32 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
     ...partial,
     fork: r.fork,
     headAgeMs: r.head_age,
+    heldFor: r.held_for,
+    heldWhy: r.held_why,
     regen: r.regen && s.generated?.ci && f.state === "open" ? { workflow: s.generated.ci, run: await workflowRun(ctx, e.repo, f.head, s.generated.ci), ageMs: r.head_age } : null,
   };
   const d = decide(s, book, leftover ? { ...f, dirty: true } : f, cfg.paused);
+  if (d.kind === "repair") return [...out, ...(await note(q, e, n, r, { kind: "idle", why: d.why }))];
+  // A repair hold whose blocker cleared resumes as an ordinary active adoption; one still blocked returns above. A pause, a
+  // draft, the stop label or a closed PR leaves it as it is, so resuming re-reads the blocker.
+  if (r.held_for === "repair" && d.kind !== "hold" && !cfg.paused && s.enabled && f.state === "open" && !f.draft && !f.labels.includes(s.stop_label)) {
+    await q("update adoptions set state = 'active', held_kind = null, held_why = null, held_for = null where repo = $1 and number = $2", [repo, n]);
+    r = { ...r, state: "active", held_kind: null, held_why: null, held_for: null };
+  }
+  // A refusal lasts only while Ship's merge policy still lets it ask again: the owner leaving the merge to a person ends it,
+  // not just the hourly retry (health.ts reports a refusal as work still under way).
+  if (r.refused !== null && (f.tier ? s.by_tier[f.tier].merge : s.unwatched.merge) !== "ready") {
+    await q("update adoptions set refused = null, refused_at = null where repo = $1 and number = $2", [repo, n]);
+    r = { ...r, refused: null };
+  }
   if (d.kind === "done") {
-    await q("update adoptions set state = 'closed' where repo = $1 and number = $2", [repo, n]);
-    return closeFixes(q, e, repo, n, f.state);
+    await q("update adoptions set state = 'closed', refused = null, refused_at = null where repo = $1 and number = $2", [repo, n]);
+    return closeFixes(q, e, repo, n, f.state === "merged" ? "merged" : "closed");
   }
   if (d.kind === "hold") return hold(q, e, n, r, d, out);
   if (d.kind === "reapprove") {
     // The retry did not carry the approval: dismiss what could not be carried and ask those reviewers again (the module's one gated
     // action), and hold for the person's fresh review. A new approval at this head resumes it (above).
-    await q("update adoptions set held_for = 'reapprove' where repo = $1 and number = $2", [repo, n]);
     return hold(q, e, n, r, { kind: "hold", hold: "stall", why: "the approval check could not carry the earlier approval to this head, so a person's fresh review is asked", quiet: true }, [...out, call(e.position, DISMISS, { repo: e.repo, number: n, head: f.head })], { kind: "reapprove" });
   }
   if (d.kind === "resolve") {
@@ -435,14 +485,18 @@ function askEffect(e: Ev, n: number, f: Facts, d: Extract<Decision, { kind: "ask
 /** The status note: a member's PR shows what Ship is doing, a new comment each time it changes (the last one said is remembered
  *  here, so an unchanged status posts nothing, and nothing is ever edited); a fleet PR only a hold. A note counts as said only once
  *  its post is delivered (`onOutcome`): one that failed is sent again by the next round, one still in flight is not sent twice. */
-async function note(q: Query, e: Ev, n: number, r: Row, d: Decision | { kind: "stopped" }): Promise<Effect[]> {
+async function note(q: Query, e: Ev, n: number, r: Row, d: Decision | { kind: "stopped" } | { kind: "refused"; why: string }): Promise<Effect[]> {
   // A PR still held says why, again if the post of that note failed (the hold itself is decided once).
   const heldAgain = d.kind === "idle" && r.state === "held" && r.held_why !== null && r.held_kind !== null;
   const heldLine = r.held_for === "reapprove" ? statusLine({ kind: "reapprove" }) : r.held_kind !== null ? statusLine({ kind: "hold", hold: r.held_kind, why: r.held_why ?? "" }) : undefined;
   if (!member(r) && d.kind !== "hold" && !heldAgain) return [];
+  // An hourly ask after GitHub's refusal says nothing new: the refusal's own line stands until the merge or a new head, and one
+  // whose post failed is sent again by a later round (a retry's own "asked to merge" line would say the wrong thing).
+  const refusal = r.refused === null ? undefined : statusLine({ kind: "refused", why: r.refused });
   // The hand-off line once, and again only when Ship works a PR it had said was held or paused.
   const resumed = r.saying === null && (r.said === null || r.said === PAUSED || r.said.startsWith(HELD));
-  const line = heldAgain ? heldLine : (statusLine(d) ?? (resumed && member(r) && r.state !== "held" ? statusLine({ kind: "adopted" }) : undefined));
+  const decided = d.kind === "merge" && r.refused !== null ? undefined : statusLine(d);
+  const line = heldAgain ? heldLine : (decided ?? refusal ?? (resumed && member(r) && r.state !== "held" ? statusLine({ kind: "adopted" }) : undefined));
   if (!line || line === r.said || line === r.saying) return [];
   const ref = noteRef(e.repo, n);
   await q("update adoptions set saying = $3, saying_ref = $4, saying_at = now() where repo = $1 and number = $2", [e.repo.toLowerCase(), n, line, ref]);
@@ -452,8 +506,10 @@ async function note(q: Query, e: Ev, n: number, r: Row, d: Decision | { kind: "s
 /** A hold tells someone: a fleet PR's own task hears it (not for a merge GitHub would not make: its agent's push would cancel
  *  an approval); a member's PR gets its author assigned; both get the status note on the PR. */
 async function hold(q: Query, e: Ev, n: number, r: Row, d: Extract<Decision, { kind: "hold" }>, out: Effect[], said: Decision = d): Promise<Effect[]> {
-  await q("update adoptions set state = 'held', held_why = $3, held_kind = $4 where repo = $1 and number = $2", [e.repo.toLowerCase(), n, d.why, d.hold]);
-  if (r.task && !d.quiet) out.push({ position: e.position, kind: "comment", task: r.task, body: `Ship holds ${url(e.repo, n)}: ${d.why}. ${d.hold === "fork" ? "It needs a new hand-off." : "Push a new commit to it to resume."}` });
+  const heldFor = d.repair === true ? "repair" : said.kind === "reapprove" ? "reapprove" : null;
+  await q("update adoptions set state = 'held', held_why = $3, held_kind = $4, held_for = $5 where repo = $1 and number = $2", [e.repo.toLowerCase(), n, d.why, d.hold, heldFor]);
+  const resumes = d.hold === "cap" ? "A person lifts it, or a new hand-off resumes it." : d.hold === "fork" ? "It needs a new hand-off." : "Push a new commit to it to resume.";
+  if (r.task && !d.quiet) out.push({ position: e.position, kind: "comment", task: r.task, body: `Ship holds ${url(e.repo, n)}: ${d.why}. ${resumes}` });
   else if (!r.task && r.author && !/\[bot\]$/i.test(r.author)) out.push(call(e.position, ASSIGN, { repo: e.repo, number: n, login: r.author }));
   return [...out, ...(await note(q, e, n, r, said))];
 }
@@ -478,6 +534,7 @@ async function onTask(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg): Promise<E
     for (const m of e.data.body.markers) if (m.startsWith("ship:fix:") || m.startsWith("ship:dependabot:")) await q("update fixes set task = $2 where marker = $1 and task is null", [m, id]);
     return [];
   }
+  if (e.data.kind === "attempt.started") return onStarted(q, ctx, e.data.position, id);
   if (e.data.kind !== "task.done" && e.data.kind !== "task.cancelled") return [];
   const { rows } = await q("update fixes set ended = true where task = $1 and not ended returning repo, number", [id]);
   const out: Effect[] = [];
@@ -485,11 +542,42 @@ async function onTask(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg): Promise<E
   return out;
 }
 
-/** A round of one adopted PR that no PR event of its own asked for (a task ended, a resync, the tick). */
-export async function again(q: Query, ctx: HostApi, position: string, pr: { repo: string; number: number }, cfg: Cfg): Promise<Effect[]> {
+/** A fix task's run started: if its PR is no longer open (the close not yet heard, as when the change feed stalls), the task
+ *  ends before it works. A PR Ship already closed needs no read; a read that fails or has no room leaves the run be. */
+async function onStarted(q: Query, ctx: HostApi, position: string, task: string): Promise<Effect[]> {
+  const { rows } = await q("select f.marker, f.repo, f.number, f.ended, a.state from fixes f left join adoptions a on a.repo = f.repo and a.number = f.number where f.task = $1", [task]);
+  const out: Effect[] = [];
+  for (const r of rows) {
+    const repo = String(r.repo);
+    const n = Number(r.number);
+    const e: Ev = { position, kind: "ship.started", repo, author: "", text: "", bot: false, data: {} };
+    if (r.state === "closed") {
+      await q("update fixes set ended = true where marker = $1", [r.marker]);
+      out.push({ position, kind: "close_marked", markers: [String(r.marker)], body: `Ship is no longer working ${url(repo, n)}: nothing is left to fix on it.` });
+      continue;
+    }
+    if (r.ended === true || !roomFor(ctx)) continue;
+    const state = await readFacts(ctx, repo, n).then((f) => f.state, () => "open" as const);
+    if (state === "open") continue;
+    await q("update adoptions set state = 'closed' where repo = $1 and number = $2", [repo, n]);
+    out.push(...(await closeFixes(q, e, repo, n, state)));
+  }
+  return out;
+}
+
+/** A round of one adopted PR that no PR event of its own asked for (a task ended, a resync, the tick). `putOff`: a held or stopped
+ *  PR is rounded too (the tick's round of one whose event's round was put off: that event may resume it, or its stop is to be said). */
+export async function again(q: Query, ctx: HostApi, position: string, pr: { repo: string; number: number }, cfg: Cfg, putOff = false): Promise<Effect[]> {
   const s = effective(cfg.raw, pr.repo, cfg.fleet);
   const row = await adoption(q, pr.repo.toLowerCase(), pr.number);
-  if (!s?.enabled || cfg.paused || row?.state !== "active") return [];
+  // A repair hold may clear with no PR event (a thread a person resolved): the tick rounds it again.
+  const repair = row?.state === "held" && row.held_for === "repair";
+  if (!s?.enabled || cfg.paused || !row || !(row.state === "active" || repair || (putOff && row.state !== "closed"))) return [];
+  // Out of room in this call: the PR is due on the next tick, first in line.
+  if (!roomFor(ctx)) {
+    await q(`update adoptions set rounded_at = ${PUT_OFF} where repo = $1 and number = $2`, [pr.repo.toLowerCase(), pr.number]);
+    return [];
+  }
   const e: Ev = { position, kind: "ship.again", repo: pr.repo, author: "", text: "", bot: false, data: {} };
   return round(q, ctx, e, pr.number, s, cfg, row);
 }
@@ -587,6 +675,13 @@ export async function onOutcome(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg):
     await q("update adoptions set stack_head = $3, merge_asked = null, merge_asked_at = null where repo = $1 and number = $2", [repo.toLowerCase(), n, head]);
     return again(q, ctx, o.data.position, { repo, number: n }, cfg);
   }
+  // GitHub's no to a direct merge may lift with no new commit (an App permission granted, a release that asks for it, a rule
+  // changed): the PR stays Ship's, its merge is asked again in an hour (an ask counts as recent until then), and the fleet hears
+  // of it while it lasts (health.ts). Its words are said on the PR once each.
+  if (!asStack && !stacked) {
+    await q(`update adoptions set refused = $3, refused_at = now(), merge_asks = 0, merge_asked_at = now() + interval '${REFUSED_WAIT}' - interval '${MERGE_WAIT}' where repo = $1 and number = $2`, [repo.toLowerCase(), n, why]);
+    return note(q, e, n, row, { kind: "refused", why });
+  }
   return hold(q, e, n, row, { kind: "hold", hold: "stall", why: stacked ? `it is part of a stack, and GitHub refused to queue it through its stack API too (${why.slice(0, 120)}): a person queues it` : `GitHub refused the merge: ${why}`, quiet: true }, []);
 }
 
@@ -632,13 +727,8 @@ export async function handle(handler: string, input: unknown, ctx: HostApi, extr
       for (const k of keys) seen.add(k);
     }
   }
-  return ctx.db.tx(async ({ query: q }) => {
-    const all: Effect[] = [];
-    for (const e of events) {
-      // A replay returns what the first delivery owed, except Ship's own writes once it is paused: the kill switch holds them.
-      const stored = (effects: unknown) => Stored.parse(effects).filter((x) => !(cfg.paused && x.kind === "call"));
-      all.push(...(await deliverOnce(q, e.position, stored, () => fn(q, ctx, e.raw, cfg, laterOf.get(e.position)))));
-    }
-    return all;
-  });
+  // A replay returns what the first delivery owed, except Ship's own writes once it is paused: the kill switch holds them.
+  const stored = (effects: unknown) => Stored.parse(effects).filter((x) => !(cfg.paused && x.kind === "call"));
+  // Each event commits on its own; a batch past the event budget hands the rest back to the kernel (deliverEach).
+  return deliverEach(ctx, events, stored, (e, { query: q }) => fn(q, ctx, e.raw, cfg, laterOf.get(e.position)));
 }

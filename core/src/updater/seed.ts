@@ -2,7 +2,7 @@
 // the file it already wrote), the master key, and the secrets made before the database exists (`auth_secret`, the model key), left
 // as files the vault takes in at its first open.
 import { chmodSync, chownSync, closeSync, constants, existsSync, fchmodSync, fchownSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { masterKeyFile, type Paths, UID } from "./compose.ts";
 
 const secret = () => Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url");
@@ -84,6 +84,13 @@ export function seedMasterKey(paths: Pick<Paths, "data">): string | null {
   }
   try {
     linkSync(partial, file);
+    // The link itself must reach disk before anything is sealed with the key: syncing the file does not persist its directory entry.
+    const dir = openSync(dirname(file), constants.O_RDONLY);
+    try {
+      fsyncSync(dir);
+    } finally {
+      closeSync(dir);
+    }
   } catch (e) {
     // Another run linked its key first: that one stands.
     if (existsSync(file)) return null;

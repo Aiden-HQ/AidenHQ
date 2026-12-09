@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { effectKey, handler, isEngineControl, waitName, type Handler, type StepCtx } from "../engine/index.ts";
-import { Actor, AgentId, askForm, AttemptId, type AttemptRef, Authority, errText, Input, TaskId, type WorkspaceId } from "../kinds/index.ts";
+import { Actor, AgentId, askForm, AttemptId, type AttemptRef, Authority, errText, Input, type Refusal, TaskId, type WorkspaceId } from "../kinds/index.ts";
 import { admit, boxHolds, holds, lowest, PolicyRefused, type ModelAttempt, type ModelStep } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { plan, type Priority } from "./board.ts";
@@ -8,6 +8,7 @@ import type { ToolAttempt, ToolResult, ToolStep } from "../writes/index.ts";
 import { requesterOf } from "./requester.ts";
 import { annotateClosedTasks } from "./stale-refs.ts";
 import { recordNotice } from "../events/index.ts";
+import { spendLimitNotice } from "./owner-call.ts";
 import {
   applyPending,
   applyTask,
@@ -20,6 +21,7 @@ import {
   comment,
   createTask,
   filingKey,
+  lockNumbering,
   priorFiling,
   emit,
   enqueue,
@@ -67,6 +69,10 @@ export type AttemptCtx = {
   createTask(name: string, b: Omit<NewTask, "parent"> & { priority?: Priority; labels?: string[]; parent?: TaskId }): Promise<TaskId>;
   // Legacy task_create's `marker`: under the numbering lock, a task already carrying it (`prior`) comes back unchanged instead.
   fileOnce(name: string, b: Omit<NewTask, "parent"> & { priority?: Priority; labels?: string[]; parent?: TaskId; dedupe: { marker: string; related: string[]; closed: boolean } }): Promise<Filed>;
+  // A filing whose owner gate runs in the same journaled step: the gate's refusal is that step's stored result, so a replay
+  // returns it (never a fresh check against state the first attempt changed). `after` records what needs the new task's id,
+  // in that same transaction.
+  fileChecked(name: string, b: Omit<NewTask, "parent"> & { priority?: Priority; labels?: string[]; parent?: TaskId; dedupe?: { marker: string; related: string[]; closed: boolean } }, check: (w: W) => Promise<Refusal | undefined>, after?: (w: W, id: TaskId) => Promise<void>): Promise<Filed | Refusal>;
   // A self-task under `on` (default this task), due at `due`, that reports the note there and closes itself.
   remind(name: string, b: { due: Date; note: string; body: string; on?: TaskId; check: TaskId }): Promise<TaskId>;
   // A timed wake of this task: at `due` its agent runs again on it with the note as input. False when one is already armed for that minute.
@@ -90,9 +96,10 @@ export type AttemptCtx = {
   // write of this attempt: the tool's review and the agent's signature apply). Undefined when the task answers nowhere else.
   conversationReply(name: string, text: string): Promise<ToolResult | undefined>;
 };
-// `reply` is posted once by finish, and reaches an agent requester as `child.done`; `close` closes the attempt's own task
-// at finish, the only point where that cannot refuse its own outcome.
-// `note` (legacy's silent reply) is posted on the task by finish too, relayed to no channel, and is the requester's `child.done`.
+// `reply` is posted once by finish, and reaches an agent requester as `child.done` when the run closes its task, or in
+// `child.failed` when it fails, with what the child said while it stayed open. `close` closes the attempt's own task at finish, the only point where
+// that cannot refuse its own outcome.
+// `note` (legacy's silent reply) is posted on the task by finish too, relayed to no channel, and reaches the requester as `reply` does.
 // `unfinished`: the run did not finish (its box was stopped, timed out or its harness failed) and says why: the attempt is
 // recorded `failed`, while finish still posts what the body returned (the body already said how it stopped and that the
 // owner's "continue" picks it up, or armed its own retry). Its work item is finished: a Retry of the same item would collect
@@ -158,7 +165,7 @@ const WHY = new Map([
 const OWNER_REFUSALS = new Set(["spend_limit"]);
 /** What the requester reads when a run fails or is refused: which task, whose run, and why, never a bare code. */
 const failedNotice = (number: number, agent: string, state: "refused" | "failed", why: string): string =>
-  `Task #${number}: ${agent.slice(0, 80)}'s run ${state === "refused" ? "was refused" : "failed"}: ${(WHY.get(why) ?? why).slice(0, 1000)}`;
+  why === "spend_limit" ? spendLimitNotice(number, agent) : `Task #${number}: ${agent.slice(0, 80)}'s run ${state === "refused" ? "was refused" : "failed"}: ${(WHY.get(why) ?? why).slice(0, 1000)}`;
 
 // A4 and A6, then P4: the item stays retryable, and the requester hears once when this run still owned the row.
 export async function end(w: W, ref: AttemptRef, o: { state: "refused" | "failed"; why: string; actor: Actor }): Promise<Outcome> {
@@ -187,9 +194,17 @@ export async function end(w: W, ref: AttemptRef, o: { state: "refused" | "failed
   if (before.rows[0]?.live_run === ref.attempt && !lost) {
     const item = z.string().parse((await w.tx.query("select work_item from core.attempts where workspace_id = $1 and id = $2", [w.ws, ref.attempt])).rows[0]?.work_item);
     const number = await numberOf(w, ref.task);
-    const body = { kind: "child.failed", child: ref.task, number, why };
+    // What the child already said reaches its requester with the failure: a reply from a child that stays open wakes no one.
+    const earlier = await saidBefore(w, ref.task);
+    const body = { kind: "child.failed", child: ref.task, number, why, ...(earlier.length ? { earlier: earlier.map((e) => e.body) } : {}) };
     const agent = String((await w.tx.query("select name from core.agents where workspace_id = $1 and id = $2", [w.ws, ref.agent])).rows[0]?.name ?? "its agent");
-    await tellRequester(w, ref.task, { key: `failed:${ref.attempt}`, item, title: "A delegated task failed", body, notice: { kind: "alert", text: failedNotice(number, agent, state, why) }, by: actor, authority: ref.authority, noticeDirectOwner: ownerHears, ownerNever: !ownerHears });
+    const text = failedNotice(number, agent, state, why);
+    const authority = lowest([ref.authority, ...earlier.map((e) => e.authority)]);
+    const told = await tellRequester(w, ref.task, { key: `failed:${ref.attempt}`, item, title: "A delegated task failed", body, notice: { kind: "alert", text }, by: actor, authority, noticeDirectOwner: ownerHears, ownerNever: !ownerHears });
+    // An install limit is the owner's own to raise: page them even when an agent holds the task (tellRequester sends it to
+    // that agent), so refusing the parent's follow-up limit call leaves the owner already told. When the owner is
+    // tellRequester's route it records this page already, under the same key and words.
+    if (OWNER_REFUSALS.has(why) && told.kind !== "owner") await recordNotice(w.tx, w.ws, { source: "core", key: `requester:failed:${ref.attempt}`, actor, task: ref.task, notice: { kind: "alert", text } });
   }
   // A5/P4 runs only after the engine's last retry, so the failure reply is posted once per failed attempt.
   const reply = state === "failed" && w.failedReply ? await w.failedReply(w.tx, ref) : undefined;
@@ -300,6 +315,8 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
           tx(async (w): Promise<Outcome> => {
             await lockTask(w.tx, ref);
             if (out.close) await lockQuestions(w, i.task);
+            // What the child said on its task before this run's answer: the requester hears it with the close or failure, not reply by reply.
+            const earlier = out.close || out.unfinished !== undefined ? await saidBefore(w, i.task) : [];
             const ended: Outcome = out.unfinished === undefined ? { kind: "done" } : { kind: "failed", why: out.unfinished };
             const done = await w.tx.query(
               `update core.attempts a set state = $5, outcome = $6, why = $7, waiting = null, ended_at = $4
@@ -322,22 +339,31 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
             }
             if (out.note) await notice(w, i.task, { body: out.note, by: actor, effectKey: effectKey(i.item, "finish:note"), item: i.item });
             const next = await applyPending(w, { agent: i.agent, task: i.task }, { kind: "finished", run: ref.attempt, now: w.now() });
-            // The requesting agent hears the outcome in this same transaction: the answer, or, from a child that did not finish, that it
-            // failed (as `end` tells it, under the same key), so it never waits on a child that stopped. A child ending NO_REPLY tells nobody.
-            const answer = out.reply || out.note;
-            const requester = answer || ended.kind === "failed" ? await requesterOf(w, i.task) : undefined;
-            if (requester?.kind === "agent") {
-              if (ended.kind === "failed") {
-                const body = { kind: "child.failed", child: i.task, number: await numberOf(w, i.task), why: ended.why };
-                await enqueue(w, { agent: requester.agent, task: requester.task, key: `failed:${ref.attempt}`, input: { sender: actor, authority: ref.authority, body } });
-              } else if (answer) {
-                const body = { kind: "child.done", child: i.task, reply: answer };
-                await enqueue(w, { agent: requester.agent, task: requester.task, key: `done:${i.item}`, input: { sender: actor, authority: ref.authority, body } });
-              }
-            }
             // After P3, and only when nothing newer is owed: input that arrived during the run is the next item's, and closing
             // now would ack it unread.
-            if (out.close && next.revision <= next.acked) await close(w, i.task, out.close, actor);
+            const closing = out.close !== undefined && next.revision <= next.acked;
+            // The requesting agent is woken in this same transaction when the child closes, with its answer and what it said before, or,
+            // from a child that did not finish, that it failed (as `end` tells it, under the same key) with what it said before too, so
+            // it never waits on a child that stopped. A reply from a child that stays open wakes no one: it reaches the requester with
+            // the close or failure. A child that closes having said nothing tells nobody.
+            const answer = out.reply || out.note;
+            const told = closing && (answer || earlier.length > 0);
+            const requester = told || ended.kind === "failed" ? await requesterOf(w, i.task) : undefined;
+            if (requester?.kind === "agent") {
+              if (ended.kind === "failed") {
+                // What the child already answered, and what this failed run said, reach the requester with the failure.
+                const body = { kind: "child.failed", child: i.task, number: await numberOf(w, i.task), why: ended.why, ...(answer ? { reply: answer } : {}), ...(earlier.length ? { earlier: earlier.map((e) => e.body) } : {}) };
+                const authority = lowest([ref.authority, ...earlier.map((e) => e.authority)]);
+                await enqueue(w, { agent: requester.agent, task: requester.task, key: `failed:${ref.attempt}`, input: { sender: actor, authority, body } });
+              } else if (told) {
+                // `reply` is absent when the close only carries earlier replies: a consumer reads `earlier` then, never assumes an answer.
+                const body = { kind: "child.done", child: i.task, ...(answer ? { reply: answer } : {}), ...(earlier.length ? { earlier: earlier.map((e) => e.body) } : {}) };
+                // The bundle carries the lowest authority among the runs that said it.
+                const authority = lowest([ref.authority, ...earlier.map((e) => e.authority)]);
+                await enqueue(w, { agent: requester.agent, task: requester.task, key: `done:${i.item}`, input: { sender: actor, authority, body } });
+              }
+            }
+            if (closing && out.close) await close(w, i.task, out.close, actor);
             if (ended.kind === "failed") await emit(w, "attempt.failed", { actor, task: i.task, body: { why: ended.why }, sourceId: `attempt.failed:${ref.attempt}:${ref.fence}` });
             else await emit(w, "attempt.done", { actor, task: i.task, sourceId: `attempt.done:${ref.attempt}` });
             return ended;
@@ -435,8 +461,16 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
         await comment(w, target, { body: text, by: actor, effect: key(`comment:${name}`) });
         return startsWork(w, target, i.agent);
       }),
-    createTask: (name, b) => file(name, b).then((f) => f.id),
-    fileOnce: (name, b) => file(name, b),
+    createTask: (name, b) =>
+      file(name, b).then((f) => {
+        if ("kind" in f) throw new Error(`${f.code}: ${f.why}`);
+        return f.id;
+      }),
+    fileOnce: (name, b) => file(name, b).then((f) => {
+      if ("kind" in f) throw new Error(`${f.code}: ${f.why}`);
+      return f;
+    }),
+    fileChecked: (name, b, check, after) => file(name, b, check, after),
     remind: (name, b) =>
       local(`remind:${name}`, (w) =>
         remind(w, { agent: i.agent, parent: b.on ?? i.task, due: b.due, note: b.note, body: b.body, check: b.check, by: actor, authority: ref.authority, key: effectKey(i.item, `remind:${name}`), item: i.item }),
@@ -523,13 +557,11 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
     },
   };
 
-  // One filing, journaled: a new task, or (with `dedupe`) the task already carrying its marker.
-  const file = (name: string, { priority, labels, parent, dedupe, ...b }: Omit<NewTask, "parent"> & { priority?: Priority; labels?: string[]; parent?: TaskId; dedupe?: { marker: string; related: string[]; closed: boolean } }): Promise<Filed> =>
-    local(`createTask:${name}`, async (w): Promise<Filed> => {
-      if (dedupe) {
-        const prior = await priorFiling(w, dedupe, actor);
-        if (prior) return { id: prior.id, prior: { number: prior.number, status: prior.status, recorded: prior.recorded } };
-      }
+  // One filing, journaled: a new task, or (with `dedupe`) the task already carrying its marker. `check` (the owner gate)
+  // runs inside this same step, never before it: a replay returns the step's first answer, and a filing already made skips
+  // the gate, so a connection reconnected since the first attempt cannot turn a filed task into a false refusal.
+  const file = (name: string, { priority, labels, parent, dedupe, ...b }: Omit<NewTask, "parent"> & { priority?: Priority; labels?: string[]; parent?: TaskId; dedupe?: { marker: string; related: string[]; closed: boolean } }, check?: (w: W) => Promise<Refusal | undefined>, after?: (w: W, id: TaskId) => Promise<void>): Promise<Filed | Refusal> =>
+    local(`createTask:${name}`, async (w): Promise<Filed | Refusal> => {
       // The tool checked the parent when it was named; held here, so the check governs the insert. Work filed under a
       // task asked of its agent from outside stays external: a check-in lends it no more authority.
       let authority = ref.authority;
@@ -538,18 +570,32 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
         if (!own.rowCount) throw new Error(`task ${parent} is no longer assigned to this agent`);
         if (own.rows[0]?.created_authority === "external") authority = "external";
       }
+      // Take the numbering lock after the parent's share lock (the order every filing has always used) and before the gate's
+      // sign-in lock: `priorFiling` and `createTask` take it too, and two concurrent filings for one outage must never hold the
+      // sign-in lock while waiting for it.
+      await lockNumbering(w.tx, w.ws);
+      if (dedupe) {
+        const prior = await priorFiling(w, dedupe, actor);
+        if (prior) return { id: prior.id, prior: { number: prior.number, status: prior.status, recorded: prior.recorded } };
+      }
       const markers = dedupe ? [...new Set([...(b.markers ?? []), filingKey(dedupe.marker)])] : b.markers;
       const effect = key(`createTask:${name}`);
       // A filing whose effect already made the task (a retried step) returns it as it stands: someone may have changed it since.
       const made = (await w.tx.query("select 1 from core.effects where workspace_id = $1 and effect_key = $2", [i.ws, effect.key])).rowCount === 1;
+      // A filing already on the board (this step's effect, or a prior marker) is not gated again: the owner has it.
+      if (!made && check) {
+        const bad = await check(w);
+        if (bad) return bad;
+      }
       const id = await createTask(w, { ...b, ...(markers ? { markers } : {}), parent: parent ?? i.task, by: actor, authority, effect, route: true });
+      if (after) await after(w, id);
       // Priority and labels commit with the task.
       if (!made && (priority || labels?.length)) {
         const r = await plan(w, id, { ...(priority ? { priority } : {}), ...(labels?.length ? { labels } : {}) }, actor);
         if ("code" in r) throw new Error(`task ${id}: ${r.why}`);
       }
       return { id };
-    }).then((v) => Filed.parse(v));
+    }).then((v) => ("kind" in v ? v : Filed.parse(v)));
 
   // A2 then the reply wait; the answer lives in core.wait_results, so a retry or successor of the item finds it.
   const ask = async (name: string, question: string, route?: AskRoute): Promise<{ reply: string; operator?: true } | "expired"> => {
@@ -746,4 +792,19 @@ export function askNotice(question: string, wait: string): { kind: "decision"; t
   // Options only beside the whole question: a clipped one is answered where it is read whole.
   // Its own wait is its sameness: the same words asked again with other choices are a new question, never the queue's repeat.
   return { kind: "decision", text, dedupe_key: wait.slice(0, 200), ...(options.length && whole.length === text.length ? { questions: options } : {}) };
+}
+
+// How many of a child's earlier replies its close or failure carries, newest kept.
+const EARLIER_MAX = 10;
+/** What the child said on its task so far (its replies and silent notes, by every agent that ran it, so a reassignment
+ * keeps the earlier one's words), with the authority each was said under, oldest first (the newest EARLIER_MAX). */
+async function saidBefore(w: W, task: TaskId): Promise<{ body: string; authority: Authority }[]> {
+  const { rows } = await w.tx.query(
+    `select body, authority from core.comments c
+     where c.workspace_id = $1 and c.task_id = $2 and c.kind in ('comment', 'notice') and c.author->>'kind' = 'agent'
+       and exists (select 1 from core.attempts a where a.workspace_id = c.workspace_id and a.task_id = c.task_id and a.agent_id::text = c.author->>'agent')
+     order by c.at desc, c.id desc limit ${EARLIER_MAX}`,
+    [w.ws, task],
+  );
+  return rows.map((r) => z.object({ body: z.string(), authority: Authority }).parse(r)).reverse();
 }

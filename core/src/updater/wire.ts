@@ -3,19 +3,20 @@
 import { createHash } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { z } from "zod";
-import { existsSync, mkdirSync, readFileSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
+import { chownSync, existsSync, mkdirSync, readFileSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { reserveBytes, type ModuleServiceSpec } from "../kinds/index.ts";
-import { type Exposure, type Front, PROJECT, Paths, RESERVED, keyFingerprint, masterKeyFile } from "./compose.ts";
+import { type Exposure, type Front, PROJECT, Paths, RESERVED, UID, keyFingerprint, masterKeyFile } from "./compose.ts";
 import { CoreManifest, chooseRelease, compareCore, runningOf, settled } from "./decide.ts";
 import { applyConfig, configStore } from "./config.ts";
+import { trustedOf } from "./trusted-web.ts";
 import { ancestorSshSession, applyExposure, applyRoutes, chooseDefault, exposureStore, sshTunnel, switchExposure, syncFirewall, type ExposureOps, type HostFacts } from "./exposure.ts";
 import { publicIPv4Problem } from "./caddy.ts";
 import type { Secrets } from "./grafana-token.ts";
 import { CanaryReport, composeServices, createHealth, publicPing } from "./health.ts";
-import { textfileDir, writeAtomic, writeHostMetrics } from "./host-metrics.ts";
-import { CommandFailed, dockerHost, exec, rolesOf, writeWhole } from "./host.ts";
+import { textfileDir, writeAtomic, writeHostMetrics, type DockerDfCache } from "./host-metrics.ts";
+import { CommandFailed, buildCachePruneFile, dockerHost, exec, readBuildCachePrune, rolesOf, writeWhole } from "./host.ts";
 import type { InstallDeps } from "./install.ts";
 import { Refused, fetchPublished, github, readChannel, verifyManifest, type ReleaseSource } from "./manifest.ts";
 import { diskUsage, reclaimDocker, readReclaim, type ReclaimState } from "./reclaim.ts";
@@ -26,6 +27,7 @@ import { Busy, STATE_DIR, cutoverStore, fileStore, withLock } from "./state.ts";
 import { legacyHost } from "./legacy-host.ts";
 import { reclaimLegacy } from "./legacy-reclaim.ts";
 import { hostProbe, verifyRoute } from "./route.ts";
+import { keptStore, withKept } from "./kept-addresses.ts";
 import { RestartUnknown, type ApiDeps, type Available, type Config, type ConfigResult } from "./api.ts";
 
 const RESTART_MS = 5 * 60_000;
@@ -56,6 +58,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   const store = fileStore(dir);
   const expo = exposureStore(dir);
   const cfg = configStore(dir);
+  const kept = keptStore(dir);
   const compose = ["docker", "compose", "-p", PROJECT, "-f", join(paths.opt, "compose.yaml")];
   const probe = () => hostProbe(exec, (k => (k ? { probeKey: k } : {}))(envValue(join(paths.opt, "kernel.env"), "AIDENHQ_PROBE_KEY")));
   const shipsGate = () => {
@@ -71,14 +74,24 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   let staged: { enabled: string[]; env: Record<string, Record<string, string>>; services: ModuleServiceSpec[]; door: boolean } | undefined;
   let stagedFront: { front: Front | null } | undefined;
   // One vault secret through the kernel image's `aidenhq secret`, a one-off from the kernel's own definition (so it runs whether or not
-  // the kernel is up): the updater holds no master key and no database password. The value passes only through stdout or a root-only
-  // file on tmpfs, never argv, and an error carries only stderr.
+  // the kernel is up): the updater holds no master key and no database password. A read is written to a root-only file on a folder the
+  // kernel mounts, never stdout (every container logs to the journal), and never argv; an error carries only stderr.
   const secrets: Secrets = {
     async get(name) {
-      const r = await exec([...compose, "run", "--rm", "-T", "kernel", "secret", "get", name], { timeoutMs: 120_000 });
-      if (r.code === 3) return undefined;
-      if (r.code !== 0) throw new Error(`reading ${name} from the vault failed (exit ${r.code}): ${r.err.trim().slice(-300)}`);
-      return r.out.trim() || undefined;
+      const dir = join(paths.run, "updater");
+      mkdirSync(dir, { recursive: true, mode: 0o700 });
+      const file = join(dir, `secret-get-${crypto.randomUUID()}`);
+      writeFileSync(file, "", { mode: 0o600 });
+      // The kernel writes as its own uid: the file is its own, the folder stays root's.
+      if (process.getuid?.() === 0) chownSync(file, UID, UID);
+      try {
+        const r = await exec([...compose, "run", "--rm", "-T", "kernel", "secret", "get", name, "--out", file], { timeoutMs: 120_000 });
+        if (r.code === 3) return undefined;
+        if (r.code !== 0) throw new Error(`reading ${name} from the vault failed (exit ${r.code}): ${r.err.trim().slice(-300)}`);
+        return readFileSync(file, "utf8").trim() || undefined;
+      } finally {
+        rmSync(file, { force: true });
+      }
     },
     async put(name, value) {
       mkdirSync(paths.run, { recursive: true, mode: 0o700 });
@@ -122,7 +135,8 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     const from = of ?? (s && settled(s) ? runningOf(s) : (s?.from ?? null));
     const keyFile = masterKeyFile(paths);
     const key = existsSync(keyFile) ? keyFingerprint(readFileSync(keyFile, "utf8")) : undefined;
-    writeFileSync(join(paths.dumps, "pre-upgrade.dump.release"), `${JSON.stringify({ from, sha256: await sha256File(join(paths.dumps, "pre-upgrade.dump")), roles: await sha256File(rolesOf(paths)), key })}\n`, { mode: 0o600 });
+    // Whole or absent: a record cut short would make every restore refuse a dump that is whole.
+    writeWhole(join(paths.dumps, "pre-upgrade.dump.release"), `${JSON.stringify({ from, sha256: await sha256File(join(paths.dumps, "pre-upgrade.dump")), roles: await sha256File(rolesOf(paths)), key })}\n`, 0o600);
   };
   const ops: ExposureOps = {
     paths,
@@ -130,7 +144,16 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     compose,
     rerender: (e) => host.rerender(e),
     door: () => staged?.door ?? cfg.read().module_door,
+    enabled: () => staged?.enabled ?? cfg.read().foreign_enabled,
+    published: () => host.published(),
     vault: (name) => secrets.get(name),
+  };
+
+  // A release can publish a port the last one did not (a module's own web service): the host firewall follows every start, not only a settings push.
+  const baseUp = host.up.bind(host);
+  host.up = async (release) => {
+    await baseUp(release);
+    await syncFirewall(ops, expo.read()).catch((e: unknown) => console.error("updater: syncing the firewall after the start failed", e));
   };
 
   async function facts(): Promise<HostFacts> {
@@ -140,7 +163,12 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     const ip = /src (\d+\.\d+\.\d+\.\d+)/.exec(r.out)?.[1] ?? null;
     return { tailnet, publicIPv4: ip && publicIPv4Problem(ip) === null ? ip : null };
   }
+  /** The Exposure for a mode on this host, with the addresses a migrated install kept there (kept-addresses.ts). A front door's
+   * ports are not silently freed here: a settings push refuses one that would move the board's kept origin (config.ts). */
   async function resolve(mode: string, domain: string | undefined): Promise<Exposure> {
+    return withKept(await resolveFresh(mode, domain), kept.read());
+  }
+  async function resolveFresh(mode: string, domain: string | undefined): Promise<Exposure> {
     const f = await facts();
     switch (mode) {
       case "local":
@@ -263,12 +291,13 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       routes: (e) => applyRoutes(ops, e),
       foreign: async (enabled, env, services, door) => {
         const was = staged?.door ?? cfg.read().module_door;
+        const wasEnabled = staged?.enabled ?? cfg.read().foreign_enabled;
         staged = { enabled, env, services, door };
         await host.rerender(expo.read(), enabled, env, services);
         const r = await exec([...compose, "up", "-d", "--remove-orphans"]);
         if (r.code !== 0) throw new Error(`starting the foreign modules failed: ${(r.err || r.out).trim().slice(0, 300)}`);
-        // 8447 opens and closes with the door: compose republished Caddy's ports above, and the host firewall follows.
-        if (door !== was) await syncFirewall(ops, expo.read());
+        // 8447 opens and closes with the door, and a trusted web service's port with its module: compose republished Caddy's ports above, and the host firewall follows.
+        if (door !== was || JSON.stringify(trustedOf(enabled)) !== JSON.stringify(trustedOf(wasEnabled))) await syncFirewall(ops, expo.read());
       },
       front: async (front) => {
         stagedFront = { front };
@@ -276,6 +305,8 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
         // The front door's own Caddy: created, recreated for a new address, or removed when unset.
         const f = await exec([...compose, "up", "-d", "--remove-orphans"]);
         if (f.code !== 0) throw new Error(`starting the front door's listener failed: ${(f.err || f.out).trim().slice(0, 300)}`);
+        // A front door on a trusted service's port takes that site down (and gives it back): the firewall follows what was published.
+        await syncFirewall(ops, expo.read());
         if (!front) return;
         // Up only once the gate answers through it, on the address the front door uses.
         const url = `http://${front.address}:${front.port}/.aidenhq/live`;
@@ -290,9 +321,10 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       },
       alert: (id, text) => store.alert(id, text),
     })),
+    usedBy: () => health.usedBy(),
     disk: async () => {
       const d = await host.disk();
-      return { free: d.free, reserve: reserveBytes(d.total) };
+      return { free: d.free, reserve: reserveBytes(d.total), total: d.total };
     },
     // A module's own services are every compose service the release does not reserve, as the health loop tells them apart. Calls
     // that arrive together share one listing.
@@ -441,9 +473,10 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   });
 
   // The host metrics monitoring's rules join on (host-metrics.ts): one round, run every 30 s by `serve`.
-  const hostMetrics = () => writeHostMetrics({ run: exec, dir: textfileDir(exec), write: writeAtomic, reclaim: () => reclaimState(dir) });
+  const dockerDf: DockerDfCache = {};
+  const hostMetrics = () => writeHostMetrics({ run: exec, dir: textfileDir(exec), write: writeAtomic, cache: dockerDf, prune: () => readBuildCachePrune(buildCachePruneFile(paths)), reclaim: () => reclaimState(dir) });
 
-  return { paths, dir, store, expo, cfg, host, ops, api: apiDeps, health, hostMetrics, kernel, installDeps, facts, newest, verified, running, verifyExposure, compose, secrets };
+  return { paths, dir, store, expo, cfg, kept, resolve, host, ops, api: apiDeps, health, hostMetrics, kernel, installDeps, facts, newest, verified, running, verifyExposure, compose, secrets };
 }
 
 export { applyExposure, chooseDefault };
