@@ -34,6 +34,9 @@ async function setup(o: { ports?: ToolPorts; review?: ReviewHook } = {}): Promis
   const ada = await w.agent("ada");
   await w.q("insert into core.tools (workspace_id, connection, tool, access, signs) values ($1, 'chat', 'send', 'write', 'text')", [w.ws]);
   await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'chat', 'send')", [w.ws, ada]);
+  // The core's own bot post: the tool a legacy `slack.post` record stands for.
+  await w.q("insert into core.tools (workspace_id, connection, tool, access, signs) values ($1, 'slack_bot', 'slack_post', 'write', 'text')", [w.ws]);
+  await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'slack_bot', 'slack_post')", [w.ws, ada]);
   const task = await w.task(ada, { title: "legacy task" });
   await w.q("insert into cutover.idmap (workspace_id, kind, legacy_id, new_id) values ($1, 'task', 'pc-task', $2), ($1, 'agent', 'pc-ada', $3)", [w.ws, task, ada]);
   const mini = buildLegacyMini({ stores: [KERNEL, BOARD, LANE, NOTIFY] });
@@ -59,11 +62,11 @@ async function setup(o: { ports?: ToolPorts; review?: ReviewHook } = {}): Promis
 }
 
 const ago = (days: number) => new Date(Date.now() - days * 86_400_000).toISOString();
-type Rec = { id: string; state: string; kind?: string; args?: unknown; account?: string; requester?: object; decided_by?: string; created?: string; task?: string };
+type Rec = { id: string; state: string; kind?: string; args?: unknown; account?: string; requester?: object; decided_by?: string; created?: string; task?: string; outcome?: string };
 const rec = (s: Setup, r: Rec) =>
   s.mini.insert(KERNEL, "records", {
     id: r.id, kind: r.kind ?? "chat.send", module: "chat", args: JSON.stringify(r.args ?? { text: SIGNED }), targets: JSON.stringify(r.account ? { account: r.account } : {}), executor: "{}", policy: "p", digest: "d", tier: 1, panel: 0, card: "{}",
-    requester: JSON.stringify(r.requester ?? { kind: "run", agent: "pc-ada", key: "ada" }), task: r.task ?? "pc-task", state: r.state, decided_by: r.decided_by ?? null, via: r.state === "approved" ? "board" : null,
+    requester: JSON.stringify(r.requester ?? { kind: "run", agent: "pc-ada", key: "ada" }), task: r.task ?? "pc-task", state: r.state, outcome: r.outcome === undefined ? null : JSON.stringify({ ok: false, text: r.outcome }), decided_by: r.decided_by ?? null, via: r.state === "approved" ? "board" : null,
     created_at: r.created ?? ago(1), updated_at: r.created ?? ago(1),
   });
 const writeOf = async (s: Setup, id: string) => (await s.w.q("select * from core.writes where origin->>'legacy' = $1", [id]))[0];
@@ -182,6 +185,66 @@ describe("cutover effects", () => {
     await importObligations(s.ctx);
     expect([(await writeOf(s, "c1")).connection, (await writeOf(s, "c1")).tool, (await writeOf(s, "c1")).state]).toEqual(["chat", "send", "intent"]);
     expect((await writeOf(s, "c2")).state).toBe("awaiting_decision");
+  });
+
+  test("a legacy write kind lands on the core tool it stands for, and an owner card stays asked", async () => {
+    const s = await setup();
+    rec(s, { id: "k1", kind: "slack.post", state: "owner", args: { channel: "C0123456", text: SIGNED, agent: "ada" } });
+    // The same call filed as an ordinary connection write names the legacy connection the core moved.
+    rec(s, { id: "k2", kind: "conn.tool", state: "approved", decided_by: "account:owner", args: { connection: "slack_live", tool: "slack_post", arguments: { text: SIGNED } } });
+    await importObligations(s.ctx);
+    expect([(await writeOf(s, "k1")).connection, (await writeOf(s, "k1")).tool, (await writeOf(s, "k1")).state]).toEqual(["slack_bot", "slack_post", "awaiting_decision"]);
+    expect([(await writeOf(s, "k2")).connection, (await writeOf(s, "k2")).tool, (await writeOf(s, "k2")).state]).toEqual(["slack_bot", "slack_post", "intent"]);
+    expect((await writeOf(s, "k2")).origin.request.carried).toBe(true);
+    // The planner's own `agent` field is not the tool's argument.
+    expect((await writeOf(s, "k1")).args).toEqual({ channel: "C0123456", text: SIGNED });
+  });
+
+  test("a fleet operation or Slack note still waiting is asked for again, not resumed", async () => {
+    const s = await setup();
+    rec(s, { id: "f1", kind: "kernel.fleet_op", state: "owner", args: { op: "restart_service", target: "x", reason: "r" } });
+    rec(s, { id: "f2", kind: "slack.memory", state: "review", args: { channel: "C0123456", note: "n", agent: "ada" } });
+    await importObligations(s.ctx);
+    expect(await writeOf(s, "f1")).toBeUndefined();
+    expect(await writeOf(s, "f2")).toBeUndefined();
+    const notices = await s.w.q("select body from events.log where source = 'import' and source_id in ('write:f1', 'write:f2')");
+    expect(JSON.stringify(notices)).toContain("again");
+  });
+
+  test("a send that may have gone out keeps its legacy arguments for the owner to read", async () => {
+    const s = await setup();
+    const args = { action: "send", chat_id: "-100123", text: SIGNED, agent: "ada", chat_title: "Ops" };
+    rec(s, { id: "d1", kind: "telegram.send", state: "claimed", args });
+    await importObligations(s.ctx);
+    const w = await writeOf(s, "d1");
+    expect([w.connection, w.tool, w.state, w.args]).toEqual(["telegram_account", "telegram_send", "unknown", args]);
+  });
+
+  test("a kind left behind is dropped with its reason told to the owner, and a finished one is still history", async () => {
+    const s = await setup();
+    rec(s, { id: "g1", kind: "github.push", state: "owner" });
+    rec(s, { id: "g2", kind: "github.push", state: "done" });
+    await importObligations(s.ctx);
+    expect(await writeOf(s, "g1")).toBeUndefined();
+    const notices = await s.w.q("select body from events.log where source = 'import' and source_id = 'write:g1'");
+    expect(JSON.stringify(notices)).toContain("bound to a legacy workspace");
+    expect((await writeOf(s, "g2")).state).toBe("delivered");
+  });
+
+  test("a send legacy settled as failed with an unknown outcome imports unknown, never failed or resent", async () => {
+    const s = await setup();
+    rec(s, { id: "u1", state: "failed", outcome: "outcome unknown: chat didn't answer in time (it may have run; it is not sent again)" });
+    rec(s, { id: "u2", state: "failed", outcome: "chat refused the message" });
+    await importObligations(s.ctx);
+    expect((await writeOf(s, "u1")).state).toBe("unknown");
+    expect((await writeOf(s, "u2")).state).toBe("failed");
+    // The uncertain one waits on the owner's word about delivery, like a claimed one (Home offers the resolution).
+    const [self] = await s.w.q("select status, waiting_on from core.tasks where id = $1", [(await writeOf(s, "u1")).wait_task]);
+    expect([self.status, self.waiting_on.kind]).toEqual(["waiting_owner", "delivery"]);
+    await s.reopen();
+    await s.w.core.pass();
+    expect(s.calls).toEqual([]);
+    expect((await writeOf(s, "u1")).state).toBe("unknown");
   });
 
   test("an approval by the reviewer is reviewed again, and an uncertain delivery survives a vanished tool", async () => {

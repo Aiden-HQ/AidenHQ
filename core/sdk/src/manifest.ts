@@ -170,6 +170,9 @@ const Send = z
     // never stored.
     keep: z.array(text).min(1).optional(),
     recheck: z.literal(true).optional(),
+    // The agent that made the write can read its effect back from the target (an app's own API), so a write whose delivery is
+    // unknown returns to that agent to reconcile, and is never held for the owner.
+    readback: z.literal(true).optional(),
   })
   .superRefine((s, ctx) => {
     const set = (["signs", "none", "refuse"] as const).filter((k) => s[k] !== undefined);

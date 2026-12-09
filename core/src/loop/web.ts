@@ -1,6 +1,7 @@
 import { z } from "zod";
 import { holds, scopeOf } from "../policy/index.ts";
 import type { Tx } from "../store/index.ts";
+import { inputSchema } from "../kinds/index.ts";
 import { error, ok, refOf, type CoreResult, type ToolEnv } from "./core-kit.ts";
 import { isPdf, pdfText } from "./pdf.ts";
 import { sideCall } from "./tools.ts";
@@ -35,10 +36,7 @@ const DESCRIPTIONS: Record<Name, string> = {
   fetch: "Read one public web page (http or https) as text, in parts of 12,000 characters: pass the `from` the last part names for the next.",
 };
 
-function schemaOf(n: Name): Record<string, unknown> {
-  const { $schema: _drop, ...rest } = z.toJSONSchema(Schemas[n]);
-  return rest;
-}
+const schemaOf = (n: Name): Record<string, unknown> => inputSchema(Schemas[n]);
 
 /** Writes the web tools' rows for every workspace (idempotent, at each start), so a default grant or a recipe names them like any connection's. */
 export async function installWebTools(tx: Tx): Promise<void> {
