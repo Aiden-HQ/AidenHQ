@@ -119,11 +119,15 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
           if (running?.release !== dumped.release) throw new Error(`the dump is ${dumped.release}'s database: install that release on this server first (aidenhq-updater install --release ${dumped.release}), then restore`);
           // Every service but Postgres stops: nothing holds this server's own secret files while they are replaced by the backup's.
           await w.host.stopServices();
-          for (const f of ["dump", "roles", "record"] as const) copyFileSync(join(from, files[f]), f === "roles" ? rolesOf(w.paths) : join(w.paths.dumps, files[f]));
-          await w.host.restoreDump();
-          // The key only once the database it seals is in place, written whole while every container is stopped.
+          // Restored straight from the backup's folder: this server's dump, roles and record stay in place until the database is in,
+          // so a restore that fails leaves its own release's files (and the key they belong to) untouched and a rerun possible.
+          await w.host.restoreDump({ dump: join(from, files.dump), rolesFile: join(from, files.roles) });
+          // The key as soon as the database it seals is restored, written whole while every container is stopped, before anything
+          // else can fail.
           writeWhole(masterKeyFile(w.paths), `${key}\n`, 0o640);
           if (process.getuid?.() === 0) chownSync(masterKeyFile(w.paths), 0, UID);
+          // Then the pair this server keeps for its own rollback.
+          for (const f of ["dump", "roles", "record"] as const) copyFileSync(join(from, files[f]), f === "roles" ? rolesOf(w.paths) : join(w.paths.dumps, files[f]));
           // This server's own container files go; the release's start writes each one again from the restored vault.
           clearFolder(w.paths.secrets);
           // The installed manifest, not the record's copy, and every container recreated: none keeps a single-file mount of the

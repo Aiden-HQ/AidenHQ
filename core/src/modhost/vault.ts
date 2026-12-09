@@ -23,7 +23,7 @@ const NAME = /^[A-Za-z0-9_][A-Za-z0-9_./-]*$/;
 
 export type DbVault = Vault & {
   /** The name's file made (empty when unset) and holding the stored value, for a container to mount. */
-  project(name: string): void;
+  project(name: string): Promise<void>;
   /** Resolves once every write so far is committed. */
   flush(): Promise<void>;
   close(): Promise<void>;
@@ -129,6 +129,8 @@ export async function openVault(o: { store: Pick<Store, "pool" | "listen">; ws: 
   const writer = new pg.Pool({ ...pool.options, max: 1 });
   writer.on("error", (e) => log(`vault: idle write connection failed: ${e.message}`));
   const cache = new Map<string, string>();
+  // What the database holds: the projection writes from this, never from a write whose row is still (or was never) committed.
+  const committed = new Map<string, string>();
   const pending = new Map<string, number>();
   let tail: Promise<void> = Promise.resolve();
   const commit = (name: string, value: string | undefined, after?: () => void): Promise<void> => {
@@ -140,6 +142,8 @@ export async function openVault(o: { store: Pick<Store, "pool" | "listen">; ws: 
       for (let wait = 500; ; wait = Math.min(wait * 2, 30_000)) {
         try {
           await writer.query(box ? UPSERT : DELETE, box ? [o.ws, name, KEY_VERSION, box] : [o.ws, name]);
+          if (value === undefined) committed.delete(name);
+          else committed.set(name, value);
           after?.();
           return;
         } catch (e) {
@@ -168,8 +172,15 @@ export async function openVault(o: { store: Pick<Store, "pool" | "listen">; ws: 
     const run = reloadTail.then(async () => {
       const rows = (await pool.query<Row>(names ? `${ROWS} and name = any($2)` : ROWS, names ? [o.ws, names] : [o.ws])).rows;
       const seen = new Set(rows.map((r) => r.name));
-      for (const row of rows) if (!pending.has(row.name)) cache.set(row.name, unseal(o.key, o.ws, row));
-      for (const name of names ?? [...cache.keys()]) if (!seen.has(name) && !pending.has(name)) cache.delete(name);
+      for (const row of rows) if (!pending.has(row.name)) {
+        const value = unseal(o.key, o.ws, row);
+        cache.set(row.name, value);
+        committed.set(row.name, value);
+      }
+      for (const name of names ?? [...cache.keys()]) if (!seen.has(name) && !pending.has(name)) {
+        cache.delete(name);
+        committed.delete(name);
+      }
     });
     reloadTail = run.catch(() => undefined);
     return run;
@@ -182,7 +193,11 @@ export async function openVault(o: { store: Pick<Store, "pool" | "listen">; ws: 
     : undefined;
   try {
     // Every row is decrypted before anything is written, so a wrong key fails the open and leaves the table as it was.
-    for (const row of (await pool.query<Row>(ROWS, [o.ws])).rows) cache.set(row.name, unseal(o.key, o.ws, row));
+    for (const row of (await pool.query<Row>(ROWS, [o.ws])).rows) {
+      const value = unseal(o.key, o.ws, row);
+      cache.set(row.name, value);
+      committed.set(row.name, value);
+    }
     // Then a file with no row is taken in, all in one statement: a value the vault holds is never replaced by a file.
     const adopt = filesIn(o.dir).filter(([name, value]) => !cache.has(name) && value.trim() !== "");
     if (adopt.length) {
@@ -192,7 +207,11 @@ export async function openVault(o: { store: Pick<Store, "pool" | "listen">; ws: 
         [o.ws, KEY_VERSION, adopt.map(([n]) => n), adopt.map(([n, v]) => seal(o.key, o.ws, n, v))],
       );
       const values = new Map(adopt);
-      for (const { name } of taken.rows) cache.set(name, values.get(name) ?? "");
+      for (const { name } of taken.rows) {
+        const value = values.get(name) ?? "";
+        cache.set(name, value);
+        committed.set(name, value);
+      }
       log(`vault: took in ${taken.rowCount ?? 0} secret file(s) from ${o.dir}`);
       // A name another process wrote meanwhile: its row is read.
       for (const [name] of adopt) if (!cache.has(name)) early.add(name);
@@ -241,8 +260,15 @@ export async function openVault(o: { store: Pick<Store, "pool" | "listen">; ws: 
         throw e;
       });
     },
+    // On the same chain as the writes, and from what the database holds: a projection made while a secret's write is in flight
+    // must never put the uncommitted value on disk (a failed write would leave it there for the next open to take in).
     project(name) {
-      writeFile(fileOf(name), cache.get(name) ?? "", true);
+      const path = fileOf(name);
+      const write = () => writeFile(path, committed.get(name) ?? "", true);
+      const done = tail.then(write, write);
+      // A failed projection is its caller's to see; it never poisons the writes queued after it.
+      tail = done.then(() => undefined, () => undefined);
+      return done;
     },
     flush: () => tail,
     async close() {

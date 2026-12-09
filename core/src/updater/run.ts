@@ -15,8 +15,8 @@ export interface Host {
   stop(): Promise<void>;
   /** The one pre-upgrade dump: written to a .partial, checked, renamed; a failure deletes the .partial and keeps the old dump. */
   dump(of?: CoreManifest): Promise<void>;
-  /** Drop and recreate the database, then restore the dump into it. */
-  restoreDump(o?: { roles?: boolean }): Promise<void>;
+  /** Drop and recreate the database, then restore the dump into it (from `dump`/`rolesFile` when another folder's backup is restored). */
+  restoreDump(o?: { roles?: boolean; dump?: string; rolesFile?: string }): Promise<void>;
   /** The target image's `migrate`, run beside the stopped kernel. */
   migrate(image: string): Promise<void>;
   /** Returns once no migrator this updater started is still running (it outlives a killed updater or a lost reply). */

@@ -19,7 +19,9 @@ import seccomp from "./profiles/kernel.seccomp" with { type: "text" };
 import computerNetScript from "../../launcher/computer-net.sh" with { type: "text" };
 import type { Host } from "./run.ts";
 
-export type Result = { code: number; out: string; err: string };
+/** `timedOut` is set only when this process's own timeout killed it: a killed spawn's stderr is empty, so the flag is the only
+ *  way a caller can tell a timeout from another failure. */
+export type Result = { code: number; out: string; err: string; timedOut?: true };
 /** One process to run. `stdinFile` feeds it a file and `stdoutFile` receives its output (a dump is never held in memory). `env` adds
  * variables to the child's environment: a secret a child passes on by name (`docker ... -e NAME`) never appears in any argv. */
 /** computer-net.sh's environment for the CI runners' network: legacy aidenhq-ci's values, the ones the launcher checks
@@ -87,10 +89,11 @@ export const exec: Exec = async (argv, o = {}) => {
     // A missing executable (no ufw, no tailscale) answers like the shell does: 127.
     return { code: 127, out: "", err: e instanceof Error ? e.message : String(e) };
   }
-  const timer = o.timeoutMs ? setTimeout(() => started.kill(), o.timeoutMs) : undefined;
+  let timedOut = false;
+  const timer = o.timeoutMs ? setTimeout(() => { timedOut = true; started.kill(); }, o.timeoutMs) : undefined;
   const [out, err, code] = await Promise.all([started.out, started.err, started.exited]);
   clearTimeout(timer);
-  return { code, out, err };
+  return { code, out, err, ...(timedOut ? { timedOut: true as const } : {}) };
 };
 
 /** Told once where a master key was made with nobody at a terminal to show it to (an update, a cutover): where it is, never its value. */
@@ -552,16 +555,26 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
       mkdirSync(paths.dumps, { recursive: true, mode: 0o700 });
       rmSync(partial, { force: true });
       try {
-        await inPg(`pg_dump -Fc -C -U ${USER} ${DB}`, "pg_dump", { stdoutFile: partial });
-        fsyncPath(partial);
-        if (statSync(partial).size === 0) throw new Error("pg_dump wrote nothing");
-        await ok([...compose, "exec", "-T", pgService, "pg_restore", "--list"], "checking the dump with pg_restore --list", { stdinFile: partial });
-        // The table of contents can be whole while the data after it is cut short: decode the whole archive too.
-        await ok([...compose, "exec", "-T", pgService, "pg_restore", "--file=/dev/null"], "decoding the dump's data with pg_restore", { stdinFile: partial });
-        // The cluster's roles beside it (a database dump carries none, and its grants name the module and source logins), as SQL a new
-        // server applies over its own: the superuser left out, each role made only where it is missing.
-        await inPg(`pg_dumpall -U ${USER} --roles-only`, "pg_dumpall --roles-only", { stdoutFile: `${rolesFile}.partial` });
-        writeWhole(`${rolesFile}.partial`, restorableRoles(readFileSync(`${rolesFile}.partial`, "utf8")), 0o600);
+        // The cluster's roles beside the dump (a database dump carries none, and its grants name the module and source logins). They
+        // are read on both sides of `pg_dump`: a role created or dropped while it ran would leave a roles file the dump's grants do
+        // not match, and `restore-dump` applies the roles before it drops the database. A set that moved re-dumps rather than record
+        // a pair that cannot be restored together.
+        let roles = "";
+        for (let attempt = 1; ; attempt++) {
+          const before = (await inPg(`pg_dumpall -U ${USER} --roles-only`, "reading the cluster's roles")).out;
+          await inPg(`pg_dump -Fc -C -U ${USER} ${DB}`, "pg_dump", { stdoutFile: partial });
+          fsyncPath(partial);
+          if (statSync(partial).size === 0) throw new Error("pg_dump wrote nothing");
+          await ok([...compose, "exec", "-T", pgService, "pg_restore", "--list"], "checking the dump with pg_restore --list", { stdinFile: partial });
+          // The table of contents can be whole while the data after it is cut short: decode the whole archive too.
+          await ok([...compose, "exec", "-T", pgService, "pg_restore", "--file=/dev/null"], "decoding the dump's data with pg_restore", { stdinFile: partial });
+          const after = (await inPg(`pg_dumpall -U ${USER} --roles-only`, "reading the cluster's roles")).out;
+          if (before === after) { roles = after; break; }
+          rmSync(partial, { force: true });
+          if (attempt >= 3) throw new Error("the cluster's roles changed while the database was dumped: it is dumped again once they settle");
+        }
+        // As SQL a new server applies over its own: the superuser left out, each role made only where it is missing.
+        writeWhole(`${rolesFile}.partial`, restorableRoles(roles), 0o600);
         renameSync(`${rolesFile}.partial`, rolesFile);
         renameSync(partial, dumpFile);
         fsyncPath(paths.dumps);
@@ -659,15 +672,18 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
       return "the secrets now live in the database; the old encrypted vault folder and its unit are removed";
     },
 
-    // Into an empty database, never a `--clean` restore: that would leave the migration's new objects behind.
-    async restoreDump(x: { roles?: boolean } = {}) {
-      if (!existsSync(dumpFile)) throw new Error(`there is no dump at ${dumpFile} to restore`);
+    // Into an empty database, never a `--clean` restore: that would leave the migration's new objects behind. `dump` and `rolesFile`
+    // read another folder (a backup being restored) without that pair being copied over this server's own first.
+    async restoreDump(x: { roles?: boolean; dump?: string; rolesFile?: string } = {}) {
+      const source = x.dump ?? dumpFile;
+      const roles = x.rolesFile ?? rolesFile;
+      if (!existsSync(source)) throw new Error(`there is no dump at ${source} to restore`);
       // The roles the dump's owners and grants name, as they were (a migration since may have renamed or dropped one). A record
       // from before roles were kept has none: this cluster's own roles stand.
-      if (x.roles !== false && existsSync(rolesFile)) await inPg(`psql -v ON_ERROR_STOP=1 -q -U ${USER} -d postgres`, "restoring the roles", { stdinFile: rolesFile });
+      if (x.roles !== false && existsSync(roles)) await inPg(`psql -v ON_ERROR_STOP=1 -q -U ${USER} -d postgres`, "restoring the roles", { stdinFile: roles });
       await inPg(`dropdb -U ${USER} --force --if-exists ${DB}`, "dropping the database");
       // --create from template1 (never the dropped database, even when it is named postgres) recreates the database with its archived privileges (migration 0002 revokes PUBLIC's CONNECT).
-      await inPg(`pg_restore -U ${USER} -d template1 --create --exit-on-error`, "pg_restore", { stdinFile: dumpFile });
+      await inPg(`pg_restore -U ${USER} -d template1 --create --exit-on-error`, "pg_restore", { stdinFile: source });
     },
 
     async migrate(image) {

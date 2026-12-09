@@ -170,9 +170,10 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
     // A mismatch cannot prove only hosts moved: a borrower's address or tenant may have, so the grant is not reused.
     return "miss";
   };
-  const restamp = (connection: string, account: string, t: StoredToken): StoredToken => {
+  const restamp = async (connection: string, account: string, t: StoredToken): Promise<StoredToken> => {
     const restamped = stamp(connection, t);
-    d.vault.put(tokenPath(connection, account), JSON.stringify(restamped));
+    // Awaited: the restamped token is handed out only once its row is stored, so a refused write never leaves a grant in memory.
+    await d.vault.put(tokenPath(connection, account), JSON.stringify(restamped));
     return restamped;
   };
   const bindingMatches = (connection: string, saved: string): boolean => {
@@ -188,7 +189,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
       if (!t) return undefined;
       const state = bindingState(connection, t);
       if (state === "miss") return undefined;
-      return state === "bound" ? t : restamp(connection, account, t);
+      return state === "bound" ? t : await restamp(connection, account, t);
     });
   // A `client_bound` grant made with a client id other than the one configured now. No configured id, or a grant that records none, compares nothing.
   const appChanged = (connection: string, t: StoredToken) => {
@@ -272,7 +273,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
         if (!found) return undefined;
         const state = bindingState(connection, found);
         if (state === "miss") return undefined;
-        const t = state === "legacy" ? restamp(connection, account, found) : found;
+        const t = state === "legacy" ? await restamp(connection, account, found) : found;
         if (!t.expires_at || t.expires_at - REFRESH_AHEAD_MS > Date.now()) return t;
         // No refresh token: the access token serves until it runs out, then the owner connects again.
         if (!t.refresh_token) {

@@ -68,7 +68,7 @@ test("a file with no row is taken in at open, a row is never replaced by a file,
   expect([readFileSync(join(files, "secrets/telegram/telegram_api_id"), "utf8"), v.get("secrets/telegram/telegram_api_id")]).toEqual(["", undefined]);
   await v.put("not_mounted", "x-value");
   expect(() => statSync(join(files, "not_mounted"))).toThrow();
-  v.project("gate/secret");
+  await v.project("gate/secret");
   expect(readFileSync(join(files, "gate/secret"), "utf8")).toBe("");
   await v.put("gate/secret", "gate-value");
   expect(readFileSync(join(files, "gate/secret"), "utf8")).toBe("gate-value");
@@ -79,7 +79,7 @@ test("a file with no row is taken in at open, a row is never replaced by a file,
   const outside = join(dir(), "victim");
   writeFileSync(outside, "keep");
   symlinkSync(outside, join(files, "linked"));
-  expect(() => v.project("linked")).toThrow();
+  await expect(v.project("linked")).rejects.toThrow();
   expect(readFileSync(outside, "utf8")).toBe("keep");
   // Nor a linked folder: nothing under it is taken in, written or removed.
   const away = dir();
@@ -112,6 +112,24 @@ test("writes awaited inside transactions that hold every pooled connection still
   const max = db.owner.pool.options.max ?? 10;
   await Promise.all(Array.from({ length: max + 2 }, (_, i) => db.owner.tx(async () => v.put(`held_${i}`, `v${i}`))));
   expect(v.list().filter((n) => n.startsWith("held_"))).toHaveLength(max + 2);
+  await v.close();
+  await db.owner.pool.query("delete from core.secrets where workspace_id = $1", [ws]);
+}, 20_000);
+
+test("a projection writes the committed value, never one whose row did not commit", async () => {
+  const files = dir();
+  const v = await openVault({ store: db.store, ws, key: keyOf(), dir: files });
+  await v.put("gate/secret", "committed");
+  // A write the database refuses (the table gone) must not reach the projected file, even when a projection is queued behind it.
+  await db.owner.pool.query("alter table core.secrets rename to secrets_hidden");
+  try {
+    const failed = v.put("gate/secret", "never-committed");
+    await v.project("gate/secret");
+    await expect(failed).rejects.toThrow();
+    expect(readFileSync(join(files, "gate/secret"), "utf8")).toBe("committed");
+  } finally {
+    await db.owner.pool.query("alter table core.secrets_hidden rename to secrets");
+  }
   await v.close();
   await db.owner.pool.query("delete from core.secrets where workspace_id = $1", [ws]);
 }, 20_000);

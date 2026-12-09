@@ -95,8 +95,10 @@ export interface OAuthOptions {
   resource?: false;
   /** A vendor's token answer in the standard shape (Slack nests the user token under authed_user). */
   tokenAnswer?: (json: Record<string, unknown>) => Record<string, unknown>;
-  /** Sign in by device code (RFC 8628): `endpoint` is the device authorization endpoint, the token endpoint is `endpoints.token` (else discovered); empty `client_id`: not configured yet. */
-  device?: { endpoint: string; client_id: string; scopes?: string[] };
+  /** Sign in by device code (RFC 8628): `endpoint` is the device authorization endpoint, the token endpoint is `endpoints.token` (else discovered).
+   * `endpoint` and `client_id` may be resolvers, given the issuer discovery found, so a vendor's metadata and a client
+   * registration happen on the first sign-in (Primer discovers its device endpoint and registers its connector once). */
+  device?: { endpoint: string | ((issuer: string) => string | Promise<string>); client_id: string | ((issuer: string) => string | Promise<string>); scopes?: string[] };
   fetchImpl?: typeof fetch;
   /** Whether the vendor still answers this access token (false only when it refuses it). With it, a refused refresh or a stray 401 never marks a working token expired, and an expired mark heals itself once the token answers. */
   accepts?: (accessToken: string) => Promise<boolean>;
@@ -548,12 +550,14 @@ export function oauth(o: OAuthOptions): Auth {
   const device: DeviceFlow | undefined = o.device && {
     async start(onSignedIn) {
       const d = o.device!;
-      if (!d.client_id) throw new SignInError(`${o.name}'s sign-in isn't configured yet: it has no client ID`);
       const ep = o.endpoints ? undefined : await discover();
       const tokenUrl = o.endpoints?.token ?? ep!.token;
       const issuer = ep?.issuer ?? new URL(o.endpoints!.authorize).origin;
-      const body = new URLSearchParams({ client_id: d.client_id, ...(d.scopes?.length ? { scope: d.scopes.join(o.scopes?.separator ?? " ") } : {}) });
-      const r = await json(d.endpoint, { method: "POST", body });
+      const clientId = typeof d.client_id === "string" ? d.client_id : await d.client_id(issuer);
+      if (!clientId) throw new SignInError(`${o.name}'s sign-in isn't configured yet: it has no client ID`);
+      const endpoint = typeof d.endpoint === "string" ? d.endpoint : await d.endpoint(issuer);
+      const body = new URLSearchParams({ client_id: clientId, ...(d.scopes?.length ? { scope: d.scopes.join(o.scopes?.separator ?? " ") } : {}) });
+      const r = await json(endpoint, { method: "POST", body });
       const b = r.body;
       const uri = b.verification_uri ?? b.verification_url;
       if (!r.ok || typeof b.device_code !== "string" || typeof b.user_code !== "string" || typeof uri !== "string") throw new SignInError(`${o.name} refused to start the sign-in: ${vendorWords(b) || `it answered ${r.status}`}`);
@@ -569,7 +573,7 @@ export function oauth(o: OAuthOptions): Auth {
           await wait(interval * 1000);
           if (run !== me || me.state.state !== "pending") return;
           if (Date.now() >= expires) return end({ state: "expired", detail: "the code expired before it was entered" });
-          const p = await json(tokenUrl, { method: "POST", body: new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:device_code", device_code: deviceCode, client_id: d.client_id }) }).catch(() => undefined);
+          const p = await json(tokenUrl, { method: "POST", body: new URLSearchParams({ grant_type: "urn:ietf:params:oauth:grant-type:device_code", device_code: deviceCode, client_id: clientId }) }).catch(() => undefined);
           if (!p || p.status >= 500) continue;
           const err = typeof p.body.error === "string" ? p.body.error : "";
           if (err === "authorization_pending") continue;
@@ -581,7 +585,7 @@ export function oauth(o: OAuthOptions): Auth {
             const parsed = parse(p.body);
             if (run !== me || me.state.state !== "pending") return; // cancelled while the answer was on its way: nothing saved
             // A cancel that lands while the save waits its turn wins: the token never takes effect.
-            if (!(await save({ ...strip(parsed), client_id: d.client_id, token_endpoint: tokenUrl, issuer, ...binding() }, () => run === me && me.state.state === "pending"))) return;
+            if (!(await save({ ...strip(parsed), client_id: clientId, token_endpoint: tokenUrl, issuer, ...binding() }, () => run === me && me.state.state === "pending"))) return;
             signedInCount += 1;
             mark("ok");
             end({ state: "ok" });

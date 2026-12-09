@@ -78,8 +78,9 @@ const Run = z.looseObject({
   path: z.string().optional(),
   pull_requests: z.array(z.looseObject({ number: z.number() })).default([]),
 });
-// A run that ended red, including one whose jobs never started (startup_failure); a cancelled run is superseded, not red.
-const RED = new Set(["failure", "timed_out", "startup_failure"]);
+// A run that ended red with jobs to re-run. A cancelled run is superseded, not red; a run whose jobs never started
+// (startup_failure) has none, and GitHub answers its re-run with 403 "This workflow run cannot be retried", which failed the whole call.
+const RED = new Set(["failure", "timed_out"]);
 /** Every run at the head of any workflow and trigger, among which the PR's own are told by `prRun`; a head with more than a page is read on. */
 async function runsAt(gh: GitHub, owner: string, name: string, at: string): Promise<z.infer<typeof Run>[]> {
   const path = `/repos/${owner}/${name}/actions/runs`;
@@ -245,7 +246,7 @@ export const upkeepWrites: Record<string, Write> = {
     },
   ),
   pr_rerun: write(
-    "Re-run a pull request's CI at the head you name: the failed jobs of its red GitHub Actions runs (the newest run of each workflow; a run whose jobs never started too), and any job that finished while its check still reads as running. A run whose job stayed queued past five minutes is cancelled here, and the module's next tick re-runs it at the same head once GitHub finished cancelling it. Only while the PR is still at that head and those runs and jobs are still the same.",
+    "Re-run a pull request's CI at the head you name: the failed jobs of its red GitHub Actions runs (the newest run of each workflow; a run whose jobs never started has none to re-run), and any job that finished while its check still reads as running. A run whose job stayed queued past five minutes is cancelled here, and the module's next tick re-runs it at the same head once GitHub finished cancelling it. Only while the PR is still at that head and those runs and jobs are still the same.",
     z.object({
       repo: repoArg,
       number,
