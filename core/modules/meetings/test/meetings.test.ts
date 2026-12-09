@@ -474,6 +474,15 @@ test("a first-ever late document is not vetoed when a later meeting shares one w
   expect(m).toMatchObject({ status: "matched", event_id: "evt-sync-own" });
 }, 60_000);
 
+test("a first-ever late document is not vetoed when the one shared word is a title stopword", async () => {
+  h = await meetingsWorld();
+  const week1 = { ...EVENT, id: "evt-cascade-sync", title: "Cascade Sync", start: "2026-11-30T06:00:00Z", end: "2026-11-30T06:45:00Z", attendees: [dana], attachments: attachedTo("doc-stopword-shared") };
+  const week2 = { ...EVENT, id: "evt-cascade-planning", title: "Cascade Planning", start: "2026-12-07T06:00:00Z", end: "2026-12-07T06:45:00Z", attendees: [dana] };
+  const [d] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-stopword-shared" } }]);
+  const [m] = await run(h, [{ tool: "meeting_match", args: { source_id: String(d?.source_id), calendar_status: "ok", events: [week1, week2], hints: { title_guesses: [], people: ["Dana Example"] } } }]);
+  expect(m).toMatchObject({ status: "matched", event_id: "evt-cascade-sync" });
+}, 60_000);
+
 test("an unrelated meeting that fits the edit time does not displace a first-ever late attachment", async () => {
   h = await meetingsWorld();
   const meeting = { ...EVENT, id: "evt-late", title: "Cascade session", start: "2026-11-20T06:00:00Z", end: "2026-11-20T07:00:00Z", attendees: [dana], attachments: attachedTo("doc-late") };

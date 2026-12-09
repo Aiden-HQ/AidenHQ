@@ -398,15 +398,15 @@ async function editOccurrences(q: Query, s: Source, candidates: ScoredCandidate[
   // later edit: a reused file's stale attachment must not overwrite a note that is already out.
   const everMatched = Boolean((await q("select 1 from sources o join decisions d on d.source_id = o.id where o.file_id = $1 and o.id <> $2 and d.status = 'matched' limit 1", [s.file_id, s.id])).rowCount);
   // The scored title drops stopwords, so a title made of them ("Weekly Sync") scores zero while still
-  // naming the later meeting. Matching the raw title with at least half its words shared, and at least two
-  // shared words unless the titles are identical, catches that without letting a single shared word veto the attachment.
-  const ownTitle = normalizeTokens(s.hints.title_hint ?? s.title, new Set());
+  // naming the later meeting. Match every title hint raw, requiring at least half its words shared and at
+  // least two shared words unless one title contains the other whole, so a single shared word cannot veto.
+  const ownTitles = (ev.titleHints.length ? ev.titleHints : [s.title]).map((t) => normalizeTokens(t, new Set()));
   const named = (c: ScoredCandidate) => {
-    // A two-word title sharing one word scores exactly half, which is not enough evidence on its own.
-    if (c.components.title > 10) return true;
     const target = normalizeTokens(c.title, new Set());
-    const similarity = titleSimilarity(ownTitle, target);
-    return similarity >= 1 || (sharedTokens(ownTitle, target) >= 2 && similarity >= 0.5);
+    return ownTitles.some((own) => {
+      const similarity = titleSimilarity(own, target);
+      return similarity >= 1 || (sharedTokens(own, target) >= 2 && similarity >= 0.5);
+    });
   };
   // Only a later occurrence whose title names the document can be the revision target, never the earlier one. A first
   // write past the lag treats any such title as evidence, even an all-stopword one that scores no points.
