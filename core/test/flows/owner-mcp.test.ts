@@ -191,8 +191,9 @@ test("each ported tool matches its route", async () => {
   const f = fakes();
   const tested: string[] = [];
   const x = await setup({ ports: f.ports, board: f.board, routes: (r, store) => [...r, ...pushRoutes({ store, devices: { issueDevice: async () => ({ device: "", deviceKey: "" }) }, notices: { ready: async () => [], test: async (m) => (tested.push(m), { sent: true }) } }).filter((p): p is Route => !isRaw(p))] });
-  const { lead, helper } = await team(x);
+  const { lead, helper, chat } = await team(x);
   x.w.bodies.set(lead, async () => ({ reply: "On it." }));
+  await x.w.settled(chat);
   const mine = z.object({ id: z.string(), identifier: z.string() }).parse(await x.direct("POST", "/api/tasks", { input: { title: "Book flights", assignee: "me", bucket: "today" } }));
   const work = TaskId.parse(z.object({ id: z.string() }).parse(await x.direct("POST", "/api/tasks", { input: { title: "Draft the agenda", body: "Draft it.", assignee: helper } })).id);
   await x.w.settled(work);
