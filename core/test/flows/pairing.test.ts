@@ -25,8 +25,8 @@ const world = sharedWorld(
     await w.q("update core.connections set status = 'needs_connect', account = null, problem = null where workspace_id = $1 and name in ('pair_tg', 'pair_wa')", [w.ws]);
   },
   {
-    tables: () => ["core.source_accounts", "core.source_scopes"],
-    settle: async ({ w }) => void (await until("the account syncs the last test started have run", async () => (await w.q("select 1 from absurd.t_runs where state not in ('completed', 'failed', 'cancelled')")).length === 0 && true)),
+    // The adapter forgets its links first, or the source's next pass would link them again once the rows are back.
+    settle: async ({ w, fake }) => void (fake.reset(), await until("the account syncs the last test started have run", async () => (await w.q("select 1 from absurd.t_runs where state not in ('completed', 'failed', 'cancelled')")).length === 0 && true)),
   },
 );
 

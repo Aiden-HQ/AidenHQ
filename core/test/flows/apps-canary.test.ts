@@ -111,7 +111,7 @@ async function makeWorld() {
   const self = { ...w, fake, gate, setting, held, canary, sessions, events, reset };
   return self;
 }
-const world = sharedWorld(makeWorld, (w) => w.reset(), { tables: () => ["core.app_access", "core.test_sessions"] });
+const world = sharedWorld(makeWorld, (w) => w.reset());
 
 // The browser as the test door drives it: the handoff (spent once), a session check per request, and the page's feedback signal.
 const honestBrowser = (w: Awaited<ReturnType<typeof makeWorld>>, seen: { token?: string; code?: string; state?: string } = {}): Browser => async (_job, input) => {

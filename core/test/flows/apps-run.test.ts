@@ -161,7 +161,6 @@ async function makeWorld(o: { launcher?: boolean; review?: boolean }) {
   const self = { ...w, fake, write, read, tick, events, reset, use };
   return self;
 }
-const tables = () => ["core.apps", "core.app_access"];
 // No run left waiting from an earlier test.
 const settle = async (w: Awaited<ReturnType<typeof makeWorld>>) => {
   await filing(w);
@@ -169,9 +168,9 @@ const settle = async (w: Awaited<ReturnType<typeof makeWorld>>) => {
   for (const r of open) await w.core.store.tx((tx) => w.core.engine.cancel(tx, String(r.task_id)));
 };
 const worlds = {
-  plain: sharedWorld(() => makeWorld({}), (w) => w.reset(), { tables, settle }),
-  review: sharedWorld(() => makeWorld({ review: true }), (w) => w.reset(), { single: true, tables, settle }),
-  bare: sharedWorld(() => makeWorld({ launcher: false }), (w) => w.reset(), { single: true, tables, settle }),
+  plain: sharedWorld(() => makeWorld({}), (w) => w.reset(), { settle }),
+  review: sharedWorld(() => makeWorld({ review: true }), (w) => w.reset(), { single: true, settle }),
+  bare: sharedWorld(() => makeWorld({ launcher: false }), (w) => w.reset(), { single: true, settle }),
 };
 async function runWorld(o: RunOpts = {}) {
   const w = await (o.launcher === false ? worlds.bare : o.review ? worlds.review : worlds.plain)();
