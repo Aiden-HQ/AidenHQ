@@ -318,7 +318,15 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       return [];
     }
   };
-  const pinnedNow = async (): Promise<PinnedDir[]> =>
+  // The modules whose pin could not be fetched on the last read: a pass tries them again (a refusal about what the pin names is final).
+  const unfetched = new Set<string>();
+  const pinnedNow = async (): Promise<PinnedDir[]> => {
+    const got = await pinnedNowRead();
+    unfetched.clear();
+    for (const p of got) if ("refused" in p && p.retry) unfetched.add(p.name);
+    return got;
+  };
+  const pinnedNowRead = async (): Promise<PinnedDir[]> =>
     o.pins
       ? await pinnedRoots(store, o.ws, { ...o.pins, marketplaces: await marketplaces() })
       : (await store.pool.query("select name, tier from core.modules where workspace_id = $1 and enabled and source is not null order by name", [o.ws])).rows.map((r) => ({
@@ -434,7 +442,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   let cursor = headBefore;
   // A list setting some module's grants follow changed and its reseed has not succeeded yet.
   let regrant = false;
-  const retry = new Set<string>();
+  // A pin the load could not fetch (the network, or a setting the kernel had not read yet) is tried again by the first pass.
+  const retry = new Set<string>(unfetched);
   let converging: Promise<unknown> = Promise.resolve();
   const converge = () => {
     const run = converging.then(async () => {
@@ -484,7 +493,10 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
             if (found.module.digest !== live?.digest) starting.push(found.module);
             else if (unfinished.has(name)) finishing.push(name);
           }
-          else await refused(name, found?.tier ?? row.data.tier, found?.why ?? "no module folder or pinned source holds it", found?.digest);
+          else {
+            await refused(name, found?.tier ?? row.data.tier, found?.why ?? "no module folder or pinned source holds it", found?.digest);
+            if (unfetched.has(name)) retry.add(name);
+          }
         } catch (err) {
           retry.add(name);
           console.error(`modhost: module ${name} did not converge on its row; it is tried again`, err);
