@@ -102,6 +102,29 @@ export const LOCAL_TOOL_ROWS = {
   },
 } satisfies Record<string, ToolRow>;
 
+/**
+ * The legacy tools (the paperclip_tasks, fleet_steward and ops_mcp connections) as the core tools that do their job now. Old task
+ * text, comments and memory still name them, so a run searching for one (`core__tool_find`) is pointed at its successor instead
+ * of finding nothing. Keys are the bare legacy name; values are core tool names (a test checks each is a real core tool).
+ * Names the core serves under their own name (task_get, task_comment, fleet_status...) are not here; a legacy tool with no
+ * successor is not either.
+ */
+export const LEGACY_TOOLS: Readonly<Record<string, readonly string[]>> = {
+  task_comments: ["task_get"],
+  task_current: ["task_get"],
+  task_team: ["team"],
+  task_finish: ["task_close"],
+  task_cancel: ["task_close"],
+  task_delegate: ["task_create", "task_assign"],
+  task_route: ["task_assign"],
+  task_wait: ["task_block", "remind_at", "ask"],
+  wake_at: ["remind_at"],
+  notify_owner: ["notify"],
+  fleet_detector: ["fleet_status"],
+  fleet_generation_status: ["fleet_status"],
+  coach_evidence: ["fleet_status"],
+};
+
 /** Writes the granted local core tools' rows (idempotent, at each start), so a module grants them like any connection's tools. */
 export async function installLocalTools(tx: Tx): Promise<void> {
   const rows: Record<string, ToolRow> = LOCAL_TOOL_ROWS;
