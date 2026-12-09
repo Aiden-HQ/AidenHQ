@@ -165,11 +165,17 @@ function cutoverTarget(d: Pick<Deps, "base" | "fetch">, product: string, candida
   }
   // Graduated: the core channel on the distro's main (core/stable.json: `newest` and the `stops` a host steps through); a core
   // pre-release flag is never cleared by promotion. No channel file yet: nothing has graduated.
+  const listed = git(tmpdir(), ["--git-dir", repo, "ls-tree", "--name-only", head[1]!, "core/stable.json"]).trim();
   let stable = new Set<string>();
-  try {
-    const ch: unknown = JSON.parse(git(tmpdir(), ["--git-dir", repo, "show", `${head[1]}:core/stable.json`]));
-    if (isMap(ch)) stable = new Set([ch.newest, ...(Array.isArray(ch.stops) ? ch.stops : [])].filter((n): n is string => typeof n === "string" && CORE_NAME.test(n)));
-  } catch { /* no channel yet */ }
+  if (listed) {
+    // A channel that doesn't read is a failed check (retried), never "nothing graduated": that would let a legacy release move
+    // this host off the product its core release imports.
+    let ch: unknown;
+    try { ch = JSON.parse(git(tmpdir(), ["--git-dir", repo, "show", `${head[1]}:core/stable.json`])); } catch { throw new Error("the distro's core/stable.json doesn't parse"); }
+    const names = isMap(ch) && (ch.newest === null || typeof ch.newest === "string") && Array.isArray(ch.stops) ? [ch.newest, ...ch.stops] : null;
+    if (!names || names.some((n) => n !== null && (typeof n !== "string" || !CORE_NAME.test(n)))) throw new Error("the distro's core/stable.json isn't { newest, stops } of core release names");
+    stable = new Set(names.filter((n): n is string => typeof n === "string"));
+  }
   // The rehearsal's named release first: a newer graduated one never stands in for it. Whether it is published is the runner's
   // and the updater's check (both refuse one that isn't).
   const pick = mine.filter(({ name }) => name === candidate || stable.has(name)).sort((a, b) => (b.name === candidate ? 1 : 0) - (a.name === candidate ? 1 : 0) || compareCore(b.name, a.name))[0];
@@ -620,9 +626,9 @@ function cutoverPass(d: Deps, s: State, t: CutoverTarget, asked: Asked, now: Dat
     delete c.asked;
   }
   s.cutover = c;
-  s.available = { name: t.release, sha: "", kernel: t.kernel, notes: [`Moves this server onto the new core. Writers pause while your data is copied; if anything fails it stays on ${cur.name} and you're told.`, ...t.notes], compare: `${GITHUB}/${DISTRO}/releases/tag/${t.release}`, images: 0, from: { name: cur.name, product } };
+  s.available = { name: t.release, sha: "", kernel: t.kernel, notes: [`Moves this server onto the new core. Writers pause while your data is copied; if a step fails before the new core opens, the server goes back to ${cur.name}, and you're told either way.`, ...t.notes], compare: `${GITHUB}/${DISTRO}/releases/tag/${t.release}`, images: 0, from: { name: cur.name, product } };
   if (!(s.events ?? []).some((e) => e.id === `available:${t.release}`)) event(s, `available:${t.release}`, s.auto
-    ? `AidenHQ ${t.release} is available: it moves this server onto the new core tonight between ${hourWords(NIGHT.from, s.timeFormat)} and ${hourWords(NIGHT.to, s.timeFormat)} (${s.timezone}). Writers pause while your data is copied; if anything fails, the server stays as it is and you're told. To move now, open Settings > Instance.`
+    ? `AidenHQ ${t.release} is available: it moves this server onto the new core tonight between ${hourWords(NIGHT.from, s.timeFormat)} and ${hourWords(NIGHT.to, s.timeFormat)} (${s.timezone}). Writers pause while your data is copied; if a step fails before the new core opens, the server goes back to how it is, and you're told either way. To move now, open Settings > Instance.`
     : `AidenHQ ${t.release} is available: it moves this server onto the new core. Auto-updates are off: to move, open Settings > Instance and press Update now.`);
   const running = !!c.requested && now.getTime() - Date.parse(c.requested) < CUTOVER_RUNS_MS;
   const askedFor = !!asked && asked.release === t.release;
@@ -641,7 +647,7 @@ function cutoverPass(d: Deps, s: State, t: CutoverTarget, asked: Asked, now: Dat
       renameSync(`${req}.tmp`, req);
       c.requested = now.toISOString();
       if (askedFor) c.asked = true;
-      if (askedFor) event(s, `now:${now.toISOString()}`, `Moving this server onto the new core (${t.release}) now. Writers pause while your data is copied; you'll get a message when it is done, or if it stops (the server then stays as it is).`);
+      if (askedFor) event(s, `now:${now.toISOString()}`, `Moving this server onto the new core (${t.release}) now. Writers pause while your data is copied; you'll get a message when it is done, or if it stops (before the new core opens, the server goes back to how it was).`);
     } catch (e) {
       s.checkFailed = true;
       s.error = `the cutover request couldn't be written: ${plain(message(e))}`;
@@ -920,7 +926,7 @@ export function createUpdates({ db, dir, board, generations, inst, ownerLine, al
       else if (CORE_NAME.test(release)) {
         asked = { release, by };
         this.tick().catch((e: Error) => log("update pass failed", { err: e.message.slice(0, 300) }));
-        return `Moving this server onto the new core (${release}) now: no approval card, this is the move itself. Writers pause while your data is copied (usually under half an hour); you'll get a message when it is done, or if it stops and the server stays as it is.`;
+        return `Moving this server onto the new core (${release}) now: no approval card, this is the move itself. Writers pause while your data is copied (usually under half an hour); you'll get a message when it is done, or if it stops (before the new core opens, the server goes back to how it was).`;
       }
       else asked = { release, by };
       this.tick().catch((e: Error) => log("update pass failed", { err: e.message.slice(0, 300) }));

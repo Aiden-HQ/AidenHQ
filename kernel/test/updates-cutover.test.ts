@@ -13,7 +13,7 @@ const CORE = "core-2026.12.10";
 
 /** A world whose host runs K1 (data/applied-product) and whose distro's main lists core manifests; `rels` are the core
  * releases published on GitHub (true: a pre-release). */
-function bridge({ legacy = "K1", rels = { [CORE]: false } as Record<string, boolean>, hook = true } = {}) {
+function bridge({ legacy = "K1", rels = { [CORE]: false } as Record<string, boolean>, hook = true, channel = undefined as string | undefined } = {}) {
   const w = world();
   mkdirSync(join(w.root, "state"), { recursive: true });
   writeFileSync(join(w.root, "state", "applied-product"), `${w.K1}\n`);
@@ -23,7 +23,7 @@ function bridge({ legacy = "K1", rels = { [CORE]: false } as Record<string, bool
   }
   // The core channel: what graduated (newest and the stops), never GitHub's pre-release flag.
   const graduated = Object.keys(rels).filter((n) => !rels[n]).sort();
-  writeFileSync(join(w.distro.src, "core", "stable.json"), JSON.stringify({ newest: graduated.at(-1) ?? null, stops: graduated.slice(0, -1) }));
+  writeFileSync(join(w.distro.src, "core", "stable.json"), channel ?? JSON.stringify({ newest: graduated.at(-1) ?? null, stops: graduated.slice(0, -1) }));
   git(w.distro.src, "add", "-A");
   git(w.distro.src, "commit", "-qm", "core releases");
   w.distro.push();
@@ -158,4 +158,14 @@ test("the owner's Update now that didn't start is told at once: nothing asks aga
   assert.equal(told.length, 1);
   assert.match(told[0]!.text, /didn't start \(the updater binary .* could not be fetched\)\. Nothing changed; press Update now/);
   assert.ok(!s.failed?.includes(CORE), "not held off: nothing changed");
+});
+
+test("graduated is the core channel's word, not GitHub's pre-release flag; a channel that doesn't read holds legacy updates", async () => {
+  // Promotion never clears the pre-release flag: a release the channel names is offered though GitHub still marks it pre-release.
+  const listed = bridge({ rels: { [CORE]: true }, channel: JSON.stringify({ newest: CORE, stops: [] }) });
+  assert.equal((await check({ ...listed.d, now: () => DAY })).available?.name, CORE);
+  const broken = bridge({ channel: "{ not json" });
+  const s = await check({ ...broken.d, now: () => NIGHT });
+  assert.equal(s.checkFailed, true);
+  assert.equal(s.ready, undefined, "no legacy release is prepared while the channel can't be read");
 });
