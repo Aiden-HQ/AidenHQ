@@ -129,9 +129,9 @@ describe("discovery: the stable channel decides what an install takes", () => {
   const STOP = manifest({ release: "core-2026.12.15", schema: 18 });
   const NEWEST = manifest({ release: "core-2026.12.20", min_from: "core-2026.12.15", schema: 19 });
   const manifests = { [STOP.release]: STOP, [NEWEST.release]: NEWEST, "core-2026.12.21": manifest({ release: "core-2026.12.21" }) };
-  const updater = (channel: unknown, running?: string) => {
+  const updater = (channel: unknown, running?: string, unpublished: string[] = []) => {
     const dir = mkdtempSync(join(tmpdir(), "channel-"));
-    const w = wire({ source: source({ channel, manifests }), dir, say: () => {} });
+    const w = wire({ source: source({ channel, manifests, unpublished }), dir, say: () => {} });
     return { w, ready: running ? fileStore(dir).write(state("good", { settled: true, to: manifest({ release: running }) })) : Promise.resolve() };
   };
 
@@ -145,6 +145,10 @@ describe("discovery: the stable channel decides what an install takes", () => {
     const current = updater({ newest: NEWEST.release, stops: [STOP.release] }, "core-2026.12.20");
     await current.ready;
     expect(await current.w.api.check()).toBeNull();
+    // A listed release whose publishing failed is skipped: the host takes the stop it can.
+    const broken = updater({ newest: NEWEST.release, stops: [STOP.release] }, "core-2026.12.15", [NEWEST.release]);
+    await broken.ready;
+    expect(await broken.w.api.check()).toBeNull();
   });
 
   test("nothing promoted yet is no update and a fresh install is told to name a release; a fresh install takes the newest", async () => {

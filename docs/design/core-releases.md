@@ -58,7 +58,8 @@ Update now with a release). It passes the same checks.
 Promotion (`graduate-core`, then `promote.ts`) is the only writer of the channel, and it writes nothing else:
 
 - The promoted release becomes `newest`, and its `min_from` joins `stops`.
-- A `min_from` the channel does not list yet is refused, because a host could never reach the release.
+- Once the channel has a release, a `min_from` it does not list is refused, because a host could never reach the release.
+  The first promotion may need the legacy checkpoint, which no install that follows the channel is below.
 - GitHub's pre-release flag and "latest" are never touched. Core releases stay pre-releases on GitHub, so updaters from
   before the channel never take one by themselves.
 

@@ -1,6 +1,6 @@
 // Fakes for the updater tests: release manifests, a distro that serves them, a recording Host and an in-memory Fs.
 import { createHash } from "node:crypto";
-import type { CoreManifest, Fs, Host, ReleaseSource, UpdaterState } from "../../src/updater/index.ts";
+import { Refused, type CoreManifest, type Fs, type Host, type ReleaseSource, type UpdaterState } from "../../src/updater/index.ts";
 
 export const h = (c: string, n = 64) => c.repeat(n);
 const RUNNING_KERNEL = h("1", 40);
@@ -19,14 +19,19 @@ export function manifest(o: Partial<CoreManifest> = {}): CoreManifest {
 }
 
 /** The distro as the updater reads it: the stable channel file, the manifests on main and the release assets. */
-export type Distro = { channel?: unknown; manifests?: Record<string, unknown>; binaries?: Record<string, Uint8Array> };
+/** `unpublished`: cut (the manifest is on main) but never published, so the release has no assets. */
+export type Distro = { channel?: unknown; manifests?: Record<string, unknown>; unpublished?: string[]; binaries?: Record<string, Uint8Array> };
 
 export function source(d: Distro = {}): ReleaseSource {
   const bytes = (v: unknown) => new TextEncoder().encode(JSON.stringify(v));
   return {
     channel: async () => (d.channel === undefined ? null : bytes(d.channel)),
     manifest: async (name) => (d.manifests?.[name] === undefined ? null : bytes(d.manifests[name])),
-    asset: async (release, file) => d.binaries?.[file] ?? (d.manifests?.[release] !== undefined && file === `${release}.json` ? bytes(d.manifests[release]) : new Uint8Array()),
+    asset: async (release, file) => {
+      if (d.binaries?.[file]) return d.binaries[file];
+      if (file === `${release}.json` && (d.manifests?.[release] === undefined || d.unpublished?.includes(release))) throw new Refused(`release not published yet: ${release}`);
+      return file === `${release}.json` ? bytes(d.manifests?.[release]) : new Uint8Array();
+    },
   };
 }
 
