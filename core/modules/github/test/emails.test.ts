@@ -115,3 +115,14 @@ test("a background walk stops at the budget's floor and waits for the reset, lea
   expect(r.page.retryAfterMs).toBeUndefined();
   expect(gh.log).toEqual(["GET /users/ada"]);
 });
+
+test("a commit search that came back incomplete is not remembered as no address: the person is searched again", async () => {
+  const gh = fakeGithub();
+  const now = Date.parse("2026-12-01T12:00:00Z");
+  const source = githubSource({ http: gh.http, now: () => now, config: { ...config({ orgs: ["acme"] }), noEmail: async (after) => (after === "" || after === "0" ? [{ user_id: "1", handle: "ada" }] : []) } });
+  gh.set("/users/ada", { id: 1, email: null });
+  gh.serve("/search/commits", () => ({ incomplete_results: true, items: [] }));
+  const first = await source.fetch("emails:acme", cursor(""), "live", {});
+  if (!("page" in first)) throw new Error(JSON.stringify(first));
+  expect(first.page.state?.set?.["looked"]).toEqual({});
+});

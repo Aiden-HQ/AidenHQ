@@ -72,7 +72,8 @@ export async function emailsFetch(org: string, r: Read, people: NoEmail, deadlin
         const s = await r.gh.read(`/search/commits?q=${encodeURIComponent(`${COMMIT_TEXT} author:${handle} user:${org}`)}&sort=author-date&order=desc&per_page=10`);
         if (s.status >= 500) throw new Error(`GitHub commit search for ${handle}: ${s.status}`);
         // GitHub drops an author: it can't resolve and lists everyone's commits, so only this person's own count.
-        answered = !skipped(s.status);
+        // A search that timed out (`incomplete_results`) may have missed the person's commit: it is unanswered too, asked again next round.
+        answered = !skipped(s.status) && dig(s.body, "incomplete_results") !== true;
         for (const c of skipped(s.status) ? [] : list(dig(s.body, "items")))
           if (str(dig(c, "author", "login")).toLowerCase() === handle.toLowerCase() && (email = realEmail(dig(c, "commit", "author", "email")))) break;
       }
