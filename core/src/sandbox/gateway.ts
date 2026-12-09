@@ -157,7 +157,7 @@ const positive = (v: unknown) => (typeof v === "number" && Number.isInteger(v) &
 // never generates more than was reserved. ZDR is written last, so nothing in the body can unset it.
 // `web`: the box may search the web as legacy's Codex did (its agent's `web_search`): the Responses `web_search` tool goes up
 // unchanged, as legacy's gateway sent it, and an estimate of its searches is reserved with the call (the true-up settles it).
-function prepare(route: ModelRoute, raw: string, parsed: Record<string, unknown>, p: CatalogModel, web: boolean, provider: BoxProvider): { body: Record<string, unknown>; usd: number; names: Flattened } | Response {
+function prepare(route: ModelRoute, raw: string, parsed: Record<string, unknown>, p: CatalogModel, web: boolean, provider: BoxProvider): { body: Record<string, unknown>; usd: number } | Response {
   const body: Record<string, unknown> = {};
   for (const [k, v] of Object.entries(parsed)) {
     if (ROUTING_FIELDS.includes(k) || k === "web_search_options") continue;
@@ -184,9 +184,7 @@ function prepare(route: ModelRoute, raw: string, parsed: Record<string, unknown>
   if (route === "responses") body["store"] = false;
   // The plan's own search is the plan's; OpenRouter's is billed per search beside the tokens.
   const searchUsd = searches && provider === "openrouter" ? OPENROUTER_WEB_SEARCH_USD + (OPENROUTER_WEB_SEARCH_TOKENS * p.in) / 1e6 : 0;
-  // OpenRouter gets Codex's namespaces as plain functions (see `flatten`); the box gets its calls back in its own names.
-  const names = route === "responses" && provider === "openrouter" ? flatten(body) : new Map();
-  return { body, usd: (Math.ceil(Buffer.byteLength(raw) / 3) * p.in + out * p.out) / 1e6 + searchUsd, names };
+  return { body, usd: (Math.ceil(Buffer.byteLength(raw) / 3) * p.in + out * p.out) / 1e6 + searchUsd };
 }
 
 // `env` is the session's envelope and `models` its allowed list, both from the sandbox's own record; null (a model check):
@@ -224,51 +222,47 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
   if (listed === "cold") return error(503, "prices_loading", "the model list is still loading; retry shortly");
   const prepared = prepare(route, raw, parsed, listed, call.web === true, provider);
   if (prepared instanceof Response) return prepared;
-  const { body, usd, names } = prepared;
+  const { body, usd } = prepared;
   body["model"] = model;
   const sse = body["stream"] === true;
   const key = provider === "openrouter" ? d.openrouterKey() : undefined;
   const plan = provider === "chatgpt" ? d.chatgpt : provider === "claude" ? d.claude : undefined;
-  return restore(await routed(), names);
-
-  async function routed(): Promise<Response> {
-    const avoidKey = `${env.ws}:${env.id}`;
-    const first = await attempt(AVOIDED.get(avoidKey) ?? []);
-    // Only OpenRouter picks among upstreams, and only a Responses answer (what an agent's harness speaks) is judged.
-    const needs = provider === "openrouter" && route === "responses" ? needsArguments(body["tools"]) : new Set<string>();
-    if (!needs.size || !first.res.ok || !first.res.body) return first.res;
-    const held = await hold(first.res.body, d.holdMs ?? HOLD_MS);
-    if (!held.whole || !droppedArguments(new TextDecoder().decode(Buffer.concat(held.chunks)), (first.res.headers.get("content-type") ?? "").includes("text/event-stream"), needs)) return replay(first.res, held);
-    const generation = first.generation();
-    const upstream = generation && key ? await servedBy({ upstream: d.upstream ?? OPENROUTER, key, generation, signal: req.signal }) : undefined;
-    if (!upstream) {
-      console.error("sandbox gateway: an answer called a tool without its required arguments, and OpenRouter did not say which upstream served it: passed on as it came");
-      return replay(first.res, held);
-    }
-    if (req.signal.aborted) return replay(first.res, held);
-    const avoid = [...new Set([...(AVOIDED.get(avoidKey) ?? []), upstream])];
-    const second = await attempt(avoid);
-    // No other upstream would take it (or the retry failed): the first answer goes on, and the run keeps its routing.
-    if (!second.res.ok) {
-      await second.res.body?.cancel();
-      console.error(`sandbox gateway: ${upstream} answered a tool call without its required arguments, and asking again without it failed (${second.res.status}): passed on as it came`);
-      return replay(first.res, held);
-    }
-    // A 200 can still be a failed stream: judged before the box is promised the fallback.
-    const retried = second.res.body ? await hold(second.res.body, d.holdMs ?? HOLD_MS) : undefined;
-    if (!retried || (retried.whole && streamFailed(new TextDecoder().decode(Buffer.concat(retried.chunks))))) {
-      await retried?.reader.cancel();
-      console.error(`sandbox gateway: ${upstream} answered a tool call without its required arguments, and asking again without it failed in its stream: passed on as it came`);
-      return replay(first.res, held);
-    }
-    // Merged with what the run learned meanwhile (another call may have retried at the same time).
-    const learned = [...new Set([...(AVOIDED.get(avoidKey) ?? []), upstream])];
-    AVOIDED.delete(avoidKey);
-    AVOIDED.set(avoidKey, learned);
-    if (AVOIDED.size > AVOIDED_MAX) AVOIDED.delete(AVOIDED.keys().next().value ?? "");
-    console.warn(`sandbox gateway: ${upstream} answered a tool call without its required arguments; asked again without it, and this run avoids it from now on`);
-    return replay(second.res, retried);
+  const avoidKey = `${env.ws}:${env.id}`;
+  const first = await attempt(AVOIDED.get(avoidKey) ?? []);
+  // Only OpenRouter picks among upstreams, and only a Responses answer (what an agent's harness speaks) is judged.
+  const needs = provider === "openrouter" && route === "responses" ? needsArguments(body["tools"]) : new Set<string>();
+  if (!needs.size || !first.res.ok || !first.res.body) return first.res;
+  const held = await hold(first.res.body, d.holdMs ?? HOLD_MS);
+  if (!held.whole || !droppedArguments(new TextDecoder().decode(Buffer.concat(held.chunks)), (first.res.headers.get("content-type") ?? "").includes("text/event-stream"), needs)) return replay(first.res, held);
+  const generation = first.generation();
+  const upstream = generation && key ? await servedBy({ upstream: d.upstream ?? OPENROUTER, key, generation, signal: req.signal }) : undefined;
+  if (!upstream) {
+    console.error("sandbox gateway: an answer called a tool without its required arguments, and OpenRouter did not say which upstream served it: passed on as it came");
+    return replay(first.res, held);
   }
+  if (req.signal.aborted) return replay(first.res, held);
+  const avoid = [...new Set([...(AVOIDED.get(avoidKey) ?? []), upstream])];
+  const second = await attempt(avoid);
+  // No other upstream would take it (or the retry failed): the first answer goes on, and the run keeps its routing.
+  if (!second.res.ok) {
+    await second.res.body?.cancel();
+    console.error(`sandbox gateway: ${upstream} answered a tool call without its required arguments, and asking again without it failed (${second.res.status}): passed on as it came`);
+    return replay(first.res, held);
+  }
+  // A 200 can still be a failed stream: judged before the box is promised the fallback.
+  const retried = second.res.body ? await hold(second.res.body, d.holdMs ?? HOLD_MS) : undefined;
+  if (!retried || (retried.whole && streamFailed(new TextDecoder().decode(Buffer.concat(retried.chunks))))) {
+    await retried?.reader.cancel();
+    console.error(`sandbox gateway: ${upstream} answered a tool call without its required arguments, and asking again without it failed in its stream: passed on as it came`);
+    return replay(first.res, held);
+  }
+  // Merged with what the run learned meanwhile (another call may have retried at the same time).
+  const learned = [...new Set([...(AVOIDED.get(avoidKey) ?? []), upstream])];
+  AVOIDED.delete(avoidKey);
+  AVOIDED.set(avoidKey, learned);
+  if (AVOIDED.size > AVOIDED_MAX) AVOIDED.delete(AVOIDED.keys().next().value ?? "");
+  console.warn(`sandbox gateway: ${upstream} answered a tool call without its required arguments; asked again without it, and this run avoids it from now on`);
+  return replay(second.res, retried);
 
   // One upstream call, billed as its own child of the envelope; `avoid`: the upstreams OpenRouter may not route it to.
   async function attempt(avoid: readonly string[]): Promise<{ res: Response; generation(): string | undefined }> {
@@ -549,92 +543,4 @@ export function modelList(models: readonly string[], price: GatewayDeps["price"]
       return { id, object: "model", ...(typeof p === "string" ? {} : { max_completion_tokens: p.output }) };
     }),
   });
-}
-
-// Codex sends its MCP tools as a Responses `namespace`, which OpenRouter does not pass to most upstreams as it came: it may
-// stand them behind its own `tool_search`/`tool_exec` pair, whose `tool_exec {name, arguments}` some upstreams answer with the
-// arguments gone (#23456: every call of a run reached its tool as `{}`). Each member goes up instead as a plain function named
-// `<namespace>__<name>`, its calls in the input likewise, and the answer's calls go back to the box under the namespace and
-// name Codex routes by. A request whose names would collide goes up as it came.
-type Flattened = Map<string, { namespace: string; name: string }>;
-const flatName = (namespace: string, name: string) => `${namespace}__${name}`;
-const CALL_ITEMS = new Set(["function_call", "custom_tool_call"]);
-
-function flatten(body: Record<string, unknown>): Flattened {
-  const names: Flattened = new Map();
-  const tools = body["tools"];
-  if (!Array.isArray(tools)) return names;
-  const top = new Set(tools.filter((t) => isMap(t) && t["type"] !== "namespace").map((t) => (isMap(t) ? t["name"] : undefined)));
-  const out: unknown[] = [];
-  for (const t of tools) {
-    if (!isMap(t) || t["type"] !== "namespace" || typeof t["name"] !== "string" || !Array.isArray(t["tools"])) {
-      out.push(t);
-      continue;
-    }
-    for (const m of t["tools"]) {
-      if (!isMap(m) || typeof m["name"] !== "string") return new Map();
-      const flat = flatName(t["name"], m["name"]);
-      if (top.has(flat) || names.has(flat)) return new Map();
-      names.set(flat, { namespace: t["name"], name: m["name"] });
-      out.push({ ...m, name: flat });
-    }
-  }
-  if (!names.size) return names;
-  body["tools"] = out;
-  // The run's earlier calls go up in the names the model now sees.
-  const input = body["input"];
-  if (Array.isArray(input)) {
-    body["input"] = input.map((it) => {
-      if (!isMap(it) || !CALL_ITEMS.has(String(it["type"])) || typeof it["namespace"] !== "string" || typeof it["name"] !== "string") return it;
-      const { namespace, ...rest } = it;
-      return { ...rest, name: flatName(namespace, it["name"]) };
-    });
-  }
-  return names;
-}
-
-// An answer's calls in the names Codex routes by: every call item of every event (or of the whole JSON body).
-async function restore(res: Response, names: Flattened): Promise<Response> {
-  if (!names.size || !res.ok || !res.body) return res;
-  const back = (v: unknown): unknown => {
-    if (Array.isArray(v)) return v.map(back);
-    if (!isMap(v)) return v;
-    const o = Object.fromEntries(Object.entries(v).map(([k, x]) => [k, back(x)]));
-    const was = CALL_ITEMS.has(String(o["type"])) && typeof o["name"] === "string" ? names.get(o["name"]) : undefined;
-    return was ? { ...o, name: was.name, namespace: was.namespace } : o;
-  };
-  const rewrite = (data: string) => {
-    if (!data.includes("_call")) return data;
-    try {
-      return JSON.stringify(back(JSON.parse(data)));
-    } catch {
-      return data;
-    }
-  };
-  const headers = new Headers(res.headers);
-  headers.delete("content-length");
-  if (!(res.headers.get("content-type") ?? "").includes("text/event-stream")) {
-    return new Response(rewrite(await res.text()), { status: res.status, headers });
-  }
-  const enc = new TextEncoder();
-  const dec = new TextDecoder();
-  let emit: (s: string) => void = () => {};
-  const parser = createParser({
-    // OpenRouter's keep-alive comments go on too, so a slow first token never looks like a dead stream.
-    onComment: (c) => emit(`:${c}\n\n`),
-    onEvent: (e) => emit(`${e.event ? `event: ${e.event}\n` : ""}${e.id ? `id: ${e.id}\n` : ""}${rewrite(e.data).split("\n").map((l) => `data: ${l}`).join("\n")}\n\n`),
-  });
-  const body = res.body.pipeThrough(
-    new TransformStream<Uint8Array, Uint8Array>({
-      transform(chunk, c) {
-        emit = (s) => c.enqueue(enc.encode(s));
-        parser.feed(dec.decode(chunk, { stream: true }));
-      },
-      flush(c) {
-        emit = (s) => c.enqueue(enc.encode(s));
-        parser.feed(`${dec.decode()}\n\n`);
-      },
-    }),
-  );
-  return new Response(body, { status: res.status, headers });
 }
