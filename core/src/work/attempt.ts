@@ -69,8 +69,9 @@ export type AttemptCtx = {
   // Legacy task_create's `marker`: under the numbering lock, a task already carrying it (`prior`) comes back unchanged instead.
   fileOnce(name: string, b: Omit<NewTask, "parent"> & { priority?: Priority; labels?: string[]; parent?: TaskId; dedupe: { marker: string; related: string[]; closed: boolean } }): Promise<Filed>;
   // A filing whose owner gate runs in the same journaled step: the gate's refusal is that step's stored result, so a replay
-  // returns it (never a fresh check against state the first attempt changed).
-  fileChecked(name: string, b: Omit<NewTask, "parent"> & { priority?: Priority; labels?: string[]; parent?: TaskId; dedupe?: { marker: string; related: string[]; closed: boolean } }, check: (w: W) => Promise<Refusal | undefined>): Promise<Filed | Refusal>;
+  // returns it (never a fresh check against state the first attempt changed). `after` records what needs the new task's id,
+  // in that same transaction.
+  fileChecked(name: string, b: Omit<NewTask, "parent"> & { priority?: Priority; labels?: string[]; parent?: TaskId; dedupe?: { marker: string; related: string[]; closed: boolean } }, check: (w: W) => Promise<Refusal | undefined>, after?: (w: W, id: TaskId) => Promise<void>): Promise<Filed | Refusal>;
   // A self-task under `on` (default this task), due at `due`, that reports the note there and closes itself.
   remind(name: string, b: { due: Date; note: string; body: string; on?: TaskId; check: TaskId }): Promise<TaskId>;
   // A timed wake of this task: at `due` its agent runs again on it with the note as input. False when one is already armed for that minute.
@@ -198,11 +199,11 @@ export async function end(w: W, ref: AttemptRef, o: { state: "refused" | "failed
     const agent = String((await w.tx.query("select name from core.agents where workspace_id = $1 and id = $2", [w.ws, ref.agent])).rows[0]?.name ?? "its agent");
     const text = failedNotice(number, agent, state, why);
     const authority = lowest([ref.authority, ...earlier.map((e) => e.authority)]);
-    await tellRequester(w, ref.task, { key: `failed:${ref.attempt}`, item, title: "A delegated task failed", body, notice: { kind: "alert", text }, by: actor, authority, noticeDirectOwner: ownerHears, ownerNever: !ownerHears });
+    const told = await tellRequester(w, ref.task, { key: `failed:${ref.attempt}`, item, title: "A delegated task failed", body, notice: { kind: "alert", text }, by: actor, authority, noticeDirectOwner: ownerHears, ownerNever: !ownerHears });
     // An install limit is the owner's own to raise: page them even when an agent holds the task (tellRequester sends it to
-    // that agent), so refusing the parent's follow-up limit call leaves the owner already told. The same key and words as a
-    // requester-notice record one page, never two.
-    if (OWNER_REFUSALS.has(why)) await recordNotice(w.tx, w.ws, { source: "core", key: `requester:failed:${ref.attempt}`, actor, task: ref.task, notice: { kind: "alert", text } });
+    // that agent), so refusing the parent's follow-up limit call leaves the owner already told. When the owner is
+    // tellRequester's route it records this page already, under the same key and words.
+    if (OWNER_REFUSALS.has(why) && told.kind !== "owner") await recordNotice(w.tx, w.ws, { source: "core", key: `requester:failed:${ref.attempt}`, actor, task: ref.task, notice: { kind: "alert", text } });
   }
   // A5/P4 runs only after the engine's last retry, so the failure reply is posted once per failed attempt.
   const reply = state === "failed" && w.failedReply ? await w.failedReply(w.tx, ref) : undefined;
@@ -468,7 +469,7 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
       if ("kind" in f) throw new Error(`${f.code}: ${f.why}`);
       return f;
     }),
-    fileChecked: (name, b, check) => file(name, b, check),
+    fileChecked: (name, b, check, after) => file(name, b, check, after),
     remind: (name, b) =>
       local(`remind:${name}`, (w) =>
         remind(w, { agent: i.agent, parent: b.on ?? i.task, due: b.due, note: b.note, body: b.body, check: b.check, by: actor, authority: ref.authority, key: effectKey(i.item, `remind:${name}`), item: i.item }),
@@ -558,7 +559,7 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
   // One filing, journaled: a new task, or (with `dedupe`) the task already carrying its marker. `check` (the owner gate)
   // runs inside this same step, never before it: a replay returns the step's first answer, and a filing already made skips
   // the gate, so a connection reconnected since the first attempt cannot turn a filed task into a false refusal.
-  const file = (name: string, { priority, labels, parent, dedupe, ...b }: Omit<NewTask, "parent"> & { priority?: Priority; labels?: string[]; parent?: TaskId; dedupe?: { marker: string; related: string[]; closed: boolean } }, check?: (w: W) => Promise<Refusal | undefined>): Promise<Filed | Refusal> =>
+  const file = (name: string, { priority, labels, parent, dedupe, ...b }: Omit<NewTask, "parent"> & { priority?: Priority; labels?: string[]; parent?: TaskId; dedupe?: { marker: string; related: string[]; closed: boolean } }, check?: (w: W) => Promise<Refusal | undefined>, after?: (w: W, id: TaskId) => Promise<void>): Promise<Filed | Refusal> =>
     local(`createTask:${name}`, async (w): Promise<Filed | Refusal> => {
       // Take the numbering lock first, in both paths: `priorFiling` and `createTask` take it, and the gate's sign-in lock must
       // never be held while waiting for it (an unmarked filing checks the gate before it inserts), or two concurrent filings
@@ -586,6 +587,7 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
         if (bad) return bad;
       }
       const id = await createTask(w, { ...b, ...(markers ? { markers } : {}), parent: parent ?? i.task, by: actor, authority, effect, route: true });
+      if (after) await after(w, id);
       // Priority and labels commit with the task.
       if (!made && (priority || labels?.length)) {
         const r = await plan(w, id, { ...(priority ? { priority } : {}), ...(labels?.length ? { labels } : {}) }, actor);

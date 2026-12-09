@@ -149,6 +149,7 @@ test("a question that is no owner call never reaches the owner: the manager's go
 test("an owner call reaches the owner only while live state backs it", async () => {
   l = await loopWorld();
   const steward = await l.agent("steward", true);
+  await l.agent("helper");
   await l.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'conn', 'official', 'd', 'loaded')", [l.ws]);
   await l.q(
     `insert into core.connections (workspace_id, name, module, transport, status, lines) values
@@ -203,6 +204,8 @@ test("an owner call reaches the owner only while live state backs it", async () 
         call("n13", "core__task_create", { title: "Reconnect calendar", assignee: "owner", owner: { class: "access", connection: "calendar" }, marker: "source:calendar:outage" }),
         alert("n14", "Calendar still needs reconnecting.", { class: "access", connection: "calendar" }),
         call("n15", "core__task_create", { title: "Reconnect calendar", assignee: "owner", owner: { class: "access", connection: "calendar" }, marker: "source:calendar:outage" }),
+        // A report is the owner's; naming an agent does not silently drop the flag.
+        call("n16", "core__task_create", { title: "Weekly agent review", assignee: { agent: "helper" }, report: true }),
       ),
     },
     { events: answer("Done.") },
@@ -228,13 +231,40 @@ test("an owner call reaches the owner only while live state backs it", async () 
   expect(said[14]).toContain("created task");
   expect(said[15]).toContain("already_told");
   expect(said[16]).toContain("deduplicated");
-  // The board task is the page: recorded in core.notices as delivered, with no second channel message.
-  expect((await l.q("select state, channels, subject from core.notices where source like 'core:owner-task:%'"))).toEqual([{ state: "delivered", channels: [], subject: "connection:calendar" }]);
+  expect(said[17]).toContain("not_owner_task");
+  // The board task is the page: recorded in core.notices as delivered, linked to the new task, with no second channel message.
+  expect((await l.q("select n.state, n.channels, n.subject, t.title from core.notices n join core.tasks t on t.workspace_id = n.workspace_id and t.id = n.task_id where n.source like 'core:owner-task:%'"))).toEqual([{ state: "delivered", channels: [], subject: "connection:calendar", title: "Reconnect calendar" }]);
   const told = (await l.events("notice.owner")).map((e) => z.object({ text: z.string(), subject: z.string().optional() }).parse(e.body));
   expect(told).toEqual([
     { text: "Slack lost its credential: reconnect it.", subject: "connection:slack" },
     { text: "agglayer needs SSO authorized.", subject: "connection:github:sso:agglayer" },
   ]);
+}, 30_000);
+
+test("a security filing sends its finding to the owner's board, while its owner calls still pass the gate", async () => {
+  l = await loopWorld({ filing: async (_from, text) => (text.includes("off/repo") ? { off: ["off/repo"], words: "Security fix PRs are off for off/repo" } : undefined) });
+  const steward = await l.agent("steward", true);
+  l.replyAs(
+    steward,
+    {
+      events: calls(
+        // The security policy itself sends this finding to the owner: no owner call is needed.
+        call("f1", "core__task_create", { title: "Report the verified glibc finding in off/repo", body: "Privately, with no branch or PR.", assignee: "owner" }),
+        // The same owner filing with no security match is not an owner call.
+        call("f2", "core__task_create", { title: "Pick a colour for the board", assignee: "owner" }),
+        // A security match never waives a call the run supplies: a security signal is an alert, not a task.
+        call("f3", "core__task_create", { title: "Report the verified glibc finding in off/repo", assignee: "owner", owner: { class: "security", signal: "secret_exposed" } }),
+      ),
+    },
+    { events: answer("Done.") },
+  );
+  const run = await fromSchedule(l, steward, "Fleet Ops: check");
+  await l.settled(run);
+  const said = texts(l, steward);
+  expect(said[0]).toContain("created task");
+  expect(said[1]).toContain("not_owner_only");
+  expect(said[2]).toContain("alert_only");
+  expect((await l.q("select title from core.tasks where workspace_id = $1 and assignee_user_id is not null and title like 'Report the verified%'", [l.ws]))).toEqual([{ title: "Report the verified glibc finding in off/repo" }]);
 }, 30_000);
 
 // The pages that still reached the owner on 2026-12-09, replayed call for call. None reaches the owner now.

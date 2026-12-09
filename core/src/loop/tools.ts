@@ -19,6 +19,7 @@ import { billedTurn } from "./billing.ts";
 import { coreTool, error, formMarker, Num, ok, Questions, refOf, stale, taskByNumber, type CoreResult, type CoreTool, type CoreToolView, type ToolEnv } from "./core-kit.ts";
 import { TASK_TOOLS } from "./task-tools.ts";
 import { FLEET_TOOLS } from "./fleet-tools.ts";
+import { scheduled } from "./scheduled.ts";
 import { LOCAL_TOOL_ROWS } from "../tool-rows/index.ts";
 
 export { refOf, type BilledCall, type Status, type ToolEnv } from "./core-kit.ts";
@@ -153,28 +154,30 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
       // refusal sends it) the task is filed as asked, deduplicated only by the agent's own `marker` (a repo is not a finding).
       const gate = e.filing ? await e.filing({ ws, task: a.task }, `${p.title}\n${p.body ?? ""}`) : undefined;
       if (gate && "agent" in assignee) return error("security_prs_off", `${gate.words}. Nothing was filed: leave \`assignee\` out, so one task goes to the owner's board for the finding. If the work also changes another repository, file that part as its own task without naming these repositories.`);
+      if (p.owner?.class === "security") return error("alert_only", "a security signal is an alert with no answers: send it with notify (`kind: alert`); task_create files work, not an alert");
+      // `report` reaches the owner's board only from the run a schedule started, and only as an owner task. A flag that cannot
+      // apply is refused, never silently dropped.
+      const reports = p.report === true;
+      if (reports && !("user" in assignee)) return error("not_owner_task", "`report` files the report a schedule asked for on the owner's board: name no assignee");
+      const scheduledRun = reports && (parent === undefined || parent === a.task) && scheduled(a.inputs);
+      if (reports && !scheduledRun) return error("not_scheduled", "`report` files a report a schedule asked for, under this task: this run was not started by one, or the parent is another task");
       // A task on the owner's board from fleet work is the same word to the owner as a notice or a question: it passes the same gate,
       // for the run's task and for the parent it names. The gate runs inside the filing's own journaled step (see `file` in
       // work/attempt.ts), so a replay returns the first answer. A filing the security policy sent here (`gate`: the repository takes
-      // no fix PR) is already checked, and a `report` from a run a schedule filed is the owner's own schedule, as for `notify`.
+      // no fix PR) is allowed its no-call route only; a call it supplies is still checked. A `report` from a run a schedule filed is
+      // the owner's own schedule, as for `notify`.
       let check: Parameters<AttemptCtx["fileChecked"]>[2] | undefined;
-      if ("user" in assignee && !gate) {
-        const scheduled = p.report === true && (parent === undefined || parent === a.task) && (await store.tx((tx) => tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and created_by->>'kind' = 'schedule'", [ws, a.task]))).rowCount === 1;
-        if (p.report === true && !scheduled) return error("not_scheduled", "`report` files a report a schedule asked for, under this task: this run was not started by one, or the parent is another task");
-        if (!scheduled) {
-          // A plain outage call (no need, no write) is the one the gate dedupes by page: the owner's board task is that page.
-          const outage = p.owner?.class === "access" && p.owner.need === undefined && p.owner.write === undefined;
-          check = async (w) => {
-            const bad = (await ownerGate(w.tx, ws, { task: a.task, agent: a.agent, call: p.owner, asks: true })) ?? (parent ? await ownerGate(w.tx, ws, { task: parent, call: p.owner, asks: true }) : undefined);
-            if (bad) return bad;
-            if (outage && p.owner?.class === "access") {
-              const subject = subjectOf(p.owner);
-              const fleet = (await fleetWork(w.tx, ws, a.task, a.agent)) || (parent !== undefined && (await fleetWork(w.tx, ws, parent)));
-              if (fleet && subject) await recordBoardPage(w.tx, ws, { source: `core:owner-task:${a.effectKey(name)}`, task: a.task, text: p.title, subject });
-            }
-            return undefined;
-          };
-        }
+      let boardPage: { source: string; text: string; subject: string } | undefined;
+      if ("user" in assignee && !scheduledRun) {
+        // A plain outage call (no need, no write) is the one the gate dedupes by page: the owner's board task is that page.
+        const outage = p.owner?.class === "access" && p.owner.need === undefined && p.owner.write === undefined;
+        const subject = outage ? subjectOf(p.owner) : undefined;
+        if (subject) boardPage = { source: `core:owner-task:${a.effectKey(name)}`, text: p.title, subject };
+        check = async (w) => {
+          const noCall = gate ? "security-filing" as const : undefined;
+          const bad = (await ownerGate(w.tx, ws, { task: a.task, agent: a.agent, call: p.owner, asks: true, ...(noCall ? { noCall } : {}) })) ?? (parent ? await ownerGate(w.tx, ws, { task: parent, call: p.owner, asks: true, ...(noCall ? { noCall } : {}) }) : undefined);
+          return bad;
+        };
       }
       const marker = p.marker;
       // A task the owner holds is what they read (the daily brief is one): a closed task it names carries its status now.
@@ -185,9 +188,15 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
       // Idempotent per `marker`, as legacy: under the numbering lock, the task already carrying it comes back unchanged.
       // Every filing goes through the one journaled step; a task that needs no owner gate carries a no-op check.
       const gateCheck = check ?? (async () => undefined);
+      const after: Parameters<AttemptCtx["fileChecked"]>[3] = boardPage
+        ? async (w, id) => {
+            const fleet = (await fleetWork(w.tx, ws, a.task, a.agent)) || (parent !== undefined && (await fleetWork(w.tx, ws, parent)));
+            if (fleet && boardPage) await recordBoardPage(w.tx, ws, { ...boardPage, task: id });
+          }
+        : undefined;
       let id: TaskId;
       if (marker) {
-        const f = await a.fileChecked(name, { ...fields, dedupe: { marker, related: p.related_markers ?? [], closed: p.dedupe_closed === true } }, gateCheck);
+        const f = await a.fileChecked(name, { ...fields, dedupe: { marker, related: p.related_markers ?? [], closed: p.dedupe_closed === true } }, gateCheck, after);
         if ("kind" in f) return error(f.code, f.why);
         if (f.prior) {
           const note = f.prior.recorded ? "" : ` Your marker is not on it (another agent filed it): comment there with this item's source, and find the task by the related marker next time.`;
@@ -195,7 +204,7 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
         }
         id = f.id;
       } else {
-        const made = await a.fileChecked(name, fields, gateCheck);
+        const made = await a.fileChecked(name, fields, gateCheck, after);
         if ("kind" in made) return error(made.code, made.why);
         id = made.id;
       }

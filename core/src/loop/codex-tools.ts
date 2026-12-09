@@ -2,14 +2,14 @@ import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { errText, inputValidator, modelToolName, type AttemptRef } from "../kinds/index.ts";
 import { catalogDigest, type AgentCalls, type AgentTool } from "../sandbox/index.ts";
-import { PolicyRefused } from "../policy/index.ts";
+import { holds, PolicyRefused } from "../policy/index.ts";
 import { OwnerCall, pageSpendLimit, questionRoute, subjectOf, type AttemptCtx } from "../work/index.ts";
 import { readContext } from "./context.ts";
 import { callKind, runCall } from "./dispatch.ts";
 import { runEnv, type EnvDeps } from "./env.ts";
 import { suspends, type ToolView } from "./render.ts";
 import { coreToolOf } from "./tools.ts";
-import { formMarker, Questions } from "./core-kit.ts";
+import { formMarker, Questions, refOf } from "./core-kit.ts";
 import { askAndWait } from "./task-tools.ts";
 import { countUse, legacyHint, TAIL_TOOLS, tailCall, tailSignal } from "./tail.ts";
 
@@ -231,7 +231,15 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
       const why = errText(e);
       // A spend limit hit inside a tool call (a write's review, a billed call a tool makes) is answered here, so it never
       // ends the attempt: the owner is paged here instead.
-      if (e instanceof PolicyRefused && e.code === "spend_limit") await store.tx((tx) => pageSpendLimit(tx, a.ws, a));
+      if (e instanceof PolicyRefused && e.code === "spend_limit") {
+        try {
+          await store.tx(async (tx) => {
+            if (await holds(tx, refOf(a))) await pageSpendLimit(tx, a.ws, a);
+          });
+        } catch (pageError) {
+          console.error("spend-limit page failed; the call is still answered", String(pageError).slice(0, 200));
+        }
+      }
       return /stale_authority|no longer holds/.test(why) ? STALE : { text: `error: failed: ${why.slice(0, 500)}`, isError: true };
     }
     const counted = await store.tx(async (tx) => {

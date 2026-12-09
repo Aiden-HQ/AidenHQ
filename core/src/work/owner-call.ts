@@ -166,13 +166,16 @@ export async function fleetWork(tx: Tx, ws: WorkspaceId, task: TaskId, agent?: A
 const NOT_OWNERS = "the owner hears from the fleet only what they alone can do (`owner` names it); decide this yourself from the owner's decisions (owner_profile) and act, or hand it to the agent that can";
 
 /**
- * The one gate an agent's word to the owner passes from fleet work (fleetWork): `notify`'s decision or alert, and a question
- * (questionRoute) that would reach them. `asks`: the notice wants an answer (a decision, or one-tap answers whatever its kind).
- * Outside fleet work it passes: the owner's own tasks and chats, and agents' work the Steward has no part in.
+ * The one gate an agent's word to the owner passes from fleet work (fleetWork): `notify`'s decision or alert, a question
+ * (questionRoute) that would reach them, and a task filed on the owner's board. `asks`: the notice wants an answer (a decision,
+ * or one-tap answers whatever its kind). `noCall`: the one filing the security policy itself sends to the owner's board, where
+ * the policy's words replace an owner call; a supplied call is still checked. Outside fleet work it passes: the owner's own
+ * tasks and chats, and agents' work the Steward has no part in.
  */
-export async function ownerGate(tx: Tx, ws: WorkspaceId, o: { task: TaskId; agent?: AgentId; call: OwnerCall | undefined; asks: boolean }): Promise<Refusal | undefined> {
+export async function ownerGate(tx: Tx, ws: WorkspaceId, o: { task: TaskId; agent?: AgentId; call: OwnerCall | undefined; asks: boolean; noCall?: "security-filing" }): Promise<Refusal | undefined> {
   if (!(await fleetWork(tx, ws, o.task, o.agent))) return undefined;
   if (o.call?.class === "security" && o.asks) return refuse("alert_only", "a security signal is an alert with no answers (`kind: alert`, no `questions` or `actions`), never a decision");
+  if (!o.call && o.noCall === "security-filing") return undefined;
   if (!o.call) return refuse("not_owner_only", NOT_OWNERS);
   return checkOwnerCall(tx, ws, o.call);
 }
