@@ -270,7 +270,7 @@ jobs:
           sudo bash core/launcher/computer-net.sh
       # code_session end to end runs the kernel too, on the core-pg job's Postgres.
       - run: docker compose -f core/compose.dev.yaml up -d --wait
-      - run: cd core && bun install --frozen-lockfile --ignore-scripts && for i in $(seq 1 25); do echo "ITER $i"; bun test --timeout 180000 ./test/sandbox/gate.test.ts -t "oom is a failure" || true; done
+      - run: cd core && bun install --frozen-lockfile --ignore-scripts && for i in $(seq 1 10); do echo "ITER $i"; bun test --timeout 180000 ./test/sandbox/gate.test.ts || true; done
         env:
           # The launcher's host scan (syft over /) reads this runner's ~40 GB of preinstalled toolchains and runs past the job's
           # limit; the tests need its shape and the OS package list (/var/lib/dpkg, /etc), so the runner's trees are left out.
