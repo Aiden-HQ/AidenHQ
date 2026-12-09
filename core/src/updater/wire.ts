@@ -14,9 +14,10 @@ import { ancestorSshSession, applyExposure, applyRoutes, chooseDefault, exposure
 import { publicIPv4Problem } from "./caddy.ts";
 import { composeServices, createHealth, publicPing } from "./health.ts";
 import { textfileDir, writeAtomic, writeHostMetrics } from "./host-metrics.ts";
-import { CommandFailed, dockerHost, exec } from "./host.ts";
+import { CommandFailed, dockerHost, exec, writeWhole } from "./host.ts";
 import type { InstallDeps } from "./install.ts";
 import { Refused, fetchPublished, github, verifyManifest, type ReleaseSource } from "./manifest.ts";
+import { reclaimDocker, readReclaim, type ReclaimState } from "./reclaim.ts";
 import { EXIT_RESTART, Restart, SelfUpdated, archKey, replaceBinary } from "./run.ts";
 export { SelfUpdated } from "./run.ts";
 import { hostSetup } from "./setup.ts";
@@ -25,6 +26,12 @@ import { hostProbe, verifyRoute } from "./route.ts";
 import { RestartUnknown, type ApiDeps, type Available, type Config, type ConfigResult } from "./api.ts";
 
 const RESTART_MS = 5 * 60_000;
+/** Where the Docker reclaim records its last run, which `reclaim.prom` reads. */
+const reclaimStateFile = (dir: string) => join(dir, "reclaim.json");
+/** The last success a failed run keeps: a failed run never erases when it last worked. */
+async function reclaimState(dir: string): Promise<ReclaimState | null> {
+  return readReclaim(await Bun.file(reclaimStateFile(dir)).text().catch(() => null));
+}
 
 export const BIN = "/usr/local/lib/aidenhq/aidenhq-updater";
 const LOCAL: Exposure = { mode: "local", lan: false };
@@ -290,6 +297,14 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
         if (!(e instanceof Busy)) throw e;
       });
     },
+    // The one-off containers and old images legacy's unit reclaimed every four hours; the build cache stays `cache`'s step
+    // above. Not under the updater lock (a container sweep takes minutes, and an apply's own prune already covers its images):
+    // a busy lock is why it is no lock's to take. Written beside state.json for the reclaim textfile.
+    reclaim: async () => {
+      const out = await reclaimDocker({ run: exec, now: Date.now });
+      const next: ReclaimState = { last_run: out.last_run, last_success: out.last_success ?? (await reclaimState(dir))?.last_success ?? null, removed_containers: out.removed_containers, removed_images: out.removed_images, reclaimed_bytes: out.reclaimed_bytes };
+      writeWhole(reclaimStateFile(dir), `${JSON.stringify(next)}\n`);
+    },
     live: async () => good(await probe().get("http://127.0.0.1:3121/live")),
     ready: async () => good(await probe().get("http://127.0.0.1:3121/ready")),
     deadman: async () => cfg.read().deadman_url,
@@ -361,7 +376,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   });
 
   // The host metrics monitoring's rules join on (host-metrics.ts): one round, run every 30 s by `serve`.
-  const hostMetrics = () => writeHostMetrics({ run: exec, dir: textfileDir(exec), write: writeAtomic });
+  const hostMetrics = () => writeHostMetrics({ run: exec, dir: textfileDir(exec), write: writeAtomic, reclaim: () => reclaimState(dir) });
 
   return { paths, dir, store, expo, cfg, host, ops, api: apiDeps, health, hostMetrics, kernel, installDeps, facts, newest, verified, running, verifyExposure, compose };
 }
