@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
 import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
@@ -22,9 +22,23 @@ import { until } from "../until.ts";
 const owner = { email: "owner@example.com", name: "Owner", password: "correct horse battery" };
 const MODULES = new URL("../../modules/", import.meta.url).pathname;
 const cleanups: (() => Promise<void>)[] = [];
-afterEach(async () => {
+// One Board, one vendor and one world for the file. A test starts with no phones and the default Phone approvals setting;
+// the decisions it leaves pending are its own, so the one test that counts every pending decision runs first.
+let shared: Awaited<ReturnType<typeof build>>;
+beforeAll(async () => {
+  shared = await build();
+}, 120_000);
+afterAll(async () => {
   for (const c of cleanups.splice(0).reverse()) await c();
 }, 30_000);
+afterEach(async () => {
+  const { h, vendor } = shared;
+  vendor.state.answer = () => ({ status: 200, body: {} });
+  await h.q("delete from core.push_subscriptions where workspace_id = $1", [h.ws]);
+  await h.q("delete from core.devices where workspace_id = $1", [h.ws]);
+  await h.q("delete from core.settings where workspace_id = $1 and key = 'push_decide'", [h.ws]);
+});
+const setup = async () => shared;
 
 const Payload = z.object({
   title: z.string(),
@@ -34,7 +48,7 @@ const Payload = z.object({
   actions: z.array(z.object({ action: z.string(), title: z.string() })).optional(),
 });
 
-async function setup() {
+async function build() {
   const vendor = await fakeHttp();
   cleanups.push(() => vendor.close());
   const host = `127.0.0.1:${vendor.port}`;
@@ -135,6 +149,36 @@ settings:
   const card = async (write: string) => z.object({ path: z.array(z.string()) }).parse(await (await send("GET", `/api/writes/${write}`)).json());
   return { h, vendor, send, phone, tap, ask, pushed, card, setting: (v: string) => h.db.owner.pool.query("insert into core.settings (workspace_id, key, value) values ($1, 'push_decide', $2) on conflict (workspace_id, key) do update set value = excluded.value", [h.ws, JSON.stringify(v)]) };
 }
+
+test("an owner channel's Approve all decides every decision it delivered, each on its own digest, and names what it skipped", async () => {
+  const b = await setup();
+  await b.phone("pixel");
+  const one = await b.ask("first");
+  const two = await b.ask("second");
+  await b.pushed(one);
+  await b.pushed(two);
+  const deps: TapDeps = { decide: b.h.core.writes.decide, covers: async () => true };
+  // The kernel tells a channel how many wait with this one, so the notification can offer to decide them together.
+  const three = await b.ask("third");
+  await b.h.core.notices?.pass();
+  const args = z.object({ requests: z.array(z.object({ webpush: z.object({ payload: z.object({ decision: z.object({ id: z.string() }).optional() }) }) })) });
+  expect(args.parse((await b.h.q("select w.rendered from core.notices n join core.writes w on w.id = n.write_id where n.decision_id = $1", [three.id]))[0]?.rendered).requests[0]?.webpush.payload.decision?.id).toBe(three.id);
+  expect(Number((await b.h.q("select w.args->'decision'->>'pending' as p from core.notices n join core.writes w on w.id = n.write_id where n.decision_id = $1", [three.id]))[0]?.p)).toBe(3);
+  // The third's own notification is delivered too; one decision expired meanwhile is skipped, not approved.
+  await b.h.q("update core.decisions set expires_at = now() - interval '1 second' where id = $1", [two.id]);
+  // A decision that arrives after the button was shown is not decided by it.
+  const before = Number((await b.h.q("select w.args->'decision'->>'before' as b from core.notices n join core.writes w on w.id = n.write_id where n.decision_id = $1", [three.id]))[0]?.b);
+  await new Promise((r) => setTimeout(r, 20));
+  expect(before).toBeGreaterThan(0);
+  const four = await b.ask("fourth");
+  await b.h.core.notices?.pass();
+  const said = await b.h.tx((t) => tapFromChannel(t.tx, t.ws, deps, "push", { answer: "approve", all: true, before, decision: three.id }));
+  expect(said).toContain("Approved 2");
+  const state = async (id: string) => (await b.h.q("select state, via from core.decisions where id = $1", [id]))[0];
+  expect([await state(one.id), await state(three.id)]).toEqual([{ state: "approved", via: "channel" }, { state: "approved", via: "channel" }]);
+  expect((await state(two.id))?.state).toBe("pending");
+  expect((await state(four.id))?.state).toBe("pending");
+}, 240_000);
 
 test("a phone's Approve decides exactly the revision it showed, once, and the card says so", async () => {
   const b = await setup();
@@ -251,36 +295,6 @@ test("Phone approvals standard: a write that changes a setting stays the Board's
   expect([p?.decision, p?.url]).toEqual([undefined, `/#/approvals/${dec.write_id}`]);
   const tap = await b.tap(mine.key, dec, "approve");
   expect([tap.status, ((await tap.json()) as { code: string }).code]).toEqual([403, "forbidden"]);
-}, 240_000);
-
-test("an owner channel's Approve all decides every decision it delivered, each on its own digest, and names what it skipped", async () => {
-  const b = await setup();
-  await b.phone("pixel");
-  const one = await b.ask("first");
-  const two = await b.ask("second");
-  await b.pushed(one);
-  await b.pushed(two);
-  const deps: TapDeps = { decide: b.h.core.writes.decide, covers: async () => true };
-  // The kernel tells a channel how many wait with this one, so the notification can offer to decide them together.
-  const three = await b.ask("third");
-  await b.h.core.notices?.pass();
-  const args = z.object({ requests: z.array(z.object({ webpush: z.object({ payload: z.object({ decision: z.object({ id: z.string() }).optional() }) }) })) });
-  expect(args.parse((await b.h.q("select w.rendered from core.notices n join core.writes w on w.id = n.write_id where n.decision_id = $1", [three.id]))[0]?.rendered).requests[0]?.webpush.payload.decision?.id).toBe(three.id);
-  expect(Number((await b.h.q("select w.args->'decision'->>'pending' as p from core.notices n join core.writes w on w.id = n.write_id where n.decision_id = $1", [three.id]))[0]?.p)).toBe(3);
-  // The third's own notification is delivered too; one decision expired meanwhile is skipped, not approved.
-  await b.h.q("update core.decisions set expires_at = now() - interval '1 second' where id = $1", [two.id]);
-  // A decision that arrives after the button was shown is not decided by it.
-  const before = Number((await b.h.q("select w.args->'decision'->>'before' as b from core.notices n join core.writes w on w.id = n.write_id where n.decision_id = $1", [three.id]))[0]?.b);
-  await new Promise((r) => setTimeout(r, 20));
-  expect(before).toBeGreaterThan(0);
-  const four = await b.ask("fourth");
-  await b.h.core.notices?.pass();
-  const said = await b.h.tx((t) => tapFromChannel(t.tx, t.ws, deps, "push", { answer: "approve", all: true, before, decision: three.id }));
-  expect(said).toContain("Approved 2");
-  const state = async (id: string) => (await b.h.q("select state, via from core.decisions where id = $1", [id]))[0];
-  expect([await state(one.id), await state(three.id)]).toEqual([{ state: "approved", via: "channel" }, { state: "approved", via: "channel" }]);
-  expect((await state(two.id))?.state).toBe("pending");
-  expect((await state(four.id))?.state).toBe("pending");
 }, 240_000);
 
 test("quoting a notification stands for its text: a request shown whole is decided, a Board-only one is not, and the digest still binds", async () => {

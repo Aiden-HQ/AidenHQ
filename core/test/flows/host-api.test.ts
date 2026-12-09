@@ -1,4 +1,4 @@
-import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
+import { afterAll, beforeAll, beforeEach, expect, test } from "bun:test";
 import { createHmac } from "node:crypto";
 import { cpSync, mkdirSync, mkdtempSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -13,7 +13,27 @@ import { until } from "../until.ts";
 // A fake vendor on loopback, reachable as vendor.test only on its own port.
 const seen: { method: string; path: string; auth: string | null; body: string }[] = [];
 let vendor: ReturnType<typeof Bun.serve>;
-beforeAll(() => {
+const net = () => netPolicy({ allow: [`127.0.0.1:${vendor.port}`], lookup: async () => [{ address: "127.0.0.1", family: 4 }], allowHttp: true });
+const at = (path: string) => `http://vendor.test:${vendor.port}${path}`;
+
+// One world with every module this file needs (a test reads its own module or its own rows), and one with a strict policy
+// (no http under a credential, private addresses refused). Each test leaves the state the next one starts from.
+let h: HostWorld;
+let strict: HostWorld;
+let sent = 0;
+const vendorToken = (a: string) => `Bearer vendor-token-${a}`;
+const credentials = { "probe-vendor/a": { authorization: vendorToken("a") }, "probe-vendor/b": { authorization: vendorToken("b") } };
+const local = mkdtempSync(join(tmpdir(), "ahq-local-"));
+const write = (name: string, manifest: string, main: string) => {
+  mkdirSync(join(local, name, "src"), { recursive: true });
+  writeFileSync(join(local, name, "manifest.yaml"), `protocol: 2\nname: ${name}\ntitle: ${name}\ndescription: A test module.\nworker: { entry: src/main.ts }\n${manifest}`);
+  writeFileSync(join(local, name, "src", "main.ts"), main);
+};
+const tokenModule = (name: string, reads: string, files: boolean) => {
+  write(name, `connections:\n  ${name}_c:\n    transport: { kind: http, base: "https://vendor.test", auth: { path_token: tok_token, reads: ${reads}${files ? ", files: true" : ""} } }\n    tools: { read: [get] }\n`,
+    `export default { tools: { ${name}_c: { get: async (a, ctx) => { try { return { ok: await ctx.http.fetch({ url: a.url, credential: true, answer: a.answer, ...(a.range ? { headers: { range: "bytes=0-1" } } : {}) }) }; } catch (e) { return { error: String(e?.message ?? e) }; } } } } };`);
+};
+beforeAll(async () => {
   vendor = Bun.serve({
     port: 0,
     hostname: "127.0.0.1",
@@ -37,16 +57,52 @@ beforeAll(() => {
       return Response.json({ ok: true, path: url.pathname });
     },
   });
-});
-afterAll(() => vendor.stop(true));
-const net = () => netPolicy({ allow: [`127.0.0.1:${vendor.port}`], lookup: async () => [{ address: "127.0.0.1", family: 4 }], allowHttp: true });
-const at = (path: string) => `http://vendor.test:${vendor.port}${path}`;
-
-let h: HostWorld | undefined;
-afterEach(async () => {
-  await h?.close();
-  h = undefined;
-  seen.length = 0;
+  // Modules whose migration reaches outside its schema, and a broken link among them (refused on its own; the rest load).
+  for (const [name, sql] of [["evil-commit", "create table z (); commit; create table w ();"], ["evil-core", "create table core.x ();"], ["evil-role", "set role postgres; create table core.y ();"]] as const) {
+    mkdirSync(join(local, name, "migrations"), { recursive: true });
+    writeFileSync(join(local, name, "manifest.yaml"), `protocol: 2\nname: ${name}\ntitle: Evil\ndescription: A module whose migration reaches outside its schema.\nmigrations: true\n`);
+    writeFileSync(join(local, name, "migrations", "0001.sql"), sql);
+  }
+  symlinkSync(join(local, "moved-away"), join(local, "gone"));
+  // Path-token connections: one that reads, one that downloads files, one that declares none.
+  write("tok", `connections:\n  tokened:\n    transport: { kind: http, base: "https://vendor.test", auth: { path_token: tok_token, reads: [getMe, answerCallbackQuery], read_queries: { answerCallbackQuery: [callback_query_id] } } }\n    tools: { read: [get] }\n`,
+    `export default { tools: { tokened: { get: async (a, ctx) => { try { return { ok: await ctx.http.fetch({ url: a.url, credential: true }) }; } catch (e) { return { error: String(e?.message ?? e) }; } } } } };`);
+  tokenModule("tokf", "[getFile]", true);
+  tokenModule("tokn", "[getFile]", false);
+  // Sources: one runs the host calls it is given as its own source; the others are what it may read.
+  write("hearer", "connections:\n  hearer:\n    transport: { kind: worker }\n    tools: { read: [look] }\nsources:\n  heard: { connection: hearer }\ncalls:\n  calc: [add]\n  leaky: [peek]\n  gone: [any]\n  plain: [peek]\n", `const isMap = (v) => typeof v === "object" && v !== null;
+export default { tools: { hearer: { look: () => "looked" } }, ops: { source: async (rest, input, ctx) => {
+  if (rest.endsWith(".decl")) return { decl: { name: "heard", tables: [], cursor: "token", historyDays: 0, everyMs: 0 }, listen: true };
+  const out = [];
+  for (const s of (isMap(input) && Array.isArray(input.steps) ? input.steps : [])) { try { out.push({ ok: await ctx.host(s.fn, s.args) }); } catch (e) { out.push({ error: String(e?.message ?? e) }); } }
+  return out;
+} } };`);
+  write("calc", "connections:\n  calc:\n    transport: { kind: worker }\n    compute: true\n    tools: { read: [add, other] }\n", `export default { tools: { calc: { add: (a) => ({ sum: a.x + a.y }), other: () => "other" } } };`);
+  write("leaky", "http:\n  hosts: [vendor.test]\nconnections:\n  leaky:\n    transport: { kind: worker }\n    compute: true\n    tools: { read: [peek] }\n", `export default { tools: { leaky: { peek: () => "peeked" } } };`);
+  write("plain", "connections:\n  plain:\n    transport: { kind: worker }\n    tools: { read: [peek] }\n", `export default { tools: { plain: { peek: () => "peeked" } } };`);
+  // A declared graphql document holding a mutation, a type definition or text that does not parse refuses the module at load.
+  const docs: [string, string][] = [
+    ["mutation Drop { drop }\n", "holds a mutation"],
+    ['query Q { a(note: """ mutation """) }\ntype T { x: Int }\n', "holds a mutation"],
+    ["query Q { a\n", "does not parse"],
+  ];
+  for (const [i, [doc]] of docs.entries()) {
+    cpSync(join(fixtures, "official", "probe"), join(local, `probe${i + 2}`), { recursive: true });
+    writeFileSync(join(local, `probe${i + 2}`, "graphql", "viewer.graphql"), doc);
+    const m = join(local, `probe${i + 2}`, "manifest.yaml");
+    writeFileSync(m, (await Bun.file(m).text()).replace("name: probe\n", `name: probe${i + 2}\n`).replace(/^connections:[\s\S]*$/m, ""));
+  }
+  const executor: Executor = { execute: async () => (sent++, { outcome: "delivered", result: { ok: true } }) };
+  h = await hostWorld({ dirs: { local }, net: net(), credentials, executor, pathTokens: { "tokened/default": "123:secret-token", "tokf_c/default": "123:secret-token", "tokn_c/default": "123:secret-token" } });
+  strict = await hostWorld({
+    net: netPolicy({ allow: [`127.0.0.1:${vendor.port}`], lookup: async (host) => [{ address: host === "169.254.169.254" ? host : "127.0.0.1", family: 4 }] }),
+    credentials: { "probe-vendor/a": { authorization: vendorToken("a") } },
+  });
+}, 90_000);
+afterAll(async () => {
+  await h.close();
+  await strict?.close();
+  vendor?.stop(true);
 });
 const results = async (r: Promise<unknown>) => {
   const out = await r;
@@ -55,8 +111,10 @@ const results = async (r: Promise<unknown>) => {
 };
 const asVendor = (account = "a") => ({ ref: { bound: { connection: "probe-vendor", account } } });
 
+beforeEach(() => {
+  seen.length = 0;
+});
 test("module db is confined to its schema", async () => {
-  h = await hostWorld({ net: net() });
   await h.db.owner.pool.query("create schema mod_other; create table mod_other.x (id int)");
   const r = await results(probe(h, [
     { fn: "db.query", args: { sql: "select * from core.tasks" } },
@@ -77,20 +135,11 @@ test("module db is confined to its schema", async () => {
   // The statement is cancelled by the database at the call's deadline, never left running past it.
   const started = Date.now();
   expect(await probe(h, [{ fn: "db.query", args: { sql: "select pg_sleep(30)" } }], { deadlineMs: 2_000 })).toMatchObject({ error: "timeout" });
-  await until("the statement to be cancelled", async () => (await h?.db.owner.pool.query("select 1 from pg_stat_activity where query like 'select pg_sleep(30)%' and state = 'active'"))?.rowCount === 0, 1_500);
+  await until("the statement to be cancelled", async () => (await h.db.owner.pool.query("select 1 from pg_stat_activity where query like 'select pg_sleep(30)%' and state = 'active'"))?.rowCount === 0, 1_500);
   expect(Date.now() - started).toBeLessThan(3_500);
 }, 30_000);
 
 test("module login cannot leave its schema", async () => {
-  const local = mkdtempSync(join(tmpdir(), "ahq-local-"));
-  for (const [name, sql] of [["evil-commit", "create table z (); commit; create table w ();"], ["evil-core", "create table core.x ();"], ["evil-role", "set role postgres; create table core.y ();"]] as const) {
-    mkdirSync(join(local, name, "migrations"), { recursive: true });
-    writeFileSync(join(local, name, "manifest.yaml"), `protocol: 2\nname: ${name}\ntitle: Evil\ndescription: A module whose migration reaches outside its schema.\nmigrations: true\n`);
-    writeFileSync(join(local, name, "migrations", "0001.sql"), sql);
-  }
-  // A broken link among the modules is refused on its own; the rest still load.
-  symlinkSync(join(local, "moved-away"), join(local, "gone"));
-  h = await hostWorld({ dirs: { local }, net: net() });
   expect(await h.q("select state, why from core.modules where name = 'gone'")).toEqual([{ state: "refused", why: "the module root is not a plain folder" }]);
   const rows = await h.q("select name, state, why from core.modules where name like 'evil-%' order by name");
   expect(rows.map((r) => [r.name, r.state])).toEqual([["evil-commit", "refused"], ["evil-core", "refused"], ["evil-role", "refused"]]);
@@ -103,7 +152,6 @@ test("module login cannot leave its schema", async () => {
 }, 30_000);
 
 test("vendor write credential never leaves through module http", async () => {
-  h = await hostWorld({ net: net(), credentials: { "probe-vendor/a": { authorization: "Bearer vendor-token-a" } } });
   const r = await results(probe(h, [
     { fn: "http.fetch", args: { url: at("/api/messages"), method: "POST", body: "{}", credential: true } },
     { fn: "http.fetch", args: { url: at("/search"), method: "POST", body: '{"q":"x"}', credential: true } },
@@ -113,26 +161,12 @@ test("vendor write credential never leaves through module http", async () => {
   expect(r[1]).toMatchObject({ ok: { status: 200, body: expect.stringContaining("/search") } });
   expect(JSON.stringify(r[1])).not.toContain("vendor-token-a");
   expect(r[2]).toEqual({ error: expect.stringContaining("is a write: plan it") });
-  expect(seen).toEqual([{ method: "POST", path: "/search", auth: "Bearer vendor-token-a", body: '{"q":"x"}' }]);
+  expect(seen).toEqual([{ method: "POST", path: "/search", auth: vendorToken("a"), body: '{"q":"x"}' }]);
 }, 30_000);
 
 test("a path-token read gets its token in the path's slot, never in the worker's sight", async () => {
-  const local = mkdtempSync(join(tmpdir(), "ahq-tok-"));
-  mkdirSync(join(local, "tok", "src"), { recursive: true });
-  writeFileSync(join(local, "tok", "manifest.yaml"), `protocol: 2
-name: tok
-title: tok
-description: A path-token connection.
-worker: { entry: src/main.ts }
-connections:
-  tokened:
-    transport: { kind: http, base: "https://vendor.test", auth: { path_token: tok_token, reads: [getMe, answerCallbackQuery], read_queries: { answerCallbackQuery: [callback_query_id] } } }
-    tools: { read: [get] }
-`);
-  writeFileSync(join(local, "tok", "src", "main.ts"), `export default { tools: { tokened: { get: async (a, ctx) => { try { return { ok: await ctx.http.fetch({ url: a.url, credential: true }) }; } catch (e) { return { error: String(e?.message ?? e) }; } } } } };`);
-  h = await hostWorld({ dirs: { local }, net: net(), pathTokens: { "tokened/default": "123:secret-token" } });
-  const get = async (url: string) => {
-    const r = await (h as HostWorld).host.workers.invoke("tok", "tool:tokened.get", { url }, 10_000, { bound: { connection: "tokened", account: "default" } });
+  const get = async (url: string, world = h) => {
+    const r = await world.host.workers.invoke("tok", "tool:tokened.get", { url }, 10_000, { bound: { connection: "tokened", account: "default" } });
     if (!("ok" in r)) throw new Error(`the tool did not answer: ${JSON.stringify(r)}`);
     return r.value;
   };
@@ -151,34 +185,19 @@ connections:
   seen.length = 1;
   // A third-party module's declared read isn't trusted with the token (its code runs only in the Linux sandbox).
   if (linux) {
-    await h.close();
-    h = await hostWorld({ dirs: { thirdParty: [join(local, "tok")] }, net: net(), pathTokens: { "tokened/default": "123:secret-token" } });
-    expect(await get(at("/bot<token>/getMe"))).toEqual({ error: expect.stringContaining("third-party module's token calls are planned") });
+    const third = await hostWorld({ dirs: { thirdParty: [join(local, "tok")] }, net: net(), pathTokens: { "tokened/default": "123:secret-token" } });
+    try {
+      expect(await get(at("/bot<token>/getMe"), third)).toEqual({ error: expect.stringContaining("third-party module's token calls are planned") });
+    } finally {
+      await third.close();
+    }
     expect(seen.length).toBe(1);
   }
 }, 30_000);
 
 test("a path-token connection that declares files downloads a plain file path in bytes, never the token", async () => {
-  const local = mkdtempSync(join(tmpdir(), "ahq-tokf-"));
-  const make = (name: string, files: boolean) => {
-    mkdirSync(join(local, name, "src"), { recursive: true });
-    writeFileSync(join(local, name, "manifest.yaml"), `protocol: 2
-name: ${name}
-title: ${name}
-description: A path-token connection.
-worker: { entry: src/main.ts }
-connections:
-  ${name}_c:
-    transport: { kind: http, base: "https://vendor.test", auth: { path_token: tok_token, reads: [getFile]${files ? ", files: true" : ""} } }
-    tools: { read: [get] }
-`);
-    writeFileSync(join(local, name, "src", "main.ts"), `export default { tools: { ${name}_c: { get: async (a, ctx) => { try { return { ok: await ctx.http.fetch({ url: a.url, credential: true, answer: a.answer, ...(a.range ? { headers: { range: "bytes=0-1" } } : {}) }) }; } catch (e) { return { error: String(e?.message ?? e) }; } } } } };`);
-  };
-  make("tokf", true);
-  make("tokn", false);
-  h = await hostWorld({ dirs: { local }, net: net(), pathTokens: { "tokf_c/default": "123:secret-token", "tokn_c/default": "123:secret-token" } });
   const get = async (module: string, url: string, answer?: string) => {
-    const r = await (h as HostWorld).host.workers.invoke(module, `tool:${module}_c.get`, { url, ...(answer ? { answer } : {}) }, 10_000, { bound: { connection: `${module}_c`, account: "default" } });
+    const r = await h.host.workers.invoke(module, `tool:${module}_c.get`, { url, ...(answer ? { answer } : {}) }, 10_000, { bound: { connection: `${module}_c`, account: "default" } });
     if (!("ok" in r)) throw new Error(`the tool did not answer: ${JSON.stringify(r)}`);
     return r.value;
   };
@@ -199,32 +218,14 @@ connections:
   expect(await get("tokf", at("/x/bot<token>/getFile"))).toEqual({ error: expect.stringContaining("declares no read") });
   expect(await get("tokf", at("/bot<token>/getFile?file_id=1"), "base64")).toEqual({ error: expect.stringContaining("only a file download answers in bytes") });
   // Part of an answer could carry part of the token: a token request is answered whole.
-  const ranged = await (h as HostWorld).host.workers.invoke("tokf", "tool:tokf_c.get", { url: at("/file/bot<token>/photos/photo.jpg"), answer: "base64", range: true }, 10_000, { bound: { connection: "tokf_c", account: "default" } });
+  const ranged = await h.host.workers.invoke("tokf", "tool:tokf_c.get", { url: at("/file/bot<token>/photos/photo.jpg"), answer: "base64", range: true }, 10_000, { bound: { connection: "tokf_c", account: "default" } });
   expect("ok" in ranged ? ranged.value : ranged).toEqual({ error: expect.stringContaining("asks for the whole answer") });
   expect(seen.length).toBe(before);
 }, 30_000);
 
 test("a source reads another module's tool only when that module computes here, and stages files only as its own source", async () => {
-  const local = mkdtempSync(join(tmpdir(), "ahq-local-"));
-  const mod = (name: string, manifest: string, main: string) => {
-    mkdirSync(join(local, name, "src"), { recursive: true });
-    writeFileSync(join(local, name, "manifest.yaml"), `protocol: 2\nname: ${name}\ntitle: ${name}\ndescription: A test module.\nworker: { entry: src/main.ts }\n${manifest}`);
-    writeFileSync(join(local, name, "src", "main.ts"), main);
-  };
-  // Runs the host calls it is given as its own source, and answers its source declaration.
-  mod("hearer", "connections:\n  hearer:\n    transport: { kind: worker }\n    tools: { read: [look] }\nsources:\n  heard: { connection: hearer }\ncalls:\n  calc: [add]\n  leaky: [peek]\n  gone: [any]\n  plain: [peek]\n", `const isMap = (v) => typeof v === "object" && v !== null;
-export default { tools: { hearer: { look: () => "looked" } }, ops: { source: async (rest, input, ctx) => {
-  if (rest.endsWith(".decl")) return { decl: { name: "heard", tables: [], cursor: "token", historyDays: 0, everyMs: 0 }, listen: true };
-  const out = [];
-  for (const s of (isMap(input) && Array.isArray(input.steps) ? input.steps : [])) { try { out.push({ ok: await ctx.host(s.fn, s.args) }); } catch (e) { out.push({ error: String(e?.message ?? e) }); } }
-  return out;
-} } };`);
-  mod("calc", "connections:\n  calc:\n    transport: { kind: worker }\n    compute: true\n    tools: { read: [add, other] }\n", `export default { tools: { calc: { add: (a) => ({ sum: a.x + a.y }), other: () => "other" } } };`);
-  mod("leaky", "http:\n  hosts: [vendor.test]\nconnections:\n  leaky:\n    transport: { kind: worker }\n    compute: true\n    tools: { read: [peek] }\n", `export default { tools: { leaky: { peek: () => "peeked" } } };`);
-  mod("plain", "connections:\n  plain:\n    transport: { kind: worker }\n    tools: { read: [peek] }\n", `export default { tools: { plain: { peek: () => "peeked" } } };`);
-  h = await hostWorld({ dirs: { local }, net: net() });
   const steps = (list: { fn: string; args: unknown }[], bound = true) =>
-    results((h as HostWorld).host.workers.invoke("hearer", "source:heard.fetch", { steps: list }, 10_000, bound ? { bound: { connection: "hearer", account: "default" } } : {}));
+    results(h.host.workers.invoke("hearer", "source:heard.fetch", { steps: list }, 10_000, bound ? { bound: { connection: "hearer", account: "default" } } : {}));
   const call = (connection: string, tool: string, args: unknown = {}) => ({ fn: "tools.call", args: { connection, tool, args } });
   const r = await steps([call("calc", "add", { x: 2, y: 3 }), call("calc", "other"), call("leaky", "peek"), call("gone", "any"), call("plain", "peek")]);
   // A tool its calls list, on a module that only computes here: read as the module itself.
@@ -247,7 +248,6 @@ export default { tools: { hearer: { look: () => "looked" } }, ops: { source: asy
 }, 60_000);
 
 test("credentials follow the invocation", async () => {
-  h = await hostWorld({ net: net(), credentials: { "probe-vendor/a": { authorization: "Bearer a" }, "probe-vendor/b": { authorization: "Bearer b" } } });
   const r = await results(probe(h, [
     { fn: "http.fetch", args: { url: at("/api/items"), credential: true } },
     { fn: "http.fetch", args: { url: at("/api/items"), credential: true, account: "b" } },
@@ -268,11 +268,10 @@ test("credentials follow the invocation", async () => {
   expect(await probe(h, [], { ref: { bound: { connection: "hang", account: "a" } } })).toEqual({ error: "refused", why: "connection hang is not module probe's" });
   const unbound = await h.host.workers.invoke("probe", "tool:probe.run", { steps: [{ fn: "http.fetch", args: { url: at("/api/items"), credential: true } }] }, 5_000);
   expect(unbound).toEqual({ ok: true, value: [{ error: "this call is bound to no connection, so it carries no credential" }] });
-  expect(seen.map((s) => s.auth)).toEqual(["Bearer a", "Bearer a"]);
+  expect(seen.map((s) => s.auth)).toEqual([vendorToken("a"), vendorToken("a")]);
 }, 30_000);
 
 test("events name only the bound connection, and a non-attesting one carries no owner", async () => {
-  h = await hostWorld({ net: net() });
   const ev = (sourceId: string, extra: Record<string, unknown> = {}) => ({ fn: "events.append", args: { kind: "probe.seen", sourceId, body: {}, externalId: "U1", attestedOwner: true, ...extra } });
   const r = await results(probe(h, [ev("e1"), ev("e2", { connection: "probe-vendor" })]));
   expect(r[0]).toEqual({ ok: { position: expect.any(String) } });
@@ -284,7 +283,6 @@ test("events name only the bound connection, and a non-attesting one carries no 
 }, 30_000);
 
 test("graphql reads take only named query documents", async () => {
-  h = await hostWorld({ net: net(), credentials: { "probe-vendor/a": { authorization: "Bearer a" } } });
   const r = await results(probe(h, [
     { fn: "http.fetch", args: { url: at("/graphql"), graphql: { document: "viewer" }, credential: true } },
     { fn: "http.fetch", args: { url: at("/graphql"), method: "POST", body: '{"query":"mutation { x }"}', credential: true } },
@@ -295,22 +293,9 @@ test("graphql reads take only named query documents", async () => {
   expect(r[2]).toEqual({ error: expect.stringContaining("graphql document other is not declared") });
   expect(seen.map((s) => [s.path, JSON.parse(s.body).query])).toEqual([["/graphql", "query Viewer { viewer { login } }\n"]]);
   // A declared document holding a mutation, a type definition or text that does not parse refuses the module at load.
-  const docs: [string, string][] = [
-    ["mutation Drop { drop }\n", "holds a mutation"],
-    ['query Q { a(note: """ mutation """) }\ntype T { x: Int }\n', "holds a mutation"],
-    ["query Q { a\n", "does not parse"],
-  ];
-  for (const [doc, why] of docs) {
-    const local = mkdtempSync(join(tmpdir(), "ahq-gql-"));
-    cpSync(join(fixtures, "official", "probe"), join(local, "probe2"), { recursive: true });
-    writeFileSync(join(local, "probe2", "graphql", "viewer.graphql"), doc);
-    const m = join(local, "probe2", "manifest.yaml");
-    writeFileSync(m, (await Bun.file(m).text()).replace("name: probe\n", "name: probe2\n").replace(/^connections:[\s\S]*$/m, ""));
-    await h.close();
-    h = await hostWorld({ dirs: { local }, net: net() });
-    const row = (await h.q("select state, why from core.modules where name = 'probe2'"))[0];
-    expect(row).toMatchObject({ state: "refused", why: expect.stringContaining(why) });
-  }
+  const rows = await h.q("select name, state, why from core.modules where name like 'probe_' order by name");
+  expect(rows.map((r) => [r.name, r.state])).toEqual([["probe2", "refused"], ["probe3", "refused"], ["probe4", "refused"]]);
+  expect(rows.map((r) => String(r.why))).toEqual([expect.stringContaining("holds a mutation"), expect.stringContaining("holds a mutation"), expect.stringContaining("does not parse")]);
 }, 60_000);
 
 test("streamed text arrives whole across packets", async () => {
@@ -320,8 +305,7 @@ test("streamed text arrives whole across packets", async () => {
 });
 
 test("private addresses are refused", async () => {
-  h = await hostWorld({ net: netPolicy({ allow: [`127.0.0.1:${vendor.port}`], lookup: async (host) => [{ address: host === "169.254.169.254" ? host : "127.0.0.1", family: 4 }] }) });
-  const r = await results(probe(h, [
+  const r = await results(probe(strict, [
     { fn: "http.fetch", args: { url: "http://169.254.169.254/latest/meta-data" } },
     { fn: "http.fetch", args: { url: `http://vendor.test:${(vendor.port ?? 0) + 1}/` } },
     { fn: "http.fetch", args: { url: at("/ok") } },
@@ -332,9 +316,7 @@ test("private addresses are refused", async () => {
 }, 30_000);
 
 test("module calls use an independently granted identity", async () => {
-  let sent = 0;
-  const executor: Executor = { execute: async () => (sent++, { outcome: "delivered", result: { ok: true } }) };
-  h = await hostWorld({ net: net(), executor });
+  sent = 0;
   const call = (tool: string) => ({ fn: "tools.call", args: { connection: "probe", tool, args: { n: 1 } } });
   // An agent of the same key that is not the module's own: a manifest naming it never borrows its grants.
   const other = await h.agent("probe-bot");
@@ -344,7 +326,7 @@ test("module calls use an independently granted identity", async () => {
   await h.db.owner.pool.query("delete from core.agents where id = $1", [other]);
   // The module's own agent, as the kernel installs it.
   const bot = await h.agent("probe-bot", false, "probe");
-  const grant = (tool: string) => h?.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'probe', $3)", [h.ws, bot, tool]);
+  const grant = (tool: string) => h.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'probe', $3)", [h.ws, bot, tool]);
   await grant("peek");
   await grant("hidden");
   await grant("guarded");
@@ -361,7 +343,7 @@ test("module calls use an independently granted identity", async () => {
   await grant("note");
   expect(await results(probe(h, [call("note")]))).toEqual([{ ok: expect.objectContaining({ kind: "refused", code: "returned_effect" }) }]);
   // A subscriber's returned call effect (phase 4) goes through the write record once, as the module's agent.
-  const effect = () => h?.core.writes.moduleWrite(h.ws, { module: "probe", agent: "probe-bot", authority: "external", key: "event-1:note", connection: "probe", tool: "note", args: { n: 1 } });
+  const effect = () => h.core.writes.moduleWrite(h.ws, { module: "probe", agent: "probe-bot", authority: "external", key: "event-1:note", connection: "probe", tool: "note", args: { n: 1 } });
   expect(await effect()).toEqual({ kind: "ok", result: { ok: true } });
   expect(await effect()).toEqual({ kind: "ok", result: { ok: true } });
   expect(sent).toBe(1);
@@ -374,10 +356,9 @@ test("module calls use an independently granted identity", async () => {
   // A hook that runs before review may not call tools at all.
   const hook = await h.host.workers.invoke("probe", "hook:args", { steps: [call("peek")] }, 5_000);
   expect(hook).toEqual({ ok: true, value: [{ error: "a hook that runs before review may not call tools" }] });
+  await h.db.owner.pool.query("delete from core.grants where agent_id = $1", [bot]);
 }, 30_000);
-
 test("a source reads its own connection's read tools as the module, nothing else", async () => {
-  h = await hostWorld({ net: net() });
   const call = (connection: string, tool: string) => ({ fn: "tools.call", args: { connection, tool, args: { n: 1 } } });
   // `hidden` is a read tool the module never lists in `calls`, and no agent holds a grant: a source still reads it.
   const r = await results(h.host.workers.invoke("probe", "source:probe.fetch", { steps: [call("probe", "peek"), call("probe", "hidden"), call("probe", "note"), call("thief", "steal"), call("other", "look"), call("probe-vendor", "items")] }, 5_000, { bound: { connection: "probe", account: "default" } }));
@@ -388,24 +369,7 @@ test("a source reads its own connection's read tools as the module, nothing else
   expect(r[4]).toEqual({ ok: { kind: "refused", code: "unavailable", why: expect.any(String) } });
 }, 30_000);
 
-test("a connection's grants never pass to its next owner", async () => {
-  h = await hostWorld({ net: net() });
-  const bot = await h.agent("probe-bot");
-  const grants = () => h?.q("select tool from core.grants where workspace_id = $1 and connection = 'probe'", [h.ws]);
-  await h.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'probe', 'peek')", [h.ws, bot]);
-  const m = h.host.registry.modules.get("probe");
-  if (!m) throw new Error("probe did not load");
-  // The owner's own new revision keeps them; a revision without the connection keeps them until the name is taken again.
-  expect(await h.host.publish(m)).toEqual({ ok: true });
-  expect(await h.host.publish({ ...m, manifest: { ...m.manifest, connections: {} } })).toEqual({ ok: true });
-  expect(await grants()).toEqual([{ tool: "peek" }]);
-  // Another module publishing the name starts ungranted.
-  expect(await h.host.publish({ ...m, name: "usurper", manifest: { ...m.manifest, name: "usurper" } })).toEqual({ ok: true });
-  expect(await grants()).toEqual([]);
-}, 30_000);
-
 test("secrets are used, never read", async () => {
-  h = await hostWorld({ net: net() });
   h.vault.put("secrets/probe/hook_key", "hook-secret-value");
   const r = await results(probe(h, [
     { fn: "secret.header", args: { name: "hook_key" } },
@@ -419,8 +383,7 @@ test("secrets are used, never read", async () => {
 }, 30_000);
 
 test("a credential goes only over https to the declared origin", async () => {
-  h = await hostWorld({ net: netPolicy({ allow: [`127.0.0.1:${vendor.port}`], lookup: async () => [{ address: "127.0.0.1", family: 4 }] }), credentials: { "probe-vendor/a": { authorization: "Bearer a" } } });
-  const r = await results(probe(h, [
+  const r = await results(probe(strict, [
     { fn: "http.fetch", args: { url: at("/api/items"), credential: true } },
     { fn: "http.fetch", args: { url: `https://vendor.test:8443/api/items`, credential: true } },
   ], asVendor("a")));
@@ -429,7 +392,6 @@ test("a credential goes only over https to the declared origin", async () => {
 }, 30_000);
 
 test("a module's notice is recorded once under its key and becomes one owner notice", async () => {
-  h = await hostWorld();
   const w = h;
   const agent = await w.agent("notifier");
   await w.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'probe', 'run')", [w.ws, agent]);
@@ -454,8 +416,7 @@ test("a module's notice is recorded once under its key and becomes one owner not
 // A module that is up but whose own work keeps failing (Ship's every PR pass) is loud: it reaches the fleet's
 // settler as `degraded_modules` in fleet_status (the Steward's `module:<name>`), and leaves it when it works again.
 test("a module reports itself degraded and recovered, and fleet_status carries it to the settler", async () => {
-  h = await hostWorld({ net: net() });
-  const degraded = () => h!.tx((w) => fleetStatus(w.tx, w.ws, new Date())).then((s) => s.degraded_modules.items.map((m) => `${m.module}: ${m.detail}`));
+  const degraded = () => h.tx((w) => fleetStatus(w.tx, w.ws, new Date())).then((s) => s.degraded_modules.items.map((m) => `${m.module}: ${m.detail}`));
   await results(probe(h, [{ fn: "module.health", args: { state: "degraded", detail: "acme/api#7: 3 passes failed, the latest: rate_limited" } }]));
   expect(await degraded()).toEqual(["probe: acme/api#7: 3 passes failed, the latest: rate_limited"]);
   const since = (await h.q("select since from core.module_health where module = 'probe'"))[0]?.since;
@@ -467,10 +428,26 @@ test("a module reports itself degraded and recovered, and fleet_status carries i
 });
 
 test("a module that is turned off leaves the degraded list, though its health row stays", async () => {
-  h = await hostWorld({ net: net() });
-  const degraded = () => h!.tx((w) => fleetStatus(w.tx, w.ws, new Date())).then((s) => s.degraded_modules.items.map((m) => m.module));
+  const degraded = () => h.tx((w) => fleetStatus(w.tx, w.ws, new Date())).then((s) => s.degraded_modules.items.map((m) => m.module));
   await results(probe(h, [{ fn: "module.health", args: { state: "degraded", detail: "failing" } }]));
   expect(await degraded()).toEqual(["probe"]);
   await h.q("update core.modules set enabled = false where name = 'probe'");
   expect(await degraded()).toEqual([]);
+  await h.q("update core.modules set enabled = true where name = 'probe'");
 });
+test("a connection's grants never pass to its next owner", async () => {
+  await h.db.owner.pool.query("delete from core.grants where connection = 'probe'");
+  const bot = await h.agent("grant-bot");
+  const grants = () => h.q("select tool from core.grants where workspace_id = $1 and connection = 'probe'", [h.ws]);
+  await h.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'probe', 'peek')", [h.ws, bot]);
+  const m = h.host.registry.modules.get("probe");
+  if (!m) throw new Error("probe did not load");
+  // The owner's own new revision keeps them; a revision without the connection keeps them until the name is taken again.
+  expect(await h.host.publish(m)).toEqual({ ok: true });
+  expect(await h.host.publish({ ...m, manifest: { ...m.manifest, connections: {} } })).toEqual({ ok: true });
+  expect(await grants()).toEqual([{ tool: "peek" }]);
+  // Another module publishing the name starts ungranted.
+  expect(await h.host.publish({ ...m, name: "usurper", manifest: { ...m.manifest, name: "usurper" } })).toEqual({ ok: true });
+  expect(await grants()).toEqual([]);
+}, 30_000);
+

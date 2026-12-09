@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { chmodSync, cpSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -14,6 +14,18 @@ import { until } from "../until.ts";
 const worlds: HostWorld[] = [];
 afterEach(async () => {
   for (const w of worlds.splice(0)) await w.close();
+});
+// The library and the `notes` module share one world for the previews: each test pins `notes` at its own instance commit
+// (the world reads whichever instance repository is current), and the round trips and the advisory check boot their own.
+let current: Instance;
+let hubWorld: HostWorld;
+let exported: { dir: string; clean: Clean } | undefined;
+beforeAll(async () => {
+  hubWorld = await start({ repos: { tree: (r, s, d, max) => current.repos.tree(r, s, d, max) }, local: localRoot() });
+  worlds.splice(worlds.indexOf(hubWorld), 1);
+}, 90_000);
+afterAll(async () => {
+  await hubWorld?.close();
 });
 
 const hub = join(import.meta.dir, "../../modules/library-hub");
@@ -123,12 +135,14 @@ async function call(w: HostWorld, agent: AgentId, c: { connection: string; tool:
 const agentOf = async (w: HostWorld, key: string): Promise<AgentId> => (await w.q("select id from core.agents where key = $1", [key]))[0]?.id ?? fail(`no agent ${key}`);
 
 test("share refuses secret-shaped content and binds the digest", async () => {
-  const inst = instance();
-  const w = await start({ repos: inst.repos, local: localRoot() });
+  const inst = (current = instance());
+  const w = hubWorld;
   await pin(w, inst, inst.sha);
   // The protocol 2 package: manifest, worker source and migrations, exactly as the instance commit holds them.
   const first = clean(await preview(w, "notes"));
   expect(first.sha).toBe(inst.sha);
+  // What the round trips install: the clean export, written out as a marketplace extract would.
+  exported = { dir: await extract(w, first), clean: first };
   expect(first.files.map((f) => f.path)).toEqual(["agents/note-keeper/AGENTS.md", "manifest.yaml", "migrations/0001_notes.sql", "src/main.ts"]);
   const source = await textOf(w, "notes", "src/main.ts");
   expect(clean(await preview(w, "notes")).digest).toBe(first.digest);
@@ -151,7 +165,8 @@ test("share refuses secret-shaped content and binds the digest", async () => {
 test("the scan matches vault values in the kernel", async () => {
   const value = "vault-value-9f8e7d6c5b4a";
   const inst = instance({ "prompts/howto.md": `Connect with ${Buffer.from(value).toString("base64")} and settle the Acme Robotics Ltd account.\n`, "agents/note-keeper/AGENTS.md": "Report to library.keeper and the modules/other/ folder.\n" });
-  const w = await start({ repos: inst.repos, local: localRoot() });
+  current = inst;
+  const w = hubWorld;
   await pin(w, inst, inst.sha);
   w.vault.put("secrets/notes/api_key", value);
   await w.q("insert into core.settings (workspace_id, key, value) values ($1, 'instance_name', '\"Acme Robotics Ltd\"')", [w.ws]);
@@ -179,10 +194,11 @@ test("the scan matches vault values in the kernel", async () => {
 
 test("a share reads only the pinned module's own package", async () => {
   const inst = instance({ ".env": "DB_PASSWORD=plain-password-here\n", "scratch/todo.txt": "later\n", "prompts/pin.md": "Unlock with 4821 at https://git.example.test/private-market.\n", "prompts/auth.md": "Send the Bearer header with pw12345.\n", "src/config.json": JSON.stringify({ password: 'qu"ote\\back-slash' }), "src/run.sh": "#!/bin/sh\n" });
+  current = inst;
   chmodSync(join(inst.work.dir, "modules/notes/src/run.sh"), 0o755);
   const sha = inst.work.commit({});
   inst.push();
-  const w = await start({ repos: inst.repos, local: localRoot() });
+  const w = hubWorld;
   w.vault.put("secrets/notes/pin", "4821");
   w.vault.put("secrets/notes/db", 'qu"ote\\back-slash');
   // A short field named like a secret counts; a token type does not.
@@ -221,13 +237,7 @@ async function extract(w: HostWorld, x: Clean): Promise<string> {
 }
 
 async function roundTrip(tier: "local" | "third-party") {
-  const inst = instance();
-  const w = await start({ repos: inst.repos, local: localRoot() });
-  await pin(w, inst, inst.sha);
-  const x = clean(await preview(w, "notes"));
-  const dir = await extract(w, x);
-  await w.close();
-  worlds.splice(worlds.indexOf(w), 1);
+  const { dir, clean: x } = exported ?? fail("the first test exports the share");
   // A second instance installs the share: its digest is the one previewed, its migration runs on mod_notes, and its
   // write tool applies once with a kernel receipt.
   const b = await start(tier === "local" ? { local: dirname(dir) } : { thirdParty: [dir] });
