@@ -298,12 +298,18 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
             }
             if (out.note) await notice(w, i.task, { body: out.note, by: actor, effectKey: effectKey(i.item, "finish:note"), item: i.item });
             const next = await applyPending(w, { agent: i.agent, task: i.task }, { kind: "finished", run: ref.attempt, now: w.now() });
-            // The requesting agent hears the answer in this same transaction; a child ending NO_REPLY tells nobody.
+            // The requesting agent hears the outcome in this same transaction: the answer, or, from a child that did not finish, that it
+            // failed (as `end` tells it, under the same key), so it never waits on a child that stopped. A child ending NO_REPLY tells nobody.
             const answer = out.reply || out.note;
-            const requester = answer ? await requesterOf(w, i.task) : undefined;
-            if (answer && requester?.kind === "agent") {
-              const body = { kind: "child.done", child: i.task, reply: answer };
-              await enqueue(w, { agent: requester.agent, task: requester.task, key: `done:${i.item}`, input: { sender: actor, authority: ref.authority, body } });
+            const requester = answer || ended.kind === "failed" ? await requesterOf(w, i.task) : undefined;
+            if (requester?.kind === "agent") {
+              if (ended.kind === "failed") {
+                const body = { kind: "child.failed", child: i.task, number: await numberOf(w, i.task), why: ended.why };
+                await enqueue(w, { agent: requester.agent, task: requester.task, key: `failed:${ref.attempt}`, input: { sender: actor, authority: ref.authority, body } });
+              } else if (answer) {
+                const body = { kind: "child.done", child: i.task, reply: answer };
+                await enqueue(w, { agent: requester.agent, task: requester.task, key: `done:${i.item}`, input: { sender: actor, authority: ref.authority, body } });
+              }
             }
             // After P3, and only when nothing newer is owed: input that arrived during the run is the next item's, and closing
             // now would ack it unread.
