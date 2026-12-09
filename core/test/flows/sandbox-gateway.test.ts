@@ -57,7 +57,7 @@ async function makeRepo(bare: string, n: number): Promise<string[]> {
 }
 
 // A session sandbox on work item w1, held live by run-1, with a $5 envelope; its repos served by `codeHost`.
-async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpec>; agent?: { repos?: string[]; web?: boolean }; codeHost?: CodeHost; listed?: (repo: string) => boolean; clone?: (repo: string) => boolean; catalog?: (ws: WorkspaceId) => Catalog; reads?: (ref: AttemptRef, c: ToolCall) => unknown | Promise<unknown>; upstream?: string; trueUp?: (generation: string) => Promise<number | undefined>; instanceRepo?: string; price?: (m: string) => CatalogModel | "unlisted"; provider?: "chatgpt" | "claude"; chatgpt?: (body: Record<string, unknown>) => Response; claude?: (body: Record<string, unknown>) => Response; stream?: (ref: AttemptRef, delta: string) => void } = {}) {
+async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpec>; agent?: { repos?: string[]; web?: boolean }; codeHost?: CodeHost; listed?: (repo: string) => boolean; clone?: (repo: string) => boolean; catalog?: (ws: WorkspaceId) => Catalog; reads?: (ref: AttemptRef, c: ToolCall) => unknown | Promise<unknown>; upstream?: string; trueUp?: (generation: string) => Promise<number | undefined>; instanceRepo?: string; price?: (m: string) => CatalogModel | "cold" | "unlisted"; listWaitMs?: number; provider?: "chatgpt" | "claude"; chatgpt?: (body: Record<string, unknown>) => Response; claude?: (body: Record<string, unknown>) => Response; stream?: (ref: AttemptRef, delta: string) => void } = {}) {
   const db = await withDb();
   cleanup.push(() => db.drop());
   const ws = WorkspaceId.parse(crypto.randomUUID());
@@ -150,6 +150,7 @@ async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpe
       resolve: (m) => (m === "role:checker" ? MODEL : m),
       // The ChatGPT plan lists its own models: the test's one under a plan price.
       price: (m, provider = "openrouter") => (provider === "claude" ? (m === MODEL ? { ...PRICE, in: 2 } : "unlisted") : provider === "chatgpt" ? (m === MODEL ? { ...PRICE, in: 3 } : "unlisted") : m === MODEL ? PRICE : (o.price?.(m) ?? "unlisted")),
+      ...(o.listWaitMs !== undefined ? { listWaitMs: o.listWaitMs } : {}),
       openrouterKey: () => "or-key",
       upstream: o.upstream ?? or.url,
       trueUp: o.trueUp ?? (async () => 0.25),
@@ -1484,6 +1485,21 @@ test("a model no upstream serves with the deferral protocol is asked again witho
   // Another model still asks.
   await (await w.post("/api/v1/responses", { model: MODEL, input: "c", stream: true, tools })).text();
   expect(w.or.requests.map((r) => r.body["deferred_tools"] !== undefined)).toEqual([true, false, false, true]);
+});
+
+test("a call that arrives while the model list loads waits for it; one the list never reaches is refused as loading", async () => {
+  const OTHER = "openai/gpt-late";
+  let polls = 0;
+  const w = await world({ spec: { models: [MODEL, OTHER] }, price: (m) => (m === OTHER ? (++polls < 3 ? "cold" : PRICE) : "unlisted") });
+  w.or.reply({ events: answer("late") });
+  const ok = await w.post("/api/v1/responses", { model: OTHER, input: "a", stream: true });
+  expect(ok.status).toBe(200);
+  expect(await ok.text()).toContain("late");
+  expect(polls).toBe(3);
+  const never = await world({ spec: { models: [MODEL, OTHER] }, listWaitMs: 150, price: (m) => (m === OTHER ? "cold" : "unlisted") });
+  const refused = await never.post("/api/v1/responses", { model: OTHER, input: "a", stream: true });
+  expect(refused.status).toBe(503);
+  expect(never.or.requests).toHaveLength(0);
 });
 
 // Last in the file: an account that refuses the protocol is remembered for the process.

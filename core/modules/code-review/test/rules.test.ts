@@ -39,10 +39,10 @@ test("a tier no combo gates asks for no review, only what an earlier mandatory r
 test("a push review is waited on only once a push queued it, and rounds used up leave the opening review standing", () => {
   const sensitive = { name: "sensitive" as const, cfg: entry.tiers.sensitive };
   const B = "b".repeat(40);
-  const opener = run({ engine: "codex-native", model: "openai/gpt-6.2-sol", effort: "medium" });
+  const opener = run({ engine: "codex-native", model: "~openai/gpt-terra-latest", effort: "medium" });
   // Moved to B with rounds left: B waits on its own review.
   expect(codes(facts({ tier: sensitive, head: B, seen: B, runs: [opener] }))).toEqual(["not_started"]);
-  const push = run({ head: B, moment: "push", engine: "codex-native", model: "openai/gpt-6.2-sol", effort: "low", status: "running", posted: null });
+  const push = run({ head: B, moment: "push", engine: "codex-native", model: "~openai/gpt-terra-latest", effort: "low", status: "running", posted: null });
   expect(codes(facts({ tier: sensitive, head: B, seen: B, runs: [opener, push] }))).toEqual(["running"]);
   // Rounds used up: the opening review stands for B.
   const spent = facts({ tier: { name: "standard", cfg: { ...entry.tiers.standard, push_rounds: 1 } }, head: B, seen: B, rounds: 1, runs: [run()] });
@@ -91,7 +91,7 @@ test("the commit status says pass, what is open, what cannot run, or that a revi
 
 test("a review of an earlier head still unposted holds the head the PR moved on to", () => {
   const B = "b".repeat(40);
-  const earlier = run({ head: B, moment: "push", engine: "codex-native", model: "openai/gpt-6.2-sol", effort: "low", status: "done", posted: "pending" });
+  const earlier = run({ head: B, moment: "push", engine: "codex-native", model: "~openai/gpt-terra-latest", effort: "low", status: "done", posted: "pending" });
   const standing = { name: "standard" as const, cfg: { ...entry.tiers.standard, push_rounds: 1 } };
   expect(codes(facts({ tier: standing, head: "c".repeat(40), seen: "c".repeat(40), rounds: 1, runs: [run(), earlier] }))).toEqual(["running"]);
   expect(verdict(facts({ tier: standing, head: "c".repeat(40), seen: "c".repeat(40), rounds: 1, runs: [run(), { ...earlier, posted: "posted" }] })).verdict).toBe("pass");

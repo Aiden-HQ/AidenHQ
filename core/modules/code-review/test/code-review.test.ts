@@ -256,7 +256,7 @@ test("the review gate is an op the merge rule reads", async () => {
 test("the head's tier comes from the PR's changed files, and a refused read fails the delivery", async () => {
   h = await fresh({ code_review: { repos: [{ repo: REPO }] } }, [{ filename: ".github/workflows/ci.yml", additions: 3, deletions: 1 }]);
   await deliver(h, event("pull_request.opened", A));
-  // The default rules make a change to .github/ sensitive: the sensitive tier's opening combo (Codex review, Sol) is queued.
+  // The default rules make a change to .github/ sensitive: the sensitive tier's opening combo (Codex review, Terra) is queued.
   expect(await rows(h, `select tier from ${T}.prs`)).toEqual([{ tier: "sensitive" }]);
   expect(await rows(h, `select engine from ${T}.runs`)).toEqual([{ engine: "codex-native" }]);
 });
@@ -395,7 +395,7 @@ test("an Engineer's box may call the models the gate's reviews run: every watche
   h = await fresh({ code_review: { repos: [{ repo: REPO, by_tier: { standard: { on_open: [{ engine: "codex", model: "acme/special-model", effort: "low", mandatory: true }, { engine: "codex", model: "acme/optional", effort: "low", mandatory: false }], on_push: [] } } }] } });
   const got = (await op(h, "review:models", {})) as string[];
   expect(got).toContain("acme/special-model");
-  expect(got).toContain("openai/gpt-6.2-sol");
+  expect(got).toContain("~openai/gpt-terra-latest");
   expect(got).not.toContain("acme/optional");
   // The canary probes every combo on its engine's route, mandatory or not.
   const targets = await op(h, "review:targets", {});

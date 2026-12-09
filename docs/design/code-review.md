@@ -60,9 +60,9 @@ code_review:
       by_tier:                   # per tier, its own fields over the preset's
         sensitive:
           on_open:               # a list of combos (at most 4), each its own run and post; [] runs none
-            - { engine: codex-native, model: "openai/gpt-6.2-sol", effort: medium, mandatory: true }   # mandatory gates merges
+            - { engine: codex-native, model: "~openai/gpt-terra-latest", effort: medium, mandatory: true }   # mandatory gates merges
           on_push:               # only the new changes since the last reviewed head
-            - { engine: codex-native, model: "openai/gpt-6.2-sol", effort: low, mandatory: true }
+            - { engine: codex-native, model: "~openai/gpt-terra-latest", effort: low, mandatory: true }
           push_rounds: 2         # pushes per PR in the tier that get an on_push review; null: every push
       drafts: false
       forks: manual              # manual: only when someone with write access asks; auto: like any PR
@@ -166,8 +166,8 @@ code review's service and recipe, and the computer image.
   |---|---|---|---|
   | `skip` | none | none | 0 |
   | `trivial` | codex, deepseek flash, medium | none | 0 |
-  | `standard` | codex, deepseek flash, medium | codex-native, Sol 6.2, low | 1 |
-  | `sensitive` | codex-native Sol 6.2 medium | codex-native, Sol 6.2, low | 2 |
+  | `standard` | codex, deepseek flash, medium | codex-native, Terra, low | 1 |
+  | `sensitive` | codex-native Terra medium | codex-native, Terra, low | 2 |
 
 - **Classification.** The service classifies a head when any input changed since the last classification (head, base branch,
   author kind, the repo's class and rules), then triggers, so a head's first review already uses its tier. The tier is the
