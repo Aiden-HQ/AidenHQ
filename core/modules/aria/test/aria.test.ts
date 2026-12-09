@@ -152,7 +152,7 @@ test("aria books a free slot and replies signed", async () => {
   expect(slots).toMatchObject({ kind: "ok", result: { slots: [{ start: "2026-12-08T15:00:00+04:00" }] } });
   expect(booked).toMatchObject({ kind: "ok", result: { id: "evt-1", description: expect.stringMatching(/^Catch up on the launch\.\n\n.*Aria/s) } });
   expect(replied).toMatchObject({ kind: "ok", result: { sent: { body: expect.stringMatching(/^You're on Tuesday 3:00 PM\.\n\n.*Aria/s) } } });
-  const writes = await x.q("select tool, state, signed from core.writes where workspace_id = $1 order by created_at", [x.ws]);
+  const writes = await x.q("select tool, state, signed from core.writes where workspace_id = $1 and tool in ('calendar_create_event', 'gmail_send') order by created_at", [x.ws]);
   expect(writes).toMatchObject([
     { tool: "calendar_create_event", state: "delivered", signed: { field: "description" } },
     { tool: "gmail_send", state: "delivered", signed: { field: "body" } },

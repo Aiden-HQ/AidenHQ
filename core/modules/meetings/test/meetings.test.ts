@@ -1,7 +1,7 @@
 // Meetings on the real module host and Postgres: a Meet document read whole from Drive through the kernel, matched to the
 // calendar in code, published as a note on mod_meetings, carried into src_meetings by the `meetings` source with one
 // `meeting_published` event per note revision, and the owner's actions filed once each. Synthetic documents only.
-import { expect, test } from "bun:test";
+import { afterEach, expect, test } from "bun:test";
 import { z } from "zod";
 import { AgentId, type TaskId } from "../../../src/kinds/index.ts";
 import type { ToolResult } from "../../../src/writes/index.ts";
@@ -11,8 +11,22 @@ import { DECLARED } from "../src/worker.ts";
 import { resetSettings, sharedWorld, truncateModules } from "../../../test/shared-world.ts";
 import { meetingsWorld } from "./world.ts";
 
-// One world for the file, emptied before each journey; journeys use their own ids and read only theirs.
-const fresh = sharedWorld(() => meetingsWorld(), async (w) => (await truncateModules(w, "meetings", "src_meetings"), await resetSettings(w)));
+// One world for the file, emptied before each journey; journeys use their own ids and read only theirs. The journeys that run the
+// source's passes move the world's clock and the source's read position, so each boots a world of its own, closed after it.
+const own: HostWorld[] = [];
+afterEach(async () => {
+  for (const w of own.splice(0)) await w.close();
+}, 30_000);
+const alone = async () => {
+  const w = await meetingsWorld();
+  own.push(w);
+  return w;
+};
+const fresh = sharedWorld(() => meetingsWorld(), async (w) => {
+  await truncateModules(w, "meetings", "src_meetings");
+  await resetSettings(w);
+  await w.db.owner.pool.query("delete from events.log where source = 'meetings'");
+});
 let h: HostWorld;
 
 type Dict = Record<string, unknown>;
@@ -86,7 +100,7 @@ test("every declared input schema is one the kernel checks arguments against", (
 });
 
 test("the meetings source is connected when the module loads, with nothing to sign in to", async () => {
-  h = await fresh();
+  h = await alone();
   const pass = await connect(h);
   const [scope] = await pass("the source's scope starts", async () => {
     const r = await h?.q("select account, scope, state from core.source_scopes where source = 'meetings'");
@@ -96,7 +110,7 @@ test("the meetings source is connected when the module loads, with nothing to si
 }, 60_000);
 
 test("with bulk ingest off, a Meet transcript read in pages becomes one note, one src_meetings row and one routine run", async () => {
-  h = await fresh();
+  h = await alone();
   const [reg] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-1" } }]);
   expect(reg).toMatchObject({ created: true, status: "pending", title_hint: "Launch review", date_hint: "2026-12-07", drive_file_id: "doc-1" });
   const id = String(reg?.source_id);
@@ -142,7 +156,7 @@ test("with bulk ingest off, a Meet transcript read in pages becomes one note, on
 }, 60_000);
 
 test("registering and publishing again changes nothing, and announces nothing new", async () => {
-  h = await fresh();
+  h = await alone();
   const [reg] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-1" } }]);
   const id = String(reg?.source_id);
   await run(h, [
@@ -201,7 +215,7 @@ test("an ambiguous match waits for the owner's pick, and an off-calendar meeting
 }, 60_000);
 
 test("a new revision of a document replaces the old one on the same meeting, and its new action is announced", async () => {
-  h = await fresh();
+  h = await alone();
   const [first] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-rev" } }]);
   const v1 = String(first?.source_id);
   await run(h, [
