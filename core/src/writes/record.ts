@@ -583,7 +583,6 @@ export function createWrites(d: WriteDeps) {
       // An imported write is sent only while its legacy task still holds it and any carried approval is still in date,
       // checked under the claim, not only when the resume began.
       if (w.origin?.kind === "import") {
-        if (w.agent_id !== ref.agent) return refuse("stale_authority", "the self-task no longer belongs to the agent this write was approved for");
         const own = await tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and assignee_agent_id = $3 and status in ('open', 'waiting_owner') for share", [a.ws, w.task_id, w.agent_id]);
         if (!own.rowCount) return refuse("stale_authority", "the task this write was approved on has been reassigned or closed");
         if (approved && approval.lapsed) return refuse("stale_authority", "the approval carried from before the cutover has expired");

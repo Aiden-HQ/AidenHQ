@@ -3,7 +3,8 @@ import { z } from "zod";
 import { GENERATION, refusalStatus, refusedInBand, OPENROUTER, OPENROUTER_WEB_SEARCH_TOKENS, OPENROUTER_WEB_SEARCH_USD, servedBy, ZDR_ROUTING, type CatalogModel, type Classified, type Provider } from "../models/index.ts";
 import { chargeChild, releaseChild, settleChild, stampChild, type LimitsOf, type SpendRef, type TrueUp } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
-import { isMap } from "../kinds/index.ts";
+import { recordNotice } from "../events/index.ts";
+import { isMap, TOOL_SEARCH_LIMIT, type WorkspaceId } from "../kinds/index.ts";
 
 // A box's harness calls, passed through to the provider the session launched on and billed as children of its spend
 // envelope: OpenRouter with ZDR forced, or the ChatGPT plan's Codex backend (an agent run's Responses calls, as legacy's
@@ -164,12 +165,33 @@ function usageTap(sse: boolean, onGeneration: (id: string) => Promise<void>, onF
 const Body = z.looseObject({ model: z.string().min(1).max(200) });
 
 // OpenRouter's deferred-tool protocol, asking it to defer none of a request's tools (none, below its threshold).
-const NO_DEFERRAL = { profile: "universal", protocol: "v1", search: { type: "bm25", max_results: 5 }, validation: "runtime", min_deferred_tools: 100 } as const;
+const NO_DEFERRAL = { profile: "universal", protocol: "v1", search: { type: "bm25", max_results: 5 }, validation: "runtime", min_deferred_tools: TOOL_SEARCH_LIMIT } as const;
 // An account the protocol is not open to refuses it outright; such an account gets no managed search either, so it is not sent again.
 let deferralRefused = false;
 const DEFERRAL_REFUSED = /deferred-tool protocol is unavailable/i;
 // The functions a request offers, a namespace's members counted one by one.
 const functionCount = (tools: unknown): number => (Array.isArray(tools) ? tools.reduce<number>((n, t) => n + (isMap(t) && t["type"] === "namespace" && Array.isArray(t["tools"]) ? t["tools"].length : 1), 0) : 0);
+
+// The agents (this process) already told about a request at the limit: one info notice each, so a run that keeps its tools does not repeat it.
+const toldAtLimit = new Set<string>();
+/**
+ * A request of an agent run at the limit goes up as it came (nothing is dropped from its tools), and the owner is told once which
+ * agent and how many, so its grants can be narrowed. Never fails the call.
+ */
+async function reportAtLimit(store: Store, ws: WorkspaceId, affinity: string | undefined, functions: number): Promise<void> {
+  const agent = affinity?.startsWith("agent:") ? affinity.slice("agent:".length) : undefined;
+  if (!agent || toldAtLimit.has(agent)) return;
+  try {
+    const row = (await store.tx((tx) => tx.query("select name, key from core.agents where workspace_id = $1 and id = $2", [ws, agent]))).rows[0];
+    const who = row ? `${String(row.name).slice(0, 80)} (${String(row.key).slice(0, 80)})` : "An agent";
+    const text = `${who} sent a request of ${functions} tools, at or over the ${TOOL_SEARCH_LIMIT} OpenRouter can carry: it may lose the arguments of its tool calls. Narrow its grants to the tools it uses.`;
+    console.warn(`sandbox gateway: ${text}`);
+    await store.tx((tx) => recordNotice(tx, ws, { source: "tool-limit", key: `agent:${agent}`, actor: { kind: "system" }, notice: { kind: "info", text } }));
+    toldAtLimit.add(agent);
+  } catch (e) {
+    console.error("sandbox gateway: reporting an agent at the tool limit failed", e);
+  }
+}
 
 const positive = (v: unknown) => (typeof v === "number" && Number.isInteger(v) && v > 0 ? v : undefined);
 
@@ -259,6 +281,8 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
     delete body["deferred_tools"];
     first = await attempt(AVOIDED.get(avoidKey) ?? []);
   }
+  // Best effort, once the upstream took the request: a refused call never reached it, and the notice never holds a call up.
+  if (route === "responses" && provider === "openrouter" && first.res.status < 400 && functionCount(body["tools"]) >= TOOL_SEARCH_LIMIT) void reportAtLimit(d.store, env.ws, call.affinity, functionCount(body["tools"]));
   // Only OpenRouter picks among upstreams, and only a Responses answer (what an agent's harness speaks) is judged.
   const needs = provider === "openrouter" && route === "responses" ? needsArguments(body["tools"]) : new Set<string>();
   if (!needs.size || !first.res.ok || !first.res.body) return first.res;
