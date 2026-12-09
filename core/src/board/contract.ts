@@ -770,7 +770,21 @@ export const UpdateRetried = z.object({ said: z.string() });
 export const SkillList = z.object({ skills: z.array(z.object({ id: z.string(), summary: z.string() })) });
 /** What runs, what the updater found and its last error; `null` when this build has no updater. */
 /** `settled`: no update step is under way (the last run finished, or failed). */
-export const UpdateStatus = z.object({ running: z.string().nullable(), available: z.object({ release: z.string(), notes: z.array(z.string()) }).nullable(), phase: z.string(), settled: z.boolean(), error: z.string().nullable() }).nullable();
+export const UpdateStatus = z
+  .object({
+    running: z.string().nullable(),
+    // `compare`: every change from the running release to this one.
+    available: z.object({ release: z.string(), notes: z.array(z.string()), compare: z.string() }).nullable(),
+    phase: z.string(),
+    settled: z.boolean(),
+    error: z.string().nullable(),
+    // The install night (`window`: hours of the day in `timezone`) and whether the setting lets the update wait for it.
+    auto: z.boolean(),
+    timezone: z.string(),
+    window: z.object({ from: z.number(), to: z.number() }),
+    last: z.object({ release: z.string(), outcome: z.enum(["installed", "failed"]), at: z.string().nullable(), why: z.string().nullable() }).nullable(),
+  })
+  .nullable();
 export type UpdateStatus = z.infer<typeof UpdateStatus>;
 
 // --- Phones and desktops that get notifications ---
@@ -785,6 +799,8 @@ const PushSubscription = z.object({
 export const PushAdd = z.object({ subscription: PushSubscription, label: PushLabel, rekey: z.string().optional() });
 export const PushRename = z.object({ label: PushLabel });
 export const NotifyTestInput = z.object({ transport: z.string().min(1).max(100) });
+// Every installed notice transport and whether it can send now (its connection is connected).
+export const NotifyChannels = z.object({ channels: z.array(z.object({ module: z.string(), up: z.boolean() })) });
 export const PushList = z.object({ key: z.string(), devices: z.array(PushDevice) });
 // `key`: the device's own paired-device key, shown once to the browser that enrolled: its worker decides a tap with it.
 export const PushAdded = z.object({ id: z.string(), key: z.string() });
