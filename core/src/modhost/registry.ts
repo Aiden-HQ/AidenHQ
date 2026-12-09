@@ -446,7 +446,9 @@ export async function readNamed(store: Store, ws: WorkspaceId, dirs: ModuleDirs,
     const claims = claimOf(f);
     if (claims !== undefined && claims !== name) continue;
     // An official name a local folder or a pin also claims stays refused, as at load (`loadModules`).
-    const clash = f.tier === "official" ? all.find((g) => g.tier !== "official" && claimOf(g) === name) : undefined;
+    // Each candidate is read, as the load reads it, so a folder whose manifest names another module is no clash.
+    let clash: Folder | undefined;
+    if (f.tier === "official") for (const g of all) if (!clash && g.tier !== "official" && claimOf(g) === name && (await readFolder(g, o, kernel)).name === name) clash = g;
     if (clash) return { name, tier: "official" as const, digest: sha256(f.dir), why: `${name} is an official module's name, and the ${clash.tier} module at ${clash.dir || name} uses it too: official names are reserved, so rename that module` };
     const got = await readFolder(f, o, kernel);
     // The folder that claims the name decides, even when its manifest names another module.

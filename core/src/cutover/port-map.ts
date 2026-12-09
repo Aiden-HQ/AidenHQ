@@ -733,7 +733,8 @@ function mapMisc(L: Obj, f: Findings, out: Obj): void {
     if (k === "uses" && isObj(L.uses)) out.uses = coreUses(L.uses, f);
     else if (L[k] !== undefined) out[k] = k === "default_grants" ? list(L[k]).map((g, i) => (isObj(g) ? { ...g, ...(g.when === undefined ? {} : { when: selector(g.when, ["default_grants", i, "when"], f) }), ...(g.unless === undefined ? {} : { unless: selector(g.unless, ["default_grants", i, "unless"], f) }) } : g)) : L[k];
   }
-  if (L.journeys !== undefined) f.note(["journeys"], "legacy journeys are not carried: a journey is keyed by name and starts and ends on one event kind each now", "write journeys by hand in the manifest's shape (core/sdk/src/manifest.ts Journeys)");
+  // Legacy journeys don't map: the manifest holds a step for a person, so the module is not enabled without them.
+  if (L.journeys !== undefined) out.journeys = todo("rewrite the legacy journeys in the manifest's shape (core/sdk/src/manifest.ts Journeys): keyed by name, one start and one end event kind each");
   if (L.apps !== undefined) {
     f.note(["apps"], "apps are carried as declared; their code folder moves with the apps platform port", "port the app folder with the apps platform");
     // A malformed list is kept as written, so the schema names it.
