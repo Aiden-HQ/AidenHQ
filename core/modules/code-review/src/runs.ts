@@ -7,7 +7,7 @@ import { text, type HostApi, isMap } from "@aidenhq/core-sdk";
 import { LENSES } from "../recipe/catalog.ts";
 import { entryOf } from "./config.ts";
 import { loadConfig } from "./settings.ts";
-import { LINE, postOf } from "./post.ts";
+import { postOf } from "./post.ts";
 import { isCall, statusCall, type CallEffect } from "./status.ts";
 import { reportHealth } from "./health.ts";
 import { failRun, recordReview, type Tx } from "./state.ts";
@@ -85,6 +85,13 @@ export async function statusFor(ctx: HostApi, heads: Head[], position: string | 
   const cfg = await loadConfig(ctx);
   const calls = async (t: Tx) => (await Promise.all(prs.map((x) => statusCall(t, entryOf(cfg, x.repo), x, position)))).flat();
   return tx ? calls(tx) : ctx.db.tx(calls);
+}
+
+/** Appends a batch's tail effects to the row they are returned at, in the same transaction that claims any cause comment:
+ *  the row then holds exactly what the handler returns, so a replay re-files every call under its first ordinal and key. */
+export async function storeTail(tx: Tx, position: string | undefined, effects: CallEffect[]): Promise<void> {
+  if (!position || !effects.length) return;
+  await tx.query("insert into deliveries (position, effects) values ($1, $2::jsonb) on conflict (position) do update set effects = deliveries.effects || $2::jsonb", [position, JSON.stringify(effects)]);
 }
 
 /** Starts every queued run as its check: claimed first, so two workers never start one twice; a run the kernel refuses fails with
@@ -198,23 +205,15 @@ export async function onCheckFinished(input: unknown, ctx: HostApi): Promise<(Ca
     if (!position || !check) continue;
     const prior = await ctx.db.tx(async (tx) => (await tx.query("select effects from deliveries where position = $1", [position])).rows[0]);
     if (prior) {
-      // A replay returns what the first delivery did, but never a post whose outcome is already recorded (no second review).
-      for (const x of Array.isArray(prior.effects) ? prior.effects.filter(isCall) : []) {
-        const run = x.ref?.split(LINE)[0];
-        // A setup request whose outcome the kernel already told (its slot is no longer `asking`) is not sent again.
-        const asked = x.tool === "pr_setup" && x.ref?.startsWith("setup:") ? x.ref.slice("setup:".length) : undefined;
-        const settled = asked !== undefined
-          ? await ctx.db.tx(async (tx) => (await tx.query("select 1 from setups where repo = $1 and answer <> 'asking'", [asked])).rowCount > 0)
-          : (x.tool === "github_pr_review" || x.tool === "github_pr_line_comment") && run !== undefined && (await ctx.db.tx(async (tx) => (await tx.query("select 1 from runs where id = $1 and posted = 'pending'", [run])).rowCount === 0));
-        if (!settled) out.push(x);
-      }
+      // A replay returns the stored effects in their first order: the kernel keys each call by its ordinal, so dropping a settled post would shift a later cause's key; the same key's write record keeps it from being sent twice.
+      out.push(...(Array.isArray(prior.effects) ? prior.effects.filter(isCall) : []));
       continue;
     }
     const r = await ctx.db.tx(async (tx) => (await tx.query("select id, repo, number, head, check_hash, status, posted, receipt from runs where check_id = $1", [check])).rows[0]);
     const run = r ? { id: text(r.id), repo: text(r.repo), number: Number(r.number), head: text(r.head), check, hash: text(r.check_hash) } : undefined;
     // A run already settled from this check (a delivery replayed after its record) only owes its post again.
     const posts = !run ? [] : r?.status === "running" ? await settle(ctx, run, position) : r?.status === "done" && r.posted === "pending" && r.receipt ? await owedPost(ctx, run.id, position) : [];
-    // Status first: a replay drops a settled review post, and a later cause must keep its effect-key ordinal.
+    // Status first, so a cause is claimed before its run's post; the row keeps this order for the replay.
     const mine = await ctx.db.tx(async (tx) => {
       const effects = [...(run ? await statusFor(ctx, [run], position, tx) : []), ...posts];
       await tx.query("insert into deliveries (position, effects) values ($1, $2) on conflict do nothing", [position, JSON.stringify(effects)]);
@@ -224,6 +223,13 @@ export async function onCheckFinished(input: unknown, ctx: HostApi): Promise<(Ca
   }
   const last = events.at(-1) ? text(events.at(-1)?.position) || undefined : undefined;
   const started = await startQueued(ctx, last);
-  out.push(...started.posts, ...(await statusFor(ctx, started.heads, last)), ...(await toldAsks(ctx, events.map((e) => text(e.position)).filter(Boolean))));
+  const tail = last && (started.posts.length || started.heads.length)
+    ? await ctx.db.tx(async (tx) => {
+        const effects = [...started.posts, ...(started.heads.length ? await statusFor(ctx, started.heads, last, tx) : [])];
+        await storeTail(tx, last, effects);
+        return effects;
+      })
+    : started.posts;
+  out.push(...tail, ...(await toldAsks(ctx, events.map((e) => text(e.position)).filter(Boolean))));
   return out;
 }

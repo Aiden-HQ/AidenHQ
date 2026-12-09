@@ -9,7 +9,7 @@ import { capped, openOnlyPr, verdict } from "./rubric.ts";
 import { loadConfig } from "./settings.ts";
 import { LINE, postOf, unplacedOf } from "./post.ts";
 import { announce, headOf, isCall, statusCall, type CallEffect } from "./status.ts";
-import { startQueued, statusFor } from "./runs.ts";
+import { startQueued, statusFor, storeTail } from "./runs.ts";
 import { toldAsks, type Comment } from "./asks.ts";
 import { answer, answerOf } from "./findings.ts";
 import { setupOutcome } from "./setup.ts";
@@ -483,8 +483,15 @@ export async function onPullRequest(input: unknown, ctx: HostApi): Promise<(Effe
   // The batch's last position, a resync's too: the reviews it starts report their outcome on it.
   const last = delivered.at(-1)?.position;
   const started = await startQueued(ctx, last);
+  const tail = last && (started.posts.length || started.heads.length)
+    ? await ctx.db.tx(async (tx) => {
+        const effects = [...started.posts, ...(started.heads.length ? await statusFor(ctx, started.heads, last, tx) : [])];
+        await storeTail(tx, last, effects);
+        return effects;
+      })
+    : started.posts;
   // A push superseded a one-off's run: its ask may have settled.
-  return [...out, ...started.posts, ...(await statusFor(ctx, started.heads, last)), ...(await toldAsks(ctx, delivered.map((e) => e.position)))];
+  return [...out, ...tail, ...(await toldAsks(ctx, delivered.map((e) => e.position)))];
 }
 
 /** The mandatory opening reviews this open head's tier names that the PR never had: a settings change adds them, and nothing else would queue them before the next push. */
@@ -556,7 +563,14 @@ async function onTick(ctx: HostApi, position: string): Promise<CallEffect[]> {
     return mine;
   });
   const started = await startQueued(ctx, position);
-  return [...out, ...started.posts, ...(await statusFor(ctx, started.heads, position))];
+  const tail = started.posts.length || started.heads.length
+    ? await ctx.db.tx(async (tx) => {
+        const effects = [...started.posts, ...(started.heads.length ? await statusFor(ctx, started.heads, position, tx) : [])];
+        await storeTail(tx, position, effects);
+        return effects;
+      })
+    : started.posts;
+  return [...out, ...tail];
 }
 
 /** The module's own events: its tick (`onTick`), and the kernel's word on a review post (`call.outcome`, ref = the run): a delivered post marks the run posted, anything else marks it refused with why; the head's status follows. A line comment GitHub refused (422: its path or line isn't on the diff) leaves the review and the other comments standing and goes into a follow-up comment instead. */
@@ -637,6 +651,13 @@ export async function onHeadChanged(input: unknown, ctx: HostApi): Promise<(Effe
   const last = events.at(-1);
   const position = isMap(last) ? text(last.position) || undefined : undefined;
   const started = await startQueued(ctx, position);
-  out.push(...started.posts, ...(await statusFor(ctx, started.heads, position)));
+  const tail = position && (started.posts.length || started.heads.length)
+    ? await ctx.db.tx(async (tx) => {
+        const effects = [...started.posts, ...(started.heads.length ? await statusFor(ctx, started.heads, position, tx) : [])];
+        await storeTail(tx, position, effects);
+        return effects;
+      })
+    : started.posts;
+  out.push(...tail);
   return out;
 }

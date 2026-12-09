@@ -25,17 +25,25 @@ export async function headOf(tx: Tx, at: Ref): Promise<string | undefined> {
   return typeof h === "string" ? h : undefined;
 }
 
+/** GitHub refuses a comment body past ~65,000 characters; the cause gets the room its header and footer leave. */
+const CAUSE_MAX = 55_000;
+
 /** The whole cause of a failed mandatory review, as one PR comment: the commit status it pairs with cuts its description at 140 characters. */
 export function causeBody(c: FailureCause): string {
-  const why = plain(c.why, 500) || "the review recorded no cause";
+  const full = plain(c.why, Number.MAX_SAFE_INTEGER);
+  const why = plain(c.why, CAUSE_MAX) || "the review recorded no cause";
+  const cut = full.length > why.length;
   return [
     "### Aiden review: a mandatory review failed",
     "",
     `\`${c.head.slice(0, 7)}\` · ${plain(c.label, 200)} · run \`${plain(c.run, 80)}\``,
     "",
     why,
+    ...(cut ? ["", "_The cause is longer than one comment; the run's record holds the rest._"] : []),
     "",
-    "The `aidenhq/review` status shows a shortened reason; this is its whole cause. Comment `aiden review` on the pull request to try the review again.",
+    cut
+      ? "The `aidenhq/review` status shows a shortened reason; the comment above is as much of the cause as one comment holds. Comment `aiden review` on the pull request to try the review again."
+      : "The `aidenhq/review` status shows a shortened reason; this is its whole cause. Comment `aiden review` on the pull request to try the review again.",
   ].join("\n");
 }
 
@@ -51,10 +59,7 @@ export async function statusCall(tx: Tx, entry: Entry | undefined, at: Ref & { h
     const claimed = (await tx.query("update runs set cause_position = $2 where id = $1 and cause_position is null returning cause_position", [cause.run, position])).rows[0]?.cause_position;
     if (claimed === position) out.push({ position, kind: "call", connection: "github", tool: "github_issue_comment", ref: `cause:${cause.run}`, args: { repo: at.repo, number: at.number, body: causeBody(cause) } });
   }
-  // A caller stores these effects with its deliveries row, so a retried delivery replays the cause comment it claimed.
-  if (out.some((e) => e.ref?.startsWith("cause:"))) {
-    await tx.query("update deliveries set effects = effects || $2::jsonb where position = $1 and not effects @> $2::jsonb", [position, JSON.stringify(out)]);
-  }
+  // A caller stores these effects in this position's deliveries row in the same transaction, so the claim and the comment commit together.
   return out;
 }
 

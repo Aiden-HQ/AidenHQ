@@ -403,9 +403,10 @@ same `verdict()`, by one writer (`mirror()`), one verdict per commit:
 | shown green, its verdict no longer final (a review asked again, a stricter tier, another PR at the commit) | pending "Being reviewed again" until the new verdict |
 
 - **Failure cause.** A mandatory run that failed past its retries has its whole `why` posted once as a PR comment naming the
-  combo and run id: the status description is capped at 140 characters and keeps a short reason. `runs.cause_position` claims
-  the one comment, and the trailing status call stores it in the position's `deliveries` row, so a retried delivery replays
-  it rather than recomputing under a spent claim.
+  combo and run id, up to one comment's length (it says so when it is longer): the status description is capped at 140
+  characters and keeps a short reason. `runs.cause_position` claims the one comment, and the caller that computes the trailing
+  status stores it in the position's `deliveries` row in the same transaction, so a retried delivery replays it rather than
+  recomputing under a spent claim.
 - **Per commit.** A status belongs to a commit, so the verdict does too: PRs at one head share one status, the worst of their
   verdicts (open findings, another failure, not final, success). Whatever changes a verdict without a new commit (a late post,
   an answer, a dismissal, a re-review, a setting) changes that commit's status on the next tick; a green is never left on a

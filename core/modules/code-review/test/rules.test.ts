@@ -134,6 +134,16 @@ test("only a failed run posts a whole-cause comment, not a skipped, refused or s
   expect(verdict(facts({ runs: [run({ id: "cr-failed", status: "failed", posted: null, why: "no finder finished" })] })).causes).toHaveLength(1);
 });
 
+test("a failed run's cause is posted whole past 500 characters", () => {
+  const action = "the actionable reason: the provider key expired, so every finder was refused";
+  const why = `the review check failed: ${"the diff could not be read; ".repeat(30)}${action}`;
+  expect(why.length).toBeGreaterThan(500);
+  const cause = verdict(facts({ runs: [run({ id: "cr-past-500", status: "failed", posted: null, why })] })).causes?.[0];
+  const body = causeBody(cause!);
+  expect(body).toContain(action);
+  expect(body).toContain("this is its whole cause");
+});
+
 test("two attempts of one combo created in the same transaction keep the gate closed", () => {
   const cleanRun = run({ id: "cr-tie-clean", status: "done", posted: "posted", created: 5 });
   const failedRun = run({ id: "cr-tie-failed", status: "failed", posted: null, why: "no finder finished", created: 5 });
