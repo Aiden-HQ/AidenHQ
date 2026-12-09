@@ -76,10 +76,11 @@ export function checkLocalModules(localDir: string, officialDir: string): { modu
   for (const m of local) {
     for (const [key, a] of Object.entries(m.manifest.agents ?? {})) {
       if (!existsSync(join(m.dir, "agents", key, "AGENTS.md"))) problems.push(`${m.name}: agent ${key} has no agents/${key}/AGENTS.md`);
-      for (const s of a.skills ?? []) if (!skills.has(s)) problems.push(`${m.name}: agent ${key} lists skill ${s}, which no module has`);
+      for (const s of a.skills ?? []) if (!s.endsWith("?") && !skills.has(s)) problems.push(`${m.name}: agent ${key} lists skill ${s}, which no module has`);
       // Each tool a listed skill calls (its frontmatter `tools:`) must be one the agent is granted, as the loader refuses otherwise.
       const conns = new Map(Object.entries(a.connections ?? {}).map(([c, g]) => [c.replace(/\?$/, ""), g]));
-      for (const s of a.skills ?? []) {
+      for (const listed of a.skills ?? []) {
+        const s = listed.replace(/\?$/, "");
         const [sm = "", sn = ""] = s.split(/\.(.*)/s);
         const file = join(dirOf.get(sm) ?? "", "skills", sn, "SKILL.md");
         if (!skills.has(s) || !existsSync(file)) continue;
@@ -90,7 +91,7 @@ export function checkLocalModules(localDir: string, officialDir: string): { modu
         }
         for (const t of read.tools) {
           const [c = "", tool = ""] = t.split(/\.(.*)/s);
-          if (c === "core" || defaults.has(t)) continue;
+          if (c === "core" || defaults.has(t) || Object.hasOwn(a.connections ?? {}, `${c}?`)) continue;
           const g = conns.get(c);
           const listed = (x: string) => g === "read" || g === "write" || (Array.isArray(g) && g.includes(x));
           if (g === undefined || !(listed(tool) || [...(companions.get(t) ?? [])].some(listed))) problems.push(`${m.name}: agent ${key} lists skill ${s}, which calls ${t}: grant ${key} that tool under connections, or drop the skill`);

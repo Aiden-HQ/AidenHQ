@@ -274,7 +274,7 @@ outcomes:
   compile naming it unless every agent is granted them. Compile lists the ids under `all_skills:` in `config/paperclip.yaml`. Membership and grants select nothing. A listed skill of an available module that isn't enabled
   is dropped. Compile lists every enabled skill under `skills:` in `config/paperclip.yaml` and each agent's effective list
   under its own `skills:`; an id no available module has, `when`/`unless` on a skill, two skills of
-  one name for one agent, or a skill folder outside its module fail compile. Engineer jobs get theirs in the engine
+  one name for one agent, or a skill folder outside its module fail compile. A skill of another module is listed `module.skill?` when that module is optional: the agent holds it only while the module is loaded, as `connection?` does, and a skill tool of a `connection?` the agent holds nothing on is not checked. Without the `?`, an unloaded module's skill refuses the agent's module. Engineer jobs get theirs in the engine
   home; at every apply, setup imports crew agents' skills into Paperclip (copied into its managed skills root under
   `<data>/paperclip/instances/default/skills/<company id>/`) and sets each crew agent's to exactly its list. Two crew
   skills of one name fail the apply.
