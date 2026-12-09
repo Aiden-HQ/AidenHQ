@@ -4,7 +4,7 @@ import { execFileSync, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { type AddressInfo, createServer } from "node:net";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { z } from "zod";
 import { SandboxId, checkInputKey } from "../../src/kinds/index.ts";
 import { codeHostFor, launcherClient, localCodeHost, resultHash, type CheckRequest } from "../../src/sandbox/index.ts";
@@ -66,11 +66,14 @@ function makeRepo() {
   writeFileSync(join(judge, "rule.txt"), "the recipe's own file\n");
 }
 
-// The host scan reads the OS package list (/var/lib/dpkg) and /etc, which is all these tests look at: every other entry of the
-// root, of /var and of /var/lib is left out (the runner's toolchains take minutes), so a scan is a couple of seconds, not tens.
+// The host scan reads the OS package list (/var/lib/dpkg/status) and the release file, which is all these tests look at. Everything
+// else in the root, /etc, /var, /var/lib and /var/lib/dpkg is left out (the runner's toolchains and thousands of files take
+// seconds to minutes to read cold), so a scan is a few seconds.
 const hostSkip = () => {
-  const keep: Record<string, string[]> = { "/": ["etc", "var"], "/var": ["lib"], "/var/lib": ["dpkg"] };
-  return Object.keys(keep).flatMap((dir) => readdirSync(dir).filter((n) => !keep[dir]?.includes(n)).map((n) => join(dir, n))).join(",");
+  const keep = ["/etc/os-release", "/var/lib/dpkg/status"];
+  const dirs = new Set(["/"]);
+  for (const k of keep) for (let d = dirname(k); d !== "/"; d = dirname(d)) dirs.add(d);
+  return [...dirs].flatMap((d) => readdirSync(d).map((n) => join(d, n)).filter((p) => !dirs.has(p) && !keep.includes(p))).join(",");
 };
 // What else runs on this host (CI's compose Postgres): a stack of its own. The release's stack is the one that holds it, so
 // its image is the product's (left out of an install that may not push to the product source, as the release's would be).

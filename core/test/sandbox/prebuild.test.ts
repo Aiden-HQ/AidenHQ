@@ -209,20 +209,18 @@ test("a failed setup is visible, and sessions keep the previous image", async ()
 }, 60 * 60_000);
 
 test("image retention keeps two and never a used one", async () => {
-  // The setup the previous test broke, mended.
-  writeFileSync(join(work, ".aidenhq", "computer.yaml"), "setup: echo built > .setup-marker\ncache_key: [lock.txt]\nevidence:\n  test: test -f .setup-marker\n");
-  git(work, "commit", "-q", "-am", "mend setup");
-  commit("lock.txt", "a\n");
-  await prebuild(x);
-  // A container (stopped) still uses the oldest: Docker keeps it, and so does the row.
-  const ready = await images(x);
-  const oldest = z.string().parse(ready.find((r) => r.state === "ready")?.image);
+  // A container (stopped) still uses the oldest of the two ready images: Docker keeps it, and so does the row, when a third is built.
+  const oldest = z.string().parse((await images(x)).find((r) => r.state === "ready")?.image);
   const holder = `ahq-hold-${RUN}`;
   sh("docker", ["create", "--name", holder, oldest, "true"]);
   try {
-    commit("lock.txt", "b\n");
+    // The setup the previous test broke, mended.
+    writeFileSync(join(work, ".aidenhq", "computer.yaml"), "setup: echo built > .setup-marker\ncache_key: [lock.txt]\nevidence:\n  test: test -f .setup-marker\n");
+    git(work, "commit", "-q", "-am", "mend setup");
+    commit("lock.txt", "a\n");
     await prebuild(x);
     const kept = (await images(x)).filter((r) => r.state === "ready").map((r) => r.image);
+    expect(kept).toHaveLength(3);
     expect(kept).toContain(oldest);
   } finally {
     sh("docker", ["rm", "-f", holder]);
