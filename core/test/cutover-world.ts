@@ -75,7 +75,10 @@ function moduleImports(dir: string): ModuleImports {
 }
 
 export async function importedWorld() {
-  proto ??= buildProto();
+  proto ??= buildProto().catch((err: unknown) => {
+    proto = undefined;
+    throw err;
+  });
   const p = await proto;
   const [db, legacy] = await Promise.all([cloneDb(p.core), cloneEmptyDb(p.legacy)]);
   let opened = false;
