@@ -66,12 +66,13 @@ async function fetchAlerts(ctx: HostApi) {
     // The event names the absence it saw: one delivered after the alert came back (and went again) is a stale one.
     items.push({ at: now, events: [{ id: `resolved:${key}:${since}`, kind: RESOLVED, data: { key, since } }] });
   }
-  // A resolved alert back with the same start has a deduped row event, so its new episode is announced with its own id.
+  // A resolved alert back firing with the same start has a deduped row event, so its new episode is announced with its own id.
   const byKey = new Map(alerts.map((a) => [alertKey(a), a]));
   for (const r of refired) {
     const key = String(r.alert);
     const a = byKey.get(key);
-    if (a) items.push({ at: now, events: [{ id: `refire:${key}:${String(r.resolved)}`, kind: "monitoring.alert", object: "alert", resource: a.alertname, data: row(a) }] });
+    // A suppressed alert is not announced: the owner hears nothing, and the id stays unspent for its firing return.
+    if (a?.status === "firing") items.push({ at: now, events: [{ id: `refire:${key}:${String(r.resolved)}`, kind: "monitoring.alert", object: "alert", resource: a.alertname, data: row(a) }] });
   }
   return {
     page: {

@@ -127,6 +127,10 @@ test("an alert that returns after its task was closed files a new task", async (
   const since = String((await h.db.owner.pool.query("select to_char(gone_at at time zone 'utc', 'YYYY-MM-DD\"T\"HH24:MI:SS.US\"Z\"') as gone from mod_monitoring.filed where alert = $1", [key])).rows[0]?.gone);
   const closed = (await call(h, "subscriber:monitoring.on_alert", { events: [{ position: String(pos++), body: { kind: "monitoring.alert_resolved", data: { key, since } } }] }, false)) as Record<string, unknown>[];
   expect(closed).toMatchObject([{ kind: "close_marked" }]);
+  // Back while silenced: no announcement, and the poll must not spend the refire id the firing return needs.
+  h.fakes.alerts = [amAlert("refire1", "critical", { status: { state: "suppressed", silencedBy: ["x"], inhibitedBy: [] } })];
+  const muted = (await call(h, "source:alerts.fetch", { account: "default", scope: "alertmanager", from: { since: "2026-12-06T09:00:00.000Z" }, mode: "live" })) as { page: { items: { events?: { id: string }[] }[] } };
+  expect(muted.page.items.flatMap((i) => i.events ?? []).filter((e) => e.id.startsWith("refire:"))).toEqual([]);
   // Firing again with the same starts_at: the row's derived event dedupes, so the source announces the new episode itself.
   h.fakes.alerts = [amAlert("refire1", "critical")];
   const page = (await call(h, "source:alerts.fetch", { account: "default", scope: "alertmanager", from: { since: "2026-12-06T09:00:00.000Z" }, mode: "live" })) as { page: { items: { events?: { id: string; kind: string; data: Record<string, unknown> }[] }[] } };
