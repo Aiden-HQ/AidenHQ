@@ -46,12 +46,11 @@ export default defineModule({
       // The kill switch stops pushes too, read live: work filed before the pause doesn't land while it holds.
       const paused = z.object({ ship_paused: z.object({ value: z.unknown() }).optional() }).parse(await ctx.host("settings.read", { keys: ["ship_paused"] })).ship_paused?.value === true;
       const hold = !q.task ? { kind: "no-task", reason: "the push names no task" } : paused ? { kind: "paused", reason: "Ship is paused" } : r.state === "active" ? undefined : { kind: String(r.state), ...(r.held_kind ? { heldKind: String(r.held_kind) } : {}), ...(r.held_for ? { heldFor: String(r.held_for) } : {}), ...(r.held_why ? { reason: String(r.held_why) } : {}) };
-      // Ship owns an active adoption once it has filed a fix for it: from then only the tasks it filed for the current generation
-      // push to it, so the task that opened the PR has no say in its fixes. Until Ship files one (and while the PR is held) the opener,
-      // a fleet PR's task, may push. A push from any other task is refused by the gate, and so is every push while none is known (fail closed).
-      const filedRows = (await ctx.db.query("select task from fixes where repo = $1 and number = $2 and generation = $3", [q.repo.toLowerCase(), r.number, r.generation])).rows;
-      const fixes = filedRows.filter((x) => x.task != null).map((x) => String(x.task));
-      const filed = typeof r.task === "string" && (r.state !== "active" || !filedRows.length) ? [r.task, ...fixes] : fixes;
+      // Ship owns an active adoption once it has filed a fix task: only that generation's tasks push, and until then the opener may.
+      // A row with no task names no task that could push, so it never takes the opener's push away.
+      const filedRows = (await ctx.db.query("select task from fixes where repo = $1 and number = $2 and generation = $3 and task is not null", [q.repo.toLowerCase(), r.number, r.generation])).rows;
+      const fixes = [...new Set(filedRows.map((x) => String(x.task)))];
+      const filed = typeof r.task === "string" && (r.state !== "active" || !fixes.length) ? [r.task, ...fixes] : fixes;
       return { ship: { ...(q.task ? { task: q.task } : {}), filedOn: filed, number: Number(r.number), generation: Number(r.generation), expected: String(r.head), head: String(r.head), headRef: String(r.head_ref), ...(r.fork === true ? { headRepo: typeof r.head_repo === "string" ? r.head_repo : null, canModify: r.can_modify === true } : {}), branch: q.branch, current: Number(r.generation), ...(hold ? { hold } : {}) } };
     },
   },

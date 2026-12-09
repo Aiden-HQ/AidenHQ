@@ -164,12 +164,22 @@ async function watch(q: Query, e: Ev, n: number, fleet: boolean): Promise<Effect
   return [];
 }
 
-/** A closed PR's open fix tasks, and the task that opened it, are told there is nothing left to do (no effect closes another agent's task). */
-async function closeFixes(q: Query, e: Ev, repo: string, n: number, how: string): Promise<Effect[]> {
+type CloseHow = "merged" | "closed" | "handed back";
+const CLOSE_WORDS: Record<CloseHow, string> = { merged: "merged", closed: "closed without being merged", "handed back": "handed back" };
+
+/** A closed PR's open fix tasks, and the task that opened it, are told what the close means (no effect closes another agent's task). */
+async function closeFixes(q: Query, e: Ev, repo: string, n: number, how: CloseHow): Promise<Effect[]> {
   const { rows } = await q("update fixes set ended = true where repo = $1 and number = $2 and task is not null and not ended returning task", [repo, n]);
   // The opener's task is told once, and only when the PR ended: a hand-back to a person leaves it be.
-  const opener = how.startsWith("handed back") ? [] : (await q("with was as (select task from adoptions where repo = $1 and number = $2 and task is not null for update) update adoptions a set task = null from was where a.repo = $1 and a.number = $2 returning was.task", [repo, n])).rows;
-  return [...rows, ...opener].map((r) => ({ position: e.position, kind: "comment" as const, task: String(r.task), body: `${url(e.repo, n)} was ${how}: nothing is left to fix on it. Close this task.` }));
+  const opener = how === "handed back" ? [] : (await q("with was as (select task from adoptions where repo = $1 and number = $2 and task is not null for update) update adoptions a set task = null from was where a.repo = $1 and a.number = $2 returning was.task", [repo, n])).rows;
+  const what = CLOSE_WORDS[how];
+  const fixesBody = `${url(e.repo, n)} was ${what}: nothing is left to fix on it. Close this task.`;
+  // A close without a merge did not land the opener's change, so its task is not done (a replacement PR may still carry it).
+  const openerBody = how === "merged" ? fixesBody : `${url(e.repo, n)} was ${what}: its change has not landed, so this task is not done.`;
+  return [
+    ...rows.map((r) => ({ position: e.position, kind: "comment" as const, task: String(r.task), body: fixesBody })),
+    ...opener.map((r) => ({ position: e.position, kind: "comment" as const, task: String(r.task), body: openerBody })),
+  ];
 }
 
 async function onPr(q: Query, ctx: HostApi, e: Ev, n: number, cfg: Cfg, later = false): Promise<Effect[]> {
@@ -225,7 +235,7 @@ async function onPr(q: Query, ctx: HostApi, e: Ev, n: number, cfg: Cfg, later = 
       // adopts it again as a new generation. A task's own PR stays its task's.
       else if (e.data.label === "ship" && row && row.state !== "closed" && row.via !== "task" && row.task === null && !e.bot && (await isMember(ctx, e.repo, e.data.actor ?? ""))) {
         await q("update adoptions set state = 'closed', held_for = 'handback' where repo = $1 and number = $2", [repo, n]);
-        return [...out, ...(await closeFixes(q, e, repo, n, `handed back by @${e.data.actor}`))];
+        return [...out, ...(await closeFixes(q, e, repo, n, "handed back"))];
       }
       break;
     case "issue_comment.created":
@@ -355,7 +365,7 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
   const d = decide(s, book, leftover ? { ...f, dirty: true } : f, cfg.paused);
   if (d.kind === "done") {
     await q("update adoptions set state = 'closed' where repo = $1 and number = $2", [repo, n]);
-    return closeFixes(q, e, repo, n, f.state);
+    return closeFixes(q, e, repo, n, f.state === "merged" ? "merged" : "closed");
   }
   if (d.kind === "hold") return hold(q, e, n, r, d, out);
   if (d.kind === "reapprove") {

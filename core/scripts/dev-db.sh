@@ -13,9 +13,17 @@ dir=/dev/shm/aidenhq-pg
 pg_isready -q -h 127.0.0.1 -p "$port" && exit 0
 # One start at a time: a second caller waits here, then finds the server the first one started. A lock whose holder died is taken over.
 n=0
+missing=0
 until mkdir "$dir.lock" 2>/dev/null; do
   holder=$(cat "$dir.lock/pid" 2>/dev/null || true)
   if [ -n "$holder" ] && ! kill -0 "$holder" 2>/dev/null; then rm -rf "$dir.lock"; continue; fi
+  if [ -z "$holder" ]; then
+    # The holder writes its pid just after `mkdir`; a lock still without one a few seconds later is stale.
+    missing=$((missing + 1))
+    [ "$missing" -le 3 ] || { rm -rf "$dir.lock"; missing=0; continue; }
+  else
+    missing=0
+  fi
   n=$((n + 1))
   [ "$n" -le 120 ] || { echo "dev-db: $dir.lock is held; remove it if no start is running" >&2; exit 1; }
   sleep 1
@@ -23,6 +31,20 @@ done
 echo $$ >"$dir.lock/pid"
 trap 'rm -rf "$dir.lock"' EXIT
 pg_isready -q -h 127.0.0.1 -p "$port" && exit 0
+# Never remove a data dir under a live postmaster: wait for it, or stop rather than delete when it stays unresponsive.
+if [ -f "$dir/postmaster.pid" ]; then
+  holder=$(sed -n '1p' "$dir/postmaster.pid" 2>/dev/null || true)
+  if [ -n "$holder" ] && kill -0 "$holder" 2>/dev/null; then
+    n=0
+    while [ "$n" -lt 60 ]; do
+      pg_isready -q -h 127.0.0.1 -p "$port" && exit 0
+      sleep 1
+      n=$((n + 1))
+    done
+    echo "dev-db: the Postgres in $dir (pid $holder) is running but not answering on port $port; stop it first" >&2
+    exit 1
+  fi
+fi
 rm -rf "$dir"
 mkdir -p "$dir"
 chmod 700 "$dir"

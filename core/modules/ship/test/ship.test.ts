@@ -346,10 +346,50 @@ test("a fleet PR's hold comments on its own task, and a cap hold clears at a new
   await h.facts({ task: "t1", head: "h2", dirty: true });
   expect(tasks(await throughRepair(h, event("pull_request.synchronize", { number: 11 })))).toHaveLength(1);
   expect((await rows(h, "select state from mod_ship.adoptions"))[0]?.state).toBe("active");
-  expect(await pushes()).toMatchObject({ ship: { filedOn: [] } });
+  // Until the filed task's `task.created` arrives the opener still pushes; once it does, only that task does.
+  expect(await pushes()).toMatchObject({ ship: { filedOn: ["t1"] } });
+  const marker = String((await rows(h, "select marker from mod_ship.fixes where number = 11"))[0]?.marker);
+  await taskEvent(h, "task.created", "fix11", [marker]);
+  expect(await pushes()).toMatchObject({ ship: { filedOn: ["fix11"] } });
   // The PR ending tells the opener's task, once.
   const ended = await feed(h, event("codehost.pr_changed", { number: 11, change: "merged" }));
   expect(ended).toEqual([expect.objectContaining({ kind: "comment", task: "t1", body: expect.stringContaining("was merged") })]);
+});
+
+test("a fix row with no task never takes the opener's push, and a close without a merge does not tell it to close", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ task: "t1" });
+  await feed(h, event("pull_request.opened", { number: 14, head: "h1" }, { author: "aidenhq" }));
+  // A legacy import records a CI round with no task (its `:ci` count): no task could push under that row.
+  await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation) values ('ship:fix:acme/api#14:imported-1:g1:ci', 'acme/api', 14, 'imported-1', 1)");
+  const pushes = await op(h as ShipWorld, "codehost:facts", { repo: REPO, branch: "agent/1/x", task: "t1" });
+  expect(pushes).toMatchObject({ ship: { filedOn: ["t1"] } });
+  // The PR closed without merging: the opener's change has not landed, so it is not told to close.
+  const ended = await feed(h, event("codehost.pr_changed", { number: 14, change: "closed" }));
+  expect(ended).toEqual([expect.objectContaining({ kind: "comment", task: "t1", body: expect.stringContaining("has not landed") })]);
+  expect(ended.some((x) => String(x.body).includes("Close this task"))).toBe(false);
+});
+
+test("a red check outside the repo's fixes holds the PR so its opener can repair it", async () => {
+  h = await fresh();
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { fix: ["conflicts"] } } });
+  // Ship files its conflict fix task: once one is filed the opener is no longer on the push list.
+  await h.facts({ task: "t1", dirty: true });
+  await throughRepair(h, event("pull_request.opened", { number: 15, head: "h1" }, { author: "aidenhq" }));
+  const marker = String((await rows(h, "select marker from mod_ship.fixes where number = 15"))[0]?.marker);
+  await taskEvent(h, "task.created", "fix15", [marker]);
+  const pushes = () => op(h as ShipWorld, "codehost:facts", { repo: REPO, branch: "agent/1/x", task: "t1" });
+  expect(await pushes()).toMatchObject({ ship: { filedOn: ["fix15"] } });
+  // A red check the repo's fixes do not cover is handed to the opener (held), whose push is allowed again.
+  await h.facts({ task: "t1", dirty: false, checks: { state: "red", failing: 1 } });
+  const held = await feed(h, event("check_run.completed", { head: "h1", prs: [15] }));
+  expect(held).toEqual(expect.arrayContaining([
+    expect.objectContaining({ kind: "comment", task: "t1", body: expect.stringContaining("fixes don't cover") }),
+    expect.objectContaining({ tool: "pr_note" }),
+  ]));
+  expect((await rows(h, "select state, held_kind from mod_ship.adoptions where number = 15"))[0]).toEqual({ state: "held", held_kind: "stall" });
+  expect(await pushes()).toMatchObject({ ship: { filedOn: ["t1", "fix15"] } });
 });
 
 test("a stacked PR moves onto the default branch, then takes it in once; a behind PR is updated; a queued merge is a wait", async () => {

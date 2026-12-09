@@ -163,7 +163,8 @@ export function decide(s: Settings, b: Book, f: Facts, paused: boolean): Decisio
     const here = b.threads.here;
     if (here && f.threads.some((t) => here.ids.includes(t.comment))) return here.ended ? { kind: "hold", hold: "stall", why: "the review fix ended without a new commit" } : { kind: "idle", why: "waiting for the review fix" };
     const mine = f.threads.filter((t) => b.threads.before.includes(t.comment));
-    if (!mine.length) return { kind: "idle", why: "review threads are open and this repo's fixes don't cover them" };
+    // A blocker outside this repo's fixes is not Ship's to sit on: held, the opening task (or a person) gets the repair path.
+    if (!mine.length) return { kind: "hold", hold: "stall", why: "review threads are open and this repo's fixes don't cover them" };
     const can = mine.filter((t) => t.canResolve);
     if (!can.length) return { kind: "hold", hold: "stall", why: "a review thread is open and Ship can't resolve it: a person resolves it" };
     if (b.asked.resolve === undefined) return { kind: "resolve", threads: can.map((t) => t.comment) };
@@ -178,7 +179,8 @@ export function decide(s: Settings, b: Book, f: Facts, paused: boolean): Decisio
     if (asked !== undefined && b.landed.unwedge && asked >= WEDGE_MS) return { kind: "hold", hold: "stall", why: "its checks still had not finished 20 minutes after their stuck jobs were re-run" };
     return b.headAgeMs >= WEDGE_MS && (asked === undefined || (!b.landed.unwedge && asked >= WEDGE_MS)) ? { kind: "ask", ask: "unwedge" } : { kind: "idle", why: "checks are still running" };
   }
-  if (f.checks.state !== "green") return { kind: "idle", why: "a check is red and this repo's fixes don't cover it" };
+  // As for a review thread: a red check outside this repo's fixes is held, so the task that opened the PR may repair it.
+  if (f.checks.state !== "green") return { kind: "hold", hold: "stall", why: "a check is red and this repo's fixes don't cover it" };
   // Behind a branch that requires up-to-date PRs, or a repo that keeps every PR current: GitHub's update branch, once per head.
   if (f.behind) return behind();
   // After a person approved, no optional update: each push cancels an approval a repo's rules may count.
