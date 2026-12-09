@@ -545,11 +545,13 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
       const again = () => render(running, s.exposure, s.foreignEnabled ?? [], s.launcher, s.front, s.foreignEnv ?? {}, s.moduleServices ?? []);
       const mounted = async () => (await run(["mountpoint", "-q", paths.secrets])).code === 0;
       // Provision opens the vault, which takes in every file of the old one it has no row for: nothing of it is left only there.
-      if (await mounted()) await again();
+      const wasMounted = await mounted();
+      if (wasMounted) await again();
       // The pre-upgrade dump predates the table: a new one, holding the secrets, replaces it before the old vault goes, so a
-      // restore never brings back a database whose secrets lived only in that vault. Marked done, so a resumed run skips it.
+      // restore never brings back a database whose secrets lived only in that vault. Made again while the old vault is still
+      // there (it may have taken in more); marked done, so a run resumed after the unmount skips it.
       const backedUp = join(paths.opt, "secrets-moved.dumped");
-      if (!existsSync(backedUp)) {
+      if (wasMounted || !existsSync(backedUp)) {
         await backup();
         writeFileSync(backedUp, "");
       }

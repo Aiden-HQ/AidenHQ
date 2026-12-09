@@ -52,9 +52,11 @@ function seedSecrets(paths: Pick<Paths, "secrets">, skip: readonly string[] = []
 function seedFile(file: string, value: string): void {
   const st = lstatSync(file, { throwIfNoEntry: false });
   if (st && (!st.isFile() || st.size > 0)) return;
-  const fd = openSync(file, constants.O_WRONLY | constants.O_NOFOLLOW | (st ? constants.O_TRUNC : constants.O_CREAT | constants.O_EXCL), 0o600);
+  const fd = openSync(file, constants.O_WRONLY | constants.O_NOFOLLOW | (st ? 0 : constants.O_CREAT | constants.O_EXCL), 0o600);
   try {
-    if (!fstatSync(fd).isFile()) throw new Error(`${file} is not a regular file`);
+    // What was opened, not what the path held a moment before: still an empty file of its own (no other name links to it).
+    const at = fstatSync(fd);
+    if (!at.isFile() || at.size > 0 || at.nlink !== 1) return;
     writeSync(fd, value);
     if (process.getuid?.() === 0) fchownSync(fd, UID, UID);
   } finally {
