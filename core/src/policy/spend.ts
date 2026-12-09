@@ -160,7 +160,7 @@ async function taskOver(tx: Tx, ws: WorkspaceId, task: string, usd: number, limi
   const was = z.number().parse(rows[0]?.spent).toFixed(2);
   return refuse(
     "task_limit",
-    `${CAP_REFUSAL}: this task's settled spend and running calls come to $${was} of $${cap.toFixed(2)} (settings.task_usd), so its agent stops here. It runs again by itself once that falls back under the cap; otherwise split what is left into new tasks, or the owner can raise task_usd in Settings.`,
+    `${CAP_REFUSAL}: this task's settled spend and running calls come to $${was} of $${cap.toFixed(2)} (settings.task_usd) and its next call needs $${usd.toFixed(2)}, so its agent stops here. It runs again by itself once there is room for that; otherwise split what is left into new tasks, or the owner can raise task_usd in Settings.`,
   );
 }
 
@@ -577,15 +577,17 @@ export async function settleEstimates(store: Store, lookup: GenerationLookup | u
  */
 export async function cappedTasks(tx: Tx, ws: WorkspaceId, o: { now: Date; timezone: string; cap: number }): Promise<{ agent: string; task: string }[]> {
   const { rows } = await tx.query(
+    // Room for what the refused call said it needs (its refusal names it) and for at least a step: a launch asks a cent and is sized to what is left.
     `with o as (
-       select t.id, p.agent_id, case when t.chat_agent is not null or exists (select 1 from core.subscriptions b where b.workspace_id = t.workspace_id and b.task_id = t.id)
+       select t.id, p.agent_id, l.why, case when t.chat_agent is not null or exists (select 1 from core.subscriptions b where b.workspace_id = t.workspace_id and b.task_id = t.id)
          then date_trunc('day', $2::timestamptz at time zone $3) at time zone $3 end as since
        from core.tasks t join core.pending p on p.workspace_id = t.workspace_id and p.task_id = t.id
+       join lateral (select a.state, a.why from core.attempts a where a.workspace_id = t.workspace_id and a.task_id = t.id order by a.started_at desc limit 1) l
+         on l.state = 'failed' and l.why like $4 || '%'
        where t.workspace_id = $1 and t.status not in ('done', 'cancelled') and t.merged_into is null
-         and p.live_run is null and p.failed_rev is not null and p.item is not null
-         and (select a.state = 'failed' and a.why like $4 || '%' from core.attempts a where a.workspace_id = t.workspace_id and a.task_id = t.id order by a.started_at desc limit 1))
+         and p.live_run is null and p.failed_rev is not null and p.item is not null)
      select o.id as task, o.agent_id as agent from o
-     where ${taskSpent("o.id", "o.since")} + least($5::numeric, $6::numeric / 2) <= $6::numeric`,
+     where ${taskSpent("o.id", "o.since")} + greatest(coalesce(substring(o.why from 'needs [$]([0-9.]+)')::numeric, 0), least($5::numeric, $6::numeric / 2)) <= $6::numeric`,
     [ws, o.now, o.timezone, CAP_REFUSAL, envelopeStepUsd, o.cap],
   );
   return rows.map((r) => z.object({ task: z.string(), agent: z.string() }).parse(r));

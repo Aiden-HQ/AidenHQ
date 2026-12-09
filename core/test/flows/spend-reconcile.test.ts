@@ -104,8 +104,11 @@ test("a task refused at its cap runs again by itself once what the cap counts fa
   // Counted $8 of $10: not enough room for another step, so it stays.
   expect(await resumeCapped(w.core.store, deps, l)).toBe(0);
   expect((await w.pending(a, task)).failed_rev).not.toBeNull();
-  // Priced lower (a true-up), it has room: the failed item is retried.
+  // The refused call said what it needed: $1 spent leaves $9, which a $9.50 call still cannot use.
   await w.q("update core.spend set cost_usd = 1 where effect_key = 'earlier'");
+  await w.q("update core.attempts set why = 'Task spend cap reached: test and its next call needs $9.50, so'");
+  expect(await resumeCapped(w.core.store, deps, l)).toBe(0);
+  await w.q("update core.attempts set why = 'Task spend cap reached: test and its next call needs $2.50, so'");
   expect(await w.core.store.tx((tx) => cappedTasks(tx, w!.ws, { now: new Date(), timezone: "UTC", cap: 10 }))).toEqual([{ agent: a, task }]);
   expect(await resumeCapped(w.core.store, deps, l)).toBe(1);
   expect((await w.pending(a, task)).failed_rev).toBeNull();

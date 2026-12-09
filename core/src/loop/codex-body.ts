@@ -451,8 +451,9 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
       const at = z.number().parse(await a.step(`${name}:held:${held}`, async () => d.now().getTime() + Math.min((d.pauseMs ?? HELD.base) * 2 ** held, HELD.max)));
       await a.sleepUntil(`${name}:held:${held}`, new Date(at));
     }
-    // The install's limit itself ends the attempt: refused, its work item left to retry.
-    if ("kind" in launched && launched.code === "spend_limit") throw new PolicyRefused("spend_limit", launched.why);
+    // The install's limit itself ends the attempt: refused, its work item left to retry. The task's own cap fails it the same
+    // way as a model call's does, so the item is retried by itself once the counted spend is back under the cap.
+    if ("kind" in launched && (launched.code === "spend_limit" || launched.code === "task_limit")) throw new PolicyRefused(launched.code, launched.why);
     if ("kind" in launched) return launched;
     const id = launched.id;
     const deadline = new Date(launched.deadline).getTime();

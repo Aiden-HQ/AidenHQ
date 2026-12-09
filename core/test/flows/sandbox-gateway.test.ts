@@ -457,7 +457,7 @@ test("a 402 costs nothing in every shape the vendor sends it: an answer, a typed
   w.or.reply(sse({ type: "response.created", response: { id: "gen-402b" } }, { type: "response.failed", response: { id: "gen-402b", status: "failed", error: { code: 402, message: "Insufficient credits" } } }));
   expect(await (await w.post("/api/v1/responses", { model: MODEL, input: "b", stream: true })).text()).toContain("response.failed");
   // OpenRouter's mid-stream failure carries no event type: the id, a finish reason and a top-level error.
-  w.or.reply(sse({ id: "gen-402c", choices: [{ finish_reason: "error", delta: { content: "" } }], error: credits.error }));
+  w.or.reply(sse({ id: "gen-402c", choices: [{ delta: { role: "assistant", content: "" } }] }, { id: "gen-402c", choices: [{ finish_reason: "error", delta: { content: "" } }], error: credits.error }));
   expect(await (await w.post("/api/v1/responses", { model: MODEL, input: "c", stream: true })).text()).toContain("Insufficient credits");
   expect(await until("all settled", async () => {
     const k = await w.children();

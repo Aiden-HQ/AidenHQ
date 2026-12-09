@@ -379,6 +379,16 @@ test("a launch that open reservations crowd out waits for them and tries again; 
   expect(await l.q("select 1 from core.sandboxes where task_id = $1", [over])).toEqual([]);
 }, 30_000);
 
+test("a launch refused at the task's cap fails the attempt with its item kept, so the task runs again once there is room", async () => {
+  const l = await codexWorld();
+  const agent = await l.agent("aiden");
+  await l.q("insert into core.settings (workspace_id, key, value) values ($1, 'task_usd', '0.001'::jsonb)", [l.ws]);
+  const task = await l.task(agent, { title: "Capped" });
+  await until("failed at the cap", async () => (await l.q("select 1 from core.attempts where task_id = $1 and state = 'failed' and why like 'Task spend cap reached%'", [task])).length > 0);
+  expect(await l.q("select 1 from core.sandboxes where task_id = $1", [task])).toEqual([]);
+  expect((await l.q("select failed_rev is not null as kept from core.pending where task_id = $1", [task]))[0]?.kept).toBe(true);
+}, 30_000);
+
 test("hosted search is on only with a web.search grant: web.fetch alone reads pages", async () => {
   const l = await codexWorld();
   const agent = await l.agent("aiden");

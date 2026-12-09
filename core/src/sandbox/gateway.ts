@@ -72,6 +72,10 @@ const masked = (v: unknown, token: string): unknown =>
   typeof v === "string" ? v.replaceAll(token, TOKEN_MASK) : Array.isArray(v) ? v.map((x) => masked(x, token)) : isMap(v) ? Object.fromEntries(Object.entries(v).map(([k, x]) => [masked(k, token), masked(x, token)])) : v;
 // An event carrying output, in the Responses, Chat and Messages shapes.
 const OUTPUT = /"(delta|item|content_block)"\s*:/;
+// Whether an event carries output: an item, a content block, or a delta with something in it (a chat chunk's role alone, an empty text, are none).
+const blank = (v: unknown): boolean => v === null || v === "" || (Array.isArray(v) && v.every(blank)) || (isMap(v) && Object.entries(v).every(([k, x]) => k === "role" || blank(x)));
+const emitted = (j: Record<string, unknown>): boolean =>
+  j["item"] !== undefined || j["content_block"] !== undefined || (j["delta"] !== undefined && !blank(j["delta"])) || (Array.isArray(j["choices"]) && j["choices"].some((c) => isMap(c) && !blank(c["delta"])));
 // `onFailed`: a stream's failure event (`error`, `response.failed`), which a 200 may carry for a plan limit.
 function usageTap(sse: boolean, onGeneration: (id: string) => Promise<void>, onFailed?: (data: string) => Promise<void>) {
   let gen: string | undefined;
@@ -100,25 +104,28 @@ function usageTap(sse: boolean, onGeneration: (id: string) => Promise<void>, onF
   // `whole`: the answer's whole JSON body (a call without `stream`), whose usage is top-level whatever its shape.
   const take = async (data: string, whole = false) => {
     const failure = !whole && data.includes('"error"');
-    // A failure event is not output, whatever else it carries (an empty delta beside its error); a mention of "error" inside output is.
-    if (!whole && !failure && OUTPUT.test(data)) produced = true;
-    if (!failure && !data.includes('"id"') && !data.includes('"usage"')) return;
+    const mayOutput = !whole && OUTPUT.test(data);
+    if (!failure && !mayOutput && !data.includes('"id"') && !data.includes('"usage"')) return;
     let j: unknown;
     try {
       j = JSON.parse(data);
     } catch {
-      if (failure && OUTPUT.test(data)) produced = true;
+      // Not read: taken as output, so a hold is never released on a guess.
+      if (mayOutput) produced = true;
       return;
     }
     if (!isMap(j)) {
-      if (failure && OUTPUT.test(data)) produced = true;
+      if (mayOutput) produced = true;
       return;
     }
     // An error event is typed (`error`, `response.failed`), or a chat-shaped chunk whose top-level `error` ends it (OpenRouter's mid-stream failure).
-    if (failure && (j["type"] === "error" || j["type"] === "response.failed" || (j["type"] === undefined && isMap(j["error"])))) {
+    const errored = failure && (j["type"] === "error" || j["type"] === "response.failed" || (j["type"] === undefined && isMap(j["error"])));
+    // A failure event is not output, whatever else it carries; a role-only or empty delta is none either.
+    if (mayOutput && !errored && emitted(j)) produced = true;
+    if (errored) {
       refused ||= !produced && refusedInBand(data);
       if (onFailed) await onFailed(data);
-    } else if (failure && OUTPUT.test(data)) produced = true;
+    }
     const inner = isMap(j["response"]) ? j["response"] : isMap(j["message"]) ? j["message"] : undefined;
     for (const id of [j["id"], inner?.["id"]]) {
       if (!gen && typeof id === "string" && GENERATION.test(id)) {
