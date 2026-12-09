@@ -13,6 +13,7 @@ import { netPolicy } from "../../src/modhost/index.ts";
 import { fakeHttp } from "../fakes/http-vendor.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
+import { boardPart } from "../../src/board/index.ts";
 
 // Owner notices end to end: a `notice.owner` event becomes a `core.notices` row and is delivered through the channels'
 // `send_notice` tools as system writes, against fake vendors. The real slack and channel-push modules run unchanged
@@ -91,7 +92,7 @@ async function boot(o: { http?: boolean; review?: boolean; origin?: string } = {
   const x = await hostWorld({
     dirs: { official: root },
     livenessMs: 10_000,
-    ...(o.http ? { withBoard: o.origin ? { listen: { port: 0 }, origin: o.origin } : true } : {}),
+    ...(o.http ? { parts: { board: boardPart }, withBoard: o.origin ? { listen: { port: 0 }, origin: o.origin } : true } : {}),
     ...(o.review ? { review: async () => ({ decision: "approve" as const, reason: "test" }) } : {}),
     net: netPolicy({ allow: [host], allowHttp: true }),
     credentials: { "slack_bot/default": { authorization: "Bearer xoxb-test" }, "slack_config/default": { authorization: "Bearer xoxe.xoxp-test" } },

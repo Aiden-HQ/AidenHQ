@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { localModulesFinal, localModulesTask, portLocalModules, STEPS, stageCopy, type StepCtx } from "../../src/cutover/index.ts";
+import { cutoverPart, localModulesFinal, localModulesTask, portLocalModules, STEPS, stageCopy, type StepCtx } from "../../src/cutover/index.ts";
 import { fetchLocal, loadModules, pinnedRoots, placeLocal, type FetchOpts, type Registry } from "../../src/modhost/index.ts";
 import { seedDefault, type ModuleFacts, type SettingsPorts } from "../../src/settings/index.ts";
 import { world } from "../fixture.ts";
@@ -116,7 +116,7 @@ test("the import pins each clean module at the instance commit, keeps the rest o
   let registry: Registry | undefined;
   const facts = (): ModuleFacts[] => [...(registry?.modules.values() ?? [])].map((m) => ({ name: m.name, tier: m.tier, requires: [], settings: {}, writeTools: [], safeguard: false, foreign: false, validates: false, secrets: {} }));
   const ports: SettingsPorts = { modules: () => facts(), ceilingOf: async (_tx, _ws, _agent, tools) => tools };
-  const w = await world({ settings: ports, review: async () => ({ decision: "approve", reason: "fine" }) });
+  const w = await world({ parts: { cutover: cutoverPart }, settings: ports, review: async () => ({ decision: "approve", reason: "fine" }) });
   cleanups.push(() => w.close());
   const architect = await w.agent("architect");
   const pins = temp("pins-");
@@ -197,7 +197,7 @@ test("a heartbeat of some hours keeps its interval; one that does not divide the
   const oddScratch = temp("scratch-");
   expect(portLocalModules(odd, oddScratch, OFFICIAL).map((m) => m.state)).toEqual(["needs_agent"]);
   // Its manifest carries the marker where the loader reads it, so it is refused until a person writes the schedule.
-  const w = await world({});
+  const w = await world({ parts: { cutover: cutoverPart } });
   cleanups.push(() => w.close());
   await w.agent("chief-of-staff");
   const run = temp("run-");
@@ -228,7 +228,7 @@ test("legacy's plain-English schedules become the cron lines legacy ran; one cro
   ]);
   // The converted module loads in the core: its routine's lines are one zone, and none fire together.
   rmSync(join(scratch, "modules/odd"), { recursive: true });
-  const w = await world({});
+  const w = await world({ parts: { cutover: cutoverPart } });
   cleanups.push(() => w.close());
   await w.agent("chief-of-staff");
   const run = temp("run-");

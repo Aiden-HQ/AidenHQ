@@ -1,6 +1,7 @@
 // The updater's pure decisions: the release manifest and state-file shapes, the upgrade reducer, resume, the release choice,
 // the dump rule, preflight and the night window. The shell (run.ts) records the state, calls the Host and feeds results back.
 import { z } from "zod";
+import { reserveBytes } from "../kinds/index.ts";
 
 // The new-core release line's names and manifest rules, as aidenhq-distro's .github/core/names.ts and manifest.ts define them.
 export const CORE_NAME = /^core-\d{4}\.\d{1,2}\.\d{1,2}(\.\d+)?$/;
@@ -185,9 +186,6 @@ export function chooseRelease(graduated: CoreManifest[], running: { release: str
 export const dumpDue = (target: CoreManifest, installed: number): boolean => target.schema > installed;
 
 export type Sizes = { free: number; total: number; missingImages: number; dbBytes: number; dumpDue: boolean };
-const RESERVE_MIN = 15_000_000_000;
-/** The disk every host step leaves free: max(15 GB, 10 % of the disk). */
-export const reserveBytes = (total: number): number => Math.max(RESERVE_MIN, Math.ceil(total / 10));
 
 export function preflight(z: Sizes): { ok: true } | { ok: false; why: string } {
   const reserve = reserveBytes(z.total);

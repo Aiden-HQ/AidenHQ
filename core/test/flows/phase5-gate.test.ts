@@ -17,6 +17,7 @@ import type { AttemptCtx } from "../../src/work/index.ts";
 import type { Executor, ReviewHook } from "../../src/writes/index.ts";
 import { owner, world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
+import { boardPart } from "../../src/board/index.ts";
 
 const web = fileURLToPath(new URL("../../web/", import.meta.url));
 const why = !existsSync(join(web, "node_modules")) ? "core/web has no node_modules (run `bun install` there)" : undefined;
@@ -46,7 +47,7 @@ beforeAll(async () => {
   if (built.status !== 0) throw new Error(`the web build failed: ${built.stderr}`);
   const executor: Executor = { execute: async (c) => (delivered.push(c.args), { outcome: "delivered", result: { ok: true } }) };
   const review: ReviewHook = async () => ({ decision: "approve", reason: "a note to a teammate" });
-  w = await world({ executor, review, board: { listen: { port: 0, hostname: "127.0.0.1", webDir: dist } } });
+  w = await world({ parts: { board: boardPart }, executor, review, board: { listen: { port: 0, hostname: "127.0.0.1", webDir: dist } } });
   ctx = await browser.newContext({ viewport: { width: 1512, height: 982 } });
 });
 

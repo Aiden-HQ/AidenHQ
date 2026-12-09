@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
-import { githubDoubtFacts, importObligations, openGate, pgDumpSchema, postReport, settleDoubts, type DoubtFacts, type PullFact, type PullState, type StepCtx } from "../../src/cutover/index.ts";
+import { cutoverPart, githubDoubtFacts, importObligations, openGate, pgDumpSchema, postReport, settleDoubts, type DoubtFacts, type PullFact, type PullState, type StepCtx } from "../../src/cutover/index.ts";
 import type { AgentId, TaskId } from "../../src/kinds/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
 import { assign, block } from "../../src/work/index.ts";
@@ -31,7 +31,7 @@ async function setup(o: { ports?: ToolPorts; review?: ReviewHook } = {}): Promis
   let opened = false;
   let release: () => void = () => undefined;
   const gate = new Promise<void>((r) => (release = r));
-  const w = await world({ reopen: { whenOpen: () => gate, isOpen: () => opened }, executor, review: o.review ?? (async () => ({ decision: "approve", reason: "fine" })), ...(o.ports ? { tools: o.ports } : {}) });
+  const w = await world({ parts: { cutover: cutoverPart }, reopen: { whenOpen: () => gate, isOpen: () => opened }, executor, review: o.review ?? (async () => ({ decision: "approve", reason: "fine" })), ...(o.ports ? { tools: o.ports } : {}) });
   const ada = await w.agent("ada");
   await w.q("insert into core.tools (workspace_id, connection, tool, access, signs) values ($1, 'chat', 'send', 'write', 'text')", [w.ws]);
   await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'chat', 'send')", [w.ws, ada]);
