@@ -36,7 +36,7 @@ test("each legacy record becomes an adoption with its hand-off, hold and counter
   h = await fresh();
   const root = legacy();
   const first = await legacyInvoke(h, "ship", root, [SHIP_STATE], { tasks: { "pc-task-1": TASK_ID } });
-  expect(first).toMatchObject({ ok: true, value: { counts: { adoptions: 4, fixes: 3 } } });
+  expect(first).toMatchObject({ ok: true, value: { counts: { records: { carried: 4, skipped: { "not in the legacy shape (no repo or number)": 1, "handed back: Ship adopts the PR again only on a fresh hand-off": 1 } } } } });
   const dropped = (first as { value: { dropped: { table: string; why: string }[] } }).value.dropped;
   expect(dropped.map((d) => d.table)).toEqual(expect.arrayContaining(["loop.json", "contributor-prs.json", "records.counters.acted", "records.hold", "records"]));
   expect(await rows(h, "select repo, number, state, via, head, generation, handed_by, held_why, held_kind, merge_asked, fork, task, wakes, rounds from mod_ship.adoptions order by number")).toEqual([

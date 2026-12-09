@@ -338,7 +338,7 @@ export async function lineageOf(tx: Tx, i: BoardIn, root: string, c: Ctx): Promi
   };
 }
 
-const CommentRow = z.object({ id: z.string(), body: z.string(), kind: z.enum(["comment", "notice"]), authority: z.enum(["owner", "external"]), at: z.date(), author: z.object({ kind: z.string(), user: z.string().optional(), connection: z.string().optional(), externalId: z.string().optional() }), user_name: z.string().nullable(), agent_name: z.string().nullable(), corrected: z.boolean() });
+const CommentRow = z.object({ id: z.string(), body: z.string(), kind: z.enum(["comment", "notice"]), authority: z.enum(["owner", "external"]), at: z.date(), author: z.object({ kind: z.string(), user: z.string().optional(), connection: z.string().optional(), externalId: z.string().optional(), attempt: z.string().optional() }), user_name: z.string().nullable(), agent_name: z.string().nullable(), corrected: z.boolean() });
 
 // The task as the drawer shows it. Everything not the owner's own words is marked untrusted.
 export async function issueRead(tx: Tx, i: BoardIn, id: string): Promise<IssueView | undefined> {
@@ -377,6 +377,13 @@ export async function issueRead(tx: Tx, i: BoardIn, id: string): Promise<IssueVi
   );
   const c0 = z.object({ key: z.string().nullable(), name: z.string().nullable(), settled: z.boolean(), of_id: z.string().nullable(), of_number: Num.nullable(), of_title: z.string().nullable() }).parse(chat.rows[0]);
   const side = await tx.query("select id, number, title from core.tasks where workspace_id = $1 and aside_of = $2", [i.ws, id]);
+  // How long each run a reply names ran: read for those runs by id, so a reply older than the 20 newest attempts keeps its link.
+  const ran = new Map<string, { id: string; seconds: number }>();
+  const named = [...new Set(comments.rows.map((x) => CommentRow.parse(x).author.attempt).filter((a): a is string => !!a))];
+  if (named.length) {
+    const t = await tx.query("select id, started_at, ended_at from core.attempts where workspace_id = $1 and task_id = $2 and id = any($3::text[]) and ended_at is not null", [i.ws, id, named]);
+    for (const a of t.rows) ran.set(String(a.id), { id: String(a.id), seconds: Math.max(0, Math.round((new Date(a.ended_at).getTime() - new Date(a.started_at).getTime()) / 1000)) });
+  }
   const lane = r.assignee_agent_id ? laneOf({ status: r.status, needsOwner: r.needs_owner }, { owed: r.owed }, r.run_state ? { state: r.run_state } : null, r.open_children + r.blockers) : null;
   const lineage = await lineageOf(tx, i, id, c);
   return {
@@ -390,13 +397,14 @@ export async function issueRead(tx: Tx, i: BoardIn, id: string): Promise<IssueVi
       const me = k === "user" && m.author.user === i.user;
       const kind = me ? "me" : k === "user" || k === "agent" || k === "connector" || k === "schedule" ? k : "system";
       const name = me ? "You" : (m.user_name ?? m.agent_name ?? m.author.externalId ?? m.author.connection ?? kind);
-      return { id: m.id, body: m.body, kind: m.kind, author: { kind, name }, untrusted: !(k === "user" && m.authority === "owner") && k !== "system" && k !== "schedule", corrected: m.corrected, createdAt: iso(m.at) };
+      return { id: m.id, body: m.body, kind: m.kind, author: { kind, name }, untrusted: !(k === "user" && m.authority === "owner") && k !== "system" && k !== "schedule", corrected: m.corrected, ...(k === "agent" && m.author.attempt && ran.get(m.author.attempt) ? { ran: ran.get(m.author.attempt)! } : {}), createdAt: iso(m.at) };
     }),
     files: files.rows.map((f) => z.object({ id: z.string(), name: z.string(), mime: z.string(), size: Num }).transform((x) => ({ id: x.id, name: x.name, type: x.mime, size: x.size })).parse(f)),
     parentRef: parent?.rows[0] ? ref(parent.rows[0]) : null,
     children: kids.rows.map((k) => ({ ...ref(k), status: z.enum(["open", "waiting_owner", "done", "cancelled"]).parse(k.status) })),
     waiting: w ? { kind: w.kind, wait: w.wait, since: iso(r.updated_at), toOwner: w.kind !== "reply" || w.requester?.kind === "owner", ...(w.write ? { write: w.write } : {}), ...(w.kind === "reply" ? { questions: askForm(z.string().nullable().parse((await tx.query("select c.body from core.effects e join core.comments c on c.workspace_id = e.workspace_id and c.id::text = e.ref_id where e.workspace_id = $1 and e.kind = 'ask' and c.task_id = $2 order by e.at desc limit 1", [i.ws, id])).rows[0]?.body ?? null) ?? "").questions } : {}) } : null,
     decisions: await decisionRows(tx, i.ws, { task: id, pending: true, limit: 20 }),
+    expired: await decisionRows(tx, i.ws, { task: id, expired: true, limit: 5 }),
     attempts: attempts.rows.map((a) => z.object({ id: z.string(), name: z.string(), state: z.string(), started_at: z.date(), ended_at: z.date().nullable(), why: z.string().nullable() }).transform((x) => ({ id: x.id, agent: x.name, state: x.state, startedAt: iso(x.started_at), endedAt: isoOrNull(x.ended_at), why: x.why })).parse(a)),
     mergedInto: merged?.rows[0] ? ref(merged.rows[0]) : null,
     chat: c0.key !== null && c0.name !== null ? { agent: { key: c0.key, name: c0.name }, settled: c0.settled } : null,

@@ -3,11 +3,10 @@ import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { bindCheckFns } from "../../../src/runtime/index.ts";
+import { bindCheckFns, codePart } from "../../../src/code/index.ts";
 import { checkResult, resultHash, runCheck, signReceipt, verifyReceipt, type CodeHost } from "../../../src/sandbox/index.ts";
 import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
 import { append } from "../../../src/events/index.ts";
-import { resetChecks } from "../../../test/shared-world.ts";
 import { until } from "../../../test/until.ts";
 
 const here = new URL("..", import.meta.url).pathname;
@@ -64,7 +63,6 @@ export async function reviewWorld(settings: Record<string, unknown>, files: File
 
 /** A file's journeys share one world: the same arguments as `reviewWorld`, applied to a world `sharedWorld` has put back (`sharedWorld(bootReviewWorld, resetReviewWorld)`). */
 export async function resetReviewWorld(h: ReviewWorld, settings: Record<string, unknown>, files: FileStat[] | string = [], pr: unknown = {}, pending: unknown = { pr: null }, threads: unknown = {}): Promise<void> {
-  await resetChecks(h);
   seen.delete(h);
   keptFiles.clear();
   await h.db.owner.pool.query("insert into mod_github.answers (f) values ($1)", [JSON.stringify({ files, pr, pending, threads })]);
@@ -98,7 +96,7 @@ export async function bootReviewWorld(): Promise<ReviewWorld> {
       writeFileSync(join(dir, name, "skills", skill, "SKILL.md"), `---\nname: ${skill}\ndescription: A stand-in skill.\n---\nStand-in.\n`);
     }
   }
-  const h = await hostWorld({ dirs: { official: dir }, livenessMs: 30_000 });
+  const h = await hostWorld({ dirs: { official: dir }, livenessMs: 30_000, parts: { code: codePart } });
   const refused = h.host.registry.refused.get("code-review");
   if (refused || h.host.registry.refused.size || !h.host.registry.modules.has("code-review")) throw new Error(`code-review did not load: ${refused ?? "absent"}; ${JSON.stringify([...h.host.registry.refused])}`);
   // The Board registers `page` with its page routes; this world has no Board.

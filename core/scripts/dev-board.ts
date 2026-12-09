@@ -14,6 +14,7 @@ import { createOTP } from "@better-auth/utils/otp";
 import { appsPart } from "../src/apps/index.ts";
 import { boardPart } from "../src/board/index.ts";
 import { cutoverPart } from "../src/cutover/index.ts";
+import { codePart } from "../src/code/index.ts";
 import { hostWorld } from "../test/modhost-world.ts";
 import { APPS_LOCAL, devApps } from "./dev-apps.ts";
 import { devModulesDir } from "./dev-modules.ts";
@@ -41,7 +42,7 @@ const scratch = mkdtempSync(join(tmpdir(), "ahq-dev-library-"));
 // The Library and the module host share one root and cache, as the kernel gives them.
 const library = { root: join(scratch, "modules"), fetch: { cacheDir: join(scratch, "cache") } };
 // The dev Board composes what the kernel does.
-const w = await hostWorld({ parts: { board: boardPart, apps: appsPart, cutover: cutoverPart }, withBoard: { listen: { port: kernelPort, hostname: "127.0.0.1" }, origin: VITE, library }, pins: library, dirs: { official: devModulesDir(), local: APPS_LOCAL }, apps: dev.apps });
+const w = await hostWorld({ parts: { board: boardPart, apps: appsPart, cutover: cutoverPart, code: codePart }, withBoard: { listen: { port: kernelPort, hostname: "127.0.0.1" }, origin: VITE, library }, pins: library, dirs: { official: devModulesDir(), local: APPS_LOCAL }, apps: dev.apps });
 // From here every exit, a failed start or Ctrl-C mid-seed included, closes the world and drops its database.
 const children: ChildProcess[] = [];
 let stopping = false;

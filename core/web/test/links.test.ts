@@ -45,7 +45,6 @@ describe("board links", () => {
       location.hash = `#/${path}`;
       const route = parseRoute();
       // A settings address naming no page of Settings opens the front page, a link to a page that isn't there.
-      // An approval card address is Home with that card opened: a page, not a miss.
       if ((route.kind === "home" && !route.card) || (route.kind === "settings" && path.startsWith("settings/") && route.cat === null)) dead.push(`#/${path} (${file})`);
     }
     expect(dead).toEqual([]);

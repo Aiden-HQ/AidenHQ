@@ -7,6 +7,7 @@ import { codeHostFor, codePush, gitCache, launcherClient, localCodeHost, openPrF
 import { comment, grant, type AttemptCtx } from "../../src/work/index.ts";
 import { world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
+import { codePart } from "../../src/code/index.ts";
 
 // A library change whose commit already landed (the answer was lost, or the kernel restarted mid-send) still runs the module
 // pin: executing it again, or reading its status, reports it delivered only after the idempotent pin ran.
@@ -43,6 +44,7 @@ async function rig() {
   const scope = { listed: (repo: string) => repo.startsWith("local/"), agentsOrgs: () => [] };
   const publish = { instanceRepo: () => "local/instance", productRepo: () => undefined, platform: () => false, securityPrs: () => undefined, holderTools: () => ["security.finding_verdict"] };
   const x = await world({
+    parts: { code: codePart },
     review: async () => ({ decision: "approve", reason: "test" }),
     sandbox: { launcher: { url: `http://127.0.0.1:${server.port}`, key: () => "k", boxUrl: "http://10.231.10.1:8200" }, codeHost, dataDir: dir, scope, publish, price: () => "unlisted", openrouterKey: () => undefined, image: () => "img", backstopMs: 60_000 },
   });

@@ -5,7 +5,7 @@ import { z } from "zod";
 import { signedClean } from "../src/product.ts";
 import { TaskId, type AgentId } from "../../../src/kinds/index.ts";
 import type { CodeHost } from "../../../src/sandbox/index.ts";
-import { moduleFacts } from "../../../src/runtime/index.ts";
+import { moduleFacts } from "../../../src/code/index.ts";
 import type { ToolResult } from "../../../src/writes/index.ts";
 import type { Seen } from "../../../test/fakes/http-vendor.ts";
 import { sharedGithub, githubWorld, CONN, type GithubWorld } from "../../../test/github-world.ts";

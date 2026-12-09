@@ -48,7 +48,7 @@ test("legacy state imports and re-imports idempotently", async () => {
   h = await fresh();
   const mini = legacy();
   const first = await run(h, mini.root);
-  expect(first).toMatchObject({ ok: true, value: { counts: { rules: 1, proposals: 1, decisions: 1, processed: 1, replies: 1, markers: 1, day0: 1, pending: 2 } } });
+  expect(first).toMatchObject({ ok: true, value: { counts: { rules: { carried: 1 }, proposals: { carried: 1 }, decisions: { carried: 1 }, processed: { carried: 1 }, replies: { carried: 1 }, markers: { carried: 1 }, day0: { carried: 1 }, pending: { carried: 2 } } } });
   const after = await state(h);
   expect(after).toEqual({ r: 1, i: 2, p: 1, d: 1, pr: 1, d0: 1, rp: 1, m: 1, t: 1 });
   // Every queued and offered item and every outbox row is owed, once.

@@ -2,7 +2,7 @@ import { z } from "zod";
 import { ComputerYaml, declaredEvidence, SessionResult, CodeSessionSpec } from "../../launcher/protocol.ts";
 import { append } from "../events/index.ts";
 import { effectKey } from "../engine/index.ts";
-import { SandboxId, inputSchema, refuse, type Actor, type AttemptRef, type Refusal, type TaskId, type WorkspaceId } from "../kinds/index.ts";
+import { CODE, SandboxId, inputSchema, refuse, type Actor, type AttemptRef, type Refusal, type TaskId, type WorkspaceId } from "../kinds/index.ts";
 import { AgentModels, CLAUDE_PICKS, OPENROUTER_PICKS } from "../models/index.ts";
 import { authorize, closeEnvelope, envelopeUsd, holds, reserveEnvelope, type LimitsOf, type TrueUp } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
@@ -16,7 +16,7 @@ import { SHA, type GitCache } from "./git.ts";
 // launch intent in one transaction (the reconciler starts the box); the wait costs nothing while the box works and
 // survives every restart; collect reads the result and evidence once, attaches them and returns a CodeResult.
 
-export const CODE = "code";
+export { CODE };
 const EXITED_MEANWHILE = Symbol("exited meanwhile");
 // Stable across retries, contract successors and every restart: it comes from the work item and the step, never the run.
 export const sandboxIdOf = (workItem: string, step: string): SandboxId => SandboxId.parse(`sbx_${effectKey(workItem, step).slice(0, 24)}`);

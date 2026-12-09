@@ -87,7 +87,7 @@ export type GateDeps = {
   setting(key: string): unknown;
   // The Board's session from its cookie (owner or member).
   session(cookie: string): Promise<(Session & { id: string }) | undefined>;
-  // A box's read-only session at an app (`ahqb_…`, runtime/app-sessions.ts): the identity to send it, while every check holds.
+  // A box's read-only session at an app (`ahqb_…`, code/app-sessions.ts): the identity to send it, while every check holds.
   boxSession?(token: string, app: string): Promise<{ identity: string; origin: string; until: number } | undefined>;
   now?(): number;
 };

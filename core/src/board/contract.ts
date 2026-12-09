@@ -182,6 +182,8 @@ export const CommentView = z.object({
   untrusted: z.boolean(),
   /** An agent reply the owner marked "Not right". */
   corrected: z.boolean(),
+  /** The run an agent reply was written in (an attempt of this task) and how long it ran, once it has ended. */
+  ran: z.object({ id: Id, seconds: z.number() }).optional(),
   createdAt: At,
 });
 export type CommentView = z.infer<typeof CommentView>;
@@ -248,6 +250,8 @@ export const IssueView = Card.extend({
   waiting: TaskWait.nullable(),
   /** Pending cards on this task. */
   decisions: z.array(DecisionRow),
+  /** The latest cards on this task that timed out or were replaced, newest first: a chat folds each to one line. */
+  expired: z.array(DecisionRow).optional(),
   attempts: z.array(AttemptRow),
   mergedInto: TaskRef.nullable(),
   /** An owner chat: the agent it is with and whether it is settled. */

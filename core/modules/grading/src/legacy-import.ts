@@ -34,13 +34,13 @@ export default legacyImport("grading", async (run) => {
         continue;
       }
       const met = r.state === "met";
-      const n = await q.query("insert into grades (task, verdict, reason, agent, at) values ($1, $2, $3, $4, $5) on conflict (task) do nothing", [task, met ? "met" : "unmet", reasonOf(r, met), grader, str(r.checked_at) || str(r.updated_at) || new Date(0).toISOString()]);
-      grades += n.rowCount;
+      await q.query("insert into grades (task, verdict, reason, agent, at) values ($1, $2, $3, $4, $5) on conflict (task) do nothing", [task, met ? "met" : "unmet", reasonOf(r, met), grader, str(r.checked_at) || str(r.updated_at) || new Date(0).toISOString()]);
+      grades++;
     }
   });
   const open = Number(src.rows("select count(*) n from rubrics where state not in ('met', 'unmet')")[0]?.n ?? 0);
   return {
-    counts: { grades },
+    counts: { grades: { read: rows.length + open, carried: grades, skipped: { ...(open ? { "check not finished": open } : {}), ...(unmapped ? { "task not carried": unmapped } : {}) } } },
     dropped: [
       { table: "rubrics.rubric, rubrics.criteria", why: "the criteria legacy checked against: the core's grader reads the task's request itself; each checked task keeps its verdict and the sentence it rests on" },
       { table: "rubrics.told", why: "whether legacy told the filer of an unmet check: the core's grade is a note on the task and tells nobody (owner, 2026-11-27)" },

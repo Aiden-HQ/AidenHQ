@@ -26,11 +26,11 @@ test("each checked task's verdict carries as its grade; an unfinished check and 
   mini.insert(GRADES_DB, "rubrics", rubric("t-gone", "met"));
   const run = () => legacyInvoke(h!, "grading", mini!.root, [GRADES_DB], { numbers: { "t-met": "11", "t-unmet": "12", "t-open": "13" }, keys: { grader: "g-1" } });
   const first = await run();
-  expect(first).toMatchObject({ ok: true, value: { counts: { grades: 2 } } });
+  expect(first).toMatchObject({ ok: true, value: { counts: { grades: { carried: 2 } } } });
   expect((first as { value: { dropped: { why: string }[] } }).value.dropped.map((d) => d.why)).toEqual(expect.arrayContaining([expect.stringContaining("1 check(s) not finished"), expect.stringContaining("1 grade(s) of a task")]));
   expect((await h.db.owner.pool.query("select task, verdict, reason, agent, at from mod_grading.grades order by task")).rows).toEqual([
     { task: 11, verdict: "met", reason: "All 2 criteria were met.", agent: "g-1", at: new Date(AT) },
     { task: 12, verdict: "unmet", reason: "CI is red on the head.", agent: "g-1", at: new Date(AT) },
   ]);
-  expect(await run()).toMatchObject({ ok: true, value: { counts: { grades: 0 } } });
+  expect(await run()).toMatchObject({ ok: true, value: { counts: { grades: { carried: 2 } } } });
 });
