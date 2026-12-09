@@ -115,7 +115,7 @@ describe("warehouse", () => {
           seen[t] = db.prepare("select row from rows").all().map((r) => JSON.parse(String(r.row)));
           db.close();
         }
-        return { ok: true, value: { counts: { person: 1, person_identity: 2 } } };
+        return { ok: true, value: { counts: { person: { read: 1, carried: 1 }, person_identity: { read: 2, carried: 2 } } } };
       },
     };
     const report = await importLegacy(next.store, next.owner, src, "tail", { now: () => new Date(), settings: createSettings(next.store, NO_MODULES), dumpSchema: dockerDump, modules, only: ["warehouse", "modules"] });
@@ -125,7 +125,7 @@ describe("warehouse", () => {
       { kind: "warehouse_table", ref: "src_meta.person", why: "carried by module apps-platform's legacy_import" },
       { kind: "warehouse_table", ref: "src_meta.person_identity", why: "carried by module apps-platform's legacy_import" },
     ]);
-    expect(report.counts.modules).toEqual({ legacy: 3, imported: 3, dropped: {} });
+    expect(report.counts.modules).toEqual({ legacy: 3, imported: 3, dropped: {}, kinds: { "apps-platform.person": { legacy: 1, imported: 1, dropped: {} }, "apps-platform.person_identity": { legacy: 2, imported: 2, dropped: {} } } });
     // The module is handed each table's rows as JSON (times in UTC ISO); a table legacy never had is absent.
     expect(handed[0]?.files).toEqual([]);
     expect(handed[0]?.warehouse).toEqual({ "src_meta.person": "/legacy/apps-platform/warehouse/src_meta.person", "src_meta.person_identity": "/legacy/apps-platform/warehouse/src_meta.person_identity" });

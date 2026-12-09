@@ -70,6 +70,9 @@ export default legacyImport("meetings", async (run) => {
   t.skipped("meetings", "never matched to a calendar event", unmatched);
   t.read("meeting_sources", links.length);
   t.read("external_tasks", external.length);
+  // The notes the owner edited by hand (the stage copy's), each kept on its meeting.
+  t.read("edited_notes", Object.keys(edited).length);
+  const keptNotes = new Set<string>();
   await run.db.tx(async (q) => {
     await lockRevs(q.query);
     for (const r of legacySources) {
@@ -139,6 +142,11 @@ export default legacyImport("meetings", async (run) => {
         [id, m.calendar_series_id ?? null, m.title, m.start_at, m.end_at, m.timezone ?? null, JSON.stringify(attendees(m)), m.html_link ?? null, keyed ? JSON.stringify(keyed) : null, note, note !== null ? sha256(note) : null, note !== null ? done : null, String(m.updated_at), Boolean(handEdited && published)],
       );
       t.carried("meetings");
+      if (kept !== undefined) {
+        keptNotes.add(String(m.canonical_note_path));
+        if (handEdited && published) t.carried("edited_notes");
+        else t.skipped("edited_notes", "the same as the note it generated");
+      }
       // The publication its `meeting_published` event announces, so the actions stay readable by revision.
       const rev = ins.rows[0]?.rev;
       if (keyed && note !== null && rev !== undefined) {
@@ -184,11 +192,18 @@ export default legacyImport("meetings", async (run) => {
     for (const [marker, number] of Object.entries(run.idmap.markers)) {
       const a = /^meeting:(.+):([0-9a-f]+)$/.exec(marker);
       const meeting = a?.[1];
-      if (!a || !meeting || !ids.has(meeting)) continue;
+      if (!a || !meeting) continue;
+      t.read("action_markers", 1);
+      if (!ids.has(meeting)) {
+        t.skipped("action_markers", "a meeting not carried");
+        continue;
+      }
       await q.query("insert into actions_filed (meeting_id, key, task) values ($1, $2, $3) on conflict (meeting_id, key) do nothing", [meeting, a[2], number]);
+      t.carried("action_markers");
     }
   });
 
+  for (const path of Object.keys(edited)) if (!keptNotes.has(path)) t.skipped("edited_notes", "no carried meeting holds this note");
   const dropped = [
     { table: "_health", why: "liveness probe of the legacy service" },
     { table: "schema_version", why: "legacy migration bookkeeping" },
