@@ -93,8 +93,12 @@ function requestSection(user: string, w: Words): string {
   if (w.resume.length && !w.task && quiet)
     out.push(`## Pick this task back up (not ${user}'s words)\n\n${w.resume.join(". ")}. Carry on with it from where it stands, and reply with where it now is. Anything it asks you to publish or write elsewhere still needs ${user}'s word or the gates.`);
   if (w.task === "scheduled" && quiet) out.push(`## A scheduled run (not ${user}'s words)\n\nThe task above is what to do now. Anything it asks you to publish or write elsewhere still needs ${user}'s word or the gates.`);
-  const own = [w.task === "owner" ? `${user} gave you the task above: it is your request.` : "", ...w.owner].filter(Boolean);
-  if (own.length) out.push(`## Instructions from ${user} (authoritative)\n\n${w.owner.length ? "Their newest comment(s), to act on now, read in the light of the conversation above.\n\n" : ""}${own.join("\n\n")}`);
+  // Comments that arrived together are separate asks: each is numbered, so none reads as a continuation of the last and every one is answered.
+  const several = w.owner.length > 1;
+  const asks = several ? w.owner.map((c, i) => `### Comment ${i + 1} of ${w.owner.length}\n\n${c}`) : w.owner;
+  const own = [w.task === "owner" ? `${user} gave you the task above: it is your request.` : "", ...asks].filter(Boolean);
+  const lead = several ? `Their ${w.owner.length} newest comments, sent together: each is its own request, so answer every one of them now, read in the light of the conversation above.` : "Their newest comment(s), to act on now, read in the light of the conversation above.";
+  if (own.length) out.push(`## Instructions from ${user} (authoritative)\n\n${w.owner.length ? `${lead}\n\n` : ""}${own.join("\n\n")}`);
   return out.join("\n\n");
 }
 
