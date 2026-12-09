@@ -6,6 +6,8 @@ describe("Primer-Agent", () => {
     expect(agentOf({ key: "researcher", name: "Researcher" })).toEqual({ key: "researcher", name: "Researcher" });
     expect(agentOf({ key: "agent/one", name: "  Agent\n One  " })).toEqual({ key: "agentone", name: "Agent One" });
     expect(agentOf({ key: "a".repeat(80), name: "n".repeat(80) })).toEqual({ key: "a".repeat(64), name: "n".repeat(64) });
+    // A 64-unit cut that lands inside a surrogate pair drops the half character rather than the whole label.
+    expect(agentOf({ key: "a", name: `${"a".repeat(63)}😀` })).toEqual({ key: "a", name: "a".repeat(63) });
     expect(agentOf({ key: "", name: "Nobody" })).toBeUndefined();
     expect(agentOf(undefined)).toBeUndefined();
   });

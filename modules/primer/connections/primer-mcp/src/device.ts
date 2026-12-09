@@ -1,7 +1,4 @@
-// Connect mode's sign-in: the standard OAuth device grant (RFC 8628). Primer publishes no fixed public client
-// id, so the connector registers one per Primer once (POST /oauth/register) and keeps its id in the state dir.
-// Both the device endpoint and the registration endpoint come from the authorization server's metadata, with
-// Primer's documented paths as the fallback; both are resolved on the first sign-in, never at startup.
+// Connect mode's sign-in: the OAuth device grant (RFC 8628), with one client registered per Primer and cached.
 import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
@@ -31,11 +28,7 @@ const sameIssuer = (a: string, b: string): boolean => {
   try { return bare(new URL(a).href) === bare(new URL(b).href); } catch { return bare(a) === bare(b); }
 };
 
-/** Primer's device and registration endpoints: the authorization server's metadata, else its documented paths.
- * RFC 8414 §3.1 puts an issuer's path after `.well-known/oauth-authorization-server`, so an issuer such as
- * `https://example.com/tenant` is asked at `https://example.com/.well-known/oauth-authorization-server/tenant`
- * (the same URLs the SDK's own discovery tries). Metadata that doesn't name this issuer, or an endpoint that is
- * absent or not https, falls back to the vendor's own origin. */
+/** Primer's device and registration endpoints: the server's RFC 8414 metadata (path-aware), else its documented paths. */
 async function discover(issuer: string, fetchImpl: typeof fetch): Promise<Endpoints> {
   const base = bare(issuer);
   const fallback = { device: `${base}/oauth/device_authorization`, register: `${base}/oauth/register` };
@@ -47,8 +40,7 @@ async function discover(issuer: string, fetchImpl: typeof fetch): Promise<Endpoi
     `${is.origin}${path}/.well-known/openid-configuration`,
     `${is.origin}/.well-known/oauth-authorization-server`,
   ];
-  // A server that publishes its grants and leaves ours out cannot issue a device code: say that plainly, before a
-  // registration or token request would answer a bare 400. One whose metadata is absent may still serve the documented path.
+  // A server that publishes its grants and omits ours cannot issue a device code: say why before a bare 400.
   let unsupported: string | undefined;
   for (const u of metadata) {
     try {
@@ -66,7 +58,7 @@ async function discover(issuer: string, fetchImpl: typeof fetch): Promise<Endpoi
         register: register && secure(register) ? register : fallback.register,
       };
     } catch {
-      // That URL didn't answer: try the next metadata location, then Primer's documented paths.
+      // That URL didn't answer: try the next metadata location, then the documented paths.
     }
   }
   if (unsupported) throw new SignInError(unsupported);
@@ -90,8 +82,7 @@ function cached(dir: string, issuer: string): string | undefined {
   }
 }
 
-/** Primer's cached connector client for this issuer, else one registered now. A failed registration is not
- * cached, so the next Connect retries it; concurrent first sign-ins share one registration. */
+/** Primer's cached connector client for this issuer, else one registered now (a refusal is not cached). */
 export function clientId(issuer: string, stateDir: string, register: () => Promise<string>, fetchImpl: typeof fetch = publicFetch): () => Promise<string> {
   let pending: Promise<string> | undefined;
   const resolve = async (): Promise<string> => {
@@ -107,8 +98,7 @@ export function clientId(issuer: string, stateDir: string, register: () => Promi
     if (!r.ok) {
       const body = z.looseObject({ error: z.string().optional(), error_description: z.string().optional() }).safeParse(await r.json().catch(() => ({})));
       const said = body.success ? (body.data.error_description ?? body.data.error ?? "") : "";
-      // Primer's current registration refuses a device client (it needs redirect_uris and names auth-code only): an owner on
-      // that server is told to upgrade it, rather than left with a bare 400.
+      // Primer's current registration names auth-code only: tell the owner to upgrade rather than show a bare 400.
       if (r.status === 400 && /redirect_uris|grant_type/i.test(said)) {
         throw new SignInError(`Primer at ${bare(issuer)} does not support the device sign-in grant yet (registration: ${said.slice(0, 200)}); upgrade Primer to a release with RFC 8628 device authorization`);
       }
@@ -134,11 +124,9 @@ export interface PrimerDevice {
   scopes: string[];
 }
 
-/** Connect mode's device-grant configuration (the SDK's oauth device option). Nothing is fetched until the
- * owner's first Connect, so a primer-mcp that starts before its Primer isn't held up or failed by it. */
+/** Connect's device-grant configuration: nothing is fetched until the owner's first Connect. */
 export function primerDevice(stateDir: string, fetchImpl: typeof fetch = publicFetch): PrimerDevice {
-  // The SDK's discovery names the issuer it polls the token at; every endpoint and client below is that issuer's, even
-  // when an MCP resource names a separate authorization server.
+  // The SDK names the issuer it polls; every endpoint and client here is that issuer's, even behind a separate MCP origin.
   const found = new Map<string, Promise<Endpoints>>();
   const endpoints = (issuer: string): Promise<Endpoints> => {
     let p = found.get(issuer);

@@ -126,6 +126,33 @@ describe("the comment wake loop", () => {
     s.stop();
   });
 
+  it("recognises the owner's own comment when the connector is a self-host agent user", async () => {
+    const h = harness(new Set<string>(), new Set<string>(), { id: "u_agents", kind: "agent", viaUserId: "u_owner" });
+    const s = h.make();
+    void s.run();
+    await settle();
+    h.emit(c("c1"), { via: OTHER });
+    await settle();
+    h.emit(c("c2", "th2", "d1", "u_owner"), { via: SESSION });
+    await settle();
+    expect(h.wakes).toHaveLength(2);
+    expect(h.wakes[0]!.text).toMatch(/^New comment by someone else on/);
+    // Inside the coalescing window the first comment opened, the owner's comment still wakes.
+    expect(h.wakes[1]!.text).toMatch(/^New comment by the owner on/);
+    s.stop();
+  });
+
+  it("does not wake on its own agent identity's checkpoint when provenance is present", async () => {
+    const h = harness(new Set<string>(), new Set<string>(), { id: "u_agents", kind: "agent", viaUserId: "u_owner" });
+    const s = h.make();
+    void s.run();
+    await settle();
+    h.emit({ document_id: "d1", version_id: "v30", author_id: "u_agents", automatic: true }, { type: "version.published", via: SESSION });
+    await settle();
+    expect(h.wakes).toHaveLength(0);
+    s.stop();
+  });
+
   it("never wakes on the connector's own authorization's writes", async () => {
     const h = harness();
     const s = h.make();

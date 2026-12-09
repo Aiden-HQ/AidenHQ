@@ -27,16 +27,22 @@ const stateDir = process.env.PRIMER_STATE_DIR ?? "/state";
 // user; connect to the hosted Primer whose URL Connect saved, as the owner.
 const selfHost = process.env.PRIMER_MODE === "self-host";
 const local = process.env.PRIMER_LOCAL_URL ?? "http://primer-server:3000";
-const url = selfHost ? `${local}/mcp` : readToken(process.env.PRIMER_MCP_URL_FILE);
+// Read at use, not boot: the owner's Connect can save the address after this process started.
+const primerUrl = (): string | undefined => (selfHost ? `${local}/mcp` : readToken(process.env.PRIMER_MCP_URL_FILE));
+const primerOrigin = (): string => {
+  if (selfHost) return local;
+  const u = primerUrl();
+  return u ? new URL(u).origin : "";
+};
 const auth = selfHost
   ? tokenAuth(connectorToken(process.env.PRIMER_CONNECTOR_TOKEN_FILE), local)
   : oauth({
       name: "Primer",
-      mcpUrl: url ?? "",
+      get mcpUrl() { return primerUrl() ?? ""; },
       stateDir,
-      // Connect is the device grant (one approval per instance, no callback allowlist); its endpoint and client id
-      // are resolved on the first sign-in, so a restart before Primer answers doesn't wait on it.
-      ...(url ? { device: primerDevice(stateDir), scopes: { supported: [...DEVICE_SCOPES] } } : {}),
+      // Connect is the device grant (one approval per instance): its endpoint and client id resolve on the first sign-in.
+      device: primerDevice(stateDir),
+      scopes: { supported: [...DEVICE_SCOPES] },
     });
 const serviceKey = readToken(process.env.MCP_TOKEN_FILE);
 const jwks = kernelJwks();
@@ -53,7 +59,7 @@ const send = (name: string, args: Record<string, unknown>, document?: string, ag
     return { text: (res.content as { text?: string }[]).map((c) => c.text ?? "").join("\n"), isError: Boolean(res.isError) };
   }, document);
 const patchDoc = async (documentId: string, body: object, agent?: PrimerAgent) => {
-  const r = await fetch(`${selfHost ? local : url ? new URL(url).origin : ""}/api/documents/${encodeURIComponent(documentId)}`, {
+  const r = await fetch(`${primerOrigin()}/api/documents/${encodeURIComponent(documentId)}`, {
     method: "PATCH",
     headers: { ...(await auth.headers()), "content-type": "application/json", ...(agent ? { "Primer-Agent": primerAgentHeader(agent) } : {}) },
     body: JSON.stringify(body),
@@ -80,7 +86,7 @@ const executor = serviceKey
 
 const http = createVendorProxy({
   name: "Primer",
-  upstream: url ? new URL(url) : undefined,
+  get upstream() { const u = primerUrl(); return u ? new URL(u) : undefined; },
   auth,
   log,
   serviceKey,
@@ -101,7 +107,7 @@ const http = createVendorProxy({
 
 const moduleKey = readToken(process.env.PRIMER_KERNEL_KEY_FILE);
 const subscriber = createSubscriber({
-  primer: selfHost ? local : url ? new URL(url).origin : "",
+  primer: primerOrigin(),
   headers: () => auth.headers(),
   kernel: kernelClient(process.env.AIDENHQ_KERNEL_URL ?? "http://10.231.0.1:3130", () => moduleKey),
   owner: getOwner,
@@ -110,7 +116,7 @@ const subscriber = createSubscriber({
   log: (msg, f) => log.info(f ?? {}, msg),
   capture: (ev, self) => void captureEnvelope(`${stateDir}/ingress-capture`, { source: "primer", account: self, transport: "sse", raw: ev }, { log: (m, err) => log.warn({ err }, m) }),
 });
-if (url && moduleKey) void subscriber.run();
+if (primerUrl() && moduleKey) void subscriber.run();
 
 http.listen(Number(process.env.PORT ?? 8084), "0.0.0.0", () => log.info("primer-mcp listening"));
 for (const sig of ["SIGTERM", "SIGINT"] as const) process.on(sig, () => (subscriber.stop(), http.close(() => process.exit(0))));

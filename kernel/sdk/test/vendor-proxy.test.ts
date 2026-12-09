@@ -1219,7 +1219,7 @@ describe("a per-call caller header", () => {
         method: "POST",
         headers: { authorization: "Bearer svc", "content-type": "application/json", accept: "application/json, text/event-stream", ...(who ? { "x-aidenhq-caller": who } : {}) },
         body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/call", params: { name: "who", arguments: {} } }),
-      }).then((r) => r.json() as Promise<any>);
+      }).then((r) => r.json() as Promise<{ result: { content: { text?: string }[] } }>);
     expect((await call("researcher")).result.content[0].text).toBe('researcher; label="researcher"');
     expect((await call("writer")).result.content[0].text).toBe('writer; label="writer"');
     expect((await call()).result.content[0].text).toBe("none");

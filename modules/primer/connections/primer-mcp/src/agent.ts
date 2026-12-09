@@ -9,11 +9,18 @@ export interface PrimerAgent {
 // whitespace and is capped at 64, and an empty label is refused (so the key is the fallback).
 const ID = /[^A-Za-z0-9._:-]/g;
 const FORMAT = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
+const HIGH = /[\uD800-\uDBFF]$/;
+
+/** Primer's 64-unit cap, without leaving half of a surrogate pair behind. */
+const at64 = (s: string): string => {
+  const cut = s.slice(0, 64);
+  return HIGH.test(cut) ? cut.slice(0, -1) : cut;
+};
 
 function agent(key: unknown, name: unknown): PrimerAgent | undefined {
-  const id = typeof key === "string" ? key.replace(ID, "").slice(0, 64) : "";
+  const id = typeof key === "string" ? at64(key.replace(ID, "")) : "";
   if (!id) return undefined;
-  const label = (typeof name === "string" ? name.replace(FORMAT, "").replace(/\s+/g, " ").trim().slice(0, 64).trim() : "") || id;
+  const label = (typeof name === "string" ? at64(name.replace(FORMAT, "").replace(/\s+/g, " ").trim()).trim() : "") || id;
   return { key: id, name: label };
 }
 

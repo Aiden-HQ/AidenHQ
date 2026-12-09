@@ -149,10 +149,11 @@ export function createSubscriber(o: {
     const who = await identity();
     const author = id(row.data.author_id) ?? id(row.author);
     // A session (or a grant holding `decide`) is the owner's own word only on the principal the connector acts for:
-    // another person's session or grant on a shared document is still someone else. Before provenance (the bundled
-    // Primer), the person the connector's agent identity acts via is the owner.
+    // another person's session or grant on a shared document is still someone else. The connector signs in as the owner
+    // (connect), or as an agent user acting for the owner (self-host); before provenance it is always the latter relation.
+    const principal = who?.agent ? who.owner : who?.self;
     if (act === undefined) return who?.owner !== undefined && author !== undefined && who.owner === author;
-    return who?.self !== undefined && author !== undefined && who.self === author;
+    return principal !== undefined && author !== undefined && principal === author;
   }
   // Who the connector signs in as, per token so a reconnect as another principal asks again.
   async function identity(): Promise<Identity | undefined> {
@@ -286,12 +287,9 @@ export function createSubscriber(o: {
     const own = await echo(row);
     if (own === undefined) return false;
     if (own) return true;
-    const via = viaOf(row.via);
-    // Primer before provenance (the bundled one): its own live edits, by the agent identity it signs in as.
-    if (!via) {
-      const who = await identity();
-      if (who?.agent && id(p.author_id) === who.self) return true;
-    }
+    // The connector's own agent identity's checkpoints are not people's live edits, whatever their provenance.
+    const who = await identity();
+    if (who?.agent && id(p.author_id) === who.self) return true;
     const s = doc(d);
     let target: string | undefined;
     if (coalescing(s)) (s.quiet ??= []).push(key);
