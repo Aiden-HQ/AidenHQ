@@ -15,7 +15,7 @@ import { deliverEach, z } from "@aidenhq/core-sdk";
 import { repairConflict } from "./repair.ts";
 import { APPROVE, ASSIGN, carryVerify, carryWhy, DISMISS, forkReviewBegan, FORK_REVIEW, isMember, MERGE, NOTE, readFacts, RERUN, RESOLVE_THREAD, RETARGET, RETITLE, UPDATE_BRANCH, workflowRun, type Facts } from "./codehost.ts";
 import { parseEvent, prsOf, type Ev } from "./events.ts";
-import { decide, HELD, PAUSED, statusLine, wantedAll, type Ask, type Book, type Decision, type Fix } from "./round.ts";
+import { decide, HELD, PAUSED, REFUSES, refusesWhy, statusLine, wantedAll, type Ask, type Book, type Decision, type Fix } from "./round.ts";
 import { effective, type Settings } from "./settings.ts";
 
 export type Query = HostApi["db"]["query"];
@@ -324,10 +324,27 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
         "select 1 from fixes where repo = $1 and number = $2 and head = $3 and (marker like '%:conflicts' or marker like '%:conflicts+%') union all select 1 from repairs where repo = $1 and number = $2 and head = $3 and phase = 'apply' and plan->>'ci_regenerates' = 'true'",
         [repo, n, r.head],
       )).rowCount > 0;
-    if (r.fork && r.head !== "" && r.state === "active" && f.state === "open") return hold(q, e, n, r, { kind: "hold", hold: "fork", why: "a new commit came from the fork, so it needs a new hand-off" }, out);
+    // Whatever hold the PR was under: the generic resume below takes a new head, but a fork's new commit is its author's and needs
+    // a fresh hand-off, so a held fork is checked here too (a fork hold itself already says it).
+    if (r.fork && r.head !== "" && f.state === "open" && (r.state === "active" || (r.state === "held" && r.held_kind !== "fork"))) return hold(q, e, n, r, { kind: "hold", hold: "fork", why: "a new commit came from the fork, so it needs a new hand-off" }, out);
     // A new head starts its own counters, and resumes a PR held by a cap or a stalled fix; a retargeted PR's new head has its base.
     await q("update adoptions set head = $3, head_at = now(), regen = $4, retargeted = false, wakes = 0, merge_asked = null, merge_asked_at = null, refused = null, refused_at = null, state = case when state = 'held' and held_kind in ('cap', 'stall') and held_for is distinct from 'reapprove' then 'active' else state end, held_kind = case when state = 'held' and held_kind in ('cap', 'stall') and held_for is distinct from 'reapprove' then null else held_kind end, held_for = case when state = 'held' and held_kind in ('cap', 'stall') and held_for is distinct from 'reapprove' then null else held_for end where repo = $1 and number = $2", [repo, n, f.head, regen]);
     r = (await adoption(q, repo, n)) ?? r;
+  }
+  // A hold on the code host's refusal lifts once it no longer refuses at that head (a change request dismissed, a rule changed).
+  // A verdict that still fails for a new reason is lifted too, so the round re-decides and the PR says its current blocker.
+  // Work that arrived at this head (a conflict, a red required check, a member's comment, a finding, an open thread) is still
+  // Ship's to fix.
+  if (r.state === "held" && r.held_kind === "stall" && r.held_why?.startsWith(REFUSES) && f.state === "open" && f.head === r.head) {
+    const why = refusesWhy(f.verdict.why);
+    const work =
+      (f.dirty && s.fix.includes("conflicts")) ||
+      (f.checks.state === "red" && f.checks.complete && s.fix.includes("ci")) ||
+      ((f.member_comments > 0 || f.open_findings > 0 || f.threads.length > 0) && s.fix.includes("review"));
+    if (f.verdict.do !== "fail" || why !== r.held_why || work) {
+      await q("update adoptions set state = 'active', held_kind = null, held_why = null where repo = $1 and number = $2", [repo, n]);
+      r = { ...r, state: "active", held_kind: null, held_why: null };
+    }
   }
   // A fork whose author stopped letting maintainers push: Ship can't work it.
   if (r.fork && !f.canModify && f.state === "open" && r.state === "active") return hold(q, e, n, r, { kind: "hold", hold: "fork", why: "its fork no longer lets maintainers push" }, out);
@@ -471,8 +488,9 @@ function askEffect(e: Ev, n: number, f: Facts, d: Extract<Decision, { kind: "ask
     // Named, so GitHub's answer comes back (`onOutcome`): nothing to bring in ends a retargeted PR's wait.
     case "update":
       return call(e.position, UPDATE_BRANCH, { ...pr, head }, askRef("update", e.repo, n, head));
+    // Named, so a re-run GitHub refused (or that found nothing to re-run) goes on to the CI fix at once.
     case "rerun":
-      return call(e.position, RERUN, { ...pr, head });
+      return call(e.position, RERUN, { ...pr, head }, askRef("rerun", e.repo, n, head));
     // Named, so only a re-run GitHub took starts the wait for a hold.
     case "unwedge":
       return call(e.position, RERUN, { ...pr, head }, askRef("unwedge", e.repo, n, head));
@@ -610,11 +628,11 @@ export async function again(q: Query, ctx: HostApi, position: string, pr: { repo
 }
 
 const mergeRef = (repo: string, n: number, head: string, stack = false) => `merge${stack ? "-stack" : ""}:${repo.toLowerCase()}#${n}@${head}`;
-const askRef = (kind: "update" | "unwedge" | "fork_review" | "approve" | "unapprove", repo: string, n: number, head: string) => `${kind}:${repo.toLowerCase()}#${n}@${head}`;
+const askRef = (kind: "update" | "rerun" | "unwedge" | "fork_review" | "approve" | "unapprove", repo: string, n: number, head: string) => `${kind}:${repo.toLowerCase()}#${n}@${head}`;
 // One ref per send, so a receipt settles only the send it is for, whenever it arrives.
 const noteRef = (repo: string, n: number) => `note:${repo.toLowerCase()}#${n}@${randomUUID().replaceAll("-", "").slice(0, 16)}`;
 const NoteRef = /^note:([\w.-]+\/[\w.-]+)#(\d+)@[0-9a-f]{16}$/;
-const AskRef = /^(update|unwedge|fork_review|approve|unapprove):([\w.-]+\/[\w.-]+)#(\d+)@(\S+)$/;
+const AskRef = /^(update|rerun|unwedge|fork_review|approve|unapprove):([\w.-]+\/[\w.-]+)#(\d+)@(\S+)$/;
 const MergeRef = /^merge(-stack)?:([\w.-]+\/[\w.-]+)#(\d+)@(\S+)$/;
 /** Ship's repair commit at a head, so its outcome finds its repair row. */
 const repairRef = (repo: string, n: number, head: string) => `repair:${repo.toLowerCase()}#${n}@${head}`;
@@ -646,6 +664,19 @@ export async function onOutcome(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg):
   const k = AskRef.exec(o.data.body.ref);
   if (k) {
     const [kind, repo, n, head] = [k[1]!, k[2]!, Number(k[3]), k[4]!];
+    // A re-run that was not made (GitHub refused it, or no red run was left to re-run) is past its grace: the PR is rounded now,
+    // and a red head goes on to the CI fix instead of waiting on a re-run that will never come.
+    if (kind === "rerun") {
+      if (o.data.body.outcome !== "failed" && o.data.body.outcome !== "refused") return [];
+      // The red runs changed between the decision and the send (re-run by someone, or another went red): nothing was sent, so the
+      // re-run is asked again with the runs as they are now.
+      if (/changed since the re-run was decided/.test(o.data.body.why)) {
+        const gone = await q("delete from asks where repo = $1 and number = $2 and head = $3 and kind = 'rerun' returning kind", [repo, n, head]);
+        return gone.rowCount ? again(q, ctx, o.data.position, { repo, number: n }, cfg) : [];
+      }
+      const moved = await q("update asks set at = least(at, now() - interval '1 hour') where repo = $1 and number = $2 and head = $3 and kind = 'rerun' returning kind", [repo, n, head]);
+      return moved.rowCount ? again(q, ctx, o.data.position, { repo, number: n }, cfg) : [];
+    }
     if (kind === "unwedge") {
       if (o.data.body.outcome === "delivered") await q("update asks set landed = true where repo = $1 and number = $2 and head = $3 and kind = 'unwedge'", [repo, n, head]);
       return [];

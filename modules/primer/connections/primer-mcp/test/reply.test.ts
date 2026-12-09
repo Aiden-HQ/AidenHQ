@@ -65,12 +65,30 @@ describe("primer.reply executor", () => {
     const filed = await ex.plan({ kind: "primer.reply", args, requester, task: "T-1" });
     expect(calls).toBe(2);
     expect(filed.raise).toBeUndefined();
-    const again = await ex.plan({ kind: "primer.reply", args, requester, task: "T-1", revalidate: true });
+    const again = await ex.plan({ kind: "primer.reply", args: filed.args, requester, task: "T-1", revalidate: true });
     expect(calls).toBe(2);
     expect(again.card).toEqual(filed.card);
     // The tier was decided at filing: revalidation keeps it rather than raising on a read it didn't make.
     expect(again.raise).toBeUndefined();
     expect(again.targets).toEqual(filed.targets);
     expect(again.args).toEqual(filed.args);
+    // A record filed before Primer-Agent existed replans exactly as filed; adding an attribute would read as a
+    // changed approval and the kernel would mark it stale.
+    const legacyArgs = { document_id: "01a1-doc1", thread_id: "th-1" };
+    const legacy = await ex.plan({ kind: "primer.reply", args: legacyArgs, requester, task: "T-1", revalidate: true });
+    expect(legacy.args).toEqual(legacyArgs);
+  });
+
+  it("carries the requester as the acting agent on its lookup reads and its write", async () => {
+    const seen: [string, unknown][] = [];
+    const ex = replier(async (name, _args, _document, agent) => {
+      seen.push([name, agent]);
+      return answer(name);
+    }, memory([["01a1-doc0", { agent: "a1", task: "T-1" }]]));
+    const plan = await ex.plan({ kind: "primer.reply", args: { document_id: "01a1-doc0", thread_id: "th-1" }, requester, task: "T-1" });
+    expect((plan.args as { agent?: unknown }).agent).toEqual({ key: "engineer", name: "Ada" });
+    expect(seen.every(([, agent]) => (agent as { key?: string; name?: string }).key === "engineer" && (agent as { name?: string }).name === "Ada")).toBe(true);
+    await ex.execute({ id: "k-0000000000000007", kind: "primer.reply", args: plan.args, digest: "d", idempotency_key: "k-0000000000000007" });
+    expect(seen.at(-1)).toEqual(["primer_resolve_thread", { key: "engineer", name: "Ada" }]);
   });
 });
