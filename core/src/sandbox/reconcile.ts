@@ -279,10 +279,11 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
     }
     // The repo image chosen at launch, else the computer image.
     const image = z.string().nullable().parse(rows[0].image) ?? d.image();
+    const untrusted = r.task_id && (await store.pool.query("select 1 from core.code_untrusted where workspace_id = $1 and task_id = $2", [r.workspace_id, r.task_id])).rowCount;
     await d.launcher.context(r.id, await contextTar(spec.skills, (id) => d.skillDir(r.workspace_id, id)));
     const launch: LaunchSpec = {
       kind: "session", image, token: d.mint(r.id, gen), limits: SESSION_LIMITS, deadlineAt: spec.deadlineAt, sessionJson: spec,
-      ...(r.volume ? { volume: r.volume } : {}),
+      ...(r.volume ? { volume: r.volume } : {}), ...(spec.plan || untrusted ? { ownCache: true as const } : {}),
     };
     const out = await d.launcher.put(r.id, { gen, spec: launch });
     // A repo image Docker no longer has: the session starts on the computer image, and the stale image row goes (the next
@@ -482,6 +483,7 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
 
   // Retention under the same gate and lock as every other launcher call.
   let sweeping: Promise<void> | undefined;
+  let trimming: Promise<void> | undefined;
   async function retain() {
     if (!open || closed) return;
     const lock = await store.pool.connect();
@@ -490,7 +492,6 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
       try {
         // A bounded batch per hold of the lock, so a backlog never keeps stops and launches waiting.
         await sandboxRetention(store, d.launcher, d.now(), RETAIN_BATCH);
-        await trimClosedVolumes(store, d.launcher, d.image(), d.now());
         await reclaimVolumes(store, d.launcher, d.now(), RETAIN_BATCH);
       } finally {
         await lock.query(UNLOCK).catch(() => undefined);
@@ -499,6 +500,13 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
       }
     } finally {
       lock.release();
+    }
+    // Apart from the launcher lock too: a trim can take minutes, and stops and launches must not wait on it (each volume has its own lock).
+    if (!trimming) {
+      trimming = trimClosedVolumes(store, d.launcher, d.image(), d.now())
+        .then(() => capPackageCache(d.launcher, d.image()))
+        .catch((e: unknown) => console.error("sandbox: volumes could not be trimmed", e))
+        .finally(() => (trimming = undefined));
     }
     // Apart from the pass and the launcher lock: a repo's git queue may be slow, and nothing waits on it. One sweep at a time.
     if (!sweeping) {
@@ -635,8 +643,8 @@ export async function trimClosedVolumes(store: Store, launcher: LauncherClient, 
     try {
       await store.tx(async (tx) => {
         await tx.query("select pg_advisory_xact_lock(hashtextextended($1, 0))", [volume]);
-        // A task reopened or a box queued since the read keeps its dependencies; the task row stays as read until this commits.
-        await tx.query("select 1 from core.tasks t join core.sandboxes s on s.workspace_id = t.workspace_id and s.task_id = t.id where s.volume = $1 for share of t", [volume]);
+        // A task reopened or a box queued since the read keeps its dependencies. A run admitted after this check waits on the lock
+        // above and finds the volume trimmed, with the note to install again.
         if (!(await due(tx, volume, 1)).rowCount) return;
         await launcher.trimVolume(volume, image);
         await tx.query("update core.sandboxes set volume_trimmed_at = $2 where volume = $1 and volume_trimmed_at is null", [volume, now]);
@@ -646,6 +654,10 @@ export async function trimClosedVolumes(store: Store, launcher: LauncherClient, 
     }
   }
 }
+
+// The shared package cache is wiped once it passes this size: it only saves downloads, and holds every version any task installed.
+const PKG_CACHE_MAX_BYTES = 20e9;
+export const capPackageCache = (launcher: LauncherClient, image: string) => launcher.capPackageCache(image, PKG_CACHE_MAX_BYTES);
 
 // The branches agent boxes uploaded for `code.publish` and left staged in the kernel's cache go with the box's volume (legacy's bundles lived
 // in the workspace): those of a box whose volume is gone, or that has no row. Read from the rows each pass, so a pass lost to a restart is made up.

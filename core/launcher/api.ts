@@ -9,7 +9,7 @@ import type { Config } from "./config.ts";
 import { type Box, boxes, docker, ensureImage, exec, EXTRA, removeBox } from "./docker.ts";
 import { listConfined, Missing, openConfined, readConfined, readConfinedJson } from "./confined.ts";
 import { claimAddresses, ensureAppNetwork, ensureCanaryNetwork, memberHosts, removeAppNetwork, removeCanaryNetwork, sweepCanaryNetworks } from "./appnet.ts";
-import { appNetwork, appVolume, baseDir, composeVolume, type Ctx, imagesDir, inDir, JOB_KEEP_MS, loadedMarker, loginDir, outDir, outRoot, Refused, runArgs, runDir, secretsDir, serviceArgs, serviceContainer, sessionSecrets, TRIM_SCRIPT } from "./kinds.ts";
+import { appNetwork, appVolume, baseDir, composeVolume, type Ctx, imagesDir, inDir, JOB_KEEP_MS, loadedMarker, loginDir, outDir, outRoot, Refused, runArgs, runDir, secretsDir, serviceArgs, capScript, PKG_CACHE, PKG_CACHE_VOLUME, serviceContainer, sessionSecrets, TRIM_SCRIPT } from "./kinds.ts";
 import { APP_BODY_CAP, AppBuildOptions, APP_REQUEST_MAX, APP_REQUEST_TIMEOUT_MS, AppRequest, type AppResponse, type AppSpec, type AppStats, type AppStatus, AppVolume, PinnedImage, type RunnerSpec, appRunId, BuildId, BuildResult, CheckpointManifest, CheckResult, containerName, CONTEXT_MAX, ImageApp, JobResult, PutRun, type RunResult, REPO_IMAGE, RunId, type RunView, SYFT_IMAGE, HOST_SKIP, LABEL, PRODUCT_OUT_OF_SCOPE, SAMPLE_FILE } from "./protocol.ts";
 import { TERM_ROUTE, termProxy } from "./term.ts";
 import { claudeBox, EXEC_ROUTE } from "./claude-box.ts";
@@ -261,6 +261,8 @@ export function controlServer(cfg: Config, runtime: string) {
   // the kernel asks again. `complete` marks an enumeration Docker answered in full.
   // A run's staging job in flight; removing the run cancels it, so it never publishes into a removed run.
   const staging = new Map<string, { cancelled: boolean }>();
+  // Volumes a trim is running on (the shared cache's included).
+  const trimming = new Set<string>();
   const startStaging = (id: string, job: (token: { cancelled: boolean }) => Promise<void>, what: string) => {
     const token = { cancelled: false };
     staging.set(id, token);
@@ -449,6 +451,8 @@ export function controlServer(cfg: Config, runtime: string) {
     const onApp = spec.kind === "job" && spec.network !== "boxes" ? ("app" in spec.network ? spec.network.app : spec.network.canary) : undefined;
     if (onApp !== undefined && (await docker(["network", "inspect", appNetwork(appRunId(onApp))])).exitCode !== 0)
       throw new Problem(409, "no_app_network", `app ${onApp} has no network: it isn't running`);
+    // A volume being trimmed is not mounted: the kernel asks again.
+    if (spec.kind === "session" && spec.volume && trimming.has(spec.volume)) throw new Problem(503, "busy", `${spec.volume} is being trimmed`);
     if (spec.kind === "session" || spec.kind === "check" || spec.kind === "job") {
       const image = spec.image;
       if (image.startsWith(REPO_IMAGE)) {
@@ -970,16 +974,26 @@ export function controlServer(cfg: Config, runtime: string) {
     }
     // A closed task's volume loses what a reinstall brings back (dependencies, package caches, ignored build output of each repo
     // clone); the checkouts and their changes stay. A box on the given image does it, with no network, as the box's user.
-    const tv = /^\/volumes\/(ws-[0-9a-f]{12})\/trim$/.exec(p);
-    if (m === "POST" && tv) {
+    const tv = /^\/volumes\/(ws-[0-9a-f]{12})\/trim$/.exec(p), cap = p === "/pkg-cache/cap";
+    if (m === "POST" && (tv || cap)) {
       const image = url.searchParams.get("image") ?? "";
       if (!/^[a-z0-9][a-z0-9._/:@-]*$/.test(image) || (await docker(["image", "inspect", image])).exitCode !== 0) throw new Problem(400, "no_image", `${image} is not in Docker`);
-      const name = `aidenhq-trim-${tv[1]}`;
-      const r = await docker(["run", "--rm", "--name", name, "--network", "none", `--runtime=${runtime}`, "--user", ctx().user, "-v", `${tv[1]}:/workspace`, "--entrypoint", "sh", image, "-c", TRIM_SCRIPT], { timeoutMs: 10 * 60_000 });
-      // A trim cut off at its limit leaves its container deleting: stopped before the volume is answered for.
-      if (r.timedOut) await docker(["rm", "-f", name]);
-      if (r.exitCode !== 0) throw new Problem(500, "trim_failed", r.stderr.trim().slice(0, 300));
-      return json(res, 200, { trimmed: tv[1] });
+      const volume = tv?.[1] ?? PKG_CACHE_VOLUME, max = Number(url.searchParams.get("max"));
+      if (cap && !(max > 0)) throw new Problem(400, "bad_max", "a byte count");
+      if (trimming.has(volume)) throw new Problem(409, "in_use", "already being trimmed");
+      // Held here, in the launcher that outlives a kernel restart, so a run on the volume waits for the end of the trim (see PUT).
+      trimming.add(volume);
+      try {
+        const name = `aidenhq-trim-${volume}`;
+        const script = tv ? TRIM_SCRIPT : capScript(max);
+        const r = await docker(["run", "--rm", "--name", name, "--network", "none", `--runtime=${runtime}`, "--user", ctx().user, "-v", `${volume}:${tv ? "/workspace" : PKG_CACHE}`, "--entrypoint", "sh", image, "-c", script], { timeoutMs: 10 * 60_000 });
+        // A trim cut off at its limit leaves its container deleting: stopped before the volume is let go.
+        if (r.timedOut) await docker(["rm", "-f", name]);
+        if (r.exitCode !== 0) throw new Problem(500, "trim_failed", r.stderr.trim().slice(0, 300));
+      } finally {
+        trimming.delete(volume);
+      }
+      return json(res, 200, { trimmed: volume });
     }
     const ab = /^\/app-builds\/([^/]+)$/.exec(p);
     if (ab) {

@@ -41,6 +41,7 @@ function stubLauncher() {
         return Response.json({ result: null, checkpoint: null });
       }
       if (req.method === "POST" && /^\/volumes\/[^/]+\/trim$/.test(u.pathname)) return Response.json({ trimmed: true });
+      if (req.method === "POST" && u.pathname === "/pkg-cache/cap") return Response.json({ trimmed: true });
       const v = /^\/volumes\/(.+)$/.exec(u.pathname);
       if (v && gate.volumes) await gate.volumes;
       if (req.method === "DELETE" && v) {

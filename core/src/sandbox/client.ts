@@ -25,6 +25,8 @@ export type LauncherClient = {
   removeVolume(name: string): Promise<boolean>;
   // Drops a closed task's regenerable files (dependencies, caches, build output) from its volume, run on `image`.
   trimVolume(name: string, image: string): Promise<void>;
+  // Empties the shared package cache when it holds more than `maxBytes`, run on `image`.
+  capPackageCache(image: string, maxBytes: number): Promise<void>;
   // Free and total bytes of the disk the launcher's state and Docker's volumes sit on.
   disk(): Promise<DiskView>;
   // The same file streamed into `dest`: false when absent or larger than `max` (the partial file is removed).
@@ -126,6 +128,10 @@ export function launcherClient(o: { url: string; key(): string; fetchImpl?: type
     async trimVolume(name, image) {
       const res = await call("POST", `/volumes/${encodeURIComponent(name)}/trim?image=${encodeURIComponent(image)}`, undefined, undefined, TRIM_TIMEOUT_MS);
       if (!res.ok) return fail(`POST /volumes/${name}/trim`, res);
+    },
+    async capPackageCache(image, maxBytes) {
+      const res = await call("POST", `/pkg-cache/cap?image=${encodeURIComponent(image)}&max=${maxBytes}`, undefined, undefined, TRIM_TIMEOUT_MS);
+      if (!res.ok) return fail("POST /pkg-cache/cap", res);
     },
     async disk() {
       const res = await call("GET", "/disk");

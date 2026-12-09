@@ -343,6 +343,8 @@ export const LaunchSpec = z.discriminatedUnion("kind", [
       deadlineAt: z.iso.datetime(),
       sessionJson: SessionSpec,
       volume: z.string().regex(/^ws-[0-9a-f]{12}$/).optional(),
+      // The kernel's call: a box holding the owner's login, or code from outside the repositories, keeps its own package cache.
+      ownCache: z.literal(true).optional(),
     })
     .strict(),
   z

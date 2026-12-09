@@ -4,7 +4,7 @@ import { chmodSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, s
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AgentSessionSpec, type CodeSessionSpec } from "../../launcher/protocol.ts";
-import { PKG_CACHE_VOLUME, runArgs, TRIM_SCRIPT } from "../../launcher/kinds.ts";
+import { capScript, PKG_CACHE_VOLUME, runArgs, TRIM_SCRIPT } from "../../launcher/kinds.ts";
 import { claude, claudeAgentArgv, claudeArgv, claudeEnv, claudeStep } from "../../image/runner/harness-claude.ts";
 import { planPause } from "../../src/sandbox/index.ts";
 import { lineSink, loadSession, redact, saveSession } from "../../image/runner/harness.ts";
@@ -240,10 +240,8 @@ test("every session shares one package cache volume, and no bun or npm cache liv
   expect(args).toContain("ws-0123456789ab:/workspace");
   expect(args).toContain("BUN_INSTALL_CACHE_DIR=/aidenhq-cache/bun");
   expect(args).toContain("npm_config_cache=/aidenhq-cache/npm");
-  // A session with the owner's Claude login keeps its own cache.
-  mkdirSync(join(tmp, "claude-login"), { recursive: true });
-  writeFileSync(join(tmp, "claude-login", ".credentials.json"), "{}");
-  const plan = runArgs("a1", 1, spec, { state: tmp, runtime: "runc", network: "n", boxUrl: "http://box", user: "1000:1000", now: 0 });
+  // A session the kernel marks `ownCache` (the owner's login, untrusted code) keeps its own cache.
+  const plan = runArgs("a1", 1, { ...spec, sessionJson: { ...agentRun(), plan: undefined }, ownCache: true }, { state: tmp, runtime: "runc", network: "n", boxUrl: "http://box", user: "1000:1000", now: 0 });
   expect(plan.some((x) => x.includes("aidenhq-cache") || x.startsWith("BUN_INSTALL_CACHE_DIR"))).toBe(false);
 });
 
@@ -253,10 +251,19 @@ test("a closed task's trim drops regenerable files and keeps the checkout and it
   const ws = join(tmp, "trim-ws"), repo = join(ws, "repo");
   const sh = (cmd: string, cwd = repo) => { const r = spawnSync("sh", ["-c", cmd], { cwd, encoding: "utf8", env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" } }); expect(r.status, r.stderr).toBe(0); };
   mkdirSync(repo, { recursive: true });
-  sh("git init -q . && printf 'node_modules\ndist\n.env\n' > .gitignore && mkdir -p src dist packages/a/node_modules/x node_modules/y && echo c > src/a.ts && echo b > dist/tracked-not && echo n > packages/a/node_modules/x/i.js && echo n > node_modules/y/i.js && echo S=1 > .env && git add .gitignore src && git -c user.email=a@b -c user.name=n commit -qm c && echo wip >> src/a.ts && echo new > src/new.ts");
+  sh("git init -q . && printf 'node_modules\ndist\ncoverage\n.env\n' > .gitignore && mkdir -p src dist coverage packages/a/node_modules/x node_modules/y && echo c > src/a.ts && echo b > coverage/c.json && echo d > dist/keep.js && echo n > packages/a/node_modules/x/i.js && echo n > node_modules/y/i.js && echo S=1 > .env && git add .gitignore src && git -c user.email=a@b -c user.name=n commit -qm c && echo wip >> src/a.ts && echo new > src/new.ts");
   sh("mkdir -p .aidenhq/home/.bun/install/cache .aidenhq/home/.npm .aidenhq/codex && echo z > .aidenhq/home/.bun/install/cache/p && echo t > .aidenhq/codex/thread", ws);
   sh(TRIM_SCRIPT.replaceAll("/workspace", ws), ws);
   const left = spawnSync("sh", ["-c", "find . -name .git -prune -o -type f -print | sort"], { cwd: ws, encoding: "utf8" }).stdout.trim().split("\n");
-  expect(left).toEqual(["./.aidenhq/codex/thread", "./.aidenhq/trimmed", "./repo/.env", "./repo/.gitignore", "./repo/src/a.ts", "./repo/src/new.ts"]);
+  expect(left).toEqual(["./.aidenhq/codex/thread", "./.aidenhq/trimmed", "./repo/.env", "./repo/.gitignore", "./repo/dist/keep.js", "./repo/src/a.ts", "./repo/src/new.ts"]);
   expect(readFileSync(join(repo, "src/a.ts"), "utf8")).toBe("c\nwip\n");
+});
+
+test("the shared cache is emptied only above its budget", () => {
+  const dir = join(tmp, "cache");
+  mkdirSync(join(dir, "bun"), { recursive: true });
+  writeFileSync(join(dir, "bun", "pkg"), "x".repeat(5000));
+  const run = (max: number) => spawnSync("sh", ["-c", capScript(max).replaceAll("/aidenhq-cache", dir)], { encoding: "utf8" }).status;
+  expect([run(1e6), readdirSync(dir)]).toEqual([0, ["bun"]]);
+  expect([run(100), readdirSync(dir)]).toEqual([0, []]);
 });
