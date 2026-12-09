@@ -265,7 +265,7 @@ test("the weekly scope tombstones what Slack no longer returns, and only after r
   if (!("page" in last)) throw new Error("no page");
   // 1701000299 is in no read; 1701000333 belongs to a thread this read never named, so it is left alone.
   expect(last.page.items.filter((i) => i.tombstone).map((i) => i.row?.ts)).toEqual(["1701000299.000100"]);
-  expect(last.page.state?.del).toContain("seen");
+  expect(last.page.state?.del).toContain("live.seen");
 });
 
 test("scopes: a DM stays on with bulk off, a channel needs bulk, and every scope is purged with its account", async () => {
@@ -518,7 +518,72 @@ test("a rate limit mid-page commits the messages read so far and resumes with th
   if (!("page" in again)) throw new Error("no page");
   expect(env.calls.filter((c) => c.startsWith("conversations.history"))).toHaveLength(1);
   expect(again.page.next?.page).toBe("D1p2");
-  expect(again.page.state?.set).toMatchObject({ pending: [], after: [] });
+  expect(again.page.state?.set).toMatchObject({ "live.pending": [], "live.after": [] });
+});
+
+// A pass reads the live walk first and then resumes a paused history walk, in one scope's shared module state.
+test("a live page between a history walk's pause and its resume leaves the walk's pending threads and next page alone", async () => {
+  const env = homeEnv(tapeEnv());
+  const api = env.api;
+  let limited = true;
+  const limit = { ...env, async api(method: string, params: Record<string, string> = {}) {
+    if (method === "conversations.replies" && limited) {
+      limited = false;
+      throw new RateLimited(7000);
+    }
+    return api(method, params);
+  } };
+  const until = ISO(NOW - 1000);
+  const paused = await fetchScope(limit, "D1", { ...from("D1"), until }, {});
+  if (!("page" in paused)) throw new Error("the page was dropped");
+  expect(paused.page.next?.page).toBe("threads");
+  const held = paused.page.state?.set ?? {};
+  expect(held["history.after"]).toEqual(["D1p2"]);
+  // The next pass's live walk runs first and finishes, clearing its own keys.
+  let state: Record<string, unknown> = held;
+  for (let page: string | undefined, done = false; !done; ) {
+    const live = await fetchScope(limit, "D1", from("D1", page), state);
+    if (!("page" in live)) throw new Error("no page");
+    state = { ...Object.fromEntries(Object.entries(state).filter(([k]) => !(live.page.state?.del ?? []).includes(k))), ...live.page.state?.set };
+    done = live.page.done;
+    page = live.page.next?.page;
+  }
+  expect(Object.keys(state).filter((k) => k.startsWith("live."))).toEqual([]);
+  expect(state["history.after"]).toEqual(["D1p2"]);
+  expect(state["history.pending"]).toEqual(held["history.pending"]);
+  // The history walk resumes where it paused: the threads it had left, then the page Slack named.
+  const again = await fetchScope(limit, "D1", { ...from("D1", "threads"), until }, state);
+  if (!("page" in again)) throw new Error("no page");
+  expect(again.page.next?.page).toBe("D1p2");
+});
+
+test("a walk paused before the live and history keys were split resumes from its unprefixed state; only the history walk clears it", async () => {
+  const env = homeEnv(tapeEnv());
+  const legacy = { pending: [], after: ["D1p2"], newest: ["1701000100"], readFrom: [tsAt(NOW)] };
+  for (const until of [undefined, ISO(NOW - 1000)]) {
+    const again = await fetchScope(env, "D1", { ...from("D1", "threads"), ...(until ? { until } : {}) }, legacy);
+    if (!("page" in again)) throw new Error("no page");
+    expect(again.page.next?.page).toBe("D1p2");
+    const last = await fetchScope(env, "D1", { ...from("D1", "D1p2"), ...(until ? { until } : {}) }, legacy);
+    if (!("page" in last)) throw new Error("no page");
+    if (until) expect(last.page.state?.del).toContain("after");
+    else expect(last.page.state?.del).not.toContain("after");
+  }
+});
+
+test("a live walk that is mid-way and finishes leaves a paused unprefixed history walk's keys for the walk that resumes them", async () => {
+  const env = homeEnv(tapeEnv());
+  const state = { pending: [], after: ["D1p2"], newest: ["1701000100"], readFrom: [tsAt(NOW)], "live.newest": ["1701000200"], "live.readFrom": [tsAt(NOW)] };
+  const last = await fetchScope(env, "D1", from("D1", "D1p2"), state);
+  if (!("page" in last)) throw new Error("no page");
+  expect(last.page.state?.del).toContain("live.after");
+  expect(last.page.state?.del).not.toContain("after");
+  // The same when the live walk itself resumed from the unprefixed keys (a walk paused before the upgrade): the history walk's keys stay.
+  const resumed = await fetchScope(env, "D1", from("D1", "D1p2"), { pending: [], after: ["D1p2"], newest: ["1701000100"], readFrom: [tsAt(NOW)] });
+  if (!("page" in resumed)) throw new Error("no page");
+  expect(resumed.page.state?.del).not.toContain("after");
+  expect(resumed.page.state?.del).not.toContain("pending");
+  expect(last.page.state?.del).not.toContain("pending");
 });
 
 test("conversations the live feed stored but the owner is not in are scopes too, so a disconnect purges them", async () => {
