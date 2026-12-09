@@ -14,7 +14,7 @@ import { applyConfig, configStore } from "./config.ts";
 import { ancestorSshSession, applyExposure, applyRoutes, chooseDefault, exposureStore, sshTunnel, switchExposure, syncFirewall, type ExposureOps, type HostFacts } from "./exposure.ts";
 import { publicIPv4Problem } from "./caddy.ts";
 import { CanaryReport, composeServices, createHealth, publicPing } from "./health.ts";
-import { createReboot, flagSince, newerKernel, packageLocked } from "./reboot.ts";
+import { createReboot, flagSince, kernelRebootTried, newerKernel, packageLocked } from "./reboot.ts";
 import { textfileDir, writeAtomic, writeHostMetrics, type DockerDfCache } from "./host-metrics.ts";
 import { CommandFailed, buildCachePruneFile, dockerHost, exec, readBuildCachePrune, writeWhole } from "./host.ts";
 import type { InstallDeps } from "./install.ts";
@@ -295,6 +295,8 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       return "";
     }
   };
+  const kernelTried = join(dir, "reboot-kernel");
+  let triedKernel: { running: string; newest: string } | null = null;
   // A Debian or Ubuntu kernel install leaves no reboot flag: the newest installed kernel newer than the running one is the signal.
   const kernelSince = (): number | null => {
     let names: string[];
@@ -325,7 +327,17 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       }
       return -1;
     };
-    return newerKernel(release(), installed, compare)?.since ?? null;
+    const running = release();
+    const newer = newerKernel(running, installed, compare);
+    triedKernel = newer === null ? null : { running, newest: newer.version };
+    if (triedKernel !== null) {
+      try {
+        if (kernelRebootTried(triedKernel.running, triedKernel.newest, readFileSync(kernelTried, "utf8"))) return null;
+      } catch {
+        // No record yet: this is the first reboot for this kernel pair.
+      }
+    }
+    return newer?.since ?? null;
   };
   const reboot = createReboot({
     store,
@@ -390,8 +402,20 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       }
     },
     reboot: async () => {
+      // Remember which kernel this reboot was for: if the machine comes back on the same one, the bootloader is not selecting
+      // the newer image, and another reboot would not apply it. A failed reboot clears the note so it is tried again.
+      if (triedKernel !== null) {
+        try {
+          writeWhole(kernelTried, `${triedKernel.running} ${triedKernel.newest}\n`, 0o600);
+        } catch (e) {
+          console.error(`updater: recording the kernel reboot failed: ${String(e)}`);
+        }
+      }
       const r = await exec(["systemctl", "reboot"]);
-      if (r.code !== 0) throw new Error((r.err || r.out).trim().slice(0, 300));
+      if (r.code !== 0) {
+        if (triedKernel !== null) rmSync(kernelTried, { force: true });
+        throw new Error((r.err || r.out).trim().slice(0, 300));
+      }
     },
     resume: () => apiDeps.restart("kernel"),
     boot: () => bootId(),

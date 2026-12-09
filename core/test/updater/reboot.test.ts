@@ -1,6 +1,6 @@
 // The idle reboot's decision (needs a reboot x idle x window x blocked too long) and its steps: what it records and what it never does.
 import { expect, test } from "bun:test";
-import { BLOCKED_MS, REBOOT_DRAIN_MS, createReboot, decideReboot, fileStore, inWindow, newerKernel, packageLocked, type RebootDeps } from "../../src/updater/index.ts";
+import { BLOCKED_MS, REBOOT_DRAIN_MS, createReboot, decideReboot, fileStore, inWindow, kernelRebootTried, newerKernel, packageLocked, type RebootDeps } from "../../src/updater/index.ts";
 import { memFs } from "./world.ts";
 
 const base = { needed: true, updating: false, inWindow: true, busy: 0 as number | undefined, neededFor: 1000, drainedFor: null as number | null };
@@ -70,16 +70,26 @@ test("a dpkg lock held as a POSIX record lock is found, though a flock probe can
   expect(packageLocked("")).toBe(false);
 });
 
-function world(o: { busy?: number | undefined; since?: number | null; locked?: boolean; rebootFails?: boolean; packages?: boolean; mark?: number | null; markBoot?: string; boot?: string } = {}) {
+test("a kernel pair already rebooted for, where the boot came back on the same kernel, is not rebooted again", () => {
+  expect(kernelRebootTried("6.8.0-50", "6.8.0-51", "6.8.0-50 6.8.0-51\n")).toBe(true);
+  expect(kernelRebootTried("6.8.0-50", "6.8.0-52", "6.8.0-50 6.8.0-51\n")).toBe(false);
+  expect(kernelRebootTried("6.8.0-51", "6.8.0-51", "6.8.0-50 6.8.0-51\n")).toBe(false);
+});
+
+function world(o: { busy?: number | undefined; since?: number | null; locked?: boolean; rebootFails?: boolean; packages?: boolean; packagesAfterProbe?: boolean; mark?: number | null; markBoot?: string; boot?: string } = {}) {
   const store = fileStore("/var/lib/aidenhq/updater", memFs([]));
   const calls: string[] = [];
   const clock = { t: Date.UTC(2026, 11, 10, 3, 30) };
   const w = { busy: "busy" in o ? o.busy : 0, since: o.since === undefined ? clock.t - 60_000 : o.since, locked: o.locked ?? false, boot: o.boot ?? "boot-a", mark: null as { at: number; boot: string } | null };
   w.mark = o.mark == null ? null : { at: o.mark, boot: o.markBoot ?? w.boot };
+  let packageChecks = 0;
   const deps: RebootDeps = {
     store, now: () => clock.t, zone: () => "UTC", needed: () => w.since,
     busy: async () => w.busy,
-    packages: async () => o.packages ?? false,
+    packages: async () => {
+      packageChecks += 1;
+      return o.packagesAfterProbe === true ? packageChecks > 1 : o.packages ?? false;
+    },
     drain: async () => void calls.push("drain"),
     resume: async () => void calls.push("resume"),
     boot: () => w.boot,
@@ -118,6 +128,12 @@ test("no flag, a held lock, a package run, a busy host or a closed window never 
   closed.clock.t = Date.UTC(2026, 11, 10, 12, 0);
   await closed.reboot.step();
   expect(closed.calls).toEqual([]);
+});
+
+test("a package run that starts while the host is being checked is waited for, never cut off", async () => {
+  const x = world({ packagesAfterProbe: true });
+  expect(await x.reboot.step()).toBe("wait");
+  expect(x.calls).toEqual([]);
 });
 
 test("a host blocked for 24 h drains at the next window, then reboots when idle or at the two-minute deadline", async () => {

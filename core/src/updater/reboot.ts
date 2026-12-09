@@ -76,6 +76,11 @@ export function packageLocked(lslocksOut: string): boolean {
   return paths.has("/var/lib/dpkg/lock-frontend") || paths.has("/var/lib/dpkg/lock");
 }
 
+/** Whether a reboot was already queued for this running kernel and the newer image the bootloader did not pick. */
+export function kernelRebootTried(running: string, newest: string, record: string): boolean {
+  return record.trim() === `${running} ${newest}`;
+}
+
 export type RebootDeps = {
   store: StateStore;
   now(): number;
@@ -133,6 +138,12 @@ export function createReboot(d: RebootDeps) {
           d.mark.write(t);
           await d.drain().catch((e: unknown) => d.log(`draining the kernel failed (${String(e)}); the host reboots after ${REBOOT_DRAIN_MS / 60_000} minutes anyway`));
         } else if (action === "reboot") {
+          // The idle probes take time (docker top per runner): a package run that began since the first check is waited for, never cut off.
+          if (await d.packages().catch(() => true)) {
+            d.log("a package run started while the host was being checked: waiting for it");
+            action = "wait";
+            return;
+          }
           const text = `The host rebooted itself at ${new Date(t).toISOString()} to finish an update (${busy === 0 ? "idle" : "after 24 h behind running work, drained first"}).`;
           try {
             await d.reboot();
