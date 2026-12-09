@@ -2,7 +2,7 @@
 // password: the dump, the restore and the schema read all run inside the postgres container, over its own socket. Every method
 // throws on failure; the state machine (run.ts) decides what a failure means.
 import { createHash } from "node:crypto";
-import { chmodSync, chownSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, chownSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
 import { totalmem } from "node:os";
 import { dirname, join } from "node:path";
 import { z } from "zod";
@@ -96,21 +96,6 @@ export const exec: Exec = async (argv, o = {}) => {
 export const masterKeyNote = (file: string) =>
   `Your secrets are stored encrypted in the database under a master key in ${file}. Save it in your password manager now (\`sudo cat ${file}\`). A backup is the database dump plus this key: without the key, a restored database's connections, sign-ins and pasted keys cannot be read, and every connection has to be made again.`;
 
-/** Every regular file under the files folder, as a vault name (legacy's vault in transit during a cutover is not one). */
-export function secretFiles(dir: string): string[] {
-  const out: string[] = [];
-  const walk = (rel: string) => {
-    for (const e of readdirSync(join(dir, rel), { withFileTypes: true })) {
-      const name = rel ? `${rel}/${e.name}` : e.name;
-      if (name === "cutover-legacy") continue;
-      if (e.isDirectory()) walk(name);
-      else if (e.isFile()) out.push(name);
-    }
-  };
-  if (existsSync(dir)) walk("");
-  return out.sort();
-}
-
 /** The pre-upgrade dump's roles, kept beside it. */
 export const rolesOf = (p: Pick<Paths, "dumps">) => join(p.dumps, "pre-upgrade.roles.sql");
 /** The old encrypted vault's unit (the core's own name; legacy's is `aidenhq-vault`). */
@@ -193,7 +178,7 @@ const Services = z.object({ services: z.object({ kernel: z.object({ image: z.str
 const ImageRow = z.object({ ID: z.string(), Digest: z.string() });
 
 /** The Host, plus `installProfiles` (what `up` does first), which the worker-boundary test calls on its own. */
-export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<void>; stopServices(): Promise<void>; installProfiles(): Promise<void>; render(release: CoreManifest): Promise<void>; bootstrap(release: CoreManifest): Promise<void>; networkUp(): Promise<{ ci: boolean }>; rerender(e: Exposure, foreignEnabled?: string[], foreignEnv?: Record<string, Record<string, string>>, moduleServices?: ModuleServiceSpec[]): Promise<void>; joinModuleNetworks(): Promise<void>; reconcilePlacement(): Promise<void>; applyDaemonConfig(runscPath: string): Promise<boolean> } {
+export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<void>; stopServices(): Promise<void>; installProfiles(): Promise<void>; render(release: CoreManifest, x?: { provision?: boolean }): Promise<void>; bootstrap(release: CoreManifest): Promise<void>; networkUp(): Promise<{ ci: boolean }>; rerender(e: Exposure, foreignEnabled?: string[], foreignEnv?: Record<string, Record<string, string>>, moduleServices?: ModuleServiceSpec[]): Promise<void>; joinModuleNetworks(): Promise<void>; reconcilePlacement(): Promise<void>; applyDaemonConfig(runscPath: string): Promise<boolean> } {
   const paths = o.paths ?? Paths;
   const run = o.exec ?? exec;
   // The host daemon's build cache (app images build there, core/launcher/appbuild.ts), as legacy ops/prune-docker.sh: what no
@@ -335,12 +320,10 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
     await ok([...compose, "stop", ...all], "stopping the services");
   }
 
-  // The names the vault holds (names only, read in the postgres container); null before the release that made the table.
-  async function secretNames(): Promise<Set<string> | null> {
-    const has = await inPg(`psql -U ${USER} -d ${DB} -tAc "select to_regclass('core.secrets') is not null"`, "reading whether the vault table exists");
-    if (has.out.trim() !== "t") return null;
-    const r = await inPg(`psql -U ${USER} -d ${DB} -tAc "select name from core.secrets"`, "reading the vault's names");
-    return new Set(r.out.split("\n").map((l) => l.trim()).filter(Boolean));
+  // Whether the database has the vault's table (made by the release that keeps secrets there).
+  async function vaultTable(): Promise<boolean> {
+    const r = await inPg(`psql -U ${USER} -d ${DB} -tAc "select to_regclass('core.secrets') is not null"`, "reading whether the vault table exists");
+    return r.out.trim() === "t";
   }
 
   // Whether docker has the gVisor runtime registered (the installer's daemon.json does it when runsc is installed).
@@ -444,10 +427,11 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
   return {
     installProfiles: loadProfiles,
     networkUp,
-    // The compose file and Caddyfile for `release`, written without starting anything (a cutover names each service it starts).
-    async render(release: CoreManifest) {
+    // The compose file and Caddyfile for `release`, written without starting anything (a cutover names each service it starts);
+    // `provision: false` before its database is migrated.
+    async render(release: CoreManifest, x: { provision?: boolean } = {}) {
       const s = await o.state();
-      await render(release, s.exposure, s.foreignEnabled ?? [], s.launcher, s.front, s.foreignEnv ?? {}, s.moduleServices ?? []);
+      await render(release, s.exposure, s.foreignEnabled ?? [], s.launcher, s.front, s.foreignEnv ?? {}, s.moduleServices ?? [], undefined, x.provision !== false);
     },
 
     // runsc's `--overlay2=none` (and its path) merged into daemon.json; a changed file is reloaded without stopping a container
@@ -554,14 +538,15 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
     async tidySecrets() {
       const etc = o.etc ?? "/etc";
       const unit = join(etc, "systemd", "system", VAULT_UNIT);
-      if (!existsSync(unit)) return null;
       // The running release keeps its secrets in the database only once it made the table; before that the folder is its vault.
-      const names = await secretNames();
-      if (!names) return null;
+      if (!existsSync(unit) || !(await vaultTable())) return null;
+      const running = CoreManifest.parse(JSON.parse(readFileSync(join(paths.opt, "manifest.json"), "utf8")));
+      const s = await o.state();
+      const again = () => render(running, s.exposure, s.foreignEnabled ?? [], s.launcher, s.front, s.foreignEnv ?? {}, s.moduleServices ?? []);
       const mounted = async () => (await run(["mountpoint", "-q", paths.secrets])).code === 0;
       if (await mounted()) {
-        const missing = secretFiles(paths.secrets).filter((n) => !names.has(n) && readFileSync(join(paths.secrets, n), "utf8").trim() !== "");
-        if (missing.length) throw new Error(`the database does not hold ${missing.length} of the old vault's secrets yet (${missing.slice(0, 5).join(", ")}): the old vault stays`);
+        // Provision opens the vault, which takes in every file of the old one it has no row for: nothing of it is left only there.
+        await again();
         // Nothing may hold a file of the old vault's view while it goes: every service but Postgres stops, and starts again on the files
         // the vault writes.
         await stopServices();
@@ -580,9 +565,7 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
       mkdirSync(paths.secrets, { recursive: true, mode: 0o700 });
       if (process.getuid?.() === 0) chownSync(paths.secrets, UID, UID);
       chmodSync(paths.secrets, 0o700);
-      const running = CoreManifest.parse(JSON.parse(readFileSync(join(paths.opt, "manifest.json"), "utf8")));
-      const s = await o.state();
-      await render(running, s.exposure, s.foreignEnabled ?? [], s.launcher, s.front, s.foreignEnv ?? {}, s.moduleServices ?? []);
+      await again();
       await ok([...compose, "up", "-d", "--remove-orphans"], `starting ${running.release} again`);
       await joinModuleNetworks().catch((e: unknown) => console.error("updater: joining the kernel to the module networks failed", e));
       // Last, so a run cut short is done again: the unit, its sealed password, the encrypted folder and its recovery key file.

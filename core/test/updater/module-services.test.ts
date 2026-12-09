@@ -101,6 +101,24 @@ test("provision makes each module's keys, its empty token files and the gate's p
   }
 });
 
+// `provision --prune` removes every file of the folder it did not write for a container: the files it writes must be every file the
+// compose file mounts, for every module a release can enable, or a pruned mount source would come back as a directory.
+test("provision writes every vault file the compose file mounts, for every module of the release", async () => {
+  const w = await vaultWorld();
+  try {
+    const all = Object.keys(pins.foreign);
+    const paths = { ...Paths, secrets: w.dir };
+    const plan = provisionPlan(release, all);
+    await runProvision(w.env, { gate: plan.gate, adapters: plan.adapters, generate: plan.generated, empty: plan.empty, shared: plan.shared, identityKeys: plan.identity, prune: true });
+    const services = doc(renderCompose(release, local, { launcher: true, foreignEnabled: all, workspace: w.ws }, paths)).services;
+    const mounted = Object.values(services).flatMap((x) => x.volumes ?? []).filter((v) => v.startsWith(`${w.dir}/`)).map((v) => v.slice(w.dir.length + 1).split(":")[0] ?? "");
+    expect(mounted.length).toBeGreaterThan(5);
+    expect(mounted.filter((f) => !statSync(join(w.dir, f), { throwIfNoEntry: false })?.isFile())).toEqual([]);
+  } finally {
+    await w.db.drop();
+  }
+});
+
 test("a release may not widen a module's services: no writable host path, no socket, no other module's secret, no public port", () => {
   const base = { image: "primer-db", limits: { memory: "64m", cpus: 1 } };
   const bad = (svc: Record<string, unknown>, extra: Record<string, unknown> = {}) => manifest({ images: release.images, foreign: { primer: { services: { "primer-db": { ...base, ...svc } }, ...extra } } });

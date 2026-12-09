@@ -228,7 +228,7 @@ export function firstRunRoutes(d: FirstRunDeps): AnyRoute[] {
             await d.identity.signOut(s.cookie);
             return refuse(saved.code === "key_rejected" ? "key_rejected" : saved.code, saved.why);
           }
-        } else if (b.openrouter_key !== undefined) d.vault.put("openrouter_key", b.openrouter_key);
+        } else if (b.openrouter_key !== undefined) await d.vault.put("openrouter_key", b.openrouter_key);
         // A key already in the vault (the installer seeded it, or an earlier run saved it) is recorded the same way, so Home's
         // model fact reads it (a recovery changes no key, so it waits on no provider). It is the owner's working key: a provider that refuses or cannot be reached never blocks finishing.
         else if (d.setKey && !t.recovery) {

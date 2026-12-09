@@ -6,7 +6,7 @@
 // place (a rename would leave the container holding the old file), and `project` makes one. A file there whose name has no
 // row is taken in at open: a secret written before the database existed (the installer's, a cutover's).
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
-import { closeSync, constants, existsSync, fstatSync, ftruncateSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, ftruncateSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { WorkspaceId } from "../kinds/index.ts";
 import { errText } from "../kinds/index.ts";
@@ -158,22 +158,28 @@ export async function openVault(o: { store: Pick<Store, "pool" | "listen">; ws: 
   const listener = o.listen ? await o.store.listen(CHANNEL, { notify: (name) => reloaded([name]), reconnected: () => reloaded() }) : undefined;
 
   const fileOf = (name: string) => join(o.dir, checked(name));
-  const isFile = (path: string) => statSync(path, { throwIfNoEntry: false })?.isFile() === true;
+  // Not followed: a link in a mounted name's place is refused by `writeFile`, never written through.
+  const isFile = (path: string) => lstatSync(path, { throwIfNoEntry: false })?.isFile() === true;
   return {
     get: (name) => cache.get(checked(name))?.trim() || undefined,
     list: () => [...cache.keys()].sort(),
+    // The row is queued before the file is touched, so a file that cannot be written never costs the stored value.
     put(name, value) {
       const path = fileOf(name);
       // An empty value unsets it; a container's file stays, empty, for its single-file mount.
-      if (value.trim() === "") cache.delete(name);
+      const unset = value.trim() === "";
+      if (unset) cache.delete(name);
       else cache.set(name, value);
-      if (isFile(path)) writeFile(path, value.trim() === "" ? "" : value, false);
-      return commit(name, value.trim() === "" ? undefined : value);
+      const done = commit(name, unset ? undefined : value);
+      if (isFile(path)) writeFile(path, unset ? "" : value, false);
+      return done;
     },
     remove(name) {
-      rmSync(fileOf(name), { force: true });
+      const path = fileOf(name);
       cache.delete(name);
-      return commit(name, undefined);
+      const done = commit(name, undefined);
+      rmSync(path, { force: true });
+      return done;
     },
     project(name) {
       writeFile(fileOf(name), cache.get(name) ?? "", true);

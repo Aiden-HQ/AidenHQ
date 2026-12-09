@@ -60,7 +60,7 @@ export function secretMaps(vault: Vault): SecretMaps {
       const map = read(module, secret);
       if (entry === null) delete map[key];
       else map[key] = entry;
-      vault.put(file(module, secret), JSON.stringify(map));
+      void vault.put(file(module, secret), JSON.stringify(map));
     },
   };
 }

@@ -306,7 +306,7 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
           if (saved) client = { id: saved.client_id, ...(saved.client_secret ? { secret: saved.client_secret } : {}) };
           else {
             client = await register(net, ep, redirectUri);
-            d.vault.put(clientPath(connection, redirectUri, ep.issuer), JSON.stringify({ client_id: client.id, ...(client.secret ? { client_secret: client.secret } : {}), redirect_uri: redirectUri, issuer: ep.issuer }));
+            await d.vault.put(clientPath(connection, redirectUri, ep.issuer), JSON.stringify({ client_id: client.id, ...(client.secret ? { client_secret: client.secret } : {}), redirect_uri: redirectUri, issuer: ep.issuer }));
           }
         }
         const resource = d.creds.binding(connection).resource;

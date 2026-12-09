@@ -83,7 +83,7 @@ export function modDb(o: { databaseUrl: string; admin: () => Store; store: Store
     let p = o.vault.get(key);
     if (!p) {
       p = randomBytes(24).toString("base64url");
-      o.vault.put(key, p);
+      void o.vault.put(key, p);
     }
     return p;
   };

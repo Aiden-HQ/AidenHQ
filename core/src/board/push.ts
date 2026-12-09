@@ -37,7 +37,7 @@ export function pushRoutes(d: PushDeps): AnyRoute[] {
     if (have?.success) return have.data;
     const keys = webpush.generateVAPIDKeys();
     const made = { subject: `mailto:${email}`, publicKey: keys.publicKey, privateKey: keys.privateKey };
-    d.vault.put("vapid.json", JSON.stringify(made));
+    await d.vault.put("vapid.json", JSON.stringify(made));
     return made;
   }
   const emailOf = async (user: string): Promise<string> => String((await d.store.pool.query('select email from core.users where id = $1', [user])).rows[0]?.email ?? "");

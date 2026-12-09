@@ -87,7 +87,7 @@ export function appsAccess(o: { store: Store; admin: () => Store; ws: WorkspaceI
     let p = o.vault.get(key);
     if (!p) {
       p = randomBytes(24).toString("base64url");
-      o.vault.put(key, p);
+      void o.vault.put(key, p);
     }
     return p;
   };
@@ -118,7 +118,7 @@ export function appsAccess(o: { store: Store; admin: () => Store; ws: WorkspaceI
   // A new credential for the app, replacing its last one at once; the launcher reads it from the vault.
   async function mint(app: string): Promise<string> {
     const token = `${PREFIX}${randomBytes(32).toString("base64url")}`;
-    o.vault.put(appTokenSecret(app), token);
+    await o.vault.put(appTokenSecret(app), token);
     const r = await o.store.pool.query(
       `insert into core.app_tokens (workspace_id, app, hash) select $1, $2, $3 from core.apps where workspace_id = $1 and name = $2 and enabled
        on conflict (workspace_id, app) do update set hash = excluded.hash, minted_at = now()`,
@@ -139,7 +139,7 @@ export function appsAccess(o: { store: Store; admin: () => Store; ws: WorkspaceI
       return held;
     }
     const token = `${PREFIX}${randomBytes(32).toString("base64url")}`;
-    o.vault.put(appTokenSecret(app), token);
+    await o.vault.put(appTokenSecret(app), token);
     const r = await o.store.pool.query(
       `insert into core.app_tokens (workspace_id, app, hash, next, next_gen, next_until)
        select $1, $2, null, $3, $4, now() + interval '${STAGED_MINUTES} minutes' from core.apps where workspace_id = $1 and name = $2 and enabled
@@ -200,7 +200,7 @@ export function appsAccess(o: { store: Store; admin: () => Store; ws: WorkspaceI
     } finally {
       await admin.close();
     }
-    o.vault.remove(`pg/app/${name}`);
+    await o.vault.remove(`pg/app/${name}`);
   }
 
   return {
@@ -226,7 +226,7 @@ export function appsAccess(o: { store: Store; admin: () => Store; ws: WorkspaceI
       for (const a of await rows("and module = $2 and enabled", [module])) {
         if (a.decl.database === "warehouse") await provisionDb(a.name);
         if (!Object.keys(callsOf(a.decl)).length) {
-          o.vault.remove(appTokenSecret(a.name));
+          await o.vault.remove(appTokenSecret(a.name));
           continue;
         }
         const held = await o.store.pool.query("select 1 from core.app_tokens where workspace_id = $1 and app = $2", [o.ws, a.name]);

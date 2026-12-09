@@ -246,7 +246,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
         // The answer replaces the expiry too: one it omits is no longer the old token's.
         const { expires_at: _old, ...kept } = t;
         const saved: StoredToken = { ...kept, ...next };
-        d.vault.put(tokenPath(connection, account), JSON.stringify(saved));
+        await d.vault.put(tokenPath(connection, account), JSON.stringify(saved));
         await syncAccounts(connection, tx, { account, expired: false });
         return saved;
       })
@@ -328,7 +328,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
         const replaced = c.accounts === "one" ? all.filter((r) => r.account !== account).map((r) => r.account) : [];
         for (const r of replaced) {
           await tx.query("delete from core.connection_accounts where workspace_id = $1 and connection = $2 and account = $3", [d.ws, connection, r]);
-          d.vault.remove(tokenPath(connection, r));
+          await d.vault.remove(tokenPath(connection, r));
         }
         const isDefault = c.accounts === "one" || !all.some((r) => r.is_default && r.account !== account);
         await tx.query(
@@ -342,7 +342,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
         for (const r of replaced) await accountEvent(tx, connection, r, false);
         await accountEvent(tx, connection, account, true);
         // The file last, so a refused row leaves no token behind.
-        d.vault.put(tokenPath(connection, account), JSON.stringify({ ...token, ...binding(connection) }));
+        await d.vault.put(tokenPath(connection, account), JSON.stringify({ ...token, ...binding(connection) }));
         return true;
       });
     },
@@ -379,7 +379,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
         await lock(tx, lockKey(d.ws, connection, account));
         const held = read(connection, account);
         await tx.query("delete from core.connection_accounts where workspace_id = $1 and connection = $2 and account = $3", [d.ws, connection, account]);
-        d.vault.remove(tokenPath(connection, account));
+        await d.vault.remove(tokenPath(connection, account));
         const left = await tx.query("select 1 from core.connection_accounts where workspace_id = $1 and connection = $2", [d.ws, connection]);
         // The owner disconnected the last account: the connection reads as never connected.
         if (!left.rowCount) await setStatus(connection, "needs_connect", tx, { forget: true });

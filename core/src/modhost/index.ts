@@ -732,9 +732,9 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   const writeSecret = async (module: string, name: string, value: string): Promise<{ ok: true }> => {
     const signs = signingWith(module, name);
     // Read only by the kernel (a sign-in client, a host-bound header the worker's calls carry); never returned.
-    if (value) o.vault.put(`secrets/${module}/${name}`, value);
+    if (value) await o.vault.put(`secrets/${module}/${name}`, value);
     // Cleared in place (an empty file reads as unset): a container that mounted the file keeps reading the same inode when a value is pasted again.
-    else if (o.vault.get(`secrets/${module}/${name}`) !== undefined) o.vault.put(`secrets/${module}/${name}`, "");
+    else if (o.vault.get(`secrets/${module}/${name}`) !== undefined) await o.vault.put(`secrets/${module}/${name}`, "");
     // A connection signing with it holds it as its credential too, so it reads connected (or, cleared, signed out).
     for (const [connection] of signs) {
       if (value) await creds.put(connection, "default", { access_token: value });
@@ -801,7 +801,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       const short = shortCredential(module, name, value);
       if (short) return short;
       // The owner's own value now: an organisation's later return to own apps keeps it.
-      o.vault.remove(asideOf(module, name));
+      await o.vault.remove(asideOf(module, name));
       return writeSecret(module, name, value);
     },
     secretSaved: (module, name) => (o.vault.get(`secrets/${module}/${name}`) ?? "") !== "",
@@ -819,21 +819,21 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       const touched = [...set, ...unset].map((c) => ({ ...c, value: o.vault.get(`secrets/${c.module}/${c.secret}`), aside: o.vault.get(asideOf(c.module, c.secret)) }));
       try {
         for (const c of set) {
-          if (o.vault.get(asideOf(c.module, c.secret)) === undefined) o.vault.put(asideOf(c.module, c.secret), JSON.stringify({ v: o.vault.get(`secrets/${c.module}/${c.secret}`) ?? null }));
+          if (o.vault.get(asideOf(c.module, c.secret)) === undefined) await o.vault.put(asideOf(c.module, c.secret), JSON.stringify({ v: o.vault.get(`secrets/${c.module}/${c.secret}`) ?? null }));
           await writeSecret(c.module, c.secret, c.value);
         }
         for (const c of unset) {
           const aside = o.vault.get(asideOf(c.module, c.secret));
           if (aside === undefined) continue;
           await writeSecret(c.module, c.secret, z.object({ v: z.string().nullable() }).parse(JSON.parse(aside)).v ?? "");
-          o.vault.remove(asideOf(c.module, c.secret));
+          await o.vault.remove(asideOf(c.module, c.secret));
         }
         return { ok: true };
       } catch (e) {
         for (const t of touched.reverse()) {
           await writeSecret(t.module, t.secret, t.value ?? "");
-          if (t.aside === undefined) o.vault.remove(asideOf(t.module, t.secret));
-          else o.vault.put(asideOf(t.module, t.secret), t.aside);
+          if (t.aside === undefined) await o.vault.remove(asideOf(t.module, t.secret));
+          else await o.vault.put(asideOf(t.module, t.secret), t.aside);
         }
         return { kind: "refused", code: "refused", why: `the organisation's values could not be saved: ${errText(e)}` };
       }
