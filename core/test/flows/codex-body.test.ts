@@ -3,6 +3,7 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
+import { SessionSpec } from "../../launcher/protocol.ts";
 import { SandboxId, WorkspaceId, type TaskId } from "../../src/kinds/index.ts";
 import { codexOutcome, madeNoCall, madeNoChange } from "../../src/loop/index.ts";
 import type { ProviderId } from "../../src/models/index.ts";
@@ -172,6 +173,11 @@ test("a thread resumes only under the catalog it registered: a run that would se
   const first = await box(l, task, 1);
   expect(first.spec.fresh).toBe(true);
   expect(first.spec.toolCatalog).toMatchObject({ hash: expect.stringMatching(/^[0-9a-f]{64}$/), count: expect.any(Number) });
+  // The box still speaks for its run once its catalog is recorded: the box listener reads the row's spec with this schema, and
+  // a record it can't parse answers every later call (the model gateway too) 401.
+  const recorded = (await l.q("select spec from core.sandboxes where id = $1", [first.id]))[0]?.spec;
+  expect(recorded).toHaveProperty("toolCatalogGen", 1);
+  expect(SessionSpec.safeParse(recorded).error?.issues ?? []).toEqual([]);
   await ends(l, first, { exit: "done", final: "Graded.", harnessSession: "g-1" });
   await l.settled(task);
 
@@ -408,6 +414,9 @@ test("legacy's outcome: NO_REPLY posts nothing, a trailing NO_REPLY line is a no
   expect(codexOutcome(end("harness_failed", "", "codex app-server exited (1)\nmore"), s).notice).toBe("**Failed**: codex app-server exited (1) Say **continue** to pick up where it stopped.");
   // A tool's note (a `task_block` comment) is not lost when the run stops before its reply.
   expect(codexOutcome(end("timeout", "", null), { ...s, reported: "needs both" }).notice).toContain("The agent said: needs both");
+  // A long tool note is kept whole: the tool does not post it itself.
+  const longNote = "x".repeat(2_000);
+  expect(codexOutcome(end("timeout", "", null), { ...s, reported: longNote }).notice).toContain(longNote);
   // A quiet stop posts no notice, but still keeps the note the tool already made.
   expect(codexOutcome(end("stopped", "", null, "stopped"), { ...s, reported: "needs both" })).toEqual({ notice: "needs both" });
   // A stop another actor made (the owner's Stop, a reassignment) is said where it happened.

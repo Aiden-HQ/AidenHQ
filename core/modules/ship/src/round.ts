@@ -121,7 +121,7 @@ export function decide(s: Settings, b: Book, f: Facts, paused: boolean): Decisio
   if (b.state === "stopped" || f.draft || f.labels.includes(s.stop_label)) return { kind: "idle", why: "stopped: a draft or the stop label" };
   if (b.state === "held" && b.heldFor !== "repair") return { kind: "idle", why: "held for a person" };
   // A blocker outside the repo's fixes is Ship's own repair hold: it may clear without a push, so the next round reads it again.
-  const blocked = (why: string): Decision => (b.heldFor === "repair" && b.heldWhy === why ? { kind: "repair", why } : { kind: "hold", hold: "stall", why, repair: true });
+  const blocked = (why: string): Decision => (b.state === "held" && b.heldFor === "repair" && b.heldWhy === why ? { kind: "repair", why } : { kind: "hold", hold: "stall", why, repair: true });
   // The App's approval of an earlier commit may still count for GitHub's rules (whoever merges): dismissed first, whatever else is
   // being waited for, and before the PR is approved afresh or merges.
   if (f.staleApproval) return again(b, "unapprove", "dismissing the App's earlier approval", { kind: "ask", ask: "unapprove" }, "the App's earlier approval is being dismissed");

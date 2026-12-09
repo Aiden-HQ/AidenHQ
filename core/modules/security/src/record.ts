@@ -103,8 +103,9 @@ async function retire(q: Query, r: { target: string; replacement: string | null;
 /** A verdict holds only while the finding it judged is unchanged, and a not-affected one for 30 days. */
 async function expireVerdicts(q: Query, now: Date): Promise<void> {
   await q(
-    `update findings set verdict=null, verdict_reason=null, verdict_by=null, verdict_at=null, at_severity=null, at_fixed_version=null, at_fix_state=null, at_present=null, seq=nextval('seq'), changed_at=now()
+    `update findings set verdict=null, verdict_reason=null, verdict_by=null, verdict_at=null, at_severity=null, at_fixed_version=null, at_fix_state=null, at_present=null, at_kev=null, at_kev_added=null, seq=nextval('seq'), changed_at=now()
      where verdict is not null and (severity is distinct from at_severity or fixed_version is distinct from at_fixed_version or fix_state is distinct from at_fix_state or present is distinct from at_present
+       or kev is distinct from at_kev or kev_added is distinct from at_kev_added
        or (verdict = 'not-affected' and verdict_at < $1::timestamptz - make_interval(days => ${VERDICT_DAYS})))`,
     [now],
   );

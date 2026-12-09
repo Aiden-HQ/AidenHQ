@@ -80,7 +80,7 @@ files the "Ship: fix …" tasks for the findings, red checks and conflicts its s
 for the PR, only that task pushes. Until then your pushes are allowed: repair what it reports, including a blocker its
 settings do not cover. Your task also watches: end the run with `remind_at` a later time, and act on its comment. When Ship
 holds the PR, its comment says what resumes it: a stall hold's new commit is yours to push; a cap or fork hold needs a person.
-Close the task when its **Done** notice or its comment says the PR merged; a comment saying it closed without merging leaves
+Close the task when its **Done** notice says the PR merged; a comment saying it closed without merging leaves
 the task open.
 `pr_state` (`repo`, `number`) says where a PR stands; its `merge` field is what `pr_merge` would do at its head now.
 

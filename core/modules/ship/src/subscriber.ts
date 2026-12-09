@@ -30,11 +30,13 @@ const SHIP_COMMAND = /^\/ship\s*$/;
 export type Effect =
   | { position: string; kind: "create_task"; agent: string; title: string; body: string; markers: string[] }
   | { position: string; kind: "call"; connection: string; tool: string; args: Record<string, unknown>; ref?: string | undefined }
-  | { position: string; kind: "comment"; task: string; body: string };
+  | { position: string; kind: "comment"; task: string; body: string }
+  | { position: string; kind: "close_marked"; markers: string[]; body: string };
 const Stored = z.array(z.union([
   z.object({ position: z.string(), kind: z.literal("create_task"), agent: z.string(), title: z.string(), body: z.string(), markers: z.array(z.string()) }),
   z.object({ position: z.string(), kind: z.literal("call"), connection: z.string(), tool: z.string(), args: z.record(z.string(), z.unknown()), ref: z.string().optional() }),
   z.object({ position: z.string(), kind: z.literal("comment"), task: z.string(), body: z.string() }),
+  z.object({ position: z.string(), kind: z.literal("close_marked"), markers: z.array(z.string()), body: z.string() }),
 ]));
 export const call = (position: string, t: { connection: string; tool: string }, args: Record<string, unknown>, ref?: string): Effect => ({ position, kind: "call", connection: t.connection, tool: t.tool, args, ...(ref ? { ref } : {}) });
 
@@ -120,11 +122,11 @@ function fixTask(e: Ev, n: number, at: { head: string; generation: number }, fix
 async function adopt(q: Query, e: Ev, n: number, via: string, by: string | null, pr?: Facts): Promise<void> {
   const author = pr ? pr.author || null : e.kind === "pull_request.opened" && e.author ? e.author : null;
   await q(
-    `insert into adoptions (repo, number, state, via, head, handed_by, author, fork, can_modify, head_repo) values ($1, $2, 'active', $3, $4, $5, $6, $7, $8, $9)
+    `insert into adoptions (repo, number, state, via, head, handed_by, author, fork, can_modify, head_repo, task) values ($1, $2, 'active', $3, $4, $5, $6, $7, $8, $9, $10)
      on conflict (repo, number) do update set state = 'active', via = excluded.via, handed_by = excluded.handed_by, generation = adoptions.generation + 1, head = excluded.head, regen = false, carry_head = null, held_for = null,
        wakes = 0, rounds = 0, merge_asked = null, held_why = null, held_kind = null, said = null, saying = null, saying_ref = null, saying_at = null, at = now(), fork = excluded.fork or adoptions.fork,
-       can_modify = excluded.can_modify, head_repo = coalesce(excluded.head_repo, adoptions.head_repo), author = coalesce(excluded.author, adoptions.author)`,
-    [e.repo.toLowerCase(), n, via, e.data.head ?? "", by, author, pr?.fork === true, pr?.fork === true && pr.canModify, pr?.fork ? pr.headRepo : null],
+       can_modify = excluded.can_modify, head_repo = coalesce(excluded.head_repo, adoptions.head_repo), author = coalesce(excluded.author, adoptions.author), task = coalesce(excluded.task, adoptions.task)`,
+    [e.repo.toLowerCase(), n, via, e.data.head ?? "", by, author, pr?.fork === true, pr?.fork === true && pr.canModify, pr?.fork ? pr.headRepo : null, pr?.task ?? null],
   );  // A new hand-off tries again each code-made write a hold may have come from (one that did not land); the head's one re-run stays spent, and so does a landed fork review (the head has been reviewed).
   await q("delete from asks where repo = $1 and number = $2 and kind <> 'rerun' and not (kind = 'fork_review' and landed)", [e.repo.toLowerCase(), n]);
 }
@@ -167,17 +169,22 @@ async function watch(q: Query, e: Ev, n: number, fleet: boolean): Promise<Effect
 type CloseHow = "merged" | "closed" | "handed back";
 const CLOSE_WORDS: Record<CloseHow, string> = { merged: "merged", closed: "closed without being merged", "handed back": "handed back" };
 
-/** A closed PR's open fix tasks, and the task that opened it, are told what the close means (no effect closes another agent's task). */
+/** A closed PR's open fix tasks end in code (the kernel closes the tasks Ship filed and stops their computers): an agent is
+ *  never woken to close its own. By marker, so a fix whose task Ship has not heard of yet ends too. The task that opened the
+ *  PR is told what the close means (no effect closes another agent's task). */
 async function closeFixes(q: Query, e: Ev, repo: string, n: number, how: CloseHow): Promise<Effect[]> {
-  const { rows } = await q("update fixes set ended = true where repo = $1 and number = $2 and task is not null and not ended returning task", [repo, n]);
+  const { rows } = await q("update fixes set ended = true where repo = $1 and number = $2 and not ended returning marker", [repo, n]);
+  const markers = rows.map((r) => String(r.marker));
+  const what = how === "handed back" && e.data.actor ? `handed back by @${e.data.actor}` : CLOSE_WORDS[how];
+  const body = `${url(e.repo, n)} was ${what}: nothing is left to fix on it.`;
+  // The kernel takes up to 20 markers an effect.
+  const out: Effect[] = Array.from({ length: Math.ceil(markers.length / 20) }, (_, i) => ({ position: e.position, kind: "close_marked" as const, markers: markers.slice(i * 20, i * 20 + 20), body }));
   // The opener's task is told once, and only when the PR ended: a hand-back to a person leaves it be.
   const opener = how === "handed back" ? [] : (await q("with was as (select task from adoptions where repo = $1 and number = $2 and task is not null for update) update adoptions a set task = null from was where a.repo = $1 and a.number = $2 returning was.task", [repo, n])).rows;
-  const what = CLOSE_WORDS[how];
-  const fixesBody = `${url(e.repo, n)} was ${what}: nothing is left to fix on it. Close this task.`;
   // A close without a merge did not land the opener's change, so its task is not done (a replacement PR may still carry it).
-  const openerBody = how === "merged" ? fixesBody : `${url(e.repo, n)} was ${what}: its change has not landed, so this task is not done.`;
+  const openerBody = how === "merged" ? `${url(e.repo, n)} was merged: nothing is left to fix on it.` : `${url(e.repo, n)} was ${what}: its change has not landed, so this task is not done.`;
   return [
-    ...rows.map((r) => ({ position: e.position, kind: "comment" as const, task: String(r.task), body: fixesBody })),
+    ...out,
     ...opener.map((r) => ({ position: e.position, kind: "comment" as const, task: String(r.task), body: openerBody })),
   ];
 }
@@ -207,7 +214,7 @@ async function onPr(q: Query, ctx: HostApi, e: Ev, n: number, cfg: Cfg, later = 
       if (!adopting) break;
       if (ours) {
         // Adopted already by the code host's word that it opened (below): its opening adds nothing.
-        if (!row) await adopt(q, e, n, "task", null);
+        if (!row) await adopt(q, e, n, "task", null, opening);
       } else if (isDependabot(e) && s.dependabot !== "off") {
         await adopt(q, e, n, "dependabot", null);
         if (s.dependabot === "all") {
@@ -221,7 +228,7 @@ async function onPr(q: Query, ctx: HostApi, e: Ev, n: number, cfg: Cfg, later = 
       break;
     case "codehost.pr_changed":
       // The code host's word that the kernel opened this PR for the owner's app code: adopted now, whether or not the feed's own opening comes.
-      if (e.data.change === "opened" && adopting && ours && !row) await adopt(q, e, n, "task", null);
+      if (e.data.change === "opened" && adopting && ours && !row) await adopt(q, e, n, "task", null, opening);
       break;
     case "pull_request.labeled": {
       const label = e.data.label ?? "";
@@ -257,9 +264,15 @@ async function onPr(q: Query, ctx: HostApi, e: Ev, n: number, cfg: Cfg, later = 
   }
   row = await adoption(q, repo, n);
   if (cfg.paused || !row || row.state === "closed") return out;
-  // A check or status event changes nothing of its own: it only asks for a round. A later one of this batch about the same PR asks
-  // for the same round, which reads the PR as it is then, so a batch of a PR's checks makes one round.
-  if (later && (e.kind === "check_run.completed" || e.kind === "status")) return out;
+  // Each event's own change (a hand-off, a stop, a close) is made above; the round is the PR's, read as it is then. A later event of
+  // this batch about the same PR makes that round, so a batch makes one round per PR, whatever its events.
+  if (later) return out;
+  // A round started with too little of the call left could run the batch past the kernel's deadline (the whole batch then fails):
+  // the PR is due on the tick instead, first in line (a held one too: its round may resume it).
+  if (!roomFor(ctx)) {
+    await q(`update adoptions set rounded_at = ${PUT_OFF} where repo = $1 and number = $2`, [repo, n]);
+    return out;
+  }
   return [...out, ...(await round(q, ctx, e, n, s, cfg, row))];
 }
 
@@ -267,6 +280,14 @@ async function onPr(q: Query, ctx: HostApi, e: Ev, n: number, cfg: Cfg, later = 
 async function isStopped(q: Query, repo: string, n: number): Promise<boolean> {
   return (await q("select 1 from adoptions where repo = $1 and number = $2 and state = 'stopped'", [repo, n])).rowCount > 0;
 }
+
+/** The `rounded_at` of a PR whose round a call had no room for: older than any real round, so the tick takes it first (a held or
+ *  stopped one too, which the tick otherwise leaves alone). */
+export const PUT_OFF = "'epoch'::timestamptz";
+/** The part of a subscriber call a round may not start in: one round's reads fit in it, and so does the commit after the last. */
+const ROUND_RESERVE_MS = 15_000;
+/** Whether this call has room to start another round. */
+const roomFor = (ctx: HostApi) => ctx.call.deadline() - Date.now() > ROUND_RESERVE_MS;
 
 const member = (r: Row) => r.via === "label" || r.via === "comment";
 
@@ -500,6 +521,7 @@ async function onTask(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg): Promise<E
     for (const m of e.data.body.markers) if (m.startsWith("ship:fix:") || m.startsWith("ship:dependabot:")) await q("update fixes set task = $2 where marker = $1 and task is null", [m, id]);
     return [];
   }
+  if (e.data.kind === "attempt.started") return onStarted(q, ctx, e.data.position, id);
   if (e.data.kind !== "task.done" && e.data.kind !== "task.cancelled") return [];
   const { rows } = await q("update fixes set ended = true where task = $1 and not ended returning repo, number", [id]);
   const out: Effect[] = [];
@@ -507,13 +529,42 @@ async function onTask(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg): Promise<E
   return out;
 }
 
-/** A round of one adopted PR that no PR event of its own asked for (a task ended, a resync, the tick). */
-export async function again(q: Query, ctx: HostApi, position: string, pr: { repo: string; number: number }, cfg: Cfg): Promise<Effect[]> {
+/** A fix task's run started: if its PR is no longer open (the close not yet heard, as when the change feed stalls), the task
+ *  ends before it works. A PR Ship already closed needs no read; a read that fails or has no room leaves the run be. */
+async function onStarted(q: Query, ctx: HostApi, position: string, task: string): Promise<Effect[]> {
+  const { rows } = await q("select f.marker, f.repo, f.number, f.ended, a.state from fixes f left join adoptions a on a.repo = f.repo and a.number = f.number where f.task = $1", [task]);
+  const out: Effect[] = [];
+  for (const r of rows) {
+    const repo = String(r.repo);
+    const n = Number(r.number);
+    const e: Ev = { position, kind: "ship.started", repo, author: "", text: "", bot: false, data: {} };
+    if (r.state === "closed") {
+      await q("update fixes set ended = true where marker = $1", [r.marker]);
+      out.push({ position, kind: "close_marked", markers: [String(r.marker)], body: `Ship is no longer working ${url(repo, n)}: nothing is left to fix on it.` });
+      continue;
+    }
+    if (r.ended === true || !roomFor(ctx)) continue;
+    const state = await readFacts(ctx, repo, n).then((f) => f.state, () => "open" as const);
+    if (state === "open") continue;
+    await q("update adoptions set state = 'closed' where repo = $1 and number = $2", [repo, n]);
+    out.push(...(await closeFixes(q, e, repo, n, state)));
+  }
+  return out;
+}
+
+/** A round of one adopted PR that no PR event of its own asked for (a task ended, a resync, the tick). `putOff`: a held or stopped
+ *  PR is rounded too (the tick's round of one whose event's round was put off: that event may resume it, or its stop is to be said). */
+export async function again(q: Query, ctx: HostApi, position: string, pr: { repo: string; number: number }, cfg: Cfg, putOff = false): Promise<Effect[]> {
   const s = effective(cfg.raw, pr.repo, cfg.fleet);
   const row = await adoption(q, pr.repo.toLowerCase(), pr.number);
   // A repair hold may clear with no PR event (a thread a person resolved): the tick rounds it again.
   const repair = row?.state === "held" && row.held_for === "repair";
-  if (!s?.enabled || cfg.paused || (row?.state !== "active" && !repair)) return [];
+  if (!s?.enabled || cfg.paused || !row || !(row.state === "active" || repair || (putOff && row.state !== "closed"))) return [];
+  // Out of room in this call: the PR is due on the next tick, first in line.
+  if (!roomFor(ctx)) {
+    await q(`update adoptions set rounded_at = ${PUT_OFF} where repo = $1 and number = $2`, [pr.repo.toLowerCase(), pr.number]);
+    return [];
+  }
   const e: Ev = { position, kind: "ship.again", repo: pr.repo, author: "", text: "", bot: false, data: {} };
   return round(q, ctx, e, pr.number, s, cfg, row);
 }

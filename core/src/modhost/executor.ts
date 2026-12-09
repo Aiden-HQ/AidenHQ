@@ -1,7 +1,7 @@
 import { endsSigned, fieldAt, writeDigest, type Connection } from "@aidenhq/core-sdk";
 import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
-import { AgentId, AttemptId, type AttemptRef, Authority, errText, isMap, TaskId, type WorkspaceId } from "../kinds/index.ts";
+import { AgentId, AttemptId, type AttemptRef, Authority, errText, isMap, type Refusal, TaskId, type WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
 import type { Executor } from "../writes/index.ts";
 import { appOf, LACKED, lacks, planNeed, type AppMints } from "./app-account.ts";
@@ -38,6 +38,8 @@ type Deps = {
   timeoutOf(connection: string): number;
   // Foreign-runtime adapters' client (Task 8); absent, an adapter write fails before anything is sent.
   adapter?: Executor;
+  // Saves a vendor-issued value as the module's secret (a send's `save`).
+  saveSecret?(module: string, name: string, value: string): Promise<{ ok: true } | Refusal>;
 };
 
 const ModuleOrigin = z.object({ kind: z.literal("module"), module: z.string(), agent: z.string(), app: z.string().optional() }).loose();
@@ -505,11 +507,27 @@ export function createExecutor(d: Deps): Executor {
     // A read-back's answer is proof for the verdict, not the write's result: the result is the last request that wrote.
     const wrote = requests.findLastIndex((q) => q.expect === undefined);
     const last = answers[wrote] ?? null;
+    // A field the tool saves becomes the module's secret on the owner's own press; a failed save is reported, never fails the delivered write.
+    const mod = d.registry.ownerOf(r.connection);
+    const unsaved: { secret: string; why: string }[] = [];
+    if (r.origin?.kind === "owner" && mod) {
+      for (const [at, secret] of Object.entries(c.sends[r.tool]?.save ?? {})) {
+        const value = pointerGet(last, at);
+        if (typeof value !== "string" || !value) continue;
+        try {
+          const saved = await d.saveSecret?.(mod.name, secret, value);
+          if (saved && "kind" in saved) unsaved.push({ secret, why: saved.why });
+        } catch (err) {
+          unsaved.push({ secret, why: errText(err) });
+        }
+      }
+    }
     const answer = keep.success ? Object.fromEntries(keep.data.flatMap((k) => (isMap(last) && Object.hasOwn(last, k) ? [[k, last[k]]] : []))) : last;
     // A plan's `report` joins the vendor's answer (an empty one, as Gmail's batchModify gives, is just the report).
     const report = rendered.data.report;
     const said = report ? { ...(isMap(answer) ? answer : answer === null || answer === "" ? {} : { answer }), ...report } : answer;
-    return { outcome: "delivered", result: redactValue(capped(said, r), secrets) };
+    const result = redactValue(capped(said, r), secrets);
+    return { outcome: "delivered", result: unsaved.length ? { ...(isMap(result) ? result : { answer: result }), unsaved } : result };
   }
 
   // An http write whose answer was lost: the owning module's `hook:status` may read the vendor for this write's own mark

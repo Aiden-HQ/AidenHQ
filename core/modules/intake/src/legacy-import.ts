@@ -1,4 +1,4 @@
-// Intake's cutover import (phase 8 Task 7): the legacy intake.db's owner and learned rules, learning state, settled objects,
+// Intake's cutover import (phase 8 Task 7): the legacy intake.db's owner rules, settled objects,
 // conversation markers, the day-0 clock of each source and the items still waiting for judgment. The batches, outbox and
 // effects of the legacy kernel writer have no counterpart here (every write is a keyed effect of the subscriber now).
 import { legacyImport, legacyTime, tally, z, type LegacyResult } from "@aidenhq/core-sdk";
@@ -8,8 +8,7 @@ import { AGENT, JUDGE, ROUTINE } from "./subscriber.ts";
 export const INTAKE_DB = "data/modules/intake/intake/intake.db";
 const iso = (ms: unknown) => legacyTime(ms) ?? new Date(0).toISOString();
 const Day0 = z.object({ first: z.number(), woke: z.number().optional(), done: z.number().optional() });
-// Legacy called a filed proposal `filed`.
-const PROPOSAL: Record<string, "proposed" | "active" | "dropped"> = { filed: "proposed", active: "active", dropped: "dropped" };
+const NOT_LEARNED = "Intake no longer learns rules: the owner's ignore list is the only drop";
 
 export default legacyImport("intake", async (run) => {
   const src = run.store(INTAKE_DB);
@@ -24,25 +23,17 @@ export default legacyImport("intake", async (run) => {
     return out;
   };
   await run.db.tx(async (q) => {
-    // Built-in and module rules are loaded from code and the modules; only the owner's and the learned ones are state.
+    // Built-in and module rules are loaded from code and the modules; only the owner's are state. Learned rules, proposals and decisions are not carried.
     for (const r of rows("rules", "select origin, match, action, key, name, source, at from rules where origin in ('owner', 'learned') order by id")) {
+      if (r.origin === "learned") {
+        t.skipped("rules", NOT_LEARNED);
+        continue;
+      }
       await q.query("insert into rules (origin, match, action, key, name, source, at) values ($1, $2::jsonb, $3, $4, $5, $6, $7) on conflict (source) do nothing", [r.origin, r.match, r.action, r.key ?? null, r.name ?? null, r.source, iso(r.at)]);
       t.carried("rules");
     }
-    // A filed proposal's age is its filing time (`at`); a dropped one waits from `after`.
-    for (const r of rows("proposals", "select key, state, after, at from proposals")) {
-      const state = PROPOSAL[String(r.state)];
-      if (!state) {
-        t.skipped("proposals", `state ${String(r.state)} has no counterpart`);
-        continue;
-      }
-      await q.query("insert into proposals (key, state, after) values ($1, $2, $3) on conflict (key) do nothing", [r.key, state, iso(state === "proposed" ? r.at : r.after)]);
-      t.carried("proposals");
-    }
-    for (const r of rows("decisions", "select item, key, outcome, at from decisions")) {
-      await q.query("insert into decisions (item, key, outcome, at) values ($1, $2, $3, $4) on conflict do nothing", [r.item, r.key, r.outcome, iso(r.at)]);
-      t.carried("decisions");
-    }
+    for (const _ of rows("proposals", "select key from proposals")) t.skipped("proposals", NOT_LEARNED);
+    for (const _ of rows("decisions", "select key from decisions")) t.skipped("decisions", NOT_LEARNED);
     for (const r of rows("processed", "select object, at from processed")) {
       await q.query("insert into processed (object, action, at) values ($1, 'imported', $2) on conflict (object) do nothing", [r.object, iso(r.at)]);
       t.carried("processed");

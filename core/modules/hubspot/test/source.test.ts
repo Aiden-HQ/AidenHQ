@@ -37,7 +37,7 @@ test("ties at a page boundary lose nothing", () =>
     const ids = (await w.rows("contact")).map((r) => String(r.contact_id));
     expect(ids.length).toBe(450);
     expect(new Set(ids).size).toBe(450);
-    const run = (await w.w.q("select fetched from src_meta.ingest_run where source = 'hubspot' and scope = 'acct/contacts' order by finished_at desc limit 1"))[0];
+    const run = (await w.w.q("select fetched from src_meta.ingest_run where source = 'hubspot' and scope = 'acct/contacts' and status is distinct from 'running' order by finished_at desc limit 1"))[0];
     // A multi-page walk may serve an edited record twice, so it reports no fetched count for the shortfall comparison.
     expect(run.fetched).toBeNull();
   }), 120_000);
@@ -51,7 +51,7 @@ test("a short page carrying a continuation is followed to the next page", () =>
     const ids = (await w.rows("contact")).map((r) => String(r.contact_id));
     expect(ids.length).toBe(450);
     expect(new Set(ids).size).toBe(450);
-    const run = (await w.w.q("select finished, total, fetched, error from src_meta.ingest_run where source = 'hubspot' and scope = 'acct/contacts' order by finished_at desc limit 1"))[0];
+    const run = (await w.w.q("select finished, total, fetched, error from src_meta.ingest_run where source = 'hubspot' and scope = 'acct/contacts' and status is distinct from 'running' order by finished_at desc limit 1"))[0];
     expect(run).toMatchObject({ finished: true, error: null });
     // The short first page did not end the search: the walk kept asking from the last record's time.
     const reads = w.requests.filter((r) => r.tool === "search_crm_objects" && r.args.objectType === "contacts");
@@ -67,7 +67,7 @@ test("a drifting total does not end the pass before its continuation is exhauste
     await w.connect();
     await w.settle();
     expect((await w.rows("contact")).length).toBe(450);
-    const run = (await w.w.q("select finished, total, fetched, error from src_meta.ingest_run where source = 'hubspot' and scope = 'acct/contacts' order by finished_at desc limit 1"))[0];
+    const run = (await w.w.q("select finished, total, fetched, error from src_meta.ingest_run where source = 'hubspot' and scope = 'acct/contacts' and status is distinct from 'running' order by finished_at desc limit 1"))[0];
     expect(run).toMatchObject({ finished: true, error: null });
     // The first page's count is the pass's work set; later drift must not change the recorded diagnostic, and a
     // multi-page walk reports no fetched count (a record edited ahead can be served twice).
@@ -88,14 +88,14 @@ test("a growing total on a short terminal page stays retryable", () =>
     expect(held.history).not.toBeNull();
     // The held page keeps its own time boundary, so the retry resumes there instead of the history window start.
     expect(JSON.parse(held.history.page).s).toBeGreaterThan(T0.getTime() - 365 * 24 * 60 * MIN);
-    const run = (await w.w.q("select finished, error from src_meta.ingest_run where source = 'hubspot' and scope = 'acct/contacts' order by finished_at desc limit 1"))[0];
+    const run = (await w.w.q("select finished, error from src_meta.ingest_run where source = 'hubspot' and scope = 'acct/contacts' and status is distinct from 'running' order by finished_at desc limit 1"))[0];
     expect(run).toMatchObject({ finished: false, error: null });
     // The index catches up; the walk re-reads the held page and picks up the records it had hidden.
     delete v.drift;
     v.spread(450);
     await w.advance(15 * MIN + 1_000);
     expect((await w.rows("contact")).length).toBe(450);
-    const done = (await w.w.q("select finished, error from src_meta.ingest_run where source = 'hubspot' and scope = 'acct/contacts' order by finished_at desc limit 1"))[0];
+    const done = (await w.w.q("select finished, error from src_meta.ingest_run where source = 'hubspot' and scope = 'acct/contacts' and status is distinct from 'running' order by finished_at desc limit 1"))[0];
     expect(done).toMatchObject({ finished: true, error: null });
   }), 120_000);
 
@@ -117,7 +117,7 @@ test("a shortfall later in the walk re-reads earlier history", () =>
     await w.advance(15 * MIN + 1_000);
     expect((await w.rows("contact")).length).toBe(250);
     expect((await w.rows("contact")).some((r) => String(r.contact_id) === "1000")).toBe(true);
-    const done = (await w.w.q("select finished, error from src_meta.ingest_run where source = 'hubspot' and scope = 'acct/contacts' order by finished_at desc limit 1"))[0];
+    const done = (await w.w.q("select finished, error from src_meta.ingest_run where source = 'hubspot' and scope = 'acct/contacts' and status is distinct from 'running' order by finished_at desc limit 1"))[0];
     expect(done).toMatchObject({ finished: true, error: null });
   }), 120_000);
 
@@ -148,7 +148,7 @@ test("a failed continuation holds the cursor at the last page read and resumes t
     await w.connect();
     await w.advance(0, { failures: true });
     expect((await w.rows("contact")).length).toBe(200);
-    const failed = (await w.w.q("select finished, error from src_meta.ingest_run where source = 'hubspot' and scope = 'acct/contacts' order by finished_at desc limit 1"))[0];
+    const failed = (await w.w.q("select finished, error from src_meta.ingest_run where source = 'hubspot' and scope = 'acct/contacts' and status is distinct from 'running' order by finished_at desc limit 1"))[0];
     expect(failed.error).toContain("dropped");
     expect(failed.finished).toBeNull();
     const held = JSON.parse((await w.w.q("select history from core.source_scopes where scope = 'contacts'"))[0].history.page);
@@ -159,7 +159,7 @@ test("a failed continuation holds the cursor at the last page read and resumes t
     expect((await w.rows("contact")).length).toBe(450);
     const resumed = w.requests.slice(mark).filter((r) => r.tool === "search_crm_objects" && r.args.objectType === "contacts");
     expect(resumed.some((r) => JSON.stringify(r.args).includes(`"value":"${held.s}"`))).toBe(true);
-    const run = (await w.w.q("select finished, error from src_meta.ingest_run where source = 'hubspot' and scope = 'acct/contacts' order by finished_at desc limit 1"))[0];
+    const run = (await w.w.q("select finished, error from src_meta.ingest_run where source = 'hubspot' and scope = 'acct/contacts' and status is distinct from 'running' order by finished_at desc limit 1"))[0];
     expect(run).toMatchObject({ finished: true, error: null });
     const ids = (await w.rows("contact")).map((r) => String(r.contact_id));
     expect(ids.length).toBe(450);
@@ -217,13 +217,13 @@ test("a single history page short of its total stays retryable", () =>
     const held = (await w.w.q("select state, history from core.source_scopes where scope = 'contacts'"))[0];
     expect(held.state).toBe("history");
     expect(held.history).not.toBeNull();
-    const run = (await w.w.q("select finished, error from src_meta.ingest_run where source = 'hubspot' and scope = 'acct/contacts' order by finished_at desc limit 1"))[0];
+    const run = (await w.w.q("select finished, error from src_meta.ingest_run where source = 'hubspot' and scope = 'acct/contacts' and status is distinct from 'running' order by finished_at desc limit 1"))[0];
     expect(run).toMatchObject({ finished: false, error: null });
     // The index catches up; the next pass re-reads the same page and finishes.
     v.shortfall = false;
     await w.advance(15 * MIN + 1_000);
     expect((await w.rows("contact")).length).toBe(2);
-    const done = (await w.w.q("select finished, error from src_meta.ingest_run where source = 'hubspot' and scope = 'acct/contacts' order by finished_at desc limit 1"))[0];
+    const done = (await w.w.q("select finished, error from src_meta.ingest_run where source = 'hubspot' and scope = 'acct/contacts' and status is distinct from 'running' order by finished_at desc limit 1"))[0];
     expect(done).toMatchObject({ finished: true, error: null });
   }), 120_000);
 
@@ -235,7 +235,7 @@ test("a shortfall that never clears fails the pass instead of holding it forever
     // The same page stays short across its retries; past the cap the pass fails loudly so a lagging index cannot
     // hold the scope silently forever.
     for (let pass = 0; pass < 4; pass++) await w.advance(15 * MIN + 1_000, { failures: true });
-    const failed = (await w.w.q("select finished, error from src_meta.ingest_run where source = 'hubspot' and scope = 'acct/contacts' order by finished_at desc limit 1"))[0];
+    const failed = (await w.w.q("select finished, error from src_meta.ingest_run where source = 'hubspot' and scope = 'acct/contacts' and status is distinct from 'running' order by finished_at desc limit 1"))[0];
     expect(failed.finished).toBeNull();
     expect(failed.error).toContain("HubSpot's index is behind");
     expect((await w.rows("contact")).length).toBe(2);
@@ -251,7 +251,7 @@ test("a shortfall at one page does not spend a later page's retry budget", () =>
     // Each page's first read is terminal-short; the retry finds the continuation the lagging index withheld. A counter
     // carried from the resolved pages would cap a later page after a single retry and fail the whole walk.
     for (let pass = 0; pass < 8; pass++) await w.advance(15 * MIN + 1_000);
-    const run = (await w.w.q("select finished, error from src_meta.ingest_run where source = 'hubspot' and scope = 'acct/contacts' order by finished_at desc limit 1"))[0];
+    const run = (await w.w.q("select finished, error from src_meta.ingest_run where source = 'hubspot' and scope = 'acct/contacts' and status is distinct from 'running' order by finished_at desc limit 1"))[0];
     expect(run).toMatchObject({ finished: true, error: null });
     // A page short once is retried, not charged against the next page's budget: no pass may fail along the walk.
     const failed = (await w.w.q("select count(*)::int as n from src_meta.ingest_run where source = 'hubspot' and scope = 'acct/contacts' and error is not null"))[0];
@@ -278,7 +278,7 @@ test("history counts only records before the live start", () =>
     v.liveOnly();
     await w.connect();
     await w.settle();
-    const run = (await w.w.q("select total, fetched, rows from src_meta.ingest_run where source = 'hubspot' and scope = 'acct/contacts' order by finished_at desc limit 1"))[0];
+    const run = (await w.w.q("select total, fetched, rows from src_meta.ingest_run where source = 'hubspot' and scope = 'acct/contacts' and status is distinct from 'running' order by finished_at desc limit 1"))[0];
     expect(Number(run.total)).toBe(2);
     expect(Number(run.fetched)).toBe(2);
     expect(Number(run.rows)).toBe(3);
@@ -338,13 +338,13 @@ test("a short page after an oversized read is held retryable", () => {
       expect(held.history).not.toBeNull();
       // The reduced page size survives the hold: the retry asks 100, not the oversized 200 again.
       expect(JSON.parse(held.history.page).n).toBe(100);
-      const run = (await w.w.q("select finished, error from src_meta.ingest_run where source = 'hubspot' and scope = 'acct/contacts' order by finished_at desc limit 1"))[0];
+      const run = (await w.w.q("select finished, error from src_meta.ingest_run where source = 'hubspot' and scope = 'acct/contacts' and status is distinct from 'running' order by finished_at desc limit 1"))[0];
       expect(run).toMatchObject({ finished: false, error: null });
       // The index catches up; the next pass re-reads the same short page and finishes.
       v.shortfall = false;
       await w.advance(15 * MIN + 1_000);
       expect((await w.rows("contact")).length).toBe(2);
-      const done = (await w.w.q("select finished, error from src_meta.ingest_run where source = 'hubspot' and scope = 'acct/contacts' order by finished_at desc limit 1"))[0];
+      const done = (await w.w.q("select finished, error from src_meta.ingest_run where source = 'hubspot' and scope = 'acct/contacts' and status is distinct from 'running' order by finished_at desc limit 1"))[0];
       expect(done).toMatchObject({ finished: true, error: null });
     },
     {

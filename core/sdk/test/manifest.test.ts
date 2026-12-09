@@ -53,6 +53,14 @@ describe("manifest", () => {
     expect(errorsOf(flow({ help: "no such key" })).length).toBeGreaterThan(0);
   });
 
+  test("a send's saved fields go into the module's own secrets, and its outcome keeps only other fields", () => {
+    const saving = (send: Record<string, unknown>, secrets: Record<string, unknown> = { made_id: { header: "x-id", hosts: ["api.example.test"] } }) => base({ secrets, connections: { demo: conn({ tools: { read: ["list"], write: ["post"], destructive: [] }, sends: { post: { none: "makes the owner's own app", ...send } } }) } });
+    expect(errorsOf(saving({ keep: ["ok", "app_id"], save: { "/credentials/id": "made_id" } }))).toEqual([]);
+    expect(errorsOf(saving({ save: { "/credentials/id": "made_id" } })).join()).toContain("keep");
+    expect(errorsOf(saving({ keep: ["ok", "credentials"], save: { "/credentials/id": "made_id" } })).join()).toContain("keep");
+    expect(errorsOf(saving({ keep: ["ok"], save: { "/credentials/id": "other_secret" } })).join()).toContain("other_secret is saved but is not one of this module's secrets");
+  });
+
   test("a no-effect rejection names a status or an error, with the vendor's doc", () => {
     expect(errorsOf(base({ connections: { demo: conn({ no_effect: [{ status: [400], error: "^chat not found", doc: "https://vendor.test/errors" }] }) } }))).toEqual([]);
     expect(errorsOf(base({ connections: { demo: conn({ no_effect: [{ doc: "https://vendor.test/errors" }] }) } })).join()).toContain("give a status list, an error pattern or both");

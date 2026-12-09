@@ -8,17 +8,20 @@ export interface Groups {
   needs: ConnectionTile[];
   connected: ConnectionTile[];
   notConnected: ConnectionTile[];
+  /** Extras the modules work without, never set up (the kernel's "Optional"). */
+  extras: ConnectionTile[];
   builtIn: ConnectionTile[];
 }
 
-/** Needs you first, then what works, then what was never connected; services and built-in connections sit in a fold. */
+/** Needs you first, then what works, then what was never connected; optional extras, services and built-in connections sit in folds. */
 export function groupTiles(tiles: ConnectionTile[]): Groups {
-  const g: Groups = { needs: [], connected: [], notConnected: [], builtIn: [] };
+  const g: Groups = { needs: [], connected: [], notConnected: [], extras: [], builtIn: [] };
   for (const t of tiles) {
     const s = t.view.state;
     if (t.kind === "service" || (s === "connected" && t.view.label === "Built in")) g.builtIn.push(t);
     else if (NEEDS.has(s)) g.needs.push(t);
     else if (s === "connected") g.connected.push(t);
+    else if (t.view.label === "Optional") g.extras.push(t);
     else g.notConnected.push(t);
   }
   return g;
