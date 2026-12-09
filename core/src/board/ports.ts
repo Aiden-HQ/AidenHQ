@@ -1,5 +1,5 @@
 import type { Actor, Refusal, UserId, WorkspaceId } from "../kinds/index.ts";
-import type { Registry } from "../modhost/index.ts";
+import type { Facts, Registry } from "../modhost/index.ts";
 import type { Settings } from "../settings/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { Writes } from "../writes/index.ts";
@@ -35,7 +35,7 @@ export type PageKeysPort = { keysOf(ws: WorkspaceId, page: string): string[] | u
 export type AfterSetupPort = { runAfterSetup(tx: Tx, ws: WorkspaceId, by: Actor): Promise<void> };
 
 /** The module host's loaded modules (the same `registry` as the Library's port): teammates, routines' modules and READMEs. */
-export type RegistryPort = { registry(ws: WorkspaceId): Registry | undefined };
+export type RegistryPort = { registry(ws: WorkspaceId): Registry | undefined; /** The shipped modules' manifest facts, loaded or not: an off module's teammate is previewed from them. */ catalogue?(): Facts[] };
 
 /** The models' catalog (`Models.catalog`): the active provider's models with their prices, `cold` until loaded. */
 export type ModelsPort = { catalog(): { provider: string; models: CatalogModel[] } | "cold" };

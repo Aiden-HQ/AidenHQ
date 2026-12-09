@@ -8,12 +8,14 @@ import { SignInRequired } from "./kernel";
 import type { AgentPage } from "./kernel-agents";
 import { opsApi, type ScheduledRow } from "./kernel-ops";
 import { providerName } from "./kernel-provider";
-import { settingsApi, type SettingRow } from "./kernel-settings";
+import { settingsApi, type RevisionRow, type SettingRow } from "./kernel-settings";
+import { QUERIES, useQuery } from "./queries";
+import { titleOf } from "./shared/library-title";
 import type { useLiveSave } from "./live-save";
 import { ScheduleField } from "./ScheduleField";
 import { Button, Disclosure, Field, Input, ModelPicker, Section, Select, Switch } from "./ui";
 import { useModelCatalog } from "./useModelCatalog";
-import { runAt as when } from "./util";
+import { ago, runAt as when } from "./util";
 
 const EFFORTS = ["low", "medium", "high", "max"] as const;
 type Models = Record<string, { model: string; effort: string } | undefined>;
@@ -27,6 +29,8 @@ export function AgentSettings({ page, live, reload, onSignIn }: { page: AgentPag
       <Described page={page} live={live} />
       <Routines page={page} live={live} reload={reload} onSignIn={onSignIn} />
       <AgentGrants page={page} live={live} />
+      <Details page={page} onSignIn={onSignIn} />
+      <Recent page={page} live={live} />
     </div>
   );
 }
@@ -152,6 +156,50 @@ function Routines({ page, live, reload, onSignIn }: { page: AgentPage; live: Ret
             <span className="agp-routine-when">{s.paused ? "Paused" : s.nextRunAt ? `Next ${when(s.nextRunAt)}` : ""}</span>
             <Switch on={!s.paused} label={`${s.title}: ${s.paused ? "paused" : "on"}`} disabled={live.busy} onChange={(on) => void live.save([{ subject: { kind: "schedule", schedule: s.id, field: "paused" }, value: !on, base: s.revs.paused }]).then(() => void load()).then(reload)} />
             <RoutineTime key={`${s.revs.cron}.${s.revs.tz}`} s={s} live={live} done={() => void load().then(reload)} />
+          </li>
+        ))}
+      </ul>
+    </Section>
+  );
+}
+
+/** Where the agent comes from and whom it reports to. */
+function Details({ page, onSignIn }: { page: AgentPage; onSignIn: () => void }) {
+  const roster = useQuery(QUERIES.roster, onSignIn).data?.roster;
+  const p = page.profile;
+  const boss = roster?.find((a) => a.id === p.reportsTo);
+  return (
+    <Section title="Details">
+      <dl className="fleet-facts">
+        <dt>From</dt>
+        <dd>{p.module ? `${titleOf(p.module)} module` : "Your agent"}</dd>
+        <dt>Reports to</dt>
+        <dd>{boss ? <a href={`#/agents/all/${boss.key}`}>{boss.name}</a> : "Nobody"}</dd>
+      </dl>
+    </Section>
+  );
+}
+
+const WHAT: Record<string, string> = { name: "Name", enabled: "Paused or resumed", models: "Model", max_parallel: "Parallel jobs" };
+
+/** The settings changes to this agent (not its handbook, which has its own History), newest first. */
+function Recent({ page, live }: { page: AgentPage; live: ReturnType<typeof useLiveSave> }) {
+  const id = page.profile.id.toLowerCase();
+  const [rows, setRows] = useState<RevisionRow[] | null>(null);
+  useEffect(() => {
+    void Promise.all(Object.keys(WHAT).map((f) => settingsApi.revisions(`agent:${id}:${f}`, 10))).then(
+      (all) => setRows([...new Map(all.flatMap((a) => a.revisions).map((r) => [r.id, r])).values()].sort((x, y) => y.seq - x.seq).slice(0, 10)),
+      () => setRows([]),
+    );
+  }, [id, live.receipt]);
+  if (!rows?.length) return null;
+  return (
+    <Section title="Recent changes">
+      <ul className="mod-changes">
+        {rows.map((r) => (
+          <li key={r.id}>
+            <span className="mod-change-what">{r.changes.map((c) => WHAT[c.subject.split(":")[2] ?? ""] ?? "Setting").join(", ")} {r.undoes ? "restored" : "changed"}</span>
+            <span className="mod-change-who">{r.by.name}, {ago(r.at)}</span>
           </li>
         ))}
       </ul>

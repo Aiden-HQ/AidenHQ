@@ -62,3 +62,5 @@
 
 .lib-facts { display: grid; gap: 4px; }
 .lib-facts p { margin: 0; }
+
+.lib-needs { display: flex; flex-wrap: wrap; gap: 6px; }

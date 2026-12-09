@@ -29,6 +29,12 @@ function ConnectionGrant({ page, c, live }: { page: AgentPage; c: Grants; live: 
     const subject: SettingSubject = { kind: "grant", agent: page.profile.id, connection: c.id };
     await live.save([{ subject, value: [...picked].sort(), base: c.rev }]);
   };
+  const defaults = c.defaults;
+  // Reset puts back what its module granted: a `null` value resets the subject to its default.
+  const reset = async () => {
+    const subject: SettingSubject = { kind: "grant", agent: page.profile.id, connection: c.id };
+    await live.save([{ subject, value: null, base: c.rev }]).catch(live.fail);
+  };
   return (
     <div className="agp-grant">
       <Disclosure summary={<>{c.id} <Tag tone="accent">{held.length} of {c.tools.length} tools</Tag></>}>
@@ -38,11 +44,13 @@ function ConnectionGrant({ page, c, live }: { page: AgentPage; c: Grants; live: 
               <label>
                 <input type="checkbox" checked={picked.has(t.name)} onChange={(e) => setPicked((p) => new Set(e.target.checked ? [...p, t.name] : [...p].filter((n) => n !== t.name)))} /> {t.name}
               </label>
-              <Tag tone={t.class === "read" ? "neutral" : "needs"}>{t.class}</Tag>
+              <span>{defaults?.includes(t.name) && <Tag tone="accent">module default</Tag>} <Tag tone={t.class === "read" ? "neutral" : "needs"}>{t.class}</Tag></span>
             </li>
           ))}
         </ul>
         <div className="agp-grant-actions">
+          <a href="#/connections">Connection settings</a>
+          {defaults !== null && <Button variant="quiet" disabled={live.busy} title="Put back what its module grants" onClick={() => void reset()}>Reset to default</Button>}
           <Button variant="quiet" disabled={!dirty} onClick={() => setPicked(new Set(held))}>Discard</Button>
           <Button variant="primary" disabled={live.busy || !dirty} onClick={() => void save()}>Save</Button>
         </div>

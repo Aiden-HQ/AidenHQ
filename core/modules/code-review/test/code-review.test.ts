@@ -533,7 +533,22 @@ test("watching a repo is proposed to the owner's Save bar, whole and valid, neve
   const same = (await tool(h, "code_review_configure", { watch: [{ repo: REPO }] }, "owner")) as { ok: { changes: string[]; _aidenhq: { settings_change: unknown[] } } };
   expect(same.ok).toMatchObject({ changes: ["no changes"], _aidenhq: { settings_change: [] } });
   expect(await tool(h, "code_review_configure", { watch: [{ repo: REPO, preset: "extreme" }] }, "owner")).toMatchObject({ error: expect.stringContaining("preset is one of") });
-  expect(await tool(h, "code_review_configure", {}, "owner")).toMatchObject({ error: expect.stringContaining("say what to change") });
+  // The owner's page puts its draft down with an empty ask, which clears the Save bar; an agent is told to say what to change.
+  expect(await tool(h, "code_review_configure", {}, "owner")).toMatchObject({ ok: { _aidenhq: { settings_change: [] } } });
+  expect(await tool(h, "code_review_configure", {}, "agent")).toMatchObject({ error: expect.stringContaining("say what to change") });
+});
+
+test("the sheet's edits merge per tier, null puts a tier or the rules back to the defaults, and a bad rule is refused", async () => {
+  h = await fresh({ code_review: WATCHED });
+  const ask = async (watch: unknown) => ((await tool(h, "code_review_configure", { watch }, "owner")) as { ok?: { _aidenhq: { settings_change: { value: { repos: Record<string, unknown>[] } }[] } }; error?: string });
+  const own = { on_open: [{ engine: "codex", model: "~deepseek/deepseek-flash-latest", effort: "high", mandatory: true }], push_rounds: 2 };
+  const one = await ask([{ repo: REPO, by_tier: { standard: own }, rules: [{ when: { lines_max: 5 }, tier: "trivial" }, { tier: "standard" }], ignore: ["**/*.lock"], max_nits: 3 }]);
+  expect(one.ok?._aidenhq.settings_change[0]?.value.repos[0]).toMatchObject({ repo: REPO, by_tier: { standard: own }, rules: [{ when: { lines_max: 5 }, tier: "trivial" }, { tier: "standard" }], ignore: ["**/*.lock"], max_nits: 3 });
+  // A refused rule list is refused whole, with why.
+  expect((await ask([{ repo: REPO, rules: [{ tier: "standard" }, { tier: "trivial" }] }])).error).toContain("rules");
+  // Nulls drop what the entry holds: a tier's own fields, then the rules.
+  const reset = (await ask([{ repo: REPO, by_tier: { standard: null }, rules: null }])).ok?._aidenhq.settings_change[0]?.value.repos[0];
+  expect(reset).toEqual({ repo: REPO });
 });
 
 test("a combo change after the opening review queues only the newly owed opening review, and re-buys nothing", async () => {
@@ -628,4 +643,39 @@ test("a repo of the fleet's org is reviewed with the default settings unless the
   expect(entryOf(bad, "acme/x")).toBeUndefined();
   expect(entryOf(bad, "acme/y")?.repo).toBe("acme/y");
   expect(entryOf(bad, "other/y")).toBeUndefined();
+});
+
+test("the board's Review fork PR queues the head's required reviews, which a one-off review never is", async () => {
+  h = await fresh({ code_review: { repos: [{ repo: REPO, rules: [{ tier: "sensitive" }] }] } }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  // A fork's PR under forks: manual waits for someone to ask: classified, no review queued.
+  expect(await deliver(h, event("pull_request.opened", A, { fork: true }))).toEqual([]);
+  expect(await tool(h, "code_review_review_fork", { repo: REPO, number: 7 }, "owner")).toMatchObject({ ok: { queued: expect.any(Number) } });
+  const queued = await rows(h, `select kind, mandatory from ${T}.runs where repo = '${REPO}' and number = 7`);
+  expect(queued.length).toBeGreaterThan(0);
+  expect(queued.every((r) => r.kind === "command" && r.mandatory === true)).toBe(true);
+  // Asking again queues nothing more.
+  expect(await tool(h, "code_review_review_fork", { repo: REPO, number: 7 }, "owner")).toMatchObject({ ok: { queued: 0 } });
+  expect(await tool(h, "code_review_review_fork", { repo: REPO, number: 99 }, "owner")).toMatchObject({ error: expect.stringContaining("open pull request") });
+});
+
+test("the Check a repo form reads a repo's head and says which options fit it and which an audit can run", async () => {
+  h = await fresh({ code_review: WATCHED });
+  const o = (await tool(h, "code_review_repo_options", { repo: "Acme/Web" }, "owner")) as { ok: { repo: string; sha: string; options: { id: string; runnable: boolean; ticked: boolean; unavailable: string | null }[] } };
+  expect(o.ok).toMatchObject({ repo: "acme/web", sha: "f".repeat(40) });
+  expect(o.ok.options.length).toBeGreaterThan(3);
+  // A ticked option is one an audit can queue; any option it can't run says why, so the form never ticks one that would refuse the ask.
+  for (const x of o.ok.options) { if (x.ticked) expect(x.runnable).toBe(true); if (!x.runnable) expect(x.unavailable).toBeTruthy(); }
+  expect(await tool(h, "code_review_repo_options", { repo: "Acme/Web", commit: "abc" }, "owner")).toMatchObject({ error: expect.stringContaining("40-character") });
+  const asked = (await tool(h, "code_review_audit", { repo: "acme/web", commit: "f".repeat(40), options: o.ok.options.filter((x) => x.ticked).map((x) => x.id) }, "owner")) as { ok: { runs: unknown[] } };
+  expect(asked.ok.runs.length).toBeGreaterThan(0);
+});
+
+test("the PR list reads runs across repos with the PR's author, title and state, and the whole-repo reviews apart", async () => {
+  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  await deliver(h, event("pull_request.opened", A));
+  const all = (await tool(h, "code_review_runs", { days: 30, limit: 10 }, "owner")) as { ok: { runs: { repo: string; number: number; pr_open: boolean }[] } };
+  expect(all.ok.runs.length).toBeGreaterThan(0);
+  expect(all.ok.runs[0]).toMatchObject({ repo: REPO, pr_open: true });
+  const audits = (await tool(h, "code_review_runs", { number: 0 }, "owner")) as { ok: { runs: unknown[] } };
+  expect(audits.ok.runs).toEqual([]);
 });

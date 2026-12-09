@@ -414,6 +414,15 @@ export const RosterAgent = z.object({
   lastRunAt: At.nullable(),
   lastRunStatus: z.string().nullable(),
   hasChat: z.boolean(),
+  /** The module that declared it (null: made by hand). `own`: not an official module's agent, so the owner's ("Your agents"; the rest is the platform's). */
+  module: z.string().nullable(),
+  own: z.boolean(),
+  /** Its title and one-line description, as its module or the owner wrote them (empty when none). */
+  title: z.string(),
+  description: z.string(),
+  /** The tasks its running attempts are on (three at most) and the task of its latest attempt. */
+  now: z.array(TaskRef),
+  lastTask: TaskRef.nullable(),
   /** Null for hidden staff, and when no module registry is wired. */
   teammate: TeammateCard.nullable(),
   revs: AgentRevs,
@@ -431,7 +440,8 @@ export type Attention = z.infer<typeof Attention>;
 export const Agents = z.object({ roster: z.array(RosterAgent), attention: Attention });
 export type Agents = z.infer<typeof Agents>;
 /** `rev`: the grant subject's revision, the `base` a save of it sends. */
-export const GrantConnection = z.object({ id: z.string(), rev: z.number(), tools: z.array(z.object({ name: z.string(), class: z.enum(["read", "write", "destructive"]), granted: z.boolean() })) });
+/** `defaults`: the tools its module granted at its last load (what Reset puts back), null when the module granted none on this connection. */
+export const GrantConnection = z.object({ id: z.string(), rev: z.number(), defaults: z.array(z.string()).nullable(), tools: z.array(z.object({ name: z.string(), class: z.enum(["read", "write", "destructive"]), granted: z.boolean() })) });
 export type GrantConnection = z.infer<typeof GrantConnection>;
 export const TaskRow = z.object({ task: TaskRef, status: TaskStatus, updatedAt: At });
 export type TaskRow = z.infer<typeof TaskRow>;
