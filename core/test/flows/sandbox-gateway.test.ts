@@ -541,6 +541,8 @@ test("bundles serve only the session's repos", async () => {
   const get = (path: string) => fetch(`${w.http.url}/sandbox/git/${path}`, { headers: w.headers() });
   expect((await get("acme/secret/bundle")).status).toBe(403);
   expect((await get("acme/lib/bundle")).status).toBe(200);
+  // A repo named in other capitals is the same repo.
+  expect((await get("Acme/Lib/bundle")).status).toBe(200);
   expect((await get("acme/app/bundle?have=nope")).status).toBe(400);
   // With `have`, the bundle needs it and carries only the newer commits.
   const r = await get(`acme/app/bundle?have=${shas[1]}`);
