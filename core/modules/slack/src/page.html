@@ -17,9 +17,9 @@
 <body>
 <div class="wrap">
 <div class="card">
-  <b>Create a Slack app</b>
-  <p class="soft">Makes the app from the shipped manifest, in your workspace, with the configuration token you pasted. For an agent's own app, give its key and the name its bot shows.</p>
-  <div class="row"><input id="agent" type="text" placeholder="agent key (empty: the instance's app)" aria-label="Agent key"><input id="name" type="text" placeholder="bot name" aria-label="Bot name"><button id="create">Create app</button></div>
+  <b>Create an agent's Slack app</b>
+  <p class="soft">Makes an agent's own app from the shipped manifest, in your workspace, with the configuration token you pasted. The instance's own app is made by Connect Slack in Connections, which also installs its bot.</p>
+  <div class="row"><input id="agent" type="text" placeholder="agent key" aria-label="Agent key"><input id="name" type="text" placeholder="bot name" aria-label="Bot name"><button id="create">Create app</button></div>
 </div>
 <div class="card">
   <b>Update a Slack app</b>
@@ -33,7 +33,7 @@
   const val = (id) => document.getElementById(id).value.trim();
   const who = (a, n) => (val(a) ? { agent: { key: val(a), name: val(n) } } : { part: "advanced" });
   const run = (name, args) => tool(name, args).then(() => say("Done. Slack made the change."), (e) => say(e.message, true));
-  document.getElementById("create").addEventListener("click", () => run("create_app", who("agent", "name")));
+  document.getElementById("create").addEventListener("click", () => val("agent") ? run("create_agent_app", { agent: { key: val("agent"), name: val("name") } }) : say("Name the agent: the instance's app is made by Connect Slack in Connections.", true));
   document.getElementById("update").addEventListener("click", () => run("update_app", { ...who("uagent", "uname"), app_id: val("app") }));
 </script>
 </body>

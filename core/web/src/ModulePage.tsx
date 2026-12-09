@@ -217,7 +217,7 @@ function Contents({ name, live, onSignIn, share }: { name: string; live: ReturnT
               {c.connections.map((x) => (
                 <a key={x.name} className="mod-row" href="#/connections" title={x.problem ?? undefined}>
                   <span className="mod-row-title">{displayName(x.name)}</span>
-                  <span className="mod-row-meta"><StatusDot tone={CONN[x.status][0]}>{CONN[x.status][1]}</StatusDot></span>
+                  <span className="mod-row-meta">{x.optional && x.status === "needs_connect" ? <StatusDot tone="idle">Optional</StatusDot> : <StatusDot tone={CONN[x.status][0]}>{CONN[x.status][1]}</StatusDot>}</span>
                 </a>
               ))}
             </div>

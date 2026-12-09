@@ -374,6 +374,111 @@ test("a review GitHub refuses is refused, never resent", async () => {
   expect(await rows(h, `select posted from ${T}.runs where id = '${run}'`)).toEqual([{ posted: "refused" }]);
 });
 
+test("a failed review's whole cause is posted once, not once per status write", async () => {
+  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const run = (await deliver(h, event("pull_request.opened", A)))[0]!.markers[0]!.replace("review:", "");
+  const filed = (await finishCheck(h, run, { findings: [] }, { verdict: "fail" })) as { tool?: string; args?: { body: string } }[];
+  const causes = filed.filter((e) => e.tool === "github_issue_comment");
+  expect(causes).toHaveLength(1);
+  expect(causes[0]!.args!.body).toContain("no finder finished");
+  expect(causes[0]!.args!.body).toContain(run);
+  // Another status write at the same head names the same failed run: its cause stays one comment.
+  const later = (await op(h, "subscriber:code-review.on_head_changed", { events: [{ position: String(pos++), kind: "code_review.head_changed", body: { resource: REPO, data: { repo: REPO, number: 7, head: A } } }] })) as { tool?: string; args?: { state: string } }[];
+  expect(later.filter((e) => e.tool === "github_issue_comment")).toEqual([]);
+  expect(later.find((e) => e.tool === "github_commit_status")?.args?.state).toBe("failure");
+});
+
+test("a check.finished replay carries a failed run's whole-cause comment", async () => {
+  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const run = (await deliver(h, event("pull_request.opened", A)))[0]!.markers[0]!.replace("review:", "");
+  const check = String((await rows(h, `select check_id from ${T}.runs where id = '${run}'`))[0]!.check_id);
+  const first = (await finishCheck(h, run, { findings: [] }, { verdict: "fail", position: "check:P" })) as { tool?: string; args?: { body: string } }[];
+  expect(first.filter((e) => e.tool === "github_issue_comment")).toHaveLength(1);
+  // The same position delivered again replays what it stored: the whole cause, never recomputed under a spent claim.
+  const replay = (await op(h, "subscriber:code-review.on_check_finished", { events: [{ position: "check:P", kind: "check.finished", body: { sandbox: check } }] })) as { tool?: string; args?: { body: string } }[];
+  expect(replay.filter((e) => e.tool === "github_issue_comment")).toHaveLength(1);
+  expect(replay.find((e) => e.tool === "github_issue_comment")?.args?.body).toContain("no finder finished");
+});
+
+test("a post outcome replay carries a failed run's whole-cause comment", async () => {
+  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const run = (await deliver(h, event("pull_request.opened", A)))[0]!.markers[0]!.replace("review:", "");
+  await finishCheck(h, run, { findings: [] });
+  // Another mandatory reviewer failed at the head: the post outcome's status recompute is the first to claim its cause.
+  await rows(h, `insert into ${T}.runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status, why) values ('cr-other', '${REPO}', 7, '${A}', 'open', 'auto', 'claude-code', 'other/model', 'low', true, 'failed', 'no finder finished')`);
+  const outcome = (position: string) => op(h!, "subscriber:code-review.on_post_outcome", { events: [{ position, kind: "call.outcome", body: { ref: run, connection: "github", tool: "github_pr_review", outcome: "refused", why: "403" } }] }) as Promise<{ tool?: string; args?: { body: string } }[]>;
+  const first = await outcome("out:cause");
+  expect(first.filter((e) => e.tool === "github_issue_comment")).toHaveLength(1);
+  // The same position delivered again replays the stored cause instead of losing it to the spent claim.
+  const replay = await outcome("out:cause");
+  expect(replay.filter((e) => e.tool === "github_issue_comment")).toHaveLength(1);
+  expect(replay.find((e) => e.tool === "github_issue_comment")?.args?.body).toContain("no finder finished");
+});
+
+test("a check.finished replay keeps a failed run's cause ahead of a settled review post", async () => {
+  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const run = (await deliver(h, event("pull_request.opened", A)))[0]!.markers[0]!.replace("review:", "");
+  const check = String((await rows(h, `select check_id from ${T}.runs where id = '${run}'`))[0]!.check_id);
+  await rows(h, `insert into ${T}.runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status, why) values ('cr-other', '${REPO}', 7, '${A}', 'open', 'auto', 'claude-code', 'other/model', 'low', true, 'failed', 'no finder finished')`);
+  const first = (await finishCheck(h, run, { findings: [] }, { position: "check:ord" })) as { tool?: string }[];
+  const causeAt = first.findIndex((e) => e.tool === "github_issue_comment");
+  const postAt = first.findIndex((e) => e.tool === "github_pr_review");
+  expect(causeAt).toBeGreaterThanOrEqual(0);
+  expect(postAt).toBeGreaterThan(causeAt);
+  // The cause precedes the post, so the replay drops the settled post without moving the cause's ordinal or write key.
+  await rows(h, `update ${T}.runs set posted = 'posted' where id = '${run}'`);
+  const replay = (await op(h, "subscriber:code-review.on_check_finished", { events: [{ position: "check:ord", kind: "check.finished", body: { sandbox: check } }] })) as { tool?: string }[];
+  expect(replay.some((e) => e.tool === "github_pr_review")).toBe(false);
+  expect(replay.findIndex((e) => e.tool === "github_issue_comment")).toBe(causeAt);
+});
+
+test("a check.finished replay keeps a tail cause ahead of the posted review at its ordinal", async () => {
+  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const run = (await deliver(h, event("pull_request.opened", A)))[0]!.markers[0]!.replace("review:", "");
+  const check = String((await rows(h, `select check_id from ${T}.runs where id = '${run}'`))[0]!.check_id);
+  // A queued review this event's start cannot place (the PR's base is unknown) fails, its whole cause appended after the post.
+  await rows(h, `update ${T}.prs set base_ref = repeat('x', 201), base_sha = null`);
+  await rows(h, `insert into ${T}.runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status) values ('cr-after', '${REPO}', 7, '${A}', 'push', 'auto', 'claude-code', 'other/model', 'low', true, 'queued')`);
+  const first = (await finishCheck(h, run, { findings: [] }, { position: "check:after" })) as { tool?: string }[];
+  const postAt = first.findIndex((e) => e.tool === "github_pr_review");
+  const causeAt = first.findIndex((e) => e.tool === "github_issue_comment");
+  expect(postAt).toBeGreaterThanOrEqual(0);
+  expect(causeAt).toBeGreaterThanOrEqual(0);
+  expect(causeAt).toBeLessThan(postAt);
+  await rows(h, `update ${T}.runs set posted = 'posted' where id = '${run}'`);
+  const replay = (await op(h, "subscriber:code-review.on_check_finished", { events: [{ position: "check:after", kind: "check.finished", body: { sandbox: check } }] })) as { tool?: string }[];
+  expect(replay.some((e) => e.tool === "github_pr_review")).toBe(false);
+  expect(replay.findIndex((e) => e.tool === "github_issue_comment")).toBe(causeAt);
+});
+
+test("a quiet tick that fails a queued review stores its cause for the replay", async () => {
+  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const run = (await deliver(h, event("pull_request.opened", A)))[0]!.markers[0]!.replace("review:", "");
+  await finishCheck(h, run, { findings: [] });
+  // The tick heals nothing, so it inserts no row of its own; the queued review it starts cannot be placed and fails.
+  await rows(h, `update ${T}.prs set base_ref = repeat('x', 201), base_sha = null`);
+  await rows(h, `insert into ${T}.runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status) values ('cr-quiet', '${REPO}', 7, '${A}', 'push', 'auto', 'claude-code', 'other/model', 'low', true, 'queued')`);
+  const first = (await op(h, "subscriber:code-review.on_post_outcome", { events: [{ position: "tick:quiet", kind: "code-review.tick", body: { name: "heal" } }] })) as { tool?: string; args?: { body: string } }[];
+  expect(first.filter((e) => e.tool === "github_issue_comment")).toHaveLength(1);
+  // The claimed cause and its row commit together: the same tick replays the comment instead of losing it to a spent claim.
+  const replay = (await op(h, "subscriber:code-review.on_post_outcome", { events: [{ position: "tick:quiet", kind: "code-review.tick", body: { name: "heal" } }] })) as { tool?: string; args?: { body: string } }[];
+  expect(replay.filter((e) => e.tool === "github_issue_comment")).toHaveLength(1);
+  expect(replay.find((e) => e.tool === "github_issue_comment")?.args?.body).toContain("base is not known");
+});
+
+test("a refused cause comment loses its claim so the next status write files it again", async () => {
+  h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
+  const run = (await deliver(h, event("pull_request.opened", A)))[0]!.markers[0]!.replace("review:", "");
+  const first = (await finishCheck(h, run, { findings: [] }, { verdict: "fail", position: "check:cause" })) as { tool?: string; ref?: string }[];
+  const cause = first.find((e) => e.tool === "github_issue_comment");
+  expect(cause?.ref).toBe(`cause:${run}`);
+  await op(h, "subscriber:code-review.on_post_outcome", { events: [{ position: "out:cause", kind: "call.outcome", body: { position: "check:cause", ref: cause!.ref, connection: "github", tool: "github_issue_comment", outcome: "refused", why: "403" } }] });
+  expect(await rows(h, `select cause_position from ${T}.runs where id = '${run}'`)).toEqual([{ cause_position: null }]);
+  // The next status write claims the cause again and files its comment.
+  const later = (await op(h, "subscriber:code-review.on_head_changed", { events: [{ position: "head:retry", kind: "code_review.head_changed", body: { resource: REPO, data: { repo: REPO, number: 7, head: A } } }] })) as { tool?: string }[];
+  expect(later.filter((e) => e.tool === "github_issue_comment")).toHaveLength(1);
+});
+
 test("the reviewer reads the PR's title and description as data", async () => {
   h = await fresh({ code_review: WATCHED }, [{ filename: "src/a.ts", additions: 20, deletions: 5 }]);
   const e = event("pull_request.opened", A);

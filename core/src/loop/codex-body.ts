@@ -22,6 +22,9 @@ import { fromComputer, suspends, type Context } from "./render.ts";
 import { sideCall } from "./tools.ts";
 import type { StreamBus } from "./stream.ts";
 
+// An input that is a message on the task (not an assignment, an unblock or a part's result).
+const OwnerComment = z.object({ kind: z.literal("comment") });
+
 // An agent's run on the new kernel as legacy ran it (ADR 0024): one Codex turn in its computer, on the task's own thread.
 // The attempt launches the box and waits on it durably, as `code_session` does; the box's tool calls act as this attempt
 // (codex-tools.ts). What the run posts follows legacy's `outcome()`: the final words are the reply, exactly NO_REPLY posts
@@ -266,9 +269,12 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
     const named = engineer ? Named.parse(await a.step("codex:repos", () => d.runs.named(a))) : { repos: [], notes: [] };
     const ask: Omit<AgentRunAsk, "prompt" | "fullPrompt" | "provider" | "tools" | "catalog" | "web"> & { provider: ProviderId } = { handbook: ctx.instructions, model: pick.model, effort: pick.effort, skills: env.agentSkills, ...named, agentName: p.name, provider, ...(taskSince ? { since: taskSince } : {}) };
 
-    // The lane's acknowledgement: a chat answer still owed after 8 s gets "On it", once, whatever restarts in between.
+    // The lane's acknowledgement: an answer to the owner's own message still owed after 8 s gets "On it", once, whatever
+    // restarts in between. A run woken only by the fleet (a part's result, a reminder, an event) owes the owner nothing, so it
+    // promises nothing, whatever authority the wake carries.
     let suspended = false;
-    const ack = chat ? setTimeout(() => void ackIfOwed(a).catch((e: unknown) => d.log("codex: acknowledgement not posted", { error: String(e) })), d.ackAfterMs) : undefined;
+    const fromOwner = a.inputs.some((i) => i.authority === "owner" && OwnerComment.safeParse(i.body).success && (i.sender.kind === "user" || (i.sender.kind === "connector" && i.sender.attestedOwner)));
+    const ack = chat ? setTimeout(() => void ackIfOwed(a, fromOwner).catch((e: unknown) => d.log("codex: acknowledgement not posted", { error: String(e) })), d.ackAfterMs) : undefined;
     try {
       let turn = 1;
       let nudged = 0;
@@ -499,11 +505,15 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
     return End.parse(await a.step(`${name}:collect`, () => d.runs.collect(a, id)));
   }
 
-  // Only while the run's box has not yet ended: a reply already on its way never gets an "On it" after it.
-  async function ackIfOwed(a: AttemptCtx) {
+  // Only while the run's box has not yet ended (a reply already on its way never gets an "On it" after it), and only when the run
+  // answers the owner's own message: one that woke it, or one its box has read since.
+  async function ackIfOwed(a: AttemptCtx, fromOwner: boolean) {
     const { rows } = await store.pool.query(
-      "select 1 from core.sandboxes where workspace_id = $1 and work_item = $2 and spec->>'mode' = 'agent' and state in ('launching', 'running')",
-      [a.ws, a.item],
+      `select 1 from core.sandboxes s where s.workspace_id = $1 and s.work_item = $2 and s.spec->>'mode' = 'agent' and s.state in ('launching', 'running')
+         and ($3 or exists (select 1 from core.comments c where c.workspace_id = s.workspace_id and (s.run_state->'read'->>'gen')::int = s.gen
+           and c.id::text in (select jsonb_array_elements_text(s.run_state->'read'->'ids'))
+           and c.kind = 'comment' and c.authority = 'owner' and c.author->>'kind' in ('user', 'connector')))`,
+      [a.ws, a.item, fromOwner],
     );
     if (rows.length) await a.notice("ack", ACK);
   }

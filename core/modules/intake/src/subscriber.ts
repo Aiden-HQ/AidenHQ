@@ -15,7 +15,6 @@ type Query = HostApi["db"]["query"];
 export const AGENT = "inbox-agent";
 // The event routine whose standing task Intake's work lands on (inbox-agent has more than one).
 export const ROUTINE = "intake.intake-work";
-const CANCEL_WINDOW_MS = 48 * 3_600_000;
 const AIDEN = "Aiden";
 
 export type Delivered = { position: string; source: string; connection?: string; kind: string; actor: unknown; body: unknown; at?: string; taskId?: string; route?: "held" | "pending"; released?: true };
@@ -154,10 +153,9 @@ async function onItem(q: Query, b: Base, e: Delivered): Promise<Out[]> {
 
 /**
  * The core's task events: a filed task's number maps to its id (a note needs it); a closed one closes its conversations,
- * a labelled Gmail thread loses `Aiden`, and the owner's own cancel within 48 hours of filing becomes an owner rule
- * dropping that sender.
+ * and a labelled Gmail thread loses `Aiden`. A cancel is feedback on that one task: it never adds to the ignore list.
  */
-/** A sender rule from the owner's word, the latest on its key: learned and earlier owner rules on it go. */
+/** A rule from the owner's word, the latest on its key: earlier owner rules on it go. */
 async function ownerRule(q: Query, r: { key: string; action: string; name: unknown; source: string }): Promise<void> {
   await q("delete from rules where key = $1 and source <> $2", [r.key, r.source]);
   await q("insert into rules (origin, match, action, key, name, source) values ('owner', $1, $2, $3, $4, $5) on conflict (source) do nothing", [JSON.stringify(matchOf(r.key)), r.action, r.key, typeof r.name === "string" ? r.name : null, r.source]);
@@ -183,7 +181,7 @@ async function onTask(q: Query, b: Base, e: Delivered): Promise<Out[]> {
     return [];
   }
   if (e.kind !== "task.done" && e.kind !== "task.cancelled") return [];
-  const { rows } = await q("select conv, key, account, name, open, at from markers where task = $1", [number]);
+  const { rows } = await q("select conv, account, open from markers where task = $1", [number]);
   const out: Out[] = [];
   for (const m of rows) {
     const c = String(m.conv);
@@ -192,11 +190,6 @@ async function onTask(q: Query, b: Base, e: Delivered): Promise<Out[]> {
     }
   }
   await q("update markers set open = false where task = $1", [number]);
-  const keyed = rows.find((m) => typeof m.key === "string");
-  if (e.kind === "task.cancelled" && owner && keyed) {
-    const filed = Math.min(...rows.map((m) => (m.at instanceof Date ? m.at.getTime() : Date.parse(String(m.at)))));
-    if (Date.now() - filed <= CANCEL_WINDOW_MS) await ownerRule(q, { key: String(keyed.key), action: "drop", name: keyed.name, source: `cancel:${e.taskId}` });
-  }
   return out;
 }
 

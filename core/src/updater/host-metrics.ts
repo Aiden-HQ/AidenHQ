@@ -1,13 +1,13 @@
 // The host metrics the monitoring module's rules and dashboards join on (legacy's ops/host-metrics.sh, a user timer every 30 s), as
 // node-exporter textfiles: `units.prom` (systemd units), `containers.prom` (every container on the host, its running state, restart
-// count and health, and the cgroup id cAdvisor names it by) and `reclaim.prom` (the Docker reclaim's last run and its counts). Only
-// the updater holds the host's Docker and systemd, so it writes them into the monitoring module's textfile volume (the one
-// node-exporter mounts read-only) on its own 30 s loop, taking no lock.
+// count and health, and the cgroup id cAdvisor names it by), `docker.prom` (Docker's disk breakdown and the build-cache prune) and
+// `reclaim.prom` (the Docker reclaim's last run and its counts). Only the updater holds the host's Docker and systemd, so it writes
+// them into the monitoring module's textfile volume (the one node-exporter mounts read-only) on its own 30 s loop, taking no lock.
 import { renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
 import { PROJECT } from "./compose.ts";
-import type { Result } from "./host.ts";
+import type { BuildCachePrune, Result } from "./host.ts";
 import { errText } from "../kinds/index.ts";
 import { moduleVolume } from "./module-services.ts";
 import { renderReclaim, type ReclaimState } from "./reclaim.ts";
@@ -92,17 +92,123 @@ export function renderContainers(inspected: unknown): string {
   return `${lines.join("\n")}\n`;
 }
 
+const DOCKER_DF_CACHE_MS = 5 * 60_000;
+const DOCKER_DF_TIMEOUT_MS = 10_000;
+const DOCKER_GAUGES = [
+  ["images", "Docker images"],
+  ["containers", "Docker containers' writable layers"],
+  ["build_cache", "the Docker build cache"],
+  ["volumes", "local Docker volumes"],
+] as const;
+const DOCKER_TYPE: Record<string, string> = { Images: "images", Containers: "containers", "Build Cache": "build_cache", "Local Volumes": "volumes" };
+const BYTE_UNITS: Record<string, number> = { "": 1, B: 1, kB: 1e3, MB: 1e6, GB: 1e9, TB: 1e12, PB: 1e15 };
+
+const DfRow = z.object({ Type: z.string(), Size: z.string(), Reclaimable: z.string().optional() }).loose();
+type DfRow = z.infer<typeof DfRow>;
+
+/** The last successful `docker system df` read and when it was taken (ms), kept across rounds so the 30 s loop does not walk Docker. */
+export type DockerDfCache = Partial<{ at: number; rows: DfRow[] }>;
+
+/** Docker's size text (`23.7GB (94%)`) in bytes, or null when it cannot be read; an unknown unit is never guessed. */
+function sizeBytes(text: string): number | null {
+  const parts = /^([0-9]+(?:\.[0-9]+)?)([a-zA-Z]*)/.exec(text.trim());
+  if (!parts) return null;
+  const unit = parts[2] ?? "";
+  if (!Object.hasOwn(BYTE_UNITS, unit)) return null;
+  const scale = BYTE_UNITS[unit];
+  return scale === undefined ? null : Math.round(Number(parts[1]) * scale);
+}
+
+/** The size and reclaimable series the `docker system df` rows carry, in legacy's names; an unknown type or unreadable size is skipped. */
+function dockerGauges(rows: DfRow[]): string[] {
+  const lines: string[] = [];
+  for (const row of rows) {
+    const gauge = Object.hasOwn(DOCKER_TYPE, row.Type) ? DOCKER_TYPE[row.Type] : undefined;
+    if (gauge === undefined) continue;
+    const size = sizeBytes(row.Size);
+    if (size === null) continue;
+    lines.push(`aidenhq_docker_${gauge}_size_bytes ${size}`);
+    const reclaimable = row.Reclaimable === undefined ? null : sizeBytes(row.Reclaimable);
+    if (reclaimable !== null) lines.push(`aidenhq_docker_${gauge}_reclaimable_bytes ${reclaimable}`);
+  }
+  return lines;
+}
+
+/** `docker.prom`: the Docker disk breakdown (`collect_ok` says whether it is known) and the build-cache prune's last run and success. */
+function renderDocker(sizes: string[], ok: boolean, prune: BuildCachePrune | null): string {
+  const lines = [
+    "# HELP aidenhq_docker_collect_ok 1 when the sizes come from a docker system df read inside the cache window (5 min); 0 when the read failed or timed out, in which case no size is reported at all (unknown, not zero).",
+    "# TYPE aidenhq_docker_collect_ok gauge",
+    `aidenhq_docker_collect_ok ${ok ? 1 : 0}`,
+  ];
+  if (ok) {
+    for (const [gauge, what] of DOCKER_GAUGES) {
+      lines.push(`# HELP aidenhq_docker_${gauge}_size_bytes Disk used by ${what} (docker system df).`);
+      lines.push(`# TYPE aidenhq_docker_${gauge}_size_bytes gauge`);
+      lines.push(`# HELP aidenhq_docker_${gauge}_reclaimable_bytes Disk Docker reports reclaimable for ${what} (docker system df).`);
+      lines.push(`# TYPE aidenhq_docker_${gauge}_reclaimable_bytes gauge`);
+    }
+    lines.push(...sizes);
+  }
+  if (prune) {
+    lines.push("# HELP aidenhq_docker_build_cache_prune_last_run_timestamp_seconds Unix time of the last build-cache prune attempt (the updater's only prune).");
+    lines.push("# TYPE aidenhq_docker_build_cache_prune_last_run_timestamp_seconds gauge");
+    lines.push(`aidenhq_docker_build_cache_prune_last_run_timestamp_seconds ${prune.last_run}`);
+    if (prune.last_success !== null) {
+      lines.push("# HELP aidenhq_docker_build_cache_prune_last_success_timestamp_seconds Unix time the build-cache prune last succeeded.");
+      lines.push("# TYPE aidenhq_docker_build_cache_prune_last_success_timestamp_seconds gauge");
+      lines.push(`aidenhq_docker_build_cache_prune_last_success_timestamp_seconds ${prune.last_success}`);
+    }
+  }
+  return `${lines.join("\n")}\n`;
+}
+
+/** The `docker system df` rows, or null when this round could not read them; a success is cached for 5 minutes, never a failure.
+ *  A clock that stepped backwards re-reads too: a negative age is not inside the window. */
+async function dockerDf(d: HostMetricsDeps, problems: string[]): Promise<DfRow[] | null> {
+  const now = d.now?.() ?? Date.now();
+  const age = d.cache.at === undefined ? Infinity : now - d.cache.at;
+  if (d.cache.rows !== undefined && age >= 0 && age < DOCKER_DF_CACHE_MS) return d.cache.rows;
+  const r = await d.run(["docker", "system", "df", "--format", "{{json .}}"], { timeoutMs: DOCKER_DF_TIMEOUT_MS });
+  if (r.code !== 0) {
+    problems.push(`docker system df: ${(r.err || r.out).trim().slice(0, 200)}`);
+    return null;
+  }
+  const rows = r.out.split("\n").filter((line) => line.trim()).flatMap((line) => {
+    try {
+      const parsed = DfRow.safeParse(JSON.parse(line));
+      return parsed.success ? [parsed.data] : [];
+    } catch {
+      return [];
+    }
+  });
+  if (!rows.length) {
+    problems.push("docker system df: no rows");
+    return null;
+  }
+  d.cache.at = now;
+  d.cache.rows = rows;
+  return rows;
+}
+
 export type HostMetricsDeps = {
   run: Run;
   /** The folder the textfile volume is at on the host, or null when there is none (the module is off). */
   dir(): Promise<string | null>;
   /** Writes `<dir>/<name>` whole: node-exporter never reads half a file. */
   write(dir: string, name: string, text: string): void;
+  /** Keeps the last `docker system df` answer in memory between rounds (wire keeps one across the 30 s loop). */
+  cache: DockerDfCache;
+  /** The clock the 5-minute cache window reads (tests inject one). */
+  now?(): number;
+  /** The build-cache prune's recorded outcome, if `capBuildCache` has run. */
+  prune?(): BuildCachePrune | null;
   /** The Docker reclaim's last run (`reclaim.json`), null before it ran or when it has none. */
   reclaim?(): Promise<ReclaimState | null>;
 };
 
-/** One round: both files. A source that fails leaves its file as it was (it goes stale, which `HostMetricsStale` tells), never an empty one. */
+/** One round: every file. A failing systemd or Docker source leaves its own file as it was (it goes stale, which `HostMetricsStale`
+ *  tells); `docker.prom` is always rewritten, with `collect_ok 0` when Docker could not be read. */
 export async function writeHostMetrics(d: HostMetricsDeps): Promise<string[]> {
   const dir = await d.dir();
   if (!dir) return [];
@@ -128,6 +234,16 @@ export async function writeHostMetrics(d: HostMetricsDeps): Promise<string[]> {
       wrote.push("containers.prom");
     }
   }
+  let rows: DfRow[] | null = null;
+  try {
+    rows = await dockerDf(d, problems);
+  } catch (e) {
+    problems.push(`docker system df: ${errText(e).slice(0, 200)}`);
+  }
+  const sizes = rows ? dockerGauges(rows) : [];
+  if (rows && !sizes.length) problems.push("docker system df: no recognizable size rows");
+  d.write(dir, "docker.prom", renderDocker(sizes, sizes.length > 0, d.prune?.() ?? null));
+  wrote.push("docker.prom");
   // A reclaim that has not run yet still gets a file: `ok 0` and nothing else, so HostMetricsStale's mtime is fresh (unknown is
   // not a stale writer) and no count is invented.
   if (d.reclaim) {
