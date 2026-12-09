@@ -249,9 +249,9 @@ async function onPr(q: Query, ctx: HostApi, e: Ev, n: number, cfg: Cfg, later = 
   // this batch about the same PR makes that round, so a batch makes one round per PR, whatever its events.
   if (later) return out;
   // A round started with too little of the call left could run the batch past the kernel's deadline (the whole batch then fails):
-  // an active PR is due on the tick instead, first in line. A held one's round (it may resume it) runs here: the tick rounds only active ones.
-  if (row.state === "active" && !roomFor(ctx)) {
-    await q("update adoptions set rounded_at = null where repo = $1 and number = $2", [repo, n]);
+  // the PR is due on the tick instead, first in line (a held one too: its round may resume it).
+  if (!roomFor(ctx)) {
+    await q(`update adoptions set rounded_at = ${PUT_OFF} where repo = $1 and number = $2`, [repo, n]);
     return out;
   }
   return [...out, ...(await round(q, ctx, e, n, s, cfg, row))];
@@ -262,6 +262,9 @@ async function isStopped(q: Query, repo: string, n: number): Promise<boolean> {
   return (await q("select 1 from adoptions where repo = $1 and number = $2 and state = 'stopped'", [repo, n])).rowCount > 0;
 }
 
+/** The `rounded_at` of a PR whose round a call had no room for: older than any real round, so the tick takes it first (a held one too,
+ *  which the tick otherwise leaves alone). */
+export const PUT_OFF = "'epoch'::timestamptz";
 /** The part of a subscriber call a round may not start in: one round's reads fit in it, and so does the commit after the last. */
 const ROUND_RESERVE_MS = 15_000;
 /** Whether this call has room to start another round. */
@@ -496,14 +499,15 @@ async function onTask(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg): Promise<E
   return out;
 }
 
-/** A round of one adopted PR that no PR event of its own asked for (a task ended, a resync, the tick). */
-export async function again(q: Query, ctx: HostApi, position: string, pr: { repo: string; number: number }, cfg: Cfg): Promise<Effect[]> {
+/** A round of one adopted PR that no PR event of its own asked for (a task ended, a resync, the tick). `held`: a held PR is
+ *  rounded too (the tick's round of one whose event's round was put off: that event may resume it). */
+export async function again(q: Query, ctx: HostApi, position: string, pr: { repo: string; number: number }, cfg: Cfg, held = false): Promise<Effect[]> {
   const s = effective(cfg.raw, pr.repo, cfg.fleet);
   const row = await adoption(q, pr.repo.toLowerCase(), pr.number);
-  if (!s?.enabled || cfg.paused || row?.state !== "active") return [];
+  if (!s?.enabled || cfg.paused || !(row?.state === "active" || (held && row?.state === "held"))) return [];
   // Out of room in this call: the PR is due on the next tick, first in line.
   if (!roomFor(ctx)) {
-    await q("update adoptions set rounded_at = null where repo = $1 and number = $2", [pr.repo.toLowerCase(), pr.number]);
+    await q(`update adoptions set rounded_at = ${PUT_OFF} where repo = $1 and number = $2`, [pr.repo.toLowerCase(), pr.number]);
     return [];
   }
   const e: Ev = { position, kind: "ship.again", repo: pr.repo, author: "", text: "", bot: false, data: {} };
