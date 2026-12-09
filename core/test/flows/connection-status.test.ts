@@ -26,7 +26,7 @@ import {
 import { append } from "../../src/events/index.ts";
 import { declsOf } from "../../src/board/index.ts";
 import { refuse, type UserId } from "../../src/kinds/index.ts";
-import { reportStatus, type Signin } from "../../src/modhost/index.ts";
+import { reportNeed, reportStatus, type Signin } from "../../src/modhost/index.ts";
 import { createChatGPT, createClaude, createModels, createOpenRouter, type Provider } from "../../src/models/index.ts";
 import { NO_MODULES, Subject } from "../../src/settings/index.ts";
 import { world } from "../fixture.ts";
@@ -751,6 +751,12 @@ test("a suggestion line is dismissed for good, and a module's setup is skipped a
   // The row stays for the next report, which raises the same line again: it stays dismissed.
   await c.w.core.store.tx((tx) => reportStatus(tx, c.w.ws, "glean", { status: "connected", lines: [{ label: "Review as an App", value: "Not set up", state: "warn", key: "app-review" }] }));
   expect((await tile("glean"))?.lines).toEqual([]);
+  // A dismissed need that clears and comes back raises no new notice for the owner.
+  const notices = async () => Number((await c.w.q("select count(*)::int as n from events.log where source = 'connections' and source_id like $1", ["need:glean:app-review:%"]))[0]?.n);
+  const need = (on: boolean) => c.w.core.store.tx((tx) => reportNeed(tx, c.w.ws, "glean", "app-review", on ? { label: "Review as an App", value: "Not set up" } : null));
+  await need(false);
+  await need(true);
+  expect(await notices()).toBe(0);
 
   expect((await tile("glean"))?.setup).toEqual({ flow: "app", done: false, skipped: false });
   expect((await c.call("POST", "/api/connections/setup/:module/skip", { params: { module: "glean" }, input: {}, user: null })).status).toBe(403);

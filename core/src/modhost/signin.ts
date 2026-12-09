@@ -622,17 +622,17 @@ export function probeAuthorized(req: Request, key: string | undefined): boolean 
 // A vendor's tab that failed to sign in: when it carries a state (a person came back from the vendor), it returns to the Board's
 // Connections with the reason, opening that connection's Connect when it is known; with none (the updater's probe), plain text, never HTML.
 const WHY_MAX = 400;
-function signInFailed(r: Refusal & { connection?: string }, returning: boolean): Response {
+function signInFailed(r: Refusal & { connection?: string }, returning: boolean, origin = ""): Response {
   const headers = { "cache-control": "no-store" };
   if (!returning) return new Response(`Sign-in failed: ${r.why}`, { status: 400, headers: { ...headers, "content-type": "text/plain; charset=utf-8" } });
   const why = r.why.length > WHY_MAX ? `${r.why.slice(0, WHY_MAX - 1)}…` : r.why;
   const query = new URLSearchParams({ ...(r.connection ? { connect: r.connection } : {}), error: why });
-  return new Response(null, { status: 303, headers: { ...headers, location: `/#/connections?${query}` } });
+  return new Response(null, { status: 303, headers: { ...headers, location: `${origin}/#/connections?${query}` } });
 }
 
 // The owner's sign-in routes and every vendor callback path, on the kernel's listener. Each owner route needs the
 // workspace owner's session; a POST takes JSON only, so a cross-site form can't post one.
-export function mountSignin(http: Http, s: Signin, o: { ws: WorkspaceId; session(cookie: string): Promise<Session | undefined>; probeKey?: string }): void {
+export function mountSignin(http: Http, s: Signin, o: { ws: WorkspaceId; session(cookie: string): Promise<Session | undefined>; probeKey?: string; /** The board's own origin: a failed sign-in returns there, not to a callback alias (a named_host sign-in's sslip.io name) that holds no board session. */ origin?: string }): void {
   const probeKey = o.probeKey;
   const json = (body: unknown, status = 200) => Response.json(body, { status, headers: { "cache-control": "no-store" } });
   const answer = (r: object) => ("kind" in r && r.kind === "refused" ? json(r, 409) : json(r));
@@ -675,7 +675,7 @@ export function mountSignin(http: Http, s: Signin, o: { ws: WorkspaceId; session
   for (const path of s.callbackPaths()) {
     http.route("GET", path, async (req) => {
       const r = await s.callback(path, new URL(req.url).searchParams);
-      if ("kind" in r) return signInFailed(r, new URL(req.url).searchParams.has("state"));
+      if ("kind" in r) return signInFailed(r, new URL(req.url).searchParams.has("state"), o.origin);
       if (r.returnTo) return new Response(null, { status: 303, headers: { location: r.returnTo, "cache-control": "no-store" } });
       return new Response(`${r.connection} is connected. You can close this tab.`, { headers: { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" } });
     });

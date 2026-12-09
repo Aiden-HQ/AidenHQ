@@ -17,6 +17,7 @@ setup_flows:
         link:
           label: Open Phone app settings
           href: "#/settings/notifications"
+        confirm: I turned it on
         text: |
           1. Open the board on your phone.
           2. Add it to your Home Screen (iPhone: Share, then Add to Home Screen; Android: the install prompt).

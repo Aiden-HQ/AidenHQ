@@ -253,7 +253,8 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
     // With the organisation's read-only app in place there is no access to change: it is a plain Reconnect. A grant that records its scopes starts the picker from them.
     const working = view.state === "connected" || view.state === "unchecked";
     const pairing = decl?.pairs !== undefined && working ? { paired: paired.has(decl.pairs), connection: decl.pairs } : undefined;
-    const unpaired = pairing?.paired === false;
+    // A skipped setup is the owner's to return to: its pairing stops asking for them (the tile's own page keeps "Finish pairing").
+    const unpaired = pairing?.paired === false && !j.skipped;
     const shown: ConnectionStateView = unpaired
       ? { state: "needs_setup", label: "Not paired yet", why: "Send the pairing code from your own account to finish.", action: { kind: "setup", label: "Finish pairing", href: `#/connections/setup/${decl?.module ?? ""}?pair=${pairing?.connection}` } }
       : held?.readOnly && view.action?.label === "Change access" ? { ...view, action: { ...view.action, label: "Reconnect" } } : view;

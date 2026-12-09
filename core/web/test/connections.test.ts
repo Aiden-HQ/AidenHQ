@@ -277,11 +277,14 @@ describe("Setup flow: skip, a device, a reinstall", () => {
   it("a wait step with a link opens the page where the owner does it, with no sign-in wait text", async () => {
     const { el } = await mount(createElement(SetupFlow, { module: "push", onDone: () => {}, onSignIn: () => {} }), {
       "GET /api/connections": () => list,
-      "GET /api/connections/setup/push": () => guide([{ id: "pair", kind: "wait", title: "Turn on a device", link: { label: "Open Phone app settings", href: "#/settings/notifications" } }]),
+      "GET /api/connections/setup/push": () => guide([{ id: "pair", kind: "wait", title: "Turn on a device", link: { label: "Open Phone app settings", href: "#/settings/notifications" }, confirm: "I turned it on" }]),
     });
     expect(el.querySelector(".setup-step h2")?.textContent).toContain("Turn on a device");
     expect(el.querySelector("a.btn.primary")?.getAttribute("href")).toBe("#/settings/notifications");
     expect(el.textContent).not.toContain("Waiting for the sign-in");
+    await act(async () => button(el, "I turned it on").click());
+    await settle();
+    expect(el.textContent).toContain("Set up.");
   });
 
   it("a wait step with a confirm button ends when the owner presses it", async () => {
@@ -299,8 +302,11 @@ describe("Connections door: a failed sign-in and dismissed suggestions", () => {
   afterEach(() => void (location.hash = ""));
   it("a sign-in that came back with error= says why on the tile's dialog, with the way to redo the setup, until dismissed", async () => {
     location.hash = "#/connections?connect=linear&error=the%20vendor%20refused%20the%20sign-in%3A%20access_denied";
-    const linearSetup = tile("linear", { state: "not_connected", label: "Not connected", action: { kind: "connect", label: "Connect" } }, { setup: { flow: "app", done: false, skipped: false } });
-    const { el } = await mount(createElement(ConnectionsView, { onSignIn: () => {} }), { "GET /api/connections": () => ({ ...list, tiles: [github, notion, linearSetup] }) });
+    // A sign-in tile carries no `setup` of its own: the guide is what its module declares.
+    const { el } = await mount(createElement(ConnectionsView, { onSignIn: () => {} }), {
+      "GET /api/connections": () => list,
+      "GET /api/connections/setup/linear": () => ({ module: "linear", flows: [{ id: "app", label: "App", steps: [{ id: "id", kind: "paste", secret: "linear_client_id" }] }] }),
+    });
     const text = document.body.textContent ?? "";
     expect(text).toContain("The sign-in didn't finish: the vendor refused the sign-in: access_denied.");
     expect(document.body.querySelector('a[href="#/connections/setup/linear"]')?.textContent).toBe("Review its setup steps");
@@ -308,6 +314,17 @@ describe("Connections door: a failed sign-in and dismissed suggestions", () => {
     expect(document.body.textContent).not.toContain("The sign-in didn't finish");
     expect(location.hash).toBe("#/connections");
     expect(el).toBeTruthy();
+  });
+
+  it("a failure names its connection: another tile's dialog does not show it", async () => {
+    location.hash = "#/connections?connect=github&error=denied";
+    const { el } = await mount(createElement(ConnectionsView, { onSignIn: () => {} }), { "GET /api/connections": () => list, "GET /api/connections/setup/github": () => ({ module: "github", flows: [] }) });
+    expect(([...document.querySelectorAll("dialog")].at(-1)?.textContent ?? "")).toContain("The sign-in didn't finish");
+    await act(async () => button(document.body, "Close").click());
+    await act(async () => void [...el.querySelectorAll<HTMLElement>("button")].find((b) => b.textContent?.includes("Notion"))?.click());
+    await settle();
+    expect(([...document.querySelectorAll("dialog")].at(-1)?.textContent ?? "")).not.toContain("The sign-in didn't finish");
+    expect(el.querySelector(".ui-banner")?.textContent).toContain("denied");
   });
 
   it("without a connection to name, the page says it above the tiles", async () => {
