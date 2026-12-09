@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AgentId, AttemptId, TaskId, WorkspaceId } from "../../src/kinds/index.ts";
 import { indexTask, search } from "../../src/board/index.ts";
-import { EMBEDDING_MODEL } from "../../src/models/index.ts";
+import { createOpenRouter, EMBEDDING_MODEL, retryAfterMs } from "../../src/models/index.ts";
 import { loadSkills } from "../../src/loop/index.ts";
 import { forget, MEMORY_MAX, note, read, rewrite } from "../../src/memory/index.ts";
 import { DECISIONS_MAX, ownerDecisionsBlock } from "../../src/kinds/index.ts";
@@ -85,6 +85,11 @@ test("a reminder never blocks chat, and at its time wakes the task it was set on
   expect(await w.q("select 1 from core.wakes where workspace_id = $1", [w.ws])).toEqual([]);
   await w.core.pass();
   expect((await w.attempts(chat)).length).toBe(4);
+  // Its life is in the log: armed on the chat, fired once at its time.
+  expect(await w.q("select kind, task_id, body->>'kind' as wake from events.log where workspace_id = $1 and kind like 'wake.%' order by position", [w.ws])).toEqual([
+    { kind: "wake.set", task_id: chat, wake: "reminder" },
+    { kind: "wake.fired", task_id: chat, wake: "reminder" },
+  ]);
 }, 20_000);
 
 test("a reminder set in the chat reaches the chat after a rollover", async () => {
@@ -121,6 +126,10 @@ test("a reminder on a closed task is dropped", async () => {
   await w.core.pass();
   expect(await w.q("select 1 from core.wakes where workspace_id = $1", [w.ws])).toEqual([]);
   expect((await w.attempts(task)).length).toBe(1);
+  expect(await w.q("select kind, body->>'why' as why from events.log where workspace_id = $1 and kind like 'wake.%' order by position", [w.ws])).toEqual([
+    { kind: "wake.set", why: null },
+    { kind: "wake.dropped", why: "task_closed" },
+  ]);
 }, 20_000);
 
 test("memory refuses what today refuses", async () => {
@@ -540,6 +549,32 @@ test("the advisor answers up to five real briefs a run, each billed and saying h
     expect(String(b["instructions"])).toStartWith("You advise an AI agent");
     expect(String(b["instructions"])).not.toContain("advisor_ask");
   }
+});
+
+test("the advisor retries an upstream's rate limit once, then gives up", async () => {
+  w = await loopWorld();
+  const agent = await w.agent("a");
+  const brief = { question: "Which of the two rollout plans should go first?", context: "Plan A is safer; plan B is faster, and the owner acts on the answer." };
+  const limited = { status: 429, headers: { "retry-after": "0" }, body: JSON.stringify({ error: { code: 429, message: "Rate limit exceeded upstream" } }) };
+  w.replyAs(agent, { events: calls(call("c1", "core__advisor_ask", brief), call("c2", "core__advisor_ask", { ...brief, question: `${brief.question} Again.` })) }, limited, { events: answer("advice") }, limited, limited, { events: answer("NO_REPLY") });
+  const task = await w.task(agent);
+  await w.settled(task);
+  const outs = outputs(w);
+  // The first ask is answered on its retry; the second meets the limit twice.
+  expect(outs[0]).toStartWith("advice");
+  expect(outs[1]).toStartWith("error: advisor_failed: Rate limit exceeded upstream");
+  expect(w.bodies().filter((b) => String(b["instructions"]).startsWith("You advise an AI agent")).length).toBe(4);
+});
+
+test("an upstream's rate limit is read from its status or a stream's failure code, and its Retry-After as a wait", () => {
+  const or = createOpenRouter({ secret: { secret: () => "k" } });
+  expect(or.classify(429, JSON.stringify({ error: { message: "slow down" } }))).toEqual({ kind: "transient", message: "slow down", limited: true });
+  expect(or.classify(200, JSON.stringify({ type: "response.failed", response: { error: { code: "rate_limit_exceeded", message: "Rate limit" } } })).limited).toBe(true);
+  expect(or.classify(503, JSON.stringify({ error: { message: "down" } })).limited).toBeUndefined();
+  expect(retryAfterMs("2")).toBe(2_000);
+  expect(retryAfterMs(new Date(10_000).toUTCString(), 4_000)).toBe(6_000);
+  expect(retryAfterMs("soon")).toBeUndefined();
+  expect(retryAfterMs(null)).toBeUndefined();
 });
 
 test("fan-out covers each item once and marks failures", async () => {
@@ -1059,3 +1094,28 @@ test("a fact whose words name a task ends with it, a stored one by migration, an
   const reworded = done.facts.map((f) => ({ ...f, fact: `${f.fact} (reworded)` }));
   expect(await l.tx((x) => rewrite(x.tx, l.ws, agent, { facts: reworded, digest: done.digest }, key()))).toMatchObject({ ok: true, lines: 3, before: 3 });
 });
+
+test("task_comment with `note` is a line for the record: a scheduled run's note on its own task wakes no one, a plain comment does", async () => {
+  w = await loopWorld();
+  const agent = await w.agent("steward");
+  const numberOf = async (id: string) => Number((await w?.q("select number from core.tasks where id = $1", [id]))?.[0]?.number);
+  w.replyAs(agent, { events: answer("NO_REPLY") });
+  const log = await w.task(agent, { title: "log" });
+  await w.settled(log);
+  const n = await numberOf(log);
+  const runs = async () => (await w?.attempts(log))?.length ?? 0;
+  expect(await runs()).toBe(1);
+  w.replyAs(agent, { events: calls(call("c1", "core__task_comment", { task: n, body: "log · 02:47Z · nothing new", note: true })) }, { events: answer("NO_REPLY") });
+  const first = await w.task(agent, { title: "check", by: { kind: "schedule", schedule: "s1" } });
+  await w.settled(first);
+  expect(outputs(w).join("\n")).toContain("noted: it wakes no one");
+  await w.core.pass();
+  expect(await runs()).toBe(1);
+  expect((await w.comments(log)).map((c) => c.body)).toContain("log · 02:47Z · nothing new");
+  w.replyAs(agent, { events: calls(call("c1", "core__task_comment", { task: n, body: "something moved" })) }, { events: answer("NO_REPLY") });
+  w.replyAs(agent, { events: answer("NO_REPLY") });
+  const second = await w.task(agent, { title: "check", by: { kind: "schedule", schedule: "s1" } });
+  await w.settled(second);
+  await w.settled(log, 2);
+  expect(await runs()).toBe(2);
+}, 20_000);
