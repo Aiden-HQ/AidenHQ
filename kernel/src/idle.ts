@@ -296,9 +296,13 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
     return "resolved";
   }
   type OpenWait = { key: string; task: string; agent: string; cause: string };
-  /** The task's newest recorded wait (`work.waiting` on `wait:<task>`): its event and words, however its wake is keyed. */
-  const waitFact = (task: string) => {
-    const f = q("SELECT seq, at, data FROM facts WHERE subject = ? AND type = 'work.waiting' ORDER BY seq DESC LIMIT 1").get(`wait:${task}`) as { seq: number; at: string; data: string } | undefined; // as: a facts row, read by the columns the fact log declares
+  /** A recorded wait (`work.waiting` on `wait:<task>`): the newest, or with `episode`, the one that wake was opened for (a task can
+   * carry a hold and its assignee's own wait, and the same `until` on two is no identity). Its event and words, however it is keyed. */
+  const waitFact = (task: string, episode?: string) => {
+    const version = episode === undefined ? "" : `wait@${episode}`;
+    const f = (episode === undefined
+      ? q("SELECT seq, at, data FROM facts WHERE subject = ? AND type = 'work.waiting' ORDER BY seq DESC LIMIT 1").get(`wait:${task}`)
+      : q("SELECT seq, at, data FROM facts WHERE subject = ? AND type = 'work.waiting' AND version = ? ORDER BY seq DESC LIMIT 1").get(`wait:${task}`, version)) as { seq: number; at: string; data: string } | undefined; // as: a facts row, read by the columns the fact log declares
     if (!f) return undefined;
     let data: { reason?: unknown; on?: unknown } = {};
     try { data = JSON.parse(f.data) as typeof data; } catch { /* ignore: a wait with no readable words: its time still stands */ } // as: the JSON the wait recorded
@@ -367,7 +371,10 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
   function early() {
     for (const w of q("SELECT key, task, agent, cause FROM wakes WHERE state = 'open' AND (key LIKE 'wait:%' OR key LIKE 'hold:%') AND until IS NOT NULL").all() as OpenWait[]) { // as: wakes rows, read by the columns the DDL declares
       try {
-        const f = waitFact(w.task);
+        // Its own episode: wait() keys the wake `prefix:task:until:episode` and versions its fact `wait@<episode>`, so two waits that
+        // name the same instant never read each other's event.
+        const episode = w.key.split(":").slice(3).join(":");
+        const f = waitFact(w.task, episode);
         const why = f?.reason === "agent_wait" && f.on && typeof f.on === "object" ? happened(w.task, f.on as WaitOn, f.seq, f.at) : undefined; // as: `on` was written by wait() as this shape
         if (!why) continue;
         if (!w.key.startsWith("hold:")) { due(w, why); continue; }

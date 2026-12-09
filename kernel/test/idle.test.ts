@@ -710,6 +710,29 @@ test("a hold that waits on an event is released when the event fires, before its
   assert.equal(w.db.prepare("SELECT COUNT(*) AS n FROM wait_holds WHERE task = 't4'").get().n, 0, "the hold is over");
 });
 
+test("two waits with the same until pair with their own facts: another wait's event does not release the hold", async (t) => {
+  const w = world(t);
+  w.issues.t4 = { id: "t4", identifier: "T4", status: "todo", assigneeAgentId: AGENT, companyId: "co" };
+  const until = new Date(w.now() + 20 * MIN).toISOString();
+  // The Steward holds it until PR A merges.
+  assert.equal((await w.idle.wait({ agent: "boss", key: "steward", task: "t0", roles: ["kernel.fleet-settle"] }, { reason: "until PR A merges", on: { ref: "acme/app#42", until: "merged" }, until, task: "t4" })).waiting, true);
+  // Its assignee records its own wait on the same task, from another task, to the same instant, naming a different event.
+  await w.idle.wait({ agent: AGENT, key: "eng", task: "t1" }, { reason: "PR B lands", on: { ref: "acme/other#7", until: "merged" }, until, task: "t4" });
+  await w.idle.settle();
+  // The other wait's event, not the hold's: the hold stays, and nothing starts while it stands.
+  w.tick(10 * MIN);
+  w.add("pr.merged", "pr:acme/other#7", null, { sha: "e".repeat(40) }, "module:github");
+  await w.idle.settle();
+  assert.equal(w.db.prepare("SELECT COUNT(*) AS n FROM wait_holds WHERE task = 't4'").get().n, 1, "another wait's event leaves the hold on");
+  assert.deepEqual(w.wakes.claim("dispatch").filter((x) => x.task === "t4" && x.cause.startsWith("hold:")), [], "no release yet");
+  // The hold's own event then releases it, with its own reason.
+  w.tick(MIN);
+  w.add("pr.merged", "pr:acme/app#42", null, { sha: "f".repeat(40) }, "module:github");
+  await w.idle.settle();
+  assert.equal(w.db.prepare("SELECT COUNT(*) AS n FROM wait_holds WHERE task = 't4'").get().n, 0, "the hold is released by its event");
+  assert.ok(w.db.prepare("SELECT until FROM wakes WHERE task = 't4' AND key LIKE 'hold:%' AND state = 'open'").get().until <= w.now(), "the hold's own wake is due now");
+});
+
 test("a hold whose release run already ended is over: settle does not re-park the task, and a row whose park failed is still settled", async (t) => {
   const w = world(t);
   const until = new Date(w.now() + 20 * MIN).toISOString();
