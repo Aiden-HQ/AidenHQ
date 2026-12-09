@@ -544,12 +544,16 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
       const s = await o.state();
       const again = () => render(running, s.exposure, s.foreignEnabled ?? [], s.launcher, s.front, s.foreignEnv ?? {}, s.moduleServices ?? []);
       const mounted = async () => (await run(["mountpoint", "-q", paths.secrets])).code === 0;
-      if (await mounted()) {
-        // Provision opens the vault, which takes in every file of the old one it has no row for: nothing of it is left only there.
-        await again();
-        // The pre-upgrade dump predates the table: a new one, holding the secrets, replaces it before the old vault goes, so a
-        // restore never brings back a database whose secrets lived only in that vault. A run resumed after the unmount has it.
+      // Provision opens the vault, which takes in every file of the old one it has no row for: nothing of it is left only there.
+      if (await mounted()) await again();
+      // The pre-upgrade dump predates the table: a new one, holding the secrets, replaces it before the old vault goes, so a
+      // restore never brings back a database whose secrets lived only in that vault. Marked done, so a resumed run skips it.
+      const backedUp = join(paths.opt, "secrets-moved.dumped");
+      if (!existsSync(backedUp)) {
         await backup();
+        writeFileSync(backedUp, "");
+      }
+      if (await mounted()) {
         // Nothing may hold a file of the old vault's view while it goes: every service but Postgres stops, and starts again on the files
         // the vault writes.
         await stopServices();
@@ -574,6 +578,7 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
       // Last, so a run cut short is done again: the unit, its sealed password, the encrypted folder and its recovery key file.
       for (const f of [unit, join(etc, "credstore.encrypted", "aidenhq-core-vault"), join(o.home ?? "/root", "aidenhq-core-vault-recovery.txt")]) rmSync(f, { force: true });
       rmSync(join(paths.data, "vault.enc"), { recursive: true, force: true });
+      rmSync(backedUp, { force: true });
       await ok(["systemctl", "daemon-reload"], "reloading systemd");
       return "the secrets now live in the database; the old encrypted vault folder and its unit are removed";
     },

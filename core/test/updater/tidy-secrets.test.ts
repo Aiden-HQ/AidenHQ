@@ -66,11 +66,17 @@ test("the old vault goes only after the release runs again on the database vault
   w.log.length = 0;
   expect(await w.host.tidySecrets(backup)).toBeNull();
   expect(w.log).toEqual([]);
-  // A run cut short after the unmount has its dump: it starts the services again without making another.
+  // A run cut short after the unmount has its dump (marked): it starts the services again without making another.
   const resumed = world({ unmounted: true });
+  writeFileSync(join(resumed.paths.opt, "secrets-moved.dumped"), "");
   expect(await resumed.host.tidySecrets(async () => void resumed.log.push("backup"))).toContain("removed");
   expect(resumed.log).not.toContain("backup");
   expect(resumed.log).toContain("compose up -d --remove-orphans vault.enc=true");
+  expect(existsSync(join(resumed.paths.opt, "secrets-moved.dumped"))).toBe(false);
+  // A vault unmounted by other hands, with no dump made: the dump comes first all the same.
+  const bare = world({ unmounted: true });
+  expect(await bare.host.tidySecrets(async () => void bare.log.push("backup"))).toContain("removed");
+  expect(bare.log).toContain("backup");
 });
 
 test("a vault that cannot be opened, or a release without the table, leaves everything as it was", async () => {
