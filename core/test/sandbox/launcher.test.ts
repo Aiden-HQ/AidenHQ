@@ -118,8 +118,18 @@ const view = async (id: string) => (await runs()).find((r) => r.id === id);
 const resultOf = async (id: string) => RunResult.parse(await (await api(`/runs/${id}/result`)).json());
 const file = async (id: string, name: string) => api(`/runs/${id}/files/${name}`);
 
+// The launcher's own log, which a test may read (a line a test waits for), and the CI log still shows.
+let launcherLog = () => "";
 async function startLauncher() {
-  proc = Bun.spawn(["bun", "launcher/main.ts"], { cwd: core, env: env(), stdout: "ignore", stderr: "inherit" });
+  proc = Bun.spawn(["bun", "launcher/main.ts"], { cwd: core, env: env(), stdout: "ignore", stderr: "pipe" });
+  const lines: string[] = [];
+  launcherLog = () => lines.join("");
+  void (async () => {
+    for await (const chunk of proc.stderr as ReadableStream<Uint8Array>) {
+      process.stderr.write(chunk);
+      lines.push(new TextDecoder().decode(chunk));
+    }
+  })();
   await until("the launcher's health", async () => (await fetch(`http://127.0.0.1:${controlPort}/health`).catch(() => undefined))?.ok, 30_000);
 }
 
@@ -281,8 +291,8 @@ test("forwarder holds through a kernel restart", async () => {
   await kernel.stop();
   const before = kernel.seen.length;
   await put(id, session(id, "model"));
-  // The launcher holds the box's call, trying the refusing kernel again every 100 ms, and answers it only once the kernel is back.
-  await Bun.sleep(1500);
+  // The launcher holds the box's call (the kernel refuses the connection, as a restarting one does) and answers it only once the kernel is back.
+  await until("the launcher to hold the box's call", async () => launcherLog().includes("holding the call until it answers") || undefined, 60_000);
   expect(kernel.seen.length).toBe(before);
   await kernel.start(kernelPort);
   expect(await exited(id)).toMatchObject({ exitCode: 0 });
