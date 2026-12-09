@@ -118,5 +118,26 @@ export async function boxes(sandbox?: string): Promise<Box[]> {
   });
 }
 
-export const removeBox = (name: string) => docker(["rm", "-f", "-v", name], { timeoutMs: 30_000 });
+const RM_TRIES = 5;
+const RM_WAIT_MS = 2000;
+const noSuch = (r: Result) => r.exitCode !== 0 && /No such container/i.test(r.stderr);
+
+/**
+ * Removes a container; one already gone counts as removed. A removal Docker already has under way ("removal of container X is
+ * already in progress", what a slow stop leaves behind when the first request's CLI timed out) is no failure either: Docker
+ * finishes what it started and refuses a second request meanwhile, so this looks for the container a few times instead of asking
+ * again, and asks again only after a timeout. A container still there after the tries is the failed `Result`, for the caller's next pass.
+ */
+export async function removeBox(name: string, o: { run?: typeof docker; wait?: (ms: number) => Promise<void> } = {}): Promise<Result> {
+  const run = o.run ?? docker;
+  const wait = o.wait ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const rm = () => run(["rm", "-f", "-v", name], { timeoutMs: 30_000 });
+  let r = await rm();
+  for (let i = 0; i < RM_TRIES && r.exitCode !== 0 && !noSuch(r) && (r.timedOut || /already in progress/i.test(r.stderr)); i++) {
+    await wait(RM_WAIT_MS);
+    if (noSuch(await run(["inspect", "-f", "{{.Id}}", name]))) return { ...r, exitCode: 0, timedOut: false, stderr: "" };
+    if (r.timedOut) r = await rm();
+  }
+  return noSuch(r) ? { ...r, exitCode: 0, stderr: "" } : r;
+}
 
