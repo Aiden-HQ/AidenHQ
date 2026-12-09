@@ -794,8 +794,50 @@ test("a resync on a retired scope the source no longer declares leaves bulk inge
     // The owner removes the repository from warehouse coverage: the source stops declaring the scope, and its old
     // retirement record still says the bulk rule dropped it.
     v.scopes = [{ scope: "c1", retire: "keep", requiredBy: ["intake"] }];
-    expect(await s.api.resync(s.w.ws, "test", "acct", "opt")).toBeUndefined();
+    expect(await s.api.resync(s.w.ws, "test", "acct", "opt")).toMatchObject({ code: "not_declared" });
+    expect((await s.scope("opt")).state).toBe("retired");
     expect((await s.w.q("select bulk_ingest from core.connections where name = 'test'"))[0].bulk_ingest).toBe(false);
+  }), 30_000);
+
+test("an empty resync that keeps its live cursor keeps its repair checkpoints", () =>
+  run({ historyDays: 7 }, async (s) => {
+    await s.connect();
+    await s.idle("c1");
+    // A prior committed high-water mark, as a live page of items would have left.
+    await s.w.q("update core.source_scopes set high_committed = now() where scope = 'c1'");
+    const before = await s.scope();
+    expect(before.live).not.toBeNull();
+    expect(before.polled_at).not.toBeNull();
+    expect(before.high_committed).not.toBeNull();
+    expect(await s.api.resync(s.w.ws, "test", "acct", "c1")).toBeUndefined();
+    const after = await s.scope();
+    expect(after.live).toEqual(before.live);
+    expect(after.polled_at).toEqual(before.polled_at);
+    expect(after.high_committed).toEqual(before.high_committed);
+  }), 30_000);
+
+test("a resync that restores bulk takes the event head before the scope row", () =>
+  run({ historyDays: 7 }, async (s) => {
+    await s.connect();
+    await s.idle("c1");
+    const ws = s.w.ws;
+    let resyncing: Promise<unknown> | undefined;
+    let scopeFree = false;
+    await s.w.db.owner.tx(async (tx) => {
+      await tx.query("insert into events.heads (workspace_id) values ($1) on conflict do nothing", [ws]);
+      await tx.query("select 1 from events.heads where workspace_id = $1 for update", [ws]);
+      resyncing = s.api.resync(ws, "test", "acct", "c1");
+      // The resync holds nothing but waits on the head; before it takes that, nothing of its has the scope row.
+      await until("the resync waits on the event head", async () => {
+        const { rowCount } = await s.w.db.owner.pool.query(
+          "select 1 from pg_stat_activity where datname = current_database() and wait_event_type = 'Lock' and query like '%events.heads%' limit 1",
+        );
+        return rowCount === 1 ? true : undefined;
+      });
+      scopeFree = (await s.w.db.owner.pool.query("select 1 from core.source_scopes where workspace_id = $1 and source = 'test' and account = 'acct' and scope = 'c1' for update nowait", [ws])).rowCount === 1;
+    });
+    expect(scopeFree).toBe(true);
+    expect(await resyncing).toBeUndefined();
   }), 30_000);
 
 test("retention keeps a scope's retirement record, so its reason and bulk intent stay readable", () =>

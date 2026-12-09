@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { FetchResult, ScopeDecl, StartResult, type AuthNeed, type Cursor, type Envelope, type FetchFrom, type Manifest, type ParsedSourceDecl } from "@aidenhq/core-sdk";
 import { z } from "zod";
 import { handler, isEngineControl, type Engine, type StepCtx } from "../engine/index.ts";
-import { append } from "../events/index.ts";
+import { append, lockHead } from "../events/index.ts";
 import { errText, type Refusal, refuse, type SourceKey, WorkspaceId } from "../kinds/index.ts";
 import { sourceEmpty, type Store, type Tx } from "../store/index.ts";
 import { applyEffects, CHUNK, commitPage, disposition, loadScope, STATE_MAX, subjectOf, transition, type LoadedScope } from "./commit.ts";
@@ -714,21 +714,20 @@ export async function resync(deps: SourcesDeps, ws: WorkspaceId, source: string,
   }
   if (!retired && !empty) return refuse("nothing_to_resync", "the scope has no uncovered range and its tables hold rows");
   // Pressing Resync on a retired scope is the owner asking to read it again, so the ingestion intent the bulk rule dropped
-  // is restored with it; otherwise the next reconcile would retire it at once. A scope retired for another reason is still
-  // rebuilt (the reconcile retires it again if it is no longer declared), so the owner sees the outcome of their press.
+  // is restored with it; otherwise the next reconcile would retire it at once.
   // An empty scope that walks history needs those writes too: its tables declared none of the enabled features, so the
   // history walk would read rows `writesOf` discards.
   let restoreBulk = empty && s.historyDays > 0;
   if (retired) {
+    // A scope the source no longer declares has nothing to rebuild: the Board still lists it from its old retirement record,
+    // and reviving it would let the scheduler read a repository the owner removed from coverage.
+    const declared = z.array(ScopeDecl).parse(await deps.calls.scopes(src, account, CALL_MS));
+    if (!declared.some((d) => d.scope === scope)) return refuse("not_declared", `the source no longer declares ${scope}: it stays retired`);
     const why = await deps.store.pool.query(
       "select detail->>'bulk' as bulk from core.dispositions where workspace_id = $1 and source = $2 and account = $3 and scope = $4 and outcome = 'retired' order by at desc limit 1",
       [ws, key.source, key.account, key.scope],
     );
-    const wasBulk = why.rows[0]?.bulk === "true";
-    // Only a scope the source still declares restores the connection's bulk intent: a repository removed from coverage keeps
-    // its old retirement record, and Resync on it must not turn bulk ingest back on for the scopes still read.
-    const declared = wasBulk && z.array(ScopeDecl).parse(await deps.calls.scopes(src, account, CALL_MS)).some((d) => d.scope === scope);
-    restoreBulk = wasBulk && declared;
+    restoreBulk = why.rows[0]?.bulk === "true";
   }
   const now = deps.now();
   // Keep the scope's own live position when it has one: the history walk fills the window, and a fresh cursor from now would
@@ -751,7 +750,9 @@ export async function resync(deps: SourcesDeps, ws: WorkspaceId, source: string,
     history = started;
   }
   const r = await deps.store.tx(async (tx) => {
-    const step = await transition(tx, ws, key, await loadScope(tx, ws, key, { lock: true }), { kind: "rebuild", live, history, liveSince, from, to: now.toISOString() }, { decl: src.decl, now, ...(kept ? {} : { moduleState: {} }) });
+    // [R:core.page-transaction]: the event head is taken before the scope row, the order commitPage takes them in.
+    if (restoreBulk) await lockHead(tx, ws);
+    const step = await transition(tx, ws, key, await loadScope(tx, ws, key, { lock: true }), { kind: "rebuild", live, history, liveSince, from, to: now.toISOString(), kept }, { decl: src.decl, now, ...(kept ? {} : { moduleState: {} }) });
     if ("kind" in step || !restoreBulk) return step;
     // The rebuild committed in this transaction: only now restore the bulk intent, and tell the Connections page as its own
     // toggle does, so the "Ingest everything" switch does not stay off while the connection is ingesting.

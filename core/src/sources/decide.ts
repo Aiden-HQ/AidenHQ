@@ -174,8 +174,9 @@ export type ScopeEvent =
   // S7: an owner's resync, with the cursors the shell took.
   | { kind: "resync"; live: Cursor | null; history: Cursor; from: string; to: string }
   // A retired or empty scope's re-baseline: its own live cursor when it has one (else a fresh one now), and (when the source
-  // keeps history) a walk over its window.
-  | { kind: "rebuild"; live: Cursor; history: Cursor | null; liveSince: Date; from: string; to: string }
+  // keeps history) a walk over its window. `kept` says the live cursor is the scope's own, so the checkpoints a later repair
+  // starts from stay.
+  | { kind: "rebuild"; live: Cursor; history: Cursor | null; liveSince: Date; from: string; to: string; kept: boolean }
   // S8: no longer declared, or the account disconnected; `purge` only when the source asked for it.
   | { kind: "retired"; purge: boolean; why?: string; bulk?: boolean }
   // S9: the pass ended; `unfinished` when a walk stopped before `done`.
@@ -315,7 +316,9 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
     case "rebuild": {
       // A retired scope or one whose source tables hold no rows: keep its live position (a fresh one from now when it has
       // none) and walk history when the source keeps one. A source with no history (a feed) just reads forward from it.
-      return { state: { ...s, state: e.history ? "history" : "live", liveSince: e.liveSince, live: e.live, history: e.history, resync: e.history ? { from: e.from, to: e.to } : null, nextAt: now, liveRun: null, highCommitted: null, polledAt: null, repairedFrom: null, repairs: 0, fails: 0, lastError: null, auth: null, retiredAt: null }, effects: [] };
+      // A kept cursor keeps its last-poll and high-water checkpoints, or a dead cursor after the rebuild would repair from
+      // the account's start rather than its last good poll (S4).
+      return { state: { ...s, state: e.history ? "history" : "live", liveSince: e.liveSince, live: e.live, history: e.history, resync: e.history ? { from: e.from, to: e.to } : null, nextAt: now, liveRun: null, highCommitted: e.kept ? s.highCommitted : null, polledAt: e.kept ? s.polledAt : null, repairedFrom: null, repairs: 0, fails: 0, lastError: null, auth: null, retiredAt: null }, effects: [] };
     }
     case "retired": {
       if (s.state === "retired") return { refused: "already retired" };
