@@ -1300,7 +1300,7 @@ test("an agent run's `aidenhq clone` makes or refreshes a clone from the kernel'
   // The box's `gh` answers the PR's head repository: the repo itself, or the fork the test names.
   const bin = join(dir, "bin");
   await sh(dir, "mkdir", "-p", bin);
-  await Bun.write(join(bin, "gh"), '#!/bin/sh\nprintf "%s\\n" "${FAKE_PR_HEAD_REPO:-acme/app}"\n');
+  await Bun.write(join(bin, "gh"), '#!/bin/sh\nprintf "%s\\tagent/5/fix\\n" "${FAKE_PR_HEAD_REPO:-acme/app}"\n');
   await sh(dir, "chmod", "755", join(bin, "gh"));
   let headRepo = "acme/app";
   const aidenhqIn = async (workspace: string, ...args: string[]) => {
@@ -1379,6 +1379,8 @@ test("an agent run's `aidenhq clone` makes or refreshes a clone from the kernel'
   expect(await sh(join(ws, "app"), "git", "rev-parse", "HEAD")).toBe(head);
   expect(await sh(join(ws, "app"), "git", "rev-parse", "--abbrev-ref", "HEAD")).toBe("ship-pr-5");
   expect(await sh(join(ws, "app"), "git", "rev-parse", "refs/ship/base/pr-5")).toBe(head);
+  // The PR's head branch is recorded too: the fix published from it is the same round to self-review.
+  expect(await sh(join(ws, "app"), "git", "config", "--get", "ship.pr-5.branch")).toBe("agent/5/fix");
   // The PR moves on (a head the clone doesn't hold yet): the branch moves with it, no work of the agent's is lost.
   await sh(join(ws, "app"), "git", "checkout", "-q", "mine");
   await Bun.write(join(up, "pr2.txt"), "pr2\n");
