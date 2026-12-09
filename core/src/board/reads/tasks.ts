@@ -255,7 +255,7 @@ export async function issueRead(tx: Tx, i: BoardIn, id: string): Promise<IssueVi
   const ran = new Map<string, { id: string; seconds: number }>();
   const named = [...new Set(comments.rows.map((x) => CommentRow.parse(x).author.attempt).filter((a): a is string => !!a))];
   if (named.length) {
-    const t = await tx.query("select id, started_at, ended_at from core.attempts where workspace_id = $1 and task_id = $2 and id = any($3::uuid[]) and ended_at is not null", [i.ws, id, named]);
+    const t = await tx.query("select id, started_at, ended_at from core.attempts where workspace_id = $1 and task_id = $2 and id = any($3::text[]) and ended_at is not null", [i.ws, id, named]);
     for (const a of t.rows) ran.set(String(a.id), { id: String(a.id), seconds: Math.max(0, Math.round((new Date(a.ended_at).getTime() - new Date(a.started_at).getTime()) / 1000)) });
   }
   const lane = r.assignee_agent_id ? laneOf({ status: r.status, needsOwner: r.needs_owner }, { owed: r.owed }, r.run_state ? { state: r.run_state } : null, r.open_children + r.blockers) : null;
