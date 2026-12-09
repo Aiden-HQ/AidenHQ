@@ -82,7 +82,8 @@ All writers share one `SourceStore` (a byte-identical copy lives in each connect
 - **Ingest runs.** Each pass writes a `src_meta.ingest_run` row (source, scope, rows written, error, for a repo target the
   commit scanned, and `status` for a non-error marker such as a retired security target). apps-mcp reports each source's
   last good pass and whether the latest failed; the Fleet Steward's detector raises a stale or failing source, and a failing
-  pass is only an outage 30 minutes after the last good one (slack's is an hour).
+  pass is only an outage 30 minutes after the last good one (slack's is an hour). The board's Connections stale dot uses the
+  same allowance, so the two views agree on when a source is stale.
   The configured scope list is authoritative: a source that stops syncing a scope (an org dropped from its config) writes
   `status = 'retired'` for it, and `/internal/sources` leaves a scope out of both its failing and short lists while its newest
   pass is retired, so its detector key recovers within one tick instead of after the 8-day window.
