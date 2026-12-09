@@ -54,15 +54,22 @@ const CONTAINERS = [
 ];
 const UNITS = ["aidenhq-updater.service loaded active running AidenHQ updater", "aidenhq-kernel-updates.service loaded failed failed Kernel updates", "prune-docker.service loaded inactive dead Prune", "aidenhq-ci-runner@3.service loaded active running a runner"].join("\n");
 const ENABLED = ["aidenhq-updater.service enabled enabled", "aidenhq-ci-runner@.service enabled enabled", "prune-docker.timer enabled enabled"].join("\n");
+const DOCKER_DF = [
+  '{"Type":"Images","TotalCount":3,"Active":2,"Size":"23.7GB","Reclaimable":"10GB (42%)"}',
+  '{"Type":"Containers","TotalCount":1,"Active":1,"Size":"1.5MB","Reclaimable":"0B (0%)"}',
+  '{"Type":"Local Volumes","TotalCount":2,"Active":1,"Size":"2GB","Reclaimable":"1GB (50%)"}',
+  '{"Type":"Build Cache","TotalCount":5,"Active":0,"Size":"4GB","Reclaimable":"4GB (100%)"}',
+].join("\n");
 
 type Call = string[];
-function host(o: { volume?: "missing" | string; fail?: string } = {}) {
+function host(o: { volume?: "missing" | string; fail?: string; prune?: () => { last_run: number; last_success: number | null } } = {}) {
   const dir = mkdtempSync(join(tmpdir(), "host-metrics-"));
   const calls: Call[] = [];
+  const cache = {};
   const run = async (argv: string[]) => {
     calls.push(argv);
     const key = argv.slice(0, 2).join(" ");
-    if (o.fail === key) return { code: 1, out: "", err: "boom" };
+    if (o.fail === key || o.fail === argv.slice(0, 3).join(" ")) return { code: 1, out: "", err: "boom" };
     switch (key) {
       case "docker volume":
         return o.volume === "missing" ? { code: 1, out: "", err: "Error response from daemon: no such volume: x" } : { code: 0, out: `${o.volume ?? dir}\n`, err: "" };
@@ -74,17 +81,19 @@ function host(o: { volume?: "missing" | string; fail?: string } = {}) {
         return { code: 0, out: `${CONTAINERS.map((c) => c.Id).join("\n")}\nk1\n`, err: "" };
       case "docker inspect":
         return { code: 0, out: JSON.stringify(CONTAINERS), err: "" };
+      case "docker system":
+        return { code: 0, out: DOCKER_DF, err: "" };
       default:
         throw new Error(`unexpected ${argv.join(" ")}`);
     }
   };
-  return { dir, calls, round: () => writeHostMetrics({ run, dir: textfileDir(run), write: writeAtomic }), file: (n: string) => readFileSync(join(dir, n), "utf8") };
+  return { dir, calls, round: () => writeHostMetrics({ run, dir: textfileDir(run), write: writeAtomic, cache, ...(o.prune ? { prune: o.prune } : {}) }), file: (n: string) => readFileSync(join(dir, n), "utf8") };
 }
 
-test("a round writes units.prom and containers.prom in legacy's names and labels, whole and with nothing left beside them", async () => {
+test("a round writes units.prom, containers.prom and docker.prom in legacy's names and labels, whole and with nothing left beside them", async () => {
   const h = host();
-  expect(await h.round()).toEqual(["units.prom", "containers.prom"]);
-  expect(readdirSync(h.dir).sort()).toEqual(["containers.prom", "units.prom"]);
+  expect(await h.round()).toEqual(["units.prom", "containers.prom", "docker.prom"]);
+  expect(readdirSync(h.dir).sort()).toEqual(["containers.prom", "docker.prom", "units.prom"]);
   const units = h.file("units.prom");
   expect(units).toContain('aidenhq_unit_active{scope="system",unit="aidenhq-updater.service"} 1');
   expect(units).toContain('aidenhq_unit_failed{scope="system",unit="aidenhq-updater.service"} 0');
@@ -158,12 +167,13 @@ test("a docker inspect that fails for a reason other than a vanished container l
   const dir = mkdtempSync(join(tmpdir(), "host-metrics-"));
   const round = (err: string, code: number, out: string) =>
     writeHostMetrics({
-      run: async (argv) => (argv[0] === "docker" && argv[1] === "inspect" ? { code, out, err } : argv[0] === "docker" && argv[1] === "ps" ? { code: 0, out: "k1\n", err: "" } : argv[0] === "systemctl" ? { code: 0, out: "", err: "" } : { code: 0, out: "", err: "" }),
+      run: async (argv) => (argv[0] === "docker" && argv[1] === "inspect" ? { code, out, err } : argv[0] === "docker" && argv[1] === "ps" ? { code: 0, out: "k1\n", err: "" } : argv[0] === "docker" && argv[1] === "system" ? { code: 0, out: DOCKER_DF, err: "" } : argv[0] === "systemctl" ? { code: 0, out: "", err: "" } : { code: 0, out: "", err: "" }),
       dir: async () => dir,
       write: writeAtomic,
+      cache: {},
     });
   await expect(round("Cannot connect to the Docker daemon", 1, "[]")).rejects.toThrow("docker inspect");
-  expect(readdirSync(dir)).toEqual(["units.prom"]);
+  expect(readdirSync(dir).sort()).toEqual(["docker.prom", "units.prom"]);
   // A container removed since the listing: the rest is read.
   expect(await round("Error: No such object: k1", 1, "[]")).toContain("containers.prom");
 });
@@ -178,8 +188,40 @@ test("no textfile volume (monitoring off) writes nothing and asks nothing else o
 test("a source that fails leaves its file as it was and the round says so; the other file is still written", async () => {
   const h = host({ fail: "docker ps" });
   await expect(h.round()).rejects.toThrow("host metrics: docker ps: boom");
-  expect(readdirSync(h.dir)).toEqual(["units.prom"]);
+  expect(readdirSync(h.dir).sort()).toEqual(["docker.prom", "units.prom"]);
   const s = host({ fail: "systemctl list-units" });
   await expect(s.round()).rejects.toThrow("host metrics: systemctl: boom");
-  expect(readdirSync(s.dir)).toEqual(["containers.prom"]);
+  expect(readdirSync(s.dir).sort()).toEqual(["containers.prom", "docker.prom"]);
+});
+
+test("docker system df rows become the legacy docker.prom series", async () => {
+  const h = host();
+  await h.round();
+  const text = h.file("docker.prom");
+  expect(text).toContain("aidenhq_docker_collect_ok 1");
+  expect(text).toContain("aidenhq_docker_images_size_bytes 23700000000");
+  expect(text).toContain("aidenhq_docker_images_reclaimable_bytes 10000000000");
+  expect(text).toContain("aidenhq_docker_containers_size_bytes 1500000");
+  expect(text).toContain("aidenhq_docker_containers_reclaimable_bytes 0");
+  expect(text).toContain("aidenhq_docker_build_cache_size_bytes 4000000000");
+  expect(text).toContain("aidenhq_docker_build_cache_reclaimable_bytes 4000000000");
+  expect(text).toContain("aidenhq_docker_volumes_size_bytes 2000000000");
+  expect(text).toContain("aidenhq_docker_volumes_reclaimable_bytes 1000000000");
+});
+
+test("a docker system df failure writes collect_ok 0 and no sizes, and the round raises the cause", async () => {
+  const h = host({ fail: "docker system df" });
+  await expect(h.round()).rejects.toThrow("host metrics: docker system df: boom");
+  const text = h.file("docker.prom");
+  expect(text).toContain("aidenhq_docker_collect_ok 0");
+  expect(text).not.toContain("_size_bytes");
+  expect(text).not.toContain("_reclaimable_bytes");
+});
+
+test("docker.prom carries the build-cache prune's last run and success", async () => {
+  const h = host({ prune: () => ({ last_run: 1_765_260_000, last_success: 1_765_250_000 }) });
+  await h.round();
+  const text = h.file("docker.prom");
+  expect(text).toContain("aidenhq_docker_build_cache_prune_last_run_timestamp_seconds 1765260000");
+  expect(text).toContain("aidenhq_docker_build_cache_prune_last_success_timestamp_seconds 1765250000");
 });

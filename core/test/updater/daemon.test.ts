@@ -2,7 +2,7 @@ import { expect, spyOn, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, statfsSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { buildCacheCeilingGb, CommandFailed, dockerHost, hostSetup, mergeDaemon, Paths, reason, type Exec } from "../../src/updater/index.ts";
+import { buildCacheCeilingGb, buildCachePruneFile, CommandFailed, dockerHost, hostSetup, mergeDaemon, Paths, readBuildCachePrune, reason, type Exec } from "../../src/updater/index.ts";
 
 const RUNSC = "/usr/bin/runsc";
 const diskBytes = (path: string) => {
@@ -121,6 +121,7 @@ test("daemon.json gets the ceiling where it has no builder, replaces only the 5 
 
 test("the prune caps the build cache as legacy's prune-docker: a week's unused first, then the ceiling (buildx's flag, then the classic builder's), each bounded", async () => {
   const root = mkdtempSync(join(tmpdir(), "ahq-docker-root-"));
+  const data = mkdtempSync(join(tmpdir(), "ahq-docker-data-"));
   const gb = buildCacheCeilingGb(diskBytes(root));
   for (const buildxKnown of [true, false]) {
     const seen: string[] = [];
@@ -130,12 +131,13 @@ test("the prune caps the build cache as legacy's prune-docker: a week's unused f
       if (argv.includes("--max-used-space") && !buildxKnown) return { code: 1, out: "", err: "unknown flag" };
       return { code: 0, out: "", err: "" };
     };
-    const host = dockerHost({ exec, state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined });
+    const host = dockerHost({ paths: { ...Paths, data }, now: () => 1_700_000_000_000, exec, state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined });
     await host.prune([]);
     const caps = seen.filter((a) => a.includes("docker builder prune"));
     const t = "timeout -k 30s 15m docker builder prune -af";
     expect(caps).toEqual([`${t} --filter until=168h`, `${t} --max-used-space ${gb}GB`, ...(buildxKnown ? [] : [`${t} --keep-storage ${gb}GB`])]);
   }
+  expect(readBuildCachePrune(buildCachePruneFile({ data }))).toEqual({ last_run: 1_700_000_000, last_success: 1_700_000_000 });
 });
 
 test("setup reads the cap from the disk of Docker's configured data root", async () => {

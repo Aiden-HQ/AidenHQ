@@ -13,8 +13,8 @@ import { applyConfig, configStore } from "./config.ts";
 import { ancestorSshSession, applyExposure, applyRoutes, chooseDefault, exposureStore, sshTunnel, switchExposure, syncFirewall, type ExposureOps, type HostFacts } from "./exposure.ts";
 import { publicIPv4Problem } from "./caddy.ts";
 import { composeServices, createHealth, publicPing } from "./health.ts";
-import { textfileDir, writeAtomic, writeHostMetrics } from "./host-metrics.ts";
-import { CommandFailed, dockerHost, exec } from "./host.ts";
+import { textfileDir, writeAtomic, writeHostMetrics, type DockerDfCache } from "./host-metrics.ts";
+import { CommandFailed, buildCachePruneFile, dockerHost, exec, readBuildCachePrune } from "./host.ts";
 import type { InstallDeps } from "./install.ts";
 import { Refused, fetchPublished, github, verifyManifest, type ReleaseSource } from "./manifest.ts";
 import { EXIT_RESTART, Restart, SelfUpdated, archKey, replaceBinary } from "./run.ts";
@@ -361,7 +361,8 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   });
 
   // The host metrics monitoring's rules join on (host-metrics.ts): one round, run every 30 s by `serve`.
-  const hostMetrics = () => writeHostMetrics({ run: exec, dir: textfileDir(exec), write: writeAtomic });
+  const dockerDf: DockerDfCache = {};
+  const hostMetrics = () => writeHostMetrics({ run: exec, dir: textfileDir(exec), write: writeAtomic, cache: dockerDf, prune: () => readBuildCachePrune(buildCachePruneFile(paths)) });
 
   return { paths, dir, store, expo, cfg, host, ops, api: apiDeps, health, hostMetrics, kernel, installDeps, facts, newest, verified, running, verifyExposure, compose };
 }

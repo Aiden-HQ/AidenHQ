@@ -18,7 +18,7 @@ tell the owner.
 | Board `/internal/metrics` | board's internal listener | `board:3122`, monitoring token only |
 | Fleet Steward service `/alerts`, `/metrics` | `aidenhq-mod-fleet-steward`, shared only with Alertmanager and Prometheus | `fleet-steward:8097`, the monitoring token only (the service asks the kernel's `/v1/whoami`: module `monitoring`) |
 | Gateway metrics | `data/modules/monitoring/textfile/gateway.prom`, written by the kernel every 30 s while the directory exists | node-exporter's textfile collector |
-| Unit, container and apply-generation states | `ops/host-metrics.sh` (user timer `aidenhq-host-metrics`, every 30 s): `units.prom`, `containers.prom`, `generations.prom`, `docker.prom` | the same |
+| Unit, container and Docker disk states | the updater's 30 s host-metrics loop: `units.prom`, `containers.prom`, `docker.prom` | the same |
 
 Networks (generated from `services:` in `modules/monitoring/module.yaml`): `aidenhq-mod-monitoring` (the module's services),
 `aidenhq-mod-monitoring-board` (Prometheus and Alertmanager to the board's internal listener, and the board), and the grafana
@@ -62,13 +62,15 @@ its final stage is `alpine:3.24.4`, 2026-11-08, and the Dockerfile upgrades that
   `aidenhq_container_running|restarts|unhealthy{id,project,service,name}`, `aidenhq_apply_failed{n,reason,log,health}`,
   the Docker disk breakdown `aidenhq_docker_{images,containers,build_cache,volumes}_{size,reclaimable}_bytes` (from
   `docker system df`, capped at 10 s) and `aidenhq_docker_collect_ok`. `docker system df` walks every image, container and
-  volume, so its answer is cached for 5 minutes (`data/modules/monitoring/docker-df.json`): a run inside that window
-  republishes the cache without calling Docker, and each `docker.prom` write does not cost a full walk. When a read past
-  the window times out or errors the file is still rewritten, with `aidenhq_docker_collect_ok 0` and no size series at
-  all: the last bytes never stay on the scrape as if they were current, a fresh install still gets a file whose mtime
-  `HostMetricsStale` reads, and 0 means the breakdown is unknown, never that Docker holds nothing (that would be a size of
-  0). A read that succeeds still publishes even if writing the cache fails, and a successful read with no Build Cache row
-  is not a failure: nothing cached means the build-cache ceiling holds.
+  volume, so the updater caches its answer in memory for 5 minutes: a round inside that window republishes the cache
+  without calling Docker, and each `docker.prom` write does not cost a full walk. When a read past the window times out
+  or errors the file is still rewritten, with `aidenhq_docker_collect_ok 0` and no size series at all: the last bytes
+  never stay on the scrape as if they were current, a fresh install still gets a file whose mtime `HostMetricsStale`
+  reads, and 0 means the breakdown is unknown, never that Docker holds nothing (that would be a size of 0). A successful
+  read with no Build Cache row is not a failure: nothing cached means the build-cache ceiling holds. The build cache is
+  pruned only by the updater's `capBuildCache` (after an upgrade, and every 4 hours from the health loop; the legacy
+  `prune-docker` timer is retired), and `docker.prom` carries
+  `aidenhq_docker_build_cache_prune_{last_run,last_success}_timestamp_seconds` for it.
   A planned drain records the units it stopped in `data/fleet-paused.json`, and `aidenhq_unit_failed` stays 0 for them while
   that record exists: `UnitFailed` pages on a crash, not on maintenance. It also needs a fresh `units.prom` (written within 3
   minutes), so a dead exporter is a freshness alert and never reads as "0 failed".
