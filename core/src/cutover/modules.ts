@@ -1,4 +1,4 @@
-import { copyFileSync, existsSync, mkdirSync, rmSync } from "node:fs";
+import { copyFileSync, mkdirSync, rmSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { dirname, join } from "node:path";
 import { Cursor } from "@aidenhq/core-sdk";
@@ -195,8 +195,11 @@ export async function importModuleStores(ctx: StepCtx): Promise<Counts> {
   for (const rel of [...sqliteFiles(ctx.src.root), ...jsonFiles(ctx.src.root).filter((f) => f in JSON_STATE)])
     for (const o of moduleOwners(rel)) owned.set(o.module, [...(owned.get(o.module) ?? []), { rel, tables: o.tables }]);
   const claimed = ctx.modules?.warehouse() ?? {};
+  // This scan's rows replace an earlier run's: a source restored since is no longer listed.
+  await ctx.store.tx((tx) => tx.query("delete from cutover.report where workspace_id = $1 and kind = 'source-absent'", [ctx.ws]));
+  const present = [...sqliteFiles(ctx.src.root), ...jsonFiles(ctx.src.root)];
   for (const module of ctx.modules?.modules() ?? [])
-    await listAbsent(ctx, module, (ctx.modules?.files(module) ?? []).filter((f) => !existsSync(join(ctx.src.root, f))));
+    await listAbsent(ctx, module, (ctx.modules?.files(module) ?? []).filter((f) => !present.some((p) => declares([f], p))));
   if (!owned.size && !Object.keys(claimed).length) return counts;
   const port = ctx.modules;
   if (!port) throw new Error(`the legacy stores of ${[...owned.keys()].join(", ")} need their modules' legacy_import, and no module host was given to the import`);

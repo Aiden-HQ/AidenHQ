@@ -1,10 +1,10 @@
 import { afterEach, describe, expect, setDefaultTimeout, test } from "bun:test";
 import { z } from "zod";
-import { existsSync, mkdtempSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { cutoverPart, census, importModuleStores, pgDumpSchema, type ModuleImports, type StepCtx } from "../../src/cutover/index.ts";
+import { cutoverPart, census, importModuleStores, pgDumpSchema, postReport, type ModuleImports, type StepCtx } from "../../src/cutover/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
 import { syncRoutineSubscription, Selector } from "../../src/work/index.ts";
 import { world, type World } from "../fixture.ts";
@@ -168,17 +168,24 @@ describe("cutover module imports", () => {
     s.ctx.modules = {
       ...s.ctx.modules!,
       modules: () => ["intake", "ship", "monitoring"],
+      stage: () => ({ dir: s.dir, at: "/legacy" }),
+      invoke: async () => ({ ok: true, value: { counts: {} } }),
       files: (m) => (m === "intake" ? [INTAKE] : m === "ship" ? ["data/modules/ship/ship/state.json"] : m === "monitoring" ? ["data/modules/monitoring/"] : undefined),
     };
     await importModuleStores(s.ctx);
     const rows = async () => (await s.w.q("select ref, why from cutover.report where kind = 'source-absent' order by ref")).map((r) => [r.ref, r.why]);
     const why = (m: string) => `module ${m} declares it; legacy has no data for it, so nothing was imported`;
     expect(await rows()).toEqual([["data/modules/monitoring/", why("monitoring")], ["data/modules/ship/ship/state.json", why("ship")]]);
-    // A repeat lists the same rows, and the owner summary names the kind in words.
+    // The owner's post names the kind in words.
+    expect(await postReport(s.w.core.store)).toContain("2 module sources legacy had no data for");
+    // An empty directory holds no data either; a repeat lists the same rows, and a source restored since is no longer listed.
+    mkdirSync(join(s.mini.root, "data/modules/monitoring"), { recursive: true });
     await importModuleStores(s.ctx);
     expect(await rows()).toHaveLength(2);
-    const { summarise } = await import("../../src/cutover/report-summary.ts");
-    expect(summarise([{ kind: "source-absent", ref: "x", why: "y" }], ".")).toContain("1 module source legacy had no data for");
+    mkdirSync(join(s.mini.root, "data/modules/ship/ship"), { recursive: true });
+    writeFileSync(join(s.mini.root, "data/modules/ship/ship/state.json"), "{}");
+    await importModuleStores(s.ctx);
+    expect(await rows()).toEqual([["data/modules/monitoring/", why("monitoring")]]);
   });
 
   test("a cursor for another module's source is refused", async () => {
