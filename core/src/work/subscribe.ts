@@ -171,6 +171,8 @@ async function routineTask(w: W, s: { id: string; agent_id: AgentId; task_id: Ta
   return task;
 }
 const MODULE_BATCH = 50;
+const MODULE_LANES = 4;
+const SLOW_HANDLER_MS = 50;
 const HANDLE_MS = 30_000;
 const POISON_TRIES = 3;
 
@@ -475,35 +477,41 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
   // slow together) is worked through event by event, and one event failing alone is poisoned, instead of a full batch failing again
   // each time a single event succeeds. In memory: a restart meets the failure once more first.
   const shrunk = new Map<string, bigint>();
-  const modulePass = async (s: z.infer<typeof ModuleSub>) => {
+  // Resolves true when the subscription moved its cursor over a full page, so more may be waiting for it.
+  const modulePass = async (s: z.infer<typeof ModuleSub>): Promise<boolean> => {
     const calls = ports.subscribers;
-    if (!calls) return;
+    if (!calls) return false;
     const until = parked.get(s.id);
-    if (until !== undefined && until > deps.now().getTime()) return;
+    if (until !== undefined && until > deps.now().getTime()) return false;
     parked.delete(s.id);
     const single = s.tries > 0 || (shrunk.get(s.id) ?? -1n) > s.position;
     if (!single) shrunk.delete(s.id);
     const batch = await store.tx(async (tx) => {
       const through = await ceiling(tx, s.workspace_id);
       if (through === undefined || through <= s.position) return undefined;
-      const { rows, gap, prunedThrough } = await read(tx, s.workspace_id, s.position, { limit: single ? 1 : MODULE_BATCH, through });
+      // The selector's kinds narrow the read in SQL (matches() takes no other kind), so the page holds only rows this
+      // subscription may want, and a short page means nothing else is owed up to the router's ceiling.
+      const limit = single ? 1 : MODULE_BATCH;
+      const { rows, gap, prunedThrough } = await read(tx, s.workspace_id, s.position, { limit, through, ...(s.filter.kind ? { kinds: s.filter.kind } : {}) });
       if (gap) {
         const locked = await tx.query("select 1 from core.subscriptions where workspace_id = $1 and id = $2 and position = $3 and state = 'active' for update skip locked", [s.workspace_id, s.id, s.position.toString()]);
         if (locked.rowCount) await behind(tx, s.workspace_id, s.id, s.position, prunedThrough);
         return undefined;
       }
       const events = await moduleEvents(tx, s.workspace_id, s, rows);
-      return { rows, events };
+      const full = rows.length === limit;
+      return { rows, events, full, reached: full ? (rows.at(-1)?.position ?? through) : through };
     });
-    if (!batch) return;
+    if (!batch) return false;
     const last = batch.rows.at(-1);
-    if (!last) return;
-    const advance = (tx: Tx) => tx.query("update core.subscriptions set position = $3, tries = 0 where workspace_id = $1 and id = $2", [s.workspace_id, s.id, last.position.toString()]);
-    if (!batch.events.length) {
-      await store.tx(async (tx) => {
-        if (await stillAt(tx, s)) await advance(tx);
+    const advance = (tx: Tx) => tx.query("update core.subscriptions set position = $3, tries = 0 where workspace_id = $1 and id = $2", [s.workspace_id, s.id, batch.reached.toString()]);
+    if (!last || !batch.events.length) {
+      const moved = await store.tx(async (tx) => {
+        if (!(await stillAt(tx, s))) return false;
+        await advance(tx);
+        return true;
       });
-      return;
+      return moved && batch.full;
     }
     const failed = (error: string) =>
       store.tx(async (tx) => {
@@ -519,24 +527,31 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     const done = await runHandler(s, batch.events, calls);
     if ("error" in done) {
       // A reset the module knows is waited out: running again before it meets the same refusal, and three of them would poison the event.
-      if (done.retryAt !== undefined) return void parked.set(s.id, done.retryAt);
-      return void (await failed(done.error));
+      if (done.retryAt !== undefined) {
+        parked.set(s.id, done.retryAt);
+        return false;
+      }
+      await failed(done.error);
+      return false;
     }
     // A call another process is still sending (a claim not yet abandoned) has no outcome yet: the batch is held as it is, with no
     // try counted, and runs again on a later pass, when the write has settled (delivered, failed, or found by its claim's sweep).
-    if (done.effects.some((k) => k.result?.kind === "refused" && k.result.code === "in_flight")) return;
+    if (done.effects.some((k) => k.result?.kind === "refused" && k.result.code === "in_flight")) return false;
     try {
-      await store.tx(async (tx) => {
-        if (!(await stillAt(tx, s))) return;
+      const moved = await store.tx(async (tx) => {
+        if (!(await stillAt(tx, s))) return false;
         await applyEffects({ ...deps, tx, ws: s.workspace_id }, s, done.effects, batch.events, (p, n) => `sub:${s.id}:${p}:${n}`, owns(s.module), ports.tap, ports.trusted?.(s.module) === true);
         await advance(tx);
+        return true;
       });
+      return moved && batch.full;
     } catch (err) {
       // An effect the database refuses as data (class 22) or integrity (class 23) fails the same way every time: it counts
       // as the handler's failure, so the batch shrinks and the event is poisoned; anything else is retried as is.
       const code = z.object({ code: z.string() }).safeParse(err);
       if (!code.success || !/^2[23]/.test(code.data.code)) throw err;
       await failed(err instanceof Error ? err.message.slice(0, 500) : code.data.code);
+      return false;
     }
   };
 
@@ -544,10 +559,15 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
   // checkpoint commits, so a re-run batch files each once.
   const runHandler = async (s: Pick<z.infer<typeof ModuleSub>, "id" | "workspace_id" | "module" | "handler">, events: Delivered[], calls: SubscriberCalls, keyOf: KeyOf = (p, n) => `sub:${s.id}:${p}:${n}`): Promise<{ effects: Keyed[] } | { error: string; retryAt?: number }> => {
     let raw: unknown;
+    const started = performance.now();
     try {
       raw = await calls.handle(s.module, s.handler, events, HANDLE_MS);
     } catch (err) {
       return { error: err instanceof Error ? err.message.slice(0, 500) : String(err), ...(err instanceof HandlerRetry ? { retryAt: err.at } : {}) };
+    } finally {
+      // The event path's cost per handler, to find the ones doing slow work inline.
+      const ms = Math.round(performance.now() - started);
+      if (ms >= SLOW_HANDLER_MS) console.warn(`consumer: handler ${s.module}.${s.handler} took ${ms} ms for ${events.length} events (${Math.round(ms / events.length)} ms/event)`);
     }
     const parsed = z.array(Effect).max(500).safeParse(raw);
     if (!parsed.success) return { error: `the handler answered something that is not a list of effects: ${parsed.error.issues[0]?.message ?? "invalid"}` };
@@ -589,8 +609,22 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     };
     await each(agents.rows.map((r) => z.object({ workspace_id: WorkspaceId, id: z.string() }).parse(r)), agentPass);
     if (!ports.workspace) return;
-    const modules = await store.pool.query("select workspace_id, id, module, handler, position, filter, state, tries from core.subscriptions where owner_kind = 'module' and state = 'active' and workspace_id = $1", [ports.workspace]);
-    await each(modules.rows.map((r) => ModuleSub.parse(r)), modulePass);
+    const modules = await store.pool.query("select workspace_id, id, module, handler, position, filter, state, tries from core.subscriptions where owner_kind = 'module' and state = 'active' and workspace_id = $1 order by module, handler", [ports.workspace]);
+    // Modules run side by side (a few at a time, for the store's pool), each module's subscriptions in turn, so one slow
+    // handler holds back only its own module's work rather than every subscriber's.
+    const byModule = new Map<string, z.infer<typeof ModuleSub>[]>();
+    for (const s of modules.rows.map((r) => ModuleSub.parse(r))) byModule.set(s.module, [...(byModule.get(s.module) ?? []), s]);
+    const queue = [...byModule.values()];
+    let more = false;
+    const lane = async () => {
+      for (let list = queue.shift(); list; list = queue.shift())
+        await each(list, async (s) => {
+          if (await modulePass(s)) more = true;
+        });
+    };
+    await Promise.all(Array.from({ length: MODULE_LANES }, lane));
+    // A subscription still behind after a full page goes again at once, rather than one page per kick.
+    if (more) loop.kick();
   };
   const loop = serialPass("consumer", pass, o.backstopMs ?? 1000);
   const listening = store.listen("events", { notify: loop.kick, reconnected: loop.kick });
