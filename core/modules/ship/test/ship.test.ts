@@ -668,6 +668,19 @@ test("the tick rechecks a held merge verdict with no event: a changed reason rea
   expect(calls(await tick(h), "pr_merge")).toEqual([{ repo: REPO, number: 28, head: "h1", ask: expect.stringMatching(/^ship:/) }]);
 });
 
+test("work that arrives at a merge-verdict hold's head is still fixed, without a new hand-off", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ task: "t1", mergeFail: "changes are requested" });
+  expect(without(await feed(h, event("pull_request.opened", { number: 29, head: "h1" }, { author: "aidenhq" })), "pr_note")).toEqual([]);
+  expect((await rows(h, "select state, held_kind from mod_ship.adoptions where number = 29"))[0]).toEqual({ state: "held", held_kind: "stall" });
+  // A reviewer's actionable comment lands at the same head while the rule still refuses: the tick rechecks and files the fix.
+  await h.facts({ task: "t1", mergeFail: "changes are requested", member_comments: 1 });
+  await rows(h, "update mod_ship.adoptions set rounded_at = now() - interval '31 minutes' where number = 29");
+  const fixed = await tick(h);
+  expect(tasks(fixed)).toEqual([expect.objectContaining({ agent: "engineer", title: expect.stringContaining("fix review"), markers: [`ship:fix:${REPO}#29:h1:g1:review`] })]);
+});
+
 test("a merge GitHub refused is asked again hourly, said on the PR once per reason, and the fleet hears of it until it merges", async () => {
   h = await fresh();
   await h.setting("ship", ship);
