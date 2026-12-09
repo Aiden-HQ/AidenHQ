@@ -135,7 +135,8 @@ jobs:
           bwrap_setup() {
             echo "PROBE apt0 $(date +%T.%N)"
             # The runner image's package lists are fresh enough to install from (the update is ~8 s); refresh them only if that fails.
-            { sudo apt-get install -y -qq --no-install-recommends bubblewrap poppler-utils || { sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends bubblewrap poppler-utils; }; } &&
+            [ $((LEG % 2)) = 1 ] && sudo rm -f /var/lib/man-db/auto-update
+            { sudo apt-get install -y --no-install-recommends bubblewrap poppler-utils 2>&1 | while IFS= read -r l; do echo "PROBEL $(date +%T.%N) $l"; done; } &&
               printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile bwrap /usr/bin/bwrap flags=(unconfined) {\n  userns,\n}\n' | sudo tee /etc/apparmor.d/bwrap &&
               sudo apparmor_parser -r /etc/apparmor.d/bwrap
           }
@@ -196,7 +197,7 @@ jobs:
             until [ -f "$RUNNER_TEMP/$w.done" ]; do sleep 0.5; done
             [ "$(cat "$RUNNER_TEMP/$w.done")" = 0 ] || { cat "$RUNNER_TEMP/$w.log"; exit 1; }
           done
-          echo "PROBE go $(date +%T.%N) $(cat $RUNNER_TEMP/pg.log $RUNNER_TEMP/apt.log | grep ^PROBE | tr '\n' ' ')"
+          echo "PROBE go $(date +%T.%N) leg=$LEG $(cat $RUNNER_TEMP/pg.log $RUNNER_TEMP/apt.log | grep ^PROBE[0-9a-z]*\  | tr '\n' ' ')"; grep ^PROBEL $RUNNER_TEMP/apt.log | grep -E "Setting up|Processing|Unpacking|Reading|Get:|Selecting" | cut -c1-90 | tr '\n' '|' ; echo
           cd core
           # Every leg deals from the committed timings and measures its own share into a copy (--update-timings writes the first
           # --timings file: this shard's files only), for the `timings` job.
