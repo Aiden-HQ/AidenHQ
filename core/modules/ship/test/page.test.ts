@@ -128,11 +128,11 @@ test("a limit is edited, warns when it loosens a guard, and goes back to the pre
   expect(await rounds.inputValue()).toBe("30");
   await rounds.fill("50");
   await rounds.dispatchEvent("change");
-  await until("the cap is proposed", async () => (JSON.stringify(proposals.at(-1)).includes("50") ? true : undefined));
+  await until("the cap is proposed", async () => (JSON.stringify(proposals.at(-1) ?? null).includes("50") ? true : undefined));
   expect(proposals.at(-1)).toEqual({ edits: { repos: { [REPO]: { caps: { rounds: 50 } } } } });
   expect(await page.locator("body").innerText()).toContain("Loosens this guard: it needs the owner's Save.");
   await page.getByRole("button", { name: `Reset Rounds per pull request (${REPO})` }).click();
-  await until("the reset is proposed", async () => (JSON.stringify(proposals.at(-1)).includes("reset") ? true : undefined));
+  await until("the reset is proposed", async () => (JSON.stringify(proposals.at(-1) ?? null).includes("reset") ? true : undefined));
   expect(proposals.at(-1)).toEqual({ edits: { repos: { [REPO]: { reset: ["caps.rounds"] } } } });
   expect(await page.locator(`[data-f="${REPO}|caps.rounds"]`).inputValue()).toBe("30");
   expect(await page.locator("body").innerText()).not.toContain("Loosens this guard");
