@@ -5,11 +5,11 @@ import { parse } from "yaml";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { admit } from "../src/rules.ts";
 import { applyChange } from "../src/tools.ts";
-import { resetSettings, sharedWorld, truncateModules } from "../../../test/shared-world.ts";
+import { sharedWorld } from "../../../test/shared-world.ts";
 import { maintainerWorld } from "./world.ts";
 
 // One world for the file, emptied before each journey; journeys use their own ids and read only theirs.
-const fresh = sharedWorld(() => maintainerWorld(), async (w) => (await truncateModules(w, "maintainer"), await resetSettings(w)));
+const fresh = sharedWorld(() => maintainerWorld());
 let h: HostWorld;
 
 let pos = 100;

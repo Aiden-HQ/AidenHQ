@@ -7,11 +7,11 @@ import type { HostWorld } from "../../../test/modhost-world.ts";
 import { packResult } from "../recipe/scan.ts";
 import { advance, recordRound } from "../src/rounds.ts";
 import { seedRows, seedState, seedStep } from "../src/seed.ts";
-import { resetSettings, sharedWorld, truncateModules } from "../../../test/shared-world.ts";
+import { sharedWorld } from "../../../test/shared-world.ts";
 import { securityWorld } from "./world.ts";
 
 // One world for the file, emptied before each journey; journeys use their own ids and read only theirs.
-const fresh = sharedWorld(() => securityWorld(), async (w) => (await truncateModules(w, "security", "src_security"), await resetSettings(w)));
+const fresh = sharedWorld(() => securityWorld());
 let h: HostWorld;
 
 type Row = Record<string, unknown>;

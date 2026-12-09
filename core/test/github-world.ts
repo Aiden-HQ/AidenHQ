@@ -7,6 +7,7 @@ import type { ToolResult } from "../src/writes/index.ts";
 import { fakeHttp } from "./fakes/http-vendor.ts";
 import type { WorldOpts } from "./fixture.ts";
 import { hostWorld } from "./modhost-world.ts";
+import { sharedWorld } from "./shared-world.ts";
 import { until } from "./until.ts";
 
 // The real github module (core/modules/github) with GitHub's REST and GraphQL API pointed at one fake vendor: a copy of
@@ -98,9 +99,7 @@ export async function githubWorld(o: { moduleTicks?: boolean; modules?: string[]
     await h.task(agent);
     return until(`${tool} to answer`, async () => result, 20_000);
   };
-  const touched = new Set<string>();
   const setting = async (key: string, value: unknown) => {
-    touched.add(key);
     const subject = { kind: "setting" as const, key };
     const rev = (await h.core.settings.read(h.ws, [subject]))[0]?.rev ?? 0;
     const r = await h.core.settings.ownerSave(h.ws, h.ownerId, [{ subject, value, base: rev }], "board");
@@ -108,23 +107,15 @@ export async function githubWorld(o: { moduleTicks?: boolean; modules?: string[]
   };
   const initial = { ...hooks };
   const defaultAnswer = vendor.state.answer;
-  // Back to a fresh world's state for the next test of a pool: the vendor's record and answers, the hooks, and the module's tables.
+  // What lives in memory, back to a fresh world's: the vendor's record and answers, and the hooks (`sharedWorld` restores the rows).
   const reset = async () => {
     vendor.seen.length = 0;
     vendor.state.answer = defaultAnswer;
     Object.assign(hooks, initial, { app: undefined, checker: undefined });
-    // What the module said on the feed: the feed dedupes by what happened to a PR, which tests reuse.
-    await h.db.owner.pool.query("delete from events.log where workspace_id = $1 and source = 'github'", [h.ws]);
-    await h.db.owner.pool.query("delete from core.flow_churn where workspace_id = $1", [h.ws]);
-    // A setting a test saved goes back to its default.
-    for (const key of touched) await setting(key, null);
-    touched.clear();
-    const tables = await h.q("select tablename from pg_tables where schemaname = 'mod_github' and tablename <> 'aidenhq_migrations'");
-    // Row deletes, not truncate: a worker still finishing the last test's write must not deadlock on a table lock.
-    for (const t of tables) await h.db.owner.pool.query(`delete from mod_github.${String(t.tablename)}`);
   };
   return {
     h,
+    db: h.db,
     vendor,
     agent,
     hooks,
@@ -141,26 +132,6 @@ export async function githubWorld(o: { moduleTicks?: boolean; modules?: string[]
 }
 export type GithubWorld = Awaited<ReturnType<typeof githubWorld>>;
 
-// The world a file's tests share: `get(key, opts)` builds it the first time a key is asked for and hands the same one back,
-// reset, for the next test with that key, so a file pays one boot per run of tests with the same configuration instead of one per
-// test (a test file lists its tests grouped by key). Asking for another key closes the world first: loops of idle worlds cost
-// CPU and database connections. Tests of a file run one at a time, and each names its own tasks, repos and branches.
-export function githubPool() {
-  let current: { key: string; w: GithubWorld } | undefined;
-  return {
-    async get(key: string, o: Parameters<typeof githubWorld>[0] = {}): Promise<GithubWorld> {
-      if (current?.key === key) {
-        await current.w.reset();
-        return current.w;
-      }
-      await this.closeAll();
-      current = { key, w: await githubWorld(o) };
-      return current.w;
-    },
-    async closeAll() {
-      const w = current?.w;
-      current = undefined;
-      await w?.close();
-    },
-  };
-}
+// The world a github test file's tests share: `fresh(key, opts)` (see shared-world.ts) boots one per run of tests with the same key
+// (a test file lists its tests grouped by key), and each test names its own tasks, repos and branches.
+export const sharedGithub = () => sharedWorld<GithubWorld, [key: string, o?: Parameters<typeof githubWorld>[0]]>((...[, o]) => githubWorld(o), (w) => w.reset(), { key: (key) => key, tables: () => ["core.flow_churn"] });
