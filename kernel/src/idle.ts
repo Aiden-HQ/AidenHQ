@@ -48,6 +48,8 @@ const REF = /^[\w.-]{1,100}\/[\w.-]{1,100}#\d{1,7}$/;
 const SHA = /^[0-9a-f]{7,40}$/;
 const TASK = /^[A-Za-z0-9][\w-]{0,99}$/;
 const ON_FORMS = 'on is {ref: "owner/repo#N", until: "merged" | "closed" | "deployed"}, {sha: "<7 to 40 hex>", until: "merged" | "deployed"} or {task: "<identifier>"}; wait on anything else (a card, a person) with until';
+/** A hold's refusal while its target has a live job: the job would carry on and release the hold at its end. */
+const HOLD_LIVE = "this task already has an admitted, running or queued job: a hold now would be released by that run's end. Hold it once the run finishes.";
 
 const MERGE_WINDOW = 30 * DAY;
 
@@ -480,7 +482,7 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
       try { until = deadline(); } catch (e) { deadlineError = e as Error; }
       // A hold parks the target's status, but a job already admitted, running or queued carries on: its end would release the hold, so it
       // would silently do nothing. Refuse it, and let the Steward hold only between runs.
-      if (hold && !deadlineError && jobLive(task)) throw fail(409, "conflict", "this task already has an admitted, running or queued job: a hold now would be released by that run's end. Hold it once the run finishes.");
+      if (hold && !deadlineError && jobLive(task)) throw fail(409, "conflict", HOLD_LIVE);
       // One ask per task at a time, from the open-ask check through the recorded wait, so two calls can't both find no open ask and send.
       const done = await askTurn(caller.task);
       try {
@@ -513,6 +515,9 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
         const askedOf = r && (r.sent === "asked" || r.sent === "recorded") ? (r.to as AskTo) : undefined;
         // The wait's fact and its wake in one transaction: a wait that can't be recorded fails the call (the agent tries again).
         inTx(db, "task_wait", () => {
+          // A job may have been admitted while this call awaited the ask turn or a question: a hold must not land over it, or its run's end
+          // releases it. The read is synchronous with the writes, so no admission can slip between them.
+          if (hold && jobLive(task)) throw fail(409, "conflict", HOLD_LIVE);
           if (askedOf) escalate!.record(caller.task, askedOf, t);
           // A wait the kernel didn't ask leaves no ask for the gate: an earlier marker would pair with this wait's question and hold the task.
           else if (escalate && who) db.prepare("DELETE FROM escalations WHERE key = ?").run(`ask:${caller.task}`);
