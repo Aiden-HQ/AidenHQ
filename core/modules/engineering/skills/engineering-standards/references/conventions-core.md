@@ -53,13 +53,19 @@ cite them) for any change under `core/`.
   a claim no run will replay (any origin) is reconciled once it is older than any vendor call, and a retry that is not
   the claim's own run leaves a recent claim alone. Nothing re-sends, and only the owner resolves `unknown`, bar a doubt a cutover
   imported that the system of record proves (a pull request or merge on GitHub, a closed task: `core/src/cutover/doubts.ts`). Sending
-  again is a new write. A write that has not settled outlives retention, with the attempt that resolving it reads.
+  again is a new write. A write that has not settled outlives retention, with the attempt that resolving it reads. An attempt's write
+  never stays in `intent`: a review the task's or the install's spend cap refuses leaves it `refused` with the cap's words, and one
+  still in `intent` an hour after its run ended, with no decision, no self-task and no live run of its item, is refused by the
+  reconciler (`core/test/flows/writes.test.ts`).
   Enforced by: `core/test/restart/gate-*.test.ts`, `core/test/flows/amendments.test.ts`, `core/test/flows/cutover-effects.test.ts`.
 - **[R:core.side-by-side]** New-core module files live only under `core/modules/<m>/` (`manifest.yaml`, `src/`, `test/`),
   never under `modules/`, and a port never edits a file the old core reads, so `main` stays releasable until phase 9
   deletes the legacy part; new-core code imports nothing outside `core/` (a helper it needs is copied in with its tests).
   See the rebuild roadmap, "Where the code lives". Enforced by: `scripts/test/legacy-unaffected.test.ts`,
   `.dependency-cruiser.mjs` (`core-standalone`).
+- **[R:core.modules-through-sdk]** Module code reaches the kernel only through the SDK (`core/sdk`, `@aidenhq/core-sdk`)
+  and the host calls it declares, never `core/src` or `core/test`: the host runs it as a separate, sandboxed worker.
+  A module's own tests may import the kernel and its fixtures. Enforced by: `.dependency-cruiser.mjs` (`modules-through-sdk`).
 - **[R:core.module-capabilities]** Module code holds no ambient credential. Every host call carries the worker's current
   capability token and names a live invoke on that worker, before its deadline and not cancelled; it then acts with
   the kernel's record of that invoke (module, attempt, bound connection and account), never values the worker names,
@@ -128,7 +134,8 @@ cite them) for any change under `core/`.
   order. Three malformed turns in a row fail the attempt, and the receipt still settles. Enforced by:
   `core/test/flows/loop.test.ts`.
 - **[R:core.no-chat-suspension]** A chat task never waits on a timer, a decision or a delivery. A reminder is a timed
-  wake (`core.wakes`) that runs the agent again on its task, and one set in the chat follows the chat across a rollover;
+  wake (`core.wakes`) that runs the agent again on its task, and one set in the chat follows the chat across a rollover; each wake's
+  life is in the event log (`wake.set`, `wake.fired`, `wake.dropped` with why: the task closed, was reassigned or is gone);
   checks are self-tasks with `due`, and destructive tools are not offered there. Each send detaches an unknown delivery, or an
   escalated one, to a self-task. The chat waits only on the owner's own reply to `ask` and on a plan-limit pause.
   Enforced by: `core/test/flows/chat.test.ts`.
@@ -160,7 +167,9 @@ cite them) for any change under `core/`.
   `core.change_authority` and `core.record_decision` tools for agents). Every save locks each subject's counter in sorted
   order and checks its base before its first write; undo is a new revision, and undoing a change to an inherited value
   makes it inherit again. Defaults are never stored, and the loader writes manifest values only through `seedDefault`.
-  An agent's change is rated from the effective change read under those locks, the rating is bound into the write's
+  An agent's change names the revision it read (`base`): a stale one is refused at intent, before the reviewer reads it, naming each
+  stale subject's current revision and value (or that it already holds what was asked), and a save that loses a race during review
+  fails the write with the same words. An agent's change is rated from the effective change read under those locks, the rating is bound into the write's
   digest and rechecked at execute; no agent tool refuses a request for its sender, except `record_decision`, which records only the owner's own words from a message in the run's input. Reads that gate money or authority (spend limits, autonomy) read the row in their own
   transaction, never the in-memory view. Enforced by: `core/test/flows/settings-revisions.test.ts`,
   `core/test/flows/settings-authority.test.ts`, `core/test/flows/settings-live.test.ts`, `core/test/flows/autonomy.test.ts`.

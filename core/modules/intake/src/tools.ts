@@ -268,14 +268,20 @@ async function status(q: Query) {
   const s = (await q("select count(*)::int as pending, min(at) as oldest from items where state = 'queued'")).rows[0];
   const today = (await q("select action, count(*)::int as n from processed where at >= date_trunc('day', now()) group by action")).rows;
   const rejected = (await q("select key, target, reason, at from rejections order by at desc limit 10")).rows.map((r) => ({ key: String(r.key), target: String(r.target), reason: String(r.reason), at: new Date(ms(r.at)).toISOString() }));
-  return { rejected, pending: Number(s?.pending ?? 0), oldest_at: s?.oldest ? new Date(ms(s.oldest)).toISOString() : null, today: Object.fromEntries(today.map((r) => [String(r.action), Number(r.n)])) };
+  // The waiting items the page lists: who, where and when, never their text.
+  const oldest = (await q("select ev, at from items where state = 'queued' order by seq limit 10")).rows.map((r) => {
+    const e = isMap(r.ev) ? r.ev : {};
+    const data = isMap(e.data) ? e.data : {};
+    return { connection: e.connection, author: e.author, author_name: e.author_name, resource_name: data.resource_name, url: e.url, at: new Date(ms(r.at)).toISOString() };
+  });
+  return { rejected, pending: Number(s?.pending ?? 0), oldest_at: s?.oldest ? new Date(ms(s.oldest)).toISOString() : null, oldest_items: oldest, today: Object.fromEntries(today.map((r) => [String(r.action), Number(r.n)])) };
 }
 
 async function rules(ctx: HostApi) {
   const q = ctx.db.query;
   const c = await base(ctx, q);
   const hits = new Map((await q("select rule, count(*)::int as n from processed where rule is not null group by rule")).rows.map((r) => [String(r.rule), Number(r.n)]));
-  return { ...(await status(q)), rules: c.rules.map((r) => ({ ...(r.id !== undefined ? { id: r.id } : {}), origin: r.origin, match: r.match, name: r.name ?? null, action: r.action, hits: hits.get(r.source) ?? 0 })) };
+  return { ...(await status(q)), sources: Object.fromEntries(c.sources.map((x) => [x.connection, x.label])), rules: c.rules.map((r) => ({ ...(r.id !== undefined ? { id: r.id } : {}), origin: r.origin, match: r.match, name: r.name ?? null, action: r.action, hits: hits.get(r.source) ?? 0 })) };
 }
 
 async function learn(a: Record<string, unknown>, ctx: HostApi) {
