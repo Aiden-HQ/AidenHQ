@@ -431,6 +431,10 @@ export async function grantsFinal(ctx: StepCtx): Promise<Counts> {
     }
     const agent = found.id;
     const mine = new Map<string, Set<string>>();
+    // A tool the manifests moved to another connection: the owner's list decides that tool alone (kept, or revoked by leaving
+    // it out), never the rest of the connection it moved into, which legacy's list did not cover.
+    const moved = new Map<string, { keep: Set<string>; revoke: Set<string> }>();
+    const move = (connection: string) => moved.get(connection) ?? moved.set(connection, { keep: new Set(), revoke: new Set() }).get(connection)!;
     for (const [connection, tools] of Object.entries(g.tools)) {
       // The legacy modules' own default is not carried (see ownerGrants): the new manifests are the default.
       if (!owners.has(`${g.key}\0${connection}`)) continue;
@@ -442,8 +446,18 @@ export async function grantsFinal(ctx: StepCtx): Promise<Counts> {
           issues.push({ kind: "grant", ref: `${g.key}:${key(connection, tool)}`, why: "the new manifests have no such tool: the grant is dropped" });
           continue;
         }
-        (mine.get(to.connection) ?? mine.set(to.connection, new Set()).get(to.connection))?.add(to.tool);
+        if (to.connection !== connection) move(to.connection).keep.add(to.tool);
+        else (mine.get(to.connection) ?? mine.set(to.connection, new Set()).get(to.connection))?.add(to.tool);
       }
+      for (const [from, to] of Object.entries(TOOL_RENAMES)) {
+        const at = to.indexOf(".");
+        if (from.startsWith(`${connection}.`) && !tools.includes(from.slice(connection.length + 1)) && to.slice(0, at) !== connection) move(to.slice(0, at)).revoke.add(to.slice(at + 1));
+      }
+    }
+    for (const [connection, m] of moved) {
+      const base = mine.get(connection) ?? new Set([...(held.get(`${agent}\0${connection}`) ?? [])].filter((t) => !m.revoke.has(t)));
+      for (const t of m.keep) base.add(t);
+      mine.set(connection, base);
     }
     for (const [k] of held) {
       const [a, connection = ""] = k.split("\0");
