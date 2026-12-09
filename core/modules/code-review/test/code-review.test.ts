@@ -267,6 +267,17 @@ const SMALL = [
   { filename: "src/c.ts", additions: 2, deletions: 0 },
 ];
 
+/** The id of the trivial tier's opening review once a tick has started it as a check: a tick with too little of its call left
+ *  leaves it queued for the next one. */
+async function startedTrivial(x: HostWorld): Promise<string> {
+  for (let i = 0; i < 5; i++) {
+    const r = (await rows(x, `select id, check_id from ${T}.runs where engine = 'codex'`))[0];
+    if (typeof r?.check_id === "string") return r.id as string;
+    await tick(x);
+  }
+  throw new Error("the trivial tier's opening review never started");
+}
+
 test("a same-head author-kind change re-reads the tier and retires the old tier's review", async () => {
   const rules = { repos: [{ repo: REPO }] };
   const entry = entryOf(readConfig(rules), REPO)!;
@@ -282,8 +293,10 @@ test("a same-head author-kind change re-reads the tier and retires the old tier'
   // The gate waits on the trivial opening review the tick will queue, never on the retired sensitive one.
   expect((await gate(h, A)).ok).toMatchObject({ verdict: "wait", reasons: [{ code: "not_started" }] });
   await tick(h);
-  expect(await rows(h, `select engine, status from ${T}.runs order by created_at`)).toEqual([{ engine: "codex-native", status: "skipped" }, { engine: "codex", status: "running" }]);
-  const trivial = (await rows(h, `select id from ${T}.runs where engine = 'codex'`))[0]!.id as string;
+  // The tick queues the trivial tier's opening review; no sensitive combo is live.
+  expect(await rows(h, `select engine from ${T}.runs order by created_at`)).toEqual([{ engine: "codex-native" }, { engine: "codex" }]);
+  expect(await rows(h, `select count(*)::int as n from ${T}.runs where engine = 'codex-native' and status <> 'skipped'`)).toEqual([{ n: 0 }]);
+  const trivial = await startedTrivial(h);
   await finish(h, trivial, []);
   expect((await gate(h, A)).ok.verdict).toBe("pass");
   // A tier stored under the old rules-only key re-reads at its current head on the next tick.
@@ -305,7 +318,7 @@ test("a failed run of a tier the head no longer has does not hold the gate", asy
   // The record of the failed run stays, and the tick queues the trivial opening review; once it posts clean the head passes.
   expect(await rows(h, `select engine, status, mandatory, why from ${T}.runs order by created_at`)).toEqual([{ engine: "codex-native", status: "failed", mandatory: false, why: "the review check failed: the vendor refused the write: 404" }]);
   await tick(h);
-  const trivial = (await rows(h, `select id from ${T}.runs where engine = 'codex'`))[0]!.id as string;
+  const trivial = await startedTrivial(h);
   await finish(h, trivial, []);
   expect((await gate(h, A)).ok.verdict).toBe("pass");
 });
