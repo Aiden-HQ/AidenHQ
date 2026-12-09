@@ -44,3 +44,14 @@ test("a blip that proves again within ten minutes is never told", async () => {
   await h.report(ctx, 15 * MIN);
   expect(told).toEqual([{ state: "ok" }]);
 });
+
+test("ending the listen clears an outage told earlier, so a switched-off mode leaves none behind", async () => {
+  const lost = { value: ["ada"] };
+  const { ctx, told } = world(lost);
+  const h = new AppsHealth();
+  await h.report(ctx, 0);
+  await h.report(ctx, 11 * MIN);
+  expect(told.at(-1)).toMatchObject({ state: "degraded" });
+  await h.clear(ctx);
+  expect(told.at(-1)).toEqual({ state: "ok" });
+});

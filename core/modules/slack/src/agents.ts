@@ -137,20 +137,33 @@ export class AppsHealth {
   private readonly since = new Map<string, number>();
   private told: string | undefined;
 
-  async report(ctx: HostApi, now = Date.now()): Promise<void> {
+  async clear(ctx: HostApi): Promise<void> {
+    this.since.clear();
+    await this.say(ctx, [], "");
+  }
+
+  private async say(ctx: HostApi, stuck: string[], said: string): Promise<void> {
     try {
-      const { rows } = await ctx.db.query("select a.agent from mod_slack.agent_apps a join mod_slack.agent_app_problems p on p.agent = a.agent where a.state = 'disconnected'");
-      const lost = new Set(rows.map((r) => String(r.agent)));
-      for (const agent of this.since.keys()) if (!lost.has(agent)) this.since.delete(agent);
-      for (const agent of lost) if (!this.since.has(agent)) this.since.set(agent, now);
-      const stuck = [...this.since].filter(([, at]) => now - at >= LOST_MS).map(([agent]) => agent).sort();
-      const said = stuck.join(",");
-      if (said === this.told) return;
-      await ctx.host("module.health", stuck.length ? { state: "degraded", detail: `the own Slack app of ${stuck.join(", ")} stopped working: its tokens were refused or revoked`.slice(0, 300) } : { state: "ok" });
+      await ctx.host("module.health", stuck.length ? { state: "degraded", detail: `the own Slack app of ${stuck.join(", ")} stopped connecting (its card says why)`.slice(0, 300) } : { state: "ok" });
       this.told = said;
     } catch (err) {
       console.error(`slack: the agent apps' health could not be reported: ${errText(err)}`);
     }
+  }
+
+  async report(ctx: HostApi, now = Date.now()): Promise<void> {
+    let rows: { agent?: unknown }[];
+    try {
+      rows = (await ctx.db.query("select a.agent from mod_slack.agent_apps a join mod_slack.agent_app_problems p on p.agent = a.agent where a.state = 'disconnected'")).rows;
+    } catch (err) {
+      return console.error(`slack: the agent apps' health could not be read: ${errText(err)}`);
+    }
+    const lost = new Set(rows.map((r) => String(r.agent)));
+    for (const agent of this.since.keys()) if (!lost.has(agent)) this.since.delete(agent);
+    for (const agent of lost) if (!this.since.has(agent)) this.since.set(agent, now);
+    const stuck = [...this.since].filter(([, at]) => now - at >= LOST_MS).map(([agent]) => agent).sort();
+    const said = stuck.join(",");
+    if (said !== this.told) await this.say(ctx, stuck, said);
   }
 }
 
@@ -197,5 +210,7 @@ export async function runApps(ctx: HostApi, signal: AbortSignal): Promise<void> 
   } finally {
     for (const r of running.values()) r.stop.abort();
     await Promise.all([...running.values()].map((r) => r.done));
+    // The listen ended (Socket Mode turned off, or a shutdown): an outage told earlier is not this run's to keep, and a restart reports afresh.
+    await health.clear(ctx);
   }
 }
