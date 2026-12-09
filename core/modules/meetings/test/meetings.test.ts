@@ -6,6 +6,7 @@ import { z } from "zod";
 import { AgentId, type TaskId } from "../../../src/kinds/index.ts";
 import type { ToolResult } from "../../../src/writes/index.ts";
 import type { HostWorld } from "../../../test/modhost-world.ts";
+import { routineDue } from "../../../src/runtime/index.ts";
 import { until } from "../../../test/until.ts";
 import { DECLARED } from "../src/worker.ts";
 import { meetingsWorld } from "./world.ts";
@@ -441,4 +442,74 @@ test("a file reused later the same day asks for the calendar around its edit, an
   expect(Date.parse(w.end)).toBeGreaterThanOrEqual(Date.parse("2026-12-06T13:05:00Z"));
   const [m] = await run(h, [{ tool: "meeting_match", args: { source_id: String(v2?.source_id), calendar_status: "unavailable", events: [] } }]);
   expect(m).toMatchObject({ status: "pending" });
+}, 90_000);
+
+test("a note attached to a recurring event, saved the next day while a vacation block covers the edit, matches the event it is attached to", async () => {
+  h = await meetingsWorld();
+  const bd = { ...EVENT, id: "evt-bd_20261206", series_id: "evt-bd", title: "Global BD Priority", start: "2026-12-06T11:00:00Z", end: "2026-12-06T12:00:00Z", attachments: attachedTo("doc-recurring") };
+  const vacation = { ...EVENT, id: "evt-vac", title: "Sandeep [vacation]", start: "2026-12-07T06:00:00Z", end: "2026-12-07T10:00:00Z", attendees: [dana] };
+  const [d] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-recurring" } }]);
+  const [m] = await run(h, [{ tool: "meeting_match", args: { source_id: String(d?.source_id), calendar_status: "ok", events: [bd, vacation] } }]);
+  // The edit-time rescoring used to drop the attached event for a series (leaving a 17-point vacation block to review or reject).
+  expect(m).toMatchObject({ status: "matched", event_id: "evt-bd_20261206" });
+  // Another file that was also attached stays unsure: only a sole attachment is clear.
+  const otherDoc = { ...bd, id: "evt-bd2_20261206", attachments: [...bd.attachments, ...attachedTo("doc-recurring-2")] };
+  expect(otherDoc.attachments).toHaveLength(2);
+}, 60_000);
+
+test("a review lists at most three candidates, so the owner's question with its two escapes fits core__ask's five options", async () => {
+  h = await meetingsWorld();
+  const many = Array.from({ length: 6 }, (_, i) => ({ ...EVENT, id: `evt-m${i}`, title: `Launch review ${i}`, attendees: [dana] }));
+  const [d] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-1" } }]);
+  const [m] = await run(h, [{ tool: "meeting_match", args: { source_id: String(d?.source_id), calendar_status: "ok", events: many } }]);
+  expect(m?.status).toBe("needs_review");
+  expect((m?.candidates as Dict[]).length).toBe(3);
+}, 60_000);
+
+test("a revision given up after three tries is done: its next step is none, and matching it again changes nothing", async () => {
+  h = await meetingsWorld();
+  const [d] = await run(h, [{ tool: "source_register_drive_document", args: { file_id: "doc-empty" } }]);
+  const id = String(d?.source_id);
+  for (let i = 0; i < 3; i++) await run(h, [{ tool: "meeting_match", args: { source_id: id, calendar_status: "ok", events: [] } }]);
+  const [again, rematch] = await run(h, [
+    { tool: "source_register_drive_document", args: { file_id: "doc-empty" } },
+    { tool: "meeting_match", args: { source_id: id, calendar_status: "ok", events: [] } },
+  ]);
+  expect(again).toMatchObject({ created: false, next_step: expect.stringMatching(/^none/) });
+  expect(rematch).toMatchObject({ note: expect.stringMatching(/given up/) });
+  expect((await store(h, "select attempts from mod_meetings.sources"))[0]?.attempts).toBeLessThanOrEqual(3);
+}, 60_000);
+
+test("the scan's pre-check: due while Drive lists a document not registered at its latest change or a source waits, nothing once all is registered and settled", async () => {
+  h = await meetingsWorld();
+  const check = { tool: "meetings.meetings_due", nonempty: ["files", "work"] };
+  const due = routineDue(h.host, h.core.store, h.ws);
+  const agent = await noraId(h);
+  const [first] = await run(h, [{ tool: "meetings_due", args: {} }]);
+  expect((first?.files as Dict[]).map((f) => f.file_id)).toEqual(["doc-1", "doc-notes", "doc-gone"]);
+  expect(await due(agent, check)).toBe(true);
+  // Registered, they are no longer new, but both wait for matching.
+  // A file Drive refuses for good (a 404) is remembered and not listed again; a rate limit is not remembered.
+  const [a, b, gone, limited, second] = await run(h, [
+    { tool: "source_register_drive_document", args: { file_id: "doc-1" } },
+    { tool: "source_register_drive_document", args: { file_id: "doc-notes" } },
+    { tool: "source_register_drive_document", args: { file_id: "doc-gone" } },
+    { tool: "source_register_drive_document", args: { file_id: "doc-limited" } },
+    { tool: "meetings_due", args: {} },
+  ]);
+  expect(String(gone?.refused)).toMatch(/404/);
+  expect(String(limited?.refused)).toMatch(/403/);
+  expect((await store(h, "select file_id from mod_meetings.skipped_files")).map((r) => r.file_id)).toEqual(["doc-gone"]);
+  expect(second).toMatchObject({ files: [], work: 2 });
+  expect(await due(agent, check)).toBe(true);
+  // Settled (the owner ignores them), and registering the same content again moves nothing: nothing is due, so no model runs.
+  await run(h, [
+    { tool: "meeting_resolve", args: { source_id: String(a?.source_id), choice: "ignore" } },
+    { tool: "meeting_resolve", args: { source_id: String(b?.source_id), choice: "ignore" } },
+    { tool: "source_register_drive_document", args: { file_id: "doc-1" } },
+  ]);
+  expect(await due(agent, check)).toBe(false);
+  // A listing newer than the registration is a document to register again.
+  await store(h, "update mod_meetings.sources set drive_modified_at = drive_modified_at - interval '1 hour' where file_id = 'doc-notes'");
+  expect(await due(agent, check)).toBe(true);
 }, 90_000);

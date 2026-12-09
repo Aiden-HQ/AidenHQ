@@ -30,6 +30,8 @@ routines:
     needs:
       - google_workspace
     concurrency: skip_if_active
+    # Code asks `doc_summaries_due` first: an hour with nothing to summarise files no run.
+    only_if: { tool: google_docs.doc_summaries_due, nonempty: [files] }
     schedules:
       - schedule: "0 * * * *"
     description: |
