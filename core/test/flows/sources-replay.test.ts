@@ -351,6 +351,7 @@ test("captured traffic replays with no gaps or duplicates", async () => {
   // Each fault fired at least once.
   expect(Math.min(news.injected.deadCursor, news.injected.deadline, news.injected.late, news.injected.pushed)).toBeGreaterThan(0);
   // From mid-capture: the half before `live_since` replays as silent history (baseline rows, no events).
+  expect(mid.injected.deadCursor).toBeGreaterThan(0);
   expect(clean(mid)).toBe(true);
   expect(mid.expected.events).toBeLessThan(240);
 }, 240_000);
