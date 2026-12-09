@@ -99,20 +99,26 @@ function usageTap(sse: boolean, onGeneration: (id: string) => Promise<void>, onF
   };
   // `whole`: the answer's whole JSON body (a call without `stream`), whose usage is top-level whatever its shape.
   const take = async (data: string, whole = false) => {
-    if (!whole && OUTPUT.test(data)) produced = true;
     const failure = !whole && data.includes('"error"');
+    // A failure event is not output, whatever else it carries (an empty delta beside its error); a mention of "error" inside output is.
+    if (!whole && !failure && OUTPUT.test(data)) produced = true;
     if (!failure && !data.includes('"id"') && !data.includes('"usage"')) return;
     let j: unknown;
     try {
       j = JSON.parse(data);
     } catch {
+      if (failure && OUTPUT.test(data)) produced = true;
       return;
     }
-    if (!isMap(j)) return;
-    if (failure && (j["type"] === "error" || j["type"] === "response.failed")) {
+    if (!isMap(j)) {
+      if (failure && OUTPUT.test(data)) produced = true;
+      return;
+    }
+    // An error event is typed (`error`, `response.failed`), or a chat-shaped chunk whose top-level `error` ends it (OpenRouter's mid-stream failure).
+    if (failure && (j["type"] === "error" || j["type"] === "response.failed" || (j["type"] === undefined && isMap(j["error"])))) {
       refused ||= !produced && refusedInBand(data);
       if (onFailed) await onFailed(data);
-    }
+    } else if (failure && OUTPUT.test(data)) produced = true;
     const inner = isMap(j["response"]) ? j["response"] : isMap(j["message"]) ? j["message"] : undefined;
     for (const id of [j["id"], inner?.["id"]]) {
       if (!gen && typeof id === "string" && GENERATION.test(id)) {

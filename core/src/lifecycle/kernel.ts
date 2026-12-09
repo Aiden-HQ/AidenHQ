@@ -193,6 +193,7 @@ export async function runKernel(env: Env): Promise<void> {
   const core = await startCore(cfg, {
     // What a call really cost, read back from the gateway's generation, so a close or the gateway books the true figure and not an estimate.
     trueUp: (g) => models.trueUp(g).catch(() => undefined),
+    generation: (g) => models.generation(g),
     ...(computers ? { sandbox: computers } : {}),
     ...(updater ? { updater, fleetHost: updater } : {}),
     ...(ownerUpdateEntry ? { updates: ownerUpdateEntry } : {}),
