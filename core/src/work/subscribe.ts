@@ -274,9 +274,10 @@ export async function dropParked(tx: Tx, ws: WorkspaceId, module: string): Promi
 
 // Where a subscription made again begins, and the id it had: its parked checkpoint, else where its module was first refused,
 // within the replay window; undefined for the usual start.
-async function resumeFrom(tx: Tx, ws: WorkspaceId, key: string, module: string): Promise<{ position: bigint; id: string | null } | undefined> {
+// A `history` subscription it never had starts at its retained history, not at the mark.
+async function resumeFrom(tx: Tx, ws: WorkspaceId, key: string, module: string, history: boolean): Promise<{ position: bigint; id: string | null } | undefined> {
   const own = await tx.query("delete from core.parked_cursors where workspace_id = $1 and key = $2 returning position, sub_id", [ws, key]);
-  const row = own.rows[0] ?? (await tx.query("select position, null::uuid as sub_id from core.parked_cursors where workspace_id = $1 and key = $2", [ws, `mark:${module}`])).rows[0];
+  const row = own.rows[0] ?? (history ? undefined : (await tx.query("select position, null::uuid as sub_id from core.parked_cursors where workspace_id = $1 and key = $2", [ws, `mark:${module}`])).rows[0]);
   if (!row) return undefined;
   const parked = z.coerce.bigint().parse(row.position);
   const floor = await replayFloor(tx, ws);
@@ -923,7 +924,7 @@ export async function syncModuleSubscriptions(tx: Tx, ws: WorkspaceId, module: s
   await tx.query("delete from core.subscriptions where workspace_id = $1 and owner_kind = 'module' and module = $2 and not (handler = any($3))", [ws, module, names]);
   for (const e of entries) {
     // A subscription made again after a refusal is the refused one: its id, and where it stood.
-    const resume = await resumeFrom(tx, ws, `module:${module}:${e.handler}`, module);
+    const resume = await resumeFrom(tx, ws, `module:${module}:${e.handler}`, module, e.history === true);
     await tx.query(
       `insert into core.subscriptions (workspace_id, id, owner_kind, module, handler, filter, position)
        values ($1, coalesce($6::uuid, gen_random_uuid()), 'module', $2, $3, $4, coalesce($5::bigint, (select ${e.history ? "pruned_through" : "position"} from events.heads where workspace_id = $1), 0))
@@ -941,7 +942,7 @@ export async function syncRoutineSubscription(
   ws: WorkspaceId,
   r: { routine: string; agent: AgentId; filter: Selector; schedule: string; history?: boolean },
 ): Promise<void> {
-  const resume = await resumeFrom(tx, ws, `routine:${r.routine}`, r.routine.split(".")[0] ?? "");
+  const resume = await resumeFrom(tx, ws, `routine:${r.routine}`, r.routine.split(".")[0] ?? "", r.history === true);
   const start = `coalesce($7::bigint, (select ${r.history ? "pruned_through" : "position"} from events.heads where workspace_id = $1), 0)`;
   await tx.query(
     `insert into core.subscriptions (workspace_id, id, owner_kind, agent_id, routine, filter, schedule_id, history, position)

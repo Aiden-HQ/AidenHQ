@@ -928,6 +928,11 @@ test("a refused module's subscriptions resume where they stood, within the repla
     await s.w.q("update events.log set at = now() - interval '9 days' where source_id in ('p1', 'p2', 'p3')");
     const windowed = await s.sub();
     expect(BigInt((await s.subRow(windowed)).position)).toBe(await s.position("p3"));
+    // One that asks for history, and never had a subscription, starts at the retained history, not at the refusal mark.
+    await s.w.q("delete from core.subscriptions where module = 'watcher'");
+    await s.w.tx((x) => parkSubscriptions(x.tx, x.ws, "watcher"));
+    await s.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "watcher", [{ handler: "on_chat", filter: { connection: CONN, resource: "*" }, history: true }]));
+    expect(BigInt((await s.w.q("select position from core.subscriptions where module = 'watcher'"))[0]?.position)).toBe(0n);
   }));
 
 test("the 2026-12-08 migration rewinds Intake's checkpoint to the gap, and never forward", () =>
@@ -936,7 +941,7 @@ test("the 2026-12-08 migration rewinds Intake's checkpoint to the gap, and never
     await s.post({ id: "legacy" });
     await s.w.q("update events.log set at = '2026-12-08 20:30:00+00' where source_id = 'legacy'");
     await s.post({ id: "g0" });
-    await s.w.q("update events.log set at = '2026-12-08 18:59:00+00' where source_id = 'g0'");
+    await s.w.q("update events.log set at = '2026-12-08 17:59:00+00' where source_id = 'g0'");
     await s.post({ id: "g1" });
     await s.post({ id: "g2" });
     await s.w.q("update events.log set at = '2026-12-08 21:00:00+00' where source_id in ('g1', 'g2')");

@@ -36,6 +36,14 @@ async function listRecent(ctx: HostApi, since: string): Promise<{ files: z.infer
   const files: z.infer<typeof Listed>[] = [];
   const failed: { account: string; why: string }[] = [];
   let answered = 0;
+  // A follow-up of one account that fails (its answer asked for again, or its next page) is that account's failure only.
+  const follow = async (account: string | undefined, page_token: string | undefined, depth: number): Promise<void> => {
+    try {
+      await read(account, page_token, depth + 1);
+    } catch (err) {
+      failed.push({ account: account ?? "an account", why: (err instanceof Error ? err.message : String(err)).slice(0, 300) });
+    }
+  };
   const read = async (account: string | undefined, page_token: string | undefined, depth: number): Promise<void> => {
     if (depth > LIST_PAGES) throw new Error(`Drive listed more than ${LIST_PAGES} pages of recent files`);
     const r = await ctx.tools.call("google_workspace", "drive_list_recent_files", { since, max_results: 1000, ...(account ? { account } : {}), ...(page_token ? { page_token } : {}) });
@@ -52,7 +60,7 @@ async function listRecent(ctx: HostApi, since: string): Promise<{ files: z.infer
         continue;
       }
       if (!isMap(entry.result) && typeof entry.more === "string" && name) {
-        await read(name, undefined, depth + 1);
+        await follow(name, undefined, depth);
         continue;
       }
       answered++;
@@ -61,7 +69,7 @@ async function listRecent(ctx: HostApi, since: string): Promise<{ files: z.infer
         const row = Listed.safeParse(f);
         if (row.success) files.push({ ...row.data, ...(row.data.account || !name ? {} : { account: name }) });
       }
-      if (typeof a.next_page_token === "string") await read(name, a.next_page_token, depth + 1);
+      if (typeof a.next_page_token === "string") await follow(name, a.next_page_token, depth);
     }
   };
   await read(undefined, undefined, 0);
