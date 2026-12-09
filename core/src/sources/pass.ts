@@ -354,7 +354,7 @@ async function pageStep(deps: SourcesDeps, ctx: StepCtx, ws: WorkspaceId, src: L
     else if (!page.unread) await paceUp(deps, ws, key, fetchedAt);
     const delay = page.retryAfterMs ?? page.yieldMs;
     const measured = page.measured ? { ...(page.measured.total === undefined ? {} : { total: page.measured.total }), ...(page.measured.fetched === undefined ? {} : { fetched: page.measured.fetched }) } : undefined;
-    return { walk, done: page.done, stop: false, rows, ...(delay === undefined ? {} : { delayMs: delay }), ...(page.retryAfterMs ? { account: true } : {}), ...(measured ? { measured } : {}) };
+    return { walk, done: page.done, stop: false, rows, ...(delay === undefined ? {} : { delayMs: delay }), ...(measured ? { measured } : {}) };
   } catch (err) {
     if (isEngineControl(err)) throw err;
     return fail(errText(err).slice(0, 500));

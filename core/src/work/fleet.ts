@@ -231,10 +231,12 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
       Source,
       `select s.source, s.account, s.scope, s.state, s.fails, left(s.last_error, 300) as last_error, s.polled_at, s.auth,
          case when a.live and s.state in ('starting', 'history', 'live') and s.next_at is not null and greatest(s.next_at, a.paused_until) < $2 then greatest(s.next_at, a.paused_until) end as overdue_since,
-         -- Every connection of the source's module (a source's own connection is the module's runtime knowledge): one that needs
-         -- signing in is the likely reason, never read as the scheduler's fault.
-         not exists (select 1 from core.source_schemas ss join core.connections c on c.workspace_id = ss.workspace_id and c.module = ss.module and c.status <> 'connected'
-                     where ss.workspace_id = s.workspace_id and ss.source = s.source) as connected
+         -- The module's connection named as the source when it has one (the usual pairing), else every connection of the module:
+         -- one that needs signing in is the likely reason, never read as the scheduler's fault.
+         coalesce((select c.status = 'connected' from core.source_schemas ss join core.connections c on c.workspace_id = ss.workspace_id and c.module = ss.module and c.name = ss.source
+                   where ss.workspace_id = s.workspace_id and ss.source = s.source),
+                  not exists (select 1 from core.source_schemas ss join core.connections c on c.workspace_id = ss.workspace_id and c.module = ss.module and c.status <> 'connected'
+                              where ss.workspace_id = s.workspace_id and ss.source = s.source)) as connected
        from core.source_scopes s
        join core.source_accounts a on a.workspace_id = s.workspace_id and a.source = s.source and a.account = s.account
        where s.workspace_id = $1 and a.disconnected_at is null

@@ -424,6 +424,10 @@ test("an account's wait: the vendor's Retry-After, else a backoff per limit in a
   expect(first).toEqual({ pausedUntil: at(30_000), limitedUntil: at(30_000), limits: 1, maxPasses: 15 });
   // Passes already in flight meet the same limit inside the pause: the wait stands, nothing more is halved or counted.
   expect(accountLimit(first, { now: at(1000), retryAfterMs: undefined, slow: true, running: 29 })).toEqual(first);
+  // One met inside the pause with a longer Retry-After extends the same window: a later answer inside it is still that limit.
+  const longer = accountLimit(first, { now: at(1000), retryAfterMs: 2 * MIN, slow: true, running: 29 });
+  expect(longer).toEqual({ pausedUntil: at(121_000), limitedUntil: at(121_000), limits: 1, maxPasses: 15 });
+  expect(accountLimit(longer, { now: at(60_000), retryAfterMs: undefined, slow: true, running: 20 })).toEqual(longer);
   // The next limit after the pause doubles the wait and halves again.
   const second = accountLimit(first, { now: at(40_000), retryAfterMs: undefined, slow: true, running: 15 });
   expect(second).toEqual({ pausedUntil: at(100_000), limitedUntil: at(100_000), limits: 2, maxPasses: 7 });
