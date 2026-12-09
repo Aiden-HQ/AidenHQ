@@ -31,6 +31,7 @@ import { startModuleConvergence } from "./modules-live.ts";
 import { seedProviders } from "./providers.ts";
 import { bindBoxOps } from "./box-ops.ts";
 import { moduleWaits } from "./task-waits.ts";
+import { registerCodeOps } from "./code-ops.ts";
 import { linkedStateFrom, registerLinkedOps } from "./linked-state.ts";
 
 export { seedProviders } from "./providers.ts";
@@ -287,6 +288,7 @@ export async function startCore(
     host && deps.modules
       ? bindBoxOps(host, deps.modules.vault, store, limits, { ...(deps.apps?.jobs ? { jobs: deps.apps.jobs } : {}), ...(deps.apps?.renderImage ? { image: deps.apps.renderImage } : {}), ...(appSessions ? { appSessions } : {}) })
       : undefined;
+  if (host) registerCodeOps(host);
   if (host && kit) kit.bindCodeHostFns(host, store, host.registry.ws, publish && sb ? { ...publish, holderTools, listed: sb.scope.listed, agentsOrgs: sb.scope.agentsOrgs } : undefined);
   const git = sb ? sb.kit.gitCache(sb.dataDir, sb.codeHost) : undefined;
   // An app's code (the owner's Claude's `app/` folder): the app starter and the ci template a new app's repository is seeded with, read from the
@@ -308,7 +310,6 @@ export async function startCore(
   const appTickets = kit?.ownerTickets();
   if (host && git && sb) sb.kit.bindRepairFn(host, git, sb.scope.listed);
   if (host && sb) sb.kit.bindCreateCheckFn(host, publish?.instanceRepo);
-  if (host && kit) kit.registerRunnerOps(host);
   if (host) registerLinkedOps(host);
   const launcher = sb ? sb.kit.launcherClient({ url: sb.launcher.url, key: sb.launcher.key }) : undefined;
   const now = deps.now ?? (() => new Date());

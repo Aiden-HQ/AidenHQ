@@ -28,7 +28,7 @@ import {
 } from "../sandbox/index.ts";
 import { boxAppSessions } from "./app-sessions.ts";
 import { bindCheckFns, bindLocalRepoFns } from "./checks.ts";
-import { registerRunnerOps, startCiRunners } from "./ci-runners.ts";
+import { startCiRunners } from "./ci-runners.ts";
 import { bindCodeHostFns, bindCreateCheckFn, bindDeployBranches, bindRepairFn, moduleFacts, publicationRecorder, reviewModelsFrom, securityPrsFrom, securityPrsKnown } from "./codehost.ts";
 
 // The code part: the computers, code sessions, pushes, checks and CI runners the core composes when it is handed them (the
@@ -60,7 +60,6 @@ export const codePart = {
   publicationRecorder,
   publishRefusal,
   readTools,
-  registerRunnerOps,
   repoRefusal,
   resultText,
   reviewModelsFrom,

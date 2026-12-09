@@ -3,7 +3,7 @@ import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { bindCheckFns } from "../../../src/code/index.ts";
+import { bindCheckFns, codePart } from "../../../src/code/index.ts";
 import { checkResult, resultHash, runCheck, signReceipt, verifyReceipt, type CodeHost } from "../../../src/sandbox/index.ts";
 import { hostWorld, type HostWorld } from "../../../test/modhost-world.ts";
 import { append } from "../../../src/events/index.ts";
@@ -98,7 +98,7 @@ export async function bootReviewWorld(): Promise<ReviewWorld> {
       writeFileSync(join(dir, name, "skills", skill, "SKILL.md"), `---\nname: ${skill}\ndescription: A stand-in skill.\n---\nStand-in.\n`);
     }
   }
-  const h = await hostWorld({ dirs: { official: dir }, livenessMs: 30_000 });
+  const h = await hostWorld({ dirs: { official: dir }, livenessMs: 30_000, parts: { code: codePart } });
   const refused = h.host.registry.refused.get("code-review");
   if (refused || h.host.registry.refused.size || !h.host.registry.modules.has("code-review")) throw new Error(`code-review did not load: ${refused ?? "absent"}; ${JSON.stringify([...h.host.registry.refused])}`);
   // The Board registers `page` with its page routes; this world has no Board.

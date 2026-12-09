@@ -98,9 +98,6 @@ const MarkUntrusted = z.strictObject({ task: TaskId, why: z.string().min(1).max(
  */
 export function bindCodeHostFns(host: ModuleHost, store: Store, ws: WorkspaceId, scope: Pick<PushScope, "listed" | "securityPrs" | "agentsOrgs" | "holderTools" | "instanceRepo" | "platform"> | undefined): void {
   const codeHost = (m: { manifest: { provides?: string[] | undefined } }) => m.manifest.provides?.includes("publish_facts") === true;
-  host.registerOpNamespace("codehost", z.enum(["facts", "published"]));
-  host.registerOpNamespace("review", z.enum(["gate", "models"]));
-  host.registerOpNamespace("maintained", z.literal("security_prs"));
   // Code review's verdict on a PR's head, from the module declaring `provides: [review_gate]`; none loaded (code review
   // off, or failed to load) is `{ none: true }`, which the merge rule reads as no verdict. An error or an answer out of
   // shape refuses, so the merge never reads it as a pass.

@@ -7,6 +7,7 @@ import { AgentId, type TaskId } from "../../src/kinds/index.ts";
 import { agentVolume, codeHostFor, gitCache, launcherClient, localCodeHost, reclaimVolumes, sandboxRetention, stagedRef, sweepStaged } from "../../src/sandbox/index.ts";
 import { world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
+import { codePart } from "../../src/code/index.ts";
 
 // Codex-runtime housekeeping on real Postgres with a stub launcher: agent volumes are reclaimed on legacy's schedule, and the
 // reconciler reaches a box that has just committed before the rows it was already tracking.
@@ -57,6 +58,7 @@ async function setup(launcher: ReturnType<typeof stubLauncher>) {
   const dir = mkdtempSync(join(tmpdir(), "hk-"));
   cleanup.push(() => rmSync(dir, { recursive: true, force: true }));
   w = await world({
+    parts: { code: codePart },
     sandbox: {
       launcher: { url: launcher.url, key: () => "launcher-key", boxUrl: "http://10.231.10.1:8200" },
       codeHost: codeHostFor({ local: localCodeHost(join(dir, "local")) }),

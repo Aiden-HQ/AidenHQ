@@ -13,6 +13,7 @@ import { closeEnvelope } from "../src/policy/index.ts";
 import type { Executor, ReviewHook, SendGate, ToolPorts, ToolResult } from "../src/writes/index.ts";
 import { answer, fakeServer, fnCall, type Reply } from "./fake-openrouter.ts";
 import { world, type World, type WorldOpts } from "./fixture.ts";
+import { codePart } from "../src/code/index.ts";
 
 // An agent's calls go out on its routing session (`aidenhq:<agent>`, or a side call's `aidenhq:<agent>:<…>`).
 const ofAgent = (session: string, agent: string) => session === `aidenhq:${agent}` || session.startsWith(`aidenhq:${agent}:`);
@@ -145,7 +146,7 @@ export async function loopWorld(
     ...(o.gate ? { gate: o.gate } : {}),
     ...(o.attempts ? { attempts: o.attempts } : {}),
     ...(o.leaseSeconds ? { leaseSeconds: o.leaseSeconds } : {}),
-    ...(o.noComputers ? {} : { sandbox }),
+    ...(o.noComputers ? {} : { sandbox, parts: { code: codePart } }),
     ...(o.sources ? { sources: o.sources } : {}),
     ...(o.attests ? { attests: o.attests } : {}),
   });

@@ -11,6 +11,7 @@ import type { ToolResult } from "../../src/writes/index.ts";
 import { comment, createTask, grant, type AttemptCtx } from "../../src/work/index.ts";
 import { world, type World } from "../fixture.ts";
 import { until } from "../until.ts";
+import { codePart } from "../../src/code/index.ts";
 
 // code.push through the write record, on real Postgres and real git: a session's final state is a real state bundle
 // served by a stub launcher from its run folder, and the remotes are local bare repos (the local arm needs no token).
@@ -78,6 +79,7 @@ async function setup(o: { kernelWiring?: boolean; facts?: PublishFacts; codeHost
       )
     : undefined;
   const x = await world({
+    parts: { code: codePart },
     review: async (r) => (reviews.push(r.write.tool), reviewed.push(r.write.args), { decision: o.review ?? "approve", reason: "test" }),
     sandbox: wired ?? {
       launcher: { url: `http://127.0.0.1:${server.port}`, key: () => "k", boxUrl: "http://10.231.10.1:8200" },
