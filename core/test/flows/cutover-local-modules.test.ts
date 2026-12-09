@@ -83,7 +83,7 @@ test("a module placed from the staged commit has the digest a fetch of that comm
   sh(repo, "git", "add", "-A");
   sh(repo, "git", "commit", "-q", "-m", "c");
   const sha = sh(repo, "git", "rev-parse", "HEAD");
-  const fetch: FetchOpts = { cacheDir: temp("cache-"), credentialHelper: "!false" };
+  const fetch: FetchOpts = { cacheDir: temp("cache-") };
   const fetched = await fetchLocal(fetch, temp("pins-"), { url: repo }, "kit", sha);
   const placed = placeLocal(temp("pins-"), "kit", { module: join(repo, "modules/kit"), rules: join(repo, "agents") });
   if ("refused" in fetched || "refused" in placed) throw new Error("refused");

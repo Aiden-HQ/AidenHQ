@@ -457,7 +457,7 @@ test("an org's SAML SSO refusal is a typed need the scheduler backs off into one
     await s.idle("org:o");
     // GitHub blocks the org's search behind SAML SSO: a 422 whose body names the org. Every read from now refuses that way.
     const sso = { cause: "sso", message: "Access to the requested organization (o) is blocked by SAML SSO.", url: "https://github.com/orgs/o/sso" };
-    s.gh.failures.push((req) => (req.url.includes("/search/issues") ? { status: 422, headers: {}, body: JSON.stringify({ message: sso.message }) } : undefined));
+    s.gh.failures.push((req) => (req.url.includes("/search/issues") ? { status: 422, headers: {}, body: JSON.stringify({ message: "Validation Failed", errors: [{ message: sso.message }] }) } : undefined));
     // Three refusals in a row (no good pass between) stop the normal cadence and expose the waiting state.
     for (let i = 0; i < 3; i++) {
       s.ref.offsetMs += 20 * MIN;
@@ -468,6 +468,24 @@ test("an org's SAML SSO refusal is a typed need the scheduler backs off into one
     expect(waiting.state).toBe("needs_authorization");
     expect(waiting.auth).toMatchObject(sso);
     expect(waiting.last_error).toBe(sso.message);
+  }));
+
+test("a 422 that does not name SAML stays an ordinary failed pass with no sso need", () =>
+  run({ orgs: ["o"] }, async (s) => {
+    serveOrg(s, tape("org.input.json"));
+    await s.connect();
+    await s.idle("org:o");
+    // GitHub's other search 422s carry their own cause in errors[] and are no reason for the owner to authorize anything.
+    s.gh.failures.push((req) => (req.url.includes("/search/issues") ? { status: 422, headers: {}, body: JSON.stringify({ message: "Validation Failed", errors: [{ message: "No search type for 'foo'." }] }) } : undefined));
+    for (let i = 0; i < 3; i++) {
+      s.ref.offsetMs += 20 * MIN;
+      s.w.clock.offsetMs = s.ref.offsetMs;
+      await s.nextPass("org:o").catch(() => undefined);
+    }
+    const scope = await s.scope("org:o");
+    expect(scope.auth).toBeNull();
+    expect(scope.state).not.toBe("needs_authorization");
+    expect(scope.last_error).toContain("422 Validation Failed");
   }));
 
 test("a GraphQL SSO refusal names the org the query asked for, never a word from its message", () =>

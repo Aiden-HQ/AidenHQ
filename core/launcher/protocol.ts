@@ -374,6 +374,10 @@ export type LaunchSpec = z.infer<typeof LaunchSpec>;
 export const PutRun = z.object({ gen: z.number().int().positive(), spec: LaunchSpec }).strict();
 export type PutRun = z.infer<typeof PutRun>;
 
+// The box's top processes by memory, a dot-file in its out folder (file sharing never attaches it): the runner writes it every
+// few seconds (image/runner/sampler.ts) and the launcher reads it after a memory kill.
+export const SAMPLE_FILE = ".memory-top.json";
+
 export const RunView = z
   .object({
     id: RunId,
@@ -381,6 +385,8 @@ export const RunView = z
     state: z.enum(["running", "exited", "missing"]),
     exitCode: z.number().int().nullable(),
     oom: z.boolean(),
+    // After a memory kill: the box's top processes by memory at its last samples (`pid pgid RSS-kB command`), when its runner left them.
+    topProcesses: z.array(z.string()).optional(),
     hasResult: z.boolean(),
     startedAt: z.string().nullable(),
     finishedAt: z.string().nullable(),

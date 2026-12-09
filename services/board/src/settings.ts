@@ -210,10 +210,15 @@ export function readSources(files: { compiled?: string; catalog?: string; grants
   return { compiled, catalog, grants, lastRev };
 }
 
-/** A source with no good pass within its allowance (the security scanner runs daily), or failing with its last good pass over 15 minutes old: the connections view's badge. */
+/** The Fleet Steward detector's allowance (`modules/fleet-steward/service/src/detector.ts`): the two views must agree. */
+const STALE_MS = 60 * 60_000;
+const STALE_FOR: Record<string, number> = { security: 26 * 60 * 60_000, github_feed: 15 * 60_000 };
+const FAILING_FOR: Record<string, number> = { slack: 60 * 60_000 };
+const FAILING_MS = 30 * 60_000;
+/** A source with no good pass within its allowance, or failing past its failing allowance: the connections view's badge. */
 const staleSource = (x: { source: string; last_ok: string | null; failing: boolean }, now: number) => {
   const age = x.last_ok ? now - Date.parse(x.last_ok) : Infinity;
-  return age > (x.source === "security" ? 26 * 60 : 60) * 60_000 || (x.failing && age > 15 * 60_000);
+  return age > (STALE_FOR[x.source] ?? STALE_MS) || (x.failing && age > (FAILING_FOR[x.source] ?? FAILING_MS));
 };
 
 /** Settings the board, the runner or the gateway re-read per use from the grants table (the rest take an apply to change). */

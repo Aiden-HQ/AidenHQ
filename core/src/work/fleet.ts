@@ -18,6 +18,8 @@ const ASKED_MS = HOUR;
 const MISSED_MS = 15 * 60_000;
 /** A source scope whose last this many passes failed in a row. */
 const SOURCE_FAILS = 3;
+/** A source scope whose newest pass failed (a rate limit is not counted in a row) and that has had no good poll this long, or none since its account connected (a history walk counts from when the scope started: its live polls say nothing of the walk). */
+const SOURCE_STALL_MS = HOUR;
 // A shortfall or a cut is listed while it is this recent (the legacy detector's window).
 const INCOMPLETE_MS = 8 * 24 * HOUR;
 /** No finished pass from any connected source for this long, with a poll overdue, is a fleet-wide stop: `all-sources-silent`. */
@@ -197,9 +199,9 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
       `select s.source, s.account, s.scope, s.state, s.fails, left(s.last_error, 300) as last_error, s.polled_at, s.auth from core.source_scopes s
        join core.source_accounts a on a.workspace_id = s.workspace_id and a.source = s.source and a.account = s.account
        where s.workspace_id = $1 and a.disconnected_at is null
-         and (s.state in ('needs_resync', 'needs_authorization') or coalesce((s.auth->>'fails')::int, 0) >= ${SOURCE_FAILS} or (s.state <> 'retired' and s.fails >= ${SOURCE_FAILS}))
+         and (s.state in ('needs_resync', 'needs_authorization') or coalesce((s.auth->>'fails')::int, 0) >= ${SOURCE_FAILS} or (s.state <> 'retired' and (s.fails >= ${SOURCE_FAILS} or (s.last_error is not null and case when s.state = 'history' then s.live_since else coalesce(s.polled_at, a.live_since) end < $2))))
        order by s.source, s.account, s.scope`,
-      [ws],
+      [ws, before(SOURCE_STALL_MS)],
     ),
     // Passes read from the ingest log: a gap marker is not a pass, a retirement is a cutoff for its scope's history (a re-added scope starts fresh),
     // and a scope whose newest pass is retired is in no list. Listed while the shortfall is recent.

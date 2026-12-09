@@ -6,6 +6,7 @@ import { refuse, SandboxId, TaskId, type AttemptRef, type Refusal, type Workspac
 import { closeEnvelope, envelopeUsd, holds, reserveEnvelope, type LimitsOf, type TrueUp } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { AttemptCtx } from "../work/index.ts";
+import { whyText } from "./decide.ts";
 import { repoScope, type CodeHost } from "./codehost.ts";
 import { securityPrsNote, securityPrsOff, securityPrsWords, type PushScope } from "./push.ts";
 import { sandboxIdOf } from "./session.ts";
@@ -242,11 +243,11 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; boxUrl: string; n
         let steps = 0;
         if (row.state === "exited" || row.state === "collected") {
           const r = SessionResult.partial().safeParse(row.result);
-          const raw = z.looseObject({ exit: z.string(), why: z.string().optional() }).safeParse(row.result);
+          const raw = z.looseObject({ exit: z.string(), why: z.string().optional(), top: z.array(z.string()).optional() }).safeParse(row.result);
           const e = raw.data?.exit;
           exit = e === "done" || e === "timeout" || e === "stopped" || e === "harness_failed" ? e : "lost";
           final = r.data?.final ?? "";
-          why = raw.data?.why ?? null;
+          why = raw.data ? whyText(raw.data) : null;
           steps = r.data?.steps ?? 0;
         } else {
           // Unobserved past both waits: lost, and its spend settles here.

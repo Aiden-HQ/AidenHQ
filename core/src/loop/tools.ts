@@ -604,13 +604,13 @@ ${fence(r.reply, "answer")}`);
   }),
   memory_note: coreTool({
     access: "write", fenced: false,
-    text: "Remember one fact or lesson as a plain statement (at most 500 characters), with its source (a task id or an https link). A note about how a tool or person behaves has as its source the run or tool result that showed it. It is in your context from your next run. Memory holds facts; a standing rule goes in your handbook. When memory is full, compact it with memory_rewrite.",
-    schema: z.object({ fact: z.string().min(1), src: z.string().min(1) }),
+    text: "Remember one fact or lesson as a plain statement (at most 500 characters), with its source (a task id or an https link) and `ends`, when it stops holding: `never` for a lesson or how something works; a task (`#12`) for a state that ends when that task is done or cancelled (a hold, a freeze, an incident, a pending fix: name the task that tracks it); or a UTC instant (`2026-12-10T09:00Z`) when it ends at a time. Once it ends the fact leaves your memory by itself. A note about how a tool or person behaves has as its source the run or tool result that showed it. It is in your context from your next run. Memory holds facts; a standing rule goes in your handbook. When memory is full, compact it with memory_rewrite.",
+    schema: z.object({ fact: z.string().min(1), src: z.string().min(1), ends: z.string().min(1) }),
     run: async ({ e, a, ws, name, read }, p) => {
       const day = new Intl.DateTimeFormat("en-CA", { timeZone: e.facts().timezone }).format(e.now());
       const r = await read(async (tx) => {
         if (!(await holds(tx, refOf(a)))) throw stale();
-        return note(tx, ws, a.agent, { fact: p.fact, src: p.src, day }, { attempt: a.attempt, effectKey: a.effectKey(name), item: a.item });
+        return note(tx, ws, a.agent, { fact: p.fact, src: p.src, day, ends: p.ends }, { attempt: a.attempt, effectKey: a.effectKey(name), item: a.item, now: e.now() });
       });
       return "ok" in r ? ok("noted") : error(r.code, r.why);
     },
@@ -619,34 +619,34 @@ ${fence(r.reply, "answer")}`);
     access: "write", fenced: false,
     text: "Forget every remembered fact containing this text, for good.",
     schema: z.object({ fact: z.string().min(1) }),
-    run: async ({ a, ws, name, read }, p) => {
+    run: async ({ e, a, ws, name, read }, p) => {
       const r = await read(async (tx) => {
         if (!(await holds(tx, refOf(a)))) throw stale();
-        return forget(tx, ws, a.agent, p.fact, { attempt: a.attempt, effectKey: a.effectKey(name), item: a.item });
+        return forget(tx, ws, a.agent, p.fact, { attempt: a.attempt, effectKey: a.effectKey(name), item: a.item, now: e.now() });
       });
       return "ok" in r ? ok(`forgot ${r.forgotten} fact(s)`) : error(r.code, r.why);
     },
   }),
   memory_read: coreTool({
     access: "read", fenced: true,
-    text: "Read your memory: its lines (date, src, fact), oldest first, its size against the limit, and its digest (memory_rewrite needs it). A long memory comes in pages: when the reply has `next`, call again with `from` set to it and `digest` set to the first page's digest.",
+    text: "Read your memory: its lines (date, src, fact, ends), oldest first, its size against the limit, and its digest (memory_rewrite needs it). A long memory comes in pages: when the reply has `next`, call again with `from` set to it and `digest` set to the first page's digest.",
     schema: z.object({ from: z.number().int().min(0).optional(), digest: z.string().optional() }),
-    run: async ({ a, ws, read }, p) => {
+    run: async ({ e, a, ws, read }, p) => {
       const m = await read(async (tx) => {
         if (!(await holds(tx, refOf(a)))) throw stale();
-        return memoryRead(tx, ws, a.agent, { from: p.from ?? 0, ...(p.digest ? { digest: p.digest } : {}), page: MEMORY_PAGE });
+        return memoryRead(tx, ws, a.agent, e.now(), { from: p.from ?? 0, ...(p.digest ? { digest: p.digest } : {}), page: MEMORY_PAGE });
       });
       return "kind" in m ? error(m.code, m.why) : ok(JSON.stringify(m));
     },
   }),
   memory_rewrite: coreTool({
     access: "write", fenced: false,
-    text: "Replace your memory with `facts` (each {date, src, fact}) to compact it: merge, fix or drop lines, given the `digest` from memory_read (a refusal that it changed means read again). A line you keep unchanged stays as it is; a new or changed one passes a note's checks and counts as your newest. Lines you drop are forgotten, and a fact no line carries any more isn't learned again.",
-    schema: z.object({ facts: z.array(z.object({ date: z.string(), src: z.string(), fact: z.string() })).max(200), digest: z.string().min(1) }),
-    run: async ({ a, ws, name, read }, p) => {
+    text: "Replace your memory with `facts` (each {date, src, fact, ends}, as memory_read gives them) to compact it: merge, fix or drop lines, given the `digest` from memory_read (a refusal that it changed means read again). A line you keep unchanged stays as it is; a new or changed one passes a note's checks and counts as your newest. Lines you drop are forgotten, and a fact no line carries any more isn't learned again.",
+    schema: z.object({ facts: z.array(z.object({ date: z.string(), src: z.string(), fact: z.string(), ends: z.string().min(1) })).max(200), digest: z.string().min(1) }),
+    run: async ({ e, a, ws, name, read }, p) => {
       const r = await read(async (tx) => {
         if (!(await holds(tx, refOf(a)))) throw stale();
-        return rewrite(tx, ws, a.agent, p, { attempt: a.attempt, effectKey: a.effectKey(name), item: a.item });
+        return rewrite(tx, ws, a.agent, p, { attempt: a.attempt, effectKey: a.effectKey(name), item: a.item, now: e.now() });
       });
       return "ok" in r ? ok(`memory rewritten: ${r.size} characters, ${r.forgotten} line(s) dropped`) : error(r.code, r.why);
     },
@@ -721,7 +721,7 @@ ${fence(r.reply, "answer")}`);
         if (p.agent === undefined) return { status: await fleetStatus(tx, ws, e.now(), p.owner_after) };
         const settler = await tx.query("select 1 from core.agents where workspace_id = $1 and id = $2 and settler and enabled", [ws, a.agent]);
         if (!settler.rowCount) return { refused: true };
-        return { agent: (await agentReview(tx, ws, p.agent, { memory: (id) => memoryView(tx, ws, AgentId.parse(id)), from: p.from ?? 0, now: e.now() })) ?? null };
+        return { agent: (await agentReview(tx, ws, p.agent, { memory: (id) => memoryView(tx, ws, AgentId.parse(id), e.now()), from: p.from ?? 0, now: e.now() })) ?? null };
       };
       // The fleet read carries the live deploy: the updater's answer, read in the same journaled step.
       const out = await a.step(name, async () => {
