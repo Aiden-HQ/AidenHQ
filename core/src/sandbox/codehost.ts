@@ -110,9 +110,9 @@ export function githubCodeHost(secret: (name: string) => string | undefined, o: 
   const api = o.api ?? API;
   const installs = new Map<string, { id: number | null; permissions: Record<string, string>; at: number }>();
   const tokens = new Map<string, { token: string; expiresAt: Date }>();
-  // Writes GitHub refused for a permission the token lacked, by repository and permissions: told once, not retried until REFUSAL_MS passes.
+  // Writes GitHub refused for a permission the token lacked, by App, repository and permissions: told once, not retried until REFUSAL_MS passes.
   const refusals = new Map<string, number>();
-  const refusalKey = (repo: string, permissions: Record<string, string>) => `${repo.toLowerCase()}:${JSON.stringify(Object.entries(permissions).sort())}`;
+  const refusalKey = (repo: string, permissions: Record<string, string>) => `${secret(names.id)?.trim() ?? ""}:${repo.toLowerCase()}:${JSON.stringify(Object.entries(permissions).sort())}`;
   let who: { for: string; identity: AppIdentity; at: number } | undefined;
   const creds = () => {
     const id = secret(names.id)?.trim();

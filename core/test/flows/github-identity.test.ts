@@ -117,9 +117,9 @@ test("a write GitHub refuses for a permission the token lacks names what is miss
   const installed = { "acme/api": { issues: "write", pull_requests: "write" } };
   g = await githubWorld({ app: app({ installed }) });
   answers(g, { installed, write: () => ({ status: 403, body: { message: "Resource not accessible by integration" } }) });
-  expect(await g.call("github_issue_comment", { url: "acme/api#7", body: "one" })).toMatchObject({ kind: "failed", error: expect.stringContaining("App lacks issues write and pull_requests write on acme/api") });
+  expect(await g.call("github_issue_comment", { url: "acme/api#7", body: "one" })).toMatchObject({ kind: "failed", error: expect.stringContaining("asked for issues write and pull_requests write on acme/api") });
   const sent = mutations(g).length;
-  expect(await g.call("github_issue_comment", { url: "acme/api#7", body: "two" })).toMatchObject({ kind: "refused", code: "app_lacks", why: expect.stringContaining("App lacks issues write and pull_requests write on acme/api") });
+  expect(await g.call("github_issue_comment", { url: "acme/api#7", body: "two" })).toMatchObject({ kind: "refused", code: "app_lacks", why: expect.stringContaining("asked for issues write and pull_requests write on acme/api") });
   expect(mutations(g).length).toBe(sent);
 }, 60_000);
 
