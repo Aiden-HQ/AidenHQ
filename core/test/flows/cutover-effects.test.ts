@@ -308,7 +308,8 @@ describe("cutover effects", () => {
   });
 
   describe("an import's delivery doubts", () => {
-    const facts = (pulls: Record<string, PullState | PullFact>): DoubtFacts => ({ pull: async (repo, q) => { const f = pulls["number" in q ? `${repo}#${q.number}` : `${repo}:${q.branch}`] ?? "none"; return typeof f === "string" ? { state: f } : f; } });
+    // A pull request's history here is its head and the commits named "<head>~" before it (`contains`).
+    const facts = (pulls: Record<string, PullState | PullFact>): DoubtFacts => ({ pull: async (repo, q) => { const f = pulls["number" in q ? `${repo}#${q.number}` : `${repo}:${q.branch}`] ?? "none"; return typeof f === "string" ? { state: f } : f; }, contains: async (_repo, sha, head) => sha === head || head === `${sha}~` });
     const settle = (s: Setup, f: DoubtFacts) => settleDoubts({ store: s.w.core.store, writes: s.w.core.writes, work: s.ctx.work!, facts: f });
     const doubt = (s: Setup, id: string, kind: string, args: unknown) => rec(s, { id, state: "unknown", kind, args });
     const stateOf = async (s: Setup, id: string) => (await writeOf(s, id)).state;
@@ -325,18 +326,51 @@ describe("cutover effects", () => {
       doubt(s, "other", "paperclip_tasks.task_comment", { body: "x" });
       // Merged, but at another head than the one the write was bound to: not this write's effect.
       doubt(s, "moved", "github.merge", { prs: [{ repo: "o/r", number: 9, head: "b".repeat(40) }] });
-      doubt(s, "other-issue", "paperclip_tasks.task_finish", { issue: "WOR-1", comment: "done" });
+      doubt(s, "other-issue", "paperclip_tasks.task_finish", { issue: "WOR-99999", comment: "done" });
+      // A pull request already on the branch whose head lacks this publish's commit, and a task closed without this finish's summary: no proof.
+      doubt(s, "republished", "github.pr", only("old"));
+      doubt(s, "closed-other", "paperclip_tasks.task_finish", { comment: "a summary that was never posted" });
       await importObligations(s.ctx);
-      expect(await s.w.q("select 1 from core.tasks where status = 'waiting_owner' and waiting_on->>'kind' = 'delivery'")).toHaveLength(8);
+      expect(await s.w.q("select 1 from core.tasks where status = 'waiting_owner' and waiting_on->>'kind' = 'delivery'")).toHaveLength(10);
       await s.w.q("update core.tasks set status = 'done' where id = $1", [s.task]);
-      expect(await settle(s, facts({ "o/r:made": "merged", "o/r#7": { state: "merged", head: "b".repeat(40) }, "o/r#8": "open", "o/r#9": { state: "merged", head: "c".repeat(40) } }))).toEqual({ settled: 5, kept: 3 });
-      expect(await Promise.all(["opened", "never", "merged", "open-pr", "finished", "other", "other-issue", "moved"].map((id) => stateOf(s, id)))).toEqual(["delivered", "failed", "delivered", "failed", "delivered", "unknown", "unknown", "unknown"]);
+      await s.w.q("insert into core.comments (workspace_id, task_id, author, authority, body) values ($1, $2, '{\"kind\":\"system\"}', 'external', 'done')", [s.w.ws, s.task]);
+      expect(await settle(s, facts({ "o/r:made": { state: "merged", head: `${"a".repeat(40)}~` }, "o/r#7": { state: "merged", head: "b".repeat(40) }, "o/r#8": "open", "o/r#9": { state: "merged", head: "c".repeat(40) }, "o/r:old": { state: "open", head: "d".repeat(40) } }))).toEqual({ settled: 5, kept: 5 });
+      expect(await Promise.all(["opened", "never", "merged", "open-pr", "finished", "other", "other-issue", "moved", "republished", "closed-other"].map((id) => stateOf(s, id)))).toEqual(["delivered", "failed", "delivered", "failed", "delivered", "unknown", "unknown", "unknown", "unknown", "unknown"]);
       // The settled doubts' holders are closed, without waking anyone; the unproven one still waits on the owner.
       expect(await Promise.all(["opened", "never", "other"].map((id) => holderOf(s, id)))).toEqual(["done", "done", "waiting_owner"]);
       // The system's proof is the write's outcome, never sent again.
       expect((await writeOf(s, "opened")).outcome).toMatchObject({ resolvedBy: "proof" });
       expect(s.calls).toEqual([]);
-      expect(await settle(s, facts({}))).toEqual({ settled: 1, kept: 2 });
+      expect(await settle(s, facts({}))).toEqual({ settled: 2, kept: 3 });
+    });
+
+    test("a task the write set, commented on or delegated settles by what the imported tasks show", async () => {
+      const s = await setup();
+      const long = "key: WOR-7731 · missed-wake · a failed run left the task in progress with nobody woken";
+      // An imported task keeps its legacy number: `WOR-<n>` is task n, unless the import dropped company WOR.
+      const other = await s.w.task(s.ada, { title: "another legacy task" });
+      await s.w.q("insert into cutover.idmap (workspace_id, kind, legacy_id, new_id) values ($1, 'task', 'pc-other', $2)", [s.w.ws, other]);
+      const n = (await s.w.q("select number from core.tasks where id = $1", [other]))[0].number;
+      await s.w.q("insert into cutover.report (workspace_id, kind, ref, why, stage) values ($1, 'company', 'PER', 'dropped: archived company', 'final')", [s.w.ws]);
+      await s.w.q("update core.tasks set status = 'done' where id = $1", [other]);
+      await s.w.q("insert into core.comments (workspace_id, task_id, author, authority, body) values ($1, $2, '{\"kind\":\"system\"}', 'external', $3)", [s.w.ws, other, `${long}\n\nmore`]);
+      await s.w.task(s.ada, { title: "Fix the wake", parent: s.task });
+      doubt(s, "set", "paperclip_tasks.task_set_status", { issue: `WOR-${n}`, status: "done" });
+      doubt(s, "set-other", "paperclip_tasks.task_set_status", { issue: `WOR-${n}`, status: "in_progress" });
+      doubt(s, "said", "paperclip_tasks.task_comment", { body: long });
+      doubt(s, "said-there", "paperclip_tasks.task_comment", { issue: `WOR-${n}`, body: long });
+      doubt(s, "short", "paperclip_tasks.task_comment", { body: "ok" });
+      doubt(s, "handed", "paperclip_tasks.task_delegate", { agent: "ada", title: "Fix the wake", description: "d" });
+      doubt(s, "nowhere", "paperclip_tasks.task_delegate", { agent: "ada", title: "Never filed", description: "d" });
+      // The same title handed to another agent, and a comment that also reopens: no proof of this write's whole effect.
+      doubt(s, "handed-other", "paperclip_tasks.task_delegate", { agent: "bob", title: "Fix the wake", description: "d" });
+      doubt(s, "reopened", "paperclip_tasks.task_comment", { issue: `WOR-${n}`, body: long, reopen: true });
+      doubt(s, "unknown-issue", "paperclip_tasks.task_set_status", { issue: "WOR-99999", status: "done" });
+      // A dropped company's identifier names no task here, whatever its number.
+      doubt(s, "dropped", "paperclip_tasks.task_set_status", { issue: `PER-${n}`, status: "done" });
+      await importObligations(s.ctx);
+      expect(await settle(s, facts({}))).toEqual({ settled: 4, kept: 7 });
+      expect(await Promise.all(["set", "set-other", "said", "said-there", "short", "handed", "nowhere", "unknown-issue", "dropped", "handed-other", "reopened"].map((id) => stateOf(s, id)))).toEqual(["delivered", "unknown", "delivered", "delivered", "unknown", "delivered", "unknown", "unknown", "unknown", "unknown", "unknown"]);
     });
 
     test("a vendor that cannot be read leaves the doubt for the next pass, and a pass without a code host asks nothing", async () => {
@@ -347,7 +381,7 @@ describe("cutover effects", () => {
       expect(await settle(s, down)).toEqual({ settled: 0, kept: 1 });
       expect(await settle(s, {})).toEqual({ settled: 0, kept: 1 });
       expect(await stateOf(s, "p")).toBe("unknown");
-      expect(await settle(s, facts({ "o/r:b": "open" }))).toEqual({ settled: 1, kept: 0 });
+      expect(await settle(s, facts({ "o/r:b": { state: "open", head: "a".repeat(40) } }))).toEqual({ settled: 1, kept: 0 });
     });
   });
 
@@ -358,6 +392,8 @@ describe("cutover effects", () => {
     const gates = await s.w.q("select id, status, assignee_user_id from core.tasks where title like 'The move to the new core is finishing'");
     expect(gates).toHaveLength(1);
     expect(gates[0]).toMatchObject({ status: "open", assignee_user_id: s.w.ownerId });
+    // An agent finds it by its label (task_list's `label`), to block on it.
+    expect((await s.w.q("select labels from core.tasks where id = $1", [gates[0].id]))[0].labels).toEqual(["cutover"]);
     const waiting = await s.w.task(s.ada, { title: "waits for the move" });
     const blocked = await s.w.tx((x) => block({ ...s.ctx.work!, tx: x.tx, ws: x.ws }, waiting, [gates[0].id], { actor: { kind: "agent", agent: s.ada, attempt: "x" as never }, authority: "external" }));
     expect(blocked).toEqual({ ok: true });

@@ -70,7 +70,9 @@ const boardLink = (number: number) => (process.env.AIDENHQ_BOARD_ORIGIN ? `${pro
 // step), and a task blocked on it resumes by itself when it closes. Agents wait on it instead of polling a chat for "done".
 const GATE_MARKER = "import:cutover-gate";
 const GATE_TITLE = "The move to the new core is finishing";
-const GATE_BODY = "Open while the move to the new core finishes; it closes by itself when the move is done. Block a task on this one to wait for that.";
+/** The gate's label: `task_list` with this label finds it, so an agent that must wait for the move finds the task to block on. */
+export const GATE_LABEL = "cutover";
+const GATE_BODY = `Open while the move to the new core finishes; it closes by itself when the move is done. Block a task on this one to wait for that (task_list label "${GATE_LABEL}" finds it).`;
 
 /** Opens the cutover's gate (import step, tail): once by its effect key, a rerun reuses it. Held by the owner, whom it never asks for anything. */
 export async function openGate(ctx: StepCtx): Promise<Counts> {
@@ -81,6 +83,8 @@ export async function openGate(ctx: StepCtx): Promise<Counts> {
     const owner = (await tx.query("select id from core.users where workspace_id = $1 and role = 'owner'", [ctx.ws])).rows[0];
     if (!owner) return;
     const gate = await createTask({ ...work, tx, ws: ctx.ws }, { title: GATE_TITLE, body: GATE_BODY, assignee: { user: UserId.parse(owner.id) }, markers: [GATE_MARKER], by: { kind: "system" }, authority: "owner", effect: { key: GATE_MARKER, item: GATE_MARKER } });
+    // Filed with its label, as part of the filing (a planning change would be an event the verification owns no line for).
+    await tx.query("update core.tasks set labels = array[$3] where workspace_id = $1 and id = $2 and not ($3 = any(labels))", [ctx.ws, gate, GATE_LABEL]);
     // The import's own task, as its other self-tasks are: verification reads it as owned by an obligation.
     await tx.query("insert into cutover.obligations (workspace_id, key, store, legacy_state, disposition, task_id, payload) values ($1, $2, 'core', 'cutover-gate', 'imported', $3, '{}') on conflict do nothing", [ctx.ws, GATE_MARKER, gate]);
   });
@@ -119,10 +123,9 @@ export async function postReport(store: Store, deps?: WorkDeps): Promise<string>
   };
   let posted = "";
   await store.tx(async (tx) => {
-    // The move is done: whatever waits on the gate resumes. The gate is locked before this transaction appends any event, the order a
-    // `task_block` on it takes (the task, then the event head), so the two never deadlock.
-    const gate = (await tx.query("select o.task_id from cutover.obligations o join core.tasks t on t.workspace_id = o.workspace_id and t.id = o.task_id where o.workspace_id = $1 and o.key = $2 and t.status not in ('done', 'cancelled')", [ws, GATE_MARKER])).rows[0];
-    if (gate) await close({ ...work, tx, ws }, TaskId.parse(gate.task_id), "done", { kind: "system" }, { key: `${GATE_MARKER}:done`, item: `${GATE_MARKER}:done` });
+    // The gate's row is locked first, the order a `task_block` on it takes (the task, then the event head); the report task is filed
+    // next, as any task is (its number, then the event head); the gate closes last. So no other transaction meets these locks reversed.
+    const gate = (await tx.query("select t.id from cutover.obligations o join core.tasks t on t.workspace_id = o.workspace_id and t.id = o.task_id where o.workspace_id = $1 and o.key = $2 and t.status not in ('done', 'cancelled') for no key update of t", [ws, GATE_MARKER])).rows[0];
     // The owner's own copy of the list. It is filed here, before the notice, so a retried `finish` reuses the same task and
     // the notice's text names it; the effect key makes the second run return the recorded task instead of filing another.
     // The owner's copy is the only place past the cap: name its page, else say it is on the Board; with no owner at all the
@@ -141,6 +144,8 @@ export async function postReport(store: Store, deps?: WorkDeps): Promise<string>
       const link = boardLink(z.coerce.number().parse((await tx.query("select number from core.tasks where workspace_id = $1 and id = $2", [ws, id])).rows[0]?.number));
       where = link ? `: ${link}` : " on the Board";
     }
+    // The move is done: whatever waits on the gate resumes.
+    if (gate) await close({ ...work, tx, ws }, TaskId.parse(gate.id), "done", { kind: "system" }, { key: `${GATE_MARKER}:done`, item: `${GATE_MARKER}:done` });
     posted = text(where);
     await recordNotice(tx, ws, { source: "import", key: "report", actor: { kind: "system" }, notice: { kind: "report", text: posted } });
   });

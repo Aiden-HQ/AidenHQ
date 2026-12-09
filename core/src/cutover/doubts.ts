@@ -6,7 +6,7 @@ import type { Writes } from "../writes/index.ts";
 
 // A write that may have been sent before the cutover is imported `unknown` and held by a self-task that waits on the owner. The
 // owner cannot know either, so each is settled here from the system of record, keyed by the legacy kind the import kept in the
-// write's origin: a pull request that exists, a merge that happened, a task that is closed. Only a doubt no proof settles stays
+// write's origin: a pull request that exists, a merge that happened, a task closed, set, commented on or delegated as the write said. Only a doubt no proof settles stays
 // the owner's. The pass reads every imported unknown write, so it settles a cutover's doubts however long ago they were imported.
 
 export type PullState = "open" | "merged" | "closed" | "none";
@@ -15,11 +15,52 @@ export type PullFact = { state: PullState; head?: string };
 export type DoubtFacts = {
   /** The pull request `repo#number`, or the newest one whose head is `branch` (`none`: no pull request at all). */
   pull?(repo: string, q: { number: number } | { branch: string }): Promise<PullFact>;
+  /** Whether commit `sha` is `head` or one of its ancestors in `repo`. */
+  contains?(repo: string, sha: string, head: string): Promise<boolean>;
 };
 
-const Row = z.object({ id: z.string(), kind: z.string(), args: z.unknown(), status: z.string().nullable() });
-const Finish = z.object({ issue: z.string().optional() });
-const Pushes = z.object({ only: z.array(z.object({ repo: z.string(), branch: z.string() })).min(1) });
+const Row = z.object({ id: z.string(), workspace_id: z.string(), task_id: z.string().nullable(), kind: z.string(), args: z.unknown(), status: z.string().nullable() });
+const Finish = z.object({ issue: z.string().optional(), comment: z.string().optional() });
+const SetStatus = z.object({ issue: z.string().optional(), status: z.string().min(1) });
+const Comment = z.object({ issue: z.string().optional(), body: z.string(), reopen: z.boolean().optional() });
+const Delegate = z.object({ parent: z.string().optional(), title: z.string().min(1), agent: z.string().min(1) });
+/** A comment this long, at least, is distinctive enough to stand for itself anywhere (a short one counts only on its named task). */
+const COMMENT_PROOF_MIN = 40;
+
+/** The imported tasks as their writes named them: a legacy identifier by the number the import kept, Paperclip's id by the import's map. */
+type Tasks = {
+  /** The task a legacy `issue` (an identifier, `<prefix>-<number>`, or Paperclip's id) became, else the write's own; undefined when unknown. */
+  resolve(r: z.infer<typeof Row>, issue: string | undefined): Promise<{ id: string; status: string } | undefined>;
+  /** A comment holding all of `text` exists (on `task` when named). */
+  comment(ws: string, text: string, task?: string): Promise<boolean>;
+  /** A child of `parent` with this title, assigned to the agent of this key or name, exists. */
+  child(ws: string, parent: string, title: string, agent: string): Promise<boolean>;
+};
+
+function storeTasks(store: Store): Tasks {
+  const one = async (sql: string, args: unknown[]): Promise<unknown> => (await store.pool.query(sql, args)).rows[0];
+  return {
+    async resolve(r, issue) {
+      const Found = z.object({ id: z.string(), status: z.string() }).optional();
+      if (issue === undefined) return r.task_id ? Found.parse(await one("select id::text, status from core.tasks where workspace_id = $1 and id = $2", [r.workspace_id, r.task_id])) : undefined;
+      // An imported task keeps its Paperclip number, and only one company's issues are imported: `<prefix>-<n>` is task n, unless the
+      // prefix is a company the import dropped (listed in its report). Paperclip's own id maps through the import's map.
+      const ident = /^([A-Za-z][A-Za-z0-9]*)-(\d{1,9})$/.exec(issue);
+      if (ident) {
+        if (await one("select 1 from cutover.report where workspace_id = $1 and kind = 'company' and ref = $2", [r.workspace_id, ident[1]])) return undefined;
+        return Found.parse(await one("select t.id::text, t.status from core.tasks t join cutover.idmap m on m.workspace_id = t.workspace_id and m.kind = 'task' and m.new_id = t.id::text where t.workspace_id = $1 and t.number = $2", [r.workspace_id, Number(ident[2])]));
+      }
+      return Found.parse(await one("select t.id::text, t.status from cutover.idmap m join core.tasks t on t.workspace_id = m.workspace_id and t.id::text = m.new_id where m.workspace_id = $1 and m.kind = 'task' and m.legacy_id = $2", [r.workspace_id, issue]));
+    },
+    async comment(ws, text, task) {
+      return Boolean(await one(`select 1 from core.comments where workspace_id = $1 and strpos(body, $2) > 0${task ? " and task_id::text = $3" : ""} limit 1`, task ? [ws, text, task] : [ws, text]));
+    },
+    async child(ws, parent, title, agent) {
+      return Boolean(await one("select 1 from core.tasks t join core.agents a on a.workspace_id = t.workspace_id and a.id = t.assignee_agent_id where t.workspace_id = $1 and t.parent_id::text = $2 and t.title = $3 and (a.key = $4 or lower(a.name) = lower($4)) limit 1", [ws, parent, title, agent]));
+    },
+  };
+}
+const Pushes = z.object({ only: z.array(z.object({ repo: z.string(), branch: z.string(), sha: z.string().optional() })).min(1) });
 const Merges = z.object({ prs: z.array(z.object({ repo: z.string(), number: z.number().int(), head: z.string().optional() })).min(1) });
 
 type Verdict = { outcome: "delivered" | "failed"; proof: string } | undefined;
@@ -31,14 +72,19 @@ function all<T>(states: T[], yes: (s: T) => boolean, said: { yes: string; no: st
   return undefined;
 }
 
-async function judge(r: z.infer<typeof Row>, facts: DoubtFacts): Promise<Verdict> {
+async function judge(r: z.infer<typeof Row>, facts: DoubtFacts, tasks: Tasks): Promise<Verdict> {
   switch (r.kind) {
     case "github.pr": {
       const a = Pushes.safeParse(r.args);
       if (!a.success || !facts.pull) return undefined;
-      // A pull request on the branch at any head: the agent may have pushed fixes to it since it was opened.
-      const states = await Promise.all(a.data.only.map(async (p) => (await facts.pull?.(p.repo, { branch: p.branch }))?.state ?? "none"));
-      return all(states, (s) => s !== "none", { yes: "a pull request exists for each branch", no: "no pull request exists for any of its branches" });
+      // A pull request on the branch whose head holds the commit this write published (the agent may have pushed fixes since): a pull
+      // request that was already there before a republish proves nothing about this one. No pull request on any branch: it failed.
+      const got = await Promise.all(a.data.only.map(async (p) => ({ p, f: (await facts.pull?.(p.repo, { branch: p.branch })) ?? { state: "none" as const } })));
+      if (got.every(({ f }) => f.state === "none")) return { outcome: "failed", proof: "no pull request exists for any of its branches" };
+      for (const { p, f } of got) {
+        if (f.state === "none" || !p.sha || !f.head || !facts.contains || !(await facts.contains(p.repo, p.sha, f.head))) return undefined;
+      }
+      return { outcome: "delivered", proof: "each branch's pull request holds the published commit" };
     }
     case "github.merge": {
       const a = Merges.safeParse(r.args);
@@ -48,10 +94,39 @@ async function judge(r: z.infer<typeof Row>, facts: DoubtFacts): Promise<Verdict
       if (got.some(({ p, f }) => f.state === "merged" && p.head && f.head !== p.head)) return undefined;
       return all(got.map(({ f }) => f.state), (s) => s === "merged", { yes: "each pull request is merged", no: "none of its pull requests is merged" });
     }
-    // A finish with no issue named closes the write's own task: done now means it took effect (anything else proves nothing). One that
-    // names another issue stays the owner's: the legacy identifier is not kept, so the task it means cannot be told with certainty.
-    case "paperclip_tasks.task_finish":
-      return Finish.safeParse(r.args).data?.issue === undefined && r.status === "done" ? { outcome: "delivered", proof: "the task is done" } : undefined;
+    // A finish closes its task with its summary: the task done and that summary on it (a task closed another way proves nothing).
+    case "paperclip_tasks.task_finish": {
+      const a = Finish.safeParse(r.args);
+      if (!a.success) return undefined;
+      const t = await tasks.resolve(r, a.data.issue);
+      const said = a.data.comment?.trim();
+      if (t?.status !== "done" || !said) return undefined;
+      return (await tasks.comment(r.workspace_id, said, t.id)) ? { outcome: "delivered", proof: "the task is done with its summary" } : undefined;
+    }
+    // The task stands in the status the write set (a later move away proves nothing either way).
+    case "paperclip_tasks.task_set_status": {
+      const a = SetStatus.safeParse(r.args);
+      if (!a.success) return undefined;
+      const t = await tasks.resolve(r, a.data.issue);
+      return t?.status === a.data.status ? { outcome: "delivered", proof: `the task is ${a.data.status}` } : undefined;
+    }
+    // The whole comment is there: on its task when the write named one that resolves, else anywhere when it is long enough to be its own.
+    case "paperclip_tasks.task_comment": {
+      const a = Comment.safeParse(r.args);
+      const text = a.data?.body.trim() ?? "";
+      // A comment that also reopens a closed task may have landed without its reopen: no proof of both, no settling.
+      if (!a.success || a.data.reopen || (text.length < COMMENT_PROOF_MIN && a.data.issue === undefined)) return undefined;
+      const t = a.data.issue === undefined ? undefined : await tasks.resolve(r, a.data.issue);
+      if (a.data.issue !== undefined && !t) return undefined;
+      return text && (await tasks.comment(r.workspace_id, text, t?.id)) ? { outcome: "delivered", proof: "the comment is on the task" } : undefined;
+    }
+    // The delegated task exists: a child of its parent (the write's own task by default) with its title, assigned to the agent it named.
+    case "paperclip_tasks.task_delegate": {
+      const a = Delegate.safeParse(r.args);
+      if (!a.success) return undefined;
+      const parent = await tasks.resolve(r, a.data.parent);
+      return parent && (await tasks.child(r.workspace_id, parent.id, a.data.title, a.data.agent)) ? { outcome: "delivered", proof: "the delegated task exists" } : undefined;
+    }
     default:
       return undefined;
   }
@@ -63,17 +138,18 @@ async function judge(r: z.infer<typeof Row>, facts: DoubtFacts): Promise<Verdict
  */
 export async function settleDoubts(d: { store: Store; writes: Writes; work: WorkDeps; facts: DoubtFacts }): Promise<{ settled: number; kept: number }> {
   const { rows } = await d.store.pool.query(
-    `select w.workspace_id, w.id, w.args, w.origin->'request'->>'kind' as kind, t.status
+    `select w.workspace_id, w.id, w.task_id::text as task_id, w.args, w.origin->'request'->>'kind' as kind, t.status
      from core.writes w left join core.tasks t on t.workspace_id = w.workspace_id and t.id = w.task_id
      where w.state = 'unknown' and w.origin->>'kind' = 'import' and w.wait_task is not null order by w.created_at`,
   );
+  const tasks = storeTasks(d.store);
   let settled = 0;
   let kept = 0;
   for (const raw of rows) {
     const ws = WorkspaceId.parse(raw.workspace_id);
     const r = Row.parse({ ...raw, kind: raw.kind ?? "" });
     try {
-      const v = await judge(r, d.facts);
+      const v = await judge(r, d.facts, tasks);
       if (!v) {
         kept++;
         continue;
@@ -129,6 +205,15 @@ export function githubDoubtFacts(d: { credential(repo: string): Promise<string>;
       if (r.status !== 200) throw new Error(`GitHub said ${r.status} for ${repo}'s pull requests on ${q.branch}`);
       const found = z.array(Pull).parse(r.json).filter((p) => p.head?.ref === q.branch);
       return found[0] ? factOf(found[0]) : { state: "none" };
+    },
+    async contains(repo, sha, head) {
+      if (sha === head) return true;
+      // GitHub's compare: `head` is the commit or ahead of it exactly when the commit is in its history.
+      const r = await get(repo, `/compare/${encodeURIComponent(sha)}...${encodeURIComponent(head)}`);
+      if (r.status === 404) return false;
+      if (r.status !== 200) throw new Error(`GitHub said ${r.status} comparing ${repo} ${sha.slice(0, 12)}...${head.slice(0, 12)}`);
+      const status = z.looseObject({ status: z.string() }).parse(r.json).status;
+      return status === "ahead" || status === "identical";
     },
   };
 }
