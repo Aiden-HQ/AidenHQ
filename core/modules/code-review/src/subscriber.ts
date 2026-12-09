@@ -353,32 +353,37 @@ async function closeAll(tx: Tx, r: { repo: string; number: number; author: strin
   return any;
 }
 
-// One answer starts at a line that opens with an answer word; a comment may hold several.
-const ANSWER_START = /^ {0,3}(?=(?:fixed|disputed|by design|won['’]?t fix)\b)/gim;
+// One answer starts at a line that opens with an answer word and its colon or dash; a comment may hold several.
+const ANSWER_START = /^ {0,3}(?=(?:fixed|disputed|by design|won['’]?t fix)\s*(?::|[-–—]\s))/gim;
 
 /**
  * A top-level PR comment that answers findings by naming them: `fixed: <finding id> what changed` (or disputed, by design, won't
  * fix), one per line or paragraph, from the PR's author or someone with write access. It is the one way to answer a finding the
  * review posted in its body, which has no thread of its own (the review body shows each one's id and this form). Each id must be an
  * open finding of this PR whose review was posted, so a comment that merely starts with `fixed` closes nothing. An answer whose
- * first word is no finding id (a commit sha, say) names its finding by the title it starts with, when exactly one open finding has
- * it. Undefined when no answer in it closes anything.
+ * first word is no finding id (a commit sha, say) names its finding by the full title it starts with, then says what changed. Fenced
+ * examples are no answers. Undefined when no answer in it closes anything.
  */
 async function onAnswer(ctx: HostApi, tx: Tx, entry: Entry, r: { repo: string; number: number; author: string; body: string }, position: string): Promise<CallEffect[] | undefined> {
   // Like the `aiden review` command, an answer starts outside an indented code block.
   if (!/^ {0,3}\S/.test(r.body)) return undefined;
-  const open = (await tx.query("select f.id, f.title from findings f where f.repo = $1 and f.number = $2 and f.outcome is null and exists (select 1 from run_findings rf join runs x on x.id = rf.run where x.repo = f.repo and x.number = f.number and rf.id = f.id and x.posted = 'posted')", [r.repo, r.number])).rows.map((f) => ({ id: text(f.id), title: text(f.title).toLowerCase().trim() }));
+  const all = (await tx.query("select f.id, f.title, f.outcome is null as open from findings f where f.repo = $1 and f.number = $2 and exists (select 1 from run_findings rf join runs x on x.id = rf.run where x.repo = f.repo and x.number = f.number and rf.id = f.id and x.posted = 'posted')", [r.repo, r.number])).rows.map((f) => ({ id: text(f.id), title: text(f.title).toLowerCase().trim(), open: f.open === true }));
   const answers: { id: string; said: { word: string; reason: string } }[] = [];
-  for (const part of r.body.split(ANSWER_START).map((x) => x.trim()).filter(Boolean)) {
+  // An example in a code fence is no answer.
+  for (const part of r.body.replace(/^ {0,3}(`{3,}|~{3,})[\s\S]*?(?:^ {0,3}\1[`~]*[ \t]*$|(?![\s\S]))/gm, "").split(ANSWER_START).map((x) => x.trim()).filter(Boolean)) {
     const said = answerOf(part);
     const named = said ? NAMED.exec(said.reason) : null;
     if (!said || !named?.[2]) continue;
-    const byId = open.find((f) => f.id === named[2]);
-    const asked = [said.reason, named[3] ?? ""].map((x) => x.toLowerCase().trim());
-    const titled = open.filter((f) => f.title.length >= 12 && asked.some((x) => x.startsWith(f.title)));
-    const found = byId ?? (titled.length === 1 ? titled[0] : undefined);
-    if (!found) continue;
-    answers.push({ id: found.id, said: { word: said.word, reason: byId ? (named[3] ?? "") : said.reason } });
+    const byId = all.find((f) => f.open && f.id === named[2]);
+    if (byId) { answers.push({ id: byId.id, said: { word: said.word, reason: named[3] ?? "" } }); continue; }
+    // The longest finding title the answer starts with (after a sha, or alone), then its reason: it names that finding if still open.
+    for (const rest of [named[3] ?? "", said.reason]) {
+      const lower = rest.toLowerCase().trim();
+      const t = all.filter((f) => f.title.length >= 12 && lower.startsWith(f.title) && !/\w/.test(lower[f.title.length] ?? " ")).sort((x, y) => y.title.length - x.title.length)[0];
+      if (!t) continue;
+      if (t.open) answers.push({ id: t.id, said: { word: said.word, reason: rest.trim().slice(t.title.length).replace(/^[\s:,.;\-–—]+/, "") } });
+      break;
+    }
   }
   const pr = answers.length && r.author ? await answerable(ctx, tx, r) : undefined;
   if (!pr || !(await closeAll(tx, r, answers))) return undefined;
