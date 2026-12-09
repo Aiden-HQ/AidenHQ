@@ -10,8 +10,8 @@ import type { Subject } from "../settings/index.ts";
 import { listed } from "./idmap.ts";
 import { withSqlite } from "./legacy.ts";
 import { TOOL_RENAMES } from "./map.ts";
+import { AGENT_DROPPED, HEARTBEAT_HOURS, checkInCron } from "./port-map.ts";
 import type { Counts, StepCtx } from "./step.ts";
-import type { Manifest } from "@aidenhq/core-sdk";
 
 // Plan Decision 8: only what differs from the new manifests' defaults is saved (`via: "import"`). Saving every value
 // would mark every subject `overridden`, and no later manifest change would ever reach it again. Everything dropped or
@@ -139,30 +139,92 @@ export async function teamsFinal(ctx: StepCtx): Promise<Counts> {
   return counts;
 }
 
+/** Legacy `overrides.agents` fields the new core holds as the agent's own field of the same name. */
+const AgentField = z.enum(["name", "title", "description", "max_parallel"]);
+/** Why each legacy override the new core has no place for is not carried (port-map's reasons for the same agent keys). */
+const OVERRIDE_DROPPED: Record<string, string> = {
+  ...AGENT_DROPPED,
+  handbook_fork: "forks are dropped in the new core, which runs the module's handbook (the instance's rules for the agent are carried)",
+};
+const AgentRow = z.object({ id: AgentId, model: z.string(), effort: z.string().nullable(), skills: z.array(z.string()).nullable(), models: z.unknown() });
+
 /**
- * An instance's own title and description for an agent (`overrides.agents.<key>.title|description`) carry as the same overrides:
- * the module's text stays the agent's Reset default. After the teams step, so a team member's text lands on its row.
+ * An instance's own `overrides.agents.<key>` fields carry as the agent's own overrides (the module's value stays its Reset
+ * default): its name, title, description and max_parallel; its model and reasoning effort as its OpenRouter pick (legacy ran
+ * OpenRouter only); its heartbeat as its check-in's time or pause. Its skills were added by the instance's library, which the
+ * local-modules step ported: a skill change not in effect on the agent is listed. Every other field is listed with why. After the
+ * teams step, so a team member's fields land on its row; `connections` is the grants step's.
  */
-export async function agentTextFinal(ctx: StepCtx): Promise<Counts> {
+export async function agentOverridesFinal(ctx: StepCtx): Promise<Counts> {
   const counts = empty();
+  const issues: { ref: string; why: string }[] = [];
   const agents = readInstance(ctx.src.root)?.overrides?.agents ?? {};
-  for (const [key, fields] of Object.entries(agents)) {
-    for (const field of ["title", "description"] as const) {
-      const text = z.string().trim().min(1).safeParse(fields?.[field]);
-      if (!text.success) continue;
+  /** Saves each change in turn; the first refusal is why the field is not carried. */
+  const save = async (...changes: [Subject, unknown][]): Promise<string | undefined> => {
+    for (const [subject, value] of changes) {
+      const r = await saveIfDiffers(ctx, subject, value);
+      if (r !== "saved" && r !== "same") return "refused" in r ? r.refused : "the core has no such field";
+    }
+    return undefined;
+  };
+  // `overrides.all.skills` was the skills every agent got: the `agent_skills_all` setting now.
+  const every = z.object({ skills: z.object({ add: z.array(z.string()).default([]), remove: z.array(z.string()).default([]) }).nullish() }).loose().nullish().catch(undefined).parse(readInstance(ctx.src.root)?.overrides?.["all"])?.skills;
+  if (every) {
+    counts.legacy++;
+    const why = await save([{ kind: "setting", key: "agent_skills_all" }, every.add]);
+    if (why === undefined && !every.remove.length) counts.imported++;
+    else {
+      issues.push({ ref: "overrides.all.skills", why: why ?? `remove ${every.remove.join(", ")}: the new core has no skill removal for every agent` });
+      dropped(counts, "not_carried");
+    }
+  }
+  for (const [key, raw] of Object.entries(agents)) {
+    const fields = raw ?? {};
+    const found = (await ctx.owner.pool.query("select id, model, effort, skills, models from core.agents where workspace_id = $1 and key = $2", [ctx.ws, key])).rows[0];
+    const row = found ? AgentRow.parse(found) : undefined;
+    for (const [field, value] of Object.entries(fields)) {
+      // The model and its effort are one pick, carried on the model when both are set; connections are the grants step's.
+      if (field === "connections" || value == null || (field === "reasoning_effort" && fields.model != null)) continue;
       counts.legacy++;
-      const row = (await ctx.owner.pool.query("select id from core.agents where workspace_id = $1 and key = $2", [ctx.ws, key])).rows[0];
-      const id = AgentId.safeParse(row?.id);
-      const r = id.success ? await saveIfDiffers(ctx, { kind: "agent", agent: id.data, field }, text.data) : { missing: true as const };
-      if (r === "saved" || r === "same") counts.imported++;
+      const why = !row ? "the core has no such agent" : await carryOverride(ctx, key, row, field, value, fields, save);
+      if (why === undefined) counts.imported++;
       else {
-        const why = "refused" in r ? r.refused : "the core has no such agent";
-        await ctx.owner.tx((tx) => listed(tx, ctx.ws, ctx.stage, { kind: "setting", ref: `overrides.agents.${key}.${field}`, why }));
-        dropped(counts, "refused");
+        issues.push({ ref: `overrides.agents.${key}.${field}`, why });
+        dropped(counts, row ? "not_carried" : "no_agent");
       }
     }
   }
+  await ctx.owner.tx(async (tx) => {
+    for (const i of issues) await listed(tx, ctx.ws, ctx.stage, { kind: "setting", ...i });
+  });
   return counts;
+}
+
+/** One override field onto the agent: undefined when it is in effect, else why not. */
+async function carryOverride(ctx: StepCtx, key: string, row: z.infer<typeof AgentRow>, field: string, value: unknown, fields: Record<string, unknown>, save: (...changes: [Subject, unknown][]) => Promise<string | undefined>): Promise<string | undefined> {
+  const own = AgentField.safeParse(field);
+  if (own.success) return save([{ kind: "agent", agent: row.id, field: own.data }, typeof value === "string" ? value.trim() : value]);
+  if (field === "model" || field === "reasoning_effort") {
+    const model = String(fields.model ?? row.model).replace(/^openrouter\//, "");
+    if (model.startsWith("role:")) return `the agent runs its role's pick (${model}): choose its model in the agent's Models`;
+    const picks = z.record(z.string(), z.unknown()).catch({}).parse(row.models);
+    return save([{ kind: "agent", agent: row.id, field: "models" }, { ...picks, openrouter: { model, effort: String(fields.reasoning_effort ?? row.effort ?? "high") } }]);
+  }
+  if (field === "heartbeat") {
+    const hours = value === true ? 4 : value === false ? 0 : typeof value === "number" && HEARTBEAT_HOURS.includes(value) ? value : undefined;
+    if (hours === undefined) return `${JSON.stringify(value)} is not true, false or a number of hours dividing 24`;
+    const [line] = (await ctx.owner.pool.query("select id from core.schedules where workspace_id = $1 and agent_id = $2 and key ~ ('^[a-z0-9_-]+\\.' || $3 || '-check-in$')", [ctx.ws, row.id, key])).rows;
+    if (!line) return "the agent has no check-in in the new core";
+    const schedule = z.uuid().parse(line.id);
+    return hours ? save([{ kind: "schedule", schedule, field: "cron" }, checkInCron(key, hours)], [{ kind: "schedule", schedule, field: "paused" }, false]) : save([{ kind: "schedule", schedule, field: "paused" }, true]);
+  }
+  if (field === "skills") {
+    const s = z.object({ add: z.array(z.string()).default([]), remove: z.array(z.string()).default([]) }).catch({ add: [], remove: [] }).parse(value);
+    const has = new Set(row.skills ?? []);
+    const off = [...s.add.filter((id) => !has.has(id)), ...s.remove.filter((id) => has.has(id))];
+    return off.length ? `${off.join(", ")}: the new core adds a skill to an agent through a module's agent_skills (a library skill: the instance library's, which the agent changes with library_change), not an override` : undefined;
+  }
+  return `${JSON.stringify(value)}: ${OVERRIDE_DROPPED[field] ?? "the new core has no such agent field"}`;
 }
 
 // ---- organisation
@@ -346,27 +408,6 @@ const key = (connection: string, tool: string) => `${connection}.${tool}`;
  * A legacy tool as the new core names it: the rename table first, else the same name when the connection has it. A tool
  * neither finds is dropped (and listed by the caller).
  */
-/** The report kind of a tool kept beyond an agent's legacy grants because its module's own code calls it as that agent. */
-export const GRANT_KEPT = "grant_kept";
-
-/**
- * The tools each agent's module calls as it (`calls.as`, `<connection>.<tool>` by agent key). Module code makes those calls, not
- * the agent's run, so legacy (which made them in code with no grant) never listed them: narrowing to legacy's grants would refuse
- * every one of them.
- */
-function moduleCalls(manifests: Iterable<Manifest>): Map<string, Set<string>> {
-  const out = new Map<string, Set<string>>();
-  for (const m of manifests) {
-    const as = m.calls?.["as"];
-    if (typeof as !== "string") continue;
-    for (const [c, ts] of Object.entries(m.calls ?? {})) {
-      if (c === "as" || c === "paused_by" || !Array.isArray(ts)) continue;
-      for (const t of ts) (out.get(as) ?? out.set(as, new Set()).get(as))?.add(`${c}.${t}`);
-    }
-  }
-  return out;
-}
-
 export function renamed(connection: string, tool: string, known: Map<string, Set<string>>): { connection: string; tool: string } | undefined {
   const to = TOOL_RENAMES[key(connection, tool)];
   if (to) {
@@ -406,7 +447,6 @@ export async function grantsFinal(ctx: StepCtx): Promise<Counts> {
   // Legacy's installed connections (compiled `mcp_servers`): the compiler drops an agent's empty tool list, so the grants
   // alone cannot tell a connection with no grants from one legacy never had.
   const legacyConns = legacyConnections(ctx.src.root, legacy);
-  const calls = moduleCalls(ctx.credentials?.manifests().values() ?? []);
   for (const g of Object.values(legacy.agents)) {
     const found = agents.get(g.key);
     if (!found) {
@@ -443,12 +483,6 @@ export async function grantsFinal(ctx: StepCtx): Promise<Counts> {
       const has = held.get(`${agent}\0${connection}`) ?? new Set<string>();
       // Never wider than the new manifests give: a legacy tool beyond them is listed and not carried.
       const tools = new Set([...all].filter((t) => has.has(t)));
-      // The module's own calls as this agent stay, as the manifest gives them.
-      for (const t of has) {
-        if (tools.has(t) || !calls.get(g.key)?.has(`${connection}.${t}`)) continue;
-        tools.add(t);
-        issues.push({ kind: GRANT_KEPT, ref: `${g.key}:${connection}.${t}`, why: "kept beyond the legacy grants: the agent's module calls it as this agent" });
-      }
       for (const t of all) {
         if (has.has(t)) continue;
         dropped(counts, "beyond_manifest");

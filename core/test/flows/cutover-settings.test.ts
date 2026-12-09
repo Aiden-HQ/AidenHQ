@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { afterEach, expect, test } from "bun:test";
 import { fileVault } from "../../src/modhost/index.ts";
 import { computersOpts, repoSettings } from "../../src/runtime/index.ts";
-import { importLegacy, type CredentialsPort, type ImportReport } from "../../src/cutover/index.ts";
+import { importLegacy, type ImportReport } from "../../src/cutover/index.ts";
 import { AgentId, TaskId, type AgentId as AgentIdT } from "../../src/kinds/index.ts";
 import { reserveKeyed } from "../../src/policy/index.ts";
 import { pendingStep, startScheduler, type PendingState } from "../../src/work/index.ts";
@@ -39,7 +39,7 @@ async function open(o: { env?: string; modules?: { name: string; enabled: boolea
   if (o.grants) write(join(root, "config/grants/grants.json"), JSON.stringify(o.grants));
   await w.db.owner.tx((tx) => paperclipSnapshot(tx, "cutover_pc"));
   const world = w;
-  const run = (extra: { ciRunners?: string; credentials?: CredentialsPort } = {}): Promise<ImportReport> => importLegacy(world.core.store, world.db.owner, { root, pcSchema: "cutover_pc", warehouseUrl: world.db.url }, "final", { now: () => new Date(), settings: world.s, only: ["settings", "grants", "pauses", "schedules", "spend"], ...extra });
+  const run = (extra: { ciRunners?: string } = {}): Promise<ImportReport> => importLegacy(world.core.store, world.db.owner, { root, pcSchema: "cutover_pc", warehouseUrl: world.db.url }, "final", { now: () => new Date(), settings: world.s, only: ["settings", "grants", "pauses", "schedules", "spend"], ...extra });
   return { w: world, mini, root, run };
 }
 
@@ -183,21 +183,28 @@ test("imported grants never widen: a tool beyond the manifest is listed, not car
   expect(await x.w.q("select 1 from core.grants g join core.agents a on a.id = g.agent_id where a.key = 'orphan'")).toEqual([]);
 });
 
-test("a tool the agent's module calls as it stays granted beyond the legacy grants, and is listed", async () => {
-  const x = await open();
-  await x.w.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'scouting', 'official', '', 'loaded')", [x.w.ws]);
-  const a: AgentIdT = await x.w.agent("scout", false, "scouting");
-  await x.w.tool("conn", "read1", "read");
-  await x.w.tool("conn", "write1", "write");
-  await x.w.tool("conn", "write2", "write");
-  await x.w.grantTools(a, "conn", ["read1", "write1", "write2"]);
-  // Legacy's module made the call in code with no grant: its agent held only read1.
-  write(join(x.root, "config/grants/grants.json"), JSON.stringify({ agents: { [randomUUID()]: { key: "scout", tools: { conn: ["read1"] } } } }));
-  const manifests = new Map([["scouting", { calls: { as: "scout", conn: ["write1"] } }]]);
-  const credentials = { manifests: () => manifests } as unknown as CredentialsPort;
-  const report = await x.run({ credentials });
-  expect((await x.w.q("select tool from core.grants where agent_id = $1 order by tool", [a])).map((r) => r.tool)).toEqual(["read1", "write1"]);
-  expect(report.listed.find((l) => l.kind === "grant_kept")?.ref).toBe("scout:conn.write1");
+test("an agent's legacy overrides carry as its own fields, and what the core has no place for is listed", async () => {
+  const x = await open({
+    instance: "overrides:\n  all:\n    skills: { add: [kit.style] }\n  agents:\n    steward:\n      max_parallel: 6\n      timeout_sec: 3600\n      heartbeat: 6\n      skills: { add: [library.owner-taste] }\n    reviewer:\n      max_parallel: 40\n      reasoning_effort: low\n      computer: true\n",
+  });
+  const steward = await x.w.agent("steward");
+  const reviewer = await x.w.agent("reviewer");
+  await x.w.q("update core.agents set model = 'openrouter/~vendor/model-a', effort = 'high' where id = $1", [reviewer]);
+  const checkIn = (await x.w.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at, key, module) values ($1, $2, '{}', '7 */4 * * *', 'UTC', now(), 'kit.steward-check-in', 'kit') returning id", [x.w.ws, steward]))[0].id;
+  const imp = () => importLegacy(x.w.core.store, x.w.db.owner, { root: x.root, pcSchema: "cutover_pc", warehouseUrl: x.w.db.url }, "final", { now: () => new Date(), settings: x.w.s, only: ["agent_overrides"] });
+  const report = await imp();
+  expect((await x.w.q("select max_parallel from core.agents where id = $1", [steward]))[0].max_parallel).toBe(6);
+  expect((await x.w.q("select models from core.agents where id = $1", [reviewer]))[0].models).toEqual({ openrouter: { model: "~vendor/model-a", effort: "low" } });
+  expect((await x.w.q("select cron, paused from core.schedules where id = $1", [checkIn]))[0]).toEqual({ cron: "42 */6 * * *", paused: false });
+  const refs = report.listed.filter((l) => l.ref.startsWith("overrides.agents.")).map((l) => l.ref).sort();
+  // A value the core refuses (max_parallel above 10), a retired field and a skill not in effect are each listed, never dropped quietly.
+  expect(refs).toEqual(["overrides.agents.reviewer.computer", "overrides.agents.reviewer.max_parallel", "overrides.agents.steward.skills", "overrides.agents.steward.timeout_sec"]);
+  expect(await x.w.q("select value from core.settings where key = 'agent_skills_all'")).toEqual([{ value: ["kit.style"] }]);
+  expect(report.counts["agent_overrides"]).toEqual({ legacy: 8, imported: 4, dropped: { not_carried: 4 } });
+  // Again: nothing new is saved.
+  const revs = (await x.w.q("select count(*)::int as n from core.revisions"))[0].n;
+  await imp();
+  expect((await x.w.q("select count(*)::int as n from core.revisions"))[0].n).toBe(revs);
 });
 
 test("a migrated install is onboarded: Home shows it no Get started and no first teammate", async () => {

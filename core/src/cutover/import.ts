@@ -8,7 +8,7 @@ import type { Settings } from "../settings/index.ts";
 import type { WorkDeps } from "../work/index.ts";
 import type { Writes } from "../writes/index.ts";
 import { importBoard, importMarkers, importMemoryFiles, importProjects } from "./board.ts";
-import { grantsFinal, modelsTail, pausesFinal, schedulesFinal, organisationTail, settingsFinal, teamsFinal, agentTextFinal } from "./settings.ts";
+import { grantsFinal, modelsTail, pausesFinal, schedulesFinal, organisationTail, settingsFinal, teamsFinal, agentOverridesFinal } from "./settings.ts";
 import { spendFinal } from "./spend.ts";
 import { pgDumpSchema, warehousePre, warehouseTail } from "./warehouse.ts";
 import { TASK_STEPS } from "./tasks.ts";
@@ -51,7 +51,7 @@ export const STEPS: ImportStep[] = [
   { name: "local_modules", stage: "final", run: localModulesFinal },
   // The team members are agents before the agents step maps the legacy ones.
   { name: "teams", stage: "final", run: teamsFinal },
-  { name: "agent_text", stage: "final", run: agentTextFinal },
+  { name: "agent_overrides", stage: "final", run: agentOverridesFinal },
   ...TASK_STEPS,
   // After the tasks step, which keeps legacy task numbers.
   { name: "local_modules_task", stage: "final", run: localModulesTask },

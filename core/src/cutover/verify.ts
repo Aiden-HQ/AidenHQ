@@ -13,7 +13,7 @@ import type { CarriedState } from "./credentials.ts";
 import { KIND } from "./idmap.ts";
 import { DROP_REASONS } from "./map.ts";
 import { companies } from "./tasks.ts";
-import { GRANT_KEPT, GrantsJson, legacyConnections, readJson, renamed } from "./settings.ts";
+import { GrantsJson, legacyConnections, readJson, renamed } from "./settings.ts";
 import { warehouseDiff } from "./warehouse.ts";
 import { runProblems } from "./runs.ts";
 import { LEGACY_VAPID, Vapid } from "./vault.ts";
@@ -161,8 +161,6 @@ async function grantProblems(c: Ctx): Promise<string[]> {
   const known = new Map<string, Set<string>>();
   for (const t of await c.rows(Pair, "select connection as a, tool as b from core.tools where workspace_id = $1", [c.ws])) known.set(t.a, (known.get(t.a) ?? new Set()).add(t.b));
   const connections = legacyConnections(c.src.root, legacy);
-  // A tool the import kept because the agent's module calls it as that agent (settings.ts moduleCalls).
-  const kept = new Set((await c.rows(z.object({ ref: z.string() }), "select ref from cutover.report where workspace_id = $1 and kind = $2", [c.ws, GRANT_KEPT])).map((r) => r.ref));
   const problems: string[] = [];
   for (const g of Object.values(legacy.agents)) {
     const [agent] = await c.rows(Id, "select id::text as id from core.agents where workspace_id = $1 and key = $2", [c.ws, g.key]);
@@ -170,7 +168,7 @@ async function grantProblems(c: Ctx): Promise<string[]> {
     for (const connection of connections) {
       const allowed = new Set((g.tools[connection] ?? []).flatMap((t) => renamed(connection, t, known) ?? []).map((t) => `${t.connection}.${t.tool}`));
       const effective = await c.rows(Pair, "select connection as a, tool as b from core.grants where workspace_id = $1 and agent_id::text = $2 and connection = $3", [c.ws, agent.id, connection]);
-      for (const e of effective) if (!allowed.has(`${e.a}.${e.b}`) && !kept.has(`${g.key}:${e.a}.${e.b}`)) problems.push(`grant ${g.key} ${e.a}.${e.b}: wider than its legacy grants`);
+      for (const e of effective) if (!allowed.has(`${e.a}.${e.b}`)) problems.push(`grant ${g.key} ${e.a}.${e.b}: wider than its legacy grants`);
     }
   }
   return problems;
