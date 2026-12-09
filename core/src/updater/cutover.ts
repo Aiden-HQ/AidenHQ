@@ -476,6 +476,7 @@ export async function cutoverCli(o: { root: string; release: string; owner?: str
           addresses: () => legacy.addresses(),
           resolve: (mode) => install.exposure.resolve(mode, undefined),
           kept: w.kept,
+          front: w.cfg.read().front,
           retire: (ports) => legacy.retireServe(ports),
           switch: (previous, next) => install.exposure.switch(previous, next),
         });

@@ -1,12 +1,8 @@
-// A legacy install keeps the addresses it had when the bridge moves it onto the core (docs/operations/migrate-host.md, "Moving onto
-// the core: addresses"). Its board's https origin is what vendors' redirect lists, Web Push subscriptions, an installed phone app and
-// MCP clients name, so it stays the board's origin; its other addresses (Paperclip's 443, the admin listener's 8446) redirect to the
-// board. Recorded once at the cutover in `<updater dir>/kept.json`; every later resolve of the same mode on the same host gets them
-// back, so a settings push, an installer rerun or a switch away and back never moves the board. A new install has no record.
+// A migrated install keeps its board origin and redirects its other addresses (docs/operations/migrate-host.md, "Moving onto the core: addresses").
 import { existsSync, readFileSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import { DOOR_PORT, keptPorts, type Exposure } from "./compose.ts";
+import { DOOR_PORT, keptPorts, withoutFront, type Exposure, type Front } from "./compose.ts";
 import { checked, portProblem } from "./caddy.ts";
 import type { Switch } from "./exposure.ts";
 import { writeWhole } from "./host.ts";
@@ -60,8 +56,8 @@ export function servedRules(json: string): Served[] {
   return out.filter((r) => Number.isInteger(r.port));
 }
 
-/** The `tailscale serve` arguments that turn one rule off: its own listener and, below `/`, its own mount path. */
-export const serveOff = (r: Served): string[] => ["serve", `--${r.listen}=${r.port}`, ...(r.listen !== "tcp" && r.path !== "/" ? [`--set-path=${r.path}`] : []), "off"];
+/** The `tailscale serve` arguments that turn one rule off: its own listener and mount path, root included. */
+export const serveOff = (r: Served): string[] => ["serve", `--${r.listen}=${r.port}`, ...(r.listen !== "tcp" ? [`--set-path=${r.path}`] : []), "off"];
 
 // What legacy served from loopback that the core no longer runs: Paperclip, the kernel's admin listener and the old board.
 const RETIRED = /^https?:\/\/(127\.0\.0\.1|localhost):(3100|3120|3121)\/?$/;
@@ -104,6 +100,8 @@ type CarryDeps = {
   /** The Exposure for a mode on this host (wire.ts resolve, which applies a kept record itself). */
   resolve(mode: string): Promise<Exposure>;
   kept: { read(): Kept | null; write(k: Kept): void };
+  /** The front door (`app_front`) this install runs: its own port is never kept too. */
+  front?: Front | null;
   /** Turns off legacy's `tailscale serve` rules that `pick` names, and only those. */
   retire(pick: (r: Served) => boolean): Promise<void>;
   switch(previous: Exposure, next: Exposure): Promise<Switch>;
@@ -127,13 +125,16 @@ export async function carryExposure(d: CarryDeps): Promise<string[]> {
     k = carriedAddresses(mode, host, await d.addresses());
     if (k) d.kept.write(k);
   }
-  const next = checked(withKept(fresh, k));
+  const frontAdjust = withoutFront(withKept(fresh, k), d.front);
+  const next = checked(frontAdjust.exposure);
   // Caddy binds 443 and the kept ports; the module door's 8447 only while a door exists, so a rule there goes only if it was legacy's
   // own door (scripts/host-serve.ts: https, mounted at /, to the gate on loopback), never another.
-  const taken = new Set([443, ...keptPorts(next)]);
+  const taken = new Set([443, ...keptPorts(next), ...frontAdjust.dropped]);
   const legacyDoor = (r: Served) => r.port === DOOR_PORT && r.listen === "https" && r.path === "/" && r.proxy === "http://127.0.0.1:3130";
-  if (mode === "tailscale") await d.retire((r) => taken.has(r.port) || legacyDoor(r));
+  const retired = (r: Served) => r.proxy !== null && RETIRED.test(r.proxy);
+  if (mode === "tailscale") await d.retire((r) => taken.has(r.port) || legacyDoor(r) || retired(r));
   const r = await d.switch(d.current, next);
   if (!r.ok) throw new Error(`the board's ${mode} route did not verify (${r.hop}); it stays on local: run the installer with --exposure ${mode}`);
-  return r.notes;
+  const frontNote = frontAdjust.dropped.length && d.front ? [`the front door uses ${d.front.address}:${d.front.port}, so the board did not keep that address`] : [];
+  return [...frontNote, ...r.notes];
 }

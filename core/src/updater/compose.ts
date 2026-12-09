@@ -85,6 +85,20 @@ export function keptPorts(e: Exposure): number[] {
   return [...board, ...redirectPorts(e).filter((p) => p !== 443)];
 }
 
+/** `e` without the kept addresses the front door (`app_front`) binds; the board's own port falls back to 443. */
+export function withoutFront(e: Exposure, front: Front | null | undefined): { exposure: Exposure; dropped: number[] } {
+  if (!front || (e.mode !== "tailscale" && e.mode !== "public")) return { exposure: e, dropped: [] };
+  const taken = keptPorts(e).includes(front.port) && (e.mode === "public" || front.address === e.ip);
+  if (!taken) return { exposure: e, dropped: [] };
+  if (e.mode === "public") {
+    const redirect = (e.redirect ?? []).filter((p) => p !== front.port);
+    return { exposure: { mode: "public", ip: e.ip, ...(redirect.length ? { redirect } : {}) }, dropped: [front.port] };
+  }
+  const port = e.port === front.port ? undefined : e.port;
+  const redirect = (e.redirect ?? []).filter((p) => p !== front.port);
+  return { exposure: { mode: "tailscale", name: e.name, ip: e.ip, ...(port !== undefined ? { port } : {}), ...(redirect.length ? { redirect } : {}) }, dropped: [front.port] };
+}
+
 /** The origin template the kernel names app doors by (`{app}` is the app's name), or none where a mode has no doors (tailscale). */
 function appOriginOf(e: Exposure): string | undefined {
   switch (e.mode) {
@@ -246,6 +260,7 @@ function caddy(m: CoreManifest, e: Exposure, paths: Paths, door: boolean, caddyf
 
 /** The compose file for one release and one exposure. `foreignEnabled` and `foreignEnv` are what the kernel's `PUT /config` lists (for a module's own services, `foreignEnv` holds its settings' values by key). */
 export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boolean; /** A module door exists: 8447 is published only then. */ moduleDoor?: boolean; /** The sha256 of the board Caddy's file, and of the front door's: each a label on its service. */ caddyfile?: string; frontCaddyfile?: string; foreignEnabled?: string[]; foreignEnv?: Record<string, Record<string, string>>; workspace?: string; front?: Front; /** The local and third-party modules' own containers the kernel sent, and whether this host has runsc (their runtime). */ moduleServices?: ModuleServiceSpec[]; runsc?: boolean; /** The host's RAM: Postgres's memory settings follow it. */ memoryBytes?: number }, paths: Paths = Paths): string {
+  if (o.front && withoutFront(e, o.front).dropped.length) throw new Error(`app_front ${o.front.address}:${o.front.port} is an address the board publishes: choose another port`);
   const services: Record<string, Service> = {
     postgres: {
       image: m.images.postgres,

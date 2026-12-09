@@ -155,6 +155,23 @@ test("a new exposure is applied, verified and stored; settings are kept", async 
   expect(a.config.read()).toMatchObject({ auto_update: false, timezone: "Asia/Dubai", deadman_url: "https://ping.example.test/x", revision: "r1" });
 });
 
+test("a front door cannot take the board's own published address", async () => {
+  const a = applier();
+  a.exposure.write({ mode: "tailscale", name: "h.ts.net", ip: "100.64.0.7", port: 8443, redirect: [8446] });
+  for (const app_front of ["100.64.0.7:8443", "100.64.0.7:8446"]) {
+    const r = await a.push({ exposure: undefined, app_front });
+    expect(r.state).toBe("failed");
+    expect(r.detail).toContain("is an address the board publishes");
+    expect(a.calls).not.toContain(`front ${app_front}`);
+  }
+  expect(a.exposure.read()).toMatchObject({ port: 8443, redirect: [8446] });
+  // A free port on the tailnet address, or the kept port on another address, is the front door's.
+  expect((await a.push({ revision: "r2", exposure: undefined, app_front: "100.64.0.7:8445" })).state).toBe("applied");
+  expect(a.calls).toContain("front 100.64.0.7:8445");
+  expect((await a.push({ revision: "r3", exposure: undefined, app_front: "100.64.0.8:8443" })).state).toBe("applied");
+  expect(a.calls).toContain("front 100.64.0.8:8443");
+});
+
 test("a failed switch shows the old mode and tells the owner once", async () => {
   const a = applier({ verifyOk: (e) => e.mode !== "public" });
   const r = await a.push({ revision: "r2", exposure: "public" });

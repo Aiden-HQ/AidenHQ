@@ -7,7 +7,7 @@ import { existsSync, readFileSync, statfsSync, statSync, writeFileSync } from "n
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { reserveBytes, type ModuleServiceSpec } from "../kinds/index.ts";
-import { type Exposure, type Front, PROJECT, Paths, RESERVED } from "./compose.ts";
+import { type Exposure, type Front, PROJECT, Paths, RESERVED, withoutFront } from "./compose.ts";
 import { CoreManifest, chooseRelease, compareCore, runningOf } from "./decide.ts";
 import { applyConfig, configStore } from "./config.ts";
 import { ancestorSshSession, applyExposure, applyRoutes, chooseDefault, exposureStore, sshTunnel, switchExposure, syncFirewall, type ExposureOps, type HostFacts } from "./exposure.ts";
@@ -114,7 +114,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   }
   /** The Exposure for a mode on this host, with the addresses a migrated install kept there (kept-addresses.ts). */
   async function resolve(mode: string, domain: string | undefined): Promise<Exposure> {
-    return withKept(await resolveFresh(mode, domain), kept.read());
+    return withoutFront(withKept(await resolveFresh(mode, domain), kept.read()), cfg.read().front).exposure;
   }
   async function resolveFresh(mode: string, domain: string | undefined): Promise<Exposure> {
     const f = await facts();

@@ -9,7 +9,7 @@ import { isDeepStrictEqual } from "node:util";
 import { z } from "zod";
 import type { Config, ConfigResult } from "./api.ts";
 import { checked, parseFront, publicIPv4Problem, tunnelHosts } from "./caddy.ts";
-import type { Exposure, Front } from "./compose.ts";
+import { originOf, withoutFront, type Exposure, type Front } from "./compose.ts";
 import { switchExposure, type exposureStore, type ExposureOps } from "./exposure.ts";
 import { writeWhole } from "./host.ts";
 import { ModuleServiceSpec, errText } from "../kinds/index.ts";
@@ -130,6 +130,7 @@ export function applyConfig(d: ApplyDeps): (c: Config) => Promise<ConfigResult> 
         }
         next = { mode: "cloudflare", domain: next.domain, ...(hosts.length ? { hosts } : {}) };
       }
+      if (front && withoutFront(next, front).dropped.length) return failed(`app_front ${front.address}:${front.port} is an address the board publishes (${originOf(next)}): choose another port`);
       const previous = d.exposure.read();
       const kept = cur.foreign_enabled.filter((n) => hold.has(n) && !c.foreign_enabled.includes(n));
       const enabled = [...c.foreign_enabled, ...kept].sort();

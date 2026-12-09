@@ -39,9 +39,9 @@ export function parseFront(v: string): Front | { problem: string } {
   return { address: m[1] ?? "", port };
 }
 
-/** The reason a port can't be one of a migrated install's kept addresses, or null. */
 // The ports a kept legacy address can't take: the board's and the gate's loopback sites, the module door, and monitoring's Grafana site.
 const TAKEN = new Set([3121, 3130, DOOR_PORT, 8444]);
+/** The reason a port can't be one of a migrated install's kept addresses, or null. */
 export const portProblem = (p: number) => (Number.isInteger(p) && (p === 443 || (p >= 1024 && p <= 65535)) && !TAKEN.has(p) ? null : `port ${p} can't be one of the board's addresses (443 or 1024-65535, not 3121, 3130, ${DOOR_PORT} or 8444)`);
 
 /** The reason a kept board port or redirect list is not usable, or null. */
@@ -159,7 +159,7 @@ const off = (global: string) => global.replace("auto_https disable_redirects", "
 function redirectSite(host: string, origin: string, tls = ""): string {
   return `# A legacy address of this install: it sends the browser to the board.
 https://${host} {
-${tls}	@task path_regexp task ^/[A-Za-z0-9_-]+/issues/([A-Za-z]+-[0-9]+)/?$
+${tls}	@task path_regexp task ^/[A-Za-z0-9_-]+/issues/([A-Za-z0-9]+-[0-9]+)/?$
 	handle @task {
 		redir ${origin}/#/t/{re.task.1} 302
 	}
