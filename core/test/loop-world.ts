@@ -34,6 +34,8 @@ export type LoopWorld = World & {
   replyAs(agent: AgentId, ...r: Reply[]): void;
   /** Every call the scripted boxes made, in order; with an agent, only its. */
   calls(agent?: AgentId): BoxCall[];
+  /** Waits for the scripted box the driver is running to end its calls (before a shared world's tables go back). */
+  drain(): Promise<void>;
   /** Forgets the scripts, the calls made, the requests the fake received and the clock's move: a shared world's next test starts with none. */
   forget(): void;
   /** What each agent box was launched with (its turn prompt, handbook, model), oldest first; with an agent, only its. */
@@ -151,6 +153,7 @@ export async function loopWorld(
   // The scripted boxes: each agent box its attempt waits on runs its agent's next script, once.
   const made: BoxCall[] = [];
   const done = new Set<string>();
+  const running = new Set<Promise<unknown>>();
   let stopped = false;
   const turnOf = (r: Reply): { calls: { name: string; args: Record<string, unknown> }[]; text?: string } => {
     const items = (r.events ?? []).flatMap((e) => (e["type"] === "response.output_item.done" ? [z.record(z.string(), z.unknown()).parse(e["item"])] : []));
@@ -199,7 +202,9 @@ export async function loopWorld(
             const id = String(r["id"]);
             if (done.has(id)) continue;
             done.add(id);
-            await runBox({ id, agent: String(r["agent_id"]), item: String(r["work_item"]), wait: String(r["wait"]), untrusted: r["untrusted"] === true }).catch((e: unknown) => o.logs?.push(`driver: ${String(e)}`));
+            const box = runBox({ id, agent: String(r["agent_id"]), item: String(r["work_item"]), wait: String(r["wait"]), untrusted: r["untrusted"] === true }).catch((e: unknown) => o.logs?.push(`driver: ${String(e)}`));
+            running.add(box);
+            await box.finally(() => running.delete(box));
           }
           await new Promise((ok) => setTimeout(ok, 25));
         }
@@ -208,6 +213,7 @@ export async function loopWorld(
     or,
     replyAs: (agent: AgentId, ...r: Reply[]) => void scripts.set(agent, [...(scripts.get(agent) ?? []), ...r]),
     calls: (agent?: AgentId) => made.filter((c) => !agent || c.agent === agent),
+    drain: async () => void (await Promise.all([...running])),
     forget() {
       scripts.clear();
       made.length = 0;
