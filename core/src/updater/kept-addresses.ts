@@ -100,22 +100,31 @@ export function carriedAddresses(mode: "tailscale" | "public", host: string, a: 
 
 /** What legacy's tunnel routed (its compiled `config/cloudflared.yml`): the zone, the board's and the sign-in listener's hostnames, and
  * every hostname that went to the apps gate (the apps', My apps', the module door's, a shared app's previews'). */
-export type LegacyTunnel = { domain: string; board: string; admin?: string | undefined; hosts: string[] };
+export type LegacyTunnel = { tunnel?: string | undefined; domain: string; board: string; admin?: string | undefined; hosts: string[] };
 
-const Ingress = z.object({ ingress: z.array(z.object({ hostname: z.string().optional(), service: z.string() }).loose()) }).loose();
+const tunnelId = (credentials: string): string | undefined => {
+  try {
+    return z.object({ TunnelID: z.string() }).parse(JSON.parse(credentials)).TunnelID;
+  } catch {
+    return undefined;
+  }
+};
+const Ingress = z.object({ tunnel: z.string().optional(), ingress: z.array(z.object({ hostname: z.string().optional(), service: z.string() }).loose()) }).loose();
 const BOARD_SERVICE = "http://127.0.0.1:3121";
 const ADMIN_SERVICE = "http://127.0.0.1:3120";
 
 /** The tunnel's routes from legacy's compiled cloudflared config. The zone is the last wildcard (`*.<domain>`, legacy's doors); an
  * install without one has no domain, which the core's cloudflare mode needs, so it fails here and the owner reruns the installer. */
 export function legacyTunnel(yaml: string): LegacyTunnel {
-  const rules = Ingress.parse(Bun.YAML.parse(yaml)).ingress.flatMap((r) => (r.hostname ? [{ host: r.hostname, service: r.service }] : []));
-  const wild = rules.filter((r) => r.host.startsWith("*.")).at(-1)?.host.slice(2);
+  const parsed = Ingress.parse(Bun.YAML.parse(yaml));
+  const rules = parsed.ingress.flatMap((r) => (r.hostname ? [{ host: r.hostname, service: r.service }] : []));
+  // `*.<host>` of an exact rule is that app's pull request previews, never the zone.
+  const wild = rules.filter((r) => r.host.startsWith("*.") && !rules.some((o) => o.host === r.host.slice(2))).at(-1)?.host.slice(2);
   if (!wild) throw new Error("legacy's tunnel has no domain (no *.<domain> rule): run the installer with --exposure cloudflare --domain <domain>");
   const board = rules.find((r) => r.service === BOARD_SERVICE)?.host;
   if (!board) throw new Error("legacy's tunnel routes no board hostname");
   const admin = rules.find((r) => r.service === ADMIN_SERVICE)?.host;
-  return { domain: wild, board, ...(admin ? { admin } : {}), hosts: rules.filter((r) => r.service.startsWith("unix:") && r.host !== `*.${wild}`).map((r) => r.host) };
+  return { ...(parsed.tunnel ? { tunnel: parsed.tunnel } : {}), domain: wild, board, ...(admin ? { admin } : {}), hosts: rules.filter((r) => r.service.startsWith("unix:") && r.host !== `*.${wild}`).map((r) => r.host) };
 }
 
 /** The vault name `tunnelOf` (exposure.ts) reads the tunnel's credentials by. */
@@ -132,7 +141,7 @@ type CarryDeps = {
   /** Legacy's tunnel: its compiled config, and (read only when the core's vault has none) its credentials. */
   tunnel(): Promise<{ yaml: string; credentials(): Promise<string> }>;
   /** The core's vault: the tunnel's credentials go in once, in place. */
-  vault: { has(name: string): boolean; put(name: string, value: string): void };
+  vault: { get(name: string): string | undefined; put(name: string, value: string): void };
   kept: { read(): Kept | null; write(k: Kept): void };
   /** Turns off legacy's `tailscale serve` rules that `pick` names, and only those. */
   retire(pick: (r: Served) => boolean): Promise<void>;
@@ -178,9 +187,13 @@ export async function carryExposure(d: CarryDeps): Promise<string[]> {
 async function carryTunnel(d: CarryDeps): Promise<string[]> {
   const legacy = await d.tunnel();
   const t = legacyTunnel(legacy.yaml);
-  if (!d.vault.has(TUNNEL_CREDENTIALS)) d.vault.put(TUNNEL_CREDENTIALS, await legacy.credentials());
+  const held = d.vault.get(TUNNEL_CREDENTIALS);
+  if (held === undefined) d.vault.put(TUNNEL_CREDENTIALS, await legacy.credentials());
+  else if (t.tunnel && tunnelId(held) !== t.tunnel) throw new Error(`the core's vault holds credentials for another tunnel (${tunnelId(held) ?? "unreadable"}) than legacy's (${t.tunnel}): keep one, and run the installer with --exposure cloudflare --domain ${t.domain}`);
   const board = t.board !== `board.${t.domain}` ? t.board : undefined;
   const admin = t.admin !== undefined && t.admin !== `signin.${t.domain}` ? t.admin : undefined;
+  // The core keeps board.<domain> and signin.<domain> for the board and sign-in; an app legacy served there would be taken over.
+  for (const [own, name] of [[board, `board.${t.domain}`], [admin, `signin.${t.domain}`]] as const) if (own && t.hosts.includes(name)) throw new Error(`legacy serves an app at ${name}, which the core keeps for its own ${name.startsWith("board") ? "board" : "sign-in"}: move that app to another hostname, then run the installer with --exposure cloudflare --domain ${t.domain}`);
   const have = d.kept.read();
   if (board || admin) {
     if (!have || have.mode !== "cloudflare" || have.host !== t.domain || have.board !== board || have.admin !== admin) d.kept.write({ mode: "cloudflare", host: t.domain, redirect: [], ...(board ? { board } : {}), ...(admin ? { admin } : {}) });

@@ -113,7 +113,7 @@ function carry(o: { current?: Exposure; mode?: string | null; kept?: Kept | null
     addresses: async () => (log.push("addresses"), o.addresses ?? OLD_LAYOUT),
     resolve: async (mode: string, domain?: string) => (mode === "public" ? pub : mode === "cloudflare" ? { mode: "cloudflare" as const, domain: domain ?? "" } : ts),
     tunnel: async () => ({ yaml: o.tunnel ?? "", credentials: async () => (log.push("credentials"), '{"TunnelID":"x"}') }),
-    vault: { has: (n: string) => vault.has(n), put: (n: string, v: string) => void (vault.set(n, v), log.push(`vault ${n}`)) },
+    vault: { get: (n: string) => vault.get(n), put: (n: string, v: string) => void (vault.set(n, v), log.push(`vault ${n}`)) },
     kept: { read: () => record, write: (k: Kept) => void ((record = k), log.push("keep")) },
     retire: async (pick: (r: Served) => boolean) => void log.push(`retire ${RULES.filter(pick).map((r) => `${r.port}${r.path}`).join(",")}`),
     switch: async (_p: Exposure, next: Exposure) => (switched.push(next), o.ok === false ? { ok: false as const, hop: "tailscale: did not answer", restored: true } : { ok: true as const, url: originOf(next), notes: o.notes ?? [] }),
@@ -189,7 +189,8 @@ test("the stored exposure keeps the kept fields across a read", () => {
 
 const D = "example.com";
 // ops/setup.sh's names: the core's own board.<domain> and signin.<domain>, with the doors' and My apps' hostnames.
-const standardTunnel = (extra = "") => `tunnel: 7c1f0a52-0d7e-4a0e-9d3a-5b2c8f6e1a90
+const TUNNEL = "7c1f0a52-0d7e-4a0e-9d3a-5b2c8f6e1a90";
+const standardTunnel = (extra = "") => `tunnel: ${TUNNEL}
 credentials-file: /run/secrets/cloudflared_credentials
 ingress:
   - hostname: board.${D}
@@ -210,8 +211,8 @@ const customTunnel = standardTunnel("  - hostname: shop.other.net\n    service: 
 const cf = (o: Partial<Extract<Exposure, { mode: "cloudflare" }>> = {}): Exposure => ({ mode: "cloudflare", domain: D, ...o });
 
 test("legacy's tunnel is read from its compiled config: the zone, the board, the sign-in listener and every name that went to the gate", () => {
-  expect(legacyTunnel(standardTunnel())).toEqual({ domain: D, board: `board.${D}`, admin: `signin.${D}`, hosts: [`apps.${D}`, `door.${D}`] });
-  expect(legacyTunnel(customTunnel)).toEqual({ domain: D, board: `portal.${D}`, admin: "login.other.net", hosts: [`apps.${D}`, `door.${D}`, "shop.other.net", "*.shop.other.net"] });
+  expect(legacyTunnel(standardTunnel())).toEqual({ tunnel: TUNNEL, domain: D, board: `board.${D}`, admin: `signin.${D}`, hosts: [`apps.${D}`, `door.${D}`] });
+  expect(legacyTunnel(customTunnel)).toEqual({ tunnel: TUNNEL, domain: D, board: `portal.${D}`, admin: "login.other.net", hosts: [`apps.${D}`, `door.${D}`, "shop.other.net", "*.shop.other.net"] });
   // No zone (an install from before `domain`): the core's cloudflare mode needs one, so this is told, never guessed.
   expect(() => legacyTunnel(standardTunnel().replace(`  - hostname: "*.${D}"\n    service: unix:/run/gate.sock\n`, ""))).toThrow(/no domain/);
   expect(() => legacyTunnel(standardTunnel().replace("http://127.0.0.1:3121", "http://127.0.0.1:9"))).toThrow(/no board hostname/);
@@ -226,7 +227,7 @@ test("a standard cloudflare install carries by its domain and credentials alone:
   expect(originOf(cf())).toBe(`https://board.${D}`);
   // A rerun with the credentials already in the core's vault (a resume, or an owner who linked the tunnel) reads legacy's vault no more.
   const again = carry({ mode: "cloudflare", tunnel: standardTunnel() });
-  again.deps.vault.put("cloudflared_credentials.json", "{}");
+  again.deps.vault.put("cloudflared_credentials.json", JSON.stringify({ TunnelID: TUNNEL }));
   again.log.length = 0;
   await carryExposure(again.deps);
   expect(again.log).toEqual([]);
@@ -266,6 +267,21 @@ test("an install with its own board and sign-in hostnames keeps them: the board'
   expect(() => checked(cf({ board: "a.example.com", admin: "a.example.com" }))).toThrow(/must differ/);
 });
 
+test("what the carry refuses is told before anything is switched", async () => {
+  // Credentials of another tunnel are never run with legacy's routes, and never overwritten.
+  const other = carry({ mode: "cloudflare", tunnel: standardTunnel() });
+  other.deps.vault.put("cloudflared_credentials.json", JSON.stringify({ TunnelID: "11111111-2222-3333-4444-555555555555" }));
+  await expect(carryExposure(other.deps)).rejects.toThrow(/another tunnel/);
+  expect(other.switched).toEqual([]);
+  // An app legacy served at a name the core keeps for the board or sign-in.
+  const taken = carry({ mode: "cloudflare", tunnel: customTunnel.replace("  - hostname: apps.example.com", "  - hostname: board.example.com\n    service: unix:/run/gate.sock\n  - hostname: apps.example.com") });
+  await expect(carryExposure(taken.deps)).rejects.toThrow(/serves an app at board.example.com/);
+  expect(taken.switched).toEqual([]);
+  // Preview wildcards (`*.<shared app's host>`) are not the zone: an install without one has no domain.
+  const previewsOnly = standardTunnel().replace(`  - hostname: "*.${D}"\n    service: unix:/run/gate.sock\n`, "  - hostname: shop.other.net\n    service: unix:/run/gate.sock\n  - hostname: \"*.shop.other.net\"\n    service: unix:/run/gate.sock\n");
+  expect(() => legacyTunnel(previewsOnly)).toThrow(/no domain/);
+});
+
 test("a cloudflare route that fails keeps the board on local and says how to repair it; a legacy tunnel without a zone fails before anything is written", async () => {
   await expect(carryExposure(carry({ mode: "cloudflare", tunnel: standardTunnel(), ok: false }).deps)).rejects.toThrow(/did not verify .*--exposure cloudflare --domain example.com/);
   const noZone = carry({ mode: "cloudflare", tunnel: standardTunnel().replace(`  - hostname: "*.${D}"\n    service: unix:/run/gate.sock\n`, "") });
@@ -283,6 +299,10 @@ test("the cloudflare route is verified at the board's own hostname, its callback
   expect(good.asked.some((u) => u.includes(`board.${D}`) || u.includes(`signin.${D}`))).toBe(false);
   const dark = await verifyRoute(e, probe({ "https://login.other.net/ready": { status: 200, body: "x" } }), { waitMs: 0 });
   expect(dark).toEqual({ ok: true, url: `https://portal.${D}`, notes: [`the old address https://login.other.net answered 200, not a redirect to https://portal.${D}`] });
+  // An install with only its sign-in name changed has its callbacks at the board too (signin.<domain> may have no record).
+  const adminOnly = probe({ "https://login.other.net/ready": { status: 308, body: "", location: `https://board.${D}/ready` } });
+  expect(await verifyRoute(cf({ admin: "login.other.net" }), adminOnly, { waitMs: 0 })).toMatchObject({ ok: true });
+  expect(adminOnly.asked).toContain(`https://board.${D}/google/callback?probe=1`);
   // The standard names are what they were.
   const std = probe({});
   expect(await verifyRoute(cf(), std, { waitMs: 0 })).toEqual({ ok: true, url: `https://board.${D}`, notes: [] });

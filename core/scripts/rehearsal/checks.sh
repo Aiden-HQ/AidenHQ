@@ -136,12 +136,17 @@ addresses() {
 cloudflare_addresses() {
   local U_DIR=/var/lib/aidenhq/updater yml cfg lid dom board admin origin h ip code
   yml="/home/$U/aidenhq/config/cloudflared.yml"; cfg=/opt/aidenhq/cloudflared/config.yml
-  [ "$(jq -r .mode "$U_DIR/exposure.json" 2>/dev/null)" = cloudflare ] || { bad "addresses: legacy was on cloudflare, the core is on $(jq -r .mode "$U_DIR/exposure.json" 2>/dev/null || echo unknown)"; return; }
-  pass "addresses: the core is on legacy's cloudflare exposure"
   [ -r "$yml" ] || { info "addresses: legacy's $yml is gone, so its routes are not compared"; return; }
-  # The same tunnel: its credentials are in the core's vault, and the core's connector config names legacy's tunnel id.
+  # The same tunnel: its credentials are in the core's vault. This holds on a rehearsal VM too, where no live tunnel exists.
   lid="$(sed -n 's/^tunnel: *//p' "$yml" | head -1)"
   [ -n "$lid" ] && [ "$(jq -r .TunnelID /var/lib/aidenhq/secrets/cloudflared_credentials.json 2>/dev/null)" = "$lid" ] && pass "addresses: the core holds legacy's tunnel credentials ($lid)" || bad "addresses: the core's vault does not hold legacy's tunnel $lid"
+  # A rehearsal VM has no tunnel Cloudflare would accept, so the route can't verify and the cutover leaves the board on local (and
+  # the owner is told): what is left to check is the record. On the real host the core is on cloudflare, and Caddy's names are asked.
+  if [ "$(jq -r .mode "$U_DIR/exposure.json" 2>/dev/null)" != cloudflare ]; then
+    info "addresses: the core is on $(jq -r .mode "$U_DIR/exposure.json" 2>/dev/null || echo unknown): no live tunnel here, so the routes and names are not asked"
+    return
+  fi
+  pass "addresses: the core is on legacy's cloudflare exposure"
   grep -q "^tunnel: $lid\$" "$cfg" 2>/dev/null && pass "addresses: cloudflared runs legacy's tunnel" || bad "addresses: $cfg does not name legacy's tunnel $lid"
   # Every name legacy's tunnel routed is still routed (a wildcard, an app in another zone, the board's and the sign-in listener's names).
   names() { sed -n 's/^ *- hostname: *"\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$1"; }
@@ -164,7 +169,6 @@ cloudflare_addresses() {
     code="$(curl -s -o /dev/null -w '%{http_code} %{redirect_url}' --max-time 15 -H "Host: ${admin#https://}" "http://$ip:8080/ready")"
     [ "$code" = "308 $origin/ready" ] && pass "addresses: legacy's sign-in name redirects to the board" || bad "addresses: legacy's sign-in name ${admin#https://} answered '$code' (308 to $origin expected)"
   else info "addresses: legacy's sign-in name is signin.$dom, which the core serves itself"; fi
-  info "addresses: the tunnel itself is not exercised here: a rehearsal VM has no live Cloudflare tunnel"
 }
 
 # Apps: the apps the dry run named as carried exist, each has a host, and every host answers through the front door (app_front is

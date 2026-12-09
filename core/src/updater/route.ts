@@ -155,9 +155,8 @@ export async function verifyRoute(e: Exposure, probe: Probe, o: { waitMs?: numbe
       if (bh) return fail(bh);
       const gh = o.gate === false ? null : await gateHop(probe, "cloudflare");
       if (gh) return fail(gh);
-      // A migrated install's board is at its own hostname, which is the origin its callbacks are registered at: `signin.<domain>` may
-      // have no DNS record there.
-      const cb = await callbackHop(probe, e.board ? board : `https://signin.${e.domain}`);
+      // A migrated install's callbacks are registered at its own board's origin, and `signin.<domain>` may have no DNS record there.
+      const cb = await callbackHop(probe, e.board || e.admin ? board : `https://signin.${e.domain}`);
       if (cb) return fail(cb);
       return { ok: true, url: board, notes: await redirectNotes(probe, e, redirectHost(e) ?? "") };
     }

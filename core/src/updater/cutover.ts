@@ -476,7 +476,7 @@ export async function cutoverCli(o: { root: string; release: string; owner?: str
           addresses: () => legacy.addresses(),
           resolve: (mode, domain) => install.exposure.resolve(mode, domain),
           tunnel: () => legacy.tunnel(),
-          vault: { has: (n) => existsSync(join(w.paths.secrets, n)), put: (n, v) => writeWhole(join(w.paths.secrets, n), `${v.trim()}\n`, 0o600) },
+          vault: { get: (n) => (existsSync(join(w.paths.secrets, n)) ? readFileSync(join(w.paths.secrets, n), "utf8") : undefined), put: (n, v) => writeWhole(join(w.paths.secrets, n), `${v.trim()}\n`, 0o600) },
           kept: w.kept,
           retire: (ports) => legacy.retireServe(ports),
           switch: (previous, next) => install.exposure.switch(previous, next),
