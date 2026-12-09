@@ -213,14 +213,14 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
       const why = errText(e);
       return /stale_authority|no longer holds/.test(why) ? STALE : { text: `error: failed: ${why.slice(0, 500)}`, isError: true };
     }
-    await store.tx(async (tx) => {
+    const counted = await store.tx(async (tx) => {
       // Only for the generation that asked: a relaunched box's run state is its own.
       const { rows } = await tx.query("select run_state from core.sandboxes where workspace_id = $1 and id = $2 and gen = $3 for update", [caller.ws, caller.sandbox, caller.gen]);
-      if (!rows[0]) return;
+      if (!rows[0]) return false;
       const s = RunState.parse(rows[0]?.run_state ?? {});
       // A call answered from its journal (a retried request) changes nothing a second time.
       if (id !== undefined) {
-        if (s.applied?.includes(step)) return;
+        if (s.applied?.includes(step)) return false;
         s.applied = [...(s.applied ?? []), step].slice(-200);
         // An answer carrying images is not kept (it can be megabytes); a retried one runs again, and `applied` keeps
         // its effect from landing twice.
@@ -240,14 +240,16 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
         if (did.read) s.reads = [...new Set([...(s.reads ?? []), did.read])].slice(-50);
         if (did.wrote) s.wrote = true;
       }
-      // The ranking of the agent's direct tools counts every call it made, listed or through its tail (tail.ts).
-      await countUse(tx, caller.ws, a.agent, tool, d.now());
       // A Codex turn's question ends the turn and its answer wakes the task: it is armed.
       if (r.armed || (isAsk(tool) && r.moved)) s.armed = true;
       s.created = env.counters.created;
       s.advice = env.counters.advice;
       await tx.query("update core.sandboxes set run_state = $3 where workspace_id = $1 and id = $2", [caller.ws, caller.sandbox, JSON.stringify(s)]);
+      return true;
     });
+    // The ranking of the agent's direct tools counts every call it made, listed or through its tail (tail.ts): once per call, in a
+    // transaction of its own so the box's row is never held while it waits.
+    if (counted) await store.tx((tx) => countUse(tx, caller.ws, a.agent, tool, d.now()));
     // Images a tool returned reach Codex beside the text, which already says they are data.
     return { text: r.output, isError: !r.moved, ...(r.images?.length ? { images: r.images } : {}) };
   }
