@@ -2,11 +2,13 @@ import { existsSync, readFileSync } from "node:fs";
 import { join, resolve } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import { nextSlot } from "../schedule/index.ts";
+import { scheduleCrons } from "./port-schedule.ts";
 import pg from "pg";
 import { z } from "zod";
 import { AgentId } from "../kinds/index.ts";
 import { HOST_KEYS, type Change, type Settings } from "../settings/index.ts";
 import type { Subject } from "../settings/index.ts";
+import { typeOf, type SettingDecl } from "../settings/decide.ts";
 import { listed } from "./idmap.ts";
 import { withSqlite } from "./legacy.ts";
 import { TOOL_RENAMES } from "./map.ts";
@@ -34,7 +36,7 @@ export async function saveIfDiffers(ctx: StepCtx, subject: Subject, value: unkno
 // ---- legacy files
 
 const ModulesJson = z.array(z.object({ name: z.string(), enabled: z.boolean() }));
-const Instance = z.object({ product_fork: z.unknown().optional(), modules: z.array(z.unknown()).nullish(), settings: z.record(z.string(), z.unknown()).optional(), apps: z.record(z.string(), z.unknown()).optional(), teams: z.record(z.string(), z.unknown()).nullish(), overrides: z.object({ agents: z.record(z.string(), z.record(z.string(), z.unknown()).nullish()).nullish() }).loose().nullish() });
+const Instance = z.object({ product_fork: z.unknown().optional(), modules: z.array(z.unknown()).nullish(), settings: z.record(z.string(), z.unknown()).optional(), apps: z.record(z.string(), z.unknown()).optional(), teams: z.record(z.string(), z.unknown()).nullish(), overrides: z.object({ agents: z.record(z.string(), z.record(z.string(), z.unknown()).nullish()).nullish(), routines: z.record(z.string(), z.object({ schedules: z.array(z.unknown()).nullish() }).loose().nullish()).nullish() }).loose().nullish() });
 export const GrantsJson = z.object({
   agents: z.record(z.string(), z.object({ key: z.string(), tools: z.record(z.string(), z.array(z.string())).default({}) })).default({}),
   routine_keys: z.record(z.string(), z.string()).default({}),
@@ -52,6 +54,22 @@ export const LEGACY_DEFAULTS: Record<string, unknown> = { primer_mode: "self-hos
 /** Legacy settings the new core declares under another name: the product repo is the github module's own (legacy's `@product`
  * runner grant and the product-bug destination alike). */
 const SETTING_RENAMES: Record<string, string> = { product_repo: "github_product_repo" };
+/** Legacy settings the new core deliberately has no setting for, each with why (listed in the report instead of the generic reason). */
+const SETTING_DROPPED: Record<string, string> = {
+  primer_host: "legacy's shared host for Primer (people beyond the admins) is not ported: the self-hosted Primer opens for admins at the board's own host name (docs/design/app-doors.md)",
+  primer_host_aud: "legacy's shared host for Primer (people beyond the admins) is not ported: the self-hosted Primer opens for admins at the board's own host name (docs/design/app-doors.md)",
+};
+/**
+ * A legacy value in the form its setting is declared in: a list where the setting is one text (a comma-separated line) and the
+ * reverse, whichever the legacy compiler accepted. Any other value passes through; the setting's own check refuses what does not fit.
+ */
+export function fitDeclared(value: unknown, d: SettingDecl): unknown {
+  const type = typeOf(d);
+  const scalar = (x: unknown) => typeof x === "string" || typeof x === "number";
+  if (type === "string" && Array.isArray(value) && value.every(scalar)) return value.join(",");
+  if (type === "array" && typeof value === "string") return value.split(",").map((x) => x.trim()).filter(Boolean);
+  return value;
+}
 /** Legacy `settings.edge` fields the new core keeps as settings of its own, each as that setting's value. */
 const EDGE_SETTINGS: Record<string, [string, (v: unknown) => unknown]> = {
   identity: ["app_identity", (v) => v],
@@ -232,13 +250,14 @@ export async function settingsFinal(ctx: StepCtx): Promise<Counts> {
       list("setting", key, "a host setting: the cutover verb carries the host's own configuration", "host");
       continue;
     }
-    if (!catalog.decl(key)) {
-      list("setting", key, "no module declares this setting in the new core: not carried", "unknown_key");
+    const declared = catalog.decl(key);
+    if (!declared) {
+      list("setting", key, SETTING_DROPPED[key] ?? "no module declares this setting in the new core: not carried", "unknown_key");
       continue;
     }
     // Lists under a pattern hold text; legacy installs stored unquoted numeric chat ids there.
-    const was = HOST_CARRIED[key]?.(value) ?? value;
-    const carried = catalog.decl(key)?.decl.pattern !== undefined && Array.isArray(was) ? was.map((x) => (Number.isInteger(x) ? BigInt(x).toString() : x)) : was;
+    const was = fitDeclared(HOST_CARRIED[key]?.(value) ?? value, declared.decl);
+    const carried = declared.decl.pattern !== undefined && Array.isArray(was) ? was.map((x) => (Number.isInteger(x) ? BigInt(x).toString() : x)) : was;
     const r = await saveIfDiffers(ctx, { kind: "setting", key }, carried);
     if (r === "saved") counts.imported++;
     else if (typeof r === "object" && "refused" in r) list("setting", key, r.refused, "refused");
@@ -450,10 +469,54 @@ const PcRoutine = z.object({ id: z.string(), status: z.string(), last_fired: z.d
 // A routine with no cron (an event or after-connect routine) has no slot to carry.
 const SchedRow = z.object({ id: z.uuid(), cron: z.string().nullable(), tz: z.string().nullable() });
 
+/** An instance's own times for a routine (`overrides.routines.<key>.schedules`) as the cron lines legacy ran and their one zone, or why they can't be said. */
+export function cadenceOf(entries: unknown[]): { crons: string[]; tz?: string } | { why: string } {
+  const crons: string[] = [];
+  const zones = new Set<string>();
+  for (const e of entries) {
+    const line = z.object({ schedule: z.string().optional(), cron: z.string().optional(), timezone: z.string().optional() }).safeParse(e);
+    const text = line.success ? (line.data.schedule ?? line.data.cron) : undefined;
+    if (!line.success || text === undefined) return { why: "a schedule entry says no `schedule`" };
+    const c = scheduleCrons(text);
+    if ("error" in c) return { why: c.error };
+    crons.push(...c.crons);
+    if (line.data.timezone && line.data.timezone !== "${settings.timezone}") zones.add(line.data.timezone);
+  }
+  if (zones.size > 1) return { why: "its schedules name different time zones" };
+  return { crons, ...(zones.size ? { tz: [...zones][0] as string } : {}) };
+}
+
 /**
- * The loader seeds `core.schedules`; this carries only what the owner changed (`paused`) and where each routine stood, so a
- * slot missed in the freeze fires once and a slot legacy already fired does not fire again (Review Focus 3). Owner edits
- * of a routine's cron in Paperclip's UI never survived an apply, so they are not a source.
+ * The schedule rows of one routine as the instance's own times leave them. The routine's lines take the override's cron lines in
+ * order (`<key>`, `<key>#2`, ...), and its zone when the override names one; a different number of lines, or times that can't be
+ * read, are listed and leave the manifest's.
+ */
+async function carryCadence(ctx: StepCtx, ids: string[], entries: unknown[], at: string, issues: { kind: string; ref: string; why: string }[]): Promise<Map<string, { cron: string | null; tz: string | null }>> {
+  const rows = (await ctx.owner.pool.query("select id, key, cron, tz from core.schedules where workspace_id = $1 and id = any($2)", [ctx.ws, ids])).rows.map((r) => z.object({ id: z.uuid(), key: z.string(), cron: z.string().nullable(), tz: z.string().nullable() }).parse(r));
+  const line = (key: string) => Number(/#(\d+)$/.exec(key)?.[1] ?? 1);
+  rows.sort((a, b) => line(a.key) - line(b.key));
+  const out = new Map(rows.map((r) => [r.id, { cron: r.cron, tz: r.tz }]));
+  const c = cadenceOf(entries);
+  const refuse = (why: string) => issues.push({ kind: "schedule", ref: at, why: `${why}: the times the instance set are not carried` });
+  if ("why" in c) return (refuse(c.why), out);
+  if (c.crons.length !== rows.length) return (refuse(`it ran ${c.crons.length} schedule line(s) and the new routine has ${rows.length}`), out);
+  for (const [i, row] of rows.entries()) {
+    const cron = c.crons[i] as string;
+    const cs = await saveIfDiffers(ctx, { kind: "schedule", schedule: row.id, field: "cron" }, cron);
+    const ts = c.tz && row.tz !== null ? await saveIfDiffers(ctx, { kind: "schedule", schedule: row.id, field: "tz" }, c.tz) : "same";
+    const refused = [cs, ts].find((r) => typeof r === "object");
+    if (refused) refuse("refused" in refused ? refused.refused : "the routine has no time of its own");
+    else out.set(row.id, { cron, tz: c.tz && row.tz !== null ? c.tz : row.tz });
+  }
+  return out;
+}
+
+/**
+ * The loader seeds `core.schedules`; this carries what legacy had: whether each routine ran (`paused`, in both directions: a
+ * manifest that ships a routine paused is resumed for an install that ran it), the times the instance set in
+ * `overrides.routines.<key>.schedules`, and where each routine stood, so a slot missed in the freeze fires once and a slot
+ * legacy already fired does not fire again (Review Focus 3). Owner edits of a routine's cron in Paperclip's UI never survived
+ * an apply, so they are not a source.
  */
 export async function schedulesFinal(ctx: StepCtx): Promise<Counts> {
   const { owner, ws, src } = ctx;
@@ -471,6 +534,7 @@ export async function schedulesFinal(ctx: StepCtx): Promise<Counts> {
     ).rows.map((x) => PcRoutine.parse(x)),
   );
   const issues: { kind: string; ref: string; why: string }[] = [];
+  const overrides = readInstance(src.root)?.overrides?.routines;
   for (const r of routines) {
     const routineKey = legacy.routine_keys[r.id];
     if (!routineKey) continue;
@@ -494,14 +558,15 @@ export async function schedulesFinal(ctx: StepCtx): Promise<Counts> {
       continue;
     }
     const s = SchedRow.parse(sched);
-    // Only the owner's pause carries: legacy also disabled triggers while a needed connection was missing, which the new
-    // scheduler decides by itself.
-    if (r.status === "paused") {
-      const out = await saveIfDiffers(ctx, { kind: "schedule", schedule: s.id, field: "paused" }, true);
-      if (typeof out === "object" && "refused" in out) issues.push({ kind: "schedule", ref: routineKey, why: out.refused });
-    }
-    if (r.last_fired && s.cron && s.tz) {
-      const next = nextSlot(s.cron, s.tz, r.last_fired);
+    // The routine's own state carries either way: legacy also disabled triggers while a needed connection was missing, which
+    // the new scheduler decides by itself, so only the routine's `status` is read.
+    const out = await saveIfDiffers(ctx, { kind: "schedule", schedule: s.id, field: "paused" }, r.status === "paused");
+    if (typeof out === "object" && "refused" in out) issues.push({ kind: "schedule", ref: routineKey, why: out.refused });
+    const own = overrides?.[routineKey]?.schedules;
+    const now = own?.length ? (await carryCadence(ctx, [s.id], own, routineKey, issues)).get(s.id) : undefined;
+    const [cron, tz] = now ? [now.cron, now.tz] : [s.cron, s.tz];
+    if (r.last_fired && cron && tz) {
+      const next = nextSlot(cron, tz, r.last_fired);
       await ctx.store.tx((tx) => tx.query("update core.schedules set last_slot = $3, next_at = $4 where workspace_id = $1 and id = $2", [ws, s.id, r.last_fired, next]));
     }
     counts.imported++;

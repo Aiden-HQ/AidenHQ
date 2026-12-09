@@ -414,7 +414,8 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
       if (auth !== "none") {
         let cred;
         try {
-          cred = await d.creds.get(connection);
+          // A secret map has no default entry to ask for: its connection is signed in while the map holds an entry.
+          cred = typeof auth === "object" && "secret_map" in auth ? (await d.creds.accounts(connection))[0] : await d.creds.get(connection);
         } catch (err) {
           // An outage is not a sign-out: say so, and never mark it `needs_connect` (the grant is fine).
           if (err instanceof SignInUnavailable) return { ok: false, problem: err.message, fix: "try again when the vendor is back; no need to reconnect", outage: true };

@@ -92,7 +92,8 @@ export function confinement(decl: Decl, tier: string | undefined): { caps?: stri
   }
   return { ...(decl.caps?.length ? { caps: decl.caps } : {}), ...(decl.isolation === "untrusted" ? { untrusted: true as const } : {}) };
 }
-const DEFAULT_LIMITS = { memoryMb: 512, cpus: 1, pids: 256 };
+// What legacy gave an app that declared no limits (1g, 1 CPU, 512 pids): an app that moved over keeps the room it had.
+const DEFAULT_LIMITS = { memoryMb: 1024, cpus: 1, pids: 512 };
 export const DEFAULT_GRACE_S = 60;
 // How long the health tick waits for one app's launcher status before it reads that app as unknown.
 const HEALTH_LOOK_MS = 8_000;

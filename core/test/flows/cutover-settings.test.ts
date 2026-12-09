@@ -278,6 +278,37 @@ test("work.abandoned carries the dropped range", () => {
   expect(effects).toContainEqual({ kind: "event", event: "work.abandoned", body: { item: "work:1", from_rev: 1, to_rev: 4 } });
 });
 
+test("a legacy list is carried as the one text its setting declares, and the reverse", async () => {
+  const x = await open({
+    modulesFacts: [moduleFacts("kit", { settings: { kit_text: { title: "Text", type: "string", default: "" }, kit_list: { title: "List", type: "array", default: [] } } })],
+    modules: [{ name: "kit", enabled: true }],
+    instance: "settings:\n  kit_text: [AGR, TRM, 'PT']\n  kit_list: 'a, b ,c'\n",
+  });
+  const report = await x.run();
+  expect(await x.w.value("kit_text")).toBe("AGR,TRM,PT");
+  expect(await x.w.value("kit_list")).toEqual(["a", "b", "c"]);
+  expect(report.listed.map((l) => l.ref)).not.toContain("kit_text");
+});
+
+test("a routine's legacy state carries both ways, with the times the instance set", async () => {
+  const x = await open({ instance: "overrides:\n  routines:\n    sweep:\n      schedules:\n        - { schedule: '0 6 * * *', timezone: UTC, label: daily }\n    odd:\n      schedules:\n        - { schedule: 'twice a fortnight' }\n" });
+  const a = await x.w.agent("cron");
+  const far = new Date("3000-01-01T00:00:00Z");
+  const sched = async (key: string, cron: string, paused: boolean) =>
+    (await x.w.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at, key, module, paused) values ($1, $2, $3, $4, 'Asia/Dubai', $5, $6, 'kit', $7) returning id", [x.w.ws, a, JSON.stringify({ title: key }), cron, far, key, paused]))[0].id as string;
+  // The manifest ships the sweep paused and at the times legacy's instance had replaced; legacy ran both routines.
+  const sweep = await sched("sweep", "0 9-19/2 * * 1-5", true);
+  const odd = await sched("odd", "0 9 * * *", true);
+  const [rSweep, rOdd] = [randomUUID(), randomUUID()];
+  await x.w.db.owner.tx((tx) => tx.query("insert into cutover_pc.routines (id, status) values ($1, 'active'), ($2, 'active')", [rSweep, rOdd]));
+  write(join(x.root, "config/grants/grants.json"), JSON.stringify({ agents: {}, routine_keys: { [rSweep]: "sweep", [rOdd]: "odd" } }));
+  const report = await x.run();
+  expect(await x.w.q("select paused, cron, tz from core.schedules where id = $1", [sweep])).toEqual([{ paused: false, cron: "0 6 * * *", tz: "UTC" }]);
+  // Times that can't be said are listed and leave the manifest's, and the routine still runs.
+  expect(await x.w.q("select paused, cron, tz from core.schedules where id = $1", [odd])).toEqual([{ paused: false, cron: "0 9 * * *", tz: "Asia/Dubai" }]);
+  expect(report.listed.filter((l) => l.kind === "schedule").map((l) => l.ref)).toEqual(["odd"]);
+});
+
 test("an agent the owner paused in legacy stays off", async () => {
   const x = await open();
   const held: AgentIdT = await x.w.agent("held");
