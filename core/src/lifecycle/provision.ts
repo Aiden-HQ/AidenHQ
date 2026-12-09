@@ -65,7 +65,7 @@ export function runProvision(env: Env, o: { gate: boolean; adapters: string[]; g
       chmodSync(secretPath(dir, "identity/keys.json"), 0o640);
       made.push("identity keys");
     }
-    if (o.prune) for (const name of vault.list()) if (!mounted.has(name)) rmSync(secretPath(dir, name), { force: true });
+    if (o.prune) for (const name of vault.list()) if (!mounted.has(name)) rmSync(secretPath(dir, name), { recursive: true, force: true });
     return made;
   });
 }

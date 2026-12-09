@@ -30,9 +30,11 @@ export type DbVault = Vault & {
 };
 
 const checked = (name: string) => {
-  if (!NAME.test(name) || name.split("/").includes("..")) throw new Error(`bad secret name ${name}`);
+  // A "." or ".." segment would name another path in the folder: two names could map to one file.
+  if (!NAME.test(name) || name.split("/").some((p) => p === "." || p === "..")) throw new Error(`bad secret name ${name}`);
   return name;
 };
+const pgCode = (e: unknown): string => (e instanceof Error && "code" in e && typeof e.code === "string" ? e.code : "");
 
 export const newMasterKey = (): string => randomBytes(32).toString("base64");
 
@@ -135,12 +137,18 @@ export async function openVault(o: { store: Pick<Store, "pool" | "listen">; ws: 
           await writer.query(box ? UPSERT : DELETE, box ? [o.ws, name, KEY_VERSION, box] : [o.ws, name]);
           return;
         } catch (e) {
+          // An integrity or access-rule refusal (42xxx/23xxx) never clears by waiting: reject it so later writes and close() go on.
+          if (/^(23|42)/.test(pgCode(e))) {
+            log(`vault: saving ${name} was refused (${errText(e)}); it is not retried`);
+            throw e;
+          }
           log(`vault: saving ${name} failed (${errText(e)}); trying again in ${wait / 1000} s`);
           await Bun.sleep(wait);
         }
       }
     };
-    const done = tail.then(run).finally(() => {
+    // A permanent failure of an earlier write never skips this one: the chain carries on and each caller sees its own result.
+    const done = tail.then(run, run).finally(() => {
       const n = (pending.get(name) ?? 1) - 1;
       if (n > 0) pending.set(name, n);
       else pending.delete(name);
@@ -149,11 +157,17 @@ export async function openVault(o: { store: Pick<Store, "pool" | "listen">; ws: 
     return done;
   };
   // Another process's write: the name read again, unless this one has its own write of it still in flight.
-  const reload = async (names?: string[]) => {
-    const rows = (await pool.query<Row>(names ? `${ROWS} and name = any($2)` : ROWS, names ? [o.ws, names] : [o.ws])).rows;
-    const seen = new Set(rows.map((r) => r.name));
-    for (const row of rows) if (!pending.has(row.name)) cache.set(row.name, unseal(o.key, o.ws, row));
-    for (const name of names ?? [...cache.keys()]) if (!seen.has(name) && !pending.has(name)) cache.delete(name);
+  // One at a time: a slower read started before a newer write must not land a stale row after the newer read.
+  let reloadTail: Promise<void> = Promise.resolve();
+  const reload = (names?: string[]): Promise<void> => {
+    const run = reloadTail.then(async () => {
+      const rows = (await pool.query<Row>(names ? `${ROWS} and name = any($2)` : ROWS, names ? [o.ws, names] : [o.ws])).rows;
+      const seen = new Set(rows.map((r) => r.name));
+      for (const row of rows) if (!pending.has(row.name)) cache.set(row.name, unseal(o.key, o.ws, row));
+      for (const name of names ?? [...cache.keys()]) if (!seen.has(name) && !pending.has(name)) cache.delete(name);
+    });
+    reloadTail = run.catch(() => undefined);
+    return run;
   };
   const reloaded = (names?: string[]) => void reload(names).catch((e: unknown) => log(`vault: reading ${names?.join(", ") ?? "every secret"} again failed: ${errText(e)}`));
   // Subscribed before the snapshot, so a write committed meanwhile is never missed; what arrives before it is read again after.
@@ -219,6 +233,7 @@ export async function openVault(o: { store: Pick<Store, "pool" | "listen">; ws: 
     async close() {
       await tail;
       await listener?.close();
+      await reloadTail;
       await writer.end();
     },
   };

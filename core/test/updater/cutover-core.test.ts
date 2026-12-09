@@ -125,7 +125,9 @@ function setup(o: { fail?: (line: string) => { code: number; out: string; err: s
     paths, exec, host,
     // The real setup, except the chown to the kernel's uid that needs root.
     setup: { ...setupHost, dirs: () => void [paths.opt, paths.data, paths.dumps, join(paths.data, "postgres"), join(paths.data, "kernel"), join(paths.run, "updater")].forEach((d) => mkdirSync(d, { recursive: true })) },
-    seed: (skip) => seedFiles(paths, undefined, { skip }),
+    seed: async (skip) => {
+      seedFiles(paths, undefined, { skip });
+    },
     legacy: legacy(),
     store: fileStore(stateDir),
     stateDir,

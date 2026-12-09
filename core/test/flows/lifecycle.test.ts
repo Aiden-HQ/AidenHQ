@@ -1,7 +1,9 @@
 import { afterEach, expect, test } from "bun:test";
-import { readdirSync, readFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { startHttp } from "../../src/http/index.ts";
-import { createLifecycle, migrationsDir, mountLifecycle, packagedSchema, probeReady, recordOpen } from "../../src/lifecycle/index.ts";
+import { createLifecycle, migrationsDir, moduleMigrations, mountLifecycle, packagedSchema, probeReady, recordOpen } from "../../src/lifecycle/index.ts";
 import { withDb } from "../harness.ts";
 import { aidenhq } from "../restart/cli.ts";
 import { until } from "../until.ts";
@@ -96,6 +98,16 @@ test("the packaged schema is the migration count, with no database", async () =>
   expect(packagedSchema(merged)).toBe(count + 1);
   expect(readdirSync(merged).length).toBe(readdirSync(dir).filter((f) => f.endsWith(".sql")).length + 1);
   expect(readFileSync(new URL("0100_upgrade_probe.sql", merged), "utf8")).toContain("upgrade_probe");
+});
+
+test("a module's migration activation is part of the fingerprint", () => {
+  const dir = mkdtempSync(join(tmpdir(), "ahq-modules-"));
+  mkdirSync(join(dir, "m", "migrations"), { recursive: true });
+  writeFileSync(join(dir, "m", "migrations", "001_probe.sql"), "create table probe (id int);\n");
+  writeFileSync(join(dir, "m", "manifest.yaml"), "name: m\nmigrations: false\n");
+  const off = moduleMigrations(dir);
+  writeFileSync(join(dir, "m", "manifest.yaml"), "name: m\nmigrations: true\n");
+  expect(moduleMigrations(dir)).not.toBe(off);
 });
 
 test("a kernel without AIDENHQ_RELEASE refuses to start", async () => {

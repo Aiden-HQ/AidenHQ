@@ -157,7 +157,7 @@ export type CoreSideDeps = {
   host: Pick<Host, "pull" | "migrate" | "prepared" | "ready" | "open" | "up"> & { render(release: CoreManifest, x?: { provision?: boolean }): Promise<void>; installProfiles(): Promise<void>; applyDaemonConfig(runscPath: string): Promise<boolean>; networkUp(): Promise<{ ci: boolean }> };
   setup: { dirs(): void; dockerCaps(): Promise<void>; dropLegacyVaultRequirement(): Promise<void>; unit(bin: string, start: boolean): Promise<void> };
   /** postgres.env, kernel.env, the master key and the secrets made before the database, except `skip`. */
-  seed(skip: readonly string[]): void;
+  seed(skip: readonly string[]): Promise<void>;
   legacy: Pick<LegacyHost, "mounts" | "warehouseAccess">;
   /** The updater's own state: `adopt` records the release as running there. */
   store: Pick<StateStore, "write">;
@@ -313,7 +313,7 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
       writeWhole(mark, `${attempt}\n`, 0o600);
       d.setup.dirs();
       // `auth_secret` is legacy's, written by the cutover after this step and before the kernel's first start.
-      d.seed(["auth_secret"]);
+      await d.seed(["auth_secret"]);
       await d.host.installProfiles();
       // Legacy's runners' image too, before anything of legacy is retired: a release whose runners can't be pulled here stops now.
       await d.host.pull([release.images.postgres, release.images.aidenhq, ...(runners ? [release.images["ci-runner"]] : [])].filter((i): i is string => Boolean(i)));

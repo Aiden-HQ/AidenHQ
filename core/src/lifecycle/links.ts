@@ -52,12 +52,14 @@ export async function runSetupLink(env: Env, o: { hash?: string; email?: string;
 export async function runReset(env: Env, email: string): Promise<string> {
   return withWorkspace(env, async ({ store, ws }) => {
     const vault = await envVault(env, store, ws);
-    await vault.close();
-    const secret = (n: string) => vault.get(n) ?? "";
-    const id = createIdentity(store, secret);
-    const user = (await store.pool.query("select id from core.users where workspace_id = $1 and email = $2 and role = 'owner'", [ws, email.toLowerCase()])).rows[0]?.id;
-    if (!user || !(await id.resetAuthenticator(email))) throw new Error(`there is no owner account for ${email}: reset works on the workspace's owner only`);
-    const l = await issueSetupLink(store, ws, { email, pendingUser: user });
-    return l.path ?? "";
+    try {
+      const id = createIdentity(store, (n) => vault.get(n) ?? "");
+      const user = (await store.pool.query("select id from core.users where workspace_id = $1 and email = $2 and role = 'owner'", [ws, email.toLowerCase()])).rows[0]?.id;
+      if (!user || !(await id.resetAuthenticator(email))) throw new Error(`there is no owner account for ${email}: reset works on the workspace's owner only`);
+      const l = await issueSetupLink(store, ws, { email, pendingUser: user });
+      return l.path ?? "";
+    } finally {
+      await vault.close();
+    }
   });
 }

@@ -4,6 +4,7 @@
 import { chmodSync, chownSync, closeSync, constants, existsSync, fchmodSync, fchownSync, fstatSync, fsyncSync, linkSync, lstatSync, mkdirSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { masterKeyFile, type Paths, UID } from "./compose.ts";
+import { nodeFs } from "./state.ts";
 
 const secret = () => Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url");
 
@@ -91,5 +92,7 @@ export function seedMasterKey(paths: Pick<Paths, "data">): string | null {
   } finally {
     rmSync(partial, { force: true });
   }
+  // The link is a directory entry of its own: sync the folder so the key survives the power loss the key's own fsync covers.
+  nodeFs.fsyncDir(paths.data);
   return key;
 }

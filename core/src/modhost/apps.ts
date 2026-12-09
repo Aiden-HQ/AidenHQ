@@ -13,7 +13,7 @@ import type { ToolCall, ToolResult } from "../writes/index.ts";
 // login and schema `app_<name>`, reading only the sources it declares; an app with `calls` gets one caller credential.
 
 // The module host's vault (moddb.ts), named here structurally so this file imports nothing that imports the registry.
-type Vault = { get(name: string): string | undefined; put(name: string, value: string): void; remove(name: string): void };
+type Vault = { get(name: string): string | undefined; put(name: string, value: string): void; remove(name: string): void; flush?(): Promise<void> };
 const ident = pg.escapeIdentifier;
 const PREFIX = "ahqa_";
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
@@ -113,6 +113,8 @@ export function appsAccess(o: { store: Store; admin: () => Store; ws: WorkspaceI
     } finally {
       await admin.close();
     }
+    // The generated login's password is a row before anyone reads it back: a crash between the two must not strand the role.
+    await o.vault.flush?.();
   }
 
   // A new credential for the app, replacing its last one at once; the launcher reads it from the vault.

@@ -448,7 +448,9 @@ export async function cutoverCli(o: { root: string; release: string; owner?: str
       host: w.host,
       setup: hostSetup({ run: exec, paths: Paths, log: say }),
       // The master key is made here, for an owner who is not at a terminal: told where it is (never its value).
-      seed: (skip) => void (seedFiles(Paths, undefined, { skip }) && w.store.alert("master-key", masterKeyNote(masterKeyFile(Paths)))),
+      seed: async (skip) => {
+        if (seedFiles(Paths, undefined, { skip })) await w.store.alert("master-key", masterKeyNote(masterKeyFile(Paths)));
+      },
       legacy,
       store: w.store,
       stateDir: STATE_DIR,

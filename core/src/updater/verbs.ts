@@ -61,7 +61,10 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
           const rec = existsSync(file) ? DumpRecord.parse(JSON.parse(readFileSync(file, "utf8"))) : null;
           const from = rec?.from ?? null;
           if (!rec || !from) throw new Error("this dump records no release it belongs to: it is not restored by hand");
-          // The record binds the dump it was written for: a dump replaced after it (a kill between the two writes) is refused.
+          if (!rec.roles) throw new Error("this dump records no roles file: it was made before roles were kept and is not restored by hand");
+          // The record binds the dump and its roles to one backup: either replaced after it (a kill between the writes) is refused.
+          const roles = rolesOf(w.paths);
+          if (!existsSync(roles) || (await sha256File(roles)) !== rec.roles) throw new Error("the roles file on disk is not the one its release record was written for: the dump and its roles are from different backups");
           if ((await sha256File(join(w.paths.dumps, "pre-upgrade.dump"))) !== rec.sha256) throw new Error("the dump on disk is not the one its release record was written for: it is not restored by hand");
           // Every service but Postgres: none keeps a container file open while the files are replaced.
           await w.host.stopServices();

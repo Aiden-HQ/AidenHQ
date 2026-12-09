@@ -71,14 +71,21 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   let staged: { enabled: string[]; env: Record<string, Record<string, string>>; services: ModuleServiceSpec[]; door: boolean } | undefined;
   let stagedFront: { front: Front | null } | undefined;
   // One vault secret through the kernel image's `aidenhq secret`, a one-off from the kernel's own definition (so it runs whether or not
-  // the kernel is up): the updater holds no master key and no database password. The value passes only through stdout or a root-only
-  // file on tmpfs, never argv, and an error carries only stderr.
+  // the kernel is up): the updater holds no master key and no database password. The value passes only through a root-only file on
+  // tmpfs (never the one-off's stdout, which its journald log driver keeps), never argv, and an error carries only stderr.
   const secrets: Secrets = {
     async get(name) {
-      const r = await exec([...compose, "run", "--rm", "-T", "kernel", "secret", "get", name], { timeoutMs: 120_000 });
-      if (r.code === 3) return undefined;
-      if (r.code !== 0) throw new Error(`reading ${name} from the vault failed (exit ${r.code}): ${r.err.trim().slice(-300)}`);
-      return r.out.trim() || undefined;
+      mkdirSync(paths.run, { recursive: true, mode: 0o700 });
+      const file = join(paths.run, `secret-${crypto.randomUUID()}`);
+      try {
+        // Root writes the file (the run dir is root's, 0700): the one-off never prints the value, so the journal never holds it.
+        const r = await exec([...compose, "run", "--rm", "-T", "--user", "0", "-v", `${paths.run}:${paths.run}`, "kernel", "secret", "get", name, "--file", file], { timeoutMs: 120_000 });
+        if (r.code === 3) return undefined;
+        if (r.code !== 0) throw new Error(`reading ${name} from the vault failed (exit ${r.code}): ${r.err.trim().slice(-300)}`);
+        return existsSync(file) ? readFileSync(file, "utf8").trim() || undefined : undefined;
+      } finally {
+        rmSync(file, { force: true });
+      }
     },
     async put(name, value) {
       mkdirSync(paths.run, { recursive: true, mode: 0o700 });

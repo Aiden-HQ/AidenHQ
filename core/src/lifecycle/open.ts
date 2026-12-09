@@ -87,11 +87,15 @@ export function packagedSchema(dir: URL): number {
   return readdirSync(dir).filter((f) => MIGRATION_FILE.test(f)).length;
 }
 
-/** One fingerprint of every official module's packaged migrations (names and contents): two images with the same one bring the
- * same module migrations, so an update between them needs no pre-upgrade dump for the modules' sake. */
+/** One fingerprint of every official module's packaged migrations (names, contents and whether its manifest activates them):
+ * two images with the same one bring the same module migrations, so an update between them needs no pre-upgrade dump for the
+ * modules' sake. Activation counts: turning migrations on applies the files at the next start, even unchanged ones. */
 export function moduleMigrations(modules: string): string {
   const h = createHash("sha256");
   for (const m of readdirSync(modules).sort()) {
+    const manifest = join(modules, m, "manifest.yaml");
+    const active = existsSync(manifest) && /^migrations:\s*true\b/m.test(readFileSync(manifest, "utf8"));
+    h.update(`${m}\0${active ? "migrations" : "none"}\0`);
     const dir = join(modules, m, "migrations");
     if (!existsSync(dir)) continue;
     for (const f of readdirSync(dir).filter((n) => n.endsWith(".sql")).sort()) h.update(`${m}/${f}\0`).update(readFileSync(join(dir, f))).update("\0");

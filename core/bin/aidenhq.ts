@@ -5,7 +5,8 @@
 //   migrate                     apply the packaged migrations in one transaction (and make the install's workspace row)
 //   schema --packaged           print how many migrations this image packages (no database)
 //   schema --modules            print the fingerprint of the official modules' migrations this image packages (no database)
-//   secret get <name> | put <name>   one vault secret: printed (exit 3 when unset), or set from stdin (empty unsets it)
+//   secret get <name> [--file <path>] | put <name>   one vault secret: printed or written to a root-only file (exit 3 when unset),
+//                               or set from stdin (empty unsets it)
 //   prepared                    exit 0 when the held kernel passed its gate (asks the listener)
 //   open --release <r>          insert core_meta.reopened for <r> (idempotent) and wake the held kernel
 //   ready                       exit 0 when the kernel is open and ready
@@ -39,7 +40,7 @@
 //   says legacy has none (no warehouse container or data): the warehouse steps then carry nothing and say so in the report)
 //   launcher                    the sandbox launcher (the compose service `launcher`)
 import { z } from "zod";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { Manifest } from "@aidenhq/core-sdk";
@@ -112,7 +113,10 @@ switch (cmd) {
     }
     const value = await withVault(process.env, (v) => v.get(name));
     if (value === undefined) process.exit(3);
-    process.stdout.write(value);
+    // `--file` keeps a value the caller must not print (the updater's own) out of the one-off container's journald log.
+    const file = flag("--file");
+    if (file) writeFileSync(file, value, { mode: 0o600 });
+    else process.stdout.write(value);
     break;
   }
   case "prepared":

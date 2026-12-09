@@ -555,18 +555,32 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
         await backup();
         writeFileSync(backedUp, "");
       }
+      // Docker's drop-in goes so the vault can stop; a rollback puts it back with the vault, so the next boot still requires it.
+      const dropIn = join(etc, "systemd", "system", "docker.service.d", "aidenhq-core-vault.conf");
+      const dropInText = existsSync(dropIn) ? readFileSync(dropIn, "utf8") : null;
+      const dropInMode = existsSync(dropIn) ? statSync(dropIn).mode & 0o777 : 0o644;
+      const restoreDropIn = async () => {
+        if (dropInText === null) return;
+        try {
+          writeWhole(dropIn, dropInText, dropInMode);
+          await run(["systemctl", "daemon-reload"]);
+        } catch (e) {
+          console.error("updater: restoring docker's vault drop-in failed:", e instanceof Error ? e.message : String(e));
+        }
+      };
       if (await mounted()) {
         // Nothing may hold a file of the old vault's view while it goes: every service but Postgres stops, and starts again on the files
         // the vault writes.
         await stopServices();
         try {
           // Docker no longer requires the vault (or stopping it would stop Docker), then the view goes.
-          rmSync(join(etc, "systemd", "system", "docker.service.d", "aidenhq-core-vault.conf"), { force: true });
+          rmSync(dropIn, { force: true });
           await ok(["systemctl", "daemon-reload"], "reloading systemd");
           await ok(["systemctl", "disable", "--now", VAULT_UNIT], "stopping the old vault");
           if (await mounted()) throw new Error(`the old vault is still mounted at ${paths.secrets}`);
         } catch (e) {
           // Still mounted: everything starts again as it was.
+          await restoreDropIn();
           if (await mounted()) await run([...compose, "up", "-d"]);
           throw e;
         }
@@ -580,6 +594,7 @@ export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<
         // The files could not be written: the old vault is mounted again and everything starts on it as before (a service never
         // starts on a missing file, which Docker would make a folder).
         for (const f of readdirSync(paths.secrets)) rmSync(join(paths.secrets, f), { recursive: true, force: true });
+        await restoreDropIn();
         await run(["systemctl", "enable", "--now", VAULT_UNIT]);
         if (await mounted()) await run([...compose, "up", "-d"]);
         throw e;
