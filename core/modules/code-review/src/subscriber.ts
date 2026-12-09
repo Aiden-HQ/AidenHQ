@@ -8,7 +8,7 @@ import { entryOf, tierOf, type Combo, type TierCfg, type Entry, type Moment } fr
 import { capped, openOnlyPr, verdict } from "./rubric.ts";
 import { loadConfig } from "./settings.ts";
 import { LINE, postOf, unplacedOf } from "./post.ts";
-import { announce, headOf, isCall, statusCall, type CallEffect } from "./status.ts";
+import { announce, headOf, isCall, pendingStatus, statusCall, type CallEffect } from "./status.ts";
 import { DUE, startQueued, statusFor, storeTail, tickRoom, wake, type Emit } from "./runs.ts";
 import { toldAsks, type Comment } from "./asks.ts";
 import { answer, answerOf } from "./findings.ts";
@@ -166,16 +166,16 @@ const intentOf = (e: Delivered): string | null => (e.kind === "pull_request.open
  * The event path: the PR's row, a close's skipped runs, and the PR marked due for the work pass (`reviewDue`). One statement for
  * an ordinary event: the row before and after, the queued reviews of an older head skipped, and the due mark.
  */
-async function queue(tx: Tx, entry: Entry | undefined, e: Delivered, overtaken: boolean): Promise<void> {
+async function queue(tx: Tx, entry: Entry | undefined, e: Delivered, overtaken: boolean): Promise<{ retargeted: boolean }> {
   const p = prOf(e.body, e.kind);
   if (p && !entry && e.kind === "pull_request.closed") await closeRuns(tx, p);
-  if (!p || !entry) return;
+  if (!p || !entry) return { retargeted: false };
   // A PR reopened at the head its close cut short gets those reviews again.
   if (e.kind === "pull_request.reopened") await tx.query("update runs set status = 'queued', why = null, check_id = null, check_hash = null, receipt = null, posted = null, partial = null, post_position = null, cause_position = null, started_at = null, ended_at = null, created_at = now() where repo = $1 and number = $2 and head = $3 and kind <> 'oneoff' and status = 'skipped' and why in ('the PR was closed', 'the PR was merged')", [p.repo, p.number, p.head]);
   const closed = e.kind === "pull_request.closed" || !p.open;
   // Only a new head or an opening asks for a review; an edit or a draft toggle changes the row and nothing else.
   const moment: Moment | null = e.kind === "pull_request.synchronize" ? "push" : OPENS.has(e.kind) ? "open" : null;
-  await tx.query(
+  const done = await tx.query(
     `with before as (select head, base_ref from prs where repo = $1 and number = $2),
      up as (
        insert into prs (repo, number, head, base_ref, draft, fork, author, association, own, open, merged, base_sha, intent) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
@@ -192,18 +192,22 @@ async function queue(tx: Tx, entry: Entry | undefined, e: Delivered, overtaken: 
        where $14 and repo = $1 and number = $2 and head <> $3 and exists (select 1 from before b where b.head <> $3)
          and (status = 'queued' or (status = 'running' and not (kind = 'auto' and moment = 'open' and mandatory)))
        returning check_id),
-     boxes as (insert into stops (check_id) select check_id from skipped where check_id is not null on conflict do nothing)
+     boxes as (insert into stops (check_id) select check_id from skipped where check_id is not null on conflict do nothing),
      -- Several events before the pass are one: the PR at its newest head, with the strongest moment asked for. A retarget at the
      -- same head may read the tier's base rules differently (legacy reads the head again on a base change).
-     insert into due (repo, number, moment, retargeted, moved)
-     select $1, $2, $15, coalesce((select b.head = $3 and b.base_ref <> '' and b.base_ref <> $4 from before b), false), coalesce((select b.head <> $3 from before b), false)
-     where $14
-     on conflict (repo, number) do update set moment = case when 'open' in (due.moment, excluded.moment) then 'open' when 'push' in (due.moment, excluded.moment) then 'push' end,
-       retargeted = due.retargeted or excluded.retargeted, moved = due.moved or excluded.moved, ready_at = least(due.ready_at, now())`,
+     marked as (
+       insert into due (repo, number, moment, retargeted, moved)
+       select $1, $2, $15, coalesce((select b.head = $3 and b.base_ref <> '' and b.base_ref <> $4 from before b), false), coalesce((select b.head <> $3 from before b), false)
+       where $14
+       on conflict (repo, number) do update set moment = case when 'open' in (due.moment, excluded.moment) then 'open' when 'push' in (due.moment, excluded.moment) then 'push' end,
+         retargeted = due.retargeted or excluded.retargeted, moved = due.moved or excluded.moved, ready_at = least(due.ready_at, now())
+       returning 1)
+     select coalesce((select b.head = $3 and b.base_ref <> '' and b.base_ref <> $4 from before b), false) as retargeted`,
     // A head the batch's later event has already replaced is neither classified nor reviewed (and takes no push round): the later event is the PR's head.
     [p.repo, p.number, p.head, p.base_ref, p.draft, p.fork, p.author, p.association, p.own, p.open, p.merged, p.base, intentOf(e), !closed && !overtaken, moment],
   );
   if (closed) await closeRuns(tx, p);
+  return { retargeted: !closed && done.rows[0]?.retargeted === true };
 }
 
 /** The work pass for one due PR at its current head: the head's tier (GitHub's file list), superseded runs of older heads, and the reviews its moment asks for. */
@@ -439,8 +443,10 @@ const asWork = (x: unknown): Effect[] =>
 
 /** The PR's rows, marked due for the work pass (which sets the head's status once it has done the PR's work). */
 async function onEvent(tx: Tx, entry: Entry | undefined, e: Delivered, overtaken: boolean): Promise<CallEffect[]> {
-  await queue(tx, entry, e, overtaken);
-  return [];
+  const { retargeted } = await queue(tx, entry, e, overtaken);
+  const p = prOf(e.body, e.kind);
+  // A retarget clears the head's tier: its status says so at once, so an earlier success never lets a stricter base merge early.
+  return retargeted && p ? pendingStatus(entry, p, e.position, "code review is reading the risk tier for the new base") : [];
 }
 
 /** Whether a later event of the batch moves the same PR to another head: the diff read for this one is then the later head's, and this head is never reviewed. */

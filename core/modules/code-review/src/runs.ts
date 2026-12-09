@@ -118,6 +118,8 @@ async function claimOne(ctx: HostApi): Promise<RunRow | undefined> {
       await tx.query(
         `update runs set status = 'running', started_at = now() where id in (
            select r.id from runs r where r.check_id is null and (r.status = 'queued' or (r.status = 'running' and r.started_at < now() - interval '${STRANDED}'))
+             -- A PR still due is classified first: a review of its old tier or head never starts before the pass decides.
+             and not exists (select 1 from due d where d.repo = r.repo and d.number = r.number)
            order by r.created_at limit 1 for update skip locked)
          returning id, to_char(created_at at time zone 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US') as created_at, repo, number, head, kind, engine, model, effort, mandatory, why, focus, (select base_sha from prs p where p.repo = runs.repo and p.number = runs.number) as base_sha,
            coalesce(runs.base_ref, (select base_ref from prs p where p.repo = runs.repo and p.number = runs.number)) as base_ref,
