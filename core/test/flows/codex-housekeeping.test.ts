@@ -159,7 +159,8 @@ test("a nearly full disk reclaims closed tasks' volumes, then the longest idle, 
   launcher.inUse.add(closedOld);
   launcher.disk.free = 30e9;
   launcher.disk.each = 10e9;
-  await reclaimVolumes(x.core.store, client, now);
+  // A batch of 2 bounds the days' pass; the pressure pass goes past it.
+  await reclaimVolumes(x.core.store, client, now, 2);
   expect(removed()).toEqual([closedOld, closedNew, idleLong, idleShort]);
   const after = await volumesOf();
   expect(after["sbx-closed-old"]).toBe(closedOld);
