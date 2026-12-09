@@ -249,7 +249,10 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
           [w.ws, i.item, ctx.origKey],
         );
         const up = await w.tx.query(
-          `insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, fence) values ($1, $2, $3, $4, $5, $6, $7, $8)
+          // woke_at: when the newest input the item answers arrived, so wake -> start is measured (core.wake_overhead).
+          `insert into core.attempts (workspace_id, id, agent_id, task_id, spawn_key, work_item, authority, fence, woke_at)
+           values ($1, $2, $3, $4, $5, $6, $7, $8, (select max(n.at) from core.work_items wi join core.inputs n on n.workspace_id = wi.workspace_id
+             and n.agent_id = wi.agent_id and n.task_id = wi.task_id and n.revision > wi.from_rev and n.revision <= wi.to_rev where wi.workspace_id = $1 and wi.id = $6))
            on conflict (workspace_id, id) do update set fence = greatest(core.attempts.fence, excluded.fence) where core.attempts.state = 'running'
            returning (xmax = 0) as inserted, authority`,
           [w.ws, ref.attempt, i.agent, i.task, spec.key, i.item, lowest(sent.rows.map((r) => Authority.parse(r.authority))), ctx.attempt],

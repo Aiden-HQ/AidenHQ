@@ -693,9 +693,16 @@ function mapSubscribes(L: Obj, f: Findings, out: Obj): void {
   const subs: Obj = {};
   for (const [conn, sel] of Object.entries(L.subscribes)) {
     if (isObj(sel)) f.closed(["subscribes", conn], sel, SELECTOR_KEYS);
-    // A filter takes resources as a list (or "*"): one read from a setting is a person's to write out.
-    const filter = isObj(sel) && isObj(sel.resource) ? { ...sel, resource: todo(`resource reads setting ${String(sel.resource.setting)}: list the resources, or "*"`) } : sel;
-    subs[conn] = { handler: `on_${slug(optional(conn)).replace(/-/g, "_")}`, filter };
+    if (!isObj(sel)) {
+      subs[conn] = { handler: `on_${slug(optional(conn)).replace(/-/g, "_")}`, filter: sel };
+      continue;
+    }
+    // Legacy took a bare value where the manifest takes a list, and `history` beside the selector's keys.
+    const { history, ...filter } = sel;
+    for (const k of ["resource", "kind", "author", "label", "contains"]) if (typeof filter[k] === "string" && !(k === "resource" && filter[k] === "*")) filter[k] = [filter[k]];
+    // One read from a setting is a person's to write out.
+    if (isObj(filter.resource)) filter.resource = todo(`resource reads setting ${String(filter.resource.setting)}: list the resources, or "*"`);
+    subs[conn] = { handler: `on_${slug(optional(conn)).replace(/-/g, "_")}`, filter, ...(history === undefined ? {} : { history }) };
   }
   f.note(["subscribes"], "each subscription names a worker handler", "export a handler with that name from the worker (a subscriber returns keyed work, never a write)");
   out.subscribes = subs;

@@ -1,4 +1,4 @@
-# ADR 0026: The module API is versioned, with one deprecation window per breaking change
+# ADR 0027: The module API is versioned, with one deprecation window per breaking change
 
 Status: accepted (2026-12-09)
 

@@ -1,4 +1,4 @@
-# ADR 0025: The hosted team version is one install per workspace
+# ADR 0026: The hosted team version is one install per workspace
 
 Status: accepted (2026-12-09)
 

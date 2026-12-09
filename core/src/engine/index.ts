@@ -1,5 +1,6 @@
 import { createHash } from "node:crypto";
 
+export { engineUpkeep } from "./upkeep.ts";
 export { handler, isEngineControl, startEngine, waitName, type Engine, type Handler, type Json, type StepCtx } from "./bind.ts";
 
 // The logical identity of an effect: the work item and the step name, never the run, so every retry and contract

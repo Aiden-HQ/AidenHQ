@@ -271,6 +271,8 @@ describe("the public module contract", () => {
   test("the module API is the SDK's own SemVer, and the published JSON Schema is generated from the manifest", () => {
     expect(MODULE_API).toBe(JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).version);
     expect(readFileSync(SCHEMA_FILE, "utf8")).toBe(manifestSchema());
+    // Only JSON Schema's own formats: a strict validator refuses an unknown one.
+    expect([...manifestSchema().matchAll(/"format": "([^"]+)"/g)].map((m) => m[1]).filter((f) => f !== "uri")).toEqual([]);
   });
   test("a manifest names its own version and the module API range it works with", () => {
     const { version: _v, core: _c, ...bare } = base();

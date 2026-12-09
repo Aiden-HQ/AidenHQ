@@ -129,3 +129,12 @@ test("the module door has one origin per exposure, handed to the kernel and (wit
   // No door, no 8447 site.
   for (const k of ["public", "tailscale"] as const) expect(renderCaddy(exposures[k]!)).not.toContain("8447");
 });
+
+test("postgres follows the host's RAM (pgtune's mixed profile) and keeps its query statistics; logs outlive a recreate", () => {
+  const pg = (memoryBytes?: number) => (JSON.parse(renderCompose(m, exposures.local!, { launcher: false, ...(memoryBytes ? { memoryBytes } : {}) }).slice(HEADER.length)) as { services: Record<string, { command: string[]; logging: { driver: string } }> }).services.postgres;
+  expect(pg(64 * 2 ** 30)?.command).toEqual(["postgres", "-c", "shared_preload_libraries=pg_stat_statements", "-c", "shared_buffers=16384MB", "-c", "effective_cache_size=49152MB", "-c", "maintenance_work_mem=2048MB", "-c", "work_mem=75MB"]);
+  // A small host never goes below Postgres's own defaults.
+  expect(pg(2 * 2 ** 30)?.command).toEqual(["postgres", "-c", "shared_preload_libraries=pg_stat_statements", "-c", "shared_buffers=512MB", "-c", "effective_cache_size=1536MB", "-c", "maintenance_work_mem=128MB", "-c", "work_mem=4MB"]);
+  expect(pg()?.command).toEqual(["postgres", "-c", "shared_preload_libraries=pg_stat_statements"]);
+  expect(pg()?.logging.driver).toBe("journald");
+});
