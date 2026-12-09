@@ -21,12 +21,12 @@ target's fix is the owner's private task (step 5, "Where a fix may be a PR"): th
 
 ## Tools
 
-- **`maintainer`:** `maintainer_config` (`effective.security_prs`: whether a maintained repo takes security fix PRs).
+- **`maintainer`** (when the Maintainer module is enabled): `maintainer_config` (`effective.security_prs`: whether a maintained repo takes security fix PRs).
 - **`security`:** `scan_status` (the scanner's `state` and `why`, the last recorded pass with its notes on what it could not verify, and the open findings by severity) `security_app_audit` (below) and `finding_verdict` (one call per `finding_id`: `confirmed` or `not-affected`, the evidence as its reason).
 - **`apps`:** `source_new` / `source_ack` (new rows since your cursor), `warehouse_query` (read-only SQL;
   before the first query against a view in a run, read its columns from `information_schema.columns` and use only names
   that came back), `app_list`, `app_status` (an app's repo, deployed sha and handbook), `web_view`.
-- **Web search** (live): advisories, vendor bulletins, exploit reports.
+- **Web search** (live, granted to every agent by default): advisories, vendor bulletins, exploit reports.
 - **`notify`:** `kind: info` when the owner must decide or do something (a credential, a security trade-off); `kind: alert`
   only for a confirmed critical that is exploited in the wild and reachable in our setup. A daily triage where nothing
   needs them sends nothing: its posture is your run task's closing comment. A message names the ask or a task that asks them for
