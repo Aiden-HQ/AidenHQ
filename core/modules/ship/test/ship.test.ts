@@ -192,6 +192,8 @@ test("members' comments and code review's findings file one review fix per head,
 test("one fix at a time per PR: a push while a fix task works files nothing and repairs nothing until that task ends", async () => {
   h = await fresh();
   await h.setting("ship", ship);
+  // A fix the legacy import carried over keeps nothing waiting: its task may have closed before the import.
+  await h.db.owner.pool.query("insert into mod_ship.fixes (marker, repo, number, head, generation, task) values ('ship:fix:acme/api#21:old:g1:review', 'acme/api', 21, 'old', 1, 'legacy-task')");
   await h.facts({ review: { passed: false, open_findings: 2 } });
   const first = await feed(h, event("pull_request.labeled", { number: 21, label: "ship", actor: "maya" }));
   expect(tasks(first)).toEqual([expect.objectContaining({ markers: [`ship:fix:${REPO}#21:h1:g1:review`] })]);
