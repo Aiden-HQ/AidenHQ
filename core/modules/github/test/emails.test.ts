@@ -65,3 +65,28 @@ test("a rate limit mid-pass keeps the people already found and resumes after the
   const none = await source.fetch("emails:acme", cursor("after:1"), "live", {});
   expect(none).toEqual({ rateLimited: { retryAfterMs: 45_000 } });
 });
+
+test("the emails scope spends at most GitHub's per-minute search budget in a pass and resumes at its place", async () => {
+  const gh = fakeGithub();
+  let now = Date.parse("2026-12-01T12:00:00Z");
+  // 35 people with no public email: each needs a commit search, more than the 30 a minute GitHub's search API allows.
+  const people = Array.from({ length: 35 }, (_, i) => ({ user_id: String(i + 1), handle: `u${i + 1}` }));
+  let searches = 0;
+  const source = githubSource({ http: gh.http, now: () => now, config: { ...config({ orgs: ["Acme"] }), noEmail: async (after) => people.filter((p) => Number(p.user_id) > Number(after)) } });
+  for (const p of people) gh.set(`/users/${p.handle}`, { id: Number(p.user_id), email: null });
+  gh.serve("/search/commits", () => {
+    searches += 1;
+    return { items: [] };
+  });
+  const r = await source.fetch("emails:acme", cursor(""), "live", {});
+  if (!("page" in r)) throw new Error(JSON.stringify(r));
+  expect(searches).toBe(30);
+  // The round stops at its place, not at the batch's, so the next pass spends the rest of the list.
+  expect(r.page.next).toEqual({ kind: "token", ...cursor("after:30") });
+  expect(r.page.items).toEqual([]);
+  now += 15 * 60_000;
+  const rest = await source.fetch("emails:acme", cursor("after:30"), "live", {});
+  if (!("page" in rest)) throw new Error(JSON.stringify(rest));
+  expect(searches).toBe(35);
+  expect(rest.page.next).toEqual({ kind: "token", ...cursor("done:2026-12-01T12:15:00.000Z") });
+});
