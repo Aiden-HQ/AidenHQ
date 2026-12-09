@@ -358,6 +358,26 @@ test("task_create files under this task, or under another task of the agent's ow
   expect(await childrenOf(w, theirs)).toEqual([]);
 });
 
+test("task_create asks the push policy when security work files a task: an agent's task for a repo with security PRs off is refused, and the owner's is filed once per finding", async () => {
+  const asked: string[] = [];
+  w = await loopWorld({ filing: async (_from, text) => (asked.push(text), text.includes("off/repo") ? { off: ["off/repo"], words: "Security fix PRs are off for off/repo" } : undefined) });
+  const agent = await w.agent("filer");
+  await w.agent("other");
+  w.replyAs(agent, { events: answer("NO_REPLY") });
+  const first = await w.task(agent, { title: "first" });
+  await w.settled(first);
+  w.replyAs(agent, { events: calls(call("c1", "core__task_create", { title: "Fix glibc in off/repo", body: "image a", assignee: { agent: "other" } }), call("c2", "core__task_create", { title: "Fix glibc in ok/repo", body: "image a", assignee: { agent: "other" } }), call("c3", "core__task_create", { title: "Report glibc in off/repo", body: "image a", marker: "glibc" }), call("c4", "core__task_create", { title: "Report glibc in off/repo", body: "image b", marker: "glibc" }), call("c5", "core__task_create", { title: "Report openssl in off/repo", body: "image a", marker: "openssl" })) }, { events: answer("NO_REPLY") });
+  const second = await w.task(agent, { title: "second" });
+  await w.settled(second);
+  const made = await childrenOf(w, second);
+  // The agent's task for the repo with security PRs off was never filed; the other repo's was; the owner's reports are one task per marker (a repo alone does not merge two findings).
+  expect(made.filter((t) => t.assignee_agent_id !== null).length).toBe(1);
+  expect(made.filter((t) => t.assignee_user_id !== null).length).toBe(2);
+  expect(outputs(w).join("\n")).toContain("error: security_prs_off: Security fix PRs are off for off/repo");
+  expect(outputs(w).join("\n")).toContain("deduplicated");
+  expect(asked.length).toBe(5);
+});
+
 test("task_create from an untrusted run files untrusted tasks, on the run's own task and under a named parent", async () => {
   w = await loopWorld();
   const agent = await w.agent("filer");

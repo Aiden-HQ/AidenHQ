@@ -19,7 +19,8 @@ RUN apt-get update && { apt-get install -y --no-install-recommends libc6=2.43-8 
     done \
  && rm -rf /var/lib/apt/lists/*
 # Every system package in one layer. Floors (naming an installed package upgrades it): openssl 3.6.5-2, krb5 1.22.3-1, ffmpeg 7:9.1.
-# Postgres 18 server binaries (spike S2, assumed) let a repo's computer.yaml start its own database. bubblewrap (the module host's
+# Postgres 18 server binaries (spike S2, assumed) let a repo's computer.yaml start its own database; pgvector for the same major,
+# because the product's own migrations create the `vector` extension (a box that must build it by hand is minutes lost per run). bubblewrap (the module host's
 # sandbox) and libnss-wrapper (a name for the launcher's uid, which has no passwd entry) are exact, with tmux and ttyd.
 # apt-source: debian sid
 RUN apt-get update && apt-get install -y --no-install-recommends \
@@ -31,7 +32,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       libdrm2 libxkbcommon0 libatspi2.0-0t64 libcups2t64 libxshmfence1 libgbm1 fonts-liberation fonts-noto-color-emoji \
       fonts-noto-cjk fonts-freefont-ttf \
       git jq ripgrep ffmpeg python3 python3-venv procps less file binutils sqlite3 \
-      yq postgresql-client postgresql-18 fd-find tree zip xz-utils \
+      yq postgresql-client postgresql-18 postgresql-18-pgvector fd-find tree zip xz-utils \
       python3-yaml python3-pil xxd shellcheck imagemagick \
       build-essential pkg-config libssl-dev python3-pip python3-dev golang-go make gnupg openssh-client \
       bubblewrap=0.13.1-1 libnss-wrapper=1.1.16-5+b2 tmux=3.8-1 ttyd=1.7.7-8 \
@@ -42,7 +43,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       v="$(dpkg-query -W -f='${Version}' "$p")" && dpkg --compare-versions "${v:-0}" ge 1.22.3-1 || { echo "krb5: $p is ${v:-not installed}, need >= 1.22.3-1" >&2; exit 1; }; \
     done \
  && fv="$(dpkg-query -W -f='${Version}' ffmpeg)" && { dpkg --compare-versions "${fv:-0}" ge 7:9.1 || { echo "ffmpeg: ${fv:-not installed}, need >= 7:9.1" >&2; exit 1; }; } \
- && bwrap --version | grep -q 0.13.1 && tmux -V | grep -q 3.8 && ttyd --version | grep -q 1.7.7 && /usr/lib/postgresql/18/bin/postgres --version | grep -q ' 18\.' \
+ && bwrap --version | grep -q 0.13.1 && tmux -V | grep -q 3.8 && ttyd --version | grep -q 1.7.7 && /usr/lib/postgresql/18/bin/postgres --version | grep -q ' 18\.' && test -f /usr/share/postgresql/18/extension/vector.control \
+ && pv="$(dpkg-query -W -f='${Version}' postgresql-18-pgvector)" && { dpkg --compare-versions "$pv" ge 0.8.7-1 || { echo "pgvector: $pv, need >= 0.8.7-1" >&2; exit 1; }; } \
  && rm -rf /var/lib/apt/lists/*
 ENV PATH=/usr/lib/postgresql/18/bin:$PATH
 COPY --from=node /usr/local /usr/local
