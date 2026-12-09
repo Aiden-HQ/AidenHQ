@@ -180,7 +180,7 @@ async function syncUncertain(d: { store: Store; work: WorkDeps }, tx: Tx, ws: Wo
   const open = await tx.query(
     `select t.id, t.body from core.tasks t join core.task_markers m on m.workspace_id = t.workspace_id and m.task_id = t.id
        join cutover.obligations o on o.workspace_id = t.workspace_id and o.task_id = t.id and o.disposition = 'imported' and o.key like $3
-     where t.workspace_id = $1 and m.marker = $2 and t.status not in ('done', 'cancelled') order by t.number desc limit 1`,
+    where t.workspace_id = $1 and m.marker = $2 and t.status not in ('done', 'cancelled') order by t.number desc limit 1 for no key update of t`,
     [ws, UNCERTAIN_MARKER, `${UNCERTAIN_TASK}%`],
   );
   const current = open.rows[0] ? z.object({ id: TaskId, body: z.string().nullable() }).parse(open.rows[0]) : undefined;
@@ -200,6 +200,12 @@ async function syncUncertain(d: { store: Store; work: WorkDeps }, tx: Tx, ws: Wo
   // The generation's key is its oldest unproven write, so an item closed after an earlier set never swallows a later one.
   const oldest = rows[0];
   if (!oldest) return;
+  // A generation the owner closed while a doubt remained is not reused: the next one files under a new key.
+  const filed = await tx.query(
+    "select count(*)::int as n from cutover.obligations where workspace_id = $1 and key like $2",
+    [ws, `${UNCERTAIN_TASK}%`],
+  );
+  const generation = z.coerce.number().int().parse(filed.rows[0]?.n) + 1;
   const task = await createTask({ ...d.work, tx, ws }, {
     title: UNCERTAIN_TITLE,
     body,
@@ -207,12 +213,12 @@ async function syncUncertain(d: { store: Store; work: WorkDeps }, tx: Tx, ws: Wo
     markers: [UNCERTAIN_MARKER],
     by: SYSTEM,
     authority: "owner",
-    effect: { key: `${UNCERTAIN_MARKER}:${oldest.id}`, item: UNCERTAIN_MARKER },
+    effect: { key: `${UNCERTAIN_MARKER}:${oldest.id}:${generation}`, item: UNCERTAIN_MARKER },
   });
   await tx.query("update core.tasks set labels = array_append(labels, 'needs-response') where workspace_id = $1 and id = $2 and not ('needs-response' = any(labels))", [ws, task]);
   await tx.query(
     "insert into cutover.obligations (workspace_id, key, store, legacy_state, disposition, task_id, payload) values ($1, $2, $3, $4, 'imported', $5, $6) on conflict do nothing",
-    [ws, `${UNCERTAIN_TASK}:${oldest.id}`, KERNEL, "records.uncertain", task, "{}"],
+    [ws, `${UNCERTAIN_TASK}:${oldest.id}:${generation}`, KERNEL, "records.uncertain", task, "{}"],
   );
 }
 

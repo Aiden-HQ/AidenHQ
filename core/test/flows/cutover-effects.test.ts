@@ -548,6 +548,24 @@ describe("cutover effects", () => {
       expect(open[0]?.body).toContain(`#/approvals/${(await writeOf(s, "second")).id}`);
       expect(open[0]?.body).not.toContain(`#/approvals/${w1.id}`);
     });
+
+    test("an item the owner closes while a doubt remains is filed again", async () => {
+      const s = await setup();
+      doubt(s, "kept", "chat.send", { text: SIGNED });
+      await importObligations(s.ctx);
+      expect(await settle(s, {})).toEqual({ settled: 0, kept: 1 });
+      const [first] = await itemsOf(s);
+      expect(first.status).toBe("open");
+      // The owner dismisses the summary while the write's outcome is still unknown.
+      await s.w.q("update core.tasks set status = 'done' where id = $1", [first.id]);
+      expect(await settle(s, {})).toEqual({ settled: 0, kept: 1 });
+      const items = await itemsOf(s);
+      expect(items).toHaveLength(2);
+      const open = items.filter((i) => i.status === "open");
+      expect(open).toHaveLength(1);
+      expect(open[0]?.id).not.toBe(first.id);
+      expect(open[0]?.body).toContain(`#/approvals/${(await writeOf(s, "kept")).id}`);
+    });
   });
 
   test("the move's gate stays open until the report is posted, then frees the tasks blocked on it", async () => {
