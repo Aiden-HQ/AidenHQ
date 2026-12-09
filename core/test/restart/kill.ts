@@ -104,4 +104,3 @@ export async function gate() {
 }
 export type Gate = Awaited<ReturnType<typeof gate>>;
 export type { Engine, Store };
-// ci: exercises this tier on the PR (reverted before merge)
