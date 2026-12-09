@@ -26,7 +26,7 @@ export type Registry = {
   ownerOf(connection: string): LoadedModule | undefined;
 };
 /** A module folder fetched at its pinned source (fetch.ts `pinnedRoots`), its manifest naming `name`; or why its source can't be had. */
-export type PinnedDir = { name: string; tier: "local" | "third-party" } & ({ dir: string } | { refused: string });
+export type PinnedDir = { name: string; tier: "local" | "third-party" } & ({ dir: string } | { refused: string; /** The source could not be reached or identified yet (a fetch failed, a setting is not loaded): the host tries the pin again, unlike a refusal about what the pin names. */ retry?: true });
 export type ModuleDirs = { official: string; local?: string; thirdParty?: string[]; pinned?: PinnedDir[] };
 export type Bundles = { lib: string; out: string; sdk: string; builder: string };
 type Refused = { refused: string };
