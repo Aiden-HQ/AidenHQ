@@ -26,6 +26,7 @@ const ShipFacts = z.strictObject({
   hold: z.strictObject({ kind: z.string(), reason: z.string().exactOptional() }).exactOptional(),
   filedOn: z.array(z.string()).exactOptional(),
 });
+const FiledAsk = z.strictObject({ repo: z.string().min(3).max(201), number: z.number().int(), branch: z.string().min(1).max(255) });
 const FactsAnswer = z.strictObject({ adopted: z.boolean().optional(), handoff: z.boolean().optional(), ship: ShipFacts.optional() });
 
 /**
@@ -143,6 +144,27 @@ export function bindCodeHostFns(host: ModuleHost, store: Store, ws: WorkspaceId,
         }
         return (await publishScopeRefusal(tx, ws, task, repo, scope, listed)) ?? { ok: true };
       });
+    },
+    codeHost,
+  );
+  // Whether the call's own task is one Ship filed for the PR's adoption (its fix tasks), asked of every module providing
+  // `publish_facts`: such a task works on a PR it did not open, so the code host lets it edit that PR's text.
+  host.registerHostFn(
+    "codehost.filed_on",
+    FiledAsk,
+    async (call, args) => {
+      const a = FiledAsk.parse(args);
+      const task = call.ref?.task;
+      if (!task) return { filed: false };
+      const open = [{ number: a.number, repo: a.repo }];
+      for (const m of host.registry.modules.values()) {
+        if (!m.manifest.provides?.includes("publish_facts")) continue;
+        const r = await host.workers.invoke(m.name, "codehost:facts", { repo: a.repo, branch: a.branch, task, open }, FACTS_MS);
+        if (!("ok" in r)) throw new HostRefused(`${m.name} could not say who owns ${a.repo} ${a.branch}: ${r.why}`);
+        const f = FactsAnswer.safeParse(r.value);
+        if (f.success && f.data.ship?.number === a.number && f.data.ship.filedOn?.includes(task)) return { filed: true };
+      }
+      return { filed: false };
     },
     codeHost,
   );

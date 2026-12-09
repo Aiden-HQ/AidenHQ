@@ -340,7 +340,10 @@ export async function refresh(d: OAuthNet, t: StoredToken, tokenIn?: "authed_use
     return { refused: said };
   }
   // Otherwise a 2xx answer is read as the pre-SDK code read it: a bad body throws so the sign-in is kept and retried.
-  const p = parsePair(r.body, tokenIn);
+  // A vendor that nests the user's token in the sign-in answers its refresh at the top level (Slack's
+  // oauth.v2.user.access), so the nest is read only when it holds a token; the code exchange still requires it.
+  const nest = tokenIn && r.body && isMap(r.body[tokenIn]) && str(r.body[tokenIn].access_token) ? tokenIn : undefined;
+  const p = parsePair(r.body, nest);
   return { ...p, refresh_token: p.refresh_token ?? t.refresh_token, scope: p.scope ?? t.scope };
 }
 

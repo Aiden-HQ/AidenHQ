@@ -36,6 +36,7 @@
 .sched-main { min-width: 0; display: grid; gap: 3px; }
 .sched-title { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin: 0; font-size: var(--text-body); font-weight: 650; letter-spacing: -0.01em; }
 .sched-when { font-size: var(--text-base); color: var(--muted); }
+.sched-waiting { font-size: var(--text-sm); color: var(--text); }
 .sched-next { font-size: var(--text-sm); color: var(--faint); font-variant-numeric: tabular-nums; }
 .sched-last { min-width: 0; display: grid; gap: 3px; font-size: var(--text-base); }
 .sched-last .ok { color: var(--ok-text); }

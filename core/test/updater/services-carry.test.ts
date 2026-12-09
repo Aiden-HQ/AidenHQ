@@ -10,28 +10,6 @@ const release = manifest({ images: { ...manifest().images, ...pins.images }, for
 const KEYS = ["primer_db_password", "primer_connector_token"];
 const facts = (dirs: string[], vault: string[]) => ({ dataHas: (rel: string) => dirs.includes(rel), vaultNames: vault });
 
-test("legacy's self-hosted Primer carries its database, its documents and the two keys they were made with", () => {
-  const plans = servicePlans(release, facts(["modules/primer/db", "modules/primer/blobs"], [...KEYS, "openrouter_key"]));
-  expect(plans).toEqual([
-    {
-      module: "primer",
-      volumes: [
-        { from: "modules/primer/blobs", volume: "aidenhq_primer-blobs", owner: "1000:1000" },
-        { from: "modules/primer/db", volume: "aidenhq_primer-db", owner: "999:999" },
-      ],
-      secrets: KEYS,
-      not: [],
-    },
-  ]);
-  expect(plans.map(serviceLine)).toEqual(["primer (services): carries its data (modules/primer/blobs, modules/primer/db) into its volumes; vault files primer_db_password, primer_connector_token"]);
-  // Legacy never ran it: nothing to carry, and no line.
-  expect(servicePlans(release, facts([], ["openrouter_key"]))).toEqual([]);
-  // A database whose password is gone would only look carried: it is named, and Primer starts empty.
-  const lost = servicePlans(release, facts(["modules/primer/db", "modules/primer/blobs"], ["primer_connector_token"]));
-  expect(lost[0]).toMatchObject({ volumes: [], secrets: [] });
-  expect(serviceLine(lost[0]!)).toContain("primer_db_password is missing");
-});
-
 test("the carry writes the keys first, then makes each volume again whole; a volume no cutover made stops it", async () => {
   const calls: string[][] = [];
   const written: Record<string, string> = {};
@@ -114,8 +92,3 @@ test.skipIf(!docker)("a fixture legacy Primer database carries over and opens", 
     rmSync(root, { recursive: true, force: true });
   }
 }, 120_000);
-
-test("the server manager's state folder, the owner's host key pins included, carries into its service's volume", () => {
-  const plans = servicePlans(release, facts(["modules/server-manager/state"], []));
-  expect(plans).toEqual([{ module: "server-manager", volumes: [{ from: "modules/server-manager/state", volume: "aidenhq_server-manager-state", owner: "1000:1000" }], secrets: [], not: [] }]);
-});

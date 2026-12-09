@@ -32,3 +32,7 @@ export const revsOf = <K extends string>(fields: readonly K[]) =>
     .nullable()
     // as: fromEntries over exactly `fields` builds every key of the record.
     .transform((r) => Object.fromEntries(fields.map((f) => [f, r?.[f] ?? 0])) as Record<K, number>);
+
+/** SQL: the connections a schedule (alias `s`) needs that are not connected, by name: the same test that keeps it quiet (lifecycle/problems.ts), so a routine that skips says why. */
+export const waitingSql = (s: string) =>
+  `coalesce((select array_agg(n order by n) from unnest(${s}.needs) n where not exists (select 1 from core.connections c where c.workspace_id = ${s}.workspace_id and c.name = n and c.status = 'connected')), '{}')`;

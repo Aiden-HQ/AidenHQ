@@ -40,15 +40,13 @@ export function portSuite<V extends { answer(tool: string, args: Record<string, 
   const decl = s.impl(() => s.at).decl;
   // Legacy's per-schema `scope` cursor table is gone: cursors live in core.source_scopes (src_meta.scopes).
   const { scope: _cursors, ...legacy } = s.relations;
-  test("relations match legacy", () => withWorld(s, async (w) => expect(await w.relations()).toEqual(legacy)), 60_000);
-  test("same input, same rows and events as legacy", () =>
+  // One world: its relations are the legacy DDL's before any pass, the scenario gives the rows and events legacy wrote, and
+  // a repeat (the clock moving past two more passes) changes nothing.
+  test("same input, same rows and events and relations as legacy; a repeat changes nothing", () =>
     withWorld(s, async (w, v) => {
+      expect(await w.relations()).toEqual(legacy);
       await s.play(w, v);
       expect(await diffLegacy(decl, w, s.golden)).toEqual(EMPTY);
-    }), 120_000);
-  test("second replay changes nothing", () =>
-    withWorld(s, async (w, v) => {
-      await s.play(w, v);
       const snapshot = async () => ({ events: await w.events(), rows: await Promise.all(decl.tables.map((t) => w.rows(t.name))) });
       const before = await snapshot();
       await w.advance(5 * 60_000);

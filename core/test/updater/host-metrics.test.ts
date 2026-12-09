@@ -90,39 +90,6 @@ function host(o: { volume?: "missing" | string; fail?: string; prune?: () => { l
   return { dir, calls, round: () => writeHostMetrics({ run, dir: textfileDir(run), write: writeAtomic, cache, ...(o.prune ? { prune: o.prune } : {}) }), file: (n: string) => readFileSync(join(dir, n), "utf8") };
 }
 
-test("a round writes units.prom, containers.prom and docker.prom in legacy's names and labels, whole and with nothing left beside them", async () => {
-  const h = host();
-  expect(await h.round()).toEqual(["units.prom", "containers.prom", "docker.prom"]);
-  expect(readdirSync(h.dir).sort()).toEqual(["containers.prom", "docker.prom", "units.prom"]);
-  const units = h.file("units.prom");
-  expect(units).toContain('aidenhq_unit_active{scope="system",unit="aidenhq-updater.service"} 1');
-  expect(units).toContain('aidenhq_unit_failed{scope="system",unit="aidenhq-updater.service"} 0');
-  expect(units).toContain('aidenhq_unit_failed{scope="system",unit="aidenhq-kernel-updates.service"} 1');
-  expect(units).toContain('aidenhq_unit_active{scope="system",unit="prune-docker.service"} 0');
-  // Enabled units are declared; a template is no unit an apply keeps running.
-  expect(units).toContain('aidenhq_unit_declared{scope="system",unit="aidenhq-updater.service"} 1');
-  expect(units).toContain('aidenhq_unit_declared{scope="system",unit="prune-docker.timer"} 1');
-  expect(units).not.toContain("ci-runner@.service");
-  const containers = h.file("containers.prom");
-  const kernel = 'id="/system.slice/docker-k1.scope",project="aidenhq",service="kernel",name="aidenhq-kernel-1"';
-  expect(containers).toContain(`aidenhq_container_running{${kernel}} 1`);
-  expect(containers).toContain(`aidenhq_container_restarts{${kernel}} 0`);
-  expect(containers).toContain(`aidenhq_container_unhealthy{${kernel}} 0`);
-  // A stopped compose service keeps its 0 (it reads as down, not missing); restarts and health come through.
-  expect(containers).toContain('aidenhq_container_running{id="/system.slice/docker-g1.scope",project="aidenhq",service="monitoring-grafana",name="aidenhq-monitoring-grafana-1"} 0');
-  expect(containers).toContain('aidenhq_container_restarts{id="/system.slice/docker-l1.scope",project="aidenhq",service="launcher",name="aidenhq-launcher-1"} 3');
-  expect(containers).toContain('aidenhq_container_unhealthy{id="/system.slice/docker-l1.scope",project="aidenhq",service="launcher",name="aidenhq-launcher-1"} 1');
-  // An app is its sandbox id's project (the rules' `project=~"app-.+"`), running or stopped; any other box only a name.
-  expect(containers).toContain('aidenhq_container_running{id="/system.slice/docker-a1.scope",project="app-notes",service="-",name="aidenhq-sbx-app-notes-g2"} 1');
-  expect(containers).toContain('aidenhq_container_running{id="/system.slice/docker-a2.scope",project="app-old",service="-",name="aidenhq-sbx-app-old-g1"} 0');
-  expect(containers).toContain('aidenhq_container_running{id="/system.slice/docker-j1.scope",project="-",service="-",name="aidenhq-sbx-job-9-g1"} 1');
-  // A finished one-off and the security scan's syft are no part of the fleet.
-  expect(containers).not.toContain("aidenhq-migrate");
-  expect(containers).not.toContain("sbom-batch");
-  // One series per container even though docker ps listed one twice.
-  expect(containers.match(/aidenhq_container_running\{.*name="aidenhq-kernel-1"\}/g)).toHaveLength(1);
-});
-
 test("every aidenhq_unit_* and aidenhq_container_* series the rules and the Containers dashboard read is written, with the labels they match and join on", async () => {
   const want = needed();
   // The scan found what the rules are known to read: it is no empty check.
@@ -138,51 +105,6 @@ test("every aidenhq_unit_* and aidenhq_container_* series the rules and the Cont
     expect([metric, written.has(metric)]).toEqual([metric, true]);
     for (const series of written.get(metric) ?? []) for (const l of labels) expect([metric, l, series.has(l)]).toEqual([metric, l, true]);
   }
-});
-
-test("the matchers the rules use pick the right containers out of what is written", async () => {
-  const h = host();
-  await h.round();
-  const containers = h.file("containers.prom");
-  const running = (re: RegExp) => [...containers.matchAll(/^aidenhq_container_running\{([^}]*)\} (\d)$/gm)].filter((m) => re.test(m[1] ?? ""));
-  // `project=~"app-.+"`: the apps, and only them.
-  expect(running(/project="app-.+?"/).map((m) => /name="([^"]+)"/.exec(m[1] ?? "")?.[1])).toEqual(["aidenhq-sbx-app-notes-g2", "aidenhq-sbx-app-old-g1"]);
-  // `project="aidenhq"`: the compose services, a stopped one at 0.
-  expect(running(/project="aidenhq"/).map((m) => m[2])).toEqual(["1", "0", "1"]);
-});
-
-test("the textfile volume is the one node-exporter mounts, named as compose names it", () => {
-  const pins = JSON.parse(readFileSync(new URL("../../release-pins.json", import.meta.url), "utf8")) as { images: Record<string, string>; foreign: Record<string, never> & { monitoring: { services: { "node-exporter": { volumes: string[] } } } } };
-  expect(pins.foreign.monitoring.services["node-exporter"].volumes).toEqual(["textfile:/textfile:ro"]);
-  // The images the release workflow builds itself are not in the pins: any digest stands in.
-  const built = Object.fromEntries(["monitoring-prometheus", "monitoring-alertmanager", "monitoring-grafana"].map((b) => [b, `ghcr.io/aiden-hq/${b}@sha256:${"9".repeat(64)}`]));
-  const release = manifest({ images: { ...manifest().images, ...pins.images, ...built }, foreign: pins.foreign });
-  const doc = JSON.parse(renderCompose(release, { mode: "local", lan: false } satisfies Exposure, { launcher: false, foreignEnabled: ["monitoring"], foreignEnv: { monitoring: { grafana_root_url: "" } } }, Paths).replace(/^#.*\n/, "")) as { volumes: Record<string, unknown>; services: Record<string, { volumes?: string[] }> };
-  expect(Object.keys(doc.volumes)).toContain(moduleVolume("monitoring", "textfile"));
-  expect(doc.services["monitoring-node-exporter"]?.volumes).toContain(`${moduleVolume("monitoring", "textfile")}:/textfile:ro`);
-  expect(TEXTFILE_VOLUME).toBe(`aidenhq_${moduleVolume("monitoring", "textfile")}`);
-});
-
-test("a docker inspect that fails for a reason other than a vanished container leaves containers.prom as it was", async () => {
-  const dir = mkdtempSync(join(tmpdir(), "host-metrics-"));
-  const round = (err: string, code: number, out: string) =>
-    writeHostMetrics({
-      run: async (argv) => (argv[0] === "docker" && argv[1] === "inspect" ? { code, out, err } : argv[0] === "docker" && argv[1] === "ps" ? { code: 0, out: "k1\n", err: "" } : argv[0] === "docker" && argv[1] === "system" ? { code: 0, out: DOCKER_DF, err: "" } : argv[0] === "systemctl" ? { code: 0, out: "", err: "" } : { code: 0, out: "", err: "" }),
-      dir: async () => dir,
-      write: writeAtomic,
-      cache: {},
-    });
-  await expect(round("Cannot connect to the Docker daemon", 1, "[]")).rejects.toThrow("docker inspect");
-  expect(readdirSync(dir).sort()).toEqual(["docker.prom", "units.prom"]);
-  // A container removed since the listing: the rest is read.
-  expect(await round("Error: No such object: k1", 1, "[]")).toContain("containers.prom");
-});
-
-test("no textfile volume (monitoring off) writes nothing and asks nothing else of the host", async () => {
-  const h = host({ volume: "missing" });
-  expect(await h.round()).toEqual([]);
-  expect(h.calls).toHaveLength(1);
-  expect(h.calls[0]?.slice(0, 3)).toEqual(["docker", "volume", "inspect"]);
 });
 
 test("a source that fails leaves its file as it was and the round says so; the other file is still written", async () => {

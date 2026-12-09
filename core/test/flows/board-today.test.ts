@@ -55,7 +55,7 @@ test("Today comes from the contributing module's read, with its prep task; a fai
   expect(await port.today(x.ws, user)).toEqual({
     timezone: "Asia/Dubai",
     events: [
-      { id: "evt1", start: "2026-12-06T09:00:00.000Z", title: "Standup", all_day: false, url: "https://meet.google.com/x", prep: expect.stringMatching(/^T-\d+$/) },
+      { id: "evt1", start: "2026-12-06T13:00:00+04:00", title: "Standup", all_day: false, url: "https://meet.google.com/x", prep: expect.stringMatching(/^T-\d+$/) },
       { id: "evt2", start: "2026-12-06", title: "Offsite", all_day: true },
     ],
   });

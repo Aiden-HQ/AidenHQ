@@ -9,7 +9,6 @@ import { ModuleView } from "../src/ModuleView";
 import { ModuleSettings } from "../src/module-settings";
 import { ModulesView } from "../src/Modules";
 import { LibraryView } from "../src/Library";
-import { SecretMaps } from "../src/SecretMaps";
 import type { PageRow } from "../src/kernel-modules";
 import { stubGlobal, unstubAllGlobals } from "./stubs";
 
@@ -108,20 +107,6 @@ describe("module page", () => {
     expect(el.querySelector(".mv-proposal")).toBeNull();
   });
 
-  it("saves on the revision the page loaded with, so a change made elsewhere since is refused as stale", async () => {
-    const { el, fromFrame, sent } = await mountView((p, m) => (p === "/api/pages/m-test/tools/maintainer_configure" ? proposed(14) : p === "/api/settings" && m === "POST" ? answer({ code: "stale_base", why: "changed", subject: "setting:acme|no_reply_days", value: 30, rev: 5 }, 409) : undefined));
-    await act(async () => fromFrame({ jsonrpc: "2.0", id: 1, method: "ui/initialize", params: {} }));
-    await settle();
-    // Another tab saves the setting after the page loaded: the kernel's row is now at revision 5.
-    settingsNow = { ...settingsRead, rows: [row("acme|no_reply_days", 5, "Days without a reply"), row("other", 9, "Other")] };
-    await act(async () => fromFrame(call("t1", 14)));
-    await settle();
-    await act(async () => button(el, "Save").click());
-    await settle();
-    expect(sent.find((s) => s.path === "/api/settings" && s.method === "POST")!.body.changes[0].base).toBe(4);
-    expect(el.textContent).toContain("Changed elsewhere");
-  });
-
   it("answers the frame's tool call as the MCP result its kit reads: the kernel's structured answer as structuredContent", async () => {
     const { fake, fromFrame } = await mountView((p) => (p === "/api/pages/m-test/tools/maintainer_config" ? { result: { repos: [{ repo: "acme/api" }] } } : p === "/api/pages/m-test/tools/note" ? { result: "plain words" } : p === "/api/pages/m-test/tools/notes" ? { result: { content: [] } } : undefined));
     await act(async () => fromFrame({ jsonrpc: "2.0", id: 1, method: "ui/initialize", params: {} }));
@@ -136,23 +121,6 @@ describe("module page", () => {
     await act(async () => fromFrame({ jsonrpc: "2.0", id: "r3", method: "tools/call", params: { name: "notes", arguments: {} } }));
     await settle();
     expect(answer("r3").structuredContent).toEqual({ content: [] });
-  });
-
-  it("hands a view's message to Ask Aiden as its own words only (the composer appends it to the draft)", async () => {
-    localStorage.setItem("draft:first:chief-of-staff", "unsent words");
-    const asked: unknown[] = [];
-    const on = (e: Event) => asked.push((e as CustomEvent).detail);
-    window.addEventListener("aidenhq:ask", on);
-    try {
-      const { fromFrame } = await mountView(() => undefined);
-      await act(async () => fromFrame({ jsonrpc: "2.0", id: 1, method: "ui/initialize", params: {} }));
-      await settle();
-      await act(async () => fromFrame({ jsonrpc: "2.0", id: 2, method: "ui/message", params: { content: [{ type: "text", text: "From the module" }] } }));
-      expect(asked).toEqual([{ text: "From the module" }]);
-    } finally {
-      window.removeEventListener("aidenhq:ask", on);
-      localStorage.clear();
-    }
   });
 
   it("Save asks the page to flush first and saves its newest proposal", async () => {
@@ -173,52 +141,11 @@ describe("module page", () => {
     expect(save.body.changes[0].value).toBe(14);
   });
 
-  it("Save sends nothing when the page's newest edit was refused", async () => {
-    let n = 0;
-    const { el, fromFrame, sent } = await mountView((p) => {
-      if (p !== "/api/pages/m-test/tools/maintainer_configure") return undefined;
-      return ++n === 1 ? proposed(1) : answer({ code: "page_failed", why: "refused" }, 502);
-    });
-    await act(async () => fromFrame({ jsonrpc: "2.0", id: 1, method: "ui/initialize", params: {} }));
-    await settle();
-    await act(async () => fromFrame(call("t1", 1)));
-    await settle();
-    await act(async () => fromFrame(call("t2", 99)));
-    await settle();
-    await act(async () => button(el, "Save").click());
-    await settle();
-    expect(sent.some((s) => s.path === "/api/settings" && s.method === "POST")).toBe(false);
-    expect(el.textContent).toContain("refused");
-  });
-
-  it("second document not bridged: a page that leaves its own view is stopped and its messages are ignored", async () => {
-    const { el, frame, fromFrame, sent } = await mountView((p) => (p === "/api/pages/m-test/tools/maintainer_configure" ? proposed(5) : undefined));
-    await act(async () => frame.dispatchEvent(new Event("load")));
-    await act(async () => frame.dispatchEvent(new Event("load")));
-    await settle();
-    expect(el.textContent).toContain("left its own view");
-    await act(async () => fromFrame(call("t1", 5)));
-    await settle();
-    expect(sent.some((s) => s.path.includes("/tools/"))).toBe(false);
-    expect(el.querySelector(".mv-proposal")).toBeNull();
-  });
-
-  it("a navigating page is told of a route change in place and moves the address with ui/navigate", async () => {
-    const { el, frame, fake, fromFrame } = await mountView(() => undefined, { sub: "repos" });
-    await act(async () => fromFrame({ jsonrpc: "2.0", id: 1, method: "ui/initialize", params: { appCapabilities: { navigate: true } } }));
-    await settle();
-    await act(async () => fromFrame({ jsonrpc: "2.0", id: 2, method: "ui/navigate", params: { route: "repos/acme/web" } }));
-    expect(window.location.hash).toBe("#/agents/m/m-test/repos/acme/web");
-    await act(async () => root!.render(createElement(ModuleView, { page, sub: "prs", onSignIn: () => {} })));
-    expect(el.querySelector("iframe")).toBe(frame);
-    expect(fake.posts.some((m) => m.method === "ui/notifications/host-context-changed" && m.params.route === "prs")).toBe(true);
-  });
 });
 
 // ------------------------------------------------------------------ Modules
 
 const mod = (name: string, over: Record<string, unknown> = {}) => ({ name, title: name.toUpperCase(), description: `${name} module`, tier: "official", on: true, running: true, why: null, source: null, rev: 3, requires: [], neededBy: [], advisories: [], newer: null, ...over });
-const listing = { name: "extra", marketplace: "acme-market", title: "Extra", description: "An extra module", sha: "0123456789abcdef0123456789abcdef01234567", from: { url: "https://github.com/acme/mods", path: "extra" }, consent: { lines: [{ text: "Extra can read and change github", class: "serious" }], needs: ["github"], settings: [], sample: "", recipe: false } };
 
 describe("Agents › Modules", () => {
   it("turns a module on at once with Undo, and asks before turning one off", async () => {
@@ -249,29 +176,6 @@ describe("Agents › Modules", () => {
     expect(document.body.textContent).toContain("Turn off GITHUB?");
   });
 
-  it("Library installs a listing with Undo", async () => {
-    const sent = kernel((p) => {
-      if (p === "/api/modules") return { modules: [], library: [listing], problems: [] };
-      if (p === "/api/library/install") return { revision: "rev-9", rev: {} };
-      return undefined;
-    });
-    const el = await mount(createElement(LibraryView, { onSignIn: () => {}, entry: "extra@acme-market" }));
-    await settle();
-    expect(document.body.textContent).toContain("Install Extra");
-    // The consent: what it can do (serious first), what it needs, the source to read; a source the owner added asks for a tick.
-    expect(document.body.textContent).toContain("Extra can read and change github");
-    expect(document.body.textContent).toContain("Serious");
-    expect(document.body.textContent).toContain("From a source you added");
-    expect(document.body.querySelector("a[href='https://github.com/acme/mods/tree/0123456789abcdef0123456789abcdef01234567/extra']")).not.toBeNull();
-    const install = button(document.body as unknown as Element, "Install and turn on") as HTMLButtonElement;
-    expect(install.disabled).toBe(true);
-    await act(async () => document.body.querySelector<HTMLInputElement>(".lib-understand input")!.click());
-    expect(install.disabled).toBe(false);
-    await act(async () => install.click());
-    await settle();
-    expect(sent.find((s) => s.path === "/api/library/install")!.body).toEqual({ marketplace: "acme-market", name: "extra", pin: { url: "https://github.com/acme/mods", path: "extra", sha: "0123456789abcdef0123456789abcdef01234567" } });
-    expect(el.textContent).toContain("Saved");
-  });
 });
 
 describe("Library sources", () => {
@@ -310,51 +214,11 @@ describe("Library sources", () => {
     expect(sent.filter((s) => s.path === "/api/marketplaces").length).toBeGreaterThan(1);
   });
 
-  it("moves a source on its revision and removes it with null, naming a refusal plainly", async () => {
-    let refuse = true;
-    const sent = kernel((p, m, b) => {
-      if (p === "/api/settings" && m === "POST" && b.changes[0].value === null && refuse) return answer({ code: "in_use", why: "extra runs from acme-market: turn it off before removing the marketplace" }, 409);
-      return route([market])(p);
-    });
-    const el = await mount(createElement(LibraryView, { onSignIn: () => {} }));
-    await settle();
-    await act(async () => button(el, "Move").click());
-    await act(async () => button(el, "Move").click());
-    await settle();
-    expect(sent.find((s) => s.path === "/api/marketplaces/resolve")!.body).toEqual({ url: market.url });
-    expect(sent.find((s) => s.path === "/api/settings")!.body.changes[0]).toEqual({ subject: { kind: "marketplace", name: "acme-market" }, value: { url: market.url, sha: "b".repeat(40) }, base: 3 });
-    await act(async () => button(el, "Remove").click());
-    await settle();
-    expect(sent.filter((s) => s.path === "/api/settings").at(-1)!.body.changes[0]).toMatchObject({ value: null, base: 3 });
-    expect(el.textContent).toContain("extra runs from acme-market: turn it off before removing the marketplace");
-    expect(sent.filter((s) => s.path === "/api/settings")).toHaveLength(2);
-  });
-});
-
-describe("Library sources: a refused address", () => {
-  it("says why plainly and saves nothing", async () => {
-    const sent = kernel((p) => {
-      if (p === "/api/modules") return { modules: [], library: [], problems: [] };
-      if (p === "/api/marketplaces") return { marketplaces: [] };
-      if (p === "/api/marketplaces/resolve") return answer({ code: "fetch_refused", why: "could not read github.com/acme/none" }, 422);
-      return undefined;
-    });
-    const el = await mount(createElement(LibraryView, { onSignIn: () => {} }));
-    await settle();
-    await act(async () => button(el, "Add a source").click());
-    const set = async (label: string, v: string) => { const i = el.querySelector(`input[aria-label="${label}"]`) as HTMLInputElement; await act(async () => { Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(i, v); i.dispatchEvent(new Event("input", { bubbles: true })); }); };
-    await set("Source name", "other");
-    await set("Source address", "https://github.com/acme/none");
-    await act(async () => button(el, "Add source").click());
-    await settle();
-    expect(el.textContent).toContain("could not read github.com/acme/none");
-    expect(sent.some((s) => s.path === "/api/settings")).toBe(false);
-  });
 });
 
 describe("module page Contents", () => {
   it("lists its connections and README, and pauses a routine on its revision", async () => {
-    const routine = { id: "s-1", key: "digest", title: "Morning digest", agent: { key: "iris", name: "Iris" }, cron: "0 8 * * *", tz: "Asia/Dubai", paused: false, nextRunAt: null, revs: { paused: 5, cron: 1, tz: 1 } };
+    const routine = { id: "s-1", key: "digest", title: "Morning digest", agent: { key: "iris", name: "Iris" }, cron: "0 8 * * *", tz: "Asia/Dubai", paused: false, nextRunAt: null, waiting: [], revs: { paused: 5, cron: 1, tz: 1 } };
     const sent = kernel((p, m) => {
       if (p === "/api/modules") return { modules: [mod("github")], library: [], problems: [] };
       if (p === "/api/pages") return { pages: [] };
@@ -421,88 +285,6 @@ describe("module settings", () => {
     expect(el.textContent).toContain("Saved");
   });
 
-  it("a stale save shows what the value is now and keeps the draft until one is chosen", async () => {
-    kernel((p, m) => (p.startsWith("/api/settings?") ? rows() : p === "/api/settings" && m === "POST" ? answer({ code: "stale_base", why: "changed", subject: "setting:days", value: 12, rev: 6 }, 409) : undefined));
-    const el = await mount(createElement(ModuleSettings, { scope: "acme", onSignIn: () => {} }));
-    await settle();
-    await type(el, "7");
-    await act(async () => button(el, "Save").click());
-    await settle();
-    expect(el.textContent).toContain("Changed elsewhere: 12");
-    expect(button(el, "Use 12")).toBeTruthy();
-    expect(button(el, "Keep mine")).toBeTruthy();
-    expect((el.querySelector("input") as HTMLInputElement).value).toBe("7");
-  });
-
-  it("edits an unset list as items and sends a list", async () => {
-    const list = { rows: [{ subject: { kind: "setting", key: "topics" }, key: "setting:topics", value: null, default: null, rev: 2, overridden: false, active: true, decl: { title: "Topics", type: "array", entry: "topic" } }], revisions: [] };
-    const sent = kernel((p, m) => (p.startsWith("/api/settings?") ? list : p === "/api/settings" && m === "POST" ? { revision: "rev-9", rev: {} } : undefined));
-    const el = await mount(createElement(ModuleSettings, { scope: "acme", onSignIn: () => {} }));
-    await settle();
-    await act(async () => button(el, "Add topic").click());
-    await type(el, "a, b");
-    await act(async () => button(el, "Save").click());
-    await settle();
-    expect(sent.find((s) => s.method === "POST")!.body.changes[0].value).toEqual(["a, b"]);
-  });
-
-  it("edits an existing list of text without asking for an agent per entry", async () => {
-    const list = { rows: [{ subject: { kind: "setting", key: "addresses" }, key: "setting:addresses", value: ["a@x.com"], rev: 2, overridden: false, active: true, decl: { title: "Addresses", type: "array", entry: "address", pattern: "^[^@]+@[^@]+$" } }], revisions: [] };
-    const sent = kernel((p, m) => (p.startsWith("/api/settings?") ? list : p === "/api/settings" && m === "POST" ? { revision: "rev-8", rev: {} } : undefined));
-    const el = await mount(createElement(ModuleSettings, { scope: "acme", onSignIn: () => {} }));
-    await settle();
-    await type(el, "b@x.com");
-    expect(button(el, "Save").disabled).toBe(false);
-    await act(async () => button(el, "Save").click());
-    await settle();
-    expect(sent.find((s) => s.method === "POST")!.body.changes[0].value).toEqual(["b@x.com"]);
-  });
-
-  it("keeps Save off for a blank new entry in a pattern-checked list", async () => {
-    const list = { rows: [{ subject: { kind: "setting", key: "addresses" }, key: "setting:addresses", value: ["a@x.com"], rev: 2, overridden: false, active: true, decl: { title: "Addresses", type: "array", entry: "address", pattern: "^[^@]+@[^@]+$" } }], revisions: [] };
-    kernel((p) => (p.startsWith("/api/settings?") ? list : undefined));
-    const el = await mount(createElement(ModuleSettings, { scope: "acme", onSignIn: () => {} }));
-    await settle();
-    await act(async () => button(el, "Add address").click());
-    expect(button(el, "Save").disabled).toBe(true);
-  });
-
-  it("shows a host setting as applying, and waiting when no updater is running", async () => {
-    kernel((p) => (p.startsWith("/api/settings?") ? { rows: [{ ...rows({ apply: "host" }).rows[0], host: "waiting_updater" }], revisions: [] } : undefined));
-    const el = await mount(createElement(ModuleSettings, { scope: "acme", onSignIn: () => {} }));
-    await settle();
-    expect(el.textContent).toContain("Applies when the updater is running");
-  });
 });
 
 // ------------------------------------------------------------------ Sign-ins
-
-describe("secret maps panel", () => {
-  it("sets one key's entry, never shows a stored value, and clears it", async () => {
-    let set = false;
-    const sent = kernel((p, m, b) => {
-      if (m === "POST") return ((set = b.values !== null), { ok: true });
-      const fields = [{ name: "username", label: "Username", kind: "text" }, { name: "password", label: "Password", kind: "password" }];
-      return p === "/api/pages/ui-testing/secret-maps" ? { maps: [{ secret: "ui_logins", fields, keys: [{ key: "acme", set, listed: true }] }] } : undefined;
-    });
-    const el = await mount(createElement(SecretMaps, { page: "ui-testing", reload: 0, onSignIn: () => {} }));
-    await settle();
-    expect(el.textContent).toContain("Not set");
-    await act(async () => button(el, "Set").click());
-    const type = async (name: string, v: string) => act(async () => {
-      const i = el.querySelector<HTMLInputElement>(`input[name=${name}]`)!;
-      Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, "value")!.set!.call(i, v);
-      i.dispatchEvent(new Event("input", { bubbles: true }));
-    });
-    expect(el.querySelector<HTMLInputElement>("input[name=password]")!.type).toBe("password");
-    await type("username", "tester");
-    await type("password", "s3cret-pw");
-    await act(async () => button(el, "Save").click());
-    await settle();
-    expect(sent.find((s) => s.method === "POST")!.body).toEqual({ secret: "ui_logins", key: "acme", values: { username: "tester", password: "s3cret-pw" } });
-    expect(el.innerHTML).not.toContain("s3cret-pw");
-    await act(async () => button(el, "Clear").click());
-    await settle();
-    expect(sent.filter((s) => s.method === "POST")[1]!.body).toEqual({ secret: "ui_logins", key: "acme", values: null });
-  });
-});

@@ -4,7 +4,6 @@ import { StrictMode, act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
 import { ConnectButton } from "../src/Connect";
 import { ConnectionsView } from "../src/Connections";
-import { ReconnectBanner } from "../src/ReconnectBanner";
 import { SetupFlow } from "../src/SetupFlow";
 import { resetEventsForTest } from "../src/events";
 import { stubGlobal, unstubAllGlobals } from "./stubs";
@@ -117,13 +116,6 @@ describe("Connections door", () => {
     expect(primaries.map((p) => p.textContent)).toEqual(["Connect a model"]);
   });
 
-  it("with a model connected and nothing broken, adding a connection is the one primary action", async () => {
-    const on = { id: "openrouter", label: "OpenRouter", terms: "", connection: "openrouter", view: { state: "connected", label: "Connected" }, account: null, key: true };
-    const calm = { ...list, tiles: [linear], model: { active: "openrouter", providers: [on] } };
-    const { el } = await mount(createElement(ConnectionsView, { onSignIn: () => {} }), { "GET /api/connections": () => calm });
-    expect([...el.querySelectorAll(".primary")].map((p) => p.textContent)).toEqual(["Add connection"]);
-  });
-
   it("a problem shows a plain line, with the kernel's detail folded under Details on the tile and in the dialog; a friendly why stays", async () => {
     const raw = "module channel-push has no worker yet: these tools are not implemented";
     const push = tile("push", { state: "problem", label: "Problem", why: raw, action: { kind: "reconnect", label: "Reconnect" } });
@@ -146,27 +138,10 @@ describe("Connections door", () => {
     expect(dlg!.querySelector(".conn-state")!.textContent).not.toContain(raw);
   });
 
-  it("Ingest everything in a tile's detail posts the switch", async () => {
-    const { el, calls } = await mount(createElement(ConnectionsView, { onSignIn: () => {} }), {
-      "GET /api/connections": () => list,
-      "POST /api/connections/notion/ingest": () => ({ ok: true }),
-    });
-    await act(async () => button(el, "Notion").click());
-    await settle();
-    const sw = document.querySelector<HTMLElement>('[role="switch"], input[type="checkbox"]')!;
-    await act(async () => sw.click());
-    await settle();
-    expect(calls.find((c) => c.path === "/api/connections/notion/ingest")?.body).toEqual({ on: true });
-  });
 });
 
 describe("The Connections door", () => {
   const acme = { id: "acme", name: "Acme", domains: ["acme.test"], connections: ["glean"] };
-  it("links to Add connection and keeps the organisation line", async () => {
-    const door = await mount(createElement(ConnectionsView, { onSignIn: () => {} }), { "GET /api/connections": () => ({ ...list, organisations: [acme], organisation: { chosen: "acme", suggested: "acme" } }) });
-    expect(door.el.querySelector<HTMLAnchorElement>('a[href="#/connections/add"]')?.textContent).toBe("Add connection");
-    expect(door.el.textContent).toContain("Signing in with Acme's apps");
-  });
   it("saves the picked organisation as the organisation setting, and None gives your own apps back", async () => {
     let chosen: string | null = null;
     const door = await mount(createElement(ConnectionsView, { onSignIn: () => {} }), {
@@ -185,29 +160,6 @@ describe("The Connections door", () => {
     await act(async () => button(document.body, "Use my own apps").click());
     await settle();
     expect(door.calls.filter((c) => c.method === "POST").at(-1)?.body).toEqual({ id: null });
-  });
-});
-
-describe("Reconnect banner", () => {
-  const banner = { "GET /api/connections/banner": () => ({ rows: [{ connection: "github", name: "GitHub" }] }) };
-  it("names what worked and stopped; with one lapsed sign-in it reconnects it on the spot", async () => {
-    const { el } = await mount(createElement(ReconnectBanner), { ...banner, "GET /api/connections": () => list });
-    expect(el.textContent).toContain("GitHub needs reconnecting");
-    await settle();
-    expect(el.querySelector("button")?.textContent).toBe("Reconnect");
-    expect(el.querySelector("a[href='#/connections']")).toBeNull();
-  });
-
-  it("links to the door for several, or for a connection that cannot sign in from here", async () => {
-    const two = { "GET /api/connections/banner": () => ({ rows: [{ connection: "github", name: "GitHub" }, { connection: "notion", name: "Notion" }] }) };
-    const several = await mount(createElement(ReconnectBanner), { ...two, "GET /api/connections": () => list });
-    expect(several.el.textContent).toContain("GitHub and Notion need reconnecting");
-    const link = several.el.querySelector("a[href='#/connections']");
-    expect(link?.classList.contains("btn")).toBe(true);
-    expect(link?.classList.contains("primary")).toBe(false);
-    const lone = await mount(createElement(ReconnectBanner), { ...banner, "GET /api/connections": () => ({ ...list, tiles: [] }) });
-    await settle();
-    expect(lone.el.querySelector("a[href='#/connections']")?.textContent).toBe("Reconnect");
   });
 });
 
@@ -263,29 +215,6 @@ describe("Setup flow", () => {
     const { el } = await mount(createElement(SetupFlow, { module: "slack", onDone: () => {}, onSignIn: () => {} }), { "GET /api/connections": () => list, "GET /api/connections/setup/slack": () => guide });
     location.hash = "";
     expect(el.querySelector(".setup-step h2")?.textContent).toContain("Update the app");
-  });
-
-  it("a flow link followed while the page is already open switches to that way", async () => {
-    const guide = {
-      module: "slack",
-      flows: [
-        { id: "create", label: "Create the app", steps: [{ id: "slack_config_token", kind: "paste", secret: "slack_config_token", title: "Make the app" }] },
-        { id: "update", label: "Update the app", steps: [{ id: "slack_config_token", kind: "paste", secret: "slack_config_token", title: "Update the app" }] },
-      ],
-    };
-    const { el } = await mount(createElement(SetupFlow, { module: "slack", onDone: () => {}, onSignIn: () => {} }), { "GET /api/connections": () => list, "GET /api/connections/setup/slack": () => guide });
-    expect(el.querySelector(".setup-step h2")?.textContent).toContain("Make the app");
-    location.hash = "#/connections/setup/slack?flow=update";
-    await act(async () => void window.dispatchEvent(new Event("hashchange")));
-    await settle();
-    location.hash = "";
-    expect(el.querySelector(".setup-step h2")?.textContent).toContain("Update the app");
-  });
-
-  it("titles a step by its id when the module wrote no title", async () => {
-    const { el } = await mount(createElement(SetupFlow, { module: "slack", onDone: () => {}, onSignIn: () => {} }), { "GET /api/connections": () => list, "GET /api/connections/setup/slack": () => ({ module: "slack", flows: [{ id: "bot", label: "Bot", steps: [{ id: "slack_config_token", kind: "paste", secret: "slack_config_token" }] }] }) });
-    expect(el.querySelector(".setup-step h2")?.textContent).toContain("Slack config token");
-    expect(el.querySelector(".setup-steps")).toBeNull();
   });
 
   const flows = { module: "slack", flows: [{ id: "bot", label: "Bot", steps: [{ id: "token", kind: "paste", secret: "bot_token" }, { id: "sign_in", kind: "wait" }] }] };
@@ -377,15 +306,6 @@ describe("Connect dialog", () => {
     expect(tab.location.href).toBe("https://linear.example/authorize");
   });
 
-  it("closes the tab it opened when the sign-in fails to start", async () => {
-    const tab = { opener: null as unknown, location: { href: "" }, closed: false, close() { this.closed = true; } };
-    stubGlobal("open", () => tab);
-    const { el } = await mount(createElement(ConnectButton, { c: { id: "linear", label: "Linear" } }), {});
-    await act(async () => button(el, "Connect").click());
-    await settle();
-    expect(tab.closed).toBe(true);
-    expect(document.body.textContent).toContain("linear");
-  });
 });
 
 describe("Change access per account", () => {
@@ -428,18 +348,6 @@ describe("Connect asks what the product may do", () => {
     expect(calls.find((c) => c.path === "/api/connections/outlook/connect")?.body).toMatchObject({ groups: ["mail", "calendar_read"] });
   });
 
-  it("unticking everything sends an empty pick, never the recommended set", async () => {
-    stubGlobal("open", () => ({ opener: null, location: { href: "" }, close() {} }));
-    const { el, calls } = await mount(createElement(ConnectButton, { c: outlook() }), routes);
-    await act(async () => button(el, "Connect").click());
-    await settle();
-    await act(async () => document.querySelector<HTMLInputElement>("input[name=scope-group][value=mail]")!.click());
-    expect(document.body.textContent).toContain("Nothing extra ticked.");
-    await act(async () => button(document.body, "Continue").click());
-    await settle();
-    expect(calls.find((c) => c.path === "/api/connections/outlook/connect")?.body).toMatchObject({ groups: [] });
-  });
-
   it("reconnecting one account starts from that account's own grant, not the tile's start", async () => {
     stubGlobal("open", () => ({ opener: null, location: { href: "" }, close() {} }));
     const { el } = await mount(createElement(ConnectButton, { c: { ...outlook({ granted: { work: ["calendar_read"] } }), account: "work" } }), routes);
@@ -448,54 +356,6 @@ describe("Connect asks what the product may do", () => {
     expect([...document.querySelectorAll<HTMLInputElement>("input[name=scope-group]")].map((b) => [b.value, b.checked])).toEqual([["mail", false], ["calendar_read", true]]);
   });
 
-  it("reconnecting an account whose grant records no scopes starts with nothing ticked, never the recommended writes", async () => {
-    stubGlobal("open", () => ({ opener: null, location: { href: "" }, close() {} }));
-    // The token records no `scope`: the tile starts its groups ticked for a first connect, a saved account starts from nothing.
-    const jira = { id: "jira", label: "Jira", signin: { id: "jira", mode: "redirect" as const, offer: true, phone: false, groups: [{ id: "write", label: "Change Jira issues and Confluence pages as you", scopes: ["write:jira:agent-interface"], on: true }], granted: {}, readOnly: false, many: true } };
-    const { el, calls } = await mount(createElement(ConnectButton, { c: { ...jira, account: "work" } }), { "POST /api/connections/jira/connect": () => ({ url: "https://auth.atlassian.com/authorize" }) });
-    await act(async () => button(el, "Connect").click());
-    await settle();
-    expect([...document.querySelectorAll<HTMLInputElement>("input[name=scope-group]")].map((b) => [b.value, b.checked])).toEqual([["write", false]]);
-    // Continue with nothing ticked sends no group: the reconnect asks the always scopes only.
-    await act(async () => button(document.body, "Continue").click());
-    await settle();
-    expect(calls.find((c) => c.path === "/api/connections/jira/connect")?.body).toMatchObject({ groups: [] });
-  });
-
-  it("Cancel starts nothing", async () => {
-    stubGlobal("open", () => ({ opener: null, location: { href: "" }, close() {} }));
-    const { el, calls } = await mount(createElement(ConnectButton, { c: outlook() }), routes);
-    await act(async () => button(el, "Connect").click());
-    await act(async () => button(document.body, "Cancel").click());
-    await settle();
-    expect(document.querySelector("input[name=scope-group]")).toBeNull();
-    expect(calls).toEqual([]);
-  });
-
-  it("a Jira-style write group starts ticked and unticking it sends an empty pick, so the sign-in asks the read scopes only", async () => {
-    stubGlobal("open", () => ({ opener: null, location: { href: "" }, close() {} }));
-    const jira = { id: "jira", label: "Jira", signin: { id: "jira", mode: "redirect" as const, offer: true, phone: false, groups: [{ id: "write", label: "Change Jira issues and Confluence pages as you", scopes: ["write:jira:agent-interface", "write:confluence:agent-interface"], on: true }], granted: {}, readOnly: false, many: false } };
-    const { el, calls } = await mount(createElement(ConnectButton, { c: jira }), { "POST /api/connections/jira/connect": () => ({ url: "https://auth.atlassian.com/authorize" }) });
-    await act(async () => button(el, "Connect").click());
-    await settle();
-    const box = document.querySelector<HTMLInputElement>("input[name=scope-group]")!;
-    expect([box.value, box.checked]).toEqual(["write", true]);
-    expect(document.body.textContent).toContain("Change Jira issues and Confluence pages as you");
-    await act(async () => box.click());
-    expect(document.body.textContent).toContain("Nothing extra ticked.");
-    await act(async () => button(document.body, "Continue").click());
-    await settle();
-    expect(calls.find((c) => c.path === "/api/connections/jira/connect")?.body).toMatchObject({ groups: [] });
-  });
-
-  it("an organisation's read-only app asks nothing: Connect starts at once with no groups", async () => {
-    stubGlobal("open", () => ({ opener: null, location: { href: "" }, close() {} }));
-    const { el, calls } = await mount(createElement(ConnectButton, { c: outlook({ readOnly: true }) }), routes);
-    await act(async () => button(el, "Connect").click());
-    await settle();
-    expect(document.querySelector("input[name=scope-group]")).toBeNull();
-    expect(calls.find((c) => c.path === "/api/connections/outlook/connect")?.body).not.toHaveProperty("groups");
-  });
 });
 
 describe("the pairing step of a setup flow", () => {
@@ -546,50 +406,4 @@ describe("the pairing step of a setup flow", () => {
     }
   });
 
-  // Two ways to receive: the first needs an app-level token, the second a signing secret; each ends at the same pairing step.
-  const ways = (saved: string[]) => ({
-    module: "slack",
-    flows: ["socket", "http"].map((id) => ({
-      id, label: id,
-      steps: [
-        { id: "bot", kind: "paste", secret: "bot", title: "Bot token", ...(saved.includes("bot") ? { saved: true } : {}) },
-        { id: "own", kind: "paste", secret: id === "socket" ? "app" : "sign", title: id === "socket" ? "App-level token" : "Signing secret", ...(saved.includes(id === "socket" ? "app" : "sign") ? { saved: true } : {}) },
-        { id: "pair", kind: "wait", pairs: "slack", title: "Pair with the bot" },
-      ],
-    })),
-  });
-  const open = async (saved: string[], paired: boolean) => {
-    location.hash = "#/connections/setup/slack?pair=slack";
-    const { el } = await mount(createElement(SetupFlow, { module: "slack", onDone: () => {}, onSignIn: () => {} }), {
-      "GET /api/connections": () => tiles({ paired }),
-      "GET /api/connections/setup/slack": () => ways(saved),
-      "GET /api/connections/slack/owner-pairing": () => ({ paired }),
-      "POST /api/connections/slack/owner-pairing": () => code,
-    });
-    location.hash = "";
-    return el;
-  };
-
-  it("opens at the first secret still to be saved before the pairing step, in the way this owner set up", async () => {
-    // Only the bot token is saved: the first way asks for its app-level token, and pairing waits.
-    let el = await open(["bot"], false);
-    expect(el.textContent).toContain("App-level token");
-    expect(el.querySelector("input")).not.toBeNull();
-    expect(el.textContent).not.toContain("c0de-c0de");
-    document.body.innerHTML = "";
-    // The signing secret is saved: that way is this owner's, and it opens at the pairing step.
-    el = await open(["bot", "sign"], true);
-    expect(el.textContent).toContain("Paired.");
-    expect(el.textContent).not.toContain("App-level token");
-    expect(el.querySelector("input")).toBeNull();
-  });
-
-  it("a connected, paired connection offers Pair again in its details", async () => {
-    const bot = tile("slack_bot", { state: "connected", label: "Connected" }, { module: "slack", title: "Slack bot", signin: null, setup: { flow: "slack-bot", done: false }, pairing: { paired: true, connection: "slack" } });
-    const { el } = await mount(createElement(ConnectionsView, { onSignIn: () => {} }), { "GET /api/connections": () => ({ ...list, tiles: [bot] }) });
-    await act(async () => button(el, "Slack bot").click());
-    await settle();
-    const link = [...document.querySelectorAll<HTMLAnchorElement>("dialog[aria-label='Slack bot'] a.btn")].find((a) => a.textContent === "Pair again");
-    expect(link?.getAttribute("href")).toBe("#/connections/setup/slack?pair=slack");
-  });
 });

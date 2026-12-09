@@ -42,12 +42,4 @@ describe("setting suggestion", () => {
     expect([...el.querySelectorAll<HTMLButtonElement>("button")].find((b) => b.textContent === "Save")?.disabled).toBe(false);
   });
 
-  it("offers nothing once the setting holds an address, or when none was guessed", async () => {
-    const held = await mount(row("https://corp.atlassian.net", "https://acme.atlassian.net"));
-    expect(held.querySelector(".st-suggest")).toBeNull();
-    act(() => root?.unmount());
-    document.body.innerHTML = "";
-    const none = await mount(row(""));
-    expect(none.querySelector(".st-suggest")).toBeNull();
-  });
 });

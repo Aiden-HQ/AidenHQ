@@ -15,6 +15,7 @@ import {
   claimEffect,
   edit,
   fleetCatalog,
+  connectionGrants,
   fleetCosts,
   merge,
   onePart,
@@ -26,7 +27,12 @@ import {
   snooze,
   tellRequester,
   askNotice,
+  OWNER_CALL_DOC,
+  OwnerCall,
+  questionRoute,
+  subjectOf,
   waitOn,
+  type AskRoute,
   type AttemptCtx,
   type W,
 } from "../work/index.ts";
@@ -105,11 +111,13 @@ const asked = async (w: W, effect: { key: string; item: string }, comment: strin
  * requester told, and the task waiting on the reply, which wakes it. A Codex turn's `ask` is this (legacy's `task_wait {for,
  * question}`), and so is a handoff of a task that stays the agent's.
  */
-export async function askAndWait(w: W, by: { actor: Actor; authority: Authority; effect: { key: string; item: string } }, t: { id: TaskId; number: number }, question: string): Promise<void> {
+export async function askAndWait(w: W, by: { actor: Actor; authority: Authority; effect: { key: string; item: string } }, t: { id: TaskId; number: number }, q: { question: string; route: AskRoute }): Promise<void> {
+  const { question, route } = q;
   await asked(w, by.effect, await comment(w, t.id, { body: question, by: by.actor }));
   const wait = `handoff:${by.effect.key}`;
   const body = { kind: "child.needs", child: t.id, number: t.number, question };
-  const requester = await tellRequester(w, t.id, { key: wait, item: by.effect.item, title: `Answer a question: ${question.slice(0, 80)}`, body, notice: askNotice(question, wait), by: by.actor, authority: by.authority, noticeDirectOwner: false });
+  const notice = { ...askNotice(question, wait), ...(route.subject ? { subject: route.subject } : {}) };
+  const requester = await tellRequester(w, t.id, { key: wait, item: by.effect.item, title: `Answer a question: ${question.slice(0, 80)}`, body, notice, by: by.actor, authority: by.authority, noticeDirectOwner: false, ownerCall: route.ownerCall });
   await waitOn(w, t.id, { kind: "reply", wait, requester });
 }
 const closed = (t: Info) => t.status === "done" || t.status === "cancelled";
@@ -362,9 +370,9 @@ export const TASK_TOOLS = {
   }),
   task_handoff: taskTool({
     access: "write", fenced: false,
-    text: "Hand this task back with a comment saying what you did or need (offer `questions` with options, recommended first, when the answer is a choice). An owner's task goes back to the owner; your part of an owner's task (this task, or with `task` another part of yours) stays yours and waits for their reply, which wakes you. Any other task stays yours and its question goes to whoever asked for it (its delegator, else the Fleet Steward), whose answer wakes you.",
+    text: `Hand this task back with a comment saying what you did or need (offer \`questions\` with options, recommended first, when the answer is a choice). An owner's task goes back to the owner; your part of an owner's task (this task, or with \`task\` another part of yours) stays yours and waits for their reply, which wakes you. Any other task stays yours and its question goes to whoever asked for it (its delegator, else the Fleet Steward), whose answer wakes you. ${OWNER_CALL_DOC}.`,
     // `questions`: choices the owner (or the delegator) answers with one tap, recommended first, as `ask` offers them.
-    schema: z.object({ comment: z.string().min(1).max(20_000), task: Num.optional(), questions: Questions.optional() }),
+    schema: z.object({ comment: z.string().min(1).max(20_000), task: Num.optional(), questions: Questions.optional(), owner: OwnerCall.optional() }),
     run: async ({ e, a, ws, act, target }, raw) => {
       if (e.standing && raw.task === undefined) return error("standing_task", "a chat or a feed is never handed back: reply instead");
       const p = { ...raw, comment: `${raw.comment}${formMarker(raw.questions)}` };
@@ -398,8 +406,12 @@ export const TASK_TOOLS = {
             await waitOn(w, t.id, { kind: "reply", wait: `handoff:${by.effect.key}`, requester: { kind: "owner" } });
             return { text: `task #${t.number} waits for the owner's reply; end your turn` };
           }
-          // Any other task stays yours, and its question goes to whoever asked for it (its delegator, else the Fleet Steward).
-          await askAndWait(w, by, t, p.comment);
+          // Any other task stays yours, and its question goes to whoever asked for it (its delegator, else the Fleet Steward);
+          // the owner hears it only as a checked owner call.
+          const route = await questionRoute(w, t.id, raw.owner);
+          if ("kind" in route) return route;
+          const subject = subjectOf(raw.owner);
+          await askAndWait(w, by, t, { question: p.comment, route: { ownerCall: route.ownerCall, ...(subject ? { subject } : {}) } });
           return { text: `task #${t.number} stays yours and waits for the answer; end your turn` };
         }),
       );
@@ -611,8 +623,8 @@ export const TASK_TOOLS = {
   }),
   fleet_catalog: taskTool({
     access: "read", fenced: true, granted: true,
-    text: "What the fleet can do and who owns what (use it when unsure who owns or can do something, before proposing a new agent, or when the owner asks what you can do): its agents (id, key, description, module, who they report to, their routines with each schedule id, cron, tz, paused and the revision of each), modules, apps and connections. `section` picks one; `query` filters rows by text. `section: \"setup\"` with `query: \"<module>\"` reads how to set that module's connection up (its ways to do it; `query: \"<module>/<way>\"` gives one way's steps), for walking the owner through it in chat.",
-    schema: z.object({ section: z.enum([...CATALOG_SECTIONS, "setup"]).optional(), query: z.string().max(100).optional() }),
+    text: "What the fleet can do and who owns what (use it when unsure who owns or can do something, before proposing a new agent, or when the owner asks what you can do): its agents (id, key, description, module, who they report to, their routines with each schedule id, cron, tz, paused and the revision of each), modules, apps and connections. `section` picks one; `query` filters rows by text. `section: \"grants\"` with `query: \"<connection>\"` lists who can use that connection, the agents holding its tools and which, from the grant table (answer \"who can use X\" from it, never from a module's description). `section: \"setup\"` with `query: \"<module>\"` reads how to set that module's connection up (its ways to do it; `query: \"<module>/<way>\"` gives one way's steps), for walking the owner through it in chat.",
+    schema: z.object({ section: z.enum([...CATALOG_SECTIONS, "grants", "setup"]).optional(), query: z.string().max(100).optional() }),
     run: async ({ e, a, ws, name, read }, p) => {
       if (p.section === "setup") {
         const [module = "", way] = (p.query ?? "").trim().split("/");
@@ -621,6 +633,12 @@ export const TASK_TOOLS = {
         const port = e.setupGuide;
         const guide = port ? await a.step(name, () => port(module)) : undefined;
         return guide ? ok(setupText(module, guide, way)) : error("unknown_module", `no module ${module.slice(0, 60)} with setup steps`);
+      }
+      if (p.section === "grants") {
+        const connection = (p.query ?? "").trim();
+        if (!connection) return error("need_connection", "name the connection in `query` (a name from section \"connections\"): the answer lists the agents holding its tools");
+        const who = await read((tx) => connectionGrants(tx, ws, connection));
+        return "unknown" in who ? error("unknown_connection", `no connection ${connection.slice(0, 60)}; the connections are ${who.unknown.join(", ")}`) : ok(JSON.stringify(who));
       }
       const all = await read((tx) => fleetCatalog(tx, ws));
       const q = p.query?.toLowerCase();

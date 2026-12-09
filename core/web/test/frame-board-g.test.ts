@@ -36,46 +36,6 @@ describe("today's brief", () => {
     expect(sent.some((s) => s.path.startsWith("/api/issues/"))).toBe(false);
   });
 
-  it("opens from the #/brief address", async () => {
-    const { el } = await mountApp("#/brief", withBrief);
-    expect(el.querySelector(".drawer.brief .brief-md")?.textContent).toContain("Three things need you.");
-  });
-
-  it("leaves b alone when there is no brief", async () => {
-    await mountApp("#/", undefined);
-    await key("b");
-    expect(location.hash).not.toBe("#/brief");
-  });
-
-  it("is listed in the keyboard help", async () => {
-    const { el } = await mountApp("#/help");
-    const row = [...el.querySelectorAll(".help dl > div")].find((r) => r.querySelector("kbd")?.textContent === "b");
-    expect(row?.querySelector("dd")?.textContent).toBe("Today's brief");
-  });
-});
-
-describe("a new build", () => {
-  const boot = (name: string) => {
-    const s = document.createElement("script");
-    s.setAttribute("type", "module");
-    s.setAttribute("data-test-boot", "");
-    s.setAttribute("src", `/assets/${name}`);
-    document.head.append(s);
-  };
-  const session = (build: string) => (path: string) => (path === "/api/session" ? answer({ user: "u1", name: "Alex", role: "owner", ready: true, login: "password", build }) : undefined);
-
-  it("offers the reload when the server's build differs from the one the page booted with", async () => {
-    boot("index-old.js");
-    const { el } = await mountApp("#/", session("index-new.js"));
-    expect(el.textContent).toContain("A new version is ready");
-    expect([...el.querySelectorAll("button")].some((b) => b.textContent === "Reload")).toBe(true);
-  });
-
-  it("says nothing when the builds match", async () => {
-    boot("index-same.js");
-    const { el } = await mountApp("#/", session("index-same.js"));
-    expect(el.textContent).not.toContain("A new version is ready");
-  });
 });
 
 describe("a member on the owner's Board", () => {

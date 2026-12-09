@@ -1,6 +1,6 @@
 // A finding's outcome: an answer (fixed, disputed, by design, won't fix, with a reason) closes it at once, with no
 // recheck of the claim; the owner's dismissal does too. Ported from the legacy engine's answer(), resolve() and dismiss().
-import type { HostApi } from "@aidenhq/core-sdk";
+import { Refused, type HostApi } from "@aidenhq/core-sdk";
 
 export const WORDS = ["fixed", "disputed", "by design", "won't fix"] as const;
 export type Word = (typeof WORDS)[number];
@@ -30,10 +30,10 @@ export function answerOf(body: string): { word: Word; reason: string } | undefin
 /** The one way an answer closes an open finding: fixed, else dismissed. A repeat answer, or a finding already closed, changes nothing. */
 export async function answer(tx: Tx, at: { repo: string; number: number; id: string }, w: { word: string; reason: string }, by: string): Promise<boolean> {
   const word = wordOf(w.word);
-  if (!word) throw new Error("word is one of fixed, disputed, by design or won't fix");
+  if (!word) throw new Refused("word is one of fixed, disputed, by design or won't fix");
   // A reason repeating the word ("fixed: …") is read without it, so a thread never shows `fixed: fixed: …`.
   const reason = w.reason.trim().replace(LEADING_WORD, "");
-  if (!REASON.test(reason) || reason.length > 1500) throw new Error("reason says what changed or why (letters, at most 1500 characters)");
+  if (!REASON.test(reason) || reason.length > 1500) throw new Refused("reason says what changed or why (letters, at most 1500 characters)");
   const claim = `${word}: ${reason}`.slice(0, 1500);
   const r = await tx.query(
     "update findings set outcome = $4, outcome_at = now(), outcome_reason = $5, outcome_by = $6 where repo = $1 and number = $2 and id = $3 and outcome is null",
@@ -44,7 +44,7 @@ export async function answer(tx: Tx, at: { repo: string; number: number; id: str
 
 /** The owner's dismissal: closes the finding like an answer, with the owner's reason. */
 export async function dismiss(tx: Tx, at: { repo: string; number: number; id: string }, reason: string, by: string): Promise<boolean> {
-  if (!reason.trim() || reason.length > 1000) throw new Error("say why in reason (at most 1000 characters)");
+  if (!reason.trim() || reason.length > 1000) throw new Refused("say why in reason (at most 1000 characters)");
   const r = await tx.query(
     "update findings set outcome = 'dismissed', outcome_at = now(), outcome_reason = $4, outcome_by = $5 where repo = $1 and number = $2 and id = $3 and outcome is null",
     [at.repo, at.number, at.id, reason, by.slice(0, 100)],
