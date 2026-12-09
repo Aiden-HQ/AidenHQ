@@ -81,7 +81,7 @@ test("the commit status says pass, what is open, what cannot run, or that a revi
   expect(of(facts())).toEqual({ state: "success", description: "code review passed" });
   expect(of(facts({ tier: { name: "skip", cfg: entry.tiers.skip }, runs: [] }))).toEqual({ state: "success", description: "code review not required for this change" });
   expect(of(facts({ open: [{ id: "f", title: "bug", path: "a.ts", line: 1 }, { id: "g", title: "bug", path: "a.ts", line: 2 }] }))).toEqual({ state: "failure", description: "2 important findings open" });
-  expect(of(facts({ runs: [run({ status: "failed", posted: null, why: "no finder finished" })] }))).toMatchObject({ state: "failure", description: expect.stringContaining("failed past its retries") });
+  expect(of(facts({ runs: [run({ status: "failed", posted: null, why: "no finder finished" })] }))).toMatchObject({ state: "failure", description: expect.stringContaining("failed (no finder finished)") });
   expect(of(facts({ runs: [run({ status: "running", posted: null })] }))).toEqual({ state: "pending", description: "code review is running" });
   // Nothing is known about an unwatched repo, a head the module has not seen, a moved head or a tier still being read.
   expect(of(facts({ watched: false, configErrors: ["x"] }))).toBeUndefined();
@@ -147,4 +147,13 @@ test("a kept opening review still posting holds a head a same-combo push posted 
   const opening = run({ id: "cr-open", moment: "open", head: "b".repeat(40), status: "done", posted: "pending", created: 1 });
   const pushed = run({ id: "cr-push", moment: "push", head: "c".repeat(40), status: "done", posted: "posted", created: 2 });
   expect(codes(facts({ tier, head: "c".repeat(40), seen: "c".repeat(40), rounds: 1, runs: [opening, pushed] }))).toEqual(["running"]);
+});
+
+test("an opening review refused at an earlier head is missing, never replaced by an older posted one", () => {
+  const A = "1".repeat(40), B = "2".repeat(40);
+  // Push rounds used up, so the opening review stands for the head: the newest one was never seen.
+  const standing = { rounds: 1 };
+  expect(codes(facts({ ...standing, runs: [run({ head: A, created: 1 }), run({ head: B, posted: "refused", why: "moved", created: 2 })] }))).toEqual(["not_started"]);
+  // Refused at this head, it says so: it runs again by itself.
+  expect(codes(facts({ ...standing, runs: [run({ head: A, created: 1 }), run({ posted: "refused", why: "moved", created: 2 })] }))).toEqual(["not_posted"]);
 });

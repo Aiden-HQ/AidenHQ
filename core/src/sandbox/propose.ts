@@ -1,6 +1,6 @@
 import { z } from "zod";
 import { refuse, type Refusal, type WorkspaceId } from "../kinds/index.ts";
-import { parseManifest } from "@aidenhq/core-sdk";
+import { parseManifest, withLegacyLocalHeader } from "@aidenhq/core-sdk";
 import { literalCredential, secretIn } from "../sources/index.ts";
 import type { Store } from "../store/index.ts";
 import type { CodeHost } from "./codehost.ts";
@@ -95,7 +95,7 @@ export function proposalRefusal(p: z.infer<typeof ProposeArgs>): Refusal | undef
   if (literal) return refuse("bad_proposal", "manifest.yaml: holds what looks like a credential. Keep secrets out of code: the module declares a secret by name and the owner sets its value on the board");
   for (const rel of paths) if (secretIn(p.files[rel] ?? "", rel === MANIFEST ? { declared } : {})) return refuse("bad_proposal", `${rel}: holds what looks like a credential. Keep secrets out of code: the module declares a secret by name and the owner sets its value on the board`);
   // A module the core loads: its protocol 2 manifest, named as its folder.
-  const m = parseManifest(raw, "local");
+  const m = parseManifest(withLegacyLocalHeader(raw), "local");
   if (!m.ok) return refuse("bad_proposal", `manifest.yaml: ${m.errors.join("; ").slice(0, 500)}`);
   if (m.manifest.name !== p.name) return refuse("bad_proposal", `manifest.yaml names ${m.manifest.name}, not ${p.name}`);
   return undefined;

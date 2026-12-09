@@ -56,7 +56,11 @@ export function waitsOn(cfg: TierCfg, rounds: number, runs: Run[], head: string)
   const standing = openOnlyPr(cfg, rounds);
   // A later attempt at the head decides over an earlier one whichever moment it ran at: an opening combo does not outrank a push.
   const atHead = newestCombo(runs.filter((r) => r.head === head));
-  const open = opening.map((c) => ({ c, r: newestCombo(runs.filter((r) => r.moment === "open" && sameCombo(r, c)))[0] }));
+  // An opening review whose post GitHub refused at an earlier head was never seen: it is missing, and is queued again at this head.
+  const open = opening.map((c) => {
+    const r = newestCombo(runs.filter((x) => x.moment === "open" && sameCombo(x, c)))[0];
+    return { c, r: r && r.posted === "refused" && r.head !== head ? undefined : r };
+  });
   // An opening review still running or being posted holds the head even when push rounds remain: its findings gate once posted.
   const unsettled = (r: Run) => r.status === "queued" || r.status === "running" || (r.status === "done" && r.posted !== "posted");
   // A newer attempt of the same combo at the same head decides it; an opening review the older head kept alive still holds this one until it posts.
@@ -107,10 +111,10 @@ export function verdict(f: Facts): Verdict {
       } else reasons.push({ code: "running", text: `the mandatory review of ${short(f.head)} is ${r.status}`, unblock: "it resumes by itself when the review finishes" });
     } else if (r.status === "done" && r.posted !== "posted") {
       if (r.posted === "refused") {
-        reasons.push({ code: "not_posted", text: `the mandatory review of ${short(f.head)} finished but wasn't posted (${(r.why ?? "refused").slice(0, 200)})`, unblock: "comment `aiden review` on the pull request to run it again" });
+        reasons.push({ code: "not_posted", text: `the mandatory review of ${short(r.head)} finished but wasn't posted (${(r.why ?? "refused").slice(0, 200)})`, unblock: "it runs again by itself; `aiden review` on the pull request runs it now" });
       } else reasons.push({ code: "running", text: `the mandatory review of ${short(f.head)} is being posted to GitHub`, unblock: "it resumes by itself once the post lands" });
     } else if (r.status === "failed") {
-      reasons.push({ code: "failed", text: `the mandatory review of ${short(f.head)} failed past its retries (${(r.why ?? "").slice(0, 200)})`, unblock: "comment `aiden review` on the pull request to run it again" });
+      reasons.push({ code: "failed", text: `the mandatory review of ${short(r.head)} failed (${(r.why ?? "").slice(0, 200)})`, unblock: "it runs again by itself, sooner after a first failure and then less often; `aiden review` on the pull request runs it now" });
       caused(r);
     } else if (r.status === "skipped") {
       reasons.push({ code: "not_reviewed", text: `${short(f.head)} hasn't been reviewed by every mandatory reviewer (${(r.why ?? "").slice(0, 200)})`, unblock: "say `aiden review` on the pull request" });

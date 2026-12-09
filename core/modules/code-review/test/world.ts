@@ -66,6 +66,8 @@ export async function reviewWorld(settings: Record<string, unknown>, files: File
 export async function resetReviewWorld(h: ReviewWorld, settings: Record<string, unknown>, files: FileStat[] | string = [], pr: unknown = {}, pending: unknown = { pr: null }, threads: unknown = {}): Promise<void> {
   seen.delete(h);
   keptFiles.clear();
+  // The module's tick heals PRs by itself each minute: a journey delivers it when it means to (`tick`), never at random.
+  await h.core.store.pool.query("update core.module_ticks set next_at = 'infinity' where module = 'code-review'");
   await h.db.owner.pool.query("insert into mod_github.answers (f) values ($1)", [JSON.stringify({ files, pr, pending, threads })]);
   // The owner's save is the real settings path: the module reads its setting through `settings.read`.
   const current = (await h.core.settings.read(h.ws, [{ kind: "setting", key: "code_review" }]))[0];
@@ -98,6 +100,8 @@ export async function bootReviewWorld(): Promise<ReviewWorld> {
     }
   }
   const h = await hostWorld({ dirs: { official: dir }, livenessMs: 30_000, parts: { code: codePart } });
+  // The module's tick heals PRs by itself each minute: a journey delivers it when it means to (`tick`), never at random.
+  await h.core.store.pool.query("update core.module_ticks set next_at = 'infinity' where module = 'code-review'");
   const refused = h.host.registry.refused.get("code-review");
   if (refused || h.host.registry.refused.size || !h.host.registry.modules.has("code-review")) throw new Error(`code-review did not load: ${refused ?? "absent"}; ${JSON.stringify([...h.host.registry.refused])}`);
   // The Board registers `page` with its page routes; this world has no Board.
@@ -142,6 +146,14 @@ export async function finishCheck(h: HostWorld, run: string, review: unknown, o:
   });
   await h.core.store.pool.query("update core.sandboxes set state = 'exited', ended_at = now(), result = $2, receipt = $3 where id = $1", [r.check_id, JSON.stringify({ exitCode: 0, timedOut: false, verdict: null, result: text, log: "" }), JSON.stringify(receipt)]);
   const res = await h.host.workers.invoke("code-review", "subscriber:code-review.on_check_finished", { events: [{ position: o.position ?? String(position++), kind: "check.finished", body: { sandbox: r.check_id, verdict: receipt.verdict } }] }, 20_000, {});
+  if (!("ok" in res)) throw new Error(res.why);
+  return res.value;
+}
+
+let ticks = 0;
+/** The module's tick, delivered as the kernel's scheduler does on the module's own subscription. Returns what it filed. */
+export async function tick(h: HostWorld): Promise<unknown> {
+  const res = await h.host.workers.invoke("code-review", "subscriber:code-review.on_post_outcome", { events: [{ position: String(800_000 + ticks++), kind: "code-review.tick", body: { name: "heal" } }] }, 20_000, {});
   if (!("ok" in res)) throw new Error(res.why);
   return res.value;
 }

@@ -163,11 +163,15 @@ export async function loopWorld(
     const text = items.filter((i) => i["type"] === "message").flatMap((i) => z.array(z.looseObject({ text: z.string().optional() })).catch([]).parse(i["content"]).map((c) => c.text ?? "")).join("");
     return calls.length ? { calls } : { calls, text };
   };
-  const runBox = async (b: { id: string; agent: string; item: string; wait: string; untrusted: boolean }) => {
+  const runBox = async (b: { id: string; agent: string; item: string; wait: string; untrusted: boolean; gen: number }) => {
     const owner = await w.core.store.tx((tx) => itemOwner(tx, WorkspaceId.parse(w.ws), b.item));
     const ac = w.core.agentCalls;
     if (!owner.ref || !ac) return;
-    const caller = { ws: WorkspaceId.parse(w.ws), sandbox: SandboxId.parse(b.id), gen: 1, kind: "session" as const, ref: owner.ref, item: b.item, untrusted: b.untrusted, envelope: null };
+    const caller = { ws: WorkspaceId.parse(w.ws), sandbox: SandboxId.parse(b.id), gen: b.gen, kind: "session" as const, ref: owner.ref, item: b.item, untrusted: b.untrusted, envelope: null };
+    // A box's harness lists the MCP tools when it starts or resumes its thread: a real box makes that request, so the
+    // scripted one does too, and the kernel records the catalog the thread registered.
+    const served = await ac.tools(caller);
+    if (served) await ac.listed(caller, served.map((t) => t.name));
     let final = "ok";
     for (;;) {
       // A box whose run no longer waits on it (superseded, ended) takes no further script: the kernel stops it.
@@ -197,14 +201,14 @@ export async function loopWorld(
     : (async () => {
         while (!stopped) {
           const rows = await w.q(
-            `select s.id, s.agent_id, s.work_item, s.wait, s.untrusted from core.sandboxes s join core.attempts a on a.task_id = s.task_id and a.waiting->>'name' = s.wait
+            `select s.id, s.agent_id, s.work_item, s.wait, s.untrusted, s.gen from core.sandboxes s join core.attempts a on a.task_id = s.task_id and a.waiting->>'name' = s.wait
              where s.spec->>'mode' = 'agent' and s.state in ('launching', 'running') order by s.created_at`,
           ).catch(() => []);
           for (const r of rows) {
             const id = String(r["id"]);
             if (done.has(id)) continue;
             done.add(id);
-            const box = runBox({ id, agent: String(r["agent_id"]), item: String(r["work_item"]), wait: String(r["wait"]), untrusted: r["untrusted"] === true }).catch((e: unknown) => o.logs?.push(`driver: ${String(e)}`));
+            const box = runBox({ id, agent: String(r["agent_id"]), item: String(r["work_item"]), wait: String(r["wait"]), untrusted: r["untrusted"] === true, gen: Number(r["gen"]) }).catch((e: unknown) => o.logs?.push(`driver: ${String(e)}`));
             running.add(box);
             await box.finally(() => running.delete(box));
           }

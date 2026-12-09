@@ -125,6 +125,7 @@ function hosts(w: World): { legacy: LegacyHost; core: CoreSide } {
     dumpAppSchemas: () => call("legacy.dumpAppSchemas", () => undefined),
     archiveWarehouse: () => call("legacy.archiveWarehouse", () => []),
     localRepos: () => call("legacy.localRepos", () => []),
+    leftovers: () => call("legacy.leftovers", () => ({ home: "/home/u", root: "/home/u/aidenhq", scratch: [], rollback: [], volumes: [], images: [], protect: [] })),
     exposureMode: async () => "tailscale",
     archiveVault: () => call("legacy.archiveVault", () => undefined),
     lockApply: () => call("legacy.lockApply", () => void (L.locked = true)),

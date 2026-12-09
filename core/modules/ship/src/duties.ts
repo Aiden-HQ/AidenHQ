@@ -105,7 +105,8 @@ async function quiet(q: Query, ctx: HostApi, position: string, cfg: Cfg, halt: H
       return out;
     }
     // A PR waiting on a reviewer, or a ready one with nothing left to its author, is the maintainers' to move: no nudge, no close.
-    if (f.reviewRequested || !(f.draft || f.checks.state === "red" || f.changesRequested || f.dirty)) return out;
+    // A red list that could not be read whole may hide the green re-run that judges the head: it is never the author's work to nudge or close.
+    if (f.reviewRequested || !(f.draft || (f.checks.state === "red" && f.checks.complete) || f.changesRequested || f.dirty)) return out;
     if (remind) {
       out.push(call(position, NOTE, { ...pr, marker: QUIET_MARKER, body: nudgeWords(Math.floor(w.quiet_ms / 86_400_000), days.quiet_pr_days * (w.draft ? 2 : 1), w.author) }));
       await q("update watched set nudged_at = now(), nudge_head = $3, close_by = now() + $4 * interval '1 millisecond' where repo = $1 and number = $2", [...where, f.head, window]);

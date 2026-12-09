@@ -26,12 +26,12 @@ function runOf(r: Record<string, unknown>): Run {
   };
 }
 
-/** A PR's on_push rounds over its whole life: its pushed heads with an automatic push review that finished. A head with a run still going never counts. */
+/** A PR's on_push rounds over its whole life: its pushed heads with an automatic push review that finished, or whose retry (`aiden review`, the tick) did. A head with a run still going never counts. */
 export async function pushRounds(tx: Tx, p: Ref): Promise<number> {
   const { rows } = await tx.query(
     `select count(*)::int as n from (
-       select head from runs where repo = $1 and number = $2 and kind = 'auto' and moment = 'push'
-       group by head having bool_and(status in ('done', 'failed')) and bool_or(status = 'done')) h`,
+       select head from runs where repo = $1 and number = $2 and kind in ('auto', 'command') and moment = 'push'
+       group by head having bool_or(kind = 'auto') and bool_and(status in ('done', 'failed') or kind = 'command') and bool_or(status = 'done')) h`,
     [p.repo, p.number],
   );
   return num(rows[0]?.n);

@@ -285,6 +285,8 @@ export async function startBoard(http: Http, p: Parts, o: BoardOpts): Promise<{ 
         put: async (ws, module, secret, key, entry) => {
           if (ws !== m.registry.ws) return refuse("not_found", "no such workspace");
           m.secretMaps.put(module, secret, key, entry);
+          // A connection signed by the map reads connected from its first entry on.
+          await m.settingsChanged();
           return { ok: true };
         },
       }

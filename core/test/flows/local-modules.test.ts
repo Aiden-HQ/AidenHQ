@@ -91,13 +91,18 @@ test("official names are reserved: a local module using one refuses the name lou
   }
 }, 60_000);
 
-test("a library manifest the kernel wrote before manifests named their version still loads", async () => {
-  const local = mkdtempSync(join(tmpdir(), "local-library-"));
-  mkdirSync(join(local, "library"));
-  writeFileSync(join(local, "library", "manifest.yaml"), "protocol: 2\nname: library\ntitle: Library\ndescription: The agents' own skills and routines.\n");
+test("local modules pinned before manifests named their version still load, as 1.0.0 (the library included)", async () => {
+  const local = mkdtempSync(join(tmpdir(), "local-unversioned-"));
+  for (const name of ["library", "notes"]) {
+    mkdirSync(join(local, name));
+    writeFileSync(join(local, name, "manifest.yaml"), `protocol: 2\nname: ${name}\ntitle: ${name}\ndescription: A local module written before version and core.\n`);
+  }
   const w = await hostWorld({ dirs: { local } });
   try {
-    expect(await w.q("select tier, state, version from core.modules where workspace_id = $1 and name = 'library'", [w.ws])).toEqual([{ tier: "local", state: "loaded", version: "1.0.0" }]);
+    expect(await w.q("select name, state, version from core.modules where workspace_id = $1 and tier = 'local' order by name", [w.ws])).toEqual([
+      { name: "library", state: "loaded", version: "1.0.0" },
+      { name: "notes", state: "loaded", version: "1.0.0" },
+    ]);
   } finally {
     await w.close();
   }
