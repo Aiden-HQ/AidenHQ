@@ -1,4 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
+import { z } from "zod";
+import { routineDue } from "../../src/runtime/index.ts";
 import type { ToolResult } from "../../src/writes/index.ts";
 import { googleWorld, type GoogleWorld } from "../google-world.ts";
 import { until } from "../until.ts";
@@ -32,4 +34,65 @@ test("a saved summary is read back, and a newer revision replaces it", async () 
   expect(await h.db.owner.pool.query(`select to_char(revision at time zone 'utc', 'YYYY-MM-DD"T"HH24:MI') as revision, summary from "mod_google".summaries`)).toMatchObject({ rows: [{ revision: "2026-12-02T10:00", summary: "A revised plan for Q3." }] });
   // A summary of something that is not a Doc or a deck is refused.
   expect(await call("doc_summary_save", { ...doc, mime: "application/pdf", revision: "2026-12-03T10:00:00Z", summary: "x" })).toMatchObject({ kind: "refused" });
+}, 60_000);
+
+test("doc_summaries_due lists the quiet, unsummarised Docs and Slides of every account, oldest change first", async () => {
+  g = await googleWorld({ accounts: ["work", "home"] });
+  const { h, agent, vendor } = g;
+  await h.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'google_docs', 'doc_summaries_due'), ($1, $2, 'google_docs', 'doc_summary_save')", [h.ws, agent]);
+  const ago = (hours: number) => new Date(Date.now() - hours * 3_600_000).toISOString();
+  const DOC = "application/vnd.google-apps.document";
+  const file = (id: string, hours: number, mimeType = DOC) => ({ id, name: `file ${id}`, mimeType, modifiedTime: ago(hours), version: "7" });
+  const lists: Record<string, ReturnType<typeof file>[]> = {
+    "token-work": [file("workDocA00001", 5), file("workTooNew001", 1), file("workPdf00001", 5, "application/pdf"), file("workSaved001", 6)],
+    "token-home": [file("homeDeckB0001", 4, "application/vnd.google-apps.presentation"), file("homeOldDoc01", 10)],
+  };
+  vendor.state.answer = (r) => ({ status: 200, body: { files: lists[String(r.headers.authorization).replace("Bearer ", "")] ?? [] } });
+  const call = async (tool: string, args: unknown): Promise<ToolResult> => {
+    let result: ToolResult | undefined;
+    h.bodies.set(agent, async (a) => ((result = await a.tool(tool, { connection: "google_docs", tool, args })), {}));
+    await h.task(agent);
+    return until(`${tool} to answer`, async () => result, 20_000);
+  };
+  // One already summarised at its current revision is not due.
+  const saved = lists["token-work"]?.[3];
+  expect(await call("doc_summary_save", { file_id: saved?.id, account: "work", title: "saved", mime: DOC, revision: saved?.modifiedTime, summary: "Already summarised." })).toMatchObject({ kind: "ok" });
+  const due = await call("doc_summaries_due", {});
+  expect(due).toMatchObject({ kind: "ok" });
+  const body = z.object({ files: z.array(z.object({ file_id: z.string(), account: z.string().nullable(), revision: z.string(), version: z.string().optional() })), more: z.number() }).parse(due.kind === "ok" ? due.result : undefined);
+  expect(body.files.map((f) => [f.file_id, f.account, f.version])).toEqual([["homeOldDoc01", "home", "7"], ["workDocA00001", "work", "7"], ["homeDeckB0001", "home", "7"]]);
+  expect(body.more).toBe(0);
+  // One account Drive will not list does not hide the others: it is named, and the rest still count.
+  vendor.state.answer = (r) => (String(r.headers.authorization).endsWith("token-home") ? { status: 403, body: { error: { message: "insufficient scope" } } } : { status: 200, body: { files: lists["token-work"] } });
+  const partial = await call("doc_summaries_due", {});
+  const part = z.object({ files: z.array(z.object({ file_id: z.string() })), accounts_failed: z.array(z.object({ account: z.string() })) }).parse(partial.kind === "ok" ? partial.result : undefined);
+  expect(part.files.map((f) => f.file_id)).toEqual(["workDocA00001"]);
+  expect(part.accounts_failed.map((f) => f.account)).toEqual(["home"]);
+}, 60_000);
+
+test("the hourly run's pre-check lists in code as the routine's own agent: due while a document needs a summary, nothing due once it has one, and a refused check says due", async () => {
+  g = await googleWorld();
+  const { h, agent, vendor } = g;
+  // The recipe's agent belongs to another module (the chief of staff's), as in an install.
+  await h.db.owner.pool.query("update core.agents set module = 'chief-of-staff' where id = $1", [agent]);
+  await h.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, 'google_docs', 'doc_summaries_due'), ($1, $2, 'google_docs', 'doc_summary_save')", [h.ws, agent]);
+  const DOC = "application/vnd.google-apps.document";
+  const modifiedTime = new Date(Date.now() - 5 * 3_600_000).toISOString();
+  vendor.state.answer = () => ({ status: 200, body: { files: [{ id: "workDocA00001", name: "plan", mimeType: DOC, modifiedTime, version: "7" }] } });
+  const check = { tool: "google_docs.doc_summaries_due", nonempty: ["files"] };
+  const due = routineDue(h.host, h.core.store, h.ws);
+  expect(await due(agent, check)).toBe(true);
+  const call = async (tool: string, args: unknown): Promise<ToolResult> => {
+    let result: ToolResult | undefined;
+    h.bodies.set(agent, async (a) => ((result = await a.tool(tool, { connection: "google_docs", tool, args })), {}));
+    await h.task(agent);
+    return until(`${tool} to answer`, async () => result, 20_000);
+  };
+  expect(await call("doc_summary_save", { file_id: "workDocA00001", account: "work", title: "plan", mime: DOC, revision: modifiedTime, summary: "A plan." })).toMatchObject({ kind: "ok" });
+  expect(await due(agent, check)).toBe(false);
+  // The agent's own grants decide: one that lost the check's tool is refused, and a refused check never silences the routine.
+  await h.db.owner.pool.query("delete from core.grants where workspace_id = $1 and agent_id = $2 and tool = 'doc_summaries_due'", [h.ws, agent]);
+  expect(await due(agent, check)).toBe(true);
+  // An answer without the named key is not "nothing due".
+  expect(await due(agent, { tool: "google_docs.doc_summaries", nonempty: ["files"] })).toBe(true);
 }, 60_000);

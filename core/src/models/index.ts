@@ -8,6 +8,7 @@ import {
   type AgentModels,
   type CatalogModel,
   type Classified,
+  type GenerationRecord,
   type Log,
   type ModelPick,
   type Picks,
@@ -33,6 +34,7 @@ export { AgentModels, ModelError, ModelErrorKind, ROLES, Turn } from "./types.ts
 export type {
   CatalogModel,
   Classified,
+  GenerationRecord,
   Item,
   ModelPick,
   Picks,
@@ -77,6 +79,8 @@ export type Models = {
   turn(r: TurnRequest, x: TurnPorts): Promise<{ value: Turn; receipt: Receipt }>;
   estimateUsd(r: TurnRequest, room: number): { usd: number; maxOutput: number };
   trueUp(gen: string): Promise<number | undefined>;
+  /** The vendor's record of a generation: its cost, `absent` when it has none, undefined when it cannot say now. */
+  generation(gen: string): Promise<GenerationRecord | undefined>;
   resolve(modelOrRole: string): ModelPick;
   /** One vector per text, with the call's receipt. A provider with no embeddings, or a failed call, throws a ModelError. */
   embed(texts: string[], x: { effectKey: string; signal?: AbortSignal }): Promise<{ vectors: number[][]; receipt: Receipt }>;
@@ -122,6 +126,15 @@ type ModelsOptions = {
 };
 
 class IdleCut extends Error {}
+
+/** A `Retry-After` header (seconds, or an HTTP date) as milliseconds from now; undefined when absent or unreadable. */
+export function retryAfterMs(v: string | null | undefined, now = Date.now()): number | undefined {
+  if (!v?.trim()) return undefined;
+  const secs = Number(v.trim());
+  if (Number.isFinite(secs)) return secs >= 0 ? secs * 1000 : undefined;
+  const at = Date.parse(v);
+  return Number.isFinite(at) ? Math.max(0, at - now) : undefined;
+}
 
 const UNCONNECTED = new Set(["ConnectionRefused", "ECONNREFUSED", "ENOTFOUND", "EAI_AGAIN", "FailedToOpenSocket"]);
 // Only an explicit error answer to a request the gateway would not take (a 4xx other than a timeout, with no generation)
@@ -177,9 +190,9 @@ export function createModels(o: ModelsOptions): Models {
   timer.unref();
 
   // A failed record never hides the call's own error.
-  const authError = async (id: string, startedAt: number, c: Classified) => {
+  const authError = async (id: string, startedAt: number, c: Classified, retryAfter?: string | null) => {
     if (c.kind === "auth") await o.authFailed?.(id, startedAt).catch((e: unknown) => o.log("recording a provider sign-in failure failed", { err: String(e instanceof Error ? e.message : e).slice(0, 200) }));
-    return new ModelError(c.kind, c.message, c.resetAt);
+    return new ModelError(c.kind, c.message, c.resetAt, false, c.limited ? { retryAfterMs: retryAfterMs(retryAfter) } : undefined);
   };
 
   async function turn(r: TurnRequest, x: TurnPorts): Promise<{ value: Turn; receipt: Receipt }> {
@@ -222,7 +235,7 @@ export function createModels(o: ModelsOptions): Models {
         // A refusal (a 4xx other than a timeout: an upstream's rate limit, no credit) ran nothing, even one that named a
         // generation; any other error answer that named one may follow billed work.
         if ((!gen && !bodyGen) || refusalStatus(res.status)) await x.release();
-        throw await authError(p.id, startedAt, p.classify(res.status, text));
+        throw await authError(p.id, startedAt, p.classify(res.status, text), res.headers.get("retry-after"));
       }
       if (!res.body) throw new ModelError("transient", "the model call answered without a body");
       let streamGen: string | undefined;
@@ -303,6 +316,10 @@ export function createModels(o: ModelsOptions): Models {
         if (e instanceof ModelError) throw e;
         throw new ModelError("transient", `the embedding call failed: ${String(e instanceof Error ? e.message : e).slice(0, 300)}`);
       }
+    },
+    async generation(gen) {
+      const p = o.providers.find((x) => x.generation);
+      return p?.generation ? p.generation(gen) : undefined;
     },
     async trueUp(gen) {
       // Generation ids are issued by the one provider that reads them back, whichever is active now.

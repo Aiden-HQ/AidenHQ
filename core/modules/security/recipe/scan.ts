@@ -1,10 +1,14 @@
 // The security-scan recipe: match an SBOM batch against grype's vulnerability database and write one result file, which
 // the module's `security_record_scan` settles. It holds no credential and writes nothing but that file. The inventory
 // itself (syft over the host, each running image and each repo) is the step before it and fills SBOM_DIR.
-//   SBOM_DIR    the batch directory (targets.tsv and one SBOM per target), default /sbom/current
-//   OUT_FILE    where the result goes, default /aidenhq-out/result.json (the launcher collects results from there)
+//   SBOM_DIR      the batch directory (targets.tsv and one SBOM per target), default /sbom/current
+//   AIDENHQ_SPEC  { target }: the name the check's one repo goes by in the findings (repo:product, repo:instance, app:<name>)
+// A pass's findings run to tens of megabytes, past what a check's result file may hold: the pass is written gzipped and
+// base64 as the check's kept file (/aidenhq-out/keep), and the result file (which the receipt signs) holds its digest.
 import { execFile } from "node:child_process";
-import { writeFileSync } from "node:fs";
+import { createHash } from "node:crypto";
+import { readFileSync, writeFileSync } from "node:fs";
+import { gzipSync } from "node:zlib";
 import { promisify } from "node:util";
 import { readSbomBatch, type Batch } from "./batch.ts";
 import { mergeRow, parseGrype, type Finding } from "./grype.ts";
@@ -50,6 +54,17 @@ async function scanTarget(members: Batch["targets"], d: Deps, left: () => number
   return { ...base, findings: [...byKey.values()] };
 }
 
+/** The batch with its repo target (the host's `repo:<owner/name>`) under the name the findings keep it by. */
+export function relabel(batch: Batch, repoTarget: string): Batch {
+  return { ...batch, targets: batch.targets.map((t) => (t.target.startsWith("repo:") ? { ...t, target: repoTarget } : t)) };
+}
+
+/** What the pass writes: the kept file (the pass, gzipped, base64) and the result the receipt signs (its digest, so the module checks the kept file against it). */
+export function packResult(result: Result): { keep: string; result: { sha256: string; bytes: number; finishedAt: string | null; imagesComplete: boolean; targets: number } } {
+  const keep = gzipSync(JSON.stringify(result)).toString("base64");
+  return { keep, result: { sha256: createHash("sha256").update(keep).digest("hex"), bytes: keep.length, finishedAt: result.finishedAt, imagesComplete: result.imagesComplete, targets: result.targets.length } };
+}
+
 export async function scanBatch(batch: Batch, d: Deps, o: { briefings?: Briefing[]; startedAt?: number } = {}): Promise<Result> {
   const briefings = o.briefings ?? [];
   const start = o.startedAt ?? d.now();
@@ -70,7 +85,10 @@ async function main(): Promise<void> {
   const startedAt = Date.now();
   const env = { ...process.env, GRYPE_DB_AUTO_UPDATE: "false", GRYPE_CHECK_FOR_APP_UPDATE: "false" };
   await run("grype", ["db", "update"], { env, timeout: 20 * 60_000, maxBuffer: 16 * 1024 * 1024 });
-  const batch = readSbomBatch(process.env.SBOM_DIR ?? "/sbom/current");
+  const spec: unknown = JSON.parse(readFileSync(process.env.AIDENHQ_SPEC ?? "/aidenhq-out/spec.json", "utf8"));
+  const target = typeof spec === "object" && spec !== null && "target" in spec ? spec.target : undefined;
+  if (typeof target !== "string" || !target) throw new Error("the scan's spec names no target");
+  const batch = relabel(readSbomBatch(process.env.SBOM_DIR ?? "/sbom/current"), target);
   try {
     // The feed is its own pass: an outage there never fails the CVE scan.
     const briefings = await fetchFeed().then(parseFeed).catch((err: unknown) => {
@@ -80,7 +98,9 @@ async function main(): Promise<void> {
     // No -q: grype logs its own errors to stderr only while logging is on, and a failure is told from them; the report is stdout.
     const exec = async (file: string, timeoutMs: number): Promise<string> => (await run("grype", [`sbom:${file}`, "-o", "json"], { env, timeout: timeoutMs, maxBuffer: 512 * 1024 * 1024 })).stdout;
     const grype = (file: string, timeoutMs: number): Promise<unknown> => grypeScan(file, timeoutMs, exec);
-    writeFileSync(process.env.OUT_FILE ?? "/aidenhq-out/result.json", JSON.stringify(await scanBatch(batch, { grype, now: Date.now }, { briefings, startedAt })));
+    const packed = packResult(await scanBatch(batch, { grype, now: Date.now }, { briefings, startedAt }));
+    writeFileSync("/aidenhq-out/keep", packed.keep);
+    writeFileSync(process.env.AIDENHQ_RESULT ?? "/aidenhq-out/result.json", JSON.stringify(packed.result));
   } finally {
     batch.close?.();
   }

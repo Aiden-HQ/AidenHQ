@@ -1,7 +1,8 @@
 // The `security` source: a read model of mod_security.findings and zerowire in src_security, which agents query with
 // source_new and warehouse_query. The module's rows carry a sequence; the cursor is the highest one delivered.
 import type { HostApi } from "@aidenhq/core-sdk";
-import { isMap } from "@aidenhq/core-sdk";
+import { isMap, z } from "@aidenhq/core-sdk";
+import { SEED_READ, SEED_ZEROWIRE_READ, seedStep } from "./seed.ts";
 
 type Row = Record<string, unknown>;
 const PAGE = 500;
@@ -50,6 +51,8 @@ export const DECL = {
     { name: "changes", select: "select seq, entity, entity_id, scope, field, old_value, new_value, url, observed_at, false as baseline from change", comment: "Finding changes after first sight: field severity, fixed_version, fix_state, kev, present, out_of_scope_reason or verdict. scope = the target; entity_id = target/package/version/vuln_id." },
     { name: "zerowire", select: "select guid, title, url, published, summary, cves, exploitation, baseline, first_seen_at, ingested_at, seq, tsv from zerowire_entry", comment: "Cloudflare Zero Wire briefings on critical CVEs, one row per briefing. cves = the CVE ids it names; exploitation = its sentences about exploitation or CISA KEV. Join cves to src_security.findings (vuln_id, aliases)." },
   ],
+  // The mirror's own rows, read once to carry legacy's findings into the module's store (src/seed.ts).
+  reads: { seed: SEED_READ, seed_zerowire: SEED_ZEROWIRE_READ },
   cursor: "token",
   historyDays: 0,
   everyMs: 300_000,
@@ -99,6 +102,9 @@ export async function sourceOp(rest: string, input: unknown, ctx: HostApi): Prom
     return since ? { kind: "token", token: "0", repair: { since } } : { kind: "token", token: "0" };
   }
   if (op === "fetch") {
+    // First, carry what legacy knew into the store: no scan starts until that is done (src/rounds.ts).
+    const rows = z.object({ rows: z.array(z.record(z.string(), z.unknown())) });
+    await seedStep(ctx, async (name, params) => rows.parse(await ctx.host("sources.read", { name, params })).rows);
     const from = isMap(input) && isMap(input.from) ? input.from : {};
     const repair = isMap(from.repair) ? from.repair : undefined;
     const token = typeof from.token === "string" ? from.token : "0";

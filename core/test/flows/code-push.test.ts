@@ -98,8 +98,9 @@ async function setup(o: { kernelWiring?: boolean; facts?: PublishFacts; codeHost
 
 // A collected session on `task` by `agent`: its commits are made in the work clone on `branch`, and its final state bundle
 // is put in its run folder exactly as the runner's checkpoint writes it.
-async function session(r: Rig, o: { id: string; task: TaskId; agent: string; repo?: string; branch: string; files?: Record<string, string>; untrusted?: boolean; from?: string }) {
+async function session(r: Rig, o: { id: string; task: TaskId; agent: string; repo?: string; branch: string; files?: Record<string, string>; untrusted?: boolean; from?: string; merge?: string }) {
   await git(r.work, "checkout", "-q", "-B", o.branch, o.from ?? r.base);
+  if (o.merge) await git(r.work, "merge", "-q", "--no-edit", o.merge);
   for (const [f, text] of Object.entries(o.files ?? { "VERSION": `${o.id}\n` })) {
     await Bun.write(join(r.work, f), text);
     await git(r.work, "add", "-A");
@@ -378,6 +379,32 @@ test("a push is classified and reviewed against the default branch, with its dif
   expect(seen.diff).toContain(".github/workflows/ci.yml");
 
   expect(await tip(r, branch)).toBeNull();
+}, 60_000);
+
+test("merging a large default branch into a small PR branch publishes: only the branch's own change counts", async () => {
+  const r = await setup({ review: "approve" });
+  const p = await pusher(r);
+  const branch = `agent/${p.number}/merged`;
+  // The PR branch changes a workflow (tier 1) and is on the remote; the default branch then gains a file far past the review's size.
+  await git(r.work, "checkout", "-q", "-B", branch, r.base);
+  await Bun.write(join(r.work, ".github/workflows/ci.yml"), "on: push\n");
+  await git(r.work, "add", "-A");
+  await git(r.work, "commit", "-q", "-m", "pr ci");
+  await git(r.work, "push", "-q", join(r.remotes, "demo.git"), `${branch}:refs/heads/${branch}`);
+  await git(r.work, "checkout", "-q", "-B", "main", r.base);
+  await Bun.write(join(r.work, "BIG"), "x".repeat(400_000) + "\n");
+  await git(r.work, "add", "-A");
+  await git(r.work, "commit", "-q", "-m", "big main");
+  await git(r.work, "push", "-q", join(r.remotes, "demo.git"), "main:refs/heads/main");
+  const from = await git(r.work, "rev-parse", branch);
+  await session(r, { id: "sbx_merge", task: p.task, agent: p.agent, branch, from, merge: "main", files: { "NOTES": "x\n" } });
+  await p.push({ name: "a", tool: "push_reviewed", session: "sbx_merge" });
+  expect(code(p.got.get("a"))).not.toBe("too_large_to_review");
+  expect(p.got.get("a")).toMatchObject({ kind: "ok" });
+  const seen = r.reviewed[0] as { diff: string };
+  expect(seen.diff).toContain(".github/workflows/ci.yml");
+  expect(seen.diff).not.toContain("BIG");
+  expect(await tip(r, branch)).not.toBeNull();
 }, 60_000);
 
 test("a repo taken out of scope is never pushed", async () => {

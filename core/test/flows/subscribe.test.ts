@@ -5,7 +5,7 @@ import { append, prune } from "../../src/events/index.ts";
 import { TaskId, type AgentId, type WorkspaceId } from "../../src/kinds/index.ts";
 import type { Tx } from "../../src/store/index.ts";
 import { whyNot } from "../../src/sources/index.ts";
-import { assign, close, conversationChat, matches, resync, Selector, syncModuleSubscriptions, syncRoutineSubscription, type Delivered } from "../../src/work/index.ts";
+import { assign, close, dropParked, enqueue, conversationChat, matches, parkSubscriptions, resync, Selector, syncModuleSubscriptions, syncRoutineSubscription, wake, HandlerRetry, type Delivered } from "../../src/work/index.ts";
 import type { Executor } from "../../src/writes/index.ts";
 import { world } from "../fixture.ts";
 import { until } from "../until.ts";
@@ -262,6 +262,30 @@ test("poison event is isolated and skipped visibly", () =>
     expect(BigInt((await s.subRow(sub)).position)).toBeGreaterThanOrEqual(await s.position("e10"));
   }));
 
+test("a failure that names a reset parks the subscription until then: no retry before it, no try counted, nothing poisoned", () =>
+  run(async (s) => {
+    const sub = await s.sub();
+    const reset = s.w.clock.offsetMs + Date.now() + 600_000;
+    let runs = 0;
+    const seen: string[] = [];
+    s.ref.handle = async (events) => {
+      runs++;
+      if (s.w.clock.offsetMs + Date.now() < reset) throw new HandlerRetry("failed: pr_state failed: rate_limited: used up", reset);
+      seen.push(...ids(events));
+      return [];
+    };
+    for (let i = 1; i <= 4; i++) await s.post({ id: `e${i}` });
+    for (let i = 0; i < 6; i++) await s.w.core.pass();
+    // Asked once, then held: six passes before the reset made one call, and the batch is still owed whole.
+    expect(runs).toBe(1);
+    expect((await s.subRow(sub)).tries).toBe(0);
+    expect(await s.w.q("select 1 from core.dispositions where outcome = 'poison'")).toHaveLength(0);
+    s.w.clock.offsetMs += 601_000;
+    await drained(s, sub);
+    expect(seen.sort()).toEqual(["e1", "e2", "e3", "e4"]);
+    expect(await s.w.q("select 1 from core.dispositions where outcome = 'poison'")).toHaveLength(0);
+  }));
+
 test("replay re-delivers one poisoned event once", () =>
   run(async (s) => {
     const agent = await s.w.agent("worker");
@@ -453,11 +477,11 @@ test("a module reads task ends by number and enqueues to an agent's standing tas
     const seen = s.handled.flat().filter((e) => e.kind === "task.done");
     expect(seen.map((e) => [e.kind, e.taskId])).toEqual([["task.done", t]]);
     const number = Number((await s.w.q("select number from core.tasks where id = $1", [t]))[0].number);
-    expect(seen[0]?.body).toEqual({ number });
+    expect(seen[0]?.body).toEqual({ number, data: { holds_write: false, reported: false, last_run: "done", last_why: null } });
     const created = await s.w.q("select body from events.log where kind = 'task.created' and task_id = $1", [t]);
     expect(created.map((e) => e.body)).toEqual([{ number, markers: [] }]);
     const inputs = await s.w.q("select body from core.inputs where task_id = $1 and key like 'sub:%'", [await r.task()]);
-    expect(inputs.map((i) => i.body)).toEqual([{ kind: "subscriber", module: "watcher", position: seen[0]?.position, body: { done: { number } } }]);
+    expect(inputs.map((i) => i.body)).toEqual([{ kind: "subscriber", module: "watcher", position: seen[0]?.position, body: { done: { number, data: { holds_write: false, reported: false, last_run: "done", last_why: null } } } }]);
     // A routine that may not run refuses an enqueue addressed to it.
     s.ref.handle = async (events) => events.map((e) => ({ kind: "enqueue", position: e.position, agent: "tracker", routine: "tracker.watch", body: {} }));
     await s.w.q("update core.schedules set paused = true where id = $1", [r.sched]);
@@ -757,13 +781,20 @@ test("a stop in a thread with no chat of its own stops nothing, never the DM's c
           ? { kind: "stop", position: e.position, agent: "aide" }
           : { kind: "reply", position: e.position, agent: "aide", body: (e.body as { text: string }).text },
       );
-    await s.post({ id: "s1", text: "start", owner: true });
-    await s.post({ id: "s2", text: "/stop", owner: true, thread: "9.9" });
-    await drained(s, sub);
-    // The stop names no run in that thread, so it is idle; the DM's run was never touched.
-    expect((await s.w.q("select body from events.log where kind = 'stop.outcome' order by position")).map((r) => r.body.outcome)).toEqual(["idle"]);
-    expect((await s.w.attempts(dm)).some((a) => a.state === "running")).toBe(true);
-    gate.resolve();
+    // A failed check below must still release the run: a held run keeps the world from closing, and the timeout would hide the failure.
+    try {
+      await s.post({ id: "s1", text: "start", owner: true });
+      await drained(s, sub);
+      // The run the reply started is claimed on its own, after the subscription has read the reply.
+      await until("the DM's run is live", async () => (await s.w.attempts(dm)).some((a) => a.state === "running"));
+      await s.post({ id: "s2", text: "/stop", owner: true, thread: "9.9" });
+      await drained(s, sub);
+      // The stop names no run in that thread, so it is idle; the DM's run was never touched.
+      expect((await s.w.q("select body from events.log where kind = 'stop.outcome' order by position")).map((r) => r.body.outcome)).toEqual(["idle"]);
+      expect((await s.w.attempts(dm)).some((a) => a.state === "running")).toBe(true);
+    } finally {
+      gate.resolve();
+    }
   }));
 
 test("a /stop written in a thread without a mention reaches the chat the bot mention opened, and answers as its entry", () =>
@@ -871,4 +902,96 @@ test("a reply attaches the files its module staged for it, once; a say is a repl
     await drained(s, sub);
     expect((await s.w.q("select 1 from events.log where kind = 'notice.owner'")).length).toBe(2);
     expect((await s.w.q("select why from core.dispositions where outcome = 'refused' and why like '%say refused%'")).length).toBe(1);
+  }));
+
+test("a routine whose agent is off keeps what it has not read and runs on it once the agent is back", () =>
+  run(async (s) => {
+    const r = await routine(s, "away", "billing.away");
+    await s.w.q("update core.agents set enabled = false where id = $1", [r.agent]);
+    await s.post({ id: "o1", text: "invoice while off" });
+    await s.w.core.pass();
+    expect(await r.task()).toBeNull();
+    // An event older than the replay window is let go, not replayed.
+    await s.w.q("update events.log set at = now() - interval '8 days' where source_id = 'o1'");
+    await s.post({ id: "o2", text: "invoice later, still off" });
+    await s.w.core.pass();
+    await s.w.q("update core.agents set enabled = true where id = $1", [r.agent]);
+    await s.w.core.pass();
+    expect(await routineIds(s, await r.task())).toEqual(["o2"]);
+    // A routine the owner paused still starts with news when resumed: only an off agent keeps its backlog.
+    const paused = await routine(s, "napper", "billing.nap", { paused: true });
+    await s.post({ id: "o3", text: "invoice while paused" });
+    await s.w.core.pass();
+    await s.w.q("update core.schedules set paused = false where id = $1", [paused.sched]);
+    await s.post({ id: "o4", text: "invoice after the pause" });
+    await s.w.core.pass();
+    expect(await routineIds(s, await paused.task())).toEqual(["o4"]);
+  }));
+
+test("an agent's input stays owed while it is off, and its wake is delivered when it is back", () =>
+  run(async (s) => {
+    const agent = await s.w.agent("sleeper");
+    const task = await s.w.task(agent);
+    await s.w.settled(task);
+    const runs = (await s.w.attempts(task)).length;
+    await s.w.q("update core.agents set enabled = false where id = $1", [agent]);
+    await s.w.tx((x) => enqueue(x, { agent, task, key: "n1", input: { sender: { kind: "system" }, authority: "external", body: { kind: "note", text: "while off" } } }));
+    await s.w.tx((x) => wake(x, { agent, task, due: new Date(Date.now() - 1000), note: "follow up", key: "w1", sender: { kind: "system" }, authority: "external" }));
+    await s.w.core.pass();
+    // No run is started to be refused: the input and the wake's note wait, unfailed.
+    expect(await s.w.attempts(task)).toHaveLength(runs);
+    expect((await s.w.q("select 1 from core.inputs where task_id = $1 and key = 'wake:w1'", [task])).length).toBe(1);
+    const pending = await s.w.pending(agent, task);
+    expect(pending.failed_rev).toBeNull();
+    expect(BigInt(pending.revision) > BigInt(pending.acked)).toBe(true);
+    await s.w.q("update core.agents set enabled = true where id = $1", [agent]);
+    await until("the owed input to run", async () => (await s.w.attempts(task)).length > runs || (await s.w.core.pass(), false));
+  }));
+
+test("a refused module's subscriptions resume where they stood, within the replay window", () =>
+  run(async (s) => {
+    const sub = await s.sub();
+    const r = await routine(s, "watcher-agent", "watcher.sees");
+    await s.post({ id: "p1" });
+    await drained(s, sub);
+    const stood = (await s.subRow(sub)).position;
+    // The module is refused at load: its subscriptions go with its declarations, but where they stood is kept.
+    await s.w.tx((x) => parkSubscriptions(x.tx, x.ws, "watcher"));
+    await s.w.q("delete from core.subscriptions where module = 'watcher' or routine = 'watcher.sees'");
+    await s.post({ id: "p2", text: "invoice while refused" });
+    await s.post({ id: "p3", text: "invoice while refused too" });
+    // Loaded again: the same subscriptions are made again and read what was logged meanwhile, each once. The consumer runs on
+    // its own (every append kicks it), so it may deliver the moment the subscription exists: what it hands the handler is
+    // counted from before, and where the subscription stood is read from what was delivered, not from a position that moves.
+    s.handled.length = 0;
+    const again = await s.sub();
+    // The same subscription as before, so what it filed under its id is found again.
+    expect(again).toBe(sub);
+    expect(BigInt((await s.subRow(again)).position) >= BigInt(stood)).toBe(true);
+    await s.w.tx((x) => syncRoutineSubscription(x.tx, x.ws, { routine: "watcher.sees", agent: r.agent, filter, schedule: r.sched }));
+    await drained(s, again);
+    expect(s.handled.flatMap(ids)).toEqual(["p2", "p3"]);
+    expect(await routineIds(s, await r.task())).toEqual(["p2", "p3"]);
+    // What each subscription stood at is used once; the module's first refusal stays until its sync clears it.
+    expect((await s.w.q("select key from core.parked_cursors")).map((r) => r.key)).toEqual(["mark:watcher"]);
+    await s.w.tx((x) => dropParked(x.tx, x.ws, "watcher"));
+    // A module that was off (nothing parked) starts at the head, with news only.
+    await s.w.q("delete from core.subscriptions where module = 'watcher'");
+    await s.post({ id: "p4" });
+    const fresh = await s.sub();
+    expect(BigInt((await s.subRow(fresh)).position)).toBe(await s.head());
+    // Parked longer ago than the replay window: only the window is replayed.
+    await s.w.tx((x) => parkSubscriptions(x.tx, x.ws, "watcher"));
+    await s.w.q("delete from core.subscriptions where module = 'watcher'");
+    await s.w.q("update core.parked_cursors set position = 1");
+    // A subscription it never had starts where the module was first refused.
+    await s.w.q("delete from core.parked_cursors where key like 'module:%'");
+    await s.w.q("update events.log set at = now() - interval '9 days' where source_id in ('p1', 'p2', 'p3')");
+    const windowed = await s.sub();
+    expect(BigInt((await s.subRow(windowed)).position)).toBe(await s.position("p3"));
+    // One that asks for history, and never had a subscription, starts at the retained history, not at the refusal mark.
+    await s.w.q("delete from core.subscriptions where module = 'watcher'");
+    await s.w.tx((x) => parkSubscriptions(x.tx, x.ws, "watcher"));
+    await s.w.tx((x) => syncModuleSubscriptions(x.tx, x.ws, "watcher", [{ handler: "on_chat", filter: { connection: CONN, resource: "*" }, history: true }]));
+    expect(BigInt((await s.w.q("select position from core.subscriptions where module = 'watcher'"))[0]?.position)).toBe(0n);
   }));

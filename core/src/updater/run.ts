@@ -87,7 +87,7 @@ async function settle(host: Host, store: StateStore, s: UpdaterState) {
     await store.alert(said(s, "prune"), `Pruning old images after ${s.to.release} failed: ${why(e)}`);
   }
   // A fresh install (no release was running before) is not an update: it announces nothing here.
-  if (s.from) await store.alert(said(s, "good"), `AidenHQ is updated to ${s.to.release}.`);
+  if (s.from) await store.alert(said(s, "good"), `AidenHQ is updated to ${s.to.release}.`, "info");
 }
 
 async function step(host: Host, store: StateStore, s: UpdaterState): Promise<StepResult> {

@@ -8,11 +8,12 @@ import type { Settings } from "../settings/index.ts";
 import type { WorkDeps } from "../work/index.ts";
 import type { Writes } from "../writes/index.ts";
 import { importBoard, importMarkers, importMemoryFiles, importProjects } from "./board.ts";
-import { grantsFinal, modelsTail, pausesFinal, schedulesFinal, organisationTail, settingsFinal, teamsFinal, agentTextFinal } from "./settings.ts";
+import { grantsFinal, modelsTail, pausesFinal, schedulesFinal, organisationTail, settingsFinal, teamsFinal, agentOverridesFinal } from "./settings.ts";
 import { spendFinal } from "./spend.ts";
 import { pgDumpSchema, warehousePre, warehouseTail } from "./warehouse.ts";
 import { TASK_STEPS } from "./tasks.ts";
 import { importObligations } from "./effects.ts";
+import { openGate } from "./finish.ts";
 import { readerPositions, sourceScopes } from "./cursors.ts";
 import { importModuleStores } from "./modules.ts";
 import { localModulesFinal, localModulesTask } from "./local-modules.ts";
@@ -29,18 +30,29 @@ import { archiveTail } from "./archive.ts";
 // the obligations that act on it.
 export const identityStep: ImportStep = { name: "identity", stage: "final", run: importIdentity };
 export const pairingsStep: ImportStep = { name: "pairings", stage: "final", run: importPairings };
+// A migrated install is an existing setup: Home never shows it Get started (or its recommended first teammate), and the
+// routines a new install runs once after setup are not owed (legacy ran its own).
+const onboardedStep: ImportStep = {
+  name: "onboarded",
+  stage: "final",
+  run: async (ctx) => {
+    await ctx.store.pool.query("update core.workspaces set onboarded_at = coalesce(onboarded_at, $2) where id = $1", [ctx.ws, ctx.now()]);
+    return { legacy: 1, imported: 1, dropped: {} };
+  },
+};
 // In order within each stage: the owner and projects before the agents and tasks that name them; settings, grants and
 // spend after them (they read agents and tasks through the idmap); markers, memory and Board state on imported tasks.
 export const STEPS: ImportStep[] = [
   { name: "warehouse", stage: "pre", run: (ctx) => warehousePre(ctx, ctx.dumpSchema) },
   identityStep,
   pairingsStep,
+  onboardedStep,
   { name: "projects", stage: "final", run: importProjects },
   // The instance's local modules load before anything maps legacy agents and tasks onto theirs.
   { name: "local_modules", stage: "final", run: localModulesFinal },
   // The team members are agents before the agents step maps the legacy ones.
   { name: "teams", stage: "final", run: teamsFinal },
-  { name: "agent_text", stage: "final", run: agentTextFinal },
+  { name: "agent_overrides", stage: "final", run: agentOverridesFinal },
   ...TASK_STEPS,
   // After the tasks step, which keeps legacy task numbers.
   { name: "local_modules_task", stage: "final", run: localModulesTask },
@@ -73,6 +85,8 @@ export const STEPS: ImportStep[] = [
   // After `modules`: the apps platform's import has put each app's own Access-list default in first.
   { name: "apps", stage: "tail", run: importApps },
   { name: "obligations", stage: "tail", run: importObligations },
+  // Last before reopen: agents that start then find the move still open, and wait on it instead of asking a chat.
+  { name: "gate", stage: "tail", run: openGate },
   { name: "archive", stage: "tail", run: archiveTail },
 ];
 

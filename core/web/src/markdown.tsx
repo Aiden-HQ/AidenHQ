@@ -1,5 +1,5 @@
 import DOMPurify from "dompurify";
-import { marked } from "marked";
+import { Marked, marked } from "marked";
 import { useEffect, useMemo, useRef, useSyncExternalStore } from "react";
 import { slackAppLink } from "./slack";
 
@@ -89,8 +89,17 @@ function inDestination(md: string, at: number): boolean {
   return md.lastIndexOf("](", at) > md.lastIndexOf(")", at);
 }
 
-function renderMarkdown(md: string, prefix: string): string {
-  const html = marked.parse(linkTasks(md, prefix), { gfm: true, breaks: true, async: false }) as string;
+// Words from outside that are not HTML (a question that names `<owner>/<repo>`): an HTML tag in them is the text it was written as.
+const escapeHtml = (t: string) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+// An image stays out (no loading from outside), but its description and address stay readable: a link with the alt text.
+const literal = new Marked({
+  gfm: true,
+  breaks: true,
+  renderer: { html: ({ text }) => escapeHtml(text), image: ({ href, text }) => `<a href="${escapeHtml(href).replace(/"/g, "&quot;")}">${escapeHtml(text || href)}</a>` },
+});
+
+function renderMarkdown(md: string, prefix: string, plainHtml: boolean): string {
+  const html = (plainHtml ? literal : marked).parse(linkTasks(md, prefix), { gfm: true, breaks: true, async: false }) as string;
   return DOMPurify.sanitize(html, { FORBID_TAGS: ["img", "style", "form", "input", "button", "iframe", "video", "audio", "svg"], FORBID_ATTR: ["style"] });
 }
 
@@ -126,18 +135,19 @@ function decorate(root: HTMLElement) {
   }
 }
 
-export function Markdown({ text, prefix, className = "" }: { text: string; prefix: string; className?: string }) {
+/** `plainHtml`: raw HTML in the text shows as the characters it was written with, for words a person must read as written. */
+export function Markdown({ text, prefix, className = "", plainHtml = false }: { text: string; prefix: string; className?: string; plainHtml?: boolean }) {
   const hosts = useSyncExternalStore(onHosts, hostsNow);
   const html = useMemo(() => {
-    const key = `${prefix}\u0000${text}`;
+    const key = `${plainHtml ? "plain" : "html"}\u0000${prefix}\u0000${text}`;
     let out = rendered.get(key);
     if (out === undefined) {
-      out = renderMarkdown(text, prefix);
+      out = renderMarkdown(text, prefix, plainHtml);
       if (rendered.size >= RENDERED_MAX) rendered.delete(rendered.keys().next().value!);
       rendered.set(key, out);
     }
     return out;
-  }, [text, prefix, hosts]);
+  }, [text, prefix, plainHtml, hosts]);
   const el = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const root = el.current;

@@ -157,7 +157,7 @@
     const sec = (title, hint, ...rows) => h("div", { className: "sec" }, h("div", { className: "sech" }, h("h3", { textContent: title }), hint ? h("small", { textContent: hint }) : null), ...rows);
     return [
       sec("Issues", null,
-        srow("Fix labelled issues", ["Issues a trusted collaborator labels ", code(d.fix_label), " are checked, fixed, and closed by the merged PR."], seg(repo, "fixes", onoff, d.fixes, (v) => change(repo, { fixes: v === "true" }))),
+        srow("Fix labelled issues", ["Issues labelled ", code(d.fix_label), " by a trusted collaborator or the fleet's App are checked, fixed, and closed by the merged PR."], seg(repo, "fixes", onoff, d.fixes, (v) => change(repo, { fixes: v === "true" }))),
         srow("Security fixes open PRs", ["On: a verified security fix is built and opened as a PR. Off: it is reported to you privately."], seg(repo, "security_prs", onoff, d.security_prs, (v) => change(repo, { security_prs: v === "true" }))),
         srow("Triage unlabelled issues", ["Reads each issue and gives one verdict: label it for a fix (where Fix labelled issues is on), ask for details, or one of the outcomes below."], seg(repo, "triage", [["off", "Off"], ["new", "New"], ["new+backlog", "New + existing"]], d.triage, (v) => change(repo, { triage: v }))),
         srow("Feature requests", ["Holds new-feature requests under ", code("needs-decision"), " too. Design changes wait there whenever fixes are on. Approve with ", code("agent-build"), " or answer in a comment."], seg(repo, "features", onoff, d.features, (v) => change(repo, { features: v === "true" })))),

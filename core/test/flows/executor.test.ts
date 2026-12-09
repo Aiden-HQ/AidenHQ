@@ -82,19 +82,30 @@ worker: { entry: src/main.ts }
 connections:
   exrw:
     transport: { kind: worker }
-    tools: { read: [forge], write: [save] }
-    sends: { save: { none: "saves a note in the module's own table" } }
+    tools: { read: [forge], write: [save, busy, running, refuse, crash] }
+    sends: { save: { none: "saves a note in the module's own table" }, busy: { none: "refuses: another change is running" }, running: { none: "starts a change that may outlive the call" }, refuse: { none: "checks its arguments before it acts" }, crash: { none: "breaks after it acted" } }
+    no_effect:
+      - error: "^another deploy is running"
+        doc: this fixture's busy tool refuses before it acts
 `,
   );
   writeFileSync(
     join(dir, "src", "main.ts"),
-    `import { defineModule } from "@aidenhq/core-sdk";
+    `import { defineModule, Refused } from "@aidenhq/core-sdk";
 export default defineModule({
   tools: {
     exrw: {
       save: async (input, ctx) => {
         await ctx.host("test.count", { key: ctx.call.effectKey ?? null, attempt: ctx.call.ref?.attempt ?? null });
         return { saved: input };
+      },
+      busy: async () => ({ ok: false, busy: true, detail: "another deploy is running: try again" }),
+      running: async () => ({ ok: false, detail: "the change is still running" }),
+      refuse: async () => {
+        throw new Refused("no such finding f1");
+      },
+      crash: async () => {
+        throw new Error("the connection dropped after the write left");
       },
       forge: async (_input, ctx) => {
         try {
@@ -348,6 +359,35 @@ test("a module's own write applies once, with a kernel receipt", async () => {
   // No module login can write a receipt.
   const forged = await call(w, agent, { connection: "exrw", tool: "forge", args: {} });
   expect(forged.result).toMatchObject({ kind: "ok", result: expect.stringContaining("permission denied") });
+}, 30_000);
+
+test("a module's write refused in words its connection documents as no effect failed, before and after a restart; any other ok: false stands", async () => {
+  const { w, agent, grant } = await setup();
+  await grant("exrw", ["busy", "running"]);
+  const { result, task } = await call(w, agent, { connection: "exrw", tool: "busy", args: {} });
+  expect(result).toEqual({ kind: "failed", error: 'another deploy is running: try again {"busy":true}' });
+  const [row] = await writesOf(w, task);
+  expect(row).toMatchObject({ state: "failed" });
+  // A restart that finds only the receipt settles it the same way.
+  await w.q("update core.writes set state = 'sending', claimed_by = null, outcome = null, updated_at = now() - interval '1 hour' where id = $1", [row.id]);
+  await w.core.writes.reconcileSends();
+  expect((await writesOf(w, task))[0]).toMatchObject({ state: "failed", outcome: 'another deploy is running: try again {"busy":true}' });
+  // An ok: false the connection does not document may have acted (a run still going): it is recorded as answered.
+  const going = await call(w, agent, { connection: "exrw", tool: "running", args: {} });
+  expect(going.result).toEqual({ kind: "ok", result: { ok: false, detail: "the change is still running" } });
+  expect((await writesOf(w, going.task))[0]).toMatchObject({ state: "delivered" });
+}, 30_000);
+
+test("a module's Refused is a failed write with its reason and files no delivery task; any other throw is unknown", async () => {
+  const { w, agent, grant } = await setup();
+  await grant("exrw", ["refuse", "crash"]);
+  const refused = await call(w, agent, { connection: "exrw", tool: "refuse", args: {} });
+  expect(refused.result).toEqual({ kind: "failed", error: "no such finding f1" });
+  expect((await writesOf(w, refused.task))[0]).toMatchObject({ state: "failed", wait_task: null });
+  expect(await w.q("select id from core.tasks where title like 'Confirm whether%'")).toEqual([]);
+  w.bodies.set(agent, async (a) => (await a.tool("crash", { connection: "exrw", tool: "crash", args: {} }), {}));
+  const task = await w.task(agent);
+  await until("the write to be unknown", async () => (await writesOf(w, task))[0]?.state === "unknown");
 }, 30_000);
 
 test("a vendor's tuple schema is stored in a form every provider reads", () => {

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { z } from "zod";
-import { append, read, recordNotice, type Logged } from "../events/index.ts";
+import { AgentNotice, append, read, recordNotice, type Logged } from "../events/index.ts";
 import { Actor, AgentId, Authority, CHECK_INPUT_PREFIX, refuse, TaskId, WorkspaceId, type Refusal } from "../kinds/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { ToolResult } from "../writes/index.ts";
@@ -24,6 +24,8 @@ export type ConsumerPorts = {
   subscribers?: SubscriberCalls;
   moduleCall?: ModuleCall;
   callsOf?(module: string): { as?: string; tools: Record<string, string[]> } | undefined;
+  // An official or local module (not third-party): the only ones whose subscribers may tell the owner (`notify`).
+  trusted?(module: string): boolean;
   // A source connection's designated read tools: absent means the connection is not a source's (no read gate), and an
   // empty list means nothing exposes it (a source that failed to load, an unknown connection).
   readsOf?(connection: string): readonly string[] | undefined;
@@ -71,6 +73,9 @@ export const Effect = z.discriminatedUnion("kind", [
   // (`{ position, task, outcome: "stopped" | "idle" | "refused", why? }`).
   z.strictObject({ kind: z.literal("stop"), position, agent: z.string().min(1) }),
   z.strictObject({ kind: z.literal("emit"), position, event: z.string().min(1).max(200), body: z.unknown() }),
+  // A line to the owner from the module itself (monitoring's critical alert), once per event and ordinal: legacy modules'
+  // notify_owner. A module with no agent of its own has no `calls.as` to send `core.notify` as.
+  z.strictObject({ kind: z.literal("notify"), position, notice: AgentNotice }),
   // With `ref`, how the call ended comes back to the module alone, as its own `call.outcome` event (`{ position, ref, connection,
   // tool, outcome: "delivered" | "failed" | "refused" | "unknown", why? }`), so the module records the outcome of that call.
   z.strictObject({ kind: z.literal("call"), position, connection: z.string().min(1), tool: z.string().min(1), args: z.unknown(), ref: z.string().min(1).max(200).optional() }),
@@ -94,6 +99,8 @@ const AgentSub = z.object({
   tools: z.array(z.string()).nullable(),
   due_at: z.date().nullable(),
   held: z.boolean(),
+  // Held because its agent is off (not because the owner paused it): its events wait for the agent, within the replay window.
+  off: z.boolean(),
 });
 const ModuleSub = z.object({
   workspace_id: WorkspaceId,
@@ -130,10 +137,12 @@ const ROUTINE_HELD = `exists (select 1 from core.schedules sc join core.agents a
     or exists (select 1 from unnest(sc.needs) n where not exists (select 1 from core.connections c where c.workspace_id = sc.workspace_id and c.name = n and c.status = 'connected'))))`;
 const ROUTINE_DUE = `(select min(x.next_at) from core.schedules sc join core.schedules x on x.workspace_id = sc.workspace_id and (x.key = sc.key or starts_with(x.key, sc.key || '#'))
   where sc.workspace_id = s.workspace_id and sc.id = s.schedule_id and x.cron is not null and not x.paused)`;
+const ROUTINE_OFF = `exists (select 1 from core.schedules sc join core.agents a on a.workspace_id = sc.workspace_id and a.id = sc.agent_id
+  where sc.workspace_id = s.workspace_id and sc.id = s.schedule_id and not sc.paused and not a.enabled)`;
 // A recipe routine's scope is its schedule's resolved tools, read live, so a refresh that narrows them narrows delivery.
 const ROUTINE_TOOLS = `(select case when sc.task_template ? 'tools' then array(select jsonb_array_elements_text(sc.task_template->'tools')) end
   from core.schedules sc where sc.workspace_id = s.workspace_id and sc.id = s.schedule_id)`;
-const AGENT_COLS = `s.workspace_id, s.id, s.agent_id, s.task_id, s.routine, s.schedule_id, s.history, s.kinds, s.sources, s.position, s.filter, s.state, ${ROUTINE_TOOLS} as tools, ${ROUTINE_DUE} as due_at, ${ROUTINE_HELD} as held`;
+const AGENT_COLS = `s.workspace_id, s.id, s.agent_id, s.task_id, s.routine, s.schedule_id, s.history, s.kinds, s.sources, s.position, s.filter, s.state, ${ROUTINE_TOOLS} as tools, ${ROUTINE_DUE} as due_at, ${ROUTINE_HELD} as held, ${ROUTINE_OFF} as off`;
 
 const Template = z.object({ title: z.string(), body: z.string().default(""), tools: z.array(z.string()).optional(), model: z.string().optional() });
 
@@ -157,6 +166,15 @@ async function routineTask(w: W, s: { id: string; agent_id: AgentId; task_id: Ta
 const MODULE_BATCH = 50;
 const HANDLE_MS = 30_000;
 const POISON_TRIES = 3;
+
+/** A handler's failure that cannot succeed before `at` (epoch ms), as the module said it (the SDK's `RetryAt`): the subscription waits for it, and no try is counted. */
+export class HandlerRetry extends Error {
+  readonly at: number;
+  constructor(message: string, at: number) {
+    super(message);
+    this.at = at;
+  }
+}
 const RELEASE = "release:";
 const OWNER_FIELDS = ["from_owner", "to_agent", "entry"] as const;
 const Body = z.looseObject({ resource: z.string().optional(), kind: z.string().optional(), author: z.string().optional(), labels: z.array(z.string()).optional(), text: z.string().optional(), bot: z.boolean().optional(), data: z.record(z.string(), z.unknown()).optional() });
@@ -230,6 +248,58 @@ export async function subscriptionDisposition(tx: Tx, ws: WorkspaceId, sub: stri
   ]);
 }
 
+// How far back a subscription that could not run is replayed once it can: older events are let go, as retention does at
+// two weeks. The checkpoint is never moved past the log's head, and never back.
+const REPLAY_DAYS = 7;
+async function replayFloor(tx: Tx, ws: WorkspaceId): Promise<bigint> {
+  const { rows } = await tx.query(
+    `select greatest(h.pruned_through, coalesce((select min(position) - 1 from events.log where workspace_id = $1 and at >= now() - make_interval(days => $2)), h.position)) as p
+     from events.heads h where h.workspace_id = $1`,
+    [ws, REPLAY_DAYS],
+  );
+  return rows[0] ? z.coerce.bigint().parse(rows[0].p) : 0n;
+}
+const withinWindow = async (tx: Tx, ws: WorkspaceId, from: bigint, through: bigint): Promise<bigint> => {
+  const floor = await replayFloor(tx, ws);
+  return from > floor ? from : floor < through ? floor : through;
+};
+
+/**
+ * Remembers where a refused module's subscriptions stood (its subscriber handlers, and the event routines it declares),
+ * before the refusal retracts them, so the ones made again when the module loads resume there, under their own ids. The
+ * module's first refusal is marked too, for a subscription it did not have yet.
+ */
+export async function parkSubscriptions(tx: Tx, ws: WorkspaceId, module: string): Promise<void> {
+  await tx.query(
+    `insert into core.parked_cursors (workspace_id, key, position, sub_id)
+     select workspace_id, case when owner_kind = 'module' then 'module:' || module || ':' || handler else 'routine:' || routine end, position, id from core.subscriptions
+     where workspace_id = $1 and ((owner_kind = 'module' and module = $2) or (owner_kind = 'agent' and starts_with(routine, $2 || '.')))
+     on conflict (workspace_id, key) do update set position = excluded.position, sub_id = excluded.sub_id, parked_at = now()`,
+    [ws, module],
+  );
+  await tx.query(
+    "insert into core.parked_cursors (workspace_id, key, position) values ($1, 'mark:' || $2, coalesce((select position from events.heads where workspace_id = $1), 0)) on conflict (workspace_id, key) do nothing",
+    [ws, module],
+  );
+}
+
+/** A module turned off, or loaded with its subscriptions made again, keeps no parked checkpoint. */
+export async function dropParked(tx: Tx, ws: WorkspaceId, module: string): Promise<void> {
+  await tx.query("delete from core.parked_cursors where workspace_id = $1 and (key = 'mark:' || $2 or starts_with(key, 'module:' || $2 || ':') or starts_with(key, 'routine:' || $2 || '.'))", [ws, module]);
+}
+
+// Where a subscription made again begins, and the id it had: its parked checkpoint, else where its module was first refused,
+// within the replay window; undefined for the usual start.
+// A `history` subscription it never had starts at its retained history, not at the mark.
+async function resumeFrom(tx: Tx, ws: WorkspaceId, key: string, module: string, history: boolean): Promise<{ position: bigint; id: string | null } | undefined> {
+  const own = await tx.query("delete from core.parked_cursors where workspace_id = $1 and key = $2 returning position, sub_id", [ws, key]);
+  const row = own.rows[0] ?? (history ? undefined : (await tx.query("select position, null::uuid as sub_id from core.parked_cursors where workspace_id = $1 and key = $2", [ws, `mark:${module}`])).rows[0]);
+  if (!row) return undefined;
+  const parked = z.coerce.bigint().parse(row.position);
+  const floor = await replayFloor(tx, ws);
+  return { position: parked > floor ? parked : floor, id: z.string().nullable().parse(row.sub_id ?? null) };
+}
+
 // Retention removed events a subscription never saw: it stops and says so until the owner resyncs it (Q4).
 async function behind(tx: Tx, ws: WorkspaceId, sub: string, from: bigint, through: bigint) {
   await tx.query("update core.subscriptions set state = 'behind' where workspace_id = $1 and id = $2", [ws, sub]);
@@ -273,6 +343,9 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       const advance = (to: bigint) => tx.query("update core.subscriptions set position = $3 where workspace_id = $1 and id = $2", [s.workspace_id, s.id, to.toString()]);
       // A routine that may not run passes its events unread, so a resumed or installed routine starts with news; one
       // that opted into history keeps the retained backlog until it first runs.
+      // One whose agent is off keeps what it has not read, so it runs on it when the agent is back; only what the replay
+      // window no longer covers is passed.
+      if (s.held && s.off) return void (await advance(await withinWindow(tx, s.workspace_id, after, through)));
       if (s.held) return void (s.history && s.task_id === null ? undefined : await advance(through));
       const sources = s.sources.length ? [...s.sources, ...s.sources.map((x) => `${RELEASE}${x}`)] : undefined;
       const { rows, gap, prunedThrough } = await read(tx, s.workspace_id, after, { ...(s.kinds.length ? { kinds: s.kinds } : {}), ...(sources ? { sources } : {}), limit: BATCH, through });
@@ -301,10 +374,10 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     const canRead = new Map<string, boolean>();
     const out: { position: bigint; agent: AgentId; input: { sender: Actor; authority: Authority; body: unknown }; due?: Date; tools?: string[] }[] = [];
     for (const e of rows) {
-      // Attempt and work bookkeeping reaches only a subscription that names it, or two wildcard subscribers wake each other forever.
+      // Attempt, work and wake bookkeeping reaches only a subscription that names it, or two wildcard subscribers wake each other forever.
       // Its standing task's own lifecycle is bookkeeping too (a routine reading task.created would wake on its own filing).
       if (receipt(e)) continue;
-      if ((s.routine !== null && e.source === "core" && e.taskId !== undefined && e.taskId === s.task_id) || (e.actor.kind === "agent" && e.actor.agent === s.agent_id) || (!s.kinds.length && e.source === "core" && (e.kind.startsWith("attempt.") || e.kind.startsWith("work.")))) continue;
+      if ((s.routine !== null && e.source === "core" && e.taskId !== undefined && e.taskId === s.task_id) || (e.actor.kind === "agent" && e.actor.agent === s.agent_id) || (!s.kinds.length && e.source === "core" && (e.kind.startsWith("attempt.") || e.kind.startsWith("work.") || e.kind.startsWith("wake.")))) continue;
       const route = routes.get(e.position);
       // A summoned conversation's messages are its task's: routines never see them, only the hand-back.
       if (route === "held" || route === "pending") continue;
@@ -389,9 +462,14 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
   // Q2-Q3: the batch runs in the module's worker outside any transaction; its effects and the checkpoint then commit
   // together. A failure shrinks the batch to its first event, and a third failure on one event records it as poison and
   // moves past it, so a subscription never stalls.
+  // Each parked subscription's resume time. In memory: a restart asks the module again, and a module that still knows the reset answers at once.
+  const parked = new Map<string, number>();
   const modulePass = async (s: z.infer<typeof ModuleSub>) => {
     const calls = ports.subscribers;
     if (!calls) return;
+    const until = parked.get(s.id);
+    if (until !== undefined && until > deps.now().getTime()) return;
+    parked.delete(s.id);
     const batch = await store.tx(async (tx) => {
       const through = await ceiling(tx, s.workspace_id);
       if (through === undefined || through <= s.position) return undefined;
@@ -425,14 +503,18 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
         } else await tx.query("update core.subscriptions set tries = $3 where workspace_id = $1 and id = $2", [s.workspace_id, s.id, tries]);
       });
     const done = await runHandler(s, batch.events, calls);
-    if ("error" in done) return void (await failed(done.error));
+    if ("error" in done) {
+      // A reset the module knows is waited out: running again before it meets the same refusal, and three of them would poison the event.
+      if (done.retryAt !== undefined) return void parked.set(s.id, done.retryAt);
+      return void (await failed(done.error));
+    }
     // A call another process is still sending (a claim not yet abandoned) has no outcome yet: the batch is held as it is, with no
     // try counted, and runs again on a later pass, when the write has settled (delivered, failed, or found by its claim's sweep).
     if (done.effects.some((k) => k.result?.kind === "refused" && k.result.code === "in_flight")) return;
     try {
       await store.tx(async (tx) => {
         if (!(await stillAt(tx, s))) return;
-        await applyEffects({ ...deps, tx, ws: s.workspace_id }, s, done.effects, batch.events, (p, n) => `sub:${s.id}:${p}:${n}`, owns(s.module), ports.tap);
+        await applyEffects({ ...deps, tx, ws: s.workspace_id }, s, done.effects, batch.events, (p, n) => `sub:${s.id}:${p}:${n}`, owns(s.module), ports.tap, ports.trusted?.(s.module) === true);
         await advance(tx);
       });
     } catch (err) {
@@ -446,12 +528,12 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
 
   // The handler's answer, checked whole before anything is applied; its calls are filed under their effect keys before the
   // checkpoint commits, so a re-run batch files each once.
-  const runHandler = async (s: Pick<z.infer<typeof ModuleSub>, "id" | "workspace_id" | "module" | "handler">, events: Delivered[], calls: SubscriberCalls, keyOf: KeyOf = (p, n) => `sub:${s.id}:${p}:${n}`): Promise<{ effects: Keyed[] } | { error: string }> => {
+  const runHandler = async (s: Pick<z.infer<typeof ModuleSub>, "id" | "workspace_id" | "module" | "handler">, events: Delivered[], calls: SubscriberCalls, keyOf: KeyOf = (p, n) => `sub:${s.id}:${p}:${n}`): Promise<{ effects: Keyed[] } | { error: string; retryAt?: number }> => {
     let raw: unknown;
     try {
       raw = await calls.handle(s.module, s.handler, events, HANDLE_MS);
     } catch (err) {
-      return { error: err instanceof Error ? err.message.slice(0, 500) : String(err) };
+      return { error: err instanceof Error ? err.message.slice(0, 500) : String(err), ...(err instanceof HandlerRetry ? { retryAt: err.at } : {}) };
     }
     const parsed = z.array(Effect).max(500).safeParse(raw);
     if (!parsed.success) return { error: `the handler answered something that is not a list of effects: ${parsed.error.issues[0]?.message ?? "invalid"}` };
@@ -563,7 +645,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       const done = await runHandler(s, events, calls, keyOf);
       if ("error" in done) return refuse("handler_failed", done.error);
       await store.tx(async (tx) => {
-        await applyEffects({ ...deps, tx, ws }, s, done.effects, events, keyOf, owns(s.module), ports.tap);
+        await applyEffects({ ...deps, tx, ws }, s, done.effects, events, keyOf, owns(s.module), ports.tap, ports.trusted?.(s.module) === true);
         await record(tx);
       });
       return undefined;
@@ -585,17 +667,17 @@ async function stillAt(tx: Tx, s: { workspace_id: WorkspaceId; id: string; posit
 }
 
 // Every effect acts with the authority of the event it names; a module adds no authority of its own.
-async function applyEffects(w: W, s: { id: string; module: string; handler: string }, effects: Keyed[], events: Delivered[], keyOf: KeyOf, owns: (connection: string) => boolean, tap?: ConsumerPorts["tap"]) {
+async function applyEffects(w: W, s: { id: string; module: string; handler: string }, effects: Keyed[], events: Delivered[], keyOf: KeyOf, owns: (connection: string) => boolean, tap?: ConsumerPorts["tap"], trusted = false) {
   // Enqueues and comments hold their spawn: each target decides it once, after the whole batch is owed, so one batch is one attempt.
   const targets = new Map<string, { agent: AgentId; task: TaskId }>();
   // A `say` goes after the rest: a reply locks its task before anything appends to the log (the order a finishing run
   // takes), and the line can then name the task its event's reply landed on.
   const ordered = [...effects.filter((k) => k.effect.kind !== "say"), ...effects.filter((k) => k.effect.kind === "say")];
-  await applyEach(w, s, ordered, events, keyOf, targets, owns, tap);
+  await applyEach(w, s, ordered, events, keyOf, targets, owns, tap, trusted);
   for (const t of targets.values()) await applyPending(w, t, { kind: "due", now: w.now() });
 }
 
-async function applyEach(w: W, s: { id: string; module: string; handler: string }, effects: Keyed[], events: Delivered[], keyOf: KeyOf, targets: Map<string, { agent: AgentId; task: TaskId }>, owns: (connection: string) => boolean, tap?: ConsumerPorts["tap"]) {
+async function applyEach(w: W, s: { id: string; module: string; handler: string }, effects: Keyed[], events: Delivered[], keyOf: KeyOf, targets: Map<string, { agent: AgentId; task: TaskId }>, owns: (connection: string) => boolean, tap?: ConsumerPorts["tap"], trusted = false) {
   // The task each event's reply landed on, so a reply to that event's line (the voice echo) threads back to it.
   const landed = new Map<string, TaskId>();
   for (const { effect: e, n, result } of effects) {
@@ -734,6 +816,15 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
         const on = landed.get(e.position);
         const sayTo = ev.actor.kind === "connector" ? eventConversation(ev.actor.connection, ev.body) : undefined;
         await recordNotice(w.tx, w.ws, { source: "core", key: yk, actor: { kind: "system" }, ...(on ? { task: on } : {}), notice: { kind: "reply", text: e.text, dedupe_key: yk, via: ev.actor.connection, ...(sayTo?.channel && sayTo.thread ? { channel: sayTo.channel, thread: sayTo.thread } : {}) } });
+        break;
+      }
+      case "notify": {
+        if (!trusted) {
+          await subscriptionDisposition(w.tx, w.ws, s.id, { outcome: "refused", why: `${s.module}.${s.handler}: notify refused: only an official or local module tells the owner`, position: BigInt(e.position) });
+          break;
+        }
+        const nk = `sub:${s.id}:${e.position}:${n}:notify`;
+        await recordNotice(w.tx, w.ws, { source: s.module, key: nk, actor: { kind: "system" }, notice: { ...e.notice, dedupe_key: e.notice.dedupe_key ?? nk } });
         break;
       }
       case "decide": {
@@ -883,11 +974,13 @@ export async function syncModuleSubscriptions(tx: Tx, ws: WorkspaceId, module: s
   const names = entries.map((e) => e.handler);
   await tx.query("delete from core.subscriptions where workspace_id = $1 and owner_kind = 'module' and module = $2 and not (handler = any($3))", [ws, module, names]);
   for (const e of entries) {
+    // A subscription made again after a refusal is the refused one: its id, and where it stood.
+    const resume = await resumeFrom(tx, ws, `module:${module}:${e.handler}`, module, e.history === true);
     await tx.query(
-      `insert into core.subscriptions (workspace_id, owner_kind, module, handler, filter, position)
-       values ($1, 'module', $2, $3, $4, coalesce((select ${e.history ? "pruned_through" : "position"} from events.heads where workspace_id = $1), 0))
+      `insert into core.subscriptions (workspace_id, id, owner_kind, module, handler, filter, position)
+       values ($1, coalesce($6::uuid, gen_random_uuid()), 'module', $2, $3, $4, coalesce($5::bigint, (select ${e.history ? "pruned_through" : "position"} from events.heads where workspace_id = $1), 0))
        on conflict (workspace_id, module, handler) where owner_kind = 'module' do update set filter = excluded.filter`,
-      [ws, module, e.handler, JSON.stringify(Selector.parse(e.filter))],
+      [ws, module, e.handler, JSON.stringify(Selector.parse(e.filter)), resume?.position.toString() ?? null, resume?.id ?? null],
     );
   }
 }
@@ -900,14 +993,15 @@ export async function syncRoutineSubscription(
   ws: WorkspaceId,
   r: { routine: string; agent: AgentId; filter: Selector; schedule: string; history?: boolean },
 ): Promise<void> {
-  const start = `coalesce((select ${r.history ? "pruned_through" : "position"} from events.heads where workspace_id = $1), 0)`;
+  const resume = await resumeFrom(tx, ws, `routine:${r.routine}`, r.routine.split(".")[0] ?? "", r.history === true);
+  const start = `coalesce($7::bigint, (select ${r.history ? "pruned_through" : "position"} from events.heads where workspace_id = $1), 0)`;
   await tx.query(
-    `insert into core.subscriptions (workspace_id, owner_kind, agent_id, routine, filter, schedule_id, history, position)
-     values ($1, 'agent', $2, $3, $4, $5, $6, ${start})
+    `insert into core.subscriptions (workspace_id, id, owner_kind, agent_id, routine, filter, schedule_id, history, position)
+     values ($1, coalesce($8::uuid, gen_random_uuid()), 'agent', $2, $3, $4, $5, $6, ${start})
      on conflict (workspace_id, routine) where routine is not null do update set agent_id = excluded.agent_id,
        task_id = case when core.subscriptions.agent_id = excluded.agent_id then core.subscriptions.task_id end,
        filter = excluded.filter, schedule_id = excluded.schedule_id, history = excluded.history`,
-    [ws, r.agent, r.routine, JSON.stringify(Selector.parse(r.filter)), r.schedule, r.history === true],
+    [ws, r.agent, r.routine, JSON.stringify(Selector.parse(r.filter)), r.schedule, r.history === true, resume?.position.toString() ?? null, resume?.id ?? null],
   );
 }
 

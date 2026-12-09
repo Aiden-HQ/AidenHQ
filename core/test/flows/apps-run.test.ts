@@ -94,6 +94,8 @@ async function runWorld(o: { launcher?: boolean; images?: AppImages; review?: Re
   // The app builder's own write, through its grants, the write record and the executor, as any module write.
   const write = async (tool: string, args: Record<string, unknown>, as = { module: "apps-platform", agent: "app-maintainer" }) => {
     const r = await w.core.writes.moduleWrite(w.ws, { ...as, authority: "external", key: `t${n++}`, connection: "apps", tool, args });
+    // A refusal the module documents as changing nothing is a failed write, in the module's words.
+    if (r.kind === "failed") return { ok: false, error: r.error };
     if (r.kind !== "ok") throw new Error(`${tool}: ${JSON.stringify(r)}`);
     return r.result;
   };
@@ -374,7 +376,7 @@ test("a failed generation keeps the serving credential and route, and a second o
   // An operation already running on the app (its claim is fresh) turns the next one away before anything starts.
   await a.db.owner.pool.query("insert into \"mod_apps-platform\".ops (app) values ('dash')");
   const starts = a.fake.starts.length;
-  expect(await a.write("app_restart", { name: "dash" })).toMatchObject({ ok: false, busy: true });
+  expect(await a.write("app_restart", { name: "dash" })).toEqual({ ok: false, error: expect.stringMatching(/^another deploy, restart or rollback of dash is running.*"busy":true/) });
   expect(a.fake.starts).toHaveLength(starts);
 }, 60_000);
 
@@ -413,7 +415,8 @@ test("an agent acts only on the apps it owns, an app only on itself", async () =
   await expect(a.read("app_status", { name: "pad" }, dashBot)).rejects.toThrow("only app pad's owner (pad-bot)");
   expect(await a.read("app_status", { name: "dash" }, dashBot)).toMatchObject({ name: "dash" });
   // Each caller lists the apps it may act on.
-  expect(await a.read("app_list", {}, dashBot)).toMatchObject([{ name: "dash" }]);
+  // The rest are counted with the reason, never dropped silently.
+  expect(await a.read("app_list", {}, dashBot)).toMatchObject([{ name: "dash" }, { not_listed: 1, why: expect.stringContaining("can't read") }]);
   // A write filed for an app (an app's own call) acts on that app alone.
   const asApp = await a.core.writes.moduleWrite(a.ws, { ...dashBot, authority: "external", key: "app-call", connection: "apps", tool: "app_restart", args: { name: "pad" }, app: { name: "dash", live: async () => undefined } });
   expect(asApp).toMatchObject({ kind: "ok", result: { ok: false, detail: expect.stringContaining("app dash acts only on itself") } });
@@ -748,7 +751,7 @@ test("a healthy auto-deploy that fails three looks over five minutes is rolled b
   expect(await mod(a, "select kind from <m>.incidents where closed_at is null")).toEqual([{ kind: "rolled_back" }]);
   expect(a.fake.now.get("dash")?.gen).toBe(3);
   // A rollback asked for a generation no longer serving does nothing (a fix that landed since is never undone).
-  expect(await a.write("app_rollback", { name: "dash", gen: 2 })).toMatchObject({ ok: false, detail: expect.stringContaining("no longer serves generation 2") });
+  expect(await a.write("app_rollback", { name: "dash", gen: 2 })).toMatchObject({ ok: false, error: expect.stringContaining("no longer serves generation 2") });
   // The rolled-back commit is no rollback target, and the watch does not act on the rollback.
   a.fake.now.set("dash", { ...dash(), healthy: false });
   await mod(a, "update <m>.deploys set at = now() - interval '2 minutes'");

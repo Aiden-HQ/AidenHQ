@@ -71,6 +71,8 @@ export type ImportedWrite = {
 
 // Longer than any vendor call: a `sending` claim untouched this long has no live sender.
 const ABANDONED_MS = 15 * 60_000;
+/** An attempt's write still in `intent` this long after its run ended, with no decision and no run holding its item, was never going to be reviewed. */
+const INTENT_ABANDONED_MS = 60 * 60_000;
 
 const WriteRow = z.object({
   id: WriteId,
@@ -431,7 +433,8 @@ export function createWrites(d: WriteDeps) {
   // workspace goes with it, so an executor serving several workspaces proves only its own writes.
   async function statusOf(ws: WorkspaceId, w: WriteRow): Promise<{ status: "delivered" | "failed" | "unknown"; result?: unknown }> {
     const s = d.executor.status ? await d.executor.status({ ws, connection: w.connection, effectKey: w.effect_key }) : "unknown";
-    return typeof s === "string" ? { status: s } : { status: s.state, result: s.result };
+    if (typeof s === "string") return { status: s };
+    return s.state === "failed" ? { status: "failed", result: s.error } : { status: s.state, result: s.result };
   }
 
   function toolStep(a: ToolAttempt): ToolStep {
@@ -477,7 +480,17 @@ export function createWrites(d: WriteDeps) {
         if (before.decision) return { kind: "decision", id: before.decision };
         if (before.w.state !== "intent") return { kind: "go" };
         const w = before.w;
-        const said = await d.review({ write: recordOf(w), authority: w.authority, inputs: a.inputs, ref });
+        // A spend cap that stops the review leaves the write refused with the cap's words, not in `intent`. A lost authority stays the successor's.
+        const said = await d.review({ write: recordOf(w), authority: w.authority, inputs: a.inputs, ref }).catch(async (err: unknown) => {
+          if (err instanceof PolicyRefused && (err.code === "task_limit" || err.code === "spend_limit")) {
+            await store.tx(async (tx) => {
+              await lockTask(tx, a.ws, a.task);
+              const now = await loadWrite(tx, a.ws, id);
+              if (now.state === "intent" && (await holds(tx, ref))) await move(tx, a.ws, now, { kind: "refuse" }, agent, err.message);
+            });
+          }
+          throw err;
+        });
         const verdict = thenOwner && said.decision === "approve" ? { decision: "escalate" as const, reason: `the install's autonomy has the owner decide this write; the reviewer approved: ${said.reason}` } : said;
         if (verdict.decision === "approve") return { kind: "go" };
         return store.tx(async (tx) => {
@@ -1000,10 +1013,9 @@ export function createWrites(d: WriteDeps) {
     return { id: dec.id, state };
   }
 
-  // The owner's word on a write whose delivery is unknown. Sending again is a new write, never this one replayed.
-  async function resolveUnknown(tx: Tx, ws: WorkspaceId, id: string, outcome: "delivered" | "failed", by: Decider): Promise<{ id: string } | Refusal> {
-    const user = await ownerOf(tx, ws, by);
-    if (!user) return refuse("not_owner", "only the owner or the owner's paired device resolves a delivery");
+  // A write whose delivery is unknown becomes `delivered` or `failed`, by the owner's word or by proof (`settleUnknown`). Sending
+  // again is a new write, never this one replayed. Returns the self-task holding the delivery, and the run's key when a run waits.
+  async function resolve(tx: Tx, ws: WorkspaceId, id: string, outcome: "delivered" | "failed", actor: Actor, detail: unknown): Promise<{ task: TaskId | null; waitTask: TaskId | null; origKey: string | null } | Refusal> {
     // The write's task, then the self-task holding a detached delivery: parent before child, as closing a parent locks.
     const of = await tx.query("select task_id, wait_task from core.writes where workspace_id = $1 and id = $2", [ws, id]);
     if (of.rows[0]?.task_id) await lockTask(tx, ws, TaskId.parse(of.rows[0].task_id));
@@ -1017,27 +1029,72 @@ export function createWrites(d: WriteDeps) {
     );
     if (!rows[0]) return refuse("not_unknown", "the write's delivery is not unknown");
     const task = TaskId.nullable().parse(rows[0].task_id);
-    const waitTask = TaskId.nullable().parse(rows[0].wait_task);
-    const origKey = z.string().nullable().parse(rows[0].origin_key);
+    await move(tx, ws, { id, state: "unknown", task_id: task }, { kind: "resolved", outcome }, actor, detail);
+    await event(tx, ws, "delivery.resolved", id, actor, task, { outcome });
+    return { task, waitTask: TaskId.nullable().parse(rows[0].wait_task), origKey: z.string().nullable().parse(rows[0].origin_key) };
+  }
+
+  // The owner's word on a write whose delivery is unknown.
+  async function resolveUnknown(tx: Tx, ws: WorkspaceId, id: string, outcome: "delivered" | "failed", by: Decider): Promise<{ id: string } | Refusal> {
+    const user = await ownerOf(tx, ws, by);
+    if (!user) return refuse("not_owner", "only the owner or the owner's paired device resolves a delivery");
     const actor: Actor = { kind: "user", user };
     // The owner's word replaces the lost send's reason, so the run never reads that reason as the vendor's result.
-    await move(tx, ws, { id, state: "unknown", task_id: task }, { kind: "resolved", outcome }, actor, outcome === "delivered" ? { resolvedBy: "owner" } : "the owner says it was not delivered");
+    const r = await resolve(tx, ws, id, outcome, actor, outcome === "delivered" ? { resolvedBy: "owner" } : "the owner says it was not delivered");
+    if ("kind" in r) return r;
     // A detached delivery reopens its self-task with the outcome; an attempt's run has two waits naming this write; a
     // write with no attempt has no run waiting on it.
-    if (waitTask) await d.taskWaits.resumed(tx, ws, waitTask, `write:${id}:delivery`, { outcome }, actor);
-    else if (task && origKey) {
-      await d.taskWaits.resumed(tx, ws, task, waitName(origKey, "delivery", id), { outcome });
-      await d.engine.signal(tx, waitName(origKey, "delivery", id), { outcome });
-      await d.engine.signal(tx, waitName(origKey, "delivery", `${id}:escalated`), { outcome });
+    if (r.waitTask) await d.taskWaits.resumed(tx, ws, r.waitTask, `write:${id}:delivery`, { outcome }, actor);
+    else if (r.task && r.origKey) {
+      await d.taskWaits.resumed(tx, ws, r.task, waitName(r.origKey, "delivery", id), { outcome });
+      await d.engine.signal(tx, waitName(r.origKey, "delivery", id), { outcome });
+      await d.engine.signal(tx, waitName(r.origKey, "delivery", `${id}:escalated`), { outcome });
     }
-    await event(tx, ws, "delivery.resolved", id, actor, task, { outcome });
     return { id };
+  }
+
+  // The system's word on an unknown delivery, from proof read at the vendor: the same transition as the owner's, with the proof as its
+  // outcome. It wakes no run; the caller closes the self-task that held the write (the returned `waitTask`).
+  async function settleUnknown(tx: Tx, ws: WorkspaceId, id: string, outcome: "delivered" | "failed", proof: string): Promise<{ waitTask: TaskId | null } | Refusal> {
+    const r = await resolve(tx, ws, id, outcome, { kind: "system" }, outcome === "delivered" ? { resolvedBy: "proof", proof } : proof);
+    return "kind" in r ? r : { waitTask: r.waitTask };
+  }
+
+  // An attempt's write left in `intent` (its review never ran or never answered: the run ended, the kernel restarted) is refused
+  // after an hour with nobody holding it: no decision asks the owner, no run of its item is live, and no self-task holds it. Under the
+  // task's lock, the write read again, so a review that finished meanwhile is left as it is.
+  async function refuseAbandonedIntents(): Promise<void> {
+    const { rows } = await store.pool.query(
+      `select w.workspace_id, w.id, w.task_id from core.writes w join core.attempts a on a.workspace_id = w.workspace_id and a.id = w.attempt_id
+       where w.state = 'intent' and w.origin is null and w.wait_task is null and w.task_id is not null and a.state <> 'running'
+         and a.ended_at < now() - make_interval(secs => $1) and w.updated_at < now() - make_interval(secs => $1)
+         and not exists (select 1 from core.decisions x where x.workspace_id = w.workspace_id and x.write_id = w.id)
+         and not exists (select 1 from core.pending p where p.workspace_id = w.workspace_id and p.item = a.work_item and p.live_run is not null)`,
+      [INTENT_ABANDONED_MS / 1000],
+    );
+    for (const r of rows) {
+      const ws = WorkspaceId.parse(r.workspace_id);
+      try {
+        await store.tx(async (tx) => {
+          await lockTask(tx, ws, TaskId.parse(r.task_id));
+          const w = await loadWrite(tx, ws, z.string().parse(r.id));
+          const live = await tx.query(
+            "select 1 from core.attempts a join core.pending p on p.workspace_id = a.workspace_id and p.item = a.work_item and p.live_run is not null where a.workspace_id = $1 and a.id = $2",
+            [ws, w.attempt_id],
+          );
+          if (w.state === "intent" && !live.rowCount) await move(tx, ws, w, { kind: "refuse" }, { kind: "system" }, "abandoned: the run that made this write ended before its review answered");
+        });
+      } catch (err) {
+        console.error(`writes: refusing the abandoned intent ${String(r.id)} failed`, err);
+      }
+    }
   }
 
   // A claim whose run ended without replaying it (killed on its last try, or the task closed) is settled here, so it
   // never stays `sending`: the executor's status proves the outcome, or the owner sees `unknown`. A superseded run's
   // process may still be awaiting the vendor, so only a claim untouched for longer than any vendor call is abandoned.
   async function reconcileSends(): Promise<void> {
+    await refuseAbandonedIntents();
     // A decision a self-task holds has no run to wake at its deadline: it expires here.
     const due = await store.pool.query(
       `select d.workspace_id, d.id from core.decisions d join core.writes x on x.workspace_id = d.workspace_id and x.id = d.write_id
@@ -1062,6 +1119,6 @@ export function createWrites(d: WriteDeps) {
     }
   }
 
-  return { toolStep, systemWrite, systemResume, ownerWrite, moduleWrite, decide, resolveUnknown, reconcileSends, detachDelivery, prepareImported, importWrite };
+  return { toolStep, systemWrite, systemResume, ownerWrite, moduleWrite, decide, resolveUnknown, settleUnknown, reconcileSends, detachDelivery, prepareImported, importWrite };
 }
 export type Writes = ReturnType<typeof createWrites>;

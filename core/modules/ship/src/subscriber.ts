@@ -170,7 +170,7 @@ async function closeFixes(q: Query, e: Ev, repo: string, n: number, how: string)
   return rows.map((r) => ({ position: e.position, kind: "comment" as const, task: String(r.task), body: `${url(e.repo, n)} was ${how}: nothing is left to fix on it. Close this task.` }));
 }
 
-async function onPr(q: Query, ctx: HostApi, e: Ev, n: number, cfg: Cfg): Promise<Effect[]> {
+async function onPr(q: Query, ctx: HostApi, e: Ev, n: number, cfg: Cfg, later = false): Promise<Effect[]> {
   // A fleet task PR is the one the code host recorded a task opening (never the feed's footer-based author_kind).
   // So is a PR the kernel opened for the owner's own app code (its publication, recorded before the PR opened): the install's own, with no task.
   const opening = e.kind === "pull_request.opened" || e.kind === "pull_request.reopened" || (e.kind === "codehost.pr_changed" && e.data.change === "opened") ? await readFacts(ctx, e.repo, n) : undefined;
@@ -245,6 +245,9 @@ async function onPr(q: Query, ctx: HostApi, e: Ev, n: number, cfg: Cfg): Promise
   }
   row = await adoption(q, repo, n);
   if (cfg.paused || !row || row.state === "closed") return out;
+  // A check or status event changes nothing of its own: it only asks for a round. A later one of this batch about the same PR asks
+  // for the same round, which reads the PR as it is then, so a batch of a PR's checks makes one round.
+  if (later && (e.kind === "check_run.completed" || e.kind === "status")) return out;
   return [...out, ...(await round(q, ctx, e, n, s, cfg, row))];
 }
 
@@ -515,11 +518,14 @@ export async function onOutcome(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg):
   // GitHub's own answer to the merge request; a recheck that stopped it before sending is asked again on the next round.
   const refused = /^the vendor refused the write(?: \(-?\d+\))?: /;
   if (!o.success) return [];
-  // A status note's post: delivered (or of unknown end, which a repeat could double) makes it said; a failed or refused one is cleared, so the next round sends it again.
+  // A status note's post: delivered (or of unknown end, which a repeat could double) makes it said. Any other end keeps the line as
+  // said-in-flight, so the status is asked again only once NOTE_WAIT has passed (the next round inside it sends nothing).
   const nt = NoteRef.exec(o.data.body.ref);
   if (nt) {
     const kept = o.data.body.outcome === "delivered" || o.data.body.outcome === "unknown";
-    await q(`update adoptions set ${kept ? "said = saying, " : ""}saying = null, saying_ref = null, saying_at = null where repo = $1 and number = $2 and saying_ref = $3`, [nt[1]!, Number(nt[2]), o.data.body.ref]);
+    await q(kept
+      ? "update adoptions set said = saying, saying = null, saying_ref = null, saying_at = null where repo = $1 and number = $2 and saying_ref = $3"
+      : "update adoptions set saying_ref = null where repo = $1 and number = $2 and saying_ref = $3", [nt[1]!, Number(nt[2]), o.data.body.ref]);
     return [];
   }
   const k = AskRef.exec(o.data.body.ref);
@@ -586,7 +592,9 @@ export async function onOutcome(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg):
 
 export type Handlers = { on_ship?: (q: Query, ctx: HostApi, raw: unknown, cfg: Cfg) => Promise<Effect[]> };
 
-async function onGithub(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg): Promise<Effect[]> {
+const prKey = (repo: string, n: number) => `${repo.toLowerCase()}#${n}`;
+
+async function onGithub(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg, later: ReadonlySet<string> = new Set()): Promise<Effect[]> {
   const e = parseEvent(raw);
   if (!e) return [];
   // After a gap or a first read the feed may have missed a PR's own events: every PR Ship holds in the repo is due a round,
@@ -599,12 +607,12 @@ async function onGithub(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg): Promise
     return [];
   }
   const out: Effect[] = [];
-  for (const n of prsOf(e)) out.push(...(await onPr(q, ctx, e, n, cfg)));
+  for (const n of prsOf(e)) out.push(...(await onPr(q, ctx, e, n, cfg, later.has(prKey(e.repo, n)))));
   return out;
 }
 
 export async function handle(handler: string, input: unknown, ctx: HostApi, extra: Handlers = {}): Promise<Effect[]> {
-  const by: Record<string, ((q: Query, ctx: HostApi, raw: unknown, cfg: Cfg) => Promise<Effect[]>) | undefined> = { on_github: onGithub, on_task: onTask, on_ship: extra.on_ship };
+  const by: Record<string, ((q: Query, ctx: HostApi, raw: unknown, cfg: Cfg, later?: ReadonlySet<string>) => Promise<Effect[]>) | undefined> = { on_github: onGithub, on_task: onTask, on_ship: extra.on_ship };
   const fn = by[handler];
   if (!fn) throw new Error(`ship has no subscriber ${handler}`);
   const raw = z.object({ events: z.array(z.unknown()) }).safeParse(input);
@@ -613,12 +621,23 @@ export async function handle(handler: string, input: unknown, ctx: HostApi, extr
     return p.success ? [{ position: p.data.position, raw: v }] : [];
   });
   const cfg = await readConfig(ctx);
+  // The PRs each GitHub event shares with a later event of the batch: those events leave the round to the last one.
+  const laterOf = new Map<string, Set<string>>();
+  if (handler === "on_github") {
+    const seen = new Set<string>();
+    for (const e of events.toReversed()) {
+      const p = parseEvent(e.raw);
+      const keys = p ? prsOf(p).map((n) => prKey(p.repo, n)) : [];
+      laterOf.set(e.position, new Set(keys.filter((k) => seen.has(k))));
+      for (const k of keys) seen.add(k);
+    }
+  }
   return ctx.db.tx(async ({ query: q }) => {
     const all: Effect[] = [];
     for (const e of events) {
       // A replay returns what the first delivery owed, except Ship's own writes once it is paused: the kill switch holds them.
       const stored = (effects: unknown) => Stored.parse(effects).filter((x) => !(cfg.paused && x.kind === "call"));
-      all.push(...(await deliverOnce(q, e.position, stored, () => fn(q, ctx, e.raw, cfg))));
+      all.push(...(await deliverOnce(q, e.position, stored, () => fn(q, ctx, e.raw, cfg, laterOf.get(e.position)))));
     }
     return all;
   });

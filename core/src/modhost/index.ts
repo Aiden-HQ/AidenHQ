@@ -22,6 +22,7 @@ import { tooShort } from "./redact.ts";
 import { loadSkills, type SkillIndex } from "../loop/index.ts";
 import { pointEntries, rezoneRoutines, type Seed } from "./declarations.ts";
 import { codeRefused, KERNEL_DIGEST, loadModules, lockDeclarations, publishOrder, readNamed, refuseModule, publishModule, retractModule, seedKernelModule, settleDeclarations, type LoadedModule, type ModuleDirs, type PinnedDir, type Registry, type SettingsView } from "./registry.ts";
+import { dropParked } from "../work/index.ts";
 import { fetchLocal, marketplacesOf, pinnedRoots, savedMarketplaces, type FetchOpts, type InstanceAt, type Marketplace } from "./fetch.ts";
 import type { AdapterPairing } from "./adapter-client.ts";
 import { detectSandbox, devSandbox, type Sandbox } from "./sandbox.ts";
@@ -483,7 +484,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
             if (live) {
               await unpublish(live);
               changed.push(name);
-            }
+            } else await store.tx((tx) => dropParked(tx, o.ws, name));
             continue;
           }
           const found = await readNamed(store, o.ws, await dirsNow(), name, { bundles, sandbox });
@@ -581,6 +582,9 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
       return toolHost.readFor(undefined, { ...c, account: call.bound.account, uncapped: true }, call);
     }
     if (localComputeRead(registry, call, c)) return toolHost.readFor(undefined, { ...c, account: "default", uncapped: true, ownTimeout: true }, call);
+    // A tool the kernel called for an agent outside an attempt (a routine's pre-check) reads on as that agent, through its grants; an
+    // app's or the owner's call never does.
+    if (call.by && call.by.agent !== OWNER_CALL && !call.by.app) return readAs(call.by, c, "external", call);
     const as = call.module.manifest.calls?.as;
     if (typeof as !== "string") return { kind: "refused", code: "no_identity", why: `module ${call.module.name} declares no calls.as agent for calls outside an attempt` };
     return readAs({ module: call.module.name, agent: as }, c, "external", call);

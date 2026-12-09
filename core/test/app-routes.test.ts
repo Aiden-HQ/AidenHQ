@@ -26,6 +26,13 @@ test("each pull request write asks the App for the permissions GitHub requires o
   expect(need("HEAD", "/repos/acme/api/pulls")).toEqual({ pull_requests: "read" });
 });
 
+test("a comment write asks pull_requests too: GitHub refuses an issues-only token on a pull request's conversation", () => {
+  expect(need("POST", "/repos/acme/api/issues/7/comments")).toEqual({ issues: "write", pull_requests: "write" });
+  expect(need("PATCH", "/repos/acme/api/issues/comments/99")).toEqual({ issues: "write", pull_requests: "write" });
+  expect(need("GET", "/repos/acme/api/issues/7/comments")).toEqual({ issues: "read" });
+  expect(need("POST", "/repos/acme/api/issues/7/labels")).toEqual({ issues: "write" });
+});
+
 test("pr_merge's verifier reaches the async merge API only for a stack ask, at the head, with the queue action and nothing else", () => {
   const merge = github.sends.pr_merge?.verify;
   if (!merge?.allowed || !merge.only?.body) throw new Error("pr_merge declares no verifier");

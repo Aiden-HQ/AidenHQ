@@ -70,6 +70,16 @@ describe("reducers", () => {
     expect(kinds(r.effects)).toEqual(["end_item", "open_item", "spawn"]);
   });
 
+  test("a run cut short by its agent going off leaves its input owed, with nothing failed", () => {
+    const started = pendingStep(fresh, { kind: "enqueue", due: t0, now: t0 }).state;
+    const r = pendingStep({ ...started, agentOff: true }, { kind: "failed", run: started.liveRun ?? "", now: t0 });
+    expect([r.state.liveRun, r.state.failedRev, r.state.fails, r.state.acked, r.state.item, r.state.revision]).toEqual([null, null, 0, 0n, null, 1n]);
+    expect(kinds(r.effects)).toEqual(["end_item"]);
+    // Nothing starts while the agent is off; the same input runs once it is back.
+    expect(kinds(pendingStep({ ...r.state, agentOff: true }, { kind: "due", now: at(5) }).effects)).toEqual([]);
+    expect(kinds(pendingStep({ ...r.state, agentOff: false }, { kind: "due", now: at(5) }).effects)).toEqual(["open_item", "spawn"]);
+  });
+
   test("failed work waits for new input or an explicit retry", () => {
     const keys: string[] = [];
     const run = (p: PendingState, e: Parameters<typeof pendingStep>[1]) => {

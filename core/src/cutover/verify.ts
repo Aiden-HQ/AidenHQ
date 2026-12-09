@@ -198,10 +198,10 @@ const history: Check = async (c) => {
   problems.push(...queued.map((p) => `task ${p.id}: queued with no obligation`));
   // Imported events carry their route; the rest are owner notices, settings revisions, the carried sign-ins' own records (the
   // router reads them after reopen) and the import's own self-tasks.
-  const events = await c.rows(Pair, `${OWNED} select l.position::text as a, l.kind as b from events.log l where l.workspace_id = $1 and l.source <> 'import' and l.kind not in ('settings.changed', 'module.changed', 'connection.account', 'connection.status')
+  const events = await c.rows(Pair, `${OWNED} select l.position::text as a, l.kind as b from events.log l where l.workspace_id = $1 and l.source <> 'import' and l.kind not in ('settings.changed', 'module.changed', 'connection.account', 'connection.status', 'wake.set')
     and not exists (select 1 from core.event_routes r where r.workspace_id = l.workspace_id and r.position = l.position)
     and not (l.kind in ('task.created', 'task.waiting_owner') and l.task_id in (select id from selfs))
-    and not (l.kind = 'comment.added' and exists (select 1 from core.effects e where e.workspace_id = l.workspace_id and e.effect_key like 'import:%' and e.ref_id = l.body->>'comment'))`, [c.ws]);
+    and not (l.kind = 'comment.added' and (l.body->>'comment') in (select e.ref_id from core.effects e where e.workspace_id = $1 and e.effect_key like 'import:%' and e.ref_id is not null))`, [c.ws]);
   problems.push(...events.map((e) => `event ${e.a} (${e.b}): not an imported event, a notice, a held line or a self-task's`));
   return problems;
 };
@@ -243,7 +243,7 @@ const obligations: Check = async (c) => {
 // An event that shares its position with another was dropped on import and has no route of its own.
 async function routeProblems(c: Ctx): Promise<string[]> {
   const events = await withSqlite(c.src.root, [EVENTS], async (dbs) => dbs.get(EVENTS)?.rows(z.object({ seq: z.number(), held: z.number(), release: z.string() }), "select seq, held, release from events where held = 1 or release = 'reoffer'") ?? []);
-  const routes = new Map((await c.rows(z.object({ seq: z.coerce.number(), route: z.string() }), "select m.legacy_seq as seq, r.route from cutover.seqmap m join core.event_routes r on r.workspace_id = m.workspace_id and r.position = m.position where m.workspace_id = $1 and (select count(*) from cutover.seqmap o where o.workspace_id = m.workspace_id and o.position = m.position) = 1", [c.ws])).map((r) => [r.seq, r.route]));
+  const routes = new Map((await c.rows(z.object({ seq: z.coerce.number(), route: z.string() }), "with once as (select position from cutover.seqmap where workspace_id = $1 group by position having count(*) = 1) select m.legacy_seq as seq, r.route from cutover.seqmap m join once o on o.position = m.position join core.event_routes r on r.workspace_id = m.workspace_id and r.position = m.position where m.workspace_id = $1", [c.ws])).map((r) => [r.seq, r.route]));
   return events.flatMap((e) => {
     const route = routes.get(e.seq);
     if (route === undefined) return [];
@@ -314,7 +314,7 @@ const credentials: Check = async (c) => {
   if (carried.length) {
     if (!c.deps.carried) problems.push("credentials: no kernel to check the carried sign-ins");
     else {
-      const named = new Set((await c.rows(Id, "select ref as id from cutover.report where workspace_id = $1 and kind = 'connection'", [c.ws])).map((r) => r.id));
+      const named = new Set((await c.rows(Id, "select ref as id from cutover.report where workspace_id = $1 and kind in ('connection', 'primer_carried')", [c.ws])).map((r) => r.id));
       const states = await c.deps.carried();
       for (const want of carried) if (!states.some((s) => `${s.connection}/${s.account}` === want.id)) problems.push(`${want.id}: carried, and the kernel does not hold it`);
       for (const s of states) {

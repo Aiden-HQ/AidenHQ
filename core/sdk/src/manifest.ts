@@ -264,6 +264,8 @@ const Connection = z
     delivered: Regex.optional(),
     // Vendor rejections documented to change nothing (with the vendor's doc link): only these, a 401 or 403, or a
     // JSON-RPC parameter error make a write that reached the vendor `failed`; any other error after sending is `unknown`.
+    // On a `worker` connection an `error` pattern names the module's own `{ ok: false }` answers that changed nothing
+    // (matched on its `error`, `detail` or `why`): such a write is `failed` in those words, never `delivered`.
     no_effect: z
       .array(
         z
@@ -494,6 +496,17 @@ const Agent = z.strictObject({
 });
 export type AgentDecl = z.infer<typeof Agent>;
 
+/**
+ * A scheduled slot's pre-check, made in code before any model run. `open_work`: the agent has an open task of its own. Otherwise
+ * a read tool (`<connection>.<tool>`, no arguments) the routine's agent holds: the slot files a run only unless the tool answers
+ * with every listed key present and empty (an empty list, 0 or false). A refusal, an error or any other answer files the run.
+ */
+export const OnlyIf = z.union([
+  z.literal("open_work"),
+  z.strictObject({ tool: z.string().regex(/^[a-z0-9][a-z0-9_-]*\.[a-z0-9_]+$/, "name the check as <connection>.<tool>"), nonempty: z.array(z.string().min(1)).min(1) }),
+]);
+export type OnlyIf = z.infer<typeof OnlyIf>;
+
 const SettingsRef = z.string().regex(/^\$\{settings\.timezone\}$/, "a routine's timezone is an IANA name or ${settings.timezone}");
 const Routine = z.strictObject({
   title: text,
@@ -512,9 +525,9 @@ const Routine = z.strictObject({
   // `skip_if_active` and `coalesce_if_active`: a scheduled slot files nothing while an earlier run of the routine is still
   // running (every slot carries the same task, so coalescing it into the open run is skipping it); `always_enqueue` files it.
   concurrency: z.enum(["skip_if_active", "coalesce_if_active", "always_enqueue"]).optional(),
-  // `open_work`: a slot files a run only while its agent has an open task (not a routine's run or a chat); otherwise the slot
-  // passes with one `schedule.skipped` event saying so, so a check-in that has nothing to check costs no model run.
-  only_if: z.literal("open_work").optional(),
+  // A slot files a run only while its pre-check finds something to do (`OnlyIf`); otherwise the slot passes with one
+  // `schedule.skipped` event saying so, so a routine that has nothing to do costs no model run.
+  only_if: OnlyIf.optional(),
   // Keys a later phase owns: live vs scheduled wake, its run/not-run selector and legacy webhook.
   // Accepted typed-loose (the `Later` pattern) so every module ports; each owner replaces its entry with a strict schema.
   wake: z.string().optional(),

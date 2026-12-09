@@ -2,8 +2,8 @@
 // the warehouse's quiesce, and the rollback that starts it again. Nothing here deletes legacy state before `good`, and every
 // method is idempotent, so a resumed or repeated step converges. Every method throws on failure; the state machine decides.
 import { createHash } from "node:crypto";
-import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
-import { dirname, isAbsolute, join } from "node:path";
+import { existsSync, lstatSync, mkdirSync, readdirSync, readFileSync, readlinkSync, realpathSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import { z } from "zod";
 import { type AppHostFacts, type CiFacts, type ConnectionHostFacts, type LegacyContainer, type LegacyUnit, RUNNER_UNIT, isLegacyUnit } from "./decide-cutover.ts";
 import { type Exec, exec as realExec, reason } from "./host.ts";
@@ -700,15 +700,43 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
       };
     },
     async delete(rec) {
-      const home = join("/home", await userName());
+      const userHome = await home();
       for (const scope of scopes) {
         const c = await ctl(scope);
         const names = unitsBy(rec, scope);
         if (names.length) await run([...c, "disable", "--now", ...names]);
-        const dir = scope === "user" ? join(home, ".config", "systemd", "user") : "/etc/systemd/system";
-        // A template's instances share its one file.
-        for (const n of new Set(names.map((n) => n.replace(/@[^.]+\./, "@.")))) rmSync(join(dir, n), { force: true });
+        const dir = scope === "user" ? join(userHome, ".config", "systemd", "user") : "/etc/systemd/system";
+        // A template's instances share its one file. The record names only instances that ran (a template is not a unit that
+        // runs), so the legacy templates still on the host are found again: a template with no recorded instance keeps its file otherwise.
+        const found = (await listNames(scope)).filter((n) => isLegacyUnit(n) && n.includes("@."));
+        const templates = new Set([...names.filter((n) => n.includes("@")).map((n) => n.replace(/@[^.]*\./, "@.")), ...found]);
+        // Only real folders are walked and only links to the retired template removed: this runs as root in the user's tree.
+        const real = (p: string) => existsSync(p) && lstatSync(p).isDirectory();
+        for (const t of templates) {
+          // The drop-in folder of a retired template (`aidenhq-ci-runner@.service.d`) goes first: once the file is gone a resumed delete no longer finds the template.
+          if (real(join(dir, `${t}.d`))) rmSync(join(dir, `${t}.d`), { recursive: true, force: true });
+          rmSync(join(dir, t), { force: true });
+          // An enabled instance's link in a `.wants` folder would dangle once its template is gone.
+          for (const wants of real(dir) ? readdirSync(dir).filter((d) => d.endsWith(".wants") && real(join(dir, d))) : []) {
+            for (const link of readdirSync(join(dir, wants))) {
+              const at = join(dir, wants, link);
+              if (lstatSync(at).isSymbolicLink() && resolve(join(dir, wants), readlinkSync(at)) === join(dir, t)) rmSync(at, { force: true });
+            }
+          }
+        }
+        for (const n of names) {
+          // An instance has no file of its own, but `systemctl edit` on it leaves a drop-in folder.
+          if (real(join(dir, `${n}.d`))) rmSync(join(dir, `${n}.d`), { recursive: true, force: true });
+          if (!n.includes("@")) rmSync(join(dir, n), { force: true });
+        }
         await ok([...c, "daemon-reload"], `reloading ${scope} units`);
+        // A unit that was stopped while it failed (a runner killed mid-job) stays loaded as `not-found failed` once its file is gone, and every
+        // health read of the host counts it: its failed state is cleared now that nothing can start it again, and one that stays failed is an error.
+        const retired = async () => (await ok([...c, "list-units", "--all", "--no-legend", "--plain", "aidenhq*", "prune-docker*"], `listing ${scope} units`)).out.split("\n").map((l) => l.trim().split(/\s+/)).filter(([n]) => n && isLegacyUnit(n));
+        const ghosts = await retired();
+        if (ghosts.length) await run([...c, "reset-failed", ...ghosts.map(([n]) => n ?? "")]);
+        const stuck = (await retired()).filter(([, , active]) => active === "failed").map(([n]) => n);
+        if (stuck.length) throw new Error(`legacy ${scope} units are still failed after reset-failed: ${stuck.join(", ")}`);
       }
       await onPresent(["docker", "rm", "-f"], (await containers()).map((c) => c.id), "removing legacy containers");
     },

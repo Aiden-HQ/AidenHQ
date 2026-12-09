@@ -81,12 +81,13 @@ setup_flows:
       - id: app_auditor_cf_client_secret
         kind: paste
         secret: app_auditor_cf_client_secret
+legacy_import:
+  warehouse: [src_security.verdict]
 worker:
   entry: src/worker.ts
-# The scan's result is recorded as Security Watch's granted work (its own tool, listed here and nowhere in an agent's grants).
+# The round's record is Security Watch's granted work (its own tool, listed here and nowhere in an agent's grants).
 calls:
   as: security-watch
-  security: [security_record_scan]
   app_auditor: [get_job_status, get_findings]
 # Security work (a task Security Watch created or holds, itself or an ancestor) publishes branches and PRs only where
 # security fix PRs may go (a maintained repo that turns them on, or, unlisted, the agents orgs): the kernel enforces it
@@ -98,14 +99,26 @@ sources:
   security:
     connection: security
     reads: [scan_status]
-# A new or changed finding files its fix task in code (one per finding, marker finding:<id>).
+# A new or changed finding files its fix task in code (one per vulnerability in a package version, markers finding-group:<hash>
+# and finding:<id>). The module's own tick starts a scan round and `check.finished` moves it on (src/rounds.ts).
+ticks:
+  hourly:
+    schedule: "0 * * * *"
 subscribes:
   security:
-    handler: on_finding
+    handler: on_security
     filter:
       kind:
         - security.finding
-# Phase 6's runCheck runs this recipe over the SBOM batch and hands its result file to security_record_scan.
+        - security.tick
+  core:
+    handler: on_check
+    filter:
+      kind: [check.finished]
+# One check per target (src/rounds.ts): `scan` is the first target's, which also inventories the host and every running image
+# (the launcher stages an SBOM of the host's OS packages and of every running image beside the repo's; aidenhq-sbom writes the
+# batch scan.ts reads); `scan-repo` is each other repo's and app's. `target` names the repo's findings (repo:product,
+# repo:instance, app:<name>). A pass runs to tens of megabytes, so it comes back as the kept file, gzipped, its digest in the result.
 checks:
   scan:
     recipe: recipe
@@ -113,11 +126,23 @@ checks:
       - aidenhq-sbom
       - bun
       - /aidenhq-judge/scan.ts
-    # The launcher stages an SBOM of the host's OS packages and of every running image beside the repo's (aidenhq-sbom writes the batch scan.ts reads).
     images: true
     timeout_min: 180
     title: scan what runs for known vulnerabilities
+    spec: { target: text }
     result: true
+    keep: true
+  scan-repo:
+    recipe: recipe
+    argv:
+      - aidenhq-sbom
+      - bun
+      - /aidenhq-judge/scan.ts
+    timeout_min: 60
+    title: scan one repository for known vulnerabilities
+    spec: { target: text }
+    result: true
+    keep: true
 agents:
   security-watch:
     name: Vik

@@ -203,6 +203,41 @@ describe("carrying legacy's sign-ins", () => {
   });
 });
 
+const AUDITOR = manifestOf(`
+protocol: 2
+name: auditor
+title: Auditor
+description: test
+settings:
+  auditor_url: { title: Address, type: url, default: "" }
+  auditor_client_id: { title: Client id, default: "" }
+connections:
+  auditor:
+    transport: { kind: mcp, url: "\${settings.auditor_url}", headers: { x-client-id: "\${settings.auditor_client_id}" }, auth: { header: x-client-secret, secret: auditor_secret } }
+    tools: { read: [], write: [], destructive: [] }
+`);
+
+describe("a pasted key whose connection's address and header are settings", () => {
+  test("is saved bound to the address and header legacy kept, so it reads signed in", async () => {
+    open = await importedWorld();
+    const i = open;
+    const dir = mkdtempSync(join(tmpdir(), "legacy-vault-"));
+    writeFileSync(join(dir, "auditor_url"), "https://auditor.example/mcp\n");
+    writeFileSync(join(dir, "auditor_client_id"), "client-1\n");
+    writeFileSync(join(dir, "auditor_secret"), `s-${SECRET}\n`);
+    const values = new Map<string, unknown>();
+    const settings = {
+      read: async (_ws: unknown, subjects: { key: string }[]) => subjects.map((x) => ({ value: values.get(x.key) ?? "", rev: 0 })),
+      save: async (_ws: unknown, b: { changes: { subject: { key: string }; value: unknown }[] }) => (b.changes.forEach((c) => values.set(c.subject.key, c.value)), {}),
+    } as unknown as ReturnType<typeof createSettings>;
+    const port = await credentialsPort({ store: i.w.core.store, ws: i.w.ws, vault: i.vault, manifests: [AUDITOR], settings: values });
+    await importLegacy(i.w.core.store, i.owner, i.src, "tail", { now: () => new Date(), settings, only: ["credentials"], legacyVault: dir, vault: i.vault, credentials: port });
+    expect(values.get("auditor_client_id")).toBe("client-1");
+    expect(tokenOf(i, "auditor", "default")).toMatchObject({ endpoint: "https://auditor.example/mcp" });
+    expect(await port.get("auditor")).toMatchObject({ value: `s-${SECRET}` });
+  });
+});
+
 const PRIMER = manifestOf(`
 protocol: 2
 name: primer
@@ -359,6 +394,15 @@ describe("verifying the carried sign-ins", () => {
     expect(failed?.detail).toContain("slack_bot/default: no account row");
   });
 
+  test("a sign-in legacy itself had signed out is not probed", async () => {
+    const { i, port, run } = await carry();
+    await run();
+    await i.q("insert into cutover.report (workspace_id, kind, ref, why, stage) values ($1, 'connection', 'notion/default', 'legacy itself had it signed out (expired): carried as it was; connect it again', 'tail')", [i.w.ws]);
+    const states = await credentialsCheck({ ws: i.w.ws, store: i.w.core.store, vault: i.vault, credentials: port, now: () => new Date() });
+    expect(states.find((s) => s.connection === "notion")).toEqual({ connection: "notion", account: "default", probe: "skipped" });
+    expect(port.probes).toEqual([]);
+  });
+
   test("a probe that fails fails verification, unless the import already named the connection to connect again", async () => {
     const { i, port, run } = await carry({ probe: (c) => (c === "notion" || c === "google_workspace" ? { kind: "failed" as const, why: "401 unauthorized" } : { kind: "ok" as const }) });
     await run();
@@ -368,6 +412,10 @@ describe("verifying the carried sign-ins", () => {
     expect(check?.detail).toContain("notion/default: whoami failed: 401 unauthorized");
     // Retried once before it counts.
     expect(port.probes).toEqual(["notion", "notion"]);
+    // A connection the import names as carried to its own service (its server starts once the core is open) is exempt like one named to connect again.
+    await i.q("insert into cutover.report (workspace_id, kind, ref, why, stage) values ($1, 'primer_carried', 'notion/default', 'carried to its own server', 'tail')", [i.w.ws]);
+    const after = (await verifyImport(i.owner, i.src, { vault: i.vault, carried })).checks.find((c) => c.name === "credentials");
+    expect(after?.detail ?? "").not.toContain("notion/default: whoami failed");
   });
 
   test("without the kernel's check, carried sign-ins fail verification by name", async () => {

@@ -43,6 +43,8 @@ const Failing = z.object({ name: z.string(), last_why: z.string().nullable() });
 // `paused_by`: who made its current `paused` value and when, so an owner's own resume reads as theirs.
 const Routine = z.object({ routine: z.string(), agent: z.string(), schedule: z.string(), paused_rev: z.coerce.number(), paused_by: z.string() });
 const Missed = Routine.extend({ next_at: z.date() });
+// A routine that is not paused yet files nothing: its agent is disabled, or a connection it needs is not connected (`why`).
+const Held = Routine.extend({ why: z.string() });
 const FailingRoutine = Routine.extend({ last_why: z.string().nullable() });
 // A connected source that keeps failing, lost its place (`needs_resync`) or waits on the owner to authorize it
 // (`needs_authorization`): what the runner's own cursor repair or authorization backoff left.
@@ -91,6 +93,9 @@ const Silent = z.object({
   applied_at: z.date().nullable(),
 });
 
+// An enabled module's connection to a vendor's own MCP server that no agent holds a tool of: connected (or not) but nobody can use it.
+const Ungranted = z.object({ connection: z.string(), module: z.string(), status: z.string() });
+
 type List<T> = { items: T[]; more: boolean };
 type FleetStatus = {
   stuck: List<z.infer<typeof Task>>;
@@ -101,10 +106,12 @@ type FleetStatus = {
   failing_routines: List<z.infer<typeof FailingRoutine>>;
   missed_routines: List<z.infer<typeof Missed>>;
   paused_routines: List<z.infer<typeof Routine>>;
+  held_routines: List<z.infer<typeof Held>>;
   failing_sources: List<z.infer<typeof Source>>;
   incomplete_sources: List<z.infer<typeof Incomplete>>;
   all_sources_silent: List<z.infer<typeof Silent>>;
   degraded_modules: List<z.infer<typeof Degraded>>;
+  ungranted_connections: List<z.infer<typeof Ungranted>>;
 } & DetectorLists;
 
 async function list<T>(tx: Tx, schema: z.ZodType<T>, sql: string, params: unknown[]): Promise<List<T>> {
@@ -163,13 +170,24 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
        order by t.number`,
       [ws, before(OWNER_STALE_MS), ownerAfter, now],
     ),
-    // Ended runs only: a superseded or refused run is the core's own doing, never the agent's failure.
+    // An enabled agent whose last runs all failed (ended runs only: a superseded or refused run is the core's own doing), and an
+    // agent that cannot run at all (off, with work waiting for it, or its module refused at load), with why.
     failing_agents: await list(
       tx,
       Failing,
-      `select a.key as name, left((array_agg(x.why order by x.ended_at desc))[1], 300) as last_why from core.agents a
-       join lateral (select state, why, ended_at from core.attempts x where x.workspace_id = a.workspace_id and x.agent_id = a.id and x.state in ('done', 'failed') order by x.ended_at desc limit ${FAILS}) x on true
-       where a.workspace_id = $1 and a.enabled group by a.key having count(*) = ${FAILS} and bool_and(x.state = 'failed') order by a.key`,
+      `select name, last_why from (
+         select a.key as name, left((array_agg(x.why order by x.ended_at desc))[1], 300) as last_why from core.agents a
+         join lateral (select state, why, ended_at from core.attempts x where x.workspace_id = a.workspace_id and x.agent_id = a.id and x.state in ('done', 'failed') order by x.ended_at desc limit ${FAILS}) x on true
+         where a.workspace_id = $1 and a.enabled group by a.key having count(*) = ${FAILS} and bool_and(x.state = 'failed')
+         union all
+         select a.key, left('cannot run: ' || case when m.state = 'refused' then 'its module ' || m.name || ' was refused at load: ' || coalesce(m.why, 'no reason recorded')
+                                                   when m.name is not null and not m.enabled then 'its module ' || m.name || ' is turned off' else 'the agent is disabled' end
+                            || case when w.n > 0 then ' (' || w.n || ' task' || case when w.n = 1 then '' else 's' end || ' waiting)' else '' end, 300)
+         from core.agents a left join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module
+         cross join lateral (select count(*) as n from core.pending p join core.tasks t on t.workspace_id = p.workspace_id and t.id = p.task_id
+                             where p.workspace_id = a.workspace_id and p.agent_id = a.id and p.revision > p.acked and p.live_run is null and t.status not in ('done', 'cancelled')) w
+         where a.workspace_id = $1 and not a.enabled and (w.n > 0 or (m.state = 'refused' and m.enabled))
+       ) f order by name`,
       [ws],
     ),
     failing_routines: await list(
@@ -193,6 +211,16 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
       Routine,
       `select ${ROUTINE_COLS} from core.schedules s join core.agents a on a.workspace_id = s.workspace_id and a.id = s.agent_id
        where s.workspace_id = $1 and s.key is not null and s.paused order by s.key`,
+      [ws],
+    ),
+    held_routines: await list(
+      tx,
+      Held,
+      `select ${ROUTINE_COLS}, case when not a.enabled then 'its agent ' || a.key || ' is disabled' else 'needs ' || u.names || ' connected' end as why
+       from core.schedules s join core.agents a on a.workspace_id = s.workspace_id and a.id = s.agent_id
+       cross join lateral (select string_agg(n, ', ' order by n) as names from unnest(s.needs) n
+                           where not exists (select 1 from core.connections c where c.workspace_id = s.workspace_id and c.name = n and c.status = 'connected')) u
+       where s.workspace_id = $1 and s.key is not null and not s.paused and (not a.enabled or u.names is not null) order by s.key`,
       [ws],
     ),
     failing_sources: await list(
@@ -320,8 +348,33 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
     )
       : { items: [], more: false },
     degraded_modules: await list(tx, Degraded, "select h.module, left(h.detail, 300) as detail, h.since from core.module_health h join core.modules m on m.workspace_id = h.workspace_id and m.name = h.module and m.state = 'loaded' and m.enabled where h.workspace_id = $1 order by h.since", [ws]),
+    ungranted_connections: await list(
+      tx,
+      Ungranted,
+      `select c.name as connection, c.module, c.status from core.connections c join core.modules m on m.workspace_id = c.workspace_id and m.name = c.module and m.state = 'loaded' and m.enabled
+       where c.workspace_id = $1 and c.status <> 'disabled' and c.transport->>'kind' = 'mcp' and not exists (select 1 from core.grants g join core.agents a on a.workspace_id = g.workspace_id and a.id = g.agent_id and a.enabled where g.workspace_id = c.workspace_id and g.connection = c.name)
+       order by c.name`,
+      [ws],
+    ),
     ...(await detectorLists(tx, ws, now)),
   };
+}
+
+/** Who can use connection `connection`, read from the grant table: each agent holding any of its tools, with the tools. */
+export async function connectionGrants(tx: Tx, ws: string, connection: string) {
+  const c = (await tx.query("select name, module, status from core.connections where workspace_id = $1 and name = $2", [ws, connection])).rows[0];
+  if (!c) {
+    const names = (await tx.query("select name from core.connections where workspace_id = $1 order by name", [ws])).rows.map((r) => String(r.name));
+    return { unknown: names };
+  }
+  const { rows } = await tx.query(
+    `select a.key, a.name, a.enabled, array_agg(g.tool order by g.tool) as tools from core.grants g join core.agents a on a.workspace_id = g.workspace_id and a.id = g.agent_id
+     where g.workspace_id = $1 and g.connection = $2 group by a.key, a.name, a.enabled order by a.key`,
+    [ws, connection],
+  );
+  const agents = rows.map((r) => z.object({ key: z.string(), name: z.string(), enabled: z.boolean(), tools: z.array(z.string()) }).parse(r));
+  const conn = z.object({ name: z.string(), module: z.string(), status: z.string() }).parse(c);
+  return { connection: conn.name, module: conn.module, status: conn.status, agents, ...(agents.length ? {} : { note: "no agent holds any tool of this connection" }) };
 }
 
 const Profile = z.object({ id: z.string(), key: z.string(), name: z.string(), enabled: z.boolean(), enabled_by: z.string(), handbook: z.string(), skills: z.array(z.string()), description: z.string() });

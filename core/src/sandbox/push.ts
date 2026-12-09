@@ -111,14 +111,22 @@ const closedBecause = (repo: string, listed: boolean | undefined) =>
     ? `${repo} is not one of the Maintainer's repositories, so no "Security fixes open PRs" setting covers it`
     : `its Maintainer setting "Security fixes open PRs" is off (or the Maintainer couldn't be asked just now)`;
 
+/** The repos of `repos` whose security fix PRs are off, when `task` (or an ancestor) is security-scoped work; none otherwise. */
+export async function securityPrsOff(tx: Tx, at: { ws: WorkspaceId; task: TaskId }, repos: { repo: string; listed: boolean | undefined }[], scope: Pick<PushScope, "agentsOrgs" | "holderTools">): Promise<string[]> {
+  const off = [...new Set(repos.filter((r) => !securityPrsOpen(r.repo, r.listed, scope.agentsOrgs())).map((r) => r.repo))];
+  return off.length && (await scopedWork(tx, at.ws, at.task, scope)) === true ? off : [];
+}
+
+export const securityPrsWords = (off: string[], repos: { repo: string; listed: boolean | undefined }[]): string =>
+  `Security fix PRs are off for ${off.map((repo) => `${repo} (${closedBecause(repo, repos.find((r) => r.repo === repo)?.listed)})`).join("; ")}. For ${off.length === 1 ? "that repository" : "those repositories"}, report the verified finding to the owner privately instead, with no GitHub issue, comment, branch or PR; work in any other repository named by the task goes ahead as usual`;
+
 /**
  * Legacy's "Before you build" words for the repos a task names (security-prs.ts `refusal`): why a push or PR on any of them is
  * refused for this task's work, told before it builds. Undefined when none is, or when the task's chain can't be read.
  */
 export async function securityPrsNote(tx: Tx, at: { ws: WorkspaceId; task: TaskId }, repos: { repo: string; listed: boolean | undefined }[], scope: Pick<PushScope, "agentsOrgs" | "holderTools">): Promise<string | undefined> {
-  const off = [...new Map(repos.filter((r) => !securityPrsOpen(r.repo, r.listed, scope.agentsOrgs())).map((r) => [r.repo, r.listed])).entries()];
-  if (!off.length || (await scopedWork(tx, at.ws, at.task, scope)) !== true) return undefined;
-  return `Security fix PRs are off for ${off.map(([repo, listed]) => `${repo} (${closedBecause(repo, listed)})`).join("; ")}. For ${off.length === 1 ? "that repository" : "those repositories"}, report the verified finding to the owner privately instead, with no GitHub issue, comment, branch or PR; work in any other repository named by the task goes ahead as usual`;
+  const off = await securityPrsOff(tx, at, repos, scope);
+  return off.length ? securityPrsWords(off, repos) : undefined;
 }
 
 // Whether work on `task` is scoped: it, or an ancestor, was created or is held by an agent granted a holder tool. A chain too
@@ -240,7 +248,14 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
     const defaultBranch = await d.codeHost.defaultBranch(repo);
     const mb = await git.mergeBase(repo, head, defaultBranch);
     const bases = [mb, ...(remoteBefore && remoteBefore !== mb ? [remoteBefore] : [])];
-    const [changes, defaultTip] = await Promise.all([git.publishes(repo, head, bases, DIFF_MAX), git.resolve(repo, `refs/heads/${defaultBranch}`)]);
+    const [own, defaultTip] = await Promise.all([git.publishes(repo, head, [mb], DIFF_MAX), git.resolve(repo, `refs/heads/${defaultBranch}`)]);
+    // The branch's own earlier changes that the head no longer differs from the default branch in (put back as the default has
+    // them) are still reviewed. Only paths the branch itself changed count: a merge of the default branch brings in changes
+    // nobody on this branch wrote, which neither review nor size should carry.
+    const earlier = remoteBefore ? (await git.publishes(repo, remoteBefore, [await git.mergeBase(repo, remoteBefore, defaultBranch)], 0)).files.filter((f) => !own.files.includes(f)) : [];
+    // The paths always count for the publish rules; only the patch text is capped.
+    const back = remoteBefore && earlier.length ? await git.publishes(repo, head, [remoteBefore], Math.max(0, DIFF_MAX - own.diff.length), earlier) : undefined;
+    const changes = back ? { files: [...own.files, ...back.files], diff: own.diff + back.diff, cut: own.cut || back.cut } : own;
     const instanceRepo = d.scope.instanceRepo(), productRepo = d.scope.productRepo();
     const state = {
       agentsOrgs: d.scope.agentsOrgs(),

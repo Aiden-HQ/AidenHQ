@@ -1,8 +1,8 @@
 // The Maintainer's wake-up on the GitHub feed's issue events, for the repos in `maintainer_repos`. Each event settles in code
 // once (rows and effects commit together under its position, so a re-delivered batch returns the same effects) and files
 // work only as keyed `create_task` effects for the Maintainer. A label counts only through the github module's one trust
-// read (a collaborator holding one of the repo's trusted roles; the event's own actor never decides). A task's text names
-// the repo and number, never the issue's words.
+// read (a collaborator holding one of the repo's trusted roles, or the fleet's own App on an issue; the event's own actor
+// never decides). A task's text names the repo and number, never the issue's words.
 import type { HostApi } from "@aidenhq/core-sdk";
 import { closedIssues, deliverOnce, z } from "@aidenhq/core-sdk";
 import { github } from "./github.ts";
@@ -62,7 +62,7 @@ async function onEvent(q: Query, ctx: HostApi, r: Repo, position: string, kind: 
   const fileFix = async (l: string) => {
     if (r.fixes && same(l, r.fix_label) && (await trusted(ctx, r.repo, number, l))) {
       await settle(q, rk, number, "answered");
-      if (await firstFiling(q, `maintainer-issue:${ref}`)) out.push(task(position, `Maintainer: ${ref} is labelled for a fix`, `${ref} carries the ${r.fix_label} label from a trusted collaborator. Follow "Each run: a labelled issue".`, `maintainer-issue:${ref}`));
+      if (await firstFiling(q, `maintainer-issue:${ref}`)) out.push(task(position, `Maintainer: ${ref} is labelled for a fix`, `${ref} carries the ${r.fix_label} label that passed the trust check. Follow "Each run: a labelled issue".`, `maintainer-issue:${ref}`));
     } else if (decides && l === BUILD && (await trusted(ctx, r.repo, number, l))) {
       if (await firstFiling(q, `maintainer-build:${ref}`)) out.push(task(position, `Maintainer: build ${ref} (agent-build)`, `${ref} carries agent-build from a trusted collaborator. Follow "Each run: a build request".`, `maintainer-build:${ref}`));
     } else if (decides && l === DECISION && (await trusted(ctx, r.repo, number, l))) {

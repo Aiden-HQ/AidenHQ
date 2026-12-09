@@ -72,6 +72,10 @@ const masked = (v: unknown, token: string): unknown =>
   typeof v === "string" ? v.replaceAll(token, TOKEN_MASK) : Array.isArray(v) ? v.map((x) => masked(x, token)) : isMap(v) ? Object.fromEntries(Object.entries(v).map(([k, x]) => [masked(k, token), masked(x, token)])) : v;
 // An event carrying output, in the Responses, Chat and Messages shapes.
 const OUTPUT = /"(delta|item|content_block)"\s*:/;
+// Whether an event carries output: an item, a content block, or a delta with something in it (a chat chunk's role alone, an empty text, are none).
+const blank = (v: unknown): boolean => v === null || v === "" || (Array.isArray(v) && v.every(blank)) || (isMap(v) && Object.entries(v).every(([k, x]) => k === "role" || blank(x)));
+const emitted = (j: Record<string, unknown>): boolean =>
+  j["item"] !== undefined || j["content_block"] !== undefined || (j["delta"] !== undefined && !blank(j["delta"])) || (Array.isArray(j["choices"]) && j["choices"].some((c) => isMap(c) && !blank(c["delta"])));
 // `onFailed`: a stream's failure event (`error`, `response.failed`), which a 200 may carry for a plan limit.
 function usageTap(sse: boolean, onGeneration: (id: string) => Promise<void>, onFailed?: (data: string) => Promise<void>) {
   let gen: string | undefined;
@@ -99,17 +103,26 @@ function usageTap(sse: boolean, onGeneration: (id: string) => Promise<void>, onF
   };
   // `whole`: the answer's whole JSON body (a call without `stream`), whose usage is top-level whatever its shape.
   const take = async (data: string, whole = false) => {
-    if (!whole && OUTPUT.test(data)) produced = true;
     const failure = !whole && data.includes('"error"');
-    if (!failure && !data.includes('"id"') && !data.includes('"usage"')) return;
+    const mayOutput = !whole && OUTPUT.test(data);
+    if (!failure && !mayOutput && !data.includes('"id"') && !data.includes('"usage"')) return;
     let j: unknown;
     try {
       j = JSON.parse(data);
     } catch {
+      // Not read: taken as output, so a hold is never released on a guess.
+      if (mayOutput) produced = true;
       return;
     }
-    if (!isMap(j)) return;
-    if (failure && (j["type"] === "error" || j["type"] === "response.failed")) {
+    if (!isMap(j)) {
+      if (mayOutput) produced = true;
+      return;
+    }
+    // An error event is typed (`error`, `response.failed`), or a chat-shaped chunk whose top-level `error` ends it (OpenRouter's mid-stream failure).
+    const errored = failure && (j["type"] === "error" || j["type"] === "response.failed" || (j["type"] === undefined && isMap(j["error"])));
+    // A failure event is not output, whatever else it carries; a role-only or empty delta is none either.
+    if (mayOutput && !errored && emitted(j)) produced = true;
+    if (errored) {
       refused ||= !produced && refusedInBand(data);
       if (onFailed) await onFailed(data);
     }
@@ -150,6 +163,14 @@ function usageTap(sse: boolean, onGeneration: (id: string) => Promise<void>, onF
 
 const Body = z.looseObject({ model: z.string().min(1).max(200) });
 
+// OpenRouter's deferred-tool protocol, asking it to defer none of a request's tools (none, below its threshold).
+const NO_DEFERRAL = { profile: "universal", protocol: "v1", search: { type: "bm25", max_results: 5 }, validation: "runtime", min_deferred_tools: 100 } as const;
+// An account the protocol is not open to refuses it outright; such an account gets no managed search either, so it is not sent again.
+let deferralRefused = false;
+const DEFERRAL_REFUSED = /deferred-tool protocol is unavailable/i;
+// The functions a request offers, a namespace's members counted one by one.
+const functionCount = (tools: unknown): number => (Array.isArray(tools) ? tools.reduce<number>((n, t) => n + (isMap(t) && t["type"] === "namespace" && Array.isArray(t["tools"]) ? t["tools"].length : 1), 0) : 0);
+
 const positive = (v: unknown) => (typeof v === "number" && Number.isInteger(v) && v > 0 ? v : undefined);
 
 // The request as it goes upstream, and what it may cost: its input at the list price (bytes / 3 as tokens) plus its
@@ -182,6 +203,10 @@ function prepare(route: ModelRoute, raw: string, parsed: Record<string, unknown>
   const out = provider === "chatgpt" ? p.output : Math.min(positive(given) ?? p.output, p.output);
   body[field] = out;
   if (route === "responses") body["store"] = false;
+  // OpenRouter's managed tool search, now and then, stands a large tool list behind its own `tool_search`/`tool_exec` pair, and
+  // some upstreams answer `tool_exec` with the arguments gone, so every call of a run reaches its tool as `{}`. Its protocol
+  // defers nothing below a count, and the most it takes is 100: a request under it asks for every tool as it is.
+  if (route === "responses" && provider === "openrouter" && !deferralRefused && functionCount(body["tools"]) > 0 && functionCount(body["tools"]) < NO_DEFERRAL.min_deferred_tools) body["deferred_tools"] = NO_DEFERRAL;
   // The plan's own search is the plan's; OpenRouter's is billed per search beside the tokens.
   const searchUsd = searches && provider === "openrouter" ? OPENROUTER_WEB_SEARCH_USD + (OPENROUTER_WEB_SEARCH_TOKENS * p.in) / 1e6 : 0;
   return { body, usd: (Math.ceil(Buffer.byteLength(raw) / 3) * p.in + out * p.out) / 1e6 + searchUsd };
@@ -228,7 +253,12 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
   const key = provider === "openrouter" ? d.openrouterKey() : undefined;
   const plan = provider === "chatgpt" ? d.chatgpt : provider === "claude" ? d.claude : undefined;
   const avoidKey = `${env.ws}:${env.id}`;
-  const first = await attempt(AVOIDED.get(avoidKey) ?? []);
+  let first = await attempt(AVOIDED.get(avoidKey) ?? []);
+  if (first.res.status === 403 && body["deferred_tools"] !== undefined && DEFERRAL_REFUSED.test(await first.res.clone().text())) {
+    deferralRefused = true;
+    delete body["deferred_tools"];
+    first = await attempt(AVOIDED.get(avoidKey) ?? []);
+  }
   // Only OpenRouter picks among upstreams, and only a Responses answer (what an agent's harness speaks) is judged.
   const needs = provider === "openrouter" && route === "responses" ? needsArguments(body["tools"]) : new Set<string>();
   if (!needs.size || !first.res.ok || !first.res.body) return first.res;

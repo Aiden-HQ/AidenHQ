@@ -449,6 +449,26 @@ test("a refused or unreachable upstream holds nothing", async () => {
   ]);
 });
 
+test("a 402 costs nothing in every shape the vendor sends it: an answer, a typed stream failure, a chat-shaped error chunk", async () => {
+  const w = await world();
+  const credits = { error: { code: 402, message: "Insufficient credits" } };
+  w.or.reply({ status: 402, headers: { "x-generation-id": "gen-402a" }, body: JSON.stringify(credits) });
+  expect((await w.post("/api/v1/responses", { model: MODEL, input: "a" })).status).toBe(402);
+  w.or.reply(sse({ type: "response.created", response: { id: "gen-402b" } }, { type: "response.failed", response: { id: "gen-402b", status: "failed", error: { code: 402, message: "Insufficient credits" } } }));
+  expect(await (await w.post("/api/v1/responses", { model: MODEL, input: "b", stream: true })).text()).toContain("response.failed");
+  // OpenRouter's mid-stream failure carries no event type: the id, a finish reason and a top-level error.
+  w.or.reply(sse({ id: "gen-402c", choices: [{ delta: { role: "assistant", content: "" } }] }, { id: "gen-402c", choices: [{ finish_reason: "error", delta: { content: "" } }], error: credits.error }));
+  expect(await (await w.post("/api/v1/responses", { model: MODEL, input: "c", stream: true })).text()).toContain("Insufficient credits");
+  expect(await until("all settled", async () => {
+    const k = await w.children();
+    return k.every((c) => c.status === "settled") && k.length === 3 ? k : undefined;
+  })).toEqual([
+    { status: "settled", cost: 0, generation_id: "gen-402a" },
+    { status: "settled", cost: 0, generation_id: "gen-402b" },
+    { status: "settled", cost: 0, generation_id: "gen-402c" },
+  ]);
+});
+
 test("a stream that fails before any output costs nothing; one that fails after output is trued up", async () => {
   const w = await world();
   // An upstream's rate limit, reported in the stream after the generation was named: nothing ran, so nothing is owed.
@@ -541,6 +561,8 @@ test("bundles serve only the session's repos", async () => {
   const get = (path: string) => fetch(`${w.http.url}/sandbox/git/${path}`, { headers: w.headers() });
   expect((await get("acme/secret/bundle")).status).toBe(403);
   expect((await get("acme/lib/bundle")).status).toBe(200);
+  // A repo named in other capitals is the same repo (its fetch may fail here: the fake remote is a path, which is case-sensitive on Linux).
+  expect((await get("Acme/Lib/bundle")).status).not.toBe(403);
   expect((await get("acme/app/bundle?have=nope")).status).toBe(400);
   // With `have`, the bundle needs it and carries only the newer commits.
   const r = await get(`acme/app/bundle?have=${shas[1]}`);
@@ -1358,7 +1380,7 @@ test("an agent box's gateway allows the code-review models the module names, bil
   const SOL = "openai/gpt-6.2-sol";
   const w = await world({ agent: {}, price: (m) => (m === SOL ? { ...PRICE, id: SOL } : "unlisted") });
   const at = { ws: w.ws, agent: w.agent, task: w.task, attempt: w.ref.attempt, fence: 1, item: "w1", authority: "owner" as const, origKey: "o" } as never;
-  const ask = { prompt: "p", fullPrompt: "p", handbook: "", model: MODEL, effort: "high", skills: [], repos: ["acme/app"], notes: [], web: false, agentName: "A", provider: "openrouter" as const };
+  const ask = { prompt: "p", fullPrompt: "p", handbook: "", model: MODEL, effort: "high", skills: [], repos: ["acme/app"], notes: [], tools: [], web: false, agentName: "A", provider: "openrouter" as const };
   const runs = agentRuns({ store: w.db.store, limits: async () => limits, boxUrl: "http://10.0.0.1:8200", now: () => new Date(), reviewModels: async () => [SOL] });
   const launched = await runs.launch(at, ask, "codex:1");
   if ("kind" in launched) throw new Error(launched.why);
@@ -1430,3 +1452,21 @@ test("an agent run's `aidenhq apply` stages the instance repository's branch onl
   expect(called).toEqual([{ name: "code__apply", args: { repo: "acme/inst", branch: "fleet/kit", head: sha } }]);
   expect(await sh(dir, "git", "--git-dir", join(w.dir, "git", "acme", "inst.git"), "rev-parse", stagedRef(w.sbx, "fleet/kit"))).toBe(sha);
 }, 60_000);
+
+// Last in the file: an account that refuses the protocol is remembered for the process.
+test("OpenRouter is asked to defer none of a run's tools, unless there are too many or its account refuses the ask", async () => {
+  const w = await world();
+  const ns = (n: number) => ({ type: "namespace", name: "mcp__aidenhq", tools: Array.from({ length: n }, (_, i) => ({ type: "function", name: `t${i}`, parameters: { type: "object", properties: {} } })) });
+  const ask = { profile: "universal", protocol: "v1", search: { type: "bm25", max_results: 5 }, validation: "runtime", min_deferred_tools: 100 };
+  w.or.reply({ events: answer("ok") }, { events: answer("ok") }, { events: answer("ok") });
+  await (await w.post("/api/v1/responses", { model: MODEL, input: "a", stream: true, tools: [{ type: "function", name: "exec_command" }, ns(60)] })).text();
+  // At its limit the protocol would defer every tool: the request goes up as it came.
+  await (await w.post("/api/v1/responses", { model: MODEL, input: "b", stream: true, tools: [{ type: "function", name: "exec_command" }, ns(99)] })).text();
+  await (await w.post("/api/v1/responses", { model: MODEL, input: "c", stream: true })).text();
+  expect(w.or.requests.map((r) => r.body["deferred_tools"])).toEqual([ask, undefined, undefined]);
+  // An account the protocol is not open to: asked again without it, and never asked again.
+  w.or.reply({ status: 403, body: JSON.stringify({ error: { code: 403, message: "Deferred-tool protocol is unavailable for this workspace." } }) }, { events: answer("fine") }, { events: answer("ok") });
+  expect(await (await w.post("/api/v1/responses", { model: MODEL, input: "d", stream: true, tools: [ns(3)] })).text()).toContain("fine");
+  await (await w.post("/api/v1/responses", { model: MODEL, input: "e", stream: true, tools: [ns(3)] })).text();
+  expect(w.or.requests.slice(3).map((r) => r.body["deferred_tools"])).toEqual([ask, undefined, undefined]);
+});

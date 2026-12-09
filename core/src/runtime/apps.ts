@@ -93,7 +93,8 @@ export function confinement(decl: Decl, tier: string | undefined): { caps?: stri
   }
   return { ...(decl.caps?.length ? { caps: decl.caps } : {}), ...(decl.isolation === "untrusted" ? { untrusted: true as const } : {}) };
 }
-const DEFAULT_LIMITS = { memoryMb: 512, cpus: 1, pids: 256 };
+// What legacy gave an app that declared no limits (1g, 1 CPU, 512 pids): an app that moved over keeps the room it had.
+const DEFAULT_LIMITS = { memoryMb: 1024, cpus: 1, pids: 512 };
 export const DEFAULT_GRACE_S = 60;
 // How long the health tick waits for one app's launcher status before it reads that app as unknown.
 const HEALTH_LOOK_MS = 8_000;
@@ -230,6 +231,16 @@ export function bindAppHostFns(host: ModuleHost, d: AppsHost): void {
         ...(r.state === "loaded" ? {} : { unavailable: `its module ${String(r.module)} isn't loaded right now (restarting or refused)` }),
       };
     });
+  });
+  // How many enabled apps `apps.list` leaves out for this caller (it acts on its own apps only): app_list says so instead of answering
+  // an empty list as if no app existed.
+  add("apps.hidden", z.strictObject({}), async (call) => {
+    const who = await callerOf(call);
+    const { rows } = await d.store.pool.query(
+      `select a.name, a.owner from core.apps a join core.modules m on m.workspace_id = a.workspace_id and m.name = a.module and m.enabled where a.workspace_id = $1 and a.enabled`,
+      [d.ws],
+    );
+    return { count: rows.filter((r) => !mayAct(call, who, { name: String(r.name), owner: String(r.owner) })).length };
   });
   // `stats`: with the app's CPU and memory (one `docker stats` read: app_status asks, a deploy's health wait never does).
   add("apps.status", z.strictObject({ name: NAME, stats: z.boolean().optional() }), async (call, a) => {

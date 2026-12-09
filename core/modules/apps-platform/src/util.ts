@@ -1,5 +1,6 @@
 import type { HostApi } from "@aidenhq/core-sdk";
-import { z, isMap } from "@aidenhq/core-sdk";
+import { z, isMap, Refused } from "@aidenhq/core-sdk";
+export { Refused };
 
 export const str = (v: unknown): string => (typeof v === "string" ? v : "");
 
@@ -28,7 +29,7 @@ export async function who(ctx: HostApi): Promise<z.infer<typeof Who>> {
 /** An input parsed against its schema, refused plainly: a tool's own arguments are untrusted. */
 export function parse<S extends z.ZodType>(schema: S, input: unknown, tool: string): z.infer<S> {
   const r = schema.safeParse(input);
-  if (!r.success) throw new Error(`${tool}: ${r.error.issues.map((i) => `${i.path.join(".") || "args"}: ${i.message}`).join("; ")}`);
+  if (!r.success) throw new Refused(`${tool}: ${r.error.issues.map((i) => `${i.path.join(".") || "args"}: ${i.message}`).join("; ")}`);
   return r.data;
 }
 
