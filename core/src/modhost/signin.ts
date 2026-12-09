@@ -435,7 +435,11 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
           }
           return { ok: true };
         }
-        if (r.state === "waiting") return { ok: false, waiting: true, problem: `${connection}'s adapter is reconnecting`, fix: "wait for it to reconnect" };
+        if (r.state === "waiting") {
+          // A pairing step waits for the owner; only a step-less wait is the adapter resuming a carried session by itself.
+          if (r.step) return { ok: false, problem: `${connection} is waiting for its sign-in step`, fix: "finish or cancel the sign-in on its setup page" };
+          return { ok: false, waiting: true, problem: `${connection}'s adapter is reconnecting`, fix: "wait for it to reconnect" };
+        }
         const problem = r.state === "failed" && r.why ? `${connection}'s adapter is not signed in: ${r.why}` : `${connection}'s pairing can't be verified until its adapter attests it`;
         // A link that held and can't be proven now reads as not working; one never made is not a failure.
         await d.store.tx(async (tx) => {

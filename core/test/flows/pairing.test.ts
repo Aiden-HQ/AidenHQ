@@ -70,8 +70,8 @@ const WRONG = "wrong guess 12345";
 function fakeAdapters() {
   const log: { service: string; tool: string; args: unknown }[] = [];
   const s = {
-    tg: { step: "idle" as "idle" | "qr" | "password" | "linked" | "failed", why: undefined as string | undefined, unreachable: false },
-    wa: { step: "idle" as "idle" | "qr" | "code" | "linked" | "failed", why: undefined as string | undefined, unreachable: false },
+    tg: { step: "idle" as "idle" | "qr" | "password" | "linked" | "reconnecting" | "failed", why: undefined as string | undefined, unreachable: false },
+    wa: { step: "idle" as "idle" | "qr" | "code" | "linked" | "reconnecting" | "failed", why: undefined as string | undefined, unreachable: false },
   };
   const text = (v: unknown) => ({ sent: true as const, result: { content: [{ type: "text", text: JSON.stringify(v) }] } });
   const error = (words: string) => ({ sent: true as const, result: { isError: true, content: [{ type: "text", text: words }] } });
@@ -89,6 +89,7 @@ function fakeAdapters() {
       case PAIR_STATUS_TOOL:
         if (a.step === "linked") return text({ state: "linked", account: service === "tg" ? "telegram:42" : "whatsapp:111" });
         if (a.step === "failed" || a.step === "idle") return text({ state: "failed", why: a.why ?? "No sign-in is in progress: press Connect." });
+        if (a.step === "reconnecting") return text({ state: "waiting" });
         if (a.step === "password") return text({ state: "waiting", step: { kind: "password_needed", label: "Two-step verification password" }, ...(a.why ? { why: a.why } : {}) });
         return text({ state: "waiting", step: a.step === "code" ? { kind: "code", value: "ABCD-EFGH" } : { kind: "qr", value: `${service}://login?token=2` } });
       case PAIR_SUBMIT_TOOL:
@@ -217,7 +218,7 @@ test("a carried session: an adapter already signed in is attested by Test and th
 test("a reconnecting adapter's check waits without downgrading a link that held", async () => {
   const { w, fake, call, row } = await setup();
   const TEST = "/api/connections/:id/test";
-  fake.s.tg.step = "qr"; // a carried session still reconnecting
+  fake.s.tg.step = "reconnecting"; // a carried session still reconnecting
   await w.core.store.pool.query("update core.connections set status = 'connected' where workspace_id = $1 and name = 'pair_tg'", [w.ws]);
   const out = await call("POST", TEST, { id: "pair_tg" });
   expect(out.body).toMatchObject({ state: "checked", status: "problem", problem: expect.stringContaining("reconnecting") });

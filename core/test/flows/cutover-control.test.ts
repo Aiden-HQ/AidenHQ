@@ -220,4 +220,28 @@ describe("the cutover's kernel verbs", () => {
     expect((await signinCheck(signedOut, { ownWaitMs: 5_000, pollMs: 10 })).map((f) => f.connection)).toContain("chat");
     expect(calls).toBe(1);
   });
+
+  test("a connection still reconnecting at the wait's end is reported as unverified, not signed out", async () => {
+    open = await importedWorld();
+    const base = control(open);
+    let calls = 0;
+    const still = {
+      ...base,
+      signin: {
+        ...base.signin,
+        serves: () => true,
+        ownService: () => false,
+        check: async (c: string) => {
+          if (c !== "chat") return { ok: true as const };
+          calls++;
+          return { ok: false as const, waiting: true as const, problem: "chat's adapter is reconnecting", fix: "wait" };
+        },
+      },
+    };
+    expect(await signinCheck(still, { ownWaitMs: 50, pollMs: 10 })).toEqual([{ connection: "chat", problem: "chat's adapter is reconnecting", waiting: true }]);
+    expect(calls).toBeGreaterThan(1);
+    const [told] = await open.q("select body from events.log where source = 'import' and source_id = 'signin-check'");
+    expect(told?.body).toMatchObject({ text: expect.stringContaining("still reconnecting") });
+    expect(told?.body).not.toMatchObject({ text: expect.stringContaining("need connecting again") });
+  });
 });

@@ -138,7 +138,7 @@ export async function credentialsCheck(d: Pick<ControlDeps, "ws" | "store" | "va
 
 const OWN_WAIT_MS = 5 * 60_000;
 /** Every connection's live sign-in check; each failure is marked by the check itself and named to the owner in one notice. */
-export async function signinCheck(d: Pick<ControlDeps, "ws" | "store" | "signin" | "providers" | "settings">, o: { ownWaitMs?: number; pollMs?: number } = {}): Promise<{ connection: string; problem: string }[]> {
+export async function signinCheck(d: Pick<ControlDeps, "ws" | "store" | "signin" | "providers" | "settings">, o: { ownWaitMs?: number; pollMs?: number } = {}): Promise<{ connection: string; problem: string; waiting?: true }[]> {
   // Only a connection that is connected or holds a sign-in is checked: one this install never connected (a connection new in the
   // core, or one legacy never had) has nothing to verify and nothing to tell the owner.
   const { rows } = await d.store.pool.query(
@@ -147,7 +147,7 @@ export async function signinCheck(d: Pick<ControlDeps, "ws" | "store" | "signin"
      order by c.name`,
     [d.ws],
   );
-  const failed: { connection: string; problem: string }[] = [];
+  const failed: { connection: string; problem: string; waiting?: true }[] = [];
   // A connection whose main account legacy itself had signed out is not asked again: it needs connecting, as the report says.
   const signedOut = await legacySignedOut(d.store.pool, d.ws);
   const mains = new Set((await d.store.pool.query("select connection, account from core.connection_accounts where workspace_id = $1 and is_default", [d.ws])).rows.map((r) => `${String(r.connection)}/${String(r.account)}`));
@@ -175,7 +175,7 @@ export async function signinCheck(d: Pick<ControlDeps, "ws" | "store" | "signin"
       await Bun.sleep(o.pollMs ?? 10_000);
       r = await d.signin.check(name);
     }
-    if (!r.ok) failed.push({ connection: name, problem: r.problem });
+    if (!r.ok) failed.push({ connection: name, problem: r.problem, ...(r.waiting === true ? { waiting: true as const } : {}) });
   }
   // The model providers are the kernel's own rows: a carried key or sign-in is connected only once its check passes, as a key
   // pasted on the Connections door is. Only the provider that runs the agents is named when it fails.
@@ -193,14 +193,20 @@ export async function signinCheck(d: Pick<ControlDeps, "ws" | "store" | "signin"
     }
   }
   if (failed.length)
-    await d.store.tx((tx) =>
-      recordNotice(tx, d.ws, {
+    await d.store.tx((tx) => {
+      const needs = failed.filter((f) => f.waiting !== true);
+      const slow = failed.filter((f) => f.waiting === true);
+      const parts = [
+        needs.length ? `${needs.length === 1 ? "one connection needs" : `${needs.length} connections need`} connecting again in Settings → Connections: ${needs.map((f) => f.connection).join(", ")}` : "",
+        slow.length ? `${slow.length === 1 ? "one connection" : `${slow.length} connections`} could not be verified yet (still reconnecting): ${slow.map((f) => f.connection).join(", ")}` : "",
+      ].filter(Boolean);
+      return recordNotice(tx, d.ws, {
         source: "import",
         key: "signin-check",
         actor: { kind: "system" },
-        notice: { kind: "alert", text: `After the move to the new core, ${failed.length === 1 ? "one connection needs" : `${failed.length} connections need`} connecting again in Settings → Connections: ${failed.map((f) => f.connection).join(", ")}.` },
-      }),
-    );
+        notice: { kind: "alert", text: `After the move to the new core, ${parts.join("; ")}.` },
+      });
+    });
   return failed;
 }
 
