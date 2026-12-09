@@ -308,6 +308,7 @@ function summarizer(state: { on: boolean; fail: boolean }) {
       return { value: { kind: "final", text: JSON.stringify({ summary: "Reconciled the quarterly zeppelin ledger.", tags: ["Finance", "Ledger"] }), output: [] }, receipt: { model: "cheap/model", tokens: { input: 5, cached: 0, output: 5 }, costUsd: 0.00001 } };
     },
     trueUp: nope,
+    generation: nope,
     embed: nope,
     resolveAgent: nope,
     refresh: nope,

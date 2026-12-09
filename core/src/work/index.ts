@@ -14,3 +14,4 @@ export { connectionOf, Effect, enqueueRoutineWork, resync, startConsumer, subscr
 export { settleChat, sideChat, startChat, type Said } from "./chats.ts";
 export { applyPending, applyTask, assign, attach, attachOnce, authorityFor, chatTask, claimEffect, claimOnce, close, comment, conversationChat, correct, createAgent, createTask, emit, enqueue, eventConversation, fireWake, grant, importHistory, notice, onMainTimeline, onePart, filingKey, priorFiling, recordEffect, recur, remind, reopen, resumeWait, retry, startsWork, stop, taskWaits, tellRequester, waitOn, wake, type Conversation, type HistoricalAttachment, type HistoricalComment, type HistoricalTask, type NewTask, type W, type WorkDeps } from "./tasks.ts";
 export { rebalance } from "./rebalance.ts";
+export { resumeCapped } from "./capped.ts";

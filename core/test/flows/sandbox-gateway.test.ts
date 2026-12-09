@@ -449,6 +449,26 @@ test("a refused or unreachable upstream holds nothing", async () => {
   ]);
 });
 
+test("a 402 costs nothing in every shape the vendor sends it: an answer, a typed stream failure, a chat-shaped error chunk", async () => {
+  const w = await world();
+  const credits = { error: { code: 402, message: "Insufficient credits" } };
+  w.or.reply({ status: 402, headers: { "x-generation-id": "gen-402a" }, body: JSON.stringify(credits) });
+  expect((await w.post("/api/v1/responses", { model: MODEL, input: "a" })).status).toBe(402);
+  w.or.reply(sse({ type: "response.created", response: { id: "gen-402b" } }, { type: "response.failed", response: { id: "gen-402b", status: "failed", error: { code: 402, message: "Insufficient credits" } } }));
+  expect(await (await w.post("/api/v1/responses", { model: MODEL, input: "b", stream: true })).text()).toContain("response.failed");
+  // OpenRouter's mid-stream failure carries no event type: the id, a finish reason and a top-level error.
+  w.or.reply(sse({ id: "gen-402c", choices: [{ delta: { role: "assistant", content: "" } }] }, { id: "gen-402c", choices: [{ finish_reason: "error", delta: { content: "" } }], error: credits.error }));
+  expect(await (await w.post("/api/v1/responses", { model: MODEL, input: "c", stream: true })).text()).toContain("Insufficient credits");
+  expect(await until("all settled", async () => {
+    const k = await w.children();
+    return k.every((c) => c.status === "settled") && k.length === 3 ? k : undefined;
+  })).toEqual([
+    { status: "settled", cost: 0, generation_id: "gen-402a" },
+    { status: "settled", cost: 0, generation_id: "gen-402b" },
+    { status: "settled", cost: 0, generation_id: "gen-402c" },
+  ]);
+});
+
 test("a stream that fails before any output costs nothing; one that fails after output is trued up", async () => {
   const w = await world();
   // An upstream's rate limit, reported in the stream after the generation was named: nothing ran, so nothing is owed.

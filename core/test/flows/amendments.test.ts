@@ -93,7 +93,7 @@ test("task cap refuses past task_usd", async () => {
   let calls = 0;
   const call = paid(0.02, () => calls++);
   const refused = billedCall(mine, "model#1", { schema: Out, estimateUsd: 0.02, call }, deps(db.store, limits));
-  await expect(refused).rejects.toMatchObject({ code: "task_limit", message: expect.stringContaining("spent $0.04 of $0.05 (settings.task_usd)") });
+  await expect(refused).rejects.toMatchObject({ code: "task_limit", message: expect.stringContaining("come to $0.04 of $0.05 (settings.task_usd)") });
   expect(calls).toBe(0);
   // Another task in the same workspace has its own cap.
   expect(await billedCall(other, "model#1", { schema: Out, estimateUsd: 0.02, call }, deps(db.store, limits))).toEqual({ say: "hi" });
