@@ -600,6 +600,8 @@ function cutoverPass(d: Deps, s: State, t: CutoverTarget, asked: Asked, now: Dat
   const hook = (d.cutoverHook ?? cutoverHookInstalled)();
   const c = s.cutover?.release === t.release ? s.cutover : { release: t.release };
   if (candidate) c.candidate = true;
+  // The owner ran the root step: its instruction is done.
+  if (hook) s.events = (s.events ?? []).filter((e) => !e.id.startsWith("cutover-hook:"));
   // Root's run since this request: a stop is told once (legacy runs again) and the night won't ask again; Update now does.
   if (res && res.release === t.release && c.requested && Date.parse(res.at) >= Date.parse(c.requested)) {
     if (res.phase === "not_started" && c.asked) {

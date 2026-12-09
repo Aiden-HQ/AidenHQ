@@ -83,11 +83,14 @@ test("a cutover that stopped is told once; the night doesn't ask again, Update n
   assert.equal(requested(), CORE);
 });
 
-test("without root's trigger the owner is told the one command, and nothing is requested", async () => {
+test("without root's trigger the owner is told the one command, nothing is requested, and the instruction goes once it is done", async () => {
   const { d, requested } = bridge({ hook: false });
   const s = await check({ ...d, now: () => NIGHT });
   assert.equal(requested(), null);
   assert.match(s.events!.find((e) => e.id === `cutover-hook:${CORE}`)!.text, /Run once on the server: sudo AIDENHQ_USER=\S+ bash .+\/ops\/vm\/setup\.sh, then press Update now/);
+  const ran = await check({ ...d, cutoverHook: () => true, now: () => DAY }, { release: CORE, by: "owner" });
+  assert.equal(ran.events!.some((e) => e.id.startsWith("cutover-hook:")), false);
+  assert.equal(requested(), CORE);
 });
 
 test("a core release that imports another product, or one not graduated, is not this host's: legacy updates go on", async () => {
