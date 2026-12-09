@@ -205,7 +205,7 @@ test("an owner call reaches the owner only while live state backs it", async () 
         alert("n14", "Calendar still needs reconnecting.", { class: "access", connection: "calendar" }),
         call("n15", "core__task_create", { title: "Reconnect calendar", assignee: "owner", owner: { class: "access", connection: "calendar" }, marker: "source:calendar:outage" }),
         // A report is the owner's; naming an agent does not silently drop the flag.
-        call("n16", "core__task_create", { title: "Weekly agent review", assignee: { agent: "helper" }, report: true }),
+        call("n16", "core__task_create", { title: "Weekly agent review", body: "Collect the weekly agent review.", assignee: { agent: "helper" }, report: true }),
       ),
     },
     { events: answer("Done.") },
