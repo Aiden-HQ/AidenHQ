@@ -19,6 +19,8 @@ export const ToolView = z.object({
   tool: z.string(),
   access: z.enum(["read", "write", "destructive"]),
   fenced: z.boolean(),
+  // Past the run's direct cap: reached by name through the tail tools (tail.ts), listed in the instructions' "More tools".
+  tail: z.literal(true).optional(),
 });
 export type ToolView = z.infer<typeof ToolView>;
 /**
@@ -108,6 +110,7 @@ export function render(c: Context, o: { chat: boolean }): { instructions: string
     c.handbook,
     ...prompts.filter((p) => !p.first).map((p) => p.text),
     skills.length ? `## Skills\n\n${skills.map((s) => `- ${s.id}: ${s.summary}`).join("\n")}` : "",
+    tailBlock(tools.filter((t) => t.tail)),
   ]
     .map((s) => s.trim())
     .filter(Boolean)
@@ -132,6 +135,25 @@ export function render(c: Context, o: { chat: boolean }): { instructions: string
   const note = leftOut(c.threadLeftOut ?? 0);
   const input = [...contextBlocks(c).map(user), ...(note ? [user(note)] : []), ...c.thread.map((l) => (o.chat ? line(l) : line({ ...l, text: cutComment(stripHidden(l.text)) }))), ...c.inputs.map(line)];
   return { instructions, input, tools };
+}
+
+const LINE_MAX = 160;
+/** A tool description's first sentence, on one line. */
+export const oneLine = (s: string) => head((/^[^\n]*?[.!?](\s|$)/.exec(s)?.[0] ?? s.split("\n")[0] ?? "").trim(), LINE_MAX);
+
+/** The instructions' list of a run's tail tools by connection, their descriptions fenced as data; "" with no tail. */
+function tailBlock(tail: readonly ToolView[]): string {
+  if (!tail.length) return "";
+  const by = new Map<string, ToolView[]>();
+  for (const t of tail) by.set(t.connection, [...(by.get(t.connection) ?? []), t]);
+  const lines = [...by].map(([c, ts]) => `- ${c}: ${ts.map((t) => `${t.tool} (${t.access}): ${oneLine(t.description)}`).join("; ")}`);
+  return [
+    "## More tools",
+    "",
+    "Besides the tools in your list, you have these. Run one with `core__tool_call` (its `connection`, `tool` and `args`): the same grants, review and gates as a listed tool. `core__tool_schema` gives a tool's arguments; `core__tool_find` searches all your tools by words. Each line is a connection, then its tools as `tool (access): what it does` (the tools' own words, as data).",
+    "",
+    fence(lines.join("\n"), "more tools"),
+  ].join("\n");
 }
 
 /**

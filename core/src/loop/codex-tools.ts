@@ -10,6 +10,7 @@ import { suspends, type ToolView } from "./render.ts";
 import { coreToolOf } from "./tools.ts";
 import { formMarker, Questions } from "./core-kit.ts";
 import { askAndWait } from "./task-tools.ts";
+import { countUse, TAIL_TOOLS, tailCall, tailSignal } from "./tail.ts";
 
 // A Codex run's tools (ADR 0024): what the loop would offer its work item, less what can't run inside one MCP call. Each
 // call is validated against its tool's schema and run through the loop's own dispatch as the attempt that holds the box's
@@ -59,8 +60,13 @@ export const RunState = z.object({
 });
 export type RunState = z.infer<typeof RunState>;
 
-/** The tools a Codex run is offered, in the loop's order. */
+/** The tools a Codex run is offered, in the loop's order: every one is callable by name, the tail ones too. */
 export const codexTools = (offered: readonly ToolView[], untrusted: boolean): ToolView[] => offered.filter((t) => !HELD(t) && (!untrusted || UNTRUSTED_OK(t)));
+/** What a Codex run lists: its direct tools, and the tail tools when it has a tail (tail.ts). */
+export const listedTools = (tools: readonly ToolView[]): ToolView[] => {
+  const direct = tools.filter((t) => !t.tail);
+  return direct.length < tools.length ? [...direct, ...TAIL_TOOLS] : direct;
+};
 const asMcp = (t: ToolView): AgentTool => ({ name: t.name, description: t.description, inputSchema: t.parameters, ack: t.connection === "core" && t.access !== "read" });
 
 export type CodexCallsDeps = EnvDeps & {
@@ -86,11 +92,41 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
   const STALE = { text: "error: stale_authority: this run no longer holds its task", isError: true };
   return {
     async tools(caller) {
-      return (await offered(caller))?.tools.map(asMcp);
+      const got = await offered(caller);
+      return got && listedTools(got.tools).map(asMcp);
     },
-    async call(caller, name, args, id) {
+    async offers(caller, name) {
+      return (await offered(caller))?.tools.some((t) => t.name === name) === true;
+    },
+    async call(caller, asked, askedArgs, id) {
       const got = await offered(caller);
       if (!got) return STALE;
+      // A tail tool: find and schema answer from the run's own tools; a tail call is the call of the tool it names, so every check
+      // below (the step, replay, repeats, schema, dispatch, gates, counts) sees that tool. Find and schema are counted as calls.
+      const tail = tailCall(got.tools, new Set(listedTools(got.tools).map((t) => t.name)), asked, askedArgs);
+      if (tail && "answer" in tail) {
+        const call = hashOf([asked, askedArgs]);
+        const before = await readState(caller.ws, caller.sandbox);
+        if (before.streak?.call === call && before.streak.n >= REPEAT_MAX - 1) {
+          await tally(caller, call, undefined);
+          return { text: REPEATED, isError: true };
+        }
+        const miss = tail.miss;
+        if (miss !== undefined) await store.tx((tx) => tailSignal(tx, caller.ws, got.a.agent, `mcp:${caller.sandbox}:${caller.gen}:${id ?? randomUUID()}:${call}`, { query: miss }));
+        await tally(caller, call, tail.answer);
+        return tail.answer;
+      }
+      if (tail) {
+        const c = tail.call;
+        await store.tx((tx) => tailSignal(tx, caller.ws, got.a.agent, `mcp:${caller.sandbox}:${caller.gen}:${id ?? randomUUID()}:${hashOf([asked, askedArgs])}`, { connection: c.connection, tool: c.tool, found: c.view !== undefined }));
+        if (!c.view) {
+          const out = { text: `error: unknown_tool: you have no tool ${c.tool.slice(0, 80)} on ${c.connection.slice(0, 80)}; core__tool_find searches your tools`, isError: true };
+          await tally(caller, hashOf([asked, askedArgs]), out);
+          return out;
+        }
+      }
+      const name = tail?.call.view?.name ?? asked;
+      const args = tail?.call.args ?? askedArgs;
       // A retried request (the same id, tool and arguments, in this box generation) is the same step, so it never files a
       // second child or comment.
       const step = id === undefined ? `mcp:${randomUUID()}` : `mcp:${caller.sandbox}:${caller.gen}:${id}:${hashOf([name, args])}`;
@@ -98,18 +134,21 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
       // spent, a counter moved), and re-running it would answer with that state instead of what was already obtained.
       const before = await readState(caller.ws, caller.sandbox);
       // Only while the tool is still offered: a run that lost it (marked untrusted) gets no answer it had before.
-      const kept = id === undefined || !got.tools.some((t) => t.name === name) ? undefined : before.answers?.[step];
-      if (kept) return { text: kept.text, isError: kept.isError };
+      const real = got.tools.find((t) => t.name === name);
+      // The tool that answered, for the MCP's release checks (a tail call's is the tool it named, not core__tool_call).
+      const as = real ? { as: name, ack: asMcp(real).ack } : {};
+      const kept = id === undefined || !real ? undefined : before.answers?.[step];
+      if (kept) return { text: kept.text, isError: kept.isError, ...as };
       const call = hashOf([name, args]);
       // The same call already answered the same way REPEAT_MAX - 1 times in a row is not run again: its answer will not change.
       if (before.streak?.call === call && before.streak.n >= REPEAT_MAX - 1) {
         await tally(caller, call, undefined);
-        return { text: REPEATED, isError: true };
+        return { text: REPEATED, isError: true, ...as };
       }
       const out = await answer(got, caller, name, args, id, step);
       // A retried request already applied (one whose answer was not kept, such as an image) is counted once.
       if (out !== STALE && !(id !== undefined && before.applied?.includes(step))) await tally(caller, call, out);
-      return out;
+      return out === STALE ? out : { ...out, ...as };
     },
   };
 
@@ -179,6 +218,8 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
         if (did.read) s.reads = [...new Set([...(s.reads ?? []), did.read])].slice(-50);
         if (did.wrote) s.wrote = true;
       }
+      // The ranking of the agent's direct tools counts every call it made, listed or through its tail (tail.ts).
+      await countUse(tx, caller.ws, a.agent, tool, d.now());
       // A Codex turn's question ends the turn and its answer wakes the task: it is armed.
       if (r.armed || (isAsk(tool) && r.moved)) s.armed = true;
       s.created = env.counters.created;

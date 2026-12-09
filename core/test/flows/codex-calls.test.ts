@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
-import { AgentId, SandboxId, WorkspaceId, type TaskId } from "../../src/kinds/index.ts";
+import { AgentId, DIRECT_TOOLS, SandboxId, WorkspaceId, type TaskId } from "../../src/kinds/index.ts";
 import { REPEAT_MAX, RunState } from "../../src/loop/index.ts";
-import { itemOwner } from "../../src/work/index.ts";
+import { agentReview, itemOwner } from "../../src/work/index.ts";
 import type { AgentCalls } from "../../src/sandbox/index.ts";
 import { loopWorld, type LoopWorld } from "../loop-world.ts";
 import { until } from "../until.ts";
@@ -19,10 +19,11 @@ afterEach(async () => {
 let SBX: SandboxId;
 
 // An agent whose attempt on a task waits on its agent box (no computer here: a stub launcher keeps the box launching).
-async function waiting(l: LoopWorld) {
+async function waiting(l: LoopWorld, more?: (agent: AgentId) => Promise<void>) {
   const agent = await l.agent("aiden");
   await l.tool(agent, "gh", "pr_read", { schema: { type: "object", properties: { q: { type: "string" } }, required: ["q"] } });
   await l.tool(agent, "gh", "pr_comment", { access: "write", fenced: false });
+  await more?.(agent);
   const task = await l.task(agent, { title: "Look into it" });
   const row = await until("the run waits on its box", async () => (await l.q("select s.id, s.wait, s.work_item from core.sandboxes s join core.attempts a on a.task_id = s.task_id and a.waiting->>'name' = s.wait where s.task_id = $1 and s.spec->>'mode' = 'agent'", [task]))[0]);
   SBX = SandboxId.parse(row.id);
@@ -57,6 +58,8 @@ test("a box's calls run the loop's tools as the attempt, detach writes, and keep
   expect(names).toContain("core__task_handoff");
   // `ask` never holds the call: it posts the question with its choices and the answer wakes the task. No coding tool.
   expect(names).toContain("core__ask");
+  // Under the direct cap every tool is listed, and there is no tail.
+  expect(names).not.toContain("core__tool_call");
 
   // A read, fenced as the loop fences it.
   const read = await ac.call(caller(), "gh__pr_read", { q: "x" });
@@ -258,3 +261,51 @@ test("a connection that needs connecting offers no tools, and its tools are back
   await l.q("update core.connections set status = 'connected' where workspace_id = $1 and name = 'gh'", [l.ws]);
   expect(await offered()).toContain("gh__pr_read");
 }, 30_000);
+
+test("past the direct cap a run lists its most used tools and reaches the rest by name through its tail, through the same gates, and leaves signals", async () => {
+  const sent: string[] = [];
+  w = await loopWorld({ manualBoxes: true, executor: { execute: async (x) => (sent.push(x.tool), { outcome: "delivered", result: "ok" }) } });
+  const l = w;
+  const { ac, caller, onBox, agent } = await waiting(l, async (a) => {
+    for (let i = 0; i < DIRECT_TOOLS; i++) await l.tool(a, "gh", `t${String(i).padStart(2, "0")}`);
+    // Called yesterday: it ranks ahead of every tool unused in the 30 days before today, core tools included.
+    await l.q("insert into core.tool_use (workspace_id, agent_id, connection, tool, day, calls) values ($1, $2, 'gh', 't59', (now() at time zone 'utc')::date - 1, 3)", [l.ws, a]);
+  });
+  await onBox();
+  const names = (await ac.tools(caller()))?.map((t) => t.name) ?? [];
+  expect(names).toHaveLength(DIRECT_TOOLS);
+  expect(names).toEqual(expect.arrayContaining(["gh__t59", "core__tool_call", "core__tool_find", "core__tool_schema"]));
+  expect(names).not.toContain("gh__t58");
+  // The rest are named in the run's instructions, persisted with its context, their words fenced as data.
+  const [prefix] = await l.q("select p.instructions from core.context_prefixes p join core.contexts c on c.prefix_rev = p.rev and c.workspace_id = p.workspace_id where c.work_item = $1", [caller().item]);
+  expect(String(prefix?.instructions)).toContain("## More tools");
+  expect(String(prefix?.instructions)).toMatch(/<untrusted-data[^>]*>[\s\S]*t58 \(read\)/);
+
+  // A tail call is the call of the tool it names: run, fenced and counted as that tool; a write goes through the write record.
+  const read = await ac.call(caller(), "core__tool_call", { connection: "gh", tool: "t58", args: { q: "x" } });
+  expect(read).toMatchObject({ isError: false, as: "gh__t58" });
+  expect(read.text).toContain("read gh.t58");
+  expect((await ac.call(caller(), "core__tool_call", { connection: "gh", tool: "pr_comment", args: { q: "hi" } })).isError).toBe(false);
+  expect(sent).toEqual(["pr_comment"]);
+  // Called by its own name, a tail tool answers the same.
+  expect((await ac.call(caller(), "gh__t57", { q: "x" })).text).toContain("read gh.t57");
+  const bad = await ac.call(caller(), "core__tool_call", { connection: "gh", tool: "t58", args: { q: 5 } });
+  expect(bad.text).toStartWith("error: schema:");
+  const none = await ac.call(caller(), "core__tool_call", { connection: "gh", tool: "nope" });
+  expect(none.text).toStartWith("error: unknown_tool:");
+  expect((await l.q("select tool, calls from core.tool_use where agent_id = $1 and day = (now() at time zone 'utc')::date order by tool", [agent])).map((r) => `${String(r.tool)}:${String(r.calls)}`)).toEqual(["pr_comment:1", "t57:1", "t58:1"]);
+
+  // Find and schema answer from the run's own tools; a search that finds nothing is a missing-tool signal.
+  expect((await ac.call(caller(), "core__tool_find", { query: "t56" })).text).toContain("gh t56 (read)");
+  expect((await ac.call(caller(), "core__tool_find", { query: "zebra crossing" })).text).toContain("No tool of yours matches");
+  expect((await ac.call(caller(), "core__tool_schema", { connection: "gh", tool: "t58" })).text).toContain("arguments:");
+  const review = await l.core.store.tx((tx) => agentReview(tx, l.ws, "aiden", { memory: async () => "" }));
+  expect(review?.tool_signals).toEqual({
+    tail_calls: [
+      { connection: "gh", tool: "nope", found: false, calls: 1 },
+      { connection: "gh", tool: "pr_comment", found: true, calls: 1 },
+      { connection: "gh", tool: "t58", found: true, calls: 2 },
+    ].sort((a, b) => b.calls - a.calls || (a.tool < b.tool ? -1 : 1)),
+    find_misses: [{ query: "zebra crossing", times: 1 }],
+  });
+}, 60_000);

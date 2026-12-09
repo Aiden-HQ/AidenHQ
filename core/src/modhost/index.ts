@@ -126,6 +126,8 @@ export type ModuleHost = {
   skills(): SkillIndex;
   // Each connection's `guide` (when to use it), by connection name: the context's `guides()` port.
   guides(): ReadonlyMap<string, string>;
+  // The tools each agent's manifest grants one by one (`<connection>.<tool>`, by agent key): the context's `declared()` port.
+  declared(): ReadonlyMap<string, ReadonlySet<string>>;
   // Publishes one module revision's rows (the loader's entry on `module.changed`) against the loaded modules.
   publish(m: LoadedModule): Promise<{ ok: true } | { refused: string }>;
   // Converges the running modules on their rows after a `module` revision: the modules it started or stopped, and
@@ -796,6 +798,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     loaded: () => [...registry.modules.keys()].sort(),
     skills: () => skills,
     guides: () => new Map([...registry.modules.values()].flatMap((m) => Object.entries(m.manifest.connections ?? {}).flatMap(([n, c]) => (c.guide?.trim() ? [[n, c.guide.trim()] as const] : [])))),
+    declared: () =>
+      new Map([...registry.modules.values()].flatMap((m) => Object.entries(m.manifest.agents ?? {}).map(([key, a]) => [key, new Set(Object.entries(a.connections ?? {}).flatMap(([c, g]) => (Array.isArray(g) ? g.map((t) => `${c.replace(/\?$/, "")}.${t}`) : [])))] as const))),
     publish,
     converge,
     async agentStatus(module, view, agent) {

@@ -425,6 +425,7 @@ export async function agentReview(tx: Tx, ws: string, key: string, o: { memory: 
     apps: apps.slice(0, APPS_SHOWN).map((x) => ({ name: x.name, enabled: x.enabled, ...(x.own_repo ?? x.repo ? { repo: x.own_repo ?? x.repo } : {}), sources: x.sources ?? [] })),
     apps_more: apps.length > APPS_SHOWN,
     memory: await o.memory(a.id),
+    tool_signals: await tailSignals(tx, ws, a.id),
   };
   // Older runs give way first, down to 8, then older traces, down to 2: some trace of the newest runs always survives a full handbook page.
   const over = () => JSON.stringify(out).length > REVIEW_REPLY_MAX;
@@ -435,6 +436,32 @@ export async function agentReview(tx: Tx, ws: string, key: string, o: { memory: 
   while (over() && out.runs.length) cutRun();
   while (over() && out.traces.length) cutTrace();
   return out;
+}
+
+const SIGNALS_SHOWN = 15;
+const TailRow = z.object({ connection: z.string(), tool: z.string(), found: z.boolean(), n: z.coerce.number() });
+const MissRow = z.object({ query: z.string(), n: z.coerce.number() });
+/**
+ * An agent's tool signals over the event window (the loop's `tool.tail_call` and `tool.find_miss`): the tools it reached by name
+ * because they are not in its direct list, most called first (`found: false`: one it asked for and is not offered), and the
+ * searches for a tool that found none. A tool called often enough joins its list by itself the next day; a miss is a tool or
+ * grant the agent lacks, or one its handbook names wrong.
+ */
+async function tailSignals(tx: Tx, ws: string, agent: string) {
+  const calls = await tx.query(
+    `select body->>'connection' as connection, body->>'tool' as tool, (body->>'found')::boolean as found, count(*) as n from events.log
+     where workspace_id = $1 and kind = 'tool.tail_call' and body->>'agent' = $2 group by 1, 2, 3 order by n desc, 1, 2 limit $3`,
+    [ws, agent, SIGNALS_SHOWN],
+  );
+  const misses = await tx.query(
+    `select lower(body->>'query') as query, count(*) as n from events.log where workspace_id = $1 and kind = 'tool.find_miss' and body->>'agent' = $2
+     group by 1 order by n desc, 1 limit $3`,
+    [ws, agent, SIGNALS_SHOWN],
+  );
+  return {
+    tail_calls: calls.rows.map((r) => { const c = TailRow.parse(r); return { connection: c.connection, tool: c.tool, found: c.found, calls: c.n }; }),
+    find_misses: misses.rows.map((r) => { const m = MissRow.parse(r); return { query: m.query, times: m.n }; }),
+  };
 }
 
 /** What a trimmed review read keeps longest. */

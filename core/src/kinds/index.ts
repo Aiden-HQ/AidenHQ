@@ -203,6 +203,12 @@ export function withoutGoalArg(schema: Record<string, unknown>): Record<string, 
  * Its deferral protocol takes no higher floor than this, so a request under it carries `deferred_tools` asking for none.
  */
 export const TOOL_SEARCH_LIMIT = 100;
+/**
+ * The functions of ours a run lists directly, core and connection tools together (the harness's own built-ins are not ours and
+ * not counted): its most used, by its own calls, then the fleet's, then its manifest's named tools. The rest are reached by
+ * name through the tail tools (`core__tool_call`, `_find`, `_schema`), which count among these when there is a tail.
+ */
+export const DIRECT_TOOLS = 60;
 /** Why a catalog tool can't be offered to a model, if it can't: its model name, or an input schema it has but can't be read. */
 export function toolUnavailable(connection: string, tool: string, schema: unknown): string | undefined {
   const name = modelToolName(connection, tool);

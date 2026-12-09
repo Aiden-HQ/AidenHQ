@@ -358,6 +358,8 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
       await prune(store, ws, events);
       // Flow's churn keeps the window its read needs (30 days of maturing and 30 of rewrites) and a margin.
       await store.pool.query("delete from core.flow_churn where workspace_id = $1 and merged_at < $2", [ws, new Date(now - 120 * DAY)]);
+      // The tool ranking reads the 30 days before a run's day (the loop's tail.ts RANK_DAYS); older counts go.
+      await store.pool.query("delete from core.tool_use where workspace_id = $1 and day < $2::date", [ws, new Date(now - 31 * DAY).toISOString().slice(0, 10)]);
       // A file staged for a message that never landed (its reply refused) goes after a day.
       await store.pool.query("delete from core.staged_files where workspace_id = $1 and created_at < $2", [ws, new Date(now - DAY)]);
       await inWs(ws, async (w) => {

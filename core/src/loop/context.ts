@@ -11,6 +11,7 @@ import type { CoreToolView } from "./core-kit.ts";
 import { PromptApplies, render, suspends, ToolView, type Context, type Down, type Envelope, type Facts, type Item, type Line, type ModulePrompt } from "./render.ts";
 import type { SkillIndex } from "./skills.ts";
 import { THREAD_BUDGET, THREAD_EACH } from "./fence.ts";
+import { tailOf, toolUse } from "./tail.ts";
 
 // The context shell: one read transaction loads what a work item's first attempt renders, and the rendered text is
 // persisted once per work item, so every attempt of the item (engine retries, P5, a contract successor) sends the same
@@ -29,6 +30,8 @@ export type ContextDeps = {
   modules(): string[];
   // The core tools (connection `core`), always offered unless a recipe scope leaves them out.
   coreTools(): CoreToolView[];
+  // The tools each agent's manifest names one by one (`<connection>.<tool>`, by agent key): the ranking's last word before names.
+  declared?(): ReadonlyMap<string, ReadonlySet<string>>;
   attests(connection: string): boolean;
   now(): Date;
   log(msg: string, fields?: Record<string, unknown>): void;
@@ -137,6 +140,9 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
   const held = new Set(granted.map((t) => `${t.connection}.${t.tool}`));
   const local = d.coreTools().filter((l) => !l.granted || (agent.settler && l.settler && !held.has(`core.${l.view.tool}`)));
   const tools = [...granted.filter(inScope), ...local.filter((l) => l.outcome || inScope(l.view)).map((l) => l.view)].filter((t) => !(chat && waits(t)));
+  // Past the direct cap, the least used go to the run's tail (tail.ts): ranked once, persisted with the item's context.
+  const tail = await tailOf(tools, () => toolUse(tx, ref.ws, ref.agent, at), d.declared?.().get(agent.key) ?? new Set());
+  const offered = tools.map((t) => (tail.has(`${t.connection}.${t.tool}`) ? { ...t, tail: true as const } : t));
   const names = new Set<string>();
   for (const t of tools) {
     if (names.has(t.name)) throw new Error(`two tools are offered as ${t.name}`);
@@ -257,7 +263,7 @@ export async function loadContext(tx: Tx, ref: Ref, d: ContextDeps, at: Date): P
       modules: d.modules(),
       modulePrompts,
       skills,
-      tools,
+      tools: offered,
       facts: d.facts(),
       now: at,
       memory: await memoryView(tx, ref.ws, ref.agent, at),
