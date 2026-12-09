@@ -273,3 +273,12 @@ test("an agent's page keeps its open tasks when finished ones are more recent", 
   expect(tasks.filter((t) => t.status === "open").map((t) => t.task.title)).toContain("still open");
   expect(tasks.filter((t) => t.status === "done")).toHaveLength(20);
 });
+
+test("an off shipped module's teammate is listed from its manifest facts, not on the team, with its unconnected connections", async () => {
+  let reg: Registry | undefined;
+  const facts = [{ name: "loops", title: "Loops", description: "d", needs: [], connections: ["loops_chat"], runs: true, agents: [{ key: "tess", name: "Tess", teammate: { job: "Chases loops", sample: "Chased Dana." } }, { key: "bad", name: "Bad", teammate: { job: 7 } }] }];
+  const x = await open({ modules: { registry: () => reg, catalogue: () => facts } });
+  reg = registryOf(x.ws, []);
+  const list = Teammates.parse((await x.call("GET", "/api/teammates")).body);
+  expect(list.rows).toEqual([{ ref: "loops:tess", key: "tess", name: "Tess", job: "Chases loops", sample: "Chased Dana.", module: "loops", onTeam: false, connections: ["loops_chat"], face: null, staff: [] }]);
+});

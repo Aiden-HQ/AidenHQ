@@ -149,7 +149,6 @@ export function Hire({ setup, install, onSignIn }: { setup?: string; install?: s
         mates={mates ?? []}
         mods={mods}
         tiles={conns ? [...conns.tiles, ...conns.added] : []}
-        library={q.data?.library ?? []}
         owner={session?.role !== "member"}
         onClose={() => setPane(null)}
         onAdd={(m) => void add(m)}
@@ -286,14 +285,11 @@ function TeammateCard({ row, i, marked, mod, onAdd, onOpen, onSignIn }: { row: T
  * connected, then the one action. A connection with a sign-in connects here; any other opens its page on Connections.
  * Only the owner hires; the pane says so rather than offering a button that would be refused.
  */
-function HirePane({ pane, mates, mods, tiles, library, owner, onClose, onAdd }: { pane: { mate: string } | { module: string } | null; mates: TeammateRow[]; mods: ModuleRow[]; tiles: ConnectionTile[]; library: Listing[]; owner: boolean; onClose: () => void; onAdd: (m: ModuleRow) => void }) {
+function HirePane({ pane, mates, mods, tiles, owner, onClose, onAdd }: { pane: { mate: string } | { module: string } | null; mates: TeammateRow[]; mods: ModuleRow[]; tiles: ConnectionTile[]; owner: boolean; onClose: () => void; onAdd: (m: ModuleRow) => void }) {
   const row = pane && "mate" in pane ? mates.find((r) => r.ref === pane.mate) : undefined;
   const mod = pane ? mods.find((m) => m.name === ("mate" in pane ? row?.module : pane.module)) : undefined;
   const title = row ? `${row.name} · ${row.job}` : mod?.title ?? "";
-  // A module that is off declares no teammate yet: what its marketplace listing says it does and needs stands in.
-  const listed = !row && mod ? library.find((l) => l.name === mod.name) : undefined;
-  const connected = new Set(tiles.filter((t) => t.view.state === "connected").map((t) => t.name));
-  const needs = row?.onTeam ? row.connections : listed ? listed.consent.needs.filter((n) => !connected.has(n)) : [];
+  const needs = row?.onTeam ? row.connections : [];
   return (
     <Dialog
       open={!!pane && !!(row || mod)}
@@ -312,7 +308,7 @@ function HirePane({ pane, mates, mods, tiles, library, owner, onClose, onAdd }: 
           <p>{row.sample || mod?.description}</p>
         </div>
       )}
-      {!row && mod && <p>{listed?.consent.sample || mod.description}</p>}
+      {!row && mod && <p>{mod.description}</p>}
       {mod && mod.requires.length > 0 && <p className="hire-pane-note">Needs {mod.requires.join(", ")} turned on too.</p>}
       {row && row.staff.length > 0 && <p className="hire-pane-note">Behind the scenes: {row.staff.join(", ")}.</p>}
       {needs.length > 0 && (

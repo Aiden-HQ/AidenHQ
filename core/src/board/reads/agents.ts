@@ -1,6 +1,6 @@
 import { z } from "zod";
 import type { AgentId, WorkspaceId } from "../../kinds/index.ts";
-import type { Registry } from "../../modhost/index.ts";
+import type { Facts, Registry } from "../../modhost/index.ts";
 import { isEnvelope } from "../../policy/index.ts";
 import { validZone } from "../../settings/index.ts";
 import type { Tx } from "../../store/index.ts";
@@ -296,7 +296,7 @@ export async function recommended(tx: Tx, ws: WorkspaceId, connected: string[], 
 
 const TIER_ORDER = { official: 0, local: 1, "third-party": 2 } as const;
 /** Every teammate the loaded modules declare, official first; `first` follows Get started's recommendation. */
-export async function teammates(tx: Tx, ws: WorkspaceId, reg: Registry | undefined): Promise<Teammates> {
+export async function teammates(tx: Tx, ws: WorkspaceId, reg: Registry | undefined, shipped: readonly Facts[] = []): Promise<Teammates> {
   if (!reg) return { rows: [], first: null };
   const agents = await tx.query("select key, enabled, module from core.agents where workspace_id = $1", [ws]);
   const live = new Map(agents.rows.map((x) => z.object({ key: z.string(), enabled: z.boolean(), module: z.string().nullable() }).parse(x)).map((a) => [a.key, a]));
@@ -313,7 +313,16 @@ export async function teammates(tx: Tx, ws: WorkspaceId, reg: Registry | undefin
       return [{ ref: `${m.name}:${key}`, key, name: a.name, job: t.job, sample: t.sample, module: m.name, onTeam: Boolean(g?.enabled && g.module === m.name), connections, face: t.face, staff: t.staff }];
     }),
   );
-  const pick = await recommended(tx, ws, conns.filter((c) => c.status === "connected").map((c) => c.name), teammateOrder(reg));
+  // A shipped module that is off isn't loaded, so its manifest facts stand in: the owner sees who it would add before turning it on.
+  const connected = new Set(conns.filter((c) => c.status === "connected").map((c) => c.name));
+  const offRows: TeammateRow[] = shipped.filter((f) => !reg.modules.has(f.name)).flatMap((f) =>
+    f.agents.flatMap((a) => {
+      const t = teammateOf(a.teammate);
+      return t ? [{ ref: `${f.name}:${a.key}`, key: a.key, name: a.name, job: t.job, sample: t.sample, module: f.name, onTeam: false, connections: f.connections.filter((c) => !connected.has(c)), face: t.face, staff: t.staff }] : [];
+    }),
+  );
+  rows.push(...offRows);
+  const pick = await recommended(tx, ws, [...connected], teammateOrder(reg));
   return { rows, first: rows.find((r) => r.key === pick?.key)?.ref ?? null };
 }
 

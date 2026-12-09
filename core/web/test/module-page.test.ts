@@ -186,7 +186,9 @@ describe("Library readiness", () => {
     kernel((p) => (p === "/api/modules" ? { modules: [], library: [listing], problems: [] } : p === "/api/marketplaces" ? { marketplaces: [] } : p === "/api/connections" ? { tiles: [], added: [tile], groups: [] } : undefined));
     const el = await mount(createElement(LibraryView, { onSignIn: () => {} }));
     await settle();
-    expect(el.textContent).not.toContain("not connected");
+    const need = () => [...el.querySelectorAll(".lib-needs *")].map((n) => n.textContent);
+    // The listing shows its need, and the added connection settles it: not "not connected".
+    expect(need()).toEqual(["mine"]);
   });
 });
 

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { z } from "zod";
 
 /** What a suggestion reads from a manifest. */
-export type Facts = { name: string; title: string; description: string; needs: string[]; connections: string[]; /** Some routine of it is not shipped paused: turning it on starts something. */ runs: boolean };
+export type Facts = { agents: { key: string; name: string; teammate: unknown }[]; name: string; title: string; description: string; needs: string[]; connections: string[]; /** Some routine of it is not shipped paused: turning it on starts something. */ runs: boolean };
 /** One suggested module: what it does, and the connected modules that make it fit. */
 export type Suggestion = { name: string; title: string; description: string; because: string[] };
 
@@ -16,6 +16,7 @@ const Raw = z.object({
   description: z.string().catch(""),
   needs: z.array(z.string()).catch([]),
   connections: z.record(z.string(), z.unknown()).catch({}),
+  agents: z.record(z.string(), z.object({ name: z.string(), teammate: z.unknown().optional() })).catch({}),
   routines: z.record(z.string(), z.object({ status: z.string().optional() })).catch({}),
 });
 
@@ -28,7 +29,7 @@ export function catalogue(dir: string): Facts[] {
     try {
       if (!lstatSync(file).isFile()) continue;
       const m = Raw.safeParse(Bun.YAML.parse(readFileSync(file, "utf8")));
-      if (m.success && m.data.name === e.name) out.push({ name: m.data.name, title: m.data.title || m.data.name, description: m.data.description, needs: m.data.needs, connections: Object.keys(m.data.connections), runs: Object.values(m.data.routines).some((r) => r.status !== "paused") });
+      if (m.success && m.data.name === e.name) out.push({ agents: Object.entries(m.data.agents).map(([key, a]) => ({ key, name: a.name, teammate: a.teammate })), name: m.data.name, title: m.data.title || m.data.name, description: m.data.description, needs: m.data.needs, connections: Object.keys(m.data.connections), runs: Object.values(m.data.routines).some((r) => r.status !== "paused") });
     } catch {
       // ignore: a folder with no readable manifest is the loader's to report; here it is simply not offered
       continue;
