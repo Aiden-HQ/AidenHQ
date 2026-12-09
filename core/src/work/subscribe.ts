@@ -173,6 +173,7 @@ async function routineTask(w: W, s: { id: string; agent_id: AgentId; task_id: Ta
 const MODULE_BATCH = 50;
 const MODULE_LANES = 4;
 const SLOW_HANDLER_MS = 50;
+const SLOW_PASS_MS = 1000;
 const HANDLE_MS = 30_000;
 const POISON_TRIES = 3;
 
@@ -601,13 +602,16 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
   };
 
   const pass = async () => {
+    const t0 = performance.now();
     if (o.route) await o.route();
+    const t1 = performance.now();
     const agents = await store.pool.query("select s.workspace_id, s.id from core.subscriptions s where (s.task_id is not null or s.routine is not null) and s.owner_kind = 'agent' and s.state = 'active'");
     // One subscription's failure is logged and the rest go on.
     const each = async <T extends { id: string }>(list: T[], fn: (s: T) => Promise<void>) => {
       for (const s of list) await fn(s).catch((err: unknown) => console.error(`consumer: subscription ${s.id} failed`, err));
     };
     await each(agents.rows.map((r) => z.object({ workspace_id: WorkspaceId, id: z.string() }).parse(r)), agentPass);
+    const t2 = performance.now();
     if (!ports.workspace) return;
     const modules = await store.pool.query("select workspace_id, id, module, handler, position, filter, state, tries from core.subscriptions where owner_kind = 'module' and state = 'active' and workspace_id = $1 order by module, handler", [ports.workspace]);
     // Modules run side by side (a few at a time, for the store's pool), each module's subscriptions in turn, so one slow
@@ -623,6 +627,8 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
         });
     };
     await Promise.all(Array.from({ length: MODULE_LANES }, lane));
+    const t3 = performance.now();
+    if (t3 - t0 >= SLOW_PASS_MS) console.warn(`consumer: pass took ${Math.round(t3 - t0)} ms (route ${Math.round(t1 - t0)}, agents ${Math.round(t2 - t1)}, modules ${Math.round(t3 - t2)})`);
     // A subscription still behind after a full page goes again at once, rather than one page per kick.
     if (more) loop.kick();
   };

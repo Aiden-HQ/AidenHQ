@@ -355,6 +355,15 @@ test("a subscription for a rare kind catches up over thousands of other events i
     expect(s.handled).toHaveLength(1);
   }));
 
+test("a subscription behind by many pages drains them on one kick", () =>
+  run(async (s) => {
+    const sub = await s.sub();
+    await s.postAll(Array.from({ length: 120 }, (_, i) => ({ id: `b${i}` })));
+    await s.w.core.pass();
+    expect(BigInt((await s.subRow(sub)).position)).toBe(await s.head());
+    expect(s.handled.map((b) => b.length)).toEqual([50, 50, 20]);
+  }));
+
 test("a failure that names a reset parks the subscription until then: no retry before it, no try counted, nothing poisoned", () =>
   run(async (s) => {
     const sub = await s.sub();
