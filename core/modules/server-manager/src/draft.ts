@@ -17,9 +17,11 @@ export function refusedAt(saved: unknown[]): number[] {
 export function proposeMachines(draft: unknown, savedList: unknown, discardRefused = false): Record<string, unknown> {
   const problems = listProblems(draft);
   if (problems.length || !Array.isArray(draft)) return { problems, changes: [] };
+  // A saved value that is no list at all is refused whole.
+  const malformed = savedList != null && !Array.isArray(savedList);
   const raw = Array.isArray(savedList) ? savedList : [];
   const refused = new Set(refusedAt(raw));
-  if (refused.size && !discardRefused) return { problems: listProblems(raw), changes: [] };
+  if ((refused.size || malformed) && !discardRefused) return { problems: listProblems(savedList), changes: [] };
   const saved = raw.flatMap((e, i) => (!refused.has(i) && isMap(e) ? [{ name: String(e.name), entry: e }] : []));
   const was = new Map(saved.map((m) => [m.name, JSON.stringify(withDefaults(m.entry))]));
   const entries = draft.filter(isMap);
@@ -28,6 +30,7 @@ export function proposeMachines(draft: unknown, savedList: unknown, discardRefus
     ...names.filter((n) => !was.has(n)).map((n) => `${n} added`),
     ...saved.filter((m) => !names.includes(m.name)).map((m) => `${m.name} removed`),
     ...entries.filter((e) => was.has(String(e.name)) && JSON.stringify(withDefaults(e)) !== was.get(String(e.name))).map((e) => `${String(e.name)} changed`),
+    ...(malformed ? ["the saved list removed (it was refused)"] : []),
     ...[...refused].map((i) => `${isMap(raw[i]) && typeof raw[i].name === "string" && raw[i].name ? raw[i].name : `entry ${i + 1}`} removed (it was refused)`),
   ];
   return { problems: [], changes, _aidenhq: { settings_change: changes.length ? [{ kind: "setting", key: "servers_machines", value: draft }] : [] } };

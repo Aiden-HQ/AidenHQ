@@ -391,7 +391,7 @@
       $("addbtn").disabled = false;
       drafts = {}; added = []; lastGood = { drafts: {}, removing: new Set(), added: [] }; removing = new Set(); proposedBefore = false; discardRefused = false; draw();
       $("discardbtn").hidden = !saved.length;
-      if (saved.length) say(`A saved server has a problem and isn't listed: ${saved[0].field} ${saved[0].message}. Edits are held until you remove it: this page won't drop it unseen.`, true);
+      if (saved.length) say(`${saved.length === 1 ? "A saved server has a problem and isn't listed" : saved.length + " saved servers have problems and aren't listed"}: ${saved.map((p) => `${p.field} ${p.message}`).join("; ")}. Edits are held until you remove it: this page won't drop it unseen.`, true);
     } catch (e) { say(e.message, true); }
   }
   start("server-manager", load);

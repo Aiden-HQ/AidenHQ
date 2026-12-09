@@ -29,3 +29,10 @@ test("a saved entry the module refuses is kept unless the owner chooses to remov
   expect(proposeMachines([keep], [keep, stale], true).changes).toEqual(["old-box removed (it was refused)"]);
   expect(proposeMachines([keep], [keep, null, stale], true).changes).toEqual(["entry 2 removed (it was refused)", "old-box removed (it was refused)"]);
 });
+
+test("a saved value that is no list is refused whole until the owner chooses to remove it", () => {
+  const keep = { name: "vm-one", address: "vm-one.test", user: "ops", key: "vm-one-key" };
+  expect(proposeMachines([keep], { oops: true }).changes).toEqual([]);
+  expect(proposeMachines([keep], { oops: true }, true).changes).toEqual(["vm-one added", "the saved list removed (it was refused)"]);
+  expect(proposeMachines([], "nonsense", true).changes).toEqual(["the saved list removed (it was refused)"]);
+});
