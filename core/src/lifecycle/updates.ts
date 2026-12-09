@@ -47,8 +47,8 @@ function hostAlert(store: Store, ws: WorkspaceId, now: () => Date) {
   return {
     /** Answers whether a module subscribes to it (monitoring on): with none, nobody files the task and the owner is told instead. */
     /** The host rebooted itself when idle: an event the fleet reads, never a notice to the owner. */
-    async rebooted(id: string, text: string): Promise<void> {
-      await fileHostReboot(store, ws, { id, text, at: now() });
+    async rebooted(id: string, text: string, at: Date): Promise<void> {
+      await fileHostReboot(store, ws, { id, text, at });
     },
     async alert(id: string, text: string, core: boolean): Promise<boolean> {
       await fileHostAlert(store, ws, { id, text, severity: core ? "critical" : "warning", at: now() });

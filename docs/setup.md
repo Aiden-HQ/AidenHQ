@@ -127,8 +127,9 @@ both fail; that is expected, and step 3 makes the local mirror.)
 One run sets up the whole machine. It is idempotent: if it stops partway, fix the cause and run it again. It:
 
 1. installs system packages, Docker, Node 24, gVisor, gocryptfs and
-   Tailscale (`ops/vm/setup.sh`), and turns on automatic security updates (when `/var/run/reboot-required` exists the updater reboots the host by itself, idle and in the quiet
-   window, `docs/operations.md`);
+   Tailscale (`ops/vm/setup.sh`), and turns on automatic security updates (this installer never reboots by itself: reboot when
+   `/var/run/reboot-required` exists, or on Debian when `uname -r` is older than the newest installed kernel. A host on the core
+   updater reboots itself when idle, `docs/operations.md` "Idle reboot");
 2. joins the tailnet with `TS_AUTHKEY` as `aidenhq-<you>` (unless the VM is already on it, or `BOARD_HOST` is set);
 3. writes `.env` and `config/runner.yaml` (job tuning), and runs `scripts/bootstrap.sh` (secrets folder, generated tokens, data
    folders);

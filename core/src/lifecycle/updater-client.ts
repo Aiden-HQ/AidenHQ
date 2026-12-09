@@ -140,7 +140,7 @@ type UpdateLoopDeps = {
   review: UpdateReviewer;
   owner: OwnerNotice;
   /** An updater alert, told to the fleet's operator (the `host.alert` event the monitoring module files a task from); answers whether a subscriber will file it. */
-  host: { alert(id: string, text: string, core: boolean): Promise<boolean>; rebooted(id: string, text: string): Promise<void> };
+  host: { alert(id: string, text: string, core: boolean): Promise<boolean>; rebooted(id: string, text: string, at: Date): Promise<void> };
   /** A release that is running, settled and healthy, told to the fleet as the `deploy.settled` event (once per release: a repeat is a no-op). */
   deployed(e: Deployed): Promise<void>;
   /** The kernel's own check of a healthy release in its first day (problems.ts): it runs beside the loop, never in its way. */
@@ -180,7 +180,7 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
     for (const a of s.alerts) {
       // The host's own idle reboot (the updater's `reboot:` id): the fleet's log, never the owner.
       if (a.id.startsWith("reboot:")) {
-        await d.host.rebooted(a.id, a.text);
+        await d.host.rebooted(a.id, a.text, new Date(a.at));
         await d.client.ack([a.id]);
         continue;
       }
