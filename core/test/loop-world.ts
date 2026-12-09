@@ -34,6 +34,8 @@ export type LoopWorld = World & {
   replyAs(agent: AgentId, ...r: Reply[]): void;
   /** Every call the scripted boxes made, in order; with an agent, only its. */
   calls(agent?: AgentId): BoxCall[];
+  /** Forgets the scripts, the calls made, the requests the fake received and the clock's move: a shared world's next test starts with none. */
+  forget(): void;
   /** What each agent box was launched with (its turn prompt, handbook, model), oldest first; with an agent, only its. */
   specs(agent?: AgentId): Promise<BoxSpec[]>;
   stream: StreamBus;
@@ -206,6 +208,12 @@ export async function loopWorld(
     or,
     replyAs: (agent: AgentId, ...r: Reply[]) => void scripts.set(agent, [...(scripts.get(agent) ?? []), ...r]),
     calls: (agent?: AgentId) => made.filter((c) => !agent || c.agent === agent),
+    forget() {
+      scripts.clear();
+      made.length = 0;
+      or.requests.length = 0;
+      w.clock.offsetMs = 0;
+    },
     specs: async (agent?: AgentId) =>
       (await w.q("select id, agent_id, task_id, spec from core.sandboxes where spec->>'mode' = 'agent' and ($1::uuid is null or agent_id = $1) order by created_at", [agent ?? null])).map((r) => ({
         ...BoxSpecRow.parse(r["spec"]),
