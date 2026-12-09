@@ -174,6 +174,9 @@ async function asSchemaRole(databaseUrl: string, as: { ws: WorkspaceId; role: st
     await c.query(`set local statement_timeout = ${DDL_MS}`);
     await c.query(`set local lock_timeout = ${DDL_MS}`);
     await c.query(`set local search_path = ${ident(schema)}`);
+    // The apps' grant reconcile holds this lock: taken before any DDL, so a grant never lands on a view this load drops and
+    // the two never wait on each other's catalog rows.
+    await c.query("select pg_advisory_xact_lock(hashtext('core.apps.reconcile:' || $1))", [ws]);
     const before = await existing(run, schema);
     for (const t of decl.tables) refuseChanges(schema, t, before);
     for (const sql of statements) await run(sql);
@@ -194,8 +197,6 @@ async function asSchemaRole(databaseUrl: string, as: { ws: WorkspaceId; role: st
       } catch (e) {
         if (!(e instanceof pg.DatabaseError) || e.code !== "42P16") throw e;
         await c.query("rollback to savepoint view_replace");
-        // The apps' grant reconcile holds this lock, so no grant lands on the old view between the read below and the drop.
-        await c.query("select pg_advisory_xact_lock(hashtext('core.apps.reconcile:' || $1))", [ws]);
         const readers = await run(
           `select distinct a.grantee::regrole::text as role from pg_class c, aclexplode(c.relacl) a
            where c.oid = $1::regclass and a.privilege_type = 'SELECT' and a.grantee <> c.relowner and a.grantee <> 0`,
