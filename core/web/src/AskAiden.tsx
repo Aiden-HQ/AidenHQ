@@ -63,7 +63,10 @@ function AskPanel({ mobile, go, onSignIn, toast }: Props) {
   const handoffs = useRef(sendRequests());
   // A chat opened from elsewhere (a Home step) shows its conversation, not the list the panel was last on.
   useEffect(() => {
-    const h = (e: Event) => void ((e as CustomEvent<{ chat?: string }>).detail?.chat && setHistory(false));
+    const h = (e: Event) => {
+      const d = (e as CustomEvent<{ chat?: string; text?: string }>).detail;
+      if (d?.chat || d?.text) setHistory(false);
+    };
     window.addEventListener("aidenhq:ask", h);
     return () => window.removeEventListener("aidenhq:ask", h);
   }, []);
