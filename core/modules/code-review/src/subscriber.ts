@@ -220,7 +220,12 @@ async function onComment(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Deli
   if (!entry || entry.repo !== repo || !onPr || d.author_kind !== "owner" || typeof d.number !== "number") return [];
   if (WHY.test(first)) return [{ position: e.position, kind: "create_task", agent: AGENT, markers: [`why:${e.position}`], title: `Code review question: ${repo}#${d.number}`.slice(0, 200), body: `A member asked about a review on ${repo}#${d.number} (${text(b.url)}). Read the question with github_pr_threads or github_issue_read, answer it in one short comment as your handbook says, and finish.` }];
   if (!COMMAND.test(first)) return [];
-  const pr = (await tx.query("select head, open, tier from prs where repo = $1 and number = $2", [repo, d.number])).rows[0];
+  let pr = (await tx.query("select head, open, tier, base_ref, draft, fork, author, association, own from prs where repo = $1 and number = $2", [repo, d.number])).rows[0];
+  // A backlog PR (open at the repo's first look, recorded unclassified) waits for this command (legacy): its head is classified now.
+  if (pr?.open === true && typeof pr.head === "string" && pr.tier === null) {
+    await classifyHead(ctx, tx, entry, { repo, number: d.number, head: pr.head, base: null, base_ref: text(pr.base_ref), draft: pr.draft === true, fork: pr.fork === true, author: text(pr.author), association: text(pr.association), own: pr.own === true, open: true, merged: false }, false);
+    pr = (await tx.query("select head, open, tier from prs where repo = $1 and number = $2", [repo, d.number])).rows[0];
+  }
   const found = pr && pr.open === true ? tierOf(entry, text(pr.tier)) : undefined;
   if (!found || typeof pr?.head !== "string") return [];
   const at = { repo, number: d.number, head: pr.head };
@@ -319,7 +324,8 @@ async function onResync(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Deliv
     if (typeof p.number !== "number" || typeof p.head !== "string") continue;
     const row = rows.get(p.number);
     if (!row && rows.size === 0 && p.number !== newest) {
-      await tx.query("insert into prs (repo, number, head, base_ref, draft, fork, author) values ($1, $2, $3, $4, $5, $6, $7) on conflict do nothing", [repo, p.number, p.head, text(p.base_ref), p.draft === true, p.fork === true, text(p.author)]);
+      // The author's facts as an event carries them (prOf), so `aiden review` classifies the PR as its opening would have.
+      await tx.query("insert into prs (repo, number, head, base_ref, draft, fork, author, association, own) values ($1, $2, $3, $4, $5, $6, $7, $8, $9) on conflict do nothing", [repo, p.number, p.head, text(p.base_ref), p.draft === true, p.fork === true, text(p.author), p.author_kind === "owner" ? "MEMBER" : "", p.author_kind === "agent" && p.fork !== true]);
       continue;
     }
     const kind = !row ? "pull_request.opened"
