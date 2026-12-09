@@ -51,6 +51,9 @@ const NEVER_UNTRUSTED = new Set(["code.code_session", "code.push", "code.push_re
 const sha256 = (s: string) => createHash("sha256").update(s).digest("hex");
 const bare = (key: string) => key.replace(/\?$/, "");
 const optional = (key: string) => key.endsWith("?");
+/** An agent's listed skills as it holds them: `module.skill?` is held only while that skill is loaded (as `connection?` is), the rest as listed. */
+const heldSkills = (listed: readonly string[] | undefined, index: SkillIndex): string[] =>
+  (listed ?? []).flatMap((s) => (optional(s) ? (index.has(bare(s)) ? [bare(s)] : []) : [s]));
 // A path a manifest names: a plain file in the module's own verified tree (never under node_modules, which the digest
 // skips), read by the kernel only after its real path is checked.
 const inside = (m: LoadedModule, rel: string, what: string): string => {
@@ -133,14 +136,14 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
 
   // (2) Agents. Handbook: the module's agents/<key>/AGENTS.md, then the instance's rules for the agent.
   for (const [key, a] of agents) {
-    for (const s of a.skills ?? []) if (!skills.has(s)) refuse(`agent ${key} lists skill ${s}, which no loaded module has: add skills/${s.split(".")[1] ?? s}/SKILL.md to module ${s.split(".")[0] ?? "?"}, or drop it`);
+    for (const s of a.skills ?? []) if (!optional(s) && !skills.has(s)) refuse(`agent ${key} lists skill ${s}, which no loaded module has: add skills/${s.split(".")[1] ?? s}/SKILL.md to module ${s.split(".")[0] ?? "?"}, or drop it (write ${s}? to use it only while its module is loaded)`);
     const handbook = [readFileSync(inside(m, `agents/${key}/AGENTS.md`, `agent ${key}'s handbook`), "utf8").trim(), o.instance?.agentRules[key]?.trim()].filter(Boolean).join("\n\n");
     const up = await tx.query(
       `insert into core.agents (workspace_id, key, name, model, effort, skills, module, description) values ($1, $2, $3, $4, $5, $6, $7, $8)
        on conflict (workspace_id, key) do update set model = excluded.model, effort = excluded.effort, skills = excluded.skills
        where core.agents.module = excluded.module
        returning id`,
-      [ws, key, a.name, a.model ?? "role:default", a.effort ?? null, [...new Set([...(a.skills ?? []), ...extraOf(key)])], m.name, a.description ?? ""],
+      [ws, key, a.name, a.model ?? "role:default", a.effort ?? null, [...new Set([...heldSkills(a.skills, skills), ...extraOf(key)])], m.name, a.description ?? ""],
     );
     const id = AgentId.parse(Row.parse(up.rows[0] ?? refuse(`agent ${key} belongs to another module`)).id);
     const seeds: [Extract<Subject, { kind: "agent" }>["field"], unknown][] = [
@@ -164,7 +167,7 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
   for (const r of (await tx.query("select key, module, skills from core.agents where workspace_id = $1 and module is not null and module <> $2 and template is null", [ws, m.name])).rows) {
     const declared = all.get(String(r.module))?.manifest.agents?.[String(r.key)];
     if (!declared) continue;
-    const next = [...new Set([...(declared.skills ?? []), ...extraOf(String(r.key))])];
+    const next = [...new Set([...heldSkills(declared.skills, skills), ...extraOf(String(r.key))])];
     if (JSON.stringify(next) !== JSON.stringify(r.skills)) await tx.query("update core.agents set skills = $3 where workspace_id = $1 and key = $2", [ws, String(r.key), next]);
   }
   // An agent this revision no longer declares stops; it keeps its key, so no other module takes its history.
@@ -690,15 +693,23 @@ async function checkCallsAs(m: LoadedModule, rows: z.infer<typeof AgentRow>[], d
 }
 
 // A skill names the tools its steps call (`tools:` in its frontmatter): an agent listing it must reach each one.
-// A tool of an optional connection (`name?`) whose provider is in this load but not published yet is checked no sooner than
-// that provider could record it, so the order modules publish in (a hard cycle can force it) never refuses the agent.
-async function checkSkillTools({ tx, ws, all, admitted }: Load, key: string, a: AgentDecl, skills: SkillIndex) {
+// A tool of an optional connection (`name?`) with no tools loaded is not checked: the connection's module is off, or
+// not published yet (the order modules publish in, a hard cycle can force it, never refuses the agent).
+async function checkSkillTools(l: Load, key: string, a: AgentDecl, skills: SkillIndex) {
+  const { tx, ws } = l;
   if (!a.skills?.length) return;
-  const { rows } = await tx.query("select g.connection || '.' || g.tool as t from core.grants g join core.agents a on a.workspace_id = g.workspace_id and a.id = g.agent_id where g.workspace_id = $1 and a.key = $2", [ws, key]);
+  // What the manifest grants (the seeds just written) as well as what the agent holds now: a grant the owner saved, or one imported
+  // from before the tool existed, is the owner's to edit and never refuses the module whose skill needs the tool.
+  const { rows } = await tx.query(
+    `select g.connection || '.' || g.tool as t from core.grants g join core.agents a on a.workspace_id = g.workspace_id and a.id = g.agent_id where g.workspace_id = $1 and a.key = $2
+     union select s.connection || '.' || x as t from core.grant_seeds s join core.agents a on a.workspace_id = s.workspace_id and a.id = s.agent_id, unnest(s.tools) as x where s.workspace_id = $1 and a.key = $2`,
+    [ws, key],
+  );
   const reach = new Set(rows.map((r) => String(r.t)));
-  const awaited = (conn: string) =>
-    Object.hasOwn(a.connections ?? {}, `${conn}?`) && [...all.values()].some((x) => !admitted.has(x.name) && x.manifest.connections !== undefined && Object.hasOwn(x.manifest.connections, conn));
-  for (const id of a.skills) {
+  const loaded = new Map<string, boolean>();
+  for (const conn of Object.keys(a.connections ?? {}).filter(optional).map(bare)) loaded.set(conn, (await toolsOn(l, conn)) !== undefined);
+  const awaited = (conn: string) => loaded.get(conn) === false;
+  for (const id of heldSkills(a.skills, skills)) {
     const file = skills.get(id)?.file;
     if (!file) continue;
     for (const t of skillTools(id, file)) {

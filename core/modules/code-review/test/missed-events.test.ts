@@ -33,20 +33,21 @@ const gate = async (x: HostWorld, number: number, head: string) => {
   return r.value as { verdict: string; reasons: { code: string }[] };
 };
 
-test("a resync reviews a PR the module never saw opened and a head it never saw pushed; at a repo's first look only the newest", async () => {
+test("a resync reviews a PR the module never saw opened and a head it never saw pushed; at a repo's first look every open PR gets its opening review", async () => {
   h = await reviewWorld({ code_review: WATCHED }, FILES, { title: "Add the widget", body: "It does one thing." });
-  // First look: two open PRs, none announced. The newest is reviewed; the older one is recorded and left for its next push.
+  // First look: two open PRs, none announced. Each gets its opening review once.
   await deliver(h, event("github.resync", { open: [pr(7, A), pr(8, A)] }));
   await newRuns(h);
-  expect(await rows(h, `select number, head, moment from ${T}.runs order by number`)).toEqual([{ number: 8, head: A, moment: "open" }]);
-  expect(await rows(h, `select number, tier, intent from ${T}.prs order by number`)).toEqual([{ number: 7, tier: null, intent: null }, { number: 8, tier: "standard", intent: "Add the widget\n\nIt does one thing." }]);
+  expect(await rows(h, `select number, head, moment from ${T}.runs order by number`)).toEqual([{ number: 7, head: A, moment: "open" }, { number: 8, head: A, moment: "open" }]);
+  expect(await rows(h, `select number, tier, intent from ${T}.prs order by number`)).toEqual([{ number: 7, tier: "standard", intent: "Add the widget\n\nIt does one thing." }, { number: 8, tier: "standard", intent: "Add the widget\n\nIt does one thing." }]);
   // A later resync changes nothing for what matches, reviews a PR opened while nobody watched, and a head pushed meanwhile.
   await deliver(h, event("github.resync", { open: [pr(7, A), pr(8, A)] }));
   expect((await newRuns(h)).length).toBe(0);
   await deliver(h, event("github.resync", { open: [pr(7, B), pr(8, A), pr(9, A, { author_kind: "outside" })] }));
   await newRuns(h);
-  expect(await rows(h, `select number, head, moment from ${T}.runs order by number`)).toEqual([
-    { number: 7, head: B, moment: "open" },
+  expect(await rows(h, `select number, head, moment from ${T}.runs order by number, head`)).toEqual([
+    { number: 7, head: A, moment: "open" },
+    { number: 7, head: B, moment: "push" },
     { number: 8, head: A, moment: "open" },
     { number: 9, head: A, moment: "open" },
   ]);

@@ -46,7 +46,7 @@ test("share.export answers a pinned local module whose files are the pinned ones
   const sha = sh(work, "git", "rev-parse", "HEAD");
 
   // The pin, as the module host fetches and records it.
-  const pinned = await fetchLocal({ cacheDir: temp("ahq-cache-"), credentialHelper: "!false" }, temp("ahq-root-"), { url: bare }, "kit", sha);
+  const pinned = await fetchLocal({ cacheDir: temp("ahq-cache-") }, temp("ahq-root-"), { url: bare }, "kit", sha);
   if ("refused" in pinned) throw new Error(pinned.refused);
   await w.q("insert into core.modules (workspace_id, name, tier, digest, state, source) values ($1, 'kit', 'local', $2, 'loaded', $3)", [w.ws, pinned.digest, { repo: "local/inst", path: "modules/kit", sha, digest: pinned.digest }]);
 

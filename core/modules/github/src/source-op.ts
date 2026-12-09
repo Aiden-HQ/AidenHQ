@@ -1,5 +1,6 @@
 import { readOwn, z, type HostApi } from "@aidenhq/core-sdk";
 import type { Config } from "./api.ts";
+import { entriesOf } from "./maintained.ts";
 import { watched } from "./needs.ts";
 import { rates } from "./rate.ts";
 import { githubSource } from "./source.ts";
@@ -12,11 +13,30 @@ const Row = z.object({ value: z.unknown() });
 // settings.read answers { key: { value, rev } } for the module's own keys (an unset one reads as its declared default).
 export function configOf(ctx: HostApi): Config {
   const get = async (key: string) => list(z.record(z.string(), Row).parse(await ctx.host("settings.read", { keys: [key] }))[key]?.value);
+  // A feature's setting (read_by: [github]) whose module is not installed is refused, and reads as unset; any other failure throws,
+  // so the pass keeps the scopes it has rather than retire a feed on a passing error.
+  const one = async (key: string): Promise<unknown> => {
+    try {
+      return z.record(z.string(), Row).parse(await ctx.host("settings.read", { keys: [key] }))[key]?.value;
+    } catch (err) {
+      if (err instanceof Error && /reads only its own settings/.test(err.message)) return undefined;
+      throw err;
+    }
+  };
   // The repos approval-carry turned on are read by the feed too: the module takes its events from it.
   const enabled = async (): Promise<Record<string, string>> => {
-    const row = z.record(z.string(), Row).parse(await ctx.host("settings.read", { keys: ["approval_carry"] }).catch(() => ({})))["approval_carry"]?.value;
+    const row = await one("approval_carry");
     const repos = z.object({ repos: z.record(z.string(), z.object({ enabled: z.boolean().optional(), mode: z.string().optional(), model: z.string().optional() }).loose()) }).safeParse(row);
     return repos.success ? Object.fromEntries(Object.entries(repos.data.repos).filter(([, v]) => v.enabled === true).map(([k, v]) => [k.toLowerCase(), `${v.mode ?? ""}:${v.model ?? ""}`])) : {};
+  };
+  // The repos the install's features name (legacy watched them as the code host's managed repos and the subscribers' resources):
+  // the product repo, the Maintainer's, and those code review and Ship list.
+  const named = async (): Promise<string[]> => {
+    const [product, maintained, review, ship] = await Promise.all(["github_product_repo", "maintainer_repos", "code_review", "ship"].map(one));
+    const reviewed = z.object({ repos: z.array(z.object({ repo: z.string() }).loose().catch({ repo: "" })) }).loose().safeParse(review).data?.repos.map((r) => r.repo) ?? [];
+    const shipped = Object.keys(z.object({ repos: z.record(z.string(), z.unknown()) }).loose().safeParse(ship).data?.repos ?? {});
+    const listed = entriesOf(maintained).map((e) => (typeof e === "string" ? e : z.object({ repo: z.string() }).loose().catch({ repo: "" }).parse(e).repo));
+    return [...(typeof product === "string" ? [product] : []), ...listed, ...reviewed, ...shipped].map((r) => r.trim()).filter(Boolean);
   };
   const deployBranches = async () => z.array(z.object({ repo: z.string(), branch: z.string() })).parse(await ctx.host("codehost.deploy_branches", {}));
   const fleetOrg = async () => {
@@ -24,7 +44,7 @@ export function configOf(ctx: HostApi): Config {
     return typeof v === "string" ? v : "";
   };
   const noEmail = async (after: string) => z.array(z.object({ user_id: z.string(), handle: z.string() })).parse(await readOwn(ctx, "no_email", [after]));
-  return { noEmail, fleetOrg, orgs: () => get("github_orgs"), coverage: () => get("github_warehouse_coverage"), repos: async () => [...new Set([...(await get("github_repos")), ...Object.keys(await enabled())])], queued: enabled, deployBranches };
+  return { noEmail, fleetOrg, orgs: () => get("github_orgs"), coverage: () => get("github_warehouse_coverage"), repos: async () => [...new Map([...(await named()), ...(await get("github_repos")), ...Object.keys(await enabled())].map((r) => [r.toLowerCase(), r])).values()], queued: enabled, deployBranches };
 }
 
 const Scoped = z.object({ account: z.string().optional(), scope: z.string() });
