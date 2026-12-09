@@ -9,6 +9,7 @@ import { connectionsApi, type ConnectionTile } from "./kernel-connections";
 import { displayName, groupTiles, tileLine, tonesFor, canSignIn } from "./connection-groups";
 import { useEvents } from "./events";
 import type { AddedTile } from "./kernel-added";
+import { ConnectionTools } from "./ConnectionTools";
 import { ListedPanel } from "./ListedConnections";
 import { OrganisationPicker } from "./Organisation";
 import { QUERIES, useQuery } from "./queries";
@@ -34,13 +35,35 @@ function factsOf(t: ConnectionTile) {
   const fix = (t.lines ?? []).filter((l) => l.state !== "ok").length;
   const who = t.kind === "service" ? "Engineer jobs" : t.view.label === "Built in" ? null : t.usedBy.length ? `${t.usedBy.length} agent${t.usedBy.length === 1 ? "" : "s"}` : "No agents yet";
   const problem = t.view.state === "problem" && t.view.why ? <Disclosure summary="Details">{t.view.why}</Disclosure> : null;
-  if (!who && !fix && !problem) return undefined;
+  const tools = t.kind === "connection" && t.view.label !== "Built in" && t.tools.read + t.tools.write > 0 ? `${t.tools.read} read, ${t.tools.write} write tools` : null;
+  if (!who && !fix && !problem && !tools) return undefined;
   return (
     <>
       {who && <span>{who}</span>}
       {fix > 0 && <span> · {fix} to fix</span>}
+      {tools && <span>{who ? " · " : ""}{tools}</span>}
       {problem}
     </>
+  );
+}
+
+/** A sign-in the vendor's tab could not finish (the kernel's callback returns here with `error=`): the reason, and where to redo it. */
+function SignInFailed({ why, t, onDismiss }: { why: string; t?: ConnectionTile; onDismiss: () => void }) {
+  // Whether the connection's module has a guide to go back to (a sign-in tile carries no `setup` of its own).
+  const [guide, setGuide] = useState(false);
+  useEffect(() => {
+    if (!t) return;
+    let live = true;
+    connectionsApi.flows(t.module).then((r) => live && setGuide(r.flows.length > 0), () => {});
+    return () => void (live = false);
+  }, [t?.module]);
+  return (
+    <Banner
+      tone="danger"
+      action={<span className="conn-fail-acts">{guide && t && <a className="btn sm" href={`#/connections/setup/${t.module}`}>Review its setup steps</a>}<Button size="sm" variant="quiet" onClick={onDismiss}>Dismiss</Button></span>}
+    >
+      The sign-in didn't finish: {why.replace(/[.\s]*$/, ".")}{t ? " Try again below." : ""}
+    </Banner>
   );
 }
 
@@ -55,6 +78,13 @@ export function ConnectionsView({ add, onSignIn }: { add?: boolean; onSignIn: ()
     if (wanted) setOpen(wanted);
   }, [wanted]);
   const [org, setOrg] = useState(false);
+  // A sign-in that failed at the vendor's tab comes back as `?error=<why>` (with `connect=<id>` when the kernel knew which): said once, until dismissed.
+  const [failed, setFailed] = useState(() => {
+    const q = new URLSearchParams(location.hash.split("?")[1] ?? "");
+    const why = q.get("error");
+    return why ? { why, connection: q.get("connect") } : null;
+  });
+  const dismissFailed = () => (setFailed(null), history.replaceState(null, "", location.hash.split("?")[0] ?? "#/connections"));
   // The tab the board opened for a sign-in comes back as `?connected=<id>`: it closes itself (the one that pressed Connect has turned
   // Connected by now) and, where the browser keeps it open, says so. A connection the owner just added says its tools arrive next job.
   const done = new URLSearchParams(location.hash.split("?")[1] ?? "").get("connected");
@@ -97,6 +127,7 @@ export function ConnectionsView({ add, onSignIn }: { add?: boolean; onSignIn: ()
   return (
     <main className="ui-page conn-page">
       <PageHeader title="Connections" sub="The outside systems your team reads and writes: sign in once, and the agents you allow can use it." actions={add ? undefined : <><Button variant="quiet" onClick={() => void q.reload()}>Check again</Button><a className={`btn${d && !modelOff && !fixFirst ? " primary" : ""}`} href="#/connections/add">Add connection</a></>} />
+      {failed && failed.connection !== sel?.name && <SignInFailed why={failed.why} onDismiss={dismissFailed} />}
       {add ? (
         <AddConnection prefill={new URLSearchParams(location.hash.split("?")[1] ?? "")} onDone={(name, signIn) => void q.reload().then(() => (location.hash = "#/connections", setOpen(name), setSaved(signIn ? null : name)))} onCancel={() => (location.hash = "#/connections")} onSignIn={onSignIn} />
       ) : !d ? (
@@ -127,7 +158,7 @@ export function ConnectionsView({ add, onSignIn }: { add?: boolean; onSignIn: ()
                 {g.notConnected.map((t) => (
                   <li key={t.name}>
                     <button type="button" className="conn-name" onClick={() => setOpen(t.name)}>{t.title}</button>
-                    <span className="conn-why">{t.view.why ?? ""}</span>
+                    <span className="conn-why">{t.setup?.skipped ? "Skipped for now: set it up whenever you like." : (t.view.why ?? "")}</span>
                     {actionOf(t)}
                   </li>
                 ))}
@@ -153,12 +184,12 @@ export function ConnectionsView({ add, onSignIn }: { add?: boolean; onSignIn: ()
           <OrganisationPicker choices={d.organisations} chosen={d.organisation.chosen} suggested={d.organisation.suggested} onApplied={() => { setOrg(false); void q.reload(); }} compact />
         </Dialog>
       )}
-      {sel && <Detail t={sel} addedTile={d?.added.find((x) => x.name === sel.name)} onClose={() => setOpen(null)} reload={q.reload} onSignIn={onSignIn} />}
+      {sel && <Detail t={sel} failure={failed && failed.connection === sel.name ? <SignInFailed why={failed.why} t={sel} onDismiss={dismissFailed} /> : undefined} addedTile={d?.added.find((x) => x.name === sel.name)} onClose={() => setOpen(null)} reload={q.reload} onSignIn={onSignIn} />}
     </main>
   );
 }
 
-function Detail({ t, addedTile, onClose, reload, onSignIn }: { t: ConnectionTile; addedTile: AddedTile | undefined; onClose: () => void; reload: () => Promise<void>; onSignIn: () => void }) {
+function Detail({ t, failure, addedTile, onClose, reload, onSignIn }: { t: ConnectionTile; failure?: React.ReactNode; addedTile: AddedTile | undefined; onClose: () => void; reload: () => Promise<void>; onSignIn: () => void }) {
   const [busy, setBusy] = useState(false);
   const [result, setResult] = useState("");
   const [error, setError] = useState("");
@@ -194,6 +225,7 @@ function Detail({ t, addedTile, onClose, reload, onSignIn }: { t: ConnectionTile
   return (
     <Dialog open onClose={onClose} title={t.title} wide actions={<Button onClick={onClose}>Close</Button>}>
       <div className="conn-detail">
+        {failure}
         <p className="conn-state"><StatusDot tone={tonesFor(t.view.state)}>{t.view.label}</StatusDot> {t.view.state === "problem" ? "Not working right now." : (t.view.why ?? "")}</p>
         {t.view.state === "problem" && t.view.why && <Disclosure summary="Details"><p className="conn-why">{t.view.why}</p></Disclosure>}
         {error && <Banner tone="danger">{error}</Banner>}
@@ -217,6 +249,7 @@ function Detail({ t, addedTile, onClose, reload, onSignIn }: { t: ConnectionTile
               <li key={l.label} title={l.hint}>
                 <StatusDot tone={l.state === "ok" ? "ok" : l.state === "warn" ? "needs" : "failed"}>{l.label}</StatusDot>
                 <span>{l.hint?.startsWith("https://") ? <a href={l.hint} target="_blank" rel="noreferrer">{l.value}</a> : l.value}{l.time ? ` · ${when(l.time)}` : ""}</span>
+                {l.key && <Button size="sm" variant="quiet" disabled={busy} title="Hide this suggestion for good" onClick={() => void act(() => connectionsApi.dismiss(t.name, l.key!))}>Dismiss</Button>}
               </li>
             ))}
           </ul>
@@ -259,6 +292,7 @@ function Detail({ t, addedTile, onClose, reload, onSignIn }: { t: ConnectionTile
         <FieldRow title="Ingest everything" help={`Agents always read ${t.title} live through its tools. Turn this on to also keep a full copy in your warehouse; a feature that needs the copy turns it on itself and says so.`}>
           <Switch on={t.bulkIngest} label="Ingest everything" onChange={(on) => void act(() => connectionsApi.ingest(t.name, on))} disabled={busy} />
         </FieldRow>
+        {!addedTile && t.tools.read + t.tools.write > 0 && <ConnectionTools connection={t.name} title={t.title} />}
         {addedTile && <ListedPanel tile={addedTile} primary={t.view.state === "connected"} reload={reload} onRemoved={onClose} onSignIn={onSignIn} />}
         <Facts items={[["Connected", t.connectedAt ? when(t.connectedAt) : null], ["Last worked", t.lastOkAt ? when(t.lastOkAt) : null], ["Account", t.account]]} />
         {t.setup && ways.length > 0 && (

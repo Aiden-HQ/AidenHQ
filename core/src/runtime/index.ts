@@ -790,7 +790,7 @@ export async function startCore(
     gate.mount(http);
     gate.relay(http, deps.appsGate?.url ?? "http://gate:3130");
   }
-  if (http && host) mountSignin(http, host.signin, { ws: host.registry.ws, session: identity.session, ...(deps.probeKey ? { probeKey: deps.probeKey } : {}) });
+  if (http && host) mountSignin(http, host.signin, { ws: host.registry.ws, session: identity.session, ...(deps.board?.origin ? { origin: deps.board.origin } : {}), ...(deps.probeKey ? { probeKey: deps.probeKey } : {}) });
   if (http && host && gate) {
     const ws = host.registry.ws;
     mountAppCalls(http, {

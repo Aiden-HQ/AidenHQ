@@ -685,6 +685,7 @@ test("every route's output parses with its contract", async () => {
     ["/api/agents/:key/scorecard", { params: { key: "mailer" } }],
     ["/api/connections/added/:name/access", { params: { name: "chat" } }],
     ["/api/teammates", {}],
+    ["/api/teammates/:ref/trial", { params: { ref: "none:nobody" } }],
     ["/api/modules/:name/contents", { params: { name: "probe" } }],
     ["/api/writes", {}],
     ["/api/writes/:id", { params: { id: write } }],
@@ -708,8 +709,8 @@ test("every route's output parses with its contract", async () => {
   expect(new Set(table.map(([p]) => p))).toEqual(new Set(gets));
   for (const [path, c] of table) {
     const r = await x.call("GET", path, c);
-    // `/api/why` and `/api/models` are not wired in this world: each answers its refusal, which is still the route's shape.
-    expect([path, r.status]).toEqual([path, path === "/api/why" || path === "/api/models" ? 422 : 200]);
+    // `/api/why` and `/api/models` are not wired in this world: each answers its refusal, which is still the route's shape; no teammate is declared here.
+    expect([path, r.status]).toEqual([path, path === "/api/why" || path === "/api/models" ? 422 : path === "/api/teammates/:ref/trial" ? 404 : 200]);
   }
   const costs = await x.call("GET", "/api/costs");
   expect(costs.body).toMatchObject({ totals: { usd: 0.25, calls: 1, input: 10, cached: 2, output: 5 }, models: [{ model: "m/one" }], agents: [{ name: "mailer" }] });
@@ -798,7 +799,14 @@ test("plan, merge, read, snooze, seen and search from the Board", async () => {
 
   // Without an embedder, search answers by keyword and says so.
   await x.core.store.tx((tx) => indexTask(tx, x.ws, TaskId.parse(b), "m"));
-  expect((await x.call("GET", "/api/search", { input: { q: "venue shortlist" } })).body).toEqual({ rows: [expect.objectContaining({ id: b, title: "Offsite plan" })], semantic: false });
+  expect((await x.call("GET", "/api/search", { input: { q: "venue shortlist" } })).body).toEqual({ rows: [expect.objectContaining({ id: b, title: "Offsite plan" })], semantic: false, more: false });
+  // Paging: a second match rank past a one-row page, read with the offset; the last page says there is no more.
+  const c = await made("Venue shortlist for the offsite");
+  await x.core.store.tx((tx) => indexTask(tx, x.ws, TaskId.parse(c), "m"));
+  const page = async (offset: number) => z.object({ rows: z.array(z.object({ id: z.string() })), more: z.boolean() }).parse((await x.call("GET", "/api/search", { input: { q: "venue shortlist", limit: 1, offset } })).body);
+  const [first, second] = [await page(0), await page(1)];
+  expect([first.more, second.more]).toEqual([true, false]);
+  expect([first.rows[0]?.id, second.rows[0]?.id].sort()).toEqual([b, c].sort());
 
   // Only the owner.
   expect((await x.call("POST", "/api/home/seen", { input: { position: "1" }, user: null })).body).toMatchObject({ code: "not_owner" });
@@ -849,6 +857,9 @@ test("a detached card is found on the self-task that waits for it, and Home link
   expect((await x.call("GET", "/api/tasks/:id", { params: { id: d.task_id } })).body).toMatchObject({ decisions: [{ decision: { id: d.id } }] });
   const needs = z.object({ needs: z.object({ rows: z.array(z.object({ kind: z.string(), task: z.object({ id: z.string() }).nullable() }).loose()) }) }).parse((await x.call("GET", "/api/home")).body).needs.rows;
   expect(needs.filter((r) => r.kind === "approval").map((r) => r.task?.id)).toEqual([d.task_id]);
+  // A card that timed out leaves the pending list and rides the task read's `expired`, which a chat folds to one line.
+  await x.q("update core.decisions set state = 'expired' where id = $1", [d.id]);
+  expect((await x.call("GET", "/api/tasks/:id", { params: { id: d.task_id } })).body).toMatchObject({ decisions: [], expired: [{ decision: { id: d.id, state: "expired" } }] });
 });
 
 test("a module's internal identity is not a Board assignee and takes no task", async () => {
