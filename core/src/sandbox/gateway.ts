@@ -274,7 +274,6 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
   const sse = body["stream"] === true;
   const key = provider === "openrouter" ? d.openrouterKey() : undefined;
   const plan = provider === "chatgpt" ? d.chatgpt : provider === "claude" ? d.claude : undefined;
-  if (route === "responses" && provider === "openrouter" && functionCount(body["tools"]) >= TOOL_SEARCH_LIMIT) await reportAtLimit(d.store, env.ws, call.affinity, functionCount(body["tools"]));
   const avoidKey = `${env.ws}:${env.id}`;
   let first = await attempt(AVOIDED.get(avoidKey) ?? []);
   if (first.res.status === 403 && body["deferred_tools"] !== undefined && DEFERRAL_REFUSED.test(await first.res.clone().text())) {
@@ -282,6 +281,8 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
     delete body["deferred_tools"];
     first = await attempt(AVOIDED.get(avoidKey) ?? []);
   }
+  // Best effort, once the upstream took the request: a refused call never reached it, and the notice never holds a call up.
+  if (route === "responses" && provider === "openrouter" && first.res.status < 400 && functionCount(body["tools"]) >= TOOL_SEARCH_LIMIT) void reportAtLimit(d.store, env.ws, call.affinity, functionCount(body["tools"]));
   // Only OpenRouter picks among upstreams, and only a Responses answer (what an agent's harness speaks) is judged.
   const needs = provider === "openrouter" && route === "responses" ? needsArguments(body["tools"]) : new Set<string>();
   if (!needs.size || !first.res.ok || !first.res.body) return first.res;
