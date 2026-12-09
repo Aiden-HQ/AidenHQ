@@ -68,3 +68,21 @@ test("the emails scope spends at most GitHub's per-minute search budget in a pas
   expect(searches).toBe(35);
   expect(rest.page.next).toEqual({ kind: "token", ...cursor("done:2026-12-01T12:15:00.000Z") });
 });
+
+test("a search rate limit mid-pass keeps the people already read and resumes at its place", async () => {
+  const gh = fakeGithub();
+  const now = Date.parse("2026-12-01T12:00:00Z");
+  const people = [{ user_id: "1", handle: "ada" }, { user_id: "2", handle: "bob" }, { user_id: "3", handle: "cy" }];
+  const source = githubSource({ http: gh.http, now: () => now, config: { ...config({ orgs: ["Acme"] }), noEmail: async (after) => people.filter((p) => Number(p.user_id) > Number(after)) } });
+  gh.set("/users/ada", { id: 1, email: "ada@example.test" });
+  gh.set("/users/bob", { id: 2, email: null });
+  gh.set("/users/cy", { id: 3, email: null });
+  // The shared search budget is gone by bob's search: GitHub's secondary limit, with no retry-after.
+  gh.failures.push((req) => (new URL(req.url).pathname === "/search/commits" ? { status: 403, headers: {}, body: JSON.stringify({ message: "You have exceeded a secondary rate limit" }) } : undefined));
+  const r = await source.fetch("emails:acme", cursor(""), "live", {});
+  if (!("page" in r)) throw new Error(JSON.stringify(r));
+  // Ada's email is kept and the round resumes after her, so bob (whose search was refused) and cy are read next pass
+  // and nobody before them twice.
+  expect(r.page.items.map((i) => ("row" in i ? i.row : null))).toEqual([{ user_id: "1", email: "ada@example.test" }]);
+  expect(r.page.next).toEqual({ kind: "token", ...cursor("after:1") });
+});

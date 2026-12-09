@@ -1,5 +1,5 @@
 import type { FetchResult } from "@aidenhq/core-sdk";
-import type { Read } from "./api.ts";
+import { RateLimited, type Read } from "./api.ts";
 import { dig, list, str } from "./json.ts";
 import { EMAILS_BATCH } from "./decl.ts";
 import { realEmail } from "./rows.ts";
@@ -35,27 +35,34 @@ export async function emailsFetch(org: string, r: Read, people: NoEmail, deadlin
   const items: { at: string; table: string; row: { user_id: string; email: string } }[] = [];
   let done = after;
   let searches = 0;
-  for (const { user_id, handle } of rows) {
-    // Out of time, or the search budget spent: the people left stay due for the next pass, from this round's place.
-    if (Date.now() >= deadline || searches >= SEARCH_PER_MINUTE) break;
-    const u = await r.gh.read(`/users/${encodeURIComponent(handle)}`);
-    if (u.status >= 500) throw new Error(`GitHub GET /users/${handle}: ${u.status}`);
-    if (skipped(u.status) || String(dig(u.body, "id")) !== user_id) {
-      // Not shown, or the login now belongs to someone else.
+  try {
+    for (const { user_id, handle } of rows) {
+      // Out of time, or the search budget spent: the people left stay due for the next pass, from this round's place.
+      if (Date.now() >= deadline || searches >= SEARCH_PER_MINUTE) break;
+      const u = await r.gh.read(`/users/${encodeURIComponent(handle)}`);
+      if (u.status >= 500) throw new Error(`GitHub GET /users/${handle}: ${u.status}`);
+      if (skipped(u.status) || String(dig(u.body, "id")) !== user_id) {
+        // Not shown, or the login now belongs to someone else.
+        done = user_id;
+        continue;
+      }
+      let email = realEmail(dig(u.body, "email"));
+      if (!email) {
+        searches += 1;
+        const s = await r.gh.read(`/search/commits?q=${encodeURIComponent(`${COMMIT_TEXT} author:${handle} user:${org}`)}&sort=author-date&order=desc&per_page=10`);
+        if (s.status >= 500) throw new Error(`GitHub commit search for ${handle}: ${s.status}`);
+        // GitHub drops an author: it can't resolve and lists everyone's commits, so only this person's own count.
+        for (const c of skipped(s.status) ? [] : list(dig(s.body, "items")))
+          if (str(dig(c, "author", "login")).toLowerCase() === handle.toLowerCase() && (email = realEmail(dig(c, "commit", "author", "email")))) break;
+      }
+      if (email) items.push({ at, table: "users", row: { user_id, email } });
       done = user_id;
-      continue;
     }
-    let email = realEmail(dig(u.body, "email"));
-    if (!email) {
-      searches += 1;
-      const s = await r.gh.read(`/search/commits?q=${encodeURIComponent(`${COMMIT_TEXT} author:${handle} user:${org}`)}&sort=author-date&order=desc&per_page=10`);
-      if (s.status >= 500) throw new Error(`GitHub commit search for ${handle}: ${s.status}`);
-      // GitHub drops an author: it can't resolve and lists everyone's commits, so only this person's own count.
-      for (const c of skipped(s.status) ? [] : list(dig(s.body, "items")))
-        if (str(dig(c, "author", "login")).toLowerCase() === handle.toLowerCase() && (email = realEmail(dig(c, "commit", "author", "email")))) break;
-    }
-    if (email) items.push({ at, table: "users", row: { user_id, email } });
-    done = user_id;
+  } catch (err) {
+    // The shared search budget ran out mid-round (another scope spent it): commit the people already read, at this
+    // place, so the next pass resumes instead of re-reading them and tripping the limit again.
+    if (!(err instanceof RateLimited)) throw err;
+    return { page: { items, next: { kind: "token", token: `after:${done}` }, done: true } };
   }
   // A round that ran out of time, filled a batch or spent its searches resumes at its place; only an exhausted list ends it.
   const token = Date.now() >= deadline || rows.length === EMAILS_BATCH || searches >= SEARCH_PER_MINUTE ? `after:${done}` : `done:${at}`;
