@@ -1,4 +1,4 @@
-import { MANIFEST_HEADER, parseManifest, toolsOf, type Connection, type Manifest, type Tier } from "@aidenhq/core-sdk";
+import { parseManifest, toolsOf, withLegacyLocalHeader, type Connection, type Manifest, type Tier } from "@aidenhq/core-sdk";
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
@@ -149,8 +149,6 @@ async function bundleOf(m: { name: string; tier: Tier; dir: string; digest: stri
   }
 }
 
-const isMap = (raw: unknown): raw is Record<string, unknown> => typeof raw === "object" && raw !== null && !Array.isArray(raw);
-
 // Reads one module folder: its manifest at the tier the loader assigns, its digest, its queries and its bundle.
 async function readModule(dir: string, tier: Tier, b: Bundles, sandbox: Sandbox | { unavailable: string }): Promise<LoadedModule | Refused> {
   const digest = digestOf(dir);
@@ -163,10 +161,7 @@ async function readModule(dir: string, tier: Tier, b: Bundles, sandbox: Sandbox 
   } catch (err) {
     return { refused: `manifest.yaml is not YAML: ${errText(err)}` };
   }
-  // A local module pinned before manifests named their version (module API 1.0.0) reads as 1.0.0 working with ^1.0.0, so
-  // an install's pinned modules keep loading across that upgrade; until their manifests name the keys. The window ends with
-  // module API 2.0.0 ([R:design.module-api]).
-  if (tier === "local" && isMap(raw) && raw.protocol === 2) raw = { version: MANIFEST_HEADER.version, core: MANIFEST_HEADER.core, ...raw };
+  if (tier === "local") raw = withLegacyLocalHeader(raw);
   const p = parseManifest(raw, tier);
   if (!p.ok) return { refused: p.errors.join("; ") };
   const graphql = graphqlOf(dir, p.manifest);
