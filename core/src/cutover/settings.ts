@@ -424,6 +424,8 @@ export async function settingsFinal(ctx: StepCtx): Promise<Counts> {
   if (profile && existsSync(profile)) {
     counts.legacy++;
     const r = await saveIfDiffers(ctx, { kind: "setting", key: "owner_profile" }, readFileSync(profile, "utf8"));
+    // Carried: the startup repair (profile-repair.ts) has nothing to do, so it never puts back a decision the owner removes later.
+    if (r === "saved" || r === "same") await ctx.owner.pool.query("insert into cutover.report (workspace_id, kind, ref, why, stage) values ($1, 'repair', 'owner_profile', 'carried by the import', $2) on conflict do nothing", [ctx.ws, ctx.stage]);
     if (r === "saved") counts.imported++;
     else if (typeof r === "object" && "refused" in r) list("setting", "owner_profile", r.refused, "refused");
     // Never silent: the new core holds no such setting, and verification's `profile` check fails on it.

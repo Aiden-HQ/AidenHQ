@@ -4,7 +4,6 @@ import { symmetricDecrypt } from "better-auth/crypto";
 import pg from "pg";
 import { z } from "zod";
 import { WorkspaceId } from "../kinds/index.ts";
-import { mergeProfile } from "../settings/index.ts";
 import { canRefresh, connectionDir, StoredToken } from "../modhost/index.ts";
 import type { Store } from "../store/index.ts";
 import { census } from "./census.ts";
@@ -361,7 +360,7 @@ const apps: Check = async (c) => {
 // Every finished legacy run in the window is an attempt (or listed as not carried), and none of them is still running.
 const runs: Check = async (c) => runProblems(c.store, c.ws, c.src.root, c.src.pcSchema);
 
-// The owner's profile and standing decisions the staged instance holds are in the core's `owner_profile`, every decision line of it.
+// The owner's profile and standing decisions the staged instance holds are in the core's `owner_profile`, whole.
 // A staged copy with no profile is a legacy instance that had none.
 const profile: Check = async (c) => {
   const dir = instanceDir(c.src.root);
@@ -369,9 +368,7 @@ const profile: Check = async (c) => {
   if (!file || !existsSync(file)) return [];
   const [row] = await c.rows(z.object({ value: z.unknown() }), "select value from core.settings where workspace_id = $1 and key = 'owner_profile'", [c.ws]);
   const held = z.string().catch("").parse(row?.value);
-  const merged = mergeProfile(held, readFileSync(file, "utf8"));
-  if (typeof merged !== "string") return [`owner_profile: ${merged.why}`];
-  return merged === held ? [] : ["owner_profile: the instance's profile has owner decisions or text the new core does not hold"];
+  return held === readFileSync(file, "utf8") ? [] : ["owner_profile: the core does not hold the instance's profile (its owner decisions and text) as staged"];
 };
 
 const CHECKS: [string, Check][] = [["counts", counts], ["references", references], ["permissions", permissions], ["history", history], ["obligations", obligations], ["offsets", offsets], ["warehouse", warehouse], ["credentials", credentials], ["apps", apps], ["runs", runs], ["profile", profile]];

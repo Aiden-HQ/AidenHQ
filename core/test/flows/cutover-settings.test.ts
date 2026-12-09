@@ -93,6 +93,8 @@ test("the staged copy carries the owner's profile; the import saves it and the v
   await importLegacy(x.w.core.store, x.w.db.owner, src, "final", { now: () => new Date(), settings: x.w.s, only: ["settings"] });
   expect(await x.w.value("owner_profile")).toBe(profile);
   expect(await check()).toMatchObject({ ok: true });
+  // Carried by the import: the startup repair is marked done, so it never restores a decision the owner removes later.
+  expect((await x.w.q("select 1 from cutover.report where kind = 'repair' and ref = 'owner_profile'")).length).toBe(1);
   await x.w.q("delete from core.settings where workspace_id = $1 and key = 'owner_profile'", [x.w.ws]);
   expect((await check())?.detail).toContain("owner_profile");
 });

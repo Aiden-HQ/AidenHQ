@@ -178,6 +178,8 @@ async function copyStaged(o: CopyOpts): Promise<Staged> {
         const x = Bun.spawnSync(["tar", "-x", "-C", join(o.to, "instance")], { stdin: tar.stdout });
         if (x.exitCode !== 0) throw new Error(`unpacking the instance at ${o.instanceSha.slice(0, 12)} failed: ${x.stderr.toString().trim().slice(0, 300)}`);
       }
+      // `git archive` honours attributes (export-ignore): a profile the commit holds must be in the stage, or the copy fails.
+      if (paths.includes(PROFILE) && !existsSync(join(o.to, "instance", PROFILE))) throw new Error(`${PROFILE} is in the instance commit ${o.instanceSha.slice(0, 12)} but could not be staged`);
       local.push(`${INSTANCE_SHA}=${o.instanceSha}`);
     } else {
       // No commit to read them at (the checkout is not under git): as they are, so the import names each one it cannot pin.
