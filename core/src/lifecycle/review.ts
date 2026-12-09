@@ -14,7 +14,8 @@ export type UpdateTarget = {
   ownerRequested?: boolean;
 };
 export type UpdateReviewer = (input: UpdateTarget) => Promise<{ decision: "approve" | "escalate" | "reject"; reason: string; /** The reviewer could not judge (a failed call, an unreadable answer): it approves, but never clears a refusal. */ failOpen?: boolean }>;
-export type OwnerNotice = { once(id: string, text: string, kind?: "alert" | "info"): Promise<void> };
+/** `subject`: what the notice is about (`connection:<name>`), so another page about it is not sent again. */
+export type OwnerNotice = { once(id: string, text: string, kind?: "alert" | "info", subject?: string): Promise<void> };
 /** A refused update as the owner's Retry reads it back: the target the review judged, never "whatever is newest". */
 export type RefusedUpdate = Pick<UpdateTarget, "release" | "manifestSha256" | "kernel" | "manifest"> & { reason: string; at: Date };
 /** Refusals kept by manifest digest, durably: a rejected release is never installed by a restart or a later approval, until the owner retries it. */

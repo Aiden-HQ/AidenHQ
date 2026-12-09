@@ -1,8 +1,9 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { append } from "../events/index.ts";
+import { append, pagedSince } from "../events/index.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
+import { needSubject } from "../work/index.ts";
 import type { OwnerNotice } from "./review.ts";
 
 // The kernel's own check after an update (owner, 2026-12-09: "if they face these issues, their Aiden creates issues on our
@@ -12,6 +13,8 @@ import type { OwnerNotice } from "./review.ts";
 // names of official modules, connections, settings and routines, and an official module's own load error. A local or
 // third-party module, agent or routine is counted, never named. Nobody filed it within a few minutes (GitHub not connected,
 // no product repo set, the github module off): the owner is told once, with a prefilled new-issue link for each.
+// A sign-in that was connected under the release before and needs connecting now is also the owner's alone to fix, whatever
+// broke it: they are paged once per sign-in, on the subject an agent's access page uses, unless one already reached them.
 
 const DAY_MS = 86_400_000;
 /** How often the check runs while a release is in its first day. */
@@ -258,7 +261,29 @@ export function upgradeProblems(d: ProblemDeps) {
         }
       });
     }
+    if (now.getTime() - opened.getTime() >= SETTLE_MS) await lostSignIns(release, before, now);
     await tell(release, now);
+  }
+  /**
+   * Each sign-in connected under the release before that needs connecting now: one alert, once per release. A connection that
+   * borrows another's sign-in is told as its lender, so Slack and its user connection are one page. Skipped when the owner
+   * was already paged about it (an agent's access page) since it last worked, or within the last day.
+   */
+  async function lostSignIns(release: string, before: string[], now: Date): Promise<void> {
+    const rows = await q(
+      `select coalesce(c.transport->'auth'->>'credential', c.name) as signin, max(c.last_ok_at) as last_ok from core.connections c
+         join core.modules m on m.workspace_id = c.workspace_id and m.name = c.module
+        where c.workspace_id = $1 and c.status = 'needs_connect' and m.enabled and m.state = 'loaded' and c.name = any($2) group by 1 order by 1`,
+      [d.ws, before],
+    );
+    for (const r of rows) {
+      const signin = String(r.signin);
+      const subject = needSubject(signin);
+      const since = Math.max(r.last_ok instanceof Date ? r.last_ok.getTime() : 0, now.getTime() - DAY_MS);
+      if (await pagedSince(d.store.pool, d.ws, subject, new Date(since))) continue;
+      const text = `${signin} stopped working after the update to ${release}: it was connected before and needs connecting again now. Only you can sign in: Settings → Connections → ${signin} → Connect.`;
+      await d.owner.once(`connection-lost:${release}:${signin}`, text, "alert", subject);
+    }
   }
   /**
    * The connections connected now, kept for the next release, and the set the release before left (`before`): read once

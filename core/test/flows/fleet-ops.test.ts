@@ -171,6 +171,8 @@ test("an owner call reaches the owner only while live state backs it", async () 
         alert("n2", "Velocity's PR needs the App's permission.", { class: "access", connection: "github" }),
         alert("n3", "pr_open is refused on velocity.", { class: "access", connection: "github", write }),
         alert("n4", "Slack lost its credential: reconnect it.", { class: "access", connection: "slack" }),
+        // One page per outage: the same need again, from anyone, waits on the owner's first page.
+        alert("n4b", "Slack still needs reconnecting.", { class: "access", connection: "slack" }),
         alert("n5", "agglayer needs SSO authorized.", { class: "access", connection: "github", need: "sso:agglayer" }),
         call("n6", "core__ask", { question: "Raise task_usd so #1 can publish?", owner: { class: "limit", setting: "task_usd", task: 1 } }),
         // One-tap answers ask something, whatever the kind says.
@@ -186,10 +188,11 @@ test("an owner call reaches the owner only while live state backs it", async () 
   expect(said[1]).toContain("reports nothing the owner must fix");
   expect(said[2]).toContain("release r9 settled after that failure");
   expect(said[3]).toContain("queued for the owner");
-  expect(said[4]).toContain("queued for the owner");
+  expect(said[4]).toContain("already_told");
+  expect(said[5]).toContain("queued for the owner");
   // Task #1 (this run's own) has spent nothing: its cap is not what holds it.
-  expect(said[5]).toContain("not at the cap");
-  expect(said[6]).toContain("not_owner_only");
+  expect(said[6]).toContain("not at the cap");
+  expect(said[7]).toContain("not_owner_only");
   const told = (await l.events("notice.owner")).map((e) => z.object({ text: z.string(), subject: z.string().optional() }).parse(e.body));
   expect(told).toEqual([
     { text: "Slack lost its credential: reconnect it.", subject: "connection:slack" },
