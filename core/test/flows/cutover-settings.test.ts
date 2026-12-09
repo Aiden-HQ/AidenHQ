@@ -11,24 +11,44 @@ import { reserveKeyed } from "../../src/policy/index.ts";
 import { pendingStep, startScheduler, type PendingState } from "../../src/work/index.ts";
 import { buildLegacyMini, paperclipSnapshot, type LegacyMini } from "../fixtures/legacy-mini/index.ts";
 import { fakeVault, moduleFacts, orgPorts, OWN, settingsWorld, type SettingsWorld } from "../settings-fixture.ts";
+import { resetChecks, sharedWorld } from "../shared-world.ts";
 import { until } from "../until.ts";
 
-let w: SettingsWorld | undefined;
 let mini: LegacyMini | undefined;
-afterEach(async () => {
+afterEach(() => {
   mini?.close();
   mini = undefined;
-  await w?.close();
-  w = undefined;
 });
+
+// The file's worlds: one with the Paperclip snapshot's tables standing, one that can switch organisations. A test starts from how
+// they booted: no modules, grants, schedules or import record, and the snapshot's tables (the ones a test fills) empty.
+const PAPERCLIP = ["agents", "routines", "routine_triggers"].map((t) => `"cutover_pc"."${t}"`);
+const CUTOVER = ["deferred_fks", "idmap", "obligations", "report", "runs", "seqmap"].map((t) => `cutover.${t}`);
+// What these journeys write: agents and their grants, modules, schedules, the tasks a schedule files, the settings' revisions and the import's own record.
+const CORE = ["agents", "grants", "tools", "modules", "schedules", "tasks", "inputs", "pending", "wakes", "work_items", "subscriptions", "task_markers", "attempts", "effects", "spend_imported", "task_spend_pruned", "revisions", "revision_changes", "workspaces"].map((t) => `core.${t}`);
+const tables = () => [...CORE, ...CUTOVER, ...PAPERCLIP];
+const reset = async (w: SettingsWorld) => {
+  w.facts.length = 0;
+  w.ceilings.clear();
+  w.validateCalls.length = 0;
+  w.setValidator(async () => ({ ok: true }));
+  await resetChecks(w);
+};
+const snapshot = async (w: SettingsWorld) => {
+  await w.db.owner.tx((tx) => paperclipSnapshot(tx, "cutover_pc"));
+  return w;
+};
+const fresh = sharedWorld(async () => snapshot(await settingsWorld()), reset, { tables });
+const org: { vault: ReturnType<typeof fakeVault> } = { vault: fakeVault() };
+const freshOrg = sharedWorld(async () => snapshot(await settingsWorld({ ports: orgPorts({ share: (set: { secret: string; value: string }[], unset: { secret: string }[]) => org.vault.share(set, unset) } as never) })), reset, { key: () => "org", tables });
 
 const KERNEL = "data/kernel/kernel.db";
 const write = (path: string, text: string) => (mkdirSync(join(path, ".."), { recursive: true }), writeFileSync(path, text));
 
 // A legacy root with its compiled config, the instance checkout its `.env` names, and an empty Paperclip snapshot.
 async function open(o: { env?: string; modules?: { name: string; enabled: boolean }[]; instance?: string; profile?: string; grants?: unknown; modulesFacts?: ReturnType<typeof moduleFacts>[] } = {}) {
-  w = await settingsWorld();
-  for (const m of o.modulesFacts ?? []) await w.addModule(m, true);
+  const world = await fresh();
+  for (const m of o.modulesFacts ?? []) await world.addModule(m, true);
   mini = buildLegacyMini({ stores: [KERNEL] });
   const root = mini.root;
   const inst = mkdtempSync(join(tmpdir(), "legacy-inst-"));
@@ -37,8 +57,6 @@ async function open(o: { env?: string; modules?: { name: string; enabled: boolea
   if (o.profile !== undefined) write(join(inst, "owner/profile.md"), o.profile);
   write(join(root, "config/modules.json"), JSON.stringify(o.modules ?? []));
   if (o.grants) write(join(root, "config/grants/grants.json"), JSON.stringify(o.grants));
-  await w.db.owner.tx((tx) => paperclipSnapshot(tx, "cutover_pc"));
-  const world = w;
   const run = (extra: { ciRunners?: string } = {}): Promise<ImportReport> => importLegacy(world.core.store, world.db.owner, { root, pcSchema: "cutover_pc", warehouseUrl: world.db.url }, "final", { now: () => new Date(), settings: world.s, only: ["settings", "grants", "pauses", "schedules", "spend"], ...extra });
   return { w: world, mini, root, run };
 }
@@ -146,7 +164,6 @@ test("Slack's events mode is what legacy used: its own slack_events, else legacy
   const hosted = await open({ modulesFacts: slack(), modules: [{ name: "slack", enabled: true }], instance: "settings:\n  slack_events: http\n" });
   await hosted.run();
   expect(await hosted.w.value("slack_events")).toBe("http");
-  await w?.close();
   mini?.close();
   const socket = await open({ modulesFacts: slack(), modules: [{ name: "slack", enabled: true }] });
   await socket.run();
@@ -381,6 +398,7 @@ test("slots across the freeze fire exactly once", async () => {
   expect((await x.w.q("select paused from core.schedules where id = $1", [slow2]))[0].paused).toBe(true);
   expect((await x.w.q("select paused from core.schedules where id = $1", [checkIn]))[0].paused).toBe(true);
   expect((await x.w.q("select paused from core.schedules where id = $1", [brief]))[0].paused).toBe(false);
+  await x.w.core.pass();
   await until("the owed slot files", async () => (await x.w.q("select 1 from core.tasks where title = 'kit.brief'")).length === 1);
   // Two more scheduler passes (not the clock's backstop): a slot filed twice would show by the second.
   await x.w.core.pass();
@@ -508,13 +526,12 @@ test("an agent the owner paused in legacy stays off", async () => {
 const BOARD = "data/board/board.sqlite";
 async function tail(organisation: string | undefined) {
   const vault = fakeVault();
-  w = await settingsWorld({ ports: orgPorts(vault) });
+  org.vault = vault;
+  const world = await freshOrg();
   mini = buildLegacyMini({ stores: [KERNEL, BOARD] });
   if (organisation) mini.insert(BOARD, "meta", { key: "organisation", value: organisation });
   mini.insert(BOARD, "meta", { key: "organisation_client:glean", value: "acme" });
-  const world = w;
   const root = mini.root;
-  await world.db.owner.tx((tx) => paperclipSnapshot(tx, "cutover_pc"));
   const run = () => importLegacy(world.core.store, world.db.owner, { root, pcSchema: "cutover_pc", warehouseUrl: world.db.url }, "tail", { now: () => new Date(), settings: world.s, only: ["organisation"] });
   return { w: world, vault, run };
 }
