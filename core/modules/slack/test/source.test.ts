@@ -622,7 +622,45 @@ test("a live walk that is mid-way and finishes leaves a paused unprefixed histor
 test("conversations the live feed stored but the owner is not in are scopes too, so a disconnect purges them", async () => {
   const list = await scopes(tapeEnv({ stored: (name) => (name === "stored" ? [{ channel_id: "D1", channel_type: "im" }, { channel_id: "D9", channel_type: "im" }] : []) }));
   expect(list.filter((s) => s.scope === "D1")).toHaveLength(1);
-  expect(list.find((s) => s.scope === "D9")).toEqual({ scope: "D9", retire: "purge", historyDays: 0, everyMs: 86_400_000, requiredBy: ["intake"] });
+  expect(list.find((s) => s.scope === "D9")).toEqual({ scope: "D9", retire: "purge", historyDays: 0, everyMs: 0, requiredBy: ["intake"] });
+});
+
+// Slack's Tier 3 (conversations.history and conversations.replies, an internal app): 50 calls a minute per method and workspace.
+const TIER3_PER_HOUR = 50 * 60;
+// A workspace of `n` conversations the owner is in, the first `active` of them with stored messages (the newest first).
+function wideEnv(n: number, active: number, home: string): Env & Tape {
+  const ids = Array.from({ length: n }, (_, i) => `C${i}`);
+  return {
+    ...tapeEnv({ stored: (name) => (name === "stored" ? ids.slice(0, active).map((id, i) => ({ channel_id: id, channel_type: "public", last_at: ISO(NOW - i * 60_000) })) : []) }),
+    home: async () => home,
+    async api(method, params = {}) {
+      const at = Number(params.cursor ?? 0);
+      return { ok: true, channels: ids.slice(at, at + 200).map((id) => ({ id, is_channel: true })), response_metadata: { next_cursor: at + 200 < n ? String(at + 200) : "" } };
+    },
+  };
+}
+const perHour = (list: { scope: string; everyMs?: number }[]) => list.reduce((sum, s) => sum + (s.everyMs ? 3_600_000 / s.everyMs : 0), 0);
+
+test("the steady polls of 4,000 conversations take a fifth of Slack's conversations.history limit, with or without the live feed", async () => {
+  for (const home of ["T0", "T1"]) {
+    const list = await scopes(wideEnv(4000, 400, home));
+    expect(list.filter((s) => s.scope.startsWith("C"))).toHaveLength(4000);
+    // A quiet conversation's pass is one conversations.history call (below), so passes an hour are its calls an hour.
+    expect(perHour(list)).toBeLessThanOrEqual(TIER3_PER_HOUR / 5);
+    // The most recently active are the ones polled often.
+    expect(list.find((s) => s.scope === "C0")?.everyMs).toBe(home === "T1" ? 3_600_000 : 900_000);
+    expect(list.find((s) => s.scope === "C3999")?.everyMs).toBe(86_400_000);
+  }
+  // However many there are.
+  expect(perHour(await scopes(wideEnv(60_000, 400, "T0")))).toBeLessThanOrEqual(TIER3_PER_HOUR / 5);
+});
+
+test("a quiet conversation's poll is one conversations.history call", async () => {
+  const calls: string[] = [];
+  const env: Env = { ...tapeEnv(), api: async (method) => (calls.push(method), { ok: true, messages: [] }) };
+  const r = await fetchScope(env, "D7", { since: ISO(NOW - 3_600_000) }, { type: ["im"] });
+  expect("page" in r && r.page.done).toBe(true);
+  expect(calls).toEqual(["conversations.history"]);
 });
 
 // An agent's own Slack app: its socket's events are that agent's, by the app's entry, and only what its own bot was sent.

@@ -69,7 +69,7 @@ const READS = {
   active_threads: "SELECT DISTINCT thread_ts FROM src_slack.message WHERE workspace_id = $1 AND team_id = $2 AND channel_id = $3 AND thread_ts IS NOT NULL AND source_ts > now() - $4::interval",
   week_messages: "SELECT ts, thread_ts FROM src_slack.message WHERE workspace_id = $1 AND team_id = $2 AND channel_id = $3 AND NOT deleted AND ts > $4 AND ts < $5",
   roots: "SELECT ts FROM src_slack.message WHERE workspace_id = $1 AND team_id = $2 AND channel_id = $3 AND NOT deleted AND (thread_ts IS NULL OR thread_ts = ts) AND source_ts > now() - $4::interval ORDER BY ts DESC LIMIT 100",
-  stored: "SELECT channel_id, max(channel_type) AS channel_type FROM src_slack.message WHERE workspace_id = $1 AND team_id = $2 GROUP BY channel_id",
+  stored: "SELECT channel_id, max(channel_type) AS channel_type, max(source_ts) AS last_at FROM src_slack.message WHERE workspace_id = $1 AND team_id = $2 GROUP BY channel_id",
   bots: "SELECT user_id FROM src_slack.users WHERE workspace_id = $1 AND team_id = $2 AND is_bot",
   user_name: "SELECT COALESCE(NULLIF(display_name, ''), handle) AS name FROM src_slack.users WHERE workspace_id = $1 AND team_id = $2 AND user_id = $3",
   channel_name: "SELECT name FROM src_slack.channel WHERE workspace_id = $1 AND team_id = $2 AND channel_id = $3",
@@ -77,7 +77,7 @@ const READS = {
   orphans: "SELECT DISTINCT channel_id FROM src_slack.message m WHERE workspace_id = $1 AND team_id = $2 AND NOT EXISTS (SELECT 1 FROM src_slack.channel c WHERE c.workspace_id = m.workspace_id AND c.team_id = m.team_id AND c.channel_id = m.channel_id)",
 };
 
-export const decl: SourceDecl = { name: "slack", tables: [MESSAGE, CHANNEL, USERS], views: VIEWS, reads: READS, cursor: "time", overlapMs: OVERLAP_MS, historyDays: 7, everyMs: 15 * 60_000 };
+export const decl: SourceDecl = { name: "slack", tables: [MESSAGE, CHANNEL, USERS], views: VIEWS, reads: READS, cursor: "time", overlapMs: OVERLAP_MS, historyDays: 7, everyMs: DAY };
 
 export class SlackError extends Error {
   readonly code: string;
@@ -146,23 +146,47 @@ async function* pages(env: Env, method: string, params: Record<string, string>, 
   } while (cursor);
 }
 
+// How often each conversation is polled. Live messages come from the Events API (Socket Mode or the signed HTTP route); the
+// poll is the backstop for what the live feed missed and the only feed of a workspace without the bot. Slack allows an
+// internal app's conversations.history and conversations.replies Tier 3, 50+ calls a minute per method, workspace and app
+// (https://docs.slack.dev/apis/web-api/rate-limits, https://docs.slack.dev/reference/methods/conversations.history). The
+// steady polls of an account stay under a fifth of that (agents' reads and history imports share it): the HOT most recently active conversations every FAST (HOUR when
+// the live feed covers the workspace), the rest daily, and both those and the weekly re-reads spread wider as the list grows.
+const MINUTE = 60_000;
+const HOUR = 3_600_000;
+const HOT = 50;
+const FAST = 15 * MINUTE;
+// Passes an hour the rest of the conversations and the weekly re-reads may take, each.
+const REST_PER_HOUR = 250;
+const WEEK_PER_HOUR = 100;
+const spread = (n: number, floorMs: number, perHour: number) => Math.max(floorMs, Math.ceil((n * HOUR) / perHour));
+
 export async function scopes(env: Env) {
   // The sign-in's team is learned here, as soon as the account connects, so its live events find their account.
   const { team } = await env.identity(true);
+  const listed: { id: string; requiredBy: string[] | undefined }[] = [];
+  for await (const c of pages(env, "users.conversations", { types: "public_channel,private_channel,mpim,im", exclude_archived: "true" }, "channels")) listed.push({ id: String(c.id), requiredBy: needs(conversationType(c)) });
+  const stored = await env.read("stored", [team]);
+  const lastAt = new Map(stored.map((r) => [String(r.channel_id), Date.parse(String(r.last_at)) || 0]));
+  // The most recently active first: the live feed keeps the store's activity current, and the hourly reconcile re-ranks.
+  listed.sort((a, b) => (lastAt.get(b.id) ?? 0) - (lastAt.get(a.id) ?? 0));
+  // ignore: a bot check Slack failed (internal_error) only polls this hour's hot conversations as if there were no live feed
+  const fast = (await env.home().catch(() => undefined)) === team ? HOUR : FAST;
+  const restMs = spread(listed.length - HOT, DAY, REST_PER_HOUR);
+  const weekMs = spread(listed.length, WEEK_DAYS * DAY, WEEK_PER_HOUR);
   const out: { scope: string; retire: "purge"; historyDays?: number; everyMs?: number; requiredBy?: string[] }[] = [{ scope: team, retire: "purge", historyDays: 0, everyMs: DAY, requiredBy: ["intake"] }];
-  for await (const c of pages(env, "users.conversations", { types: "public_channel,private_channel,mpim,im", exclude_archived: "true" }, "channels")) {
-    const id = String(c.id);
-    const requiredBy = needs(conversationType(c));
-    out.push({ scope: id, retire: "purge", ...(requiredBy ? { requiredBy } : {}) }, { scope: `week:${id}`, retire: "purge", historyDays: 0, everyMs: WEEK_DAYS * DAY, ...(requiredBy ? { requiredBy } : {}) });
-  }
+  listed.forEach(({ id, requiredBy }, rank) => {
+    const req = requiredBy ? { requiredBy } : {};
+    out.push({ scope: id, retire: "purge", everyMs: rank < HOT ? fast : restMs, ...req }, { scope: `week:${id}`, retire: "purge", historyDays: 0, everyMs: weekMs, ...req });
+  });
   // Conversations the live feed stored that the owner is not in (a coworker's DM to the bot) are scopes too, so a disconnect
-  // purges them with the rest. Nobody reads their history; they are listed for the purge and refreshed rarely.
-  const listed = new Set(out.map((o) => o.scope));
-  for (const row of await env.read("stored", [team])) {
+  // purges them with the rest. The live feed is their only feed: they are read once when declared, never polled after.
+  const seen = new Set(listed.map((l) => l.id));
+  for (const row of stored) {
     const id = String(row.channel_id);
-    if (listed.has(id)) continue;
+    if (seen.has(id)) continue;
     const requiredBy = needs(String(row.channel_type));
-    out.push({ scope: id, retire: "purge", historyDays: 0, everyMs: DAY, ...(requiredBy ? { requiredBy } : {}) });
+    out.push({ scope: id, retire: "purge", historyDays: 0, everyMs: 0, ...(requiredBy ? { requiredBy } : {}) });
   }
   return out;
 }

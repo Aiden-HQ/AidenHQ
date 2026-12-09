@@ -510,7 +510,7 @@ settings:
     default: []
   slack_events:
     title: Slack events
-    doc: "How live Slack events (messages, button presses, slash commands) reach AidenHQ. socket (the default): Socket Mode, a connection AidenHQ opens to Slack with the app-level token, so this instance needs no public address. http: Slack posts signed events to the Events API request URL, https://<your public address>/slack/events. Without either, Slack is still read by the history sync every 15 minutes."
+    doc: "How live Slack events (messages, button presses, slash commands) reach AidenHQ. socket (the default): Socket Mode, a connection AidenHQ opens to Slack with the app-level token, so this instance needs no public address. http: Slack posts signed events to the Events API request URL, https://<your public address>/slack/events. Without either, Slack is still read by the history sync: the 50 most recently active conversations every 15 minutes, the rest daily or less often (within Slack's rate limits)."
     default: socket
     values:
       - socket
