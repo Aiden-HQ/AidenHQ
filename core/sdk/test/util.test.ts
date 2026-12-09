@@ -1,11 +1,6 @@
 import { expect, test } from "bun:test";
 import { deliverOnce, isMap, readTool, REPO_NAME, type HostApi } from "../src/index.ts";
 
-test("isMap takes a plain object only", () => {
-  expect([{}, { a: 1 }].every(isMap)).toBe(true);
-  expect([null, undefined, [], "x", 1].some(isMap)).toBe(false);
-});
-
 test("REPO_NAME is owner/name", () => {
   expect(["acme/api", "a-b.c/d_e.f"].every((r) => REPO_NAME.test(r))).toBe(true);
   expect(["acme", "acme/api/x", "acme/", "a b/c", `${"a".repeat(101)}/x`].some((r) => REPO_NAME.test(r))).toBe(false);

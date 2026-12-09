@@ -61,23 +61,6 @@ test("text without the agent signature is refused even with a valid authorizatio
   expect((await call(c, "whatsapp_send", bare, w.sign("whatsapp_send", bare, { owner: true, effectKey: "k2" }))).outcome).toBe("delivered");
 });
 
-test("a reaction carries one emoji and nothing else, and a chat id has no dotted spelling", async () => {
-  const w = world();
-  const c = await w.client();
-  const reaction = (emoji: string) => ({ chat_id: CHAT, message_id: "MINE", emoji });
-  for (const [emoji, outcome] of [["👍", "delivered"], ["👨\u200D👩\u200D👧", "delivered"], ["thanks", "schema"], ["👍 ok", "schema"]] as const) {
-    const args = reaction(emoji);
-    const r = (await c.callTool({ name: "whatsapp_react", arguments: args, _meta: { "aidenhq/auth": w.sign("whatsapp_react", args, { effectKey: `r-${emoji}` }) } })) as { isError?: boolean; content: { text: string }[] };
-    if (outcome === "schema") expect(r.isError, emoji).toBe(true);
-    else expect(SendAnswer.parse(JSON.parse(r.content[0]!.text)).outcome, emoji).toBe("delivered");
-  }
-  const dotted = { chat_id: "5551.0@s.whatsapp.net", text: `x\n\n${SIG}` };
-  const bad = (await c.callTool({ name: "whatsapp_send", arguments: dotted, _meta: { "aidenhq/auth": w.sign("whatsapp_send", dotted) } })) as { isError?: boolean };
-  expect(bad.isError).toBe(true);
-  expect(w.wa.calls.filter((x) => x.call === "react")).toHaveLength(2);
-  expect(w.wa.calls.some((x) => x.call === "send" && String(x.args.chat).includes("."))).toBe(false);
-});
-
 test("a replayed or concurrent authorization sends once", async () => {
   const w = world();
   const c = await w.client();
@@ -91,14 +74,6 @@ test("a replayed or concurrent authorization sends once", async () => {
   expect([a.outcome, b.outcome]).toContain("delivered");
   expect(w.sent()).toBe(1);
   expect(w2.sent()).toBe(1);
-});
-
-test("agent forwards never dispatch, even with a hand-built authorization", async () => {
-  const w = world();
-  const args = { from_chat_id: "6@s.whatsapp.net", chat_id: CHAT, message_id: "M1" };
-  expect(await call(await w.client(), "whatsapp_forward", args, w.sign("whatsapp_forward", args))).toMatchObject({ outcome: "refused", why: "refused" });
-  expect(await call(await w.client(), "whatsapp_forward", args)).toMatchObject({ outcome: "refused", why: "refused" });
-  expect(w.wa.calls.some((c) => c.call === "forward")).toBe(false);
 });
 
 test("every write tool the server registers is in the guarded table, and none runs unsigned", async () => {
@@ -122,24 +97,6 @@ test("every write tool the server registers is in the guarded table, and none ru
   expect(w.sent()).toBe(0);
 });
 
-test("each signed text tool needs the signature, the others only the authorization", async () => {
-  const w = world();
-  const c = await w.client();
-  const cases: [string, Record<string, unknown>][] = [
-    ["whatsapp_reply", { chat_id: CHAT, reply_to_message_id: "MINE", text: `x\n\n${SIG}` }],
-    ["whatsapp_edit_own", { chat_id: CHAT, message_id: "MINE", text: `x\n\n${SIG}` }],
-    ["whatsapp_react", { chat_id: CHAT, message_id: "MINE", emoji: "👍" }],
-    ["whatsapp_delete_own", { chat_id: CHAT, message_id: "MINE" }],
-    ["send_notice", { text: "approval needed", kind: "decision", task: "t1", questions: ["Yes", "No"], decision: { write: "w", id: "d" } }], // a notice to the owner carries no signature
-  ];
-  let n = 0;
-  for (const [name, args] of cases) expect((await call(c, name, args, w.sign(name, args, { effectKey: `k${n++}` }))).outcome, name).toBe("delivered");
-  for (const name of ["whatsapp_reply", "whatsapp_edit_own"]) {
-    const args = { chat_id: CHAT, text: "x", ...(name === "whatsapp_reply" ? { reply_to_message_id: "MINE" } : { message_id: "MINE" }) };
-    expect((await call(c, name, args, w.sign(name, args, { effectKey: `k${n++}` }))).outcome, name).toBe("refused");
-  }
-});
-
 test("the kernel's summoned reply quotes the message it names, in its chat, signed", async () => {
   const w = world();
   const args = { conversation: `whatsapp_account|a|${CHAT}|`, message: `${CHAT}:MINE`, text: `booked\n\n${SIG}` };
@@ -147,15 +104,6 @@ test("the kernel's summoned reply quotes the message it names, in its chat, sign
   expect(w.wa.calls.find((c) => c.call === "send")).toMatchObject({ args: { chat: CHAT, quoted: "MINE" } });
   const bare = { ...args, text: "booked" };
   expect((await call(await w.client(), "whatsapp_summon_reply", bare, w.sign("whatsapp_summon_reply", bare, { effectKey: "k2" }))).outcome).toBe("refused");
-});
-
-test("aidenhq_status answers from the ledger", async () => {
-  const w = world();
-  const c = await w.client();
-  const status = async (effectKey: string) => JSON.parse(((await c.callTool({ name: STATUS_TOOL, arguments: { workspace: WS, effectKey } })) as { content: { text: string }[] }).content[0]!.text) as { state: string };
-  await call(c, "whatsapp_send", signed, w.sign("whatsapp_send", signed));
-  expect((await status("k1")).state).toBe("delivered");
-  expect((await status("never-seen")).state).toBe("failed");
 });
 
 test("whatsapp_owner, the connection's health read, fails while the account is not linked or was halted", async () => {

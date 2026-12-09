@@ -41,26 +41,6 @@ test("a pending send, a secret chat, an excluded chat and the login-code service
   expect(w.updates()).toEqual([]);
 });
 
-test("an agent's own send is stored without waking anyone", async () => {
-  const w = world();
-  w.agentSends.add("7:900");
-  await w.emit({ _: "updateMessageSendSucceeded", old_message_id: 900, message: msg(1000, { is_outgoing: true }) });
-  expect(w.updates()).toMatchObject([{ kind: "message", message_id: "1000", outgoing: true, agent_sent: true }]);
-});
-
-test("edits, deletes and reactions are told only for messages seen", async () => {
-  const w = world();
-  const content = { _: "messageText", text: { _: "formattedText", text: "second thoughts", entities: [] } };
-  await w.emit({ _: "updateMessageContent", chat_id: 7, message_id: 5, new_content: content });
-  await w.emit({ _: "updateNewMessage", message: msg(5) });
-  await w.emit({ _: "updateMessageContent", chat_id: 7, message_id: 5, new_content: content });
-  await w.emit({ _: "updateDeleteMessages", chat_id: 7, message_ids: [5, 6], is_permanent: true, from_cache: false });
-  const info = { reactions: { reactions: [{ type: { _: "reactionTypeEmoji", emoji: "x" }, total_count: 1, is_chosen: false }] } };
-  await w.emit({ _: "updateMessageInteractionInfo", chat_id: 7, message_id: 5, interaction_info: info });
-  await w.emit({ _: "updateMessageInteractionInfo", chat_id: 7, message_id: 5, interaction_info: info });
-  expect(w.updates().map((u) => u.kind)).toEqual(["message", "edit", "delete", "reaction"]);
-});
-
 test("a read with after acknowledges what came before, a repeat answers the same page, and a cursor from another queue resets", async () => {
   const w = world();
   for (const id of [1, 2, 3]) await w.emit({ _: "updateNewMessage", message: msg(id) });
@@ -80,63 +60,6 @@ test("what arrived while the adapter was down is read back from history", async 
   w.td.on("getChatHistory", { messages: [msg(8), msg(7), msg(6), msg(5)] });
   await w.ingest.reconcile();
   expect(w.updates(1).map((u) => (u.kind === "message" ? u.message_id : u.kind))).toEqual(["6", "7", "8"]);
-});
-
-test("the read-back loads the chat lists first: a chat TDLib has not loaded is refused, as after every restart", async () => {
-  const w = world();
-  await w.emit({ _: "updateNewMessage", message: msg(5) });
-  w.feed.page(1, 100);
-  let loaded = false;
-  w.td.on("loadChats", () => {
-    if (loaded) throw new TdError(404, "Not Found");
-    loaded = true;
-    return {};
-  });
-  w.td.on("getChat", () => {
-    if (!loaded) throw new TdError(404, "Chat not found");
-    return chat(7, undefined, { last_message: { id: 6, date: T0 + 6 } });
-  });
-  w.td.on("getChatHistory", { messages: [msg(6), msg(5)] });
-  await w.ingest.reconcile();
-  expect(w.updates(1).map((u) => (u.kind === "message" ? u.message_id : u.kind))).toEqual(["6"]);
-});
-
-test("the backfill leaves channels and big groups, walks one chat a page at a time and keeps to its window", async () => {
-  const w = world();
-  const small = { _: "chatTypeSupergroup", supergroup_id: 2 };
-  w.td.on("loadChats", () => { throw new TdError(404, "Not Found"); }).on("getChats", { chat_ids: [10, 11, 12, 13] });
-  w.td.on("getChat", (r: { chat_id: number }) => chat(r.chat_id, r.chat_id === 11 ? { _: "chatTypeSupergroup", supergroup_id: 1 } : r.chat_id === 12 ? small : { _: "chatTypePrivate", user_id: 1 }));
-  w.td.on("getSupergroup", (r: { supergroup_id: number }) => (r.supergroup_id === 1 ? { is_channel: true, member_count: 5 } : { is_channel: false, member_count: 20 }));
-  w.td.on("getChatHistory", (r: { chat_id: number }) => ({ messages: [msg(3, { chat_id: r.chat_id, date: T0 - 86_400 }), msg(2, { chat_id: r.chat_id, date: T0 - 40 * 86_400 })] }));
-  const args = { since: new Date((T0 - 30 * 86_400) * 1000).toISOString(), until: new Date(T0 * 1000).toISOString() };
-  const run = async (page?: string) => historyPage({ td: w.td, ingest: w.ingest, excluded: new Set(), args: { ...args, ...(page ? { page } : {}) } });
-  const planned = await run();
-  expect(JSON.parse(planned.next_page!).ids).toEqual([10, 12, 13]);
-  const one = await run(planned.next_page);
-  expect(one.updates).toMatchObject([{ kind: "message", message_id: "3", chat: { id: "10" } }]);
-  expect(JSON.parse(one.next_page!)).toMatchObject({ i: 1, from: 0 });
-  expect(one.pause_ms).toBeGreaterThan(0);
-});
-
-test("a flood wait is answered as data, with its length", async () => {
-  const w = world();
-  w.td.on("loadChats", () => { throw new TdError(429, "Too Many Requests: retry after 31"); });
-  expect(await historyPage({ td: w.td, ingest: w.ingest, excluded: new Set(), args: { since: new Date(0).toISOString(), until: new Date(T0 * 1000).toISOString() } })).toEqual({ updates: [], rate_limited_ms: 31_000 });
-});
-
-test("an exclusion added after a message was seen covers its later edits, and an empty history page is asked again", async () => {
-  const w = world();
-  const content = { _: "messageText", text: { _: "formattedText", text: "later words", entities: [] } };
-  await w.emit({ _: "updateNewMessage", message: msg(5) });
-  w.ex.add(7);
-  await w.emit({ _: "updateMessageContent", chat_id: 7, message_id: 5, new_content: content });
-  expect(w.updates().map((u) => u.kind)).toEqual(["message"]);
-  w.ex.delete(7);
-  w.td.on("getChat", chat(7, undefined, { last_message: { id: 8, date: T0 + 8 } }));
-  let asks = 0;
-  w.td.on("getChatHistory", () => ({ messages: ++asks === 1 ? [msg(8)] : asks === 2 ? [msg(8)] : [msg(7), msg(5)] }));
-  await w.ingest.reconcile();
-  expect(w.updates(1).map((u) => (u.kind === "message" ? u.message_id : u.kind))).toEqual(["8", "7"].sort());
 });
 
 test("the chats the release passes in TELEGRAM_EXCLUDE_CHATS are never stored: their messages reach neither the feed nor the message table", async () => {

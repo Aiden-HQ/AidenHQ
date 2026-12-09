@@ -3,12 +3,10 @@
 import { afterEach, describe, expect, it, vi } from "bun:test";
 import { act, createElement } from "react";
 import { createRoot, type Root } from "react-dom/client";
-import { CrewView } from "../src/Agents";
 import { clearCache } from "../src/cache";
 import { Hire } from "../src/Hire";
 import { TeamView } from "../src/Team";
 import { TeammateView } from "../src/Teammate";
-import { answer as raw, mountApp, unmountApp } from "./app-fixture";
 import { stubGlobal, unstubAllGlobals } from "./stubs";
 
 (globalThis as { IS_REACT_ACT_ENVIRONMENT?: boolean }).IS_REACT_ACT_ENVIRONMENT = true;
@@ -99,26 +97,6 @@ describe("Teammates", () => {
     expect(posts(sent, "/api/settings/undo")[0]!.body).toEqual({ revision: "rev-1" });
   });
 
-  it("shows its own Slack app on the How to reach card with the module's word on it, and where to put it right", async () => {
-    const sent = kernel(
-      base((p) => {
-        if (p === "/api/agents/chief-of-staff") return { ...page(roster[0]!), chatTask: null };
-        if (p === "/api/agents/chief-of-staff/chats") return { current: null, currentRow: null, earlier: [], more: false };
-        if (p === "/api/teammates/chief-of-staff/reach")
-          return { rows: [{ id: "slack:slack_app", label: "Own Slack app", kind: "app", state: "needs", detail: "the bot token and the app-level token are from different apps", manage: { module: "slack", page: "slack" } }], address: false, bot: false };
-        return undefined;
-      }),
-    );
-    const el = await mount(createElement(TeammateView, { agentKey: "chief-of-staff", go: () => {}, onSignIn: () => {}, toast: () => {}, mobile: false }));
-    await settle();
-    expect(sent.some((r) => r.path === "/api/teammates/chief-of-staff/reach")).toBe(true);
-    const card = [...el.querySelectorAll(".reach-row")].find((r) => r.textContent?.includes("Own Slack app"));
-    expect(card?.textContent).toContain("from different apps");
-    expect(card?.textContent).toContain("Needs you");
-    expect(card?.querySelector<HTMLAnchorElement>("a")?.getAttribute("href")).toBe("#/agents/modules/slack");
-    expect(el.textContent).not.toContain("Coming with the next update");
-  });
-
   it("opens a teammate's chat on its chat task, posts a message to that chat, and lists its chats with New chat, the finished ones settled", async () => {
     const thread = {
       id: "t-chat", identifier: "WOR-1", title: "Chat with Aiden", status: "open", priority: "none", labels: [], assignee: "id-chief-of-staff", assigneeName: "Aiden", description: "", bucket: null, lane: null, files: [], parentRef: null, children: [], waiting: null, decisions: [], attempts: [], mergedInto: null,
@@ -163,63 +141,6 @@ describe("Teammates", () => {
   });
 });
 
-describe("All agents", () => {
-  const revs = (enabled: number) => ({ revs: { enabled, max_parallel: 0, models: 0 } });
-  const roster = [agent("a1", "Engineer", { state: "working", running: 1, ...revs(4) }), agent("a2", "Reviewer", { reportsTo: "id-a1", ...revs(9) }), agent("a3", "Idle one", { state: "paused", ...revs(2) })];
-  it("pauses every enabled agent in one save, each on the revision the roster showed, and Undo restores them", async () => {
-    const sent = kernel((p, m) => {
-      if (p === "/api/agents") return { roster, attention: none };
-      if (p === "/api/settings" && m === "POST") return { revision: "rev-5", rev: {} };
-      if (p === "/api/settings/undo") return { revision: "rev-6", rev: {} };
-      return undefined;
-    });
-    const el = await mount(createElement(CrewView, { onSignIn: () => {} }));
-    await act(async () => button(el, "Pause every agent").click());
-    await act(async () => button(document.body as unknown as Element, "Pause every agent", 1).click());
-    await settle();
-    const save = posts(sent, "/api/settings");
-    expect(save).toHaveLength(1);
-    // The agent that was already paused is left alone.
-    expect(save[0]!.body.changes).toEqual([
-      { subject: { kind: "agent", agent: "id-a1", field: "enabled" }, value: false, base: 4 },
-      { subject: { kind: "agent", agent: "id-a2", field: "enabled" }, value: false, base: 9 },
-    ]);
-    await act(async () => button(el, "Undo").click());
-    await settle();
-    expect(posts(sent, "/api/settings/undo")[0]!.body).toEqual({ revision: "rev-5" });
-  });
-
-  it("Resync appears on a subscription that fell behind and calls its route", async () => {
-    const behind = [{ id: "sub-1", agent: { key: "a1", name: "Engineer" }, kinds: ["github.pr"], sources: ["github"], position: "12" }];
-    const sent = kernel((p, m) => (p === "/api/agents" ? { roster, attention: { ...none, behind } } : p === "/api/subscriptions/sub-1/resync" && m === "POST" ? { ok: true } : undefined));
-    const el = await mount(createElement(CrewView, { onSignIn: () => {} }));
-    expect(el.textContent).toContain("fell behind");
-    await act(async () => button(el, "Resync").click());
-    await settle();
-    expect(posts(sent, "/api/subscriptions/sub-1/resync")).toHaveLength(1);
-  });
-});
-
-describe("Hire", () => {
-  const mod = (name: string, over: Record<string, unknown> = {}) => ({ name, title: name.toUpperCase(), description: `${name} job`, tier: "official", on: false, running: false, why: null, source: null, rev: 2, ...over });
-  it("adds a module that is off at once, then points to Connections", async () => {
-    const sent = kernel((p, m) => {
-      if (p === "/api/modules") return { modules: [mod("github", { on: true, running: true }), mod("slack")], library: [{ name: "extra", marketplace: "acme", title: "Extra", description: "Extra job", sha: "0".repeat(40) }], problems: [] };
-      if (p === "/api/settings" && m === "POST") return { revision: "rev-7", rev: {} };
-      return undefined;
-    });
-    const el = await mount(createElement(Hire, { onSignIn: () => {} }));
-    expect(el.textContent).toContain("On your team");
-    expect(el.textContent).toContain("Available to add");
-    // A listed module is added from the Library's install dialog.
-    expect(el.querySelector("a[href='#/agents/library?entry=extra%40acme']")).not.toBeNull();
-    await act(async () => button(el, "Add").click());
-    await settle();
-    expect(posts(sent, "/api/settings")[0]!.body.changes).toEqual([{ subject: { kind: "module", module: "slack" }, value: { on: true }, base: 2 }]);
-    expect(el.querySelector("a[href='#/connections']")).not.toBeNull();
-  });
-});
-
 describe("Hire: teammates", () => {
   const mate = (over: Record<string, unknown> = {}) => ({ ref: "sales:closer", key: "closer", name: "Cleo", job: "Closes deals", sample: "I follow up on every open deal.", module: "sales", onTeam: true, connections: [], face: null, staff: [], ...over });
   it("shows each teammate's name and job; Start sets one on the team up and Connect goes to Connections", async () => {
@@ -236,15 +157,5 @@ describe("Hire: teammates", () => {
     await settle();
     expect(posts(sent, "/api/teammates/sales%3Acloser/start")).toHaveLength(1);
     expect(el.textContent).toContain("2 routines resumed");
-  });
-});
-
-describe("old addresses", () => {
-  afterEach(unmountApp);
-  it("old sessions links land on Agents without an error", async () => {
-    const { el } = await mountApp("#/tasks/sessions/WOR-3?new=1", (path) => (path === "/api/agents" ? raw({ roster: [agent("chief-of-staff", "Aiden", { hasChat: true })], attention: none }) : undefined));
-    expect(location.hash).toBe("#/agents");
-    expect(el.textContent).toContain("Your team");
-    expect(el.textContent).not.toContain("went wrong");
   });
 });

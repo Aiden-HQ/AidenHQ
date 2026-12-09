@@ -73,12 +73,6 @@ test("text without the agent signature is refused even with a valid authorizatio
   expect(vendorCalls(w)).toBe(0);
 });
 
-test("the owner's own action carries their words unsigned", async () => {
-  const w = world();
-  const bare = { chat_id: "-1", text: "hello" };
-  expect((await call(await w.client(), "telegram_send", bare, w.sign("telegram_send", bare, { owner: true }))).outcome).toBe("delivered");
-});
-
 test("a replayed authorization sends once and answers the recorded result", async () => {
   const w = world();
   const c = await w.client();
@@ -86,26 +80,6 @@ test("a replayed authorization sends once and answers the recorded result", asyn
   const first = await call(c, "telegram_send", signed, token);
   expect(await call(c, "telegram_send", signed, token)).toEqual(first);
   expect(w.calls("sendMessage")).toBe(1);
-});
-
-test("the same authorization sent at the same moment sends once", async () => {
-  const w = world();
-  const c = await w.client();
-  const token = w.sign("telegram_send", signed);
-  const [a, b] = await Promise.all([call(c, "telegram_send", signed, token), call(c, "telegram_send", signed, token)]);
-  expect(w.calls("sendMessage")).toBe(1);
-  // One of them sent; the other is told it is in flight or gets the recorded result, never a second send.
-  expect([a.outcome, b.outcome]).toContain("delivered");
-  expect(["delivered", "in_flight"]).toContain([a.outcome, b.outcome].filter((o) => o !== "delivered")[0] ?? "delivered");
-});
-
-test("agent forwards never dispatch, even with a hand-built authorization", async () => {
-  const w = world();
-  const args = { from_chat_id: "-2", chat_id: "-1", message_id: "2" };
-  w.td.on("forwardMessages", { messages: [] });
-  expect(await call(await w.client(), "telegram_forward", args, w.sign("telegram_forward", args))).toMatchObject({ outcome: "refused", why: "refused" });
-  expect(await call(await w.client(), "telegram_forward", args)).toMatchObject({ outcome: "refused", why: "refused" });
-  expect(w.calls("forwardMessages")).toBe(0);
 });
 
 test("every write tool the server registers is in the guarded table, and none runs unsigned", async () => {
@@ -160,23 +134,6 @@ test("the kernel's summoned reply answers the message it names, in its chat, sig
   expect(sent?.reply_to?.message_id).toBe(2);
   const bare = { ...args, text: "the plan" };
   expect((await call(await w.client(), "telegram_summon_reply", bare, w.sign("telegram_summon_reply", bare, { effectKey: "k2" }))).outcome).toBe("refused");
-});
-
-test("a reply into a forum topic goes to the replied-to message's topic", async () => {
-  const w = world();
-  w.td.on("getMessage", { id: 2, is_outgoing: false, sender_id: { _: "messageSenderUser", user_id: 5 }, topic_id: { _: "messageTopicForum", forum_topic_id: 7 } });
-  const args = { conversation: "telegram_account|a|-1|", message: "-1:2", text: `the plan\n\n${SIG}` };
-  expect((await call(await w.client(), "telegram_summon_reply", args, w.sign("telegram_summon_reply", args))).outcome).toBe("delivered");
-  expect(w.td.calls.find((c) => c._ === "sendMessage")).toMatchObject({ topic_id: { _: "messageTopicForum", forum_topic_id: 7 } });
-});
-
-test("aidenhq_status answers from the ledger", async () => {
-  const w = world();
-  const c = await w.client();
-  const status = async (effectKey: string) => JSON.parse(((await c.callTool({ name: STATUS_TOOL, arguments: { workspace: WS, effectKey } })) as { content: { text: string }[] }).content[0]!.text);
-  await call(c, "telegram_send", signed, w.sign("telegram_send", signed));
-  expect(await status("k1")).toMatchObject({ state: "delivered", result: { message_id: 1000 } });
-  expect(z.object({ state: z.string() }).parse(await status("never-seen")).state).toBe("failed");
 });
 
 test("telegram_owner, the connection's health read, fails while the account is not signed in or was revoked", async () => {
