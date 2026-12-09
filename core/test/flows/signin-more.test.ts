@@ -1,0 +1,209 @@
+import { afterEach, expect, test } from "bun:test";
+import { statSync } from "node:fs";
+import { accountIdentityFns, reportStatus, resolveRoute, SIGNIN_LOOPBACK, type LiveCall, type RouteInput } from "../../src/modhost/index.ts";
+import { until } from "../until.ts";
+import { closeSignin, setup, tokenFile } from "../signin-world.ts";
+
+afterEach(closeSignin);
+
+// The sign-in tests are two files (signin and signin-more) over one world setup (signin-world), so bun shards them.
+test("the token file is written in place", async () => {
+  const s = await setup({ expiresIn: 30 });
+  await s.connect("sgn-dyn");
+  const file = tokenFile(s.w, "sgn-dyn", "default");
+  const before = statSync(file).ino;
+  expect((await s.w.host.credentials.get("sgn-dyn"))?.value).toBe("at-2");
+  expect(s.v.stats.refresh).toBe(1);
+  expect(statSync(file).ino).toBe(before);
+  expect((statSync(file).mode & 0o777).toString(8)).toBe("600");
+});
+
+test("a device sign-in connects without a redirect", async () => {
+  const s = await setup();
+  const r: unknown = await (await s.post("/c/sgn-device/auth/start", {})).json();
+  if (typeof r !== "object" || r === null || !("device" in r) || typeof r.device !== "object" || r.device === null || !("code" in r.device) || typeof r.device.code !== "string") throw new Error(`no device code: ${JSON.stringify(r)}`);
+  s.v.approve(r.device.code);
+  await until("the device sign-in lands", async () => (await s.status("sgn-device"))?.status === "connected");
+  expect((await s.w.host.credentials.get("sgn-device"))?.kind).toBe("bearer");
+});
+
+test("a shipped public client signs in by device, and a sibling connection sends that one token", async () => {
+  const s = await setup();
+  expect((await (await s.post("/c/sgn-borrow/auth/start", {})).json()) as unknown).toMatchObject({ code: "no_signin" });
+  const r: unknown = await (await s.post("/c/sgn-public/auth/start", {})).json();
+  if (typeof r !== "object" || r === null || !("device" in r) || typeof r.device !== "object" || r.device === null || !("code" in r.device) || typeof r.device.code !== "string") throw new Error(`no device code: ${JSON.stringify(r)}`);
+  // The id comes from the module's setting (its declared default here), with nothing pasted.
+  expect(s.v.stats.deviceClients).toEqual(["public-client"]);
+  s.v.approve(r.device.code);
+  await until("the device sign-in lands", async () => (await s.status("sgn-public"))?.status === "connected");
+  expect(await s.status("sgn-borrow")).toEqual({ status: "connected", problem: null });
+  const own = await s.w.host.credentials.get("sgn-public");
+  expect((await s.w.host.credentials.get("sgn-borrow"))?.value).toBe(own?.value);
+  expect(await s.w.host.credentials.headers({ connection: "sgn-borrow", account: "default" })).toEqual({ authorization: `Bearer ${own?.value}` });
+  // Signing out of the lender signs the borrower out with it.
+  expect(await (await s.post("/c/sgn-public/auth/disconnect", { account: "default" })).json()).toEqual({ ok: true, revoked: true });
+  expect(await s.status("sgn-borrow")).toEqual({ status: "needs_connect", problem: null });
+  expect(await s.w.host.credentials.get("sgn-borrow")).toBeUndefined();
+});
+
+test("a shared sign-in's status waits for a row another report holds instead of deadlocking on the event head", async () => {
+  const s = await setup();
+  const ws = s.w.ws;
+  let release = () => {};
+  const released = new Promise<void>((r) => (release = r));
+  let locked = (_pid: number) => {};
+  const isLocked = new Promise<number>((r) => (locked = r));
+  // Another report holds the lender's row (after the borrower in name order), then appends its own event.
+  const other = s.w.core.store.tx(async (tx) => {
+    const { rows } = await tx.query("select pg_backend_pid() as pid from core.connections where workspace_id = $1 and name = 'sgn-public' for update", [ws]);
+    locked(Number(rows[0]?.pid));
+    await released;
+    await reportStatus(tx, ws, "sgn-public", { status: "problem", problem: "a racing check" });
+  });
+  const holder = await isLocked;
+  let shared: Promise<void> | undefined;
+  try {
+    shared = s.w.host.credentials.setStatus("sgn-public", "connected");
+    // Once the shared report waits on the lender's row, it must not hold the event head while it waits.
+    await until("the shared report waits on the lender's row", async () => (await s.w.q("select 1 from pg_stat_activity where $1 = any(pg_blocking_pids(pid))", [holder])).length > 0);
+  } finally {
+    release();
+  }
+  await Promise.all([other, shared]);
+  expect(await s.status("sgn-borrow")).toEqual({ status: "connected", problem: null });
+  expect(await s.status("sgn-public")).toEqual({ status: "connected", problem: null });
+});
+
+test("a device endpoint found only in OpenID metadata, past a catch-all page, signs in", async () => {
+  const s = await setup({ openid: true });
+  const r: unknown = await (await s.post("/c/sgn-device/auth/start", {})).json();
+  if (typeof r !== "object" || r === null || !("device" in r) || typeof r.device !== "object" || r.device === null || !("code" in r.device) || typeof r.device.code !== "string") throw new Error(`no device code: ${JSON.stringify(r)}`);
+  s.v.approve(r.device.code);
+  await until("the device sign-in lands", async () => (await s.status("sgn-device"))?.status === "connected");
+});
+
+test("a declared callback path routes and is reported", async () => {
+  const s = await setup();
+  const status: unknown = await (await fetch(`${s.http.url}/c/sgn-glean/auth/status`, { headers: { cookie: s.cookie } })).json();
+  expect(status).toMatchObject({ status: "needs_connect", signin: { id: "glean", callback_path: "/callback", via: "loopback", redirect: `${SIGNIN_LOOPBACK}/callback` } });
+  const { start, back } = await s.authorize("sgn-glean");
+  expect(start.searchParams.get("redirect_uri")).toBe(`${SIGNIN_LOOPBACK}/callback`);
+  expect(back.pathname).toBe("/callback");
+  expect((await s.land(back)).status).toBe(200);
+  expect(await s.status("sgn-glean")).toEqual({ status: "connected", problem: null });
+});
+
+// The sign-in spike's matrix (research/2026-12-06-core-rebuild/signin-spike.md): provider variants by exposure row.
+const providers: Record<string, Pick<RouteInput, "redirect" | "namedHost" | "alsoLoopback">> = {
+  googleWeb: { redirect: "register", namedHost: true },
+  googleDesktop: { redirect: "loopback", namedHost: true },
+  register: { redirect: "register" },
+  hubspot: { redirect: "preregistered", namedHost: true },
+  slackSocket: { redirect: "preregistered", namedHost: true, alsoLoopback: true },
+  slackHttp: { redirect: "https" },
+};
+const tail = new URL("https://agents.example-tail.ts.net");
+const pub = new URL("https://203.0.113.7");
+const cf = new URL("https://aiden.example.com");
+const rows: { row: string; board?: URL; host: string; expect(p: string): ["callback" | "loopback" | "none", string?] }[] = [
+  { row: "local, SSH tunnel", host: "localhost:3121", expect: (p) => (p === "slackHttp" ? ["none"] : ["loopback", SIGNIN_LOOPBACK]) },
+  { row: "local, LAN-published 3121", host: "192.168.1.20:3121", expect: (p) => (p === "slackHttp" ? ["none"] : ["loopback", SIGNIN_LOOPBACK]) },
+  { row: "tailscale on its https name", board: tail, host: tail.host, expect: (p) => (p === "googleDesktop" ? ["loopback", SIGNIN_LOOPBACK] : ["callback", tail.origin]) },
+  { row: "public on its https address", board: pub, host: pub.host, expect: (p) => (p === "googleDesktop" ? ["loopback", SIGNIN_LOOPBACK] : ["callback", ["googleWeb", "hubspot", "slackSocket"].includes(p) ? "https://0-signin.203-0-113-7.sslip.io" : pub.origin]) },
+  { row: "cloudflare or gateway", board: cf, host: cf.host, expect: (p) => (p === "googleDesktop" ? ["loopback", SIGNIN_LOOPBACK] : ["callback", cf.origin]) },
+  { row: "tailscale through the SSH tunnel", board: tail, host: "localhost:3121", expect: (p) => (p === "slackHttp" ? ["none"] : ["loopback", SIGNIN_LOOPBACK]) },
+];
+
+test("routes match the spike's matrix", async () => {
+  for (const r of rows) {
+    for (const [p, input] of Object.entries(providers)) {
+      const got = resolveRoute({ ...input, host: r.host, signedBefore: false, ...(r.board ? { board: r.board } : {}) });
+      const [via, origin] = r.expect(p);
+      expect({ row: r.row, provider: p, via: got.via, origin: got.origin }).toEqual({ row: r.row, provider: p, via, origin });
+    }
+  }
+  // A preregistered client keeps the loopback redirect it last worked with, even on the board's https name.
+  expect(resolveRoute({ redirect: "preregistered", namedHost: true, board: tail, host: tail.host, remembered: SIGNIN_LOOPBACK, signedBefore: true })).toMatchObject({ via: "loopback", origin: SIGNIN_LOOPBACK });
+  // The owner's paste choice on LAN-published 3121 is the loopback way.
+  expect(resolveRoute({ redirect: "register", host: "192.168.1.20:3121", signedBefore: false, paste: true })).toMatchObject({ via: "loopback", why: "you chose the paste way" });
+
+  // Live: the local Google start sends the registered loopback callback, and that callback completes with no session.
+  const s = await setup();
+  const { start, back } = await s.authorize("sgn-google");
+  expect(start.searchParams.get("redirect_uri")).toBe("http://localhost:3121/google/callback");
+  expect(start.searchParams.get("client_id")).toBe("google-client");
+  expect((await s.land(back)).status).toBe(200);
+  expect(await s.status("sgn-google")).toEqual({ status: "connected", problem: null });
+  expect((await s.w.q("select origin from core.signin_redirects where workspace_id = $1 and connection = 'sgn-google'", [s.w.ws]))[0]?.origin).toBe(SIGNIN_LOOPBACK);
+});
+
+test("a vendor's sign-in dialect: comma scopes, opt-in groups, extra parameters, a nested user token refreshed flat", async () => {
+  const s = await setup({ nested: true, expiresIn: 30 });
+  const first = await s.authorize("sgn-dialect");
+  expect(first.start.searchParams.get("scope")).toBe("read,more,offline_access");
+  expect(first.start.searchParams.get("access_type")).toBe("offline");
+  // An extra parameter never replaces one the flow sets.
+  expect(first.start.searchParams.get("state")).not.toBe("forged");
+  expect((await s.land(first.back)).status).toBe(200);
+  // The token is inside its refresh window: Slack answers the refresh with the token at the top level, not under
+  // authed_user, and the sign-in keeps serving on it.
+  expect((await s.w.host.credentials.get("sgn-dialect"))?.value).toBe("at-2");
+  expect(s.v.stats.refresh).toBe(1);
+  expect(await s.status("sgn-dialect")).toEqual({ status: "connected", problem: null });
+  const more = await s.authorize("sgn-dialect", { groups: ["write"] });
+  expect(more.start.searchParams.get("scope")).toBe("read,more,post,offline_access");
+});
+
+test("access() says which optional groups the saved grant already holds, read as saved", async () => {
+  const s = await setup();
+  const { signin, credentials } = s.w.host;
+  // No grant, nothing to start the picker from.
+  expect(await signin.access("sgn-dialect")).toEqual({ readOnly: false });
+  await credentials.put("sgn-dialect", "default", { access_token: "t".repeat(24), scope: "read,more,offline_access" });
+  expect(await signin.access("sgn-dialect")).toEqual({ readOnly: false, granted: { default: [] }, defaultAccount: "default", accounts: ["default"] });
+  await credentials.put("sgn-dialect", "default", { access_token: "t".repeat(24), scope: "read,more,post,offline_access" });
+  expect(await signin.access("sgn-dialect")).toEqual({ readOnly: false, granted: { default: ["write"] }, defaultAccount: "default", accounts: ["default"] });
+  // A grant that records no scopes says nothing (the recommended set stands in).
+  await credentials.put("sgn-dialect", "default", { access_token: "t".repeat(24) });
+  expect(await signin.access("sgn-dialect")).toEqual({ readOnly: false, defaultAccount: "default", accounts: ["default"] });
+});
+
+// The vendor's own name for an account (a GitHub login) is what the module reports with that account's credential: the account is
+// the kernel's record of the call, it is the calling module's own connection, and a new sign-in clears it until it reports again.
+test("account.identify records the login of the account the call is bound to, and a reconnect clears it", async () => {
+  const s = await setup();
+  await s.connect("sgn-glean");
+  const identify = accountIdentityFns({ store: s.w.core.store, ws: s.w.ws })["account.identify"];
+  if (!identify) throw new Error("no account.identify");
+  const call = (bound: { connection: string; account: string } | undefined) => ({ module: { name: "sgnvendor", manifest: { connections: { "sgn-glean": {} } } }, ...(bound ? { bound } : {}) }) as unknown as LiveCall;
+  const identity = async () => (await s.w.q("select identity from core.connection_accounts where workspace_id = $1 and connection = 'sgn-glean'", [s.w.ws]))[0]?.identity;
+  expect(await identity()).toBeNull();
+  expect(await identify.run(call({ connection: "sgn-glean", account: "default" }), { identity: "octo-owner" })).toEqual({ recorded: true });
+  expect(await identity()).toBe("octo-owner");
+  // A call with no account, or one bound to another module's connection, records nothing; neither may a name be longer than 200.
+  await expect(identify.run(call(undefined), { identity: "x" })).rejects.toThrow(/has none/);
+  await expect(identify.run(call({ connection: "sgn-dyn", account: "default" }), { identity: "x" })).rejects.toThrow(/not a connection of module/);
+  expect(() => identify.args.parse({ identity: "x".repeat(201) })).toThrow();
+  expect(await identity()).toBe("octo-owner");
+  // The web hosts the vendor serves the account under come with their vendor ids, apart from the name; a name alone leaves them.
+  const hosts = async () => (await s.w.q("select link_hosts from core.connection_accounts where workspace_id = $1 and connection = 'sgn-glean'", [s.w.ws]))[0]?.link_hosts;
+  const bound = call({ connection: "sgn-glean", account: "default" });
+  expect(await hosts()).toBeNull();
+  expect(await identify.run(bound, { hosts: { "acme.example.com": "T012AB" } })).toEqual({ recorded: true });
+  expect(await hosts()).toEqual({ "acme.example.com": "T012AB" });
+  // A change of hosts is an event the open boards read; the same report again, or a name alone, is not.
+  const hostEvents = async () => (await s.w.q("select count(*)::int as n from events.log where workspace_id = $1 and kind = 'connection.hosts'", [s.w.ws]))[0]?.n;
+  expect(await hostEvents()).toBe(1);
+  await identify.run(bound, { hosts: { "acme.example.com": "T012AB" } });
+  expect(await hostEvents()).toBe(1);
+  expect(await identity()).toBe("octo-owner");
+  await identify.run(bound, { identity: "octo-owner" });
+  expect(await hosts()).toEqual({ "acme.example.com": "T012AB" });
+  expect(() => identify.args.parse({})).toThrow();
+  expect(() => identify.args.parse({ hosts: { "not a host/": "T1" } })).toThrow();
+  // The account's name is the module's report: the one it reports for a reconnect replaces it, and signing in again clears it first.
+  await s.connect("sgn-glean");
+  expect(await identity()).toBeNull();
+  // The hosts stay until the module reports them again: the report follows each reconcile, and a cached one would not repeat.
+  expect(await hosts()).toEqual({ "acme.example.com": "T012AB" });
+});

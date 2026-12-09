@@ -1,16 +1,13 @@
 import { afterEach, expect, test } from "bun:test";
 import { cleanups, closeBoards, cookieOf, CLIENT, mcp, nextPing, owner, setup, vault, type Board } from "../board-auth-world.ts";
-import { boardHttp } from "../board-http.ts";
 import { createHash, randomBytes } from "node:crypto";
 import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { base32 } from "@better-auth/utils/base32";
 import { createOTP } from "@better-auth/utils/otp";
-import { allowInsecureRequests } from "openid-client";
-import { authRoutes, buildIdOf, DEVICE_HEADER, isRaw, sseRoutes, startHub, type AnyRoute, type RawRoute, type Route } from "../../src/board/index.ts";
+import { authRoutes, buildIdOf, DEVICE_HEADER, isRaw, type Route } from "../../src/board/index.ts";
 import { UserId, WorkspaceId } from "../../src/kinds/index.ts";
-import { world, type World } from "../fixture.ts";
 import { fakeIssuer } from "../fakes/oidc-issuer.ts";
 import { until } from "../until.ts";
 
