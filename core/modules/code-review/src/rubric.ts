@@ -50,9 +50,14 @@ const newest = (runs: Run[]) => {
 export function waitsOn(cfg: TierCfg, rounds: number, runs: Run[], head: string): { runs: Run[]; missing: Combo[] } {
   const opening = cfg.on_open.filter((c) => c.mandatory);
   const standing = openOnlyPr(cfg, rounds);
-  // A failed run of a combo the tier no longer names (a model the settings or a release replaced) is no reviewer to wait on.
+  // A failed run of a combo the tier no longer names (a model the settings or a release replaced) is no reviewer to wait on
+  // once a run the tier names has tried the same moment at this head: until then it keeps the head waiting, so the tick
+  // queues the replacement instead of letting a spent push round stand on an unreviewed head.
   const named = (r: Run) => [...cfg.on_open, ...cfg.on_push].some((c) => sameCombo(r, c));
-  const atHead = newest(runs.filter((r) => r.head === head && (r.status !== "failed" || named(r))));
+  // With no mandatory reviewer of that moment left in the tier, no replacement is coming: the retired failure is history.
+  const wanted = (moment: Run["moment"]) => (moment === "open" ? cfg.on_open : cfg.on_push).some((c) => c.mandatory);
+  const replaced = (r: Run) => !wanted(r.moment) || runs.some((x) => x.head === head && x.moment === r.moment && named(x));
+  const atHead = newest(runs.filter((r) => r.head === head && (r.status !== "failed" || named(r) || !replaced(r))));
   // An opening review whose post GitHub refused at an earlier head was never seen: it is missing, and is queued again at this head.
   const open = opening.map((c) => {
     const r = newest(runs.filter((x) => x.moment === "open" && sameCombo(x, c)))[0];

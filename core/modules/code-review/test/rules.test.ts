@@ -111,3 +111,18 @@ test("a failed run of a combo the tier no longer names blocks nothing; a failed 
   expect(verdict(facts({ runs: [run(), retired] })).verdict).toBe("pass");
   expect(codes(facts({ runs: [run(), { ...retired, engine: "codex", model: "~deepseek/deepseek-flash-latest", created: 2 }] }))).toEqual(["failed"]);
 });
+
+test("a retired model's failed push review keeps the head waiting until a run the tier names replaces it", () => {
+  const A = "a".repeat(40), B = "b".repeat(40);
+  // The push round is spent, so the opening review at A stands for B: the retired push failure must not pass B unseen.
+  const spent = { name: "standard" as const, cfg: { ...entry.tiers.standard, push_rounds: 1 } };
+  const opener = run({ head: A });
+  const retired = run({ head: B, moment: "push", engine: "codex-native", model: "openai/gpt-6.2-sol", effort: "low", status: "failed", posted: null, why: "no finder finished", created: 2 });
+  expect(codes(facts({ tier: spent, head: B, seen: B, rounds: 1, runs: [opener, retired] }))).toEqual(["failed"]);
+  // Once a run the tier names tries the same moment at B, the retired failure is history.
+  const replacement = run({ head: B, moment: "push", engine: "codex-native", model: "~openai/gpt-terra-latest", effort: "low", status: "running", posted: null, created: 3 });
+  expect(codes(facts({ tier: spent, head: B, seen: B, rounds: 1, runs: [opener, retired, replacement] }))).toEqual(["running"]);
+  // A tier that no longer takes push reviews has no replacement to queue: the retired failure blocks nothing.
+  const openOnly = { name: "standard" as const, cfg: { ...entry.tiers.standard, on_push: [], push_rounds: 0 } };
+  expect(codes(facts({ tier: openOnly, head: B, seen: B, rounds: 0, runs: [opener, retired] }))).toEqual([]);
+});

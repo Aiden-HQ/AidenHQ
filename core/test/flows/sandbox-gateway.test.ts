@@ -172,8 +172,8 @@ async function world(o: { agentCalls?: AgentCalls; spec?: Partial<CodeSessionSpe
     http.route(r.method, r.pattern, r.handler, r);
   const token = id.mintSandboxToken(sbx, 1);
   const headers = (t = token) => ({ authorization: `Bearer ${t}`, [LAUNCHER_HEADER]: LAUNCHER_KEY });
-  const post = (path: string, body: unknown, h: Record<string, string> = headers()) =>
-    fetch(`${http.url}/sandbox${path}`, { method: "POST", headers: { "content-type": "application/json", ...h }, body: JSON.stringify(body) });
+  const post = (path: string, body: unknown, h: Record<string, string> = headers(), signal?: AbortSignal) =>
+    fetch(`${http.url}/sandbox${path}`, { method: "POST", headers: { "content-type": "application/json", ...h }, body: JSON.stringify(body), ...(signal ? { signal } : {}) });
   const children = async () =>
     (await db.store.pool.query("select status, cost_usd::float8 as cost, generation_id from core.spend where parent_id = $1 order by try", [env.id])).rows;
   const mcp = async (t = token) => {
@@ -1500,6 +1500,19 @@ test("a call that arrives while the model list loads waits for it; one the list 
   const refused = await never.post("/api/v1/responses", { model: OTHER, input: "a", stream: true });
   expect(refused.status).toBe(503);
   expect(never.or.requests).toHaveLength(0);
+});
+
+test("a call cancelled while the model list loads starts no upstream call", async () => {
+  const stop = new AbortController();
+  const OTHER = "openai/gpt-late";
+  let polls = 0;
+  // The list loads right after the client goes away: a wait that ignores the abort would forward and bill a dead caller.
+  const w = await world({ spec: { models: [MODEL, OTHER] }, listWaitMs: 5_000, price: (m) => (m !== OTHER ? "unlisted" : ++polls === 1 ? (setTimeout(() => stop.abort(), 10), "cold") : PRICE) });
+  await w.post("/api/v1/responses", { model: OTHER, input: "a", stream: true }, w.headers(), stop.signal).catch(() => undefined);
+  await Bun.sleep(700);
+  expect(polls).toBe(1);
+  expect(w.or.requests).toHaveLength(0);
+  expect(await w.children()).toHaveLength(0);
 });
 
 // Last in the file: an account that refuses the protocol is remembered for the process.

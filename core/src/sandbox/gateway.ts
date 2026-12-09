@@ -278,9 +278,12 @@ export type Pause = { kind: "quota" | "auth"; resetAt?: string; message: string 
 // so the model never holds it to repeat, store or work around its tools with.
 /** How long a call waits for the model list to load (a call right after a start); the lookup itself starts the load. */
 const LIST_WAIT_MS = 15_000;
-async function priced(d: GatewayDeps, model: string, provider: BoxProvider): Promise<CatalogModel | "cold" | "unlisted"> {
+/** The price once the list has it, still `cold` after the wait, or `cancelled` when the client went away before any call. */
+async function priced(d: GatewayDeps, model: string, provider: BoxProvider, signal?: AbortSignal): Promise<CatalogModel | "cold" | "unlisted" | "cancelled"> {
   const end = Date.now() + (d.listWaitMs ?? LIST_WAIT_MS);
-  for (let p = d.price(model, provider); ; p = d.price(model, provider)) {
+  for (;;) {
+    if (signal?.aborted) return "cancelled";
+    const p = d.price(model, provider);
     if (p !== "cold" || Date.now() >= end) return p;
     await new Promise((r) => setTimeout(r, 500));
   }
@@ -302,8 +305,13 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
   if (models && !models.includes(model)) return error(400, "model_not_allowed", `this session may not call ${model}`);
   // The Claude plan serves only its own models: a review combo naming an OpenRouter model goes to OpenRouter, under the same
   // envelope (the plan's own Claude Code calls never come here).
-  if (provider === "claude" && (await priced(d, model, "claude")) === "unlisted") provider = "openrouter";
-  const listed = await priced(d, model, provider);
+  if (provider === "claude") {
+    const onClaude = await priced(d, model, "claude", req.signal);
+    if (onClaude === "cancelled") return error(499, "client_closed_request", "the client closed the request");
+    if (onClaude === "unlisted") provider = "openrouter";
+  }
+  const listed = await priced(d, model, provider, req.signal);
+  if (listed === "cancelled") return error(499, "client_closed_request", "the client closed the request");
   if (listed === "unlisted") return error(400, "model_not_allowed", `${LABEL[provider]} lists no model ${model}`);
   // Still cold after the wait: there is no known output ceiling to send, and the harness retries shortly.
   if (listed === "cold") return error(503, "prices_loading", "the model list is still loading; retry shortly");
@@ -315,6 +323,8 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
   const sse = body["stream"] === true;
   const key = provider === "openrouter" ? d.openrouterKey() : undefined;
   const plan = provider === "chatgpt" ? d.chatgpt : provider === "claude" ? d.claude : undefined;
+  // The client went away while the body was prepared: no upstream call is started for it (one already under way is read out and billed).
+  if (req.signal.aborted) return error(499, "client_closed_request", "the client closed the request");
   const avoidKey = `${env.ws}:${env.id}`;
   let first = await attempt(AVOIDED.get(avoidKey) ?? []);
   if (first.res.status === 403 && body["deferred_tools"] !== undefined && DEFERRAL_REFUSED.test(await first.res.clone().text())) {
