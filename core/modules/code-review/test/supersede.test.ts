@@ -15,7 +15,8 @@ const T = '"mod_code_review"';
 const FILES = [{ filename: "src/a.ts", additions: 20, deletions: 5 }];
 const watched = (standard: Record<string, unknown>) => ({ code_review: { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard } }] } });
 
-let pos = 100;
+// Far above the event log's own positions: a handler keeps its deliveries by position, live ones included.
+let pos = 14_000_000;
 const event = (kind: string, head: string, over: Record<string, unknown> = {}) => ({
   position: String(pos++), kind, body: { resource: REPO, author: "dev", data: { number: 7, head, base: "e".repeat(40), base_ref: "main", author_kind: "owner", draft: false, fork: false, ...over } },
 });

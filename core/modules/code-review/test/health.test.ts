@@ -12,7 +12,8 @@ let h: ReviewWorld;
 
 const REPO = "acme/app";
 const FILES = [{ filename: "src/a.ts", additions: 20, deletions: 5 }];
-let pos = 100;
+// Far above the event log's own positions: a handler keeps its deliveries by position, live ones included.
+let pos = 11_000_000;
 const opened = (number: number) => ({
   position: String(pos++), kind: "pull_request.opened",
   body: { resource: REPO, author: "dev", data: { number, head: String(number).padStart(40, "0"), base: "e".repeat(40), base_ref: "main", author_kind: "owner", draft: false, fork: false } },

@@ -25,7 +25,8 @@ async function tool(x: HostWorld, name: string, args: unknown, as: "agent" | "ow
 }
 const rows = async (x: HostWorld, sql: string) => (await x.db.owner.pool.query(sql)).rows;
 
-let pos = 100;
+// Far above the event log's own positions: a handler keeps its deliveries by position, live ones included.
+let pos = 12_000_000;
 const event = (kind: string, head: string, over: Record<string, unknown> = {}) => ({
   position: String(pos++), kind, body: { resource: REPO, author: "dev", data: { number: 7, head, base: "e".repeat(40), base_ref: "main", author_kind: "owner", draft: false, fork: false, ...over } },
 });

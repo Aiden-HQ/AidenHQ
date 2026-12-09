@@ -181,13 +181,18 @@ async function queue(tx: Tx, entry: Entry | undefined, e: Delivered, overtaken: 
        insert into prs (repo, number, head, base_ref, draft, fork, author, association, own, open, merged, base_sha, intent) values ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13)
        on conflict (repo, number) do update set head = excluded.head, base_ref = excluded.base_ref, draft = excluded.draft, fork = excluded.fork, author = excluded.author,
          association = excluded.association, own = excluded.own, open = excluded.open, merged = excluded.merged, base_sha = coalesce(excluded.base_sha, prs.base_sha),
-         intent = coalesce(excluded.intent, prs.intent), updated_at = now()
+         intent = coalesce(excluded.intent, prs.intent), updated_at = now(),
+         -- A retarget at the same head reads the tier again: until the pass does, the gate waits on no tier.
+         tier_head = case when prs.head = excluded.head and prs.base_ref <> '' and prs.base_ref <> excluded.base_ref then null else prs.tier_head end
        returning 1),
-     -- A new head's queued reviews of older heads never start, whatever its tier (only a running opening review may stand for it).
+     -- A new head's reviews of older heads never post: queued ones never start, running ones stop (their boxes in stops). Only a
+     -- running automatic mandatory opening review may stand for the new head, which the pass decides from the new head's tier.
      skipped as (
-       update runs set status = 'skipped', why = 'superseded: a newer push', ended_at = now()
-       where $14 and repo = $1 and number = $2 and head <> $3 and status = 'queued' and exists (select 1 from before b where b.head <> $3)
-       returning 1)
+       update runs set status = 'skipped', ended_at = now(), why = case when status = 'queued' then 'superseded: a newer push' else 'superseded: a newer head is being reviewed' end
+       where $14 and repo = $1 and number = $2 and head <> $3 and exists (select 1 from before b where b.head <> $3)
+         and (status = 'queued' or (status = 'running' and not (kind = 'auto' and moment = 'open' and mandatory)))
+       returning check_id),
+     boxes as (insert into stops (check_id) select check_id from skipped where check_id is not null on conflict do nothing)
      -- Several events before the pass are one: the PR at its newest head, with the strongest moment asked for. A retarget at the
      -- same head may read the tier's base rules differently (legacy reads the head again on a base change).
      insert into due (repo, number, moment, retargeted, moved)
@@ -566,7 +571,7 @@ async function work(ctx: HostApi, position: string, tick: boolean): Promise<Work
     return effects;
   };
   // Each claim locks the due row and its PR row, so an event of the same PR waits for the pass's commit and then marks it due again.
-  out.push(...(await drain(ctx, "due", async (tx) => {
+  await drain(ctx, out, "due", async (tx) => {
     const d = (await tx.query(
       `select d.repo, d.number, d.moment, d.retargeted, d.moved, d.intent, p.head, p.base_sha, p.base_ref, p.draft, p.fork, p.author, p.association, p.own, p.open, p.intent is null as wordless
        from due d join prs p on p.repo = d.repo and p.number = d.number where d.ready_at <= now() order by d.ready_at limit 1 for update of d, p skip locked`,
@@ -586,8 +591,8 @@ async function work(ctx: HostApi, position: string, tick: boolean): Promise<Work
       await reviewDue(ctx, tx, entry, p, { moment: d.moment === "open" || d.moment === "push" ? d.moment : null, retargeted: d.retargeted === true, moved: d.moved === true });
       return kept(tx, await statusCall(tx, entry, p, position));
     } };
-  }, roomy)));
-  out.push(...(await drain(ctx, "inbox", async (tx) => {
+  }, roomy);
+  await drain(ctx, out, "inbox", async (tx) => {
     const c = (await tx.query("select position, kind, body from inbox where ready_at <= now() order by position::bigint limit 1 for update skip locked")).rows[0];
     if (!c) return undefined;
     const key: [string] = [text(c.position)];
@@ -596,7 +601,7 @@ async function work(ctx: HostApi, position: string, tick: boolean): Promise<Work
       const repo = isMap(c.body) ? text(c.body.resource).toLowerCase() : "";
       return kept(tx, await onComment(ctx, tx, entryOf(cfg, repo), { position: key[0], kind: text(c.kind), body: c.body }, position));
     } };
-  }, roomy)));
+  }, roomy);
   for (const r of (await ctx.db.query("select check_id from stops order by check_id limit 100")).rows) {
     if (!roomy()) break;
     // A stop of a box that already ended changes nothing; one the kernel refuses is not tried again (its run is skipped either way).
@@ -620,18 +625,16 @@ async function work(ctx: HostApi, position: string, tick: boolean): Promise<Work
     })));
   }
   const started = await startQueued(ctx, position, roomy);
-  if (started.heads.length) out.push(...(await ctx.db.tx(async (tx) => kept(tx, await statusFor(ctx, started.heads, position, tx)))));
-  out.push(...started.posts);
-  // A superseded or settled run may have ended a one-off ask.
-  out.push(...(await toldAsks(ctx, [position])));
+  // The posts of reviews whose checks had already ended are kept with the statuses, so a retried pass files them again.
+  if (started.heads.length || started.posts.length) out.push(...(await ctx.db.tx(async (tx) => kept(tx, [...(started.heads.length ? await statusFor(ctx, started.heads, position, tx) : []), ...started.posts]))));
+  // A one-off ask the pass settled is told by the caller's `toldAsks` over the batch's positions, this one included.
   // Out of room with work left: the next pass is asked for now rather than at the next tick.
   if (!roomy()) out.push(...(await wake(ctx, position)));
   return out;
 }
 
 /** Takes the next ready item of `table` (claimed in its own transaction) while there is room; an item whose work throws is rolled back and waits a minute. */
-async function drain(ctx: HostApi, table: "due" | "inbox", claim: (tx: Tx) => Promise<{ key: readonly (string | number)[]; run: () => Promise<(Effect | CallEffect)[]> } | undefined>, roomy: () => boolean): Promise<(Effect | CallEffect)[]> {
-  const out: (Effect | CallEffect)[] = [];
+async function drain(ctx: HostApi, out: WorkEffect[], table: "due" | "inbox", claim: (tx: Tx) => Promise<{ key: readonly (string | number)[]; run: () => Promise<(Effect | CallEffect)[]> } | undefined>, roomy: () => boolean): Promise<void> {
   while (roomy()) {
     let key: readonly (string | number)[] | undefined;
     try {
@@ -650,7 +653,6 @@ async function drain(ctx: HostApi, table: "due" | "inbox", claim: (tx: Tx) => Pr
       await ctx.db.query(`update ${table} set ready_at = now() + interval '1 minute' where ${where}`, [...key]);
     }
   }
-  return out;
 }
 
 /** The module's own events: its tick and `code-review.due` (the work pass, `work`), and the kernel's word on a review post (`call.outcome`, ref = the run): a delivered post marks the run posted, anything else marks it refused with why; the head's status follows. A line comment GitHub refused (422: its path or line isn't on the diff) leaves the review and the other comments standing and goes into a follow-up comment instead. */
