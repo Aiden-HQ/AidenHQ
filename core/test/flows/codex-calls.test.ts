@@ -310,7 +310,7 @@ test("past the direct cap a run lists its most used tools and reaches the rest b
   expect((await ac.call(caller(), "core__tool_find", { query: "t56" })).text).toContain("gh t56 (read)");
   // A retried request (the same MCP id) reads its first answer back: one call counted, one signal.
   const calls = (await state()).calls;
-  for (let i = 0; i < 2; i++) expect((await ac.call(caller(), "core__tool_find", { query: "zebra crossing" }, "find-1")).text).toContain("No tool of yours matches");
+  for (let i = 0; i < 2; i++) expect((await ac.call(caller(), "core__tool_find", { query: "zebra crossing" }, "find-1")).text).toContain("No tool's name or description has those words");
   expect((await state()).calls).toBe(calls + 1);
   expect((await ac.call(caller(), "core__tool_schema", { connection: "gh", tool: "t58" })).text).toContain("arguments:");
   const review = await l.core.store.tx((tx) => agentReview(tx, l.ws, "aiden", { memory: async () => "" }));

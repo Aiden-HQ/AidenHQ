@@ -107,7 +107,7 @@ export function tailCall(offered: readonly ToolView[], listed: ReadonlySet<strin
     .filter((h) => h.n > 0)
     .sort((a, b) => b.n - a.n || (key(a.x) < key(b.x) ? -1 : 1))
     .slice(0, FIND_MAX);
-  if (!hits.length) return { answer: { text: "No tool of yours matches those words: you have no such tool, and other words will not find one. Go on with the tools you have, or say what is missing in your reply.", isError: false }, miss: p.data.query };
+  if (!hits.length) return { answer: { text: "No tool's name or description has those words. Your list and \"More tools\" in your instructions name every tool you have: pick from them, or go on without one and say what is missing in your reply.", isError: false }, miss: p.data.query };
   const text = hits.map(({ x }) => `${x.connection} ${x.tool} (${x.access})${listed.has(x.name) ? ` [in your list as ${x.name}]` : ""}: ${oneLine(x.description)}`).join("\n");
   return { answer: { text: fence(text, "tool find"), isError: false } };
 }
