@@ -233,6 +233,8 @@ export function TasksPage({ t, mobile, toast, view, show, create, onCreate }: Ta
   const [chips, setFilters] = useState<Filters>({});
   // The state chip means something only where a card has a state (Delegated): leaving it, the chip stops filtering.
   const filters = tab === "delegated" ? chips : withChip(chips, "state", []);
+  // An edit off Delegated carries the hidden state chip through, so coming back finds it.
+  const onFilters = (f: Filters) => setFilters(tab === "delegated" ? f : withChip(f, "state", chips.state ?? []));
   const [query, setQuery] = useState("");
   const found = useTaskSearch(query);
   const [mineMode, setMineMode] = useLayoutMode("aidenhq.tasks.mine", "list");
@@ -539,7 +541,7 @@ export function TasksPage({ t, mobile, toast, view, show, create, onCreate }: Ta
         </div>
         <div className="tt-row">
           {mobile && search}
-          {mobile ? <FilterSheet filters={filters} onChange={setFilters} board={board} cards={filterable} states={tab === "delegated"} /> : <FilterChips filters={filters} onChange={setFilters} board={board} cards={filterable} states={tab === "delegated"} />}
+          {mobile ? <FilterSheet filters={filters} onChange={onFilters} board={board} cards={filterable} states={tab === "delegated"} /> : <FilterChips filters={filters} onChange={onFilters} board={board} cards={filterable} states={tab === "delegated"} />}
           <span className="spacer" />
           {!mobile && <TaskKeys columns={columns} later={tab !== "delegated"} ranks={tab !== "delegated"} />}
         </div>

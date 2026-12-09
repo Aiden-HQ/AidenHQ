@@ -49,8 +49,9 @@ export function DecisionsView({ onSignIn }: { onSignIn: () => void }) {
   const all = rows ?? [];
   const f: Filter = filter ?? (all.some(reviewing) ? "reviewing" : "all");
   const quickCount = all.filter(quick).length;
-  const visible = groupTries(all.filter((r) => inFilter(r, f) && (showQuick || !quick(r))));
-  const count = (k: Filter) => all.filter((r) => inFilter(r, k) && (showQuick || !quick(r))).length;
+  const shown = groupTries(all.filter((r) => showQuick || !quick(r)));
+  const visible = groupsIn(shown, f);
+  const count = (k: Filter) => groupsIn(shown, k).length;
   return (
     <main className="page wide approvals-page">
       <header className="page-head">
@@ -96,6 +97,11 @@ export function DecisionsView({ onSignIn }: { onSignIn: () => void }) {
 }
 
 /** Retries of one request are one line: rows with the same digest (the exact request) from the same agent on the same task group under the newest, earlier tries counted. Rows with no decision have no digest and stand alone. */
+/** A request's try group belongs to a filter by its newest try (group[0]), so a retry that delivered is not shown as failed. */
+export function groupsIn(groups: DecisionRow[][], f: Filter): DecisionRow[][] {
+  return groups.filter((g) => inFilter(g[0]!, f));
+}
+
 export function groupTries(rows: DecisionRow[]): DecisionRow[][] {
   const groups: DecisionRow[][] = [];
   const by = new Map<string, DecisionRow[]>();
