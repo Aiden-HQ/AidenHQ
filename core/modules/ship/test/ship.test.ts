@@ -1325,6 +1325,47 @@ test("a batch of check events makes one round per adopted PR, at the PR as it is
   expect((await h.asked()).length).toBe(again);
 });
 
+test("a batch makes one round per PR whatever its events: reviews, comments and checks of one PR read it once", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ checks: { state: "pending", failing: 0 } });
+  for (const n of [140, 141]) await feed(h, event("pull_request.labeled", { number: n, label: "ship", actor: "maya" }));
+  await h.facts({});
+  const before = (await h.asked()).length;
+  const batch = [140, 141].flatMap((n) => [
+    event("pull_request_review.submitted", { number: n }),
+    event("pull_request_review_comment.created", { number: n }),
+    event("pull_request_review_comment.created", { number: n }),
+    event("issue_comment.created", { number: n, pr: true }),
+    event("check_run.completed", { head: "h1", prs: [n] }),
+  ]);
+  const out = await feedRaw(h, ...batch);
+  expect((await h.asked()).slice(before).map((a) => a.number).sort()).toEqual([140, 141]);
+  expect(calls(out, "pr_merge").map((a) => a.number).sort()).toEqual([140, 141]);
+});
+
+test("a batch starts no round once too little of its call is left: those PRs are the tick's, first in line", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ checks: { state: "pending", failing: 0 } });
+  const prs = [150, 151, 152, 153, 154, 155];
+  for (const n of prs) await feed(h, event("pull_request.labeled", { number: n, label: "ship", actor: "maya" }));
+  // A slow GitHub, and a call with a second of room before the reserve a round needs.
+  await h.facts({ delayMs: 400 });
+  const before = (await h.asked()).length;
+  const r = await h.host.workers.invoke("ship", "subscriber:ship.on_github", { events: prs.map((n) => event("pull_request_review.submitted", { number: n })) }, 16_000, {});
+  if (!("ok" in r)) throw new Error(r.why);
+  const read = new Set((await h.asked()).slice(before).map((a) => Number(a.number)));
+  expect(read.size).toBeGreaterThan(0);
+  expect(read.size).toBeLessThan(prs.length);
+  const due = (await rows(h, `select number from mod_ship.adoptions where number between 150 and 155 and rounded_at is null order by number`)).map((x) => Number(x.number));
+  expect(due).toEqual(prs.filter((n) => !read.has(n)));
+  // The tick rounds them, and each merges.
+  await h.facts({});
+  const merged = calls(await tick(h), "pr_merge").map((a) => Number(a.number));
+  expect(merged.sort()).toEqual(due);
+}, 60_000);
+
 test("Ship loads and merges with no approval-carry module installed", async () => {
   h = await fresh("bare");
   await h.setting("ship", ship);
