@@ -381,8 +381,9 @@ const MODULE_TITLE: Record<string, string> = { core: "Aiden and the core", "apps
 const moduleRow = (name: string, description: string, state: string, over = {}) => ({ name, id: name, title: MODULE_TITLE[name] ?? name.replace(/^./, (c) => c.toUpperCase()).replace(/-/g, " "), browse: false, description, agents: [], requires: [], marketplace: "aidenhq", tier: "official", state, neededBy: [], connections: [], routines: [], apps: [], settings: {}, revision: "a1b2c3d", pinned: null, source: null, setup: null, ...over });
 /** Settings › Model provider: OpenRouter with the three picks (PUT /api/model-provider/picks changes them in memory). */
 const picks = { default: "~deepseek/deepseek-flash-latest", checker: "~openai/gpt-luna-latest", advisor: "~openai/gpt-sol-latest" };
-const pickObjects = () => Object.fromEntries(Object.entries(picks).map(([k, model]) => [k, { model, effort: "high" }]));
-const providerView = () => ({ provider: "openrouter", label: "OpenRouter", account: null, picks: pickObjects(), suggested: pickObjects(), embeddings: true, state: mock.provider, switch: { state: mock.provider === "switching" ? "draining" : "idle", to: "claude" }, others: [{ id: "chatgpt", label: "ChatGPT" }, { id: "claude", label: "Claude" }] });
+const suggested = { default: "~deepseek/deepseek-flash-latest", checker: "~openai/gpt-luna-latest", advisor: "~openai/gpt-sol-latest" };
+const pickObjects = (ids: Record<string, string>) => Object.fromEntries(Object.entries(ids).map(([k, model]) => [k, { model, effort: "high" }]));
+const providerView = () => ({ provider: "openrouter", label: "OpenRouter", account: null, picks: pickObjects(picks), suggested: pickObjects(suggested), embeddings: true, state: mock.provider, switch: { state: mock.provider === "switching" ? "draining" : "idle", to: "claude" }, others: [{ id: "chatgpt", label: "ChatGPT" }, { id: "claude", label: "Claude" }] });
 // Hiring and onboarding (src/teammates.ts): every catalog teammate, official first, then a third-party marketplace's
 // browse rows (one with a kit face, one without: a monogram). With ?welcome=1 only Aiden is on the team until a module
 // change for a teammate goes live (5 s after it is filed).
