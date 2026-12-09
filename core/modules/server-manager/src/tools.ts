@@ -2,7 +2,7 @@
 // destructive tool, `maintenance_run`, runs a patch or a reboot through the service's fixed steps; the owner's own writes re-pin a host
 // key and set or clear a named private key, which go straight to the service and are never stored here.
 import { createHash, randomUUID } from "node:crypto";
-import { isMap } from "@aidenhq/core-sdk";
+import { isMap, z } from "@aidenhq/core-sdk";
 import type { HostApi } from "@aidenhq/core-sdk";
 import { inWindow } from "../service/src/clock.ts";
 import { DEFAULTS, MACHINE_FIELDS, type Machine } from "../service/src/config.ts";
@@ -95,17 +95,17 @@ async function syncRuns(ctx: HostApi): Promise<void> {
 }
 
 const config = async (input: unknown, ctx: HostApi): Promise<Row> => {
-  const f = await fleet(ctx);
   const edits = arg(input, "edits");
   const draft = isMap(edits) ? edits.machines : undefined;
   // The owner's page sends its whole draft list: a list the module accepts comes back as the one settings change the Board's bar saves,
   // one it refuses comes back with its problems and no change. An agent has no draft to send.
   if (draft !== undefined) {
     ownerOnly(ctx);
-    // A saved entry the module refused is not in the list the page edited: a whole-list save would silently drop it.
-    if (f.problems.length) return { problems: f.problems, changes: [] };
-    return proposeMachines(draft, f.machines);
+    // Judged against the saved setting (the revision the Board's save is based on), never the running service, which lags a save.
+    const saved = z.record(z.string(), z.object({ value: z.unknown() }).optional()).parse(await ctx.host("settings.read", { keys: ["servers_machines"] }));
+    return proposeMachines(draft, saved.servers_machines?.value);
   }
+  const f = await fleet(ctx);
   return {
     machines: f.machines.map((m) => ({
       name: m.name,

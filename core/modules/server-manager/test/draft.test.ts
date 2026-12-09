@@ -19,3 +19,10 @@ test("a draft equal to what is saved proposes nothing, and a draft the module re
   expect((bad.problems as { field: string }[])[0]?.field).toContain("servers_machines[0]");
   expect(bad._aidenhq).toBeUndefined();
 });
+
+test("an entry the validator refuses can be removed or fixed from the page, and its removal is named", () => {
+  const stale = { name: "old-box", address: "Bad Address", user: "ops", key: "k" };
+  expect(proposeMachines([], [stale]).changes).toEqual(["old-box removed"]);
+  expect(proposeMachines([{ name: "old-box", address: "old-box.test", user: "ops", key: "k" }], [stale]).changes).toEqual(["old-box changed"]);
+  expect(proposeMachines([{ name: "vm-one", address: "vm-one.test", user: "ops", key: "vm-one-key" }], [{ ...one }, { user: "ops" }]).changes).toEqual(["entry 2 removed"]);
+});
