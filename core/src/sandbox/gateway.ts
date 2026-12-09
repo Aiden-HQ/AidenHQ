@@ -158,6 +158,9 @@ function usageTap(sse: boolean, onGeneration: (id: string) => Promise<void>, onF
     end(): Promise<{ gen: string | undefined; usage: Usage | undefined; unbilled: boolean }> {
       return (ended ??= (async () => {
         if (!sse) await take(body + dec.decode(), true);
+        // A Messages call that failed before `message_delta` still reported its input at `message_start`: settle that
+        // usage rather than release billed work at zero.
+        if (usage === undefined && anthropic) usage = read(anthropic);
         return { gen, usage, unbilled: unbilled() };
       })());
     },

@@ -16,6 +16,7 @@ const BUSY = "vendor/busy";
 const MESSAGES_BROKEN = "vendor/messages-broken";
 const MESSAGES_EARLY = "vendor/messages-early";
 const MESSAGES_REFUSED = "vendor/messages-refused";
+const MESSAGES_STARTED = "vendor/messages-started";
 const PRICE = (id: string): CatalogModel => ({ id, in: 1, cachedIn: 0.1, out: 2, output: 8192 });
 const limits = { dayUsd: 100, monthUsd: 1000, taskUsd: 50 };
 
@@ -38,6 +39,7 @@ async function world(o: { dayUsd?: number; priceIn?: number; classify?: GatewayD
       if (body["model"] === MESSAGES_BROKEN) return path === "/messages" ? { status: 400, body: JSON.stringify({ error: { code: 400, message: "Provider returned error: messages not supported for this model" } }) } : undefined;
       if (body["model"] === MESSAGES_EARLY && path === "/messages") return { events: [{ type: "content_block_start", index: 0, content_block: { type: "text", text: "" } }, { type: "response.failed", response: { status: "failed", error: { code: 400, message: "stream refused" } } }] };
       if (body["model"] === MESSAGES_REFUSED && path === "/messages") return { events: [{ type: "error", error: { type: "invalid_request_error", error_type: "invalid_request", message: "stream refused: messages not supported" } }] };
+      if (body["model"] === MESSAGES_STARTED && path === "/messages") return { events: [{ type: "message_start", message: { id: "msg_started", usage: { input_tokens: 12, output_tokens: 0 } } }, { type: "error", error: { type: "invalid_request_error", error_type: "invalid_request", message: "stream refused after start" } }] };
       if (body["model"] === BROKEN) return { status: 400, body: JSON.stringify({ error: { code: 400, message: "Provider returned error: tool format not supported for this model" } }) };
       // A stream that fails: before any output it is the vendor refusing the call; after output the model ran.
       const failed = { type: "response.failed", response: { status: "failed", error: { code: 400, message: "stream refused" } } };
@@ -140,6 +142,14 @@ test("a Messages stream refusal carrying the Anthropic error type is named", asy
   expect(w.or.requests.map((r) => r.path)).toEqual(["/messages"]);
   // The vendor ran nothing, so the probe's reservation is not spend.
   expect(report.costUsd).toBe(0);
+});
+
+test("a Messages refusal after message_start keeps the input it reported", async () => {
+  const w = await world();
+  const report = await runCanary(w.deps, [{ model: MESSAGES_STARTED, provider: "openrouter", engine: "claude-code", route: "messages" }]);
+  expect(report.problems).toEqual([{ model: MESSAGES_STARTED, route: "messages", status: 200, error: "stream refused after start" }]);
+  // The call started and reported its input: the refusal does not erase what it spent.
+  expect(report.costUsd).toBeGreaterThan(0);
 });
 
 test("the gateway's own spend refusal is never the model's, even for a provider that reads a 402 as a refusal", async () => {
