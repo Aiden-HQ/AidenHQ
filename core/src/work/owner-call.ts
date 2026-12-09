@@ -46,7 +46,7 @@ export const OWNER_CALL_DOC =
 
 const HEADROOM_USD = 1;
 const DAY_MS = 86_400_000;
-const Conn = z.object({ status: z.string(), last_ok_at: z.date().nullable(), signin: z.string(), lines: z.array(z.object({ key: z.string().optional(), state: z.string().optional() }).loose()).nullable() });
+const Conn = z.object({ status: z.string(), last_ok_at: z.date().nullable(), optional: z.boolean(), signin: z.string(), lines: z.array(z.object({ key: z.string().optional(), state: z.string().optional() }).loose()).nullable() });
 const Failed = z.object({ tool: z.string(), repo: z.string().nullable(), at: z.date() });
 
 const notOwners = (why: string) => refuse("not_owner_only", `${why}. Decide it yourself from the owner's decisions (owner_profile) and act, or hand it to the agent that can`);
@@ -81,7 +81,7 @@ async function check(tx: Tx, ws: WorkspaceId, call: OwnerCall): Promise<Refusal 
     // Well under the cap (a dollar of room for the next call's reservation), the cap is not what holds the task.
     return spent <= cap - HEADROOM_USD ? notOwners(`task #${call.task} has spent $${spent.toFixed(2)} of its $${cap.toFixed(2)} cap: it is not at the cap, so raising task_usd changes nothing`) : undefined;
   }
-  const row = (await tx.query("select status, last_ok_at, coalesce(transport->'auth'->>'credential', name) as signin, lines from core.connections where workspace_id = $1 and name = $2", [ws, call.connection])).rows[0];
+  const row = (await tx.query("select status, last_ok_at, optional, coalesce(transport->'auth'->>'credential', name) as signin, lines from core.connections where workspace_id = $1 and name = $2", [ws, call.connection])).rows[0];
   if (!row) return refuse("unknown_connection", `no connection ${call.connection}`);
   const c = Conn.parse(row);
   if (call.write) {
@@ -103,6 +103,8 @@ async function check(tx: Tx, ws: WorkspaceId, call: OwnerCall): Promise<Refusal 
   }
   if (call.need) return (c.lines ?? []).some((l) => l.key === call.need && l.state === "warn") ? undefined : notOwners(`${call.connection} reports no need ${call.need} now`);
   if (c.status === "connected" || c.status === "disabled") return notOwners(`${call.connection} is ${c.status} and reports nothing the owner must fix; name its failing \`write\` or its \`need\``);
+  // An optional extra is never the owner's to connect: one that stopped is the fleet's (fleet_status `lost_connections`).
+  if (c.optional) return notOwners(`${call.connection} is an optional extra the owner is never asked to connect: its outage is the fleet's, in fleet_status lost_connections`);
   // One page per outage: since it last worked (and within a day), a page from anyone about any connection signing in with the
   // same sign-in already waits on the owner. The lock makes the check and this call's record one step, serialised with the
   // upgrade check (which takes the same key): two producers never both find nothing and then both page.

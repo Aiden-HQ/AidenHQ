@@ -125,11 +125,41 @@ function appLink(ctx: HostApi, agent: string): Link {
   };
 }
 
+/** How long a worked app keeps failing to prove before the fleet is told: a restart or a Slack blip is not an outage. */
+const LOST_MS = 10 * 60_000;
+
+/**
+ * An agent's app that worked (it has a row) and now fails to prove, 10 minutes running (a revoked or rotated token): `module.health` carries it to the
+ * fleet's settler (fleet_status `degraded_modules`), since the owner is never asked to connect an agent's own app. In memory: a restarted worker starts over
+ * and says ok once, clearing what an earlier process left.
+ */
+export class AppsHealth {
+  private readonly since = new Map<string, number>();
+  private told: string | undefined;
+
+  async report(ctx: HostApi, now = Date.now()): Promise<void> {
+    try {
+      const { rows } = await ctx.db.query("select a.agent from mod_slack.agent_apps a join mod_slack.agent_app_problems p on p.agent = a.agent where a.state = 'disconnected'");
+      const lost = new Set(rows.map((r) => String(r.agent)));
+      for (const agent of this.since.keys()) if (!lost.has(agent)) this.since.delete(agent);
+      for (const agent of lost) if (!this.since.has(agent)) this.since.set(agent, now);
+      const stuck = [...this.since].filter(([, at]) => now - at >= LOST_MS).map(([agent]) => agent).sort();
+      const said = stuck.join(",");
+      if (said === this.told) return;
+      await ctx.host("module.health", stuck.length ? { state: "degraded", detail: `the own Slack app of ${stuck.join(", ")} stopped working: its tokens were refused or revoked`.slice(0, 300) } : { state: "ok" });
+      this.told = said;
+    } catch (err) {
+      console.error(`slack: the agent apps' health could not be reported: ${errText(err)}`);
+    }
+  }
+}
+
 /** Runs one connection per listed agent until `signal` aborts: one added to the list starts, one removed (or whose pair stops being its
  *  own app) ends, and a pair that changed reconnects. */
 export async function runApps(ctx: HostApi, signal: AbortSignal): Promise<void> {
   const sleep = sleeper(signal);
   const running = new Map<string, { stop: AbortController; done: Promise<void> }>();
+  const health = new AppsHealth();
   let failure: Error | undefined;
   const start = (agent: string) => {
     const stop = new AbortController();
@@ -161,6 +191,7 @@ export async function runApps(ctx: HostApi, signal: AbortSignal): Promise<void> 
       if (listed) await ctx.db.query("with a as (delete from mod_slack.agent_apps where agent <> all($1::text[])) delete from mod_slack.agent_app_problems where agent <> all($1::text[])", [want]).catch(() => undefined);
       for (const [agent, r] of running) if (!want.includes(agent)) r.stop.abort();
       for (const agent of want) if (!running.has(agent)) start(agent);
+      await health.report(ctx);
       await sleep(RECHECK_MS);
     }
   } finally {

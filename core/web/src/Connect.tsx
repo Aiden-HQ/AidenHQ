@@ -146,12 +146,20 @@ function BrowserConnect({ c, launch: first, onClose }: { c: Connectable; launch:
       (r) => live && (wasDevice.current = "device" in r, setStarted(r)),
       (e) => {
         if (!live) return;
-        // No sign-in app exists yet (`no_client`): its setup makes one, so Connect opens it instead of failing. Inside that setup the reason stays.
+        const fail = () => setError(e instanceof HttpStatusError ? e.body.why : message(e));
+        // No sign-in app exists yet (`no_client`): the module's setup makes one, so Connect opens it instead of failing. Inside that
+        // setup, or for a module with no setup, the reason stays.
         const setup = c.module ? `#/connections/setup/${c.module}` : undefined;
-        if (setup && e instanceof HttpStatusError && e.code === "no_client" && !location.hash.startsWith(setup)) {
-          location.hash = setup;
-          onClose();
-        } else setError(e instanceof HttpStatusError ? e.body.why : message(e));
+        if (!setup || !(e instanceof HttpStatusError) || e.code !== "no_client" || location.hash.startsWith(setup)) return fail();
+        void connectionsApi.flows(c.module!).then(
+          (r) => {
+            if (!live) return;
+            if (r.flows.length === 0) return fail();
+            location.hash = setup;
+            onClose();
+          },
+          () => live && fail(),
+        );
       },
     );
     return () => void (live = false);

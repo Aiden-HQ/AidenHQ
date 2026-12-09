@@ -423,11 +423,13 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
       tx,
       Lost,
       `select c.name as connection, c.module, c.status, c.last_ok_at as since, left(c.problem, 300) as problem,
-         array(select distinct a.key from core.grants g join core.agents a on a.workspace_id = g.workspace_id and a.id = g.agent_id and a.enabled
+         array(select distinct a.key from core.grants g join core.tools t on t.workspace_id = g.workspace_id and t.connection = g.connection and t.tool = g.tool
+               join core.agents a on a.workspace_id = g.workspace_id and a.id = g.agent_id and a.enabled
                where g.workspace_id = c.workspace_id and g.connection = c.name order by a.key) as agents
        from core.connections c join core.modules m on m.workspace_id = c.workspace_id and m.name = c.module and m.state = 'loaded' and m.enabled
        where c.workspace_id = $1 and c.optional and c.status in ('problem', 'needs_connect') and c.last_ok_at is not null
-         and exists (select 1 from core.grants g join core.agents a on a.workspace_id = g.workspace_id and a.id = g.agent_id and a.enabled where g.workspace_id = c.workspace_id and g.connection = c.name)
+         and exists (select 1 from core.grants g join core.tools t on t.workspace_id = g.workspace_id and t.connection = g.connection and t.tool = g.tool
+                     join core.agents a on a.workspace_id = g.workspace_id and a.id = g.agent_id and a.enabled where g.workspace_id = c.workspace_id and g.connection = c.name)
        order by c.last_ok_at, c.name`,
       [ws],
     ),

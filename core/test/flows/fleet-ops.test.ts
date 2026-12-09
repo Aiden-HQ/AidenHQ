@@ -154,9 +154,10 @@ test("an owner call reaches the owner only while live state backs it", async () 
     `insert into core.connections (workspace_id, name, module, transport, status, lines) values
        ($1, 'slack', 'conn', '{}', 'needs_connect', null), ($1, 'slack_user', 'conn', $3, 'needs_connect', null),
        ($1, 'mail', 'conn', '{}', 'needs_connect', null), ($1, 'mail_user', 'conn', $4, 'needs_connect', null),
-       ($1, 'github', 'conn', '{}', 'connected', $2)`,
+       ($1, 'github', 'conn', '{}', 'connected', $2), ($1, 'extra', 'conn', '{}', 'needs_connect', null)`,
     [l.ws, JSON.stringify([{ key: "sso:agglayer", label: "agglayer", value: "needs SSO", state: "warn" }]), JSON.stringify({ auth: { credential: "slack" } }), JSON.stringify({ auth: { credential: "mail" } })],
   );
+  await l.q("update core.connections set optional = true where workspace_id = $1 and name = 'extra'", [l.ws]);
   // A delivered write-permission page on Slack asks for a different fix: it does not stand in for the lost sign-in. Mail's
   // sign-in page reached the owner already (delivered, naming the user connection that borrows it): one outage, one page.
   const write = randomUUID();
@@ -189,6 +190,8 @@ test("an owner call reaches the owner only while live state backs it", async () 
         call("n6", "core__ask", { question: "Raise task_usd so #1 can publish?", owner: { class: "limit", setting: "task_usd", task: 1 } }),
         // One-tap answers ask something, whatever the kind says.
         call("n7", "core__notify", { kind: "info", text: "Add the legacy label to #3668?", actions: ["Add it", "Leave it"] }),
+        // An optional extra is never the owner's to connect: its outage is the Steward's own.
+        alert("n8", "Extra lost its credential: reconnect it.", { class: "access", connection: "extra" }),
       ),
     },
     { events: answer("Done.") },
@@ -206,6 +209,7 @@ test("an owner call reaches the owner only while live state backs it", async () 
   // Task #1 (this run's own) has spent nothing: its cap is not what holds it.
   expect(said[7]).toContain("not at the cap");
   expect(said[8]).toContain("not_owner_only");
+  expect(said[9]).toContain("optional extra");
   const told = (await l.events("notice.owner")).map((e) => z.object({ text: z.string(), subject: z.string().optional() }).parse(e.body));
   expect(told).toEqual([
     { text: "Slack lost its credential: reconnect it.", subject: "connection:slack" },
@@ -976,7 +980,10 @@ test("fleet_status lists an optional extra that worked and stopped while an agen
   await conn("slack_config", "needs_connect", true, "2026-12-09T09:00:00Z");
   await conn("slack_user", "needs_connect", false, "2026-12-09T09:00:00Z");
   await conn("slack_never", "needs_connect", true, null);
-  for (const n of ["slack_app", "slack_config", "slack_user", "slack_never"]) if (n !== "slack_config") await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, 'post')", [w.ws, eng, n]);
+  // A grant left for a tool the connection no longer serves holds nothing either.
+  await conn("slack_stale", "needs_connect", true, "2026-12-09T08:00:00Z");
+  for (const n of ["slack_app", "slack_user", "slack_never", "slack_stale"]) await w.q("insert into core.grants (workspace_id, agent_id, connection, tool) values ($1, $2, $3, 'post')", [w.ws, eng, n]);
+  for (const n of ["slack_app", "slack_user", "slack_never"]) await w.q("insert into core.tools (workspace_id, connection, tool, access) values ($1, $2, 'post', 'destructive')", [w.ws, n]);
   const lost = async () => (await w!.tx((x) => fleetStatus(x.tx, x.ws, new Date()))).lost_connections.items;
   expect(await lost()).toEqual([{ connection: "slack_app", module: "slack", status: "needs_connect", since: new Date("2026-12-09T10:00:00Z"), problem: null, agents: ["engineer"] }]);
   // It leaves the list once it reads connected again.

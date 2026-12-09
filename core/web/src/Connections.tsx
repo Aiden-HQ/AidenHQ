@@ -77,6 +77,12 @@ export function ConnectionsView({ add, onSignIn }: { add?: boolean; onSignIn: ()
   useEffect(() => {
     if (wanted) setOpen(wanted);
   }, [wanted]);
+  // A setup page opened from here (Connect with no app of its own yet) sits over this door: its detail dialog must not stay in front of it.
+  useEffect(() => {
+    const go = () => location.hash.startsWith("#/connections/setup/") && setOpen(null);
+    addEventListener("hashchange", go);
+    return () => removeEventListener("hashchange", go);
+  }, []);
   const [org, setOrg] = useState(false);
   // A sign-in that failed at the vendor's tab comes back as `?error=<why>` (with `connect=<id>` when the kernel knew which): said once, until dismissed.
   const [failed, setFailed] = useState(() => {

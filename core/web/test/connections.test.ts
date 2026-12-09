@@ -594,13 +594,16 @@ describe("Connect before the sign-in has an app of its own", () => {
   // Slack's client is the one AidenHQ makes in setup: until it exists the kernel refuses `no_client`, and Connect opens the setup instead of failing.
   const slack = tile("slack", { state: "not_connected", label: "Not connected", action: { kind: "connect", label: "Connect" } }, { title: "Slack" });
   const noClient = { refuse: [409, { code: "no_client", why: "slack's client isn't set up: add its client id (and secret) on the setup page" }] };
+  const guide = { module: "slack", flows: [{ id: "slack", label: "Connect Slack", steps: [{ id: "allow", kind: "wait", title: "Allow it in Slack" }] }] };
+  const routes = (flows: unknown = guide) => ({
+    "GET /api/connections": () => ({ ...list, tiles: [slack] }),
+    "POST /api/connections/slack/connect": () => noClient,
+    "GET /api/connections/setup/slack": () => flows,
+  });
   it("opens the module's setup and closes the dialog", async () => {
     stubGlobal("open", () => null);
     location.hash = "#/connections";
-    const { el, calls } = await mount(createElement(ConnectionsView, { onSignIn: () => {} }), {
-      "GET /api/connections": () => ({ ...list, tiles: [slack] }),
-      "POST /api/connections/slack/connect": () => noClient,
-    });
+    const { el, calls } = await mount(createElement(ConnectionsView, { onSignIn: () => {} }), routes());
     await act(async () => button(el, "Connect").click());
     await settle();
     expect(calls.some((c) => c.path === "/api/connections/slack/connect")).toBe(true);
@@ -610,14 +613,34 @@ describe("Connect before the sign-in has an app of its own", () => {
     location.hash = "";
   });
 
-  it("says why when the setup is already the page it was pressed on", async () => {
+  it("closes the connection's own detail when Connect was pressed inside it", async () => {
     stubGlobal("open", () => null);
+    location.hash = "#/connections";
+    const { el } = await mount(createElement(ConnectionsView, { onSignIn: () => {} }), routes());
+    await act(async () => button(el, "Slack").click());
+    expect(document.querySelector("dialog[open]")).not.toBeNull();
+    await act(async () => button(document.body.querySelector("dialog[open]")!, "Connect").click());
+    await settle();
+    await act(async () => void window.dispatchEvent(new Event("hashchange")));
+    expect(location.hash).toBe("#/connections/setup/slack");
+    expect(document.querySelector("dialog[open]")).toBeNull();
+    location.hash = "";
+  });
+
+  it("keeps the reason when the module has no setup to open, or the press was on its setup page", async () => {
+    stubGlobal("open", () => null);
+    location.hash = "#/connections";
+    const bare = await mount(createElement(ConnectionsView, { onSignIn: () => {} }), routes({ module: "slack", flows: [] }));
+    await act(async () => button(bare.el, "Connect").click());
+    await settle();
+    expect(document.body.textContent).toContain("client isn't set up");
+    expect(location.hash).toBe("#/connections");
+    act(() => root?.unmount());
+    document.body.innerHTML = "";
     location.hash = "#/connections/setup/slack";
-    const flows = { module: "slack", flows: [{ id: "slack", label: "Connect Slack", steps: [{ id: "allow", kind: "wait", title: "Allow it in Slack" }] }] };
     const { el } = await mount(createElement(SetupFlow, { module: "slack", onDone: () => {}, onSignIn: () => {} }), {
+      ...routes(),
       "GET /api/connections": () => ({ ...list, tiles: [tile("slack", { state: "not_connected", label: "Not connected" }, { signin: { mode: "redirect", groups: [] } })] }),
-      "GET /api/connections/setup/slack": () => flows,
-      "POST /api/connections/slack/connect": () => noClient,
     });
     await act(async () => button(el, "Connect").click());
     await settle();
