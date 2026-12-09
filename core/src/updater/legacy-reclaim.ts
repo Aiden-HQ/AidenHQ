@@ -65,10 +65,13 @@ export type DiskView = { real(p: string): string | null; children(p: string): st
 export function planLegacyReclaim(left: Leftovers, protect: string[], attempt: string, disk: DiskView): LegacyReclaim {
   const items: Item[] = [];
   const kept: LegacyReclaim["kept"] = [];
-  const named = [...left.protect, ...protect].filter((p) => isAbsolute(p)).map((p) => normalize(p));
+  const unresolved = left.protect.filter((p) => !isAbsolute(p) || p.includes("$"));
+  if (unresolved.length) throw new Error(`legacy's protected paths could not be resolved (${unresolved.join(", ")}): nothing is removed`);
+  const named = [...left.protect, ...protect].map((p) => normalize(p));
   const keep = [...new Set([...named, ...named.map((p) => disk.real(p)).filter((p): p is string => p !== null)])];
   const bases = [left.root, left.home].map((b) => normalize(b)).sort((a, b) => b.length - a.length);
-  const rollback = left.rollback.filter((p) => isAbsolute(p)).map((p) => normalize(p));
+  const rollbackNamed = left.rollback.filter((p) => isAbsolute(p)).map((p) => normalize(p));
+  const rollback = [...new Set([...rollbackNamed, ...rollbackNamed.map((p) => disk.real(p)).filter((p): p is string => p !== null)])];
   const path = (raw: string, stage: Stage) => {
     if (!isAbsolute(raw) || raw.includes("$")) return void kept.push({ ref: raw, stage, why: "not a plain absolute path" });
     const p = normalize(raw);
@@ -80,7 +83,7 @@ export function planLegacyReclaim(left: Leftovers, protect: string[], attempt: s
     const at = [p, join(disk.real(dirname(p)) ?? dirname(p), basename(p))];
     if (keep.some((k) => at.some((x) => k === x || under(k, x)))) return void kept.push({ ref: p, stage, why: "it is data the new core keeps" });
     if (keep.some((k) => at.some((x) => under(x, k)))) return void disk.children(p).forEach((c) => path(join(p, c), stage));
-    const late = stage === "final" && rollback.some((r) => r === p || under(p, r) || under(r, p));
+    const late = stage === "final" && rollback.some((r) => at.some((x) => r === x || under(x, r) || under(r, x)));
     items.push({ kind: "path", ref: p, stage: late ? "window" : stage, base, baseReal: disk.real(base) ?? base });
   };
   for (const p of left.scratch) path(p, "final");
@@ -105,6 +108,8 @@ export type LegacyReclaimDeps = {
   /** The new core's own folders: nothing holding or inside one is removed. */
   protect: string[];
   alert(id: string, text: string, kind?: "alert" | "info"): Promise<void>;
+  /** The local modules whose legacy data the cutover could not archive (its `archive:<module>` alerts): their data is only in legacy's stores. */
+  unarchived(attempt: string): Promise<string[]>;
   now(): Date;
 };
 
@@ -228,6 +233,11 @@ export async function reclaimLegacy(d: LegacyReclaimDeps): Promise<void> {
   await measure(d, rec.items);
   d.write(`${JSON.stringify(rec, null, 2)}\n`);
   for (const stage of step.stages) {
+    const held = stage === "window" ? await d.unarchived(rec.attempt) : [];
+    if (held.length) {
+      await d.alert(`legacy-reclaim:${rec.attempt}:window:held`, `Legacy's databases stay past the rollback window: the data of local module${held.length > 1 ? "s" : ""} ${held.join(", ")} was never archived into the new core and is only there. Archive it, then remove ${rec.items.filter((i) => i.stage === "window").map((i) => i.ref).join(", ")} by hand.`);
+      continue;
+    }
     const problems: string[] = [];
     for (const i of rec.items.filter((x) => x.stage === stage)) {
       const p = await remove(d, i, rec.kept).catch((e: unknown) => `${i.ref}: ${errText(e)}`);

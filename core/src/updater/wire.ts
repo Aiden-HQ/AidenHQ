@@ -321,6 +321,8 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
         leftovers: (root) => legacyHost({ root, exec }).leftovers(),
         protect: Object.values(paths),
         alert: (id, text, kind) => store.alert(id, text, kind),
+        // cutover.ts `finish`: a local module whose archive failed is told as `cutover:<attempt>:archive:<module>`.
+        unarchived: async (attempt) => (await store.alerts()).flatMap((a) => (a.id.startsWith(`cutover:${attempt}:archive:`) ? [a.id.slice(`cutover:${attempt}:archive:`.length)] : [])),
         now: () => new Date(),
       }).catch((e: unknown) => console.error("updater: removing legacy's leftover data:", errText(e)));
     },

@@ -81,7 +81,9 @@ function world() {
   const alerts: { id: string; text: string; kind?: string }[] = [];
   let text: string | null = null;
   let cut: CutoverState | null = cutover({ legacyRoot: root });
+  let unarchived: string[] = [];
   const deps = (now: Date) => ({
+    unarchived: async () => unarchived,
     run, now: () => now, protect: ["/var/lib/aidenhq"],
     cutover: async () => cut,
     read: () => text,
@@ -89,7 +91,7 @@ function world() {
     leftovers: async () => left,
     alert: async (id: string, t: string, kind?: "alert" | "info") => void (alerts.some((a) => a.id === id) || alerts.push({ id, text: t, ...(kind ? { kind } : {}) })),
   });
-  return { home, root, outside, alerts, docker, deps, record: () => JSON.parse(text ?? "null") as LegacyReclaim, failRm: (p: string | null) => void (failRm = p), setCut: (c: CutoverState | null) => void (cut = c) };
+  return { home, root, outside, alerts, docker, deps, record: () => JSON.parse(text ?? "null") as LegacyReclaim, failRm: (p: string | null) => void (failRm = p), setCut: (c: CutoverState | null) => void (cut = c), left, setUnarchived: (m: string[]) => void (unarchived = m) };
 }
 
 test("a final cutover removes legacy's scratch at once and its databases after the window, telling each with sizes, never through a link", async () => {
@@ -141,6 +143,26 @@ test("a final cutover removes legacy's scratch at once and its databases after t
   const count = w.alerts.length;
   await reclaimLegacy(w.deps(at(ROLLBACK_WINDOW_MS + 9 * HOUR)));
   expect(w.alerts.length).toBe(count);
+});
+
+test("legacy's data stays while a protected setting is unresolved or a local module was never archived, and a linked data store waits for the window", async () => {
+  const w = world();
+  w.left.protect.push("$WORK/instance");
+  await expect(reclaimLegacy(w.deps(at(HOUR)))).rejects.toThrow(/could not be resolved/);
+  expect(existsSync(join(w.home, "aidenhq-work", "tasks"))).toBe(true);
+  w.left.protect.pop();
+  // The data folder named in rollback is a link into the scratch work folder: its target waits for the window.
+  mkdirSync(join(w.home, "aidenhq-work", "data"), { recursive: true });
+  writeFileSync(join(w.home, "aidenhq-work", "data", "paperclip.db"), "db");
+  symlinkSync(join(w.home, "aidenhq-work", "data"), join(w.root, "linked-data"));
+  w.left.rollback.push(join(w.root, "linked-data"));
+  w.setUnarchived(["roadmap-keeper"]);
+  await reclaimLegacy(w.deps(at(ROLLBACK_WINDOW_MS + HOUR)));
+  expect(existsSync(join(w.home, "aidenhq-work", "tasks"))).toBe(false);
+  expect(existsSync(join(w.home, "aidenhq-work", "data", "paperclip.db"))).toBe(true);
+  expect(existsSync(join(w.root, "data", "kernel", "kernel.db"))).toBe(true);
+  expect(w.alerts.find((a) => a.id.endsWith(":window:held"))?.text).toContain("roadmap-keeper");
+  expect(w.record().done.window).toBeNull();
 });
 
 test("legacy's own settings place the leftovers: runner dirs, .env dirs with ~ and $HOME, only gen-<n> checkpoints, legacy image tags", async () => {
