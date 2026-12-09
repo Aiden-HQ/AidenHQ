@@ -1,4 +1,4 @@
-export { contextStep, readContext, type ContextDeps } from "./context.ts";
+export { contextStep, loadContext, readContext, type ContextDeps } from "./context.ts";
 export { cap, fence, FENCE_CLOSE, FENCE_OPEN, stripHidden } from "./fence.ts";
 export { loadPrompts, PROMPT_IDS, PROMPTS_DIR } from "./prompts.ts";
 export type { PromptId, Prompts } from "./prompts.ts";

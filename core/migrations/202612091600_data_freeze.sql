@@ -6,6 +6,10 @@ alter table core.contexts drop column tail;
 
 -- Wake to start: an attempt records when the newest input it answers arrived (a comment, a fired wake or reminder).
 alter table core.attempts add column woke_at timestamptz;
+update core.attempts a set woke_at = (
+  select max(n.at) from core.work_items wi join core.inputs n on n.workspace_id = wi.workspace_id and n.agent_id = wi.agent_id
+    and n.task_id = wi.task_id and n.revision > wi.from_rev and n.revision <= wi.to_rev
+  where wi.workspace_id = a.workspace_id and wi.id = a.work_item);
 
 -- Every read of an attempt's calls (its first call, retention's "has spend" check) goes by attempt.
 create index spend_attempt on core.spend (workspace_id, attempt_id) where attempt_id is not null;
