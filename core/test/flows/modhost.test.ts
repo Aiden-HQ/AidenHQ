@@ -60,6 +60,16 @@ test("a published revision's code answers once its worker runs it, and code that
   expect(await running).toEqual({ ok: true, value: [{ ok: null }] });
 }, 60_000);
 
+test("a handler that says it cannot succeed before a time answers failed with that time, for the caller to wait out", async () => {
+  h = await hostWorld();
+  const m = h.host.registry.modules.get("probe");
+  if (!m) throw new Error("probe did not load");
+  const dir = mkdtempSync(join(tmpdir(), "ahq-retry-"));
+  writeFileSync(join(dir, "retry.js"), 'export default { tools: { probe: { peek: () => { const e = new Error("pr_state failed: rate_limited: used up; resets at 2026-12-09T06:52:25.000Z"); e.name = "RetryAt"; e.at = 1796799145000; throw e; } } } };\n');
+  expect(await h.host.publish({ ...m, digest: "retry", bundle: join(dir, "retry.js") })).toEqual({ ok: true });
+  expect(await h.host.workers.invoke("probe", "tool:probe.peek", {}, 10_000, { bound: { connection: "probe", account: "default" } })).toEqual({ error: "failed", why: expect.stringContaining("resets at"), retryAt: 1796799145000 });
+}, 60_000);
+
 test("a worker connection declared with no worker stays visibly unavailable", async () => {
   h = await hostWorld();
   const m = h.host.registry.modules.get("probe");
