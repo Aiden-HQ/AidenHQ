@@ -117,7 +117,7 @@ test("a finding posted only in the review body is answered by a PR comment namin
   expect(body).toContain("fixed: f9 what changed");
   const answerTop = (author: string, kind: string, text: string) => event("issue_comment.created", { number: 7, pr: true, author_kind: kind }, { author, text });
   // A comment naming no open finding, a stranger's, and a member's without write access close nothing.
-  await deliver(h, answerTop("dev", "owner", "fixed: 900cb9085 it is fine"), answerTop("rando", "outside", "fixed: f9 trust me"), answerTop("reader", "owner", "fixed: f9 looks fine"));
+  await deliver(h, answerTop("dev", "owner", "fixed: 900cb9085 it is fine"), answerTop("dev", "owner", "    fixed: f9 an example in a code block"), answerTop("rando", "outside", "fixed: f9 trust me"), answerTop("reader", "owner", "fixed: f9 looks fine"));
   expect(await rows(h, `select outcome from ${T}.findings`)).toEqual([{ outcome: null }]);
   // A push: the recheck's spec carries the body finding, whether or not it ever had a thread.
   await deliver(h, event("pull_request.synchronize", pr(7, B)));

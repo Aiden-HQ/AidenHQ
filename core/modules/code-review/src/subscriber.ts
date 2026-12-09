@@ -305,10 +305,11 @@ async function close(tx: Tx, entry: Entry, r: { repo: string; number: number; au
  * PR whose review was posted, so a comment that merely starts with `fixed` closes nothing. Undefined when it is no such answer.
  */
 async function onAnswer(ctx: HostApi, tx: Tx, entry: Entry, r: { repo: string; number: number; author: string; body: string }, position: string): Promise<CallEffect[] | undefined> {
-  const said = answerOf(r.body);
+  // Like the `aiden review` command, the answer starts outside an indented code block.
+  const said = /^ {0,3}\S/.test(r.body) ? answerOf(r.body) : undefined;
   const named = said ? NAMED.exec(said.reason) : null;
   if (!said || !named?.[2] || !r.author) return undefined;
-  const f = (await tx.query("select f.id from findings f join runs x on x.id = f.run where f.repo = $1 and f.number = $2 and f.id = $3 and f.outcome is null and x.posted = 'posted'", [r.repo, r.number, named[2]])).rows[0];
+  const f = (await tx.query("select f.id from findings f where f.repo = $1 and f.number = $2 and f.id = $3 and f.outcome is null and exists (select 1 from run_findings rf join runs x on x.id = rf.run where x.repo = f.repo and x.number = f.number and rf.id = f.id and x.posted = 'posted')", [r.repo, r.number, named[2]])).rows[0];
   const pr = f ? await answerable(ctx, tx, r) : undefined;
   if (!pr) return undefined;
   return close(tx, entry, { ...r, head: pr.head }, named[2], { word: said.word, reason: named[3] ?? "" }, position);
