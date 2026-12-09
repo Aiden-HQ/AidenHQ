@@ -29,7 +29,10 @@ export async function moduleContents(tx: Tx, ws: WorkspaceId, name: string, reg:
   // A module without a README is the normal case for a small one.
   const readme = dir ? await readFile(join(dir, "README.md"), "utf8").then((t) => t.slice(0, README_MAX), () => null) : null;
   return {
-    connections: conns.rows.map((x) => z.object({ name: z.string(), status: z.enum(["connected", "needs_connect", "problem", "disabled"]), problem: z.string().nullable() }).parse(x)),
+    connections: conns.rows.map((x) => {
+      const c = z.object({ name: z.string(), status: z.enum(["connected", "needs_connect", "problem", "disabled"]), problem: z.string().nullable() }).parse(x);
+      return { ...c, ...(reg?.modules.get(name)?.manifest.connections?.[c.name]?.optional ? { optional: true } : {}) };
+    }),
     routines: routines.rows.map((x) => {
       const r = z
         .object({ id: z.string(), key: z.string(), title: z.string().nullable(), cron: z.string().nullable(), tz: z.string().nullable(), paused: z.boolean(), next_at: z.date().nullable(), agent_key: z.string().nullable(), agent_name: z.string().nullable(), waiting: z.array(z.string()), revs: ScheduleRevs })

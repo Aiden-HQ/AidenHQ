@@ -8,7 +8,7 @@ import { dirname, join } from "node:path";
 import { z } from "zod";
 import { buildCacheCeilingGb, dataRootOf, diskBytesAt, mergeDaemon, replaceOldCap } from "./daemon.ts";
 import { CoreManifest } from "./decide.ts";
-import { serviceName, type ModuleServiceSpec } from "../kinds/index.ts";
+import { errText, serviceName, type ModuleServiceSpec } from "../kinds/index.ts";
 import { HEADER, PROJECT, Paths, UID, provisionPlan, renderCompose, type Exposure, type Front } from "./compose.ts";
 import { renderCaddy, renderFrontCaddy } from "./caddy.ts";
 import { appOwns, freeTailscalePort, trustedOf, type TrustedWeb } from "./trusted-web.ts";
@@ -150,6 +150,20 @@ export function writeWhole(path: string, text: string, mode = 0o644) {
   fsyncPath(dirname(path));
 }
 
+const BuildCachePruneState = z.object({ last_run: z.number(), last_success: z.number().nullable() });
+export type BuildCachePrune = z.infer<typeof BuildCachePruneState>;
+
+/** Where `capBuildCache` records its outcome, which `docker.prom` reads (`aidenhq_docker_build_cache_prune_*`). */
+export const buildCachePruneFile = (paths: Pick<Paths, "data">) => join(paths.data, "updater", "build-cache-prune.json");
+
+export function readBuildCachePrune(path: string): BuildCachePrune | null {
+  try {
+    return BuildCachePruneState.parse(JSON.parse(readFileSync(path, "utf8")));
+  } catch {
+    return null;
+  }
+}
+
 const Services = z.object({ services: z.object({ kernel: z.object({ image: z.string(), environment: z.object({ AIDENHQ_RELEASE: z.string() }) }) }) });
 const ImageRow = z.object({ ID: z.string(), Digest: z.string() });
 
@@ -158,9 +172,21 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
   const paths = o.paths ?? Paths;
   const run = o.exec ?? exec;
   let published: TrustedWeb[] = [];
+  const now = o.now ?? (() => Date.now());
   // The host daemon's build cache (app images build there, core/launcher/appbuild.ts), as legacy ops/prune-docker.sh: what no
   // build used for 7 days goes, then the cache is cut to its ceiling (daemon.ts buildCacheCeilingGb).
   const capBuildCache = async () => {
+    const startedAt = Math.floor(now() / 1000);
+    const file = buildCachePruneFile(paths);
+    const record = (lastSuccess: number | null) => {
+      try {
+        writeWhole(file, `${JSON.stringify({ last_run: startedAt, last_success: lastSuccess })}\n`);
+      } catch (e) {
+        console.error("updater: recording the build-cache prune failed:", errText(e));
+      }
+    };
+    // The attempt is recorded before the prune starts: a restart mid-prune must not hide that it ran.
+    record(readBuildCachePrune(file)?.last_success ?? null);
     // Bounded as legacy's (`timeout -k`): `timeout` kills its whole process group, the buildx plugin docker hands the prune to
     // included, so a daemon that stops answering never holds the updater's lock.
     const prune = (...a: string[]) => run(["timeout", "-k", "30s", "15m", "docker", "builder", "prune", "-af", ...a]);
@@ -172,6 +198,7 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
     if (capped.code !== 0) capped = await prune("--keep-storage", `${gb}GB`);
     for (const [what, r] of [["the week's unused build cache", aged], ["the build cache over its ceiling", capped]] as const)
       if (r.code !== 0) throw new Error(`pruning ${what} failed (${r.code}): ${r.err.trim().slice(0, 300)}`);
+    record(Math.floor(now() / 1000));
   };
   const composeFile = join(paths.opt, "compose.yaml");
   const project = o.project ?? PROJECT;
@@ -183,7 +210,6 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
   const dbName = o.pg?.db ? ident(o.pg.db) : undefined;
   const dumpFile = join(paths.dumps, "pre-upgrade.dump");
   const partial = `${dumpFile}.partial`;
-  const now = o.now ?? (() => Date.now());
   const backoff = o.pullBackoff ?? ((attempt: number) => new Promise<void>((r) => setTimeout(r, 2 ** (attempt - 1) * 1_000 * (1 + Math.random() * 0.5))));
 
   const ok = async (argv: string[], what: string, x: Parameters<Exec>[1] = {}) => {

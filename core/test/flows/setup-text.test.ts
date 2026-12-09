@@ -15,5 +15,5 @@ const textOf = (module: string, flow: string) => flowsOf(module).find((f) => f.i
 
 test("only the markers the Board fills appear in a step's text", () => {
   for (const module of ["google", "slack", "microsoft", "hubspot", "telegram", "whatsapp", "channel-telegram", "channel-push"])
-    for (const f of flowsOf(module)) for (const s of f.steps) for (const m of (s.text ?? "").matchAll(/\{([^}]*)\}/g)) expect(m[1]).toMatch(/^(redirect_url|callback_note|scopes|#[a-z][a-z0-9_]*)$/);
+    for (const f of flowsOf(module)) for (const s of f.steps) for (const m of (s.text ?? "").matchAll(/\{([^}]*)\}/g)) expect(m[1]).toMatch(/^(redirect_url|callback_note|scopes|settings\.[a-z0-9_]+|#[a-z][a-z0-9_]*)$/);
 });

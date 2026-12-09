@@ -117,6 +117,8 @@ export const AgentSessionSpec = z
     // The MCP tool names the harness registered for the thread's first turn: a thread resumes only under that catalog, and a run
     // that would serve another starts a fresh thread.
     toolCatalog: ToolCatalog.optional(),
+    // The box generation whose listing recorded `toolCatalog` (the kernel writes both onto the row as the box lists its tools).
+    toolCatalogGen: z.number().int().positive().optional(),
     // The kernel replaced a box that went away: the thread its volume holds is resumed, never forgotten for `fresh`.
     replaced: z.boolean().optional(),
     repos: z.array(z.string().regex(AGENT_REPO, "owner/name")).max(AGENT_REPOS_MAX),
