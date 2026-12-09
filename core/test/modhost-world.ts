@@ -28,7 +28,7 @@ function testVault() {
 }
 
 export async function hostWorld(
-  o: { moduleTicks?: boolean; restart?: WorldOpts["restart"]; dirs?: Partial<ModuleDirs>; livenessMs?: number; sandbox?: Sandbox | { unavailable: string }; net?: NetPolicy; credentials?: Record<string, Record<string, string>>; pathTokens?: Record<string, string>; attempts?: number; executor?: Executor; review?: ReviewHook; instance?: { agentRules: Record<string, string> }; http?: boolean; probeKey?: string; board?: string; pins?: ModuleHostOpts["pins"]; serviceUrl?: (module: string, service: string, port: number) => string; settings?: SettingsView; withBoard?: boolean | NonNullable<WorldOpts["board"]>; sources?: WorldOpts["sources"]; sourceNeeds?: WorldOpts["sourceNeeds"]; apps?: WorldOpts["apps"]; repos?: RepoTrees; marketplaces?: MarketplaceHeads; adapter?: ModuleHostOpts["adapter"]; mints?: ModuleHostOpts["mints"]; code?: WorldOpts["sandbox"]; loop?: WorldOpts["loop"] } = {},
+  o: { moduleTicks?: boolean; restart?: WorldOpts["restart"]; dirs?: Partial<ModuleDirs>; livenessMs?: number; sandbox?: Sandbox | { unavailable: string }; net?: NetPolicy; credentials?: Record<string, Record<string, string>>; pathTokens?: Record<string, string>; attempts?: number; executor?: Executor; review?: ReviewHook; instance?: { agentRules: Record<string, string> }; http?: boolean; probeKey?: string; board?: string; pins?: ModuleHostOpts["pins"]; serviceUrl?: (module: string, service: string, port: number) => string; settings?: SettingsView; withBoard?: boolean | NonNullable<WorldOpts["board"]>; sources?: WorldOpts["sources"]; sourceNeeds?: WorldOpts["sourceNeeds"]; apps?: WorldOpts["apps"]; repos?: RepoTrees; marketplaces?: MarketplaceHeads; adapter?: ModuleHostOpts["adapter"]; mints?: ModuleHostOpts["mints"]; code?: WorldOpts["sandbox"]; loop?: WorldOpts["loop"]; parts?: WorldOpts["parts"] } = {},
 ) {
   const v = testVault();
   const runDir = mkdtempSync(join(tmpdir(), "ahq-run-"));
@@ -46,6 +46,7 @@ export async function hostWorld(
     ...(o.apps ? { apps: o.apps } : {}),
     ...(o.code ? { sandbox: o.code } : {}),
     ...(o.loop ? { loop: o.loop } : {}),
+    ...(o.parts ? { parts: o.parts } : {}),
     modules: {
       dirs: { official: join(fixtures, "official"), ...o.dirs },
       runDir,
@@ -70,7 +71,7 @@ export async function hostWorld(
   // A second core on the same database and module dirs: what a restart loads. The caller closes it.
   const restart = () =>
     startCore(loadConfig({ DATABASE_URL: w.db.url }), {
-      parts: {},
+      parts: o.parts ?? {},
       body: async () => ({}),
       secret: () => "test-secret-0123456789-0123456789-0123456789",
       modules: { dirs: { official: join(fixtures, "official"), ...o.dirs }, runDir: mkdtempSync(join(tmpdir(), "ahq-run-")), vault: v.vault, livenessMs: o.livenessMs ?? 30_000, credentials: { headers: async () => undefined }, ws: w.ws },

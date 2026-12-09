@@ -14,6 +14,7 @@ import type { AttemptCtx } from "../../src/work/index.ts";
 import { fakeHttp } from "../fakes/http-vendor.ts";
 import { hostWorld } from "../modhost-world.ts";
 import { until } from "../until.ts";
+import { boardPart } from "../../src/board/index.ts";
 
 // One-tap approvals from a phone, end to end on the mounted Board: a decision the AI reviewer hands the owner is announced
 // through the real channel-push module with Approve and Reject; a tap spends the phone's paired-device key (a header, as
@@ -82,6 +83,7 @@ settings:
   );
   writeFileSync(join(root, "mail", "src", "main.ts"), `import { defineModule } from "@aidenhq/core-sdk";\nexport default defineModule({ plans: { mail: { send: (a) => ({ requests: [{ method: "POST", path: "/mail", body: { text: a.text } }] }) } } });\n`);
   const h = await hostWorld({
+    parts: { board: boardPart },
     withBoard: true,
     dirs: { official: root },
     // A worker's first answer can be slow on a busy machine; nothing here waits on one to die.
