@@ -85,3 +85,11 @@ test("a routine the caller's own module declares is edited there, not duplicated
   const broken = routineModule(caller, "improve_note", "name: [unclosed");
   expect(typeof broken !== "string" && broken.code).toBe("bad_module");
 });
+
+test("a library manifest written before manifests named their version gets the header on its next change", () => {
+  const old = { "manifest.yaml": "protocol: 2\nname: library\ntitle: Library\ndescription: The agents' own skills and routines.\n" };
+  const next = applyLibrary(old, caller, args([{ kind: "skill", name: "owner-taste", text: SKILL }]));
+  if ("kind" in next) throw new Error(next.why);
+  expect(Bun.YAML.parse(next.files["manifest.yaml"] ?? "")).toMatchObject({ protocol: 2, version: "1.0.0", core: "^1.0.0", name: "library" });
+  expect(proposalRefusal({ name: "library", base: "a".repeat(40), files: next.files, plan: next.plan })).toBeUndefined();
+});

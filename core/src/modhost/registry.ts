@@ -1,4 +1,4 @@
-import { parseManifest, toolsOf, type Connection, type Manifest, type Tier } from "@aidenhq/core-sdk";
+import { MANIFEST_HEADER, parseManifest, toolsOf, type Connection, type Manifest, type Tier } from "@aidenhq/core-sdk";
 import { spawnSync } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync } from "node:fs";
@@ -149,6 +149,8 @@ async function bundleOf(m: { name: string; tier: Tier; dir: string; digest: stri
   }
 }
 
+const isLibrary = (raw: unknown): raw is Record<string, unknown> => typeof raw === "object" && raw !== null && !Array.isArray(raw) && "name" in raw && raw.name === "library";
+
 // Reads one module folder: its manifest at the tier the loader assigns, its digest, its queries and its bundle.
 async function readModule(dir: string, tier: Tier, b: Bundles, sandbox: Sandbox | { unavailable: string }): Promise<LoadedModule | Refused> {
   const digest = digestOf(dir);
@@ -161,6 +163,9 @@ async function readModule(dir: string, tier: Tier, b: Bundles, sandbox: Sandbox 
   } catch (err) {
     return { refused: `manifest.yaml is not YAML: ${errText(err)}` };
   }
+  // The library (`library`, a local module) is the kernel's own file (sandbox/library.ts writes it): one written before
+  // manifests named their version reads with the header the kernel now writes.
+  if (tier === "local" && isLibrary(raw)) raw = { ...MANIFEST_HEADER, ...raw };
   const p = parseManifest(raw, tier);
   if (!p.ok) return { refused: p.errors.join("; ") };
   const graphql = graphqlOf(dir, p.manifest);

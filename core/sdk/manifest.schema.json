@@ -1707,6 +1707,20 @@
             "type": "string",
             "minLength": 1
           },
+          "when": {
+            "type": "object",
+            "propertyNames": {
+              "type": "string",
+              "pattern": "^[a-z0-9][a-z0-9_-]*$"
+            },
+            "additionalProperties": {
+              "type": [
+                "string",
+                "number",
+                "boolean"
+              ]
+            }
+          },
           "steps": {
             "minItems": 1,
             "type": "array",

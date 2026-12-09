@@ -90,3 +90,15 @@ test("official names are reserved: a local module using one refuses the name lou
     await w.close();
   }
 }, 60_000);
+
+test("a library manifest the kernel wrote before manifests named their version still loads", async () => {
+  const local = mkdtempSync(join(tmpdir(), "local-library-"));
+  mkdirSync(join(local, "library"));
+  writeFileSync(join(local, "library", "manifest.yaml"), "protocol: 2\nname: library\ntitle: Library\ndescription: The agents' own skills and routines.\n");
+  const w = await hostWorld({ dirs: { local } });
+  try {
+    expect(await w.q("select tier, state, version from core.modules where workspace_id = $1 and name = 'library'", [w.ws])).toEqual([{ tier: "local", state: "loaded", version: "1.0.0" }]);
+  } finally {
+    await w.close();
+  }
+}, 60_000);
