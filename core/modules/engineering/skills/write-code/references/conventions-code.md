@@ -41,7 +41,8 @@ text (`[R:design.rules-once]`). `bun run lint` fails on an unknown id, a duplica
   timer never decides a test. A test that passes only on a fast machine is a flaky test.
 - **[R:code.test-world]** A flow file boots one world (`core/test/shared-world.ts` `sharedWorld`) and resets the state its
   tests touch between them, instead of a world per test; a test that needs a fresh boot (restart, upgrade, migration) says so
-  in its name. A reset stops the world's loops before it truncates.
+  in its name. A reset deletes rows in one transaction (`truncateModules`), never `TRUNCATE`: a loop still finishing the
+  previous test holds locks, and an exclusive lock deadlocks it.
 - **[R:code.test-budget]** Every test file finishes under about 30 s on CI and every test under the 30 s timeout; split a
   slower file or move what makes it slow (a container, an image build, a real restart) to a tier ([R:code.test-tiers]).
 - **[R:code.test-tiers]** Tests run in tiers, chosen by `.github/ci/select.ts` (the single selector) and run locally with
