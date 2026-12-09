@@ -1,4 +1,4 @@
-# ADR 0025: Core releases follow one channel file on the distro's main
+# ADR 0026: Core releases follow one channel file on the distro's main
 
 Status: accepted (2026-12-09)
 

@@ -32,6 +32,8 @@ const SIGNATURE = "Sent by assistant from [AidenHQ](https://aidenhq.ai)";
 const path = (r: Seen) => r.path.split("?")[0] ?? "";
 const json = (r: Seen | undefined): Record<string, unknown> => JSON.parse(r?.body.toString("utf8") || "null") as Record<string, unknown>;
 const sent = (w: GithubWorld) => w.vendor.seen.filter((r) => r.method !== "GET" && !(path(r) === "/graphql" && String(json(r).query).startsWith("query")));
+// The changed files a merge reads when it is filed (none a workflow, so the App may ask contents alone).
+const filesAnswer = (r: Seen) => (r.method === "GET" && /^\/repos\/acme\/api\/pulls\/\d+\/files$/.test(path(r)) ? { status: 200, body: [{ filename: "src/index.ts", status: "modified" }] } : undefined);
 
 // A tool call from a fresh task of the agent, whose arguments may name the task's number (its branch namespace).
 async function callIn(w: GithubWorld, tool: string, args: (n: number) => unknown, o: { agent?: AgentId; parent?: TaskId } = {}): Promise<{ result: ToolResult; task: TaskId }> {
@@ -109,6 +111,8 @@ async function mergeFrom(o: { listed: boolean; state: () => unknown; paused?: bo
   const name = o.listed ? "shipper" : "loner";
   w.hooks.review = async () => void reviews++;
   w.vendor.state.answer = (r) => {
+    const files = filesAnswer(r);
+    if (files) return files;
     const p = path(r);
     if (p === "/graphql") return { status: 200, body: o.state() };
     if (p === "/repos/acme/api/pulls/7/merge" && r.method === "PUT") return { status: 200, body: { merged: true, sha: "c".repeat(40) } };
@@ -491,6 +495,8 @@ test("merge waits and fails by the merge rule and code review's verdict, then me
   let state = mergeState({ checks: [{ name: "ci", conclusion: null }] });
   const w = g;
   w.vendor.state.answer = (r) => {
+    const files = filesAnswer(r);
+    if (files) return files;
     const p = path(r);
     if (p === "/graphql") return { status: 200, body: state };
     if (/^\/repos\/acme\/api\/pulls\/\d+\/merge$/.test(p) && r.method === "PUT") return { status: 200, body: { merged: true, sha: "c".repeat(40) } };
@@ -527,6 +533,8 @@ test("a cancelled check from a superseded run is no verdict: the raw-named aggre
     { name: "ci-required", conclusion: "SUCCESS" },
   ] });
   w.vendor.state.answer = (r) => {
+    const files = filesAnswer(r);
+    if (files) return files;
     const p = path(r);
     if (p === "/graphql") return { status: 200, body: state };
     if (/^\/repos\/acme\/api\/pulls\/\d+\/merge$/.test(p) && r.method === "PUT") return { status: 200, body: { merged: true, sha: "c".repeat(40) } };
@@ -575,7 +583,7 @@ test("a merge whose PR changed while it waited is rechecked before sending, and 
   g = await world("main", MAIN);
   const w = g;
   w.hooks.review = async () => void (state = mergeState({ labels: ["ship:stop"] }));
-  w.vendor.state.answer = (r) => (path(r) === "/graphql" ? { status: 200, body: state } : { status: 200, body: { merged: true, sha: "c".repeat(40) } });
+  w.vendor.state.answer = (r) => filesAnswer(r) ?? (path(r) === "/graphql" ? { status: 200, body: state } : { status: 200, body: { merged: true, sha: "c".repeat(40) } });
   expect(await w.call("pr_merge", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "failed", error: expect.stringContaining("no longer allowed") });
   expect(sent(w)).toHaveLength(0);
 }, 60_000);
@@ -701,6 +709,8 @@ test("on a merge-queue branch a ready PR enters the queue at its head, then wait
   const w = g;
   let state = mergeState({ queue: true, merge: "BLOCKED" });
   w.vendor.state.answer = (r) => {
+    const files = filesAnswer(r);
+    if (files) return files;
     const p = path(r);
     if (p === "/graphql" && String(json(r).query).startsWith("mutation")) return { status: 200, body: { data: { enqueuePullRequest: { mergeQueueEntry: { id: "MQE_1" } } } } };
     if (p === "/graphql") return { status: 200, body: state };
@@ -791,6 +801,8 @@ test("a merge whose answer was lost is proved only by its own mark: an open PR o
   let mark = "";
   let merged: { message: string } | undefined;
   w.vendor.state.answer = (r) => {
+    const files = filesAnswer(r);
+    if (files) return files;
     const p = path(r);
     if (p === "/graphql") return { status: 200, body: mergeState() };
     if (p === "/repos/acme/api/pulls/7/merge") {
@@ -817,6 +829,8 @@ test("a merge whose answer was lost is proved only by its own mark: an open PR o
 
   // An answer dropped after GitHub merged it with this write's mark is delivered at once, never parked as unknown.
   w.vendor.state.answer = (r) => {
+    const files = filesAnswer(r);
+    if (files) return files;
     const p = path(r);
     if (p === "/graphql") return { status: 200, body: mergeState() };
     if (p === "/repos/acme/api/pulls/7/merge") {

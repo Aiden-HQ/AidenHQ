@@ -69,7 +69,7 @@ const READS = {
   active_threads: "SELECT DISTINCT thread_ts FROM src_slack.message WHERE workspace_id = $1 AND team_id = $2 AND channel_id = $3 AND thread_ts IS NOT NULL AND source_ts > now() - $4::interval",
   week_messages: "SELECT ts, thread_ts FROM src_slack.message WHERE workspace_id = $1 AND team_id = $2 AND channel_id = $3 AND NOT deleted AND ts > $4 AND ts < $5",
   roots: "SELECT ts FROM src_slack.message WHERE workspace_id = $1 AND team_id = $2 AND channel_id = $3 AND NOT deleted AND (thread_ts IS NULL OR thread_ts = ts) AND source_ts > now() - $4::interval ORDER BY ts DESC LIMIT 100",
-  stored: "SELECT channel_id, max(channel_type) AS channel_type FROM src_slack.message WHERE workspace_id = $1 AND team_id = $2 GROUP BY channel_id",
+  stored: "SELECT channel_id, max(channel_type) AS channel_type, max(source_ts) AS last_at FROM src_slack.message WHERE workspace_id = $1 AND team_id = $2 GROUP BY channel_id ORDER BY last_at DESC NULLS LAST",
   bots: "SELECT user_id FROM src_slack.users WHERE workspace_id = $1 AND team_id = $2 AND is_bot",
   user_name: "SELECT COALESCE(NULLIF(display_name, ''), handle) AS name FROM src_slack.users WHERE workspace_id = $1 AND team_id = $2 AND user_id = $3",
   channel_name: "SELECT name FROM src_slack.channel WHERE workspace_id = $1 AND team_id = $2 AND channel_id = $3",
@@ -77,7 +77,7 @@ const READS = {
   orphans: "SELECT DISTINCT channel_id FROM src_slack.message m WHERE workspace_id = $1 AND team_id = $2 AND NOT EXISTS (SELECT 1 FROM src_slack.channel c WHERE c.workspace_id = m.workspace_id AND c.team_id = m.team_id AND c.channel_id = m.channel_id)",
 };
 
-export const decl: SourceDecl = { name: "slack", tables: [MESSAGE, CHANNEL, USERS], views: VIEWS, reads: READS, cursor: "time", overlapMs: OVERLAP_MS, historyDays: 7, everyMs: 15 * 60_000 };
+export const decl: SourceDecl = { name: "slack", tables: [MESSAGE, CHANNEL, USERS], views: VIEWS, reads: READS, cursor: "time", overlapMs: OVERLAP_MS, historyDays: 7, everyMs: DAY };
 
 export class SlackError extends Error {
   readonly code: string;
@@ -146,24 +146,40 @@ async function* pages(env: Env, method: string, params: Record<string, string>, 
   } while (cursor);
 }
 
+// How often each conversation is polled. Live messages come from the Events API (Socket Mode or the signed HTTP route); the
+// poll is the backstop for what the live feed missed and the only feed of a workspace without the bot. Slack allows an
+// internal app's conversations.history and conversations.replies Tier 3, 50+ calls a minute per method, workspace and app
+// (https://docs.slack.dev/apis/web-api/rate-limits, https://docs.slack.dev/reference/methods/conversations.history). An
+// account's steady polls stay under a fifth of that, leaving the rest to agents' reads and history imports: the HOT most
+// recently active conversations hourly, the rest daily, and the weekly re-reads weekly, each spread wider as the list grows.
+const HOUR = 3_600_000;
+const HOT = 50;
+// Passes an hour the rest of the conversations and the weekly re-reads may take, each.
+const REST_PER_HOUR = 250;
+const WEEK_PER_HOUR = 100;
+const spread = (n: number, floorMs: number, perHour: number) => Math.max(floorMs, Math.ceil((n * HOUR) / perHour));
+
 export async function scopes(env: Env) {
   // The sign-in's team is learned here, as soon as the account connects, so its live events find their account.
   const { team } = await env.identity(true);
-  const out: { scope: string; retire: "purge"; historyDays?: number; everyMs?: number; requiredBy?: string[] }[] = [{ scope: team, retire: "purge", historyDays: 0, everyMs: DAY, requiredBy: ["intake"] }];
-  for await (const c of pages(env, "users.conversations", { types: "public_channel,private_channel,mpim,im", exclude_archived: "true" }, "channels")) {
-    const id = String(c.id);
-    const requiredBy = needs(conversationType(c));
-    out.push({ scope: id, retire: "purge", ...(requiredBy ? { requiredBy } : {}) }, { scope: `week:${id}`, retire: "purge", historyDays: 0, everyMs: WEEK_DAYS * DAY, ...(requiredBy ? { requiredBy } : {}) });
-  }
+  const listed: { id: string; requiredBy: string[] | undefined }[] = [];
+  for await (const c of pages(env, "users.conversations", { types: "public_channel,private_channel,mpim,im", exclude_archived: "true" }, "channels")) listed.push({ id: String(c.id), requiredBy: needs(conversationType(c)) });
+  const stored = await env.read("stored", [team]);
+  const lastAt = new Map(stored.map((r) => [String(r.channel_id), Date.parse(String(r.last_at)) || 0]));
+  // The most recently active first: the live feed keeps the store's activity current, and the hourly reconcile re-ranks.
+  listed.sort((a, b) => (lastAt.get(b.id) ?? 0) - (lastAt.get(a.id) ?? 0));
   // Conversations the live feed stored that the owner is not in (a coworker's DM to the bot) are scopes too, so a disconnect
-  // purges them with the rest. Nobody reads their history; they are listed for the purge and refreshed rarely.
-  const listed = new Set(out.map((o) => o.scope));
-  for (const row of await env.read("stored", [team])) {
-    const id = String(row.channel_id);
-    if (listed.has(id)) continue;
-    const requiredBy = needs(String(row.channel_type));
-    out.push({ scope: id, retire: "purge", historyDays: 0, everyMs: DAY, ...(requiredBy ? { requiredBy } : {}) });
-  }
+  // purges them with the rest. The live feed is their feed; they are re-read as rarely as the weekly passes.
+  const known = new Set(listed.map((l) => l.id));
+  const others = stored.filter((r) => !known.has(String(r.channel_id)));
+  const restMs = spread(listed.length - HOT, DAY, REST_PER_HOUR);
+  const weekMs = spread(listed.length + others.length, WEEK_DAYS * DAY, WEEK_PER_HOUR);
+  const out: { scope: string; retire: "purge"; historyDays?: number; everyMs?: number; requiredBy?: string[] }[] = [{ scope: team, retire: "purge", historyDays: 0, everyMs: DAY, requiredBy: ["intake"] }];
+  const req = (requiredBy: string[] | undefined) => (requiredBy ? { requiredBy } : {});
+  listed.forEach(({ id, requiredBy }, rank) => {
+    out.push({ scope: id, retire: "purge", everyMs: rank < HOT ? HOUR : restMs, ...req(requiredBy) }, { scope: `week:${id}`, retire: "purge", historyDays: 0, everyMs: weekMs, ...req(requiredBy) });
+  });
+  for (const row of others) out.push({ scope: String(row.channel_id), retire: "purge", historyDays: 0, everyMs: weekMs, ...req(needs(String(row.channel_type))) });
   return out;
 }
 
@@ -248,7 +264,10 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
   }
   // A first reply to a parent older than the window never names a thread in the history: threads we hold with recent
   // activity are read too.
-  if (first) for (const row of await env.read("active_threads", [team.team, channel, week ? "7 days" : "1 day"])) if (typeof row.thread_ts === "string") named.add(row.thread_ts);
+  // A live poll reaches back a day before the previous poll, so a thread active a day before it is read on whatever cadence.
+  const lastPoll = walk === "live" ? Number(strings(state.polled)[0] ?? 0) * 1000 : 0;
+  const lookback = week ? "7 days" : `${Math.round(Math.min(WEEK_DAYS * DAY, DAY + (lastPoll ? Math.max(0, now - lastPoll) : 0)) / 1000)} seconds`;
+  if (first) for (const row of await env.read("active_threads", [team.team, channel, lookback])) if (typeof row.thread_ts === "string") named.add(row.thread_ts);
   // The weekly pass also reads the stored roots Slack's history no longer lists: a reply to an old message names no thread
   // anywhere else (bounded: the newest stored roots of the last month).
   if (first && week) for (const row of await env.read("roots", [team.team, channel, "30 days"])) if (typeof row.ts === "string") named.add(row.ts);
@@ -277,7 +296,9 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
       items.push({ at: tsDate(ts) ?? iso(now), table: "message", row: tombstone(team, channel, ts, type), tombstone: true });
     }
   }
-  return { items, done: true as const, cursor: undefined, state: { del: KEYS.flatMap((k) => (legacy ? [key(k), k] : [key(k)])) }, newest, retryAfterMs: undefined };
+  const del = KEYS.flatMap((k) => (legacy ? [key(k), k] : [key(k)]));
+  // When this live poll began (`polled` is the scope's, never a walk's, so it is never deleted).
+  return { items, done: true as const, cursor: undefined, state: { del, ...(walk === "live" && !week ? { set: { polled: [readFrom] } } : {}) }, newest, retryAfterMs: undefined };
 }
 
 // The workspace's people, then its conversations (names and types), then the names of channels we hold messages of but

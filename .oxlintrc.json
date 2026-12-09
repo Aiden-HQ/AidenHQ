@@ -14,6 +14,8 @@
   },
   "overrides": [
     { "files": ["core/**"], "rules": { "typescript/no-explicit-any": "error", "aidenhq/no-as-assertion": "error", "aidenhq/no-lint-suppress": "error" } },
+    { "files": ["core/src/**"], "rules": { "aidenhq/no-engine-sql": "error" } },
+    { "files": ["core/src/engine/**"], "rules": { "aidenhq/no-engine-sql": "off" } },
     { "files": ["kernel/src/**"], "rules": { "aidenhq/no-spread-args": "error" } },
     { "files": ["kernel/**", "services/**"], "rules": { "aidenhq/no-silent-catch": "error" } },
     { "files": ["modules/**", "scripts/**"], "rules": { "aidenhq/no-silent-catch": "warn" } },

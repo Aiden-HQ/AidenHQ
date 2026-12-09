@@ -87,6 +87,53 @@ async function diskBytes(run: Run): Promise<number | null> {
   return total;
 }
 
+// Docker's own areas in `docker system df`, by the name the disk alert gives them.
+const DOCKER_AREAS: Record<string, string> = { Images: "images", "Build Cache": "build cache", "Local Volumes": "Docker volumes (agent workspaces, app data)", Containers: "containers" };
+
+/**
+ * Where the used disk goes, by product area, largest first: each folder in `folders` (`du`) and Docker's own areas, then the
+ * rest of `device` as "other". An area on another filesystem is named as such and never subtracted from `used`. An area that
+ * cannot be read is left out (and so counted in "other"), never guessed.
+ */
+export async function diskUsage(run: Run, folders: Record<string, string>, used: number, device: number): Promise<string> {
+  const areas: { name: string; bytes: number; measured: boolean }[] = [];
+  const deviceOf = async (path: string): Promise<number | null> => {
+    const r = await run(["stat", "-c", "%d", path], { timeoutMs: 60_000 });
+    const n = r.code === 0 ? Number(r.out.trim()) : NaN;
+    return Number.isFinite(n) ? n : null;
+  };
+  for (const [name, path] of Object.entries(folders)) {
+    // Allocated bytes on this filesystem only, as the disk counts them.
+    const r = await run(["du", "-sxB1", path], { timeoutMs: 60_000 });
+    const n = r.code === 0 ? Number(/^\d+/.exec(r.out)?.[0]) : NaN;
+    if (!Number.isFinite(n)) continue;
+    const measured = (await deviceOf(path)) === device;
+    areas.push({ name: measured ? name : `${name} (another filesystem)`, bytes: n, measured });
+  }
+  const root = await run(["docker", "info", "--format", "{{.DockerRootDir}}"], { timeoutMs: 60_000 });
+  const dockerRoot = root.code === 0 ? await deviceOf(root.out.trim()) : null;
+  // The containerd image store (`overlayfs`) keeps images, snapshots and containers in its own root, apart from the volumes
+  // in DockerRootDir: subtract an area only when its own store is on the measured filesystem.
+  const driver = await run(["docker", "info", "--format", "{{.Driver}}"], { timeoutMs: 60_000 });
+  const containerd = await deviceOf("/var/lib/containerd");
+  const containerdStore = driver.code === 0 && driver.out.trim() === "overlayfs";
+  const imagesMeasured = (containerdStore ? containerd : dockerRoot) === device;
+  const volumesMeasured = dockerRoot === device;
+  const df = await run(["docker", "system", "df", "--format", "{{json .}}"], { timeoutMs: 60_000 });
+  for (const line of df.code === 0 ? df.out.split("\n").filter(Boolean) : []) {
+    const row = Bytes.safeParse(JSON.parse(line));
+    const name = row.success ? DOCKER_AREAS[row.data.Type] : undefined;
+    const size = row.success ? sizeBytes(row.data.Size) : null;
+    if (!name || size === null) continue;
+    const measured = name === "Docker volumes (agent workspaces, app data)" ? volumesMeasured : imagesMeasured;
+    areas.push({ name: measured ? name : `${name} (another filesystem)`, bytes: size, measured });
+  }
+  const measured = areas.reduce((a, x) => a + (x.measured ? x.bytes : 0), 0);
+  areas.push({ name: "other", bytes: Math.max(0, used - measured), measured: true });
+  const gb = (n: number) => `${(n / 1e9).toFixed(n < 10e9 ? 1 : 0)} GB`;
+  return areas.sort((a, b) => b.bytes - a.bytes).map((a) => `${a.name} ${gb(a.bytes)}`).join(", ");
+}
+
 export type ReclaimDeps = {
   run: Run;
   /** Milliseconds since the epoch. */

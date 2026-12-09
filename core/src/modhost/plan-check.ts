@@ -74,6 +74,10 @@ const PlanRequest = z.strictObject({
   headers: z.record(z.string(), z.string()).optional(),
   body: z.unknown().optional(),
   body_base64: z.string().optional(),
+  // A subset of the route's App permissions this request needs: a merge's route may name `contents` and `workflows`, and
+  // the plan asks for `workflows` only when the PR's diff changes a workflow file. A name the route does not declare
+  // narrows nothing (the route's own list stands).
+  permissions: z.array(z.string().regex(/^[a-z_]{1,40}$/)).min(1).max(5).optional(),
   // A read-back after the write: in the JSON answer, the list at `at` (or, with `each`, the lists at `each` in every item of the array at `at`)
   // must hold `includes` somewhere. An answer that proves it did not (a list without it) fails the write with `why` (Gmail answers a label change
   // 200 and may leave the thread as it was); an answer that proves nothing (not JSON, no such list) leaves the write unknown. `omitted: "empty"`: the

@@ -16,7 +16,7 @@ Rules that bind (owner and design):
 
 **New core (phase 3b):** `core/modules/code-review/` has no state service. Its subscriber queues each owed run and starts it as
 the module's `code-review` check through the kernel's `checks.run` (the PR's merge base laid at `/aidenhq-out/base`, a model token
-for that check alone). On `check.finished` the module reads the check from the kernel, verifies its receipt against its recipe,
+for that check alone). On `check.finished` the module reads the check from the kernel, verifies its receipt against its recipe (a review whose recipe changed under it, an update landing while it ran, is queued again as the same run on the new recipe: no round spent, never a failure),
 the head and the result's bytes, then records the review and returns one `github_pr_review` call effect (`src/post.ts`: the run's own stored findings rendered
 in code, important ones as line comments on changed lines, the rest in the body; no agent run and no AI review). The kernel
 answers with a `call.outcome` receipt (the effect's `ref` is the run), and only that receipt settles the run `posted` or
