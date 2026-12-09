@@ -41,4 +41,4 @@ An item marked as answering an open task (the owner writing in it, or the task's
 
 ## Rules
 
-Intake learns from your outcomes: after the same outcome on one sender or one channel 20 times in a row, `intake_decide` lists it under `propose`, and `intake_rule_learn` makes it a rule once the AI reviewer approves. So decide each item on its own merits, consistently. `intake_rules` shows the rules and how often each matched; `intake_decisions_recent` lists what you and the rules last decided, newest first; the owner sees and undoes them on Intake's page.
+Intake learns from your outcomes: after the same outcome on one channel or chat 20 times (never on a person) in a row, `intake_decide` lists it under `propose`, and `intake_rule_learn` makes it a rule once the AI reviewer approves. So decide each item on its own merits, consistently. `intake_rules` shows the rules and how often each matched; `intake_decisions_recent` lists what you and the rules last decided, newest first; the owner sees and undoes them on Intake's page.

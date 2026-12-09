@@ -20,6 +20,8 @@ const PAGE_CHARS = 6000;
 const ALERT_WINDOW_MS = 60 * 60_000;
 const ALERT_TEXT_MAX = 1_000;
 const KEY = /^[\w.-]+\|(author|resource)\|.{1,200}$/;
+// Intake learns channels and chats, never a person: only these keys are evidence or can become a learned rule.
+const LEARN_KEY = /^[\w.-]+\|resource\|.{1,200}$/;
 const ACTION = /^(drop|route:owner|route:[a-z0-9][a-z0-9_-]{0,40})$/;
 
 const args = (v: unknown): Record<string, unknown> => (isMap(v) ? v : {});
@@ -109,6 +111,7 @@ function decisionsOf(a: Record<string, unknown>): Decision[] {
 async function candidates(q: Query, keys: string[], now: number, opts: { proposed?: boolean } = {}): Promise<{ key: string; action: string }[]> {
   const out: { key: string; action: string }[] = [];
   for (const key of new Set(keys)) {
+    if (!LEARN_KEY.test(key)) continue;
     const ruled = await q("select 1 from rules where key = $1", [key]);
     if (ruled.rowCount) continue;
     const p = (await q("select state, after from proposals where key = $1", [key])).rows[0];
@@ -164,7 +167,7 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
       // A drop learned from the sender never takes an item addressed to the owner (rules.ts), so a `nothing` on one is no evidence for it.
       const taught = outcome === "nothing" && addressed(ev) ? "nothing:addressed" : outcome;
       // An ask the owner answered first says nothing about the sender: it is not evidence for a learned rule.
-      for (const k of stale ? [] : senderKeys) {
+      for (const k of stale ? [] : senderKeys.filter((x) => LEARN_KEY.test(x.key))) {
         await q("insert into decisions (item, key, outcome) values ($1, $2, $3) on conflict do nothing", [d.item, k.key, taught]);
         keys.push(k.key);
       }
@@ -327,7 +330,7 @@ async function decisionsRecent(a: Record<string, unknown>, ctx: HostApi) {
 }
 
 async function learn(a: Record<string, unknown>, ctx: HostApi) {
-  const key = typeof a.key === "string" && KEY.test(a.key) ? a.key : fail("key is <connection>|author|<sender> or <connection>|resource|<channel>");
+  const key = typeof a.key === "string" && LEARN_KEY.test(a.key) ? a.key : fail("key is <connection>|resource|<channel>: Intake learns channels, never a person");
   const action = typeof a.action === "string" && ACTION.test(a.action) ? a.action : fail("action is drop, route:owner or route:<agent>");
   return ctx.db.tx(async ({ query: q }) => {
     const proposed = (await candidates(q, [key], Date.now(), { proposed: true })).find((p) => p.key === key);

@@ -15,7 +15,7 @@ connections:
     tools:
       read: [intake_items, intake_rules, intake_decisions_recent]
       write: [intake_decide, intake_day0, intake_rule_add, intake_rule_undo]
-      # A learned rule settles a sender's future items without anyone seeing them: the AI reviewer checks it first.
+      # A learned rule settles a channel's future items without anyone seeing them: the AI reviewer checks it first.
       destructive: [intake_rule_learn]
     sends:
       intake_decide: { none: "records the agent's outcome in Intake's own store; nothing leaves the workspace" }

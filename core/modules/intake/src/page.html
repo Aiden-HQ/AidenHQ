@@ -79,7 +79,7 @@
         ...(items.length ? items.map((i) => row(`${src(i.connection)} from ${i.author_name ?? i.author ?? "someone"}${i.resource_name ? ` in ${i.resource_name}` : ""}`, null, ago(i.at),
           i.author ? btn("Never show me this", () => run("intake_rule_add", { key: `${i.connection}|author|${i.author}`, ...(i.author_name ? { name: i.author_name } : {}) }, `Items from ${i.author_name ?? i.author} are set aside from now on. Undo it under Your rules.`), "quiet") : null, i.url))
           : [h("div", { className: "none", textContent: "Nothing waits: every item so far was settled." })])));
-    const groups = [["owner", "Your rules", "From your corrections; Undo any"], ["learned", "Learned", "From Intake's repeated decisions, each checked by the AI reviewer"], ["module", "From other modules", "Items another module handles itself"], ["builtin", "Built in", null]];
+    const groups = [["owner", "Your rules", "From your corrections; Undo any"], ["learned", "Learned", "From Intake's repeated decisions on a channel or chat, each checked by the AI reviewer"], ["module", "From other modules", "Items another module handles itself"], ["builtin", "Built in", null]];
     const rules = h("div", { className: "card" }, ...groups.map(([o, title, hint]) => {
       const rs = s.rules.filter((r) => r.origin === o);
       return sec(title, hint, ...(rs.length ? rs.map((r) => row(covers(r.match, r.name), action(r.action), `${r.hits} matched`, o === "owner" || o === "learned" ? btn("Undo", () => run("intake_rule_undo", { id: r.id }, "Rule removed."), "quiet") : null))

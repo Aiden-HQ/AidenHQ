@@ -116,7 +116,7 @@ export function alertScope(ev: Ev, ctx: Pick<Ctx, "sources">): string {
   return !threaded && sourceOf(ctx, ev.connection).channels ? safe(`chat:${ev.connection}:${ev.resource}`) : conv(ev, ctx);
 }
 
-/** The narrow keys an item counts toward for learned rules: its sender, and its channel when the source has channels. */
+/** The narrow keys an item counts toward: its sender (a task marker's key; an owner rule's), and its channel when the source has channels. Only the channel is ever learned (tools.ts). */
 export function keysOf(ev: Ev, ctx: Pick<Ctx, "sources">): { key: string; match: Match; name?: string }[] {
   const out: { key: string; match: Match; name?: string }[] = [];
   const rn = str(ev.data?.resource_name);

@@ -259,23 +259,26 @@ test("the agent's outcomes: a filed task becomes the conversation's, an answered
   for (let i = 0; i < 20; i++) await seedItem(h, `slack:s${i}`, { connection: "slack", resource: "C9", id: `C9:${i}`, kind: "message", author: "U_BOT", at: T0 }, `slack:C9:${i}`);
   let proposed: unknown;
   for (let i = 0; i < 20; i += 10) proposed = (await tool(h, "intake_decide", { decisions: Array.from({ length: 10 }, (_, j) => ({ item: `slack:s${i + j}`, outcome: "nothing" })) })).ok;
-  expect(proposed).toMatchObject({ propose: expect.arrayContaining([{ key: "slack|author|U_BOT", action: "drop" }, { key: "slack|resource|C9", action: "drop" }]) });
-  expect((await tool(h, "intake_rule_learn", { key: "slack|author|U_BOT", action: "route:owner" })).ok).toMatchObject({ ok: false });
+  expect(proposed).toMatchObject({ propose: [{ key: "slack|resource|C9", action: "drop" }] });
+  // Twenty agreeing `nothing`s from one sender teach nothing about the person, and a person can never be learned.
+  expect(await sql(h, "select 1 from intake.decisions where key like '%|author|%'")).toEqual([]);
+  expect((await tool(h, "intake_rule_learn", { key: "slack|author|U_BOT", action: "drop" })).error).toContain("never a person");
   expect((await tool(h, "intake_rule_learn", { key: "slack|resource|C9", action: "drop" })).ok).toMatchObject({ ok: true });
   expect((await tool(h, "intake_rules", {})).ok).toMatchObject({ rules: expect.arrayContaining([expect.objectContaining({ origin: "learned", action: "drop" })]), deciding: expect.any(Number), oldest_items: expect.any(Array), sources: expect.any(Object) });
   // A `nothing` on an item addressed to the owner is no evidence for a drop: it is recorded apart, and breaks the run.
   await seedItem(h, "slack:dm1", { connection: "slack", resource: "D1", id: "D1:1", kind: "message", author: "U_BOT", data: { catch_up: true }, at: T0 }, "slack:D1:1");
   await tool(h, "intake_decide", { decisions: [{ item: "slack:dm1", outcome: "nothing" }] });
-  expect(await sql(h, "select outcome from intake.decisions where item = 'slack:dm1' and key = 'slack|author|U_BOT'")).toEqual([{ outcome: "nothing:addressed" }]);
+  expect(await sql(h, "select outcome from intake.decisions where item = 'slack:dm1' and key = 'slack|resource|D1'")).toEqual([{ outcome: "nothing:addressed" }]);
   // The migration sets earlier `nothing`s on addressed items apart the same way.
-  await sql(h, "insert into intake.decisions (item, key, outcome) values ('slack:dm1', 'slack|author|U_OLD', 'nothing')");
+  await sql(h, "insert into intake.decisions (item, key, outcome) values ('slack:dm1', 'slack|resource|D_OLD', 'nothing')");
   await sql(h, `begin; set local search_path to mod_intake; ${readFileSync(new URL("../migrations/0004_addressed_decisions.sql", import.meta.url), "utf8")} commit;`);
-  expect(await sql(h, "select outcome from intake.decisions where key = 'slack|author|U_OLD'")).toEqual([{ outcome: "nothing:addressed" }]);
-  // Twenty hand-offs of one sender to a teammate propose a learned route, checked against the directory before it activates.
-  for (let i = 0; i < 20; i++) await seedItem(h, `slack:e${i}`, { connection: "slack", resource: "C8", id: `C8:${i}`, kind: "message", author: "U_REPORTER", at: T0 }, `slack:C8:${i}`);
-  for (let i = 0; i < 20; i += 10) proposed = (await tool(h, "intake_decide", { decisions: Array.from({ length: 10 }, (_, j) => ({ item: `slack:e${i + j}`, outcome: "agent", agent: "engineer", task: 70 + i + j })) })).ok;
-  expect(proposed).toMatchObject({ propose: expect.arrayContaining([{ key: "slack|author|U_REPORTER", action: "route:engineer" }]) });
-  expect((await tool(h, "intake_rule_learn", { key: "slack|author|U_REPORTER", action: "route:engineer" })).ok).toMatchObject({ ok: true });
+  expect(await sql(h, "select outcome from intake.decisions where key = 'slack|resource|D_OLD'")).toEqual([{ outcome: "nothing:addressed" }]);
+  // Hand-offs of one sender are not learned either; the migration removes a person's learned rule and its evidence, never an owner's.
+  await sql(h, "insert into intake.rules (origin, match, action, key, source) values ('learned', '{\"connection\":\"slack\",\"author\":[\"U1\"]}', 'drop', 'slack|author|U1', 'learned:slack|author|U1'), ('owner', '{\"connection\":\"slack\",\"author\":[\"U2\"]}', 'drop', 'slack|author|U2', 'page:slack|author|U2')");
+  await sql(h, "insert into intake.decisions (item, key, outcome) values ('slack:dm1', 'slack|author|U1', 'nothing')");
+  await sql(h, `begin; set local search_path to mod_intake; ${readFileSync(new URL("../migrations/0005_no_person_rules.sql", import.meta.url), "utf8")} commit;`);
+  expect(await sql(h, "select origin, key from intake.rules where key like '%|author|%'")).toEqual([{ origin: "owner", key: "slack|author|U2" }]);
+  expect(await sql(h, "select 1 from intake.decisions where key like '%|author|%'")).toEqual([]);
 }, 60_000);
 
 test("the owner's page tools refuse a call from an agent's attempt", async () => {

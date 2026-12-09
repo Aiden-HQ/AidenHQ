@@ -45,7 +45,7 @@ const DECLARED = {
       ),
     },
     intake_rule_learn: {
-      description: "Propose a learned rule intake_decide listed under `propose`: items from this sender (or channel) are then settled in code the way your recent decisions on them were. Intake activates it only while those decisions still agree; the owner can undo it on Intake's page.",
+      description: "Propose a learned rule intake_decide listed under `propose`: items from this channel (or chat) are then settled in code the way your recent decisions on them were. Intake activates it only while those decisions still agree; the owner can undo it on Intake's page.",
       input_schema: objectSchema({ key: KEY_ARG, action: { type: "string", description: "drop, route:owner or route:<agent key>, as `propose` gave it" }, name: { type: "string" } }, ["key", "action"]),
     },
     intake_rule_add: { description: "The owner's \"Never show me this\" on Intake's page: an owner rule that sets aside items from this sender (or channel).", input_schema: objectSchema({ key: KEY_ARG, name: { type: "string" }, action: { enum: ["drop", "leave"] } }, ["key"]) },
