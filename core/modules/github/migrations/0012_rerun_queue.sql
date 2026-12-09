@@ -5,6 +5,7 @@ create table rerun_queue (
   head text not null,
   run bigint not null,
   attempt integer not null default 1,
+  more boolean not null default false,
   queued_at timestamptz not null default now(),
   tries integer not null default 0,
   retry_at timestamptz not null default now(),

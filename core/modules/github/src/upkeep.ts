@@ -138,6 +138,7 @@ const WEDGED_MS = 3 * 60_000;
 const STALLED_MS = 5 * 60_000;
 const PROBES = 10;
 const JOB_PAGES = 10;
+const RERUN_BATCH = 5;
 /** Every job of a run (up to a cap), or undefined when GitHub holds more, so a whole-run cancel never risks a job it could not see. */
 async function runJobs(gh: GitHub, owner: string, name: string, id: number): Promise<z.infer<typeof Job>[] | undefined> {
   const out: z.infer<typeof Job>[] = [];
@@ -178,7 +179,7 @@ async function stalledRuns(ctx: HostApi, gh: GitHub, owner: string, name: string
     if (jobs.some((j) => j.status === "queued" && Date.now() - Date.parse(j.created_at ?? "") >= STALLED_MS)) out.push({ run: r.id, attempt: r.run_attempt });
   }
   // At most five a call: each is two requests, and a plan may hold fifty-one.
-  return out.sort((a, b) => a.run - b.run).slice(0, 5);
+  return out.sort((a, b) => a.run - b.run).slice(0, RERUN_BATCH);
 }
 /** Whether each run `pr_rerun` decided to cancel is still a PR run at the head with a job queued past `STALLED_MS`, at the attempt it named. */
 async function stillStalled(gh: GitHub, owner: string, name: string, n: number, all: z.infer<typeof Run>[], cancel: { run: number; attempt: number }[]): Promise<boolean> {
@@ -229,7 +230,7 @@ export const upkeepWrites: Record<string, Write> = {
       head,
       runs: z.array(z.number().int().positive()).max(20).optional().describe("Set by the code host"),
       jobs: z.array(z.number().int().positive()).max(20).optional().describe("Set by the code host"),
-      cancel: z.array(z.object({ run: z.number().int().positive(), attempt: z.number().int().positive() })).max(5).describe("Set by the code host: queued runs to cancel, with their attempt; the tick re-runs each").optional(),
+      cancel: z.array(z.object({ run: z.number().int().positive(), attempt: z.number().int().positive() })).max(RERUN_BATCH).describe("Set by the code host: queued runs to cancel, with their attempt; the tick re-runs each").optional(),
     }),
     async (a) => {
       const { owner, name } = splitRepo(a.repo);
@@ -330,34 +331,36 @@ export const upkeepWrites: Record<string, Write> = {
 
 const QueuedCancels = z.object({ repo: z.string(), number: z.number().int(), head: z.string(), cancel: z.array(z.object({ run: z.number().int().positive(), attempt: z.number().int().positive() })).default([]) });
 /** One cancellation queued for the tick to re-run once GitHub finished it. */
-async function queueRerun(ctx: HostApi, repo: string, number: number, head: string, run: number, attempt: number): Promise<void> {
-  await ctx.db.query("insert into rerun_queue (repo, number, head, run, attempt) values ($1, $2, $3, $4, $5) on conflict (repo, run) do update set number = excluded.number, head = excluded.head, attempt = excluded.attempt, queued_at = excluded.queued_at, tries = 0, retry_at = excluded.retry_at", [repo, number, head, run, attempt]);
+async function queueRerun(ctx: HostApi, repo: string, number: number, head: string, run: number, attempt: number, more: boolean): Promise<void> {
+  await ctx.db.query("insert into rerun_queue (repo, number, head, run, attempt, more) values ($1, $2, $3, $4, $5, $6) on conflict (repo, run) do update set number = excluded.number, head = excluded.head, attempt = excluded.attempt, more = excluded.more, queued_at = excluded.queued_at, tries = 0, retry_at = excluded.retry_at", [repo, number, head, run, attempt, more]);
 }
 /** `pr_rerun` delivered: each cancellation it sent is queued for the tick to re-run once GitHub finished it. */
 export async function recordRerunQueued(args: unknown, ctx: HostApi): Promise<void> {
   const a = QueuedCancels.safeParse(args);
   if (!a.success) return;
-  for (const c of a.data.cancel) await queueRerun(ctx, a.data.repo.toLowerCase(), a.data.number, a.data.head, c.run, c.attempt);
+  const more = a.data.cancel.length >= RERUN_BATCH;
+  for (const c of a.data.cancel) await queueRerun(ctx, a.data.repo.toLowerCase(), a.data.number, a.data.head, c.run, c.attempt, more);
 }
 /** A `pr_rerun` whose answer was lost: each cancellation it may have sent and GitHub shows finished/cancelled at its attempt is queued too, whatever happened to the plan's other requests. */
 export async function reconcileRerunQueue(args: unknown, { gh, ctx }: Ctx): Promise<void> {
   const a = QueuedCancels.safeParse(args);
   if (!a.success) return;
   const { owner, name } = splitRepo(a.data.repo);
+  const more = a.data.cancel.length >= RERUN_BATCH;
   for (const c of a.data.cancel) {
-    let run: z.infer<typeof Run>;
+    let run: z.infer<typeof Run> | undefined;
     try {
       run = Run.parse(await gh.get(`/repos/${owner}/${name}/actions/runs/${c.run}`));
     } catch {
-      continue;
+      // Unread: the cancel may have landed, so the tick checks what GitHub reports later.
     }
-    if (run.head_sha !== a.data.head || run.run_attempt !== c.attempt || run.status !== "completed" || run.conclusion !== "cancelled") continue;
-    await queueRerun(ctx, a.data.repo.toLowerCase(), a.data.number, a.data.head, c.run, c.attempt);
+    if (run && (run.head_sha !== a.data.head || run.run_attempt !== c.attempt || (run.status === "completed" && run.conclusion !== "cancelled"))) continue;
+    await queueRerun(ctx, a.data.repo.toLowerCase(), a.data.number, a.data.head, c.run, c.attempt, more);
   }
 }
 
 /** A tick's call to the module's own `github_rerun_run`, executed as the module's `calls.as` agent. */
-type RerunEffect = { position: string; kind: "call"; connection: "github"; tool: "github_rerun_run"; args: Record<string, unknown> };
+type RerunEffect = { position: string; kind: "call"; connection: "github"; tool: "github_rerun_run" | "pr_rerun"; args: Record<string, unknown> };
 const RERUN_MAX = 5;
 const RERUN_READ_MS = 8_000;
 const RERUN_RESERVE_MS = 10_000;
@@ -366,9 +369,11 @@ export async function rerunTick({ ctx }: Ctx, position: string): Promise<RerunEf
   await ctx.db.query("delete from rerun_queue where queued_at < now() - interval '1 hour'");
   await ctx.db.query("delete from rerun_probe where updated_at < now() - interval '30 days'");
   // Ready longest first, so a row whose cancel is slow never starves rows queued after it.
-  const { rows } = await ctx.db.query("select repo, number, head, run, attempt from rerun_queue where retry_at <= now() order by retry_at, queued_at limit $1", [RERUN_MAX]);
+  const { rows } = await ctx.db.query("select repo, number, head, run, attempt, more from rerun_queue where retry_at <= now() order by retry_at, queued_at limit $1", [RERUN_MAX]);
   const out: RerunEffect[] = [];
+  const full = new Map<string, { repo: string; number: number; head: string }>();
   for (const r of rows) {
+    if (r.more === true) full.set(`${String(r.repo)}|${String(r.head)}`, { repo: String(r.repo), number: Number(r.number), head: String(r.head) });
     if (ctx.call.deadline() - Date.now() < RERUN_RESERVE_MS) break;
     const repo = String(r.repo);
     const number = Number(r.number);
@@ -403,6 +408,12 @@ export async function rerunTick({ ctx }: Ctx, position: string): Promise<RerunEf
     }
     await later();
     out.push({ position, kind: "call", connection: "github", tool: "github_rerun_run", args: { repo, number, head, run, attempt } });
+  }
+  // A full batch may have left stalled runs beyond it: once its rows drained, the same discovery looks for them again.
+  for (const { repo, number, head } of full.values()) {
+    if (ctx.call.deadline() - Date.now() < RERUN_RESERVE_MS) break;
+    const left = await ctx.db.query("select 1 from rerun_queue where repo = $1 and head = $2 limit 1", [repo, head]);
+    if (!left.rowCount) out.push({ position, kind: "call", connection: "github", tool: "pr_rerun", args: { repo, number, head } });
   }
   return out;
 }

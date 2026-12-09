@@ -389,3 +389,39 @@ test("a job on a later page is inspected before a whole run is cancelled", async
   expect(await w.call("pr_rerun", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "refused", why: expect.stringContaining("no red Actions run") });
   expect(sent(w)).toHaveLength(0);
 }, 90_000);
+
+test("after a full batch of cancellations drains, the tick asks for the stalled runs beyond it", async () => {
+  const long = new Date(Date.now() - 10 * 60_000).toISOString();
+  const runs = Array.from({ length: 5 }, (_, i) => ({ id: 100 + i, workflow_id: 1, event: "pull_request", pull_requests: [{ number: 7 }], status: "in_progress", conclusion: null as string | null, run_attempt: 1, created_at: long, head_sha: HEAD }));
+  const answer = (r: Seen) => {
+    const p = path(r);
+    if (p === "/repos/acme/api/pulls/7") return { status: 200, body: pull() };
+    if (p === "/repos/acme/api/actions/runs") return { status: 200, body: { workflow_runs: runs } };
+    if (p === `/repos/acme/api/commits/${HEAD}/check-runs`) return { status: 200, body: { check_runs: [] } };
+    const jobs = /^\/repos\/acme\/api\/actions\/runs\/(\d+)\/jobs$/.exec(p);
+    if (jobs && r.method === "GET") return { status: 200, body: { jobs: [{ id: 900, status: "queued", created_at: long, head_sha: HEAD }] } };
+    const one = /^\/repos\/acme\/api\/actions\/runs\/(\d+)$/.exec(p);
+    if (one && r.method === "GET") return { status: 200, body: runs.find((x) => String(x.id) === one[1]) ?? {} };
+    return { status: 201, body: {} };
+  };
+  g = await pool("publish", { publish: {} });
+  const w = g;
+  w.vendor.state.answer = answer;
+  // Five stalled runs fill the batch, so the delivered write says there may be more.
+  expect(await w.call("pr_rerun", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "ok" });
+  expect(sent(w).map((r) => path(r))).toEqual([100, 101, 102, 103, 104].map((id) => `/repos/acme/api/actions/runs/${id}/cancel`));
+  expect((await w.h.db.owner.pool.query('select distinct more from "mod_github".rerun_queue')).rows).toEqual([{ more: true }]);
+  const tick = async (position: string) => {
+    const r = await w.h.host.workers.invoke("github", "subscriber:github.on_wait", { events: [{ position, kind: "github.tick", body: { name: "churn", slot: position } }] }, 20_000, {});
+    if (!("ok" in r)) throw new Error(`on_wait: ${r.why}`);
+    return r.value as { position?: string; kind?: string; connection?: string; tool?: string; args?: Record<string, unknown> }[]; // as: the subscriber's effects are calls
+  };
+  // Each re-run landed (the later attempt is visible) and the last row drains: the tick asks pr_rerun to look past the batch.
+  for (const run of runs) {
+    run.status = "completed";
+    run.conclusion = "cancelled";
+    run.run_attempt = 2;
+  }
+  expect(await tick("2")).toEqual([{ position: "2", kind: "call", connection: "github", tool: "pr_rerun", args: { repo: "acme/api", number: 7, head: HEAD } }]);
+  expect((await w.h.db.owner.pool.query('select run from "mod_github".rerun_queue')).rows).toEqual([]);
+}, 90_000);
