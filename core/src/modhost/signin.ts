@@ -419,8 +419,9 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
         if ("kind" in a) return { ok: false, problem: `${connection}'s pairing can't be verified until its adapter attests it`, fix: "pair it from its setup page" };
         const r = await a.pair.status(connection);
         if ("kind" in r) {
-          // The adapter is placed after the core opens; until it answers, the connection is starting, not signed out.
-          if (r.code === "adapter_unreachable" || r.code === "no_adapter") return { ok: false, waiting: true, problem: `${connection}'s adapter is still starting`, fix: "wait for it, then try again" };
+          // Not placed yet is startup; placed but not answering is an outage. Either keeps a link that held.
+          if (r.code === "no_adapter") return { ok: false, waiting: true, problem: `${connection}'s adapter is still starting`, fix: "wait for it, then try again" };
+          if (r.code === "adapter_unreachable") return { ok: false, waiting: true, problem: `${connection}'s adapter is not answering`, fix: "wait for it to come back, or restart it" };
           return { ok: false, problem: `${connection}'s pairing can't be verified until its adapter attests it`, fix: "pair it from its setup page" };
         }
         if (r.state === "linked" && r.account) {

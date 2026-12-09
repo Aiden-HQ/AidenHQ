@@ -196,7 +196,7 @@ test("Test reports an adapter that can't be reached without downgrading a link t
   await w.core.store.pool.query("update core.connections set status = 'connected' where workspace_id = $1 and name = 'pair_tg'", [w.ws]);
   fake.s.tg.unreachable = true;
   const out = await call("POST", TEST, { id: "pair_tg" });
-  expect(out.body).toMatchObject({ state: "checked", status: "connected", problem: expect.stringContaining("still starting") });
+  expect(out.body).toMatchObject({ state: "checked", status: "connected", problem: expect.stringContaining("not answering") });
   expect((await row("pair_tg")).status).toBe("connected");
 });
 
