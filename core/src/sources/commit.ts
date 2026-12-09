@@ -323,9 +323,10 @@ const toParam = (t: Table, c: string, v: Json | undefined) => (t.cols[c] === "js
 const asText = (v: unknown): string | null => (v == null ? null : typeof v === "string" ? v : v instanceof Date ? v.toISOString() : JSON.stringify(v));
 
 // Insert or update one row by key (the legacy store's rule): a new row carries `baseline`; an existing row is rewritten
-// only when a written column differs, bumping `seq`; tracked differences are logged unless the write is a baseline. A
-// deleted row comes back only with a newer edit, and a polled write never overwrites a newer edit. A tombstone logs no text
-// and blanks the row's earlier text revisions, so deleted text stays readable nowhere.
+// only when a written column differs, a live write bumping `seq` while a baseline (history) write leaves it. Tracked
+// differences are logged unless the write is a baseline. A deleted row comes back only with a newer edit, and a polled
+// write never overwrites a newer edit. A tombstone logs no text and blanks the row's earlier text revisions, so deleted
+// text stays readable nowhere.
 async function upsertIn(tx: Tx, ws: WorkspaceId, schema: string, t: Table, given: Row, o: { baseline: boolean; snapshot: boolean; tombstone: boolean }): Promise<{ up: Upserted; row: Row }> {
   const s = ident(schema);
   const textual = (k: string) => t.cols[k] === "text";
@@ -344,7 +345,7 @@ async function upsertIn(tx: Tx, ws: WorkspaceId, schema: string, t: Table, given
   const typed = cols.map((k, i) => `$${i + 2}::${t.cols[k]} AS ${ident(k)}`).join(", ");
   const on = ["workspace_id", ...t.key].map((k) => `o.${ident(k)} = n.${ident(k)}`).join(" AND ");
   const nonKey = cols.filter((k) => !t.key.includes(k));
-  const extra = [t.deleted, t.edited].filter((c): c is string => c !== undefined).map((c) => `o.${ident(c)} AS ${ident(`x_${c}`)}`);
+  const extra = [t.deleted, t.edited, "baseline"].filter((c): c is string => c !== undefined).map((c) => `o.${ident(c)} AS ${ident(`x_${c}`)}`);
   const diff = nonKey.map((k) => `(o.${ident(k)} IS DISTINCT FROM n.${ident(k)}) AS ${ident(`d_${k}`)}, o.${ident(k)} AS ${ident(`o_${k}`)}`);
   const cur = (await tx.query(`WITH n AS (SELECT $1::uuid AS workspace_id, ${typed}) SELECT true AS found${[...diff, ...extra].map((d) => `, ${d}`).join("")} FROM n JOIN ${s}.${name} o ON ${on} FOR UPDATE OF o`, [ws, ...vals])).rows[0];
   if (!cur) {
@@ -359,6 +360,8 @@ async function upsertIn(tx: Tx, ws: WorkspaceId, schema: string, t: Table, given
   if (t.deleted && cur[`x_${t.deleted}`] === true && !deleting && !(had instanceof Date && typeof got === "string" && new Date(got) >= had)) return { up: "same", row };
   // A polled page is a snapshot read before it commits: it never overwrites a newer edit. A delete always lands.
   if (o.snapshot && !deleting && had instanceof Date && (typeof got !== "string" || had > new Date(got))) return { up: "same", row };
+  // A baseline write is history (or a silent rebuild), never newer than a row the live feed wrote; a delete still lands.
+  if (o.baseline && !deleting && cur.x_baseline === false) return { up: "same", row };
   const changed = nonKey.filter((k) => cur[`d_${k}`]);
   if (!changed.length) {
     await scrub();

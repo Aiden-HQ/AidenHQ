@@ -9,8 +9,9 @@ const CHUNK = 1000;
 export default (rest: string, input: unknown, ctx: HostApi) =>
   legacyImport("security", async (r) => {
     const rows = r.warehouse(TABLE);
-    // The cutover copy may not have staged it (legacy kept its verdicts on `finding`): say so, so the loss is reported, never a silent success.
-    if (!rows) return { counts: { verdict: 0 }, notes: [`${TABLE} not in the cutover copy; legacy verdicts not imported (a verdict carried inline on src_security.finding is not affected)`] };
+    // The cutover copy may not have staged it (legacy kept its verdicts on `finding`): say no separate verdicts were staged,
+    // never that a verdict was lost, since the install may have had none.
+    if (!rows) return { counts: { verdict: 0 }, notes: [`${TABLE} not in the cutover copy; no separate verdicts to import (a verdict carried inline on src_security.finding is not affected)`] };
     const n = await r.db.tx(async ({ query }) => {
       await query("delete from legacy_verdicts");
       let written = 0;

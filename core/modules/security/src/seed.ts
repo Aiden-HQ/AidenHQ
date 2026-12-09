@@ -35,7 +35,7 @@ export async function seedRows(q: Query, rows: Record<string, unknown>[]): Promi
   const r = await q(
     `insert into findings (${names.join(", ")}, last_seen, first_seen_at, changed_at, at_severity, at_fixed_version, at_fix_state, at_present, seq)
      select ${names.map((c) => (c === "tool" ? "coalesce(tool, 'grype')" : c === "locations" || c === "aliases" ? `coalesce(${c}, '{}')` : c === "present" ? "coalesce(present, true)" : c === "severity" ? "coalesce(severity, 'unknown')" : c === "target_kind" ? "coalesce(target_kind, 'other')" : c)).join(", ")},
-       coalesce(last_seen, ingested_at, now()), coalesce(first_seen_at, ingested_at, now()), coalesce(ingested_at, last_seen, now()),
+       coalesce(last_seen, ingested_at, now()), coalesce(first_seen_at, ingested_at, now()), coalesce(ingested_at, last_seen, verdict_at, now()),
        case when verdict is not null then severity end, case when verdict is not null then fixed_version end, case when verdict is not null then fix_state end, case when verdict is not null then coalesce(present, true) end,
        case when verdict is not null then nextval('seq') else 0 end
      from jsonb_to_recordset($1::jsonb) as x(${DECLARE})

@@ -1,5 +1,5 @@
--- A row carried from legacy with a verdict is news to the source mirror (it fetches `seq > cursor`). Before this fix the seed gave
--- every carried row sequence 0, so a store seeded by it keeps its verdicts where the mirror never sees them: move those rows once,
--- leaving the rows without a verdict at 0 so the mirror is not sent them again. A store seeded after the fix has none at 0 with a
--- verdict, so this finds nothing.
+-- A verdict carried from legacy must reach the source mirror, which fetches only `seq > cursor`: move the rows an earlier seed
+-- left at 0 once. A row without a verdict stays at 0 so the mirror is not sent it again; the lock keeps a scan's sequence from
+-- overtaking these.
+select pg_advisory_xact_lock(hashtext('security.seq'));
 update findings set seq = nextval('seq') where seq = 0 and verdict is not null;

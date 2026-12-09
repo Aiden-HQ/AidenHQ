@@ -30,7 +30,11 @@ const iso = (row: Row): Row => Object.fromEntries(Object.entries(row).map(([k, v
 async function store(x: HostWorld) {
   const c = await x.db.owner.pool.connect();
   await c.query("set search_path to mod_security");
-  const query = (sql: string, params: unknown[] = []) => c.query(sql, params).then((r) => ({ rows: r.rows.map(iso), rowCount: r.rowCount ?? 0 }));
+  // A migration file is several statements, which `pg` answers with one result each: the test reads the last.
+  const query = (sql: string, params: unknown[] = []) => c.query(sql, params).then((res) => {
+    const r: { rows: Row[]; rowCount: number | null } = Array.isArray(res) ? res[res.length - 1] : res;
+    return { rows: r.rows.map(iso), rowCount: r.rowCount ?? 0 };
+  });
   const db = {
     query,
     tx: async <T>(fn: (q: { query: typeof query }) => Promise<T>): Promise<T> => {
@@ -247,14 +251,24 @@ test("a legacy verdict the seed applies moves its row for the mirror; a row it d
     { finding_id: "none", verdict: null, seq: "0", changed_at: old },
   ]);
   // A store seeded before that fix holds its verdicts at 0: the migration moves those, and only those, once.
+  const migrate = () => s.query(readFileSync(new URL("../migrations/0007_seeded_verdict_seq.sql", import.meta.url), "utf8"));
   await s.query("update findings set seq = 0");
-  await s.query(readFileSync(new URL("../migrations/0007_seeded_verdict_seq.sql", import.meta.url), "utf8"));
+  await migrate();
   expect((await s.query("select finding_id, seq::text as seq from findings order by finding_id")).rows).toEqual([
     { finding_id: "kept", seq: "502" },
     { finding_id: "none", seq: "0" },
   ]);
-  await s.query(readFileSync(new URL("../migrations/0007_seeded_verdict_seq.sql", import.meta.url), "utf8"));
+  await migrate();
   expect((await s.query("select seq::text as seq from findings where finding_id = 'kept'")).rows).toEqual([{ seq: "502" }]);
+  s.release();
+});
+
+test("a verdict row with no legacy times keeps the verdict's time, so the mirror carries it as history", async () => {
+  h = await fresh();
+  const s = await store(h);
+  const decided = "2026-11-20T03:00:00.000Z";
+  await seedRows(s.query, [{ finding_id: "inline", target: "image:a", package: "openssl", version: "1", vuln_id: "CVE-inline", severity: "high", verdict: "confirmed", verdict_at: decided }]);
+  expect((await s.query("select changed_at, seq::text as seq from findings where finding_id = 'inline'")).rows).toEqual([{ changed_at: decided, seq: "1" }]);
   s.release();
 });
 

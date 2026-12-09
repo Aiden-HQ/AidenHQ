@@ -268,7 +268,7 @@ test("pushed messages: edits update the row, deletes are tombstones, a pairing c
   if (!("items" in edit) || !("items" in del)) throw new Error("refused");
   expect(edit.items[0]).toMatchObject({ table: "message", row: { channel_id: "C1", ts: "1701000400.000100", text: "edited text", edited_at: "2023-11-26T12:08:20.000Z" } });
   expect(edit.items[0]?.events).toBeUndefined();
-  expect(del.items[0]).toMatchObject({ table: "message", tombstone: true, row: { deleted: true, text: null } });
+  expect(del.items[0]).toMatchObject({ at: ISO(NOW), table: "message", tombstone: true, row: { deleted: true, text: null } });
   const code = { ...envelope("events_api_dm"), event: { type: "message", channel: "D1", channel_type: "im", user: "UOWNER", ts: "1701000800.000100", text: "A".repeat(22) } };
   // The code is held for the pairing, never stored as a message or forwarded as text.
   const held = await webhook(pushOf(), { type: "events_api", payload: code });
