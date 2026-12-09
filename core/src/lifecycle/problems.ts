@@ -30,9 +30,9 @@ const NOT_A_DEFECT = new Set(["superseded", "spend_limit", "task_limit", "paused
 /** The cutover report's rows that are a problem: what legacy had that the new core did not carry as legacy ran it. */
 const CUTOVER_KINDS = ["module", "setting", "grant", "schedule", "module-store", "module-table", "module-work", "local_module"];
 // Rows the import lists by design (the host carries its own settings; a retired agent or a module left off keeps no grants;
-// legacy grants beyond the new manifests are not widened; a legacy tool the new core has no name for is the same on every install,
-// so the upgrade matrix in CI owns it).
-const BY_DESIGN = [/^a host setting/, /^no agent of this key/, /^its module is not loaded/, /^the new manifests don't give this agent/, /^the new manifests have no such tool/, /^no module of this name in the new core: not enabled/];
+// legacy grants beyond the new manifests are not widened).
+const BY_DESIGN = [/^a host setting/, /^no agent of this key/, /^its module is not loaded/, /^the new manifests don't give this agent/, /^no module of this name in the new core: not enabled/];
+const UNKNOWN_TOOL = /^the new manifests have no such tool/;
 
 type Problem = { fingerprint: string; module: string; title: string; check: string; lines: string[] };
 /** The event's body: everything a filer needs, already public-safe. */
@@ -89,6 +89,9 @@ async function cutoverRows(q: Q, ws: WorkspaceId, c: { decl: Decl; tiers: Map<st
       const [agent = "", target = ""] = ref.split(":");
       const m = official(agents.get(agent));
       const named = m && official(connections.get(target.split(".")[0] ?? ""));
+      // A legacy tool with no name in the new core: a retired connection (legacy's task bridge) is by design; a connection the
+      // core still has is a rename the import missed.
+      if (UNKNOWN_TOOL.test(why) && !official(connections.get(target.split(".")[0] ?? ""))) continue;
       items.push({ key: fp("grant", m ?? "local"), module: m ?? "kernel", title: `Upgrade: legacy grants${m ? ` of ${m}` : ""} not carried by the cutover`, check, line: named ? `${cut(ref)}: ${cut(why)}` : m ? `${agent}: a grant on a connection of another tier was not carried` : "an agent of a local module lost a grant" });
     } else if (kind === "schedule") {
       const m = official(ref.split(".")[0]) ?? official([...tiers.keys()].find((x) => ref.startsWith(`${x}.`)));
@@ -215,7 +218,7 @@ export function upgradeProblems(d: ProblemDeps) {
     const opened = (await q("select at from core_meta.reopened where release = $1", [release]))[0]?.at;
     if (!(opened instanceof Date)) return;
     const now = d.now();
-    const before = await baseline(release);
+    const before = await baseline(release, opened);
     // After the first day nothing new is looked for; a problem found at its end is still told.
     if (now.getTime() - opened.getTime() > DAY_MS) return tell(release, now);
     // The cutover's report is read on the release it opened (the first one this database reopened), never again.
@@ -246,17 +249,24 @@ export function upgradeProblems(d: ProblemDeps) {
    * The connections connected now, kept for the next release, and the set the release before left (`before`): read once
    * when this release first runs, then held for its day. A first run of the check has none.
    */
-  async function baseline(release: string): Promise<string[]> {
+  async function baseline(release: string, opened: Date): Promise<string[]> {
     const connected = (await q("select name from core.connections where workspace_id = $1 and status = 'connected' order by name", [d.ws])).map((r) => String(r.name));
-    const rows = await q(
-      `insert into core.upgrade_baseline (workspace_id, release, connected) values ($1, $2, $3)
-       on conflict (workspace_id) do update set
-         before = case when core.upgrade_baseline.release = excluded.release then core.upgrade_baseline.before else core.upgrade_baseline.connected end,
-         release = excluded.release, connected = excluded.connected, at = now()
-       returning before`,
-      [d.ws, release, connected],
+    const Row = z.object({ release: z.string(), connected: z.array(z.string()), before: z.array(z.string()) });
+    const prior = Row.optional().parse((await q("select release, connected, before from core.upgrade_baseline where workspace_id = $1", [d.ws]))[0]);
+    // The first release the check runs on has no set kept: the connections whose last status before it opened said connected.
+    const first = async () =>
+      (await q(
+        `select name from (select distinct on (e.body->>'connection') e.body->>'connection' as name, e.body->>'status' as status from events.log e
+           where e.workspace_id = $1 and e.kind = 'connection.status' and e.body ? 'status' and e.at < $2 order by e.body->>'connection', e.position desc) x where status = 'connected'`,
+        [d.ws, opened],
+      )).map((r) => String(r.name));
+    const before = !prior ? await first() : prior.release === release ? prior.before : prior.connected;
+    await q(
+      `insert into core.upgrade_baseline (workspace_id, release, connected, before) values ($1, $2, $3, $4)
+       on conflict (workspace_id) do update set release = excluded.release, connected = excluded.connected, before = excluded.before, at = now()`,
+      [d.ws, release, connected, before],
     );
-    return z.array(z.string()).catch([]).parse(rows[0]?.before);
+    return before;
   }
   /** Problems of this release nobody filed within a few minutes: the owner gets each as a link, once. */
   async function tell(release: string, now: Date): Promise<void> {
