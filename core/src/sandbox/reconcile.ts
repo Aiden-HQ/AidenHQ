@@ -573,6 +573,11 @@ export function startReconciler(store: Store, d: ReconcileDeps, o: { backstopMs:
       await opened;
       await loop.run();
     },
+    hold: async () => {
+      const release = await loop.hold();
+      await sweeping;
+      return release;
+    },
     async close() {
       closed = true;
       await (await listening).close();

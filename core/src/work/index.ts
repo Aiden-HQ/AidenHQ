@@ -1,5 +1,5 @@
 export { BUCKETS, edit, PRIORITIES, markRead, merge, order, plan, seen, skipStep, snooze, tips, type Bucket, type Plan, type Planned, type Priority } from "./board.ts";
-export { serialPass } from "./loop.ts";
+export { holdAll, serialPass } from "./loop.ts";
 export { annotateClosedTasks, namedTasks } from "./stale-refs.ts";
 export { askNotice, attemptHandler, type AskRoute, boxAttempt, itemOwner, stopRun, type AttemptBody, type AttemptCtx, type Outcome, type ReplyTarget } from "./attempt.ts";
 export { pendingStep, taskStep, type Filer, type PendingState, type Requester, type TaskState, type WaitOn } from "./decide.ts";

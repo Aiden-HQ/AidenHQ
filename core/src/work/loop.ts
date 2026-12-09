@@ -1,9 +1,12 @@
 // Runs a pass on every kick, never two at once; a kick during a pass runs one more pass after it.
+// `hold` stops the loop between passes: it resolves once no pass is running, kicks are remembered, and the release runs
+// the pass they asked for (a test world holds every loop while it puts the database back).
 export function serialPass(name: string, pass: () => Promise<void>, backstopMs: number) {
   let running: Promise<void> | undefined;
   let again = false;
+  let held = 0;
   const kick = () => {
-    if (running) {
+    if (running || held) {
       again = true;
       return;
     }
@@ -11,7 +14,7 @@ export function serialPass(name: string, pass: () => Promise<void>, backstopMs: 
       do {
         again = false;
         await pass().catch((err: unknown) => console.error(`${name}: pass failed`, err));
-      } while (again);
+      } while (again && !held);
       running = undefined;
     })();
   };
@@ -23,9 +26,26 @@ export function serialPass(name: string, pass: () => Promise<void>, backstopMs: 
       kick();
       while (running) await running;
     },
+    async hold(): Promise<() => void> {
+      held++;
+      while (running) await running;
+      let released = false;
+      return () => {
+        if (released) return;
+        released = true;
+        if (--held === 0 && again) kick();
+      };
+    },
     async close() {
       clearInterval(timer);
+      held = 0;
       while (running) await running;
     },
   };
+}
+
+/** Holds every loop given, resolves when none is mid-pass; the returned release lets them all run again. */
+export async function holdAll(loops: ({ hold(): Promise<() => void> } | undefined)[]): Promise<() => void> {
+  const releases = await Promise.all(loops.map((l) => l?.hold()));
+  return () => releases.forEach((r) => r?.());
 }

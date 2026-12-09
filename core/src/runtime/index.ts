@@ -22,7 +22,7 @@ import { applySchema, accountsHandler, connectAccount, disconnectAccount, dueSou
 import type { AgentCalls, AgentInbox, AgentRuns, CodeSession, GatewayDeps, GitCache } from "../sandbox/index.ts";
 import { migrate, openStore, type Store, type Tx } from "../store/index.ts";
 import { appEffectKey, createWrites, moduleEffectKey, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
-import { attemptHandler, boxAttempt, resumeCapped, startConsumer, startScheduler, taskWaits, type AttemptBody, type AttemptCtx, type ConsumerPorts, type WorkDeps } from "../work/index.ts";
+import { attemptHandler, boxAttempt, holdAll, resumeCapped, startConsumer, startScheduler, taskWaits, type AttemptBody, type AttemptCtx, type ConsumerPorts, type WorkDeps } from "../work/index.ts";
 import { consumerPorts, reactionAllowed, syncSubscribers } from "./routing.ts";
 import type { Checks, CodePart, SandboxOpts } from "../code/index.ts";
 import { bindSourceHostFns, connectBuiltinSources, hostSources, loadedSource, registerSourceOps, workerSourceCalls } from "./sources.ts";
@@ -180,6 +180,8 @@ export async function startCore(
   subscriptions: SubscriptionsApi;
   sandbox?: { code: CodeSession; stop: CodePart["stopSandbox"]; pass(): Promise<void>; wake(): void; retain(): Promise<void>; checks: Checks; prebuild(): Promise<void> };
   pass(): Promise<void>;
+  /** Runs `f` with every loop the kernel owns held between passes (none mid-pass, none starting): a test world puts its database back inside it. */
+  quiet<T>(f: () => Promise<T>): Promise<T>;
   pause(): void;
   close(): Promise<void>;
 }> {
@@ -913,6 +915,14 @@ export async function startCore(
     async pass() {
       await writers?.consumer.pass();
       await writers?.scheduler.pass();
+    },
+    async quiet<T>(f: () => Promise<T>): Promise<T> {
+      const release = await holdAll([writers?.consumer, writers?.scheduler, reconciler, runners, prebuilder, notices]);
+      try {
+        return await f();
+      } finally {
+        release();
+      }
     },
     // No more claims (a drain); `close` still waits for what is running.
     pause() {

@@ -25,7 +25,7 @@ import { until } from "./until.ts";
 // closes the open world before booting the next, so a file lists its tests grouped by key and holds one world's database
 // connections at a time (the server has few). `make` and `reset` get `fresh`'s arguments.
 type Pool = Pick<pg.Pool, "query" | "connect">;
-type World = { close(): Promise<void>; db: { owner: { pool: Pool } }; core?: { pass?(): Promise<void> } };
+type World = { close(): Promise<void>; db: { owner: { pool: Pool } }; core?: { pass?(): Promise<void>; quiet?<T>(f: () => Promise<T>): Promise<T> } };
 type Open<W> = { key: string; world: W; restore: () => Promise<void> };
 
 const bases = new WeakMap<object, number>();
@@ -119,7 +119,9 @@ async function boot<W extends World, A extends unknown[]>(key: string, make: (..
   };
   // One restore and one check: a write that still lands after it is a leak, and fails the test that asked, naming its table and rows.
   const restore = async () => {
-    const r = await put();
+    // Inside the kernel's `quiet`: no loop of its own is mid-pass or starts one, so a pass that began before the put cannot
+    // write its answer after it (a sandbox pass waiting on the launcher, a delivery waiting on a module).
+    const r = await (world.core?.quiet ? world.core.quiet(put) : put());
     if (!r.leaked.length && !r.extra) return;
     const named: string[] = [];
     for (const { x, i } of r.leaked.slice(0, 5)) {

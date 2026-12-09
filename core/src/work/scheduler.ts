@@ -527,6 +527,12 @@ export function startScheduler(store: Store, deps: WorkDeps, o: { ticks?: boolea
   );
   return {
     pass: loop.run,
+    // Held between passes; the reconcile that runs beside a pass is waited out too.
+    hold: async () => {
+      const release = await loop.hold();
+      await reconciling;
+      return release;
+    },
     ticks,
     retention,
     stale,

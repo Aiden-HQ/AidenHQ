@@ -143,6 +143,7 @@ export function startPrebuilder(store: Store, d: PrebuildDeps, o: { everyMs: num
       await opened;
       await loop.run();
     },
+    hold: loop.hold,
     async close() {
       closed = true;
       await loop.close();

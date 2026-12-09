@@ -596,6 +596,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
   const listening = store.listen("events", { notify: loop.kick, reconnected: loop.kick });
   return {
     pass: loop.run,
+    hold: loop.hold,
     // Q6: one poisoned or skipped event delivered again under fresh keys, with the live pass's eligibility: an event this
     // subscription would not be handed is refused. The `replayed` record commits with the delivery.
     replay: async (ws: WorkspaceId, sub: string, at: bigint, by: Actor): Promise<void | Refusal> => {
