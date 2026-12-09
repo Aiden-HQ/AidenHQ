@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs";
 // Intake on the real module host and Postgres: the subscriber handlers as phase 4's dispatcher calls them (rows written
 // once, effects bound to positions), and the agent's and owner's tools on mod_intake.
 import { expect, test } from "bun:test";
@@ -266,6 +267,10 @@ test("the agent's outcomes: a filed task becomes the conversation's, an answered
   await seedItem(h, "slack:dm1", { connection: "slack", resource: "D1", id: "D1:1", kind: "message", author: "U_BOT", data: { catch_up: true }, at: T0 }, "slack:D1:1");
   await tool(h, "intake_decide", { decisions: [{ item: "slack:dm1", outcome: "nothing" }] });
   expect(await sql(h, "select outcome from intake.decisions where item = 'slack:dm1' and key = 'slack|author|U_BOT'")).toEqual([{ outcome: "nothing:addressed" }]);
+  // The migration sets earlier `nothing`s on addressed items apart the same way.
+  await sql(h, "insert into intake.decisions (item, key, outcome) values ('slack:dm1', 'slack|author|U_OLD', 'nothing')");
+  await sql(h, `begin; set local search_path to mod_intake; ${readFileSync(new URL("../migrations/0004_addressed_decisions.sql", import.meta.url), "utf8")} commit;`);
+  expect(await sql(h, "select outcome from intake.decisions where key = 'slack|author|U_OLD'")).toEqual([{ outcome: "nothing:addressed" }]);
   // Twenty hand-offs of one sender to a teammate propose a learned route, checked against the directory before it activates.
   for (let i = 0; i < 20; i++) await seedItem(h, `slack:e${i}`, { connection: "slack", resource: "C8", id: `C8:${i}`, kind: "message", author: "U_REPORTER", at: T0 }, `slack:C8:${i}`);
   for (let i = 0; i < 20; i += 10) proposed = (await tool(h, "intake_decide", { decisions: Array.from({ length: 10 }, (_, j) => ({ item: `slack:e${i + j}`, outcome: "agent", agent: "engineer", task: 70 + i + j })) })).ok;
