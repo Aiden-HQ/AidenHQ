@@ -186,7 +186,7 @@ test("a Telegram link: the QR, then the two-step password, then linked and recor
   expect(seen.rows).toHaveLength(1);
 });
 
-test("Test on a link that held but can't be proven now records the problem; a link never made stays not connected", async () => {
+test("Test reports an adapter that can't be reached without downgrading a link that held; a link never made stays not connected", async () => {
   const { w, fake, call, row } = await setup();
   const TEST = "/api/connections/:id/test";
   fake.s.wa.unreachable = true;
@@ -195,8 +195,8 @@ test("Test on a link that held but can't be proven now records the problem; a li
   await w.core.store.pool.query("update core.connections set status = 'connected' where workspace_id = $1 and name = 'pair_tg'", [w.ws]);
   fake.s.tg.unreachable = true;
   const out = await call("POST", TEST, { id: "pair_tg" });
-  expect(out.body).toMatchObject({ state: "checked", status: "problem", problem: expect.stringContaining("can't be verified") });
-  expect((await row("pair_tg")).status).toBe("problem");
+  expect(out.body).toMatchObject({ state: "checked", status: "problem", problem: expect.stringContaining("still starting") });
+  expect((await row("pair_tg")).status).toBe("connected");
 });
 
 test("a carried session: an adapter already signed in is attested by Test and the sign-in check, with no pairing started", async () => {
@@ -212,6 +212,16 @@ test("a carried session: an adapter already signed in is attested by Test and th
   expect((await call("POST", TEST, { id: "pair_tg" })).body).toMatchObject({ status: "problem" });
   expect((await call("POST", TEST, { id: "pair_wa" })).body).toMatchObject({ status: "needs_connect" });
   expect(w.ws).toBeTruthy();
+});
+
+test("a reconnecting adapter's check waits without downgrading a link that held", async () => {
+  const { w, fake, call, row } = await setup();
+  const TEST = "/api/connections/:id/test";
+  fake.s.tg.step = "qr"; // a carried session still reconnecting
+  await w.core.store.pool.query("update core.connections set status = 'connected' where workspace_id = $1 and name = 'pair_tg'", [w.ws]);
+  const out = await call("POST", TEST, { id: "pair_tg" });
+  expect(out.body).toMatchObject({ state: "checked", status: "problem", problem: expect.stringContaining("reconnecting") });
+  expect((await row("pair_tg")).status).toBe("connected");
 });
 
 test("a WhatsApp link by QR, and by a code typed in WhatsApp for a number", async () => {

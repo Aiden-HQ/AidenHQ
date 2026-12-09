@@ -19,6 +19,19 @@ const state = (s: Record<string, unknown>) => ({ _: "updateAuthorizationState", 
 const user = { _: "user", id: 42, first_name: "Owner", last_name: "", usernames: { active_usernames: ["owner"] }, type: { _: "userTypeRegular" } };
 
 describe("auth", () => {
+  it("a carried session still opening reads reconnecting, while a fresh signed-out start reads idle", () => {
+    const dir = mkdtempSync(join(tmpdir(), "tg-carried-"));
+    mkdirSync(join(dir, "tdlib"));
+    const td = new FakeTd();
+    const carried = createAuth({ configured: () => true, open: () => td, store: openStore(tmp("s.sqlite")), dataDir: dir, log: { info() {}, warn() {}, error() {} }, exit: () => undefined });
+    expect(carried.deviceState()).toEqual({ state: "reconnecting" });
+    td.emit(state({ _: "authorizationStateWaitPhoneNumber" }));
+    expect(carried.deviceState()).toEqual({ state: "idle" });
+
+    const fresh = createAuth({ configured: () => true, open: () => new FakeTd(), store: openStore(tmp("s.sqlite")), dataDir: mkdtempSync(join(tmpdir(), "tg-fresh-")), log: { info() {}, warn() {}, error() {} }, exit: () => undefined });
+    expect(fresh.deviceState()).toEqual({ state: "idle" });
+  });
+
   it("cancelling a QR attempt closes its client in process: the old code never signs in, and an immediate start gives a fresh code", async () => {
     const tds = [new FakeTd(), new FakeTd()];
     tds.forEach((td, i) => td.on("requestQrCodeAuthentication", () => (td.emit(state({ _: "authorizationStateWaitOtherDeviceConfirmation", link: `tg://login?token=L${i + 1}` })), { _: "ok" })));

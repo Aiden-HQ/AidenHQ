@@ -12,12 +12,12 @@ import { openStore } from "../src/store.js";
 import { aliases, exclusions } from "../src/filter.js";
 import { connect, log, ME, scriptedWa, tmp } from "./helpers.js";
 
-async function world(answers: Parameters<typeof scriptedWa>[0] = {}) {
+async function world(answers: Parameters<typeof scriptedWa>[0] = {}, o: { hasSession?: boolean } = {}) {
   const wa = scriptedWa({ me: () => ME, ...answers });
   const store = openStore(tmp("s.sqlite"));
   const names = aliases(store);
   const excluded = exclusions([], names.canon);
-  const auth = createAuth({ open: () => wa.client, hasSession: () => true, dispatch: async () => undefined, store, dataDir: mkdtempSync(join(tmpdir(), "wa-pair-")), log, exit: () => undefined });
+  const auth = createAuth({ open: () => wa.client, hasSession: () => o.hasSession ?? true, dispatch: async () => undefined, store, dataDir: mkdtempSync(join(tmpdir(), "wa-pair-")), log, exit: () => undefined });
   const keys = generateKeyPairSync("ed25519");
   const guard = adapterGuard({ workspace: "w", connection: "whatsapp_account", publicKey: keys.publicKey, ledger: effectLedger(tmp("e.sqlite")), account: () => (auth.status().state === "ok" && auth.me() ? `whatsapp:${ME.phone}` : undefined) });
   const send = sender({ wa: () => auth.wa(), store, aliases: names, excluded, me: () => auth.me() });
@@ -27,7 +27,7 @@ async function world(answers: Parameters<typeof scriptedWa>[0] = {}) {
     const r = (await client.callTool({ name, arguments: args })) as { isError?: boolean; content: { text: string }[] };
     return { error: r.isError === true, text: r.content[0]!.text };
   };
-  return { call, wa };
+  return { call, wa, auth };
 }
 const status = async (w: Awaited<ReturnType<typeof world>>) => PairStatus.parse(JSON.parse((await w.call(PAIR_STATUS_TOOL)).text));
 
@@ -37,6 +37,16 @@ test("a QR link is waiting until WhatsApp pairs, then linked as the account writ
   expect(await status(w)).toEqual({ state: "waiting", step: { kind: "qr", value: "2@qr-code" } });
   await w.wa.emit({ event: "paired", data: {} });
   expect(await status(w)).toEqual({ state: "linked", account: "whatsapp:111" });
+});
+
+test("a carried session reconnecting reads waiting, and a signed-out one reads failed", async () => {
+  const w = await world();
+  await w.auth.resume();
+  expect(await status(w)).toEqual({ state: "waiting" });
+
+  const signedOut = await world({}, { hasSession: false });
+  await signedOut.auth.resume();
+  expect(await status(signedOut)).toMatchObject({ state: "failed", why: expect.stringContaining("No sign-in is in progress") });
 });
 
 test("a phone number gets a code to type in WhatsApp, shown again by every status read until it is cancelled", async () => {

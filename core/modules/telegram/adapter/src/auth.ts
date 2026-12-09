@@ -2,7 +2,7 @@
 // `signin.start`), plus session health. The 2FA password passes straight to TDLib and is never stored or logged. A session Telegram
 // revoked shows as `expired` in `status()` (the kernel's health read tells the owner) and restarts the service idle; our own close
 // (SIGTERM) and Disconnect are never a revoke.
-import { rmSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import type { Store } from "./store.js";
 import { TdError, type Me, type TdClient, type TdUpdate } from "./td.js";
 import type * as Td from "./tdlib-types.js";
@@ -10,7 +10,7 @@ import type * as Td from "./tdlib-types.js";
 export type Log = { info(f: object, msg?: string): void; warn(f: object, msg?: string): void; error(f: object, msg?: string): void };
 export type AuthStatus = { state: "missing" | "ok" | "expired"; configured: boolean; since: string; detail?: string; login?: string };
 type DeviceView = {
-  state: "idle" | "pending" | "secret" | "ok" | "expired" | "denied" | "cancelled" | "failed";
+  state: "idle" | "reconnecting" | "pending" | "secret" | "ok" | "expired" | "denied" | "cancelled" | "failed";
   detail?: string; qr?: string; secret?: { label: string; hint?: string };
 };
 
@@ -38,6 +38,9 @@ const NOTICE = "Telegram signed AidenHQ out (the session was ended in Telegram, 
 export type Notice = { key: string; kind: "alert"; text: string };
 const REVOKED = /AUTH_KEY_UNREGISTERED|SESSION_REVOKED|USER_DEACTIVATED|AUTH_KEY_DUPLICATED/;
 const ATTEMPT_MS = 300_000;
+// TDLib states before it loads a saved session; a fresh signed-out start reaches WaitPhoneNumber instead.
+const STARTING = new Set(["authorizationStateWaitTdlibParameters", "authorizationStateWaitEncryption"]);
+const sessionExists = (dataDir: string) => existsSync(`${dataDir}/tdlib`);
 
 const toMe = (u: Td.user): Me => ({ user_id: u.id, usernames: u.usernames?.active_usernames ?? [], name: [u.first_name, u.last_name].filter(Boolean).join(" ") });
 
@@ -187,7 +190,11 @@ export function createAuth(o: {
 
     deviceState() {
       if (state === READY && !revokedReason()) return { state: "ok" };
-      if (!attempt) return { state: "idle" };
+      if (!attempt) {
+        // A carried session opening its TDLib database: no pairing attempt is in progress, but the session exists.
+        if (o.configured() && !revokedReason() && sessionExists(o.dataDir) && (state === undefined || STARTING.has(state))) return { state: "reconnecting" };
+        return { state: "idle" };
+      }
       if (attempt.cancelled) return { state: "cancelled" };
       if (now() - attempt.started > ATTEMPT_MS) return { state: "expired", detail: "The sign-in took too long: press Connect again." };
       if (state === "authorizationStateWaitPassword")

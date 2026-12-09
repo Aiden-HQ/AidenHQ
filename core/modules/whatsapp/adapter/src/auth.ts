@@ -10,7 +10,7 @@ import { WaError, type WaClient, type WaEvent } from "./wa.js";
 
 export type Log = { info(f: object, msg?: string): void; warn(f: object, msg?: string): void; error(f: object, msg?: string): void };
 export type AuthStatus = { state: "missing" | "ok" | "expired"; configured: true; since: string; detail?: string; login?: string };
-type DeviceView = { state: "idle" | "pending" | "ok" | "expired" | "denied" | "cancelled" | "failed"; detail?: string; qr?: string; /** The phone-number link's code, until that attempt ends. */ code?: string };
+type DeviceView = { state: "idle" | "reconnecting" | "pending" | "ok" | "expired" | "denied" | "cancelled" | "failed"; detail?: string; qr?: string; /** The phone-number link's code, until that attempt ends. */ code?: string };
 
 export class AuthInputError extends Error {
   status = 400;
@@ -210,6 +210,8 @@ export function createAuth(o: {
     deviceState() {
       if (state === "connected" && !haltReason()) return { state: "ok" };
       if (linking) return { state: "pending" };
+      // A carried session reconnecting by itself: no pairing attempt is in progress, but the link still exists.
+      if (state === "connecting" && !haltReason()) return { state: "reconnecting" };
       if (!attempt) return { state: "idle" };
       if (attempt.cancelled) return { state: "cancelled" };
       if (now() - attempt.started > ATTEMPT_MS) return { state: "expired", detail: "The sign-in took too long: press Connect again." };

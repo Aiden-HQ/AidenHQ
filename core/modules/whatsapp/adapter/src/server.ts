@@ -38,6 +38,7 @@ function registerPairing(server: McpServer, auth: Auth, account: () => string | 
     const linked = s.state === "ok" ? account() : undefined;
     if (linked) return { state: "linked", account: linked };
     if (s.state === "ok") return { state: "waiting" }; // linked; the account has not been read yet
+    if (s.state === "reconnecting") return { state: "waiting" }; // a carried session reconnecting by itself
     if (s.state === "pending") return { state: "waiting", step: s.code ? { kind: "code", value: s.code } : { kind: "qr", ...(s.qr ? { value: s.qr } : {}) } };
     return { state: "failed", why: s.detail ?? (s.state === "idle" ? "No sign-in is in progress: press Connect." : `The sign-in ${s.state}: press Connect again.`) };
   });

@@ -8,7 +8,7 @@ import type { Settings } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
 import type { WorkDeps } from "../work/index.ts";
 import type { Writes } from "../writes/index.ts";
-import { connectionDir, reportStatus } from "../modhost/index.ts";
+import { connectionDir, reportStatus, type SigninCheck } from "../modhost/index.ts";
 import { connectionsFor, legacyRelease } from "./check.ts";
 import { readConnections } from "./connections.ts";
 import { AppHost, appsPlan, legacyApps, loadedApps, type AppPlan } from "./apps.ts";
@@ -77,8 +77,8 @@ export type ControlDeps = {
   /** The module host's pin store, where the import places each local module it pins. */
   localPins?: LocalPins;
   /** A loaded module's connection's live check; `serves` tells it apart from the kernel's own rows (the model providers). */
-  /** `ownService`: the connection's address is its module's own service (self-hosted Primer), which starts once the new core is open. */
-  signin: { check(connection: string): Promise<{ ok: true } | { ok: false; problem: string; fix: string }>; serves(connection: string): boolean; ownService(connection: string): boolean };
+  /** `ownService`: the connection's address is its module's own mcp service (self-hosted Primer), which starts once the new core is open. */
+  signin: { check(connection: string): Promise<SigninCheck>; serves(connection: string): boolean; ownService(connection: string): boolean };
   /** The model providers' own check (the Connections door's Test): it records the provider's status, as a key saved on that door does. */
   providers?: { ids: readonly string[]; test(id: string): Promise<{ ok: true } | { ok: false; problem: string }> };
   now(): Date;
@@ -169,9 +169,9 @@ export async function signinCheck(d: Pick<ControlDeps, "ws" | "store" | "signin"
       }
     }
     let r = await d.signin.check(name);
-    // A connection to its module's own service is checked once that service has started (the updater places it after open): it is
-    // asked again until it answers or the wait ends, and only then named.
-    for (const end = Date.now() + (o.ownWaitMs ?? OWN_WAIT_MS); !r.ok && d.signin.ownService(name) && Date.now() < end; ) {
+    // A connection whose check says waiting (a carried adapter reconnecting, or an adapter still starting) is asked again, as is a
+    // module's own mcp service until the updater places it after open. A definite failure is named at once.
+    for (const end = Date.now() + (o.ownWaitMs ?? OWN_WAIT_MS); !r.ok && (r.waiting === true || d.signin.ownService(name)) && Date.now() < end; ) {
       await Bun.sleep(o.pollMs ?? 10_000);
       r = await d.signin.check(name);
     }

@@ -31,6 +31,8 @@ type Target = { m: LoadedModule; decl: Decl; oauth: OAuthDecl; mcpUrl?: string; 
 
 export type DeviceState = { state: "pending" | "ok" | "ended"; code?: string; verifyUrl?: string; why?: string; endedAt?: number };
 type StartResult = { url: string; route: Route } | { device: { code: string; verifyUrl: string } } | { pair: PairStarted };
+/** A live sign-in check: `waiting` means a carried session is reconnecting or the service is still starting, so retry it. */
+export type SigninCheck = { ok: true } | { ok: false; problem: string; fix: string; outage?: true; waiting?: true };
 export type Signin = {
   // `phone`, for an adapter that links by a code typed in the vendor's app: the number to link.
   start(connection: string, o: { host: string; account?: string; returnTo?: string; paste?: boolean; groups?: string[]; phone?: string }): Promise<StartResult | Refusal>;
@@ -41,7 +43,7 @@ export type Signin = {
   // `connection`, when given (the paste way), must be the sign-in's own: a state for another is left unspent.
   callback(path: string, query: URLSearchParams, connection?: string): Promise<{ ok: true; connection: string; account: string; returnTo?: string } | Refusal>;
   // `outage`: the vendor's token endpoint is down; the grant is fine, so no reconnect is asked for.
-  check(connection: string): Promise<{ ok: true } | { ok: false; problem: string; fix: string; outage?: true }>;
+  check(connection: string): Promise<SigninCheck>;
   status(connection: string, host: string): Promise<Record<string, unknown> | Refusal>;
   // The device sign-in attempt on one account of a connection ("default" is its default account): an ended one stays readable for ENDED_KEPT_MS, so every dialog on that account sees it, then a later Test reads the connection itself.
   device(connection: string, account: string): Promise<{ state: DeviceState["state"]; why?: string } | undefined>;
@@ -414,7 +416,12 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
         const a = adapterPair(connection);
         if ("kind" in a) return { ok: false, problem: `${connection}'s pairing can't be verified until its adapter attests it`, fix: "pair it from its setup page" };
         const r = await a.pair.status(connection);
-        if ("state" in r && r.state === "linked" && r.account) {
+        if ("kind" in r) {
+          // The adapter is placed after the core opens; until it answers, the connection is starting, not signed out.
+          if (r.code === "adapter_unreachable" || r.code === "no_adapter") return { ok: false, waiting: true, problem: `${connection}'s adapter is still starting`, fix: "wait for it, then try again" };
+          return { ok: false, problem: `${connection}'s pairing can't be verified until its adapter attests it`, fix: "pair it from its setup page" };
+        }
+        if (r.state === "linked" && r.account) {
           const account = r.account;
           await d.store.tx((tx) => reportStatus(tx, d.ws, connection, { status: "connected", account }));
           // Attested: the connection's own health read is no longer refused, and still has to pass.
@@ -428,7 +435,8 @@ export function signins(d: { store: Store; ws: WorkspaceId; vault: Vault; regist
           }
           return { ok: true };
         }
-        const problem = "state" in r && r.state === "failed" && r.why ? `${connection}'s adapter is not signed in: ${r.why}` : `${connection}'s pairing can't be verified until its adapter attests it`;
+        if (r.state === "waiting") return { ok: false, waiting: true, problem: `${connection}'s adapter is reconnecting`, fix: "wait for it to reconnect" };
+        const problem = r.state === "failed" && r.why ? `${connection}'s adapter is not signed in: ${r.why}` : `${connection}'s pairing can't be verified until its adapter attests it`;
         // A link that held and can't be proven now reads as not working; one never made is not a failure.
         await d.store.tx(async (tx) => {
           const held = await tx.query("select 1 from core.connections where workspace_id = $1 and name = $2 and status = 'connected' for update", [d.ws, connection]);
