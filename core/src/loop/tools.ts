@@ -262,8 +262,8 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
           if (about === undefined) return { code: "not_your_task", why: `task #${p.task} is not an open task assigned to you: pass this task or one of yours that the message is about` };
           const task = TaskId.parse(about);
           // Fleet work tells the owner something now only when the owner alone can act on it (ownerGate, as for a question).
-          // A report goes at once only from a run a schedule filed (the one the owner scheduled); any other is gated as an alert.
-          const unscheduled = kind === "report" && !(await tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and created_by->>'kind' = 'schedule'", [ws, a.task])).rowCount;
+          // A report goes at once only about the run a schedule filed (the one the owner scheduled); any other is gated as an alert.
+          const unscheduled = kind === "report" && (task !== a.task || !(await tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and created_by->>'kind' = 'schedule'", [ws, a.task])).rowCount);
           // Answer buttons ask something whatever the kind says, so they count as a decision here and at the brake.
           const asks = kind === "decision" || notice.questions !== undefined;
           if (asks || kind === "alert" || unscheduled) {

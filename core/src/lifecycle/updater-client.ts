@@ -136,7 +136,7 @@ type UpdateLoopDeps = {
   client: FullClient;
   review: UpdateReviewer;
   owner: OwnerNotice;
-  /** A stopped service, told to the fleet's operator (the `host.alert` event the monitoring module files a task from); answers whether a subscriber will file it. */
+  /** An updater alert, told to the fleet's operator (the `host.alert` event the monitoring module files a task from); answers whether a subscriber will file it. */
   host: { alert(id: string, text: string, core: boolean): Promise<boolean> };
   /** A release that is running, settled and healthy, told to the fleet as the `deploy.settled` event (once per release: a repeat is a no-op). */
   deployed(e: Deployed): Promise<void>;
@@ -173,10 +173,12 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
   async function alerts(s: UpdaterStatus) {
     for (const a of s.alerts) {
       // Told once (the notice id is the alert's), then acknowledged so the updater stops listing it.
-      // A core service the owner hears of at once; any stopped service is also the operator's task, and one nobody files (no monitoring module) is the owner's too.
-      const service = /^service:(core|module):/.exec(a.id);
-      const filed = service ? await d.host.alert(a.id, a.text, service[1] === "core") : false;
-      if (service?.[1] === "core" || !filed) await d.owner.once(`updater:${a.id}`, a.text, a.kind);
+      // Every alert (a stopped service, a disk the prune could not free, a model a release broke) is first the fleet's operator's
+      // task, which acts or files the product bug and brings the owner only what is theirs (the owner gate). The owner hears it
+      // directly when nobody files it (no monitoring module), and at once for a stopped core service. News (`info`) is theirs.
+      const core = a.id.startsWith("service:core:");
+      const filed = a.kind === "alert" ? await d.host.alert(a.id, a.text, core) : false;
+      if (core || !filed) await d.owner.once(`updater:${a.id}`, a.text, a.kind);
       await d.client.ack([a.id]);
     }
   }
