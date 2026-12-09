@@ -153,10 +153,6 @@ async function setup() {
       pair: { start: (c, a) => lazy().pair.start(c, a), status: (c) => lazy().pair.status(c), submit: (c, v) => lazy().pair.submit(c, v), cancel: (c) => lazy().pair.cancel(c), unpair: (c) => lazy().pair.unpair(c) },
     },
   });
-<<<<<<< HEAD
-  client = adapterClient({ store: w.core.store, ws: w.ws, vault: w.vault.vault, locate: (c) => (c === "pair_tg" ? { service: "tg-live", url: "http://adapter.test/tg" } : c === "pair_wa" ? { service: "wa-live", url: "http://adapter.test/wa" } : undefined), call: fake.call });
-=======
-  const w = h;
   client = adapterClient({
     store: w.core.store,
     ws: w.ws,
@@ -164,7 +160,6 @@ async function setup() {
     locate: (c) => (c === "pair_tg" && !fake.s.tg.missing ? { service: "tg-live", url: "http://adapter.test/tg" } : c === "pair_wa" && !fake.s.wa.missing ? { service: "wa-live", url: "http://adapter.test/wa" } : undefined),
     call: fake.call,
   });
->>>>>>> origin/main
   const decl = (name: string, id: string, phone: boolean): ConnectionDecl => ({
     name,
     module: "pairvendor",
@@ -242,13 +237,8 @@ test("a Telegram link: the QR, then the two-step password, then linked and recor
   expect(await connected()).toBe(had + 1);
 });
 
-<<<<<<< HEAD
-test("Test on a link that held but can't be proven now records the problem; a link never made stays not connected", async () => {
-  const { w, fake, call, row } = await world();
-=======
 test("Test reports an adapter that can't be reached without downgrading a link that held; a link never made stays not connected", async () => {
-  const { w, fake, call, row } = env;
->>>>>>> origin/main
+  const { w, fake, call, row } = await world();
   const TEST = "/api/connections/:id/test";
   fake.s.wa.unreachable = true;
   expect((await call("POST", TEST, { id: "pair_wa" })).body).toMatchObject({ state: "checked", status: "needs_connect" });
@@ -261,7 +251,7 @@ test("Test reports an adapter that can't be reached without downgrading a link t
 });
 
 test("an adapter never placed is a definite failure, not a wait", async () => {
-  const { w, fake, call, row } = env;
+  const { w, fake, call, row } = await world();
   const TEST = "/api/connections/:id/test";
   await w.core.store.pool.query("update core.connections set status = 'connected' where workspace_id = $1 and name = 'pair_tg'", [w.ws]);
   fake.s.tg.missing = true;
@@ -308,7 +298,7 @@ test("a carried session needs no owner visit: asking the adapters reads a signed
 });
 
 test("a reconnecting adapter's check waits without downgrading a link that held", async () => {
-  const { w, fake, call, row } = env;
+  const { w, fake, call, row } = await world();
   const TEST = "/api/connections/:id/test";
   fake.s.tg.step = "reconnecting"; // a carried session still reconnecting
   await w.core.store.pool.query("update core.connections set status = 'connected' where workspace_id = $1 and name = 'pair_tg'", [w.ws]);

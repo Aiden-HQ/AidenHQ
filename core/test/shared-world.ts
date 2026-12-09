@@ -1,5 +1,6 @@
 import { afterAll, beforeAll } from "bun:test";
 import type pg from "pg";
+import { until } from "./until.ts";
 
 // The one way a test file shares a world between its tests (a world costs 0.1-1 s to boot and as much to close, and its
 // module worker seconds). `const fresh = sharedWorld(make, reset?, { single?, key?, tables? })` at the top level; each test
@@ -11,8 +12,9 @@ import type pg from "pg";
 // every row of the `mod_*` and `src_*` schemas, `core.settings` and `core.subject_revs`, plus the tables `tables` names (core
 // tables nothing in memory mirrors), and the event log is rewound to its boot position (so a later test's events carry the
 // idempotent keys it would have had in a fresh world). Then `reset(w, ...args)` puts back what lives in memory (fakes, hooks)
-// or must be seeded again; it runs before every `fresh()`, the first included. `settle`, when given, runs before the restore:
-// it waits out (or cancels) background work the last test started, so nothing writes to a table while it is put back.
+// or must be seeded again; it runs before every `fresh()`, the first included. Before the restore the world waits until the engine has no run pending or running (an event the last test
+// raised is delivered to its module, and its answer written, before the tables go back), then `settle`, when given, waits
+// out or cancels what that does not cover.
 //
 // A test must clear itself what the restore leaves: keyed state outside the event log's reach, core.spend and core.sandboxes
 // (`resetChecks` forgets a journey's checks and their cost: the day limit sums core.spend), and anything in memory.
@@ -51,6 +53,7 @@ export function sharedWorld<W extends World, A extends unknown[] = []>(
     open ??= boot(key, make, o, args);
     const w = await open;
     if (used) {
+      await until("the engine's runs the last test started have ended", async () => (await w.world.db.owner.pool.query("select 1 from absurd.t_runs where state in ('pending', 'running') limit 1")).rows.length === 0 || undefined, 30_000);
       await o.settle?.(w.world);
       await w.restore();
     }
@@ -77,7 +80,7 @@ async function boot<W extends World, A extends unknown[]>(key: string, make: (..
     await pool.query(`create table ${schema}.t${i} as select ${columns[i]} from ${t}`);
   }
   // Identity and serial counters go back too (a truncate would restart them): a journey counts its ids from where a fresh world does.
-  const schemas = [...new Set(tables.map((t) => t.split(".")[0]))].map((t) => t.replaceAll('"', ""));
+  const schemas = [...new Set(tables.map((t) => t.split(".")[0]))].map((t) => String(t).replaceAll('"', ""));
   const seqs = (await pool.query("select format('%I.%I', schemaname, sequencename) as s, last_value, start_value from pg_sequences where schemaname = any($1)", [schemas])).rows;
   // Rows are replaced with the foreign keys and triggers switched off (a restore is not a write the system would see), by
   // row deletes, not truncate: a worker still finishing the last test's write must not deadlock on a table lock.
