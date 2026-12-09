@@ -8,7 +8,7 @@ export type Api = { graph: string };
 export const GRAPH: Api = { graph: "https://graph.microsoft.com/v1.0" };
 
 /** What module code says when the arguments or Graph's state make a call impossible: the agent reads it. */
-export class Refused extends Error {}
+export { Refused } from "@aidenhq/core-sdk";
 
 export type Graph = {
   api: Api;

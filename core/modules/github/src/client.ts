@@ -1,4 +1,4 @@
-import { z, type HostApi, type HttpRequest, type HttpResponse, type PlanRequest } from "@aidenhq/core-sdk";
+import { z, Refused, type HostApi, type HttpRequest, type HttpResponse, type PlanRequest } from "@aidenhq/core-sdk";
 import { readAgain } from "./api.ts";
 import { watched } from "./needs.ts";
 import { RateLimitedRead, type Rates } from "./rate.ts";
@@ -12,7 +12,7 @@ export type Api = { rest: string };
 export const GITHUB: Api = { rest: "https://api.github.com" };
 
 /** What module code says when the arguments or GitHub's state make a call impossible: the agent reads it. */
-export class Refused extends Error {}
+export { Refused };
 
 export const NAME = "[A-Za-z0-9_.-]{1,100}";
 const NUM = "[1-9][0-9]{0,9}";
