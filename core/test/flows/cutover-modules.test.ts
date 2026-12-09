@@ -32,6 +32,7 @@ async function setup(result: unknown, extra: string[] = []) {
   const calls: Call[] = [];
   const seen: string[][] = [];
   const modules: ModuleImports = {
+    modules: () => [],
     files: (m) => (m === "intake" ? [INTAKE] : undefined),
     warehouse: () => ({}),
     stage: (m) => (m === "intake" ? { dir, at: "/legacy" } : undefined),
@@ -120,6 +121,7 @@ describe("cutover module imports", () => {
     const seenIdx: string[] = [];
     s.ctx.modules = {
       ...s.ctx.modules!,
+      modules: () => [],
       files: (m) => (m === "intake" ? [INTAKE] : m === "monitoring" ? ["data/modules/monitoring/"] : undefined),
       stage: (m) => ({ dir: s.dir, at: "/legacy" }),
       invoke: async (module, input) => {
@@ -161,6 +163,24 @@ describe("cutover module imports", () => {
     await expect(importModuleStores(s.ctx)).rejects.toThrow("declares no legacy_import");
   });
 
+  test("a store or directory a loaded module declares that legacy lacks is listed, one row each, and the move goes on", async () => {
+    const s = await setup(RESULT);
+    s.ctx.modules = {
+      ...s.ctx.modules!,
+      modules: () => ["intake", "ship", "monitoring"],
+      files: (m) => (m === "intake" ? [INTAKE] : m === "ship" ? ["data/modules/ship/ship/state.json"] : m === "monitoring" ? ["data/modules/monitoring/"] : undefined),
+    };
+    await importModuleStores(s.ctx);
+    const rows = async () => (await s.w.q("select ref, why from cutover.report where kind = 'source-absent' order by ref")).map((r) => [r.ref, r.why]);
+    const why = (m: string) => `module ${m} declares it; legacy has no data for it, so nothing was imported`;
+    expect(await rows()).toEqual([["data/modules/monitoring/", why("monitoring")], ["data/modules/ship/ship/state.json", why("ship")]]);
+    // A repeat lists the same rows, and the owner summary names the kind in words.
+    await importModuleStores(s.ctx);
+    expect(await rows()).toHaveLength(2);
+    const { summarise } = await import("../../src/cutover/report-summary.ts");
+    expect(summarise([{ kind: "source-absent", ref: "x", why: "y" }], ".")).toContain("1 module source legacy had no data for");
+  });
+
   test("a cursor for another module's source is refused", async () => {
     const s = await setup(RESULT);
     await s.w.q("update core.source_schemas set module = 'other' where source = 'mail'");
@@ -194,6 +214,7 @@ describe("cutover module imports", () => {
     const staged: string[] = [];
     s.ctx.modules = {
       ...s.ctx.modules!,
+      modules: () => [],
       files: (m) => (m === "intake" ? [INTAKE] : m === "ship" ? ["data/modules/ship/ship/state.json"] : m === "fleet-steward" ? [STEWARD] : undefined),
       stage: () => ({ dir: s.dir, at: "/legacy" }),
       invoke: async (module, input) => {
@@ -233,6 +254,7 @@ describe("cutover module imports", () => {
     const tables: string[] = [];
     s.ctx.modules = {
       ...s.ctx.modules!,
+      modules: () => [],
       files: (m) => (m === "intake" ? [INTAKE] : m === "slack" ? [SLACK] : undefined),
       stage: () => ({ dir: s.dir, at: "/legacy" }),
       invoke: async (module) => {

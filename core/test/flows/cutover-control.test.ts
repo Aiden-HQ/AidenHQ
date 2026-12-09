@@ -87,6 +87,7 @@ describe("the cutover's kernel verbs", () => {
     let value: unknown = { counts: { verdict: { read: 2, carried: 2 } }, notes: ["2 applied"], dropped: [{ table: "x", why: "derived" }] };
     const seen: unknown[] = [];
     const modules: ModuleImports = {
+      modules: () => [],
       files: (m) => (m === "files" ? ["data/x.db"] : undefined),
       warehouse: () => ({ sec: ["src_sec.verdict"], files: ["src_sec.verdict"] }),
       stage: (m) => (m === "sec" || m === "files" ? { dir, at: "/legacy" } : undefined),
