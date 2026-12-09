@@ -1,6 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
 import { z } from "zod";
-import { MarketplacePin, type AgentId, type AttemptRef, type TaskId } from "../../src/kinds/index.ts";
+import { inputValidator, MarketplacePin, type AgentId, type AttemptRef, type TaskId } from "../../src/kinds/index.ts";
 import { classify, type Rating, type Subject } from "../../src/settings/index.ts";
 import type { ReviewHook, ToolResult } from "../../src/writes/index.ts";
 import { comment } from "../../src/work/index.ts";
@@ -63,9 +63,11 @@ const Branch = z.object({
   additionalProperties: z.literal(false),
 });
 const DeclaredChanges = z.object({
+  additionalProperties: z.unknown(),
   properties: z.object({
     changes: z.object({
       items: z.object({
+        additionalProperties: z.unknown(),
         properties: z.object({
           subject: z.object({ oneOf: z.array(Branch) }),
           value: z.object({ anyOf: z.array(z.object({ type: z.string() })) }),
@@ -82,6 +84,8 @@ test("change_settings and change_authority declare a strict-client subject union
   for (const row of rows) {
     const declared = DeclaredChanges.parse(row.input_schema);
     const { subject, value } = declared.properties.changes.items.properties;
+    expect(declared.additionalProperties).not.toBe(false);
+    expect(declared.properties.changes.items.additionalProperties).not.toBe(false);
     expect(subject.oneOf.map((b) => b.properties.kind.const)).toEqual(["setting", "agent", "grant", "schedule", "module", "marketplace"]);
     for (const branch of subject.oneOf) {
       expect(branch.additionalProperties).toBe(false);
@@ -89,6 +93,9 @@ test("change_settings and change_authority declare a strict-client subject union
       expect(branch.required.length).toBeGreaterThan(1);
     }
     expect(value.anyOf.map((b) => b.type)).toEqual(expect.arrayContaining(["string", "number", "boolean", "array", "object", "null"]));
+    const validator = inputValidator(z.record(z.string(), z.unknown()).parse(row.input_schema));
+    if ("unreadable" in validator) throw new Error(validator.unreadable);
+    expect(validator.safeParse({ changes: [{ subject: { kind: "setting", key: "summon" }, value: "off", base: 0 }], why: "the owner asked" }).success).toBe(true);
   }
 });
 
