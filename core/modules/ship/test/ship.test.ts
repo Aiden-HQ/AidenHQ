@@ -89,6 +89,67 @@ test("an adopted PR's red checks are re-run once, then fixed through `aidenhq pu
   expect((await rows(h, "select state from mod_ship.adoptions"))[0]?.state).toBe("closed");
 }, 60_000);
 
+test("a red required check on pr_state's second page is still a CI failure", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  // pr_state pages a head's checks: the page Ship reads first is green, and the red required one is on the next page.
+  await h.facts({ checksPages: [[{ name: "ci", status: "success", required: true }], [{ name: "ci-late", status: "failure", required: true }]] });
+  const out = await feed(h, event("pull_request.labeled", { number: 7, label: "ship", actor: "maya" }));
+  expect(calls(out, "pr_rerun")).toEqual([{ repo: REPO, number: 7, head: "h1" }]);
+  expect(tasks(out)).toEqual([]);
+}, 60_000);
+
+test("a cut check rollup asks for no CI work, however red its first page looks", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  // The merge rule refuses a cut rollup, so Ship must too: the failed run on the first page may have a green re-run past it.
+  await h.facts({ checks: { state: "red", failing: 1 }, checksCut: true });
+  const out = await feed(h, event("pull_request.labeled", { number: 7, label: "ship", actor: "maya" }));
+  expect(calls(out, "pr_rerun")).toEqual([]);
+  expect(tasks(out)).toEqual([]);
+}, 60_000);
+
+test("check pages at two heads are never joined: a moving head leaves the checks unread", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  // The first page is red, but a push lands before the second: judging the first head's red would ask a fix for a stale run.
+  await h.facts({ checksPages: [[{ name: "ci", status: "failure", required: true }], [{ name: "job", status: "success", required: true }]], checksPagesMove: true });
+  const out = await feed(h, event("pull_request.labeled", { number: 7, label: "ship", actor: "maya" }));
+  expect(calls(out, "pr_rerun")).toEqual([]);
+  expect(tasks(out)).toEqual([]);
+}, 60_000);
+
+test("a cut check page after the first leaves the checks unread, so a red one on it asks no CI work", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  // Page 1 is green; page 2 answers cut and carries a red run that a re-run past the cut may already have replaced.
+  await h.facts({ checksPages: [[{ name: "ci", status: "success", required: true }], [{ name: "job", status: "failure", required: true }]], checksCutAt: 1 });
+  const out = await feed(h, event("pull_request.labeled", { number: 7, label: "ship", actor: "maya" }));
+  expect(calls(out, "pr_rerun")).toEqual([]);
+  expect(tasks(out)).toEqual([]);
+}, 60_000);
+
+test("a check cursor that comes back unchanged ends the walk as unread, never as a green head", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  // The first page is red and the second answers the same cursor: the rest of the list was never read, so no CI fix is asked.
+  await h.facts({ checksPages: [[{ name: "ci", status: "failure", required: true }], [{ name: "job", status: "failure", required: true }]], checksStuck: true });
+  const out = await feed(h, event("pull_request.labeled", { number: 7, label: "ship", actor: "maya" }));
+  expect(calls(out, "pr_rerun")).toEqual([]);
+  expect(tasks(out)).toEqual([]);
+}, 60_000);
+
+test("an incomplete check list never makes a quiet PR the author's work to nudge or close", async () => {
+  h = await fresh();
+  await h.setting("ship", { defaults: "cautious", repos: { [REPO]: { quiet_pr_days: 7 } } });
+  // The red on the readable page may be superseded by a run past the cut: not the author's to fix, so the watch leaves it alone.
+  await h.facts({ checks: { state: "red", failing: 1 }, checksCut: true });
+  await feed(h, event("pull_request.opened", { number: 12 }, { author: "Zed" }));
+  await h.db.owner.pool.query("update mod_ship.watched set activity = now() - interval '8 days'");
+  const out = await tick(h);
+  expect(calls(out, "pr_note")).toEqual([]);
+}, 60_000);
+
 test("a member's PR gets a status note at hand-off and a new one only when Ship's state changes, and a fleet PR none", async () => {
   h = await fresh();
   await h.setting("ship", ship);
