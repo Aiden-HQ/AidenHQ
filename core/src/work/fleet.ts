@@ -1,5 +1,5 @@
 import { z } from "zod";
-import { setBySql, type Tx } from "../store/index.ts";
+import { setBySql, sourceEmpty, type Tx } from "../store/index.ts";
 import { detectorLists, type DetectorLists } from "./fleet-detector.ts";
 
 // The fleet read the settler (the agent of the module providing `fleet_ops`) works from: what the core's leases, journal and
@@ -26,6 +26,8 @@ const INCOMPLETE_MS = 8 * 24 * HOUR;
 const SILENT_MS = 10 * 60_000;
 /** A closed gap stays listed this long so the hourly Steward can read it (the row then leaves the list). */
 const GAP_KEEP_MS = 2 * HOUR;
+/** A source whose tables hold no rows while a finished pass this recent reported rows: green passes over an empty warehouse. */
+const EMPTY_MS = 2 * HOUR;
 /** The owner's open tasks untouched this long (and not snoozed on Home) are rechecked against their sources. */
 const OWNER_STALE_MS = 48 * HOUR;
 /** The last this many ended runs all failed: an agent or a routine that keeps failing. */
@@ -51,9 +53,12 @@ const FailingRoutine = Routine.extend({ last_why: z.string().nullable() });
 // `auth`: set while a scope waits on the owner to authorize it (the provider's own words and the page that fixes it), so a
 // refused credential is routed with its fix, not just its error. Only once the run of refusals reaches the bound: a single
 // refusal that recovers on its next poll is not an owner action, so it never reaches the settler as a source to reconnect.
+// `overdue_since`: set when the scope's next pass (or its account's rate-limit pause, if later) was due over an hour ago and has
+// not run, failing or not: a scope that silently stopped. `connected` false says its connection is the reason.
 const Source = z.object({
   source: z.string(), account: z.string(), scope: z.string(), state: z.string(), fails: z.coerce.number(), last_error: z.string().nullable(), polled_at: z.date().nullable(),
   auth: z.object({ cause: z.string(), message: z.string(), url: z.string().optional(), fails: z.coerce.number() }).nullable(),
+  overdue_since: z.date().nullable(), connected: z.boolean(),
 });
 
 // A scope whose passes finish but read fewer records than the source held (its last two finished passes, both measured, `fetched < total`):
@@ -75,6 +80,10 @@ const Incomplete = z.object({
 
 // A module that reports its own work failing while it stays up (`module.health`): its words, fenced by the tool.
 const Degraded = z.object({ module: z.string(), detail: z.string(), since: z.date() });
+
+// A source whose tables hold no rows while a recent finished pass reported rows: its passes are green but nothing is
+// readable. Independent of `last_ok`: the pass that reports rows is the evidence, not the failure flag.
+const Empty = z.object({ source: z.string(), last_rows: z.coerce.number(), last_finished_at: z.date(), why: z.string() });
 
 // No connected source finished a pass for 10 minutes. `since` is the last finished pass before the gap, `until` the first
 // one after it (null while the gap is still open); `expected` is true when the kernel's own heartbeat shows the host slept or
@@ -109,6 +118,7 @@ type FleetStatus = {
   held_routines: List<z.infer<typeof Held>>;
   failing_sources: List<z.infer<typeof Source>>;
   incomplete_sources: List<z.infer<typeof Incomplete>>;
+  empty_sources: List<z.infer<typeof Empty>>;
   all_sources_silent: List<z.infer<typeof Silent>>;
   degraded_modules: List<z.infer<typeof Degraded>>;
   ungranted_connections: List<z.infer<typeof Ungranted>>;
@@ -117,6 +127,33 @@ type FleetStatus = {
 async function list<T>(tx: Tx, schema: z.ZodType<T>, sql: string, params: unknown[]): Promise<List<T>> {
   const { rows } = await tx.query(`${sql} limit ${LIMIT + 1}`, params);
   return { items: rows.slice(0, LIMIT).map((r) => schema.parse(r)), more: rows.length > LIMIT };
+}
+
+// Sources whose tables hold no rows while a recent finished pass reported rows. The probe reads the source's own tables
+// (the views are granted only to readers); a source with no applied schema is not a candidate.
+async function emptySources(tx: Tx, ws: string, now: Date): Promise<List<z.infer<typeof Empty>>> {
+  const present = (await tx.query("select to_regclass('src_meta.ingest_run') is not null as present")).rows[0]?.present;
+  if (!present) return { items: [], more: false };
+  const { rows } = await tx.query(
+    `select distinct on (i.source) i.source, i.rows, i.finished_at
+     from src_meta.ingest_run i join core.source_schemas s on s.workspace_id = i.workspace_id and s.source = i.source and s.applied_at is not null
+     where i.workspace_id = $1 and i.status is null and i.error is null and i.finished is true and i.rows > 0 and i.finished_at >= $2
+     order by i.source, i.finished_at desc`,
+    [ws, new Date(now.getTime() - EMPTY_MS)],
+  );
+  const items: z.infer<typeof Empty>[] = [];
+  for (const r of rows) {
+    const source = z.string().parse(r.source);
+    if (!(await sourceEmpty(tx, ws, source)).empty) continue;
+    items.push({
+      source,
+      last_rows: z.coerce.number().parse(r.rows),
+      last_finished_at: z.date().parse(r.finished_at),
+      why: "its passes report rows but its tables hold none: the rows may not have been carried, or its warehouse scopes may be retired by bulk ingest",
+    });
+    if (items.length > LIMIT) break;
+  }
+  return { items: items.slice(0, LIMIT), more: items.length > LIMIT };
 }
 
 const ROUTINE_COLS = `s.key as routine, a.key as agent, s.id::text as schedule,
@@ -226,10 +263,22 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
     failing_sources: await list(
       tx,
       Source,
-      `select s.source, s.account, s.scope, s.state, s.fails, left(s.last_error, 300) as last_error, s.polled_at, s.auth from core.source_scopes s
+      `select s.source, s.account, s.scope, s.state, s.fails, left(s.last_error, 300) as last_error, s.polled_at, s.auth,
+         case when a.live and s.state in ('starting', 'history', 'live') and s.next_at is not null and greatest(s.next_at, a.paused_until) < $2
+              and exists (select 1 from core.source_schemas ss join core.modules m on m.workspace_id = ss.workspace_id and m.name = ss.module and m.state = 'loaded' and m.enabled where ss.workspace_id = s.workspace_id and ss.source = s.source) then greatest(s.next_at, a.paused_until) end as overdue_since,
+         -- The module's connection named as the source when it has one (the usual pairing), else every connection of the module:
+         -- one that needs signing in is the likely reason, never read as the scheduler's fault.
+         coalesce((select c.status = 'connected' from core.source_schemas ss join core.connections c on c.workspace_id = ss.workspace_id and c.module = ss.module and c.name = ss.source
+                   where ss.workspace_id = s.workspace_id and ss.source = s.source),
+                  not exists (select 1 from core.source_schemas ss join core.connections c on c.workspace_id = ss.workspace_id and c.module = ss.module and c.status <> 'connected'
+                              where ss.workspace_id = s.workspace_id and ss.source = s.source)) as connected
+       from core.source_scopes s
        join core.source_accounts a on a.workspace_id = s.workspace_id and a.source = s.source and a.account = s.account
        where s.workspace_id = $1 and a.disconnected_at is null
-         and (s.state in ('needs_resync', 'needs_authorization') or coalesce((s.auth->>'fails')::int, 0) >= ${SOURCE_FAILS} or (s.state <> 'retired' and (s.fails >= ${SOURCE_FAILS} or (s.last_error is not null and case when s.state = 'history' then s.live_since else coalesce(s.polled_at, a.live_since) end < $2))))
+         and (s.state in ('needs_resync', 'needs_authorization') or coalesce((s.auth->>'fails')::int, 0) >= ${SOURCE_FAILS} or (s.state <> 'retired' and (s.fails >= ${SOURCE_FAILS} or (s.last_error is not null and case when s.state = 'history' then s.live_since else coalesce(s.polled_at, a.live_since) end < $2)))
+              -- Due over an hour ago and not run, with or without an error: a one-time scope that finished (no next pass) is not.
+              or (a.live and s.state in ('starting', 'history', 'live') and s.next_at is not null and greatest(s.next_at, a.paused_until) < $2
+              and exists (select 1 from core.source_schemas ss join core.modules m on m.workspace_id = ss.workspace_id and m.name = ss.module and m.state = 'loaded' and m.enabled where ss.workspace_id = s.workspace_id and ss.source = s.source)))
        order by s.source, s.account, s.scope`,
       [ws, before(SOURCE_STALL_MS)],
     ),
@@ -257,6 +306,7 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
        order by l.source, l.scope`,
       [ws, before(INCOMPLETE_MS)],
     ),
+    empty_sources: await emptySources(tx, ws, now),
     // One row per all-sources stop: no pass for ten minutes while a connected, enabled scope is ten minutes past the poll it
     // scheduled, or a failed pass's own scheduled retry is ten minutes overdue (so a vendor's rate-limit delay is not a stall);
     // and a gap that closed within two hours, for the hourly Steward to read. Each source's own scheduled poll decides a closed
@@ -274,7 +324,8 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
       `with hb as (select at, boot, coalesce(events, '[]'::jsonb) as events from core.kernel_heartbeat where workspace_id = $1),
        passes as (select i.source, i.scope, i.finished_at, i.next_at from src_meta.ingest_run i
                   where i.workspace_id = $1 and i.status is null and i.error is null and i.finished is true),
-       eligible as (select s.source, s.account || '/' || s.scope as run_scope, s.every_ms, s.next_at, s.live_run,
+       -- A scope waits for its account's rate-limit pause too, so a vendor's long wait is not a stall.
+       eligible as (select s.source, s.account, s.account || '/' || s.scope as run_scope, s.every_ms, case when s.next_at is not null then greatest(s.next_at, a.paused_until) end as next_at, s.live_run,
                            coalesce(s.live_since, a.live_since) as start_at
                     from core.source_scopes s
                     join core.source_accounts a on a.workspace_id = s.workspace_id and a.source = s.source and a.account = s.account
@@ -313,6 +364,11 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
                                         from passes q1
                                         where q1.source = e.source and q1.scope = e.run_scope and q1.finished_at <= p.starts
                                         order by q1.finished_at desc limit 1) + make_interval(secs => $4)
+                         -- A rate limit on its account held every scope of it: the pause the limited pass recorded is the scope's
+                         -- deadline too.
+                         and not exists (select 1 from src_meta.ingest_run i2 where i2.workspace_id = $1 and i2.source = e.source
+                                           and left(i2.scope, length(e.account) + 1) = e.account || '/' and i2.error like 'rate limited%'
+                                           and i2.finished_at <= p.ends and i2.next_at + make_interval(secs => $4) > p.ends)
                          and exists (select 1 from passes q2 where q2.source = e.source and q2.scope = e.run_scope and q2.finished_at >= p.ends))),
        pg as (select pg_postmaster_start_time() as started),
        marks as (select (e->>'at')::timestamptz as at, e->>'kind' as kind from hb cross join lateral jsonb_array_elements(hb.events) e),

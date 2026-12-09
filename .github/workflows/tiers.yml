@@ -75,7 +75,15 @@ jobs:
         run: |
           { if docker compose -f core/compose.dev.yaml up -d --wait; then s=0; else s=1; fi; echo $s > "$RUNNER_TEMP/pg.st"; mv "$RUNNER_TEMP/pg.st" "$RUNNER_TEMP/pg.done"; } > "$RUNNER_TEMP/pg.log" 2>&1 &
           for ref in $(grep -ohE '(FROM |--from=)[^ ]+@sha256:[0-9a-f]{64}' core/test/sandbox/fake/*Dockerfile | sed -E 's/^(FROM |--from=)//' | sort -u); do docker pull -q "$ref" > /dev/null 2>&1 & done
-          sudo apt-get install -y -qq --no-install-recommends nftables || { sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends nftables; }
+          # A failed install shows the apt state and moves the image's Ubuntu source (`mirror+file:`, which on a few runners yields no
+          # index at all: see ci.yml's core-pg) to the archive itself, then refreshes the lists, up to 3 tries.
+          for i in 1 2 3; do
+            sudo apt-get install -y -qq --no-install-recommends nftables && break
+            [ "$i" -lt 3 ] || exit 1
+            echo "install failed (try $i): $(ls /var/lib/apt/lists | wc -l) list files; apt-mirrors.txt:"; cat /etc/apt/apt-mirrors.txt || true
+            sudo sed -i 's|mirror+file:/etc/apt/apt-mirrors.txt|http://archive.ubuntu.com/ubuntu/|' /etc/apt/sources.list.d/ubuntu.sources || true
+            sudo apt-get update || true; sleep $((i * 5))
+          done
           sudo bash core/launcher/computer-net.sh
       - id: bun
         if: steps.tier.outputs.run

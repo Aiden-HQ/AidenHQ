@@ -2,7 +2,7 @@ import { afterEach, expect, test } from "bun:test";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { cutoverPart, localModulesFinal, localModulesTask, portLocalModules, STEPS, stageCopy, type StepCtx } from "../../src/cutover/index.ts";
+import { cutoverPart, localManifests, localModulesFinal, localModulesTask, portLocalModules, STEPS, stageCopy, type StepCtx } from "../../src/cutover/index.ts";
 import { fetchLocal, loadModules, pinnedRoots, placeLocal, type FetchOpts, type Registry } from "../../src/modhost/index.ts";
 import { seedDefault, type ModuleFacts, type SettingsPorts } from "../../src/settings/index.ts";
 import { world } from "../fixture.ts";
@@ -41,7 +41,7 @@ const LEGACY: Record<string, string> = {
   "modules/relay/module.yaml": "name: relay\ntitle: Relay\ndescription: Relays hooks.\nagents:\n  relay-bot:\n    name: Rel\n    title: Relays.\n    description: Relays hooks.\nroutines:\n  on-hook:\n    title: On hook\n    agent: relay-bot\n    description: A hook came in.\n    webhook: true\n",
   "modules/relay/agents/relay-bot/AGENTS.md": "Relay.",
   "modules/done/module.yaml": "name: done\ntitle: Done\ndescription: Ported by hand.\n",
-  "modules/done/manifest.yaml": "protocol: 2\nname: done\ntitle: Done\ndescription: Ported by hand, kept as it is.\n",
+  "modules/done/manifest.yaml": "protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: done\ntitle: Done\ndescription: Ported by hand, kept as it is.\n",
   "apps.yaml": "apps:\n  - name: digest\n    description: A daily digest.\n    repo: acme/digest\n    owner: note-taker\n    port: 8080\n    health: { url: 'http://app:8080/health' }\n    share: { host: digest.example.com }\n",
   "agents/note-taker.md": "Instance rules for Nora.",
   "instance.yaml": "settings: {}\n",
@@ -79,7 +79,7 @@ test("the codemod ports each local module into a scratch copy and says which por
 test("a module placed from the staged commit has the digest a fetch of that commit gives", async () => {
   const repo = temp("repo-");
   sh(repo, "git", "init", "-q", "-b", "main");
-  write(repo, { "modules/kit/manifest.yaml": "protocol: 2\nname: kit\ntitle: Kit\ndescription: A kit.\nagents:\n  kit-bot: { name: Kit Bot }\n", "modules/kit/agents/kit-bot/AGENTS.md": "Hi.", "agents/kit-bot.md": "Rules.", "agents/other.md": "Not kit's." });
+  write(repo, { "modules/kit/manifest.yaml": "protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: kit\ntitle: Kit\ndescription: A kit.\nagents:\n  kit-bot: { name: Kit Bot }\n", "modules/kit/agents/kit-bot/AGENTS.md": "Hi.", "agents/kit-bot.md": "Rules.", "agents/other.md": "Not kit's." });
   sh(repo, "git", "add", "-A");
   sh(repo, "git", "commit", "-q", "-m", "c");
   const sha = sh(repo, "git", "rev-parse", "HEAD");
@@ -175,9 +175,18 @@ test("a scratch folder that overlaps the checkout, or holds a port already, is r
 
 test("a hand-written manifest that is not YAML needs an agent; the other modules still port", () => {
   const instance = temp("inst-");
-  write(instance, { ...LEGACY, "modules/done/manifest.yaml": "protocol: 2\nname: [unclosed\n" });
+  write(instance, { ...LEGACY, "modules/done/manifest.yaml": "protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: [unclosed\n" });
   const ported = portLocalModules(instance, temp("scratch-"), OFFICIAL);
   expect(ported.map((m) => [m.module, m.state])).toEqual([["digest", "ported"], ["done", "needs_agent"], ["notes", "ported"], ["relay", "needs_agent"]]);
+});
+
+test("a hand-ported manifest written before manifests named their version is kept and plans", () => {
+  const instance = temp("inst-");
+  write(instance, { ...LEGACY, "modules/done/manifest.yaml": "protocol: 2\nname: done\ntitle: Done\ndescription: Ported by hand before version and core.\n" });
+  const scratch = temp("scratch-");
+  const ported = portLocalModules(instance, scratch, OFFICIAL);
+  expect(ported.map((m) => [m.module, m.state])).toEqual([["digest", "ported"], ["done", "kept"], ["notes", "ported"], ["relay", "needs_agent"]]);
+  expect(localManifests(scratch, ported).map((m) => m.name)).toEqual(["digest", "done", "notes"]);
 });
 
 test("a heartbeat of some hours keeps its interval; one that does not divide the day needs an agent and never loads", async () => {
@@ -239,7 +248,7 @@ test("legacy's plain-English schedules become the cron lines legacy ran; one cro
 
 test("an apps.yaml app a hand-ported manifest doesn't declare makes the module need an agent", () => {
   const instance = temp("inst-");
-  write(instance, { ...LEGACY, "modules/digest/manifest.yaml": "protocol: 2\nname: digest\ntitle: Digest\ndescription: Ported by hand, without its app.\n" });
+  write(instance, { ...LEGACY, "modules/digest/manifest.yaml": "protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: digest\ntitle: Digest\ndescription: Ported by hand, without its app.\n" });
   const digest = portLocalModules(instance, temp("scratch-"), OFFICIAL).find((m) => m.module === "digest");
   expect(digest).toMatchObject({ state: "needs_agent", written: false });
   expect(digest?.findings.map((f) => f.message)).toEqual(["apps.yaml declares digest, which the hand-ported manifest.yaml does not"]);

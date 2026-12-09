@@ -164,7 +164,7 @@ function fakes() {
   };
   const board: BoardPorts = {
     // The agents door reads teammates from the loaded modules' manifests: `kit` declares the `helper` the team fixture makes live.
-    modules: { registry: (ws) => ({ ws, modules: new Map([["kit", { name: "kit", tier: "official", dir: "/nonexistent", digest: "d", manifest: { agents: { helper: { name: "Helper", teammate: { job: "Helps" } } } }, later: {}, graphql: new Map() } as never]]), refused: new Map(), attests: () => false, ownerOf: () => undefined }) },
+    modules: { registry: (ws) => ({ ws, modules: new Map([["kit", { name: "kit", tier: "official", dir: "/nonexistent", digest: "d", manifest: { agents: { helper: { name: "Helper", teammate: { job: "Helps" } } } }, graphql: new Map() } as never]]), refused: new Map(), attests: () => false, ownerOf: () => undefined }) },
     status: { facts: async () => ({ model: { ready: true, state: "ready" }, reach: { set: false, transports: [] }, connected: [] }) },
     // 3a's runAfterSetup, counted: each call would enqueue one run of each after_setup routine.
     afterSetup: {
@@ -191,8 +191,10 @@ test("each ported tool matches its route", async () => {
   const f = fakes();
   const tested: string[] = [];
   const x = await setup({ ports: f.ports, board: f.board, routes: (r, store) => [...r, ...pushRoutes({ store, devices: { issueDevice: async () => ({ device: "", deviceKey: "" }) }, notices: { ready: async () => [], test: async (m) => (tested.push(m), { sent: true }) } }).filter((p): p is Route => !isRaw(p))] });
-  const { lead, helper } = await team(x);
+  const { lead, helper, chat } = await team(x);
   x.w.bodies.set(lead, async () => ({ reply: "On it." }));
+  // The lead's chat run (woken by its creation) finishes before status is read twice, so its state and the event position hold still.
+  await x.w.settled(TaskId.parse(chat));
   const mine = z.object({ id: z.string(), identifier: z.string() }).parse(await x.direct("POST", "/api/tasks", { input: { title: "Book flights", assignee: "me", bucket: "today" } }));
   const work = TaskId.parse(z.object({ id: z.string() }).parse(await x.direct("POST", "/api/tasks", { input: { title: "Draft the agenda", body: "Draft it.", assignee: helper } })).id);
   await x.w.settled(work);
@@ -745,7 +747,7 @@ test("build_kit refuses what has no kit, and an address serves no browser page, 
 });
 
 test("build_kit with a module hands down the instance's files at its commit, leaving out its plan", async () => {
-  const files = Object.entries({ "manifest.yaml": "protocol: 2\nname: mine\ntitle: M\ndescription: D.\n", "PLAN.md": "plan", "src/main.ts": "x", "agents/bot/AGENTS.md": "bot" }).map(([path, text]) => ({ path, data: Buffer.from(text) }));
+  const files = Object.entries({ "manifest.yaml": "protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: mine\ntitle: M\ndescription: D.\n", "PLAN.md": "plan", "src/main.ts": "x", "agents/bot/AGENTS.md": "bot" }).map(([path, text]) => ({ path, data: Buffer.from(text) }));
   const x = await setup({ register: kitTools({ existing: { mine: files, huge: [{ path: "manifest.yaml" }, { path: "src/big.js" }], bundled: [{ path: "dist/app.js" }, { path: "manifest.yaml", data: Buffer.from("m") }], keyed: [{ path: ".env", data: Buffer.from("S=1") }, { path: "manifest.yaml", data: Buffer.from("m") }], binary: [{ path: "logo.png", data: Buffer.from([0, 159, 146, 150]) }], many: Array.from({ length: 201 }, (_, i) => ({ path: `f${i}.md`, data: Buffer.from("x") })) }, notActivated: "pinning is off" }) });
   // A file too large to read, or one a folder never carries (the proposal would delete it), refuses the download.
   expect((await x.tool("build_kit", { module: "huge" })).structuredContent?.code).toBe("too_large");
@@ -816,7 +818,7 @@ test("build_kit hands an app's kit and starter down and proposes both, the app's
 
 test("build_kit with a module that names an app repository hands the repository's code down too", async () => {
   const seen: (string | undefined)[] = [];
-  const manifest = "protocol: 2\nname: mine\ntitle: M\ndescription: D.\napps:\n  - { name: mine, description: d, owner: bot, own_repo: acme-agents/mine }\n";
+  const manifest = "protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: mine\ntitle: M\ndescription: D.\napps:\n  - { name: mine, description: d, owner: bot, own_repo: acme-agents/mine }\n";
   const x = await setup({ register: kitTools({ existing: { mine: [{ path: "manifest.yaml", data: Buffer.from(manifest) }] }, appStart: async (repo?: string) => (seen.push(repo), { base: "9".repeat(40), files: [{ path: "a.txt", text: "a" }] }) }) });
   const r = await x.tool("build_kit", { module: "mine" });
   expect(r.isError ?? false).toBe(false);
@@ -836,13 +838,27 @@ test("build_kit with a module that names an app repository hands the repository'
 });
 
 test("build_kit with a module whose app is outside the agents org comes down without app/, and says so", async () => {
-  const manifest = "protocol: 2\nname: mine\ntitle: M\ndescription: D.\napps:\n  - { name: mine, description: d, owner: bot, own_repo: elsewhere/mine }\n";
+  const manifest = "protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: mine\ntitle: M\ndescription: D.\napps:\n  - { name: mine, description: d, owner: bot, own_repo: elsewhere/mine }\n";
   const x = await setup({ register: kitTools({ existing: { mine: [{ path: "manifest.yaml", data: Buffer.from(manifest) }] }, appStart: async () => refuse("app_out_of_scope", "elsewhere/mine is outside the agents org") }) });
   const r = await x.tool("build_kit", { module: "mine" });
   expect(r.isError ?? false).toBe(false);
   expect(r.structuredContent).not.toHaveProperty("app_base");
   expect(r.content[0]?.text).toContain("The app's code is not carried");
   expect(commands(r.content[0]?.text ?? "", "/tmp/x").up).not.toContain("module app");
+});
+
+test("build_kit and propose carry a local module written before manifests named their version", async () => {
+  const manifest = "protocol: 2\nname: mine\ntitle: M\ndescription: D.\n";
+  const proposed: Proposed[] = [];
+  const x = await setup({ register: kitTools({ existing: { mine: [{ path: "manifest.yaml", data: Buffer.from(manifest) }] }, proposed }) });
+  const r = await x.tool("build_kit", { module: "mine" });
+  expect(r.isError ?? false).toBe(false);
+  const folder = mkdtempSync(join(tmpdir(), "ahq-kit-dl-"));
+  const cmd = commands(r.content[0]?.text ?? "", folder);
+  expect((await sh(cmd.dl)).code).toBe(0);
+  const sent = JSON.parse((await sh(cmd.up)).out);
+  expect((await x.tool("propose_module", { name: "mine", base: "c".repeat(40), upload: sent.upload, plan: "p" })).isError ?? false).toBe(false);
+  expect(proposed.at(-1)?.files["manifest.yaml"]).toBe(manifest);
 });
 
 test("decide through the owner MCP decides the card as the route does", async () => {

@@ -24,7 +24,7 @@ export async function maintainerWorld(github = GITHUB): Promise<HostWorld> {
   cpSync(here, join(dir, "maintainer"), { recursive: true, filter: (p) => !p.includes("/test") });
   const stub = (name: string, manifest: string, extra: (d: string) => void = () => undefined) => {
     mkdirSync(join(dir, name, "src"), { recursive: true });
-    writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${manifest}\n`);
+    writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${manifest}\n`);
     extra(join(dir, name));
   };
   stub("board", "");

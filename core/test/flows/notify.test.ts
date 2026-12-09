@@ -57,6 +57,8 @@ function channelModule(root: string, name: string, base: string, silent = false)
   writeFileSync(
     join(dir, "manifest.yaml"),
     `protocol: 2
+version: 1.0.0
+core: ^1.0.0
 name: ${name}
 title: Channel ${name}
 description: A notice channel written by a test.
@@ -383,10 +385,11 @@ test("the digest lists a notice once, and not at all when the owner was already 
   expect(rows.filter((r) => r.state === "duplicate").length).toBe(3);
 });
 
-test("slack create-app is an owner write", async () => {
+test("slack create-app is an owner write, and the new app's credentials are saved for the sign-in, never recorded", async () => {
   // On a board at an https IPv4 address: Slack refuses an IP as a redirect host, so the app is made with the sign-in name.
   const { x, v } = await world();
-  v.state.answer = () => ({ status: 200, body: { ok: true, app_id: "A0APP1", credentials: { client_id: "1.2", client_secret: "app-secret-value", signing_secret: "signing-secret-value" } } });
+  const SIGNING = "0123456789abcdef0123456789abcdef";
+  v.state.answer = () => ({ status: 200, body: { ok: true, app_id: "A0APP123", credentials: { client_id: "1.2", client_secret: "app-secret-value", verification_token: "verify-value", signing_secret: SIGNING } } });
   const http = x.core.http;
   if (!http) throw new Error("no http listener");
   const id = x.core.identity;
@@ -423,5 +426,20 @@ test("slack create-app is an owner write", async () => {
   expect(manifest).toMatchObject({ oauth_config: { redirect_urls: ["http://localhost:3121/slack/callback", "https://0-signin.203-0-113-9.sslip.io/slack/callback"] } });
   // The app's new secrets are never recorded: only the kept fields of Slack's answer.
   const writes = await x.q("select origin, state, outcome from core.writes where workspace_id = $1 and tool = 'create_app'", [x.ws]);
-  expect(writes).toEqual([{ origin: { kind: "owner", user }, state: "delivered", outcome: { ok: true, app_id: "A0APP1" } }]);
+  expect(writes).toEqual([{ origin: { kind: "owner", user }, state: "delivered", outcome: { ok: true, app_id: "A0APP123" } }]);
+  // The client id and signing secret are the sign-in's and the webhook's now: nothing to copy by hand. The app's id is remembered,
+  // so the sign-in installs its bot and the setup links open the app.
+  expect([x.vault.vault.get("secrets/slack/slack_client_id"), x.vault.vault.get("secrets/slack/slack_signing_secret")]).toEqual(["1.2", SIGNING]);
+  await until("the app id remembered", async () => x.core.view.get(x.ws, "slack_app_id") === "A0APP123");
+  // An agent's own app (the Slack page) never touches the instance's sign-in.
+  v.state.answer = () => ({ status: 200, body: { ok: true, app_id: "A0AGENT", credentials: { client_id: "9.9", client_secret: "other", verification_token: "v", signing_secret: "f".repeat(32) } } });
+  const page = await fetch(`${http.url}/api/pages/slack/tools/create_agent_app`, { method: "POST", headers: { cookie: signedIn.cookie, origin: "https://203.0.113.9", "content-type": "application/json" }, body: JSON.stringify({ arguments: { agent: { key: "aria", name: "Aria" } }, request: "page-press-0001" }) });
+  expect(page.status).toBe(200);
+  expect([x.vault.vault.get("secrets/slack/slack_client_id"), x.vault.vault.get("secrets/slack/slack_signing_secret"), x.core.view.get(x.ws, "slack_app_id")]).toEqual(["1.2", SIGNING, "A0APP123"]);
+  // A credential Slack answered but that can't be saved never fails the delivered write: the press reports it for the owner to paste.
+  v.state.answer = () => ({ status: 200, body: { ok: true, app_id: "A0APP124", credentials: { client_id: "2.3", client_secret: "app-secret-value", verification_token: "verify-value", signing_secret: "not-a-signing-secret" } } });
+  const late = await press(signedIn.cookie, "press-0002");
+  expect(late.status).toBe(200);
+  expect(await late.json()).toMatchObject({ result: { app_id: "A0APP124", unsaved: [{ secret: "slack_signing_secret" }] } });
+  expect([x.vault.vault.get("secrets/slack/slack_client_id"), x.vault.vault.get("secrets/slack/slack_signing_secret")]).toEqual(["2.3", SIGNING]);
 });

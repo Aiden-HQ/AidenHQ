@@ -65,7 +65,7 @@ export { readOrganisations } from "./organisations.ts";
 export { ceilingOf, readRoutineEvent, readSkillTools, syncTeams, type Seed, type Subject } from "./declarations.ts";
 export { type LoadedModule, type ModuleDirs, type Registry, type SettingsView } from "./registry.ts";
 export { resolveRoute, signinOrigin, SIGNIN_LOOPBACK, type Redirect, type Route, type RouteInput } from "./route.ts";
-export { KERNEL_DIGEST, loadModules, notReadOnly, refuseModule, seedKernelModule } from "./registry.ts";
+export { KERNEL_DIGEST, loadModules, notReadOnly, readNamed, refuseModule, seedKernelModule } from "./registry.ts";
 export { browse, fetchListed, fetchLocal, fetchThirdParty, libraryListings, listedAt, placeLocal, marketplacesOf, pinnedRoots, resolveRef, savedMarketplaces, SHA, sourceOf, type FetchOpts, type Instance, type Listing, type Marketplace, type Run, type Where } from "./fetch.ts";
 export { bwrapSandbox, detectSandbox, isolatedRunner, type IsolatedRun, type Sandbox } from "./sandbox.ts";
 export { catalogue, suggestions, type Facts, type Suggestion } from "./suggest.ts";
@@ -624,8 +624,14 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   // A connection whose saved accounts no longer fit its destination (a setting or a new revision moved its endpoint or
   // tenant) can't be used: the status record says so, so every surface shows the reconnect. One signed out only for
   // that is connected again once its accounts fit once more.
+  // A secret map's entries are its accounts and need no sign-in: a row left `needs_connect` (carried, or made by an earlier load) while
+  // the map holds an entry is connected, as nothing else would ever read it.
+  const mapped = (name: string) => {
+    const t = registry.ownerOf(name)?.manifest.connections?.[name]?.transport;
+    return (t?.kind === "mcp" || t?.kind === "http") && typeof t.auth === "object" && "secret_map" in t.auth;
+  };
   const reconcileBindings = async () => {
-    const { rows } = await store.pool.query("select name from core.connections where workspace_id = $1 and (status = 'connected' or (status = 'needs_connect' and unbound)) and module = any($2)", [o.ws, [...registry.modules.keys()]]);
+    const { rows } = await store.pool.query("select name from core.connections where workspace_id = $1 and (status in ('connected', 'needs_connect')) and module = any($2)", [o.ws, [...registry.modules.keys()]]);
     for (const r of rows) {
       const name = String(r.name);
       if (!(await creds.accounts(name)).length) continue;
@@ -636,7 +642,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
         const now = await tx.query("select status, unbound from core.connections where workspace_id = $1 and name = $2 for update", [o.ws, name]);
         const row = now.rows[0];
         if (row?.status === "connected" && !fits) await reportStatus(tx, o.ws, name, { status: "needs_connect", unbound: true, ...(changed ? { problem: `Your ${registry.ownerOf(name)?.manifest.connections?.[name]?.title ?? registry.ownerOf(name)?.manifest.title ?? name} app changed since it was connected: Connect again` } : {}) });
-        else if (row?.status === "needs_connect" && row.unbound === true && fits) await reportStatus(tx, o.ws, name, { status: "connected" });
+        else if (row?.status === "needs_connect" && fits && (row.unbound === true || mapped(name))) await reportStatus(tx, o.ws, name, { status: "connected" });
       });
     }
   };
@@ -738,7 +744,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
   // A tool is callable only while a loaded module of this workspace serves its connection: a module removed or refused
   // since its rows were written serves nothing.
   const toolHost = createToolHost({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, ...(o.mints ? { mints: o.mints } : {}), timeoutOf, ...(o.adapter?.account ? { adapterAccount: o.adapter.account } : {}), ...(o.adapter?.read ? { adapterRead: o.adapter.read } : {}) });
-  const executor = createExecutor({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, ...(o.mints ? { mints: o.mints } : {}), vault: o.vault, timeoutOf, ...(o.adapter ? { adapter: o.adapter } : {}) });
+  const executor = createExecutor({ store, ws: o.ws, registry, workers, mcp, net, credentials, creds, ...(o.mints ? { mints: o.mints } : {}), vault: o.vault, timeoutOf, ...(o.adapter ? { adapter: o.adapter } : {}), saveSecret: (module, name, value) => ownSecret(module, name, value) });
   const added = addedConnections({ store, ws: o.ws, vault: o.vault, net, creds, runDir: o.runDir, publish, refreshTools: (connection) => toolHost.refresh({ live: true, connection }), resetSessions: (c) => mcp.reset(c), ...(addedTaken ? { unavailable: addedTaken } : {}) });
   const mine = addedTaken ? undefined : await added.module();
   if (mine && "kind" in mine) console.error(`modhost: the owner's connections can't be served: ${mine.why}`);
@@ -762,6 +768,8 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     ...(o.adapter?.pair ? { pair: o.adapter.pair } : {}),
     ...(o.board ? { board: httpsBoard(o.board) } : {}),
     probe: (connection, tool, args) => toolHost.readFor(undefined, { connection, tool, args }),
+    setting: (module, key) => declaredSetting.get(module, key),
+    saveSecret: (module, name, value) => ownSecret(module, name, value),
     shared: (module, idSecret) => sharedApp({ store, ws: o.ws, vault: o.vault, orgs: () => readOrganisations(join(o.dirs.official, "organisations.json"), registry.modules.values()) }, module, idSecret),
   });
 
@@ -793,6 +801,18 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     return { ok: true };
   };
   const asideOf = (module: string, name: string) => `secrets-aside/${module}/${name}`;
+  // The owner's own value now (pasted, or issued by the vendor to the owner's own press): an organisation's later return to own apps keeps it.
+  const ownSecret = async (module: string, name: string, value: string): Promise<{ ok: true } | Refusal> => {
+    const m = registry.modules.get(module);
+    if (!m || !pasteableSecrets(m).includes(name)) return { kind: "refused", code: "not_found", why: `${module} declares no secret ${name}` };
+    const short = shortCredential(module, name, value);
+    if (short) return short;
+    // A value of the wrong shape (a rotating `xoxe.xoxb-` where a lasting bot token belongs) is refused, never saved; an empty one clears it.
+    const pattern = m.manifest.secrets?.[name]?.shape?.pattern;
+    if (pattern && value && !new RegExp(pattern).test(value)) return { kind: "refused", code: "invalid", why: `${name} doesn't have its declared shape` };
+    o.vault.remove(asideOf(module, name));
+    return writeSecret(module, name, value);
+  };
 
   return {
     registry,
@@ -843,15 +863,7 @@ export async function startModuleHost(store: Store, o: ModuleHostOpts & HostWiri
     secretMaps: secretMaps(o.vault),
     signin,
     added,
-    async saveSecret(module, name, value) {
-      const m = registry.modules.get(module);
-      if (!m || !pasteableSecrets(m).includes(name)) return { kind: "refused", code: "not_found", why: `${module} declares no secret ${name}` };
-      const short = shortCredential(module, name, value);
-      if (short) return short;
-      // The owner's own value now: an organisation's later return to own apps keeps it.
-      o.vault.remove(asideOf(module, name));
-      return writeSecret(module, name, value);
-    },
+    saveSecret: ownSecret,
     secretSaved: (module, name) => (o.vault.get(`secrets/${module}/${name}`) ?? "") !== "",
     organisations: () => readOrganisations(join(o.dirs.official, "organisations.json"), registry.modules.values()),
     catalogue: () => (shipped ??= catalogue(o.dirs.official)),

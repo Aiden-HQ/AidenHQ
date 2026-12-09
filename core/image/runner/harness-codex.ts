@@ -1,6 +1,7 @@
+import { z } from "zod";
 import type { SessionSpec } from "../../launcher/protocol.ts";
 import { killGroup } from "./proc.ts";
-import { saveSession, startProcess, type Harness, type HarnessOpts, type HarnessResult } from "./harness.ts";
+import { forgetSession, saveSession, startProcess, type Harness, type HarnessOpts, type HarnessResult } from "./harness.ts";
 import { clip, withArg } from "./steps.ts";
 
 // Off on OpenRouter: ChatGPT connectors, the desktop's browser and computer, OpenAI's image tool, memories, hooks and plugins
@@ -29,10 +30,39 @@ export function codexArgv(spec: SessionSpec): string[] {
 
 // The items that are work done in the box: a command, a file change, a web search.
 const WORK_ITEMS = new Set(["commandExecution", "fileChange", "webSearch"]);
+// A tool the thread's catalog lacks ends the run: the provider says it is not in the conversation, or the pinned registry answers `unsupported call: <name>`, and the next run starts a fresh thread.
+const MISSING_TOOL = /does not exist in this conversation|unsupported call: /;
 type Turn = { id?: string; status?: string; error?: { message?: string } | null };
-type Item = { type?: string; text?: string; command?: string; server?: string; tool?: string; arguments?: unknown; query?: string; changes?: { path?: string }[]; content?: { text?: string }[] };
+type Item = { type?: string; call_id?: string; text?: string; command?: string; server?: string; tool?: string; arguments?: unknown; query?: string; changes?: { path?: string }[]; content?: { text?: string }[]; error?: unknown; output?: unknown };
 type Message = { id?: number; method?: string; result?: unknown; error?: { message?: string }; params?: { turn?: Turn; error?: unknown; item?: Item; delta?: unknown } };
 const sleep = (ms: number, signal: AbortSignal) => new Promise<void>((ok) => (signal.aborted ? ok() : (signal.addEventListener("abort", () => ok(), { once: true }), void setTimeout(ok, ms))));
+// A function-call output's body: 0.166.0 serializes it directly as a string or content items, and an older build wrapped it in `{ success, body }`, whose `success` is never serialized.
+const ContentItem = z.looseObject({ text: z.string().optional() });
+const OutputBody = z.union([z.string(), z.array(ContentItem), z.looseObject({ body: z.union([z.string(), z.array(ContentItem)]).optional() })]);
+const outputText = (output: unknown): string | undefined => {
+  const out = OutputBody.safeParse(output);
+  if (!out.success) return undefined;
+  const body = typeof out.data === "object" && !Array.isArray(out.data) ? out.data.body : out.data;
+  return typeof body === "string" ? body : body?.map((c) => c.text ?? "").join("\n");
+};
+
+/** Codex's own non-dispatched answer carries an empty call id, while a tool's output carries the model's: text a tool returned can't be mistaken for the registry's miss. */
+const REFUSED_CALL = /^unsupported call: \S+$/;
+const refusedOutput = (item: Item | undefined): string | undefined => {
+  if (item?.type !== "function_call_output" || item.call_id) return undefined;
+  const said = outputText(item.output)?.trim();
+  return said !== undefined && REFUSED_CALL.test(said) ? said.slice(0, 500) : undefined;
+};
+
+/** The message of Codex's refusal: a tool absent from the thread's catalog is never text the run merely read. */
+const missingTool = (m: Message): string | undefined => {
+  const errors = [m.error, m.params?.error, m.params?.turn?.error, m.params?.item?.error];
+  for (const e of errors) {
+    const said = typeof e === "string" ? e : typeof e === "object" && e !== null && "message" in e && typeof e.message === "string" ? e.message : undefined;
+    if (said !== undefined && MISSING_TOOL.test(said)) return said.slice(0, 500);
+  }
+  return refusedOutput(m.params?.item);
+};
 
 export const codex: Harness = {
   name: "codex",
@@ -76,6 +106,14 @@ export const codex: Harness = {
     const calls = new Map<number, { ok: (v: unknown) => void; no: (e: Error) => void }>();
     let turnDone: (t: Turn) => void = () => {};
     const turn = new Promise<Turn>((r) => (turnDone = r));
+    let gone: string | null = null;
+    let missing: string | null = null;
+    // Every call is answered, rejected when the app-server exits or breaks its pipe: the runner always reaches result.json.
+    const lost = (why: string) => {
+      gone ??= why;
+      for (const c of calls.values()) c.no(new Error(why));
+      calls.clear();
+    };
     const proc = startProcess(codexArgv(spec), {
       ...o,
       cwd: o.workdir,
@@ -85,6 +123,14 @@ export const codex: Harness = {
         try {
           m = JSON.parse(line);
         } catch {
+          return;
+        }
+        const refused = missingTool(m);
+        if (!missing && refused !== undefined) {
+          missing = refused;
+          forgetSession(o.stateDir);
+          turnDone({ status: "failed", error: { message: missing } });
+          lost(missing);
           return;
         }
         if (m.method === "item/started" && WORK_ITEMS.has(m.params?.item?.type ?? "")) steps++;
@@ -107,13 +153,6 @@ export const codex: Harness = {
         else if (m.method === "item/agentMessage/delta" && typeof m.params?.delta === "string" && m.params.delta) o.delta?.(m.params.delta);
       },
     });
-    // Every call is answered, rejected when the app-server exits or breaks its pipe: the runner always reaches result.json.
-    let gone: string | null = null;
-    const lost = (why: string) => {
-      gone ??= why;
-      for (const c of calls.values()) c.no(new Error(why));
-      calls.clear();
-    };
     proc.child.stdin?.on("error", (e) => lost(`codex app-server pipe: ${e.message}`));
     proc.child.on("error", (e) => lost(`codex app-server failed to start: ${e.message}`));
     void proc.exited.then((code) => lost(`codex app-server exited (${code})`));
@@ -130,7 +169,8 @@ export const codex: Harness = {
       await call("initialize", { clientInfo: { name: "aidenhq", title: "AidenHQ", version: "1" }, capabilities: { experimentalApi: true } });
       proc.child.stdin?.write(`${JSON.stringify({ method: "initialized", params: {} })}\n`);
       const base = { cwd: o.workdir, approvalPolicy: "never", sandbox: "danger-full-access", model: spec.model };
-      const started = await call(o.resume ? "thread/resume" : "thread/start", o.resume ? { ...base, threadId: o.resume, excludeTurns: true } : base);
+      // The registry's miss arrives only as a raw Response item, which 0.166.0 emits only when `thread/start` opts in (`thread/resume` has no such field, so its miss is the provider error below).
+      const started = await call(o.resume ? "thread/resume" : "thread/start", o.resume ? { ...base, threadId: o.resume, excludeTurns: true } : { ...base, experimentalRawEvents: true });
       const id = threadId(started);
       session = id;
       saveSession(o.stateDir, id);
@@ -139,6 +179,7 @@ export const codex: Harness = {
       // A comment that arrives while the turn runs steers it (legacy engine-codex): a refused steer (the turn just ended) waits for the next run.
       void steering(id);
       const result = await Promise.race([turn, end]);
+      if (missing) return { exit: "failed", final: missing, session: null };
       if ("exited" in result) {
         if (proc.timedOut()) return { exit: "timeout", final: said, session };
         return { exit: "failed", final: failure || `codex app-server exited (${result.exited})`, session };
@@ -147,6 +188,7 @@ export const codex: Harness = {
       return { exit: "failed", final: result.error?.message || failure || `the turn ended ${result.status}`, session };
     } catch (e) {
       if (proc.timedOut()) return { exit: "timeout", final: said, session };
+      if (missing) return { exit: "failed", final: missing, session: null };
       return { exit: "failed", final: e instanceof Error ? e.message : String(e), session };
     } finally {
       polling.abort();

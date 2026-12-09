@@ -5,6 +5,8 @@
 # those rows. The module posts each recorded review itself, as one call (src/post.ts), and learns its outcome from the kernel's `call.outcome`. The other catalog recipes (skills, tools, deepsec, UI scan) are carried
 # in recipe/.
 protocol: 2
+version: 1.0.0
+core: ^1.0.0
 name: code-review
 title: Code review
 description: Reviews pull requests on your repositories, or a whole repository on request, and posts the findings on GitHub. Nothing runs by itself beyond the pull requests of the repositories you list.
@@ -126,6 +128,9 @@ subscribes:
     filter:
       kind:
         - call.outcome
+        # The module's tick (`ticks:` below): an opening review a PR is owed is queued, and a mandatory review that failed or
+        # wasn't posted runs again by itself after a backoff (src/subscriber.ts onTick).
+        - code-review.tick
   # A check the module started has ended: its result is read from the kernel, verified and recorded (src/runs.ts).
   core:
     handler: on_check_finished
@@ -149,6 +154,9 @@ subscribes:
         # A repo's resync (the feed's first read, as after a cutover) names nothing to classify: its delivery starts the reviews
         # already queued, such as one the cutover carried, without waiting for a pull request event.
         - github.resync
+ticks:
+  heal:
+    schedule: "* * * * *"
 # The review is a step of the pull request's journey (the github module's `journeys:`): the kernel records its check's start and end.
 checks:
   code-review:

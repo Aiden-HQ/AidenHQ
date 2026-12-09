@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { errText, inputValidator, modelToolName, type AttemptRef } from "../kinds/index.ts";
-import type { AgentCalls, AgentTool } from "../sandbox/index.ts";
+import { catalogDigest, type AgentCalls, type AgentTool } from "../sandbox/index.ts";
 import { OwnerCall, questionRoute, subjectOf, type AttemptCtx } from "../work/index.ts";
 import { readContext } from "./context.ts";
 import { callKind, runCall } from "./dispatch.ts";
@@ -72,6 +72,8 @@ export const listedTools = (tools: readonly ToolView[]): ToolView[] => {
   const direct = tools.filter((t) => !t.tail);
   return direct.length < tools.length ? [...direct, ...TAIL_TOOLS] : direct;
 };
+/** The MCP tool names a run registers: what its harness lists under the trust it serves. */
+export const catalogTools = (tools: readonly ToolView[], untrusted: boolean): string[] => listedTools(codexTools(tools, untrusted)).map((t) => t.name);
 const asMcp = (t: ToolView): AgentTool => ({ name: t.name, description: t.description, inputSchema: t.parameters, ack: t.connection === "core" && t.access !== "read" });
 
 export type CodexCallsDeps = EnvDeps & {
@@ -99,6 +101,21 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
     async tools(caller) {
       const got = await offered(caller);
       return got && listedTools(got.tools).map(asMcp);
+    },
+    async listed(caller, names) {
+      // What Codex registers for the thread is the catalog its own tools/list served, recorded on the box that served it. A
+      // box that starts a replacement thread (Codex could not find the session it resumed) lists again, and its own catalog
+      // replaces the one the run meant to resume: the record follows the thread the harness actually started, not `fresh`.
+      const catalog = catalogDigest(names);
+      await store.tx((tx) =>
+        tx.query(
+          // The box keeps the catalog of the thread it started: a later listing in the same generation (a connection disabled
+          // for a moment) must not replace it, while a replacement box (a new generation) records the thread it started.
+          `update core.sandboxes set spec = jsonb_set(jsonb_set(spec, '{toolCatalog}', $4::jsonb, true), '{toolCatalogGen}', to_jsonb($3::int), true)
+           where workspace_id = $1 and id = $2 and gen = $3 and spec->>'toolCatalogGen' is distinct from $3::text`,
+          [caller.ws, caller.sandbox, caller.gen, JSON.stringify(catalog)],
+        ),
+      );
     },
     async offers(caller, name) {
       return (await offered(caller))?.tools.some((t) => t.name === name) === true;

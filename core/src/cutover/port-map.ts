@@ -1,4 +1,4 @@
-import { DESTRUCTIVE_NAME, PORT_TODO } from "@aidenhq/core-sdk";
+import { DESTRUCTIVE_NAME, MODULE_API, PORT_TODO } from "@aidenhq/core-sdk";
 import { scheduleCrons } from "./port-schedule.ts";
 
 // The pure half of the port codemod: one legacy `module.yaml` (parsed) in, a protocol 2 manifest object, the files to
@@ -37,7 +37,8 @@ export const KEY_TABLE: Record<string, string> = {
   kind: "kind", needs: "needs", uses: "uses", web_search: "web_search", group: "group", sample: "sample",
   settings: "settings", calls: "calls", labels: "labels", points: "points", contributes: "contributes (signins, setup_flows, pages move to their own keys)",
   prompts: "prompts", default_grants: "default_grants", agents: "agents", routines: "routines", subscribes: "subscribes",
-  summon: "summon", provides: "provides", apps: "apps", codehost: "codehost", isolation: "isolation", journeys: "journeys",
+  summon: "sources.<name>.summon", provides: "provides", apps: "apps", codehost: "retired: the code host's tools are granted like any connection's",
+  isolation: "retired: the grant ceiling follows the module's tier", journeys: "journeys",
   check_jobs: "checks", connections: "connections", secrets: "secrets", services: "worker or services", data_version: "migrations",
   roles: "settings writers and grants (phase 5 Decision 6)", setup: "connections.<name>.guide",
   optional_secrets: "secrets", generated_secrets: "retired: no module service to authenticate",
@@ -505,9 +506,11 @@ function mapSetupFlows(entriesIn: unknown[], f: Findings): Obj[] {
     if (isObj(e.app)) steps.push({ id: "app", kind: "action", op: `setup:${id}.app` });
     if (e.pair_url !== undefined || e.pair !== undefined) steps.push({ id: "pair", kind: "wait" });
     if (!steps.length) steps.push({ id: "connect", kind: "action", op: todo(`name the worker handler setup:${id}.connect for this flow's action`) });
-    const dropped = ["order", "why", "effort", "admin", "steps", "capabilities", "ways", "before_connect", "console_scopes", "console_url", "mode", "when", "connect_url", "status_url"].filter((k) => e[k] !== undefined);
-    if (dropped.length) f.note(at, `${dropped.join(", ")} are display or routing copy with no setup_flows key`, "the Board page's frame (phase 5) shows the guidance; a when condition is the frame's");
-    flows.push({ id, label: str(e.title) ?? id, steps });
+    const dropped = ["order", "why", "effort", "admin", "steps", "capabilities", "ways", "before_connect", "console_scopes", "console_url", "mode", "connect_url", "status_url"].filter((k) => e[k] !== undefined);
+    if (dropped.length) f.note(at, `${dropped.join(", ")} are display or routing copy with no setup_flows key`, "the Board page's frame (phase 5) shows the guidance; a setting and its values gate a way");
+    // A way's setting condition: the settings values it fits (Slack's events mode), kept so the Board and its tiles select the way for the active mode.
+    const when = isObj(e.when) ? Object.fromEntries(Object.entries(e.when).flatMap(([k, v]) => (typeof v === "string" || typeof v === "number" || typeof v === "boolean" ? [[k, v]] : []))) : {};
+    flows.push({ id, label: str(e.title) ?? id, ...(Object.keys(when).length ? { when } : {}), steps });
   });
   return flows;
 }
@@ -563,6 +566,8 @@ function mapAgents(L: Obj, f: Findings, out: Obj, assets: string[]): void {
     if (!isObj(a)) continue;
     f.closed(["agents", key], a, AGENT_KEYS);
     const copy = pick(a, AGENT_KEEP);
+    // The teammate card keeps the keys the Board reads; the rest (`controls`, `department`) was display only.
+    if (isObj(a.teammate)) copy.teammate = pick(a.teammate, ["job", "sample", "face", "staff", "first"]);
     if (a.reasoning_effort !== undefined) copy.effort = a.reasoning_effort;
     // Legacy `web_search: disabled` is the agent's opt-out of the web (model-tools' default grant); `cached` and `live` are the default.
     if (a.web_search === "disabled") copy.web_search = "disabled";
@@ -690,7 +695,16 @@ function mapSubscribes(L: Obj, f: Findings, out: Obj): void {
   const subs: Obj = {};
   for (const [conn, sel] of Object.entries(L.subscribes)) {
     if (isObj(sel)) f.closed(["subscribes", conn], sel, SELECTOR_KEYS);
-    subs[conn] = { handler: `on_${slug(optional(conn)).replace(/-/g, "_")}`, filter: sel };
+    if (!isObj(sel)) {
+      subs[conn] = { handler: `on_${slug(optional(conn)).replace(/-/g, "_")}`, filter: sel };
+      continue;
+    }
+    // Legacy took a bare value where the manifest takes a list, and `history` beside the selector's keys.
+    const { history, ...filter } = sel;
+    for (const k of ["resource", "kind", "author", "label", "contains"]) if (typeof filter[k] === "string" && !(k === "resource" && filter[k] === "*")) filter[k] = [filter[k]];
+    // One read from a setting is a person's to write out.
+    if (isObj(filter.resource)) filter.resource = todo(`resource reads setting ${String(filter.resource.setting)}: list the resources, or "*"`);
+    subs[conn] = { handler: `on_${slug(optional(conn)).replace(/-/g, "_")}`, filter, ...(history === undefined ? {} : { history }) };
   }
   f.note(["subscribes"], "each subscription names a worker handler", "export a handler with that name from the worker (a subscriber returns keyed work, never a write)");
   out.subscribes = subs;
@@ -722,11 +736,14 @@ function mapApp(a: Obj, at: (string | number)[], f: Findings): Obj {
 function mapMisc(L: Obj, f: Findings, out: Obj): void {
   // Legacy roles (`codehost`, `engine`) have no protocol 2 counterpart: protocol 2 `provides` is written by hand.
   if (L.provides !== undefined) f.note(["provides"], `provides ${JSON.stringify(L.provides)} is a legacy role: protocol 2 provides only publish_facts, review_gate and fleet_ops`, "declare provides by hand on the module that answers it");
-  for (const k of ["journeys", "codehost", "isolation", "summon", "apps", "kind", "needs", "uses", "web_search", "group", "sample", "labels", "points", "default_grants", "calls"]) {
+  for (const k of ["codehost", "isolation"]) if (L[k] !== undefined) f.note([k], `${k} is retired: ${KEY_TABLE[k]?.slice("retired: ".length) ?? ""}`, "nothing to do");
+  if (L.summon !== undefined) f.note(["summon"], "summon is declared on the source that reads the conversation now", "write it under sources.<name>.summon");
+  for (const k of ["apps", "kind", "needs", "uses", "web_search", "group", "sample", "labels", "points", "default_grants", "calls"]) {
     if (k === "uses" && isObj(L.uses)) out.uses = coreUses(L.uses, f);
     else if (L[k] !== undefined) out[k] = k === "default_grants" ? list(L[k]).map((g, i) => (isObj(g) ? { ...g, ...(g.when === undefined ? {} : { when: selector(g.when, ["default_grants", i, "when"], f) }), ...(g.unless === undefined ? {} : { unless: selector(g.unless, ["default_grants", i, "unless"], f) }) } : g)) : L[k];
   }
-  if (L.journeys !== undefined) f.note(["journeys"], "journeys correlate by subject, head and parent fields now", "add the head and parent field names each journey reads (code host task)");
+  // Legacy journeys don't map: the manifest holds a step for a person, so the module is not enabled without them.
+  if (L.journeys !== undefined) out.journeys = todo("rewrite the legacy journeys in the manifest's shape (core/sdk/src/manifest.ts Journeys): keyed by name, one start and one end event kind each");
   if (L.apps !== undefined) {
     f.note(["apps"], "apps are carried as declared; their code folder moves with the apps platform port", "port the app folder with the apps platform");
     // A malformed list is kept as written, so the schema names it.
@@ -797,8 +814,8 @@ export function mapModule(src: Source): Mapped {
   else if (L.data_version !== undefined) f.note(["data_version"], "data_version belongs to a module with its own data directory: this module has none", "nothing to do");
   if (mapped.migrations === true) f.note(["data_version"], "data_version becomes migrations: true (the mod_<module> schema)", "write core/modules/<module>/migrations/*.sql for its state; phase 8 imports the legacy data");
   if (src.exists("skills")) assets.push("skills");
-  const order = ["protocol", "name", "title", "description", "license", "replaces", "requires", "kind", "needs", "uses", "web_search", "group", "sample", "connections", "secrets", "settings", "signins", "setup_flows", "events", "calls", "migrations", "worker", "services", "agents", "routines", "prompts", "default_grants", "labels", "points", "contributes", "pages", "subscribes", "checks", "journeys", "codehost", "isolation", "apps", "summon", "provides"];
-  const base: Obj = { protocol: 2, ...pick(L, ["name", "title", "description", "license", "replaces"]) };
+  const order = ["protocol", "version", "core", "name", "title", "description", "license", "replaces", "requires", "kind", "needs", "uses", "web_search", "group", "sample", "connections", "secrets", "settings", "signins", "setup_flows", "events", "calls", "migrations", "worker", "services", "agents", "routines", "prompts", "default_grants", "labels", "points", "contributes", "pages", "subscribes", "checks", "journeys", "apps", "provides"];
+  const base: Obj = { protocol: 2, version: "1.0.0", core: `^${MODULE_API}`, ...pick(L, ["name", "title", "description", "license", "replaces"]) };
   const requires = mapRequires(L, f);
   if (requires.length) base.requires = requires;
   base.title ??= L.name;

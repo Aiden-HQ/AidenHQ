@@ -201,6 +201,15 @@ export const LEGACY_UNITS: readonly string[] = [
   "aidenhq-transcripts.service",
   "aidenhq-ci-runner@.service",
   "aidenhq-thp.service",
+  // The legacy installer's own user units (aidenhq-distro install.sh `disk_guard`, on every install it made): its disk guard
+  // (the updater's reclaim replaces it) and, on installs from before the lean core, the run-history prune, the runner and the
+  // gateway, whose unit files an update never removed.
+  "aidenhq-disk-guard.service",
+  "aidenhq-disk-guard.timer",
+  "prune-runs.service",
+  "prune-runs.timer",
+  "aidenhq-runner.service",
+  "aidenhq-gateway.service",
 ];
 
 /**
@@ -222,6 +231,10 @@ export const KEPT_UNITS: readonly string[] = [
   "aidenhq-kernel-updates.service",
   "aidenhq-kernel-updates.timer",
   "aidenhq-graduation-vm.service",
+  // The bridge release's root trigger (ops/units/aidenhq-cutover.*): it runs this verb, so the verb never stops it; the trigger
+  // removes itself once the cutover is good.
+  "aidenhq-cutover.path",
+  "aidenhq-cutover.service",
 ];
 
 /** The table's name for a found unit: a template's instance (`aidenhq-ci-runner@3.service`) is its template. */
@@ -252,6 +265,8 @@ type CheckedFacts = {
   /** Legacy is already frozen, or its warehouse already read-only: a rollback would undo what someone else set. */
   frozen: boolean;
   warehouseReadOnly: boolean;
+  /** Volumes of legacy's warehouse project while no warehouse container exists: a warehouse taken down, its data kept (never "none"). */
+  warehouseOrphans?: string[];
   /** Legacy compose services in the new core's project that hold a name the held core starts before reopen. */
   clashes: string[];
   /** The CI runners legacy keeps enabled while its ci module is on, and whether the target release ships their image. */
@@ -259,11 +274,12 @@ type CheckedFacts = {
   runnerImage?: boolean;
 };
 
-/** A legacy install has reached no core release, so a release that declares a checkpoint (`min_from`) is out of its reach: it moves
- * onto the new core only through that checkpoint, whose release carries the cutover. The checkpoint is whatever the manifest names. */
+/** Whether a legacy install may cut over to `release`. A release that names the legacy product its importer reads (`legacy`)
+ * carries the cutover for that product: the importer checks the host runs exactly it. One with neither `legacy` nor a checkpoint
+ * (`min_from`) predates the field and is left to the importer too. Any other release is out of a legacy install's reach. */
 export function checkpointRefusal(release: CoreManifest): string | null {
-  if (release.min_from === null) return null;
-  return `${release.release} needs ${release.min_from} installed first: a legacy install moves onto the new core through that checkpoint. Run the same cutover command (same options, a dry run stays a dry run) with --release ${release.min_from}`;
+  if (release.legacy !== undefined || release.min_from === null) return null;
+  return `${release.release} needs ${release.min_from} installed first and carries no cutover: a legacy install moves onto the new core only through a release that names its legacy product (the manifest's legacy field, which must be the sha in <legacy root>/data/applied-product), or through ${release.min_from} when that checkpoint imports it. Run the same cutover command (same options, a dry run stays a dry run) with that release`;
 }
 
 /** The host-side reasons `checked` stops (the release and owner verdict comes from the importer). Empty: go on. */
@@ -284,6 +300,7 @@ export function checkedProblems(f: CheckedFacts): string[] {
   if (f.dataElsewhere) out.push(`legacy keeps its data at ${f.dataElsewhere}, outside the checkout: the importer reads <checkout>/data`);
   if (f.frozen) out.push("legacy is already frozen: run aidenhq-freeze off first");
   if (f.warehouseReadOnly) out.push("the legacy warehouse is already read-only: reset its default_transaction_read_only first");
+  if (f.warehouseOrphans?.length) out.push(`legacy's warehouse has no container but its data is kept (${f.warehouseOrphans.join(", ")}): start the warehouse again, then run the cutover again`);
   if (f.clashes.length) out.push(`legacy compose services clash with the new core's: ${f.clashes.join(", ")}`);
   if ((f.ciRunners ?? 0) > 0 && f.runnerImage === false) out.push(`legacy runs ${f.ciRunners} CI runners, but the target release ships no ci-runner image: private repositories' CI would stop`);
   return out;

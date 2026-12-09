@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { deliverOnce, isMap, readTool, text, type HostApi } from "@aidenhq/core-sdk";
 import { authorKind, classify, factsOf, tooMany, TOO_MANY_FILES, type FileChange } from "../recipe/tiers.ts";
 import { entryOf, tierOf, type Combo, type TierCfg, type Entry, type Moment } from "./config.ts";
-import { capped, openOnlyPr } from "./rubric.ts";
+import { capped, openOnlyPr, verdict } from "./rubric.ts";
 import { loadConfig } from "./settings.ts";
 import { LINE, postOf, unplacedOf } from "./post.ts";
 import { announce, headOf, isCall, statusCall, type CallEffect } from "./status.ts";
@@ -13,7 +13,7 @@ import { startQueued, statusFor } from "./runs.ts";
 import { toldAsks, type Comment } from "./asks.ts";
 import { answer, answerOf } from "./findings.ts";
 import { setupOutcome } from "./setup.ts";
-import { pushRounds, reservedRounds, runHead, runId, settlePost, type Tx } from "./state.ts";
+import { factsFor, pushRounds, reservedRounds, runHead, runId, settlePost, type Tx } from "./state.ts";
 
 const AGENT = "reviewer-manager";
 const OPENS = new Set(["pull_request.opened", "pull_request.ready_for_review", "pull_request.reopened"]);
@@ -104,7 +104,13 @@ async function carry(tx: Tx, p: Pr, from: string): Promise<boolean> {
  * alone, as it covers the whole change (legacy `decide`).
  */
 async function owed(tx: Tx, cfg: TierCfg, p: Pr, moment: Moment): Promise<{ combo: Combo; moment: Moment }[]> {
-  const had = (await tx.query("select engine, model, effort, mandatory from runs where repo = $1 and number = $2 and moment = 'open' and kind <> 'oneoff' and status <> 'skipped'", [p.repo, p.number])).rows;
+  // An opening review whose post GitHub refused at an earlier head was never seen: it is owed again at this one (legacy).
+  const had = (await tx.query(
+    `select engine, model, effort, mandatory from (select distinct on (engine, model, effort, mandatory) engine, model, effort, mandatory, head, posted from runs
+       where repo = $1 and number = $2 and moment = 'open' and kind <> 'oneoff' and status <> 'skipped' order by engine, model, effort, mandatory, created_at desc) n
+     where posted is distinct from 'refused' or head = $3`,
+    [p.repo, p.number, p.head],
+  )).rows;
   const never = cfg.on_open.filter((c) => !had.some((h) => h.engine === c.engine && h.model === c.model && h.effort === c.effort && (h.mandatory === true || !c.mandatory)));
   const opening = never.map((combo) => ({ combo, moment: "open" as const }));
   // A PR's first review is its opening one whichever event brings it (its opening head may have been overtaken in the batch).
@@ -254,17 +260,24 @@ async function onComment(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Deli
   if (!COMMAND.test(first)) return [];
   const got = await openPrTier(ctx, tx, entry, repo, d.number);
   if (!got) return [];
-  const { pr, found } = got;
-  const at = { repo, number: d.number, head: pr.head };
-  // What the gate waits on that failed or was refused at this head is tried again first; else the tier's opening reviews, and the push
-  // reviews once the head has had its opening one.
-  const failed = (await tx.query("select distinct moment, engine, model, effort from runs where repo = $1 and number = $2 and head = $3 and mandatory and kind <> 'oneoff' and (status = 'failed' or posted = 'refused')", [repo, d.number, pr.head])).rows;
-  const have = (await tx.query("select 1 from runs where repo = $1 and number = $2 and head = $3 and kind <> 'oneoff' and moment = 'open' limit 1", [repo, d.number, pr.head])).rowCount > 0;
-  const mandatory = (list: Combo[], moment: Moment) => list.filter((c) => c.mandatory).map((combo) => ({ combo, moment }));
-  const again = failed.flatMap((r) => [...mandatory(found.cfg.on_open, "open"), ...mandatory(found.cfg.on_push, "push")].filter((o) => o.moment === r.moment && o.combo.engine === r.engine && o.combo.model === r.model && o.combo.effort === r.effort));
-  const wanted = again.length ? again : [...mandatory(found.cfg.on_open, "open"), ...(have ? mandatory(found.cfg.on_push, "push") : [])];
-  await queueRuns(tx, at, wanted, `command:${e.position}`);
+  const at = { repo, number: d.number, head: got.pr.head };
+  await queueRuns(tx, at, await rerunsOf(tx, got.found.cfg, at), `command:${e.position}`);
   return statusCall(tx, entry, at, e.position);
+}
+
+/** The head's mandatory reviews to run again: what failed or was refused at this head first; else the tier's opening reviews, and the push reviews once the head has had its opening one. */
+async function rerunsOf(tx: Tx, cfg: TierCfg, at: { repo: string; number: number; head: string }): Promise<{ combo: Combo; moment: Moment }[]> {
+  // Each combo's newest attempt at the head: one a later attempt replaced is history, not a failure.
+  const failed = (await tx.query(
+    `select moment, engine, model, effort from (select distinct on (moment, engine, model, effort) moment, engine, model, effort, status, posted from runs
+       where repo = $1 and number = $2 and head = $3 and mandatory and kind <> 'oneoff' order by moment, engine, model, effort, created_at desc) n
+     where status = 'failed' or posted = 'refused'`,
+    [at.repo, at.number, at.head],
+  )).rows;
+  const have = (await tx.query("select 1 from runs where repo = $1 and number = $2 and head = $3 and kind <> 'oneoff' and moment = 'open' limit 1", [at.repo, at.number, at.head])).rowCount > 0;
+  const mandatory = (list: Combo[], moment: Moment) => list.filter((c) => c.mandatory).map((combo) => ({ combo, moment }));
+  const again = failed.flatMap((r) => [...mandatory(cfg.on_open, "open"), ...mandatory(cfg.on_push, "push")].filter((o) => o.moment === r.moment && o.combo.engine === r.engine && o.combo.model === r.model && o.combo.effort === r.effort));
+  return again.length ? again : [...mandatory(cfg.on_open, "open"), ...(have ? mandatory(cfg.on_push, "push") : [])];
 }
 
 
@@ -341,25 +354,55 @@ async function answerable(ctx: HostApi, tx: Tx, r: { repo: string; number: numbe
 
 /** An answer closes the finding and the head's status follows; an answer to a closed finding changes nothing. */
 async function close(tx: Tx, entry: Entry, r: { repo: string; number: number; author: string; head: string }, id: string, said: { word: string; reason: string }, position: string): Promise<CallEffect[]> {
-  const closed = await answer(tx, { repo: r.repo, number: r.number, id }, { word: said.word, reason: said.reason.slice(0, 1400) }, `reply:${r.author}`).catch(() => false);
-  return closed ? statusCall(tx, entry, { repo: r.repo, number: r.number, head: r.head }, position) : [];
+  return (await closeAll(tx, r, [{ id, said }])) ? statusCall(tx, entry, { repo: r.repo, number: r.number, head: r.head }, position) : [];
 }
 
+/** Closes each named finding; whether any closed (the head's status then follows once). */
+async function closeAll(tx: Tx, r: { repo: string; number: number; author: string }, answers: { id: string; said: { word: string; reason: string } }[]): Promise<boolean> {
+  let any = false;
+  for (const { id, said } of answers) {
+    any = (await answer(tx, { repo: r.repo, number: r.number, id }, { word: said.word, reason: said.reason.slice(0, 1400) }, `reply:${r.author}`).catch(() => false)) || any;
+  }
+  return any;
+}
+
+// One answer starts at a line that opens with an answer word and its colon or dash; a comment may hold several.
+const ANSWER_START = /^ {0,3}(?=(?:fixed|disputed|by design|won['’]?t fix)\s*(?::|[-–—]\s))/gim;
+
 /**
- * A top-level PR comment that answers a finding by naming it: `fixed: <finding id> what changed` (or disputed, by design, won't
- * fix), from the PR's author or someone with write access. It is the one way to answer a finding the review posted in its body,
- * which has no thread of its own (the review body shows each one's id and this form). The id must be an open finding of this
- * PR whose review was posted, so a comment that merely starts with `fixed` closes nothing. Undefined when it is no such answer.
+ * A top-level PR comment that answers findings by naming them: `fixed: <finding id> what changed` (or disputed, by design, won't
+ * fix), one per line or paragraph, from the PR's author or someone with write access. It is the one way to answer a finding the
+ * review posted in its body, which has no thread of its own (the review body shows each one's id and this form). Each id must be an
+ * open finding of this PR whose review was posted, so a comment that merely starts with `fixed` closes nothing. An answer whose
+ * first word is no finding id (a commit sha, say) names its finding by its exact full title then a colon or dash and what changed, when exactly one open finding has that title. Fenced
+ * examples are no answers. Undefined when no answer in it closes anything.
  */
 async function onAnswer(ctx: HostApi, tx: Tx, entry: Entry, r: { repo: string; number: number; author: string; body: string }, position: string): Promise<CallEffect[] | undefined> {
-  // Like the `aiden review` command, the answer starts outside an indented code block.
-  const said = /^ {0,3}\S/.test(r.body) ? answerOf(r.body) : undefined;
-  const named = said ? NAMED.exec(said.reason) : null;
-  if (!said || !named?.[2] || !r.author) return undefined;
-  const f = (await tx.query("select f.id from findings f where f.repo = $1 and f.number = $2 and f.id = $3 and f.outcome is null and exists (select 1 from run_findings rf join runs x on x.id = rf.run where x.repo = f.repo and x.number = f.number and rf.id = f.id and x.posted = 'posted')", [r.repo, r.number, named[2]])).rows[0];
-  const pr = f ? await answerable(ctx, tx, r) : undefined;
-  if (!pr) return undefined;
-  return close(tx, entry, { ...r, head: pr.head }, named[2], { word: said.word, reason: named[3] ?? "" }, position);
+  const all = (await tx.query("select f.id, f.title, f.outcome is null as open from findings f where f.repo = $1 and f.number = $2 and exists (select 1 from run_findings rf join runs x on x.id = rf.run where x.repo = f.repo and x.number = f.number and rf.id = f.id and x.posted = 'posted')", [r.repo, r.number])).rows.map((f) => ({ id: text(f.id), title: text(f.title).toLowerCase().trim(), open: f.open === true }));
+  const answers: { id: string; said: { word: string; reason: string } }[] = [];
+  // An example in a code fence is no answer.
+  for (const part of r.body.replace(/^ {0,3}(`{3,}|~{3,})[\s\S]*?(?:^ {0,3}\1[`~]*[ \t]*$|(?![\s\S]))/gm, "").split(ANSWER_START).map((x) => x.replace(/^\s*\n/, "")).filter((x) => /^ {0,3}\S/.test(x))) {
+    // Like the `aiden review` command, an answer starts outside an indented code block.
+    const said = answerOf(part);
+    if (!said) continue;
+    const named = NAMED.exec(said.reason);
+    const byId = named?.[2] ? all.find((f) => f.open && f.id === named[2]) : undefined;
+    if (byId) { answers.push({ id: byId.id, said: { word: said.word, reason: named?.[3] ?? "" } }); continue; }
+    // The answer opens with a finding's whole title, then a colon or dash and its reason. The longest such title is the one named
+    // (a closed or shared title is no reason to fall to a shorter one): it closes that finding only if exactly one open finding has it.
+    for (const rest of [said.reason, named?.[3] ?? ""]) {
+      const lower = rest.toLowerCase().trim();
+      const hits = all.filter((f) => f.title.length > 0 && lower.startsWith(f.title) && /^\s*(?::|[–—]|-\s)/.test(lower.slice(f.title.length)));
+      if (!hits.length) continue;
+      const top = Math.max(...hits.map((f) => f.title.length));
+      const open = hits.filter((f) => f.title.length === top && f.open);
+      if (open.length === 1) answers.push({ id: open[0]!.id, said: { word: said.word, reason: rest.trim().slice(top).replace(/^[\s:,.;\-–—]+/, "") } });
+      break;
+    }
+  }
+  const pr = answers.length && r.author ? await answerable(ctx, tx, r) : undefined;
+  if (!pr || !(await closeAll(tx, r, answers))) return undefined;
+  return statusCall(tx, entry, { repo: r.repo, number: r.number, head: pr.head }, position);
 }
 
 const asEffect = (x: unknown): (Effect | CallEffect)[] =>
@@ -454,10 +497,75 @@ async function queueOwedOpening(tx: Tx, entry: Entry | undefined, at: { repo: st
   await queueRuns(tx, pr, (await owed(tx, found.cfg, pr, "open")).filter((o) => o.combo.mandatory), "auto");
 }
 
-/** The kernel's word on a review post (`call.outcome`, ref = the run): a delivered post marks the run posted, anything else marks it refused with why; the head's status follows. A line comment GitHub refused (422: its path or line isn't on the diff) leaves the review and the other comments standing and goes into a follow-up comment instead. */
+const TICK = "code-review.tick";
+/** A post GitHub may have taken though it never said so: never posted again by itself (a second review would duplicate it). */
+const UNCONFIRMED = "GitHub did not confirm the post";
+/** How long after the PR's `n`th failed or unposted mandatory review the gate's reviews run again: the first at once, then 5 minutes doubling to an hour. */
+export const retryAfterMs = (n: number): number => (n <= 1 ? 0 : Math.min(60, 5 * 2 ** (n - 2)) * 60_000);
+
+/**
+ * One open PR, on the tick: an opening review it is owed is queued, and a mandatory review the gate waits on that failed or was not
+ * posted is run again after its backoff, as `aiden review` would. A review that failed for a system reason never stays failed.
+ * Whether it queued anything.
+ */
+async function heal(tx: Tx, entry: Entry, at: { repo: string; number: number; head: string }): Promise<boolean> {
+  const queued = async () => Number((await tx.query("select count(*)::int as n from runs where repo = $1 and number = $2 and status = 'queued'", [at.repo, at.number])).rows[0]?.n);
+  const before = await queued();
+  await queueOwedOpening(tx, entry, at);
+  const v = verdict(await factsFor(tx, entry, at, at.head));
+  const found = v.tier ? tierOf(entry, v.tier) : undefined;
+  // Only a combo's newest attempt at the head counts: an unconfirmed post a later attempt replaced holds nothing.
+  const unconfirmed = (await tx.query(
+    `select 1 from (select distinct on (moment, engine, model, effort) posted, why from runs where repo = $1 and number = $2 and head = $3 and mandatory and kind <> 'oneoff'
+       order by moment, engine, model, effort, created_at desc) n where posted = 'refused' and why = $4 limit 1`,
+    [at.repo, at.number, at.head, UNCONFIRMED],
+  )).rowCount > 0;
+  if (found && !unconfirmed && v.reasons.some((r) => r.code === "failed" || r.code === "not_posted")) {
+    const t = (await tx.query(
+      // The failures since the PR's last posted mandatory review: one that landed starts the backoff over.
+      `select count(*)::int as n, extract(epoch from now() - max(coalesce(ended_at, created_at))) * 1000 as age,
+         (select count(*)::int from runs a where a.repo = $1 and a.number = $2 and a.mandatory and a.kind <> 'oneoff' and (a.status = 'failed' or a.posted = 'refused')) as ever
+       from runs r where repo = $1 and number = $2 and mandatory and kind <> 'oneoff' and (status = 'failed' or posted = 'refused')
+         and created_at > coalesce((select max(created_at) from runs d where d.repo = r.repo and d.number = r.number and d.mandatory and d.kind <> 'oneoff' and d.status = 'done' and d.posted = 'posted'), '-infinity')`,
+      [at.repo, at.number],
+    )).rows[0];
+    // The PR's failure count names the run, so a replayed tick queues nothing twice and each new failure gets a new attempt.
+    if (Number(t?.age ?? 0) >= retryAfterMs(Number(t?.n ?? 0))) await queueRuns(tx, at, await rerunsOf(tx, found.cfg, at), `command:retry-${Number(t?.ever ?? 0)}`);
+  }
+  return (await queued()) > before;
+}
+
+/** The module's tick: each open, classified PR of a watched repo is healed (`heal`), and its head's status follows what it queued. */
+async function onTick(ctx: HostApi, position: string): Promise<CallEffect[]> {
+  const cfg = await loadConfig(ctx);
+  const out = await ctx.db.tx(async (tx) => {
+    const prior = (await tx.query("select effects from deliveries where position = $1", [position])).rows[0];
+    if (prior) return Array.isArray(prior.effects) ? prior.effects.filter(isCall) : [];
+    const mine: CallEffect[] = [];
+    // A bounded random sample each minute, so a large fleet stays within one transaction and any PR is reached within a few ticks.
+    const prs = (await tx.query("select repo, number, head, draft, fork from prs where open and number > 0 and tier_head = head order by random() limit 100")).rows;
+    for (const r of prs) {
+      const entry = entryOf(cfg, text(r.repo));
+      // A draft, and a fork's PR under `forks: manual` (each review is a member's `aiden review`), get no review by themselves.
+      if (!entry || (r.draft === true && !entry.drafts) || (r.fork === true && entry.forks === "manual")) continue;
+      const at = { repo: text(r.repo), number: Number(r.number), head: text(r.head) };
+      if (await heal(tx, entry, at)) mine.push(...(await statusCall(tx, entry, at, position)));
+    }
+    // Only a tick that did something is kept for its replay: a quiet one each minute leaves no row.
+    if (mine.length) await tx.query("insert into deliveries (position, effects) values ($1, $2) on conflict do nothing", [position, JSON.stringify(mine)]);
+    return mine;
+  });
+  const started = await startQueued(ctx, position);
+  return [...out, ...started.posts, ...(await statusFor(ctx, started.heads, position))];
+}
+
+/** The module's own events: its tick (`onTick`), and the kernel's word on a review post (`call.outcome`, ref = the run): a delivered post marks the run posted, anything else marks it refused with why; the head's status follows. A line comment GitHub refused (422: its path or line isn't on the diff) leaves the review and the other comments standing and goes into a follow-up comment instead. */
 export async function onPostOutcome(input: unknown, ctx: HostApi): Promise<(CallEffect | Comment)[]> {
   const events = isMap(input) && Array.isArray(input.events) ? input.events : [];
   const out: (CallEffect | Comment)[] = [];
+  // The module's own tick rides the same subscription (both come from the module itself): the batch's last one heals the open PRs.
+  const tick = events.filter((e) => isMap(e) && e.kind === TICK).at(-1);
+  if (isMap(tick) && text(tick.position)) out.push(...(await onTick(ctx, text(tick.position))));
   for (const e of events) {
     const b = isMap(e) && e.kind === "call.outcome" && isMap(e.body) ? e.body : undefined;
     if (!isMap(e) || !b || typeof b.ref !== "string") continue;
@@ -477,7 +585,7 @@ export async function onPostOutcome(input: unknown, ctx: HostApi): Promise<(Call
     if (b.tool !== "github_pr_review") continue;
     const ref = b.ref;
     const posted = b.outcome === "delivered";
-    const why = posted ? undefined : b.outcome === "unknown" ? "GitHub did not confirm the post" : text(b.why) || "GitHub refused the review";
+    const why = posted ? undefined : b.outcome === "unknown" ? UNCONFIRMED : text(b.why) || "GitHub refused the review";
     const at = await ctx.db.tx(async (tx) => {
       await settlePost(tx, ref, posted ? "posted" : "refused", why);
       return runHead(tx, ref);

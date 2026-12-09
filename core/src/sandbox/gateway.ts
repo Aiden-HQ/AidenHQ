@@ -4,7 +4,7 @@ import { z } from "zod";
 import { GENERATION, refusalStatus, refusedInBand, OPENROUTER, OPENROUTER_WEB_SEARCH_TOKENS, OPENROUTER_WEB_SEARCH_USD, servedBy, ZDR_ROUTING, type CatalogModel, type Classified, type Provider } from "../models/index.ts";
 import { chargeChild, leaveUnpriced, releaseChild, settleChild, stampChild, type LimitsOf, type SpendRef, type TrueUp } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
-import { append, recordNotice } from "../events/index.ts";
+import { append } from "../events/index.ts";
 import { isMap, TOOL_SEARCH_LIMIT, type WorkspaceId } from "../kinds/index.ts";
 
 // A box's harness calls, passed through to the provider the session launched on and billed as children of its spend
@@ -76,8 +76,9 @@ const masked = (v: unknown, token: string): unknown =>
 const OUTPUT = /"(delta|item|content_block)"\s*:/;
 // Whether an event carries output: an item, a content block, or a delta with something in it (a chat chunk's role alone, an empty text, are none).
 const blank = (v: unknown): boolean => v === null || v === "" || (Array.isArray(v) && v.every(blank)) || (isMap(v) && Object.entries(v).every(([k, x]) => k === "role" || blank(x)));
+const blankText = (v: unknown): boolean => isMap(v) && (v["type"] === "text" || v["type"] === "text_delta") && (v["text"] === undefined || v["text"] === "");
 export const emitted = (j: Record<string, unknown>): boolean =>
-  j["item"] !== undefined || j["content_block"] !== undefined || (j["delta"] !== undefined && !blank(j["delta"])) || (Array.isArray(j["choices"]) && j["choices"].some((c) => isMap(c) && !blank(c["delta"])));
+  j["item"] !== undefined || (j["content_block"] !== undefined && !blankText(j["content_block"])) || (j["delta"] !== undefined && !blank(j["delta"]) && !blankText(j["delta"])) || (Array.isArray(j["choices"]) && j["choices"].some((c) => isMap(c) && !blank(c["delta"]) && !blankText(c["delta"])));
 // `onFailed`: a stream's failure event (`error`, `response.failed`), which a 200 may carry for a plan limit.
 function usageTap(sse: boolean, onGeneration: (id: string) => Promise<void>, onFailed?: (data: string) => Promise<void>) {
   let gen: string | undefined;
@@ -157,6 +158,9 @@ function usageTap(sse: boolean, onGeneration: (id: string) => Promise<void>, onF
     end(): Promise<{ gen: string | undefined; usage: Usage | undefined; unbilled: boolean }> {
       return (ended ??= (async () => {
         if (!sse) await take(body + dec.decode(), true);
+        // A Messages call that failed before `message_delta` still reported its input at `message_start`: settle that
+        // usage rather than release billed work at zero.
+        if (usage === undefined && anthropic) usage = read(anthropic);
         return { gen, usage, unbilled: unbilled() };
       })());
     },
@@ -176,24 +180,24 @@ const MODEL_REFUSES_DEFERRAL = /no endpoint supports deferred tools/i;
 // The functions a request offers, a namespace's members counted one by one.
 const functionCount = (tools: unknown): number => (Array.isArray(tools) ? tools.reduce<number>((n, t) => n + (isMap(t) && t["type"] === "namespace" && Array.isArray(t["tools"]) ? t["tools"].length : 1), 0) : 0);
 
-// The agents (this process) already told about a request at the limit: one info notice each, so a run that keeps its tools does not repeat it.
+// The agents (this process) already recorded at the limit: one event each, so a run that keeps its tools does not repeat it.
 const toldAtLimit = new Set<string>();
 /**
- * A request of an agent run at the limit goes up as it came (nothing is dropped from its tools), and the owner is told once which
- * agent and how many, so its grants can be narrowed. Never fails the call.
+ * A request of an agent run at the limit goes up as it came (nothing is dropped from its tools). A run lists at most DIRECT_TOOLS
+ * tools (loop/tail.ts), so one at the limit is an engineering defect, not something the owner can act on: it is one
+ * `tool.over_limit` event in the event log (agent and count) and a log line, never an owner notice. Never fails the call.
  */
 async function reportAtLimit(store: Store, ws: WorkspaceId, affinity: string | undefined, functions: number): Promise<void> {
   const agent = affinity?.startsWith("agent:") ? affinity.slice("agent:".length) : undefined;
   if (!agent || toldAtLimit.has(agent)) return;
   try {
-    const row = (await store.tx((tx) => tx.query("select name, key from core.agents where workspace_id = $1 and id = $2", [ws, agent]))).rows[0];
-    const who = row ? `${String(row.name).slice(0, 80)} (${String(row.key).slice(0, 80)})` : "An agent";
-    const text = `${who} sent a request of ${functions} tools, at or over the ${TOOL_SEARCH_LIMIT} OpenRouter can carry: it may lose the arguments of its tool calls. Narrow its grants to the tools it uses.`;
-    console.warn(`sandbox gateway: ${text}`);
-    await store.tx((tx) => recordNotice(tx, ws, { source: "tool-limit", key: `agent:${agent}`, actor: { kind: "system" }, notice: { kind: "info", text } }));
+    const row = (await store.tx((tx) => tx.query("select key from core.agents where workspace_id = $1 and id = $2", [ws, agent]))).rows[0];
+    const key = row ? String(row.key).slice(0, 80) : "unknown";
+    console.warn(`sandbox gateway: agent ${key} sent a request of ${functions} tools, at or over the ${TOOL_SEARCH_LIMIT} OpenRouter can carry`);
+    await store.tx((tx) => append(tx, ws, { source: "gateway", sourceId: `tool.over_limit:${agent}`, kind: "tool.over_limit", actor: { kind: "system" }, body: { agent: key, offered: functions } }));
     toldAtLimit.add(agent);
   } catch (e) {
-    console.error("sandbox gateway: reporting an agent at the tool limit failed", e);
+    console.error("sandbox gateway: recording an agent at the tool limit failed", e);
   }
 }
 

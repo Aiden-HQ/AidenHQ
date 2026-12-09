@@ -570,7 +570,8 @@ export const AgentStopped = z.object({ revision: z.string(), stopped: z.number()
 const ContentsRoutine = z.object({ id: Id, key: z.string(), title: z.string(), agent: FaceRef.nullable(), cron: z.string().nullable(), tz: z.string().nullable(), paused: z.boolean(), nextRunAt: At.nullable(), /** The connections it needs that are not connected. */ waiting: z.array(z.string()), revs: z.object({ paused: z.number(), cron: z.number(), tz: z.number(), model: z.number() }) });
 /** A module page's Contents: its connections, routines and README (null when the module isn't loaded or has none). */
 export const ModuleContents = z.object({
-  connections: z.array(z.object({ name: z.string(), status: z.enum(["connected", "needs_connect", "problem", "disabled"]), problem: z.string().nullable() })),
+  /** `optional`: an extra the module works without (not connected, it needs nothing). */
+  connections: z.array(z.object({ name: z.string(), status: z.enum(["connected", "needs_connect", "problem", "disabled"]), problem: z.string().nullable(), optional: z.boolean().optional() })),
   routines: z.array(ContentsRoutine),
   /** The agents this module brings, as hired (`on`: it is on the team now). */
   agents: z.array(z.object({ key: z.string(), name: z.string(), on: z.boolean() })),
@@ -975,20 +976,25 @@ export const ConnectionTile = z.object({
 export type ConnectionTile = z.infer<typeof ConnectionTile>;
 /**
  * One warehouse source's scope as the owner reads it: what it last brought in (`polledAt`) and how it stands. `behind`: a live scope that
- * has not polled for much longer than its cadence; `gap`: a range the vendor no longer lists is unresolved; `resync`: the owner may press Resync
- * (it restarts a scope behind its cursor, walks a gap, or clears a refused authorisation). Messages from the vendor are data.
+ * has not polled for much longer than its cadence; `gap`: a range the vendor no longer lists is unresolved; `empty`: the source's tables
+ * hold no rows while a recent pass reported rows; `why`: why a retired scope was left out (`retired` only); `resync`: the owner may press
+ * Resync (it restarts a scope behind its cursor, walks a gap, clears a refused authorisation, or re-baselines a retired one or an empty
+ * one that walks history).
+ * Messages from the vendor are data.
  */
 export const SourceRow = z.object({
   source: z.string(),
   account: z.string(),
   scope: z.string(),
-  state: z.enum(["starting", "history", "live", "needs_resync", "needs_authorization"]),
+  state: z.enum(["starting", "history", "live", "needs_resync", "needs_authorization", "retired"]),
   polledAt: At.nullable(),
   fails: z.number(),
   error: Fenced.nullable(),
   auth: z.object({ cause: z.string(), message: Fenced, url: z.string().optional() }).nullable(),
   behind: z.boolean(),
   gap: z.boolean(),
+  empty: z.boolean(),
+  why: z.string().nullable(),
   resync: z.boolean(),
 });
 export type SourceRow = z.infer<typeof SourceRow>;
@@ -1095,11 +1101,11 @@ export const ConnectionTested = z.object({ state: z.enum(["pending", "connected"
 export const ConnectionSetupFlows = z.object({
   module: z.string(),
   redirect: z.object({ url: z.string(), via: z.enum(["callback", "loopback"]) }).optional(),
-  flows: z.array(z.object({ id: z.string(), label: z.string(), steps: z.array(z.object({ id: z.string(), kind: z.enum(["paste", "choose", "action", "wait"]), title: z.string().optional(), text: z.string().optional(), pairs: z.string().optional(), link: z.object({ label: z.string(), href: z.string() }).optional(), confirm: z.string().optional(), check: z.array(z.string()).optional(), ask: z.array(z.string()).optional(), secret: z.string().optional(), saved: z.boolean().optional(), values: z.array(z.string()).optional() })) })),
+  flows: z.array(z.object({ id: z.string(), label: z.string(), steps: z.array(z.object({ id: z.string(), kind: z.enum(["paste", "choose", "action", "wait"]), title: z.string().optional(), text: z.string().optional(), pairs: z.string().optional(), link: z.object({ label: z.string(), href: z.string() }).optional(), confirm: z.string().optional(), check: z.array(z.string()).optional(), ask: z.array(z.string()).optional(), secret: z.string().optional(), saved: z.boolean().optional(), if_unsaved: z.boolean().optional(), values: z.array(z.string()).optional() })) })),
 });
 /** `request`: this press's own id; an action sent again with it runs once. */
 export const ConnectionSetupStep = z.object({ flow: z.string().max(80), step: z.string().max(80), input: z.record(z.string(), z.unknown()).default({}), request: z.string().min(8).max(100).optional() });
-export const ConnectionSetupDone = z.object({ result: z.unknown() });
+export const ConnectionSetupDone = z.object({ result: z.unknown(), unsaved: z.array(z.object({ secret: z.string(), why: z.string() })).optional() });
 /** `id: null` returns to the owner's own apps. */
 export const OrganisationChoice = z.object({ id: z.string().regex(/^[a-z][a-z0-9-]{1,40}$/).nullable() });
 export const OrganisationApplied = z.object({ ok: z.boolean(), results: z.array(z.object({ module: z.string(), secret: z.string(), ok: z.boolean(), why: z.string().optional() })) });

@@ -96,7 +96,7 @@ function root(): string {
   cpSync(join(here, "../tasks"), join(dir, "tasks"), { recursive: true });
   for (const [name, s] of Object.entries(STUBS)) {
     mkdirSync(join(dir, name, "src"), { recursive: true });
-    writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${s.manifest}\n`);
+    writeFileSync(join(dir, name, "manifest.yaml"), `protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: ${name}\ntitle: ${name}\ndescription: A stand-in for the ${name} module.\n${s.manifest}\n`);
     if (s.main) writeFileSync(join(dir, name, "src", "main.ts"), s.main);
     if (s.agent) {
       mkdirSync(join(dir, name, "agents", s.agent), { recursive: true });

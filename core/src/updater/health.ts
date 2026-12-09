@@ -7,18 +7,21 @@ import { publicIPv4Problem } from "./caddy.ts";
 import type { StateStore } from "./state.ts";
 
 const DISK_MS = 15 * 60_000;
+const USAGE_MS = 2 * 60_000;
 const CACHE_MS = 4 * 60 * 60_000;
 const LIVE_DOWN_MS = 5 * 60_000;
 const DEADMAN_MS = 5 * 60_000;
 const SERVICE_DOWN_MS = 5 * 60_000;
 
 /** The kernel's model canary report (`GET /v1/canary`): the models whose endpoint refused the release's minimal request. */
-export const CanaryReport = z.object({ release: z.string(), problems: z.array(z.object({ model: z.string(), status: z.number(), error: z.string() })) });
+export const CanaryReport = z.object({ release: z.string(), problems: z.array(z.object({ model: z.string(), route: z.enum(["responses", "chat/completions", "messages"]), status: z.number(), error: z.string() })) });
 
 export type HealthDeps = {
   store: StateStore;
   now(): number;
   disk(): Promise<{ free: number; reserve: number }>;
+  /** Where the used disk goes, by product area (`diskUsage`), so a disk alert names the area that grew. */
+  usage?(): Promise<string>;
   /** Frees unused images and build cache outside the running and previous releases. */
   prune(): Promise<void>;
   /** Caps the build cache (app images build on the host daemon). */
@@ -61,7 +64,12 @@ export function createHealth(d: HealthDeps) {
         if (disk.free < disk.reserve) {
           await d.prune();
           disk = await d.disk();
-          if (disk.free < disk.reserve) await once(`disk:${new Date(t).toISOString().slice(0, 13)}`, `The disk is nearly full: ${mb(disk.free)} free, ${mb(disk.reserve)} needed for the next update. Free some space or grow the disk.`);
+          const id = `disk:${new Date(t).toISOString().slice(0, 13)}`;
+          if (disk.free < disk.reserve && !told.has(id)) {
+            // The alert never waits long on the breakdown: a slow disk sends it without one.
+            const where = await Promise.race([d.usage?.().catch((e: unknown) => void console.error("updater: measuring disk usage failed", e)), Bun.sleep(USAGE_MS).then(() => undefined)]);
+            await once(id, `The disk is nearly full: ${mb(disk.free)} free, ${mb(disk.reserve)} needed for the next update.${where ? ` Used by: ${where}.` : ""} Free some space or grow the disk.`);
+          }
         }
       }
       if (d.cache && t - cacheAt >= CACHE_MS) {
@@ -95,7 +103,7 @@ export function createHealth(d: HealthDeps) {
       const canary = await d.canary?.().catch(() => undefined);
       for (const p of canary?.problems ?? []) {
         const release = canary?.release ?? "";
-        await once(`model:${release}:${p.model}`, `After updating to ${release}, the model ${p.model} refuses requests (HTTP ${p.status}): ${p.error}. Agents set to it fail until it is fixed: choose another model in Settings, or update again once a fix is out.`);
+        await once(`model:${release}:${p.route}:${p.model}`, `After updating to ${release}, the model ${p.model} refuses requests on its ${p.route} route (HTTP ${p.status}): ${p.error}. Agents set to it fail until it is fixed: choose another model in Settings, or update again once a fix is out.`);
       }
       const url = await d.deadman();
       if (url && t - deadmanAt >= DEADMAN_MS && (await d.ready())) {

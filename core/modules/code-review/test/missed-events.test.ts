@@ -13,7 +13,7 @@ let h: ReviewWorld;
 
 const [A, B] = ["a", "b"].map((x) => x.repeat(40)) as [string, string];
 const REPO = "acme/app";
-const T = '"mod_code-review"';
+const T = '"mod_code_review"';
 const FILES = [{ filename: "src/a.ts", additions: 20, deletions: 5 }];
 const GATE = { engine: "codex", model: "m/gate", effort: "low", mandatory: true };
 const WATCHED = { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard: { push_rounds: 1, on_open: [GATE] } } }] };
@@ -101,6 +101,40 @@ test("an answer in a finding's own thread closes it, from the PR's author or a m
   expect(await rows(h, `select outcome, outcome_reason, outcome_by from ${T}.findings`)).toEqual([{ outcome: "dismissed", outcome_reason: "by design: the caller retries it", outcome_by: "reply:dev" }]);
   expect(out).toContainEqual(expect.objectContaining({ tool: "github_commit_status", args: expect.objectContaining({ sha: A, state: "success" }) }));
   expect((await gate(h, 7, A)).verdict).toBe("pass");
+});
+// One PR comment may answer several findings, and an answer that names its finding by title (after a sha) still closes it.
+test("a PR comment holding several answers closes each, and a title names a finding when the id is no id", async () => {
+  h = await fresh({ code_review: WATCHED }, FILES, {}, { pr: null });
+  await deliver(h, event("pull_request.opened", pr(7, A)));
+  const [t] = await newRuns(h);
+  const run = t!.markers[0]!.replace("review:", "");
+  const f = (id: string, title: string) => ({ id, severity: "important", path: "src/untouched.ts", line: 9, title, why: "w", evidence: "e" });
+  await finishCheck(h, run, { findings: [f("f1", "first body only finding"), f("f2", "second body only finding"), f("f3", "third body only finding")] });
+  await postOutcome(h, run);
+  const top = (text: string) => event("issue_comment.created", { number: 7, pr: true, author_kind: "outside" }, { author: "dev", text });
+  await deliver(h, top("```\nfixed: f1 an example\n```\n\nfixed: 900cb9085 Third body only finding"));
+  expect(await rows(h, `select outcome from ${T}.findings where outcome is not null`)).toEqual([]);
+  const out = await deliver(h, top("fixed: f1 moved the check.\nFixed in the next commit too.\n\nby design: f2 the caller retries it.\n\nfixed: 900cb9085 Third body only finding: guarded the null."));
+  expect(await rows(h, `select id, outcome from ${T}.findings order by id`)).toEqual([{ id: "f1", outcome: "fixed" }, { id: "f2", outcome: "dismissed" }, { id: "f3", outcome: "fixed" }]);
+  expect(out).toContainEqual(expect.objectContaining({ tool: "github_commit_status", args: expect.objectContaining({ state: "success" }) }));
+});
+// A title names a finding only whole and unambiguously: a sentence that starts with it, or a title two open findings share, closes nothing.
+test("an answer by title closes nothing when the title only starts a sentence or two open findings share it", async () => {
+  h = await fresh({ code_review: WATCHED }, FILES, {}, { pr: null });
+  await deliver(h, event("pull_request.opened", pr(7, A)));
+  const [t] = await newRuns(h);
+  const run = t!.markers[0]!.replace("review:", "");
+  const f = (id: string, title: string) => ({ id, severity: "important", path: "src/untouched.ts", line: 9, title, why: "w", evidence: "e" });
+  await finishCheck(h, run, { findings: [f("g1", "null check"), f("g2", "twin finding"), f("g3", "twin finding"), f("g4", "retry timeout"), f("g5", "timeout")] });
+  await postOutcome(h, run);
+  const top = (text: string) => event("issue_comment.created", { number: 7, pr: true, author_kind: "outside" }, { author: "dev", text });
+  await deliver(h, top("fixed: 900cb9085 null check was never the problem here\n\nfixed: 900cb9085 twin finding: done"));
+  expect(await rows(h, `select outcome from ${T}.findings where outcome is not null`)).toEqual([]);
+  await deliver(h, top("fixed: 900cb9085 Null check: guarded."));
+  expect(await rows(h, `select id, outcome from ${T}.findings where outcome is not null`)).toEqual([{ id: "g1", outcome: "fixed" }]);
+  // The longest title names the finding: a shorter one it starts with is not the fallback once the longer is closed.
+  await deliver(h, top("fixed: 900cb9085 Retry timeout—raised the limit."), top("fixed: 900cb9085 Retry timeout: again."));
+  expect(await rows(h, `select id from ${T}.findings where outcome is not null order by id`)).toEqual([{ id: "g1" }, { id: "g4" }]);
 });
 // A finding off the diff sits only in the review's body: it has no thread, so it is answered, and rechecked at the next push, by id.
 test("a finding posted only in the review body is answered by a PR comment naming its id, and the next push's recheck carries it", async () => {

@@ -38,7 +38,8 @@ export const ImportRequest = z.object({
   stage: z.enum(["pre", "final", "tail"]),
   from: z.string().min(1),
   pcSchema: z.string().default("cutover_pc"),
-  warehouseUrl: z.string().min(1),
+  // Null: legacy has no warehouse (the cutover passed `--no-warehouse`).
+  warehouseUrl: z.string().min(1).nullable(),
   ddl: z.string().optional(),
   runnerLogs: z.string().optional(),
   connections: z.string().optional(),

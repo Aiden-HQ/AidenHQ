@@ -102,6 +102,20 @@ describe("cutover module imports", () => {
     expect(s.calls).toHaveLength(2);
   });
 
+  test("an empty source keeps a feed scope's cursor; a scope that walks history starts over", async () => {
+    const s = await setup({ ...RESULT, cursors: [
+      { ...RESULT.cursors[0], scope: "feed", historyDays: 0 },
+      { ...RESULT.cursors[0], scope: "inbox", historyDays: 7 },
+    ] });
+    // The applied schema holds a data table with no rows: nothing of the source was carried.
+    await s.w.db.owner.pool.query("create schema src_mail; create table src_mail.message (id text primary key); grant usage on schema src_mail to aidenhq_app; grant select on src_mail.message to aidenhq_app");
+    await importModuleStores(s.ctx);
+    const scopes = await s.w.q("select scope, state, live from core.source_scopes order by scope");
+    expect(scopes.map((r) => [r.scope, r.state])).toEqual([["feed", "live"], ["inbox", "starting"]]);
+    expect(scopes[0].live).toEqual({ kind: "token", token: "h1" });
+    expect(scopes[1].live).toBeNull();
+  });
+
   test("a module that fails stops the import by name", async () => {
     const s = await setup(RESULT);
     s.ctx.modules = { ...s.ctx.modules!, invoke: async () => ({ error: "bad_input", why: "the file is not a store" }) };

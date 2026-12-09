@@ -114,7 +114,7 @@ async function makeWorld(o: { run?: boolean; runWaitMs?: number; hold?: Promise<
     fetch(`${http.url}${path}`, { method: "POST", headers: { "content-type": "application/json", [GATE_HEADER]: key }, body: JSON.stringify(body) }).then(async (r) => ({ status: r.status, body: await r.json().catch(() => undefined) }));
   const share = (host = "tracker.team.example.com", defaultRole = "member") => w.q("insert into core.app_access (workspace_id, app, host, default_role) values ($1, 'tracker', $2, $3) on conflict (workspace_id, app) do update set host = excluded.host", [w.ws, host, defaultRole]);
   const agentId = async (key: string) => String((await w.q("select id from core.agents where workspace_id = $1 and key = $2", [w.ws, key]))[0]?.id);
-  const mod = (sql: string, params: unknown[] = []) => w.db.owner.pool.query(sql.replaceAll("<m>", '"mod_apps-platform"'), params).then((r) => r.rows);
+  const mod = (sql: string, params: unknown[] = []) => w.db.owner.pool.query(sql.replaceAll("<m>", '"mod_apps_platform"'), params).then((r) => r.rows);
   // Each test of a shared world starts from the launcher's answers as they were (`sharedWorld` puts the rows back).
   const reset = async () => {
     sent.length = 0;
@@ -126,15 +126,13 @@ async function makeWorld(o: { run?: boolean; runWaitMs?: number; hold?: Promise<
 }
 type DataWorld = Awaited<ReturnType<typeof makeWorld>>;
 const reset = (w: DataWorld) => w.reset();
-// The one table left out of the restore: restoring the tool catalog changes the bad_args result (cause not found yet).
-const keep = ["core.tools"];
 // The file's worlds: most tests share one; each of these needs a world of its own configuration, or leaves one unfit to reuse.
 const worlds = {
-  shared: sharedWorld(() => makeWorld(), reset, { keep }),
-  refusing: sharedWorld(() => makeWorld(), reset, { single: true, keep }),
-  slow: sharedWorld(() => makeWorld({ runWaitMs: 100 }), reset, { single: true, keep }),
-  noRun: sharedWorld(() => makeWorld({ run: false }), reset, { single: true, keep }),
-  late: sharedWorld(() => makeWorld({ answerAfterMs: 40 }), reset, { single: true, keep }),
+  shared: sharedWorld(() => makeWorld(), reset),
+  refusing: sharedWorld(() => makeWorld(), reset, { single: true }),
+  slow: sharedWorld(() => makeWorld({ runWaitMs: 100 }), reset, { single: true }),
+  noRun: sharedWorld(() => makeWorld({ run: false }), reset, { single: true }),
+  late: sharedWorld(() => makeWorld({ answerAfterMs: 40 }), reset, { single: true }),
 };
 const dataWorld = (which: keyof typeof worlds = "shared") => worlds[which]();
 

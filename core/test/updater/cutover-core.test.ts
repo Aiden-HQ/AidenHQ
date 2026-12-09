@@ -5,7 +5,7 @@ import { describe, expect, test } from "bun:test";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, statSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
-import { cutover, cutoverCore, cutoverStore, dockerHost, exec as realExec, fileStore, hostSetup, isLegacyUnit, legacyHost, seedFiles, type CutoverState, type Exec, type LegacyHost, type Paths } from "../../src/updater/index.ts";
+import { cutover, cutoverCore, hasWarehouse, cutoverStore, dockerHost, exec as realExec, fileStore, hostSetup, isLegacyUnit, legacyHost, seedFiles, type CutoverState, type Exec, type LegacyHost, type Paths } from "../../src/updater/index.ts";
 import { provisionInstanceRepo } from "../../src/code/index.ts";
 import { TARGET, h } from "./world.ts";
 
@@ -47,12 +47,14 @@ function legacyFake(): LegacyHost {
     appHost: async () => ({ secrets: [], volumes: [] }),
     connectionFacts: async () => ({ files: [], endpoints: {} }),
     sizes: async () => ({ warehouse: 1, paperclip: 1, data: 1, logs: 1, volumes: 1 }),
+    warehouseVolumes: async () => [],
     mounts: async () => ({ root: "/home/owner/aidenhq", uid: 1000, gid: 1000, instance: "/home/owner/aidenhq-instance", logs: "/home/owner/.local/state/aidenhq-runner/logs", data: "/mnt/storage/aidenhq-data", notes: "/home/owner/notes" }),
     retireServe: nothing,
-    warehouseAccess: async () => ({ network: "app-warehouse", url: `postgres://postgres:${PASSWORD}@app-warehouse-postgres-1:5432/warehouse` }),
+    warehouseAccess: async (r) => (hasWarehouse(r) ? { network: "app-warehouse", url: `postgres://postgres:${PASSWORD}@app-warehouse-postgres-1:5432/warehouse` } : null),
     dumpAppSchemas: nothing,
     archiveWarehouse: async () => [{ name: "odd", file: "odd.dump", size: 2048 }],
     localRepos: async () => [],
+    leftovers: async () => ({ home: "/home/u", root: "/home/u/aidenhq", scratch: [], rollback: [], volumes: [], images: [], protect: [] }),
     exposureMode: async () => "tailscale",
     archiveVault: nothing,
     lockApply: nothing,
@@ -78,8 +80,9 @@ function legacyFake(): LegacyHost {
   };
 }
 
-function setup(o: { fail?: (line: string) => { code: number; out: string; err: string } | undefined; now?: () => number } = {}) {
+function setup(o: { fail?: (line: string) => { code: number; out: string; err: string } | undefined; now?: () => number; legacy?: () => LegacyHost } = {}) {
   const fail = o.fail;
+  const legacy = o.legacy ?? legacyFake;
   const tmp = mkdtempSync(join(tmpdir(), "cutover-core-"));
   const paths: Paths = { opt: join(tmp, "opt"), data: join(tmp, "data"), secrets: join(tmp, "data/secrets"), dumps: join(tmp, "data/dumps"), run: join(tmp, "run") };
   const roots = { etc: join(tmp, "etc"), home: join(tmp, "root"), run: join(tmp, "tmpfs") };
@@ -128,7 +131,7 @@ function setup(o: { fail?: (line: string) => { code: number; out: string; err: s
     // The real setup, except the chown to the kernel's uid that needs root.
     setup: { ...setupHost, dirs: () => void [paths.opt, paths.data, paths.dumps, join(paths.data, "postgres"), join(paths.data, "kernel"), join(paths.run, "updater")].forEach((d) => mkdirSync(d, { recursive: true })) },
     seed: (skip) => seedFiles(paths, undefined, { skip }),
-    legacy: legacyFake(),
+    legacy: legacy(),
     store: fileStore(stateDir),
     stateDir,
     verifyRoute: async () => ({ ok: true }),
@@ -149,7 +152,7 @@ function setup(o: { fail?: (line: string) => { code: number; out: string; err: s
     },
   };
   const run = () =>
-    cutover({ legacy: legacyFake(), core, store: tracked, alerts: fileStore(stateDir), sleep: async () => undefined }, "/home/owner/aidenhq", {
+    cutover({ legacy: legacy(), core, store: tracked, alerts: fileStore(stateDir), sleep: async () => undefined }, "/home/owner/aidenhq", {
       release: TARGET, manifestSha256: h("9"), owner: "owner@example.com", connections: { slack: { source: "slack", account: "T1" } },
     });
   return { run, core, volumes, calls, paths, roots, commit: () => atCommit, counts: () => ({ updaters, exposures }) };
@@ -262,6 +265,28 @@ describe("the new core's cutover adapter", () => {
     // The cutover dir stays root's: only the copies in it are handed to the kernel; the override holds the database password (0600)
     // and names the core's database by container name.
     for (const c of t.calls.filter((c) => c.argv[0] === "chown")) expect(c.argv.at(-1)).not.toBe(join(t.paths.data, "cutover"));
+  });
+});
+
+describe("a legacy install with no warehouse", () => {
+  test("the importer is told there is none: no URL, no warehouse network, --no-warehouse on the check, the stages and verify", async () => {
+    // A fresh legacy install whose warehouse app was declared and never deployed.
+    const bare = (): LegacyHost => ({ ...legacyFake(), containers: async () => [], archiveWarehouse: async () => [] });
+    let override = "";
+    const t = setup({
+      legacy: bare,
+      // The held kernel's override, as `up` reads it (it is gone once the cutover is good).
+      fail: (l) => void (l.includes("compose.cutover.yaml") && l.includes("up -d kernel") && (override = readFileSync(l.split(" ").find((a) => a.endsWith("compose.cutover.yaml")) ?? "", "utf8"))),
+    });
+    expect((await t.run()).phase).toBe("good");
+    expect(t.calls.some((c) => c.env?.AIDENHQ_LEGACY_WAREHOUSE_URL !== undefined || c.argv.includes("AIDENHQ_LEGACY_WAREHOUSE_URL"))).toBe(false);
+    const told = t.calls.filter((c) => c.argv.includes("--no-warehouse"));
+    // The check, the three stages and verify.
+    expect(told.map((c) => (c.argv.includes("--check") ? "check" : c.argv.includes("--stage") ? c.argv[c.argv.indexOf("--stage") + 1] : c.argv.includes("verify") ? "verify" : "?"))).toEqual(["check", "pre", "final", "tail", "verify"]);
+    const check = t.calls.find((c) => c.argv.includes("--check"))!.argv;
+    expect(check[check.indexOf("--network") + 1]).toBe("none");
+    expect(override).toContain('"internal"');
+    expect(override).not.toContain("legacy_warehouse");
   });
 });
 

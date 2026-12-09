@@ -71,6 +71,8 @@ settings:
   git(iw, "add", "-A");
   git(iw, "commit", "-qm", "instance");
   git(root, "clone", "-q", "--bare", iw, join(root, "inst.git"));
+  // As the installer sets it (ops/setup.sh): the instance remote's main is only ever fast-forwarded.
+  git(join(root, "inst.git"), "config", "receive.denyNonFastForwards", "true");
   git(root, "clone", "-q", join(root, "inst.git"), "inst");
   // The product checkout: its origin is the official kernel repo, as install.sh clones it.
   git(root, "clone", "-q", join(base, "Aiden-HQ", "AidenHQ.git"), "product");

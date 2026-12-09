@@ -10,7 +10,7 @@ import type { AttemptBody, AttemptCtx } from "../work/index.ts";
 import type { TaskWaits } from "./core-kit.ts";
 import { ACK, CONTINUE, CONTINUE_TRIES, deferred, FOLLOW_UP, FOLLOW_UP_CONTINUE, PROMISE, REPLY_TRIES, replyFixable, replyNotPosted, replyRefused } from "./chat.ts";
 import type { codexInbox } from "./codex-input.ts";
-import { codexTools, RunState, threadTools } from "./codex-tools.ts";
+import { catalogTools, codexTools, RunState, threadTools } from "./codex-tools.ts";
 import { contextStep, loadContext, readContext, type ContextDeps } from "./context.ts";
 import { checkedNote, scheduled } from "./dispatch.ts";
 import { resultText } from "../tool-text/index.ts";
@@ -264,7 +264,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
     // An Engineer (one that codes and publishes) gets the repos its task names, as legacy's engineer profile did.
     const engineer = ctx.tools.some((t) => suspends(t) || fromComputer(t));
     const named = engineer ? Named.parse(await a.step("codex:repos", () => d.runs.named(a))) : { repos: [], notes: [] };
-    const ask: Omit<AgentRunAsk, "prompt" | "fullPrompt" | "provider"> & { provider: ProviderId } = { handbook: ctx.instructions, model: pick.model, effort: pick.effort, skills: env.agentSkills, ...named, tools: threadTools(codexTools(ctx.tools, false)), web: searchesWeb(ctx.tools), agentName: p.name, provider, ...(taskSince ? { since: taskSince } : {}) };
+    const ask: Omit<AgentRunAsk, "prompt" | "fullPrompt" | "provider" | "tools" | "catalog" | "web"> & { provider: ProviderId } = { handbook: ctx.instructions, model: pick.model, effort: pick.effort, skills: env.agentSkills, ...named, agentName: p.name, provider, ...(taskSince ? { since: taskSince } : {}) };
 
     // The lane's acknowledgement: a chat answer still owed after 8 s gets "On it", once, whatever restarts in between.
     let suspended = false;
@@ -464,14 +464,20 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
   }
 
   // Launch, the durable wait on the box (and on its late stop past the deadline), then how it ended: each a step.
-  async function run(a: AttemptCtx, name: string, ask: Omit<AgentRunAsk, "provider"> & { provider: ProviderId }): Promise<z.infer<typeof End>> {
+  async function run(a: AttemptCtx, name: string, ask: Omit<AgentRunAsk, "provider" | "tools" | "catalog" | "web"> & { provider: ProviderId }): Promise<z.infer<typeof End>> {
+    // What the box would serve now, read when the launch happens: a connection's status can change while the attempt waits (a
+    // pause, a held launch), and the thread resumes only under the catalog the box's tools/list serves, never the snapshot
+    // the attempt began with.
+    const live = (await store.tx((tx) => readContext(tx, a))).tools;
+    const served = codexTools(live, false);
+    const launchedAsk: AgentRunAsk = { ...ask, tools: threadTools(served), catalog: { all: catalogTools(served, false), core: catalogTools(served, true) }, web: searchesWeb(live) };
     // A computer's model calls go to the provider its model was picked on: one no agent runs on refuses the launch. Inside the
     // step, so a run already launched is collected whatever the provider is now.
     let launched: z.infer<typeof Launched>;
     for (let held = 0; ; held++) {
       launched = Launched.parse(
         await a.step(held ? `${name}:launch:${held}` : `${name}:launch`, () =>
-          agentProvider(ask.provider) ? d.runs.launch(a, { ...ask, provider: ask.provider }, name) : Promise.resolve(refuse("provider", `agent computers can't run an agent on ${ask.provider}`)),
+          agentProvider(ask.provider) ? d.runs.launch(a, launchedAsk, name) : Promise.resolve(refuse("provider", `agent computers can't run an agent on ${ask.provider}`)),
         ),
       );
       if (!("kind" in launched) || launched.code !== "spend_held") break;

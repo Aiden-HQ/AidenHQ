@@ -1,4 +1,6 @@
 protocol: 2
+version: 1.0.0
+core: ^1.0.0
 name: notes
 title: Notes
 description: A local module with its own table and write tool, shared and installed elsewhere.

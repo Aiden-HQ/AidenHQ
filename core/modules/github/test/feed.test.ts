@@ -132,7 +132,7 @@ test("a feed read is timed by the kernel's now, not the worker's clock, so a rep
   gh.quietRepo("o/r", { pulls: [pr(1)] });
   gh.head("o/r", "b".repeat(40), 1);
   gh.head("o/r", "a".repeat(40), 0);
-  const ctx = { http: { fetch: gh.http }, host: async () => ({ github_repos: { value: ["o/r"], rev: 0 } }) } as unknown as HostApi;
+  const ctx = { http: { fetch: gh.http }, host: async (op: string) => (op === "app.identity" ? null : { github_repos: { value: ["o/r"], rev: 0 } }) } as unknown as HostApi;
   const now = "2026-12-01T12:00:00.000Z";
   const r = z.object({ page: z.object({ items: z.array(z.object({ at: z.string() })), state: z.object({ set: z.object({ feed: z.object({ gen: z.string() }) }) }) }) }).parse(await sourceOp("github.fetch", { account: "a", scope: "feed:o/r", from: { token: "" }, mode: "live", state: {}, now }, ctx));
   expect(r.page.state.set.feed.gen).toBe(Date.parse(now).toString(36));
@@ -263,4 +263,35 @@ test("a push lists every commit the move brought, page by page", async () => {
   });
   const push = events(await s.scope.pass()).find((e) => e.kind === "push");
   expect(push?.data?.commits).toEqual(all);
+});
+
+test("a PR opened by the install's own App is the agent's (never an outsider), by the App's identity and not its name", async () => {
+  const app = { ...pr(1, { user: "acme-fleet[bot]" }), author_association: "NONE" };
+  const other = { ...pr(2, { user: "other-app[bot]", head: SHA2 }), author_association: "NONE" };
+  const kindsOf = async (appLogin?: () => Promise<string | undefined>) => {
+    const gh = fakeGithub();
+    const clock = { now: T0 };
+    const scope = scopeDriver(githubSource({ http: gh.http, now: () => clock.now, config: config({ repos: ["o/r"] }), ...(appLogin ? { appLogin } : {}) }), "feed:o/r");
+    gh.quietRepo("o/r");
+    gh.head("o/r", "a".repeat(40), 0);
+    await scope.pass();
+    clock.now += 60_000;
+    gh.quietRepo("o/r", { pulls: [app, other] });
+    gh.head("o/r", app.head.sha, 1);
+    gh.head("o/r", SHA2, 2);
+    // Neither bot has a role on the repo: only the own App is told apart, by its identity.
+    for (const bot of ["acme-fleet%5Bbot%5D", "other-app%5Bbot%5D"]) gh.set(`/repos/o/r/collaborators/${bot}/permission`, { permission: "none" });
+    return Object.fromEntries(events(await scope.pass()).filter((e) => e.kind === "pull_request.opened").map((e) => [(e.data as { number: number }).number, (e.data as { author_kind: string }).author_kind]));
+  };
+  expect(await kindsOf(async () => "Acme-Fleet[bot]")).toEqual({ 1: "agent", 2: "outside" });
+  expect(await kindsOf(async () => undefined)).toEqual({ 1: "outside", 2: "outside" });
+  // An identity that can't be read is no reason to refuse a PR: its bot reads as an outsider until the next pass.
+  const human = { ...pr(3, { user: "acme-fleet[bot]" }), author_association: "NONE" };
+  const gh = fakeGithub();
+  const scope = scopeDriver(githubSource({ http: gh.http, now: () => T0, config: config({ repos: ["o/r"] }), appLogin: () => Promise.reject(new Error("GitHub 500")) }), "feed:o/r");
+  gh.quietRepo("o/r", { pulls: [human] });
+  gh.set("/repos/o/r/collaborators/acme-fleet%5Bbot%5D/permission", { permission: "none" });
+  gh.head("o/r", human.head.sha, 3);
+  gh.head("o/r", "a".repeat(40), 0);
+  expect((await scope.pass()).items.length).toBe(1);
 });

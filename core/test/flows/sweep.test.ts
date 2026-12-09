@@ -43,6 +43,8 @@ async function boot() {
   writeFileSync(
     join(dir, "manifest.yaml"),
     `protocol: 2
+version: 1.0.0
+core: ^1.0.0
 name: mail
 title: Mail
 description: A mailbox per account, written by a test.

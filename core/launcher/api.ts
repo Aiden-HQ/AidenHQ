@@ -9,7 +9,7 @@ import type { Config } from "./config.ts";
 import { type Box, boxes, docker, ensureImage, exec, EXTRA, removeBox } from "./docker.ts";
 import { listConfined, Missing, openConfined, readConfined, readConfinedJson } from "./confined.ts";
 import { claimAddresses, ensureAppNetwork, ensureCanaryNetwork, memberHosts, removeAppNetwork, removeCanaryNetwork, sweepCanaryNetworks } from "./appnet.ts";
-import { appNetwork, appVolume, baseDir, composeVolume, type Ctx, imagesDir, inDir, JOB_KEEP_MS, loadedMarker, loginDir, outDir, outRoot, Refused, runArgs, runDir, secretsDir, serviceArgs, serviceContainer, sessionSecrets } from "./kinds.ts";
+import { appNetwork, appVolume, baseDir, composeVolume, type Ctx, imagesDir, inDir, JOB_KEEP_MS, loadedMarker, loginDir, outDir, outRoot, Refused, runArgs, runDir, secretsDir, serviceArgs, capScript, PKG_CACHE, PKG_CACHE_VOLUME, serviceContainer, sessionSecrets, TRIM_SCRIPT } from "./kinds.ts";
 import { APP_BODY_CAP, AppBuildOptions, APP_REQUEST_MAX, APP_REQUEST_TIMEOUT_MS, AppRequest, type AppResponse, type AppSpec, type AppStats, type AppStatus, AppVolume, PinnedImage, type RunnerSpec, appRunId, BuildId, BuildResult, CheckpointManifest, CheckResult, containerName, CONTEXT_MAX, ImageApp, JobResult, PutRun, type RunResult, REPO_IMAGE, RunId, type RunView, SYFT_IMAGE, HOST_SKIP, LABEL, PRODUCT_OUT_OF_SCOPE, SAMPLE_FILE } from "./protocol.ts";
 import { TERM_ROUTE, termProxy } from "./term.ts";
 import { claudeBox, EXEC_ROUTE } from "./claude-box.ts";
@@ -261,6 +261,38 @@ export function controlServer(cfg: Config, runtime: string) {
   // the kernel asks again. `complete` marks an enumeration Docker answered in full.
   // A run's staging job in flight; removing the run cancels it, so it never publishes into a removed run.
   const staging = new Map<string, { cancelled: boolean }>();
+  // Volumes a trim runs on (the shared cache's cap too), with the promise that settles when it ends and a way to end it early.
+  const trimming = new Map<string, { end: Promise<void>; stop: () => void }>();
+  // A trim container a restart left running still holds its volume: the mark lived in the process that started it.
+  const trimRunning = async (volume: string) => (await docker(["ps", "-q", "--filter", `name=aidenhq-trim-${volume}`])).stdout.trim() !== "";
+  // How long a launch waits for a cap it ended to go away before it answers busy.
+  const CACHE_WAIT_MS = 5_000;
+  // Session launches in flight that mount the shared cache: a cap waits for them, so it never deletes under one.
+  let cacheLaunches = 0;
+  let cacheIdle: (() => void)[] = [];
+  // A cap yields to a launch: it is stopped, then the launch waits for its container to go, and joins the launches a later cap waits for.
+  const holdCacheLaunch = async (): Promise<() => void> => {
+    for (;;) {
+      const held = trimming.get(PKG_CACHE_VOLUME);
+      if (held === undefined) {
+        if (await trimRunning(PKG_CACHE_VOLUME)) throw new Problem(503, "busy", "the shared package cache is being capped");
+        break;
+      }
+      held.stop();
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      const done = await Promise.race([held.end.then(() => true), new Promise<boolean>((r) => (timer = setTimeout(() => r(false), CACHE_WAIT_MS)))]);
+      clearTimeout(timer);
+      if (!done) throw new Problem(503, "busy", "the shared package cache is being trimmed");
+    }
+    cacheLaunches++;
+    let released = false;
+    return () => {
+      if (released) return;
+      released = true;
+      if (--cacheLaunches === 0) for (const wake of cacheIdle.splice(0)) wake();
+    };
+  };
+  const cacheLaunchesDone = () => (cacheLaunches ? new Promise<void>((r) => cacheIdle.push(r)) : Promise.resolve());
   const startStaging = (id: string, job: (token: { cancelled: boolean }) => Promise<void>, what: string) => {
     const token = { cancelled: false };
     staging.set(id, token);
@@ -449,6 +481,8 @@ export function controlServer(cfg: Config, runtime: string) {
     const onApp = spec.kind === "job" && spec.network !== "boxes" ? ("app" in spec.network ? spec.network.app : spec.network.canary) : undefined;
     if (onApp !== undefined && (await docker(["network", "inspect", appNetwork(appRunId(onApp))])).exitCode !== 0)
       throw new Problem(409, "no_app_network", `app ${onApp} has no network: it isn't running`);
+    // A volume being trimmed is not mounted: the kernel asks again.
+    if (spec.kind === "session" && spec.volume && (trimming.has(spec.volume) || (await trimRunning(spec.volume)))) throw new Problem(503, "busy", `${spec.volume} is being trimmed`);
     if (spec.kind === "session" || spec.kind === "check" || spec.kind === "job") {
       const image = spec.image;
       if (image.startsWith(REPO_IMAGE)) {
@@ -521,6 +555,8 @@ export function controlServer(cfg: Config, runtime: string) {
           throw noAddress(e);
         })
       : undefined;
+    // A session mounting the shared cache joins the launches a cap waits for; a cap already running is waited out first.
+    const cacheHeld = spec.kind === "session" && !spec.ownCache ? await holdCacheLaunch() : undefined;
     const made: string[] = [];
     try {
       const base = { ...ctx(), ...(envFile ? { envFile } : {}), ...(spec.kind === "build" && spec.base ? { baseDigest: baseDigest(id) } : {}) };
@@ -555,6 +591,7 @@ export function controlServer(cfg: Config, runtime: string) {
       await restore(back, e instanceof Refused ? new Problem(400, "refused", e.message) : e);
     } finally {
       claim?.release();
+      cacheHeld?.();
       if (envFile) rmSync(envFile, { force: true });
     }
     for (const b of kept) await rmBox(b.name);
@@ -967,6 +1004,61 @@ export function controlServer(cfg: Config, runtime: string) {
       const r = await docker(["volume", "rm", name]);
       if (r.exitCode === 0 || /no such volume/i.test(r.stderr)) return json(res, 200, { removed: name });
       throw new Problem(409, "in_use", r.stderr.trim().slice(0, 300));
+    }
+    // A closed task's volume loses what a reinstall brings back (dependencies, package caches, ignored build output of each repo
+    // clone); the checkouts and their changes stay. A box on the given image does it, with no network, as the box's user.
+    const tv = /^\/volumes\/(ws-[0-9a-f]{12})\/trim$/.exec(p), cap = p === "/pkg-cache/cap";
+    if (m === "POST" && (tv || cap)) {
+      const image = url.searchParams.get("image") ?? "";
+      if (!/^[a-z0-9][a-z0-9._/:@-]*$/.test(image) || (await docker(["image", "inspect", image])).exitCode !== 0) throw new Problem(400, "no_image", `${image} is not in Docker`);
+      const volume = tv?.[1] ?? PKG_CACHE_VOLUME, max = Number(url.searchParams.get("max"));
+      if (cap && !(max > 0)) throw new Problem(400, "bad_max", "a byte count");
+      if (trimming.has(volume)) throw new Problem(409, "in_use", "already being trimmed");
+      // Docker makes a named volume on first mount: one already gone is nothing to trim or cap.
+      if ((await docker(["volume", "inspect", volume])).exitCode !== 0) return json(res, 200, { trimmed: volume });
+      // Held here, in the launcher that outlives a kernel restart, so a run on the volume waits for the end of the trim (see PUT).
+      const name = `aidenhq-trim-${volume}`;
+      let release!: () => void;
+      let stopped = false;
+      trimming.set(volume, {
+        end: new Promise<void>((r) => (release = r)),
+        // A session launch that mounts the cache takes it over: its install matters more than an optional cap.
+        stop: () => {
+          stopped = true;
+          if (cap) void docker(["rm", "-f", name]);
+        },
+      });
+      try {
+        // A cap runs only once the launches in flight have their container, and never beside one that already mounts it.
+        if (cap) {
+          await cacheLaunchesDone();
+          if (stopped) return json(res, 200, { trimmed: volume });
+          if ((await docker(["ps", "-q", "--filter", `volume=${volume}`])).stdout.trim()) return json(res, 200, { trimmed: volume });
+        }
+        const script = tv ? TRIM_SCRIPT : capScript(max);
+        const args = ["--name", name, "--network", "none", `--runtime=${runtime}`, "--user", ctx().user, "-v", `${volume}:${tv ? "/workspace" : PKG_CACHE}`, "--entrypoint", "sh", image, "-c", script];
+        // A cap's container is made before it starts, so a launch that arrives in between stops it too.
+        const r = cap
+          ? await (async () => {
+              const made = await docker(["create", ...args]);
+              if (made.exitCode !== 0) return made;
+              if (stopped) {
+                await docker(["rm", "-f", name]);
+                return { ...made, exitCode: 0 };
+              }
+              const started = await docker(["start", "-a", name], { timeoutMs: 10 * 60_000 });
+              await docker(["rm", "-f", name]);
+              return started;
+            })()
+          : await docker(["run", "--rm", ...args], { timeoutMs: 10 * 60_000 });
+        // A trim cut off at its limit leaves its container deleting: stopped before the volume is let go.
+        if (r.timedOut || cap) await docker(["rm", "-f", name]);
+        if (!stopped && r.exitCode !== 0) throw new Problem(500, "trim_failed", r.stderr.trim().slice(0, 300));
+      } finally {
+        trimming.delete(volume);
+        release();
+      }
+      return json(res, 200, { trimmed: volume });
     }
     const ab = /^\/app-builds\/([^/]+)$/.exec(p);
     if (ab) {

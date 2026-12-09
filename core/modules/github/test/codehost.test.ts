@@ -32,6 +32,8 @@ const SIGNATURE = "Sent by assistant from [AidenHQ](https://aidenhq.ai)";
 const path = (r: Seen) => r.path.split("?")[0] ?? "";
 const json = (r: Seen | undefined): Record<string, unknown> => JSON.parse(r?.body.toString("utf8") || "null") as Record<string, unknown>;
 const sent = (w: GithubWorld) => w.vendor.seen.filter((r) => r.method !== "GET" && !(path(r) === "/graphql" && String(json(r).query).startsWith("query")));
+// The changed files a merge reads when it is filed (none a workflow, so the App may ask contents alone).
+const filesAnswer = (r: Seen) => (r.method === "GET" && /^\/repos\/acme\/api\/pulls\/\d+\/files$/.test(path(r)) ? { status: 200, body: [{ filename: "src/index.ts", status: "modified" }] } : undefined);
 
 // A tool call from a fresh task of the agent, whose arguments may name the task's number (its branch namespace).
 async function callIn(w: GithubWorld, tool: string, args: (n: number) => unknown, o: { agent?: AgentId; parent?: TaskId } = {}): Promise<{ result: ToolResult; task: TaskId }> {
@@ -109,6 +111,8 @@ async function mergeFrom(o: { listed: boolean; state: () => unknown; paused?: bo
   const name = o.listed ? "shipper" : "loner";
   w.hooks.review = async () => void reviews++;
   w.vendor.state.answer = (r) => {
+    const files = filesAnswer(r);
+    if (files) return files;
     const p = path(r);
     if (p === "/graphql") return { status: 200, body: o.state() };
     if (p === "/repos/acme/api/pulls/7/merge" && r.method === "PUT") return { status: 200, body: { merged: true, sha: "c".repeat(40) } };
@@ -455,6 +459,38 @@ test("a task holds only its own PR: the label goes on, a queued PR leaves the qu
   expect(sent(w)).toHaveLength(before);
 }, 120_000);
 
+test("a hold reads only the state it needs: a cut check rollup is never paged", async () => {
+  g = await world("main", MAIN);
+  const w = g;
+  const cut = mergeState();
+  const pr = cut.data.repository.pullRequest;
+  const contexts = { pageInfo: { hasNextPage: true, endCursor: "K1" }, nodes: [{ __typename: "CheckRun", databaseId: 1, name: "ci", status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-12-07T10:00:00Z", completedAt: "2026-12-07T10:05:00Z" }] };
+  cut.data.repository.pullRequest = { ...pr, commits: { nodes: [{ commit: { statusCheckRollup: { contexts } } }] } };
+  w.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/repos/acme/api") return { status: 200, body: { default_branch: "main" } };
+    if (p === "/repos/acme/api/pulls" && r.method === "POST") return { status: 201, body: { number: 7 } };
+    if (isBranchQuery(r)) return branchPrs(r, () => []);
+    if (p === "/graphql") {
+      const { headAfter, baseAfter } = z.object({ variables: z.object({ headAfter: z.string().nullish(), baseAfter: z.string().nullish() }) }).parse(json(r)).variables;
+      // A page the rollup would need is refused, as an exhausted GraphQL budget does: the hold must finish from the first read.
+      return headAfter || baseAfter ? { status: 502, body: { message: "GraphQL budget spent" } } : { status: 200, body: cut };
+    }
+    if (p.startsWith("/repos/acme/api/issues/7/labels")) return { status: 200, body: [] };
+    return { status: 404 };
+  };
+  const out: ToolResult[] = [];
+  w.h.bodies.set(w.agent, async (a) => {
+    const [t] = await w.h.q("select number from core.tasks where id = $1", [a.task]);
+    out.push(await a.tool("open", { connection: CONN, tool: "pr_open", args: { repo: "acme/api", head: `agent/${Number(t?.number)}/fix`, title: "Fix", body: "x" } }));
+    out.push(await a.tool("hold", { connection: CONN, tool: "pr_hold", args: { repo: "acme/api", number: 7 } }));
+    return {};
+  });
+  await w.h.task(w.agent);
+  await until("both calls", async () => out.length === 2);
+  expect(out.map((o) => o.kind)).toEqual(["ok", "ok"]);
+}, 60_000);
+
 test("a title edit bound to the title it was decided on is sent only while that is still the PR's title", async () => {
   g = await world("main", MAIN);
   const w = g;
@@ -491,6 +527,8 @@ test("merge waits and fails by the merge rule and code review's verdict, then me
   let state = mergeState({ checks: [{ name: "ci", conclusion: null }] });
   const w = g;
   w.vendor.state.answer = (r) => {
+    const files = filesAnswer(r);
+    if (files) return files;
     const p = path(r);
     if (p === "/graphql") return { status: 200, body: state };
     if (/^\/repos\/acme\/api\/pulls\/\d+\/merge$/.test(p) && r.method === "PUT") return { status: 200, body: { merged: true, sha: "c".repeat(40) } };
@@ -527,6 +565,8 @@ test("a cancelled check from a superseded run is no verdict: the raw-named aggre
     { name: "ci-required", conclusion: "SUCCESS" },
   ] });
   w.vendor.state.answer = (r) => {
+    const files = filesAnswer(r);
+    if (files) return files;
     const p = path(r);
     if (p === "/graphql") return { status: 200, body: state };
     if (/^\/repos\/acme\/api\/pulls\/\d+\/merge$/.test(p) && r.method === "PUT") return { status: 200, body: { merged: true, sha: "c".repeat(40) } };
@@ -575,9 +615,33 @@ test("a merge whose PR changed while it waited is rechecked before sending, and 
   g = await world("main", MAIN);
   const w = g;
   w.hooks.review = async () => void (state = mergeState({ labels: ["ship:stop"] }));
-  w.vendor.state.answer = (r) => (path(r) === "/graphql" ? { status: 200, body: state } : { status: 200, body: { merged: true, sha: "c".repeat(40) } });
+  w.vendor.state.answer = (r) => filesAnswer(r) ?? (path(r) === "/graphql" ? { status: 200, body: state } : { status: 200, body: { merged: true, sha: "c".repeat(40) } });
   expect(await w.call("pr_merge", { repo: "acme/api", number: 7, head: HEAD })).toMatchObject({ kind: "failed", error: expect.stringContaining("no longer allowed") });
   expect(sent(w)).toHaveLength(0);
+}, 60_000);
+
+test("a retarget reads a stacked PR's parent without paging its cut check rollup", async () => {
+  g = await world("main", MAIN);
+  const w = g;
+  const BASE_TIP = "9".repeat(40);
+  const parent = { number: 5, state: "MERGED", baseRefName: "main", headRefOid: BASE_TIP, baseRepository: { nameWithOwner: "acme/api" } };
+  const cut = mergeState({ base: "agent/1/base" });
+  const pr = cut.data.repository.pullRequest;
+  const contexts = { pageInfo: { hasNextPage: true, endCursor: "K1" }, nodes: [] };
+  cut.data.repository.pullRequest = { ...pr, commits: { nodes: [{ commit: { statusCheckRollup: { contexts } } }] } };
+  w.vendor.state.answer = (r) => {
+    const p = path(r);
+    if (p === "/graphql") {
+      if (doc(r) === "pr_parent") return { status: 200, body: { data: { repository: { nameWithOwner: "acme/api", ref: { target: { oid: BASE_TIP }, associatedPullRequests: { nodes: [parent] } } } } } };
+      const { headAfter, baseAfter } = z.object({ variables: z.object({ headAfter: z.string().nullish(), baseAfter: z.string().nullish() }) }).parse(json(r)).variables;
+      // A page the cut rollup would need is refused, as an exhausted GraphQL budget does: the retarget must finish from the first read.
+      return headAfter || baseAfter ? { status: 502, body: { message: "GraphQL budget spent" } } : { status: 200, body: cut };
+    }
+    if (p === "/repos/acme/api/pulls/7" && r.method === "PATCH") return { status: 200, body: { number: 7 } };
+    return { status: 404 };
+  };
+  expect(await w.call("pr_retarget", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok" });
+  expect(sent(w).filter((r) => r.method === "PATCH").map((r) => json(r))).toEqual([{ base: "main" }]);
 }, 60_000);
 
 test("a stacked PR waits on its parent, then moves onto the default branch once the parent merged there, and says so at once", async () => {
@@ -701,6 +765,8 @@ test("on a merge-queue branch a ready PR enters the queue at its head, then wait
   const w = g;
   let state = mergeState({ queue: true, merge: "BLOCKED" });
   w.vendor.state.answer = (r) => {
+    const files = filesAnswer(r);
+    if (files) return files;
     const p = path(r);
     if (p === "/graphql" && String(json(r).query).startsWith("mutation")) return { status: 200, body: { data: { enqueuePullRequest: { mergeQueueEntry: { id: "MQE_1" } } } } };
     if (p === "/graphql") return { status: 200, body: state };
@@ -791,6 +857,8 @@ test("a merge whose answer was lost is proved only by its own mark: an open PR o
   let mark = "";
   let merged: { message: string } | undefined;
   w.vendor.state.answer = (r) => {
+    const files = filesAnswer(r);
+    if (files) return files;
     const p = path(r);
     if (p === "/graphql") return { status: 200, body: mergeState() };
     if (p === "/repos/acme/api/pulls/7/merge") {
@@ -817,6 +885,8 @@ test("a merge whose answer was lost is proved only by its own mark: an open PR o
 
   // An answer dropped after GitHub merged it with this write's mark is delivered at once, never parked as unknown.
   w.vendor.state.answer = (r) => {
+    const files = filesAnswer(r);
+    if (files) return files;
     const p = path(r);
     if (p === "/graphql") return { status: 200, body: mergeState() };
     if (p === "/repos/acme/api/pulls/7/merge") {
@@ -1027,6 +1097,138 @@ test("pr_state says a writer approved even past the first page of opinions, and 
   g.vendor.state.answer = (r) => (path(r) === "/graphql" ? { status: 200, body: mergeState() } : { status: 404 });
   expect(await g.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ result: { approved: false, open_threads: [] } });
 });
+
+test("a head's check contexts are read past the first hundred, so a re-run's newest run decides the merge", async () => {
+  g = await world("main", MAIN);
+  const w = g;
+  const run = (name: string, databaseId: number, conclusion: string, required = true) => ({ __typename: "CheckRun", databaseId, name, status: "COMPLETED", conclusion, startedAt: "2026-12-07T10:00:00Z", completedAt: "2026-12-07T10:05:00Z", isRequired: required });
+  const first = { pageInfo: { hasNextPage: true, endCursor: "K1" }, nodes: [run("ci-required", 1, "FAILURE"), ...Array.from({ length: 99 }, (_, i) => run(`check-${i}`, 100 + i, "SUCCESS"))] };
+  // The newer run of a name wins by its id; an informational red one on the same later page does not gate.
+  const rest = { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [run("ci-required", 500, "SUCCESS"), run("legacy-tree", 501, "FAILURE", false)] };
+  const state = (headAfter?: string, moved = false) => {
+    const s = mergeState({ checks: [] });
+    const pr = s.data.repository.pullRequest;
+    return { data: { repository: { ...s.data.repository, pullRequest: { ...pr, commits: { nodes: [{ commit: { oid: headAfter === "K1" && moved ? "b".repeat(40) : HEAD, statusCheckRollup: { contexts: headAfter === "K1" ? rest : first } } }] } } } } };
+  };
+  let moved = false;
+  w.vendor.state.answer = (r) => {
+    if (path(r) !== "/graphql") return { status: 404 };
+    const { headAfter } = z.object({ variables: z.object({ headAfter: z.string().nullish() }) }).parse(json(r)).variables;
+    return { status: 200, body: state(headAfter ?? undefined, moved) };
+  };
+  expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "merge", method: "squash", via: "direct" } } });
+  // A head that moved between pages leaves the rollup cut, so no other commit's checks judge it.
+  moved = true;
+  expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "fail", why: expect.stringContaining("more than 100 checks on its head") } } });
+}, 60_000);
+
+test("a base's check contexts are read past the first hundred, so its aggregate gate on a later page is seen coming", async () => {
+  g = await world("main", MAIN);
+  const w = g;
+  const job = (name: string, databaseId: number) => ({ __typename: "CheckRun", databaseId, name, status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-12-07T10:00:00Z", completedAt: "2026-12-07T10:05:00Z" });
+  const first = { pageInfo: { hasNextPage: true, endCursor: "B1" }, nodes: Array.from({ length: 100 }, (_, i) => job(`job-${i}`, 100 + i)) };
+  const rest = { pageInfo: { hasNextPage: false, endCursor: null }, nodes: [job("ci-required", 300)] };
+  const state = (baseAfter?: string) => {
+    const s = mergeState({ checks: [{ name: "lint", conclusion: "SUCCESS" }] });
+    const pr = s.data.repository.pullRequest;
+    return { data: { repository: { ...s.data.repository, pullRequest: { ...pr, baseRef: { target: { oid: "c".repeat(40), statusCheckRollup: { contexts: baseAfter === "B1" ? rest : first } } } } } } };
+  };
+  w.vendor.state.answer = (r) => {
+    if (path(r) !== "/graphql") return { status: 404 };
+    const { baseAfter } = z.object({ variables: z.object({ baseAfter: z.string().nullish() }) }).parse(json(r)).variables;
+    return { status: 200, body: state(baseAfter ?? undefined) };
+  };
+  expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "wait", why: "checks are still running on its head" } } });
+}, 60_000);
+
+test("a head that already carries the aggregate gate never pages its base's check contexts", async () => {
+  g = await world("main", MAIN);
+  const w = g;
+  const job = (name: string, databaseId: number) => ({ __typename: "CheckRun", databaseId, name, status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-12-07T10:00:00Z", completedAt: "2026-12-07T10:05:00Z" });
+  const base = { pageInfo: { hasNextPage: true, endCursor: "B1" }, nodes: Array.from({ length: 100 }, (_, i) => job(`job-${i}`, 100 + i)) };
+  const state = () => {
+    const s = mergeState({ checks: [{ name: "ci-required", conclusion: "SUCCESS" }] });
+    const pr = s.data.repository.pullRequest;
+    return { data: { repository: { ...s.data.repository, pullRequest: { ...pr, baseRef: { target: { oid: "c".repeat(40), statusCheckRollup: { contexts: base } } } } } } };
+  };
+  w.vendor.state.answer = (r) => (path(r) === "/graphql" ? { status: 200, body: state() } : { status: 404 });
+  expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "merge", method: "squash", via: "direct" } } });
+  // `decide` reads the base only when the head lacks the gate, so its pages are never fetched.
+  expect(w.vendor.seen.filter((r) => path(r) === "/graphql" && z.object({ variables: z.object({ baseAfter: z.string().nullish() }) }).parse(json(r)).variables.baseAfter)).toEqual([]);
+}, 60_000);
+
+test("pr_state pages a head's checks by name, so a head with hundreds of them still fits a reply", async () => {
+  g = await world("main", MAIN);
+  const w = g;
+  const run = (name: string, databaseId: number) => ({ __typename: "CheckRun", databaseId, name, status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-12-07T10:00:00Z", completedAt: "2026-12-07T10:05:00Z", isRequired: true });
+  const names = (dropped: boolean) => ["ci-required", ...Array.from({ length: 199 }, (_, i) => `job-${String(i).padStart(3, "0")}`)].filter((n) => !(dropped && n === "job-001"));
+  const pageOf = (dropped: boolean, from: number, hasNextPage: boolean) => ({ pageInfo: { hasNextPage, endCursor: hasNextPage ? "K1" : null }, nodes: names(dropped).slice(from, from + 100).map((n, i) => run(n, 1000 + i)) });
+  let dropped = false;
+  const state = (headAfter?: string) => {
+    const s = mergeState({ checks: [] });
+    const pr = s.data.repository.pullRequest;
+    return { data: { repository: { ...s.data.repository, pullRequest: { ...pr, commits: { nodes: [{ commit: { oid: HEAD, statusCheckRollup: { contexts: headAfter === "K1" ? pageOf(dropped, 100, false) : pageOf(dropped, 0, true) } } }] } } } } };
+  };
+  w.vendor.state.answer = (r) => {
+    if (path(r) !== "/graphql") return { status: 404 };
+    const { headAfter } = z.object({ variables: z.object({ headAfter: z.string().nullish() }) }).parse(json(r)).variables;
+    return { status: 200, body: state(headAfter ?? undefined) };
+  };
+  const page = async (checks_from?: string) => (await w.call("pr_state", { repo: "acme/api", number: 7, ...(checks_from === undefined ? {} : { checks_from }) })) as { kind: string; result: { checks: { name: string }[]; next_checks_from?: string } };
+  const one = await page();
+  expect(one.kind).toBe("ok");
+  expect(one.result.checks.length).toBeLessThan(names(false).length);
+  // The cursor is the last name on the page, so a check that drops out of the list between calls moves no boundary:
+  // an index would start the next page one name later and skip the one that shifted into its place.
+  expect(one.result.next_checks_from).toBe(`run:${one.result.checks.at(-1)?.name}`);
+  const cursor = names(false).findIndex((n) => n === one.result.checks.at(-1)?.name);
+  dropped = true;
+  const two = await page(one.result.next_checks_from);
+  expect(two.result.checks[0]?.name).toBe(names(false)[cursor + 1]);
+  expect(two.result.checks[0]?.name).not.toBe(names(true)[one.result.checks.length]);
+  expect([...one.result.checks, ...two.result.checks].map((c) => c.name)).toEqual(names(false));
+  expect(two.result.next_checks_from).toBeUndefined();
+}, 60_000);
+
+test("a check page GitHub errors on leaves the rollup cut, so pr_state still answers", async () => {
+  g = await world("main", MAIN);
+  const w = g;
+  const run = (name: string, databaseId: number) => ({ __typename: "CheckRun", databaseId, name, status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-12-07T10:00:00Z", completedAt: "2026-12-07T10:05:00Z", isRequired: true });
+  const first = { pageInfo: { hasNextPage: true, endCursor: "K1" }, nodes: Array.from({ length: 100 }, (_, i) => run(`job-${i}`, 100 + i)) };
+  const state = () => {
+    const s = mergeState({ checks: [] });
+    const pr = s.data.repository.pullRequest;
+    return { data: { repository: { ...s.data.repository, pullRequest: { ...pr, commits: { nodes: [{ commit: { oid: HEAD, statusCheckRollup: { contexts: first } } }] } } } } };
+  };
+  w.vendor.state.answer = (r) => {
+    if (path(r) !== "/graphql") return { status: 404 };
+    const { headAfter } = z.object({ variables: z.object({ headAfter: z.string().nullish() }) }).parse(json(r)).variables;
+    // GitHub answers the second page with a GraphQL error (a 502 reads the same after its retries): the read must not fail.
+    return headAfter ? { status: 200, body: { errors: [{ message: "the answer was lost" }] } } : { status: 200, body: state() };
+  };
+  expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "fail", why: expect.stringContaining("more than 100 checks on its head") } } });
+}, 60_000);
+
+test("a cut head's check pages are never joined by the base's pages", async () => {
+  g = await world("main", MAIN);
+  const w = g;
+  const job = (name: string, databaseId: number) => ({ __typename: "CheckRun", databaseId, name, status: "COMPLETED", conclusion: "SUCCESS", startedAt: "2026-12-07T10:00:00Z", completedAt: "2026-12-07T10:05:00Z" });
+  const head = { pageInfo: { hasNextPage: true, endCursor: "K1" }, nodes: Array.from({ length: 100 }, (_, i) => job(`job-${i}`, 100 + i)) };
+  const base = { pageInfo: { hasNextPage: true, endCursor: "B1" }, nodes: Array.from({ length: 100 }, (_, i) => job(`base-${i}`, 300 + i)) };
+  const state = () => {
+    const s = mergeState({ checks: [] });
+    const pr = s.data.repository.pullRequest;
+    return { data: { repository: { ...s.data.repository, pullRequest: { ...pr, commits: { nodes: [{ commit: { oid: HEAD, statusCheckRollup: { contexts: head } } }] }, baseRef: { target: { oid: "c".repeat(40), statusCheckRollup: { contexts: base } } } } } } };
+  };
+  w.vendor.state.answer = (r) => {
+    if (path(r) !== "/graphql") return { status: 404 };
+    const { headAfter } = z.object({ variables: z.object({ headAfter: z.string().nullish() }) }).parse(json(r)).variables;
+    // The head's second page is refused: the rollup stays cut, and `decide` refuses it before it ever reads the base.
+    return headAfter ? { status: 200, body: { errors: [{ message: "the answer was lost" }] } } : { status: 200, body: state() };
+  };
+  expect(await w.call("pr_state", { repo: "acme/api", number: 7 })).toMatchObject({ kind: "ok", result: { merge: { do: "fail", why: expect.stringContaining("more than 100 checks on its head") } } });
+  expect(w.vendor.seen.filter((r) => path(r) === "/graphql" && z.object({ variables: z.object({ baseAfter: z.string().nullish() }) }).parse(json(r)).variables.baseAfter)).toEqual([]);
+}, 60_000);
 
 test("only the checks the base branch requires gate a merge: a red non-required one is informational, and a branch that requires none gates on all", async () => {
   g = await world("nocr", { publish: {} });

@@ -289,7 +289,7 @@ test("the owner's private key reaches the service from the vault alone: no write
   expect(await check()).toMatchObject({ kind: "ok", result: { checked: [{ name: "vm-one", state: "ok" }] } });
   expect(x.seen.some((c) => c.method === "PUT" && c.path === "/keys")).toBe(true);
   // Nothing durable holds the text: every table of the core and of the module is read for the marker.
-  const tables = await w.q("select table_schema as s, table_name as t from information_schema.tables where table_type = 'BASE TABLE' and (table_schema = 'core' or table_schema = 'mod_server-manager')");
+  const tables = await w.q("select table_schema as s, table_name as t from information_schema.tables where table_type = 'BASE TABLE' and (table_schema = 'core' or table_schema = 'mod_server_manager')");
   for (const t of tables as { s: string; t: string }[]) {
     const hit = await w.q(`select 1 from "${t.s}"."${t.t}" r where r::text like '%UNIQUE-MARKER%' limit 1`);
     expect(hit, `${t.s}.${t.t} holds the key`).toHaveLength(0);

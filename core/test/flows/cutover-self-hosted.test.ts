@@ -17,6 +17,8 @@ const SECRET = "c0ffee".repeat(10) + "abcd";
 const ADDRESS = `http://${serviceName("primer", "primer-server")}:3000/mcp`;
 const PRIMER_YAML = `
 protocol: 2
+version: 1.0.0
+core: ^1.0.0
 name: primer
 title: Primer
 description: test

@@ -98,7 +98,24 @@ function doorOriginOf(e: Exposure): string | undefined {
 }
 
 type Service = Record<string, unknown>;
-const log = { driver: "json-file", options: { "max-size": "10m", "max-file": "3" } };
+// journald keeps a container's log past a recreate (an update recreates the kernel): `journalctl CONTAINER_NAME=aidenhq-kernel-1`;
+// `docker logs` still reads the current container.
+const log = { driver: "journald" };
+
+/**
+ * Postgres's memory settings from the host's RAM, pgtune's "mixed" profile (github.com/le0pard/pgtune), buffers and work memory
+ * never below Postgres's defaults; pg_stat_statements is preloaded. Without the RAM (a test render) only the preload is set.
+ */
+function postgresArgs(memoryBytes?: number): string[] {
+  const args = ["postgres", "-c", "shared_preload_libraries=pg_stat_statements"];
+  if (!memoryBytes) return args;
+  const mb = Math.floor(memoryBytes / 2 ** 20);
+  const shared = Math.max(128, Math.floor(mb / 4));
+  // (RAM - shared_buffers) / ((max_connections + parallel workers) * 3), halved for a mixed workload.
+  const work = Math.max(4, Math.floor((mb - shared) / ((100 + 8) * 3) / 2));
+  const settings = { shared_buffers: shared, effective_cache_size: Math.floor((mb * 3) / 4), maintenance_work_mem: Math.min(2048, Math.max(64, Math.floor(mb / 16))), work_mem: work };
+  return [...args, ...Object.entries(settings).flatMap(([k, v]) => ["-c", `${k}=${v}MB`])];
+}
 
 // A foreign-runtime module's compose fragment (voice, a TDLib session): the only module code the updater runs. It joins only the
 // internal network, asks for no privilege, and keeps its state in Docker named volumes (`<volume>:<absolute path in the container>`):
@@ -212,10 +229,13 @@ function caddy(m: CoreManifest, e: Exposure, paths: Paths, door: boolean, caddyf
 }
 
 /** The compose file for one release and one exposure. `foreignEnabled` and `foreignEnv` are what the kernel's `PUT /config` lists (for a module's own services, `foreignEnv` holds its settings' values by key). */
-export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boolean; /** A module door exists: 8447 is published only then. */ moduleDoor?: boolean; /** The sha256 of the board Caddy's file, and of the front door's: each a label on its service. */ caddyfile?: string; frontCaddyfile?: string; foreignEnabled?: string[]; foreignEnv?: Record<string, Record<string, string>>; workspace?: string; front?: Front; /** The local and third-party modules' own containers the kernel sent, and whether this host has runsc (their runtime). */ moduleServices?: ModuleServiceSpec[]; runsc?: boolean }, paths: Paths = Paths): string {
+export function renderCompose(m: CoreManifest, e: Exposure, o: { launcher: boolean; /** A module door exists: 8447 is published only then. */ moduleDoor?: boolean; /** The sha256 of the board Caddy's file, and of the front door's: each a label on its service. */ caddyfile?: string; frontCaddyfile?: string; foreignEnabled?: string[]; foreignEnv?: Record<string, Record<string, string>>; workspace?: string; front?: Front; /** The local and third-party modules' own containers the kernel sent, and whether this host has runsc (their runtime). */ moduleServices?: ModuleServiceSpec[]; runsc?: boolean; /** The host's RAM: Postgres's memory settings follow it. */ memoryBytes?: number }, paths: Paths = Paths): string {
   const services: Record<string, Service> = {
     postgres: {
       image: m.images.postgres,
+      command: postgresArgs(o.memoryBytes),
+      // Parallel queries share memory through /dev/shm; Docker's 64 MB default fails them once work_mem grows.
+      shm_size: "1g",
       restart: "unless-stopped",
       env_file: [`${paths.opt}/postgres.env`],
       volumes: [`${paths.data}/postgres:/var/lib/postgresql`],

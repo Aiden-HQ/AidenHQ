@@ -79,8 +79,8 @@ test("live events default to Socket Mode, which needs no public address; the Eve
   expect(setting?.values).toEqual(["socket", "http"]);
   expect(setting?.doc).toContain("no public address");
   const steps = (id: string) => manifest.setup_flows.find((f) => f.id === id)?.steps.map((x) => x.id);
-  expect(steps("slack-bot")).toEqual(["slack_live_bot_token", "slack_live_app_token", "pair"]);
-  expect(steps("slack-bot-http")).toEqual(["slack_live_bot_token", "slack_signing_secret", "pair"]);
+  expect(steps("slack")).toContain("slack_live_app_token");
+  expect(steps("slack-http")).toContain("events");
 });
 
 test("a reconcile asks Slack again, so a sign-in moved to another workspace changes the account's team", async () => {

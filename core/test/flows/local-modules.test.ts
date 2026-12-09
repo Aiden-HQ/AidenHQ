@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { cutoverPart, checkLocalModules } from "../../src/cutover/index.ts";
-import { appSources } from "../../src/modhost/index.ts";
+import { appSources, readNamed } from "../../src/modhost/index.ts";
 import { loginPool } from "../../src/store/index.ts";
 import { fixtures, hostWorld, type HostWorld } from "../modhost-world.ts";
 import { testDecl } from "../sources-fixture.ts";
@@ -27,10 +27,10 @@ test("the checker names what the loader would refuse: a skill's ungranted tool, 
   const put = (path: string, text: string) => (mkdirSync(join(dir, path, ".."), { recursive: true }), writeFileSync(join(dir, path), text));
   const agent = (key: string, extra: string) => `  ${key}:\n    name: ${key}\n    description: a synthetic agent\n${extra}`;
   // keeper's routine runs as feeder's agent; feeder's agent reports to keeper's: a cycle.
-  put("keeper/manifest.yaml", `protocol: 2\nname: keeper\ntitle: Keeper\ndescription: d\nagents:\n${agent("keeper", "    skills: [keeper.post]\n    connections:\n      slack_bot: [slack_post]\n")}routines:\n  feed:\n    title: Feed\n    agent: feeder\n    description: d\n    schedules:\n      - schedule: "0 * * * *"\n`);
+  put("keeper/manifest.yaml", `protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: keeper\ntitle: Keeper\ndescription: d\nagents:\n${agent("keeper", "    skills: [keeper.post]\n    connections:\n      slack_bot: [slack_post]\n")}routines:\n  feed:\n    title: Feed\n    agent: feeder\n    description: d\n    schedules:\n      - schedule: "0 * * * *"\n`);
   put("keeper/agents/keeper/AGENTS.md", "# keeper\n");
   put("keeper/skills/post/SKILL.md", "---\nname: post\ndescription: d\ntools: [ slack_bot.slack_post, glean.search ]\n---\nbody\n");
-  put("feeder/manifest.yaml", `protocol: 2\nname: feeder\ntitle: Feeder\ndescription: d\nagents:\n${agent("feeder", "    reports_to: keeper\n")}`);
+  put("feeder/manifest.yaml", `protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: feeder\ntitle: Feeder\ndescription: d\nagents:\n${agent("feeder", "    reports_to: keeper\n")}`);
   put("feeder/agents/feeder/AGENTS.md", "# feeder\n");
   const r = checkLocalModules(dir, join(import.meta.dir, "../../modules"));
   expect(r.problems).toContain("keeper: agent keeper lists skill keeper.post, which calls glean.search: grant keeper that tool under connections, or drop the skill");
@@ -74,4 +74,51 @@ test("each local module loads and its apps read their declared sources", async (
   expect(String(await read("planner-board"))).toContain("permission denied");
   // Its source stays required ingest while the app is enabled.
   expect(await w.tx((x) => appSources(x.tx, w.ws))).toEqual(["test"]);
+}, 60_000);
+
+test("official names are reserved: a local module using one refuses the name loudly, never silently skipped", async () => {
+  const local = mkdtempSync(join(tmpdir(), "local-clash-"));
+  mkdirSync(join(local, "probe"));
+  writeFileSync(join(local, "probe", "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: probe\ntitle: Mine\ndescription: The owner's own module, named like an official one.\n");
+  const w = await hostWorld({ dirs: { local } });
+  try {
+    const [row] = await w.q("select tier, state, why from core.modules where workspace_id = $1 and name = 'probe'", [w.ws]);
+    expect(row).toMatchObject({ tier: "official", state: "refused" });
+    expect(String(row?.why)).toContain(`probe is an official module's name, and the local module at ${join(local, "probe")} uses it too: official names are reserved, so rename that module`);
+    expect(w.host.registry.modules.has("probe")).toBe(false);
+  } finally {
+    await w.close();
+  }
+}, 60_000);
+
+test("local modules pinned before manifests named their version still load, as 1.0.0 (the library included)", async () => {
+  const local = mkdtempSync(join(tmpdir(), "local-unversioned-"));
+  for (const name of ["library", "notes"]) {
+    mkdirSync(join(local, name));
+    writeFileSync(join(local, name, "manifest.yaml"), `protocol: 2\nname: ${name}\ntitle: ${name}\ndescription: A local module written before version and core.\n`);
+  }
+  const w = await hostWorld({ dirs: { local } });
+  try {
+    expect(await w.q("select name, state, version from core.modules where workspace_id = $1 and tier = 'local' order by name", [w.ws])).toEqual([
+      { name: "library", state: "loaded", version: "1.0.0" },
+      { name: "notes", state: "loaded", version: "1.0.0" },
+    ]);
+  } finally {
+    await w.close();
+  }
+}, 60_000);
+
+test("turning an official module on while an unpinned third-party folder's manifest takes its name keeps it refused", async () => {
+  const tp = mkdtempSync(join(tmpdir(), "tp-clash-"));
+  writeFileSync(join(tp, "manifest.yaml"), "protocol: 2\nversion: 1.0.0\ncore: ^1.0.0\nname: probe\ntitle: Theirs\ndescription: A third-party module named like an official one.\n");
+  const w = await hostWorld({ dirs: { thirdParty: [tp] } });
+  try {
+    const why = async () => String((await w.q("select why from core.modules where workspace_id = $1 and name = 'probe'", [w.ws]))[0]?.why);
+    expect(await why()).toContain("probe is an official module's name, and the third-party module");
+    // Turned on while the host runs, the module is read again: the live read finds the same clash.
+    const got = await readNamed(w.core.store, w.ws, { official: join(fixtures, "official"), thirdParty: [tp] }, "probe", { bundles: { lib: "", out: "", sdk: "", builder: "" }, sandbox: { unavailable: "test" } });
+    expect(got?.why).toContain("probe is an official module's name, and the third-party module");
+  } finally {
+    await w.close();
+  }
 }, 60_000);

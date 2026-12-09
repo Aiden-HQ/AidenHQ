@@ -1,5 +1,5 @@
-// The `intake` connection's tools: the agent's reads and outcomes, day 0 and learned rules, and the owner's own two from
-// Intake's page (intake_rule_add, intake_rule_undo), which no agent is granted and which refuse a call from an attempt.
+// The `intake` connection's tools: the agent's reads and outcomes, day 0, and the owner's ignore list: intake_rule_add
+// and intake_rule_undo, from Intake's page or an owner-authority run (Aiden asked by the owner); any other attempt is refused.
 import { createHash } from "node:crypto";
 import type { HostApi } from "@aidenhq/core-sdk";
 import { alertScope, conv, fromOwner, isPin, keysOf, matchOf, messageAt, objectOf, settle, type Ev } from "./rules.ts";
@@ -12,9 +12,6 @@ export const OUTCOMES = ["nothing", "owner", "agent", "alert", "note", "closed"]
 type Outcome = (typeof OUTCOMES)[number];
 export const BATCH_ITEMS = 20;
 export const DAY0_MAX = 50;
-export const LEARN_RUN = 20;
-const LEARN_WINDOW_MS = 14 * 864e5;
-const PROPOSAL_MS = 864e5;
 const PAGE_CHARS = 6000;
 // One alert per conversation in this window (the legacy notify's alert window); a later message that changes the ask alerts again.
 const ALERT_WINDOW_MS = 60 * 60_000;
@@ -28,9 +25,9 @@ const fail = (message: string): never => {
   throw new Error(message);
 };
 
-/** The owner's page tools refuse anything an agent's attempt calls. */
+/** The ignore list is the owner's: Intake's page, or a run that carries the owner's own authority (the owner asked Aiden). */
 const ownerOnly = (ctx: HostApi, name: string) => {
-  if (ctx.call.ref) fail(`Refused: ${name} is the owner's, from Intake's page.`);
+  if (ctx.call.ref && ctx.call.ref.authority !== "owner") fail(`Refused: ${name} is the owner's, from Intake's page.`);
 };
 
 /** When the owner, or a bot, wrote in the conversation after this item: the answer that makes an ask stale. */
@@ -105,33 +102,11 @@ function decisionsOf(a: Record<string, unknown>): Decision[] {
   });
 }
 
-/** Learned-rule candidates: a key whose last LEARN_RUN decisions in the window agree, with no owner or learned rule on it. */
-async function candidates(q: Query, keys: string[], now: number, opts: { proposed?: boolean } = {}): Promise<{ key: string; action: string }[]> {
-  const out: { key: string; action: string }[] = [];
-  for (const key of new Set(keys)) {
-    const ruled = await q("select 1 from rules where key = $1", [key]);
-    if (ruled.rowCount) continue;
-    const p = (await q("select state, after from proposals where key = $1", [key])).rows[0];
-    // A key already proposed waits a day for its intake_rule_learn (then counts as dropped); an active one has its rule.
-    const abandoned = p?.state === "proposed" && now - ms(p.after) > PROPOSAL_MS;
-    if (p && p.state !== "dropped" && !abandoned && !(opts.proposed && p.state === "proposed")) continue;
-    const since = Math.max(now - LEARN_WINDOW_MS, p && (p.state === "dropped" || abandoned) ? ms(p.after) : 0);
-    const { rows } = await q("select outcome from decisions where key = $1 and at > $2 order by at desc, seq desc limit $3", [key, new Date(since), LEARN_RUN]);
-    if (rows.length < LEARN_RUN || new Set(rows.map((r) => r.outcome)).size !== 1) continue;
-    const o = String(rows[0]?.outcome);
-    const action = o === "nothing" ? "drop" : o === "owner" ? "route:owner" : o.startsWith("agent:") ? `route:${o.slice(6)}` : undefined;
-    if (action) out.push({ key, action });
-  }
-  return out;
-}
-
 async function decide(a: Record<string, unknown>, ctx: HostApi) {
   const ds = decisionsOf(a);
   return ctx.db.tx(async ({ query: q }) => {
     const c = await base(ctx, q);
-    const out: { decided: number; already: string[]; unknown: string[]; close: string[]; propose: { key: string; action: string }[]; quiet?: string[]; refused?: { item: string; why: string }[] } = { decided: 0, already: [], unknown: [], close: [], propose: [] };
-    const keys: string[] = [];
-    const now = Date.now();
+    const out: { decided: number; already: string[]; unknown: string[]; close: string[]; quiet?: string[]; refused?: { item: string; why: string }[] } = { decided: 0, already: [], unknown: [], close: [] };
     for (const d of ds) {
       const row = (await q(`select conv, ev, state, owner, (${HELD}) as held from items where id = $1 for update`, [d.item, claimOf(ctx)])).rows[0];
       const ev = row ? asEv(row.ev) : undefined;
@@ -159,13 +134,8 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
         }
       }
       await q("update items set state = 'decided', outcome = $2, decided_at = now() where id = $1", [d.item, outcome]);
-      // A pin names the owner who reacted: it teaches no rule and no sender key.
+      // A pin names the owner who reacted: it names no sender.
       const senderKeys = isPin(ev) ? [] : keysOf(ev, c);
-      // An ask the owner answered first says nothing about the sender: it is not evidence for a learned rule.
-      for (const k of stale ? [] : senderKeys) {
-        await q("insert into decisions (item, key, outcome) values ($1, $2, $3) on conflict do nothing", [d.item, k.key, outcome]);
-        keys.push(k.key);
-      }
       // A task filed for an ask answered meanwhile is closed by the agent, unless it already tracks the conversation.
       if (stale && d.task && !(await q("select 1 from markers where task = $1", [d.task])).rowCount) out.close.push(d.task);
       // A task handed to a teammate is theirs: its conversation is not noted on.
@@ -188,8 +158,6 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
       }
       out.decided++;
     }
-    out.propose = await candidates(q, keys, now);
-    for (const p of out.propose) await q("insert into proposals (key, state) values ($1, 'proposed') on conflict (key) do update set state = 'proposed', after = now()", [p.key]);
     return out;
   });
 }
@@ -273,7 +241,7 @@ async function status(q: Query) {
   const oldest = (await q("select ev, at from items where state = 'queued' and (claim is null or claim_at < now() - interval '30 minutes') order by seq limit 10")).rows.map((r) => {
     const e = isMap(r.ev) ? r.ev : {};
     const data = isMap(e.data) ? e.data : {};
-    return { connection: e.connection, author: e.author, author_name: e.author_name, resource_name: data.resource_name, url: e.url, at: new Date(ms(r.at)).toISOString() };
+    return { connection: e.connection, author: e.author, author_name: e.author_name, resource: e.resource, resource_name: data.resource_name, url: e.url, at: new Date(ms(r.at)).toISOString() };
   });
   return { rejected, pending: Number(s?.pending ?? 0), deciding: Number(s?.deciding ?? 0), oldest_at: s?.oldest ? new Date(ms(s.oldest)).toISOString() : null, oldest_items: oldest, today: Object.fromEntries(today.map((r) => [String(r.action), Number(r.n)])) };
 }
@@ -324,27 +292,7 @@ async function decisionsRecent(a: Record<string, unknown>, ctx: HostApi) {
   return { decisions };
 }
 
-async function learn(a: Record<string, unknown>, ctx: HostApi) {
-  const key = typeof a.key === "string" && KEY.test(a.key) ? a.key : fail("key is <connection>|author|<sender> or <connection>|resource|<channel>");
-  const action = typeof a.action === "string" && ACTION.test(a.action) ? a.action : fail("action is drop, route:owner or route:<agent>");
-  return ctx.db.tx(async ({ query: q }) => {
-    const proposed = (await candidates(q, [key], Date.now(), { proposed: true })).find((p) => p.key === key);
-    // The decisions must still agree, and still on this action: a rule is learned from them, never asserted.
-    // A route to a teammate is checked against the directory now; it is checked again each time it matches.
-    const target = action.startsWith("route:") && action !== "route:owner" ? action.slice(6) : undefined;
-    const reason = !proposed || proposed.action !== action ? "the recent decisions no longer agree on this action, or a rule covers these items already" : target ? (await refuser(ctx.host, [key.split("|")[0] ?? ""]))(target, key.split("|")[0] ?? "") : undefined;
-    if (reason) {
-      await q("insert into proposals (key, state) values ($1, 'dropped') on conflict (key) do update set state = 'dropped', after = now()", [key]);
-      if (target) await q("insert into rejections (source, key, target, reason) values ($1, $2, $3, $4) on conflict (source) do update set reason = excluded.reason, at = now()", [`learned:${key}`, key, target, reason]);
-      return { ok: false, text: `Nothing was learned: ${reason}.` };
-    }
-    await q("insert into rules (origin, match, action, key, name, source) values ('learned', $1, $2, $3, $4, $5) on conflict (source) do update set match = excluded.match, action = excluded.action", [JSON.stringify(matchOf(key)), action, key, typeof a.name === "string" ? a.name.slice(0, 200) : null, `learned:${key}`]);
-    await q("insert into proposals (key, state) values ($1, 'active') on conflict (key) do update set state = 'active'", [key]);
-    return { ok: true, text: `Learned rule active: ${action} for ${key}. The owner can undo it on Intake's page.` };
-  });
-}
-
-/** The owner's "Never show me this": the latest word on a key wins, so a learned or earlier owner rule on it goes. */
+/** The owner's "Never show me this": the latest word on a key wins, so an earlier owner rule on it goes. */
 async function ruleAdd(a: Record<string, unknown>, ctx: HostApi) {
   ownerOnly(ctx, "intake_rule_add");
   const key = typeof a.key === "string" && KEY.test(a.key) ? a.key : fail("key is <connection>|author|<sender> or <connection>|resource|<channel>");
@@ -363,10 +311,8 @@ async function ruleUndo(a: Record<string, unknown>, ctx: HostApi) {
   ownerOnly(ctx, "intake_rule_undo");
   const id = Number.isInteger(a.id) ? Number(a.id) : fail("id is the rule's id");
   return ctx.db.tx(async ({ query: q }) => {
-    const r = (await storedRules(q)).find((x) => x.id === id) ?? fail("only your own and learned rules can be undone");
+    if (!(await storedRules(q)).some((x) => x.id === id)) fail("only your own rules can be undone");
     await q("delete from rules where id = $1", [id]);
-    // An undone learned rule is proposed again only after the next run of decisions.
-    if (r.origin === "learned" && r.key) await q("update proposals set state = 'dropped', after = now() where key = $1", [r.key]);
     return { removed: id };
   });
 }
@@ -377,7 +323,6 @@ export const intakeTools = {
   intake_decide: (input: unknown, ctx: HostApi) => decide(args(input), ctx),
   intake_day0: (input: unknown, ctx: HostApi) => day0(args(input), ctx),
   intake_decisions_recent: (input: unknown, ctx: HostApi) => decisionsRecent(args(input), ctx),
-  intake_rule_learn: (input: unknown, ctx: HostApi) => learn(args(input), ctx),
   intake_rule_add: (input: unknown, ctx: HostApi) => ruleAdd(args(input), ctx),
   intake_rule_undo: (input: unknown, ctx: HostApi) => ruleUndo(args(input), ctx),
 };

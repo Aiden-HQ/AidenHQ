@@ -28,6 +28,8 @@ function sourceModule(base: string): string {
   writeFileSync(
     join(dir, "manifest.yaml"),
     `protocol: 2
+version: 1.0.0
+core: ^1.0.0
 name: signedsrc
 title: Signed source
 description: A source on a connection the owner signs in to.

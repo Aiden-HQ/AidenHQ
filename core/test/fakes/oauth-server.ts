@@ -16,14 +16,14 @@ export function oauthServer(o: { expiresIn?: number; openid?: boolean; nested?: 
   const codes = new Map<string, { client: string; redirect: string; challenge: string; scope: string }>();
   const refreshes = new Map<string, string>();
   const devices = new Map<string, { user: string; approved: boolean; client: string }>();
-  const stats = { register: 0, refresh: 0, tokens: 0, followed: 0, deviceClients: [] as string[], revoked: [] as string[] };
+  const stats = { register: 0, refresh: 0, tokens: 0, followed: 0, deviceClients: [] as string[], revoked: [] as string[], registered: [] as unknown[] };
   // `hold`: a refresh answers only once the test releases it.
   // `redirect`: the token endpoint answers a same-origin 307, which a client must not follow.
   // `clientSecret`: the code exchange must carry exactly this secret (in the body or as Basic auth), else invalid_client.
   // `tokenBody`: the token endpoint answers 200 with this raw text instead of a token.
   // `failRefresh`: the next N refresh calls answer `failStatus` (a token endpoint outage), then a refresh succeeds.
   // `rateLimit`: every refresh answers 429. `failThenRefuse`: the first refresh answers `failStatus`, the next invalid_grant.
-  const cfg: { expiresIn: number; revoked: boolean; redirect: boolean; revokeStatus: number; clientSecret?: string; tokenBody?: string; hold?: Promise<void>; failRefresh: number; failStatus: number; rateLimit: boolean; failThenRefuse: boolean } = { expiresIn: o.expiresIn ?? 3600, revoked: false, redirect: false, revokeStatus: 200, failRefresh: 0, failStatus: 502, rateLimit: false, failThenRefuse: false };
+  const cfg: { expiresIn: number; revoked: boolean; redirect: boolean; revokeStatus: number; clientSecret?: string; tokenBody?: string; hold?: Promise<void>; failRefresh: number; failStatus: number; rateLimit: boolean; failThenRefuse: boolean; bot?: string } = { expiresIn: o.expiresIn ?? 3600, revoked: false, redirect: false, revokeStatus: 200, failRefresh: 0, failStatus: 502, rateLimit: false, failThenRefuse: false };
   let n = 0;
   const pair = (client: string) => {
     n += 1;
@@ -35,6 +35,8 @@ export function oauthServer(o: { expiresIn?: number; openid?: boolean; nested?: 
     const token = pair(client);
     // Slack's dialect: a sign-in nests the user's token under authed_user; a refresh answers it flat.
     if (!o.nested) return token;
+    // `cfg.bot`: the sign-in also installed the app's bot, whose token Slack answers at the top level.
+    if (grant !== "refresh_token" && cfg.bot) return { ok: true, access_token: cfg.bot, token_type: "bot", authed_user: token };
     return grant === "refresh_token" || o.flatSignIn ? { ok: true, ...token, token_type: "user" } : { ok: true, authed_user: token };
   };
   const json = (body: unknown, status = 200) => Response.json(body, { status });
@@ -57,6 +59,7 @@ export function oauthServer(o: { expiresIn?: number; openid?: boolean; nested?: 
         case "/register": {
           stats.register += 1;
           const b: unknown = await req.json();
+          stats.registered.push(b);
           const uris = typeof b === "object" && b !== null && "redirect_uris" in b && Array.isArray(b.redirect_uris) ? b.redirect_uris.map(String) : [];
           const id = `client-${stats.register}`;
           clients.set(id, uris);

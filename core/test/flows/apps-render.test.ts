@@ -348,7 +348,7 @@ test("app_check renders the declared pages and reads the declared agent paths, s
 // health, and a hard finding fails it into the rollback. A rollback target is judged by health and its identity gate alone.
 const IMG = (c: string) => `example.test/site@sha256:${c.repeat(64)}`;
 const refusing = (input: Record<string, unknown>, page: Record<string, unknown> = { path: "/", status: 200, contentType: "text/html" }) => ({ probes: (input.probes as unknown[]).map(() => ({ status: 401 })), quality: null, pages: [page] });
-const inDeploys = async (w: Awaited<ReturnType<typeof makeWorld>>, sql: string) => (await w.db.owner.pool.query(`select ${sql} from "mod_apps-platform".deploys where app = 'site' order by gen`)).rows;
+const inDeploys = async (w: Awaited<ReturnType<typeof makeWorld>>, sql: string) => (await w.db.owner.pool.query(`select ${sql} from "mod_apps_platform".deploys where app = 'site' order by gen`)).rows;
 const statuses = async (w: Awaited<ReturnType<typeof makeWorld>>) => (await inDeploys(w, "gen, kind, state, image")).map((r) => `${r.gen} ${r.kind} ${r.state} ${String(r.image).slice(-1)}`);
 
 test("a deploy whose page check finds a hard problem fails and rolls back; a warning passes, and the record carries only generated text", async () => {

@@ -11,7 +11,7 @@ let h: ReviewWorld;
 
 const [A, B, C] = ["a", "b", "c"].map((x) => x.repeat(40)) as [string, string, string];
 const REPO = "acme/app";
-const T = '"mod_code-review"';
+const T = '"mod_code_review"';
 const FILES = [{ filename: "src/a.ts", additions: 20, deletions: 5 }];
 const watched = (standard: Record<string, unknown>) => ({ code_review: { repos: [{ repo: REPO, rules: [{ tier: "standard" }], by_tier: { standard } }] } });
 
@@ -46,7 +46,7 @@ test("a push supersedes the review of the head it replaced: it posts nothing, an
     { head: C, moment: "push", status: "running", why: null },
   ]);
   // Its box is stopped, to save the spend; the head's own review keeps running.
-  const stops = async () => (await h!.db.owner.pool.query("select r.head, s.stop_reason from core.sandboxes s join \"mod_code-review\".runs r on r.check_id = s.id order by r.created_at, r.id")).rows;
+  const stops = async () => (await h!.db.owner.pool.query("select r.head, s.stop_reason from core.sandboxes s join \"mod_code_review\".runs r on r.check_id = s.id order by r.created_at, r.id")).rows;
   expect(await stops()).toEqual([{ head: A, stop_reason: null }, { head: B, stop_reason: "superseded" }, { head: C, stop_reason: null }]);
   // B's check still ends: its result is never recorded or posted.
   const late = (await finishCheck(h, atB!, { findings: [{ id: "f1", severity: "important", path: "src/a.ts", line: 3, title: "bug", why: "w", evidence: "e" }] })) as { tool?: string }[];

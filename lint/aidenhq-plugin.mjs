@@ -43,6 +43,11 @@ const rules = {
     ...["VariableDeclarator > Identifier.id", "FunctionDeclaration > Identifier.id", "MethodDefinition > Identifier.key", "PropertyDefinition > Identifier.key", "Property > Identifier.key", "TSPropertySignature > Identifier.key", "TSTypeAliasDeclaration > Identifier.id", "TSInterfaceDeclaration > Identifier.id"]
       .map((where) => ({ selector: `${where}[name=${legacyName}]`, message: "A name with legacy, compat, fallback or until marks a second path or a transition: delete the old path (one way), or name what the code does." })),
   ]),
+  // The durable engine's tables and functions are its own: core reads runs through `core.engine_runs` and calls `engine/` (ADR 0025).
+  "no-engine-sql": restricted([
+    { selector: "Literal[value=/\\babsurd\\./]", message: "Only core/src/engine names the engine's `absurd.*` schema: read `core.engine_runs` or add a function to engine/." },
+    { selector: "TemplateElement[value.raw=/\\babsurd\\./]", message: "Only core/src/engine names the engine's `absurd.*` schema: read `core.engine_runs` or add a function to engine/." },
+  ]),
   // A spread call argument puts every element on the stack: a few hundred thousand rows throw RangeError.
   "no-spread-args": restricted([
     { selector: "CallExpression[callee.property.name='push'] > SpreadElement[argument.type!='ArrayExpression']", message: "Spreading a list into push() overflows the stack on a large list: loop with `for (const x of list) out.push(x)`, or build the array with concat/flatMap." },

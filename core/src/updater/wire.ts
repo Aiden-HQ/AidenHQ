@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import { lookup } from "node:dns/promises";
 import { z } from "zod";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, statfsSync, statSync, writeFileSync } from "node:fs";
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { reserveBytes, type ModuleServiceSpec } from "../kinds/index.ts";
@@ -13,15 +13,17 @@ import { applyConfig, configStore } from "./config.ts";
 import { ancestorSshSession, applyExposure, applyRoutes, chooseDefault, exposureStore, sshTunnel, switchExposure, syncFirewall, type ExposureOps, type HostFacts } from "./exposure.ts";
 import { publicIPv4Problem } from "./caddy.ts";
 import { CanaryReport, composeServices, createHealth, publicPing } from "./health.ts";
-import { textfileDir, writeAtomic, writeHostMetrics } from "./host-metrics.ts";
-import { CommandFailed, dockerHost, exec, writeWhole } from "./host.ts";
+import { textfileDir, writeAtomic, writeHostMetrics, type DockerDfCache } from "./host-metrics.ts";
+import { CommandFailed, buildCachePruneFile, dockerHost, exec, readBuildCachePrune, writeWhole } from "./host.ts";
 import type { InstallDeps } from "./install.ts";
-import { Refused, fetchPublished, github, verifyManifest, type ReleaseSource } from "./manifest.ts";
-import { reclaimDocker, readReclaim, type ReclaimState } from "./reclaim.ts";
+import { Refused, fetchPublished, github, readChannel, verifyManifest, type ReleaseSource } from "./manifest.ts";
+import { diskUsage, reclaimDocker, readReclaim, type ReclaimState } from "./reclaim.ts";
 import { EXIT_RESTART, Restart, SelfUpdated, archKey, replaceBinary } from "./run.ts";
 export { SelfUpdated } from "./run.ts";
 import { hostSetup } from "./setup.ts";
-import { Busy, STATE_DIR, fileStore, withLock } from "./state.ts";
+import { Busy, STATE_DIR, cutoverStore, fileStore, withLock } from "./state.ts";
+import { legacyHost } from "./legacy-host.ts";
+import { reclaimLegacy } from "./legacy-reclaim.ts";
 import { hostProbe, verifyRoute } from "./route.ts";
 import { RestartUnknown, type ApiDeps, type Available, type Config, type ConfigResult } from "./api.ts";
 
@@ -131,10 +133,10 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     const s = await store.read();
     return s ? runningOf(s) : null;
   };
-  /** A published release, checked end to end (the owner's own authority for the root CLI and an explicit request). */
-  async function verified(release: string, explicit: boolean, selfUpdate = false) {
+  /** A release, checked end to end (the owner's own authority for the root CLI and a named release). */
+  async function verified(release: string, selfUpdate = false) {
     const { raw, sha256 } = await fetchPublished(source, release);
-    const v = await verifyManifest(raw, { source, assetSha256: sha256, runningKernel: (await running())?.kernel ?? null, explicit, origin: "cli", review: null });
+    const v = verifyManifest(raw, { assetSha256: sha256, running: (await running())?.release ?? null, origin: "cli", review: null });
     if ("needsSelfUpdate" in v) {
       // A release in a newer format than this binary reads: only the owner's own root command replaces the updater (never a check, a
       // dry run, or a request whose review has not been matched yet).
@@ -145,27 +147,39 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     }
     return { manifest: v, sha256 };
   }
-  async function newest(forInstall = false): Promise<{ manifest: CoreManifest; sha256: string }> {
+  /** The stable channel's releases (its newest and its stops) that verify, newer than the running one unless `all`: each costs a
+   * download, so an up-to-date host reads none. A refused one is skipped. */
+  async function promoted(all: boolean) {
     const run = await running();
-    // Only a release newer than the running one can be taken, so an up-to-date host verifies none (each costs GitHub API calls).
-    const names = (await source.graduated()).slice(0, 5).filter((n) => forInstall || !run || compareCore(n, run.release) > 0);
+    const c = await readChannel(source);
+    const names = [...new Set([...(c.newest ? [c.newest] : []), ...c.stops])].filter((n) => all || !run || compareCore(n, run.release) > 0);
     const ok: { manifest: CoreManifest; sha256: string }[] = [];
     for (const n of names) {
       try {
-        ok.push(await verified(n, false));
+        ok.push(await verified(n));
       } catch (e) {
         if (!(e instanceof Refused)) throw e;
       }
     }
-    // Relative to what is installed (a fresh host: anything), and the installer performs a `manual` upgrade itself.
-    const running_ = run?.release;
+    return { run, ok, stops: c.stops };
+  }
+  /** The release an update takes (null: none), or the one a fresh install takes. */
+  async function choose(forInstall: boolean) {
+    const { run, ok: listed, stops } = await promoted(forInstall);
+    // A host takes every listed stop on its way, whatever a later release's own `min_from` says.
+    const ok = run ? listed.filter((x) => !stops.some((s) => compareCore(s, run.release) > 0 && compareCore(s, x.manifest.release) < 0)) : listed;
     // A fresh host installs the newest verified release: an upgrade prerequisite (`min_from`) is about a running release it does not have.
     const fresh = forInstall && !run ? [...ok].sort((a, b) => compareCore(b.manifest.release, a.manifest.release))[0]?.manifest : undefined;
     const pick = fresh ?? chooseRelease(ok.map((x) => x.manifest), run ?? { release: "core-0" });
-    const manifest = pick && "manual" in pick ? pick.manual : pick;
-    const stay = forInstall && !manifest ? ok.find((x) => x.manifest.release === (running_ ?? "")) : undefined;
-    const found = ok.find((x) => x.manifest.release === manifest?.release) ?? stay;
-    if (!found) throw new Refused("no graduated core release is published yet: name one with --release");
+    const m = pick && "manual" in pick ? pick.manual : pick;
+    const found = ok.find((x) => x.manifest.release === m?.release);
+    if (found || !forInstall || !run) return found ?? null;
+    // The installer rerun with nothing newer stays on (and repairs) its release, listed or named by the owner.
+    return ok.find((x) => x.manifest.release === run.release) ?? (await verified(run.release));
+  }
+  async function newest(forInstall = false): Promise<{ manifest: CoreManifest; sha256: string }> {
+    const found = await choose(forInstall);
+    if (!found) throw new Refused("no promoted core release is newer than this one: name one with --release");
     return found;
   }
 
@@ -183,7 +197,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   let listing: Promise<string[]> | undefined;
   const apiDeps: ApiDeps = {
     store,
-    verify: async (release, explicit) => (release ? verified(release, explicit) : newest()),
+    verify: async (release) => (release ? verified(release) : newest()),
     lock: () =>
       new Promise((resolveLock) => {
         let free!: () => void;
@@ -204,20 +218,9 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     },
     check: async () => {
       available = null;
-      const run = await running();
-      const names = (await source.graduated()).slice(0, 5).filter((n) => !run || compareCore(n, run.release) > 0);
-      const got: { manifest: CoreManifest; sha256: string }[] = [];
-      for (const n of names) {
-        try {
-          got.push(await verified(n, false));
-        } catch (e) {
-          if (!(e instanceof Refused)) throw e;
-        }
-      }
-      const pick = run ? chooseRelease(got.map((g) => g.manifest), run) : null;
-      const m = pick && "manual" in pick ? pick.manual : pick;
-      const sha = got.find((g) => g.manifest.release === m?.release)?.sha256;
-      if (m && sha) available = { release: m.release, kernel: m.kernel, manifest_sha256: sha, upgrade: m.upgrade, notes: m.notes, manifest: z.record(z.string(), z.unknown()).parse(JSON.parse(JSON.stringify(m))) };
+      // Only a host that runs a release has an update; a fresh one installs through the installer.
+      const got = (await running()) ? await choose(false) : null;
+      if (got) available = { release: got.manifest.release, kernel: got.manifest.kernel, manifest_sha256: got.sha256, upgrade: got.manifest.upgrade, notes: got.manifest.notes, manifest: z.record(z.string(), z.unknown()).parse(JSON.parse(JSON.stringify(got.manifest))) };
       return available;
     },
     available: () => available,
@@ -285,6 +288,11 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     store,
     now: () => Date.now(),
     disk: apiDeps.disk,
+    usage: () => {
+      const s = statfsSync(paths.data);
+      const folders = { "launcher run folders": join(paths.data, "launcher", "runs"), Postgres: join(paths.data, "postgres"), dumps: paths.dumps };
+      return diskUsage(exec, folders, (s.blocks - s.bfree) * s.bsize, statSync(paths.data).dev);
+    },
     prune: async () => {
       const keep = ["manifest.json", "manifest.prev.json"].flatMap((f) => (existsSync(join(paths.opt, f)) ? [CoreManifest.parse(JSON.parse(readFileSync(join(paths.opt, f), "utf8")))] : []));
       // Never while an upgrade or a settings push holds the lock: a busy lock skips this round.
@@ -309,6 +317,20 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
       }).catch((e: unknown) => {
         if (!(e instanceof Busy)) throw e;
       });
+      // Outside the lock: removing tens of GB takes minutes, and a settled `good` cutover never changes again.
+      const record = join(dir, "legacy-reclaim.json");
+      await reclaimLegacy({
+        run: exec,
+        cutover: () => cutoverStore(dir).read(),
+        read: () => (existsSync(record) ? readFileSync(record, "utf8") : null),
+        write: (text) => writeWhole(record, text, 0o600),
+        leftovers: (root) => legacyHost({ root, exec }).leftovers(),
+        protect: Object.values(paths),
+        alert: (id, text, kind) => store.alert(id, text, kind),
+        // cutover.ts `finish`: a local module whose archive failed is told as `cutover:<attempt>:archive:<module>`.
+        unarchived: async (attempt) => (await store.alerts()).flatMap((a) => (a.id.startsWith(`cutover:${attempt}:archive:`) ? [a.id.slice(`cutover:${attempt}:archive:`.length)] : [])),
+        now: () => new Date(),
+      }).catch((e: unknown) => console.error("updater: removing legacy's leftover data:", errText(e)));
     },
     live: async () => good(await probe().get("http://127.0.0.1:3121/live")),
     ready: async () => good(await probe().get("http://127.0.0.1:3121/ready")),
@@ -363,7 +385,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     say,
     store,
     host,
-    manifest: (release, x) => (release ? verified(release, true, x.selfUpdate) : newest(true)),
+    manifest: (release, x) => (release ? verified(release, x.selfUpdate) : newest(true)),
     setup: { packages: () => hostSetup({ run: exec, paths, log: say, tailscale: f.tailscale !== false }).packages(), dirs: setup.dirs, vault: setup.vault, unit: (start) => setup.unit(BIN, start), removeUnit: setup.removeUnit },
     daemon: async (runsc) => void (await host.applyDaemonConfig(runsc)),
     seed: async () => {
@@ -387,7 +409,8 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   });
 
   // The host metrics monitoring's rules join on (host-metrics.ts): one round, run every 30 s by `serve`.
-  const hostMetrics = () => writeHostMetrics({ run: exec, dir: textfileDir(exec), write: writeAtomic, reclaim: () => reclaimState(dir) });
+  const dockerDf: DockerDfCache = {};
+  const hostMetrics = () => writeHostMetrics({ run: exec, dir: textfileDir(exec), write: writeAtomic, cache: dockerDf, prune: () => readBuildCachePrune(buildCachePruneFile(paths)), reclaim: () => reclaimState(dir) });
 
   return { paths, dir, store, expo, cfg, host, ops, api: apiDeps, health, hostMetrics, kernel, installDeps, facts, newest, verified, running, verifyExposure, compose };
 }

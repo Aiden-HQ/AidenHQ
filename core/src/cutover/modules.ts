@@ -127,17 +127,26 @@ const Row = z.object({ row: z.string() });
  * has is the warehouse copy's (`warehouseTail`), never handed over. Answers each staged table's path as the worker sees it, and
  * the tables missing from a schema that holds other tables in legacy's warehouse (`absent`) and every table legacy's warehouse lacks (`missing`).
  */
-async function stageWarehouse(owner: StepCtx["owner"], url: string, tables: readonly string[], dir: string, at: string): Promise<{ staged: Record<string, string>; absent: string[]; missing: string[] }> {
+async function stageWarehouse(owner: StepCtx["owner"], url: string | null, tables: readonly string[], dir: string, at: string): Promise<{ staged: Record<string, string>; absent: string[]; missing: string[] }> {
   const out: Record<string, string> = {};
   const absent: string[] = [];
   const missing: string[] = [];
   if (!tables.length) return { staged: out, absent, missing };
+  // The warehouse copy's own test (`targetOf`): a table, plain or partitioned, of that name.
+  const copied = async (schema: string, name: string) => Boolean((await owner.pool.query("select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = $1 and c.relname = $2 and c.relkind in ('r', 'p')", [schema, name])).rowCount);
+  // No legacy warehouse: legacy has no data for any table it declares.
+  if (url === null) {
+    for (const t of tables) {
+      const [schema = "", name = ""] = t.split(".");
+      if (!(await copied(schema, name))) missing.push(t);
+    }
+    return { staged: out, absent, missing };
+  }
   const wh = readOnlyPg(url, { timezone: "UTC", datestyle: "ISO" });
   try {
     for (const t of tables) {
       const [schema = "", name = ""] = t.split(".");
-      // The warehouse copy's own test (`targetOf`): a table, plain or partitioned, of that name.
-      if ((await owner.pool.query("select 1 from pg_class c join pg_namespace n on n.oid = c.relnamespace where n.nspname = $1 and c.relname = $2 and c.relkind in ('r', 'p')", [schema, name])).rowCount) continue;
+      if (await copied(schema, name)) continue;
       const qual = `${pg.escapeIdentifier(schema)}.${pg.escapeIdentifier(name)}`;
       const [has] = await wh.rows(z.object({ ok: z.boolean() }), "select to_regclass($1) is not null as ok", [qual]);
       if (!has?.ok) {
@@ -171,7 +180,7 @@ async function stageWarehouse(owner: StepCtx["owner"], url: string, tables: read
  * went somewhere the import cannot see, so the import stops rather than carry nothing and call it done. A source never set up (no
  * schema, or an empty one) has none.
  */
-async function stageModuleWarehouse(ctx: Pick<StepCtx, "owner" | "ws">, url: string, module: string, tables: readonly string[], dir: string, at: string): Promise<{ staged: Record<string, string>; missing: string[] }> {
+async function stageModuleWarehouse(ctx: Pick<StepCtx, "owner" | "ws">, url: string | null, module: string, tables: readonly string[], dir: string, at: string): Promise<{ staged: Record<string, string>; missing: string[] }> {
   const { staged, absent, missing } = await stageWarehouse(ctx.owner, url, tables, dir, at);
   const own = new Set((await ctx.owner.pool.query("select schema from core.source_schemas where workspace_id = $1 and module = $2", [ctx.ws, module])).rows.map((r) => String(r.schema)));
   const lost = absent.filter((t) => own.has(t.split(".")[0] ?? ""));
@@ -338,15 +347,22 @@ export async function reimportModuleWarehouse(ctx: IdmapCtx & { modules: ModuleI
   }
 }
 
-/** The module host as the import uses it: each loaded module's declared legacy files, its worker's read-only slot and its op. */
-export function hostImports(host: { registry: { modules: Map<string, { tier: string; manifest: { legacy_import?: { files: string[]; warehouse?: string[] | undefined } | undefined } }> }; workers: { legacyFor(module: string): { dir: string; at: string } | undefined; invoke(module: string, op: string, input: unknown, deadlineMs: number): Promise<{ ok: true; value: unknown } | { error: string; why: string }> } }): ModuleImports {
+/**
+ * The module host as the import uses it: each loaded module's declared legacy files, its worker's read-only slot and its op.
+ * `schemas` applies the loaded modules' source declarations (the kernel's own `hostSources`) so the warehouse pre-copy finds
+ * the tables a served source's rows belong in.
+ */
+export function hostImports(host: { registry: { modules: Map<string, { tier: string; manifest: { legacy_import?: { files: string[]; warehouse?: string[] | undefined } | undefined; sources?: Record<string, { connection: string }> | undefined } }> }; workers: { legacyFor(module: string): { dir: string; at: string } | undefined; invoke(module: string, op: string, input: unknown, deadlineMs: number): Promise<{ ok: true; value: unknown } | { error: string; why: string }> } }, schemas?: () => Promise<void>): ModuleImports {
   return {
     modules: () => [...host.registry.modules].flatMap(([name, m]) => (m.manifest.legacy_import?.files.length ? [name] : [])),
     files: (module) => host.registry.modules.get(module)?.manifest.legacy_import?.files,
     // Only an official module's claim counts: a legacy table's rows go to the release's own module, never one from elsewhere.
     warehouse: () => Object.fromEntries([...host.registry.modules].flatMap(([name, m]) => (m.tier === "official" && m.manifest.legacy_import?.warehouse?.length ? [[name, m.manifest.legacy_import.warehouse]] : []))),
+    // Only an official module's source declaration is applied: a local module cannot claim a schema the release serves.
+    sources: () => Object.fromEntries([...host.registry.modules.values()].flatMap((m) => (m.tier === "official" ? Object.entries(m.manifest.sources ?? {}).map(([name, s]) => [name, s.connection]) : []))),
     stage: (module) => host.workers.legacyFor(module),
     // A module's whole legacy store can take a while to carry.
     invoke: (module, input) => host.workers.invoke(module, legacyImportOp(module), input, 15 * 60_000),
+    ...(schemas ? { schemas } : {}),
   };
 }

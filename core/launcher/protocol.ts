@@ -96,6 +96,8 @@ export type CodeSessionSpec = z.infer<typeof CodeSessionSpec>;
 export const AGENT_REPOS_MAX = 5;
 /** A repo an agent run may name: `owner/name`, neither part starting with a dot. */
 export const AGENT_REPO = /^[\w-][\w.-]{0,99}\/[\w-][\w.-]{0,99}$/;
+/** The MCP tool names a harness registered for a thread's first turn: a digest of the sorted, deduplicated names and their count. */
+export const ToolCatalog = z.object({ hash: z.string().regex(/^[0-9a-f]{64}$/), count: z.number().int().nonnegative() }).strict();
 // An agent's own run (ADR 0024): one turn of its harness on the task's thread in its workspace volume, whose tools are its live
 // attempt's over MCP. The harness is the one legacy ran on the provider: Codex on OpenRouter and the ChatGPT plan, Claude Code on
 // the owner's Claude plan (legacy engine-claude), which calls Anthropic itself on the mounted login, held to `plan.budgetUsd`. `prompt` is the turn input on a resumed thread; `fullPrompt` the first-turn prompt when none resumes (absent: `prompt`).
@@ -112,6 +114,11 @@ export const AgentSessionSpec = z
     fresh: z.boolean(),
     // Which tools this run's attempt was offered (a digest of their names): a thread resumes only under the set it began with.
     toolSet: z.string().regex(/^[0-9a-f]{64}$/).optional(),
+    // The MCP tool names the harness registered for the thread's first turn: a thread resumes only under that catalog, and a run
+    // that would serve another starts a fresh thread.
+    toolCatalog: ToolCatalog.optional(),
+    // The box generation whose listing recorded `toolCatalog` (the kernel writes both onto the row as the box lists its tools).
+    toolCatalogGen: z.number().int().positive().optional(),
     // The kernel replaced a box that went away: the thread its volume holds is resumed, never forgotten for `fresh`.
     replaced: z.boolean().optional(),
     repos: z.array(z.string().regex(AGENT_REPO, "owner/name")).max(AGENT_REPOS_MAX),
@@ -330,6 +337,9 @@ export type RunnerSpec = z.infer<typeof RunnerSpec>;
 /** A runner's run id: `ci-<org lower-cased>-<slot>`, inside RunId's 64 characters for any org name GitHub allows. */
 export const runnerRunId = (org: string, slot: number) => RunId.parse(`${RUNNER_PREFIX}${RunnerOrg.parse(org).toLowerCase()}-${slot}`);
 
+/** Left on an agent's volume by the launcher's trim (kinds.ts TRIM_SCRIPT) and read once by its next run (runner agent.ts). */
+export const TRIM_MARKER = ".aidenhq/trimmed";
+
 export const LaunchSpec = z.discriminatedUnion("kind", [
   z
     .object({
@@ -340,6 +350,8 @@ export const LaunchSpec = z.discriminatedUnion("kind", [
       deadlineAt: z.iso.datetime(),
       sessionJson: SessionSpec,
       volume: z.string().regex(/^ws-[0-9a-f]{12}$/).optional(),
+      // The kernel's call: a box holding the owner's login, or code from outside the repositories, keeps its own package cache.
+      ownCache: z.literal(true).optional(),
     })
     .strict(),
   z
