@@ -5,13 +5,14 @@ import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { loadConfig } from "../../../src/config/index.ts";
-import { fileVault, type ModuleHost, type SettingsView } from "../../../src/modhost/index.ts";
+import { type ModuleHost, type SettingsView } from "../../../src/modhost/index.ts";
 import { startCore } from "../../../src/runtime/index.ts";
 import { world } from "../../../test/fixture.ts";
 import type { HostWorld } from "../../../test/modhost-world.ts";
 import { createApi } from "../service/src/api.ts";
 import { KeyFiles } from "../service/src/keys.ts";
 import { fakeHost, KEY } from "../service/test/host.ts";
+import { fileVault } from "../../../test/file-vault.ts";
 
 const here = new URL("..", import.meta.url).pathname;
 

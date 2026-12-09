@@ -2,17 +2,17 @@
 // password: the dump, the restore and the schema read all run inside the postgres container, over its own socket. Every method
 // throws on failure; the state machine (run.ts) decides what a failure means.
 import { createHash } from "node:crypto";
-import { chmodSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, chownSync, closeSync, existsSync, fsyncSync, mkdirSync, openSync, readdirSync, readFileSync, renameSync, rmSync, statfsSync, statSync, writeFileSync } from "node:fs";
 import { totalmem } from "node:os";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { buildCacheCeilingGb, dataRootOf, diskBytesAt, mergeDaemon, replaceOldCap } from "./daemon.ts";
 import { CoreManifest } from "./decide.ts";
 import { serviceName, type ModuleServiceSpec } from "../kinds/index.ts";
-import { HEADER, PROJECT, Paths, UID, provisionPlan, renderCompose, type Exposure, type Front } from "./compose.ts";
+import { HEADER, PROJECT, Paths, UID, masterKeyFile, provisionPlan, renderCompose, type Exposure, type Front } from "./compose.ts";
 import { renderCaddy, renderFrontCaddy } from "./caddy.ts";
 import { PLACED_RESOLV, placedResolv, placeModuleServices, volumeOwners } from "./module-services.ts";
-import { seedSecrets } from "./seed.ts";
+import { seedMasterKey } from "./seed.ts";
 import apparmor from "./profiles/aidenhq-kernel.apparmor" with { type: "text" };
 import seccomp from "./profiles/kernel.seccomp" with { type: "text" };
 import computerNetScript from "../../launcher/computer-net.sh" with { type: "text" };
@@ -92,6 +92,41 @@ export const exec: Exec = async (argv, o = {}) => {
   return { code, out, err };
 };
 
+/** Told once where a master key was made with nobody at a terminal to show it to (an update, a cutover): where it is, never its value. */
+export const masterKeyNote = (file: string) =>
+  `Your secrets are stored encrypted in the database under a master key in ${file}. Save it in your password manager now (\`sudo cat ${file}\`). A backup is the database dump plus this key: without the key, a restored database's connections, sign-ins and pasted keys cannot be read, and every connection has to be made again.`;
+
+/** Every regular file under the files folder, as a vault name (legacy's vault in transit during a cutover is not one). */
+export function secretFiles(dir: string): string[] {
+  const out: string[] = [];
+  const walk = (rel: string) => {
+    for (const e of readdirSync(join(dir, rel), { withFileTypes: true })) {
+      const name = rel ? `${rel}/${e.name}` : e.name;
+      if (name === "cutover-legacy") continue;
+      if (e.isDirectory()) walk(name);
+      else if (e.isFile()) out.push(name);
+    }
+  };
+  if (existsSync(dir)) walk("");
+  return out.sort();
+}
+
+/** The pre-upgrade dump's roles, kept beside it. */
+export const rolesOf = (p: Pick<Paths, "dumps">) => join(p.dumps, "pre-upgrade.roles.sql");
+/** The old encrypted vault's unit (the core's own name; legacy's is `aidenhq-vault`). */
+const VAULT_UNIT = "aidenhq-core-vault.service";
+
+/** `pg_dumpall --roles-only` made safe to apply on another server: the superuser's own lines left out (the new server has its own,
+ * with its own password), and each role created only where it does not exist yet (its attributes and password are set either way). */
+export function restorableRoles(sql: string, superuser = "postgres"): string {
+  const own = new RegExp(`^(CREATE|ALTER) ROLE "?${superuser}"?( |;)`);
+  return sql
+    .split("\n")
+    .filter((l) => !own.test(l))
+    .map((l) => (/^CREATE ROLE .+;$/.test(l) ? `DO $$ BEGIN ${l} EXCEPTION WHEN duplicate_object THEN NULL; END $$;` : l))
+    .join("\n");
+}
+
 export type DockerHostOpts = {
   paths?: Paths;
   /** The compose project (default `aidenhq`): it names the network, the migrator and opener containers. Tests use their own. */
@@ -105,6 +140,11 @@ export type DockerHostOpts = {
   state(): Promise<{ exposure: Exposure; launcher: boolean; foreignEnabled?: string[]; foreignEnv?: Record<string, Record<string, string>>; moduleServices?: ModuleServiceSpec[]; moduleDoor?: boolean; front?: Front }>;
   /** A module service that was not placed, with the fix (a third-party one on a host without runsc): told to the owner. */
   disabled?(module: string, service: string, reason: string): Promise<void>;
+  /** Something the owner must act on (a master key made on an existing install, to be saved): told once by its id. */
+  told?(id: string, text: string): Promise<void>;
+  /** /etc and root's home (tests point them at temp dirs). */
+  etc?: string;
+  home?: string;
   /** Where the AppArmor profile lives (default /etc/apparmor.d, so Docker finds it after a reboot); `null` skips AppArmor. */
   apparmorDir?: string | null;
   /** The computers network script (phase 6), run before every `up` when the launcher runs; absent, none. */
@@ -153,7 +193,7 @@ const Services = z.object({ services: z.object({ kernel: z.object({ image: z.str
 const ImageRow = z.object({ ID: z.string(), Digest: z.string() });
 
 /** The Host, plus `installProfiles` (what `up` does first), which the worker-boundary test calls on its own. */
-export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promise<void>; render(release: CoreManifest): Promise<void>; bootstrap(release: CoreManifest): Promise<void>; networkUp(): Promise<{ ci: boolean }>; rerender(e: Exposure, foreignEnabled?: string[], foreignEnv?: Record<string, Record<string, string>>, moduleServices?: ModuleServiceSpec[]): Promise<void>; joinModuleNetworks(): Promise<void>; reconcilePlacement(): Promise<void>; applyDaemonConfig(runscPath: string): Promise<boolean> } {
+export function dockerHost(o: DockerHostOpts): Host & { restoreRoles(): Promise<void>; stopServices(): Promise<void>; installProfiles(): Promise<void>; render(release: CoreManifest): Promise<void>; bootstrap(release: CoreManifest): Promise<void>; networkUp(): Promise<{ ci: boolean }>; rerender(e: Exposure, foreignEnabled?: string[], foreignEnv?: Record<string, Record<string, string>>, moduleServices?: ModuleServiceSpec[]): Promise<void>; joinModuleNetworks(): Promise<void>; reconcilePlacement(): Promise<void>; applyDaemonConfig(runscPath: string): Promise<boolean> } {
   const paths = o.paths ?? Paths;
   const run = o.exec ?? exec;
   // The host daemon's build cache (app images build there, core/launcher/appbuild.ts), as legacy ops/prune-docker.sh: what no
@@ -181,6 +221,7 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
   const dbName = o.pg?.db ? ident(o.pg.db) : undefined;
   const dumpFile = join(paths.dumps, "pre-upgrade.dump");
   const partial = `${dumpFile}.partial`;
+  const rolesFile = rolesOf(paths);
   const now = o.now ?? (() => Date.now());
   const backoff = o.pullBackoff ?? ((attempt: number) => new Promise<void>((r) => setTimeout(r, 2 ** (attempt - 1) * 1_000 * (1 + Math.random() * 0.5))));
 
@@ -240,15 +281,17 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
     return { ci: false };
   }
 
-  // Seed the kernel's own secrets, provision the container-mounted vault files, learn the workspace an adapter needs, write the compose file and the manifest it is for.
-  async function render(release: CoreManifest, exposure: Exposure, enabled: string[], launcher: boolean, front: Front | undefined, env: Record<string, Record<string, string>> = {}, modules: ModuleServiceSpec[] = [], seen?: boolean) {
-    seedSecrets(paths, ["auth_secret"]);
+  // Make the master key on an install that has none, provision the secrets and the container-mounted files, learn the workspace an
+  // adapter needs, write the compose file and the manifest it is for. `provision: false` before the database is migrated (a clean host).
+  async function render(release: CoreManifest, exposure: Exposure, enabled: string[], launcher: boolean, front: Front | undefined, env: Record<string, Record<string, string>> = {}, modules: ModuleServiceSpec[] = [], seen?: boolean, provision = true) {
+    if (seedMasterKey(paths)) await o.told?.("master-key", masterKeyNote(masterKeyFile(paths)));
     const plan = provisionPlan(release, enabled);
-    if (plan.gate || plan.adapters.length || plan.generated.length || plan.empty.length || plan.shared.length) {
+    if (provision) {
       const kernelImage = release.images.aidenhq;
       if (!kernelImage) throw new Error(`${release.release} pins no kernel image`);
       const files = [...(plan.generated.length ? ["--generate", plan.generated.join(",")] : []), ...(plan.empty.length ? ["--empty", plan.empty.join(",")] : []), ...(plan.shared.length ? ["--shared", plan.shared.join(",")] : []), ...(plan.identity ? ["--identity-keys"] : [])];
-      await ok(["docker", "run", "--rm", "--user", `${UID}:${UID}`, "-e", `AIDENHQ_SECRETS=${paths.secrets}`, "-v", `${paths.secrets}:${paths.secrets}`, kernelImage, "provision", ...(plan.gate ? ["--gate"] : []), ...files, ...plan.adapters], "provisioning the vault files");
+      const key = masterKeyFile(paths);
+      await ok(["docker", "run", "--rm", "--user", `${UID}:${UID}`, "--network", network, "--env-file", join(paths.opt, "kernel.env"), "-e", `AIDENHQ_SECRETS=${paths.secrets}`, "-e", `AIDENHQ_MASTER_KEY_FILE=${key}`, "-v", `${paths.secrets}:${paths.secrets}`, "-v", `${key}:${key}:ro`, kernelImage, "provision", ...(plan.gate ? ["--gate"] : []), ...files, ...plan.adapters], "provisioning the vault files");
     }
     for (const v of volumeOwners(release, enabled)) await ownVolume(release, v);
     const workspace = plan.adapters.length ? await workspaceId() : undefined;
@@ -282,6 +325,32 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
     writeWhole(composeFile, compose_);
     writeWhole(current, `${JSON.stringify(release)}\n`);
     for (const d of placed.disabled) await o.disabled?.(d.module, d.service, d.reason);
+    if (provision) await pruneSecretFiles(compose_).catch((e: unknown) => console.error("updater: removing unmounted secret files failed", e));
+  }
+
+  // Every service of the release but Postgres, stopped (the kernel drains in its grace period).
+  async function stopServices() {
+    const all = (await ok([...compose, "config", "--services"], "listing the services")).out.split("\n").map((l) => l.trim()).filter((n) => n && n !== pgService);
+    await ok([...compose, "stop", ...all], "stopping the services");
+  }
+
+  // The names the vault holds (names only, read in the postgres container); null before the release that made the table.
+  async function secretNames(): Promise<Set<string> | null> {
+    const has = await inPg(`psql -U ${USER} -d ${DB} -tAc "select to_regclass('core.secrets') is not null"`, "reading whether the vault table exists");
+    if (has.out.trim() !== "t") return null;
+    const r = await inPg(`psql -U ${USER} -d ${DB} -tAc "select name from core.secrets"`, "reading the vault's names");
+    return new Set(r.out.split("\n").map((l) => l.trim()).filter(Boolean));
+  }
+
+  // The files folder keeps only what a container mounts: any other file whose secret the vault holds is a copy left on disk (one the
+  // vault took in, the old file vault's) and goes. Never while the old encrypted folder is mounted there: that is the old vault itself.
+  async function pruneSecretFiles(compose: string) {
+    if (!existsSync(paths.secrets) || (await run(["mountpoint", "-q", paths.secrets])).code === 0) return;
+    const names = await secretNames();
+    if (!names) return;
+    const doc = z.object({ services: z.record(z.string(), z.object({ volumes: z.array(z.string()).optional() })) }).parse(JSON.parse(compose.slice(HEADER.length)));
+    const mounted = new Set(Object.values(doc.services).flatMap((x) => x.volumes ?? []).filter((v) => v.startsWith(`${paths.secrets}/`)).map((v) => v.slice(paths.secrets.length + 1).split(":")[0]));
+    for (const name of secretFiles(paths.secrets)) if (!mounted.has(name) && names.has(name)) rmSync(join(paths.secrets, name), { force: true });
   }
 
   // Whether docker has the gVisor runtime registered (the installer's daemon.json does it when runsc is installed).
@@ -461,12 +530,76 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
         await ok([...compose, "exec", "-T", pgService, "pg_restore", "--list"], "checking the dump with pg_restore --list", { stdinFile: partial });
         // The table of contents can be whole while the data after it is cut short: decode the whole archive too.
         await ok([...compose, "exec", "-T", pgService, "pg_restore", "--file=/dev/null"], "decoding the dump's data with pg_restore", { stdinFile: partial });
+        // The cluster's roles beside it (a database dump carries none, and its grants name the module and source logins), as SQL a new
+        // server applies over its own: the superuser left out, each role made only where it is missing.
+        await inPg(`pg_dumpall -U ${USER} --roles-only`, "pg_dumpall --roles-only", { stdoutFile: `${rolesFile}.partial` });
+        writeWhole(`${rolesFile}.partial`, restorableRoles(readFileSync(`${rolesFile}.partial`, "utf8")), 0o600);
+        renameSync(`${rolesFile}.partial`, rolesFile);
         renameSync(partial, dumpFile);
         fsyncPath(paths.dumps);
       } catch (e) {
         rmSync(partial, { force: true });
+        rmSync(`${rolesFile}.partial`, { force: true });
         throw e;
       }
+    },
+
+    stopServices,
+
+    // A dump from another server: its roles first (the database's grants name them), then the database as `restoreDump` restores one.
+    async restoreRoles() {
+      if (!existsSync(rolesFile)) throw new Error(`there is no roles file at ${rolesFile}: a dump made before roles were kept cannot be restored on a new server`);
+      await inPg(`psql -v ON_ERROR_STOP=1 -q -U ${USER} -d postgres`, "restoring the roles", { stdinFile: rolesFile });
+    },
+
+    async moduleMigrationsChanged(from, to) {
+      const of = async (m: CoreManifest) => {
+        const r = await run(["docker", "run", "--rm", "--network", "none", m.images.aidenhq ?? "", "schema", "--modules"], { timeoutMs: 120_000 });
+        return r.code === 0 ? r.out.trim() : null;
+      };
+      const [a, b] = [await of(from), await of(to)];
+      return a === null || b === null || a !== b;
+    },
+
+    async tidySecrets() {
+      const etc = o.etc ?? "/etc";
+      const unit = join(etc, "systemd", "system", VAULT_UNIT);
+      if (!existsSync(unit)) return null;
+      // The running release keeps its secrets in the database only once it made the table; before that the folder is its vault.
+      const names = await secretNames();
+      if (!names) return null;
+      const mounted = async () => (await run(["mountpoint", "-q", paths.secrets])).code === 0;
+      if (await mounted()) {
+        const missing = secretFiles(paths.secrets).filter((n) => !names.has(n) && readFileSync(join(paths.secrets, n), "utf8").trim() !== "");
+        if (missing.length) throw new Error(`the database does not hold ${missing.length} of the old vault's secrets yet (${missing.slice(0, 5).join(", ")}): the old vault stays`);
+        // Nothing may hold a file of the old vault's view while it goes: every service but Postgres stops, and starts again on the files
+        // the vault writes.
+        await stopServices();
+        try {
+          // Docker no longer requires the vault (or stopping it would stop Docker), then the view goes.
+          rmSync(join(etc, "systemd", "system", "docker.service.d", "aidenhq-core-vault.conf"), { force: true });
+          await ok(["systemctl", "daemon-reload"], "reloading systemd");
+          await ok(["systemctl", "disable", "--now", VAULT_UNIT], "stopping the old vault");
+          if (await mounted()) throw new Error(`the old vault is still mounted at ${paths.secrets}`);
+        } catch (e) {
+          // Still mounted: everything starts again as it was.
+          if (await mounted()) await run([...compose, "up", "-d"]);
+          throw e;
+        }
+      }
+      mkdirSync(paths.secrets, { recursive: true, mode: 0o700 });
+      if (process.getuid?.() === 0) chownSync(paths.secrets, UID, UID);
+      chmodSync(paths.secrets, 0o700);
+      const running = CoreManifest.parse(JSON.parse(readFileSync(join(paths.opt, "manifest.json"), "utf8")));
+      const s = await o.state();
+      await render(running, s.exposure, s.foreignEnabled ?? [], s.launcher, s.front, s.foreignEnv ?? {}, s.moduleServices ?? []);
+      await ok([...compose, "up", "-d", "--remove-orphans"], `starting ${running.release} again`);
+      await joinModuleNetworks().catch((e: unknown) => console.error("updater: joining the kernel to the module networks failed", e));
+      // Last, so a run cut short is done again: the unit, its sealed password, the encrypted folder and its recovery key file.
+      for (const f of [unit, join(etc, "credstore.encrypted", "aidenhq-core-vault"), join(o.home ?? "/root", "aidenhq-core-vault-recovery.txt")]) rmSync(f, { force: true });
+      rmSync(join(paths.data, "vault.enc"), { recursive: true, force: true });
+      await ok(["systemctl", "daemon-reload"], "reloading systemd");
+      return "the secrets now live in the database; the old encrypted vault folder and its unit are removed";
     },
 
     // Into an empty database, never a `--clean` restore: that would leave the migration's new objects behind.
@@ -515,7 +648,7 @@ export function dockerHost(o: DockerHostOpts): Host & { installProfiles(): Promi
       const s = await o.state();
       // A host that already has its compose file keeps the running release's definition: only Postgres is brought up from it. The
       // target's topology is published by the upgrade itself, at its start phase.
-      if (!existsSync(composeFile)) await render(release, s.exposure, [], s.launcher, s.front);
+      if (!existsSync(composeFile)) await render(release, s.exposure, [], s.launcher, s.front, {}, [], undefined, false);
       await ok([...compose, "up", "-d", pgService], "starting postgres");
       await poll("postgres to accept connections", 120_000, async (left) => (await run([...compose, "exec", "-T", pgService, "pg_isready", "-h", "127.0.0.1"], { timeoutMs: left })).code === 0);
     },

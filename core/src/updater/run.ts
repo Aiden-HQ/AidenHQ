@@ -37,6 +37,12 @@ export interface Host {
   disk(): Promise<{ free: number; total: number }>;
   dbBytes(): Promise<number>;
   missingImageBytes(images: string[]): Promise<number>;
+  /** Whether the target image packages other official-module migrations than the running one (they run at the kernel's start, so
+   * they need the pre-upgrade dump as core migrations do). An image that cannot say counts as different. */
+  moduleMigrationsChanged(from: CoreManifest, to: CoreManifest): Promise<boolean>;
+  /** Once a release keeps its secrets in the database: the old encrypted vault folder retired, its files moved out of the way.
+   * A line when it did something, null when there was nothing to do. */
+  tidySecrets(): Promise<string | null>;
   /** Remove unused images outside these releases, and cap the build cache. */
   prune(keep: CoreManifest[]): Promise<void>;
   /** Cap the host daemon's build cache (legacy prune-docker.sh's ceiling). */
@@ -82,6 +88,12 @@ async function settle(host: Host, store: StateStore, s: UpdaterState) {
     }
   }
   try {
+    const tidied = await host.tidySecrets();
+    if (tidied) console.error(`updater: ${tidied}`);
+  } catch (e) {
+    await store.alert(said(s, "secrets"), `${r} is installed, but moving its secrets out of the old encrypted vault folder failed (${why(e)}): it is tried again when the updater next starts.`);
+  }
+  try {
     await host.prune(s.from ? [s.to, s.from] : [s.to]);
   } catch (e) {
     await store.alert(said(s, "prune"), `Pruning old images after ${s.to.release} failed: ${why(e)}`);
@@ -109,6 +121,7 @@ async function step(host: Host, store: StateStore, s: UpdaterState): Promise<Ste
       }
       case "pulled":
         await host.pull(images(s.to));
+        if (!s.dumpDue && s.from) return { ok: true, dumpDue: await host.moduleMigrationsChanged(s.from, s.to) };
         break;
       case "stopped":
         await host.stop();

@@ -24,14 +24,14 @@ export type InstallDeps = {
   setup: {
     packages(): Promise<string>;
     dirs(): void;
-    vault(): Promise<unknown>;
     unit(start: boolean): Promise<void>;
     removeUnit(): Promise<void>;
   };
   /** Registers runsc and writes Docker's caps. */
   daemon(runscPath: string): Promise<void>;
-  /** postgres.env, kernel.env and the vault's model key: each created once, never replaced. */
-  seed(): Promise<void>;
+  /** postgres.env, kernel.env, the master key and the secrets made before the database: each created once, never replaced. Returns
+   * the master key when this call made it, and where it lives. */
+  seed(): Promise<{ key: string; file: string } | null>;
   exposure: {
     read(): Exposure;
     facts(): Promise<HostFacts>;
@@ -50,12 +50,19 @@ export type InstallDeps = {
   logFile?: string;
 };
 
-const STEPS = ["host packages", "directories and vault", "release", "route", "setup link"];
+const STEPS = ["host packages", "directories and keys", "release", "route", "setup link"];
 /** The step install() is in, so a failure names it: a step from STEPS, or the work before the first or outside them. */
 type Track = { enter(n: number): void; at(label: string): void; name(): string };
 /** The work before the first step: the release is fetched and verified, then the host is inspected. */
 const BEFORE = "fetching the release";
 const progress = (say: InstallDeps["say"], n: number) => say(`AIDENHQ_PROGRESS=${n + 1}/${STEPS.length} ${Math.round(((n + 1) / STEPS.length) * 100)}% ${STEPS[n]}`);
+
+/** The master key, said once at install: what it is, where it lives and what is lost without it. */
+function masterKeyLines(made: { key: string; file: string }, oneClick: boolean): string[] {
+  const why = "It encrypts every secret this install stores (connections, sign-ins, pasted keys). A backup is the database dump plus this key: without the key, a restored database's secrets cannot be read and every connection has to be made again.";
+  if (oneClick) return [`Master key: ${made.file}. ${why} Copy it into your password manager: sudo cat ${made.file}`];
+  return ["", "Your master key (shown only now; save it in your password manager):", "", `  ${made.key}`, "", why, `It is kept at ${made.file}.`, ""];
+}
 
 /** Where a failed install keeps the failing step's untruncated output (the design's path; the legacy installer logs there too). */
 export const INSTALL_LOG = "/var/log/aidenhq-install.log";
@@ -173,8 +180,10 @@ async function installSteps(d: InstallDeps, f: InstallFlags, track: Track): Prom
   if (fresh) await d.daemon(await d.setup.packages());
   track.enter(1);
   d.setup.dirs();
-  await d.setup.vault();
-  await d.seed();
+  const made = await d.seed();
+  // Shown once, the moment it exists (a later failed step and its rerun never show it again). A one-click install has no person at
+  // its terminal and its output is kept in the cloud's logs: there only where it is.
+  if (made) for (const line of masterKeyLines(made, f.oneClick)) d.say(line);
 
   track.enter(2);
   const detail: string[] = [];

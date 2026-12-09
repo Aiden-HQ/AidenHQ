@@ -22,7 +22,7 @@ function setup(at: UpdaterState | null = RUNNING, o: { installed?: number } = {}
   return { log, fs, store, host, hostCalls, alertIds };
 }
 const opts = { origin: "kernel" as const, manifestSha256: h("9") };
-const UPGRADE = ["selfDigest", "installedSchema", "disk", "missingImageBytes", "dbBytes", "pull", "stop", "dump", "migrate", `up ${TARGET.release}`, "prepared", `open ${TARGET.release}`, "ready", "verifyRoute", "prune"];
+const UPGRADE = ["selfDigest", "installedSchema", "disk", "missingImageBytes", "dbBytes", "pull", "stop", "dump", "migrate", `up ${TARGET.release}`, "prepared", `open ${TARGET.release}`, "ready", "verifyRoute", "tidySecrets", "prune"];
 const BACK = [`up ${PREVIOUS.release}`, "ready"];
 
 describe("runUpgrade", () => {
@@ -32,6 +32,19 @@ describe("runUpgrade", () => {
     expect(s).toMatchObject({ phase: "good", settled: true, dumped: true, from: { release: PREVIOUS.release } });
     expect(w.hostCalls()).toEqual(UPGRADE);
     expect(await w.alertIds()).toEqual(["good"]);
+  });
+
+  test("no core migration but other module migrations: the dump is made, and a failed start restores it", async () => {
+    const same = manifest({ release: TARGET.release, schema: 17 });
+    const quiet = setup();
+    expect(await runUpgrade(quiet.host, quiet.store, same, opts)).toMatchObject({ phase: "good", dumped: false });
+    expect(quiet.hostCalls()).toContain("moduleMigrationsChanged");
+    expect(quiet.hostCalls()).not.toContain("dump");
+    const w = setup();
+    w.host.modules = true;
+    w.host.fail.prepared = "a module migration failed";
+    expect(await runUpgrade(w.host, w.store, same, opts)).toMatchObject({ phase: "failed", dumped: true });
+    expect(w.hostCalls()).toEqual(expect.arrayContaining(["moduleMigrationsChanged", "dump", "restoreDump"]));
   });
 
   test("rollback after migrate: the dump is restored, the previous release starts, one alert", async () => {

@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, expect } from "bun:test";
+import { afterEach, beforeEach, expect, test } from "bun:test";
 import { existsSync, mkdtempSync, readFileSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -6,7 +6,7 @@ import { fileURLToPath } from "node:url";
 import { loadConfig } from "../../src/config/index.ts";
 import { migrationsDir } from "../../src/lifecycle/index.ts";
 import { migrate, openStore } from "../../src/store/index.ts";
-import { dockerHost, exec, Paths, type Exec, type Host } from "../../src/updater/index.ts";
+import { dockerHost, exec, Paths, restorableRoles, type Exec, type Host } from "../../src/updater/index.ts";
 import { compose, devPgTest } from "./dev-pg.ts";
 
 // Real Postgres 18 from core/compose.dev.yaml (CI job core-pg): the updater's dump and restore run inside the container.
@@ -35,7 +35,7 @@ const migrateWith = async (env: Record<string, string>) => {
     await store.close();
   }
 };
-const hostFor = (run: Exec = exec): Host =>
+const hostFor = (run: Exec = exec): Host & { restoreRoles(): Promise<void> } =>
   dockerHost({
     paths: { ...Paths, dumps },
     exec: run,
@@ -118,3 +118,30 @@ devPgTest("a table never migrated reads as schema 0", async () => {
   await psql("drop schema core_meta cascade");
   expect(await hostFor().installedSchema()).toBe(0);
 });
+
+test("the roles file leaves the superuser out and makes each role only where it is missing", () => {
+  const sql = ["CREATE ROLE aidenhq_app;", "ALTER ROLE aidenhq_app WITH NOLOGIN;", "CREATE ROLE postgres;", "ALTER ROLE postgres WITH SUPERUSER LOGIN PASSWORD 'SCRAM-SHA-256$x';", 'CREATE ROLE "mod_ab_r_code-review";', "GRANT aidenhq_app TO postgres GRANTED BY postgres;"].join("\n");
+  expect(restorableRoles(sql).split("\n")).toEqual([
+    "DO $$ BEGIN CREATE ROLE aidenhq_app; EXCEPTION WHEN duplicate_object THEN NULL; END $$;",
+    "ALTER ROLE aidenhq_app WITH NOLOGIN;",
+    'DO $$ BEGIN CREATE ROLE "mod_ab_r_code-review"; EXCEPTION WHEN duplicate_object THEN NULL; END $$;',
+    "GRANT aidenhq_app TO postgres GRANTED BY postgres;",
+  ]);
+});
+
+devPgTest("a dump keeps the cluster's roles beside it: a lost login comes back with its password, and an existing one is left", async () => {
+  const role = `mod_t_r_${db.slice(-6)}`;
+  await psql(`create role "${role}" login password 'pw-${role}'`, "postgres");
+  const verifier = await psql(`select rolpassword from pg_authid where rolname = '${role}'`, "postgres");
+  const host = hostFor();
+  await host.dump();
+  const roles = readFileSync(join(dumps, "pre-upgrade.roles.sql"), "utf8");
+  expect(statSync(join(dumps, "pre-upgrade.roles.sql")).mode & 0o777).toBe(0o600);
+  expect(roles).not.toMatch(/^(CREATE|ALTER) ROLE postgres/m);
+  // Applied over a cluster that still has every role, nothing fails; over one that lost the login, it is back as it was.
+  await host.restoreRoles();
+  await psql(`drop role "${role}"`, "postgres");
+  await host.restoreRoles();
+  expect(await psql(`select rolpassword from pg_authid where rolname = '${role}'`, "postgres")).toBe(verifier);
+  await psql(`drop role "${role}"`, "postgres");
+}, 60_000);

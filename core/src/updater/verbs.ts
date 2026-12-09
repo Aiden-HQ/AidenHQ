@@ -1,16 +1,21 @@
 // The owner's own root verbs: their authority is root on this host, so no review stands between them and the run, as with the host
 // CLI before. `link` and `reset` run the kernel's entries inside its container, where the database and the vault are.
-import { existsSync, readFileSync } from "node:fs";
+import { chownSync, copyFileSync, existsSync, readdirSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import { z } from "zod";
-import { CoreManifest, runningOf } from "./decide.ts";
-import { originOf } from "./compose.ts";
+import { CoreManifest, runningOf, settled } from "./decide.ts";
+import { UID, masterKeyFile, originOf } from "./compose.ts";
+import { rolesOf, writeWhole } from "./host.ts";
 
 import { Restart, EXIT_RESTART, runUpgrade } from "./run.ts";
 import { withLock } from "./state.ts";
 import { exec } from "./host.ts";
 import { BIN, SelfUpdated, sha256File, wire } from "./wire.ts";
 import { errText } from "../kinds/index.ts";
+
+/** What `pre-upgrade.dump.release` says: the release whose database the dump is, and the sha256 of the dump and of its roles file. */
+const DumpRecord = z.object({ from: CoreManifest.nullable(), sha256: z.string(), roles: z.string().optional() });
+const readdirSafe = (dir: string) => (existsSync(dir) ? readdirSync(dir) : []);
 
 export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
   const w = wire();
@@ -49,7 +54,7 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
           const s = await w.store.read();
           // The dump's own provenance, read before anything is dropped: a dump older than the last upgrade is restored as that release.
           const file = join(w.paths.dumps, "pre-upgrade.dump.release");
-          const rec = existsSync(file) ? z.object({ from: CoreManifest.nullable(), sha256: z.string() }).parse(JSON.parse(readFileSync(file, "utf8"))) : null;
+          const rec = existsSync(file) ? DumpRecord.parse(JSON.parse(readFileSync(file, "utf8"))) : null;
           const from = rec?.from ?? null;
           if (!rec || !from) throw new Error("this dump records no release it belongs to: it is not restored by hand");
           // The record binds the dump it was written for: a dump replaced after it (a kill between the two writes) is refused.
@@ -60,6 +65,47 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
           if (s) await w.store.write({ ...s, from, phase: "failed", last: "restored", why: `the pre-upgrade dump of ${from.release} was restored by hand`, at: new Date().toISOString() });
         });
         console.log("the pre-upgrade dump is restored and the services are stopped; start a release with `aidenhq-updater update <release>`");
+        return 0;
+      }
+      case "backup": {
+        // The dump an update makes before migrating, made now: copy the dumps folder and the master key off the server.
+        await withLock(w.dir, async () => {
+          const s = await w.store.read();
+          if (!s || !settled(s) || !runningOf(s)) throw new Error("no release is running and settled: nothing to back up");
+          await w.host.dump();
+        });
+        console.log(`the backup is in ${w.paths.dumps} (pre-upgrade.dump, pre-upgrade.roles.sql, pre-upgrade.dump.release); keep it with the master key ${masterKeyFile(w.paths)}`);
+        return 0;
+      }
+      case "restore": {
+        const from = args[0];
+        if (!from) throw new Error("usage: aidenhq-updater restore <folder holding pre-upgrade.dump, pre-upgrade.roles.sql, pre-upgrade.dump.release and master.key>");
+        const files = { dump: "pre-upgrade.dump", roles: "pre-upgrade.roles.sql", record: "pre-upgrade.dump.release", key: "master.key" };
+        for (const f of Object.values(files)) if (!existsSync(join(from, f))) throw new Error(`${from} has no ${f}`);
+        const rec = DumpRecord.parse(JSON.parse(readFileSync(join(from, files.record), "utf8")));
+        if (!rec.from || !rec.roles) throw new Error("this dump records no release or no roles: it was not made by `backup` or an update of this version");
+        if ((await sha256File(join(from, files.dump))) !== rec.sha256 || (await sha256File(join(from, files.roles))) !== rec.roles) throw new Error("the dump or its roles file is not the one its record was written for");
+        const key = readFileSync(join(from, files.key), "utf8").trim();
+        if (Buffer.from(key, "base64").length !== 32 || Buffer.from(key, "base64").toString("base64") !== key) throw new Error(`${files.key} is not a master key`);
+        const dumped = rec.from;
+        await withLock(w.dir, async () => {
+          const s = await w.store.read();
+          const running = s && settled(s) ? runningOf(s) : null;
+          if (running?.release !== dumped.release) throw new Error(`the dump is ${dumped.release}'s database: install that release on this server first (aidenhq-updater install --release ${dumped.release}), then restore`);
+          // Every service but Postgres stops: nothing holds this server's own secret files while they are replaced by the backup's.
+          await w.host.stopServices();
+          for (const f of ["dump", "roles", "record"] as const) copyFileSync(join(from, files[f]), f === "roles" ? rolesOf(w.paths) : join(w.paths.dumps, files[f]));
+          // Written whole while every container is stopped: each mounts the file again when it starts.
+          writeWhole(masterKeyFile(w.paths), `${key}\n`, 0o640);
+          if (process.getuid?.() === 0) chownSync(masterKeyFile(w.paths), 0, UID);
+          await w.host.restoreRoles();
+          await w.host.restoreDump();
+          // This server's own container files go; the release's start writes each one again from the restored vault.
+          for (const f of readdirSafe(w.paths.secrets)) rmSync(join(w.paths.secrets, f), { recursive: true, force: true });
+          await w.host.up(dumped);
+          await w.host.ready(180_000);
+        });
+        console.log(`restored ${dumped.release}'s database and secrets; the board is up`);
         return 0;
       }
       default:

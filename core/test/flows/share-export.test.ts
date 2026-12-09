@@ -51,7 +51,7 @@ test("share.export answers a pinned local module whose files are the pinned ones
   await w.q("insert into core.modules (workspace_id, name, tier, digest, state, source) values ($1, 'kit', 'local', $2, 'loaded', $3)", [w.ws, pinned.digest, { repo: "local/inst", path: "modules/kit", sha, digest: pinned.digest }]);
 
   const host = localCodeHost(remotes);
-  const fns = shareFns({ store: w.core.store, ws: w.ws, vault: { list: () => [], get: () => undefined, put: () => undefined, remove: () => undefined }, repos: gitCache(temp("ahq-git-"), host) });
+  const fns = shareFns({ store: w.core.store, ws: w.ws, vault: { list: () => [], get: () => undefined, put: async () => undefined, remove: async () => undefined }, repos: gitCache(temp("ahq-git-"), host) });
   const out = (await fns.get("share.export")?.run(undefined as never, { module: "kit" })) as { files: { path: string }[]; sha: string; findings?: unknown };
   expect(out.findings).toBeUndefined();
   expect(out.sha).toBe(sha);

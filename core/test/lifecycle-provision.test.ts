@@ -1,29 +1,44 @@
 import { expect, test } from "bun:test";
-import { mkdtempSync, readFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { readFileSync } from "node:fs";
 import { join } from "node:path";
-import { adapterAt, runProvision } from "../src/lifecycle/index.ts";
-import { fileVault, type Registry } from "../src/modhost/index.ts";
+import { runProvision } from "../src/lifecycle/index.ts";
+import { vaultWorld } from "./vault-world.ts";
 
-test("provision makes the adapter's bearer, the send key pair and the gate's two files, and never replaces one", () => {
-  const dir = mkdtempSync(join(tmpdir(), "ahq-provision-"));
-  const env = { AIDENHQ_SECRETS: dir };
-  expect(runProvision(env, { gate: true, adapters: ["telegram-live"] })).toEqual(["adapter telegram-live", "gate"]);
-  const v = fileVault(dir);
-  const before = ["adapter_telegram-live_key", "send_auth_key", "send_auth_key.pub", "gate/secret", "identity/gate.pem"].map((n) => [n, v.get(n)]);
-  for (const [n, value] of before) expect([n, typeof value]).toEqual([n, "string"]);
-  expect(String(v.get("identity/gate.pem"))).toContain("BEGIN PRIVATE KEY");
-  runProvision(env, { gate: true, adapters: ["telegram-live"] });
-  expect(["adapter_telegram-live_key", "send_auth_key", "send_auth_key.pub", "gate/secret", "identity/gate.pem"].map((n) => [n, v.get(n)])).toEqual(before);
-  expect(() => runProvision(env, { gate: false, adapters: ["Bad Name"] })).toThrow("bad adapter service name");
-  // The credentials the owner pastes later exist as empty files (a single-file mount needs one) that read as unset, and a pasted value survives a rerun.
-  runProvision(env, { gate: false, adapters: ["telegram-live:secrets/telegram/telegram_api_id,secrets/telegram/telegram_api_hash:telegram_tdlib_key"] });
-  expect(readFileSync(join(dir, "secrets/telegram/telegram_api_id"), "utf8")).toBe("");
-  expect(v.get("secrets/telegram/telegram_api_id")).toBeUndefined();
-  v.put("secrets/telegram/telegram_api_id", "12345");
-  const tdlib = v.get("telegram_tdlib_key");
-  expect(String(tdlib).length).toBeGreaterThanOrEqual(40);
-  runProvision(env, { gate: false, adapters: ["telegram-live:secrets/telegram/telegram_api_id,secrets/telegram/telegram_api_hash:telegram_tdlib_key"] });
-  expect(v.get("secrets/telegram/telegram_api_id")).toBe("12345");
-  expect(v.get("telegram_tdlib_key")).toBe(tdlib);
+test("provision makes the kernel's keys, the adapter's bearer, the send key pair and the gate's two files, and never replaces one", async () => {
+  const w = await vaultWorld();
+  try {
+    expect(await runProvision(w.env, { gate: true, adapters: ["telegram-live"] })).toEqual(["adapter telegram-live", "gate"]);
+    const names = ["agent_token_key", "receipt_secret", "adapter_telegram-live_key", "send_auth_key", "send_auth_key.pub", "gate/secret", "identity/gate.pem"];
+    let v = await w.vault();
+    const before = names.map((n) => [n, v.get(n)]);
+    for (const [n, value] of before) expect([n, typeof value]).toEqual([n, "string"]);
+    expect(String(v.get("identity/gate.pem"))).toContain("BEGIN PRIVATE KEY");
+    // The mounted files hold the vault's values; the kernel's own keys and the private send key are never files.
+    expect(readFileSync(join(w.dir, "gate/secret"), "utf8")).toBe(String(v.get("gate/secret")));
+    expect(readFileSync(join(w.dir, "send_auth_key.pub"), "utf8").trim()).toBe(String(v.get("send_auth_key.pub")));
+    for (const n of ["agent_token_key", "send_auth_key"]) expect(() => readFileSync(join(w.dir, n))).toThrow();
+    await v.close();
+    await runProvision(w.env, { gate: true, adapters: ["telegram-live"] });
+    v = await w.vault();
+    expect(names.map((n) => [n, v.get(n)])).toEqual(before);
+    await v.close();
+    await expect(runProvision(w.env, { gate: false, adapters: ["Bad Name"] })).rejects.toThrow("bad adapter service name");
+    // The credentials the owner pastes later exist as empty files (a single-file mount needs one) that read as unset, and a pasted value survives a rerun.
+    const spec = "telegram-live:secrets/telegram/telegram_api_id,secrets/telegram/telegram_api_hash:telegram_tdlib_key";
+    await runProvision(w.env, { gate: false, adapters: [spec] });
+    expect(readFileSync(join(w.dir, "secrets/telegram/telegram_api_id"), "utf8")).toBe("");
+    v = await w.vault();
+    expect(v.get("secrets/telegram/telegram_api_id")).toBeUndefined();
+    await v.put("secrets/telegram/telegram_api_id", "12345");
+    const tdlib = v.get("telegram_tdlib_key");
+    expect(String(tdlib).length).toBeGreaterThanOrEqual(40);
+    await v.close();
+    await runProvision(w.env, { gate: false, adapters: [spec] });
+    v = await w.vault();
+    expect([v.get("secrets/telegram/telegram_api_id"), v.get("telegram_tdlib_key")]).toEqual(["12345", tdlib]);
+    expect(readFileSync(join(w.dir, "secrets/telegram/telegram_api_id"), "utf8")).toBe("12345");
+    await v.close();
+  } finally {
+    await w.db.drop();
+  }
 });

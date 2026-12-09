@@ -145,6 +145,8 @@ export function next(s: UpdaterState, r: StepResult): UpdaterState {
   }
   if (s.phase === "verified" && r.restart) return { ...s, replaced: true };
   if (s.phase === "preflight") return { ...s, phase: "pulled", dumpDue: r.dumpDue === true };
+  // Module migrations are known only once the target image is here: they make the dump due too.
+  if (s.phase === "pulled") return { ...s, phase: "stopped", dumpDue: s.dumpDue || r.dumpDue === true };
   if (s.phase === "stopped") return { ...s, phase: s.dumpDue ? "dumped" : "migrated" };
   if (s.phase === "dumped") return { ...s, phase: "migrated", dumped: true };
   const to = FORWARD[s.phase];

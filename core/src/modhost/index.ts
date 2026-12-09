@@ -58,6 +58,7 @@ export { canRefresh, refresh, SignInError, SignInUnavailable, StoredToken } from
 export { hostMatches, type Credentials } from "./host-api.ts";
 export { createMcp } from "./mcp.ts";
 export type { Vault } from "./moddb.ts";
+export { MASTER_KEY_FILE, newMasterKey, openVault, readMasterKey, type DbVault } from "./vault.ts";
 export { netPolicy, type NetPolicy } from "./netpolicy.ts";
 export { KIT_KINDS, kitFiles, type KitKind } from "./kits.ts";
 export { ownerAction } from "./setup.ts";
@@ -204,55 +205,6 @@ export function pasteableSecrets(m: Pick<LoadedModule, "manifest">): string[] {
 }
 const HUNG_KILLS = 3;
 const SDK = new URL("../../sdk/src/", import.meta.url);
-
-// A vault directory of files, one per secret, written in place: containers bind-mount each file, so a rename would
-// leave them holding the old one.
-export function fileVault(dir: string): Vault {
-  const named = (name: string) => /^[A-Za-z0-9_][A-Za-z0-9_./-]*$/.test(name) && !name.split("/").includes("..");
-  const path = (name: string) => {
-    if (!named(name)) throw new Error(`bad secret name ${name}`);
-    return join(dir, name);
-  };
-  return {
-    get(name) {
-      const p = path(name);
-      // An empty file is a placeholder (a container mounts it before the owner pastes the secret): it reads as unset.
-      const text = existsSync(p) ? readFileSync(p, "utf8").trim() : "";
-      return text === "" ? undefined : text;
-    },
-    put(name, value) {
-      const p = path(name);
-      mkdirSync(dirname(p), { recursive: true, mode: 0o700 });
-      const fd = openSync(p, "w", 0o600);
-      try {
-        writeSync(fd, value);
-      } finally {
-        closeSync(fd);
-      }
-    },
-    remove(name) {
-      rmSync(path(name), { force: true });
-    },
-    list() {
-      // Links are followed as `get` follows them, so every readable value is listed; a folder already open on the
-      // current path (a link loop) is not entered twice.
-      const out: string[] = [];
-      const walk = (rel: string, open: Set<string>) => {
-        const here = realpathSync(join(dir, rel));
-        if (open.has(here)) return;
-        const path = new Set(open).add(here);
-        for (const e of readdirSync(join(dir, rel))) {
-          const name = rel ? `${rel}/${e}` : e;
-          const st = statSync(join(dir, name), { throwIfNoEntry: false });
-          if (st?.isDirectory()) walk(name, path);
-          else if (st?.isFile() && named(name)) out.push(name);
-        }
-      };
-      if (existsSync(dir)) walk("", new Set());
-      return out.sort();
-    },
-  };
-}
 
 // The SDK and the worker's main file, built once per start: every module bundle resolves the SDK to this file.
 async function buildLib(runDir: string): Promise<{ lib: string; sdk: string }> {

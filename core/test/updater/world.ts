@@ -75,12 +75,12 @@ export function memFs(log: string[], files = new Map<string, string>()): Fs & { 
 /** The process died here: no step or store catches it. */
 export class Killed extends Error {}
 
-type FakeHost = Host & { calls: string[]; fail: Partial<Record<string, string>>; installed: number; digest: string; route: { ok: true } | { ok: false; hop: string } };
+type FakeHost = Host & { calls: string[]; fail: Partial<Record<string, string>>; installed: number; digest: string; modules: boolean; route: { ok: true } | { ok: false; hop: string } };
 
 /** A Host whose every method succeeds and logs its name (and the release for up/open), unless `fail[name]` holds a reason. */
 export function fakeHost(log: string[], o: { installed?: number; digest?: string } = {}): FakeHost {
   const host: FakeHost = {
-    calls: log, fail: {}, installed: o.installed ?? 17, digest: o.digest ?? manifest().updater[process.arch === "arm64" ? "linux-arm64" : "linux-amd64"], route: { ok: true },
+    calls: log, fail: {}, modules: false, installed: o.installed ?? 17, digest: o.digest ?? manifest().updater[process.arch === "arm64" ? "linux-arm64" : "linux-amd64"], route: { ok: true },
     pull: async () => rec("pull"),
     stop: async () => rec("stop"),
     dump: async () => rec("dump"),
@@ -99,6 +99,8 @@ export function fakeHost(log: string[], o: { installed?: number; digest?: string
     missingImageBytes: async () => (rec("missingImageBytes"), 2e9),
     prune: async () => rec("prune"),
     capBuildCache: async () => rec("capBuildCache"),
+    moduleMigrationsChanged: async () => (rec("moduleMigrationsChanged"), host.modules),
+    tidySecrets: async () => (rec("tidySecrets"), null),
     selfDigest: async () => (rec("selfDigest"), host.digest),
     selfReplace: async () => rec("selfReplace"),
   };

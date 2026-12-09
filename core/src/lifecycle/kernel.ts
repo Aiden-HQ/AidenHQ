@@ -7,7 +7,7 @@ import { boardPart, firstRunRoutes, search } from "../board/index.ts";
 import { WorkspaceId } from "../kinds/index.ts";
 import { kernelFacts } from "./facts.ts";
 import { createLoop, loadPrompts, PROMPTS_DIR } from "../loop/index.ts";
-import { adapterClient, detectSandbox, fileVault, isolatedRunner, markSignedOut, netPolicy, ownServiceUrl, placeLocal, type FetchOpts, type Registry } from "../modhost/index.ts";
+import { adapterClient, detectSandbox, isolatedRunner, markSignedOut, netPolicy, ownServiceUrl, placeLocal, type FetchOpts, type Registry } from "../modhost/index.ts";
 import { keyCheck, providerReadiness, providerSignin } from "../board/index.ts";
 import { activeFromSettings, createChatGPT, EMBEDDING_MODEL, createClaude, createModels, createOpenRouter, launcherClaudeBox, PROVIDER_CONNECTIONS } from "../models/index.ts";
 import type { SettingsView } from "../settings/index.ts";
@@ -20,6 +20,7 @@ import { drain } from "./drain.ts";
 import { createLifecycle, mountLifecycle } from "./open.ts";
 import { ownerUpdates, socketClient, startUpdates, UPDATER_SOCKET } from "./updates.ts";
 import { deployPort } from "./updater-client.ts";
+import { envVault } from "./links.ts";
 
 type Env = Record<string, string | undefined>;
 const packaged = new URL("../../migrations/", import.meta.url);
@@ -96,16 +97,17 @@ export async function runKernel(env: Env): Promise<void> {
   // The development sandbox (macOS) runs official code unsandboxed: the kernel entry accepts only the real one.
   if (sandbox.sandbox.kind !== "bwrap") throw new Error("the kernel needs the bubblewrap sandbox; the development sandbox is for tests only");
 
-  const vault = fileVault(env.AIDENHQ_SECRETS ?? "/var/lib/aidenhq/secrets");
+  const lcStore = openStore(cfg);
+  const owner = openStore(cfg, { role: "owner" });
+  const ws = WorkspaceId.parse((await owner.pool.query("select id from core.workspaces order by created_at limit 1")).rows[0]?.id);
+  await owner.close();
+  // Every secret decrypted now: a wrong or missing master key stops the start here, before anything could mint a replacement.
+  const vault = await envVault(env, lcStore, ws, { listen: true });
   const secret = (name: string) => {
     const v = vault.get(name);
     if (v === undefined) throw new Error(`the vault has no secret ${name}`);
     return v;
   };
-  const lcStore = openStore(cfg);
-  const owner = openStore(cfg, { role: "owner" });
-  const ws = WorkspaceId.parse((await owner.pool.query("select id from core.workspaces order by created_at limit 1")).rows[0]?.id);
-  await owner.close();
   const lifecycle = createLifecycle(lcStore, release);
 
   const openrouter = createOpenRouter({ secret: { secret: (n) => vault.get(n) } });
@@ -313,6 +315,6 @@ export async function runKernel(env: Env): Promise<void> {
     control?.stop();
     void cutoverOwner.close();
     models.close();
-    void drain(core).then(() => lifecycle.close()).then(() => process.exit(0));
+    void drain(core).then(() => vault.close()).then(() => lifecycle.close()).then(() => process.exit(0));
   });
 }

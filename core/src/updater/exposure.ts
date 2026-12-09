@@ -104,8 +104,8 @@ export type ExposureOps = {
   rerender(e: Exposure): Promise<void>;
   /** A module door exists (the kernel said so): 8447 is routed, published and opened only then. */
   door(): boolean;
-  /** A vault secret by name (the cloudflared credentials). */
-  vault(name: string): string | undefined;
+  /** A vault secret by name (the cloudflared credentials), read through the kernel image. */
+  vault(name: string): Promise<string | undefined>;
 };
 
 const CLOUDFLARED_UID = 65532;
@@ -129,8 +129,8 @@ function writeTunnelConfig(dir: string, e: Extract<Exposure, { mode: "cloudflare
 }
 
 /** The tunnel the vault's credentials name, checked with the config they render, before anything is written. */
-function tunnelOf(ops: ExposureOps, e: Extract<Exposure, { mode: "cloudflare" }>): { creds: string; id: string } {
-  const creds = ops.vault("cloudflared_credentials.json");
+async function tunnelOf(ops: ExposureOps, e: Extract<Exposure, { mode: "cloudflare" }>): Promise<{ creds: string; id: string }> {
+  const creds = await ops.vault("cloudflared_credentials.json");
   if (!creds) throw new Error("cloudflare: the vault has no cloudflared_credentials.json (link the tunnel first)");
   const id = z.object({ TunnelID: z.string() }).safeParse(JSON.parse(creds));
   if (!id.success) throw new Error("cloudflare: cloudflared_credentials.json carries no TunnelID");
@@ -145,7 +145,7 @@ function tunnelOf(ops: ExposureOps, e: Extract<Exposure, { mode: "cloudflare" }>
 export async function applyRoutes(ops: ExposureOps, e: Exposure): Promise<void> {
   if (e.mode !== "cloudflare") return;
   const paths = ops.paths ?? Paths;
-  writeTunnelConfig(join(paths.opt, "cloudflared"), e, tunnelOf(ops, e).id);
+  writeTunnelConfig(join(paths.opt, "cloudflared"), e, (await tunnelOf(ops, e)).id);
   await must(ops, [...ops.compose, "up", "-d", "--force-recreate", "cloudflared"], "restarting cloudflared");
 }
 
@@ -155,7 +155,7 @@ export async function applyExposure(ops: ExposureOps, e: Exposure): Promise<void
   const paths = ops.paths ?? Paths;
   const dir = join(paths.opt, "cloudflared");
   // Everything is checked before anything is written: a bad credential never leaves a copy behind.
-  const tunnel = e.mode === "cloudflare" ? tunnelOf(ops, e) : undefined;
+  const tunnel = e.mode === "cloudflare" ? await tunnelOf(ops, e) : undefined;
   writeWhole(join(paths.opt, "Caddyfile"), renderCaddy(e, ops.door()));
   if (e.mode === "cloudflare" && tunnel) {
     // The credential is readable by the updater and the cloudflared runtime's group only.

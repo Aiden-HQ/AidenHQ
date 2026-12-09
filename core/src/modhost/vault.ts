@@ -1,0 +1,187 @@
+// The secret vault: one row per secret in `core.secrets`, sealed with AES-256-GCM under the install's master key (32 random
+// bytes in one file the installer shows once). Every row is decrypted at open, so a wrong or missing key fails the open and a
+// secret never reads as unset because it could not be read. Reads come from memory; a write changes memory at once and is
+// committed in order (its promise settles once it is), with a notification other processes' vaults reload the name from.
+// The files directory holds only what containers mount as single files: a write to a name whose file exists rewrites it in
+// place (a rename would leave the container holding the old file), and `project` makes one. A file there whose name has no
+// row is taken in at open: a secret written before the database existed (the installer's, a cutover's).
+import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
+import { closeSync, constants, existsSync, fstatSync, ftruncateSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeSync } from "node:fs";
+import { dirname, join } from "node:path";
+import type { WorkspaceId } from "../kinds/index.ts";
+import { errText } from "../kinds/index.ts";
+import type { Store } from "../store/index.ts";
+import type { Vault } from "./moddb.ts";
+
+const KEY_VERSION = 1;
+export const MASTER_KEY_FILE = "/var/lib/aidenhq/master.key";
+const CHANNEL = "aidenhq_secrets";
+/** Legacy's vault in transit during a cutover, read as files by the tail stage: never taken in. */
+const STAGED = "cutover-legacy";
+const NAME = /^[A-Za-z0-9_][A-Za-z0-9_./-]*$/;
+
+export type DbVault = Vault & {
+  /** The name's file made (empty when unset) and holding the stored value, for a container to mount. */
+  project(name: string): void;
+  /** Resolves once every write so far is committed. */
+  flush(): Promise<void>;
+  close(): Promise<void>;
+};
+
+const checked = (name: string) => {
+  if (!NAME.test(name) || name.split("/").includes("..")) throw new Error(`bad secret name ${name}`);
+  return name;
+};
+
+export const newMasterKey = (): string => randomBytes(32).toString("base64");
+
+export function readMasterKey(file: string): Buffer {
+  if (!existsSync(file)) throw new Error(`the master key ${file} is missing: the secrets cannot be read without it`);
+  const text = readFileSync(file, "utf8").trim();
+  const key = Buffer.from(text, "base64");
+  if (key.length !== 32 || key.toString("base64") !== text) throw new Error(`${file} does not hold a master key (32 bytes, base64)`);
+  return key;
+}
+
+const aad = (ws: string, name: string, version: number) => Buffer.from(`${ws}\n${name}\n${version}`);
+
+function seal(key: Buffer, ws: string, name: string, value: string): Buffer {
+  const nonce = randomBytes(12);
+  const c = createCipheriv("aes-256-gcm", key, nonce);
+  c.setAAD(aad(ws, name, KEY_VERSION));
+  const body = Buffer.concat([c.update(value, "utf8"), c.final()]);
+  return Buffer.concat([nonce, body, c.getAuthTag()]);
+}
+
+function unseal(key: Buffer, ws: string, row: { name: string; key_version: number; box: Buffer }): string {
+  if (row.key_version !== KEY_VERSION) throw new Error(`secret ${row.name} is sealed with key version ${row.key_version}, which this release does not hold`);
+  try {
+    const d = createDecipheriv("aes-256-gcm", key, row.box.subarray(0, 12));
+    d.setAAD(aad(ws, row.name, row.key_version));
+    d.setAuthTag(row.box.subarray(row.box.length - 16));
+    return Buffer.concat([d.update(row.box.subarray(12, row.box.length - 16)), d.final()]).toString("utf8");
+  } catch {
+    throw new Error(`secret ${row.name} does not decrypt under this master key: is it the key this install was made with?`);
+  }
+}
+
+/** Every readable file under `dir` (links followed, a folder open on the current path not entered twice), with its value. */
+function filesIn(dir: string): [string, string][] {
+  const out: [string, string][] = [];
+  const walk = (rel: string, open: Set<string>) => {
+    const here = realpathSync(join(dir, rel));
+    if (open.has(here)) return;
+    const path = new Set(open).add(here);
+    for (const e of readdirSync(join(dir, rel))) {
+      const name = rel ? `${rel}/${e}` : e;
+      if (name === STAGED) continue;
+      const st = statSync(join(dir, name), { throwIfNoEntry: false });
+      if (st?.isDirectory()) walk(name, path);
+      else if (st?.isFile() && NAME.test(name)) out.push([name, readFileSync(join(dir, name), "utf8")]);
+    }
+  };
+  if (existsSync(dir)) walk("", new Set());
+  return out;
+}
+
+/** In place and only into a regular file: a link in the name's place is never followed. */
+function writeFile(path: string, value: string, create: boolean) {
+  if (create) mkdirSync(dirname(path), { recursive: true, mode: 0o700 });
+  const fd = openSync(path, constants.O_RDWR | constants.O_NOFOLLOW | (create ? constants.O_CREAT : 0), 0o600);
+  try {
+    if (!fstatSync(fd).isFile()) throw new Error(`${path} is not a regular file`);
+    if (readFileSync(fd, "utf8") === value) return;
+    ftruncateSync(fd, 0);
+    writeSync(fd, value, 0);
+  } finally {
+    closeSync(fd);
+  }
+}
+
+const UPSERT = `with w as (
+  insert into core.secrets (workspace_id, name, key_version, box) values ($1, $2, $3, $4)
+  on conflict (workspace_id, name) do update set key_version = excluded.key_version, box = excluded.box, updated_at = now()
+  returning name)
+select pg_notify('${CHANNEL}', name) from w`;
+const DELETE = `with d as (delete from core.secrets where workspace_id = $1 and name = $2 returning name) select pg_notify('${CHANNEL}', name) from d`;
+const ROWS = "select name, key_version, box from core.secrets where workspace_id = $1";
+
+export async function openVault(o: { store: Pick<Store, "pool" | "listen">; ws: WorkspaceId; key: Buffer; dir: string; listen?: boolean; log?(line: string): void }): Promise<DbVault> {
+  const log = o.log ?? ((l: string) => console.error(l));
+  const pool = o.store.pool;
+  type Row = { name: string; key_version: number; box: Buffer };
+  // Taken in first, each only where no row has the name: a value the vault holds is never replaced by a file.
+  const known = new Set((await pool.query<{ name: string }>("select name from core.secrets where workspace_id = $1", [o.ws])).rows.map((r) => r.name));
+  let taken = 0;
+  for (const [name, value] of filesIn(o.dir)) {
+    if (known.has(name) || value.trim() === "") continue;
+    const r = await pool.query("insert into core.secrets (workspace_id, name, key_version, box) values ($1, $2, $3, $4) on conflict do nothing", [o.ws, name, KEY_VERSION, seal(o.key, o.ws, name, value)]);
+    taken += r.rowCount ?? 0;
+  }
+  if (taken) log(`vault: took in ${taken} secret file(s) from ${o.dir}`);
+  const cache = new Map<string, string>();
+  for (const row of (await pool.query<Row>(ROWS, [o.ws])).rows) cache.set(row.name, unseal(o.key, o.ws, row));
+
+  const pending = new Map<string, number>();
+  let tail: Promise<void> = Promise.resolve();
+  const commit = (name: string, value: string | undefined): Promise<void> => {
+    pending.set(name, (pending.get(name) ?? 0) + 1);
+    const box = value === undefined ? null : seal(o.key, o.ws, name, value);
+    const run = async () => {
+      // A failed write is tried again until it lands (the database is the only copy), and said each time; never its value.
+      for (let wait = 500; ; wait = Math.min(wait * 2, 30_000)) {
+        try {
+          await pool.query(box ? UPSERT : DELETE, box ? [o.ws, name, KEY_VERSION, box] : [o.ws, name]);
+          return;
+        } catch (e) {
+          log(`vault: saving ${name} failed (${errText(e)}); trying again in ${wait / 1000} s`);
+          await Bun.sleep(wait);
+        }
+      }
+    };
+    const done = tail.then(run).finally(() => {
+      const n = (pending.get(name) ?? 1) - 1;
+      if (n > 0) pending.set(name, n);
+      else pending.delete(name);
+    });
+    tail = done;
+    return done;
+  };
+  // Another process's write: the name read again, unless this one has its own write of it still in flight.
+  const reload = async (names?: string[]) => {
+    const rows = (await pool.query<Row>(names ? `${ROWS} and name = any($2)` : ROWS, names ? [o.ws, names] : [o.ws])).rows;
+    const seen = new Set(rows.map((r) => r.name));
+    for (const row of rows) if (!pending.has(row.name)) cache.set(row.name, unseal(o.key, o.ws, row));
+    for (const name of names ?? [...cache.keys()]) if (!seen.has(name) && !pending.has(name)) cache.delete(name);
+  };
+  const reloaded = (names?: string[]) => void reload(names).catch((e: unknown) => log(`vault: reading ${names?.join(", ") ?? "every secret"} again failed: ${errText(e)}`));
+  const listener = o.listen ? await o.store.listen(CHANNEL, { notify: (name) => reloaded([name]), reconnected: () => reloaded() }) : undefined;
+
+  const fileOf = (name: string) => join(o.dir, checked(name));
+  const isFile = (path: string) => statSync(path, { throwIfNoEntry: false })?.isFile() === true;
+  return {
+    get: (name) => cache.get(checked(name))?.trim() || undefined,
+    list: () => [...cache.keys()].sort(),
+    put(name, value) {
+      const path = fileOf(name);
+      // An empty value unsets it; a container's file stays, empty, for its single-file mount.
+      if (value.trim() === "") cache.delete(name);
+      else cache.set(name, value);
+      if (isFile(path)) writeFile(path, value.trim() === "" ? "" : value, false);
+      return commit(name, value.trim() === "" ? undefined : value);
+    },
+    remove(name) {
+      rmSync(fileOf(name), { force: true });
+      cache.delete(name);
+      return commit(name, undefined);
+    },
+    project(name) {
+      writeFile(fileOf(name), cache.get(name) ?? "", true);
+    },
+    flush: () => tail,
+    async close() {
+      await tail;
+      await listener?.close();
+    },
+  };
+}

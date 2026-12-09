@@ -48,13 +48,22 @@ export async function serve(): Promise<void> {
     if (e instanceof Restart) process.exit(EXIT_RESTART);
     if (!(e instanceof Busy)) console.error("updater: resuming an unfinished run failed", e);
   }
+  // A move of the secrets out of the old encrypted vault folder that a settled update could not finish is finished now.
+  await withLock(w.dir, async () => {
+    const s = await w.store.read();
+    if (s?.phase !== "good" || !s.settled) return;
+    const line = await w.host.tidySecrets();
+    if (line) console.error(`updater: ${line}`);
+  }).catch((e: unknown) => {
+    if (!(e instanceof Busy)) console.error("updater: moving the secrets out of the old vault folder failed", e);
+  });
   const socket = join(dir, "updater.sock");
   rmSync(socket, { force: true });
   const api = createApi(w.api);
   const server = serveSocket(socket, (req) => api.fetch(req), { gid: UID });
   const health = startHealth(w.health.tick);
   const metrics = startHostMetrics(w.hostMetrics);
-  const grafana = startGrafanaToken({ paths: w.paths, run: w.ops.run, alert: (id, text) => w.store.alert(id, text) });
+  const grafana = startGrafanaToken({ secrets: w.secrets, run: w.ops.run, alert: (id, text) => w.store.alert(id, text) });
   const stop = () => {
     health.stop();
     metrics.stop();

@@ -1,11 +1,9 @@
 // The Viewer service-account token monitoring's mcp-grafana reads metrics with. Grafana makes it only through its own API (signed in
-// as admin with the vault's `grafana_admin_password`), so the updater, which holds the vault, keeps it in place: every round it
-// finds Grafana up and the token missing or refused and makes a new one. One path for a fresh install, a cutover (legacy's Grafana
+// as admin with the vault's `grafana_admin_password`), so the updater keeps it, through the vault: every round it finds Grafana up
+// and the token missing or refused and makes a new one. One path for a fresh install, a cutover (legacy's Grafana
 // database is not carried, so its token is dead) and a wiped Grafana volume; with no password in the vault there is no local Grafana.
-import { closeSync, constants, existsSync, fchmodSync, fchownSync, fstatSync, mkdirSync, openSync, readFileSync, writeSync } from "node:fs";
-import { dirname, join } from "node:path";
 import { z } from "zod";
-import { PROJECT, UID, type Paths } from "./compose.ts";
+import { PROJECT } from "./compose.ts";
 import type { Exec } from "./host.ts";
 import { errText } from "../kinds/index.ts";
 
@@ -20,8 +18,11 @@ const Made = z.object({ id: z.number().optional() });
 const Found = z.object({ serviceAccounts: z.array(z.object({ id: z.number(), name: z.string(), role: z.string().optional() })).default([]) });
 const Key = z.object({ key: z.string().optional() });
 
+/** One vault secret through the kernel image (`aidenhq secret`): the updater holds no key. */
+export type Secrets = { get(name: string): Promise<string | undefined>; put(name: string, value: string): Promise<void> };
+
 export type GrafanaTokenDeps = {
-  paths: Paths;
+  secrets: Secrets;
   run: Exec;
   fetch?: typeof fetch;
   now?(): Date;
@@ -29,26 +30,9 @@ export type GrafanaTokenDeps = {
   alert(id: string, text: string): Promise<void>;
   /** The admin password Grafana refused: not tried again for an hour or until the vault holds another, so a stale one never trips Grafana's brute-force lockout. */
   refused?: { password?: string; at?: number };
+  /** The token as last read or made: read from the vault once, then only after Grafana refuses it. */
+  held?: { token?: string | undefined; read?: boolean };
 };
-
-const read = (paths: Paths, name: string) => (existsSync(join(paths.secrets, name)) ? readFileSync(join(paths.secrets, name), "utf8").trim() : "");
-
-/** In place, never a rename: mcp-grafana mounts the file and reads it on each call, and a renamed file leaves it holding the deleted one.
- * Readable by the vault's group as `provision --shared` leaves it, owned by the kernel's uid like the rest of the vault. The updater is
- * root and the kernel's uid may write the vault, so a link in the token's place is never followed: everything goes through the opened file. */
-function writeInPlace(paths: Paths, name: string, text: string) {
-  const file = join(paths.secrets, name);
-  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
-  const fd = openSync(file, constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW, 0o640);
-  try {
-    if (!fstatSync(fd).isFile()) throw new Error(`${name} in the vault is not a regular file`);
-    writeSync(fd, text);
-    fchmodSync(fd, 0o640);
-    if (process.getuid?.() === 0) fchownSync(fd, UID, UID);
-  } finally {
-    closeSync(fd);
-  }
-}
 
 /** Whether monitoring's Grafana container of this install is running: the credentials go only to the listener it publishes. */
 async function grafanaRuns(run: Exec): Promise<boolean> {
@@ -58,18 +42,21 @@ async function grafanaRuns(run: Exec): Promise<boolean> {
 
 /** One round. Null when there is nothing to do (no local Grafana, not up yet, or its token already works), else what it made. */
 export async function ensureGrafanaToken(d: GrafanaTokenDeps): Promise<string | null> {
-  const password = read(d.paths, GRAFANA_PASSWORD);
-  if (!password || (password === d.refused?.password && (d.now?.() ?? new Date()).getTime() - (d.refused.at ?? 0) < REFUSED_MS) || !(await grafanaRuns(d.run))) return null;
+  if (!(await grafanaRuns(d.run))) return null;
   const http = d.fetch ?? fetch;
   const call = (path: string, init: RequestInit, headers: Record<string, string>) => http(`${GRAFANA_URL}${path}`, { ...init, headers, signal: AbortSignal.timeout(15_000) });
   // Grafana starts a while after `up` (and only a release that places monitoring has one): not up is not a failure, the next round asks again.
   if (!(await call("/api/health", {}, {}).then((r) => r.ok, () => false))) return null;
-  const have = read(d.paths, GRAFANA_TOKEN);
+  const held = d.held ?? {};
+  if (!held.read) Object.assign(held, { token: await d.secrets.get(GRAFANA_TOKEN), read: true });
+  const have = held.token;
   // Only Grafana's own refusal makes the token dead: a timeout or a 5xx leaves it, and the next round asks again.
   if (have) {
     const check = await call("/api/user", {}, { authorization: `Bearer ${have}` }).catch(() => null);
     if (!check || check.status !== 401) return null;
   }
+  const password = await d.secrets.get(GRAFANA_PASSWORD);
+  if (!password || (password === d.refused?.password && (d.now?.() ?? new Date()).getTime() - (d.refused.at ?? 0) < REFUSED_MS)) return null;
   const admin = { authorization: `Basic ${Buffer.from(`admin:${password}`).toString("base64")}`, "content-type": "application/json" };
   const told = async (what: string) => {
     const day = (d.now?.() ?? new Date()).toISOString().slice(0, 10);
@@ -100,13 +87,14 @@ export async function ensureGrafanaToken(d: GrafanaTokenDeps): Promise<string | 
   refuse(tok.status);
   const key = tok.ok ? Key.parse(await tok.json()).key : undefined;
   if (!key) return told(`Grafana made no token, HTTP ${tok.status}`);
-  writeInPlace(d.paths, GRAFANA_TOKEN, key);
+  await d.secrets.put(GRAFANA_TOKEN, key);
+  held.token = key;
   return "grafana: minted a Viewer service-account token and stored it in the vault";
 }
 
 /** Runs `ensureGrafanaToken` every `ms`, never two at once; what it makes is said, a failure is logged once per cause. */
 export function startGrafanaToken(d: GrafanaTokenDeps, ms = GRAFANA_TOKEN_MS): { stop(): void } {
-  const dep = { refused: {}, ...d };
+  const dep = { refused: {}, held: {}, ...d };
   let busy = false;
   let last = "";
   const tick = async () => {
