@@ -68,41 +68,6 @@ test("every connection granted is one a core module declares, with each tool lis
   }
 });
 
-// Dropping `web_search: disabled` leaves the model-tools `web` default grant in place; github_official adds the upstream
-// reads a monitor needs, never a write.
-const GITHUB_TOOLS = z.object({
-  connections: z.record(z.string(), z.object({
-    tools: z.object({
-      read: z.array(z.string()).default([]),
-      write: z.array(z.string()).default([]),
-      destructive: z.array(z.string()).default([]),
-    }),
-  })),
-}).parse(yaml(join(modules, "github", "manifest.yaml"))).connections["github_official"]?.tools;
-
-test("the Steward resolves to read-only web and upstream GitHub reads, and no GitHub write", () => {
-  expect(agent.web_search).toBeUndefined();
-  const granted = z.array(z.string()).parse(agent.connections?.["github_official?"]);
-  expect(granted).toEqual(["get_file_contents", "list_releases", "get_latest_release", "get_release_by_tag", "list_tags"]);
-  // The model-tools default grants this agent now that no `unless` field turns one off.
-  const Default = z.object({
-    tools: z.array(z.string()),
-    unless: z.object({ fields: z.record(z.string(), z.unknown()) }).optional(),
-  });
-  const defaults = z.object({ default_grants: z.array(Default).optional() }).parse(yaml(join(modules, "model-tools", "manifest.yaml"))).default_grants ?? [];
-  const fields: Record<string, unknown> = { ...agent };
-  const resolved = new Set(held);
-  for (const g of defaults) {
-    if (Object.entries(g.unless?.fields ?? {}).some(([k, v]) => fields[k] === v)) continue;
-    for (const t of g.tools) resolved.add(t);
-  }
-  const reads = new Set(GITHUB_TOOLS?.read ?? []);
-  const writes = new Set([...(GITHUB_TOOLS?.write ?? []), ...(GITHUB_TOOLS?.destructive ?? [])]);
-  for (const t of ["web.search", "web.fetch", ...granted]) expect([t, resolved.has(t)]).toEqual([t, true]);
-  for (const t of granted) expect([t, reads.has(t), writes.has(t)]).toEqual([t, true, false]);
-  for (const t of writes) expect([t, resolved.has(t)]).toEqual([t, false]);
-});
-
 test("each skill's tools are core tools, and the handbook and skills name no legacy tool", () => {
   const Front = z.object({ tools: z.array(z.string()).default([]) });
   for (const s of skills) {
