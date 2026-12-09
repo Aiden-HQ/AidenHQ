@@ -125,6 +125,13 @@ test("close_marked ends the open tasks this module's subscriber filed with the m
     // An agent's own task may carry the same marker: it is not the module's to end.
     const own = await s.w.task(agent, { title: "mine" });
     await s.w.q("insert into core.task_markers (workspace_id, marker, task_id) values ($1, 'fix:a#9', $2)", [s.w.ws, own]);
+    // A system task the module only enqueued work on (its first subscriber input is the module's) is not the module's either.
+    const enqueued = await s.w.task(agent, { title: "an app's conversation" });
+    await s.w.q(`update core.tasks set created_by = '{"kind": "system"}' where id = $1`, [enqueued]);
+    await s.w.q("insert into core.task_markers (workspace_id, marker, task_id) values ($1, 'fix:a#9', $2)", [s.w.ws, enqueued]);
+    s.ref.handle = async (events) => events.map((e) => ({ kind: "enqueue", position: e.position, agent: "worker", task: enqueued, body: { look: true } }));
+    await s.post({ id: "c1b" });
+    await drained(s, sub);
     s.ref.handle = async (events) => events.map((e) => ({ kind: "close_marked", position: e.position, markers: ["fix:a#9"], body: "PR 9 merged: nothing is left to fix." }));
     await s.post({ id: "c2" });
     await drained(s, sub);
@@ -132,6 +139,7 @@ test("close_marked ends the open tasks this module's subscriber filed with the m
     expect(await status(filed)).toBe("cancelled");
     expect(await status(own)).toBe("open");
     expect(await status(sending)).toBe("waiting_owner");
+    expect(await status(enqueued)).toBe("open");
     expect(await s.w.q("select kind, body from core.comments where task_id = $1", [filed])).toEqual([{ kind: "notice", body: "PR 9 merged: nothing is left to fix." }]);
     expect(await s.w.q("select 1 from core.attempts where task_id = $1 and state = 'running'", [filed])).toEqual([]);
     // A redelivery, or a second close of the same marker, changes nothing.

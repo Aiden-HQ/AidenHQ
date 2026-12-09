@@ -878,10 +878,12 @@ async function tellBlocked(w: W, task: TaskId, record: string): Promise<void> {
   const text = `Task #${number} is blocked: ${why.replace(/^Blocked: /, "")} Enable a member, or give it to someone else.`;
   await tellRequester(w, task, { key: `team-blocked:${task}`, item: "", title: `Team has no member for task #${number}`, body: { kind: "child.blocked", child: task, number, why: text }, notice: { kind: "alert", text }, by: { kind: "system" }, authority: "external", noticeDirectOwner: true });
 }
-/** SQL: task `t` was filed by the system for module `param`'s own subscriber (its first subscriber input names the module). An
+/** SQL: task `t` was filed by module `param`'s own subscriber: a create_task effect names it, and the input that filing put
+ *  on it (the effect's own key) names the module. Input a module later enqueues on a task never makes the task its own; an
  *  agent's task_create may set any marker, so its tasks never count. */
 export const filedByModule = (param: string) =>
-  `t.created_by->>'kind' = 'system' and (select i.body->>'module' from core.inputs i where i.workspace_id = t.workspace_id and i.task_id = t.id and i.body->>'kind' = 'subscriber' order by i.revision limit 1) = ${param}`;
+  `exists (select 1 from core.effects fx join core.inputs fi on fi.workspace_id = fx.workspace_id and fi.task_id = t.id and fi.key = fx.effect_key
+     where fx.workspace_id = t.workspace_id and fx.kind = 'create_task' and fx.ref_id = t.id::text and fi.body->>'kind' = 'subscriber' and fi.body->>'module' = ${param})`;
 
 // Closes a task and supersedes its live run (A7). With `effect`, a rerun of the same step changes nothing.
 export async function close(w: W, task: TaskId, as: "done" | "cancelled", by: Actor, effect?: { key: string; item: string }): Promise<void> {
