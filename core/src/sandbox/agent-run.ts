@@ -108,7 +108,7 @@ const Frozen = z.looseObject({ handbook: z.string(), fresh: z.boolean() });
 const ToolSet = z.looseObject({ toolSet: z.string().optional() });
 
 /** What the model is offered, as one digest of the tool names: an untrusted task is offered only the core's. */
-export const toolSetOf = (tools: AgentRunAsk["tools"], untrusted: boolean): string =>
+const toolSetOf = (tools: AgentRunAsk["tools"], untrusted: boolean): string =>
   createHash("sha256").update(JSON.stringify([...new Set(tools.filter((t) => t.core || !untrusted).map((t) => t.name))].sort())).digest("hex");
 const Billed = z.looseObject({ plan: z.object({ billedUsd: z.number().optional() }).optional() });
 
