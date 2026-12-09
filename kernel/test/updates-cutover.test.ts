@@ -145,3 +145,14 @@ test("a run refused before it began (GitHub's rate limit) is asked again, and to
   assert.ok(s.failed?.includes(CORE));
   assert.equal(s.cutover?.requested, undefined);
 });
+
+test("the owner's Update now that didn't start is told at once: nothing asks again by itself", async () => {
+  const { d, root } = bridge();
+  await check({ ...d, now: () => DAY }, { release: CORE, by: "owner" });
+  root("not_started", "the updater binary of core-2026.12.10 could not be fetched", new Date(DAY.getTime() + 60_000).toISOString());
+  const s = await check({ ...d, now: () => new Date(DAY.getTime() + 600_000) });
+  const told = s.events!.filter((e) => e.id.startsWith("cutover-stopped:"));
+  assert.equal(told.length, 1);
+  assert.match(told[0]!.text, /didn't start \(the updater binary .* could not be fetched\)\. Nothing changed; press Update now/);
+  assert.ok(!s.failed?.includes(CORE), "not held off: nothing changed");
+});

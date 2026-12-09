@@ -23,7 +23,8 @@ RESULT_DIR=/var/lib/aidenhq-cutover
 CORE_NAME='^core-[0-9]{4}\.[0-9]{1,2}\.[0-9]{1,2}(\.[0-9]+)?$'
 # A cutover the updater recorded and has not settled (its own rule, decide-cutover.ts cutoverSettled): resumed on the release it
 # recorded (root's own file). A terminal one is never retried here: only a new request does that.
-inflight="$(node -e 'try { const s = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); const done = ["failed", "failed_forward", "failed_hard"].includes(s.phase) || (["good", "rolled_back"].includes(s.phase) && s.settled); if (!done && typeof s?.to?.release === "string") console.log(s.to.release); } catch {}' /var/lib/aidenhq/updater/cutover.json)"
+unsettled() { node -e 'try { const s = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); const done = ["failed", "failed_forward", "failed_hard"].includes(s.phase) || (["good", "rolled_back"].includes(s.phase) && s.settled); if (!done && typeof s?.to?.release === "string") console.log(s.to.release); } catch {}' /var/lib/aidenhq/updater/cutover.json; }
+inflight="$(unsettled)"
 if [[ "$inflight" =~ $CORE_NAME ]]; then
   release="$inflight"
 else
@@ -43,6 +44,8 @@ tell() {
     fs.renameSync(`${f}.tmp`, f);' "$RESULT_DIR/result.json"
 }
 fail() { tell failed "$1"; die "$1"; }
+# A fetch that failed (GitHub's rate limit, the network) changed nothing: the kernel may ask again.
+soft() { tell not_started "$1"; die "$1"; }
 
 if [[ -n "$inflight" && -x "$BIN" ]]; then
   echo "aidenhq-cutover: resuming the cutover to $release (the updater recorded it)"
@@ -53,17 +56,17 @@ else
   fetch() { curl -fsSL --proto '=https' --retry 3 --max-time 600 -o "$2" "$1"; }
   # The tag's commit (peeled), on the distro's main, and the manifest as cut at that commit.
   tag="$(git -c protocol.allow=never -c protocol.https.allow=always ls-remote "https://github.com/$REPO.git" "refs/tags/$release" "refs/tags/$release^{}" | sort -k2 | tail -n 1 | cut -f1)" \
-    || fail "the tag of $release could not be read"
+    || soft "the tag of $release could not be read"
   [[ "$tag" =~ ^[0-9a-f]{40}$ ]] || fail "$release has no tag on $REPO"
-  fetch "https://api.github.com/repos/$REPO/compare/$tag...main" "$work/compare.json" || fail "whether $release's commit is on $REPO's main could not be read"
+  fetch "https://api.github.com/repos/$REPO/compare/$tag...main" "$work/compare.json" || soft "whether $release's commit is on $REPO's main could not be read"
   on_main="$(node -e 'const c = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); console.log(["ahead", "identical"].includes(c.status) ? "yes" : "no");' "$work/compare.json")"
   [ "$on_main" = yes ] || fail "$release's commit ${tag:0:12} is not on $REPO's main"
-  fetch "https://raw.githubusercontent.com/$REPO/$tag/core/releases/$release.json" "$work/manifest.json" || fail "the release file of $release could not be fetched at its tag"
+  fetch "https://raw.githubusercontent.com/$REPO/$tag/core/releases/$release.json" "$work/manifest.json" || soft "the release file of $release could not be fetched at its tag"
   want="$(ARCH="$arch" RELEASE="$release" node -e 'const m = JSON.parse(require("node:fs").readFileSync(process.argv[1], "utf8")); const d = String(m?.updater?.[`linux-${process.env.ARCH}`] ?? ""); if (m?.release === process.env.RELEASE && /^sha256:[0-9a-f]{64}$/.test(d)) console.log(d.slice(7));' "$work/manifest.json")" \
     || fail "the release file of $release does not parse"
   [ -n "$want" ] || fail "$release's file names no updater binary for linux-$arch"
   asset="aidenhq-updater-linux-$arch"
-  fetch "https://github.com/$REPO/releases/download/$release/$asset" "$work/$asset" || fail "the updater binary of $release could not be fetched"
+  fetch "https://github.com/$REPO/releases/download/$release/$asset" "$work/$asset" || soft "the updater binary of $release could not be fetched"
   got="$(sha256sum "$work/$asset" | cut -d' ' -f1)"
   [ "$got" = "$want" ] || fail "the updater binary's sha256 is $got, not the $want its release file names"
   chmod 0755 "$work/$asset"
@@ -75,7 +78,8 @@ fi
 out="$(mktemp)"
 trap 'rm -rf "${work:-}" "$out"' EXIT
 
-# The verb's last line is `cutover: <phase>[ (<why>)]`; anything else it printed last is a refusal before any phase.
+# The verb's last line is `cutover: <phase>[ (<why>)]`. Anything else is a refusal before any phase, unless the updater's own
+# record shows a cutover it has not settled (it stopped mid-way): that one is resumed, never asked for afresh.
 set +e
 "$BIN" cutover --legacy-root "$checkout" --release "$release" 2>&1 | tee "$out"
 code="${PIPESTATUS[0]}"
@@ -84,8 +88,9 @@ last="$(grep '^cutover: ' "$out" | tail -n 1 | cut -c10- || true)"
 phase="${last%% *}"
 case "$phase" in
   good | rolled_back | failed | failed_forward | failed_hard) why="$(printf '%s' "${last#"$phase"}" | sed -e 's/^ (//' -e 's/)$//')" ;;
-  # Refused before it recorded any phase (GitHub's rate limit, the network): nothing changed, and the kernel may ask again.
-  *) phase=not_started why="${last:-the cutover exited $code without a word}" ;;
+  *)
+    why="${last:-the cutover exited $code without a word}"
+    if [ -n "$(unsettled)" ]; then phase=interrupted; else phase=not_started; fi ;;
 esac
 tell "$phase" "$why"
 if [ "$phase" = good ]; then

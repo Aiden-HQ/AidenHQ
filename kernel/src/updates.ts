@@ -144,7 +144,7 @@ export type State = {
   moved?: { release: string; n: number };
   /** The core release this host cuts over to, when one names its product; `requested` once the request is written;
    * `candidate` when the host's own check took it as a pre-release (a rehearsal). */
-  cutover?: { release: string; requested?: string; candidate?: true; notStarted?: number };
+  cutover?: { release: string; requested?: string; candidate?: true; notStarted?: number; asked?: true };
 };
 
 /** The core release a legacy host cuts over to: the newest whose manifest (on the distro's main) names `product` as the legacy
@@ -592,8 +592,11 @@ function cutoverPass(d: Deps, s: State, t: CutoverTarget, asked: Asked, now: Dat
   if (candidate) c.candidate = true;
   // Root's run since this request: a stop is told once (legacy runs again) and the night won't ask again; Update now does.
   if (res && res.release === t.release && c.requested && Date.parse(res.at) >= Date.parse(c.requested)) {
-    if (res.phase === "not_started" && (c.notStarted ?? 0) + 1 < NOT_STARTED_TRIES) {
-      // Refused before it began (GitHub's rate limit, the network): nothing changed here, so the next pass may ask again.
+    if (res.phase === "not_started" && c.asked) {
+      // The owner's Update now: nothing changed, and nothing asks again by itself, so the owner hears it now.
+      event(s, `cutover-stopped:${res.at}`, `The move to the new core (${t.release}) didn't start (${res.why || "no reason given"}). Nothing changed; press Update now in Settings > Instance to try again.`);
+    } else if (res.phase === "not_started" && (c.notStarted ?? 0) + 1 < NOT_STARTED_TRIES) {
+      // Refused before it began at night (GitHub's rate limit, the network): nothing changed here, so the next pass asks again.
       c.notStarted = (c.notStarted ?? 0) + 1;
     } else if (res.phase !== "good") {
       delete c.notStarted;
@@ -603,11 +606,14 @@ function cutoverPass(d: Deps, s: State, t: CutoverTarget, asked: Asked, now: Dat
         ? `The move to the new core (${t.release}) stopped, and this server runs as before (${res.phase}${res.why ? `: ${res.why}` : ""}). The night won't try it again; Update now in Settings > Instance does.`
         : res.phase === "failed_forward"
           ? `The move to the new core (${t.release}) passed its commit point but the new core did not become ready${res.why ? ` (${res.why})` : ""}. It stays on the new core: fix the cause, then run \`sudo /usr/local/lib/aidenhq/aidenhq-updater cutover --legacy-root ${plain(d.product, 200)} --release ${t.release}\` on the server.`
-          : `The move to the new core (${t.release}) stopped and legacy could not be restarted${res.why ? ` (${res.why})` : ""}. Run \`sudo /usr/local/lib/aidenhq/aidenhq-updater cutover --legacy-root ${plain(d.product, 200)} --release ${t.release} --rollback\` on the server to finish the rollback.`);
+          : res.phase === "interrupted"
+            ? `The move to the new core (${t.release}) stopped part-way${res.why ? ` (${res.why})` : ""}. Run \`sudo /usr/local/lib/aidenhq/aidenhq-updater cutover --legacy-root ${plain(d.product, 200)} --release ${t.release}\` on the server to resume it (it also resumes at the next boot), or add --rollback to go back.`
+            : `The move to the new core (${t.release}) stopped and legacy could not be restarted${res.why ? ` (${res.why})` : ""}. Run \`sudo /usr/local/lib/aidenhq/aidenhq-updater cutover --legacy-root ${plain(d.product, 200)} --release ${t.release} --rollback\` on the server to finish the rollback.`);
       s.failed = [...new Set([...(s.failed ?? []), t.release])];
       s.last = { release: t.release, outcome: "failed", why: res.why || res.phase, at: res.at, by: "cutover" };
     }
     delete c.requested;
+    delete c.asked;
   }
   s.cutover = c;
   s.available = { name: t.release, sha: "", kernel: t.kernel, notes: [`Moves this server onto the new core. Writers pause while your data is copied; if anything fails it stays on ${cur.name} and you're told.`, ...t.notes], compare: `${GITHUB}/${DISTRO}/releases/tag/${t.release}`, images: 0, from: { name: cur.name, product } };
@@ -630,6 +636,7 @@ function cutoverPass(d: Deps, s: State, t: CutoverTarget, asked: Asked, now: Dat
       writeFileSync(`${req}.tmp`, `${t.release} ${now.toISOString()}\n`);
       renameSync(`${req}.tmp`, req);
       c.requested = now.toISOString();
+      if (askedFor) c.asked = true;
       if (askedFor) event(s, `now:${now.toISOString()}`, `Moving this server onto the new core (${t.release}) now. Writers pause while your data is copied; you'll get a message when it is done, or if it stops (the server then stays as it is).`);
     } catch (e) {
       s.checkFailed = true;
