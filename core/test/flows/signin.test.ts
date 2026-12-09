@@ -58,7 +58,7 @@ settings:
 
 const PROBE = "probe-key-0123456789-0123456789-0123456789";
 
-async function setup(o: { probeKey?: string; expiresIn?: number; openid?: boolean; nested?: boolean; sparse?: boolean; noTokenType?: boolean; revoked200?: boolean } = {}) {
+async function setup(o: { probeKey?: string; expiresIn?: number; openid?: boolean; nested?: boolean; flatSignIn?: boolean; sparse?: boolean; noTokenType?: boolean; revoked200?: boolean } = {}) {
   vendor = oauthServer(o);
   const v = vendor;
   h = await hostWorld({
@@ -543,6 +543,14 @@ test("a vendor's sign-in dialect: comma scopes, opt-in groups, extra parameters,
   expect(await s.status("sgn-dialect")).toEqual({ status: "connected", problem: null });
   const more = await s.authorize("sgn-dialect", { groups: ["write"] });
   expect(more.start.searchParams.get("scope")).toBe("read,more,post,offline_access");
+});
+
+test("a vendor that nests its user token but answers the sign-in flat still connects", async () => {
+  const s = await setup({ nested: true, flatSignIn: true });
+  const first = await s.authorize("sgn-dialect");
+  expect((await s.land(first.back)).status).toBe(200);
+  expect((await s.w.host.credentials.get("sgn-dialect"))?.value).toBe("at-1");
+  expect(await s.status("sgn-dialect")).toEqual({ status: "connected", problem: null });
 });
 
 test("access() says which optional groups the saved grant already holds, read as saved", async () => {
