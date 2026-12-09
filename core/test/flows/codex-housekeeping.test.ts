@@ -190,7 +190,16 @@ test("the shared package cache is capped only while no session runs", async () =
   launcher.calls.length = 0;
   await capPackageCache(x.core.store, client, "img:1");
   expect(capped()).toBe(0);
-  await x.db.owner.tx((t) => t.query("update core.sandboxes set state = 'collected', ended_at = now() where id = 'sbx-live'"));
+  // A session with its own cache (the plan login) does not hold the shared one back.
+  await x.db.owner.tx(async (t) => {
+    await t.query("update core.sandboxes set state = 'collected', ended_at = now() where id = 'sbx-live'");
+    await t.query("insert into core.sandboxes (workspace_id, id, kind, work_item, agent_id, task_id, state, spec, gen) values ($1, 'sbx-plan', 'session', 'wi-live', $2, $3, 'running', '{\"plan\":{}}', 1)", [x.ws, a, task]);
+  });
+  launcher.calls.length = 0;
+  await capPackageCache(x.core.store, client, "img:1");
+  expect(capped()).toBe(1);
+  await x.db.owner.tx((t) => t.query("update core.sandboxes set state = 'collected', ended_at = now() where id = 'sbx-plan'"));
+  launcher.calls.length = 0;
   await capPackageCache(x.core.store, client, "img:1");
   expect(capped()).toBe(1);
   expect(launcher.calls.find((c) => c.call.includes("/pkg-cache/cap"))?.call).toContain("max=20000000000");
