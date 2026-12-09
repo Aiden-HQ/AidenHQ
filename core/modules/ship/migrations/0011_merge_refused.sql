@@ -5,4 +5,5 @@ alter table adoptions add column refused text;
 -- PRs held on such a refusal go back to work, carrying it: the next hourly ask finds out whether GitHub still refuses.
 update adoptions set state = 'active', refused = substr(held_why, length('GitHub refused the merge: ') + 1), held_why = null, held_kind = null, held_for = null,
   merge_asks = 0, merge_asked_at = now()
-where state = 'held' and held_why like 'GitHub refused the merge: %';
+-- A stack's refused queue entry stays a person's.
+where state = 'held' and held_why like 'GitHub refused the merge: %' and stack_head is distinct from head;

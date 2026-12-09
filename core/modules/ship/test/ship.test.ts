@@ -604,6 +604,12 @@ test("a member's PR is told GitHub's refusal once, and a new head clears it", as
   const refuse = () => outcome(h, "pr_merge", { repo: REPO, number: 224, head: "h1" }, "failed", "failed: the vendor refused the write: 405 Required status check is expected");
   expect(calls(await delivered(h, await refuse()), "pr_note")).toEqual([expect.objectContaining({ body: expect.stringContaining("GitHub refused Ship's merge of this pull request: 405 Required status check is expected. Ship asks again every hour.") })]);
   expect(calls(await refuse(), "pr_note")).toEqual([]);
+  // The hourly ask says nothing of its own, and the same refusal again is not said twice.
+  await rows(h, "update mod_ship.adoptions set merge_asked_at = now() - interval '11 minutes' where number = 224");
+  const retry = await delivered(h, await tick(h));
+  expect(calls(retry, "pr_merge")).toHaveLength(1);
+  expect(calls(retry, "pr_note")).toEqual([]);
+  expect(calls(await refuse(), "pr_note")).toEqual([]);
   await h.facts({ head: "h2" });
   expect(calls(await feed(h, event("pull_request.synchronize", { number: 224, head: "h2" })), "pr_merge")).toHaveLength(1);
   expect((await rows(h, "select refused from mod_ship.adoptions where number = 224"))[0]).toEqual({ refused: null });

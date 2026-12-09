@@ -443,6 +443,8 @@ async function note(q: Query, e: Ev, n: number, r: Row, d: Decision | { kind: "s
   const heldAgain = d.kind === "idle" && r.state === "held" && r.held_why !== null && r.held_kind !== null;
   const heldLine = r.held_for === "reapprove" ? statusLine({ kind: "reapprove" }) : r.held_kind !== null ? statusLine({ kind: "hold", hold: r.held_kind, why: r.held_why ?? "" }) : undefined;
   if (!member(r) && d.kind !== "hold" && !heldAgain) return [];
+  // An hourly ask after GitHub's refusal says nothing new: the refusal's own line stands until the merge or a new head.
+  if (d.kind === "merge" && r.refused !== null) return [];
   // The hand-off line once, and again only when Ship works a PR it had said was held or paused.
   const resumed = r.saying === null && (r.said === null || r.said === PAUSED || r.said.startsWith(HELD));
   const line = heldAgain ? heldLine : (statusLine(d) ?? (resumed && member(r) && r.state !== "held" ? statusLine({ kind: "adopted" }) : undefined));
