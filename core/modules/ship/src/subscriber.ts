@@ -290,7 +290,7 @@ export async function round(q: Query, ctx: HostApi, e: Ev, n: number, s: Setting
       )).rowCount > 0;
     if (r.fork && r.head !== "" && r.state === "active" && f.state === "open") return hold(q, e, n, r, { kind: "hold", hold: "fork", why: "a new commit came from the fork, so it needs a new hand-off" }, out);
     // A new head starts its own counters, and resumes a PR held by a cap or a stalled fix; a retargeted PR's new head has its base.
-    await q("update adoptions set head = $3, head_at = now(), regen = $4, retargeted = false, wakes = 0, merge_asked = null, merge_asked_at = null, state = case when state = 'held' and held_kind in ('cap', 'stall') and held_for is distinct from 'reapprove' then 'active' else state end, held_kind = case when state = 'held' and held_kind in ('cap', 'stall') and held_for is distinct from 'reapprove' then null else held_kind end where repo = $1 and number = $2", [repo, n, f.head, regen]);
+    await q("update adoptions set head = $3, head_at = now(), regen = $4, retargeted = false, wakes = 0, merge_asked = null, merge_asked_at = null, state = case when state = 'held' and held_kind in ('cap', 'stall') and held_for is distinct from 'reapprove' then 'active' else state end, held_kind = case when state = 'held' and held_kind in ('cap', 'stall') and held_for is distinct from 'reapprove' then null else held_kind end, held_for = case when state = 'held' and held_for = 'refused' then null else held_for end where repo = $1 and number = $2", [repo, n, f.head, regen]);
     r = (await adoption(q, repo, n)) ?? r;
   }
   // A fork whose author stopped letting maintainers push: Ship can't work it.
@@ -494,7 +494,7 @@ export async function again(q: Query, ctx: HostApi, position: string, pr: { repo
   return round(q, ctx, e, pr.number, s, cfg, row);
 }
 
-const mergeRef = (repo: string, n: number, head: string, stack = false) => `merge${stack ? "-stack" : ""}:${repo.toLowerCase()}#${n}@${head}`;
+export const mergeRef = (repo: string, n: number, head: string, stack = false) => `merge${stack ? "-stack" : ""}:${repo.toLowerCase()}#${n}@${head}`;
 const askRef = (kind: "update" | "unwedge" | "fork_review" | "approve" | "unapprove", repo: string, n: number, head: string) => `${kind}:${repo.toLowerCase()}#${n}@${head}`;
 // One ref per send, so a receipt settles only the send it is for, whenever it arrives.
 const noteRef = (repo: string, n: number) => `note:${repo.toLowerCase()}#${n}@${randomUUID().replaceAll("-", "").slice(0, 16)}`;
@@ -587,6 +587,9 @@ export async function onOutcome(q: Query, ctx: HostApi, raw: unknown, cfg: Cfg):
     await q("update adoptions set stack_head = $3, merge_asked = null, merge_asked_at = null where repo = $1 and number = $2", [repo.toLowerCase(), n, head]);
     return again(q, ctx, o.data.position, { repo, number: n }, cfg);
   }
+  // GitHub's no to a direct merge may be lifted without a new commit (an App permission granted, a release that asks for it, a rule
+  // changed): the tick asks again while it holds (duties.ts `refused`), and the fleet hears of it (health.ts).
+  if (!stacked) await q("update adoptions set held_for = 'refused' where repo = $1 and number = $2", [repo.toLowerCase(), n]);
   return hold(q, e, n, row, { kind: "hold", hold: "stall", why: stacked ? `it is part of a stack, and GitHub refused to queue it through its stack API too (${why.slice(0, 120)}): a person queues it` : `GitHub refused the merge: ${why}`, quiet: true }, []);
 }
 

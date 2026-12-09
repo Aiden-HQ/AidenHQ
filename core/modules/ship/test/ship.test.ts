@@ -558,6 +558,30 @@ test("a resync and the tick round the PRs waiting on time: a refused merge is as
   expect((await rows(h, "select state, held_kind from mod_ship.adoptions"))[0]).toEqual({ state: "held", held_kind: "stall" });
 });
 
+test("a merge GitHub refused is asked again hourly while it holds, silently, and the fleet hears of it until it merges", async () => {
+  h = await fresh();
+  await h.setting("ship", ship);
+  await h.facts({ task: "t1" });
+  await feed(h, event("pull_request.opened", { number: 124, head: "h1" }, { author: "aidenhq" }));
+  const why = 'failed: the vendor refused the write: 403 {"message":"refusing to allow a GitHub App to create or update workflow `.github/workflows/ci.yml` without `workflows` permission"}';
+  await outcome(h, "pr_merge", { repo: REPO, number: 124, head: "h1" }, "failed", why);
+  const health = async () => (await rows(h, "select detail from core.module_health where module = 'ship'"))[0]?.detail;
+  expect(await health()).toEqual(expect.stringContaining(`1 PR merge refused by GitHub (asked again hourly); ${REPO}#124: GitHub refused the merge: 403`));
+  // Within the hour the tick leaves it; after it, the merge is asked again at the held head.
+  expect(calls(await tick(h), "pr_merge")).toEqual([]);
+  await rows(h, "update mod_ship.adoptions set merge_asked_at = now() - interval '61 minutes' where number = 124");
+  expect((await tick(h)).filter((e) => e.tool === "pr_merge")).toEqual([merge(124, "h1")]);
+  // Refused again: still held, nothing said and nobody woken.
+  expect(await outcome(h, "pr_merge", { repo: REPO, number: 124, head: "h1" }, "failed", why)).toEqual([]);
+  expect((await rows(h, "select state, held_for from mod_ship.adoptions where number = 124"))[0]).toEqual({ state: "held", held_for: "refused" });
+  // GitHub takes it (the permission was granted): it merges, and Ship is healthy again.
+  await rows(h, "update mod_ship.adoptions set merge_asked_at = now() - interval '61 minutes' where number = 124");
+  expect(calls(await tick(h), "pr_merge")).toHaveLength(1);
+  await h.facts({ task: "t1", state: "merged" });
+  await feed(h, event("pull_request.closed", { number: 124, merged: true }));
+  expect(await health()).toBeUndefined();
+});
+
 // The kernel's word on one of Ship's named writes.
 const said = (x: ShipWorld, ref: string, tool: string, result: string, why = "") =>
   op(x, "subscriber:ship.on_ship", { events: [{ position: String(pos++), source: "ship", kind: "call.outcome", actor: { kind: "system" }, body: { position: "1", ref, connection: "github", tool, outcome: result, ...(why ? { why } : {}) } }] }) as Promise<Out[]>;
