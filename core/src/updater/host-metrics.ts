@@ -113,7 +113,7 @@ type DfRow = z.infer<typeof DfRow>;
 
 /** The last successful `docker system df` rows and when they were read (ms), and the last attempt's outcome: the 30 s write reads
  *  this, the background reader fills it, so a slow read never blocks a round. */
-export type DockerDfState = Partial<{ at: number; rows: DfRow[]; attemptAt: number; exitCode: number; timedOut: boolean }>;
+export type DockerDfState = Partial<{ at: number; rows: DfRow[]; attemptAt: number; exitCode: number; timedOut: boolean; reason: string }>;
 
 /** Docker's size text (`23.7GB (94%)`) in bytes, or null when it cannot be read; an unknown unit is never guessed. */
 function sizeBytes(text: string): number | null {
@@ -203,7 +203,11 @@ export async function refreshDockerDf(d: { run: Run; state: DockerDfState; now?(
   d.state.exitCode = r.code;
   // The kill leaves stderr empty, so the elapsed time is the only signal a stub may give; exec's own flag is authoritative.
   d.state.timedOut = r.timedOut === true || (r.code !== 0 && at - started >= DOCKER_DF_TIMEOUT_MS);
-  if (r.code !== 0) return true;
+  if (r.code !== 0) {
+    d.state.reason = d.state.timedOut ? `timed out after ${DOCKER_DF_TIMEOUT_MS / 1000} s and was killed (exit ${r.code})` : ((r.err || r.out).trim().slice(0, 200) || `exit ${r.code}`);
+    return true;
+  }
+  delete d.state.reason;
   const rows = r.out.split("\n").filter((line) => line.trim()).flatMap((line) => {
     try {
       const parsed = DfRow.safeParse(JSON.parse(line));
@@ -323,13 +327,29 @@ export function startHostMetrics(round: () => Promise<unknown>, ms = HOST_METRIC
 
 /** Reads `docker system df` on its own cadence, off the 30 s write: one read at a time, and the next only once the last attempt
  *  (a success or a failure) is `ms` old, so a slow host pays one read every few minutes rather than every round. */
-export function startDockerDf(d: { run: Run; state: DockerDfState; now?(): number }, ms = DOCKER_DF_REFRESH_MS): { stop(): void; tick(): Promise<void> } {
+export function startDockerDf(d: { run: Run; state: DockerDfState; now?(): number; enabled?(): Promise<boolean> }, ms = DOCKER_DF_REFRESH_MS): { stop(): void; tick(): Promise<void> } {
   let busy = false;
+  let skippedAt = -Infinity;
+  let lastReason = "";
   const tick = async () => {
     if (busy) return;
+    const now = d.now?.() ?? Date.now();
+    if (now - skippedAt < ms) return;
+    const last = Math.max(d.state.at ?? -Infinity, d.state.attemptAt ?? -Infinity);
+    if (!(now - last >= ms || now < last)) return;
     busy = true;
     try {
+      // Monitoring off means no textfile consumer: skip the walk, and hold the check off like a read, so it is not done each round.
+      if (d.enabled && !(await d.enabled())) {
+        skippedAt = now;
+        return;
+      }
       await refreshDockerDf(d, ms);
+      const reason = d.state.reason ?? "";
+      if (reason !== lastReason) {
+        if (reason) console.error("updater: reading docker system df failed:", reason);
+        lastReason = reason;
+      }
     } finally {
       busy = false;
     }

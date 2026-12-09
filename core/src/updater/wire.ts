@@ -412,7 +412,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   // on its own slower loop so a large Docker store never holds the round.
   const dockerDf: DockerDfState = {};
   const hostMetrics = () => writeHostMetrics({ run: exec, dir: textfileDir(exec), write: writeAtomic, cache: dockerDf, prune: () => readBuildCachePrune(buildCachePruneFile(paths)), reclaim: () => reclaimState(dir) });
-  const dockerDfReader = () => startDockerDf({ run: exec, state: dockerDf });
+  const dockerDfReader = () => startDockerDf({ run: exec, state: dockerDf, enabled: async () => (await textfileDir(exec)()) !== null });
 
   return { paths, dir, store, expo, cfg, host, ops, api: apiDeps, health, hostMetrics, dockerDfReader, kernel, installDeps, facts, newest, verified, running, verifyExposure, compose };
 }

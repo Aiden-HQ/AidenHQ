@@ -3,7 +3,7 @@ import { mkdtempSync, readdirSync, readFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { parse as parseYaml } from "yaml";
-import { DOCKER_DF_TIMEOUT_MS, Paths, TEXTFILE_VOLUME, moduleVolume, refreshDockerDf, renderCompose, textfileDir, writeAtomic, writeHostMetrics, type Exposure, type Result } from "../../src/updater/index.ts";
+import { DOCKER_DF_TIMEOUT_MS, Paths, TEXTFILE_VOLUME, moduleVolume, refreshDockerDf, renderCompose, textfileDir, writeAtomic, writeHostMetrics, type DockerDfState, type Exposure, type Result } from "../../src/updater/index.ts";
 import { manifest } from "./world.ts";
 
 const monitoring = new URL("../../modules/monitoring/", import.meta.url).pathname;
@@ -75,7 +75,7 @@ function host(
   const dir = mkdtempSync(join(tmpdir(), "host-metrics-"));
   const calls: Call[] = [];
   const caps: { key: string; timeoutMs?: number }[] = [];
-  const cache = {};
+  const cache: DockerDfState = {};
   const run = async (argv: string[], opts?: { timeoutMs?: number }) => {
     calls.push(argv);
     caps.push({ key: argv.slice(0, 3).join(" "), ...(opts?.timeoutMs === undefined ? {} : { timeoutMs: opts.timeoutMs }) });
@@ -102,6 +102,7 @@ function host(
     dir,
     calls,
     caps,
+    state: cache,
     refresh: () => refreshDockerDf({ run, state: cache, ...(o.now ? { now: o.now } : {}) }),
     round: () =>
       writeHostMetrics({
@@ -211,6 +212,7 @@ test("a timed-out docker system df read writes collect_ok 0, no sizes, and the e
   expect(text).toContain("aidenhq_docker_collect_ok 0");
   expect(text).toContain("aidenhq_docker_collect_exit_code 137");
   expect(text).toContain("aidenhq_docker_collect_timeout 1");
+  expect(h.state.reason).toContain("timed out after 60 s");
   expect(text).not.toContain("_size_bytes");
   expect(text).not.toContain("_reclaimable_bytes");
 });
@@ -223,6 +225,7 @@ test("a docker system df failure writes collect_ok 0, its exit code, and no size
   expect(text).toContain("aidenhq_docker_collect_ok 0");
   expect(text).toContain("aidenhq_docker_collect_exit_code 1");
   expect(text).toContain("aidenhq_docker_collect_timeout 0");
+  expect(h.state.reason).toBe("boom");
   expect(text).not.toContain("_size_bytes");
 });
 
