@@ -41,7 +41,7 @@ export function libraryFetch(dataDir: string, credential?: (url: string) => Prom
 /** The install's credential for a repository the owner named, looked up by the https URL the fetch names. */
 export function libraryCredential(codeHost: { as(repo: string, access: "read"): Promise<{ token: string }> }): (url: string) => Promise<string | undefined> {
   return async (url) => {
-    const repo = /^https:\/\/github\.com\/([^/]+\/[^/]+?)(?:\.git)?$/.exec(url)?.[1];
+    const repo = /^https:\/\/github\.com\/([^/]+\/[^/]+?)(?:\.git)?\/?$/.exec(url)?.[1];
     return repo ? (await codeHost.as(repo, "read")).token || undefined : undefined;
   };
 }

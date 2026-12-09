@@ -156,7 +156,8 @@ test("the kernel builds the Library fetch with the install's credential, not onl
   expect(fetch.cacheDir).toBe(join(dataDir, "modules-cache"));
   if (!fetch.credential) throw new Error("the Library fetch has no credential: a private pin would fetch anonymously");
   expect(await fetch.credential("https://github.com/acme/instance.git")).toBe("install-token");
-  expect(asked).toEqual(["acme/instance:read"]);
+  expect(await fetch.credential("https://github.com/acme/instance/")).toBe("install-token");
+  expect(asked).toEqual(["acme/instance:read", "acme/instance:read"]);
   // Without a code host the fetch still lists and installs public sources, with no credential spread.
   const bare = libraryFetch(dataDir);
   expect(bare).toEqual({ cacheDir: join(dataDir, "modules-cache") });

@@ -1,7 +1,7 @@
 import { afterEach, expect, test } from "bun:test";
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { isRefusal, moduleRoutes, refusalBody, statusOf, type LibraryPort, type Route } from "../../src/board/index.ts";
@@ -581,6 +581,70 @@ test("an owned fetch reuses the git cache an install made before the trust split
   expect(await fetchThirdParty({ ...w.fetch, run: offline }, w.root, "probe", { url, path: "", sha, owned: true })).toMatchObject({ dir: expect.any(String) });
   expect(existsSync(legacy)).toBe(false);
   expect(existsSync(join(w.fetch.cacheDir, "git", "owned", `${key}.git`))).toBe(true);
+});
+
+test("an unowned pin keeps loading from a tree installed before the trust split", async () => {
+  const w = await modulesWorld();
+  const sha = "b".repeat(40);
+  const url = "https://github.com/acme/mods.git";
+  const mkt = temp("ahq-mkt-");
+  const marketplaces = marketplacesOf([{ name: "acme", source: { source: "url", url: mkt }, sha: "a".repeat(40) }]);
+  // A pre-split install left the public tree at the shared path; its git cache is gone.
+  const tree = `${sha}-${createHash("sha256").update(`${url}\0gadget`).digest("hex").slice(0, 16)}`;
+  const legacy = join(w.root, "third-party", "gadget", tree);
+  mkdirSync(legacy, { recursive: true });
+  writeFileSync(join(legacy, "manifest.yaml"), manifest("gadget"));
+  await w.q(
+    "insert into core.modules (workspace_id, name, tier, digest, state, why, enabled, source) values ($1, 'gadget', 'third-party', $2, 'refused', 'installed: it starts when the module host loads it', true, $3)",
+    [w.ws, `git:${sha}`, JSON.stringify({ marketplace: "acme", url, path: "gadget", sha })],
+  );
+
+  const offline: Run = async (argv, o) => {
+    if (argv.includes("fetch")) throw new Error("offline");
+    const p = Bun.spawnSync(argv, { env: o.env, stdin: "ignore" });
+    if (p.exitCode !== 0) throw new Error(p.stderr.toString());
+    return Buffer.from(p.stdout);
+  };
+  const reg = await w.load({ pinned: await pinnedRoots(w.core.store, w.ws, { root: w.root, fetch: { ...w.fetch, run: offline }, marketplaces }) });
+  expect(reg.modules.get("gadget")?.tier).toBe("third-party");
+  expect(reg.modules.get("gadget")?.dir).toBe(legacy);
+});
+
+test("a marketplace's own repository listed as a remote source installs and loads as the owner's", async () => {
+  const w = await modulesWorld();
+  const url = "https://github.com/acme/mkt.git";
+  const mkt = fakeRepo();
+  const gadgetSha = mkt.commit({ "gadget/manifest.yaml": manifest("gadget") });
+  const mktSha = mkt.commit({
+    "marketplace.json": JSON.stringify({ plugins: [{ name: "gadget", source: { source: "git-subdir", url, path: "gadget", sha: gadgetSha } }] }),
+  });
+  // The owner's marketplace is reachable at its https address; the fetch under test may reach only that address.
+  w.fetch.run = async (argv, o) => {
+    const p = Bun.spawnSync(argv.map((a) => (a === url ? mkt.dir : a)), { env: o.env, stdin: "ignore" });
+    if (p.exitCode !== 0) throw new Error(p.stderr.toString());
+    return Buffer.from(p.stdout);
+  };
+  w.setMarketplaces([{ name: "acme", source: { source: "url", url }, sha: mktSha }]);
+  expect((await install(w, "gadget")).status).toBe(200);
+  expect(readdirSync(join(w.root, "third-party", "gadget"))).toHaveLength(1);
+
+  const offline: Run = async (argv, o) => {
+    if (argv.includes("fetch")) throw new Error("offline");
+    const p = Bun.spawnSync(argv, { env: o.env, stdin: "ignore" });
+    if (p.exitCode !== 0) throw new Error(p.stderr.toString());
+    return Buffer.from(p.stdout);
+  };
+  const marketplaces = marketplacesOf([{ name: "acme", source: { source: "url", url }, sha: mktSha }]);
+  const reg = await w.load({ pinned: await pinnedRoots(w.core.store, w.ws, { root: w.root, fetch: { ...w.fetch, run: offline }, marketplaces }) });
+  expect(reg.modules.get("gadget")?.dir).toContain(join("third-party", "gadget"));
+
+  // A tree installed while the pin was public still loads after the marketplace's URL makes the pin owned.
+  const tree = readdirSync(join(w.root, "third-party", "gadget"))[0]!;
+  const publicRoot = join(w.root, "third-party", ".public", "gadget");
+  mkdirSync(publicRoot, { recursive: true });
+  renameSync(join(w.root, "third-party", "gadget", tree), join(publicRoot, tree));
+  const again = await w.load({ pinned: await pinnedRoots(w.core.store, w.ws, { root: w.root, fetch: { ...w.fetch, run: offline }, marketplaces }) });
+  expect(again.modules.get("gadget")?.dir).toBe(join(publicRoot, tree));
 });
 
 test("an agent turning on an installed third-party module waits for the owner, before the host has loaded it", async () => {
