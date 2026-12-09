@@ -123,8 +123,12 @@ function takesText(field: unknown, root: unknown, depth = 0): boolean {
 // Every drift about the read-only hint says "only reads", so a withdrawn hint is remembered through the tool going
 // missing and coming back.
 const READS = "only reads";
-function drift(c: Connection, t: { tool: string; access: string; signs: string | null }, up: Listed | undefined, before: Listed | undefined, held: string | null): string | undefined {
+// A write the vendor's list leaves out while it lists the connection's reads: the sign-in holds read access only, not the
+// vendor's removal of the tool. The connection's problem text says which of the two it is, and how to fix it.
+const HIDDEN = "is not offered to this sign-in";
+function drift(c: Connection, t: { tool: string; access: string; signs: string | null }, up: Listed | undefined, before: Listed | undefined, held: string | null, hidden: boolean): string | undefined {
   const sticky = t.access === "read" && c.read_hint === "trust" && (before?.annotations?.readOnlyHint === true || Boolean(held?.includes(READS)));
+  if (!up && hidden && t.access !== "read") return `tool ${t.tool} ${HIDDEN}`;
   if (!up) return sticky ? `tool ${t.tool} is gone upstream, and must say again that it ${READS}` : `tool ${t.tool} is gone upstream`;
   if (t.signs) {
     if (!takesText(schemaAt(up.inputSchema, t.signs), up.inputSchema)) return `tool ${t.tool} signs ${t.signs}, which upstream no longer takes as text`;
@@ -459,7 +463,14 @@ export function createToolHost(d: Deps): ToolHost {
   async function showDrift(tx: Tx, name: string): Promise<void> {
     const { rows } = await tx.query("select drift from core.tools where workspace_id = $1 and connection = $2 and drift is not null order by tool", [d.ws, name]);
     if (rows.length) {
-      const problem = `${DRIFT}${rows.map((r) => String(r.drift)).join("; ")}. Update the module to the vendor's current tools, or wait for the vendor to restore them.`;
+      const all = rows.map((r) => String(r.drift));
+      const hidden = all.filter((x) => x.includes(HIDDEN)).map((x) => x.replace(/^tool (\S+) .*$/, "$1"));
+      const rest = all.filter((x) => !x.includes(HIDDEN));
+      const parts = [
+        ...(hidden.length ? [`this sign-in grants read access only: ${hidden.length} write tool${hidden.length === 1 ? "" : "s"} (${hidden.slice(0, 5).join(", ")}${hidden.length > 5 ? ", ..." : ""}) ${hidden.length === 1 ? "is" : "are"} not offered to it. Reconnect ${name} and allow write access`] : []),
+        ...(rest.length ? [`${rest.join("; ")}. Update the module to the vendor's current tools, or wait for the vendor to restore them`] : []),
+      ];
+      const problem = `${DRIFT}${parts.join(". Also: ")}.`;
       await tx.query("update core.connections set problem = $3 where workspace_id = $1 and name = $2 and status not in ('problem', 'disabled')", [d.ws, name, problem.slice(0, 2000)]);
     } else {
       await tx.query("update core.connections set problem = null where workspace_id = $1 and name = $2 and status <> 'problem' and problem like $3", [d.ws, name, `${DRIFT}%`]);
@@ -478,11 +489,16 @@ export function createToolHost(d: Deps): ToolHost {
       const held = new Map(heldRows.rows.map((r) => [String(r.tool), typeof r.drift === "string" ? r.drift : null]));
       const stored = new Map(heldRows.rows.map((r): [string, unknown] => [String(r.tool), r.input_schema]));
       if (listed) {
+        // Every write the connection declares is missing while its reads are listed: a read-only sign-in, not a vendor's removal.
+        const declared = toolsOf(c);
+        const writes = declared.filter((t) => t.access !== "read");
+        const has = (tool: string) => listed.some((l) => l.name === tool);
+        const hidden = vendor && writes.length > 0 && writes.every((t) => !has(t.tool)) && declared.some((t) => t.access === "read" && has(t.tool));
         if (vendor && listedLive) await tx.query("update core.connections set tools_seen = $3, checked_at = now() where workspace_id = $1 and name = $2", [d.ws, name, JSON.stringify(listed)]);
         for (const t of toolsOf(c)) {
           const up = listed.find((l) => l.name === t.tool);
           // A code connection declares its own tools, so only a vendor's list can drift under the manifest.
-          const why = vendor ? drift(c, t, up, before.find((l) => l.name === t.tool), held.get(t.tool) ?? null) : undefined;
+          const why = vendor ? drift(c, t, up, before.find((l) => l.name === t.tool), held.get(t.tool) ?? null, hidden) : undefined;
           const lead = c.lead?.[t.tool];
           let schema = isMap(up?.inputSchema) ? normaliseToolSchema(up.inputSchema) : undefined;
           // The kernel's own account selector, for a connection holding several accounts, unless the vendor takes an

@@ -207,6 +207,23 @@ test("upstream drift disables the tool visibly", async () => {
   expect((await w.q("select description, drift from core.tools where workspace_id = $1 and tool = 'send_message'", [w.ws]))[0]).toEqual({ description: "Send a message to a chat.", drift: null });
 }, 30_000);
 
+test("writes missing beside listed reads read as a read-only sign-in, not a vendor removal", async () => {
+  const { w, v } = await setup();
+  v.state.tools = v.state.tools.filter((t) => t.name === "search");
+  await w.host.refresh();
+  const held = await w.q("select tool, drift from core.tools where workspace_id = $1 and connection = 'exmail' and drift is not null order by tool", [w.ws]);
+  expect(held.map((r) => r.drift)).toEqual(expect.arrayContaining(["tool send_message is not offered to this sign-in"]));
+  expect(held.some((r) => String(r.drift).includes("gone upstream"))).toBe(false);
+  const [conn] = await w.q("select problem from core.connections where name = 'exmail'");
+  expect(conn.problem).toContain("this sign-in grants read access only");
+  expect(conn.problem).toContain("Reconnect exmail and allow write access");
+  // One write the vendor drops while the others stay is the vendor's removal.
+  v.state.tools = structuredClone(TOOLS).filter((t) => t.name !== "send_message");
+  await w.host.refresh();
+  const [gone] = await w.q("select drift from core.tools where workspace_id = $1 and tool = 'send_message'", [w.ws]);
+  expect(gone.drift).toBe("tool send_message is gone upstream");
+}, 30_000);
+
 test("a tool whose schema can't be read is unavailable on its own, with the reason", async () => {
   const { w, v, agent } = await setup();
   v.state.tools = v.state.tools.map((t) => (t.name === "search" ? { ...t, inputSchema: obj({ query: { type: "string", pattern: "(" } }) } : t));

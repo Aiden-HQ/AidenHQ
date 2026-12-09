@@ -38,17 +38,12 @@ export function toSlackMrkdwn(text: string, o: { boardUrl?: string; labelled?: b
       b % 2 === 1
         ? block
         : blocks(block)
-            .split(/(`[^`\n]+`)/)
-            .map((part, i) =>
-              i % 2 === 1
-                ? part
-                : part
-                    .replace(/\[([^\]\n|]+)\]\((https?:\/\/(?:[^\s()"<>|]|\([^\s()"<>|]*\))+)\)/g, (_, label: string, url: string) => (o.labelled ? hold(`<${url}|${label}>`) : `${label} (${hold(`<${url}>`)})`))
-                    .replace(ROUTE_LINK, (_, label: string, route: string) => (board ? `${label} (${hold(`<${board}/#/${route}>`)})` : `[${label}](#/${route})`))
-                    .replace(/\*\*([^*\n]+)\*\*/g, "*$1*")
-                    .replace(/__([^_\n]+)__/g, "_$1_"),
-            )
-            .join(""),
+            // Inline code is set aside whole, so emphasis can wrap it (**`x`**) without touching what is inside it.
+            .replace(/`[^`\n]+`/g, hold)
+            .replace(/\[([^\]\n|]+)\]\((https?:\/\/(?:[^\s()"<>|]|\([^\s()"<>|]*\))+)\)/g, (_, label: string, url: string) => (o.labelled ? hold(`<${url}|${label}>`) : `${label} (${hold(`<${url}>`)})`))
+            .replace(ROUTE_LINK, (_, label: string, route: string) => (board ? `${label} (${hold(`<${board}/#/${route}>`)})` : `[${label}](#/${route})`))
+            .replace(/\*\*([^*\n]+)\*\*/g, "*$1*")
+            .replace(/__([^_\n]+)__/g, "_$1_"),
     )
     .join("")
     .replace(/\u0000(\d+)\u0000/g, (_, n: string) => kept[Number(n)]!);
