@@ -91,11 +91,17 @@ async function check(tx: Tx, ws: WorkspaceId, call: OwnerCall): Promise<Refusal 
   }
   if (call.need) return (c.lines ?? []).some((l) => l.key === call.need && l.state === "warn") ? undefined : notOwners(`${call.connection} reports no need ${call.need} now`);
   if (c.status === "connected" || c.status === "disabled") return notOwners(`${call.connection} is ${c.status} and reports nothing the owner must fix; name its failing \`write\` or its \`need\``);
-  // One page per outage: since it last worked (and within a day), a page about it, or about the sign-in it borrows, from
-  // anyone already waits on the owner.
+  // One page per outage: since it last worked (and within a day), a page from anyone about any connection signing in with the
+  // same sign-in already waits on the owner.
   const since = new Date(Math.max(c.last_ok_at?.getTime() ?? 0, Date.now() - DAY_MS));
-  const paged = (await pagedSince(tx, ws, needSubject(call.connection), since)) ?? (await pagedSince(tx, ws, needSubject(c.signin), since));
+  const paged = await pagedSince(tx, ws, await signinSubjects(tx, ws, c.signin), since);
   return paged ? refuse("already_told", `the owner was paged at ${paged.toISOString()} that ${call.connection} needs them; it waits on them, so send nothing more about it`) : undefined;
+}
+
+/** The subjects of every connection signing in with `signin` (the lender and each connection borrowing it): one outage. */
+export async function signinSubjects(db: Pick<Tx, "query">, ws: WorkspaceId, signin: string): Promise<string[]> {
+  const { rows } = await db.query("select name from core.connections where workspace_id = $1 and coalesce(transport->'auth'->>'credential', name) = $2", [ws, signin]);
+  return [...new Set([signin, ...rows.map((r) => String(r.name))])].map((n) => needSubject(n));
 }
 
 /**

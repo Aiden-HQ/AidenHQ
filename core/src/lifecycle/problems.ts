@@ -3,7 +3,7 @@ import { z } from "zod";
 import { append, pagedSince } from "../events/index.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
 import type { Store } from "../store/index.ts";
-import { needSubject } from "../work/index.ts";
+import { needSubject, signinSubjects } from "../work/index.ts";
 import type { OwnerNotice } from "./review.ts";
 
 // The kernel's own check after an update (owner, 2026-12-09: "if they face these issues, their Aiden creates issues on our
@@ -272,7 +272,7 @@ export function upgradeProblems(d: ProblemDeps) {
    */
   async function lostSignIns(release: string, before: string[], now: Date): Promise<void> {
     const rows = await q(
-      `select coalesce(c.transport->'auth'->>'credential', c.name) as signin, max(c.last_ok_at) as last_ok, array_agg(c.name order by c.name) as names from core.connections c
+      `select coalesce(c.transport->'auth'->>'credential', c.name) as signin, max(c.last_ok_at) as last_ok from core.connections c
          join core.modules m on m.workspace_id = c.workspace_id and m.name = c.module
         where c.workspace_id = $1 and c.status = 'needs_connect' and c.last_ok_at is not null and m.enabled and m.state = 'loaded' and c.name = any($2) group by 1 order by 1`,
       [d.ws, before],
@@ -281,9 +281,8 @@ export function upgradeProblems(d: ProblemDeps) {
       const signin = String(r.signin);
       const subject = needSubject(signin);
       const since = new Date(Math.max(r.last_ok instanceof Date ? r.last_ok.getTime() : 0, now.getTime() - DAY_MS));
-      // A page on the sign-in or on any connection borrowing it (an agent's access page names the one it saw) is the same outage.
-      const names = [signin, ...z.array(z.string()).parse(r.names)];
-      if ((await Promise.all([...new Set(names)].map((n) => pagedSince(d.store.pool, d.ws, needSubject(n), since)))).some(Boolean)) continue;
+      // A page on the sign-in or on any connection borrowing it now (an agent's access page names the one it saw) is the same outage.
+      if (await pagedSince(d.store.pool, d.ws, await signinSubjects(d.store.pool, d.ws, signin), since)) continue;
       const text = `${signin} stopped working after the update to ${release}: it was connected before and needs connecting again now. Only you can sign in: Settings → Connections → ${signin} → Connect.`;
       await d.owner.once(`connection-lost:${release}:${signin}`, text, "alert", subject);
     }

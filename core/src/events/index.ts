@@ -63,11 +63,11 @@ export async function recordNotice(tx: Tx, ws: WorkspaceId, n: { source: string;
   return { id, notice: OwnerNotice.parse(rows[0]?.body) };
 }
 
-/** When the owner was last paged (an alert or a decision) about `subject` after `since`, from any producer; undefined if not. */
-export async function pagedSince(db: Pick<Tx, "query">, ws: WorkspaceId, subject: string, since: Date): Promise<Date | undefined> {
+/** When the owner was last paged (an alert or a decision) about any of `subjects` after `since`, from any producer; undefined if not. */
+export async function pagedSince(db: Pick<Tx, "query">, ws: WorkspaceId, subjects: string[], since: Date): Promise<Date | undefined> {
   const { rows } = await db.query(
-    "select max(at) as at from events.log where workspace_id = $1 and at > $2 and kind = $3 and body->>'subject' = $4 and body->>'kind' in ('alert', 'decision')",
-    [ws, since, NOTICE_EVENT, subject],
+    "select max(at) as at from events.log where workspace_id = $1 and at > $2 and kind = $3 and body->>'subject' = any($4) and body->>'kind' in ('alert', 'decision')",
+    [ws, since, NOTICE_EVENT, subjects],
   );
   const at = rows[0]?.at;
   return at instanceof Date ? at : undefined;
