@@ -488,12 +488,13 @@ export function createToolHost(d: Deps): ToolHost {
 
   async function refreshOne(name: string, m: LoadedModule, c: Connection, live: boolean): Promise<void> {
     const vendor = c.transport.kind === "mcp";
-    const listedLive = live ? await listOf(name, m, c) : undefined;
+    // A worker's list is local module code, not a vendor: read it in the non-live pass so its schemas land before start returns.
+    const listedNow = live || c.transport.kind === "worker" ? await listOf(name, m, c) : undefined;
     await d.store.tx(async (tx) => {
       const prev = await tx.query("select tools_seen, checked_at from core.connections where workspace_id = $1 and name = $2 for update", [d.ws, name]);
       const before = z.array(Listed).catch([]).parse(prev.rows[0]?.tools_seen);
       // At start the vendor's last complete list is checked against today's manifest before anything is served.
-      const listed = listedLive ?? (!live && vendor && prev.rows[0]?.checked_at ? before : undefined);
+      const listed = listedNow ?? (!live && vendor && prev.rows[0]?.checked_at ? before : undefined);
       const heldRows = await tx.query("select tool, drift, input_schema from core.tools where workspace_id = $1 and connection = $2", [d.ws, name]);
       const held = new Map(heldRows.rows.map((r) => [String(r.tool), typeof r.drift === "string" ? r.drift : null]));
       const stored = new Map(heldRows.rows.map((r): [string, unknown] => [String(r.tool), r.input_schema]));
@@ -503,7 +504,7 @@ export function createToolHost(d: Deps): ToolHost {
         const writes = declared.filter((t) => t.access !== "read");
         const has = (tool: string) => listed.some((l) => l.name === tool);
         const hidden = vendor && writes.length > 0 && writes.every((t) => !has(t.tool)) && declared.some((t) => t.access === "read" && has(t.tool));
-        if (vendor && listedLive) await tx.query("update core.connections set tools_seen = $3, checked_at = now() where workspace_id = $1 and name = $2", [d.ws, name, JSON.stringify(listed)]);
+        if (vendor && listedNow) await tx.query("update core.connections set tools_seen = $3, checked_at = now() where workspace_id = $1 and name = $2", [d.ws, name, JSON.stringify(listed)]);
         for (const t of toolsOf(c)) {
           const up = listed.find((l) => l.name === t.tool);
           // A code connection declares its own tools, so only a vendor's list can drift under the manifest.
