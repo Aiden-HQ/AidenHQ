@@ -743,6 +743,10 @@ test("bulk ingest toggle", () =>
     s.needs.features.delete("intake");
     await s.api.reconcile(s.w.ws, "test", "acct");
     expect((await s.scope("c1")).state).toBe("retired");
+    // A retirement recorded before the bulk marker: reconcile recovers it from the declaration and the bulk policy.
+    await s.w.q("update core.dispositions set detail = detail - 'bulk' where outcome = 'retired'");
+    await s.api.reconcile(s.w.ws, "test", "acct");
+    expect((await s.dispositions()).filter((d) => d.outcome === "retired").map((d) => d.detail)).toContainEqual({ purge: false, bulk: true });
   }), 30_000);
 
 test("a resync on a scope retired by bulk restores the connection's bulk intent and re-baselines", () =>

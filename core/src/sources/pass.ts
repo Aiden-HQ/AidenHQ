@@ -523,6 +523,20 @@ export async function reconcileScopes(deps: SourcesDeps, ws: WorkspaceId, source
       const bulk = declaredNames.has(scope);
       await transition(tx, ws, key, s, { kind: "retired", purge, bulk, ...(bulk ? { why: "bulk ingest is off: the connection keeps only what its features need" } : {}) }, { decl: src.decl, now });
     }
+    // A retirement recorded before it carried the bulk marker: a scope the source still declares and bulk-off leaves out
+    // is bulk-retired, so the Board must list it and Resync must find it. Its reason comes from the declaration and the
+    // policy now, not from a marker only a new retirement has.
+    if (!bulk) {
+      const retired = await tx.query("select scope from core.source_scopes where workspace_id = $1 and source = $2 and account = $3 and state = 'retired' order by scope", [ws, source, account]);
+      for (const scope of retired.rows.map((r) => String(r.scope)).filter((sc) => declaredNames.has(sc))) {
+        await tx.query(
+          `update core.dispositions set detail = detail || '{"bulk": true}'::jsonb
+           where id = (select id from core.dispositions where workspace_id = $1 and source = $2 and account = $3 and scope = $4 and outcome = 'retired' order by at desc limit 1)
+             and not (detail ? 'bulk')`,
+          [ws, source, account, scope],
+        );
+      }
+    }
     // A scope the bulk rule retired with its rows kept still owes its purge once it is no longer declared at all.
     const owed = await tx.query("select scope from core.source_scopes where workspace_id = $1 and source = $2 and account = $3 and state = 'retired' and retire = 'purge'", [ws, source, account]);
     for (const scope of owed.rows.map((r) => String(r.scope)).filter((sc) => !declaredNames.has(sc))) {
@@ -747,7 +761,9 @@ export async function resync(deps: SourcesDeps, ws: WorkspaceId, source: string,
     history = started;
   }
   const r = await deps.store.tx(async (tx) => {
-    // [R:core.page-transaction]: the event head is taken before the scope row, the order commitPage takes them in.
+    // The connection row first, the order `reportStatus` and the ingest toggle take it; then the event head before the
+    // scope row, the order commitPage takes them in. Taking the head first would invert that and deadlock with a status write.
+    const conn = restoreBulk ? await tx.query("select module, bulk_ingest from core.connections where workspace_id = $1 and name = $2 for update", [ws, src.connection]) : null;
     if (restoreBulk) await lockHead(tx, ws);
     // Keep the scope's own live position when it has one: the history walk fills the window, and a fresh cursor from now
     // would silently skip anything that arrived since the last poll. Its `liveSince` and module state go with it, or that
@@ -761,10 +777,9 @@ export async function resync(deps: SourcesDeps, ws: WorkspaceId, source: string,
     if ("kind" in step || !restoreBulk) return step;
     // The rebuild committed in this transaction: only now restore the bulk intent, and tell the Connections page as its own
     // toggle does, so the "Ingest everything" switch does not stay off while the connection is ingesting.
-    const { rows } = await tx.query("select module, bulk_ingest from core.connections where workspace_id = $1 and name = $2 for update", [ws, src.connection]);
-    if (rows[0] && rows[0].bulk_ingest !== true) {
+    if (conn?.rows[0] && conn.rows[0].bulk_ingest !== true) {
       await tx.query("update core.connections set bulk_ingest = true where workspace_id = $1 and name = $2", [ws, src.connection]);
-      await append(tx, ws, { source: "connections", sourceId: `${src.connection}:ingest:${randomUUID()}`, kind: "connection.status", actor: { kind: "system" }, body: { connection: src.connection, module: z.string().parse(rows[0].module), bulkIngest: true } });
+      await append(tx, ws, { source: "connections", sourceId: `${src.connection}:ingest:${randomUUID()}`, kind: "connection.status", actor: { kind: "system" }, body: { connection: src.connection, module: z.string().parse(conn.rows[0].module), bulkIngest: true } });
     }
     return step;
   });
