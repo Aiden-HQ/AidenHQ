@@ -59,7 +59,7 @@ async function git(f: FetchOpts, repo: string, args: string[], o: { owned?: bool
   const owned = o.owned === true;
   const token = owned && o.url && f.credential ? await f.credential(o.url) : undefined;
   const argv = ["git", "-c", "protocol.allow=never", "-c", "protocol.https.allow=always", "-c", `protocol.file.allow=${owned ? "always" : "never"}`, "-c", "credential.helper=", "--git-dir", repo, ...args];
-  return (f.run ?? spawnRun)(argv, { timeoutMs: o.timeoutMs ?? 30_000, env: token ? { ...gitEnv(), GIT_ASKPASS: askpass(f), AIDENHQ_GIT_TOKEN: token } : gitEnv() });
+  return (f.run ?? spawnRun)(argv, { timeoutMs: o.timeoutMs ?? 30_000, env: token ? { ...gitEnv(), GIT_CONFIG_NOSYSTEM: "1", GIT_CONFIG_GLOBAL: "/dev/null", GIT_ASKPASS: askpass(f), AIDENHQ_GIT_TOKEN: token } : gitEnv() });
 }
 async function has(f: FetchOpts, repo: string, sha: string): Promise<boolean> {
   try {

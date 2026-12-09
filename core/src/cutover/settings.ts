@@ -45,6 +45,7 @@ export function legacyConnections(root: string, legacy: z.infer<typeof GrantsJso
   const installed = z.object({ mcp_servers: z.record(z.string(), z.unknown()).optional() }).parse(existsSync(file) ? Bun.YAML.parse(readFileSync(file, "utf8")) : {});
   return new Set([...Object.keys(installed.mcp_servers ?? {}), ...Object.values(legacy.agents).flatMap((g) => Object.keys(g.tools))]);
 }
+const RENAMED_CONNECTIONS: Record<string, string> = { "server-manager": "server_manager" };
 /**
  * The grants the owner made themselves: an agent's connection that `overrides.agents.<key>.connections` names (a `name?` key is
  * the connection `name`). Everything else in legacy's compiled grants is the legacy modules' own default, which the new
@@ -56,7 +57,8 @@ export function ownerGrants(root: string): Set<string> {
   const out = new Set<string>();
   for (const [key, o] of Object.entries(agents)) {
     const c = o?.["connections"];
-    if (c && typeof c === "object" && !Array.isArray(c)) for (const name of Object.keys(c)) out.add(`${key}\0${name.replace(/\?$/, "")}`);
+    // The legacy compiler read an override under a renamed connection's new name (scripts/modules.ts RENAMED_CONNECTIONS).
+    if (c && typeof c === "object" && !Array.isArray(c)) for (const name of Object.keys(c)) out.add(`${key}\0${RENAMED_CONNECTIONS[name] ?? name.replace(/\?$/, "")}`);
   }
   return out;
 }
