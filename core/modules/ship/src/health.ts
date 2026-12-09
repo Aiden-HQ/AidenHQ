@@ -58,7 +58,7 @@ export const health = new Health();
 /** The PRs whose merge GitHub refuses (a missing App permission, a branch rule: subscriber.ts `onOutcome`), as Ship's degraded state:
  *  the fleet's settler reads it (fleet_status `degraded_modules`) and sees to the cause while Ship asks again hourly. Read from Ship's
  *  rows, so it holds across restarts, names GitHub's latest words, and ends once each merges, moves on or leaves Ship. */
-export async function refusedMerges(ctx: HostApi): Promise<State | undefined> {
+async function refusedMerges(ctx: HostApi): Promise<State | undefined> {
   // Only what Ship still asks: none while it is paused, none of a repo it is off for.
   const cfg = await readConfig(ctx);
   if (cfg.paused) return undefined;
