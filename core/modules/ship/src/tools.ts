@@ -137,7 +137,7 @@ export const shipTools = {
   ship_status: async (input: unknown, ctx: HostApi) => {
     const only = isMap(input) && typeof input.repo === "string" ? input.repo.toLowerCase() : undefined;
     const { raw, paused, fleet } = await readConfig(ctx);
-    const { rows } = await ctx.db.query("select repo, number, state, via, held_why, at from adoptions where state in ('held', 'stopped') and ($1::text is null or repo = $1) order by at", [only ?? null]);
+    const { rows } = await ctx.db.query("select repo, number, state, via, case when state = 'active' then 'GitHub refused the merge; Ship asks again every hour: ' || refused else held_why end as held_why, at from adoptions where (state in ('held', 'stopped') or (state = 'active' and refused is not null)) and ($1::text is null or repo = $1) order by at", [only ?? null]);
     const r = isMap(raw) && isMap(raw.repos) ? raw.repos : {};
     // Each listed repo (an entry of its own, or one of the fleet's named repos): its preset, whether it follows the defaults, and the headline settings.
     const names = [...new Set([...Object.keys(r), ...fleet.filter((f) => !f.includes("*"))])].filter((n) => !only || n.toLowerCase() === only);
