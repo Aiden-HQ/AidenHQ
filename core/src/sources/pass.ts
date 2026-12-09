@@ -716,13 +716,19 @@ export async function resync(deps: SourcesDeps, ws: WorkspaceId, source: string,
   // Pressing Resync on a retired scope is the owner asking to read it again, so the ingestion intent the bulk rule dropped
   // is restored with it; otherwise the next reconcile would retire it at once. A scope retired for another reason is still
   // rebuilt (the reconcile retires it again if it is no longer declared), so the owner sees the outcome of their press.
-  let restoreBulk = false;
+  // An empty scope that walks history needs those writes too: its tables declared none of the enabled features, so the
+  // history walk would read rows `writesOf` discards.
+  let restoreBulk = empty && s.historyDays > 0;
   if (retired) {
     const why = await deps.store.pool.query(
       "select detail->>'bulk' as bulk from core.dispositions where workspace_id = $1 and source = $2 and account = $3 and scope = $4 and outcome = 'retired' order by at desc limit 1",
       [ws, key.source, key.account, key.scope],
     );
-    restoreBulk = why.rows[0]?.bulk === "true";
+    const wasBulk = why.rows[0]?.bulk === "true";
+    // Only a scope the source still declares restores the connection's bulk intent: a repository removed from coverage keeps
+    // its old retirement record, and Resync on it must not turn bulk ingest back on for the scopes still read.
+    const declared = wasBulk && z.array(ScopeDecl).parse(await deps.calls.scopes(src, account, CALL_MS)).some((d) => d.scope === scope);
+    restoreBulk = wasBulk && declared;
   }
   const now = deps.now();
   // Keep the scope's own live position when it has one: the history walk fills the window, and a fresh cursor from now would

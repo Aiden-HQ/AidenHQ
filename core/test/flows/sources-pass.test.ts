@@ -763,6 +763,41 @@ test("a resync on an empty live scope keeps its news boundary, so an item after 
     await until("the late item's event", async () => (await s.events()).includes("acct/message:c1/m-late"));
   }), 30_000);
 
+test("a resync on an empty live scope restores the writes its rebuild needs", () =>
+  run({ historyDays: 7 }, async (s, v) => {
+    await s.connect();
+    await s.idle("c1");
+    expect(Number((await s.w.q("select count(*) as n from src_test.users"))[0].n)).toBe(0);
+    // `users` is not a table the enabled feature requires, so bulk-off would discard it from the history walk.
+    const at = s.now().getTime() - DAY;
+    v.items.push({ id: "u-old", at, scope: "c1", seq: ++v.seq, item: { at: new Date(at).toISOString(), table: "users", row: { user_id: "u-old", handle: null } } });
+    expect(await s.api.resync(s.w.ws, "test", "acct", "c1")).toBeUndefined();
+    expect((await s.w.q("select bulk_ingest from core.connections where name = 'test'"))[0].bulk_ingest).toBe(true);
+    // The fake source's own bulk answer stands in for the connection's column the rebuild just set.
+    s.needs.bulk = true;
+    await s.api.due();
+    await until("the rebuild walk ends", async () => (await s.scope())?.state === "live" && (await s.scope()).live_run === null);
+    expect(await s.w.q("select user_id from src_test.users")).toEqual([{ user_id: "u-old" }]);
+  }), 30_000);
+
+test("a resync on a retired scope the source no longer declares leaves bulk ingest off", () =>
+  run({ scopes: [{ scope: "c1", retire: "keep", requiredBy: ["intake"] }, { scope: "opt", retire: "purge", historyDays: 3 }] }, async (s, v) => {
+    const t0 = s.now().getTime();
+    v.add("opt", "u-old", t0 - DAY, "old");
+    s.needs.bulk = true;
+    await s.connect();
+    await s.idle("c1");
+    await until("the optional scope is walked", async () => (await s.scope("opt"))?.state === "live" && (await s.scope("opt")).live_run === null);
+    s.needs.bulk = false;
+    await s.api.reconcile(s.w.ws, "test", "acct");
+    expect((await s.scope("opt")).state).toBe("retired");
+    // The owner removes the repository from warehouse coverage: the source stops declaring the scope, and its old
+    // retirement record still says the bulk rule dropped it.
+    v.scopes = [{ scope: "c1", retire: "keep", requiredBy: ["intake"] }];
+    expect(await s.api.resync(s.w.ws, "test", "acct", "opt")).toBeUndefined();
+    expect((await s.w.q("select bulk_ingest from core.connections where name = 'test'"))[0].bulk_ingest).toBe(false);
+  }), 30_000);
+
 test("retention keeps a scope's retirement record, so its reason and bulk intent stay readable", () =>
   run({}, async (s) => {
     const old = new Date(s.now().getTime() - 63 * DAY);
