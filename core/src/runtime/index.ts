@@ -19,7 +19,7 @@ import { bindSettingsHostFns, registrySettingsPorts } from "./settings-host.ts";
 import { FLEET_OPERATE, fleetOps, installFleetTools, type FleetHost } from "./fleet-ops.ts";
 import { validZone } from "../schedule/index.ts";
 import { applySchema, accountsHandler, connectAccount, disconnectAccount, dueSources, spawnAccountsSync, mountWebhooks, push, reconcileAll, reactions, reactTarget, reconcileScopes, replayEnvelopes, resync, isSummonReply, settleSummon, summonReplyTo, sourceHandler, sourceReader, sourcesRetention, warehouseReader, spawnSettle, startListeners, startRouter, type LoadedSource, type SourceCalls, type SourceNeeds, type SourcesDeps, type Listeners, type SignedIn, type SourceWebhook, type Vault, type Via , type Summon } from "../sources/index.ts";
-import type { AgentCalls, AgentInbox, AgentRuns, CodeSession, GitCache } from "../sandbox/index.ts";
+import type { AgentCalls, AgentInbox, AgentRuns, CodeSession, GatewayDeps, GitCache } from "../sandbox/index.ts";
 import { migrate, openStore, type Store, type Tx } from "../store/index.ts";
 import { appEffectKey, createWrites, moduleEffectKey, DEFAULT_SIGNATURE, type Executor, type ReviewHook, type SendGate, type ToolPorts, type Writes } from "../writes/index.ts";
 import { attemptHandler, boxAttempt, resumeCapped, startConsumer, startScheduler, taskWaits, type AttemptBody, type AttemptCtx, type ConsumerPorts, type WorkDeps } from "../work/index.ts";
@@ -38,6 +38,7 @@ export { linkedStateFrom } from "./linked-state.ts";
 export type { FleetHost } from "./fleet-ops.ts";
 export { hostSources, workerSourceCalls, type DeclHost } from "./sources.ts";
 export { routineDue } from "./routine-due.ts";
+export { catalogsLoaded, configuredModels, mountCanary, startCanary } from "./canary.ts";
 
 // The parts built on the core's own store and billing (the agent loop): its body, reviewer and failure reply.
 type LoopParts = { body: AttemptBody; review?: ReviewHook; failedReply?(tx: Tx, ref: AttemptRef): Promise<string | undefined>; agentCalls?(attempt: (ref: AttemptRef, item: string, sandbox: string) => Promise<AttemptCtx | undefined>): AgentCalls; agentInbox?: AgentInbox; agentStream?(ref: AttemptRef, delta: string): void };
@@ -164,6 +165,8 @@ export async function startCore(
   settings: Settings;
   view: SettingsView;
   modules?: ModuleHost;
+  /** The box gateway's deps, where computers run: the model canary sends through them. */
+  gateway?: GatewayDeps;
   // A module's box op as a session's box asks it (box-ops.ts), the same function the box route calls.
   boxOp?: ReturnType<typeof bindBoxOps>;
   // An agent box's MCP calls (ADR 0024), the same port the box route serves; absent when the core runs scripted bodies.
@@ -821,7 +824,9 @@ export async function startCore(
     if (!forBox) throw new Error("the engine has not started");
     return forBox(ref, item, sandbox);
   });
-  if (http && sb && git && reconciler) {
+  // The box gateway's deps: the box routes' and the model canary's, which sends through the same path.
+  const gateway = sb ? { limits, price: sb.price, ...(sb.resolve ? { resolve: sb.resolve } : {}), openrouterKey: sb.openrouterKey, ...(sb.chatgpt ? { chatgpt: sb.chatgpt } : {}), ...(sb.claude ? { claude: sb.claude } : {}), ...(sb.classify ? { classify: sb.classify } : {}), ...(deps.trueUp ? { trueUp: deps.trueUp } : {}), ...(sb.upstream ? { upstream: sb.upstream } : {}) } : undefined;
+  if (http && sb && git && reconciler && gateway) {
     const routes = sb.kit.sandboxRoutes(store, {
       launcherKey: sb.launcher.key,
       read: identity.readSandboxToken,
@@ -833,7 +838,7 @@ export async function startCore(
       ...(sb.publish ? { instanceRepo: sb.publish.instanceRepo } : {}),
       tools: sb.kit.readTools(store, tools, limits),
       render: sb.kit.resultText,
-      gateway: { limits, price: sb.price, ...(sb.resolve ? { resolve: sb.resolve } : {}), openrouterKey: sb.openrouterKey, ...(sb.chatgpt ? { chatgpt: sb.chatgpt } : {}), ...(sb.claude ? { claude: sb.claude } : {}), ...(sb.classify ? { classify: sb.classify } : {}), ...(deps.trueUp ? { trueUp: deps.trueUp } : {}), ...(sb.upstream ? { upstream: sb.upstream } : {}) },
+      gateway,
       // A box's container ended: the sandbox reconciler looks, and a runner's slot starts its next runner.
       wake: () => {
         reconciler.wake();
@@ -878,6 +883,7 @@ export async function startCore(
     settings,
     view,
     ...(host ? { modules: host } : {}),
+    ...(gateway ? { gateway: { ...gateway, store } } : {}),
     ...(boxOp ? { boxOp } : {}),
     ...(runners ? { runners } : {}),
     ...(notices ? { notices } : {}),

@@ -11,8 +11,8 @@ import { adapterClient, detectSandbox, fileVault, isolatedRunner, markSignedOut,
 import { keyCheck, providerReadiness, providerSignin } from "../board/index.ts";
 import { activeFromSettings, createChatGPT, EMBEDDING_MODEL, createClaude, createModels, createOpenRouter, launcherClaudeBox, PROVIDER_CONNECTIONS } from "../models/index.ts";
 import type { SettingsView } from "../settings/index.ts";
-import { startCore } from "../runtime/index.ts";
-import { codePart, computersOpts, installApps, listedRepos, provisionInstanceRepo, repoSettings, launcherApps, launcherClient, launcherJobs } from "../code/index.ts";
+import { catalogsLoaded, configuredModels, mountCanary, startCanary, startCore } from "../runtime/index.ts";
+import { codePart, computersOpts, installApps, listedRepos, provisionInstanceRepo, repoSettings, launcherApps, launcherClient, launcherJobs, reviewModelsFrom, runCanary } from "../code/index.ts";
 import { MIGRATION_FILE, migrate, openStore, type Store } from "../store/index.ts";
 import { controlSocket, cutoverPart, hostCredentials, hostImports, kernelRunDir, serveCutover } from "../cutover/index.ts";
 import { adapterAt } from "./adapters.ts";
@@ -237,6 +237,26 @@ export async function runKernel(env: Env): Promise<void> {
   });
   if (!core.http) throw new Error("kernel: the listener did not start");
   mountLifecycle(core.http, lifecycle, { install: ws });
+  // Once this release is open (an update's reopen, or any restart), one small request per configured model goes the way an agent's does;
+  // the updater's health loop reads what failed and tells the owner once.
+  let canary: ReturnType<typeof startCanary> | undefined;
+  mountCanary(core.http, { probeKey: env.AIDENHQ_PROBE_KEY, report: () => canary?.report() });
+  const gateway = core.gateway;
+  if (gateway) {
+    const log = (m: string, f?: Record<string, unknown>) => console.error(`kernel: ${m}`, f ?? "");
+    void gate.whenOpen().then(() => {
+      canary = startCanary({
+        log,
+        run: async () => {
+          const review = core.modules ? reviewModelsFrom(core.modules, gateway.resolve) : undefined;
+          const targets = await configuredModels({ store: core.store, ws, models, ...(review ? { review } : {}) });
+          // Code review's models are OpenRouter's whatever runs the agents: its list loads beside the active provider's.
+          await catalogsLoaded(models, [...new Set(targets.map((t) => t.provider))]);
+          return runCanary({ store: core.store, ws, gateway, release, log }, targets);
+        },
+      });
+    });
+  }
   // The cutover's control (an import stage, the sign-in check), for `aidenhq` run in this container only.
   const cutoverOwner = openStore(cfg, { role: "owner" });
   const host = core.modules;
