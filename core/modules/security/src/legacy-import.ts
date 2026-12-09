@@ -28,7 +28,8 @@ export default (rest: string, input: unknown, ctx: HostApi) =>
       if (written !== rows.length) throw new Error(`verdicts: wrote ${written} of ${rows.length}`);
       return { n: written, applied: await applyLegacyVerdicts(query), seeded: (await seedState(query)).done };
     });
-    // At the cutover the findings are not carried yet (the seed applies the verdicts as it carries them); a run after the seed says
-    // how many it applied, none included.
-    return { counts: { verdict: n }, ...(seeded ? { notes: [`${applied} of the ${n} verdicts applied to findings already carried (the rest no longer stand: the finding is gone or changed since, has a newer verdict, or the not-affected is over 30 days old)`] } : {}) };
+    // At the cutover the findings are not carried yet (the seed applies each verdict as it carries its finding); a later run says how
+    // many it applied, none included, and while the seed is still running that the rest wait for it.
+    const others = seeded ? "the rest no longer stand: the finding is gone or changed since, has a newer verdict, or the not-affected is over 30 days old" : "the seed applies the rest as it carries their findings";
+    return { counts: { verdict: n }, ...(seeded || applied ? { notes: [`${applied} of the ${n} verdicts applied to findings already carried (${others})`] } : {}) };
   })(rest, input, ctx);
