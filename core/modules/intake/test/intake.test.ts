@@ -322,3 +322,13 @@ test("an alert is keyed by the item's conversation: one an hour, held back unles
   expect(await sql(h, "select outcome from intake.items where id = 'slack:c'")).toEqual([{ outcome: "nothing" }]);
   expect(await sql(h, "select count(*)::int as n from intake.markers")).toEqual([{ n: 0 }]);
 }, 60_000);
+
+test("a repeat alert from an unthreaded chat counts over the chat, though each message is its own conversation", async () => {
+  h = await intakeWorld();
+  const run: Ref = { ws: h.ws, agent: randomUUID(), task: randomUUID(), attempt: "run-a", fence: 1, authority: "external" };
+  const ev = (id: string) => ({ connection: "slack", resource: "D9", id: `D9:${id}`, kind: "message", author: "U1", at: T0 });
+  for (const n of ["x", "y"]) await seedItem(h, `slack:${n}`, ev(n), `slack:D9:${n}`);
+  await sql(h, "insert into intake.alerts (conv, item, at) values ('chat:slack:D9', 'slack:first', now() - interval '5 minutes')");
+  const r = await tool(h as HostWorld, "intake_decide", { decisions: [{ item: "slack:y", outcome: "alert", text: "It is still down" }] }, run);
+  expect(r).toEqual({ ok: { decided: 1, already: [], unknown: [], close: [], propose: [], quiet: ["slack:y"] } });
+}, 60_000);

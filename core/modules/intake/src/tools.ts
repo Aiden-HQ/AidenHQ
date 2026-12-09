@@ -1,7 +1,7 @@
 // The `intake` connection's tools: the agent's reads and outcomes, day 0 and learned rules, and the owner's own two from
 // Intake's page (intake_rule_add, intake_rule_undo), which no agent is granted and which refuse a call from an attempt.
 import type { HostApi } from "@aidenhq/core-sdk";
-import { conv, fromOwner, isPin, keysOf, matchOf, messageAt, objectOf, settle, type Ev } from "./rules.ts";
+import { alertScope, conv, fromOwner, isPin, keysOf, matchOf, messageAt, objectOf, settle, type Ev } from "./rules.ts";
 import { asEv, base, refuser, storedRules, type Row } from "./store.ts";
 import { contextFor, settleItem } from "./subscriber.ts";
 import { isMap } from "@aidenhq/core-sdk";
@@ -151,7 +151,7 @@ async function decide(a: Record<string, unknown>, ctx: HostApi) {
       const outcome = kept === "agent" && d.agent ? `agent:${d.agent}` : kept;
       // The alert goes first: one the owner's notice limit refuses leaves its item waiting, and the others stand.
       if (!stale && d.outcome === "alert" && d.text) {
-        const refused = await alert(q, ctx, out, { item: d.item, conv: cv, ev, text: d.text, changed: d.changed === true });
+        const refused = await alert(q, ctx, out, { item: d.item, conv: alertScope(ev, c), ev, text: d.text, changed: d.changed === true });
         if (refused) {
           (out.refused ??= []).push({ item: d.item, why: refused });
           continue;
