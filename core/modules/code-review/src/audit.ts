@@ -2,12 +2,12 @@
 // nothing and gates nothing; the PR number is 0 and the runs are `oneoff`, so the merge rubric never reads them.
 import type { HostApi } from "@aidenhq/core-sdk";
 import { LENSES } from "../recipe/catalog.ts";
-import { DEFAULT_MODEL, ENGINES, type RunEngine } from "./config.ts";
+import { DEFAULT_MODEL, ENGINES, type Engine, type RunEngine } from "./config.ts";
 import { startQueued } from "./runs.ts";
 import { runId } from "./state.ts";
 import { SLUG } from "./findings.ts";
 import { CATALOG, modelOf, whyNot } from "./catalog.ts";
-import { isMap } from "@aidenhq/core-sdk";
+import { isMap, text } from "@aidenhq/core-sdk";
 
 type AuditCombo = { engine: RunEngine; model: string; effort: string; mandatory: false };
 const COMBO: AuditCombo = { engine: "codex", model: DEFAULT_MODEL, effort: "medium", mandatory: false };
@@ -40,6 +40,19 @@ export async function audit(input: unknown, ctx: HostApi) {
     const lenses = asked.filter((l): l is (typeof LENSES)[number] => LENSES.some((k) => k === l));
     if (!lenses.length) throw new Error(`lenses are some of ${LENSES.join(", ")}`);
     for (const lens of lenses) targets.push({ key: lens, why: `audit:${lens}`, combo: COMBO });
+  }
+  // The owner's one model and effort for every check that calls one, in place of each option's own (an agent keeps the options' own).
+  const pick = isMap(input) && input.combo !== undefined ? input.combo : undefined;
+  if (pick !== undefined) {
+    if (ctx.call.ref) throw new Error("combo is the owner's to choose from the board: an agent's audit runs each option's own model");
+    const model = isMap(pick) ? text(pick.model) : "";
+    const effort = isMap(pick) ? text(pick.effort) : "";
+    if (!/^\S{1,200}$/.test(model)) throw new Error("combo.model is a model id with no spaces");
+    for (const t of targets) {
+      const efforts: readonly string[] | undefined = Object.hasOwn(ENGINES, t.combo.engine) ? ENGINES[t.combo.engine as Engine].efforts : undefined; // as: hasOwn just checked it is an ENGINES key
+      if (efforts && !efforts.includes(effort)) throw new Error(`${t.key} runs on ${t.combo.engine}, whose efforts are ${efforts.join(", ")}: combo.effort ${effort || "(empty)"} is none of them; nothing was queued`);
+      t.combo = { ...t.combo, model, effort };
+    }
   }
   const out = await ctx.db.tx(async ({ query }) => {
     const runs: { run: string; target: string }[] = [];

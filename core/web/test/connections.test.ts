@@ -30,7 +30,7 @@ class FakeEventSource {
 
 const tile = (name: string, view: object, more: object = {}) => ({
   name, module: name, title: name[0]!.toUpperCase() + name.slice(1), kind: "connection", view, account: null, lines: null, accounts: null,
-  connectedAt: null, lastOkAt: null, signin: { id: name, mode: "redirect", offer: false }, setup: null, bulkIngest: false, usedBy: [], ...more,
+  connectedAt: null, lastOkAt: null, signin: { id: name, mode: "redirect", offer: false }, setup: null, bulkIngest: false, tools: { read: 0, write: 0 }, usedBy: [], ...more,
 });
 const github = tile("github", { state: "needs_reconnect", label: "Needs reconnecting", why: "The sign-in stopped working.", action: { kind: "reconnect", label: "Reconnect" } }, { lastOkAt: "2026-12-01T00:00:00Z" });
 const notion = tile("notion", { state: "connected", label: "Connected" }, { account: "alex@acme.test" });
@@ -91,6 +91,24 @@ describe("Connect through the Connections door: a pairing adapter", () => {
 });
 
 describe("Connections door", () => {
+  it("a module's connection counts its tools on the tile, and See its tools lists each with who holds it", async () => {
+    const sheets = tile("sheets", { state: "connected", label: "Connected" }, { tools: { read: 2, write: 1 }, usedBy: [{ agent: { key: "aiden", name: "Aiden" }, writes: false }] });
+    const held = (granted: boolean) => [{ name: "read_sheet", class: "read", granted }, { name: "find_sheet", class: "read", granted: false }, { name: "write_sheet", class: "write", granted: false }];
+    const { el } = await mount(createElement(ConnectionsView, { onSignIn: () => {} }), {
+      "GET /api/connections": () => ({ ...list, tiles: [sheets] }),
+      "GET /api/connections/added/sheets/access": () => ({ agents: [{ id: "a1", key: "aiden", name: "Aiden", job: null, rev: 0, tools: held(true) }, { id: "a2", key: "scout", name: "Scout", job: null, rev: 0, tools: held(false) }] }),
+    });
+    expect(el.querySelector(".ui-tile-facts")!.textContent).toContain("2 read, 1 write tools");
+    await act(async () => button(el, "Sheets").click());
+    await act(async () => button(document.body, "See its tools").click());
+    await settle();
+    const text = document.body.textContent ?? "";
+    expect(text).toContain("Reads (2)");
+    expect(text).toContain("Writes (1)");
+    expect(text).toMatch(/read_sheet\s*Aiden/);
+    expect(text).toContain("No teammate holds it");
+  });
+
   it("the Connections tile shows the reconnect state for an expired connection, the door shows no banner, and a never-connected one shows none", async () => {
     const { el } = await mount(createElement(ConnectionsView, { onSignIn: () => {} }), { "GET /api/connections": () => list });
     expect(el.querySelector(".ui-banner")).toBeNull();
