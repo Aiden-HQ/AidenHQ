@@ -100,23 +100,28 @@ test("a box's calls run the loop's tools as the attempt, detach writes, and keep
   expect(await state()).toMatchObject({ close: "cancelled", worked: true, armed: true, created: 0, advice: 0, reads: ["gh.pr_read"], wrote: true });
 }, 30_000);
 
-test("the same call answered the same way five times in a row is refused and marks the run looped; failing calls are counted", async () => {
+test("the same call answered the same way four times in a row is not run a fifth time and marks the run looped; failing calls are counted", async () => {
   w = await loopWorld({ manualBoxes: true });
   const l = w;
-  const { ac, caller, state, onBox } = await waiting(l);
+  const { ac, caller, state, task, onBox } = await waiting(l);
   await onBox();
   // #23456: arguments dropped upstream, so every call reached its tool as the same `{}` and got the same answer.
   for (let i = 1; i < REPEAT_MAX; i++) expect((await ac.call(caller(), "core__task_get", {})).isError).toBe(false);
   const fifth = await ac.call(caller(), "core__task_get", {});
   expect(fifth.isError).toBe(true);
   expect(fifth.text).toStartWith("error: repeated_call:");
-  expect(await state()).toMatchObject({ calls: REPEAT_MAX, failing: 1, looped: `the same tool call got the same answer ${REPEAT_MAX} times in a row` });
+  expect(await state()).toMatchObject({ calls: REPEAT_MAX, failing: 1, looped: `the same tool call got the same answer ${REPEAT_MAX - 1} times in a row and was made again` });
+  // Not run again: a write repeated past the limit is not made a fifth time.
+  let sent = 0;
+  for (let i = 0; i < REPEAT_MAX; i++) if (!(await ac.call(caller(), "core__task_comment", { body: "same words" })).isError) sent++;
+  expect(sent).toBe(REPEAT_MAX - 1);
+  expect((await l.comments(task as TaskId)).filter((c) => c.body === "same words")).toHaveLength(REPEAT_MAX - 1);
   // Another call answers as usual and ends the streak of failures; failing calls in a row are counted for the finish.
   expect((await ac.call(caller(), "gh__pr_read", { q: "x" })).isError).toBe(false);
   expect((await state()).failing).toBe(0);
   await ac.call(caller(), "gh__pr_read", {});
   await ac.call(caller(), "gh__nope", {});
-  expect(await state()).toMatchObject({ calls: REPEAT_MAX + 3, failing: 2 });
+  expect(await state()).toMatchObject({ calls: 2 * REPEAT_MAX + 3, failing: 2 });
 }, 30_000);
 
 test("a retried MCP request replays its first answer, not the handler against newer state", async () => {

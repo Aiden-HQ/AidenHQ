@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { AgentId, AttemptId, TaskId, WorkspaceId } from "../../src/kinds/index.ts";
 import { indexTask, search } from "../../src/board/index.ts";
-import { EMBEDDING_MODEL } from "../../src/models/index.ts";
+import { createOpenRouter, EMBEDDING_MODEL, retryAfterMs } from "../../src/models/index.ts";
 import { loadSkills } from "../../src/loop/index.ts";
 import { forget, MEMORY_MAX, note, read, rewrite } from "../../src/memory/index.ts";
 import { DECISIONS_MAX, ownerDecisionsBlock } from "../../src/kinds/index.ts";
@@ -542,21 +542,30 @@ test("the advisor answers up to five real briefs a run, each billed and saying h
   }
 });
 
-test("the advisor waits out an upstream's rate limit once, as long as it asks, then gives up", async () => {
+test("the advisor retries an upstream's rate limit once, then gives up", async () => {
   w = await loopWorld();
   const agent = await w.agent("a");
   const brief = { question: "Which of the two rollout plans should go first?", context: "Plan A is safer; plan B is faster, and the owner acts on the answer." };
-  const limited = { status: 429, headers: { "retry-after": "1" }, body: JSON.stringify({ error: { code: 429, message: "Rate limit exceeded upstream" } }) };
+  const limited = { status: 429, headers: { "retry-after": "0" }, body: JSON.stringify({ error: { code: 429, message: "Rate limit exceeded upstream" } }) };
   w.replyAs(agent, { events: calls(call("c1", "core__advisor_ask", brief), call("c2", "core__advisor_ask", { ...brief, question: `${brief.question} Again.` })) }, limited, { events: answer("advice") }, limited, limited, { events: answer("NO_REPLY") });
-  const started = Date.now();
   const task = await w.task(agent);
   await w.settled(task);
   const outs = outputs(w);
-  // The first ask is answered on its retry, after the wait the upstream asked for; the second meets the limit twice.
+  // The first ask is answered on its retry; the second meets the limit twice.
   expect(outs[0]).toStartWith("advice");
   expect(outs[1]).toStartWith("error: advisor_failed: Rate limit exceeded upstream");
-  expect(Date.now() - started).toBeGreaterThanOrEqual(2_000);
   expect(w.bodies().filter((b) => String(b["instructions"]).startsWith("You advise an AI agent")).length).toBe(4);
+});
+
+test("an upstream's rate limit is read from its status or a stream's failure code, and its Retry-After as a wait", () => {
+  const or = createOpenRouter({ secret: { secret: () => "k" } });
+  expect(or.classify(429, JSON.stringify({ error: { message: "slow down" } }))).toEqual({ kind: "transient", message: "slow down", limited: true });
+  expect(or.classify(200, JSON.stringify({ type: "response.failed", response: { error: { code: "rate_limit_exceeded", message: "Rate limit" } } })).limited).toBe(true);
+  expect(or.classify(503, JSON.stringify({ error: { message: "down" } })).limited).toBeUndefined();
+  expect(retryAfterMs("2")).toBe(2_000);
+  expect(retryAfterMs(new Date(10_000).toUTCString(), 4_000)).toBe(6_000);
+  expect(retryAfterMs("soon")).toBeUndefined();
+  expect(retryAfterMs(null)).toBeUndefined();
 });
 
 test("fan-out covers each item once and marks failures", async () => {

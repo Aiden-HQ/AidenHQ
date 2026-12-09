@@ -178,7 +178,9 @@ export function codexOutcome(end: Pick<AgentRunEnd, "exit" | "final" | "why" | "
   // A run that ended on its words after its tool calls kept failing did not do its work, whatever it says: it fails, so the
   // fleet's failing agents list it. A run that closed its task stands.
   const broken = end.exit === "done" && !state.close ? toolsFailed(state) : undefined;
-  if (broken) return { notice: `**Failed:** ${broken}.${final ? ` The agent said: ${head(final, 600)}` : ""} ${AGAIN}`, failed: broken };
+  // What it reported or said goes with the failure, as the record of what it found.
+  const words = [state.reported, final === NO_REPLY ? "" : final].filter(Boolean).join("\n\n");
+  if (broken) return { notice: `**Failed:** ${broken}.${words ? ` The agent said: ${head(words, 1500)}` : ""} ${AGAIN}`, failed: broken };
   if (end.exit === "done" && (final || state.close || state.reported)) {
     // Legacy's silent reply: words ending in a NO_REPLY line are a note on the task, never a reply anyone is told of.
     const silent = SILENT.exec(final);
@@ -271,7 +273,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
       let nudged = 0;
       // What a turn sent back for its markup asked for (a close, its note, a report): the next turn's state carries it.
       // What the turns sent back (for markup or an unarmed follow-up) did: a close, its note, a report, work and steps. The next turn's state carries it.
-      let carried: (Pick<RunState, "close" | "closeNote" | "reported" | "worked" | "reads" | "wrote"> & { steps: number }) | undefined;
+      let carried: (Pick<RunState, "close" | "closeNote" | "reported" | "worked" | "reads" | "wrote" | "failing" | "looped"> & { steps: number }) | undefined;
       let markup = false;
       // Whether a final promising a follow-up was sent back once (the loop's rule), and whether an earlier turn armed a wake.
       let followUp = false;
@@ -296,7 +298,7 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
         }
         const own = RunState.parse(end.runState ?? {});
         const state = carried
-          ? { ...own, ...(own.close ? {} : { close: carried.close, closeNote: carried.closeNote }), reported: [carried.reported, own.reported].filter(Boolean).join("\n\n") || undefined, worked: own.worked || carried.worked, reads: [...(carried.reads ?? []), ...(own.reads ?? [])], ...(own.wrote || carried.wrote ? { wrote: true as const } : {}) }
+          ? { ...own, ...(own.close ? {} : { close: carried.close, closeNote: carried.closeNote }), reported: [carried.reported, own.reported].filter(Boolean).join("\n\n") || undefined, worked: own.worked || carried.worked, reads: [...(carried.reads ?? []), ...(own.reads ?? [])], ...(own.wrote || carried.wrote ? { wrote: true as const } : {}), failing: own.calls > 0 ? own.failing : carried.failing, ...(own.looped || carried.looped ? { looped: own.looped ?? carried.looped } : {}) }
           : own;
         const steps = end.steps + (carried?.steps ?? 0);
         // The provider paused mid-turn (its plan limit, a lost sign-in): the run waits it out, then the
@@ -330,12 +332,12 @@ export function createCodexBody(d: CodexBodyDeps): AttemptBody {
             }),
           );
           await a.sleepUntil(`codex:${turn}:paused`, new Date(at), { kind: "model", state: pause.kind, message: pause.message.slice(0, 300) });
-          carried = { close: state.close, closeNote: state.closeNote, reported: state.reported, worked: state.worked, reads: state.reads, ...(state.wrote ? { wrote: true as const } : {}), steps };
+          carried = { close: state.close, closeNote: state.closeNote, reported: state.reported, worked: state.worked, reads: state.reads, ...(state.wrote ? { wrote: true as const } : {}), failing: state.failing, ...(state.looped ? { looped: state.looped } : {}), steps };
           turn++;
           prompt = { prompt: PAUSED_CONTINUE, fullPrompt: `${p.fullPrompt}\n\n${PAUSED_CONTINUE}` };
           continue;
         }
-        const carry = () => (carried = { close: state.close, closeNote: state.closeNote, reported: state.reported, worked: state.worked, reads: state.reads, ...(state.wrote ? { wrote: true as const } : {}), steps });
+        const carry = () => (carried = { close: state.close, closeNote: state.closeNote, reported: state.reported, worked: state.worked, reads: state.reads, ...(state.wrote ? { wrote: true as const } : {}), failing: state.failing, ...(state.looped ? { looped: state.looped } : {}), steps });
         if (end.exit === "done" && leaksMarkup(end.final)) {
           if (!markup) {
             markup = true;

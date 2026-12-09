@@ -150,6 +150,14 @@ function usageTap(sse: boolean, onGeneration: (id: string) => Promise<void>, onF
 
 const Body = z.looseObject({ model: z.string().min(1).max(200) });
 
+// OpenRouter's deferred-tool protocol, asking it to defer none of a request's tools (none, below its threshold).
+const NO_DEFERRAL = { profile: "universal", protocol: "v1", search: { type: "bm25", max_results: 5 }, validation: "runtime", min_deferred_tools: 100 } as const;
+// An account the protocol is not open to refuses it outright; such an account gets no managed search either, so it is not sent again.
+let deferralRefused = false;
+const DEFERRAL_REFUSED = /deferred-tool protocol is unavailable/i;
+// The functions a request offers, a namespace's members counted one by one.
+const functionCount = (tools: unknown): number => (Array.isArray(tools) ? tools.reduce<number>((n, t) => n + (isMap(t) && t["type"] === "namespace" && Array.isArray(t["tools"]) ? t["tools"].length : 1), 0) : 0);
+
 const positive = (v: unknown) => (typeof v === "number" && Number.isInteger(v) && v > 0 ? v : undefined);
 
 // The request as it goes upstream, and what it may cost: its input at the list price (bytes / 3 as tokens) plus its
@@ -182,6 +190,10 @@ function prepare(route: ModelRoute, raw: string, parsed: Record<string, unknown>
   const out = provider === "chatgpt" ? p.output : Math.min(positive(given) ?? p.output, p.output);
   body[field] = out;
   if (route === "responses") body["store"] = false;
+  // OpenRouter's managed tool search, now and then, stands a large tool list behind its own `tool_search`/`tool_exec` pair, and
+  // some upstreams answer `tool_exec` with the arguments gone (#23456: every call of a run reached its tool as `{}`). Its
+  // protocol defers nothing below a count, and the most it takes is 100: a request under it asks for every tool as it is.
+  if (route === "responses" && provider === "openrouter" && !deferralRefused && functionCount(body["tools"]) > 0 && functionCount(body["tools"]) < NO_DEFERRAL.min_deferred_tools) body["deferred_tools"] = NO_DEFERRAL;
   // The plan's own search is the plan's; OpenRouter's is billed per search beside the tokens.
   const searchUsd = searches && provider === "openrouter" ? OPENROUTER_WEB_SEARCH_USD + (OPENROUTER_WEB_SEARCH_TOKENS * p.in) / 1e6 : 0;
   return { body, usd: (Math.ceil(Buffer.byteLength(raw) / 3) * p.in + out * p.out) / 1e6 + searchUsd };
@@ -228,7 +240,12 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
   const key = provider === "openrouter" ? d.openrouterKey() : undefined;
   const plan = provider === "chatgpt" ? d.chatgpt : provider === "claude" ? d.claude : undefined;
   const avoidKey = `${env.ws}:${env.id}`;
-  const first = await attempt(AVOIDED.get(avoidKey) ?? []);
+  let first = await attempt(AVOIDED.get(avoidKey) ?? []);
+  if (first.res.status === 403 && body["deferred_tools"] !== undefined && DEFERRAL_REFUSED.test(await first.res.clone().text())) {
+    deferralRefused = true;
+    delete body["deferred_tools"];
+    first = await attempt(AVOIDED.get(avoidKey) ?? []);
+  }
   // Only OpenRouter picks among upstreams, and only a Responses answer (what an agent's harness speaks) is judged.
   const needs = provider === "openrouter" && route === "responses" ? needsArguments(body["tools"]) : new Set<string>();
   if (!needs.size || !first.res.ok || !first.res.body) return first.res;

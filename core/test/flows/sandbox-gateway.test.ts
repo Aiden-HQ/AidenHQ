@@ -1430,3 +1430,21 @@ test("an agent run's `aidenhq apply` stages the instance repository's branch onl
   expect(called).toEqual([{ name: "code__apply", args: { repo: "acme/inst", branch: "fleet/kit", head: sha } }]);
   expect(await sh(dir, "git", "--git-dir", join(w.dir, "git", "acme", "inst.git"), "rev-parse", stagedRef(w.sbx, "fleet/kit"))).toBe(sha);
 }, 60_000);
+
+// Last in the file: an account that refuses the protocol is remembered for the process.
+test("OpenRouter is asked to defer none of a run's tools, unless there are too many or its account refuses the ask", async () => {
+  const w = await world();
+  const ns = (n: number) => ({ type: "namespace", name: "mcp__aidenhq", tools: Array.from({ length: n }, (_, i) => ({ type: "function", name: `t${i}`, parameters: { type: "object", properties: {} } })) });
+  const ask = { profile: "universal", protocol: "v1", search: { type: "bm25", max_results: 5 }, validation: "runtime", min_deferred_tools: 100 };
+  w.or.reply({ events: answer("ok") }, { events: answer("ok") }, { events: answer("ok") });
+  await (await w.post("/api/v1/responses", { model: MODEL, input: "a", stream: true, tools: [{ type: "function", name: "exec_command" }, ns(60)] })).text();
+  // At its limit the protocol would defer every tool: the request goes up as it came.
+  await (await w.post("/api/v1/responses", { model: MODEL, input: "b", stream: true, tools: [{ type: "function", name: "exec_command" }, ns(99)] })).text();
+  await (await w.post("/api/v1/responses", { model: MODEL, input: "c", stream: true })).text();
+  expect(w.or.requests.map((r) => r.body["deferred_tools"])).toEqual([ask, undefined, undefined]);
+  // An account the protocol is not open to: asked again without it, and never asked again.
+  w.or.reply({ status: 403, body: JSON.stringify({ error: { code: 403, message: "Deferred-tool protocol is unavailable for this workspace." } }) }, { events: answer("fine") }, { events: answer("ok") });
+  expect(await (await w.post("/api/v1/responses", { model: MODEL, input: "d", stream: true, tools: [ns(3)] })).text()).toContain("fine");
+  await (await w.post("/api/v1/responses", { model: MODEL, input: "e", stream: true, tools: [ns(3)] })).text();
+  expect(w.or.requests.slice(3).map((r) => r.body["deferred_tools"])).toEqual([ask, undefined, undefined]);
+});

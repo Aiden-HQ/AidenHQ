@@ -54,7 +54,7 @@ export const RunState = z.object({
   calls: z.number().int().default(0),
   failing: z.number().int().default(0),
   // The latest calls in a row that were the same call answered the same way, and why the run was told to stop repeating it.
-  streak: z.object({ key: z.string(), n: z.number().int() }).optional(),
+  streak: z.object({ call: z.string(), answer: z.string(), n: z.number().int() }).optional(),
   looped: z.string().optional(),
 });
 export type RunState = z.infer<typeof RunState>;
@@ -68,8 +68,9 @@ export type CodexCallsDeps = EnvDeps & {
   attempt(ref: AttemptRef, item: string, sandbox: string): Promise<AttemptCtx | undefined>;
 };
 
-/** The same call (tool and arguments) answered the same way this many times in a row is refused: its answer will not change. */
+/** The same call (tool and arguments) made this many times in a row, every earlier one answered the same way, is refused. */
 export const REPEAT_MAX = 5;
+const REPEATED = `error: repeated_call: this exact call (the same tool and arguments) already got the same answer ${REPEAT_MAX - 1} times in a row, and it will not change, so it was not run. Stop repeating it. If the arguments you meant are not reaching the tool, say so in your final message and end your turn.`;
 const hashOf = (v: unknown) => createHash("sha256").update(JSON.stringify(v)).digest("hex").slice(0, 16);
 
 export function codexCalls(d: CodexCallsDeps): AgentCalls {
@@ -95,32 +96,38 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
       const step = id === undefined ? `mcp:${randomUUID()}` : `mcp:${caller.sandbox}:${caller.gen}:${id}:${hashOf([name, args])}`;
       // Its first answer is replayed before the handler runs again: the handler reads newer state (the advisor's slot is
       // spent, a counter moved), and re-running it would answer with that state instead of what was already obtained.
-      const kept = id === undefined ? undefined : (await readState(caller.ws, caller.sandbox)).answers?.[step];
+      const before = await readState(caller.ws, caller.sandbox);
+      // Only while the tool is still offered: a run that lost it (marked untrusted) gets no answer it had before.
+      const kept = id === undefined || !got.tools.some((t) => t.name === name) ? undefined : before.answers?.[step];
       if (kept) return { text: kept.text, isError: kept.isError };
+      const call = hashOf([name, args]);
+      // The same call already answered the same way REPEAT_MAX - 1 times in a row is not run again: its answer will not change.
+      if (before.streak?.call === call && before.streak.n >= REPEAT_MAX - 1) {
+        await tally(caller, call, undefined);
+        return { text: REPEATED, isError: true };
+      }
       const out = await answer(got, caller, name, args, id, step);
-      return out === STALE ? out : tally(caller, hashOf([name, args]), out);
+      if (out !== STALE) await tally(caller, call, out);
+      return out;
     },
   };
 
-  // Counts the answered call on the run, and answers the REPEAT_MAXth same call answered the same way with an error that says
-  // to stop: the run is then marked looped, and its finish fails it.
-  async function tally<T extends { text: string; isError: boolean }>(caller: { ws: string; sandbox: string; gen: number }, call: string, out: T): Promise<T> {
-    const key = `${call}:${hashOf(out.text)}`;
-    const stop = `error: repeated_call: this exact call (the same tool and arguments) got the same answer ${REPEAT_MAX} times in a row, and it will not change. Stop repeating it. If the arguments you meant are not reaching the tool, say so in your final message and end your turn.`;
-    let refused = false;
+  // Counts the call on the run: how many it made, the failing ones in a row, and the same call answered the same way in a row.
+  // `out` undefined: the call was refused as a repeat, and the run is marked looped (its finish fails it).
+  async function tally(caller: { ws: string; sandbox: string; gen: number }, call: string, out: { text: string; isError: boolean } | undefined) {
     await store.tx(async (tx) => {
       const { rows } = await tx.query("select run_state from core.sandboxes where workspace_id = $1 and id = $2 and gen = $3 for update", [caller.ws, caller.sandbox, caller.gen]);
       if (!rows[0]) return;
       const s = RunState.parse(rows[0]?.run_state ?? {});
-      const n = s.streak?.key === key ? s.streak.n + 1 : 1;
-      refused = n >= REPEAT_MAX;
       s.calls += 1;
-      s.failing = out.isError || refused ? s.failing + 1 : 0;
-      s.streak = { key, n };
-      if (refused) s.looped ??= `the same tool call got the same answer ${REPEAT_MAX} times in a row`;
+      s.failing = !out || out.isError ? s.failing + 1 : 0;
+      if (!out) s.looped ??= `the same tool call got the same answer ${REPEAT_MAX - 1} times in a row and was made again`;
+      else {
+        const answer = hashOf(out.text);
+        s.streak = { call, answer, n: s.streak?.call === call && s.streak.answer === answer ? s.streak.n + 1 : 1 };
+      }
       await tx.query("update core.sandboxes set run_state = $3 where workspace_id = $1 and id = $2", [caller.ws, caller.sandbox, JSON.stringify(s)]);
     });
-    return refused ? { ...out, text: stop, isError: true } : out;
   }
 
   async function answer(got: NonNullable<Awaited<ReturnType<typeof offered>>>, caller: Parameters<AgentCalls["call"]>[0], name: string, args: Record<string, unknown>, id: Parameters<AgentCalls["call"]>[3], step: string) {

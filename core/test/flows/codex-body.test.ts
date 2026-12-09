@@ -195,6 +195,19 @@ test("a final that wrote a tool call as DSML markup goes back once saying the ca
   expect(said).not.toContain("DSML");
 }, 30_000);
 
+test("a run that looped on a tool call fails even when a later turn of it ends on words", async () => {
+  const l = await codexWorld();
+  const agent = await l.agent("tess");
+  const leak = '<｜DSML｜ calls>\n<｜DSML｜ invoke name="mcp__aidenhq__core__task_get">\n</｜DSML｜ invoke>\n</｜DSML｜ calls>';
+  const task = await l.task(agent, { title: "Sweep the open loops" });
+  // The first turn looped on a call and then leaked markup, so it goes back; the second makes one call and ends on words.
+  await ends(l, await box(l, task, 1), { exit: "done", final: leak, harnessSession: "t" }, { calls: 62, failing: 1, looped: "the same tool call got the same answer 4 times in a row and was made again" });
+  await ends(l, await box(l, task, 2), { exit: "done", final: "Blocked: my arguments never arrive.", harnessSession: "t" }, { calls: 1 });
+  await l.settled(task);
+  expect(await l.q("select state, why from core.attempts where task_id = $1", [task])).toEqual([{ state: "failed", why: "its tool calls looped: the same tool call got the same answer 4 times in a row and was made again" }]);
+  expect((await l.comments(task)).map((c) => c.body).join("\n")).toContain("The agent said: Blocked: my arguments never arrive.");
+}, 30_000);
+
 test("legacy's outcome: NO_REPLY posts nothing, a trailing NO_REPLY line is a note, and a run that stopped says how", () => {
   const s = { worked: false, created: 0, advice: 0, calls: 0, failing: 0 };
   const end = (exit: "done" | "timeout" | "stopped" | "harness_failed" | "lost", final = "", why: string | null = null, stopReason: string | null = null) => ({ exit, final, why, stopReason });

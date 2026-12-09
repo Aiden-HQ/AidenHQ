@@ -819,9 +819,9 @@ export async function sideCall(e: Pick<ToolEnv, "a" | "store" | "models" | "bill
     // Only the provider's failure is this call's own: policy, billing and storage failures end the step as usual.
     const call = (billed: string) => billedTurn(e, refOf(a), billed, req, { taskSince: e.taskSince, estimate: { usd: est.usd + (o.web ? WEB_SEARCH_RESERVE_USD : 0), maxOutput: est.maxOutput } });
     let turn = await call(step);
-    // An upstream's rate limit is waited out once (as long as it asks, within a bound well inside a tool call's time), then asked again.
-    if (turn instanceof ModelError && turn.limited) {
-      await Bun.sleep(Math.min(turn.retryAfterMs ?? SIDE_RETRY_MS, SIDE_RETRY_MAX_MS));
+    // An upstream's rate limit is waited out once (as long as it asks, when that is well inside a tool call's time), then asked again.
+    if (turn instanceof ModelError && turn.limited && (turn.retryAfterMs ?? 0) <= SIDE_RETRY_MAX_MS) {
+      await Bun.sleep(turn.retryAfterMs ?? SIDE_RETRY_MS);
       turn = await call(`${step}:retry`);
     }
     if (turn instanceof ModelError) return { failed: turn.message.slice(0, 300) };
@@ -831,7 +831,7 @@ export async function sideCall(e: Pick<ToolEnv, "a" | "store" | "models" | "bill
   return z.union([z.object({ text: z.string(), searched: z.boolean().optional() }), z.object({ failed: z.string() })]).parse(out);
 }
 
-// How long a side call waits on an upstream's rate limit before its one retry: its own ask, else a few seconds, never past a minute.
+// How long a side call waits on an upstream's rate limit before its one retry: its own ask, else a few seconds; past a minute, none.
 const SIDE_RETRY_MS = 5_000;
 const SIDE_RETRY_MAX_MS = 60_000;
 
