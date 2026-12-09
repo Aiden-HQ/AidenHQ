@@ -68,10 +68,13 @@ jobs:
           BASE=$(bash .github/ci/base.sh); export BASE
           run=$(node .github/ci/select.ts tier sandbox)
           case "$run" in yes) echo "run=1" >> "$GITHUB_OUTPUT" ;; no) echo "No change under the sandbox tier's paths." ;; *) exit 1 ;; esac
-      # code_session end to end runs the kernel too, on Postgres: it starts with nftables, in the background.
+      # code_session end to end runs the kernel too, on Postgres: it starts with nftables, in the background. So do the pulls of
+      # the agent computer's base images (its Dockerfile's digest pins: node, bun, syft), which the tests otherwise wait on; a
+      # test that needs one before its pull ends shares that pull.
       - if: steps.tier.outputs.run
         run: |
           { if docker compose -f core/compose.dev.yaml up -d --wait; then s=0; else s=1; fi; echo $s > "$RUNNER_TEMP/pg.st"; mv "$RUNNER_TEMP/pg.st" "$RUNNER_TEMP/pg.done"; } > "$RUNNER_TEMP/pg.log" 2>&1 &
+          for ref in $(grep -oE '(FROM |--from=)[^ ]+@sha256:[0-9a-f]{64}' core/image/Dockerfile | sed -E 's/^(FROM |--from=)//' | sort -u); do docker pull -q "$ref" > /dev/null 2>&1 & done
           sudo apt-get install -y -qq --no-install-recommends nftables || { sudo apt-get update -qq && sudo apt-get install -y -qq --no-install-recommends nftables; }
           sudo bash core/launcher/computer-net.sh
       - id: bun
