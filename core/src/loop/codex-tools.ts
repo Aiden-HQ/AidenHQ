@@ -109,8 +109,10 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
       const catalog = catalogDigest(names);
       await store.tx((tx) =>
         tx.query(
+          // The box keeps the catalog of the thread it started: a later listing in the same box (a connection disabled for a
+          // moment) must not replace it.
           `update core.sandboxes set spec = jsonb_set(spec, '{toolCatalog}', $4::jsonb, true)
-           where workspace_id = $1 and id = $2 and gen = $3`,
+           where workspace_id = $1 and id = $2 and gen = $3 and not (spec ? 'toolCatalog')`,
           [caller.ws, caller.sandbox, caller.gen, JSON.stringify(catalog)],
         ),
       );

@@ -33,7 +33,8 @@ for await (const line of createInterface({ input: process.stdin })) {
       send({ method: "turn/started", params: { turn: { id: "turn-1" } } });
       if (mode === "missing") {
         // A tool the thread's catalog lacks, as the pinned registry answers it: a function-call output to the model, not an error.
-        for (let i = 0; i < 2; i++) send({ method: "rawResponseItem/completed", params: { item: { type: "function_call_output", output: { body: "unsupported call: core__task_get", success: false } } } });
+        // Codex 0.166.0 serializes the output's body directly, as a string.
+        for (let i = 0; i < 2; i++) send({ method: "rawResponseItem/completed", params: { item: { type: "function_call_output", output: "unsupported call: core__task_get" } } });
         break;
       }
       if (mode === "missing-provider") {

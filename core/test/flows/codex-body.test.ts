@@ -62,7 +62,7 @@ async function codexWorld(o: { local?: string[]; sandbox?: Partial<NonNullable<P
 
 const Spec = z.looseObject({ mode: z.literal("agent"), harness: z.string(), plan: z.unknown().optional(), web: z.boolean(), prompt: z.string(), fullPrompt: z.string(), handbook: z.string(), fresh: z.boolean(), toolSet: z.string().optional(), toolCatalog: z.object({ hash: z.string(), count: z.number() }).optional(), model: z.string(), repos: z.array(z.string()), notes: z.array(z.string()) });
 // The newest agent box on a task, once its attempt waits on it.
-async function box(l: LoopWorld, task: TaskId, n: number) {
+async function box(l: LoopWorld, task: TaskId, n: number, servedNames?: string[]) {
   await until(`box ${n} waits`, async () => {
     const rows = await l.q("select s.id from core.sandboxes s join core.attempts a on a.task_id = s.task_id and a.waiting->>'name' = s.wait where s.task_id = $1 and s.spec->>'mode' = 'agent'", [task]);
     return rows.length >= 1 && (await l.q("select count(*)::int as n from core.sandboxes where task_id = $1", [task]))[0]?.n === n;
@@ -75,8 +75,9 @@ async function box(l: LoopWorld, task: TaskId, n: number) {
   const owner = await l.core.store.tx((tx) => itemOwner(tx, WorkspaceId.parse(l.ws), item));
   const caller = calls && owner.ref ? { ws: WorkspaceId.parse(l.ws), sandbox: SandboxId.parse(id), gen: Number(r?.gen), kind: "session" as const, ref: owner.ref, item, untrusted: false, envelope: null } : undefined;
   if (calls && caller) {
-    const served = await calls.tools(caller);
-    if (served) await calls.listed(caller, served.map((t) => t.name));
+    // `servedNames` models a replacement thread whose first turn lists a different catalog than the run meant to resume.
+    const served = servedNames ?? (await calls.tools(caller))?.map((t) => t.name);
+    if (served) await calls.listed(caller, served);
   }
   return {
     id,
@@ -199,9 +200,8 @@ test("a replacement thread in the same box records the catalog it registered, no
   // The next run means to resume r-1, but Codex cannot find it: it starts a replacement thread in the same box and
   // registers the shorter catalog its tools/list serves. The box still says `fresh: false`.
   await l.tx((x) => comment(x, task, { body: "And again", by: l.owner }));
-  const second = await box(l, task, 2);
+  const second = await box(l, task, 2, ["core__task_get"]);
   expect(second.spec.fresh).toBe(false);
-  await second.listed(["core__task_get"]);
   await ends(l, second, { exit: "done", final: "Recovered.", harnessSession: "r-2" });
   await l.settled(task);
 
@@ -209,6 +209,31 @@ test("a replacement thread in the same box records the catalog it registered, no
   // box's full catalog (r-1's) must not approve a resume of the shorter replacement.
   await l.tx((x) => comment(x, task, { body: "And once more", by: l.owner }));
   expect((await box(l, task, 3)).spec.fresh).toBe(true);
+}, 30_000);
+
+test("a resumed box's later listing does not replace the catalog its thread registered", async () => {
+  const l = await codexWorld();
+  const agent = await l.agent("aiden");
+  await l.tool(agent, "web", "search");
+  const task = await l.task(agent, { title: "Keep it", body: "Keep the thread." });
+  const first = await box(l, task, 1);
+  expect(first.spec.toolCatalog).toMatchObject({ hash: expect.stringMatching(/^[0-9a-f]{64}$/), count: expect.any(Number) });
+  await ends(l, first, { exit: "done", final: "Started.", harnessSession: "k-1" });
+  await l.settled(task);
+
+  // The next run resumes k-1; mid-run a connection goes down and a later tools/list serves a shorter catalog. The box keeps
+  // the catalog its thread registered at the first turn.
+  await l.tx((x) => comment(x, task, { body: "Again", by: l.owner }));
+  const second = await box(l, task, 2);
+  expect(second.spec.fresh).toBe(false);
+  await second.listed(["core__task_get"]);
+  expect((await l.q("select spec->'toolCatalog' as catalog from core.sandboxes where id = $1", [second.id]))[0]?.catalog).toEqual(first.spec.toolCatalog);
+  await ends(l, second, { exit: "done", final: "NO_REPLY", harnessSession: "k-1" });
+  await l.settled(task, 2);
+
+  // The thread still holds the catalog it began with: the next run that serves the full catalog resumes it.
+  await l.tx((x) => comment(x, task, { body: "Last", by: l.owner }));
+  expect((await box(l, task, 3)).spec.fresh).toBe(false);
 }, 30_000);
 
 test("a connection that goes down during a pause makes the continuation start a fresh thread", async () => {

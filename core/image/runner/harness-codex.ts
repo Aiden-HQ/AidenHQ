@@ -39,17 +39,22 @@ type Turn = { id?: string; status?: string; error?: { message?: string } | null 
 type Item = { type?: string; text?: string; command?: string; server?: string; tool?: string; arguments?: unknown; query?: string; changes?: { path?: string }[]; content?: { text?: string }[]; error?: unknown; output?: unknown };
 type Message = { id?: number; method?: string; result?: unknown; error?: { message?: string }; params?: { turn?: Turn; error?: unknown; item?: Item; delta?: unknown } };
 const sleep = (ms: number, signal: AbortSignal) => new Promise<void>((ok) => (signal.aborted ? ok() : (signal.addEventListener("abort", () => ok(), { once: true }), void setTimeout(ok, ms))));
-// A function-call output's body: the text, or its content items' text.
-const ToolOutput = z.looseObject({ success: z.boolean().optional(), body: z.union([z.string(), z.array(z.looseObject({ text: z.string().optional() }))]).optional() });
+// A function-call output's body: Codex 0.166.0 serializes it directly as a string or content items; an older build wrapped it
+// in `{ success, body }`. `success` is not serialized, so it is never required.
+const ContentItem = z.looseObject({ text: z.string().optional() });
+const OutputBody = z.union([z.string(), z.array(ContentItem), z.looseObject({ body: z.union([z.string(), z.array(ContentItem)]).optional() })]);
+const outputText = (output: unknown): string | undefined => {
+  const out = OutputBody.safeParse(output);
+  if (!out.success) return undefined;
+  const body = typeof out.data === "object" && !Array.isArray(out.data) ? out.data.body : out.data;
+  return typeof body === "string" ? body : body?.map((c) => c.text ?? "").join("\n");
+};
 
 /** The pinned registry's miss is a failed function-call output to the model, never an error field. */
 const refusedOutput = (item: Item | undefined): string | undefined => {
   if (item?.type !== "function_call_output") return undefined;
-  const out = ToolOutput.safeParse(item.output);
-  if (!out.success || out.data.success !== false) return undefined;
-  const body = out.data.body;
-  const said = typeof body === "string" ? body : (body ?? []).map((c) => c.text ?? "").join("\n");
-  return MISSING_TOOL.test(said) ? said.slice(0, 500) : undefined;
+  const said = outputText(item.output);
+  return said !== undefined && MISSING_TOOL.test(said) ? said.slice(0, 500) : undefined;
 };
 
 /** The message of Codex's refusal: a tool absent from the thread's catalog is never text the run merely read. */

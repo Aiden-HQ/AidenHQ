@@ -150,10 +150,13 @@ async function threadOf(tx: Tx, a: Pick<AttemptCtx, "ws" | "agent" | "task">, pr
   // (a grant added or withdrawn, a connection back from the down, a different split) is a fresh thread. A replacement thread in
   // the same box lists and records its own catalog, so read the record of the run that carries the session being resumed, never
   // the launch's `fresh` flag. A thread from before this record has none and starts afresh once, as one from before `toolSet` does.
+  // The earliest record wins: the run that began the session registered its catalog first, and a later run of the same session
+  // listing again (a connection disabled for a moment) does not change what the thread already holds.
   const recorded = runs
     .filter((r) => r.harness_session === last.harness_session)
     .map((r) => ThreadSpec.safeParse(r.spec).data?.toolCatalog)
-    .find((c) => c !== undefined);
+    .filter((c) => c !== undefined)
+    .at(-1);
   if (!recorded || recorded.hash !== catalog.hash || recorded.count !== catalog.count) return fresh;
   const billedUsd = SessionResult.partial().safeParse(last.result).data?.costUsd ?? Billed.safeParse(last.spec).data?.plan?.billedUsd ?? 0;
   return { fresh: false, handbook: frozen, billedUsd };
