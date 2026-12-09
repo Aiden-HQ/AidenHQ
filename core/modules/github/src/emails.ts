@@ -64,5 +64,7 @@ export async function emailsFetch(org: string, r: Read, people: NoEmail, deadlin
   }
   // A round that ran out of time or filled a batch resumes at its place; only an exhausted list ends it.
   const token = limited || Date.now() >= deadline || rows.length === EMAILS_BATCH ? `after:${done}` : `done:${at}`;
-  return { page: { items, next: { kind: "token", token }, done: true, ...(limited ? { retryAfterMs: limited.retryAfterMs ?? LIMITED_WAIT_MS } : {}) } };
+  // A limited pass is not done: the runner sleeps the wait and walks on from the saved place, instead of treating the round as
+  // finished and starting the next pass at the normal cadence.
+  return { page: { items, next: { kind: "token", token }, done: !limited, ...(limited ? { retryAfterMs: limited.retryAfterMs ?? LIMITED_WAIT_MS } : {}) } };
 }

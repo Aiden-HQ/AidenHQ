@@ -59,6 +59,8 @@ test("a rate limit mid-pass keeps the people already found and resumes after the
   expect(r.page.items.map((i) => ("row" in i ? i.row : null))).toEqual([{ user_id: "1", email: "ada@example.test" }]);
   expect(r.page.next).toEqual({ kind: "token", ...cursor("after:1") });
   expect(r.page.retryAfterMs).toBe(45_000);
+  // Not done: the walk resumes after the wait rather than waiting for the next cadence.
+  expect(r.page.done).toBe(false);
   // Limited before anyone was finished: nothing to keep, so it is the ordinary rate-limited pass.
   const none = await source.fetch("emails:acme", cursor("after:1"), "live", {});
   expect(none).toEqual({ rateLimited: { retryAfterMs: 45_000 } });
