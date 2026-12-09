@@ -1,6 +1,6 @@
-// A stand-in host for the service tests: an `ssh` that answers a recorded fixture's sections (and the write path's exact-list
+// A stand-in host for the service tests: the transport's `run` seam answering a recorded fixture's sections (and the write path's exact-list
 // simulation, dpkg and units), so the API runs end to end with no host, and every command it was asked is on record.
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -35,7 +35,6 @@ export function fakeHost(i: { simulate?: string; estimate?: string; audit?: stri
   mkdirSync(join(root, "tmp"));
   mkdirSync(join(root, "state"), { recursive: true });
   const g = sections(i.fixture ?? "ubuntu-lts");
-  const calls = join(root, "calls.jsonl");
   const exact: Record<string, { out?: string; code?: number | undefined; err?: string | undefined }> = {
     true: { code: 0 },
     "cat /etc/os-release": { out: g("os-release") },
@@ -54,7 +53,7 @@ export function fakeHost(i: { simulate?: string; estimate?: string; audit?: stri
     // apt's own fcntl lock, which flock cannot see: only lslocks shows it.
     "sudo -n lslocks -n -r -o PATH": { out: i.aptLock ? "/run/systemd/x\n/var/lib/dpkg/lock-frontend\n" : "/run/systemd/x\n" },
   };
-  const prefixes: [string, { out: string }][] = [
+  const prefixes: [string, { out: string; code?: number; err?: string }][] = [
     ["apt-cache policy", { out: g("apt-cache policy") }],
     ["systemctl list-units", { out: i.units ?? g("systemctl list-units --type=service --state=running --no-legend --plain") }],
     ["sudo -n env DEBIAN_FRONTEND=noninteractive apt-get -s install", { out: i.simulate ?? g("apt-get -s install --only-upgrade libc6=2.39-0ubuntu8.5 openssl=3.0.13-0ubuntu3.4") }],
@@ -65,46 +64,37 @@ export function fakeHost(i: { simulate?: string; estimate?: string; audit?: stri
     ["df ", { out: i.disk ?? "Filesystem 1024-blocks Used Available Capacity Mounted on\n/dev/vda1 41152736 1 18432000 7% /\n/dev/vda2 1523248 1 1430080 1% /boot" }],
     ["systemctl show", { out: "Sun 2026-11-23 04:31:02 UTC" }],
   ];
-  const script = [
-    `#!${process.execPath}`,
-    'const fs = require("node:fs");',
-    "const args = process.argv.slice(2);",
-    'const pinned = args.find((a) => a.startsWith("UserKnownHostsFile="))?.split("=")[1];',
-    'if (pinned && !fs.existsSync(pinned)) fs.writeFileSync(pinned, "host ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" + String.fromCharCode(10));',
-    'const at = args.findIndex((a) => a.includes("@"));',
-    "const raw = args.slice(at + 1).join(\" \");",
+  const log: { cmd: string; key: boolean }[] = [];
+  let installedReads = 0;
+  const out = (text: string) => ({ code: 0, stdout: text.endsWith("\n") ? text : `${text}\n`, stderr: "" });
+  const fail = (code: number, stderr: string) => ({ code, stdout: "", stderr: `${stderr}\n` });
+  // The stand-in ssh, in process: the same answers a recorded host gives, every command on record, no process per command.
+  const ssh = async (args: string[]) => {
+    const pinned = args.find((a) => a.startsWith("UserKnownHostsFile="))?.split("=")[1];
+    if (pinned && !existsSync(pinned)) writeFileSync(pinned, "host ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA\n");
+    const at = args.findIndex((a) => a.includes("@"));
+    const raw = args.slice(at + 1).join(" ");
     // The dpkg lock guard is stripped for the lookup only, so every expected command below is the same words it was.
-    'const cmd = raw.split("flock -w 600 -x /var/lib/dpkg/lock-frontend ").join("").split("sudo -n flock --verbose -n -x /var/lib/dpkg/lock-frontend ").join("");',
-    `fs.appendFileSync(${JSON.stringify(calls)}, JSON.stringify({ cmd: raw, key: args.includes("-i") }) + "\\n");`,
-    // The install has run once the calls log holds its command: a read of the units after that fails, as a dropped connection would.
-    `if (${JSON.stringify(i.unitsFailAfterInstall ?? false)} && cmd.startsWith("systemctl list-units") && fs.readFileSync(${JSON.stringify(calls)}, "utf8").includes("apt-get install")) { process.stderr.write("Connection reset by peer" + String.fromCharCode(10)); process.exit(255); }`,
-    `if (${JSON.stringify(i.noBootDisk ?? false)} && cmd === "df -Pk /boot") { process.stderr.write("df: /boot: No such file or directory" + String.fromCharCode(10)); process.exit(1); }`,
-    `if (${JSON.stringify(i.dropAfterOpen ?? false)} && cmd !== "true" && !cmd.includes("os-release")) { process.stderr.write("Connection reset by peer" + String.fromCharCode(10)); process.exit(255); }`,
-    `if (${JSON.stringify(i.lockBusy ?? false)} && raw.startsWith("sudo -n flock --verbose -n -x /var/lib/dpkg/lock-frontend ")) { process.stderr.write("flock: failed to get lock" + String.fromCharCode(10)); process.exit(1); }`,
-    `if (${JSON.stringify(i.rebootLockBusy ?? false)} && cmd === "systemctl reboot") { process.stderr.write("flock: failed to get lock" + String.fromCharCode(10)); process.exit(1); }`,
-    `const installedSeq = ${JSON.stringify(i.installedSeq ?? null)};`,
-    `const installedCount = ${JSON.stringify(join(root, "installed-count"))};`,
-    'if (installedSeq && cmd === "dpkg-query -W") { const n = fs.existsSync(installedCount) ? Number(fs.readFileSync(installedCount, "utf8")) : 0; const out = installedSeq[Math.min(n, installedSeq.length - 1)]; fs.writeFileSync(installedCount, String(n + 1)); process.stdout.write(out.endsWith(String.fromCharCode(10)) ? out : out + String.fromCharCode(10)); process.exit(0); }',
-    `const exact = ${JSON.stringify(exact)};`,
-    `const prefixes = ${JSON.stringify(prefixes)};`,
-    "const answer = exact[cmd] ?? (prefixes.find((p) => cmd.startsWith(p[0])) ?? [])[1];",
-    'if (!answer) { process.stderr.write("unexpected " + cmd + String.fromCharCode(10)); process.exit(127); }',
-    'if (answer.err) process.stderr.write(answer.err);',
-    "if (answer.code !== undefined) process.exit(answer.code);",
-    'process.stdout.write(answer.out.endsWith(String.fromCharCode(10)) ? answer.out : answer.out + String.fromCharCode(10));',
-    "",
-  ].join("\n");
-  const ssh = join(root, "ssh");
-  writeFileSync(ssh, script);
-  chmodSync(ssh, 0o755);
-  const keygen = join(root, "ssh-keygen");
-  writeFileSync(keygen, `#!${process.execPath}
-const fs = require("node:fs");
-try { if (!fs.readFileSync(process.argv[process.argv.length - 1], "utf8").trim()) process.exit(1); } catch { process.exit(1); }
-process.stdout.write("256 SHA256:AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA host (ED25519)\\n");
-`);
-  chmodSync(keygen, 0o755);
-  const read = () => (existsSync(calls) ? readFileSync(calls, "utf8") : "").trim().split("\n").filter(Boolean).map((l): { cmd: string; key: boolean } => JSON.parse(l));
-  return { root, read, transport: { config: { stateDir: join(root, "state"), tmpDir: join(root, "tmp"), sshBin: ssh, keygenBin: keygen, env: {} } } };
+    const cmd = raw.split("flock -w 600 -x /var/lib/dpkg/lock-frontend ").join("").split("sudo -n flock --verbose -n -x /var/lib/dpkg/lock-frontend ").join("");
+    log.push({ cmd: raw, key: args.includes("-i") });
+    // The install has run once the log holds its command: a read of the units after that fails, as a dropped connection would.
+    if (i.unitsFailAfterInstall && cmd.startsWith("systemctl list-units") && log.some((c) => c.cmd.includes("apt-get install"))) return fail(255, "Connection reset by peer");
+    if (i.noBootDisk && cmd === "df -Pk /boot") return fail(1, "df: /boot: No such file or directory");
+    if (i.dropAfterOpen && cmd !== "true" && !cmd.includes("os-release")) return fail(255, "Connection reset by peer");
+    if (i.lockBusy && raw.startsWith("sudo -n flock --verbose -n -x /var/lib/dpkg/lock-frontend ")) return fail(1, "flock: failed to get lock");
+    if (i.rebootLockBusy && cmd === "systemctl reboot") return fail(1, "flock: failed to get lock");
+    if (i.installedSeq && cmd === "dpkg-query -W") return out(i.installedSeq[Math.min(installedReads++, i.installedSeq.length - 1)]!);
+    const answer = exact[cmd] ?? (prefixes.find((p) => cmd.startsWith(p[0])) ?? [])[1];
+    if (!answer) return fail(127, `unexpected ${cmd}`);
+    return { code: answer.code ?? 0, stdout: answer.code === undefined ? out(answer.out ?? "").stdout : "", stderr: answer.err ?? "" };
+  };
+  const keygen = async (args: string[]) => {
+    try { if (!readFileSync(args[args.length - 1]!, "utf8").trim()) return fail(1, ""); } catch { return fail(1, ""); }
+    return out(`256 ${PIN} host (ED25519)`);
+  };
+  const run = (bin: "ssh" | "ssh-keygen", args: string[]) => (bin === "ssh" ? ssh(args) : keygen(args));
+  const read = () => [...log];
+  const reset = () => { log.length = 0; installedReads = 0; };
+  return { root, read, reset, transport: { config: { stateDir: join(root, "state"), tmpDir: join(root, "tmp"), env: {} }, run } };
 }
 

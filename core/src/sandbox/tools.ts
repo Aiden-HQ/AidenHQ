@@ -2,7 +2,7 @@ import { Server } from "@modelcontextprotocol/sdk/server/index.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { CallToolRequestSchema, ListToolsRequestSchema } from "@modelcontextprotocol/sdk/types.js";
 import { z } from "zod";
-import { modelToolName, toolUnavailable, type AttemptRef } from "../kinds/index.ts";
+import { modelToolName, toolUnavailable, withoutGoalArg, type AttemptRef } from "../kinds/index.ts";
 import { authorize, scopeOf, type LimitsOf } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import type { ToolPorts, ToolResult } from "../writes/index.ts";
@@ -46,7 +46,7 @@ export function readTools(store: Store, ports: Pick<ToolPorts, "read">, limits: 
         const t = Row.parse(r);
         if (toolUnavailable(t.connection, t.tool, t.input_schema) || (scope !== null && !scope.includes(`${t.connection}.${t.tool}`))) return [];
         const schema = t.input_schema;
-        const inputSchema = typeof schema === "object" && schema !== null && !Array.isArray(schema) ? Object.fromEntries(Object.entries(schema)) : { type: "object" };
+        const inputSchema = typeof schema === "object" && schema !== null && !Array.isArray(schema) ? withoutGoalArg(Object.fromEntries(Object.entries(schema))) : { type: "object" };
         return [{ name: modelToolName(t.connection, t.tool), connection: t.connection, tool: t.tool, description: t.description ?? "", inputSchema, fenced: t.fenced }];
       });
     });

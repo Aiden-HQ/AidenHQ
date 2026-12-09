@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterAll, afterEach, beforeAll, expect, test } from "bun:test";
 import { createDecipheriv, createECDH, createPublicKey, hkdfSync, randomBytes, verify } from "node:crypto";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -14,15 +14,6 @@ import { until } from "../until.ts";
 
 // The `http` arm of the one executor, and the render check in front of it: a module's plan is checked against the
 // signed arguments, then the kernel sends exactly the stored requests.
-
-let h: HostWorld | undefined;
-let vendor: Awaited<ReturnType<typeof fakeHttp>> | undefined;
-afterEach(async () => {
-  await h?.close();
-  await vendor?.close();
-  h = undefined;
-  vendor = undefined;
-}, 30_000);
 
 const SIGNATURE = "Sent by mailer from [AidenHQ](https://aidenhq.ai)";
 const TOKEN = "123456:SECRET-bot-token";
@@ -133,7 +124,12 @@ connections:
   writeFileSync(join(dir, "src", "main.ts"), WORKER);
 }
 
-async function setup() {
+// One world and one vendor for the file: each test starts from the vendor's default answer and an empty record, and
+// reads only its own tasks' writes.
+let h: HostWorld;
+let vendor: Awaited<ReturnType<typeof fakeHttp>>;
+let agent: AgentId;
+beforeAll(async () => {
   vendor = await fakeHttp();
   const root = mkdtempSync(join(tmpdir(), "ahq-exhttp-"));
   module(root, vendor.url);
@@ -147,9 +143,20 @@ async function setup() {
   await w.q("update core.connections set status = 'connected' where workspace_id = $1 and name in ('exhttp', 'exmail', 'expush', 'expin')", [w.ws]);
   await w.host.credentials.put("tgbot", "default", { access_token: TOKEN });
   await w.host.refresh();
-  const agent = await w.agent("mailer");
+  agent = await w.agent("mailer");
   await w.db.owner.pool.query("insert into core.grants (workspace_id, agent_id, connection, tool) select $1, $2, c, t from (values ('exhttp','post_note'),('exhttp','share_sheet'),('exhttp','make_sheet'),('exhttp','steal'),('exhttp','echo_ref'),('exhttp','host_ref'),('exmail','send_mail'),('exmail','send_raw'),('exhttp','move_event'),('exhttp','drop_event'),('exhttp','share_quiet'),('exhttp','upload'),('exhttp','mark'),('exhttp','rsvp'),('exhttp','graph_mail'),('exhttp','scoped_post'),('exmail','hold_mail'),('tgbot','send_notice'),('expush','push_notice'),('expin','pin_head')) v(c, t)", [w.ws, agent]);
-  return { w, v: vendor, agent };
+}, 60_000);
+afterAll(async () => {
+  await h?.close();
+  await vendor?.close();
+}, 30_000);
+afterEach(() => {
+  vendor.seen.length = 0;
+  vendor.state.answer = () => ({ status: 200, body: {} });
+});
+
+async function setup() {
+  return { w: h, v: vendor, agent };
 }
 
 async function call(w: HostWorld, agent: AgentId, c: { connection: string; tool: string; args: unknown }): Promise<{ result: ToolResult; task: TaskId }> {
@@ -283,6 +290,27 @@ test("delivery is classified both ways: a documented no-effect rejection of the 
   await w.core.writes.reconcileSends();
   expect(v.seen).toHaveLength(2);
 }, 30_000);
+
+test("any 4xx to a write's first request is failed with the vendor's reason, except 408, 409 and 429, which may still land", async () => {
+  const { w, v, agent } = await setup();
+  v.state.answer = () => ({ status: 422, body: { message: "Validation Failed" } });
+  const refused = await call(w, agent, { connection: "exhttp", tool: "post_note", args: { to: "ann", text: "x" } });
+  expect(refused.result).toEqual({ kind: "failed", error: 'the vendor refused the write: 422 {"message":"Validation Failed"}' });
+  expect((await writesOf(w, refused.task))[0]).toMatchObject({ state: "failed", wait_task: null });
+  expect(await w.q("select id from core.tasks where title like 'Confirm whether%'")).toEqual([]);
+  for (const status of [408, 409, 429]) {
+    v.state.answer = () => ({ status, body: { message: "later" } });
+    w.bodies.set(agent, async (a) => (await a.tool(`n${status}`, { connection: "exhttp", tool: "post_note", args: { to: "ann", text: `t${status}` } }), {}));
+    const task = await w.task(agent);
+    await until(`the ${status} write to be unknown`, async () => (await writesOf(w, task))[0]?.state === "unknown");
+  }
+  // A 4xx to a later request follows earlier ones that took effect: unknown, as before.
+  const base = v.seen.length;
+  v.state.answer = (_r, n) => (n === base ? { status: 200, body: { spreadsheetId: "s3" } } : { status: 422, body: { message: "bad values" } });
+  w.bodies.set(agent, async (a) => (await a.tool("mk3", { connection: "exhttp", tool: "make_sheet", args: { title: "T", values: [] } }), {}));
+  const later = await w.task(agent);
+  await until("the second request's 4xx to leave the write unknown", async () => (await writesOf(w, later))[0]?.state === "unknown");
+}, 60_000);
 
 test("telegram's token reaches the vendor in the path and stays out of every table", async () => {
   const { w, v, agent } = await setup();

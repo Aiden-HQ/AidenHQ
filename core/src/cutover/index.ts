@@ -28,7 +28,7 @@ export { importVault, LEGACY_VAPID } from "./vault.ts";
 export { APP_HOST_ENV, AppHost, AppPlan, AppsAnswer, appHostOf, appsPlan, importApps, legacyApps, manifestApps, planLine } from "./apps.ts";
 export { checkLocalModules } from "./check-local.ts";
 export { INSTANCE_REPO, INSTANCE_SHA, instanceAtHead, localLine, localManifests, localModulesFinal, localModulesTask, portLocalModules, type LocalModule, type LocalState } from "./local-modules.ts";
-export { instanceDir } from "./settings.ts";
+export { instanceDir, legacyOffered, newInCore } from "./settings.ts";
 export { verifyImport, writeVerifyReport, type VerifyCheck, type VerifyDeps, type VerifyReport } from "./verify.ts";
 export { identityStep, importLegacy, pairingsStep, STEPS } from "./import.ts";
 export { connectionHostOf, connectionsPlan } from "./connections-plan.ts";

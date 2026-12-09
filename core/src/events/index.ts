@@ -43,10 +43,13 @@ export const OwnerNotice = z.strictObject({
   entry: z.string().min(1).max(200).optional(),
   // The pending owner decision the kernel announces (`decision.opened`); only the core's own notices carry one.
   decision: z.uuid().optional(),
+  // What the notice is about, set by the core (`connection:<name>`): the digest leaves out a held line whose subject the
+  // owner was already alerted about.
+  subject: z.string().min(1).max(200).optional(),
 });
 export type OwnerNotice = z.infer<typeof OwnerNotice>;
 /** What an agent's `notify` or a module's may say: every kind but the kernel's `reply`, and never a decision to answer. */
-export const AgentNotice = OwnerNotice.omit({ via: true, channel: true, thread: true, entry: true, decision: true }).extend({ kind: z.enum(["decision", "done", "info", "alert", "report"]) });
+export const AgentNotice = OwnerNotice.omit({ via: true, channel: true, thread: true, entry: true, decision: true, subject: true }).extend({ kind: z.enum(["decision", "done", "info", "alert", "report"]) });
 
 /**
  * Records an owner notice under its producer's stable key: a retry records nothing new. Returns the notice's id, the
