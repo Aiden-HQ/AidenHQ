@@ -85,3 +85,21 @@ test("a draft marked ready with a new push gets one review on that head, whichev
     expect(await runs(h)).toEqual([{ head: B, moment: "open", status: "running", why: null }]);
   }
 });
+
+test("a PR closed or merged while its review runs stops it and drops its result; a queued review of a closed PR never starts", async () => {
+  h = await fresh(watched({ push_rounds: 1 }), FILES);
+  const [open] = await deliver(h, event("pull_request.opened", A));
+  await deliver(h, event("pull_request.closed", A, { merged: true }));
+  expect(await runs(h)).toEqual([{ head: A, moment: "open", status: "skipped", why: "the PR was merged" }]);
+  expect((await h.db.owner.pool.query("select stop_reason from core.sandboxes where kind = 'check'")).rows).toEqual([{ stop_reason: "superseded" }]);
+  // Its check still ends: the result is neither recorded nor posted.
+  const late = (await finishCheck(h, open!, { findings: [{ id: "f1", severity: "important", path: "src/a.ts", line: 3, title: "bug", why: "w", evidence: "e" }] })) as { tool?: string }[];
+  expect(late.filter((e) => e.tool === "github_pr_review")).toEqual([]);
+  expect((await h.db.owner.pool.query(`select count(*)::int as n from ${T}.findings`)).rows).toEqual([{ n: 0 }]);
+  // A review queued before the close and not yet started is skipped when the starter next runs, and starts no box.
+  await h.db.owner.pool.query(`insert into ${T}.runs (id, repo, number, head, moment, kind, engine, model, effort, mandatory, status) values ('queued-1', $1, 7, $2, 'push', 'auto', 'codex', 'm', 'low', true, 'queued')`, [REPO, B]);
+  const boxes = (await h.db.owner.pool.query("select count(*)::int as n from core.sandboxes where kind = 'check'")).rows[0].n;
+  await deliver(h, event("pull_request.edited", A, { number: 8 }));
+  expect((await h.db.owner.pool.query(`select status, why from ${T}.runs where id = 'queued-1'`)).rows).toEqual([{ status: "skipped", why: "the PR is closed" }]);
+  expect((await h.db.owner.pool.query("select count(*)::int as n from core.sandboxes where kind = 'check'")).rows[0].n).toBe(boxes);
+});

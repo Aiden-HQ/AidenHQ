@@ -132,10 +132,21 @@ async function supersede(ctx: HostApi, tx: Tx, p: Pr, cfg: TierCfg | undefined):
     if (stands) continue;
     const why = r.status === "queued" ? "superseded: a newer push" : "superseded: a newer head is being reviewed";
     // The guarded update names the box to stop: a check linked meanwhile is stopped by whichever of this and the starter sees the skip.
-    const skipped = await tx.query("update runs set status = 'skipped', why = $2, ended_at = now() where id = $1 and status in ('queued', 'running') returning check_id", [r.id, why]);
-    const box = skipped.rows[0]?.check_id;
-    if (typeof box === "string") await ctx.host("checks.stop", { id: box });
+    await skipRun(ctx, tx, r.id, why);
   }
+}
+
+/** Skips a run still queued or running and stops its check box; one already settled stays as it is. */
+async function skipRun(ctx: HostApi, tx: Tx, id: string, why: string): Promise<void> {
+  const skipped = await tx.query("update runs set status = 'skipped', why = $2, ended_at = now() where id = $1 and status in ('queued', 'running') returning check_id", [id, why]);
+  const box = skipped.rows[0]?.check_id;
+  if (typeof box === "string") await ctx.host("checks.stop", { id: box });
+}
+
+/** The PR closed or merged: its automatic reviews still queued or running are skipped (never posted, their boxes stopped). A one-off review of a PR keeps running: it is asked for by name, and may review a merged PR. A PR reopened is reviewed afresh. */
+async function closeRuns(ctx: HostApi, tx: Tx, p: Pr): Promise<void> {
+  const { rows } = await tx.query("select id from runs where repo = $1 and number = $2 and kind <> 'oneoff' and status in ('queued', 'running')", [p.repo, p.number]);
+  for (const r of rows) await skipRun(ctx, tx, text(r.id), `the PR was ${p.merged ? "merged" : "closed"}`);
 }
 
 /** The PR's title and description as the opening event carries them (the feed's text; other events carry the title alone). */
@@ -155,7 +166,10 @@ async function queue(ctx: HostApi, tx: Tx, entry: Entry | undefined, e: Delivere
        intent = coalesce(excluded.intent, prs.intent), updated_at = now()`,
     [p.repo, p.number, p.head, p.base_ref, p.draft, p.fork, p.author, p.association, p.own, p.open, p.merged, p.base, intentOf(e)],
   );
-  if (e.kind === "pull_request.closed" || !p.open) return [];
+  if (e.kind === "pull_request.closed" || !p.open) {
+    await closeRuns(ctx, tx, p);
+    return [];
+  }
   // A head the batch's later event has already replaced is neither classified nor reviewed (and takes no push round): the later event is the PR's head.
   if (overtaken) return [];
   await classifyHead(ctx, tx, entry, p, retargeted);
