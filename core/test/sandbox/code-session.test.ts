@@ -66,6 +66,8 @@ const launcherEnv = () => ({
   LAUNCHER_NET_SUBNET: NET.subnet,
   LAUNCHER_NET_GATEWAY: NET.gateway,
   SANDBOX_RUNTIME: "runc",
+  // A box that ignores SIGTERM (the hung harness) is killed after this, not after the product's 10 s.
+  LAUNCHER_STOP_GRACE_S: "3",
   ...(linux ? {} : { LAUNCHER_BOX_LISTEN: `0.0.0.0:${boxPort}`, LAUNCHER_BOX_URL: `http://${hostIp}:${boxPort}` }),
 });
 const boxUrl = () => (linux ? `http://${NET.gateway}:8200` : `http://${hostIp}:${boxPort}`);
@@ -193,18 +195,16 @@ test("a session cannot change its own checks", async () => {
 test("stop keeps the checkpoint", async () => {
   const x = await kernel();
   const { agent, got } = await engineer(x, "eng", async (a) => {
-    if (assigned(a)) return [{ name: "s1", args: { repo: "local/demo", branch: "agent/t3/topic", prompt: script([{ do: "commit", file: "VERSION", content: "v1\n" }, { do: "state", content: "remembered" }, { do: "ready" }, { do: "sleep", ms: 120_000 }]) } }];
+    if (assigned(a)) return [{ name: "s1", args: { repo: "local/demo", branch: "agent/t3/topic", prompt: script([{ do: "state", content: "remembered" }, { do: "commit", file: "VERSION", content: "v1\n" }, { do: "ready" }, { do: "sleep", ms: 120_000 }]) } }];
     const [prev] = await x.q("select id from core.sandboxes where task_id = $1 order by created_at limit 1", [a.task]);
     return [{ name: "s2", args: { repo: "local/demo", branch: "agent/t3/topic", prompt: "carry on", continue: z.string().parse(prev?.id) } }];
   });
   const task = await x.task(agent);
-  const ready = await until("the session is ready", async () => {
+  await until("the session is ready", async () => {
     const r = await sessionOf(x, task);
     return r && (await launcher().file(r.id, "ready", 1024)) ? r : undefined;
   }, 90_000);
-  // A checkpoint taken after the fake's changes (the next one past what stood when it was ready), then the owner stops it.
-  const before = (await launcher().result(ready.id))?.checkpoint?.n ?? 0;
-  await until("a checkpoint past the changes", async () => ((await launcher().result(ready.id))?.checkpoint?.n ?? 0) > before || undefined, 30_000);
+  // The fake says ready once a checkpoint holds its changes; then the owner stops it.
   const first = await sessionOf(x, task);
   expect(await x.tx((t) => x.core.sandbox?.stop(t.tx, t.ws, first.id, x.owner) ?? Promise.resolve())).toBeUndefined();
   await settled(x, task);
