@@ -382,7 +382,6 @@ connections:
           format: json
           routes:
             - POST /repos/[^/]+/[^/]+/actions/runs/\d+/cancel
-            - POST /repos/[^/]+/[^/]+/actions/runs/\d+/rerun
             - POST /repos/[^/]+/[^/]+/actions/runs/\d+/rerun-failed-jobs
             - POST /repos/[^/]+/[^/]+/actions/jobs/\d+/rerun
       pr_note:

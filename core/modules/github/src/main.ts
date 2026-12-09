@@ -17,7 +17,7 @@ import { shareReads, shareWrites } from "./share.ts";
 import { statusWrites } from "./status.ts";
 import type { Ctx, Read, Write } from "./tool.ts";
 import { sourceOp } from "./source-op.ts";
-import { rerunTick, upkeepReads, upkeepWrites } from "./upkeep.ts";
+import { recordRerunQueued, rerunTick, upkeepReads, upkeepWrites } from "./upkeep.ts";
 import { onDeploy } from "./deploys.ts";
 import { onProblems } from "./upgrade.ts";
 import { armedFor, onWait, waitReads } from "./waits.ts";
@@ -118,7 +118,9 @@ export function github(api: Api, rates: Rates = shared): ModuleDef {
       // A write GitHub confirmed: a PR it opened is recorded with its number.
       delivered: async (input, ctx) => {
         const c = z.object({ connection: z.string(), tool: z.string(), args: z.unknown(), result: z.unknown(), task: z.string().nullable() }).safeParse(input);
-        if (c.success && (c.data.connection === CONNECTION || c.data.connection === APPROVE)) await recordDelivered(c.data.tool, c.data.args, c.data.result, c.data.task, ctx);
+        if (!c.success) return {};
+        if (c.data.connection === CONNECTION || c.data.connection === APPROVE) await recordDelivered(c.data.tool, c.data.args, c.data.result, c.data.task, ctx);
+        if (c.data.connection === CONNECTION && c.data.tool === "pr_rerun") await recordRerunQueued(c.data.args, ctx);
         return {};
       },
       // GitHub's answer to a write sent with the sign-in: an organization's single sign-on or app restriction is a need the
