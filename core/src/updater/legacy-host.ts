@@ -199,11 +199,11 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
   const dataDir = () => {
     const env = existsSync(join(root, ".env")) ? readFileSync(join(root, ".env"), "utf8") : "";
     const set = [...env.matchAll(/^\s*AIDENHQ_DATA_DIR=["']?([^"'\n]*)["']?\s*$/gm)].pop()?.[1]?.trim() || "data";
-    const path = isAbsolute(set) ? set : join(root, set);
-    // A symlinked data dir is where the data really is (its size and its place).
-    return existsSync(path) ? realpathSync(path) : path;
+    return isAbsolute(set) ? set : join(root, set);
   };
-  const data = dataDir();
+  // A symlinked data dir is where the data really is (its size and its place); the reclaim removes the setting's own path.
+  const dataSet = dataDir();
+  const data = existsSync(dataSet) ? realpathSync(dataSet) : dataSet;
   // The checkout's owner runs the legacy user units, the kernel and its stores.
   let name: string | null = null;
   const userName = async () => (name ??= (await ok(["id", "-nu", String(statSync(root).uid)], "reading the legacy user")).out.trim());
@@ -307,13 +307,6 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
   const envValue = (key: string) => [...envOf().matchAll(new RegExp(`^\\s*${key}=["']?([^"'\\n]+)["']?\\s*$`, "gm"))].pop()?.[1]?.trim();
   // As the legacy runner resolves it: `state_dir` in config/runner.yaml, `~` against the user's home, its `logs` inside.
   const home = async () => (await ok(["getent", "passwd", await userName()], "reading the legacy user's home")).out.split(":")[5]?.trim() || join("/home", await userName());
-  const runnerDir = async (key: "state_dir" | "work_dir", fallback: string) => {
-    const file = join(root, "config", "runner.yaml");
-    const doc = existsSync(file) ? Bun.YAML.parse(readFileSync(file, "utf8")) : null;
-    const set = z.object({ state_dir: z.string().min(1).optional(), work_dir: z.string().min(1).optional() }).loose().nullable().parse(doc)?.[key] ?? fallback;
-    return set.startsWith("~/") ? join(await home(), set.slice(2)) : isAbsolute(set) ? set : join(root, set);
-  };
-  const runnerLogs = async () => join(await runnerDir("state_dir", "~/.local/state/aidenhq-runner"), "logs");
   // A `.env` directory setting as legacy's scripts read it: `~` and `$HOME` are the user's home, a relative one is the checkout's.
   const envDir = async (key: string, fallback: string) => {
     const raw = envValue(key);
@@ -321,6 +314,15 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
     const dir = raw.replace(/^~(?=\/|$)/, await home()).replace(/\$\{HOME\}|\$HOME(?![A-Za-z0-9_])/g, await home());
     return isAbsolute(dir) ? dir : join(root, dir);
   };
+  // As the legacy runner reads it (kernel/src/sandbox-config.ts): `runner.yaml` in `AIDENHQ_CONFIG_DIR`, a missing or null key its default.
+  const runnerDir = async (key: "state_dir" | "work_dir", fallback: string) => {
+    const file = join(await envDir("AIDENHQ_CONFIG_DIR", join(root, "config")), "runner.yaml");
+    const doc = z.record(z.string(), z.unknown()).safeParse(existsSync(file) ? Bun.YAML.parse(readFileSync(file, "utf8")) : null);
+    const value = doc.success ? doc.data[key] : undefined;
+    const set = typeof value === "string" && value ? value : fallback;
+    return set.startsWith("~/") ? join(await home(), set.slice(2)) : isAbsolute(set) ? set : join(root, set);
+  };
+  const runnerLogs = async () => join(await runnerDir("state_dir", "~/.local/state/aidenhq-runner"), "logs");
   // As legacy's apply reads it (ops/setup.sh `vault_expand`): `~`, `$HOME` and `${HOME}` stand for the legacy user's home; the .env is
   // never executed, so any other expansion is not resolved (the folder is then not mounted).
   const notesVault = async (raw: string | undefined) => {
@@ -465,7 +467,7 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
           join(h, ".local", "bin", "aidenhq-apply"),
           join(h, ".aidenhq", "bin", "disk-guard.sh"),
         ],
-        rollback: [data, await envDir("AIDENHQ_STATE_DIR", join(h, ".local", "state", "aidenhq")), ...gens],
+        rollback: [dataSet, await envDir("AIDENHQ_STATE_DIR", join(h, ".local", "state", "aidenhq")), ...gens],
         volumes: await warehouseVolumes(),
         images,
         protect: [
@@ -477,6 +479,8 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
           join(h, ".config", "aidenhq"),
           join(h, ".local", "share", "aidenhq"),
           ...[await notesVault(envValue("VAULT_DIR"))].filter((v): v is string => v !== null),
+          // A kube install's app folders: the cutover copies only some of them into the new core.
+          join(dataSet, "apps", ".volumes"),
         ],
       };
     },

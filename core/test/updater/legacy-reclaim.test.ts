@@ -54,11 +54,15 @@ function world() {
   symlinkSync(join(outside, "real"), join(home, "linked"));
   file(join(root, "data", "kernel", "kernel.db"), "x".repeat(100_000));
   file(join(root, ".env"), "AIDENHQ_DATA_DIR=./data\n");
-  file(join(home, "aidenhq-instance", "instance.yaml"), "product: x\n");
+  // The instance checkout is a link into the work folder: the work folder goes around it.
+  file(join(home, "aidenhq-work", "inst", "instance.yaml"), "product: x\n");
+  symlinkSync(join(home, "aidenhq-work", "inst"), join(home, "aidenhq-instance"));
+  // Scratch that holds a rollback store waits for the window.
+  file(join(home, "ws", "gen-1", "module.tar"));
   const left: Leftovers = {
     home, root,
-    scratch: [join(home, "aidenhq-work"), join(home, ".local", "state", "aidenhq-runner"), join(home, ".cache", "aidenhq", "sources"), join(home, "linked", "keep-me-too"), join(home, ".aidenhq", "bin", "disk-guard.sh"), join(home, "aidenhq-instance"), "/srv/aidenhq-work", "$WORK/x"],
-    rollback: [join(root, "data"), root],
+    scratch: [join(home, "aidenhq-work"), join(home, ".local", "state", "aidenhq-runner"), join(home, ".cache", "aidenhq", "sources"), join(home, "linked", "keep-me-too"), join(home, ".aidenhq", "bin", "disk-guard.sh"), join(home, "aidenhq-instance"), "/srv/aidenhq-work", "$WORK/x", join(home, "ws")],
+    rollback: [join(root, "data"), root, join(home, "ws", "gen-1")],
     volumes: ["app-warehouse_pgdata"],
     images: ["aidenhq/computer:current", "aidenhq/computer:2109e5f86dcb"],
     protect: [join(home, "aidenhq-instance")],
@@ -100,7 +104,7 @@ test("a final cutover removes legacy's scratch at once and its databases after t
   w.failRm(join(w.home, ".local", "state", "aidenhq-runner"));
   await reclaimLegacy(w.deps(at(HOUR)));
   expect(w.record().done.final).toBeNull();
-  expect(existsSync(join(w.home, "aidenhq-work"))).toBe(false);
+  expect(existsSync(join(w.home, "aidenhq-work", "tasks"))).toBe(false);
   expect(w.alerts.map((a) => a.id)).toEqual([`legacy-reclaim:${cutover().attempt}:final:failed`]);
 
   w.failRm(null);
@@ -110,22 +114,25 @@ test("a final cutover removes legacy's scratch at once and its databases after t
   expect(existsSync(join(w.outside, "cache", "keep-me"))).toBe(true);
   expect(existsSync(join(w.outside, "real", "keep-me-too"))).toBe(true);
   expect(existsSync(join(w.home, "aidenhq-instance", "instance.yaml"))).toBe(true);
+  expect(existsSync(join(w.home, "ws", "gen-1"))).toBe(true);
   expect(existsSync(join(w.root, "data", "kernel", "kernel.db"))).toBe(true);
   expect(new Set(w.docker.filter((c) => c[2] === "rm").map((c) => c.join(" ")))).toEqual(new Set(["docker image rm aidenhq/computer:current", "docker image rm aidenhq/computer:2109e5f86dcb"]));
   const final = w.alerts.find((a) => a.id === `legacy-reclaim:${cutover().attempt}:final`);
   expect(final?.kind).toBe("info");
   // The work folder removed in the failed round is still told with the size measured before it went; one image counted once.
-  expect(final?.text).toContain(`${join(w.home, "aidenhq-work")} (`);
+  expect(final?.text).toContain(`${join(w.home, "aidenhq-work", "tasks")} (`);
   expect(final?.text).toContain("aidenhq/computer:current (9.1 GB)");
   expect(final?.text).not.toContain("aidenhq/computer:2109e5f86dcb");
   expect(final?.text).toContain("stay until 2026-12-15");
-  for (const why of ["is a link or not a folder", "data the new core keeps", "outside the legacy user's home", "not a plain absolute path"]) expect(final?.text).toContain(why);
+  for (const why of ["is reached through a link", "data the new core keeps", "outside the legacy user's home", "not a plain absolute path"]) expect(final?.text).toContain(why);
 
   // Inside the window nothing more happens; after it the databases and the warehouse volume go, told once.
   await reclaimLegacy(w.deps(at(ROLLBACK_WINDOW_MS - HOUR)));
   expect(existsSync(join(w.root, "data"))).toBe(true);
   await reclaimLegacy(w.deps(at(ROLLBACK_WINDOW_MS + HOUR)));
   expect(existsSync(join(w.root, "data"))).toBe(false);
+  expect(existsSync(join(w.home, "ws"))).toBe(false);
+  expect(existsSync(join(w.home, "aidenhq-instance", "instance.yaml"))).toBe(true);
   expect(existsSync(join(w.root, ".env"))).toBe(true);
   expect(w.docker.some((c) => c.join(" ") === "docker volume rm app-warehouse_pgdata")).toBe(true);
   const window = w.alerts.find((a) => a.id.endsWith(":window"))?.text;
@@ -140,11 +147,12 @@ test("legacy's own settings place the leftovers: runner dirs, .env dirs with ~ a
   const top = mkdtempSync(join(tmpdir(), "legacy-left-"));
   const home = join(top, "home");
   const root = join(home, "co");
-  mkdirSync(join(root, "config"), { recursive: true });
+  mkdirSync(join(root, "cfg"), { recursive: true });
   mkdirSync(join(home, "ck", "gen-12"), { recursive: true });
   mkdirSync(join(home, "ck", "drill"), { recursive: true });
-  writeFileSync(join(root, "config", "runner.yaml"), "work_dir: ~/w\nstate_dir: /srv/runner\n");
-  writeFileSync(join(root, ".env"), "AIDENHQ_STATE_DIR=$HOME/st\nAIDENHQ_CHECKPOINT_DIR=~/ck\nAIDENHQ_INSTANCE_DIR=/srv/inst\n");
+  // A null key is its default, as the runner reads it; runner.yaml is in AIDENHQ_CONFIG_DIR.
+  writeFileSync(join(root, "cfg", "runner.yaml"), "work_dir: null\nstate_dir: /srv/runner\n");
+  writeFileSync(join(root, ".env"), "AIDENHQ_CONFIG_DIR=cfg\nAIDENHQ_STATE_DIR=$HOME/st\nAIDENHQ_CHECKPOINT_DIR=~/ck\nAIDENHQ_INSTANCE_DIR=/srv/inst\n");
   const exec: Exec = async (argv) => {
     const ok = (out = "") => ({ code: 0, out, err: "" });
     if (argv[0] === "id") return ok("u\n");
@@ -154,10 +162,11 @@ test("legacy's own settings place the leftovers: runner dirs, .env dirs with ~ a
     return argv[2] === "inspect" ? ok("app-warehouse_pgdata") : ok();
   };
   const left = await legacyHost({ root, exec, sleep: async () => undefined }).leftovers();
-  expect(left.scratch.slice(0, 2)).toEqual([join(home, "w"), "/srv/runner"]);
+  expect(left.scratch.slice(0, 2)).toEqual([join(home, "aidenhq-work"), "/srv/runner"]);
   expect(left.rollback).toEqual([join(root, "data"), join(home, "st"), join(home, "ck", "gen-12")]);
   expect(left.images).toEqual(["aidenhq/computer:current", "aidenhq-local/app:abc"]);
   expect(left.volumes).toEqual(["app-warehouse_backups", "app-warehouse_pgdata"]);
   expect(left.protect).toContain("/srv/inst");
+  expect(left.protect).toContain(join(root, "data", "apps", ".volumes"));
   expect(readFileSync(join(root, ".env"), "utf8")).toContain("AIDENHQ_STATE_DIR");
 });

@@ -3,8 +3,8 @@
 // legacy-reclaim.json beside cutover.json, with each item's size measured before anything goes, so each stage runs once, a crash
 // resumes it, and the owner's notice still carries the sizes. Only listed paths under the legacy user's home or checkout are removed,
 // never through a link: a link is removed itself, never its target.
-import { lstatSync } from "node:fs";
-import { dirname, isAbsolute, normalize, relative, sep } from "node:path";
+import { lstatSync, readdirSync, realpathSync } from "node:fs";
+import { basename, dirname, isAbsolute, join, normalize, relative, sep } from "node:path";
 import { z } from "zod";
 import { errText } from "../kinds/index.ts";
 import type { CutoverState } from "./decide-cutover.ts";
@@ -17,7 +17,7 @@ export const ROLLBACK_WINDOW_MS = 7 * 24 * 60 * 60_000;
 const Stage = z.enum(["final", "window"]);
 type Stage = z.infer<typeof Stage>;
 /** `bytes`: measured before any removal; absent until then, null when it could not be read. `link`: the path is a link (it goes, its target stays). */
-const Item = z.object({ kind: z.enum(["path", "volume", "image"]), ref: z.string(), stage: Stage, base: z.string().nullable(), bytes: z.number().nullable().optional(), link: z.boolean().optional() });
+const Item = z.object({ kind: z.enum(["path", "volume", "image"]), ref: z.string(), stage: Stage, base: z.string().nullable(), baseReal: z.string().nullable(), bytes: z.number().nullable().optional(), link: z.boolean().optional() });
 type Item = z.infer<typeof Item>;
 export const LegacyReclaim = z.object({
   attempt: z.string(),
@@ -54,13 +54,21 @@ const under = (base: string, p: string) => {
   return r !== "" && !r.startsWith(`..${sep}`) && r !== ".." && !isAbsolute(r);
 };
 
-/** The leftovers as removable items, and the ones the guard keeps with why: never a path outside the legacy user's home and
- * checkout, the checkout or home themselves, or anything holding or inside a path the new core keeps (`protect`). */
-export function planLegacyReclaim(left: Leftovers, protect: string[], attempt: string): LegacyReclaim {
+/** What the plan reads of the disk: a path's real location (null when absent) and a folder's entries. */
+export type DiskView = { real(p: string): string | null; children(p: string): string[] };
+
+/**
+ * The leftovers as removable items, and the ones the guard keeps with why: never a path outside the legacy user's home and
+ * checkout, the checkout or home themselves, or anything inside a path the new core keeps (`protect`, by its name and by where it
+ * really is). A folder holding a kept path goes entry by entry around it, and scratch holding rollback data waits for the window.
+ */
+export function planLegacyReclaim(left: Leftovers, protect: string[], attempt: string, disk: DiskView): LegacyReclaim {
   const items: Item[] = [];
   const kept: LegacyReclaim["kept"] = [];
-  const keep = [...left.protect, ...protect].filter((p) => isAbsolute(p)).map((p) => normalize(p));
+  const named = [...left.protect, ...protect].filter((p) => isAbsolute(p)).map((p) => normalize(p));
+  const keep = [...new Set([...named, ...named.map((p) => disk.real(p)).filter((p): p is string => p !== null)])];
   const bases = [left.root, left.home].map((b) => normalize(b)).sort((a, b) => b.length - a.length);
+  const rollback = left.rollback.filter((p) => isAbsolute(p)).map((p) => normalize(p));
   const path = (raw: string, stage: Stage) => {
     if (!isAbsolute(raw) || raw.includes("$")) return void kept.push({ ref: raw, stage, why: "not a plain absolute path" });
     const p = normalize(raw);
@@ -68,13 +76,17 @@ export function planLegacyReclaim(left: Leftovers, protect: string[], attempt: s
     const base = bases.find((b) => under(b, p));
     if (!base) return void kept.push({ ref: p, stage, why: "outside the legacy user's home and checkout" });
     if (bases.some((b) => b === p || under(p, b))) return void kept.push({ ref: p, stage, why: "it holds the legacy checkout" });
-    if (keep.some((k) => k === p || under(k, p) || under(p, k))) return void kept.push({ ref: p, stage, why: "it holds or sits in data the new core keeps" });
-    items.push({ kind: "path", ref: p, stage, base });
+    // Where the entry itself really is (its folder resolved, never the entry: a link is removed, not followed).
+    const at = [p, join(disk.real(dirname(p)) ?? dirname(p), basename(p))];
+    if (keep.some((k) => at.some((x) => k === x || under(k, x)))) return void kept.push({ ref: p, stage, why: "it is data the new core keeps" });
+    if (keep.some((k) => at.some((x) => under(x, k)))) return void disk.children(p).forEach((c) => path(join(p, c), stage));
+    const late = stage === "final" && rollback.some((r) => r === p || under(p, r));
+    items.push({ kind: "path", ref: p, stage: late ? "window" : stage, base, baseReal: disk.real(base) ?? base });
   };
   for (const p of left.scratch) path(p, "final");
   for (const p of left.rollback) path(p, "window");
-  for (const ref of left.images) items.push({ kind: "image", ref, stage: "final", base: null });
-  for (const ref of left.volumes) items.push({ kind: "volume", ref, stage: "window", base: null });
+  for (const ref of left.images) items.push({ kind: "image", ref, stage: "final", base: null, baseReal: null });
+  for (const ref of left.volumes) items.push({ kind: "volume", ref, stage: "window", base: null, baseReal: null });
   return { attempt, items, kept, done: { final: null, window: null } };
 }
 
@@ -102,15 +114,36 @@ const lexists = (p: string) => {
   }
 };
 
-/** Why `p` may not be removed through its folders now (a link or a non-folder between its base and it), or null. */
-function viaLink(base: string, p: string): string | null {
-  for (let at = dirname(p); under(base, at); at = dirname(at)) {
-    if (!lexists(at)) return null;
-    const st = lstatSync(at);
-    if (st.isSymbolicLink() || !st.isDirectory()) return `${at} is a link or not a folder`;
+/** Why `i` may not be removed now, or null: its folder must still be where the plan found it under its base, with no link
+ * between them (the base itself replaced by a link included). */
+function moved(i: Item): string | null {
+  if (!i.base || !i.baseReal) return "no base recorded";
+  const parent = dirname(i.ref);
+  let real: string;
+  try {
+    real = realpathSync(parent);
+  } catch {
+    return `${parent} cannot be read`;
   }
-  return null;
+  return real === join(i.baseReal, relative(i.base, parent)) ? null : `${parent} is reached through a link`;
 }
+
+const disk: DiskView = {
+  real: (p) => {
+    try {
+      return realpathSync(p);
+    } catch {
+      return null;
+    }
+  },
+  children: (p) => {
+    try {
+      return readdirSync(p);
+    } catch {
+      return [];
+    }
+  },
+};
 
 const SLOW_MS = 60 * 60_000;
 const GONE = /no such (volume|image)/i;
@@ -126,7 +159,7 @@ async function measure(d: LegacyReclaimDeps, items: Item[]): Promise<void> {
     if (i.bytes !== undefined) continue;
     if (i.kind === "path") {
       i.link = lexists(i.ref) && lstatSync(i.ref).isSymbolicLink();
-      i.bytes = !lexists(i.ref) || i.link ? 0 : i.base && viaLink(i.base, i.ref) ? null : await du(i.ref);
+      i.bytes = !lexists(i.ref) || i.link ? 0 : moved(i) ? null : await du(i.ref);
     }
     else if (i.kind === "volume") {
       const r = await d.run(["docker", "volume", "inspect", "-f", "{{.Mountpoint}}", i.ref]);
@@ -145,7 +178,7 @@ async function remove(d: LegacyReclaimDeps, i: Item, kept: LegacyReclaim["kept"]
   const fail = (r: Result) => `${i.ref}: ${(r.err || r.out).trim().slice(0, 200) || `exit ${r.code}`}`;
   if (i.kind === "path") {
     if (!lexists(i.ref)) return null;
-    const link = i.base ? viaLink(i.base, i.ref) : "no base recorded";
+    const link = moved(i);
     if (link) {
       if (!kept.some((k) => k.ref === i.ref)) kept.push({ ref: i.ref, stage: i.stage, why: link });
       return null;
@@ -181,7 +214,7 @@ export async function reclaimLegacy(d: LegacyReclaimDeps): Promise<void> {
   if (step.kind === "refused") throw new Error(`legacy's data is not removed: ${step.why}`);
   if (!cut || step.kind === "none" || step.kind === "wait") return;
   if (step.kind === "resolve") {
-    rec = planLegacyReclaim(await d.leftovers(cut.legacyRoot), d.protect, cut.attempt);
+    rec = planLegacyReclaim(await d.leftovers(cut.legacyRoot), d.protect, cut.attempt, disk);
     d.write(`${JSON.stringify(rec, null, 2)}\n`);
     step = decideLegacyReclaim(cut, rec, d.now());
   }
