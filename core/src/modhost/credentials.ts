@@ -46,6 +46,9 @@ export type CredentialStore = Credentials & {
   signsIn(connection: string): boolean;
   // The destination a token for this connection is bound to; `put` stamps it on every token.
   binding(connection: string): Binding;
+  // The folded binding an older sign-in saved (the borrower fingerprint hashed into the tenant), or undefined when the
+  // connection borrows nothing.
+  folded(connection: string): Binding | undefined;
   // Whether a binding saved with a sign-in still names this connection's destination: the current shape, or the folded one.
   bindingMatches(connection: string, saved: string): boolean;
   /** The connection's own destination, without what the connections borrowing its sign-in add to the binding. */
@@ -348,6 +351,7 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
   return {
     get,
     binding,
+    folded,
     bindingMatches,
     destination,
     setStatus,
@@ -418,8 +422,11 @@ export function credentialStore(d: { store: Store; ws: WorkspaceId; vault: Vault
           `select name, status, problem, unbound from core.connections where workspace_id = $1 and name = any($2) order by name collate "C" for update`,
           [d.ws, borrowers(connection)],
         );
-        const saved = await tx.query("select 1 from core.connection_accounts where workspace_id = $1 and connection = $2 limit 1", [d.ws, connection]);
-        if (!saved.rowCount) return false;
+        // Recheck the default account and its binding: a destination that moved during the refresh must not read connected.
+        const { rows: defaults } = await tx.query("select account from core.connection_accounts where workspace_id = $1 and connection = $2 and is_default", [d.ws, connection]);
+        const account = defaults[0] ? z.string().parse(defaults[0].account) : undefined;
+        const checked = account ? read(connection, account) : undefined;
+        if (!checked || bindingState(connection, checked) === "miss") return false;
         let changed = false;
         for (const r of rows) {
           const row = ResumedRow.parse(r);

@@ -66,6 +66,8 @@ export type CredentialsPort = {
   decl(connection: string): Connection | undefined;
   /** The destination a token for this connection is bound to (`credentials.put` stamps it). */
   binding(connection: string): Binding;
+  /** The folded binding an older sign-in saved (the borrower fingerprint hashed into the tenant), or none when it borrows nothing. */
+  folded(connection: string): Binding | undefined;
   /** The connection's own destination, without what its borrowers add (the tenant headers a legacy sign-in was made under). */
   destination(connection: string): Binding;
   put(connection: string, account: string, token: StoredToken): Promise<boolean>;

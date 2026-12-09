@@ -124,6 +124,26 @@ test("resuming a lapsed lending sign-in leaves a borrower signed out for its own
   expect(await s.status("sgn-use")).toEqual({ status: "needs_connect", problem: "its own check refused it" });
 });
 
+test("a sign-in whose destination moves while it refreshes is not restored as connected", async () => {
+  const s = await setup();
+  await s.connect("sgn-lend");
+  const file = tokenFile(s.w, "sgn-lend", "default");
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), expires_at: Date.now() - 1000 }));
+  await s.w.q("update core.connections set status = 'needs_connect', problem = null, unbound = false where workspace_id = $1 and name = any($2)", [s.w.ws, ["sgn-lend", "sgn-use"]]);
+  let release!: () => void;
+  s.v.cfg.hold = new Promise<void>((resolve) => (release = resolve));
+  const pass = s.w.host.signin.resumeSignins();
+  await until("the refresh reached the vendor", async () => s.v.stats.refresh > 0);
+  // A borrower's declared hosts widen while the lender's token is being refreshed: the saved grant no longer names it.
+  const use = s.w.host.registry.modules.get("sgnvendor")?.manifest.connections?.["sgn-use"];
+  if (!use) throw new Error("sgn-use is not loaded");
+  use.hosts = ["api.example"];
+  release();
+  expect(await pass).toEqual({ resumed: [], retry: [] });
+  expect(await s.status("sgn-lend")).toEqual({ status: "needs_connect", problem: null });
+  expect(await s.status("sgn-use")).toEqual({ status: "needs_connect", problem: null });
+});
+
 test("a saved sign-in that cannot be read is retried and does not stop the pass", async () => {
   const s = await setup();
   await s.connect("sgn-dyn");

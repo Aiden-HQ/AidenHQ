@@ -406,6 +406,38 @@ describe("verifying the carried sign-ins", () => {
     expect(port.probes).toEqual([]);
   });
 
+  test("a carried sign-in is checked against its borrowers' fingerprint, and the folded shape still names it", async () => {
+    open = await importedWorld();
+    const i = open;
+    const pair = (hosts: string[]) => manifestOf(`
+protocol: 2
+name: pair
+title: Pair
+description: test
+connections:
+  pair_lend:
+    transport: { kind: mcp, url: "https://pair.example/mcp", auth: { oauth: { register: dynamic, scopes: { always: [] } } } }
+    tools: { read: [whoami], write: [], destructive: [] }
+    health: { tool: whoami }
+  pair_use:
+    transport: { kind: http, base: "https://pair.example/api", auth: { credential: pair_lend } }
+    tools: { read: [], write: [], destructive: [] }${hosts.length ? `\n    hosts: [${hosts.map((h) => JSON.stringify(h)).join(", ")}]` : ""}
+`);
+    const port = await credentialsPort({ store: i.w.core.store, ws: i.w.ws, vault: i.vault, manifests: [pair([])] });
+    await port.put("pair_lend", "default", { access_token: `at-${SECRET}`, expires_at: FAR });
+    await i.q("insert into cutover.idmap (workspace_id, kind, legacy_id, new_id) values ($1, 'credential', 'legacy-pair', 'pair_lend/default')", [i.w.ws]);
+    const carried = (p: typeof port) => credentialsCheck({ ws: i.w.ws, store: i.w.core.store, vault: i.vault, credentials: p, now: () => new Date() });
+    expect(await carried(port)).toEqual([{ connection: "pair_lend", account: "default", probe: "ok" }]);
+    // A borrower that moved or widened is a new destination: the token is not bound to it.
+    const wide = await credentialsPort({ store: i.w.core.store, ws: i.w.ws, vault: i.vault, manifests: [pair(["api.example"])] });
+    expect(await carried(wide)).toEqual([{ connection: "pair_lend", account: "default", problem: "its token is not bound to the connection's destination", probe: "skipped" }]);
+    // The folded shape the runtime restamps on read still names the destination it was saved under.
+    const saved = JSON.parse(i.vault.get(`${connectionDir(i.w.ws, "pair_lend")}/default.json`) ?? "null") as Record<string, unknown>;
+    const folded = createHash("sha256").update(JSON.stringify([saved.tenant ?? "", [["pair_use", "https://pair.example/api", ""]]])).digest("hex");
+    i.vault.put(`${connectionDir(i.w.ws, "pair_lend")}/default.json`, JSON.stringify({ ...saved, tenant: folded, borrowers: undefined }));
+    expect(await carried(port)).toEqual([{ connection: "pair_lend", account: "default", probe: "ok" }]);
+  });
+
   test("a probe that fails fails verification, unless the import already named the connection to connect again", async () => {
     const { i, port, run } = await carry({ probe: (c) => (c === "notion" || c === "google_workspace" ? { kind: "failed" as const, why: "401 unauthorized" } : { kind: "ok" as const }) });
     await run();
