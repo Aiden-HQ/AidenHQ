@@ -110,15 +110,16 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
       // below (the step, replay, repeats, schema, dispatch, gates, counts) sees that tool.
       const tail = tailCall(got.tools, new Set(listedTools(got.tools).map((t) => t.name)), asked, askedArgs);
       const signalStep = `mcp:${caller.sandbox}:${caller.gen}:${id ?? randomUUID()}:${hashOf([asked, askedArgs])}`;
+      // A retried request a tail tool already answered itself (a miss) reads that answer back, whatever resolves now.
+      const answered = tail && id !== undefined ? (await readState(caller.ws, caller.sandbox)).answers?.[signalStep] : undefined;
+      if (answered) return { text: answered.text, isError: answered.isError };
       if (tail && ("answer" in tail || !tail.call.view)) {
         // Answered here (find, schema, a tail call naming no tool of the run's): journaled and counted as any call is, so a retried
         // request reads its first answer back and the same call repeated past the limit is refused.
         const out = "answer" in tail ? tail.answer : { text: `error: unknown_tool: you have no tool ${tail.call.tool.slice(0, 80)} on ${tail.call.connection.slice(0, 80)}; core__tool_find searches your tools`, isError: true };
         const call = hashOf([asked, askedArgs]);
-        const step = id === undefined ? undefined : `mcp:${caller.sandbox}:${caller.gen}:${id}:${call}`;
+        const step = id === undefined ? undefined : signalStep;
         const before = await readState(caller.ws, caller.sandbox);
-        const kept = step ? before.answers?.[step] : undefined;
-        if (kept) return { text: kept.text, isError: kept.isError };
         if (before.streak?.call === call && before.streak.n >= REPEAT_MAX - 1) {
           await tally(caller, call, undefined);
           return { text: REPEATED, isError: true };

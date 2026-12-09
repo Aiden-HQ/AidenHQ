@@ -57,11 +57,13 @@ export async function tailOf(tools: readonly ToolView[], use: () => Promise<Read
   // A connection down now takes no slot (its tools are left out of every read while it is): they stay reachable by name once it is back.
   const down = tools.filter((t) => offline.has(t.connection)).map(key);
   const ranked = tools.filter((t) => !suspends(t) && !offline.has(t.connection));
-  if (ranked.length <= DIRECT_TOOLS) return new Set(down);
+  // With any tail (a down connection's tools included), the tail tools take their slots.
+  const room = down.length || ranked.length > DIRECT_TOOLS ? DIRECT_TOOLS - TAIL_TOOLS.length : DIRECT_TOOLS;
+  if (ranked.length <= room) return new Set(down);
   const counts = await use();
   const u = (t: ToolView) => counts.get(key(t)) ?? { own: 0, fleet: 0 };
   const order = [...ranked].sort((a, b) => u(b).own - u(a).own || u(b).fleet - u(a).fleet || Number(declared.has(key(b))) - Number(declared.has(key(a))) || (key(a) < key(b) ? -1 : key(a) > key(b) ? 1 : 0));
-  return new Set([...down, ...order.slice(DIRECT_TOOLS - TAIL_TOOLS.length).map(key)]);
+  return new Set([...down, ...order.slice(room).map(key)]);
 }
 
 /**

@@ -145,16 +145,23 @@ export const oneLine = (s: string) => head((/^[^\n]*?[.!?](\s|$)/.exec(s)?.[0] ?
 /** The instructions' list of a run's tail tools by connection, their descriptions fenced as data; "" with no tail. */
 function tailBlock(tail: readonly ToolView[]): string {
   if (!tail.length) return "";
-  // Each tool with its first sentence while the list stays under TAIL_BLOCK_MAX; past it, the rest by name and access only.
+  // Each tool with its first sentence while the list stays under TAIL_BLOCK_MAX, then by name alone; past the budget the rest are
+  // counted, and core__tool_find finds them.
   let left = TAIL_BLOCK_MAX;
+  let more = 0;
   const by = new Map<string, string[]>();
   for (const t of tail) {
     const full = `${t.tool} (${t.access}): ${oneLine(t.description)}`;
-    const entry = full.length <= left ? full : `${t.tool} (${t.access})`;
-    left -= entry.length;
+    const entry = full.length + t.connection.length + 6 <= left ? full : `${t.tool} (${t.access})`;
+    const cost = entry.length + 2 + (by.has(t.connection) ? 0 : t.connection.length + 4);
+    if (cost > left) {
+      more++;
+      continue;
+    }
+    left -= cost;
     by.set(t.connection, [...(by.get(t.connection) ?? []), entry]);
   }
-  const lines = [...by].map(([c, ts]) => `- ${c}: ${ts.join("; ")}`);
+  const lines = [...[...by].map(([c, ts]) => `- ${c}: ${ts.join("; ")}`), ...(more ? [`- and ${more} more: core__tool_find finds them`] : [])];
   return [
     "## More tools",
     "",
