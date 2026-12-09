@@ -80,7 +80,7 @@ export function connectionView(s: StatusRow, d: ViewDecl = {}): ConnectionStateV
   // A working connection whose service has access to choose (its scope groups) offers "Change access"; one that stopped working says "Reconnect".
   const reconnect = si ? { action: { kind: "reconnect" as const, label: "Reconnect" } } : {};
   const change = si ? { action: { kind: "reconnect" as const, label: si.offer || (si.groups?.length ?? 0) > 0 ? "Change access" : "Reconnect" } } : {};
-  const setup = d.setup && !d.setup.done ? { action: { kind: "setup" as const, label: "Set up", href: `#/connections/setup/${d.module ?? ""}` } } : {};
+  const setup = d.setup && !d.setup.done ? { action: { kind: "setup" as const, label: "Set up", href: `#/connections/setup/${d.module ?? ""}?flow=${encodeURIComponent(d.setup.flow)}` } } : {};
   const since = s.lastOkAt ? { since: s.lastOkAt.toISOString() } : {};
   switch (s.status) {
     case "disabled":
