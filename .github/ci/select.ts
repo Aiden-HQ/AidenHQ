@@ -30,14 +30,19 @@ const paths = (s: Suite) => [...s.paths, ...testFiles(s)];
 const runtimeMarkdown = (f: string) => /^core\/modules\/[^/]+\/(?:agents|skills|prompts|kits)\//.test(f) || /^core\/modules\/[^/]+\/(?:AGENTS|README|REVIEW)\.md$/.test(f);
 const counted = (map: AreaMap, f: string) => map.markdown.some((p) => under(f, p)) || runtimeMarkdown(f) || (!under(f, "docs") && !f.endsWith(".md"));
 
+/** The first counted file no suite, tier or retired path claims: an input CI does not know, so everything runs. */
+function strayFile(map: AreaMap, files: string[]) {
+  const known = map.suites.filter((s) => !s.noClaim).flatMap(paths).concat(map.markdown, map.retired ?? [], ...Object.values(map.tiers ?? {}));
+  return files.find((f) => counted(map, f) && !known.some((p) => under(f, p)));
+}
+
 /** { all, why, names }: the small suites these changed files need. */
 export function suitesFor(map: AreaMap, files: string[]): Selection {
   const every = (why: string) => ({ all: true, why, names: map.suites.map((s) => s.name) });
   const code = files.filter((f) => counted(map, f));
   const ci = code.find((f) => map.everything.some((p) => under(f, p)));
   if (ci) return every(`${ci} changes CI`);
-  const known = map.suites.filter((s) => !s.noClaim).flatMap(paths).concat(map.markdown, map.retired ?? [], ...Object.values(map.tiers ?? {}));
-  const stray = code.find((f) => !known.some((p) => under(f, p)));
+  const stray = strayFile(map, code);
   if (stray) return every(`${stray} is under no suite`);
   const owned = (s: Suite, f: string) => testFiles(s).length > 0 && !testFiles(s).includes(f) && map.suites.some((o) => testFiles(o).includes(f));
   const names = map.suites
@@ -61,7 +66,7 @@ const coreFile = (f: string) => f.startsWith("core/") && !CORE_NONE.some((r) => 
 
 /** none | some | all: whether these changed files (null: no diff) run core's flow tests, and whether all of them. */
 export function coreScope(map: AreaMap, files: string[] | null): "none" | "some" | "all" {
-  if (files === null || files.some((f) => map.everything.some((p) => under(f, p)) || CORE_ALL.some((r) => r.test(f)))) return "all";
+  if (files === null || strayFile(map, files) || files.some((f) => map.everything.some((p) => under(f, p)) || CORE_ALL.some((r) => r.test(f)))) return "all";
   return files.some(coreFile) ? "some" : "none";
 }
 
@@ -102,9 +107,13 @@ function bunChanged(core: string, base: string, all: string[]): string[] | null 
   const r = spawnSync("bun", ["test", `--changed=${base}`, "-t", "^ci-select-lists-files-only$", "--reporter=junit", `--reporter-outfile=${out}`, ...all.map((f) => `./${f}`)], { cwd: core, encoding: "utf8" });
   const count = /--changed: .*/.exec(`${r.stdout}${r.stderr}`)?.[0];
   if (count) console.error(count);
-  if (count && / running 0\//.test(count)) return [];
+  const want = Number(/ running (\d+)\//.exec(count ?? "")?.[1] ?? NaN);
+  if (want === 0) return [];
   if (!count || !existsSync(out)) { console.error(`bun test --changed gave no list: ${(r.stderr ?? "").slice(-400)}`); return null; }
-  return [...new Set([...readFileSync(out, "utf8").matchAll(/<testsuite name="([^"]+\.test\.tsx?)"/g)].map((m) => m[1]!.replace(/^\.\//, "")))];
+  const listed = [...new Set([...readFileSync(out, "utf8").matchAll(/<testsuite name="([^"]+\.test\.tsx?)"/g)].map((m) => m[1]!.replace(/^\.\//, "")))];
+  // A file that throws while loading is missing from the report: a short list is no list.
+  if (listed.length !== want) { console.error(`bun test --changed selected ${want} files but reported ${listed.length}`); return null; }
+  return listed;
 }
 
 const git = (...args: string[]) => execFileSync("git", args, { encoding: "utf8", maxBuffer: 64 << 20 }).trim();
