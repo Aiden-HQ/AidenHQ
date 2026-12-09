@@ -3,12 +3,12 @@ import { readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { z } from "zod";
 import { AgentNotice, recordNotice } from "../events/index.ts";
-import { Actor, AgentId, TaskId, UserId, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
+import { Actor, AgentId, inputSchema, TaskId, UserId, type AttemptRef, type WorkspaceId } from "../kinds/index.ts";
 import { forget, note, read as memoryRead, rewrite, view as memoryView } from "../memory/index.ts";
 import { NOTICE_CURSOR, NOTIFY_LIMIT, notifyBrake, recentNotices } from "../notify/index.ts";
 import { ModelError, type Role, type TurnRequest } from "../models/index.ts";
 import { holds, TASK_USD } from "../policy/index.ts";
-import type { Store, Tx } from "../store/index.ts";
+import { setBySql, type Store, type Tx } from "../store/index.ts";
 import { agentReview, assign, comment, fleetStatus, PRIORITIES, reopen, startsWork, type AttemptCtx } from "../work/index.ts";
 import { ownerHolder, resolveHolder } from "./assignee.ts";
 import { toolView } from "./context.ts";
@@ -412,7 +412,8 @@ ${fence(r.reply, "answer")}`);
           `select t.id, t.number, t.title, t.body, t.status, t.assignee_agent_id::text as assignee, p.number as parent, s.id as schedule, s.cron, s.tz, s.paused,
              array(select m.marker from core.task_markers m where m.workspace_id = t.workspace_id and m.task_id = t.id order by m.marker) as markers,
              (select string_agg(split_part(r.subject_key, ':', 3) || ' ' || r.rev, ', ' order by r.subject_key) from core.subject_revs r
-              where r.workspace_id = t.workspace_id and r.subject_key like 'schedule:' || lower(s.id::text) || ':%') as revs
+              where r.workspace_id = t.workspace_id and r.subject_key like 'schedule:' || lower(s.id::text) || ':%') as revs,
+             ${setBySql("t.workspace_id", "'schedule:' || lower(s.id::text) || ':paused'")} as paused_by
            from core.tasks t left join core.tasks p on p.workspace_id = t.workspace_id and p.id = t.parent_id
            left join core.schedules s on s.workspace_id = t.workspace_id and s.id = t.schedule_id
            where t.workspace_id = $1 and (($2::bigint is null and t.id = $3) or t.number = $2)`,
@@ -442,7 +443,7 @@ ${fence(r.reply, "answer")}`);
             markerLine(z.array(z.string()).parse(rows[0].markers))
           }${
             // What a change to its repeat through change_settings names: the schedule, its fields and their revisions (0 when never changed).
-            rows[0].schedule ? `\nRepeats on schedule ${String(rows[0].schedule)}: cron ${String(rows[0].cron)}, tz ${String(rows[0].tz)}, paused ${String(rows[0].paused)}; revisions: ${String(rows[0].revs ?? "none changed yet")}` : ""
+            rows[0].schedule ? `\nRepeats on schedule ${String(rows[0].schedule)}: cron ${String(rows[0].cron)}, tz ${String(rows[0].tz)}, paused ${String(rows[0].paused)} (set by ${String(rows[0].paused_by)}); revisions: ${String(rows[0].revs ?? "none changed yet")}` : ""
           }`,
           body: cap(stripHidden(String(rows[0].body)), 6_000),
           comments: c.rows.map((r) => ({ id: String(r.id), by: `[${String(r.id)}] by ${who(r)}:`, body: stripHidden(String(r.body)) })),
@@ -736,10 +737,7 @@ export const coreToolOf = (tool: string): CoreTool | undefined => CORE_TOOLS.get
 /** A core tool the loop runs itself; the others on connection `core` (the settings tools) are grant-checked writes. */
 export const isLocalCore = (tool: string): boolean => CORE_TOOLS.has(tool);
 
-function schemaOf(t: CoreTool): Record<string, unknown> {
-  const { $schema: _drop, ...rest } = z.toJSONSchema(t.schema);
-  return rest;
-}
+const schemaOf = (t: CoreTool): Record<string, unknown> => inputSchema(t.schema);
 
 /** Every local core tool's view; the context offers the granted ones only where granted (and the settler's to the settler). */
 export function coreTools(): CoreToolView[] {
