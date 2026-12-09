@@ -262,6 +262,32 @@ test("poison event is isolated and skipped visibly", () =>
     expect(BigInt((await s.subRow(sub)).position)).toBeGreaterThanOrEqual(await s.position("e10"));
   }));
 
+test("a batch that fails only as a whole is worked through one event at a time, past rows it doesn't select, with no second failure", () =>
+  run(async (s) => {
+    const sub = await s.sub();
+    let failures = 0;
+    const seen: string[] = [];
+    // Too much together (a handler past its deadline), fine alone.
+    s.ref.handle = async (events) => {
+      if (events.length > 1) {
+        failures++;
+        throw new Error("the call ended");
+      }
+      seen.push(...ids(events));
+      return [];
+    };
+    // Its events between rows of another connection, which the subscription never selects.
+    await s.postAll(Array.from({ length: 8 }, (_, i) => [{ id: `e${i}` }, { id: `x${i}`, connection: "other" }]).flat());
+    for (let i = 0; i < 40 && BigInt((await s.subRow(sub)).position) < (await s.head()); i++) await s.w.core.pass();
+    expect(seen).toEqual(Array.from({ length: 8 }, (_, i) => `e${i}`));
+    expect(failures).toBe(1);
+    expect(await s.w.q("select 1 from core.dispositions where outcome = 'poison'")).toHaveLength(0);
+    // Once past the failed rows, batches are whole again.
+    await s.postAll([{ id: "f1" }, { id: "f2" }]);
+    await s.w.core.pass();
+    expect(failures).toBe(2);
+  }));
+
 test("a failure that names a reset parks the subscription until then: no retry before it, no try counted, nothing poisoned", () =>
   run(async (s) => {
     const sub = await s.sub();

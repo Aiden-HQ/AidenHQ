@@ -464,16 +464,22 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
   // moves past it, so a subscription never stalls.
   // Each parked subscription's resume time. In memory: a restart asks the module again, and a module that still knows the reset answers at once.
   const parked = new Map<string, number>();
+  // After a failed batch, its rows are read one at a time until the cursor is past them: a batch that fails only as a whole (too
+  // slow together) is worked through event by event, and one event failing alone is poisoned, instead of a full batch failing again
+  // each time a single event succeeds. In memory: a restart meets the failure once more first.
+  const shrunk = new Map<string, bigint>();
   const modulePass = async (s: z.infer<typeof ModuleSub>) => {
     const calls = ports.subscribers;
     if (!calls) return;
     const until = parked.get(s.id);
     if (until !== undefined && until > deps.now().getTime()) return;
     parked.delete(s.id);
+    const single = s.tries > 0 || (shrunk.get(s.id) ?? -1n) > s.position;
+    if (!single) shrunk.delete(s.id);
     const batch = await store.tx(async (tx) => {
       const through = await ceiling(tx, s.workspace_id);
       if (through === undefined || through <= s.position) return undefined;
-      const { rows, gap, prunedThrough } = await read(tx, s.workspace_id, s.position, { limit: s.tries > 0 ? 1 : MODULE_BATCH, through });
+      const { rows, gap, prunedThrough } = await read(tx, s.workspace_id, s.position, { limit: single ? 1 : MODULE_BATCH, through });
       if (gap) {
         const locked = await tx.query("select 1 from core.subscriptions where workspace_id = $1 and id = $2 and position = $3 and state = 'active' for update skip locked", [s.workspace_id, s.id, s.position.toString()]);
         if (locked.rowCount) await behind(tx, s.workspace_id, s.id, s.position, prunedThrough);
@@ -495,6 +501,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     const failed = (error: string) =>
       store.tx(async (tx) => {
         if (!(await stillAt(tx, s))) return;
+        if (last.position > (shrunk.get(s.id) ?? -1n)) shrunk.set(s.id, last.position);
         const tries = s.tries + 1;
         const first = batch.rows[0];
         if (tries >= POISON_TRIES && batch.rows.length === 1 && first) {
