@@ -10,12 +10,13 @@ import { modelCall, type Models } from "../models/index.ts";
 import { releaseUnstarted, stampGeneration, TASK_USD } from "../policy/index.ts";
 import { compareCore } from "../updater/index.ts";
 import type { Billing } from "../runtime/index.ts";
-import type { SettingsView } from "../settings/index.ts";
+import type { Settings, SettingsView } from "../settings/index.ts";
 import type { Store } from "../store/index.ts";
 import { Turn } from "../models/index.ts";
 import { type OwnerNotice, type Refusals, type UpdateTarget } from "./review.ts";
+import { upgradeProblems } from "./problems.ts";
 import { createUpdateReviewer, githubDiff } from "./update-reviewer.ts";
-import { createUpdateLoop, socketCall, type Deployed, startUpdateLoop, updaterClient, type FullClient } from "./updater-client.ts";
+import { createUpdateLoop, PRODUCT_REPO, socketCall, type Deployed, startUpdateLoop, updaterClient, type FullClient } from "./updater-client.ts";
 
 export const UPDATER_SOCKET = "/run/aidenhq/updater/updater.sock";
 const VERDICT_TOKENS = 2_000;
@@ -25,12 +26,14 @@ export function socketClient(path: string): FullClient | undefined {
   return existsSync(dirname(path)) ? updaterClient(socketCall(path)) : undefined;
 }
 
-/** An owner alert recorded once (refusals and updater alerts are never muted or digested; the event's source id is the notice id), for the owner's channels to deliver. */
-export function ownerNotice(store: Store, ws: WorkspaceId): OwnerNotice {
+/**
+ * An owner notice recorded once (the event's source id is the notice id), for the owner's channels to deliver: an alert
+ * (refusals and updater alerts, never muted or digested), or `info` for what needs no answer now.
+ */
+export function ownerNotice(store: Store, ws: WorkspaceId, kind: "alert" | "info" = "alert"): OwnerNotice {
   return {
-
-    async once(id, text, kind = "alert") {
-      await store.tx((tx) => recordNotice(tx, ws, { source: "core", key: `notice:${id}`, actor: { kind: "system" }, notice: { kind, text } }));
+    async once(id, text, each = kind) {
+      await store.tx((tx) => recordNotice(tx, ws, { source: "core", key: `notice:${id}`, actor: { kind: "system" }, notice: { kind: each, text } }));
     },
   };
 }
@@ -73,7 +76,7 @@ export function updateRefusals(store: Store, ws: WorkspaceId): Refusals {
   };
 }
 
-type Deps = { store: Store; ws: WorkspaceId; models: Models; billing: Pick<Billing, "reserveKeyed" | "settleKeyed">; view: SettingsView; client: FullClient; now?(): Date };
+type Deps = { store: Store; ws: WorkspaceId; models: Models; billing: Pick<Billing, "reserveKeyed" | "settleKeyed">; view: SettingsView; client: FullClient; settings?: Pick<Settings, "catalog">; now?(): Date };
 
 /** The loop's deps: the reviewer (a billed checker call), the owner notices and the durable refusals. */
 function loopDeps(d: Deps) {
@@ -104,6 +107,16 @@ function loopDeps(d: Deps) {
     owner: ownerNotice(d.store, d.ws),
     host: hostAlert(d.store, d.ws, d.now ?? (() => new Date())),
     deployed: (e: Deployed) => fileDeploySettled(d.store, d.ws, e),
+    problems: upgradeProblems({
+      store: d.store,
+      ws: d.ws,
+      // A report link to file needs no answer now: an info notice, never a page.
+      owner: ownerNotice(d.store, d.ws, "info"),
+      decl: (key) => d.settings?.catalog(d.ws).decl(key)?.module,
+      // Upgrade problems go to the product's own repository, the one the release came from (owner, 2026-12-09).
+      repo: () => PRODUCT_REPO,
+      now: d.now ?? (() => new Date()),
+    }),
     refusals: updateRefusals(d.store, d.ws),
     autoUpdate: () => d.view.get(d.ws, "auto_update") !== false && d.view.get(d.ws, "auto_update") !== "off",
     timezone: () => String(d.view.get(d.ws, "timezone") ?? "UTC"),

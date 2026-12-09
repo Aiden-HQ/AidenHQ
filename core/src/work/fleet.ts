@@ -1,5 +1,5 @@
 import { z } from "zod";
-import type { Tx } from "../store/index.ts";
+import { setBySql, type Tx } from "../store/index.ts";
 import { detectorLists, type DetectorLists } from "./fleet-detector.ts";
 
 // The fleet read the settler (the agent of the module providing `fleet_ops`) works from: what the core's leases, journal and
@@ -18,6 +18,8 @@ const ASKED_MS = HOUR;
 const MISSED_MS = 15 * 60_000;
 /** A source scope whose last this many passes failed in a row. */
 const SOURCE_FAILS = 3;
+/** A source scope whose newest pass failed (a rate limit is not counted in a row) and that has had no good poll this long, or none since its account connected (a history walk counts from when the scope started: its live polls say nothing of the walk). */
+const SOURCE_STALL_MS = HOUR;
 // A shortfall or a cut is listed while it is this recent (the legacy detector's window).
 const INCOMPLETE_MS = 8 * 24 * HOUR;
 /** No finished pass from any connected source for this long, with a poll overdue, is a fleet-wide stop: `all-sources-silent`. */
@@ -38,7 +40,8 @@ const Owner = z.object({ number: z.coerce.number(), title: z.string(), since: z.
 const Failing = z.object({ name: z.string(), last_why: z.string().nullable() });
 // A routine with what a pause or resume through `change_settings` / `change_authority` names: its schedule's id and the
 // revision of its `paused` field.
-const Routine = z.object({ routine: z.string(), agent: z.string(), schedule: z.string(), paused_rev: z.coerce.number() });
+// `paused_by`: who made its current `paused` value and when, so an owner's own resume reads as theirs.
+const Routine = z.object({ routine: z.string(), agent: z.string(), schedule: z.string(), paused_rev: z.coerce.number(), paused_by: z.string() });
 const Missed = Routine.extend({ next_at: z.date() });
 const FailingRoutine = Routine.extend({ last_why: z.string().nullable() });
 // A connected source that keeps failing, lost its place (`needs_resync`) or waits on the owner to authorize it
@@ -110,7 +113,8 @@ async function list<T>(tx: Tx, schema: z.ZodType<T>, sql: string, params: unknow
 }
 
 const ROUTINE_COLS = `s.key as routine, a.key as agent, s.id::text as schedule,
-  coalesce((select r.rev from core.subject_revs r where r.workspace_id = s.workspace_id and r.subject_key = 'schedule:' || lower(s.id::text) || ':paused'), 0) as paused_rev`;
+  coalesce((select r.rev from core.subject_revs r where r.workspace_id = s.workspace_id and r.subject_key = 'schedule:' || lower(s.id::text) || ':paused'), 0) as paused_rev,
+  ${setBySql("s.workspace_id", "'schedule:' || lower(s.id::text) || ':paused'")} as paused_by`;
 
 export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0): Promise<FleetStatus> {
   const before = (ms: number) => new Date(now.getTime() - ms);
@@ -197,9 +201,9 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
       `select s.source, s.account, s.scope, s.state, s.fails, left(s.last_error, 300) as last_error, s.polled_at, s.auth from core.source_scopes s
        join core.source_accounts a on a.workspace_id = s.workspace_id and a.source = s.source and a.account = s.account
        where s.workspace_id = $1 and a.disconnected_at is null
-         and (s.state in ('needs_resync', 'needs_authorization') or coalesce((s.auth->>'fails')::int, 0) >= ${SOURCE_FAILS} or (s.state <> 'retired' and s.fails >= ${SOURCE_FAILS}))
+         and (s.state in ('needs_resync', 'needs_authorization') or coalesce((s.auth->>'fails')::int, 0) >= ${SOURCE_FAILS} or (s.state <> 'retired' and (s.fails >= ${SOURCE_FAILS} or (s.last_error is not null and case when s.state = 'history' then s.live_since else coalesce(s.polled_at, a.live_since) end < $2))))
        order by s.source, s.account, s.scope`,
-      [ws],
+      [ws, before(SOURCE_STALL_MS)],
     ),
     // Passes read from the ingest log: a gap marker is not a pass, a retirement is a cutoff for its scope's history (a re-added scope starts fresh),
     // and a scope whose newest pass is retired is in no list. Listed while the shortfall is recent.
@@ -320,7 +324,7 @@ export async function fleetStatus(tx: Tx, ws: string, now: Date, ownerAfter = 0)
   };
 }
 
-const Profile = z.object({ id: z.string(), key: z.string(), name: z.string(), enabled: z.boolean(), handbook: z.string(), skills: z.array(z.string()), description: z.string() });
+const Profile = z.object({ id: z.string(), key: z.string(), name: z.string(), enabled: z.boolean(), enabled_by: z.string(), handbook: z.string(), skills: z.array(z.string()), description: z.string() });
 const Run = z.object({ number: z.coerce.number(), state: z.string(), why: z.string().nullable(), ended_at: z.date().nullable() });
 /** The review read stays inside one tool reply: the handbook comes a page at a time from `from`, and says where the next starts. */
 const HANDBOOK_PAGE = 6_000;
@@ -337,7 +341,7 @@ const page = (s: string, from: number) => {
  * pages the handbook (its first page by default); the memory comes whole (it is kept under its own limit). */
 export async function agentReview(tx: Tx, ws: string, key: string, o: { memory: (agent: string) => Promise<string>; from?: number; now?: Date }) {
   const from = o.from ?? 0;
-  const row = (await tx.query("select id, key, name, enabled, handbook, skills, description from core.agents where workspace_id = $1 and key = $2", [ws, key])).rows[0];
+  const row = (await tx.query(`select a.id, a.key, a.name, a.enabled, ${setBySql("a.workspace_id", "'agent:' || a.id::text || ':enabled'")} as enabled_by, a.handbook, a.skills, a.description from core.agents a where a.workspace_id = $1 and a.key = $2`, [ws, key])).rows[0];
   if (!row) return undefined;
   const a = Profile.parse(row);
   const grants = (await tx.query("select connection || '.' || tool as t from core.grants where workspace_id = $1 and agent_id = $2 order by 1", [ws, a.id])).rows.map((r) => String(r.t));
@@ -354,6 +358,7 @@ export async function agentReview(tx: Tx, ws: string, key: string, o: { memory: 
     key: a.key,
     name: a.name,
     enabled: a.enabled,
+    enabled_by: a.enabled_by,
     description: a.description,
     handbook: page(a.handbook, from),
     handbook_chars: a.handbook.length,
@@ -448,24 +453,24 @@ export async function fleetCosts(tx: Tx, ws: string, now: Date, days: number) {
 }
 
 // Each routine with what a change through change_settings / change_authority names: its schedule and each field's revision.
-const CatalogRoutine = z.object({ routine: z.string(), title: z.string(), schedule: z.string(), cron: z.string().nullable(), tz: z.string().nullable(), paused: z.boolean(), revs: z.record(z.string(), z.coerce.number()) });
-const CatalogAgent = z.object({ id: z.string(), key: z.string(), name: z.string(), description: z.string(), module: z.string().nullable(), reports_to: z.string().nullable(), enabled: z.boolean(), routines: z.array(CatalogRoutine) });
-const CatalogModule = z.object({ name: z.string(), tier: z.string(), state: z.string(), enabled: z.boolean() });
+const CatalogRoutine = z.object({ routine: z.string(), title: z.string(), schedule: z.string(), cron: z.string().nullable(), tz: z.string().nullable(), paused: z.boolean(), paused_by: z.string(), revs: z.record(z.string(), z.coerce.number()) });
+const CatalogAgent = z.object({ id: z.string(), key: z.string(), name: z.string(), description: z.string(), module: z.string().nullable(), reports_to: z.string().nullable(), enabled: z.boolean(), enabled_by: z.string(), routines: z.array(CatalogRoutine) });
+const CatalogModule = z.object({ name: z.string(), tier: z.string(), state: z.string(), enabled: z.boolean(), enabled_by: z.string() });
 const CatalogApp = z.object({ name: z.string(), module: z.string(), owner: z.string(), enabled: z.boolean() });
 const CatalogConnection = z.object({ name: z.string(), module: z.string(), status: z.string() });
 export const CATALOG_SECTIONS = ["agents", "modules", "apps", "connections"] as const;
 /** What the fleet can do and who owns what: its agents (with their routines), modules, apps and connections. */
 export async function fleetCatalog(tx: Tx, ws: string) {
   const agents = await tx.query(
-    `select a.id, a.key, a.name, a.description, a.module, r.key as reports_to, a.enabled,
-            coalesce((select json_agg(json_build_object('routine', s.key, 'title', s.task_template->>'title', 'schedule', s.id, 'cron', s.cron, 'tz', s.tz, 'paused', s.paused,
+    `select a.id, a.key, a.name, a.description, a.module, r.key as reports_to, a.enabled, ${setBySql("a.workspace_id", "'agent:' || a.id::text || ':enabled'")} as enabled_by,
+            coalesce((select json_agg(json_build_object('routine', s.key, 'title', s.task_template->>'title', 'schedule', s.id, 'cron', s.cron, 'tz', s.tz, 'paused', s.paused, 'paused_by', ${setBySql("s.workspace_id", "'schedule:' || lower(s.id::text) || ':paused'")},
               'revs', (select coalesce(json_object_agg(f, coalesce((select r.rev from core.subject_revs r where r.workspace_id = s.workspace_id and r.subject_key = 'schedule:' || lower(s.id::text) || ':' || f), 0)), '{}')
                        from unnest(array['cron', 'tz', 'paused']) f)) order by s.key)
               from core.schedules s where s.workspace_id = a.workspace_id and s.agent_id = a.id and s.key is not null), '[]') as routines
      from core.agents a left join core.agents r on r.workspace_id = a.workspace_id and r.id = a.reports_to where a.workspace_id = $1 order by a.key`,
     [ws],
   );
-  const modules = await tx.query("select name, tier, state, enabled from core.modules where workspace_id = $1 order by name", [ws]);
+  const modules = await tx.query(`select m.name, m.tier, m.state, m.enabled, ${setBySql("m.workspace_id", "'module:' || m.name")} as enabled_by from core.modules m where m.workspace_id = $1 order by m.name`, [ws]);
   const apps = await tx.query("select name, module, owner, enabled from core.apps where workspace_id = $1 order by name", [ws]);
   const connections = await tx.query("select name, module, status from core.connections where workspace_id = $1 order by name", [ws]);
   return {

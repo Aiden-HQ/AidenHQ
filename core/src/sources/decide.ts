@@ -41,6 +41,9 @@ export function required(requiredBy: readonly string[] | undefined, o: { bulk: b
   return o.bulk || o.appSource || (requiredBy ?? []).some((f) => o.features.has(f));
 }
 
+/** The shortest wait after a rate limit, whatever the vendor said. */
+export const RATE_LIMIT_MIN_MS = 1000;
+
 export function backoff(fails: number, everyMs: number, retryAfterMs?: number): number {
   const exp = Math.min(Math.max(everyMs, 1000) * 2 ** Math.max(0, fails - 1), HOUR);
   return Math.max(retryAfterMs ?? 0, exp);
@@ -131,8 +134,9 @@ export type ScopeEvent =
   | { kind: "committed"; run: string; walk: Walk; next: Cursor | undefined; done: boolean; high: Date | null; fetchedAt: Date; repairing: boolean; lost?: { from: string; to: string }; unread?: true }
   // S4: a dead cursor was replaced (a live replacement from `start`, or a history listing restarted).
   | { kind: "repaired"; run: string; walk: Walk; cursor: Cursor }
-  // S5: an error, a rate limit or a deadline.
-  | { kind: "failed"; run: string; error: string; retryAfterMs?: number }
+  // S5: an error, a rate limit or a deadline. A rate limit is the vendor's pacing, not a fault: it waits exactly what the vendor asked
+  // and is not a failure in a row (`fails`), so a first backfill over thousands of scopes is not backed off for hours by its own pace.
+  | { kind: "failed"; run: string; error: string; retryAfterMs?: number; rateLimited?: true }
   // S5b: the vendor refused for authorization only; `url` is where the owner fixes it (the provider's page, or the board's
   // connect page the kernel fills in when the provider names none), and `walk` which read it refused.
   | { kind: "auth"; run: string; need: AuthNeed & { url: string }; walk: Walk }
@@ -216,11 +220,11 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
     }
     case "failed": {
       if (!mine || !running(s)) return { refused: "superseded" };
-      const fails = s.fails + 1;
+      const fails = e.rateLimited ? s.fails : s.fails + 1;
       const effects: ScopeEffect[] = [{ kind: "ingest_run", status: null, error: e.error.slice(0, 500) }];
       // A transient failure (a timeout, a 5xx, a rate limit) never starts or deepens an authorization backoff: a scope already
       // waiting for the owner keeps that state and its next try, and one that is healthy backs off as it always has.
-      const retry = new Date(now.getTime() + backoff(fails, s.everyMs, e.retryAfterMs));
+      const retry = new Date(now.getTime() + (e.rateLimited ? Math.max(e.retryAfterMs ?? 0, RATE_LIMIT_MIN_MS) : backoff(fails, s.everyMs, e.retryAfterMs)));
       // A scope past the bound never shortens its wait on a transient failure: the last authorization delay is a floor, so a
       // 502 on the retry does not drop it back to the ordinary cadence. A due one keeps that same delay for its next try.
       if (s.state === "needs_authorization" || backedOff(s)) {
@@ -288,7 +292,9 @@ export function scopeStep(s: ScopeState | undefined, e: ScopeEvent, now: Date): 
       if (!mine) return { refused: "superseded" };
       const next = e.unfinished ? now : s.everyMs === 0 ? null : new Date(now.getTime() + s.everyMs);
       // A vendor that asked for a pause on a good page is not called again before it.
-      const nextAt = e.delayMs && next ? new Date(Math.max(next.getTime(), now.getTime() + e.delayMs)) : next;
+      // A pause a sibling's rate limit put on the account while this pass ran also stands.
+      const held = s.nextAt && s.nextAt > now ? s.nextAt.getTime() : 0;
+      const nextAt = next ? new Date(Math.max(next.getTime(), held, e.delayMs ? now.getTime() + e.delayMs : 0)) : next;
       return { state: { ...s, liveRun: null, nextAt }, effects: [{ kind: "ingest_run", status: null, finished: !e.unfinished }] };
     }
     case "lost": {

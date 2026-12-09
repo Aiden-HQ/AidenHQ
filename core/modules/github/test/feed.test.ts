@@ -199,6 +199,27 @@ test("the feed also reads the repos approval-carry enabled, so the module receiv
   expect(scopes.every((s) => s.requiredBy?.includes("chief-of-staff"))).toBe(true);
 });
 
+test("with no github_repos, the feed reads the repos code review, Ship and the Maintainer list and the product repo, as legacy watched them", async () => {
+  // A migrated install: its features carry their repo lists, github_repos is unset. A setting whose module is not installed is
+  // refused to the github module and reads as nothing.
+  const settings: Record<string, unknown> = {
+    github_product_repo: "Acme/Product",
+    maintainer_repos: { repos: ["acme/maintained", { repo: "Acme/Product", triage: "new" }] },
+    code_review: { repos: [{ repo: "Acme/Reviewed", by_tier: {} }] },
+    ship: { defaults: "full", repos: { "Acme/Shipped": { preset: "full" } } },
+  };
+  const ctx = {
+    http: { fetch: fakeGithub().http },
+    host: async (fn: string, a: { keys: string[] }) => {
+      if (fn === "codehost.deploy_branches") return [];
+      if (a.keys.includes("approval_carry")) throw new Error("module github reads only its own settings, not approval_carry");
+      return Object.fromEntries(a.keys.map((k) => [k, { value: settings[k] ?? (k.startsWith("github_") ? [] : undefined), rev: 0 }]));
+    },
+  } as unknown as HostApi;
+  const scopes = z.array(z.object({ scope: z.string() })).parse(await sourceOp("github.scopes", { account: "a" }, ctx));
+  expect(scopes.map((s) => s.scope).sort()).toEqual(["feed:acme/maintained", "feed:acme/product", "feed:acme/reviewed", "feed:acme/shipped"]);
+});
+
 test("a change of approval-carry's settings for a repo is announced as a resync, once, so the module judges its open PRs again", async () => {
   const gh = fakeGithub();
   const clock = { now: T0 };

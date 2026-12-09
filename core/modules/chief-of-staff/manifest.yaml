@@ -120,11 +120,11 @@ agents:
       - chief-of-staff.research-tasks
       - chief-of-staff.research-tools
       - chief-of-staff.task-replies
-      - google.calendar-changes
-      - google.gmail-writes
-      - google.docs-writes
-      - microsoft.outlook-writes
-      - primer.primer-docs
+      - google.calendar-changes?
+      - google.gmail-writes?
+      - google.docs-writes?
+      - microsoft.outlook-writes?
+      - primer.primer-docs?
       - tasks.delegate-work
       - tasks.look-first
       - tasks.owner-triage

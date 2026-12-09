@@ -33,6 +33,8 @@ settings:
     type: object
     writers: [owner, ship.ship_configure]
     repos: /repos
+    # The github module's change feed reads the repos listed here, so Ship receives their events.
+    read_by: [github]
     default:
       defaults: cautious
       repos: {}

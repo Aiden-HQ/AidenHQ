@@ -243,8 +243,17 @@ test("fleet_status names a routine whose schedule stopped, a paused routine, an 
   const s = await w.tx((x) => fleetStatus(x.tx, x.ws, new Date(Date.now() + 30 * 60_000)));
   expect(s.failing_sources.items.map((f) => `${f.account}/${f.scope} ${f.state} ${f.last_error ?? ""}`.trim())).toEqual(["a1/archive history Bad credentials", "a1/channels needs_resync", "a1/messages live 401 invalid_auth"]);
   expect(s.failing_sources.items[0]?.auth).toMatchObject({ cause: "expired", url: "https://board.example/#/settings/connections?connect=slack" });
+  // A scope whose newest pass was a rate limit (not counted in `fails`) that has had no good poll since its account connected an hour ago:
+  // a backfill that is not getting through.
+  await w.q(
+    `insert into core.source_scopes (workspace_id, source, account, scope, state, retire, live, live_since, history_days, every_ms, fails, last_error, next_at)
+     values ($1, 'slack', 'a1', 'limited', 'live', 'keep', '{}', now(), 0, 60000, 0, 'rate limited', now() + interval '1 minute')`,
+    [w.ws],
+  );
+  const later = await w.tx((x) => fleetStatus(x.tx, x.ws, new Date(Date.now() + 2 * 60 * 60_000)));
+  expect(later.failing_sources.items.find((f) => f.scope === "limited")).toMatchObject({ account: "a1", state: "live", fails: 0, last_error: "rate limited" });
   expect(s.missed_routines.items.map((r) => r.routine)).toEqual(["m.late"]);
-  expect(s.paused_routines).toEqual({ items: [{ routine: "m.held", agent: "b", schedule: expect.any(String), paused_rev: 0 }], more: false });
+  expect(s.paused_routines).toEqual({ items: [{ routine: "m.held", agent: "b", schedule: expect.any(String), paused_rev: 0, paused_by: "default" }], more: false });
   expect(s.failing_agents).toEqual({ items: [{ name: "b", last_why: expect.stringContaining("the vendor refused the key") }], more: false });
   // The review read of one agent: its definition, its runs and its memory.
   const review = await w.tx((x) => agentReview(x.tx, x.ws, "b", { memory: async () => "- (2026-12-07, src: #1) a fact" }));
@@ -614,7 +623,7 @@ test("the settler pauses a failing routine with change_settings from what fleet_
     expect(results).toEqual([expect.objectContaining({ kind: "ok" })]);
     expect((await sw.q("select paused from core.schedules where key = 'm.flaky'"))[0].paused).toBe(true);
     const after = await sw.tx((x) => fleetStatus(x.tx, x.ws, new Date()));
-    expect(after.paused_routines.items).toEqual([{ routine: "m.flaky", agent: "steward", schedule: r, paused_rev: 1 }]);
+    expect(after.paused_routines.items).toEqual([{ routine: "m.flaky", agent: "steward", schedule: r, paused_rev: 1, paused_by: expect.stringContaining("agent steward via agent") }]);
     expect(s.paused_routines.items).toEqual([]);
   } finally {
     await sw.close();

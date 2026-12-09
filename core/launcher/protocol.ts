@@ -262,7 +262,9 @@ export type AppPort = {
   // address it inspects itself (never one the caller names). A deployer that cannot reach an app leaves it out.
   request?(name: string, gen: number, req: AppRequest, o?: { timeoutMs?: number }): Promise<AppResponse>;
 };
-// What the kernel sends an app (`app_query`, `app_api`, app_check's schema probe) and what comes back, its body capped.
+// What the kernel sends an app (`app_query`, `app_api`, app_check's schema probe) and what comes back, its body capped. The request
+// carries the caller's own time budget (an app that commits a write and answers late is still answered); one that names none (a kernel
+// from before the budget was sent) gets this default.
 export const APP_REQUEST_TIMEOUT_MS = 30_000;
 export const APP_BODY_CAP = 50_000;
 // The launcher's limit on one request's JSON envelope, in bytes; the kernel refuses a larger one before sending.
@@ -374,6 +376,10 @@ export type LaunchSpec = z.infer<typeof LaunchSpec>;
 export const PutRun = z.object({ gen: z.number().int().positive(), spec: LaunchSpec }).strict();
 export type PutRun = z.infer<typeof PutRun>;
 
+// The box's top processes by memory, a dot-file in its out folder (file sharing never attaches it): the runner writes it every
+// few seconds (image/runner/sampler.ts) and the launcher reads it after a memory kill.
+export const SAMPLE_FILE = ".memory-top.json";
+
 export const RunView = z
   .object({
     id: RunId,
@@ -381,6 +387,8 @@ export const RunView = z
     state: z.enum(["running", "exited", "missing"]),
     exitCode: z.number().int().nullable(),
     oom: z.boolean(),
+    // After a memory kill: the box's top processes by memory at its last samples (`pid pgid RSS-kB command`), when its runner left them.
+    topProcesses: z.array(z.string()).optional(),
     hasResult: z.boolean(),
     startedAt: z.string().nullable(),
     finishedAt: z.string().nullable(),

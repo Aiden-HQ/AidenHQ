@@ -70,6 +70,9 @@ export async function importedWorld() {
   // Legacy: config, the owner's account, Paperclip's rows, the kernel's owed work, the events and Intake.
   file("config/paperclip.yaml", "company:\n  name: work\n");
   file("config/grants/grants.json", JSON.stringify({ agents: { [pc.chief]: { key: "chief-of-staff", tools: {} }, [pc.eng]: { key: "engineer", tools: { chat: ["send"] } } } }));
+  // The owner's own grant (an override), the only kind the import carries and the verify holds to legacy.
+  file(".env", "AIDENHQ_INSTANCE_DIR=instance\n");
+  file("instance/instance.yaml", "overrides:\n  agents:\n    engineer:\n      connections:\n        chat: [send]\n");
   file("data/kernel/auth/auth.secret", `${LEGACY_SECRET}\n`);
   mini.insert(AUTH, "user", { id: "legacyOwner", name: "Owner", email: "owner@example.test", emailVerified: 1, image: null, createdAt: at, updatedAt: at, role: "admin", banned: null, banReason: null, banExpires: null, twoFactorEnabled: 1, owner: 1 });
   mini.insert(AUTH, "account", {

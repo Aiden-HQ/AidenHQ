@@ -68,7 +68,7 @@ async function modulesWorld() {
   const w = await world({ settings: ports, review: async () => ({ decision: "approve", reason: "looks fine" }) });
   cleanups.push(() => w.close());
   const root = temp("ahq-data-modules-");
-  const fetch: FetchOpts = { cacheDir: temp("ahq-cache-"), credentialHelper: "!false" };
+  const fetch: FetchOpts = { cacheDir: temp("ahq-cache-") };
   const official = temp("ahq-official-");
   const run = temp("ahq-run-");
   let marketplaces: unknown = [];
@@ -86,7 +86,7 @@ async function modulesWorld() {
     return registry;
   };
   // What the host does on `module.changed`: fetch every pinned source, then load.
-  const reload = async (instance?: { url: string }) => load({ pinned: await pinnedRoots(w.core.store, w.ws, { root, fetch, marketplaces: [], ...(instance ? { instance } : {}) }) });
+  const reload = async (instance?: { url: string }) => load({ pinned: await pinnedRoots(w.core.store, w.ws, { root, fetch, marketplaces: [], ...(instance ? { instance: () => instance } : {}) }) });
   const pin = async (name: string, value: unknown) => {
     const cur = (await w.core.settings.read(w.ws, [{ kind: "module", module: name }]))[0];
     return w.core.settings.ownerSave(w.ws, w.ownerId, [{ subject: { kind: "module", module: name }, value, base: cur?.rev ?? 0 }], "board");
@@ -182,19 +182,19 @@ test("a pin claims its name before an unpinned folder, and a module turned off k
   writeFileSync(join(local, "kit", "agents", "kit-bot", "AGENTS.md"), "Checkout handbook.");
   await w.load({ local, pinned: [{ name: "kit", tier: "local", dir: pinned.dir }] });
   await w.pin("kit", { on: true, source: { repo: "acme/instance", path: "modules/kit", sha: c1, digest: pinned.digest } });
-  const reg = await w.load({ local, pinned: await pinnedRoots(w.core.store, w.ws, { root: w.root, fetch: w.fetch, marketplaces: [], instance }) });
+  const reg = await w.load({ local, pinned: await pinnedRoots(w.core.store, w.ws, { root: w.root, fetch: w.fetch, marketplaces: [], instance: () => instance }) });
   expect(reg.modules.get("kit")?.dir).toBe(pinned.dir);
   const enabled = async () => (await w.q("select enabled from core.agents where workspace_id = $1 and key = 'kit-bot'", [w.ws]))[0]?.enabled;
   expect(await enabled()).toBe(true);
 
   await w.pin("kit", { on: false, source: { repo: "acme/instance", path: "modules/kit", sha: c1, digest: pinned.digest } });
-  const off = await w.load({ local, pinned: await pinnedRoots(w.core.store, w.ws, { root: w.root, fetch: w.fetch, marketplaces: [], instance }) });
+  const off = await w.load({ local, pinned: await pinnedRoots(w.core.store, w.ws, { root: w.root, fetch: w.fetch, marketplaces: [], instance: () => instance }) });
   expect(off.modules.has("kit")).toBe(false);
   expect(await enabled()).toBe(false);
   expect(await w.tools("kit")).toEqual([]);
   // On again: the pinned revision's agent and tools come back.
   await w.pin("kit", { on: true, source: { repo: "acme/instance", path: "modules/kit", sha: c1, digest: pinned.digest } });
-  await w.load({ local, pinned: await pinnedRoots(w.core.store, w.ws, { root: w.root, fetch: w.fetch, marketplaces: [], instance }) });
+  await w.load({ local, pinned: await pinnedRoots(w.core.store, w.ws, { root: w.root, fetch: w.fetch, marketplaces: [], instance: () => instance }) });
   expect(await enabled()).toBe(true);
   expect(await w.tools("kit")).toEqual(["items"]);
 });
@@ -441,33 +441,37 @@ test("the credential helper and local paths reach only a repository the owner na
   const repo = fakeRepo();
   const sha = repo.commit({ "manifest.yaml": manifest("probe") });
   const seen: string[][] = [];
+  const tokens: string[] = [];
   // Records every git command; a network fetch fails here instead of leaving the machine.
   const recording: Run = async (argv, o) => {
     seen.push(argv);
+    if (argv.includes("fetch")) tokens.push(o.env.AIDENHQ_GIT_TOKEN ?? "");
     if (argv.includes("fetch") && argv.some((a) => a.startsWith("https://"))) throw new Error("offline");
     const p = Bun.spawnSync(argv, { env: o.env, stdin: "ignore" });
     if (p.exitCode !== 0) throw new Error(p.stderr.toString());
     return Buffer.from(p.stdout);
   };
-  const f: FetchOpts = { ...w.fetch, credentialHelper: "!owner-helper", run: recording };
+  const f: FetchOpts = { ...w.fetch, credential: async () => "owner-token", run: recording };
   const fetches = () => seen.filter((a) => a.includes("fetch"));
 
   expect(await fetchThirdParty(f, w.root, "probe", { url: repo.dir, path: "", sha, owned: true })).toEqual({ dir: expect.stringContaining(join(w.root, "third-party", "probe", `${sha}-`)) });
-  for (const a of fetches()) {
-    expect(a).toContain("credential.helper=!owner-helper");
-    expect(a).toContain("protocol.file.allow=always");
-  }
+  for (const a of fetches()) expect(a).toContain("protocol.file.allow=always");
+  // The install's credential reaches a repository the owner named, in the environment and never on argv.
+  expect(tokens.length).toBeGreaterThan(0);
+  expect(tokens.every((t) => t === "owner-token")).toBe(true);
+  expect(seen.flat().some((a) => a.includes("owner-token"))).toBe(false);
 
   seen.length = 0;
+  tokens.length = 0;
   expect(await fetchThirdParty(f, w.root, "remote", { url: "https://github.com/acme/remote.git", path: "", sha: "b".repeat(40) })).toMatchObject({ refused: expect.any(String) });
   expect(fetches().length).toBeGreaterThan(0);
   for (const a of fetches()) {
     expect(a).toContain("credential.helper=");
-    expect(a.some((x) => x.includes("owner-helper"))).toBe(false);
     expect(a).toContain("protocol.file.allow=never");
     expect(a).toContain("protocol.allow=never");
     expect(a).toContain("--no-recurse-submodules");
   }
+  expect(tokens.every((t) => t === "")).toBe(true);
 
   // A well-formed sha the repository doesn't hold is refused.
   expect(await fetchThirdParty(f, w.root, "probe", { url: repo.dir, path: "", sha: "c".repeat(40), owned: true })).toMatchObject({ refused: expect.stringContaining("has no commit") });

@@ -185,7 +185,7 @@ describe("models: ChatGPT and Claude providers", () => {
   test("unset provider is OpenRouter", async () => {
     const w = world();
     await w.models.turn(req("~deepseek/deepseek-flash-latest", "high"), ports().x);
-    expect(w.or.requests[0]?.body["provider"]).toEqual({ zdr: true, ignore: ["sail-research"] });
+    expect(w.or.requests[0]?.body["provider"]).toEqual({ zdr: true });
     expect(w.codex.requests).toHaveLength(0);
   });
 

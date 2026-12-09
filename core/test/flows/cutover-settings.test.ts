@@ -90,6 +90,23 @@ test("a numeric chat id a legacy list held unquoted is carried as text", async (
   expect(report.listed.map((l) => l.ref)).not.toContain("chat_exclude_chats");
 });
 
+test("legacy's bare maintainer_repos list is carried as the github module's { repos } object", async () => {
+  const entries = [{ repo: "acme/api", security_prs: true, triage: "new+backlog", actions: { duplicate: "close", invalid: "label", fixed: "label" }, no_reply_days: 1 }, "acme/web", { repo: "acme/docs", actions: null, triage_cap_per_author_day: null, fix_label: 7 }, { repo: "acme/a", fix_label: true }, { repo: "acme/b", fix_label: null }];
+  const kit = moduleFacts("gh", { settings: { maintainer_repos: { title: "Repos", type: "object", default: { repos: [] } } } });
+  const x = await open({ modulesFacts: [kit], modules: [{ name: "gh", enabled: true }], instance: `settings:\n  maintainer_repos: ${JSON.stringify(entries)}\n` });
+  const report = await x.run();
+  expect(await x.w.value("maintainer_repos")).toEqual({ repos: [entries[0], entries[1], { repo: "acme/docs", fix_label: "7" }, { repo: "acme/a", fix_label: "true" }, { repo: "acme/b", fix_label: "null" }] });
+  expect(report.listed.map((l) => l.ref)).not.toContain("maintainer_repos");
+});
+
+test("a maintainer_repos value that is not legacy's list is left as it is, so the setting refuses it", async () => {
+  const kit = moduleFacts("gh", { settings: { maintainer_repos: { title: "Repos", type: "object", default: { repos: [] } } } });
+  const x = await open({ modulesFacts: [kit], modules: [{ name: "gh", enabled: true }], instance: "settings:\n  maintainer_repos: nonsense\n" });
+  const report = await x.run();
+  expect(await x.w.value("maintainer_repos")).toEqual({ repos: [] });
+  expect(report.listed.map((l) => l.ref)).toContain("maintainer_repos");
+});
+
 test("Slack's events mode is what legacy used: its own slack_events, else legacy's default, Socket Mode", async () => {
   const slack = () => [moduleFacts("slack", { settings: { slack_events: { title: "Slack events", default: "socket", values: ["socket", "http"] } } })];
   const hosted = await open({ modulesFacts: slack(), modules: [{ name: "slack", enabled: true }], instance: "settings:\n  slack_events: http\n" });
@@ -143,7 +160,8 @@ test("an app_login legacy set is carried as it is, with no edge", async () => {
 });
 
 test("imported grants never widen: a tool beyond the manifest is listed, not carried", async () => {
-  const x = await open();
+  // The owner's own grants are the connections instance.yaml overrides name: only those are carried.
+  const x = await open({ instance: "overrides:\n  agents:\n    scout:\n      connections:\n        conn?: [read1]\n" });
   // Its module is loaded: the manifest's grants are what the import may narrow, never widen.
   await x.w.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'scouting', 'official', '', 'loaded')", [x.w.ws]);
   const a: AgentIdT = await x.w.agent("scout", false, "scouting");
@@ -181,6 +199,36 @@ test("imported grants never widen: a tool beyond the manifest is listed, not car
   const off = await x.run();
   expect(off.listed.find((l) => l.ref === "orphan")?.why).toContain("its module is not loaded");
   expect(await x.w.q("select 1 from core.grants g join core.agents a on a.id = g.agent_id where a.key = 'orphan'")).toEqual([]);
+});
+
+test("a legacy module's own default grant is not carried as the owner's: the manifest's tools reach the agent", async () => {
+  const x = await open();
+  await x.w.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'scouting', 'official', '', 'loaded')", [x.w.ws]);
+  const a: AgentIdT = await x.w.agent("scout", false, "scouting");
+  await x.w.tool("conn", "read1", "read");
+  await x.w.tool("conn", "write1", "write");
+  await x.w.grantTools(a, "conn", ["read1", "write1"]);
+  // Legacy never gave the agent write1 (its runner did that work), and the owner overrode nothing: the new manifest's grant stands.
+  write(join(x.root, "config/grants/grants.json"), JSON.stringify({ agents: { [randomUUID()]: { key: "scout", tools: { conn: ["read1"] } } }, routine_keys: {} }));
+  await x.run();
+  expect((await x.w.q("select tool from core.grants where agent_id = $1 order by tool", [a])).map((r) => r.tool)).toEqual(["read1", "write1"]);
+  expect((await x.w.q("select 1 from core.revisions")).length).toBe(0);
+});
+
+test("a tool the manifests moved to another connection: the owner's revoke carries, and the connection's other tools stay", async () => {
+  const x = await open({ instance: "overrides:\n  agents:\n    scout:\n      connections:\n        fleet_steward?: [fleet_check]\n" });
+  await x.w.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'scouting', 'official', '', 'loaded')", [x.w.ws]);
+  const a: AgentIdT = await x.w.agent("scout", false, "scouting");
+  await x.w.tool("core", "fleet_operate", "write");
+  await x.w.tool("core", "other", "read");
+  await x.w.tool("fleet_steward", "fleet_check", "read");
+  await x.w.grantTools(a, "core", ["fleet_operate", "other"]);
+  const granted = async () => (await x.w.q("select tool from core.grants where agent_id = $1 and connection = 'core' order by tool", [a])).map((r) => r.tool);
+  const put = (tools: string[]) => write(join(x.root, "config/grants/grants.json"), JSON.stringify({ agents: { [randomUUID()]: { key: "scout", tools: { fleet_steward: tools } } }, routine_keys: {} }));
+  // The owner kept fleet_check and revoked fleet_operate: the revoke is carried; core.other was never legacy's to narrow.
+  put(["fleet_check"]);
+  await x.run();
+  expect(await granted()).toEqual(["other"]);
 });
 
 test("slots across the freeze fire exactly once", async () => {
@@ -432,4 +480,34 @@ test("a fresh install holds instance_repo at legacy setup's default, written onc
   const x = await open();
   expect(await x.w.value("instance_repo")).toBe("local/aidenhq-instance");
   expect(await x.w.rev("setting:instance_repo")).toBe(0);
+});
+
+test("legacy's two Intake routines carry as one, paused only if both were; a retired one is listed with its reason", async () => {
+  const x = await open();
+  const a = await x.w.agent("inbox-agent");
+  const far = new Date("3000-01-01T00:00:00Z");
+  const work = (await x.w.q("insert into core.schedules (workspace_id, agent_id, task_template, cron, tz, next_at, key, module) values ($1, $2, '{\"title\":\"w\"}', '0 * * * *', 'UTC', $3, 'intake.intake-work', 'intake') returning id", [x.w.ws, a, far]))[0].id as string;
+  const [day0, judgment, routing] = [randomUUID(), randomUUID(), randomUUID()];
+  const run = async (day0Status: string) => {
+    await x.w.db.owner.tx(async (tx) => {
+      await tx.query("delete from cutover_pc.routines");
+      await tx.query("insert into cutover_pc.routines (id, status) values ($1, $2), ($3, 'paused'), ($4, 'active')", [day0, day0Status, judgment, routing]);
+    });
+    write(join(x.root, "config/grants/grants.json"), JSON.stringify({ agents: {}, routine_keys: { [day0]: "inbox-day0", [judgment]: "intake-judgment", [routing]: "routing-review" } }));
+    return x.run();
+  };
+  // One running: the routine runs.
+  const report = await run("active");
+  expect((await x.w.q("select paused from core.schedules where id = $1", [work]))[0].paused).toBe(false);
+  expect(report.listed).toContainEqual({ kind: "schedule", ref: "routing-review", why: "retired: dropped deliberately in the core rebuild" });
+  // Both paused: it stays paused.
+  await run("paused");
+  expect((await x.w.q("select paused from core.schedules where id = $1", [work]))[0].paused).toBe(true);
+});
+
+test("legacy's per-channel approval setting carries into the one every channel obeys, never widening it", async () => {
+  const x = await open({ instance: "settings:\n  whatsapp_decide: standard\n" });
+  const report = await x.run();
+  expect(await x.w.value("push_decide")).toBe("standard");
+  expect(report.listed.map((l) => l.ref)).toContain("whatsapp_decide");
 });
