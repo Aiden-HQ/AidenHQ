@@ -170,6 +170,19 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
   5 minutes (the updater's health loop, `composeServices`) reaches the kernel as the `host.alert` event, which the monitoring module files for the
   fleet's operator like any alert (a core service also tells the owner once).
 - A release the updater reports running, settled and healthy reaches the kernel's update loop poll as the `deploy.settled` event (`{ release, product, previous, at, repo }`; source id `deploy.settled:<release>`, so a repeat is a no-op; `PRODUCT_REPO` names the repository). The github module subscribes to it: `github_wait` with `until: "deployed"` (`modules/github/src/deploys.ts`) answers at arming whether the live product already carries a commit or a merged PR, and otherwise a settled deploy wakes the wait once so the agent asks again. A subscriber has no credentialed read, which is why the carry check runs at arming.
+- Upgrade problems (`src/lifecycle/problems.ts`): for a day after a release opens, the update loop runs the kernel's own check every
+  10 minutes, beside the loop and never failing it. Each problem its tables show (an enabled module refused at load, a connection
+  connected before the release and not after, a schedule that should run two hours past its slot, five or more failed or refused
+  runs of one kind in one module, and on the release a cutover opened, the import report's rows legacy ran differently) is one
+  `upgrade.problem` event, kept once per fingerprint (`product-bug:upgrade-<kind>-<subject>`) per release in
+  `core.upgrade_problems`. Its words are built from a closed vocabulary: official modules, connections, settings and routines
+  by name, an official module's load error; a local or third-party module is counted, never named. The github module files it
+  with `github_product_issue` as its `calls.as` identity (`src/upgrade.ts`: dedupe by fingerprint, so a known issue gets a
+  comment). One nobody delivered within 5 minutes (GitHub not connected, `github_product_repo` unset) reaches the owner once as a
+  prefilled new-issue link on that repo, else on the repository the release came from. The upgrade matrix
+  (`test/upgrade-matrix.ts`, run by `test/flows/upgrade-matrix.test.ts` and the bundle boot in `real-modules-load.test.ts`) moves
+  synthetic legacy installs of different module sets through the real loader and the cutover's settings, grants and schedules
+  steps; its `OWED` list names what main still gets wrong.
 - A module's `services:` are placed by the updater: the host-apply body carries official modules in `foreign_enabled` (with the
   values of the settings their services read, `foreign_settings`: their own, `when` keys, and the owner's name and email) and
   local and third-party ones as `module_services` (`ModuleServiceSpec` and `placement` in `src/kinds`, derived by

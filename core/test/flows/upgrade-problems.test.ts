@@ -1,0 +1,104 @@
+import { afterEach, expect, test } from "bun:test";
+import { append } from "../../src/events/index.ts";
+import { ownerNotice, upgradeProblems } from "../../src/lifecycle/index.ts";
+import { world } from "../fixture.ts";
+import { githubWorld, type GithubWorld } from "../github-world.ts";
+import { until } from "../until.ts";
+
+// The kernel's own check after an update: each problem it sees becomes one public-safe `upgrade.problem`, which the github
+// module files on the product repo; a problem nobody files reaches the owner once, as a prefilled link. Synthetic data.
+
+const RELEASE = "core-2026.12.9.1";
+const PRODUCT = "a".repeat(40);
+const MIN = 60_000;
+let close: (() => Promise<void>) | undefined;
+afterEach(async () => {
+  await close?.();
+  close = undefined;
+}, 30_000);
+
+type Q = (sql: string, params?: unknown[]) => Promise<Record<string, unknown>[]>;
+const opened = (owner: Q) => owner("insert into core_meta.reopened (release) values ($1)", [RELEASE]);
+
+test("a module refused after an update is filed on the product repo once, and the owner is not told", async () => {
+  const g: GithubWorld = await githubWorld();
+  close = g.close;
+  const h = g.h;
+  await g.setting("github_product_repo", "upstream-org/product");
+  const posted: unknown[] = [];
+  g.vendor.state.answer = (r) => {
+    const path = r.path.split("?")[0];
+    if (path === "/search/issues") return { status: 200, body: { items: [] } };
+    if (r.method === "POST" && path === "/repos/upstream-org/product/issues") return (posted.push(JSON.parse(String(r.body))), { status: 201, body: { number: 9, html_url: "https://github.com/upstream-org/product/issues/9" } });
+    return { status: 404, body: {} };
+  };
+  const owner: Q = async (sql, p = []) => (await h.db.owner.pool.query(sql, p)).rows;
+  await opened(owner);
+  await owner("insert into core.modules (workspace_id, name, tier, digest, state, why) values ($1, 'kit', 'official', 'd', 'refused', 'agent kit lists skill other.thing, which no loaded module has')", [h.ws]);
+  let now = new Date();
+  const check = upgradeProblems({ store: h.core.store, ws: h.ws, owner: ownerNotice(h.core.store, h.ws), decl: () => undefined, repo: () => "upstream-org/product", now: () => now });
+  await check.run(RELEASE, PRODUCT);
+  await until("the issue is posted", async () => posted.length === 1 || undefined, 20_000);
+  expect(posted[0]).toMatchObject({ title: "Upgrade: the kit module is refused at load" });
+  expect(JSON.stringify(posted[0])).toContain("product-bug:upgrade-module-kit");
+  // The next passes find the same problem: nothing new is filed and, the report delivered, the owner hears nothing.
+  await until("the call's outcome", async () => (await h.q("select 1 from events.log where kind = 'call.outcome' and body->>'outcome' = 'delivered'")).length === 1 || undefined, 20_000);
+  now = new Date(now.getTime() + 11 * MIN);
+  await check.run(RELEASE, PRODUCT);
+  expect(posted.length).toBe(1);
+  expect(await h.q("select 1 from events.log where kind = 'upgrade.problem'")).toHaveLength(1);
+  expect(await h.q("select 1 from events.log where kind = 'notice.owner'")).toHaveLength(0);
+}, 60_000);
+
+test("with no filer the owner gets each problem once as a link, and nothing names the install", async () => {
+  const w = await world();
+  close = w.close;
+  const owner: Q = async (sql, p = []) => (await w.db.owner.pool.query(sql, p)).rows;
+  // Owner data the check must never pass on: a local module's name and error, a setting's value, an org in a grant's reason.
+  const secret = ["acme-ledger", "ada@acme.test", "10.1.2.3", "acme-private", "acme_private"];
+  // The chat connection worked before the release opened and asks for a sign-in after it.
+  await w.core.store.tx((tx) => append(tx, w.ws, { source: "connections", sourceId: "chat:x", kind: "connection.status", actor: { kind: "system" }, body: { connection: "chat", module: "chat", status: "connected" } }));
+  await opened(owner);
+  await owner(
+    `insert into core.modules (workspace_id, name, tier, digest, state, why) values
+       ($1, 'kit', 'official', 'd', 'refused', 'agent kit lists skill other.thing, which no loaded module has'),
+       ($1, 'acme-ledger', 'local', 'd', 'refused', 'agent ledger reports to ada@acme.test at 10.1.2.3'),
+       ($1, 'chat', 'official', 'd', 'loaded', null)`,
+    [w.ws],
+  );
+  await owner(
+    `insert into cutover.report (workspace_id, kind, ref, why, stage) values
+       ($1, 'setting', 'chat_mode', 'chat_mode: one value, not a list', 'final'),
+       ($1, 'setting', 'acme_private_key', 'no module declares this setting in the new core: not carried', 'final'),
+       ($1, 'setting', 'timezone', 'a host setting: the cutover verb carries the host''s own configuration', 'final'),
+       ($1, 'grant', 'ledger:acme-private.read', 'the new manifests have no such tool: the grant is dropped', 'final'),
+       ($1, 'account', 'ada@acme.test:credential', 'dropped: not carried', 'final')`,
+    [w.ws],
+  );
+  await owner("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'chat', 'chat', '{}', 'needs_connect')", [w.ws]);
+  let now = new Date();
+  const check = upgradeProblems({ store: w.core.store, ws: w.ws, owner: ownerNotice(w.core.store, w.ws), decl: (k) => (k === "chat_mode" ? "chat" : undefined), repo: () => "Aiden-HQ/AidenHQ", now: () => now });
+  await check.run(RELEASE, PRODUCT);
+  const problems = (await w.q("select body from events.log where kind = 'upgrade.problem' order by source_id")).map((r) => r.body as { fingerprint: string });
+  expect(problems.map((p) => p.fingerprint).sort()).toEqual([
+    "product-bug:upgrade-connection-chat",
+    "product-bug:upgrade-grant-local",
+    "product-bug:upgrade-module-kit",
+    "product-bug:upgrade-module-local",
+    "product-bug:upgrade-setting-chat",
+    "product-bug:upgrade-setting-undeclared",
+  ]);
+  for (const s of secret) expect(JSON.stringify(problems)).not.toContain(s);
+  // Within the wait nobody is told; past it, the notices hold every link, each ending with its fingerprint; then never again.
+  expect(await w.q("select 1 from events.log where kind = 'notice.owner'")).toHaveLength(0);
+  now = new Date(now.getTime() + 11 * MIN);
+  await check.run(RELEASE, PRODUCT);
+  const notices = await w.q("select body from events.log where kind = 'notice.owner'");
+  const text = JSON.stringify(notices.map((n) => n.body));
+  for (const p of problems) expect(text).toContain(encodeURIComponent(`Fingerprint: ${p.fingerprint}`));
+  expect(text).toContain("https://github.com/Aiden-HQ/AidenHQ/issues/new?title=");
+  for (const s of secret) expect(decodeURIComponent(text)).not.toContain(s);
+  now = new Date(now.getTime() + 11 * MIN);
+  await check.run(RELEASE, PRODUCT);
+  expect(await w.q("select 1 from events.log where kind = 'notice.owner'")).toHaveLength(notices.length);
+}, 60_000);
