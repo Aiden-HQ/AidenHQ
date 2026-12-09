@@ -4,11 +4,11 @@ import { AgentId, AttemptId, TaskId } from "../../src/kinds/index.ts";
 import { netPolicy } from "../../src/modhost/index.ts";
 import { fakeMcp } from "../fakes/mcp-server.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
+import { officialOnly } from "../official-load.ts";
 
 // The ported connections' own seams: what a tenant address, a query, a site and a stack do to a call (the registry round trip
 // of every port is in real-modules-load.test.ts).
 
-const modules = new URL("../../modules/", import.meta.url).pathname;
 
 // One module host for the file, booted once: each test drives its own connection (glean, clickhouse, jira, grafana) against its
 // own fake vendor, and the settings the host reads are the maps below, which a test sets for itself.
@@ -32,7 +32,7 @@ beforeAll(async () => {
     grafana: () => ({ grafana_mcp_url: grafana.url, grafana_url: "https://acme.grafana.net" }),
   };
   h = await hostWorld({
-    dirs: { official: modules },
+    dirs: { official: officialOnly(["glean", "clickhouse", "jira", "grafana"]) },
     livenessMs: 10_000,
     net: netPolicy({ allow: [glean, clickhouse, jira, grafana].map((v) => `127.0.0.1:${v.port}`), allowHttp: true }),
     settings: { get: (m, k) => settings[m]?.()[k] },

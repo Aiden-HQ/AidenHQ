@@ -62,7 +62,7 @@ export function identityKeys(vault: Vault): string {
 export const AppIdentity = z.object({ header: z.string().regex(/^[a-z0-9-]+$/), issuer: z.url({ protocol: /^https$/ }), jwks_url: z.url({ protocol: /^https$/ }), auth_method: z.string().min(1).optional() });
 /** The My apps host (setting my_apps): a lowercase DNS name as legacy's compile checked, and its audience under Access or the front door. */
 export const MyApps = z.object({ host: z.string().regex(/^(?=.{1,253}$)([a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z]{2,63}$/), aud: z.string().min(1).optional() }).strict();
-// `parent`: a pull request preview's host (pr-<n>.<the parent's host>), opened with the parent's access (runtime/app-previews.ts).
+// `parent`: a pull request preview's host (pr-<n>.<the parent's host>), opened with the parent's access (apps/app-previews.ts).
 type Host = { app: string; origin: string; aud?: string; door?: true; module?: true; frame?: string[]; parent?: string };
 type GateTable = {
   login: "password" | "access" | "header-jwt";

@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
 import { read } from "../events/index.ts";
-import { TaskId, WorkspaceId, type Refusal } from "../kinds/index.ts";
+import { taskIdentifier, TaskId, WorkspaceId, type Refusal } from "../kinds/index.ts";
 import type { KeyedStatus } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { stripHidden } from "../loop/index.ts";
@@ -48,7 +48,6 @@ const SUMMARY_TIMEOUT_MS = 60_000;
 const head = (s: string, n: number) => (s.length <= n ? s : [...s].slice(0, n).join(""));
 const tail = (s: string, n: number) => (s.length <= n ? s : [...s].slice(-n).join(""));
 
-export const taskIdentifier = (number: number) => `T-${number}`;
 export const headLine = (d: Pick<DocInput, "identifier" | "title">) => `${d.identifier} ${d.title}`;
 
 // Keyword-only terms, never embedded: the status, each path's segments and basenames without extension (Postgres keeps

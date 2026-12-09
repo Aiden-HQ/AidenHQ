@@ -1,6 +1,6 @@
 import { z } from "zod";
-import type { TodayPort } from "../board/index.ts";
-import { taskIdentifier } from "../board/index.ts";
+import type { TodayPort } from "./ports.ts";
+import { taskIdentifier } from "../kinds/index.ts";
 import type { ModuleHost } from "../modhost/index.ts";
 import type { Store } from "../store/index.ts";
 

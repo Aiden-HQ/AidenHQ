@@ -109,3 +109,15 @@ export async function legacySignedOut(db: Pick<Tx, "query">, ws: WorkspaceId): P
   );
   return new Set(rows.map((r) => String(r.ref)));
 }
+
+/**
+ * A plan provider answered that its sign-in is no good: the connection reads as needing a reconnect, as a failed Test does.
+ * A call that began before the connection's latest sign-in says nothing about the new login and changes nothing.
+ */
+export async function markSignedOut(tx: Tx, ws: WorkspaceId, id: string, callStartedAt: number): Promise<void> {
+  // A check that passed since the call began (a replaced key's save, a Test) is newer than the call's failure: `last_ok_at` moves with every one.
+  const { rows } = await tx.query("select greatest(connected_at, last_ok_at) as at from core.connections where workspace_id = $1 and name = $2 for update", [ws, id]);
+  const at = rows[0]?.at;
+  if (at instanceof Date && at.getTime() > callStartedAt) return;
+  await reportStatus(tx, ws, id, { status: "needs_connect" });
+}

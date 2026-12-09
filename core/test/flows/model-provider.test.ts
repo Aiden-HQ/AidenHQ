@@ -1,5 +1,6 @@
 import { afterEach, expect, test } from "bun:test";
-import { markSignedOut, providerReadiness } from "../../src/board/index.ts";
+import { providerReadiness } from "../../src/board/index.ts";
+import { markSignedOut } from "../../src/modhost/index.ts";
 import { activeFromSettings, createChatGPT, createModels, createOpenRouter, ModelError, type Models, type TurnRequest } from "../../src/models/index.ts";
 import { reportStatus } from "../../src/modhost/index.ts";
 import type { Change } from "../../src/settings/index.ts";

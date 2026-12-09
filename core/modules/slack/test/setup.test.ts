@@ -3,7 +3,7 @@ import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import { parseManifest } from "@aidenhq/core-sdk";
 import { parse } from "yaml";
-import { setupArgs } from "../../../src/runtime/board.ts";
+import { setupArgs } from "../../../src/board/index.ts";
 import { ownerAction } from "../../../src/modhost/index.ts";
 
 // An action step's op must name one of the module's own write tools, or the Board's press has nothing to run.

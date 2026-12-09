@@ -1,50 +1,28 @@
 import { createHash } from "node:crypto";
 import { z } from "zod";
-import {
-  allowedKeysOf,
-  appAccessRoutes,
-  appsOwnerTools,
-  listed,
-  declaredPages,
-  mcpPagesPort,
-  type AnyRoute,
-  boardRoutes,
-  buildIdOf,
-  buildKit,
-  connectionRoutes,
-  connectionStatusPort,
-  moduleRoutes,
-  mountBoard,
-  ownerMcp,
-  pageRoutes,
-  pushRoutes,
-  reachRoutes,
-  PROVIDER_CONNECTIONS,
-  sseRoutes,
-  startHub,
-  startSearchIndexer,
-  type ConnectionDecl,
-  type AppSessionsPort,
-  type McpPorts,
-  type ModelsPort,
-  type PageDecl,
-  type PagesPort,
-  type ProviderInfo,
-  type ProviderSignin,
-  type SearchPorts,
-  type SecretsPort,
-  type SetupPort,
-  type SourcesPort,
-  type StreamBus,
-  type WhyHit,
-} from "../board/index.ts";
+import { allowedKeysOf, declaredPages, mcpPagesPort, pageRoutes, type PageDecl, type PagesPort, type SecretsPort } from "./pages.ts";
+import { appAccessRoutes } from "./app-access.ts";
+import { appsOwnerTools } from "./apps-tools.ts";
+import { listed, connectionRoutes, connectionStatusPort, type ConnectionDecl, type ProviderInfo, type ProviderSignin, type SetupPort } from "./connections.ts";
+import type { AnyRoute } from "./route.ts";
+import { boardRoutes } from "./routes.ts";
+import { buildIdOf, mountBoard } from "./serve.ts";
+import { buildKit } from "./build-kit.ts";
+import { moduleRoutes } from "./modules.ts";
+import { ownerMcp, type AppSessionsPort, type McpPorts } from "./mcp.ts";
+import { pushRoutes } from "./push.ts";
+import { reachRoutes } from "./reach.ts";
+import { sseRoutes, startHub, type StreamBus } from "./sse.ts";
+import { startSearchIndexer, type SearchPorts } from "./search.ts";
+import type { ModelsPort, SourcesPort } from "./ports.ts";
+import type { WhyHit } from "./contract.ts";
 import type { Http, HttpOptions } from "../http/index.ts";
 import type { Identity } from "../identity/index.ts";
 import { refuse, type Actor, type Refusal, type UserId, type WorkspaceId } from "../kinds/index.ts";
 import { createStream } from "../loop/index.ts";
 import { whyNot, type WhyNot } from "../sources/index.ts";
 import type { Connection, Manifest } from "@aidenhq/core-sdk";
-import { ADDED_MODULE, KERNEL_DIGEST, KIT_KINDS, kitFiles, libraryListings, ownerAction, resolveRoute, savedMarketplaces, seedKernelModule, signinOrigin, type FetchOpts, type ModuleHost, type Registry } from "../modhost/index.ts";
+import { ADDED_MODULE, KERNEL_DIGEST, KIT_KINDS, kitFiles, libraryListings, ownerAction, resolveRoute, savedMarketplaces, signinOrigin, type FetchOpts, type ModuleHost, type Registry } from "../modhost/index.ts";
 import { APP_BOUNDS, MODULE_BOUNDS, ownRepo, proposalRefusal, type AppCode, type OwnerTickets } from "../sandbox/index.ts";
 import { publishAppCode } from "./app-publish.ts";
 import { sharePort } from "./share-port.ts";
@@ -114,10 +92,6 @@ type Parts = {
   agentsOrgs?: () => string[];
 };
 
-// The model providers' connections belong to the kernel: their rows hang off a module row with no folder.
-const PROVIDERS_MODULE = "models";
-/** Reserves the providers' module and connection names; runs before any module loads, so none can take them. */
-export const seedProviders = (store: Store, ws: WorkspaceId) => seedKernelModule(store, ws, PROVIDERS_MODULE, PROVIDER_CONNECTIONS);
 
 // The secret an owner pastes for a connection: its header or path token, the credential a setup flow's paste step asks for.
 const pastedSecret = (c: Connection): string | undefined => {
