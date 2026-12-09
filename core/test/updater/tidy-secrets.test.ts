@@ -34,7 +34,10 @@ function world(o: { table?: boolean; provisionFails?: boolean } = {}) {
     return { code: 0, out: "", err: "" };
   };
   const host = dockerHost({ paths, exec, etc, home, state: async () => ({ exposure: { mode: "local", lan: false }, launcher: false }), verifyRoute: async () => ({ ok: true }), exposeLocal: async () => undefined, selfReplace: async () => undefined });
-  return { host, log, files, paths, gone: () => Object.fromEntries([...Object.entries(files), ["vault.enc", join(paths.data, "vault.enc")]].map(([k, f]) => [k, !existsSync(f)])) };
+  return { host, log, files, paths, gone: () => {
+    const all: Record<string, string> = { ...files, "vault.enc": join(paths.data, "vault.enc") };
+    return Object.fromEntries(Object.entries(all).map(([k, f]) => [k, !existsSync(f)]));
+  } };
 }
 
 test("the old vault goes only after the release runs again on the database vault's files", async () => {
