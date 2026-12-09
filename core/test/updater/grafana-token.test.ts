@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { ensureGrafanaToken } from "../../src/updater/index.ts";
 
 // A Grafana that answers the calls the mint makes, recording what it was asked.
-function grafana(o: { up?: boolean; existing?: boolean; goodToken?: string; refuse?: boolean } = {}) {
+function grafana(o: { up?: boolean; existing?: boolean; goodToken?: string; refuse?: boolean; role?: string } = {}) {
   const asked: string[] = [];
   const f = (async (url: string, init: RequestInit = {}) => {
     const path = new URL(url).pathname;
@@ -16,7 +16,7 @@ function grafana(o: { up?: boolean; existing?: boolean; goodToken?: string; refu
     if (path === "/api/user") return json(h.authorization === `Bearer ${o.goodToken}` ? 200 : 401, {});
     if (o.refuse && path === "/api/serviceaccounts") return json(401, {});
     if (path === "/api/serviceaccounts" && init.method === "POST") return o.existing ? json(400, {}) : json(201, { id: 7 });
-    if (path === "/api/serviceaccounts/search") return json(200, { serviceAccounts: [{ id: 7, name: "aidenhq-viewer" }] });
+    if (path === "/api/serviceaccounts/search") return json(200, { serviceAccounts: [{ id: 7, name: "aidenhq-viewer", role: o.role ?? "Viewer" }] });
     if (path === "/api/serviceaccounts/7/tokens") return json(200, { key: "glsa_NEW" });
     return json(404, {});
   }) as unknown as typeof fetch;
@@ -109,5 +109,29 @@ describe("Grafana's Viewer token", () => {
     expect(h.alerts).toHaveLength(1);
     expect(h.alerts[0]).toContain("grafana-token:2026-12-08");
     expect(h.alerts[0]).toContain("grafana_admin_password");
+  });
+
+  test("a refused password is not tried again until the vault holds another", async () => {
+    const h = host({ grafana_admin_password: "wrong" });
+    const refused = {};
+    const g = grafana({ refuse: true });
+    await expect(ensureGrafanaToken({ ...h, fetch: g.f, refused })).rejects.toThrow("HTTP 401");
+    const calls = g.asked.length;
+    expect(await ensureGrafanaToken({ ...h, fetch: g.f, refused })).toBeNull();
+    expect(g.asked).toHaveLength(calls);
+    expect(await ensureGrafanaToken({ ...h, fetch: g.f, refused, now: () => new Date(Date.now() + 1_800_000) })).toBeNull();
+    writeFileSync(h.at("grafana_admin_password"), "right");
+    await expect(ensureGrafanaToken({ ...h, fetch: g.f, refused })).rejects.toThrow("HTTP 401");
+    expect(g.asked.length).toBeGreaterThan(calls);
+    await expect(ensureGrafanaToken({ ...h, fetch: g.f, refused, now: () => new Date(Date.now() + 7_200_000) })).rejects.toThrow("HTTP 401");
+  });
+
+  test("an existing service account that is not a Viewer never gets a token", async () => {
+    const g = grafana({ existing: true, role: "Admin" });
+    const h = host({ grafana_admin_password: "pw" });
+    await expect(ensureGrafanaToken({ ...h, fetch: g.f })).rejects.toThrow("not Viewer");
+    expect(g.asked.some((a) => a.includes("/tokens"))).toBe(false);
+    expect(existsSync(h.at("grafana_service_account_token"))).toBe(false);
+    expect(h.alerts).toHaveLength(1);
   });
 });

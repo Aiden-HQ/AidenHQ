@@ -14,9 +14,10 @@ export const GRAFANA_URL = "http://127.0.0.1:3131";
 export const GRAFANA_PASSWORD = "grafana_admin_password";
 const GRAFANA_TOKEN = "grafana_service_account_token";
 export const GRAFANA_TOKEN_MS = 60_000;
+const REFUSED_MS = 3_600_000;
 const VIEWER = "aidenhq-viewer";
 const Made = z.object({ id: z.number().optional() });
-const Found = z.object({ serviceAccounts: z.array(z.object({ id: z.number(), name: z.string() })).default([]) });
+const Found = z.object({ serviceAccounts: z.array(z.object({ id: z.number(), name: z.string(), role: z.string().optional() })).default([]) });
 const Key = z.object({ key: z.string().optional() });
 
 export type GrafanaTokenDeps = {
@@ -26,6 +27,8 @@ export type GrafanaTokenDeps = {
   now?(): Date;
   /** A failure Grafana's own answer explains (a password it refuses): told to the owner, once a day. */
   alert(id: string, text: string): Promise<void>;
+  /** The admin password Grafana refused: not tried again for an hour or until the vault holds another, so a stale one never trips Grafana's brute-force lockout. */
+  refused?: { password?: string; at?: number };
 };
 
 const read = (paths: Paths, name: string) => (existsSync(join(paths.secrets, name)) ? readFileSync(join(paths.secrets, name), "utf8").trim() : "");
@@ -56,7 +59,7 @@ async function grafanaRuns(run: Exec): Promise<boolean> {
 /** One round. Null when there is nothing to do (no local Grafana, not up yet, or its token already works), else what it made. */
 export async function ensureGrafanaToken(d: GrafanaTokenDeps): Promise<string | null> {
   const password = read(d.paths, GRAFANA_PASSWORD);
-  if (!password || !(await grafanaRuns(d.run))) return null;
+  if (!password || (password === d.refused?.password && (d.now?.() ?? new Date()).getTime() - (d.refused.at ?? 0) < REFUSED_MS) || !(await grafanaRuns(d.run))) return null;
   const http = d.fetch ?? fetch;
   const call = (path: string, init: RequestInit, headers: Record<string, string>) => http(`${GRAFANA_URL}${path}`, { ...init, headers, signal: AbortSignal.timeout(15_000) });
   // Grafana starts a while after `up` (and only a release that places monitoring has one): not up is not a failure, the next round asks again.
@@ -73,16 +76,28 @@ export async function ensureGrafanaToken(d: GrafanaTokenDeps): Promise<string | 
     await d.alert(`grafana-token:${day}`, `Grafana is up but its Viewer token could not be made (${what}): agents cannot read metrics until it is. Check that grafana_admin_password is the password Grafana was first started with.`);
     throw new Error(what);
   };
+  const refuse = (status: number) => {
+    if (d.refused && (status === 401 || status === 403)) {
+      d.refused.password = password;
+      d.refused.at = (d.now?.() ?? new Date()).getTime();
+    }
+  };
   const made = await call("/api/serviceaccounts", { method: "POST", body: JSON.stringify({ name: VIEWER, role: "Viewer" }) }, admin);
   let id: number | undefined;
   if (made.ok) id = Made.parse(await made.json()).id;
   else if (made.status === 400 || made.status === 409) {
     const found = Found.parse(await (await call(`/api/serviceaccounts/search?query=${VIEWER}`, {}, admin)).json());
-    id = found.serviceAccounts.find((a) => a.name === VIEWER)?.id;
-  } else return told(`Grafana refused the service account, HTTP ${made.status}`);
+    const account = found.serviceAccounts.find((a) => a.name === VIEWER);
+    if (account && account.role !== "Viewer") return told(`the existing ${VIEWER} service account has the role ${account.role ?? "unknown"}, not Viewer`);
+    id = account?.id;
+  } else {
+    refuse(made.status);
+    return told(`Grafana refused the service account, HTTP ${made.status}`);
+  }
   if (id === undefined) return told("Grafana made no service account id");
   const stamp = (d.now?.() ?? new Date()).toISOString().replace(/[^0-9]/g, "");
   const tok = await call(`/api/serviceaccounts/${id}/tokens`, { method: "POST", body: JSON.stringify({ name: `aidenhq-${stamp}` }) }, admin);
+  refuse(tok.status);
   const key = tok.ok ? Key.parse(await tok.json()).key : undefined;
   if (!key) return told(`Grafana made no token, HTTP ${tok.status}`);
   writeInPlace(d.paths, GRAFANA_TOKEN, key);
@@ -91,13 +106,14 @@ export async function ensureGrafanaToken(d: GrafanaTokenDeps): Promise<string | 
 
 /** Runs `ensureGrafanaToken` every `ms`, never two at once; what it makes is said, a failure is logged once per cause. */
 export function startGrafanaToken(d: GrafanaTokenDeps, ms = GRAFANA_TOKEN_MS): { stop(): void } {
+  const dep = { refused: {}, ...d };
   let busy = false;
   let last = "";
   const tick = async () => {
     if (busy) return;
     busy = true;
     try {
-      const line = await ensureGrafanaToken(d);
+      const line = await ensureGrafanaToken(dep);
       if (line) console.error(`updater: ${line}`);
       last = "";
     } catch (e) {

@@ -56,9 +56,9 @@ core() {
   info "vendor attempts (dropped): $(bash "$NFT" counters | tr '\n' ' ')"
 
   # Grafana's Viewer token: the updater makes it once monitoring's Grafana is up (legacy's Grafana database is not carried), within a
-  # few rounds of its 60 s loop. The check is the state: a token in the vault that Grafana itself accepts, when monitoring placed a Grafana.
+  # few rounds of its 60 s loop. The check is the state: a token in the vault that Grafana itself accepts, when monitoring placed a Grafana (placed, not running: a crashed Grafana fails here).
   local V=/var/lib/aidenhq/secrets gt i
-  if [ -n "$(docker ps -q --filter label=com.docker.compose.service=monitoring-grafana --filter status=running)" ]; then
+  if [ -n "$(docker ps -aq --filter label=com.docker.compose.service=monitoring-grafana)" ]; then
     for i in $(seq 1 30); do
       gt="$(cat "$V/grafana_service_account_token" 2>/dev/null)"
       [ -n "$gt" ] && printf 'Authorization: Bearer %s\n' "$gt" | curl -fsS -o /dev/null -H @- http://127.0.0.1:3131/api/user 2>/dev/null && break
