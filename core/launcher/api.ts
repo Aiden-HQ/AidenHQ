@@ -137,6 +137,40 @@ export async function sweepJobs(state: string, list: Box[], now: number): Promis
   await sweepCanaryNetworks(new Set(list.filter((b) => b.kind === "job").map((b) => b.id)), now);
 }
 
+// The app request's own fetch, bounded by the caller's remaining budget (`timeoutMs`) and never by a fixed cap, so an app that
+// commits a write and answers slowly is still read. `gone` ends it when the caller stops waiting.
+export async function readAppResponse(url: URL, r: AppRequest, timeoutMs: number, gone: AbortSignal): Promise<AppResponse> {
+  if (gone.aborted) throw new Problem(409, "caller_gone", "the caller stopped waiting");
+  const res = await fetch(url, { method: r.method, headers: r.headers, ...(r.body !== undefined ? { body: r.body } : {}), redirect: "manual", signal: AbortSignal.any([AbortSignal.timeout(Math.max(1, Math.floor(timeoutMs))), gone]) }).catch((e: unknown) => {
+    if (gone.aborted) throw new Problem(409, "caller_gone", "the caller stopped waiting");
+    throw new Problem(502, "app_unreachable", `the app didn't answer: ${e instanceof Error ? e.message : String(e)}`);
+  });
+  const headers: Record<string, string | string[]> = {};
+  res.headers.forEach((v, k) => (headers[k] = k === "set-cookie" ? res.headers.getSetCookie() : v));
+  const reader = res.body?.getReader();
+  const dec = new TextDecoder();
+  let text = "";
+  let cut = false;
+  let interrupted = false;
+  // The status stands even when the body breaks off: what arrived is returned, marked cut.
+  try {
+    while (reader) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      text += dec.decode(value, { stream: true });
+      if (text.length >= APP_BODY_CAP) {
+        await reader.cancel();
+        text = text.slice(0, APP_BODY_CAP);
+        cut = true;
+        break;
+      }
+    }
+  } catch {
+    interrupted = true;
+  }
+  return { status: res.status, headers, body: text, ...(cut ? { cut: true as const } : {}), ...(interrupted ? { interrupted: true as const } : {}) };
+}
+
 export function controlServer(cfg: Config, runtime: string) {
   const ctx = (): Ctx => ({ state: cfg.state, runtime, network: cfg.network.name, boxUrl: cfg.boxUrl, user: `${process.getuid?.() ?? 0}:${process.getgid?.() ?? 0}`, now: Date.now() });
   // A run's newest container: an app's main one, never one of its other services.
@@ -776,35 +810,7 @@ export function controlServer(cfg: Config, runtime: string) {
     // Checked last, right before the send: a request whose budget a lifecycle step used up, or whose caller left, is never sent.
     const left = deadlineAt - Date.now();
     if (left <= 0) throw new Problem(408, "budget_spent", "the call's time ran out before the app was reached");
-    if (gone.aborted) throw new Problem(409, "caller_gone", "the caller stopped waiting");
-    const res = await fetch(url, { method: r.method, headers: r.headers, ...(r.body !== undefined ? { body: r.body } : {}), redirect: "manual", signal: AbortSignal.any([AbortSignal.timeout(left), gone]) }).catch((e: unknown) => {
-      if (gone.aborted) throw new Problem(409, "caller_gone", "the caller stopped waiting");
-      throw new Problem(502, "app_unreachable", `the app didn't answer: ${e instanceof Error ? e.message : String(e)}`);
-    });
-    const headers: Record<string, string | string[]> = {};
-    res.headers.forEach((v, k) => (headers[k] = k === "set-cookie" ? res.headers.getSetCookie() : v));
-    const reader = res.body?.getReader();
-    const dec = new TextDecoder();
-    let text = "";
-    let cut = false;
-    let interrupted = false;
-    // The status stands even when the body breaks off: what arrived is returned, marked cut.
-    try {
-      while (reader) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        text += dec.decode(value, { stream: true });
-        if (text.length >= APP_BODY_CAP) {
-          await reader.cancel();
-          text = text.slice(0, APP_BODY_CAP);
-          cut = true;
-          break;
-        }
-      }
-    } catch {
-      interrupted = true;
-    }
-    return { status: res.status, headers, body: text, ...(cut ? { cut: true as const } : {}), ...(interrupted ? { interrupted: true as const } : {}) };
+    return readAppResponse(url, r, left, gone);
   }
 
   // The upload is staged under names of its own and published atomically under the run's lock.
