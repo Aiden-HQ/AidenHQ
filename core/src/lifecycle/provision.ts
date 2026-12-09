@@ -5,8 +5,7 @@
 // from the vault (empty while a pasted one is unset).
 import { createHash, createPrivateKey, createPublicKey, generateKeyPairSync, randomBytes } from "node:crypto";
 import { chmodSync, rmSync } from "node:fs";
-import { join } from "node:path";
-import { adapterKeys } from "../modhost/index.ts";
+import { adapterKeys, secretPath } from "../modhost/index.ts";
 import { withVault } from "./links.ts";
 
 type Env = Record<string, string | undefined>;
@@ -49,7 +48,7 @@ export function runProvision(env: Env, o: { gate: boolean; adapters: string[]; g
     // A module service runs as its image's user, in the vault's group: each file it mounts is readable by that group, no other file is.
     for (const name of o.shared ?? []) {
       vault.project(name);
-      chmodSync(join(dir, name), 0o640);
+      chmodSync(secretPath(dir, name), 0o640);
     }
     if (o.generate?.length || o.empty?.length || o.shared?.length) made.push("module services");
     // The gate's public key as a shared service verifies the identity it is handed (legacy's AIDENHQ_IDENTITY_KEYS shape), made again
@@ -63,10 +62,10 @@ export function runProvision(env: Env, o: { gate: boolean; adapters: string[]; g
       const keys = `${JSON.stringify({ keys: [{ iss: "aidenhq-gate", kid, kty: jwk.kty, crv: jwk.crv, x }] })}\n`;
       if (vault.get("identity/keys.json") !== keys.trim()) void vault.put("identity/keys.json", keys);
       vault.project("identity/keys.json");
-      chmodSync(join(dir, "identity/keys.json"), 0o640);
+      chmodSync(secretPath(dir, "identity/keys.json"), 0o640);
       made.push("identity keys");
     }
-    if (o.prune) for (const name of vault.list()) if (!mounted.has(name)) rmSync(join(dir, name), { force: true });
+    if (o.prune) for (const name of vault.list()) if (!mounted.has(name)) rmSync(secretPath(dir, name), { force: true });
     return made;
   });
 }

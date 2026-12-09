@@ -45,6 +45,17 @@ describe("runUpgrade", () => {
     w.host.fail.prepared = "a module migration failed";
     expect(await runUpgrade(w.host, w.store, same, opts)).toMatchObject({ phase: "failed", dumped: true });
     expect(w.hostCalls()).toEqual(expect.arrayContaining(["moduleMigrationsChanged", "dump", "restoreDump"]));
+    // The core schema already matches, so it proves nothing: a failed migrator stands.
+    const bad = setup();
+    bad.host.modules = true;
+    bad.host.fail.migrate = "an applied migration was edited";
+    expect(await runUpgrade(bad.host, bad.store, same, opts)).toMatchObject({ phase: "failed", why: "migrated: an applied migration was edited" });
+    // The dump's room is checked once it is due, before anything stops.
+    const full = setup();
+    full.host.modules = true;
+    full.host.disk = async () => ({ free: 1e9, total: 1000e9 });
+    expect(await runUpgrade(full.host, full.store, same, opts)).toMatchObject({ phase: "failed", why: expect.stringContaining("not enough disk") });
+    expect(full.hostCalls()).not.toContain("stop");
   });
 
   test("rollback after migrate: the dump is restored, the previous release starts, one alert", async () => {

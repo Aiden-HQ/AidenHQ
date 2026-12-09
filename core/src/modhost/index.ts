@@ -58,7 +58,7 @@ export { canRefresh, refresh, SignInError, SignInUnavailable, StoredToken } from
 export { hostMatches, type Credentials } from "./host-api.ts";
 export { createMcp } from "./mcp.ts";
 export type { Vault } from "./moddb.ts";
-export { MASTER_KEY_FILE, newMasterKey, openVault, readMasterKey, type DbVault } from "./vault.ts";
+export { MASTER_KEY_FILE, newMasterKey, openVault, readMasterKey, secretPath, type DbVault } from "./vault.ts";
 export { netPolicy, type NetPolicy } from "./netpolicy.ts";
 export { KIT_KINDS, kitFiles, type KitKind } from "./kits.ts";
 export { ownerAction } from "./setup.ts";

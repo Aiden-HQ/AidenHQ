@@ -36,8 +36,10 @@ test("secrets are sealed rows: read back under the key, never under another, and
   const again = await openVault({ store: db.store, ws, key, dir: files });
   expect(again.get("connections/x/a.json")).toBe('{"access_token":"tok-a"}');
   await again.close();
-  // Another key fails the open itself: a secret never reads as unset because it could not be read.
+  // Another key fails the open itself, before a file is taken in: the table stays as it was.
+  writeFileSync(join(files, "newcomer"), "a file to take in");
   await expect(openVault({ store: db.store, ws, key: keyOf(), dir: files })).rejects.toThrow("does not decrypt under this master key");
+  expect((await db.owner.pool.query("select name from core.secrets where workspace_id = $1 order by name", [ws])).rows.map((r) => r.name)).toEqual(["auth_secret", "connections/x/a.json"]);
   // A row moved to another name does not open either (the name is bound into the seal).
   await db.owner.pool.query("update core.secrets set name = 'moved' where workspace_id = $1 and name = 'auth_secret'", [ws]);
   await expect(openVault({ store: db.store, ws, key, dir: files })).rejects.toThrow("secret moved does not decrypt");
@@ -79,7 +81,17 @@ test("a file with no row is taken in at open, a row is never replaced by a file,
   symlinkSync(outside, join(files, "linked"));
   expect(() => v.project("linked")).toThrow();
   expect(readFileSync(outside, "utf8")).toBe("keep");
+  // Nor a linked folder: nothing under it is taken in, written or removed.
+  const away = dir();
+  writeFileSync(join(away, "x"), "keep");
+  symlinkSync(away, join(files, "linkdir"));
+  expect(() => v.project("linkdir/x")).toThrow("is not a folder");
+  expect(() => v.remove("linkdir/x")).toThrow("is not a folder");
   await v.close();
+  const reopened = await openVault({ store: db.store, ws, key, dir: files });
+  expect(reopened.get("linkdir/x")).toBeUndefined();
+  expect(readFileSync(join(away, "x"), "utf8")).toBe("keep");
+  await reopened.close();
   await db.owner.pool.query("delete from core.secrets where workspace_id = $1", [ws]);
 });
 

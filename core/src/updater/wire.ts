@@ -7,7 +7,7 @@ import { existsSync, mkdirSync, readFileSync, rmSync, statfsSync, statSync, writ
 import { hostname } from "node:os";
 import { join } from "node:path";
 import { reserveBytes, type ModuleServiceSpec } from "../kinds/index.ts";
-import { type Exposure, type Front, PROJECT, Paths, RESERVED, masterKeyFile } from "./compose.ts";
+import { type Exposure, type Front, PROJECT, Paths, RESERVED, keyFingerprint, masterKeyFile } from "./compose.ts";
 import { CoreManifest, chooseRelease, compareCore, runningOf, settled } from "./decide.ts";
 import { applyConfig, configStore } from "./config.ts";
 import { ancestorSshSession, applyExposure, applyRoutes, chooseDefault, exposureStore, sshTunnel, switchExposure, syncFirewall, type ExposureOps, type HostFacts } from "./exposure.ts";
@@ -112,12 +112,15 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   // The dump remembers which release it is the database of: `restore-dump` records that release, never a guess.
   const baseDump = host.dump.bind(host);
   // Its roles file too (`roles`), so a dump restored on another server comes with the roles it was made with.
-  host.dump = async () => {
+  // And the master key's fingerprint (`key`), so a restore refuses another install's key before it changes anything.
+  host.dump = async (of) => {
     const s = await store.read();
     await baseDump();
     // During an update the database is the running release's (`from`); a backup between updates is the settled one's.
-    const from = s && settled(s) ? runningOf(s) : (s?.from ?? null);
-    writeFileSync(join(paths.dumps, "pre-upgrade.dump.release"), `${JSON.stringify({ from, sha256: await sha256File(join(paths.dumps, "pre-upgrade.dump")), roles: await sha256File(rolesOf(paths)) })}\n`, { mode: 0o600 });
+    const from = of ?? (s && settled(s) ? runningOf(s) : (s?.from ?? null));
+    const keyFile = masterKeyFile(paths);
+    const key = existsSync(keyFile) ? keyFingerprint(readFileSync(keyFile, "utf8")) : undefined;
+    writeFileSync(join(paths.dumps, "pre-upgrade.dump.release"), `${JSON.stringify({ from, sha256: await sha256File(join(paths.dumps, "pre-upgrade.dump")), roles: await sha256File(rolesOf(paths)), key })}\n`, { mode: 0o600 });
   };
   const ops: ExposureOps = {
     paths,
@@ -393,6 +396,7 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
   };
   const installDeps = (f: { release?: string; openrouterKey?: string; tailscale?: boolean; tsKeyFile?: string }): InstallDeps => ({
     say,
+    tty: process.stdout.isTTY === true,
     store,
     host,
     manifest: (release, x) => (release ? verified(release, true, x.selfUpdate) : newest(true)),

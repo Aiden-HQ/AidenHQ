@@ -6,7 +6,7 @@
 // place (a rename would leave the container holding the old file), and `project` makes one. A file there whose name has no
 // row is taken in at open: a secret written before the database existed (the installer's, a cutover's).
 import { createCipheriv, createDecipheriv, randomBytes } from "node:crypto";
-import { closeSync, constants, existsSync, fstatSync, ftruncateSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeSync } from "node:fs";
+import { closeSync, constants, existsSync, fstatSync, ftruncateSync, lstatSync, mkdirSync, openSync, readdirSync, readFileSync, rmSync, writeSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { WorkspaceId } from "../kinds/index.ts";
 import { errText } from "../kinds/index.ts";
@@ -65,23 +65,30 @@ function unseal(key: Buffer, ws: string, row: { name: string; key_version: numbe
   }
 }
 
-/** Every readable file under `dir` (links followed, a folder open on the current path not entered twice), with its value. */
+/** Every regular file under `dir` with its value; a link is never followed, so nothing outside the folder is read. */
 function filesIn(dir: string): [string, string][] {
   const out: [string, string][] = [];
-  const walk = (rel: string, open: Set<string>) => {
-    const here = realpathSync(join(dir, rel));
-    if (open.has(here)) return;
-    const path = new Set(open).add(here);
-    for (const e of readdirSync(join(dir, rel))) {
-      const name = rel ? `${rel}/${e}` : e;
+  const walk = (rel: string) => {
+    for (const e of readdirSync(join(dir, rel), { withFileTypes: true })) {
+      const name = rel ? `${rel}/${e.name}` : e.name;
       if (name === STAGED) continue;
-      const st = statSync(join(dir, name), { throwIfNoEntry: false });
-      if (st?.isDirectory()) walk(name, path);
-      else if (st?.isFile() && NAME.test(name)) out.push([name, readFileSync(join(dir, name), "utf8")]);
+      if (e.isDirectory()) walk(name);
+      else if (e.isFile() && NAME.test(name)) out.push([name, readFileSync(join(dir, name), "utf8")]);
     }
   };
-  if (existsSync(dir)) walk("", new Set());
+  if (existsSync(dir)) walk("");
   return out;
+}
+
+/** The name's path in `dir`, refused when a folder on the way is a link: a write or removal never leaves the folder. */
+export function secretPath(dir: string, name: string): string {
+  checked(name);
+  const parts = name.split("/");
+  for (let i = 1; i < parts.length; i++) {
+    const st = lstatSync(join(dir, ...parts.slice(0, i)), { throwIfNoEntry: false });
+    if (st && !st.isDirectory()) throw new Error(`${join(dir, ...parts.slice(0, i))} is not a folder`);
+  }
+  return join(dir, name);
 }
 
 /** In place and only into a regular file: a link in the name's place is never followed. */
@@ -110,18 +117,7 @@ export async function openVault(o: { store: Pick<Store, "pool" | "listen">; ws: 
   const log = o.log ?? ((l: string) => console.error(l));
   const pool = o.store.pool;
   type Row = { name: string; key_version: number; box: Buffer };
-  // Taken in first, each only where no row has the name: a value the vault holds is never replaced by a file.
-  const known = new Set((await pool.query<{ name: string }>("select name from core.secrets where workspace_id = $1", [o.ws])).rows.map((r) => r.name));
-  let taken = 0;
-  for (const [name, value] of filesIn(o.dir)) {
-    if (known.has(name) || value.trim() === "") continue;
-    const r = await pool.query("insert into core.secrets (workspace_id, name, key_version, box) values ($1, $2, $3, $4) on conflict do nothing", [o.ws, name, KEY_VERSION, seal(o.key, o.ws, name, value)]);
-    taken += r.rowCount ?? 0;
-  }
-  if (taken) log(`vault: took in ${taken} secret file(s) from ${o.dir}`);
   const cache = new Map<string, string>();
-  for (const row of (await pool.query<Row>(ROWS, [o.ws])).rows) cache.set(row.name, unseal(o.key, o.ws, row));
-
   const pending = new Map<string, number>();
   let tail: Promise<void> = Promise.resolve();
   const commit = (name: string, value: string | undefined): Promise<void> => {
@@ -155,9 +151,38 @@ export async function openVault(o: { store: Pick<Store, "pool" | "listen">; ws: 
     for (const name of names ?? [...cache.keys()]) if (!seen.has(name) && !pending.has(name)) cache.delete(name);
   };
   const reloaded = (names?: string[]) => void reload(names).catch((e: unknown) => log(`vault: reading ${names?.join(", ") ?? "every secret"} again failed: ${errText(e)}`));
-  const listener = o.listen ? await o.store.listen(CHANNEL, { notify: (name) => reloaded([name]), reconnected: () => reloaded() }) : undefined;
+  // Subscribed before the snapshot, so a write committed meanwhile is never missed; what arrives before it is read again after.
+  let early: Set<string> | undefined = new Set<string>();
+  const listener = o.listen
+    ? await o.store.listen(CHANNEL, { notify: (name) => (early ? early.add(name) : reloaded([name])), reconnected: () => reloaded() })
+    : undefined;
+  try {
+    // Every row is decrypted before anything is written, so a wrong key fails the open and leaves the table as it was.
+    for (const row of (await pool.query<Row>(ROWS, [o.ws])).rows) cache.set(row.name, unseal(o.key, o.ws, row));
+    // Then a file with no row is taken in, all in one statement: a value the vault holds is never replaced by a file.
+    const adopt = filesIn(o.dir).filter(([name, value]) => !cache.has(name) && value.trim() !== "");
+    if (adopt.length) {
+      const taken = await pool.query<{ name: string }>(
+        `with w as (insert into core.secrets (workspace_id, name, key_version, box) select $1, n, $2, b from unnest($3::text[], $4::bytea[]) as t(n, b)
+         on conflict do nothing returning name) select name, pg_notify('${CHANNEL}', name) from w`,
+        [o.ws, KEY_VERSION, adopt.map(([n]) => n), adopt.map(([n, v]) => seal(o.key, o.ws, n, v))],
+      );
+      const values = new Map(adopt);
+      for (const { name } of taken.rows) cache.set(name, values.get(name) ?? "");
+      log(`vault: took in ${taken.rowCount ?? 0} secret file(s) from ${o.dir}`);
+      // A name another process wrote meanwhile: its row is read.
+      for (const [name] of adopt) if (!cache.has(name)) early.add(name);
+    }
 
-  const fileOf = (name: string) => join(o.dir, checked(name));
+    const missed = [...early];
+    early = undefined;
+    if (missed.length) await reload(missed);
+  } catch (e) {
+    await listener?.close();
+    throw e;
+  }
+
+  const fileOf = (name: string) => secretPath(o.dir, name);
   // Not followed: a link in a mounted name's place is refused by `writeFile`, never written through.
   const isFile = (path: string) => lstatSync(path, { throwIfNoEntry: false })?.isFile() === true;
   return {

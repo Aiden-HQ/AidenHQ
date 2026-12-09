@@ -42,10 +42,13 @@ function world(o: { table?: boolean; provisionFails?: boolean } = {}) {
 
 test("the old vault goes only after the release runs again on the database vault's files", async () => {
   const w = world();
-  expect(await w.host.tidySecrets()).toContain("removed");
+  const backup = async () => void w.log.push("backup");
+  expect(await w.host.tidySecrets(backup)).toContain("removed");
   expect(w.log.filter((l) => !["mounted?", "table?"].includes(l))).toEqual([
     // Everything of the old vault taken in while it is still mounted (no prune), then every service but Postgres stopped.
     "provision",
+    // A dump holding the secrets replaces the one made before the table, while the old vault is still there.
+    "backup",
     "compose config --services",
     "compose stop kernel gate",
     "systemctl daemon-reload",
@@ -61,16 +64,22 @@ test("the old vault goes only after the release runs again on the database vault
   expect(w.gone()).toEqual({ unit: true, dropIn: true, sealed: true, recovery: true, "vault.enc": true });
   // Done once: a later settle finds no unit and does nothing.
   w.log.length = 0;
-  expect(await w.host.tidySecrets()).toBeNull();
+  expect(await w.host.tidySecrets(backup)).toBeNull();
   expect(w.log).toEqual([]);
 });
 
 test("a vault that cannot be opened, or a release without the table, leaves everything as it was", async () => {
+  const none = async () => undefined;
   const bad = world({ provisionFails: true });
-  await expect(bad.host.tidySecrets()).rejects.toThrow("does not decrypt");
+  await expect(bad.host.tidySecrets(none)).rejects.toThrow("does not decrypt");
   expect(bad.log.some((l) => l.startsWith("compose stop") || l.startsWith("systemctl"))).toBe(false);
   expect(Object.values(bad.gone()).every((g) => !g)).toBe(true);
   const old = world({ table: false });
-  expect(await old.host.tidySecrets()).toBeNull();
+  expect(await old.host.tidySecrets(none)).toBeNull();
   expect(Object.values(old.gone()).every((g) => !g)).toBe(true);
+  // A dump that fails (a full disk) stops it before anything is stopped or removed.
+  const full = world();
+  await expect(full.host.tidySecrets(async () => Promise.reject(new Error("no space left")))).rejects.toThrow("no space left");
+  expect(full.log.some((l) => l.startsWith("compose stop") || l.startsWith("systemctl"))).toBe(false);
+  expect(Object.values(full.gone()).every((g) => !g)).toBe(true);
 });

@@ -86,6 +86,9 @@ const Run = z.object({
    * state an older updater wrote: then `origin` decides (only a kernel start could be the night's). */
   nightly: z.boolean().optional(),
   dumpDue: z.boolean(),
+  /** Core migrations are due (preflight): the only case where the schema proves a migration ran. `dumpDue` also covers a module's
+   * migration. Absent from a state an older updater wrote, where `dumpDue` meant exactly this. */
+  coreDue: z.boolean().optional(),
   dumped: z.boolean(),
   /** The updater replaced its own binary for this run (a second mismatch is a failure, never a loop). */
   replaced: z.boolean(),
@@ -144,7 +147,7 @@ export function next(s: UpdaterState, r: StepResult): UpdaterState {
     return to === "rollback" || to === "reverting" ? { ...s, phase: to, why } : { ...s, phase: to, why, last: s.phase };
   }
   if (s.phase === "verified" && r.restart) return { ...s, replaced: true };
-  if (s.phase === "preflight") return { ...s, phase: "pulled", dumpDue: r.dumpDue === true };
+  if (s.phase === "preflight") return { ...s, phase: "pulled", dumpDue: r.dumpDue === true, coreDue: r.dumpDue === true };
   // Module migrations are known only once the target image is here: they make the dump due too.
   if (s.phase === "pulled") return { ...s, phase: "stopped", dumpDue: s.dumpDue || r.dumpDue === true };
   if (s.phase === "stopped") return { ...s, phase: s.dumpDue ? "dumped" : "migrated" };
@@ -165,7 +168,7 @@ export function resumeAction(s: UpdaterState, installed: number): Phase {
     // The migration is one transaction: every file applied, or none. With none due the schema proves nothing, so the
     // migrator (a no-op that still checks the applied files) runs again.
     case "migrated":
-      if (!s.dumpDue) return "migrated";
+      if (!coreDue(s)) return "migrated";
       return installed === s.to.schema ? "started" : "reverting";
     // Recover forward: open again and wait for /ready before the route is judged (the kernel may still be starting).
     case "good":
@@ -186,7 +189,10 @@ export function chooseRelease(graduated: CoreManifest[], running: { release: str
   return pick.upgrade === "manual" ? { manual: pick } : pick;
 }
 
-/** A dump is due only when the target packages a migration the database has not applied. */
+/** Core migrations were due for this run, so the installed schema says whether the migrator applied them. */
+export const coreDue = (s: UpdaterState): boolean => s.coreDue ?? s.dumpDue;
+
+/** A dump is due when the target packages a migration the database has not applied (a module's too, found after the pull). */
 export const dumpDue = (target: CoreManifest, installed: number): boolean => target.schema > installed;
 
 export type Sizes = { free: number; total: number; missingImages: number; dbBytes: number; dumpDue: boolean };

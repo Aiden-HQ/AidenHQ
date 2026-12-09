@@ -4,7 +4,7 @@
 import { createHash } from "node:crypto";
 import { closeSync, fsyncSync, openSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { dirname } from "node:path";
-import { NIGHT_RETRIES, type CoreManifest, type Phase, type Retry, type StepResult, type UpdaterState, compareCore, dumpDue, nightFiling, next, preflight, pullOnlyFailure, resumeAction, runningOf, settled } from "./decide.ts";
+import { NIGHT_RETRIES, type CoreManifest, type Phase, type Retry, type StepResult, type UpdaterState, compareCore, coreDue, dumpDue, nightFiling, next, preflight, pullOnlyFailure, resumeAction, runningOf, settled } from "./decide.ts";
 import { Refused, type ReleaseSource } from "./manifest.ts";
 import { Busy, type StateStore, nodeFs } from "./state.ts";
 
@@ -14,7 +14,7 @@ export interface Host {
   /** Stop `kernel` and `launcher` (SIGTERM, 30 s grace). */
   stop(): Promise<void>;
   /** The one pre-upgrade dump: written to a .partial, checked, renamed; a failure deletes the .partial and keeps the old dump. */
-  dump(): Promise<void>;
+  dump(of?: CoreManifest): Promise<void>;
   /** Drop and recreate the database, then restore the dump into it. */
   restoreDump(): Promise<void>;
   /** The target image's `migrate`, run beside the stopped kernel. */
@@ -42,7 +42,7 @@ export interface Host {
   moduleMigrationsChanged(from: CoreManifest, to: CoreManifest): Promise<boolean>;
   /** Once a release keeps its secrets in the database: the old encrypted vault folder retired, its files moved out of the way.
    * A line when it did something, null when there was nothing to do. */
-  tidySecrets(): Promise<string | null>;
+  tidySecrets(backup: () => Promise<void>): Promise<string | null>;
   /** Remove unused images outside these releases, and cap the build cache. */
   prune(keep: CoreManifest[]): Promise<void>;
   /** Cap the host daemon's build cache (legacy prune-docker.sh's ceiling). */
@@ -88,7 +88,7 @@ async function settle(host: Host, store: StateStore, s: UpdaterState) {
     }
   }
   try {
-    const tidied = await host.tidySecrets();
+    const tidied = await host.tidySecrets(() => host.dump(s.to));
     if (tidied) console.error(`updater: ${tidied}`);
   } catch (e) {
     await store.alert(said(s, "secrets"), `${r} is installed, but moving its secrets out of the old encrypted vault folder failed (${why(e)}): it is tried again when the updater next starts.`);
@@ -121,7 +121,11 @@ async function step(host: Host, store: StateStore, s: UpdaterState): Promise<Ste
       }
       case "pulled":
         await host.pull(images(s.to));
-        if (!s.dumpDue && s.from) return { ok: true, dumpDue: await host.moduleMigrationsChanged(s.from, s.to) };
+        if (!s.dumpDue && s.from && (await host.moduleMigrationsChanged(s.from, s.to))) {
+          // A module's migration makes the dump due after preflight reserved none: its room is checked now, while the old release serves.
+          const pf = preflight({ ...(await host.disk()), missingImages: 0, dbBytes: await host.dbBytes(), dumpDue: true });
+          return pf.ok ? { ok: true, dumpDue: true } : pf;
+        }
         break;
       case "stopped":
         await host.stop();
@@ -136,7 +140,7 @@ async function step(host: Host, store: StateStore, s: UpdaterState): Promise<Ste
           // With none due the failure stands (a still-running migrator has nothing to apply). With migrations due, a lost reply
           // is not a failed migration: once the migrator has ended the schema says whether it applied; if that cannot be read,
           // the state stays `migrated` (Uncertain) for the next start.
-          if (!s.dumpDue) throw e;
+          if (!coreDue(s)) throw e;
           const installed = await host.migrationEnded().then(() => host.installedSchema()).catch((u: unknown) => {
             throw new Uncertain(`the migration's outcome is unknown (${why(e)}; ${why(u)})`);
           });

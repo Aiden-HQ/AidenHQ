@@ -1,16 +1,24 @@
 // The files an install creates once and never replaces: postgres.env and kernel.env (each holds a generated secret, so a rerun keeps
 // the file it already wrote), the master key, and the secrets made before the database exists (`auth_secret`, the model key), left
 // as files the vault takes in at its first open.
-import { chmodSync, chownSync, closeSync, constants, existsSync, fsyncSync, mkdirSync, openSync, readFileSync, statSync, writeFileSync, writeSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { chmodSync, chownSync, closeSync, constants, existsSync, fchmodSync, fsyncSync, mkdirSync, openSync, readFileSync, statSync, writeFileSync, writeSync } from "node:fs";
+import { join } from "node:path";
 import { masterKeyFile, type Paths, UID } from "./compose.ts";
 
 const secret = () => Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64url");
 
 /** `skip`: vault secrets another step writes (a cutover copies legacy's `auth_secret` after the layout, before the first start).
- *  Returns the master key when this call made it (a new install), for the installer to show once; `auth_secret` is made only then. */
+ *  Returns the master key when this call made it (a new install), for the installer to show once; `auth_secret` is made only
+ *  while there is no key yet (a vault the key already seals holds its own). */
 export function seedFiles(paths: Paths, openrouterKey?: string, o: { skip?: readonly string[] } = {}): string | null {
   mkdirSync(paths.opt, { recursive: true });
+  // The kernel's own folder (provision runs as its uid); one that exists is left as it is (an old install's encrypted mount).
+  if (!existsSync(paths.secrets)) {
+    mkdirSync(paths.secrets, { recursive: true, mode: 0o700 });
+    if (process.getuid?.() === 0) chownSync(paths.secrets, UID, UID);
+  }
+  // `auth_secret` before the key, so an install stopped between the two writes it on the rerun (a file kept is never replaced).
+  if (!existsSync(masterKeyFile(paths))) seedSecrets(paths, o.skip);
   const key = seedMasterKey(paths);
   const pg = join(paths.opt, "postgres.env");
   const kernel = join(paths.opt, "kernel.env");
@@ -27,12 +35,10 @@ export function seedFiles(paths: Paths, openrouterKey?: string, o: { skip?: read
   }
   chmodSync(pg, 0o600);
   chmodSync(kernel, 0o600);
-  if (key) seedSecrets(paths, o.skip);
   if (openrouterKey) {
     const file = join(paths.secrets, "openrouter_key");
     // Never replaces a key already in the vault.
     if (!existsSync(file)) {
-      mkdirSync(dirname(file), { recursive: true });
       const fd = openSync(file, "w", 0o600);
       try {
         writeSync(fd, openrouterKey);
@@ -49,7 +55,6 @@ export function seedFiles(paths: Paths, openrouterKey?: string, o: { skip?: read
  *  secrets, so a cutover seeds legacy's own instead, `skip`). Written where the vault takes in a file it has no row for, at its first
  *  open; the kernel's other keys are made by `aidenhq provision` (the database exists by then). */
 function seedSecrets(paths: Pick<Paths, "secrets">, skip: readonly string[] = []): void {
-  mkdirSync(paths.secrets, { recursive: true });
   for (const name of ["auth_secret"].filter((n) => !skip.includes(n))) {
     const file = join(paths.secrets, name);
     if (existsSync(file) && statSync(file).size > 0) continue;
@@ -72,6 +77,7 @@ export function seedMasterKey(paths: Pick<Paths, "data">): string | null {
   const key = Buffer.from(crypto.getRandomValues(new Uint8Array(32))).toString("base64");
   const fd = openSync(file, constants.O_WRONLY | constants.O_CREAT | constants.O_EXCL, 0o640);
   try {
+    fchmodSync(fd, 0o640);
     writeSync(fd, `${key}\n`);
     fsyncSync(fd);
   } finally {

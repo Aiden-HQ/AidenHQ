@@ -18,6 +18,7 @@ function world(o: { exposure?: Exposure; routeFail?: string; running?: boolean; 
   let live: Exposure = o.exposure ?? { mode: "local", lan: false };
   const deps: InstallDeps = {
     say: (l) => out.push(l),
+    tty: true,
     store,
     host: Object.assign(host, { bootstrap: async () => void log.push("bootstrap") }),
     manifest: async (_r, x) => (log.push(`manifest selfUpdate=${x.selfUpdate}`), { manifest: manifest(), sha256: SHA }),
@@ -66,6 +67,12 @@ test("a fresh install runs the steps in order and prints only verified lines", a
   expect(await install(w.deps, FLAGS)).toBe(0);
   expect(w.out.filter((l) => l.includes(MASTER))).toHaveLength(1);
   expect((await w.store.read())?.phase).toBe("good");
+  // Output that is not a terminal (a piped or logged install) gets where the key is, never the key.
+  const piped = world();
+  piped.deps.tty = false;
+  expect(await install(piped.deps, FLAGS)).toBe(0);
+  expect(piped.out.some((l) => l.includes(MASTER))).toBe(false);
+  expect(piped.out.some((l) => l.includes("sudo cat"))).toBe(true);
 });
 
 test("a failed public route ends in local, names the hop and exits 0; --one-click exits 1", async () => {

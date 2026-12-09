@@ -4,7 +4,7 @@ import { chownSync, copyFileSync, existsSync, readdirSync, readFileSync, rmSync 
 import { join } from "node:path";
 import { z } from "zod";
 import { CoreManifest, runningOf, settled } from "./decide.ts";
-import { UID, masterKeyFile, originOf } from "./compose.ts";
+import { UID, keyFingerprint, masterKeyFile, originOf } from "./compose.ts";
 import { rolesOf, writeWhole } from "./host.ts";
 
 import { Restart, EXIT_RESTART, runUpgrade } from "./run.ts";
@@ -13,9 +13,13 @@ import { exec } from "./host.ts";
 import { BIN, SelfUpdated, sha256File, wire } from "./wire.ts";
 import { errText } from "../kinds/index.ts";
 
-/** What `pre-upgrade.dump.release` says: the release whose database the dump is, and the sha256 of the dump and of its roles file. */
-const DumpRecord = z.object({ from: CoreManifest.nullable(), sha256: z.string(), roles: z.string().optional() });
-const readdirSafe = (dir: string) => (existsSync(dir) ? readdirSync(dir) : []);
+/** What `pre-upgrade.dump.release` says: the release whose database the dump is, the sha256 of the dump and of its roles file, and
+ *  the master key's fingerprint. */
+const DumpRecord = z.object({ from: CoreManifest.nullable(), sha256: z.string(), roles: z.string().optional(), key: z.string().optional() });
+/** The container files go; the release's next start writes each one again from the vault. */
+const clearFolder = (dir: string) => {
+  for (const f of existsSync(dir) ? readdirSync(dir) : []) rmSync(join(dir, f), { recursive: true, force: true });
+};
 
 export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
   const w = wire();
@@ -61,6 +65,9 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
           if ((await sha256File(join(w.paths.dumps, "pre-upgrade.dump"))) !== rec.sha256) throw new Error("the dump on disk is not the one its release record was written for: it is not restored by hand");
           await w.host.stop();
           await w.host.restoreDump();
+          // The secrets are the restored database's: a container file written since (no row for it there) must not be taken in again.
+          // The old encrypted vault, while it is still mounted, is that release's own and stays.
+          if ((await exec(["mountpoint", "-q", w.paths.secrets])).code !== 0) clearFolder(w.paths.secrets);
           // The database is the one before the upgrade, so the record says the previous release runs (the attempted one is newer again).
           if (s) await w.store.write({ ...s, from, phase: "failed", last: "restored", why: `the pre-upgrade dump of ${from.release} was restored by hand`, at: new Date().toISOString() });
         });
@@ -72,6 +79,8 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
         await withLock(w.dir, async () => {
           const s = await w.store.read();
           if (!s || !settled(s) || !runningOf(s)) throw new Error("no release is running and settled: nothing to back up");
+          // A rollback that failed may have half restored the database, and the dump is what `repair` restores from.
+          if (s.phase === "failed_hard") throw new Error("the last rollback failed: run the installer again to repair it first; the dump on disk is the good one");
           await w.host.dump();
         });
         console.log(`the backup is in ${w.paths.dumps} (pre-upgrade.dump, pre-upgrade.roles.sql, pre-upgrade.dump.release); keep it with the master key ${masterKeyFile(w.paths)}`);
@@ -87,6 +96,8 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
         if ((await sha256File(join(from, files.dump))) !== rec.sha256 || (await sha256File(join(from, files.roles))) !== rec.roles) throw new Error("the dump or its roles file is not the one its record was written for");
         const key = readFileSync(join(from, files.key), "utf8").trim();
         if (Buffer.from(key, "base64").length !== 32 || Buffer.from(key, "base64").toString("base64") !== key) throw new Error(`${files.key} is not a master key`);
+        if (!rec.key) throw new Error("this dump records no master key: it was made before the install had one");
+        if (keyFingerprint(key) !== rec.key) throw new Error(`${files.key} is not the master key this dump was made with`);
         const dumped = rec.from;
         await withLock(w.dir, async () => {
           const s = await w.store.read();
@@ -101,7 +112,7 @@ export async function ownerVerb(cmd: string, args: string[]): Promise<number> {
           await w.host.restoreRoles();
           await w.host.restoreDump();
           // This server's own container files go; the release's start writes each one again from the restored vault.
-          for (const f of readdirSafe(w.paths.secrets)) rmSync(join(w.paths.secrets, f), { recursive: true, force: true });
+          clearFolder(w.paths.secrets);
           await w.host.up(dumped);
           await w.host.ready(180_000);
         });

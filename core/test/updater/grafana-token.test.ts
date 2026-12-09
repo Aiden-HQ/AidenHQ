@@ -48,13 +48,19 @@ describe("Grafana's Viewer token", () => {
     expect(h.at("grafana_service_account_token")).toBe("glsa_NEW");
   });
 
-  test("the token is read from the vault once, then held: a working token costs no vault read per round", async () => {
+  test("the token is held between rounds and read from the vault again every ten minutes", async () => {
     const g = grafana({ goodToken: "glsa_OK" });
     const h = host({ grafana_admin_password: "pw", grafana_service_account_token: "glsa_OK" });
-    const d = { ...h, fetch: g.f, held: {} };
+    let now = 0;
+    const d = { ...h, fetch: g.f, held: {}, now: () => new Date(now) };
     expect(await ensureGrafanaToken(d)).toBeNull();
     expect(await ensureGrafanaToken(d)).toBeNull();
     expect(h.reads).toEqual(["grafana_service_account_token"]);
+    // The vault's token changed (a restore): the next read finds it, and a dead one is replaced.
+    await h.secrets.put("grafana_service_account_token", "glsa_RESTORED");
+    now = 600_000;
+    expect(await ensureGrafanaToken(d)).toContain("minted");
+    expect(h.at("grafana_service_account_token")).toBe("glsa_NEW");
   });
 
   test("credentials go only to a Grafana container this install runs, and an inconclusive token check keeps the token", async () => {

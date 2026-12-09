@@ -17,6 +17,8 @@ export type InstallFlags = { exposure: "auto" | Mode; domain?: string; oneClick:
 
 export type InstallDeps = {
   say(line: string): void;
+  /** Output goes to a person's terminal: the only place the master key is ever written out. */
+  tty: boolean;
   store: StateStore;
   host: Host & { bootstrap(release: CoreManifest): Promise<void> };
   /** The verified manifest for the named release, or the newest graduated one. */
@@ -58,9 +60,9 @@ const BEFORE = "fetching the release";
 const progress = (say: InstallDeps["say"], n: number) => say(`AIDENHQ_PROGRESS=${n + 1}/${STEPS.length} ${Math.round(((n + 1) / STEPS.length) * 100)}% ${STEPS[n]}`);
 
 /** The master key, said once at install: what it is, where it lives and what is lost without it. */
-function masterKeyLines(made: { key: string; file: string }, oneClick: boolean): string[] {
+function masterKeyLines(made: { key: string; file: string }, shown: boolean): string[] {
   const why = "It encrypts every secret this install stores (connections, sign-ins, pasted keys). A backup is the database dump plus this key: without the key, a restored database's secrets cannot be read and every connection has to be made again.";
-  if (oneClick) return [`Master key: ${made.file}. ${why} Copy it into your password manager: sudo cat ${made.file}`];
+  if (!shown) return [`Master key: ${made.file}. ${why} Copy it into your password manager: sudo cat ${made.file}`];
   return ["", "Your master key (shown only now; save it in your password manager):", "", `  ${made.key}`, "", why, `It is kept at ${made.file}.`, ""];
 }
 
@@ -183,7 +185,7 @@ async function installSteps(d: InstallDeps, f: InstallFlags, track: Track): Prom
   const made = await d.seed();
   // Shown once, the moment it exists (a later failed step and its rerun never show it again). A one-click install has no person at
   // its terminal and its output is kept in the cloud's logs: there only where it is.
-  if (made) for (const line of masterKeyLines(made, f.oneClick)) d.say(line);
+  if (made) for (const line of masterKeyLines(made, d.tty && !f.oneClick)) d.say(line);
 
   track.enter(2);
   const detail: string[] = [];

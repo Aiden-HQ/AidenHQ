@@ -37,7 +37,7 @@ export function read(s: SaveSecretPort): TokenSet | undefined {
     return undefined;
   }
 }
-const write = (s: SaveSecretPort, t: TokenSet) => s.saveSecret(TOKENS, JSON.stringify(t));
+const write = async (s: SaveSecretPort, t: TokenSet) => s.saveSecret(TOKENS, JSON.stringify(t));
 
 /** A login of this client that hasn't ended; one from another client means signing in again. */
 export const usable = (t: TokenSet | undefined): t is TokenSet => Boolean(t && !t.revoked && t.refresh_token && t.client_id === CLIENT_ID && t.account_id);
@@ -161,7 +161,7 @@ export function createRefresher(o: TokenPorts): (stale: string) => Promise<Token
       // Only a known code is repeated: the endpoint's free text could echo a credential.
       const code = TERMINAL.has(said) ? said : "";
       if (code || r.status === 401 || r.status === 403) {
-        write(o.store, { ...t, revoked: true, access_token: "", refresh_token: "" });
+        await write(o.store, { ...t, revoked: true, access_token: "", refresh_token: "" });
         o.log("chatgpt login ended", { code: code || r.status });
         throw new RefreshError(true, `the ChatGPT login ended (${code || r.status})`);
       }
@@ -171,7 +171,7 @@ export function createRefresher(o: TokenPorts): (stale: string) => Promise<Token
     const own = authOf(next.access_token).chatgpt_account_id;
     const sub = str(claims(next.access_token)["sub"]);
     if (!own || !sub || own !== t.account_id || !same(next, t)) throw new AccountChanged("the ChatGPT refresh answered for another account");
-    write(o.store, next);
+    await write(o.store, next);
     return next;
   };
   return (stale) => {

@@ -1,6 +1,7 @@
 // The rendered compose file (plan p7 Task 3): the one topology a release runs. It holds only image digests, exposure ports and the
 // paths below, never a setting (spec 4.7); rendering twice with the same input is byte-identical. The body is JSON, which is valid
 // YAML, so the output has one stable shape and the updater needs no YAML library.
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import type { CoreManifest } from "./decide.ts";
 import type { ModuleServiceSpec } from "../kinds/index.ts";
@@ -17,6 +18,8 @@ export const Paths: Paths = {
 
 /** The master key every secret in the database is sealed with: made once by the installer, read only by the kernel's image. */
 export const masterKeyFile = (p: Pick<Paths, "data">): string => `${p.data}/master.key`;
+/** What a backup records of its master key: a hash of the key, enough to tell it from another install's and nothing to decrypt with. */
+export const keyFingerprint = (keyText: string): string => createHash("sha256").update(Buffer.from(keyText.trim(), "base64")).digest("hex");
 
 /** How the install is reached. `ip` of a tailscale mode is this host's tailnet address, where 443 is published. */
 export type Exposure =

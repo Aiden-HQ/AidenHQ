@@ -13,6 +13,7 @@ export const GRAFANA_PASSWORD = "grafana_admin_password";
 const GRAFANA_TOKEN = "grafana_service_account_token";
 export const GRAFANA_TOKEN_MS = 60_000;
 const REFUSED_MS = 3_600_000;
+const REREAD_MS = 600_000;
 const VIEWER = "aidenhq-viewer";
 const Made = z.object({ id: z.number().optional() });
 const Found = z.object({ serviceAccounts: z.array(z.object({ id: z.number(), name: z.string(), role: z.string().optional() })).default([]) });
@@ -30,8 +31,9 @@ export type GrafanaTokenDeps = {
   alert(id: string, text: string): Promise<void>;
   /** The admin password Grafana refused: not tried again for an hour or until the vault holds another, so a stale one never trips Grafana's brute-force lockout. */
   refused?: { password?: string; at?: number };
-  /** The token as last read or made: read from the vault once, then only after Grafana refuses it. */
-  held?: { token?: string | undefined; read?: boolean };
+  /** The token as last read or made (`at`): read from the vault again every ten minutes, so the round checks the token
+   * monitoring is handed (a restore or a hand edit changes it), not one this process remembers. */
+  held?: { token?: string | undefined; at?: number };
 };
 
 /** Whether monitoring's Grafana container of this install is running: the credentials go only to the listener it publishes. */
@@ -48,7 +50,8 @@ export async function ensureGrafanaToken(d: GrafanaTokenDeps): Promise<string | 
   // Grafana starts a while after `up` (and only a release that places monitoring has one): not up is not a failure, the next round asks again.
   if (!(await call("/api/health", {}, {}).then((r) => r.ok, () => false))) return null;
   const held = d.held ?? {};
-  if (!held.read) Object.assign(held, { token: await d.secrets.get(GRAFANA_TOKEN), read: true });
+  const now = (d.now?.() ?? new Date()).getTime();
+  if (held.at === undefined || now - held.at >= REREAD_MS) Object.assign(held, { token: await d.secrets.get(GRAFANA_TOKEN), at: now });
   const have = held.token;
   // Only Grafana's own refusal makes the token dead: a timeout or a 5xx leaves it, and the next round asks again.
   if (have) {

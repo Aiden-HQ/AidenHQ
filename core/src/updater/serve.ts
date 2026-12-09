@@ -52,7 +52,7 @@ export async function serve(): Promise<void> {
   await withLock(w.dir, async () => {
     const s = await w.store.read();
     if (s?.phase !== "good" || !s.settled) return;
-    const line = await w.host.tidySecrets();
+    const line = await w.host.tidySecrets(() => w.host.dump(s.to));
     if (line) console.error(`updater: ${line}`);
   }).catch((e: unknown) => {
     if (!(e instanceof Busy)) console.error("updater: moving the secrets out of the old vault folder failed", e);
