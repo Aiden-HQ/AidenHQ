@@ -664,8 +664,9 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
     },
     async resetWarehouse(recorded) {
       if (!hasWarehouse(recorded)) return;
-      // The warehouse as it is now: one recreated from its kept volume since `checked` has another id, and rollback must still reach it.
-      const now = (await containers()).find(isWarehouse);
+      // The recorded warehouse while it is there; else the one recreated from its kept volume since `checked` (another id), which rollback must still reach.
+      const live = (await containers()).filter(isWarehouse);
+      const now = live.find((c) => recorded.containers.some((r) => r.id === c.id)) ?? live[0];
       const rec = now ? { ...recorded, containers: [now] } : recorded;
       await warehouseUp(rec);
       await inWarehouse(rec, RESET_SQL, "resetting the warehouse's read-only default", WRITABLE_SESSION);
