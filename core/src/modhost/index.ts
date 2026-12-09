@@ -75,7 +75,7 @@ export { mountSignin, probeAuthorized, signins, type Signin, type SigninCheck } 
 export { type Pairing } from "./pairing.ts";
 export { accountIdentityFns } from "./account-identity.ts";
 export { shareFns, type Finding, type MarketplaceHeads, type RepoTrees } from "./share.ts";
-export { markSignedOut, reportNeed, reportStatus, STATUS_COLS, StatusRow, type Status, type StatusReport } from "./status.ts";
+export { LEGACY_SIGNED_OUT, legacySignedOut, markSignedOut, reportNeed, reportStatus, STATUS_COLS, StatusRow, type Status, type StatusReport } from "./status.ts";
 export { loadSkills, type Skill, type SkillIndex } from "./skills.ts";
 export { oversized } from "./tools.ts";
 export { normaliseToolSchema } from "./tool-schema.ts";
