@@ -1,6 +1,6 @@
 // Aria on the real module host and Postgres: her settings tools through the kernel's settings service, her proposal on
 // mod_aria, her page, and a booking and its reply through the kernel's reviewed, signed writes.
-import { afterEach, expect, test } from "bun:test";
+import { afterAll, expect, test } from "bun:test";
 import { readFileSync } from "node:fs";
 import { parse } from "yaml";
 import { AgentId } from "../../../src/kinds/index.ts";
@@ -10,13 +10,17 @@ import { client, signIn } from "../../../test/board-signin.ts";
 import { until } from "../../../test/until.ts";
 import { suggest, teamDomainOf } from "../src/prefill.ts";
 import { DEFAULTS, KEYS, problem, problems } from "../src/settings.ts";
+import { resetSettings, sharedWorld, truncateModules } from "../../../test/shared-world.ts";
 import { ariaWorld } from "./world.ts";
 
-let h: HostWorld | undefined;
-afterEach(async () => {
-  await h?.close();
-  h = undefined;
-}, 30_000);
+// One world for the file, emptied before each journey; journeys use their own ids and read only theirs.
+const fresh = sharedWorld(() => ariaWorld(), async (w) => (await truncateModules(w, "aria"), await resetSettings(w)));
+let h: HostWorld;
+// The Board journey needs its own world (a listener); it is closed after the file.
+let boardWorld: HostWorld | undefined;
+afterAll(async () => {
+  await boardWorld?.close();
+});
 
 const manifest = parse(readFileSync(new URL("../manifest.yaml", import.meta.url), "utf8"));
 
@@ -72,7 +76,7 @@ test("prefill: four weeks of meetings give hours covering at least 90% of them",
 });
 
 test("aria settings are written only through her tools: the page proposes, her call saves, and every save is checked", async () => {
-  h = await ariaWorld();
+  h = await fresh();
   const x = h;
   // The owner's page only proposes: nothing is saved until the owner's Save.
   const proposed = await page(x, "aria_configure", { changes: { aria_working_hours: { sat: "10:00-14:00" } } });
@@ -104,7 +108,7 @@ test("aria settings are written only through her tools: the page proposes, her c
 }, 90_000);
 
 test("aria's settings change only for the owner, only with values the kernel holds, each pinned to its revision", async () => {
-  h = await ariaWorld();
+  h = await fresh();
   const x = h;
   // Work someone else asked for never changes the owner's settings.
   const [external] = await run(x, [{ connection: "aria", tool: "aria_configure", args: { changes: { aria_stretch_hours: 1 } } }], { authority: "external" });
@@ -122,7 +126,7 @@ test("aria's settings change only for the owner, only with values the kernel hol
 }, 90_000);
 
 test("aria_suggest keeps her proposal for the page, and aria_config shows it with the owner's team", async () => {
-  h = await ariaWorld();
+  h = await fresh();
   const x = h;
   await x.core.settings.ownerSave(x.ws, x.ownerId, [{ subject: { kind: "setting", key: "owner_email" }, value: "sam@acme.example", base: (await setting(x, "owner_email"))?.rev ?? 0 }], "board");
   const meetings = [8, 9, 10, 15, 16, 17].map((d) => ({ start: `2026-12-${String(d).padStart(2, "0")}T09:00:00Z`, end: `2026-12-${String(d).padStart(2, "0")}T10:00:00Z` }));
@@ -138,7 +142,7 @@ test("aria_suggest keeps her proposal for the page, and aria_config shows it wit
 }, 90_000);
 
 test("aria books a free slot and replies signed", async () => {
-  h = await ariaWorld();
+  h = await fresh();
   const x = h;
   const [slots, booked, replied] = await run(x, [
     { connection: "google_workspace", tool: "calendar_find_times", args: { window_start: "2026-12-08T09:00:00+04:00", window_end: "2026-12-08T18:00:00+04:00", duration_min: 30 } },
@@ -157,6 +161,7 @@ test("aria books a free slot and replies signed", async () => {
 
 test("the Board frames Aria's page and her proposal reaches the Save bar", async () => {
   h = await ariaWorld({ board: true });
+  boardWorld = h;
   const http = h.core.http;
   if (!http) throw new Error("the board option starts the listener");
   const c = client(http.url, await signIn(h, http.url));
