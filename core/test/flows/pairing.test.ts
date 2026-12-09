@@ -223,6 +223,10 @@ test("a reconnecting adapter's check waits without downgrading a link that held"
   const out = await call("POST", TEST, { id: "pair_tg" });
   expect(out.body).toMatchObject({ state: "checked", status: "problem", problem: expect.stringContaining("reconnecting") });
   expect((await row("pair_tg")).status).toBe("connected");
+  fake.s.tg.step = "qr"; // the owner started pairing again over the link that held
+  const step = await call("POST", TEST, { id: "pair_tg" });
+  expect(step.body).toMatchObject({ state: "checked", status: "problem", problem: expect.stringContaining("waiting for its sign-in step") });
+  expect((await row("pair_tg")).status).toBe("connected");
 });
 
 test("a WhatsApp link by QR, and by a code typed in WhatsApp for a number", async () => {

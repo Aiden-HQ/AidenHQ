@@ -462,10 +462,8 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       const checked = await d.signin.check(id);
       const { rows } = await store.pool.query("select status, problem from core.connections where workspace_id = $1 and name = $2", [ctx.ws, id]);
       const row = z.object({ status: z.string(), problem: z.string().nullable() }).parse(rows[0]);
-      // Waiting is not a stored status: show the check's words without downgrading a link that held while its service starts.
-      let answer = row.problem;
-      if (!checked.ok && (checked.waiting === true || checked.outage === true)) answer = checked.problem;
-      return { state: "checked" as const, status: !checked.ok && checked.waiting === true && row.status === "connected" ? "problem" : row.status, problem: answer };
+      // A wait or an outage is not a stored status: say what the check found, and a link that held reads as a problem until it passes.
+      return { state: "checked" as const, status: !checked.ok && checked.outage !== true && row.status === "connected" ? "problem" : row.status, problem: checked.ok ? row.problem : checked.problem };
     },
   });
 
