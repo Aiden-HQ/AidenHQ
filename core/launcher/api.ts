@@ -141,34 +141,43 @@ export async function sweepJobs(state: string, list: Box[], now: number): Promis
 // commits a write and answers slowly is still read. `gone` ends it when the caller stops waiting.
 export async function readAppResponse(url: URL, r: AppRequest, timeoutMs: number, gone: AbortSignal): Promise<AppResponse> {
   if (gone.aborted) throw new Problem(409, "caller_gone", "the caller stopped waiting");
-  const res = await fetch(url, { method: r.method, headers: r.headers, ...(r.body !== undefined ? { body: r.body } : {}), redirect: "manual", signal: AbortSignal.any([AbortSignal.timeout(Math.max(1, Math.floor(timeoutMs))), gone]) }).catch((e: unknown) => {
-    if (gone.aborted) throw new Problem(409, "caller_gone", "the caller stopped waiting");
-    throw new Problem(502, "app_unreachable", `the app didn't answer: ${e instanceof Error ? e.message : String(e)}`);
-  });
-  const headers: Record<string, string | string[]> = {};
-  res.headers.forEach((v, k) => (headers[k] = k === "set-cookie" ? res.headers.getSetCookie() : v));
-  const reader = res.body?.getReader();
-  const dec = new TextDecoder();
-  let text = "";
-  let cut = false;
-  let interrupted = false;
-  // The status stands even when the body breaks off: what arrived is returned, marked cut.
+  // A plain timer, not AbortSignal.timeout, so a test can advance the deadline with a fake clock and prove the caller's budget,
+  // not a fixed cap, bounds the wait.
+  const deadline = new AbortController();
+  const timer = setTimeout(() => deadline.abort(), Math.max(1, Math.floor(timeoutMs)));
+  timer.unref?.();
   try {
-    while (reader) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      text += dec.decode(value, { stream: true });
-      if (text.length >= APP_BODY_CAP) {
-        await reader.cancel();
-        text = text.slice(0, APP_BODY_CAP);
-        cut = true;
-        break;
+    const res = await fetch(url, { method: r.method, headers: r.headers, ...(r.body !== undefined ? { body: r.body } : {}), redirect: "manual", signal: AbortSignal.any([deadline.signal, gone]) }).catch((e: unknown) => {
+      if (gone.aborted) throw new Problem(409, "caller_gone", "the caller stopped waiting");
+      throw new Problem(502, "app_unreachable", `the app didn't answer: ${e instanceof Error ? e.message : String(e)}`);
+    });
+    const headers: Record<string, string | string[]> = {};
+    res.headers.forEach((v, k) => (headers[k] = k === "set-cookie" ? res.headers.getSetCookie() : v));
+    const reader = res.body?.getReader();
+    const dec = new TextDecoder();
+    let text = "";
+    let cut = false;
+    let interrupted = false;
+    // The status stands even when the body breaks off: what arrived is returned, marked cut.
+    try {
+      while (reader) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        text += dec.decode(value, { stream: true });
+        if (text.length >= APP_BODY_CAP) {
+          await reader.cancel();
+          text = text.slice(0, APP_BODY_CAP);
+          cut = true;
+          break;
+        }
       }
+    } catch {
+      interrupted = true;
     }
-  } catch {
-    interrupted = true;
+    return { status: res.status, headers, body: text, ...(cut ? { cut: true as const } : {}), ...(interrupted ? { interrupted: true as const } : {}) };
+  } finally {
+    clearTimeout(timer);
   }
-  return { status: res.status, headers, body: text, ...(cut ? { cut: true as const } : {}), ...(interrupted ? { interrupted: true as const } : {}) };
 }
 
 export function controlServer(cfg: Config, runtime: string) {
