@@ -26,7 +26,7 @@ const APP_TOKEN = ["xapp", "1", "A0123456789", "1234567890", "abcdef0123456789ab
 // held when each arrived, so "acked after stored" is something the test can read. Each group's world owns one (its own server, sockets and
 // acks): a closed world's reconnect, or a connection still being upgraded when it closed, can only land in its own, never in the
 // next test's. `SLACK_SOCKET_TRACE=1` prints every frame, ack and connection with the time, so a failure in CI explains itself.
-type Ack = { envelope_id: string; stored: number };
+type Ack = { envelope_id: string; stored: string[] };
 type Sock = { name: string; closed: boolean; send(data: string): void; close(code?: number): void };
 const hello = (name: string) => ({ type: "hello", num_connections: 1, connection_info: { app_id: name === "instance" ? "A1" : (APPS[name]?.app_id ?? "A?") } });
 const t0 = Date.now();
@@ -36,7 +36,7 @@ function fakeVendor() {
   const id = ++worlds;
   const sockets: Sock[] = [];
   const acks: Ack[] = [];
-  const state = { onAck: async (_id: string): Promise<number> => 0 };
+  const state = { onAck: async (_id: string): Promise<string[]> => [] };
   const server = Bun.serve<{ name: string }>({
     port: 0,
     hostname: "127.0.0.1",
@@ -85,12 +85,12 @@ type Api = { opened: { auth: string | undefined; method: string }[]; reactions: 
 const reply = (v: unknown) => ({ status: 200, headers: {}, body: Buffer.from(JSON.stringify(v)) });
 
 // What Slack answers for a conversation, by who asks: the owner's sign-in reads every channel but C9; the bot reads only its own DMs
-// (D0 with the owner, D5 with a coworker the owner is not in, which the owner's sign-in is refused).
+// (D0 with the owner, D6 with a coworker the owner is not in, which the owner's sign-in is refused).
 function conversation(auth: string | undefined, channel: string | null) {
   const bot = auth === "Bearer xoxb-bot-token";
   if (channel === "D0" && bot) return { ok: true, channel: { id: "D0", is_im: true, user: "UOWNER" } };
-  if (channel === "D5" && bot) return { ok: true, channel: { id: "D5", is_im: true, user: "U7PERSON" } };
-  if (bot || channel === "C9" || channel === "D5") return { ok: false, error: "channel_not_found" };
+  if (channel === "D6" && bot) return { ok: true, channel: { id: "D6", is_im: true, user: "U7PERSON" } };
+  if (bot || channel === "C9" || channel === "D6") return { ok: false, error: "channel_not_found" };
   return channel === "D0" ? { ok: true, channel: { id: "D0", is_im: true, user: "UOWNER" } } : { ok: true, channel: { id: channel } };
 }
 
@@ -166,7 +166,7 @@ async function world(o: { agents?: boolean; declare?: string; review?: boolean }
   await h.core.sources?.reconcile(h.ws, "slack", ACCOUNT);
   await until("the worker learns the account's team", async () => (await h?.db.owner.pool.query("select 1 from mod_slack.teams where account = $1 and team = $2", [ACCOUNT, TEAM]))?.rowCount === 1);
   const world = h;
-  fake.state.onAck = async () => (await world.q("select 1 from events.log where source = 'slack' and kind in ('message', 'slack.command')")).length;
+  fake.state.onAck = async () => (await world.q("select source_id from events.log where source = 'slack' and kind in ('message', 'slack.command')")).map((e) => String(e.source_id));
   if (o.agents) {
     // The agents' own apps: listed in the setting, their two tokens in the secret of the same name.
     for (const name of Object.keys(APPS)) await world.agent(name);
@@ -212,8 +212,8 @@ describe("the instance's socket", () => {
     expect(api.opened[0]).toEqual({ auth: `Bearer ${APP_TOKEN}`, method: "POST" });
     sendTo("instance", { type: "events_api", envelope_id: "env-1", accepts_response_payload: false, payload: message("1701000300.000100", "hello team") });
     await until("the first envelope is acked", async () => acks.some((a) => a.envelope_id === "env-1"));
-    // The row was in the event log when the ack arrived (the first stored event of this world).
-    expect(acks.find((a) => a.envelope_id === "env-1")).toEqual({ envelope_id: "env-1", stored: 1 });
+    // The row was in the event log when the ack arrived.
+    expect(acks.find((a) => a.envelope_id === "env-1")?.stored).toContain(`${ACCOUNT}/C1:1701000300.000100`);
     expect((await logged(x, "message")).map((e) => e.source_id)).toEqual([`${ACCOUNT}/C1:1701000300.000100`]);
     // Slack redelivers an envelope it saw no ack for (a new envelope id, a retry): acked again, stored once.
     sendTo("instance", { type: "events_api", envelope_id: "env-2", retry_attempt: 1, retry_reason: "timeout", payload: message("1701000300.000100", "hello team") });
@@ -251,10 +251,10 @@ describe("the instance's socket", () => {
     await until("the summons is released", async () => (await claim(x, "C9:1701000710.000100"))?.state === "released", 20_000);
     expect(api.reactions).toHaveLength(1);
     // Only the bot sees this DM: the owner's sign-in is refused it, as for a coworker's own chat with the bot.
-    sendTo("instance", { type: "events_api", envelope_id: "dm", payload: { type: "event_callback", team_id: TEAM, event_id: "EvDm", authorizations: [{ is_bot: true, user_id: "UBOT" }], event: { type: "message", channel: "D5", channel_type: "im", user: "U7PERSON", ts: "1701000800.000100", text: "cc Ada can you look at this" } } });
+    sendTo("instance", { type: "events_api", envelope_id: "dm", payload: { type: "event_callback", team_id: TEAM, event_id: "EvDm", authorizations: [{ is_bot: true, user_id: "UBOT" }], event: { type: "message", channel: "D6", channel_type: "im", user: "U7PERSON", ts: "1701000800.000100", text: "cc Ada can you look at this" } } });
     await until("the bot reacts", async () => api.reactions.length === 2, 20_000);
-    expect(api.reactions[1]).toEqual({ auth: "Bearer xoxb-bot-token", body: { channel: "D5", timestamp: "1701000800.000100", name: "eyes" } });
-    await until("the summons is filed", async () => (await claim(x, "D5:1701000800.000100"))?.state === "filed", 20_000);
+    expect(api.reactions[1]).toEqual({ auth: "Bearer xoxb-bot-token", body: { channel: "D6", timestamp: "1701000800.000100", name: "eyes" } });
+    await until("the summons is filed", async () => (await claim(x, "D6:1701000800.000100"))?.state === "filed", 20_000);
   });
 
   test("an agent listed in slack_agent_apps holds slack_app.post for its own app, from the save that lists it, and loses it when unlisted", async () => {
