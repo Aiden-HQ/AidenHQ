@@ -82,12 +82,12 @@ export function appsAccess(o: { store: Store; admin: () => Store; ws: WorkspaceI
     db ??= String((await o.store.pool.query("select current_database() as db")).rows[0]?.db);
     return appLogin(db, app);
   };
-  const password = (app: string) => {
+  const password = async (app: string) => {
     const key = `pg/app/${app}`;
     let p = o.vault.get(key);
     if (!p) {
       p = randomBytes(24).toString("base64url");
-      void o.vault.put(key, p);
+      await o.vault.put(key, p);
     }
     return p;
   };
@@ -103,7 +103,8 @@ export function appsAccess(o: { store: Store; admin: () => Store; ws: WorkspaceI
       await admin.tx(async (tx) => {
         await tx.query("select pg_advisory_xact_lock(hashtext($1))", [schema]);
         const exists = await tx.query("select 1 from pg_roles where rolname = $1", [role]);
-        await tx.query(`${exists.rowCount ? "alter" : "create"} role ${ident(role)} login noinherit nocreatedb nocreaterole nobypassrls password ${pg.escapeLiteral(password(app))}`);
+        const pw = await password(app);
+        await tx.query(`${exists.rowCount ? "alter" : "create"} role ${ident(role)} login noinherit nocreatedb nocreaterole nobypassrls password ${pg.escapeLiteral(pw)}`);
         await tx.query(`do $$ begin execute format('grant connect on database %I to %I', current_database(), ${pg.escapeLiteral(role)}); end $$`);
         await tx.query(`revoke create on schema public from ${ident(role)}`);
         await tx.query(`create schema if not exists ${ident(schema)} authorization ${ident(role)}`);

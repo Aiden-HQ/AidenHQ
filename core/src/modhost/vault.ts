@@ -131,7 +131,7 @@ export async function openVault(o: { store: Pick<Store, "pool" | "listen">; ws: 
   const cache = new Map<string, string>();
   const pending = new Map<string, number>();
   let tail: Promise<void> = Promise.resolve();
-  const commit = (name: string, value: string | undefined): Promise<void> => {
+  const commit = (name: string, value: string | undefined, after?: () => void): Promise<void> => {
     pending.set(name, (pending.get(name) ?? 0) + 1);
     const box = value === undefined ? null : seal(o.key, o.ws, name, value);
     const run = async () => {
@@ -140,6 +140,7 @@ export async function openVault(o: { store: Pick<Store, "pool" | "listen">; ws: 
       for (let wait = 500; ; wait = Math.min(wait * 2, 30_000)) {
         try {
           await writer.query(box ? UPSERT : DELETE, box ? [o.ws, name, KEY_VERSION, box] : [o.ws, name]);
+          after?.();
           return;
         } catch (e) {
           if (!retryable(e)) {
@@ -161,11 +162,17 @@ export async function openVault(o: { store: Pick<Store, "pool" | "listen">; ws: 
     return done;
   };
   // Another process's write: the name read again, unless this one has its own write of it still in flight.
-  const reload = async (names?: string[]) => {
-    const rows = (await pool.query<Row>(names ? `${ROWS} and name = any($2)` : ROWS, names ? [o.ws, names] : [o.ws])).rows;
-    const seen = new Set(rows.map((r) => r.name));
-    for (const row of rows) if (!pending.has(row.name)) cache.set(row.name, unseal(o.key, o.ws, row));
-    for (const name of names ?? [...cache.keys()]) if (!seen.has(name) && !pending.has(name)) cache.delete(name);
+  // One read at a time: a slower read started before a newer write must not land a stale row after the newer read.
+  let reloadTail: Promise<void> = Promise.resolve();
+  const reload = (names?: string[]): Promise<void> => {
+    const run = reloadTail.then(async () => {
+      const rows = (await pool.query<Row>(names ? `${ROWS} and name = any($2)` : ROWS, names ? [o.ws, names] : [o.ws])).rows;
+      const seen = new Set(rows.map((r) => r.name));
+      for (const row of rows) if (!pending.has(row.name)) cache.set(row.name, unseal(o.key, o.ws, row));
+      for (const name of names ?? [...cache.keys()]) if (!seen.has(name) && !pending.has(name)) cache.delete(name);
+    });
+    reloadTail = run.catch(() => undefined);
+    return run;
   };
   const reloaded = (names?: string[]) => void reload(names).catch((e: unknown) => log(`vault: reading ${names?.join(", ") ?? "every secret"} again failed: ${errText(e)}`));
   // Subscribed before the snapshot, so a write committed meanwhile is never missed; what arrives before it is read again after.
@@ -211,18 +218,28 @@ export async function openVault(o: { store: Pick<Store, "pool" | "listen">; ws: 
       const path = fileOf(name);
       // An empty value unsets it; a container's file stays, empty, for its single-file mount.
       const unset = value.trim() === "";
+      const before = cache.get(name);
       if (unset) cache.delete(name);
       else cache.set(name, value);
-      const done = commit(name, unset ? undefined : value);
-      if (isFile(path)) writeFile(path, unset ? "" : value, false);
-      return done;
+      // The projected file follows the commit: it never holds a value the database refused. A refused write leaves the stored one.
+      return commit(name, unset ? undefined : value, () => {
+        if (isFile(path)) writeFile(path, unset ? "" : value, false);
+      }).catch((e: unknown) => {
+        if (before !== undefined) cache.set(name, before);
+        else cache.delete(name);
+        throw e;
+      });
     },
     remove(name) {
       const path = fileOf(name);
+      const before = cache.get(name);
       cache.delete(name);
       // The file goes first: a crash before the row's delete leaves a value with no file, never a file the next open re-adopts.
       rmSync(path, { force: true });
-      return commit(name, undefined);
+      return commit(name, undefined).catch((e: unknown) => {
+        if (before !== undefined) cache.set(name, before);
+        throw e;
+      });
     },
     project(name) {
       writeFile(fileOf(name), cache.get(name) ?? "", true);
@@ -231,6 +248,7 @@ export async function openVault(o: { store: Pick<Store, "pool" | "listen">; ws: 
     async close() {
       await tail;
       await listener?.close();
+      await reloadTail;
       await writer.end();
     },
   };
