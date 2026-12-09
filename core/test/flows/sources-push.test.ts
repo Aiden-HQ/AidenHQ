@@ -366,21 +366,6 @@ test("a listen that ends gives its lease back and the next pass restarts it", ()
     expect((await s.w.q("select lease_holder from core.source_accounts where source = 'test'"))[0]?.lease_holder).toBe(s.api.holder);
   }));
 
-test("a listener that ends keeps the health another live listener of its module reports", () =>
-  run(async (s) => {
-    await s.w.q("insert into core.source_accounts (workspace_id, source, account, live_since) values ($1, 'test', 'T2', '2020-01-01')", [s.w.ws]);
-    await s.api.keep();
-    expect(s.pusher.listens.map((l) => l.account).sort()).toEqual([TEAM, "T2"]);
-    const second = s.pusher.listens.find((l) => l.account === "T2");
-    if (!second) throw new Error("the second listen did not start");
-    await s.w.q("insert into core.module_health (workspace_id, module, detail) values ($1, 'test', 'an app stopped connecting')", [s.w.ws]);
-    // T2's lease moves elsewhere: its listen is cancelled, while T1's is still live and reports the module's health.
-    await s.w.q("update core.source_accounts set lease_holder = 'elsewhere', lease_until = now() + interval '1 hour' where source = 'test' and account = 'T2'");
-    await s.api.keep();
-    expect(second.signal.aborted).toBe(true);
-    expect(await s.w.q("select 1 from core.module_health where module = 'test'")).toHaveLength(1);
-  }));
-
 test("a route's body cap holds whether or not the length is declared", async () => {
   const http = startHttp({ port: 0 });
   const got: number[] = [];

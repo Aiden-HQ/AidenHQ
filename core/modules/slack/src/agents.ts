@@ -165,7 +165,8 @@ export class AppsHealth {
     for (const agent of lost) if (!this.since.has(agent)) this.since.set(agent, now);
     const stuck = [...this.since].filter(([, at]) => now - at >= LOST_MS).map(([agent]) => agent).sort();
     const said = stuck.join(",");
-    if (said !== this.told) await this.say(ctx, stuck, said);
+    // `ok` is said once; a degraded row is said again on every pass, since any listener ending clears the module-wide row.
+    if (stuck.length || said !== this.told) await this.say(ctx, stuck, said);
   }
 }
 

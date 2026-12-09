@@ -13,7 +13,7 @@ const world = (lost: { value: string[] }) => {
 };
 const MIN = 60_000;
 
-test("a worked app that keeps failing for ten minutes is degraded, and one that proves again clears it", async () => {
+test("a worked app that keeps failing for ten minutes is degraded, said again each pass, and one that proves again clears it", async () => {
   const lost = { value: [] as string[] };
   const { ctx, told } = world(lost);
   const h = new AppsHealth();
@@ -25,11 +25,16 @@ test("a worked app that keeps failing for ten minutes is degraded, and one that 
   expect(told).toHaveLength(1);
   await h.report(ctx, 12 * MIN);
   expect(told.at(-1)).toMatchObject({ state: "degraded", detail: expect.stringContaining("ada") });
-  await h.report(ctx, 13 * MIN);
   expect(told).toHaveLength(2);
+  // Said again next pass: another listener ending clears the module-wide row, and the live one must put it back.
+  await h.report(ctx, 13 * MIN);
+  expect(told.at(-1)).toMatchObject({ state: "degraded", detail: expect.stringContaining("ada") });
+  expect(told).toHaveLength(3);
   lost.value = [];
   await h.report(ctx, 14 * MIN);
   expect(told.at(-1)).toEqual({ state: "ok" });
+  await h.report(ctx, 15 * MIN);
+  expect(told).toHaveLength(4);
 });
 
 test("a blip that proves again within ten minutes is never told", async () => {
