@@ -91,7 +91,12 @@ function inDestination(md: string, at: number): boolean {
 
 // Words from outside that are not HTML (a question that names `<owner>/<repo>`): an HTML tag in them is the text it was written as.
 const escapeHtml = (t: string) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
-const literal = new Marked({ gfm: true, breaks: true, renderer: { html: ({ text }) => escapeHtml(text) } });
+// An image stays out (no loading from outside), but its description and address stay readable: a link with the alt text.
+const literal = new Marked({
+  gfm: true,
+  breaks: true,
+  renderer: { html: ({ text }) => escapeHtml(text), image: ({ href, text }) => `<a href="${escapeHtml(href).replace(/"/g, "&quot;")}">${escapeHtml(text || href)}</a>` },
+});
 
 function renderMarkdown(md: string, prefix: string, plainHtml: boolean): string {
   const html = (plainHtml ? literal : marked).parse(linkTasks(md, prefix), { gfm: true, breaks: true, async: false }) as string;
