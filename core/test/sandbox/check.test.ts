@@ -92,6 +92,7 @@ const launcherEnv = () => ({
   LAUNCHER_NET_SUBNET: NET.subnet,
   LAUNCHER_NET_GATEWAY: NET.gateway,
   SANDBOX_RUNTIME: "runc",
+  LAUNCHER_SWEEP_MS: "1000",
   // The check's own image is the release's (the product's) here, with the stack beside it.
   LAUNCHER_PRODUCT_IMAGES: [IMAGE, ...stack.images].join(","),
   LAUNCHER_COMPOSE_PROJECT: stack.project,
@@ -110,6 +111,15 @@ beforeAll(async () => {
   sh("docker", ["build", "-q", "-f", join(core, "test/sandbox/fake/check.Dockerfile"), "-t", IMAGE, root]);
   if (!linux) hostIp = sh("docker", ["run", "--rm", "--entrypoint", "getent", IMAGE, "hosts", "host.docker.internal"]).split(/\s+/)[0] ?? "";
   makeRepo();
+  if (linux) {
+    const t = (label: string, f: () => unknown) => { const a = Date.now(); try { f(); } catch (e) { console.error("DIAG", label, "failed", String(e).slice(0, 200)); } console.error("DIAG", label, Date.now() - a, "ms"); };
+    const SY = "anchore/syft:v1.57.2@sha256:e97e20b6e6d1699c60296b66ab337941724f9bd06ac279d893eda89601fc4b2a";
+    t("syft version (first run)", () => sh("docker", ["run", "--rm", SY, "version"]));
+    t("syft version (second run)", () => sh("docker", ["run", "--rm", SY, "version"]));
+    const scan = () => sh("docker", ["run", "--rm", "--network", "none", "--runtime=runc", "--memory", "6144m", "--cpus", "2", "-e", "SYFT_CHECK_FOR_APP_UPDATE=false", "-v", "/:/host:ro", SY, "scan", "dir:/host", ...hostSkip().split(",").flatMap((p) => ["--exclude", `./${p.replace(/^\/+/, "")}/**`]), "-q", "-o", "syft-json=/dev/null"]);
+    t("host scan (first)", scan);
+    t("host scan (second)", scan);
+  }
   const others = bystanders();
   stack = { project: others[0]?.[1] ?? "aidenhq", images: others.filter(([, p]) => p === others[0]?.[1]).map(([i]) => i) };
   proc = Bun.spawn(["bun", "launcher/main.ts"], { cwd: core, env: launcherEnv(), stdout: "ignore", stderr: "inherit" });

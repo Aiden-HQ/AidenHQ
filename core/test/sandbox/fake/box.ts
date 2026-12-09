@@ -1,7 +1,7 @@
 // A scriptable fake box for the launcher tests. It reads /aidenhq-out/session.json and runs the `;`-separated steps of its
-// `prompt`: progress, checkpoint, model, messages, env, connect=host:port,.., listen=port, symlink, linkresult=path, resumed, term, sleep=seconds, result. Steps run in order;
+// `prompt`: progress, checkpoint, model, messages, env, connect=host:port,.., listen=port, wait=name (writes at-<name> to the out folder, then waits for the test's go-<name>), symlink, linkresult=path, resumed, term, sleep=seconds, result. Steps run in order;
 // a prompt without `result` exits without one. The default is `progress;checkpoint;result`.
-import { appendFileSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer as httpServer } from "node:http";
 import { connect, createServer } from "node:net";
 
@@ -63,6 +63,10 @@ const steps: Record<string, (arg: string) => Promise<void> | void> = {
     const want = `Basic ${Buffer.from("aidenhq:s3cret").toString("base64")}`;
     httpServer((req, res) => (req.headers.authorization === want ? res.writeHead(200).end("terminal") : res.writeHead(401).end("no"))).listen(7681, "0.0.0.0");
   },
+  wait: async (arg) => {
+    writeFileSync(`${out}/at-${arg}`, "1");
+    while (!existsSync(`${out}/go-${arg}`)) await new Promise((r) => setTimeout(r, 50));
+  },
   sleep: (arg) => new Promise((r) => setTimeout(r, Number(arg) * 1000)),
   result: () =>
     writeFileSync(
@@ -71,8 +75,6 @@ const steps: Record<string, (arg: string) => Promise<void> | void> = {
     ),
 };
 
-// A harness that is told to stop stops; the run ends without waiting out Docker's stop grace.
-process.on("SIGTERM", () => process.exit(0));
 for (const step of String(spec.prompt || "progress;checkpoint;result").split(";")) {
   const [name = "", arg = ""] = step.trim().split("=");
   const run = steps[name];
