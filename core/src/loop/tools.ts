@@ -157,8 +157,8 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
       // for the run's task and for the parent it names. A filing the security policy sent here (`gate`: the repository takes no
       // fix PR) is already checked, and a `report` from a run a schedule filed is the owner's own schedule, as for `notify`.
       if ("user" in assignee && !gate) {
-        const scheduled = p.report === true && (await store.tx((tx) => tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and created_by->>'kind' = 'schedule'", [ws, a.task]))).rowCount === 1;
-        if (p.report === true && !scheduled) return error("not_scheduled", "`report` files a report a schedule asked for: this run was not started by one");
+        const scheduled = p.report === true && (parent === undefined || parent === a.task) && (await store.tx((tx) => tx.query("select 1 from core.tasks where workspace_id = $1 and id = $2 and created_by->>'kind' = 'schedule'", [ws, a.task]))).rowCount === 1;
+        if (p.report === true && !scheduled) return error("not_scheduled", "`report` files a report a schedule asked for, under this task: this run was not started by one, or the parent is another task");
         if (!scheduled) {
           const bad = await store.tx(async (tx) => (await ownerGate(tx, ws, { task: a.task, agent: a.agent, call: p.owner, asks: true })) ?? (parent ? await ownerGate(tx, ws, { task: parent, call: p.owner, asks: true }) : undefined));
           if (bad) return error(bad.code, bad.why);
