@@ -82,11 +82,17 @@ export async function findingVerdict(input: unknown, ctx: HostApi): Promise<{ fi
   const reason = need(a, "reason", 2000);
   const ids = await resolveFindings(a, ctx);
   const by = ctx.call.ref?.agent ?? "unknown";
-  // One statement over every resolved id: the group's verdicts land together or not at all.
-  await ctx.db.query(
-    `with l as (select pg_advisory_xact_lock(hashtext('security.seq'))) update findings set verdict=$2, verdict_reason=$3, verdict_by=$4, verdict_at=now(), at_severity=severity, at_fixed_version=fixed_version, at_fix_state=fix_state, at_present=present, seq=nextval('seq'), changed_at=now() from l where finding_id = any($1::text[])`,
-    [ids, verdict, reason, String(by)],
-  );
+  // Lock in its own statement so the update sees a committed scan; it moves only when the verdict, the finding it judged, or an exploitation signal is newer.
+  await ctx.db.tx(async ({ query }) => {
+    await query("select pg_advisory_xact_lock(hashtext('security.seq'))");
+    await query(
+      `update findings set verdict=$2, verdict_reason=$3, verdict_by=$4, verdict_at=now(), at_severity=severity, at_fixed_version=fixed_version, at_fix_state=fix_state, at_present=present, seq=nextval('seq'), changed_at=now() where finding_id = any($1::text[])
+         and ((verdict, verdict_reason, verdict_by, at_severity, at_fixed_version, at_fix_state, at_present) is distinct from ($2, $3, $4, severity, fixed_version, fix_state, present)
+           or (kev_added is not null and kev_added > verdict_at)
+           or exists (select 1 from zerowire z where z.published > findings.verdict_at and z.published >= now() - interval '30 days' and z.exploitation is not null and (findings.vuln_id = any(z.cves) or findings.aliases && z.cves)))`,
+      [ids, verdict, reason, String(by)],
+    );
+  });
   return { finding_ids: ids, count: ids.length, verdict };
 }
 
