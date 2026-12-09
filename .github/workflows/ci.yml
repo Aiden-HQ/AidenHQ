@@ -140,8 +140,8 @@ jobs:
             for i in 1 2 3; do
               sudo apt-get install -y -qq --no-install-recommends bubblewrap poppler-utils && break
               [ "$i" -lt 3 ] || return 1
-              echo "install failed (try $i): $(ls /var/lib/apt/lists | wc -l) list files; apt-mirrors.txt:"; cat /etc/apt/apt-mirrors.txt
-              sudo sed -i 's|mirror+file:/etc/apt/apt-mirrors.txt|http://archive.ubuntu.com/ubuntu/|' /etc/apt/sources.list.d/ubuntu.sources
+              echo "install failed (try $i): $(ls /var/lib/apt/lists | wc -l) list files; apt-mirrors.txt:"; cat /etc/apt/apt-mirrors.txt || true
+              sudo sed -i 's|mirror+file:/etc/apt/apt-mirrors.txt|http://archive.ubuntu.com/ubuntu/|' /etc/apt/sources.list.d/ubuntu.sources || true
               sudo apt-get update || true; sleep $((i * 5))
             done &&
               printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile bwrap /usr/bin/bwrap flags=(unconfined) {\n  userns,\n}\n' | sudo tee /etc/apparmor.d/bwrap &&
