@@ -97,13 +97,28 @@ function Ways({ module, flows, connect, onPressed, done, pairings, inline, onDon
   const resume = (f: Flow) => {
     const at = f.steps.findIndex((s) => s.pairs !== undefined && s.pairs === pairing?.connection);
     const last = f.steps.findLastIndex((s, i) => i < at && s.kind === "paste" && s.saved);
-    const unsaved = f.steps.findIndex((s, i) => i > last && s.kind === "paste" && !s.saved);
-    return at < 0 ? 0 : unsaved >= 0 && unsaved < at ? unsaved : at;
+    // A paste still unsaved, or a confirmation no saved value proves, comes before the pairing: reopening keeps it.
+    const pending = f.steps.findIndex((s, i) => i > last && i < at && (s.kind === "paste" ? !s.saved : s.confirm !== undefined));
+    return at < 0 ? 0 : pending >= 0 && pending < at ? pending : at;
   };
   const [finished, setFinished] = useState<Record<string, number>>(() => (pairing ? Object.fromEntries(flows.map((f) => [f.id, resume(f)])) : {}));
+  // Step ids a press could not save a credential for (or a confirm still to press): they stay open even when their secret is saved.
+  const [unfinished, setUnfinished] = useState<string[]>([]);
+  const [saveWarning, setSaveWarning] = useState("");
+  const warn = (items: { secret: string; why: string }[]) => {
+    setUnfinished((u) => [...new Set([...u, ...items.flatMap((x) => flow?.steps.filter((s) => s.secret === x.secret).map((s) => s.id) ?? [])])]);
+    setSaveWarning(items.map((x) => `${words(x.secret)} could not be saved: ${x.why}. Paste it again.`).join(" "));
+  };
+  const pass = (id: string, i: number) => {
+    if (unfinished.includes(id)) setSaveWarning("");
+    setUnfinished((u) => u.filter((x) => x !== id));
+    setFinished((f) => ({ ...f, [way]: Math.max(f[way] ?? 0, i + 1) }));
+  };
   // A paste needed only while its secret is unsaved is done once an earlier step saved it (an https Allow saved Slack's bot token).
   let n = finished[way] ?? 0;
-  while (flow?.steps[n]?.if_unsaved && flow.steps[n]?.saved) n++;
+  const forced = flow ? flow.steps.findIndex((s) => unfinished.includes(s.id)) : -1;
+  if (forced >= 0 && forced < n) n = forced;
+  while (!unfinished.includes(flow?.steps[n]?.id ?? "") && flow?.steps[n]?.if_unsaved && flow.steps[n]?.saved) n++;
   // Skipping is kept (the connection's tile reads "Skipped"), so the setup is the owner's to return to; it is not a failure.
   const [skipping, setSkipping] = useState(false);
   const [skipError, setSkipError] = useState("");
@@ -125,9 +140,10 @@ function Ways({ module, flows, connect, onPressed, done, pairings, inline, onDon
   return (
     <div className="setup-ways">
       {done && new URLSearchParams(location.hash.split("?")[1] ?? "").get("change") === "1" && <Banner>Changing setup: your current choices are shown. Pasting a secret replaces the saved one (its value is never shown).</Banner>}
+      {saveWarning && <Banner tone="danger">{saveWarning}</Banner>}
       {flows.length > 1 && <Segmented label="Way to set up" options={flows.map((f) => [f.id, f.label] as const)} value={way} onChange={setWay} />}
       {flow.steps.map((s, i) => (
-        <StepCard key={`${flow.id}:${s.id}`} module={module} flow={flow.id} step={s} connect={connect} onPressed={onPressed} n={i + 1} state={complete || i < n ? "done" : i === n ? "open" : "wait"} onSignIn={onSignIn} onDone={() => setFinished((f) => ({ ...f, [way]: Math.max(f[way] ?? 0, i + 1) }))} />
+        <StepCard key={`${flow.id}:${s.id}`} module={module} flow={flow.id} step={s} connect={connect} onPressed={onPressed} onUnsaved={warn} n={i + 1} state={complete || i < n ? "done" : i === n ? "open" : "wait"} onSignIn={onSignIn} onDone={() => pass(s.id, i)} />
       ))}
       {complete && !inline && (
         <footer className="setup-foot">
@@ -160,7 +176,7 @@ function Step({ n, title, state, children }: { n: number; title: string; state: 
   );
 }
 
-function StepCard({ module, flow, step, connect, onPressed, n, state, onDone, onSignIn }: { module: string; flow: string; step: StepDecl; connect?: Connectable; onPressed: () => void; n: number; state: "open" | "done" | "wait"; onDone: () => void; onSignIn: () => void }) {
+function StepCard({ module, flow, step, connect, onPressed, onUnsaved, n, state, onDone, onSignIn }: { module: string; flow: string; step: StepDecl; connect?: Connectable; onPressed: () => void; onUnsaved: (unsaved: { secret: string; why: string }[]) => void; n: number; state: "open" | "done" | "wait"; onDone: () => void; onSignIn: () => void }) {
   const [value, setValue] = useState("");
   const [asked, setAsked] = useState<Record<string, string>>({});
   const [busy, setBusy] = useState(false);
@@ -173,7 +189,8 @@ function StepCard({ module, flow, step, connect, onPressed, n, state, onDone, on
       setError("");
       try {
         // A paste step's value goes to the step itself: the kernel checks and stores it as the step's secret.
-        await connectionsApi.step(module, flow, step.id, input, step.kind === "action" ? (press.current ??= uuid()) : undefined);
+        const done = await connectionsApi.step(module, flow, step.id, input, step.kind === "action" ? (press.current ??= uuid()) : undefined);
+        if (done.unsaved?.length) onUnsaved(done.unsaved);
         press.current = undefined;
         setValue("");
         onPressed();
@@ -187,7 +204,7 @@ function StepCard({ module, flow, step, connect, onPressed, n, state, onDone, on
         setBusy(false);
       }
     },
-    [module, flow, step, onDone, onPressed, onSignIn],
+    [module, flow, step, onDone, onPressed, onUnsaved, onSignIn],
   );
   // The wait is over once this module's sign-in reads connected after a `connections` event (any event: a burst keeps only its
   // last one, and a problem, a pasted key or another module's change must not count as a sign-in).

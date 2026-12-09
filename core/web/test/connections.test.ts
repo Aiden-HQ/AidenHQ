@@ -547,6 +547,26 @@ describe("a press that saves a later step's secret", () => {
   });
 });
 
+describe("a press whose credential save failed", () => {
+  // Slack made the app, but its signing secret did not save (a vault error): the page says so and reopens that paste.
+  it("shows the failure and opens the credential's step, even though an older value is saved", async () => {
+    const flows = () => ({ module: "slack", flows: [{ id: "slack", label: "Connect Slack", steps: [
+      { id: "create_app", kind: "action", title: "Create the app" },
+      { id: "slack_signing_secret", kind: "paste", secret: "slack_signing_secret", title: "Signing secret", if_unsaved: true, saved: true },
+      { id: "slack_live_app_token", kind: "paste", secret: "slack_live_app_token", title: "App-level token" },
+    ] }] });
+    const { el } = await mount(createElement(SetupFlow, { module: "slack", onDone: () => {}, onSignIn: () => {} }), {
+      "GET /api/connections": () => ({ ...list, tiles: [tile("slack", { state: "not_connected", label: "Not connected" })] }),
+      "GET /api/connections/setup/slack": () => flows(),
+      "POST /api/connections/setup/slack": () => ({ result: { ok: true }, unsaved: [{ secret: "slack_signing_secret", why: "the vault refused it" }] }),
+    });
+    await act(async () => button(el, "Create app").click());
+    await settle();
+    expect(el.querySelector(".setup-step.open h2")?.textContent).toContain("Signing secret");
+    expect(el.textContent).toContain("could not be saved");
+  });
+});
+
 describe("reopening a finished setup to pair again", () => {
   // An install set up before (its bot and app tokens saved, the one-off setup token never kept) opens at the pairing, never at step one.
   it("opens at the pairing step past a one-off token left unsaved", async () => {
@@ -564,6 +584,24 @@ describe("reopening a finished setup to pair again", () => {
       "POST /api/connections/slack/owner-pairing": () => ({ code: "c0de-c0de", expires_at: new Date(Date.now() + 900_000).toISOString() }),
     });
     expect(el.querySelector(".setup-step.open h2")?.textContent).toContain("Pair with the bot");
+  });
+});
+
+describe("reopening a setup with an unconfirmed step", () => {
+  // An HTTP setup's Events API step has no saved value to prove it ran: a reload before its confirm keeps it open, not the pairing.
+  it("opens at the confirmation, not the pairing", async () => {
+    const flows = { module: "slack", flows: [{ id: "slack-http", label: "Connect Slack (public address)", steps: [
+      { id: "create_app", kind: "action", title: "Create the app" },
+      { id: "slack_signing_secret", kind: "paste", secret: "slack_signing_secret", title: "Signing secret", if_unsaved: true, saved: true },
+      { id: "events", kind: "wait", title: "Point Slack at this instance", confirm: "I pointed the app's URLs at this instance" },
+      { id: "pair", kind: "wait", pairs: "slack", title: "Pair with the bot" },
+    ] }] };
+    const { el } = await mount(createElement(SetupFlow, { module: "slack", onDone: () => {}, onSignIn: () => {} }), {
+      "GET /api/connections": () => ({ ...list, tiles: [tile("slack", { state: "connected", label: "Connected" }, { pairing: { connection: "slack", paired: false } })] }),
+      "GET /api/connections/setup/slack": () => flows,
+      "GET /api/connections/slack/owner-pairing": () => ({ paired: false }),
+    });
+    expect(el.querySelector(".setup-step.open h2")?.textContent).toContain("Point Slack at this instance");
   });
 });
 

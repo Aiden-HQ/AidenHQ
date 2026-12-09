@@ -172,6 +172,12 @@ export function setupArgs(args: Record<string, unknown> | undefined, https: URL 
 function setupPort(m: ModuleHost, settings: Settings, writes: Pick<Writes, "ownerWrite">, https: URL | undefined, setting: (ws: WorkspaceId, module: string, key: string) => unknown): SetupPort {
   const module_ = (module: string) => m.registry.modules.get(module);
   const flowsOf = (module: string) => module_(module)?.manifest.setup_flows;
+  // A write's credential saves that failed: the page shows them and reopens each secret's step.
+  const unsavedOf = (result: unknown): { secret: string; why: string }[] | undefined => {
+    if (!isMap(result) || !Array.isArray(result.unsaved)) return undefined;
+    const items = result.unsaved.flatMap((x) => (isMap(x) && typeof x.secret === "string" && typeof x.why === "string" ? [{ secret: x.secret, why: x.why }] : []));
+    return items.length ? items : undefined;
+  };
   // An action's `remember`: fields of its answer saved as the module's own settings, the owner's own change (Slack's new app's id).
   const remember = async (ws: WorkspaceId, module: string, fields: Record<string, string>, result: unknown, user: UserId) => {
     const changes = [];
@@ -182,6 +188,13 @@ function setupPort(m: ModuleHost, settings: Settings, writes: Pick<Writes, "owne
     }
     const saved = changes.length ? await settings.ownerSave(ws, user, changes, "board") : undefined;
     if (saved && "kind" in saved) console.error(`setup: ${module} could not remember ${Object.values(fields).join(", ")}: ${saved.why}`);
+  };
+  // An action's `forget`: secrets a new identity makes stale (Slack's bot token after Create makes a new app) are cleared, so their paste step asks again.
+  const forgetSecrets = async (module: string, secrets: string[]) => {
+    for (const name of secrets) {
+      const cleared = await m.saveSecret(module, name, "");
+      if (cleared && "kind" in cleared) console.error(`setup: ${module} could not forget ${name}: ${cleared.why}`);
+    }
   };
   return {
     flows: (ws, module) => setupFlows(m, module, (mod, key) => setting(ws, mod, key)),
@@ -194,12 +207,15 @@ function setupPort(m: ModuleHost, settings: Settings, writes: Pick<Writes, "owne
       if (action) {
         const r = await writes.ownerWrite(ws, { ...action, args: { ...setupArgs(s.args, https), ...input }, user: press.user, key: `setup:${flow}:${step}:${press.request}` });
         if (r.kind === "ok" && s.remember) await remember(ws, module, s.remember, r.result, press.user);
-        return r.kind === "ok" ? { ok: true, value: r.result } : r.kind === "refused" ? refuse(r.code, r.why) : refuse(r.kind === "failed" ? "failed" : "unknown", r.kind === "failed" ? r.error : "the press may or may not have reached the vendor: check before pressing again");
+        if (r.kind === "ok" && s.forget) await forgetSecrets(module, s.forget);
+        const unsaved = r.kind === "ok" ? unsavedOf(r.result) : undefined;
+        return r.kind === "ok" ? { ok: true, value: r.result, ...(unsaved ? { unsaved } : {}) } : r.kind === "refused" ? refuse(r.code, r.why) : refuse(r.kind === "failed" ? "failed" : "unknown", r.kind === "failed" ? r.error : "the press may or may not have reached the vendor: check before pressing again");
       }
       // A pasted value is the kernel's alone: it never reaches module code, whatever the step declares.
       if (s.kind !== "paste") {
         if (!s.op) return refuse("invalid", `${flow}.${step} has nothing to run here`);
         const r = await m.workers.invoke(module, s.op, input, SETUP_MS);
+        if ("ok" in r && s.forget) await forgetSecrets(module, s.forget);
         return "ok" in r ? { ok: true, value: r.value } : refuse(r.error === "no_handler" ? "not_found" : "refused", r.why);
       }
       if (!s.secret) return refuse("invalid", `${flow}.${step} names no secret to store`);

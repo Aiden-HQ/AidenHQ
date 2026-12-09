@@ -470,6 +470,8 @@ const SetupFlow = z.strictObject({
     ask: z.array(name).max(4).optional(),
     // An action's answer fields saved as the module's settings ({ app_id: slack_app_id }), as the owner's own change.
     remember: z.record(name, name).optional(),
+    // Secrets an action makes stale (a new app's bot token): cleared when it succeeds, so their paste steps ask again.
+    forget: z.array(name).max(8).optional(),
     // A paste needed only while its secret is unsaved (Slack's bot token, which an https Allow saves): done once saved.
     if_unsaved: z.literal(true).optional(),
     secret: text.optional(), values: z.array(z.string()).optional(), op: text.optional(), /** An action's fixed arguments; the press's own input adds to them. A string `{signin_url}` becomes the board's sign-in address (dropped when the board has no https address). */ args: z.record(z.string(), z.unknown()).optional() })).min(1),
@@ -956,6 +958,11 @@ export const Manifest = z.strictObject({
     for (const [si, st] of f.steps.entries()) {
       for (const k of Object.values(st.remember ?? {})) if (st.kind !== "action" || !m.settings?.[k]) fail(["setup_flows", fi, "steps", si, "remember"], `remember is an action's, into one of this module's settings: ${k}`);
       if (st.if_unsaved && (st.kind !== "paste" || !st.secret)) fail(["setup_flows", fi, "steps", si, "if_unsaved"], "if_unsaved is for a paste step");
+      if (st.forget) {
+        if (st.kind !== "action") fail(["setup_flows", fi, "steps", si, "forget"], "forget is an action's");
+        const asked = new Set((m.setup_flows ?? []).flatMap((x) => x.steps.flatMap((y) => (y.kind === "paste" && y.secret ? [y.secret] : []))));
+        for (const k of st.forget) if (!asked.has(k)) fail(["setup_flows", fi, "steps", si, "forget"], `forget ${k} has no paste step in this module's setup flows, so nothing would ask for it again`);
+      }
       if ((st.link !== undefined || st.confirm !== undefined) && (st.kind !== "wait" || st.pairs !== undefined)) fail(["setup_flows", fi, "steps", si], "link and confirm belong to a wait step that does not pair");
       if (st.pairs === undefined) {
         if (st.pending_on !== undefined || st.check !== undefined) fail(["setup_flows", fi, "steps", si], "pending_on and check belong to a step that pairs");

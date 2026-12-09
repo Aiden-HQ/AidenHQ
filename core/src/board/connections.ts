@@ -52,7 +52,7 @@ type ConnectionsPort = { decls(ws: WorkspaceId): ConnectionDecl[]; organisations
 export type SetupPort = {
   flows(ws: WorkspaceId, module: string): z.infer<typeof ConnectionSetupFlows>["flows"] | undefined;
   /** `press`: the owner's session and this press's own id, which keys an action's owner write so a retried press runs once. */
-  run(ws: WorkspaceId, module: string, flow: string, step: string, input: Record<string, unknown>, press: { user: UserId; request: string }): Promise<{ ok: true; value: unknown } | Refusal>;
+  run(ws: WorkspaceId, module: string, flow: string, step: string, input: Record<string, unknown>, press: { user: UserId; request: string }): Promise<{ ok: true; value: unknown; unsaved?: { secret: string; why: string }[] } | Refusal>;
 };
 /** A module's declared secret, written through 3a's credential store; a stored value is never read back. */
 /** An empty `value` clears the secret. */
@@ -589,7 +589,7 @@ export function connectionRoutes(d: ConnectionDeps): Route[] {
       const module = ctx.params.module ?? "";
       if (!d.setup.flows(ctx.ws, module)) return refuse("unknown_module", `no module ${module} with a setup`);
       const r = await d.setup.run(ctx.ws, module, ctx.input.flow, ctx.input.step, ctx.input.input, { user, request: ctx.input.request ?? randomUUID() });
-      return "ok" in r ? { result: r.value } : r;
+      return "ok" in r ? { result: r.value, ...(r.unsaved ? { unsaved: r.unsaved } : {}) } : r;
     },
   });
 

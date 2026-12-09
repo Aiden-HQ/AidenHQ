@@ -29,6 +29,10 @@ test("Connect Slack asks for one token, one Allow and one app-level token; the r
   expect(ids("slack")).toEqual(["slack_config_token", "create_app", "slack_client_id", "allow", "slack_live_bot_token", "slack_live_app_token", "pair"]);
   expect(ids("slack-http")).toEqual(["slack_config_token", "create_app", "slack_client_id", "allow", "slack_live_bot_token", "slack_signing_secret", "events", "pair"]);
   for (const id of ["slack", "slack-app-update"]) expect((m.setup_flows ?? []).find((f) => f.id === id)?.steps.find((s) => s.kind === "action")?.remember).toEqual({ app_id: "slack_app_id" });
+  // Create makes a new app, so the old app's tokens must not stay saved and pass their paste steps by.
+  for (const id of ["slack", "slack-http"]) expect((m.setup_flows ?? []).find((f) => f.id === id)?.steps.find((s) => s.id === "create_app")?.forget).toEqual(["slack_live_bot_token", "slack_live_app_token"]);
+  // The update way asks for its own fresh config token: an owner reopening it is never left without one.
+  expect((m.setup_flows ?? []).find((f) => f.id === "slack-app-update")?.steps.map((s) => s.id)).toEqual(["slack_config_token", "update_app", "reinstall"]);
   expect(Object.entries(m.connections?.slack_config?.sends.create_app?.save ?? {})).toEqual([["/credentials/client_id", "slack_client_id"], ["/credentials/signing_secret", "slack_signing_secret"]]);
   expect(m.connections?.slack_config?.sends.create_agent_app?.save).toBeUndefined();
   // The setup token and agents' own apps are extras the owner may never start.

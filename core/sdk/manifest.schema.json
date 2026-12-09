@@ -1903,6 +1903,14 @@
                     "pattern": "^[a-z0-9][a-z0-9_-]*$"
                   }
                 },
+                "forget": {
+                  "maxItems": 8,
+                  "type": "array",
+                  "items": {
+                    "type": "string",
+                    "pattern": "^[a-z0-9][a-z0-9_-]*$"
+                  }
+                },
                 "if_unsaved": {
                   "type": "boolean",
                   "const": true

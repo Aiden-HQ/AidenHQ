@@ -1105,7 +1105,7 @@ export const ConnectionSetupFlows = z.object({
 });
 /** `request`: this press's own id; an action sent again with it runs once. */
 export const ConnectionSetupStep = z.object({ flow: z.string().max(80), step: z.string().max(80), input: z.record(z.string(), z.unknown()).default({}), request: z.string().min(8).max(100).optional() });
-export const ConnectionSetupDone = z.object({ result: z.unknown() });
+export const ConnectionSetupDone = z.object({ result: z.unknown(), unsaved: z.array(z.object({ secret: z.string(), why: z.string() })).optional() });
 /** `id: null` returns to the owner's own apps. */
 export const OrganisationChoice = z.object({ id: z.string().regex(/^[a-z][a-z0-9-]{1,40}$/).nullable() });
 export const OrganisationApplied = z.object({ ok: z.boolean(), results: z.array(z.object({ module: z.string(), secret: z.string(), ok: z.boolean(), why: z.string().optional() })) });

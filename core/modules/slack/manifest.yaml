@@ -587,6 +587,8 @@ setup_flows:
         text: AidenHQ makes your Slack app, named after this instance, and keeps its sign-in details for you.
         # Slack's answer names the new app: the sign-in then installs its bot, and the steps below link straight to it.
         remember: { app_id: slack_app_id }
+        # A new app invalidates the old app's bot and app-level tokens: clear them so each paste asks again.
+        forget: [slack_live_bot_token, slack_live_app_token]
         args:
           # The instance's one Slack app carries the bot too.
           part: advanced
@@ -663,6 +665,8 @@ setup_flows:
         text: AidenHQ makes your Slack app, named after this instance, and keeps its sign-in details for you.
         # Slack's answer names the new app: the sign-in then installs its bot, and the steps below link straight to it.
         remember: { app_id: slack_app_id }
+        # A new app invalidates the old app's bot and app-level tokens: clear them so each paste asks again.
+        forget: [slack_live_bot_token, slack_live_app_token]
         args:
           # The instance's one Slack app carries the bot too.
           part: advanced
@@ -719,6 +723,14 @@ setup_flows:
   - id: slack-app-update
     label: Update the Slack app
     steps:
+      - id: slack_config_token
+        kind: paste
+        secret: slack_config_token
+        title: Slack config token
+        text: |
+          Paste a fresh **Slack config token**: open [Slack's app page](https://api.slack.com/apps), scroll to **Your App Configuration Tokens**, press **Generate Token**, then copy the **Access Token** (it starts xoxe.xoxp-).
+
+          It lasts 12 hours, and this update needs it.
       - id: update_app
         kind: action
         op: setup:slack_config.update_app
@@ -750,7 +762,6 @@ pages:
     order: 30
     connection: slack_config
     tools:
-      - create_app
       - create_agent_app
       - update_app
     settings:
