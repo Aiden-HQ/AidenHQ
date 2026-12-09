@@ -19,7 +19,7 @@ export { diskUsage, ONEOFF_LABEL, ONEOFF_STOPPED_MS, inspected, reclaimDocker, r
 export { GRAFANA_TOKEN_MS, ensureGrafanaToken, startGrafanaToken, type GrafanaTokenDeps } from "./grafana-token.ts";
 export { HOST_METRICS_MS, TEXTFILE_VOLUME, renderContainers, renderUnits, startHostMetrics, textfileDir, writeAtomic, writeHostMetrics, type DockerDfCache, type HostMetricsDeps } from "./host-metrics.ts";
 export { Connections, CutoverPhase, CutoverState, KEPT_UNITS, LEGACY_UNITS, checkedProblems, checkpointRefusal, cutoverResume, cutoverSettled, cutoverStep, isLegacyUnit, unknownUnits, ciRunnerCounts, ciRunnersValue, type CutoverResult, type LegacyContainer, type LegacyUnit, type Resume } from "./decide-cutover.ts";
-export { CLAIMED_MS, DRAIN_MS, afterGood, cutover, cutoverCli, cutoverDryRun, type CutoverDeps, type CutoverOpts } from "./cutover.ts";
+export { CLAIMED_MS, DRAIN_MS, afterGood, carryExposure, cutover, cutoverCli, cutoverDryRun, type CutoverDeps, type CutoverOpts } from "./cutover.ts";
 export { LAYOUT_MARK, cutoverCore, cutoverPaths, type CoreSide, type CoreSideDeps, type CutoverPaths } from "./cutover-core.ts";
 export { FreezeStatus, OPEN_SQL, PC_RESET_SH, QUIESCE_SQL, RESET_SQL, TERMINATE_SQL, WRITABLE_SESSION, hasWarehouse, isWarehouse, legacyHost, type LegacyHost, type LegacyMounts, type Leftovers, type LegacyRecord, type WarehouseAccess } from "./legacy-host.ts";
 export { LegacyReclaim, ROLLBACK_WINDOW_MS, decideLegacyReclaim, planLegacyReclaim, reclaimLegacy, windowEnd, type LegacyReclaimDeps, type LegacyReclaimStep } from "./legacy-reclaim.ts";
