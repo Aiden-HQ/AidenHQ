@@ -127,7 +127,11 @@ export async function list(ctx: HostApi): Promise<unknown> {
       return { ...a, status: await status(ctx, name), last, ...(last === null ? { pending_first_deploy: true } : {}), ...(open ? { incident: { kind: String(open.kind), detail: String(open.detail), at: String(open.at) } } : {}), ...(build ? { build } : {}) };
     }),
   );
-  return [...listed, ...[...builds.values()].map((build) => ({ name: isMap(build) ? build.name : "", status: null, last: null, build_only: true, build }))];
+  const out = await ctx.host("apps.hidden", {});
+  const hidden = isMap(out) ? num(out.count) : 0;
+  // Named, never dropped: apps this caller doesn't act on aren't listed, and an empty answer must not read as "no apps".
+  const note = hidden > 0 ? [{ not_listed: hidden, why: `${hidden} more app${hidden === 1 ? " exists" : "s exist"} that you can't read here: this list holds the apps you own (the apps platform's own agents see every app); the board's Apps page shows them all` }] : [];
+  return [...listed, ...[...builds.values()].map((build) => ({ name: isMap(build) ? build.name : "", status: null, last: null, build_only: true, build })), ...note];
 }
 
 export async function show(input: unknown, ctx: HostApi): Promise<unknown> {
