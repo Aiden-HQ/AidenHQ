@@ -197,8 +197,9 @@ async function channelPage(env: Env, channel: string, from: From, state: State, 
   // reads them, and ends by deleting them.
   const walk = from.until === undefined ? "live" : "history";
   const key = (k: string) => `${walk}.${k}`;
-  // The walk that resumed from the unprefixed keys (it has none of its own yet) is the one that ends by deleting them; the other walk's pages never do.
-  const legacy = !first && state[key("newest")] === undefined;
+  // The unprefixed keys of a walk paused before the split are cleared by the history walk's end alone: a live walk may read them to
+  // resume but never deletes them, so it can't take away what a paused history walk is waiting on.
+  const legacy = walk === "history";
   const held = (k: string) => strings(state[key(k)] ?? (first ? undefined : state[k]));
   const now = env.now();
   const since = Date.parse(from.since);

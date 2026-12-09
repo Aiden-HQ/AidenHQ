@@ -557,7 +557,7 @@ test("a live page between a history walk's pause and its resume leaves the walk'
   expect(again.page.next?.page).toBe("D1p2");
 });
 
-test("a walk paused before the live and history keys were split resumes from its unprefixed state, then clears it", async () => {
+test("a walk paused before the live and history keys were split resumes from its unprefixed state; only the history walk clears it", async () => {
   const env = homeEnv(tapeEnv());
   const legacy = { pending: [], after: ["D1p2"], newest: ["1701000100"], readFrom: [tsAt(NOW)] };
   for (const until of [undefined, ISO(NOW - 1000)]) {
@@ -566,7 +566,8 @@ test("a walk paused before the live and history keys were split resumes from its
     expect(again.page.next?.page).toBe("D1p2");
     const last = await fetchScope(env, "D1", { ...from("D1", "D1p2"), ...(until ? { until } : {}) }, legacy);
     if (!("page" in last)) throw new Error("no page");
-    expect(last.page.state?.del).toContain("after");
+    if (until) expect(last.page.state?.del).toContain("after");
+    else expect(last.page.state?.del).not.toContain("after");
   }
 });
 
@@ -577,6 +578,11 @@ test("a live walk that is mid-way and finishes leaves a paused unprefixed histor
   if (!("page" in last)) throw new Error("no page");
   expect(last.page.state?.del).toContain("live.after");
   expect(last.page.state?.del).not.toContain("after");
+  // The same when the live walk itself resumed from the unprefixed keys (a walk paused before the upgrade): the history walk's keys stay.
+  const resumed = await fetchScope(env, "D1", from("D1", "D1p2"), { pending: [], after: ["D1p2"], newest: ["1701000100"], readFrom: [tsAt(NOW)] });
+  if (!("page" in resumed)) throw new Error("no page");
+  expect(resumed.page.state?.del).not.toContain("after");
+  expect(resumed.page.state?.del).not.toContain("pending");
   expect(last.page.state?.del).not.toContain("pending");
 });
 
