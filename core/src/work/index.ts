@@ -2,7 +2,7 @@ export { BUCKETS, edit, PRIORITIES, markRead, merge, order, plan, seen, skipStep
 export { serialPass } from "./loop.ts";
 export { annotateClosedTasks, namedTasks } from "./stale-refs.ts";
 export { askNotice, attemptHandler, type AskRoute, boxAttempt, itemOwner, stopRun, type AttemptBody, type AttemptCtx, type Outcome, type ReplyTarget } from "./attempt.ts";
-export { pendingStep, taskStep, type Filer, type PendingState, type Requester, type TaskState, type WaitOn } from "./decide.ts";
+export { HELD, pendingStep, taskStep, type Filer, type PendingState, type Requester, type TaskState, type WaitOn } from "./decide.ts";
 export { agentReview, CATALOG_SECTIONS, connectionGrants, fleetCatalog, fleetCosts, fleetStatus } from "./fleet.ts";
 export { blockedCycles, normalizeError, pingPong, repeatedFailures, spendSpike } from "./fleet-detector.ts";
 export { coachDue, dueList, linkedAsks, linkedSaid, ownerCards, ownerRecheck, readLinked, recheckRows, RecheckSlice, recordReview, unstampRecheck, REF_ID, reviewHistory } from "./fleet-steward.ts";

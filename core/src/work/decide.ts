@@ -168,6 +168,10 @@ type PendingEffect =
   | { kind: "end_item"; item: string; as: "done" | "abandoned" }
   | { kind: "event"; event: string; body?: Record<string, unknown> };
 
+// The due time of input recorded for its agent's next wake that never starts a run by itself (a child's progress reply).
+// Year 9999, so it round-trips through timestamptz in any session timezone.
+export const HELD = new Date("9999-12-31T00:00:00Z");
+
 const spawnKey = (agent: AgentId, task: TaskId, seq: number) => `attempt:${agent}:${task}:${seq}`;
 
 const eligible = (p: PendingState, now: Date) =>
@@ -203,10 +207,12 @@ export function pendingStep(p: PendingState, e: PendingEvent): { state: PendingS
   const effects: PendingEffect[] = [];
   switch (e.kind) {
     case "enqueue": {
-      // Owed input keeps the earliest due time; the first input after everything was acked sets its own.
-      const owed = p.revision > p.acked;
+      // Owed input keeps the earliest due time; the first input past the item in hand (or past everything acked) sets its own,
+      // so a held input arriving during a run never inherits the run's due time.
+      const owed = p.revision > (p.item?.toRev ?? p.acked);
       const next = { ...p, revision: p.revision + 1n, dueAt: owed && p.dueAt < e.due ? p.dueAt : e.due };
-      const kept = abandonFailed(next, effects);
+      // A held input waits for a real wake: it never supersedes a failed item.
+      const kept = e.due >= HELD ? next : abandonFailed(next, effects);
       return e.hold ? { state: kept, effects } : spawnIfDue(kept, e.now, effects);
     }
     case "due":

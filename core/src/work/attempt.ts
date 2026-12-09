@@ -6,9 +6,9 @@ import type { Store, Tx } from "../store/index.ts";
 import { plan, type Priority } from "./board.ts";
 import type { ToolAttempt, ToolResult, ToolStep } from "../writes/index.ts";
 import { requesterOf } from "./requester.ts";
+import { HELD } from "./decide.ts";
 import { annotateClosedTasks } from "./stale-refs.ts";
 import { recordNotice } from "../events/index.ts";
-import { NEVER } from "../schedule/index.ts";
 import {
   applyPending,
   applyTask,
@@ -92,7 +92,7 @@ export type AttemptCtx = {
   conversationReply(name: string, text: string): Promise<ToolResult | undefined>;
 };
 // `reply` is posted once by finish, and reaches an agent requester: as `child.done` when the run closes its task, else as
-// `child.progress`, held for the requester's next wake. `close` closes the attempt's own task at finish, the only point where
+// `child.progress`, held (`HELD`) for the requester's next wake. `close` closes the attempt's own task at finish, the only point where
 // that cannot refuse its own outcome.
 // `note` (legacy's silent reply) is posted on the task by finish too, relayed to no channel, and reaches the requester as `reply` does.
 // `unfinished`: the run did not finish (its box was stopped, timed out or its harness failed) and says why: the attempt is
@@ -324,23 +324,25 @@ export function attemptHandler(deps: AttemptDeps, body: AttemptBody): Handler {
             }
             if (out.note) await notice(w, i.task, { body: out.note, by: actor, effectKey: effectKey(i.item, "finish:note"), item: i.item });
             const next = await applyPending(w, { agent: i.agent, task: i.task }, { kind: "finished", run: ref.attempt, now: w.now() });
-            // The requesting agent hears in this same transaction when the child closes (with its answer, if any) or, from a child that did
-            // not finish, that it failed (as `end` tells it, under the same key), so it never waits on a child that stopped. A reply from
-            // a child that stays open is progress: recorded for the requester, due never, so it wakes no one and its next wake reads it.
+            // The requesting agent hears in this same transaction when the child closes with an answer or, from a child that did not
+            // finish, that it failed (as `end` tells it, under the same key), so it never waits on a child that stopped. A reply from a
+            // child that stays open (its close deferred for newer input included) is progress: held, so it wakes no one and the
+            // requester's next wake reads it. A child ending NO_REPLY tells nobody.
+            // After P3, and only when nothing newer is owed: input that arrived during the run is the next item's, and closing
+            // now would ack it unread.
+            const closing = out.close !== undefined && next.revision <= next.acked;
             const answer = out.reply || out.note;
-            const requester = answer || out.close || ended.kind === "failed" ? await requesterOf(w, i.task) : undefined;
+            const requester = answer || ended.kind === "failed" ? await requesterOf(w, i.task) : undefined;
             if (requester?.kind === "agent") {
               if (ended.kind === "failed") {
                 const body = { kind: "child.failed", child: i.task, number: await numberOf(w, i.task), why: ended.why };
                 await enqueue(w, { agent: requester.agent, task: requester.task, key: `failed:${ref.attempt}`, input: { sender: actor, authority: ref.authority, body } });
-              } else {
-                const body = { kind: out.close ? "child.done" : "child.progress", child: i.task, ...(answer ? { reply: answer } : {}) };
-                await enqueue(w, { agent: requester.agent, task: requester.task, key: `done:${i.item}`, ...(out.close ? {} : { due: NEVER }), input: { sender: actor, authority: ref.authority, body } });
+              } else if (answer) {
+                const body = { kind: closing ? "child.done" : "child.progress", child: i.task, reply: answer };
+                await enqueue(w, { agent: requester.agent, task: requester.task, key: `done:${i.item}`, ...(closing ? {} : { due: HELD }), input: { sender: actor, authority: ref.authority, body } });
               }
             }
-            // After P3, and only when nothing newer is owed: input that arrived during the run is the next item's, and closing
-            // now would ack it unread.
-            if (out.close && next.revision <= next.acked) await close(w, i.task, out.close, actor);
+            if (closing && out.close) await close(w, i.task, out.close, actor);
             if (ended.kind === "failed") await emit(w, "attempt.failed", { actor, task: i.task, body: { why: ended.why }, sourceId: `attempt.failed:${ref.attempt}:${ref.fence}` });
             else await emit(w, "attempt.done", { actor, task: i.task, sourceId: `attempt.done:${ref.attempt}` });
             return ended;

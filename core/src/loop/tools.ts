@@ -9,7 +9,7 @@ import { NOTICE_CURSOR, NOTIFY_LIMIT, notifyBrake, recentNotices } from "../noti
 import { ModelError, type Role, type TurnRequest } from "../models/index.ts";
 import { holds, TASK_USD } from "../policy/index.ts";
 import { setBySql, type Store, type Tx } from "../store/index.ts";
-import { agentReview, annotateClosedTasks, assign, comment, fleetStatus, OWNER_CALL_DOC, OwnerCall, ownerGate, PRIORITIES, questionRoute, reopen, startsWork, subjectOf, type AttemptCtx } from "../work/index.ts";
+import { agentReview, annotateClosedTasks, assign, comment, fleetStatus, HELD, OWNER_CALL_DOC, OwnerCall, ownerGate, PRIORITIES, questionRoute, reopen, startsWork, subjectOf, type AttemptCtx } from "../work/index.ts";
 import { ownerHolder, resolveHolder } from "./assignee.ts";
 import { toolView } from "./context.ts";
 import { cap, fence, head, stripHidden } from "./fence.ts";
@@ -400,16 +400,16 @@ ${fence(r.reply, "answer")}`);
       const rows = await read(async (tx) => {
         const due = p.due === true;
         const { rows } = await tx.query(
-          `select t.number, t.title, t.status, least(case when pe.due_at > $5 and pe.revision > pe.acked then pe.due_at end, k.due_at) as due_at from core.tasks t
+          `select t.number, t.title, t.status, least(case when pe.due_at > $5 and pe.due_at < $10 and pe.revision > pe.acked then pe.due_at end, k.due_at) as due_at from core.tasks t
            left join core.pending pe on pe.workspace_id = t.workspace_id and pe.task_id = t.id and pe.agent_id = t.assignee_agent_id
            left join lateral (select min(due_at) as due_at from core.wakes k where k.workspace_id = t.workspace_id and k.task_id = t.id and k.agent_id = $3 and k.agent_id = t.assignee_agent_id and k.due_at > $5) k on true
            where t.workspace_id = $1 and (case when $7::timestamptz is null then t.status not in ('done', 'cancelled') else t.status = 'done' and exists (select 1 from events.log l where l.workspace_id = t.workspace_id and l.task_id = t.id and l.kind = 'task.done' and l.at >= $7) end)
              and ($2::boolean is not true or t.assignee_agent_id = $3)
-             and ($4::boolean is not true or (t.assignee_agent_id = $3 and ((pe.due_at > $5 and pe.revision > pe.acked) or k.due_at is not null)))
+             and ($4::boolean is not true or (t.assignee_agent_id = $3 and ((pe.due_at > $5 and pe.due_at < $10 and pe.revision > pe.acked) or k.due_at is not null)))
              and ($6::text is null or $6 = any(t.labels))
              and ($8::bigint is null or t.number < $8)
            order by t.number desc limit $9`,
-          [ws, p.mine === true || due, a.agent, due, e.now(), p.label ?? null, p.done_since ?? null, before, left + 1],
+          [ws, p.mine === true || due, a.agent, due, e.now(), p.label ?? null, p.done_since ?? null, before, left + 1, HELD],
         );
         return rows.map((r) => ({ number: Number(r.number), title: String(r.title), status: String(r.status), due: r.due_at instanceof Date ? r.due_at.toISOString() : null }));
       });

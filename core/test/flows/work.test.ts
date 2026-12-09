@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, test } from "bun:test";
 import { randomUUID } from "node:crypto";
 import { AgentId, AttemptId, TaskId, UserId, WriteId, type Actor } from "../../src/kinds/index.ts";
-import { applyPending, assign, comment, pendingStep, taskStep, type PendingState, type TaskState, type WaitOn } from "../../src/work/index.ts";
+import { applyPending, assign, comment, HELD, pendingStep, taskStep, type PendingState, type TaskState, type WaitOn } from "../../src/work/index.ts";
 import { external, world, type World } from "../fixture.ts";
 
 const A = AgentId.parse(randomUUID());
@@ -68,6 +68,21 @@ describe("reducers", () => {
     const r = pendingStep(p, { kind: "finished", run: spawns[0] ?? "", now: t0 });
     expect([r.state.acked, r.state.item?.fromRev, r.state.item?.toRev]).toEqual([1n, 1n, 3n]);
     expect(kinds(r.effects)).toEqual(["end_item", "open_item", "spawn"]);
+  });
+
+  test("a held input starts nothing: not after the run in hand, and it never drops a failed item", () => {
+    const started = pendingStep(fresh, { kind: "enqueue", due: t0, now: t0 }).state;
+    const held = pendingStep(started, { kind: "enqueue", due: HELD, now: t0 });
+    expect(kinds(held.effects)).toEqual([]);
+    const done = pendingStep(held.state, { kind: "finished", run: started.liveRun ?? "", now: at(5) });
+    expect([kinds(done.effects), done.state.revision, done.state.acked]).toEqual([["end_item"], 2n, 1n]);
+    // A real wake then runs both.
+    const woken = pendingStep(done.state, { kind: "enqueue", due: at(6), now: at(6) });
+    expect([kinds(woken.effects), woken.state.item?.fromRev, woken.state.item?.toRev]).toEqual([["open_item", "spawn"], 1n, 3n]);
+    // On a failed item, a held input leaves the item for its retry.
+    const failed = pendingStep(started, { kind: "failed", run: started.liveRun ?? "", now: t0 }).state;
+    const kept = pendingStep(failed, { kind: "enqueue", due: HELD, now: t0 });
+    expect([kinds(kept.effects), kept.state.item?.id, kept.state.failedRev]).toEqual([[], failed.item?.id, 1n]);
   });
 
   test("a run cut short by its agent going off leaves its input owed, with nothing failed", () => {
