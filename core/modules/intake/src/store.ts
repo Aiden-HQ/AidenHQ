@@ -50,11 +50,9 @@ export function asEv(v: unknown): Ev | undefined {
   return ev;
 }
 
-const origin = (v: unknown): Origin => (v === "owner" || v === "learned" ? v : "learned");
-
 export async function storedRules(q: Query): Promise<Rule[]> {
-  const { rows } = await q("select id, origin, match, action, key, name, source from rules order by case origin when 'owner' then 0 else 1 end, id");
-  return rows.map((r) => ({ id: Number(r.id), origin: origin(r.origin), match: asMatch(r.match), action: String(r.action), key: s(r.key) ?? null, name: s(r.name) ?? null, source: String(r.source) }));
+  const { rows } = await q("select id, match, action, key, name, source from rules where origin = 'owner' order by id");
+  return rows.map((r) => ({ id: Number(r.id), origin: "owner" as const, match: asMatch(r.match), action: String(r.action), key: s(r.key) ?? null, name: s(r.name) ?? null, source: String(r.source) }));
 }
 
 type Entry = { contributor: string; id: string; entry: unknown };
@@ -101,8 +99,8 @@ export async function refuser(host: HostApi["host"], connections: string[]): Pro
 }
 
 export type Base = Omit<Ctx, "marker">;
-/** The rules in their order (owner, module, learned, builtin), the source names and the directory for the connections. */
+/** The rules in their order (owner, module, builtin), the source names and the directory for the connections. */
 export async function base(ctx: HostApi, q: Query, connections: string[] = []): Promise<Base> {
   const [stored, mod, sources, refuse] = await Promise.all([storedRules(q), moduleRules(ctx.host), sourceDecls(ctx.host), refuser(ctx.host, connections)]);
-  return { rules: [...stored.filter((r) => r.origin === "owner"), ...mod, ...stored.filter((r) => r.origin === "learned"), ...BUILTIN], refuse, sources };
+  return { rules: [...stored, ...mod, ...BUILTIN], refuse, sources };
 }

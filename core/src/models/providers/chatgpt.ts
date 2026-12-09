@@ -178,6 +178,7 @@ export function createChatGPT(o: TokenPorts & { apiBase?: string }): Provider {
         default: { model: pro && sol ? sol : luna, effort: "" },
         checker: { model: luna, effort: "" },
         advisor: { model: sol ?? luna, effort: "high" },
+        vision: { model: sol ?? luna, effort: "medium" },
       };
     },
     async prices(): Promise<CatalogModel[]> {

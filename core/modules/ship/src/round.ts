@@ -94,7 +94,8 @@ export function conventionalTitle(title: string): string | undefined {
 export function wantedAll(s: Settings, f: Facts, b: Pick<Book, "carry" | "carryHead" | "threads">): Fix[] {
   const out: Fix[] = [];
   if (f.dirty && s.fix.includes("conflicts")) out.push("conflicts");
-  if (f.checks.state === "red" && s.fix.includes("ci")) out.push("ci");
+  // A part of the check list decides nothing: a red run whose newer green one is on an unread page is no red at all.
+  if (f.checks.state === "red" && f.checks.complete && s.fix.includes("ci")) out.push("ci");
   // An open thread no task was asked to answer is asked for once; after that fix it is resolved, not fixed again.
   const unasked = f.threads.some((t) => !b.threads.before.includes(t.comment) && !b.threads.here?.ids.includes(t.comment));
   if ((f.member_comments > 0 || f.open_findings > 0 || unasked) && s.fix.includes("review")) out.push("review");
@@ -174,6 +175,7 @@ export function decide(s: Settings, b: Book, f: Facts, paused: boolean): Decisio
     if (b.asked.resolve >= LAND_MS) return { kind: "hold", hold: "stall", why: "a review thread is still open after Ship resolved it: a person resolves it" };
     return { kind: "idle", why: "the review threads are being resolved" };
   }
+  if (!f.checks.complete) return { kind: "idle", why: "its checks could not all be read" };
   if (f.checks.state === "pending") {
     // Only a re-run GitHub took starts the wait for a hold; one refused (no stuck job yet: checks still really running) is
     // asked again after as long, and the PR merges as usual once its checks pass.

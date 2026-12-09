@@ -88,10 +88,11 @@ export async function ownerSave(tx: Tx, ws: WorkspaceId, user: UserId, changes: 
 
 /**
  * An agent never undoes the owner's own settings change: a subject whose newest revision is a person's (the owner's account,
- * or their attested channel) changes only on the owner's own words (`quote`, when the path can carry one) that name each such subject: `named` says whether the quote does. Read under the same
- * locks at prepare and execute; every write path an agent reaches (`change_settings`, a module's writer tool) applies it.
+ * or their attested channel) changes only on the owner's own words (`quote`, when the path can carry one) that name each such
+ * subject and are not older than that revision: `named` says whether the quote does. Read under the same locks at prepare and
+ * execute; every write path an agent reaches (`change_settings`, a module's writer tool) applies it.
  */
-export async function ownerSet(tx: Tx, ws: WorkspaceId, effective: { key: string }[], named?: (key: string) => Promise<boolean>): Promise<Refusal | undefined> {
+export async function ownerSet(tx: Tx, ws: WorkspaceId, effective: { key: string }[], named?: (key: string, at: Date) => Promise<boolean>): Promise<Refusal | undefined> {
   const theirs: { key: string; via: string; at: Date }[] = [];
   for (const e of effective) {
     const { rows } = await tx.query(
@@ -107,7 +108,7 @@ export async function ownerSet(tx: Tx, ws: WorkspaceId, effective: { key: string
   if (!first) return undefined;
   if (named !== undefined) {
     let all = true;
-    for (const t of theirs) all = all && (await named(t.key));
+    for (const t of theirs) all = all && (await named(t.key, t.at));
     if (all) return undefined;
   }
   const many = theirs.length > 1;

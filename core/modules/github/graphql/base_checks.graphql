@@ -1,0 +1,29 @@
+# One page of a pull request's base check contexts, from a cursor. The merge rule reads the base only to tell whether the
+# PR's aggregate gate is still to come, so a page needs each check's name and nothing else.
+query BaseChecks($owner: String!, $name: String!, $number: Int!, $baseAfter: String) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      number
+      state
+      headRefOid
+      baseRefName
+      baseRef {
+        target {
+          ... on Commit {
+            oid
+            statusCheckRollup {
+              contexts(first: 100, after: $baseAfter) {
+                pageInfo { hasNextPage endCursor }
+                nodes {
+                  __typename
+                  ... on CheckRun { name }
+                  ... on StatusContext { context }
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

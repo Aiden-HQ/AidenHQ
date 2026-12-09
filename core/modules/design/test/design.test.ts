@@ -56,7 +56,15 @@ test("a deployed ui_testing app gets one review", async () => {
   await setting(h, "ui_testing", { apps: [APP, { name: "other", url: "https://o.example.com", schedule: "on-request" }] });
   const first = event("app.deployed", "acme");
   const got = await deliver(h, "on_apps", [first, event("app.deployed", "other")]);
-  expect(got).toEqual([expect.objectContaining({ kind: "create_task", agent: "ui-reviewer", position: first.position, markers: [expect.stringMatching(/^design:pass:acme:r-/)] })]);
+  expect(got).toEqual([
+    expect.objectContaining({
+      kind: "create_task",
+      agent: "ui-reviewer",
+      position: first.position,
+      markers: [expect.stringMatching(/^design:pass:acme:r-/)],
+      body: expect.stringContaining("Models: design role:vision"),
+    }),
+  ]);
   // A second deploy while the pass runs files nothing; a replay of the first returns its task and no second run.
   expect(await deliver(h, "on_apps", [event("app.deployed", "acme")])).toEqual([]);
   expect(await deliver(h, "on_apps", [first])).toHaveLength(1);

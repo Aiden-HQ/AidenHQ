@@ -7,7 +7,7 @@ import type { ToolResult } from "../writes/index.ts";
 import { serialPass } from "./loop.ts";
 import { routineModel } from "./routine-model.ts";
 import { matches, Selector, type SelectedEvent } from "./selector.ts";
-import { applyPending, attachOnce, authorityFor, chatTask, claimEffect, comment, createTask, emit, enqueue, eventConversation, recordEffect, stop, type Conversation, type W, type WorkDeps } from "./tasks.ts";
+import { applyPending, attachOnce, authorityFor, chatTask, claimEffect, close, comment, createTask, emit, enqueue, eventConversation, filedByModule, notice, recordEffect, stop, type Conversation, type W, type WorkDeps } from "./tasks.ts";
 
 // An event as a subscriber receives it: owner fields from a connection that does not attest are stripped, and a held or
 // pending event (a summoned conversation's) is flagged for module subscribers, which still see it.
@@ -50,6 +50,10 @@ export const Effect = z.discriminatedUnion("kind", [
   z.strictObject({ kind: z.literal("comment"), position, task: TaskId, body: z.string().min(1).max(100_000) }),
   // The same words, once, on each open task (open or waiting on the owner) carrying any of `markers`, the module's own key for the work: none is no error.
   z.strictObject({ kind: z.literal("comment_marked"), position, markers: z.array(z.string().min(1).max(500)).min(1).max(20), body: z.string().min(1).max(100_000) }),
+  // Ends each open task carrying any of `markers` that this module's own subscriber filed (create_task): cancelled, its run
+  // superseded and its computer stopped, with `body` as a notice that wakes no one. Any other task with the marker is left be,
+  // and so is one waiting on a delivery whose outcome is unknown.
+  z.strictObject({ kind: z.literal("close_marked"), position, markers: z.array(z.string().min(1).max(500)).min(1).max(20), body: z.string().min(1).max(100_000) }),
   // The owner's own reply from a source (a Slack tap), authored as the event's attested owner: refused unless that event
   // carries owner authority. With `wait`, it answers only that wait while the task still waits on it; without, it never
   // answers a question the task is waiting on the owner for. `exact` (a button's press): it answers that wait only while the task waits on it, and a question since answered refuses it. Its outcome comes back to the module alone, as its own `reply.outcome`
@@ -119,6 +123,9 @@ const BATCH = 100;
 // (`deploy.settled`: release, product commit, previous, time, repository), and a problem the kernel's own check found after
 // an update (`upgrade.problem`: a public-safe report, src/lifecycle/problems.ts).
 const PUBLIC_CORE = new Set(["task.created", "task.assigned", "task.owner_replied", "task.done", "task.cancelled", "task.reopened", "check.finished", "host.alert", "deploy.settled", "upgrade.problem"]);
+// A run starting on a task: reaches a module subscription only when its selector names the kind (a module that owns the work
+// can end a task whose cause is gone before it works); a `core` subscription naming no kinds never gets it.
+const NAMED_CORE = new Set(["attempt.started"]);
 // A module subscription naming `core` also reads `settings.changed`, narrowed to the setting keys that module declares
 // (`{ revision, keys }`); a change to none of them does not reach it. Agents' subscriptions never read it.
 const SETTINGS_CHANGED = "settings.changed";
@@ -428,10 +435,10 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
       if (copy && routes.get(e.position) !== "released") continue;
       if (receipt(e) && e.source !== s.module) continue;
       // Kernel events reach only a subscription that names `core`, and only the task lifecycle with its public body (and
-      // the module's own settings changes).
+      // the module's own settings changes, and a run's start where the selector names it).
       const kernel = e.source === "core";
       const settings = kernel && e.kind === SETTINGS_CHANGED ? ownSettings(e.body, s.module) : undefined;
-      if (kernel && (s.filter.connection !== "core" || !(PUBLIC_CORE.has(e.kind) || settings))) continue;
+      if (kernel && (s.filter.connection !== "core" || !(PUBLIC_CORE.has(e.kind) || settings || (NAMED_CORE.has(e.kind) && s.filter.kind?.includes(e.kind))))) continue;
       // A module's emitted events are selected only by naming their producer: a `*` selector never takes them, so an
       // emitting wildcard subscriber cannot feed itself. Other host bookkeeping (notices) reaches no module.
       const source = kernel ? undefined : connectionOf(e);
@@ -464,16 +471,22 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
   // moves past it, so a subscription never stalls.
   // Each parked subscription's resume time. In memory: a restart asks the module again, and a module that still knows the reset answers at once.
   const parked = new Map<string, number>();
+  // After a failed batch, its rows are read one at a time until the cursor is past them: a batch that fails only as a whole (too
+  // slow together) is worked through event by event, and one event failing alone is poisoned, instead of a full batch failing again
+  // each time a single event succeeds. In memory: a restart meets the failure once more first.
+  const shrunk = new Map<string, bigint>();
   const modulePass = async (s: z.infer<typeof ModuleSub>) => {
     const calls = ports.subscribers;
     if (!calls) return;
     const until = parked.get(s.id);
     if (until !== undefined && until > deps.now().getTime()) return;
     parked.delete(s.id);
+    const single = s.tries > 0 || (shrunk.get(s.id) ?? -1n) > s.position;
+    if (!single) shrunk.delete(s.id);
     const batch = await store.tx(async (tx) => {
       const through = await ceiling(tx, s.workspace_id);
       if (through === undefined || through <= s.position) return undefined;
-      const { rows, gap, prunedThrough } = await read(tx, s.workspace_id, s.position, { limit: s.tries > 0 ? 1 : MODULE_BATCH, through });
+      const { rows, gap, prunedThrough } = await read(tx, s.workspace_id, s.position, { limit: single ? 1 : MODULE_BATCH, through });
       if (gap) {
         const locked = await tx.query("select 1 from core.subscriptions where workspace_id = $1 and id = $2 and position = $3 and state = 'active' for update skip locked", [s.workspace_id, s.id, s.position.toString()]);
         if (locked.rowCount) await behind(tx, s.workspace_id, s.id, s.position, prunedThrough);
@@ -495,6 +508,7 @@ export function startConsumer(store: Store, deps: WorkDeps, o: { backstopMs?: nu
     const failed = (error: string) =>
       store.tx(async (tx) => {
         if (!(await stillAt(tx, s))) return;
+        if (last.position > (shrunk.get(s.id) ?? -1n)) shrunk.set(s.id, last.position);
         const tries = s.tries + 1;
         const first = batch.rows[0];
         if (tries >= POISON_TRIES && batch.rows.length === 1 && first) {
@@ -757,6 +771,25 @@ async function applyEach(w: W, s: { id: string; module: string; handler: string 
           const assignee = AgentId.nullable().parse(row.assignee_agent_id ?? null);
           if (assignee) targets.set(`${assignee}:${task}`, { agent: assignee, task });
           await comment(w, task, { body: e.body, by: { kind: "system" }, effect: { key: `${k}:${i}`, item }, hold: true });
+        }
+        break;
+      }
+      case "close_marked": {
+        // Rows locked in one order, as comment_marked takes them; each close is keyed by its task, so a redelivery closes nothing twice.
+        const open = await w.tx.query(
+          `select t.id from core.tasks t
+           where t.workspace_id = $1 and t.status in ('open', 'waiting_owner')
+             and exists (select 1 from core.task_markers m where m.workspace_id = t.workspace_id and m.task_id = t.id and m.marker = any($2::text[]))
+             and ${filedByModule("$3")}
+             -- A send whose delivery is unknown is the owner's to resolve first (as a stop refuses): that task stays.
+             and t.waiting_on->>'kind' is distinct from 'delivery'
+           order by t.id for no key update`,
+          [w.ws, e.markers, s.module],
+        );
+        for (const row of open.rows) {
+          const task = TaskId.parse(row.id);
+          await notice(w, task, { body: e.body, by: { kind: "system" }, effectKey: `${k}:notice:${task}`, item });
+          await close(w, task, "cancelled", { kind: "system" }, { key: `${k}:close:${task}`, item });
         }
         break;
       }

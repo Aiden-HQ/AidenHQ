@@ -1,7 +1,7 @@
 ---
 name: triage
 description: "Judges the items Intake's rules left for judgment, from every source (email, Slack, Telegram, WhatsApp and any new one): nothing, a task for the owner, a task for the teammate whose description fits, a note on an open task, or (rarely) an alert, each recorded with intake_decide. Use on the Intake judgment run."
-tools: [ intake.intake_items, intake.intake_decisions_recent, intake.intake_decide, intake.intake_rule_learn, core.task_create, core.task_comment, core.task_close, core.task_search, core.team, core.notify ]
+tools: [ intake.intake_items, intake.intake_decisions_recent, intake.intake_decide, core.task_create, core.task_comment, core.task_close, core.task_search, core.team, core.notify ]
 ---
 
 # Intake judgment
@@ -12,7 +12,7 @@ Intake has already settled most items in code: automated mail and bots set aside
 
 1. `intake_items`, then again with `after` set to `next` until `done`. An item has `item` (its id), `conversation` (its task marker without `source:`), `connection`, `resource`, `kind`, `author`, `author_name`, `at`, `url`, `labels`, `data`, `text`, `answered` (with `answered_at`) when the owner wrote in its conversation after it, `open_task` (its number) when its conversation already has one, and `code_decided` when Intake's rules decided it. An item marked `answered` is settled in code as `nothing` even if you record `owner` for it: the ask it carries has been answered.
 2. Decide each item (below). Open a full thread (`gmail_read_thread`, the chat reads) only for an item that may need someone, or when `truncated` says the text is cut.
-3. `intake_decide` with every item's outcome, at most 20 per call. When its answer lists `close`, close each of those tasks (`task_close`, `cancelled`, note "Answered in its conversation before this task was filed."). When it lists `propose`, call `intake_rule_learn` once for each with its `key` and `action`.
+3. `intake_decide` with every item's outcome, at most 20 per call. When its answer lists `close`, close each of those tasks (`task_close`, `cancelled`, note "Answered in its conversation before this task was filed.").
 4. Finish the run with a count line, e.g. "41 items: 35 nothing, 3 owner tasks, 1 for a teammate, 1 note, 1 alert". Your run's task is Intake's standing task: end with that line as your reply, and never close it.
 
 A `code_decided` item needs no judgment, only the write: `action: route` files the task it gives for its `target` (the owner, or that agent): its `title` with a short summary of the ask in your own words, its `body` as given, its `labels` on the body's first line, `markers: [<its marker>]`; place it as skill `owner-triage` says, then record `owner` (or `agent`) with the task's number. `action: close` closes the task it names with its `why`, then `closed`. `action: judge` with `missed` means a rule matched but its teammate can't take the item now (`missed.reason`): judge it like any other item.
@@ -41,4 +41,4 @@ An item marked as answering an open task (the owner writing in it, or the task's
 
 ## Rules
 
-Intake learns from your outcomes: after the same outcome on one sender or one channel 20 times in a row, `intake_decide` lists it under `propose`, and `intake_rule_learn` makes it a rule once the AI reviewer approves. So decide each item on its own merits, consistently. `intake_rules` shows the rules and how often each matched; `intake_decisions_recent` lists what you and the rules last decided, newest first; the owner sees and undoes them on Intake's page.
+Intake learns no rules: decide each item on its own merits. The only drops are the owner's ignore list (a sender, channel or chat the owner chose); `intake_rules` shows the rules and how often each matched, and `intake_decisions_recent` lists what you and the rules last decided, newest first. The owner edits the list on Intake's page.

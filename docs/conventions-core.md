@@ -128,9 +128,12 @@ cite them) for any change under `core/`.
   `core/test/flows/context.test.ts`.
 - **[R:core.loop-steps]** The agent loop is phase 1's attempt body. Its step names are positional: `context`, `m<i>`
   for a model call, `fix<k>` for a corrective one, `t<i>.<j>` for a tool call, and `pause:<call>:<n>` for a plan-limit
-  timer. Every effect sits in a step or behind an effect-key claim. The reply, the requester's `child.done` and the
-  own-task close are committed by `finish`. Streamed text is an in-memory preview, never a record. Enforced by:
-  `core/test/flows/loop.test.ts`.
+  timer. Every effect sits in a step or behind an effect-key claim. The reply, the requester's input and the own-task
+  close are committed by `finish`. A child wakes its requester only when it closes (`child.done`), fails (`child.failed`)
+  or asks it something (`child.needs`). A reply (or silent note) from a child that stays open wakes no one: a later
+  close or failure carries what it said before (`earlier`; `child.done` also carries the answer that closed it).
+  Streamed text is an in-memory preview, never a record.
+  Enforced by: `core/test/flows/loop.test.ts`, `core/test/flows/amendments.test.ts`.
 - **[R:core.strict-output]** Model output is parsed strictly and never repaired. A call's arguments go through its
   tool's `input_schema`; a bad call gets a typed `error:` result, and a bad final gets one corrective user turn. After a
   tool turn, the history holds the model's own output items, then one `function_call_output` per `call_id`, in the same

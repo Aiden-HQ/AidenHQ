@@ -41,8 +41,8 @@ test("rules settle in order: owner, signals, module, builtin, judgment", () => {
   expect(settle(sl, ctx({ rules: [route], refuse: () => undefined }))).toMatchObject({ action: "route", target: "engineer" });
 });
 
-test("a message addressed to another bot files nothing, even under a learned route:owner rule", () => {
-  const learned: Rule = { origin: "learned", match: { connection: "slack", author: ["U_DANA"] }, action: "route:owner", key: "slack|author|U_DANA", source: "learned:slack|author|U_DANA" };
+test("a message addressed to another bot files nothing, even under a module route:owner rule", () => {
+  const learned: Rule = { origin: "module", match: { connection: "slack", author: ["U_DANA"] }, action: "route:owner", key: "slack|author|U_DANA", source: "module:x:dana" };
   const ask: Ev = { connection: "slack", resource: "C13", id: "C13:1796229458.000100", kind: "message", author: "U_DANA", text: "<@U0OTHERBT> can you take this?", data: { other_bot: true } };
   expect(settle(ask, ctx({ rules: [learned] }))).toEqual({ action: "leave", why: "a message addressed to another bot" });
   // A flagged reply in a conversation with an open task is still noted on it.
@@ -114,4 +114,12 @@ test("a Linear issue assigned to the owner routes to the owner through linear's 
   const c: Ctx = { rules: [...rules, ...BUILTIN], marker: () => undefined, refuse: () => undefined, sources };
   const ev: Ev = { connection: "linear", resource: "ENG", id: "ENG:issue-1:assigned", kind: "issue_assigned", text: "Fix the build" };
   expect(settle(ev, c)).toMatchObject({ action: "route", target: "owner", rule: "module:linear:route-owner" });
+});
+
+test("an owner's ignore takes everything it matches, an @mention in an ignored channel included; nothing else drops by sender or channel", () => {
+  const msg = (over: Partial<Ev>): Ev => ({ connection: "slack", resource: "C1", id: "C1:1.1", kind: "message", author: "U_GB", ...over });
+  expect(settle(msg({}), ctx()).action).toBe("judge");
+  expect(settle(msg({}), ctx({ rules: [owner("slack|resource|C1", "drop")] })).action).toBe("drop");
+  expect(settle(msg({ data: { catch_up: true } }), ctx({ rules: [owner("slack|resource|C1", "drop")] })).action).toBe("drop");
+  expect(settle(msg({}), ctx({ rules: [owner("slack|author|U_GB", "drop")] })).action).toBe("drop");
 });
