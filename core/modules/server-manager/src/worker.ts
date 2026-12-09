@@ -1,7 +1,7 @@
 import { defineModule, objectSchema, isMap } from "@aidenhq/core-sdk";
 import page from "../page/page.html" with { type: "text" };
-import { listProblems } from "../service/src/config.ts";
-import { serverManagerTools } from "./tools.ts";
+import { listProblems, readMachines, savedUsersOfKey } from "../service/src/config.ts";
+import { savedList, serverManagerTools } from "./tools.ts";
 import { onDue, source } from "./upkeep.ts";
 
 const NAME = { type: "string", pattern: "^[a-z0-9][a-z0-9-]{0,31}$" };
@@ -22,8 +22,6 @@ const DECLARED = {
       ),
     },
     server_manager_host_key_reset: { description: "The owner's own action: re-pins a machine's changed SSH host key, only when the host presents the fingerprint the owner was shown. A different key is refused.", input_schema: objectSchema({ machine: NAME, fingerprint: FINGERPRINT }, ["machine", "fingerprint"]) },
-    server_manager_key_set: { description: "The owner's own action: sets the private key a machine's entry names. The key goes straight to the SSH service's key file and is never stored here, logged or returned.", input_schema: objectSchema({ key: { type: "string", pattern: "^[a-z0-9][a-z0-9_-]{0,62}$" }, private_key: { type: "string", maxLength: 4096 } }, ["key", "private_key"]) },
-    server_manager_key_clear: { description: "The owner's own action: removes a named private key. Refused while a machine still names it.", input_schema: objectSchema({ key: { type: "string", pattern: "^[a-z0-9][a-z0-9_-]{0,62}$" } }, ["key"]) },
   },
 };
 
@@ -53,7 +51,14 @@ export default defineModule({
   hooks: {
     tools: () => DECLARED,
     // The module's own check of its settings before they save: every server entry, and the clock's zone.
-    validate: (input) => {
+    validate: async (input, ctx) => {
+      // A clear (one key from the Sign-ins panel, or the whole map) is refused while a saved machine still names a key it would remove: a clear cannot be undone and the machine would stop answering.
+      if (isMap(input) && isMap(input.secret) && input.secret.op === "clear") {
+        const saved = JSON.stringify(await savedList(ctx));
+        const named = typeof input.secret.key === "string" ? [input.secret.key] : readMachines(saved).machines.map((m) => m.key);
+        const used = named.flatMap((k) => savedUsersOfKey(saved, k).map((m) => ({ key: k, machine: m })));
+        if (used.length) return { ok: false, errors: [{ field: "servers_keys", message: `the key ${used[0]?.key} is still used by ${used[0]?.machine}: change that machine's key first` }] };
+      }
       const settings = isMap(input) && isMap(input.settings) ? input.settings : {};
       const errors: { field: string; message: string }[] = [];
       if ("servers_machines" in settings) errors.push(...listProblems(settings.servers_machines));

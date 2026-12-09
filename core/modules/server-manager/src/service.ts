@@ -7,9 +7,9 @@ import { type Row } from "./store.ts";
 
 export type Reply = { status: number; body: Row };
 
-export async function svc(ctx: HostApi, method: string, path: string, body?: unknown): Promise<Reply> {
+export async function svc(ctx: HostApi, method: string, path: string, body?: unknown, bodySecret?: { secret: string; field: string }): Promise<Reply> {
   const text = body === undefined ? undefined : typeof body === "string" ? body : JSON.stringify(body);
-  const res = await ctx.services.call("ssh", { method, path, ...(text === undefined ? {} : { body: text }) });
+  const res = await ctx.services.call("ssh", { method, path, ...(text === undefined ? {} : { body: text }), ...(bodySecret ? { body_secret: bodySecret } : {}) });
   let parsed: unknown = {};
   try {
     parsed = res.body.trim() ? JSON.parse(res.body) : {};
@@ -32,7 +32,20 @@ export interface Fleet {
   timeZone: string;
 }
 
+const synced = new WeakSet<HostApi["call"]>();
+
+/** The owner's keys, from the vault to the service: the kernel builds the body from the module's `servers_keys` secret, so the worker never reads one. Once per call. */
+export async function syncKeys(ctx: HostApi): Promise<void> {
+  if (synced.has(ctx.call)) return;
+  const r = ok(await svc(ctx, "PUT", "/keys", undefined, { secret: "servers_keys", field: "private_key" }), "sending the keys to the SSH service");
+  // A saved key the service cannot use is said by name (never its text): the machine would otherwise keep signing in with the old one.
+  const refused = Array.isArray(r.refused) ? r.refused.filter(isMap).map((e) => `${String(e.key)}: ${String(e.error)}`) : [];
+  if (refused.length) throw new Error(`the SSH service refused ${refused.join("; ")}: set the key again in the Sign-ins panel`);
+  synced.add(ctx.call);
+}
+
 export async function fleet(ctx: HostApi): Promise<Fleet> {
+  await syncKeys(ctx);
   const b = ok(await svc(ctx, "GET", "/machines"), "reading the servers");
   const list = Array.isArray(b.machines) ? b.machines : [];
   const problems = Array.isArray(b.problems) ? b.problems.filter(isMap).map((p) => ({ field: String(p.field), message: String(p.message) })) : [];

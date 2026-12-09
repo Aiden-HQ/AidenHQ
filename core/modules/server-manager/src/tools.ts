@@ -1,6 +1,7 @@
 // Server manager's tools. Reads: config, status, check (live, over the service) and due (what the schedule says to run now). One
-// destructive tool, `maintenance_run`, runs a patch or a reboot through the service's fixed steps; the owner's own writes re-pin a host
-// key and set or clear a named private key, which go straight to the service and are never stored here.
+// destructive tool, `maintenance_run`, runs a patch or a reboot through the service's fixed steps; the owner's own write re-pins a host
+// key. A private key is never a tool's argument: the owner types it into the Servers page's Sign-ins panel (the vault's `servers_keys`),
+// and `syncKeys` has the kernel send the service that map before each call that reads the machines.
 import { createHash, randomUUID } from "node:crypto";
 import { isMap, z } from "@aidenhq/core-sdk";
 import type { HostApi } from "@aidenhq/core-sdk";
@@ -95,7 +96,7 @@ async function syncRuns(ctx: HostApi): Promise<void> {
 }
 
 /** The saved servers list (the revision the Board's save is based on), never the running service's copy, which lags a save. */
-async function savedList(ctx: HostApi): Promise<unknown> {
+export async function savedList(ctx: HostApi): Promise<unknown> {
   const got = z.record(z.string(), z.object({ value: z.unknown() }).optional()).parse(await ctx.host("settings.read", { keys: ["servers_machines"] }));
   return got.servers_machines?.value ?? [];
 }
@@ -290,24 +291,6 @@ const hostKeyReset = async (input: unknown, ctx: HostApi): Promise<Row> => {
   return { machine, repinned: r.fingerprint, note: "The next check reads the host over this pin." };
 };
 
-const keySet = async (input: unknown, ctx: HostApi): Promise<Row> => {
-  ownerOnly(ctx);
-  const key = str(arg(input, "key"));
-  const value = str(arg(input, "private_key"));
-  if (!key || !value) throw new Error("key (its name) and private_key are both needed");
-  // The value goes straight to the service's key file: it is not stored, logged or returned here.
-  ok(await svc(ctx, "PUT", `/keys/${encodeURIComponent(key)}`, value), `setting the key ${key}`);
-  return { key, set: true };
-};
-
-const keyClear = async (input: unknown, ctx: HostApi): Promise<Row> => {
-  ownerOnly(ctx);
-  const key = str(arg(input, "key"));
-  if (!key) throw new Error("key names the key to clear");
-  ok(await svc(ctx, "DELETE", `/keys/${encodeURIComponent(key)}`), `clearing the key ${key}`);
-  return { key, set: false };
-};
-
 export const serverManagerTools = {
   server_manager_config: config,
   server_manager_status: status,
@@ -315,6 +298,4 @@ export const serverManagerTools = {
   server_manager_due: due,
   maintenance_run: maintenanceRun,
   server_manager_host_key_reset: hostKeyReset,
-  server_manager_key_set: keySet,
-  server_manager_key_clear: keyClear,
 };

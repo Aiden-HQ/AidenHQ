@@ -208,7 +208,7 @@ The rebuilt core: Postgres 18 and TypeScript on Bun. A standalone package with i
 - A module's `services:` are placed by the updater: the host-apply body carries official modules in `foreign_enabled` (with the
   values of the settings their services read, `foreign_settings`: their own, `when` keys, and the owner's name and email) and
   local and third-party ones as `module_services` (`ModuleServiceSpec` and `placement` in `src/kinds`, derived by
-  `moduleServices` in `src/modhost/services.ts`); a worker reaches only its own module's service through `services.call`, and an
+  `moduleServices` in `src/modhost/services.ts`); a worker reaches only its own module's service through `services.call` (a request may carry `body_secret`: the kernel builds the body from the module's own secret declared `service: <name>` for that very service, as `{ <key>: <field> }`, so the worker never reads it: the Servers page's SSH keys), and an
   MCP connection may name one of its own module's services at the kernel's address for it (`ownServiceUrl`: the one plain-http,
   private address allowed). The updater places the `module_services` specs (`placeModuleServices` in `src/updater/module-services.ts`, called by
   `renderCompose`): `PUT /config` takes the kernel's closed `ModuleServiceSpec`s whole (checked again, repeats refused) and keeps them in

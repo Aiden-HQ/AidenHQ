@@ -29,7 +29,7 @@ async function open(): Promise<{ page: Frame; close: () => Promise<void>; calls:
       if (edits) return { problems: [], changes: ["changed"] };
       return { machines: [{ name: VM.name, set: VM, effective, summary: "", key_set: false }], defaults: DEFAULTS, problems: [], keys: [] };
     }
-    return name === "server_manager_status" ? { servers: [] } : name === "server_manager_key_set" ? { key: (args as { key: string }).key, set: true } : {};
+    return name === "server_manager_status" ? { servers: [] } : {};
   });
   await host.route("http://sm.test/frame", (r) => r.fulfill({ contentType: "text/html", body: assembled() }));
   await host.route("http://sm.test/", (r) =>
