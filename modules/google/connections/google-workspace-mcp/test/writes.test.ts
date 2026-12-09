@@ -49,6 +49,22 @@ const EV = "/calendar/v3/calendars/primary/events";
 const GM = "/gmail/v1/users/me";
 const mime = (raw: string) => Buffer.from(raw, "base64url").toString("utf8");
 
+describe("mailText: links around fences and code spans", () => {
+  it("leaves a body with a tilde fence followed by a backtick run unchanged", () => {
+    expect(mailText("~~~\n~~~`a`")).toBe("~~~\n~~~`a`");
+    expect(mailText("~~~\n~~~``a``")).toBe("~~~\n~~~``a``");
+  });
+
+  it("keeps a link inside a closed tilde fence literal while a link outside it renders", () => {
+    const body = "~~~\n[x](https://example.com/in)\n~~~\n[y](https://example.com/out)";
+    expect(mailText(body)).toBe("~~~\n[x](https://example.com/in)\n~~~\ny (https://example.com/out)");
+  });
+
+  it("a run of one fence character followed by the other does not close the fence", () => {
+    for (const body of ["~~~\n~~~`[x](https://example.com/in)\n~~~", "```\n```~[x](https://example.com/in)\n```"]) expect(mailText(body)).toBe(body);
+  });
+});
+
 // Each write tool is tagged destructive, so the kernel files every call as a write record at floor 1 (the AI reviewer decides
 // before it runs; kernel/src/writes.ts fileTool), and is granted only by name. gmail_label, gmail_mark_read and the two
 // restores are unreviewed (Tier 0): a restore is reversible in one call.

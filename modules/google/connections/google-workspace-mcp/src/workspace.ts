@@ -1234,7 +1234,8 @@ function encoded(v: string): string {
 /** A mail body as a person reads it: `[label](url)` becomes `label (url)`, so a signature link arrives as words plus its address. Code spans and fenced blocks are left as written. */
 export const mailText = (body: string): string =>
   // The capture group makes split keep fenced blocks and inline code spans (odd entries): they are sent as written.
-  body.split(/(```[\s\S]*?```|~~~[\s\S]*?~~~|`[^`\n]+`)/).map((part, i) => (i % 2 ? part : part.replace(/\[([^\]\n]*)\]\(([^)\s]+)\)/g, "$1 ($2)"))).join("");
+  // A fence closes only on its own character's run: tildes followed by backticks are not a closing fence.
+  body.split(/(```[\s\S]*?```(?!~)|~~~[\s\S]*?~~~(?!`)|`[^`\n]+`)/).map((part, i) => (i % 2 ? part : part.replace(/\[([^\]\n]*)\]\(([^)\s]+)\)/g, "$1 ($2)"))).join("");
 
 function mimeMessage(m: { from?: string; to: string[]; cc?: string[]; bcc?: string[]; subject: string; body: string; inReplyTo?: string; references?: string; token?: string }): string {
   // Long headers are folded (a line break then a space) so no line passes the 998-character limit.
