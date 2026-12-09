@@ -12,6 +12,9 @@ const LIVE_DOWN_MS = 5 * 60_000;
 const DEADMAN_MS = 5 * 60_000;
 const SERVICE_DOWN_MS = 5 * 60_000;
 
+/** The kernel's model canary report (`GET /v1/canary`): the models whose endpoint refused the release's minimal request. */
+export const CanaryReport = z.object({ release: z.string(), problems: z.array(z.object({ model: z.string(), status: z.number(), error: z.string() })) });
+
 export type HealthDeps = {
   store: StateStore;
   now(): number;
@@ -30,6 +33,8 @@ export type HealthDeps = {
   networks?(): Promise<void>;
   /** The release's containers (the kernel's own is `live`'s): `core` marks the core's, as the module services are not. */
   services?(): Promise<{ name: string; running: boolean; core: boolean }[]>;
+  /** The kernel's model canary for the release it runs (a minimal request per configured model): the models whose endpoint refused it. Undefined until it has run or when it cannot be read. */
+  canary?(): Promise<z.infer<typeof CanaryReport> | undefined>;
 };
 
 export function createHealth(d: HealthDeps) {
@@ -84,6 +89,13 @@ export function createHealth(d: HealthDeps) {
           stopped.set(x.name, since);
           if (t - since >= SERVICE_DOWN_MS) await once(`service:${x.core ? "core" : "module"}:${x.name}:${since}`, `The ${x.name} service has been stopped for over 5 minutes. Docker restarts it unless it was stopped on purpose; check \`docker compose logs ${x.name}\`.`);
         }
+      }
+      // A model the release broke is told once per release and model, naming the model and what its endpoint answered. An unread
+      // result changes nothing, as an unknown service state does. It is a health result like the others: the running release stays.
+      const canary = await d.canary?.().catch(() => undefined);
+      for (const p of canary?.problems ?? []) {
+        const release = canary?.release ?? "";
+        await once(`model:${release}:${p.model}`, `After updating to ${release}, the model ${p.model} refuses requests (HTTP ${p.status}): ${p.error}. Agents set to it fail until it is fixed: choose another model in Settings, or update again once a fix is out.`);
       }
       const url = await d.deadman();
       if (url && t - deadmanAt >= DEADMAN_MS && (await d.ready())) {

@@ -43,8 +43,10 @@ export type { FleetHost } from "./fleet-ops.ts";
 export { launcherApps, launcherClient, launcherJobs } from "../sandbox/index.ts";
 export { hostSources, workerSourceCalls, type DeclHost } from "./sources.ts";
 export { boxAppSessions } from "./app-sessions.ts";
-export { moduleFacts, securityPrsFrom, securityPrsKnown } from "./codehost.ts";
+export { moduleFacts, reviewModelsFrom, securityPrsFrom, securityPrsKnown } from "./codehost.ts";
 export { routineDue } from "./routine-due.ts";
+export { catalogsLoaded, configuredModels, mountCanary, startCanary } from "./canary.ts";
+export { runCanary } from "../sandbox/index.ts";
 export { bindCheckFns, bindLocalRepoFns, recipeOf, type Checks } from "./checks.ts";
 
 // The parts built on the core's own store and billing (the agent loop): its body, reviewer and failure reply.
@@ -172,6 +174,8 @@ export async function startCore(
   settings: Settings;
   view: SettingsView;
   modules?: ModuleHost;
+  /** The box gateway's deps, where computers run: the model canary sends through them. */
+  gateway?: GatewayDeps;
   // A module's box op as a session's box asks it (box-ops.ts), the same function the box route calls.
   boxOp?: ReturnType<typeof bindBoxOps>;
   // An agent box's MCP calls (ADR 0024), the same port the box route serves; absent when the core runs scripted bodies.
@@ -828,7 +832,9 @@ export async function startCore(
     if (!forBox) throw new Error("the engine has not started");
     return forBox(ref, item, sandbox);
   });
-  if (http && sb && git && reconciler) {
+  // The box gateway's deps: the box routes' and the model canary's, which sends through the same path.
+  const gateway = sb ? { limits, price: sb.price, ...(sb.resolve ? { resolve: sb.resolve } : {}), openrouterKey: sb.openrouterKey, ...(sb.chatgpt ? { chatgpt: sb.chatgpt } : {}), ...(sb.claude ? { claude: sb.claude } : {}), ...(sb.classify ? { classify: sb.classify } : {}), ...(deps.trueUp ? { trueUp: deps.trueUp } : {}), ...(sb.upstream ? { upstream: sb.upstream } : {}) } : undefined;
+  if (http && sb && git && reconciler && gateway) {
     const routes = sandboxRoutes(store, {
       launcherKey: sb.launcher.key,
       read: identity.readSandboxToken,
@@ -840,7 +846,7 @@ export async function startCore(
       ...(sb.publish ? { instanceRepo: sb.publish.instanceRepo } : {}),
       tools: readTools(store, tools, limits),
       render: resultText,
-      gateway: { limits, price: sb.price, ...(sb.resolve ? { resolve: sb.resolve } : {}), openrouterKey: sb.openrouterKey, ...(sb.chatgpt ? { chatgpt: sb.chatgpt } : {}), ...(sb.claude ? { claude: sb.claude } : {}), ...(sb.classify ? { classify: sb.classify } : {}), ...(deps.trueUp ? { trueUp: deps.trueUp } : {}), ...(sb.upstream ? { upstream: sb.upstream } : {}) },
+      gateway,
       // A box's container ended: the sandbox reconciler looks, and a runner's slot starts its next runner.
       wake: () => {
         reconciler.wake();
@@ -885,6 +891,7 @@ export async function startCore(
     settings,
     view,
     ...(host ? { modules: host } : {}),
+    ...(gateway ? { gateway: { ...gateway, store } } : {}),
     ...(boxOp ? { boxOp } : {}),
     ...(runners ? { runners } : {}),
     ...(notices ? { notices } : {}),
