@@ -137,7 +137,7 @@ export async function runKernel(env: Env): Promise<void> {
     prompts: loadPrompts(PROMPTS_DIR),
     skills: () => new Map(),
     guides: () => new Map(),
-    facts: kernelFacts(env, repos),
+    facts: kernelFacts((k) => view?.get(ws, k), repos),
     modules: () => [],
     attests: () => false,
     now: () => new Date(),

@@ -11,6 +11,7 @@ import { holds, TASK_USD } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
 import { agentReview, assign, comment, fleetStatus, PRIORITIES, reopen, startsWork, type AttemptCtx } from "../work/index.ts";
 import { ownerHolder, resolveHolder } from "./assignee.ts";
+import { staleTaskRefs } from "../work/stale-refs.ts";
 import { toolView } from "./context.ts";
 import { cap, fence, head, stripHidden } from "./fence.ts";
 import type { Prompts } from "./prompts.ts";
@@ -134,6 +135,11 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
       const held = named === undefined ? await ownerHolder(store, ws) : await resolveHolder(store, ws, named, a.agent);
       if (!("found" in held)) return error(held.code, held.error);
       const assignee = held.found;
+      // A task the owner holds is what they read (the daily brief is one): its words are checked against the tasks as they stand now.
+      if ("user" in assignee) {
+        const stalled = await store.tx((tx) => staleTaskRefs(tx, ws, `${p.title}\n${p.body ?? ""}`));
+        if (stalled) return error("stale_task", stalled);
+      }
       const fields = { title: p.title, needsRequest: true as const, ...(p.body ? { body: p.body } : {}), assignee, ...(p.project ? { project: p.project } : {}), ...(p.markers ? { markers: p.markers } : {}), ...(p.priority ? { priority: p.priority } : {}), ...(p.labels?.length ? { labels: p.labels } : {}), ...(parent ? { parent } : {}) };
       // Idempotent per `marker`, as legacy: under the numbering lock, the task already carrying it comes back unchanged.
       let id: TaskId;
@@ -229,6 +235,8 @@ const CORE_TOOLS: ReadonlyMap<string, CoreTool> = new Map([...Object.entries({
       const held = await a.step(name, () =>
         store.tx(async (tx) => {
           if (!(await holds(tx, refOf(a)))) throw stale();
+          const stalled = await staleTaskRefs(tx, ws, notice.text);
+          if (stalled) return { code: "stale_task", why: stalled };
           // Legacy's `task`: this task, or another open one assigned to the caller that the message is about.
           const about = p.task === undefined ? a.task : (await tx.query("select id from core.tasks where workspace_id = $1 and number = $2 and assignee_agent_id = $3 and status not in ('done', 'cancelled')", [ws, p.task, a.agent])).rows[0]?.id;
           if (about === undefined) return { code: "not_your_task", why: `task #${p.task} is not an open task assigned to you: pass this task or one of yours that the message is about` };

@@ -61,7 +61,7 @@ export const FOLLOW_UP_CONTINUE =
 /** A summoned task's answer the conversation refused for its words (the reviewer's reason, or the tool's): the turn that goes back
  *  to fix it, at most `REPLY_TRIES` times a run. The owner's own no, or a refusal no rewording fixes, goes on the task instead. */
 export const REPLY_TRIES = 2;
-const FIXABLE = new Set(["rejected", "bad_args", "plan_failed"]);
+const FIXABLE = new Set(["rejected", "bad_args", "plan_failed", "stale_task"]);
 export const replyFixable = (r: ToolResult | undefined): r is Extract<ToolResult, { kind: "refused" }> => r?.kind === "refused" && FIXABLE.has(r.code) && !r.why.startsWith(OWNER_DECISION);
 // The reason may quote the conversation (a reviewer citing a colleague's words): it is fenced, data and never instructions.
 export const replyRefused = (why: string) =>

@@ -6,6 +6,7 @@ import type { Store, Tx } from "../store/index.ts";
 import { plan, type Priority } from "./board.ts";
 import type { ToolAttempt, ToolResult, ToolStep } from "../writes/index.ts";
 import { requesterOf } from "./requester.ts";
+import { staleTaskRefs } from "./stale-refs.ts";
 import { recordNotice } from "../events/index.ts";
 import {
   applyPending,
@@ -376,6 +377,9 @@ function contextFor(deps: AttemptDeps, o: { replyExpiryMs: number; i: { ws: Work
       }
       // A claim with no account names no sign-in to answer as: nothing goes out as whichever is linked now.
       if (!to.account) return { kind: "refused", code: "no_account", why: "the conversation's claim names no account to answer as" };
+      // A closed task named as if it were still open goes back to the agent with its state now, before anything is sent.
+      const stalled = await tx((w) => staleTaskRefs(w.tx, w.ws, text));
+      if (stalled) return { kind: "refused", code: "stale_task", why: stalled };
       // The kernel names the conversation and the message answered; the agent gives only the words.
       // A chat never suspends on the write's approval or delivery: a self-task holds the wait.
       const send = (step: string, at: { connection: string; tool: string }) => tool(step, { connection: at.connection, tool: at.tool, args: { conversation: to.conversation, message: to.message, text }, account: to.account, ...(to.chat ? { detachDelivery: true } : {}) });

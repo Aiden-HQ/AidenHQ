@@ -1,6 +1,6 @@
 import { z, DAY_MS, isoZ } from "@aidenhq/core-sdk";
 import { GoogleApiError, type Google } from "./client.ts";
-import { eventsUrl, EVENT_FIELDS, GEvent, normalizeEvent, rawEvents, type NormalizedEvent } from "./events.ts";
+import { compactEvent, eventsUrl, EVENT_FIELDS, GEvent, normalizeEvent, rawEvents, type NormalizedEvent } from "./events.ts";
 import {
   blocksOf, checkTimes, DEFAULT_HOURS, DEFAULT_STRETCH, DEFAULT_STRETCH_HOURS, findTimes, HISTORY_DAYS, hhmm, inferHours, locationsOf, LOOKBACK_MS, minutes, windowOf,
   type AttendeeFreebusy, type AttendeeStatus, type FindTimesArgs, type LocationDay, type PersonInput, type PersonView,
@@ -12,7 +12,6 @@ import { dateIn, dayBounds, renderInZone, validZone } from "./zones.ts";
 // reached through that account's free/busy.
 
 const CALENDAR = (g: Google) => `${g.api.www}/calendar/v3`;
-const SERIES_READS = 5;
 
 const timezone = z
   .string()
@@ -24,7 +23,7 @@ const ownerZone = async (a: { timezone?: string | undefined }, c: Ctx) => a.time
 
 const EventsPage = z.object({ items: z.array(GEvent).optional(), nextPageToken: z.string().optional() }).loose();
 
-/** Events between two times, recurring series expanded into occurrences, each series carrying its master's recurrence lines. */
+/** Events between two times, recurring series expanded into occurrences (an occurrence carries no rule: its series master, `series_id`, does). */
 async function listEvents(c: Ctx, zone: string, span: { start: string; end: string; query?: string; max?: number }): Promise<NormalizedEvent[]> {
   const { start, end, query, max = 100 } = span;
   const out: NormalizedEvent[] = [];
@@ -43,17 +42,7 @@ async function listEvents(c: Ctx, zone: string, span: { start: string; end: stri
     out.push(...(page.items ?? []).map((e) => normalizeEvent(e, zone)));
     pageToken = page.nextPageToken;
   } while (pageToken && out.length < max);
-  const events = out.slice(0, max);
-  // An expanded occurrence carries no rule: each series is answered from its master, a few reads at a time; an unreadable master leaves its rows without one.
-  const ids = [...new Set(events.flatMap((e) => (e.series_id ? [e.series_id] : [])))];
-  const rules = new Map<string, string[] | undefined>();
-  for (let i = 0; i < ids.length; i += SERIES_READS) {
-    await Promise.all(ids.slice(i, i + SERIES_READS).map(async (id) => rules.set(id, await c.g.get(GEvent, eventsUrl(c.g, id)).then((m) => m.recurrence, (err) => (err instanceof GoogleApiError && err.status === 401 ? Promise.reject(err) : undefined)))));
-  }
-  return events.map((e) => {
-    const rule = e.series_id ? rules.get(e.series_id) : undefined;
-    return rule ? { ...e, recurrence: rule } : e;
-  });
+  return out.slice(0, max);
 }
 
 const httpUrl = (u?: string) => {
@@ -268,6 +257,7 @@ async function checkTimesView(c: Ctx, a: { candidates: { start: string; end: str
 }
 
 const DESCRIPTION_NOTE = "its `description` (the event's agenda or notes; `\"\"` when Google holds none; calendar_update_event replaces it whole)";
+const ROW_NOTE = "One compact row per event: id, series_id (a recurring event's master, whose calendar_get_event has the recurrence), title, start/end, owner_start/owner_end, all_day, status, my_response (the owner's own answer), attendee_count, organizer_self, has_description, etag. Its attendees, description, location, call link and attachments come from calendar_get_event with the row's id";
 const hhmmText = z.string().regex(/^\d{1,2}:\d{2}$/).describe("HH:MM on the owner's wall clock");
 const windows = z.array(z.tuple([hhmmText, hhmmText])).max(8);
 const email = z.string().email().max(320);
@@ -294,10 +284,10 @@ export const calendarReads: Record<string, Read> = {
       const zone = await ownerZone(a, c);
       if (a.day) {
         const [start, end] = dayBounds(a.day, zone);
-        return listEvents(c, zone, { start, end, max: a.max_results });
+        return (await listEvents(c, zone, { start, end, max: a.max_results })).map(compactEvent);
       }
       if (!a.start || !a.end) throw new Error("give `day` (one calendar date on the owner's clock) or both `start` and `end`");
-      return listEvents(c, zone, { start: a.start, end: a.end, max: a.max_results });
+      return (await listEvents(c, zone, { start: a.start, end: a.end, max: a.max_results })).map(compactEvent);
     },
   ),
   calendar_today: read(
@@ -306,9 +296,9 @@ export const calendarReads: Record<string, Read> = {
     async (a, c) => calendarToday(c, await ownerZone(a, c)),
   ),
   calendar_search_events: read(
-    `Search calendar events by free text between two ISO-8601 times, each with ${DESCRIPTION_NOTE}.`,
+    `Search calendar events by free text between two ISO-8601 times. ${ROW_NOTE}.`,
     z.object({ query: z.string().min(1).max(200), start: z.string(), end: z.string(), account }),
-    async (a, c) => listEvents(c, await c.zone(), { start: a.start, end: a.end, query: a.query, max: 50 }),
+    async (a, c) => (await listEvents(c, await c.zone(), { start: a.start, end: a.end, query: a.query, max: 50 })).map(compactEvent),
   ),
   calendar_get_event: read(
     `Get one calendar event by ID, with ${DESCRIPTION_NOTE}. Its \`etag\` is what calendar_update_event takes to refuse a change if the event moved on.`,
