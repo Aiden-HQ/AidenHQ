@@ -13,7 +13,7 @@ import { exec } from "./host.ts";
 import { archKey, replaceBinary } from "./run.ts";
 import { hostSetup } from "./setup.ts";
 import { seedFiles } from "./seed.ts";
-import { type LegacyHost, type LegacyRecord, legacyHost } from "./legacy-host.ts";
+import { type LegacyHost, type LegacyRecord, hasWarehouse, isWarehouse, legacyHost } from "./legacy-host.ts";
 import { Refused, fetchPublished, github, verifyManifest } from "./manifest.ts";
 import { type CutoverStore, type StateStore, STATE_DIR, cutoverStore, withLock } from "./state.ts";
 
@@ -48,6 +48,15 @@ async function ciArgs(legacy: LegacyHost, s: CutoverState): Promise<string[]> {
 }
 async function importArgs(legacy: LegacyHost, s: CutoverState, P: CutoverPaths, stage: "pre" | "final" | "tail"): Promise<string[]> {
   return ["import", "--stage", stage, "--from", P.staged, "--pc-schema", "cutover_pc", "--ddl", P.ddl, "--runner-logs", P.logs, "--connections", P.connections, ...ownerArgs(s), ...(await ciArgs(legacy, s))];
+}
+// The phases that read legacy's warehouse, or are told there is none (a legacy install whose warehouse app was never deployed).
+const WAREHOUSE_PHASES = new Set<CutoverState["phase"]>(["installed", "precopied", "frozen", "imported", "ingress_stopped", "verified"]);
+/** The warehouse is there exactly when `checked` found one: the importer is told "none" only for an install that never had one,
+ * so one gone since (its rows would verify as nothing to compare) or come since (its rows never copied) stops the cutover. */
+async function sameWarehouse(legacy: LegacyHost, rec: LegacyRecord) {
+  const now = (await legacy.containers()).some(isWarehouse);
+  if (hasWarehouse(rec) && !now) throw new Error("legacy's warehouse Postgres container, found at checked, is gone");
+  if (!hasWarehouse(rec) && now) throw new Error("a legacy warehouse Postgres container appeared after checked found none: run the cutover again to copy it");
 }
 // The release's own Postgres image runs psql and pg_dump against legacy's databases.
 const pgImage = (s: CutoverState) => s.to.images.postgres ?? "";
@@ -88,6 +97,7 @@ async function step(d: CutoverDeps, s: CutoverState): Promise<CutoverResult> {
   const sleep = d.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
   const now = d.now ?? (() => new Date());
   try {
+    if (WAREHOUSE_PHASES.has(s.phase)) await sameWarehouse(legacy, recOf(s));
     switch (s.phase) {
       case "checked": {
         await legacy.lockApply();

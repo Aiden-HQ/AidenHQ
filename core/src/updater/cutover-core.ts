@@ -68,8 +68,8 @@ export interface CoreSide {
   startHeld(release: CoreManifest): Promise<void>;
   /** `aidenhq <args>` on `release`'s image (the argv contract with the importer): `import --stage-copy` and `import --check` as a
    * one-shot with legacy mounted read-only, run as the checkout's owner; every other verb in the held kernel's container. The
-   * legacy warehouse is named by `AIDENHQ_LEGACY_WAREHOUSE_URL` in the environment (never argv: it carries a password). Its output,
-   * or a throw naming the verb. */
+   * legacy warehouse is named by `AIDENHQ_LEGACY_WAREHOUSE_URL` in the environment (never argv: it carries a password), or, when
+   * legacy has none, `--no-warehouse` is passed instead. Its output, or a throw naming the verb. */
   kernel(args: string[], release: CoreManifest, env?: Record<string, string>): Promise<string>;
   /** Each legacy app and what carries into it (`import --apps`): `held`, the held kernel's loaded apps over the staged copy (what the
    * tail writes to); else a one-shot on the release's own manifests over legacy's root (the dry run). */
@@ -194,22 +194,28 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
     if (existsSync(composeFile)) await ok([...compose, ...verb, "postgres", "kernel"], what);
   };
 
+  /** A verb that reads legacy's warehouse: its URL in the env, or `--no-warehouse` in argv when legacy has none (never a silent gap). */
+  async function warehouseFor(args: string[]) {
+    const wh = await d.legacy.warehouseAccess();
+    return wh ? { args, env: { [WAREHOUSE_ENV]: wh.url }, network: wh.network } : { args: [...args, "--no-warehouse"], env: {}, network: null };
+  }
+
   /** A verb on the release image with legacy mounted read-only, run as the checkout's owner: no database, no kernel. */
-  async function oneShot(release: CoreManifest, args: string[], o: { rw?: string[]; ro?: string[]; warehouse: boolean; env?: Record<string, string>; root?: boolean }) {
+  async function oneShot(release: CoreManifest, verb: string[], o: { rw?: string[]; ro?: string[]; warehouse: boolean; env?: Record<string, string>; root?: boolean }) {
     const m: LegacyMounts = await d.legacy.mounts();
-    const wh = o.warehouse ? await d.legacy.warehouseAccess() : null;
+    const wh = o.warehouse ? await warehouseFor(verb) : { args: verb, env: {}, network: null };
+    const { args } = wh;
+    const env = { ...(o.env ?? {}), ...wh.env };
     const ro = [m.root, ...(m.data ? [m.data] : []), ...(m.instance ? [m.instance] : []), ...(m.logs ? [m.logs] : []), ...(args.includes("--notes-from") && m.notes ? [m.notes] : []), ...(o.ro ?? [])];
     const image = release.images.aidenhq;
     if (!image) throw new Error(`${release.release} pins no kernel image`);
     const argv = [
-      "docker", "run", "--rm", "--user", o.root ? "0:0" : `${m.uid}:${m.gid}`, "--network", wh ? wh.network : "none", "--security-opt", "no-new-privileges",
+      "docker", "run", "--rm", "--user", o.root ? "0:0" : `${m.uid}:${m.gid}`, "--network", wh.network ?? "none", "--security-opt", "no-new-privileges",
       ...ro.flatMap((p) => ["-v", `${p}:${p}:ro`]),
       ...(o.rw ?? []).flatMap((p) => ["-v", `${p}:${p}`]),
-      ...(wh ? ["-e", WAREHOUSE_ENV] : []),
-      ...Object.keys(o.env ?? {}).flatMap((k) => ["-e", k]),
+      ...Object.keys(env).flatMap((k) => ["-e", k]),
       image, ...args,
     ];
-    const env = { ...(o.env ?? {}), ...(wh ? { [WAREHOUSE_ENV]: wh.url } : {}) };
     return (await ok(argv, `aidenhq ${args.slice(0, 2).join(" ")}`, Object.keys(env).length ? { env } : {})).out;
   }
 
@@ -229,9 +235,9 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
     if (args[0] === "accounts") return (await ok([...compose, "run", "--rm", "-T", "kernel", ...args], "aidenhq accounts --live")).out;
     // The stages and verify read legacy's warehouse; the URL reaches the kernel only through this child's environment.
     const warehouse = args[0] === "verify" || (args[0] === "import" && args.includes("--stage"));
-    const wh = warehouse ? await d.legacy.warehouseAccess() : null;
-    const env = { ...extra, ...(wh ? { [WAREHOUSE_ENV]: wh.url } : {}) };
-    const r = await ok([...compose, "exec", "-T", ...Object.keys(env).flatMap((k) => ["-e", k]), "kernel", "aidenhq", ...args], `aidenhq ${args.slice(0, 2).join(" ")}`, Object.keys(env).length ? { env } : {});
+    const wh = warehouse ? await warehouseFor(args) : { args, env: {} };
+    const env = { ...extra, ...wh.env };
+    const r = await ok([...compose, "exec", "-T", ...Object.keys(env).flatMap((k) => ["-e", k]), "kernel", "aidenhq", ...wh.args], `aidenhq ${args.slice(0, 2).join(" ")}`, Object.keys(env).length ? { env } : {});
     return r.out;
   }
   const unstage = () => {
@@ -321,16 +327,16 @@ export function cutoverCore(d: CoreSideDeps): CoreSide {
       await d.host.migrate(image);
     },
 
-    // Held: it opens only at `open`. A cutover-only override joins it to legacy's warehouse network for the import and verify,
-    // mounts the staged copies read-only, and names its own database by container name: legacy's warehouse is `postgres` on that
-    // network too.
+    // Held: it opens only at `open`. A cutover-only override joins it to legacy's warehouse network (when legacy has a warehouse)
+    // for the import and verify, mounts the staged copies read-only, and names its own database by container name: legacy's
+    // warehouse is `postgres` on that network too.
     async startHeld() {
       const wh = await d.legacy.warehouseAccess();
       const env = readFileSync(join(paths.opt, "kernel.env"), "utf8");
       const url = /^DATABASE_URL=(.+)$/m.exec(env)?.[1];
       if (!url || !url.includes("@postgres:")) throw new Error("kernel.env names no DATABASE_URL on the postgres service");
-      const kernelService = { networks: ["internal", LEGACY_NETWORK], environment: { DATABASE_URL: url.replace("@postgres:", `@${PROJECT}-postgres-1:`) }, volumes: [`${P.dir}:${P.dir}:ro`] };
-      const doc = { services: { kernel: kernelService }, networks: { [LEGACY_NETWORK]: { external: true, name: wh.network } } };
+      const kernelService = { networks: ["internal", ...(wh ? [LEGACY_NETWORK] : [])], environment: { DATABASE_URL: url.replace("@postgres:", `@${PROJECT}-postgres-1:`) }, volumes: [`${P.dir}:${P.dir}:ro`] };
+      const doc = { services: { kernel: kernelService }, ...(wh ? { networks: { [LEGACY_NETWORK]: { external: true, name: wh.network } } } : {}) };
       // It holds the database password, as kernel.env does.
       writeWhole(override, `${HEADER}${JSON.stringify(doc, null, 2)}\n`, 0o600);
       await ok([...compose, "-f", override, "up", "-d", "kernel"], "starting the held kernel");

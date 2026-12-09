@@ -6,7 +6,7 @@ import { DatabaseSync } from "node:sqlite";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { importLegacy, pgDumpSchema, warehouseDiff, type DumpSchema, type ModuleImports } from "../../src/cutover/index.ts";
+import { importLegacy, pgDumpSchema, verifyImport, warehouseDiff, type DumpSchema, type ModuleImports } from "../../src/cutover/index.ts";
 import { WorkspaceId } from "../../src/kinds/index.ts";
 import { appLogin } from "../../src/modhost/index.ts";
 import { createSettings, NO_MODULES } from "../../src/settings/index.ts";
@@ -192,5 +192,40 @@ describe("warehouse", () => {
     const [nextId] = await rowsOf({ store: next.owner }, `insert into ${app}.feedback (note) values ('new core') returning id::int`);
     expect(nextId).toEqual({ id: 32 });
     expect(await warehouseDiff(next.owner, ws, src.warehouseUrl)).toEqual([{ table: `${app}.feedback`, missing: 0, changed: 0, extra: 1 }]);
+  });
+
+  test("a legacy install with no warehouse: both warehouse steps read nothing, say so once, and verification counts nothing lost", async () => {
+    const next = await withDb();
+    cleanups.push(() => next.drop());
+    const ws = WorkspaceId.parse(randomUUID());
+    await next.owner.tx((tx) => tx.query("insert into core.workspaces (id) values ($1)", [ws]));
+    // Its warehouse app was declared and never deployed: the cutover passes no URL, and says so.
+    const src = { root: mkdtempSync(join(tmpdir(), "legacy-")), pcSchema: "cutover_pc", warehouseUrl: null };
+    const handed: Record<string, string>[] = [];
+    const modules: ModuleImports = {
+      modules: () => [],
+      files: () => undefined,
+      warehouse: () => ({ "apps-platform": ["src_meta.person"] }),
+      stage: () => ({ dir: mkdtempSync(join(tmpdir(), "legacy-stage-")), at: "/legacy" }),
+      invoke: async (_m, input) => (handed.push((input as { warehouse: Record<string, string> }).warehouse), { ok: true, value: { counts: {} } }),
+    };
+    const stage = (s: "pre" | "tail") => importLegacy(next.store, next.owner, src, s, { now: () => new Date(), settings: createSettings(next.store, NO_MODULES), dumpSchema: dockerDump, modules, only: ["warehouse", "modules"] });
+    const none = { kind: "warehouse", ref: "legacy warehouse", why: "legacy has no warehouse Postgres (its warehouse app was never deployed): there are no warehouse rows to carry" };
+    const pre = await stage("pre");
+    expect(pre.counts.warehouse).toEqual({ legacy: 0, imported: 0, dropped: {} });
+    expect(pre.listed).toEqual([none]);
+    const tail = await stage("tail");
+    expect(tail.counts.warehouse).toEqual({ legacy: 0, imported: 0, dropped: {} });
+    // A table a module declares is one legacy has no data for, listed as such; the module is handed none.
+    expect(tail.counts.modules).toMatchObject({ legacy: 0, imported: 0, dropped: {} });
+    expect(handed).toEqual([{}]);
+    expect(tail.listed.filter((l) => l.kind === "source-absent")).toEqual([{ kind: "source-absent", ref: "src_meta.person", why: "module apps-platform declares it; legacy has no data for it, so nothing was imported" }]);
+    // One row for the whole warehouse, however often the steps run.
+    expect(await rowsOf({ store: next.owner }, "select kind, ref from cutover.report where kind = 'warehouse'")).toEqual([{ kind: "warehouse", ref: "legacy warehouse" }]);
+    // Verification compares nothing and counts no warehouse row lost (the other checks need a whole legacy install).
+    expect(await warehouseDiff(next.owner, ws, null)).toEqual([]);
+    const checks = new Map((await verifyImport(next.owner, src)).checks.map((c) => [c.name, c.detail]));
+    expect(checks.get("warehouse")).toBe("ok");
+    expect(checks.get("counts")).not.toContain("warehouse");
   });
 });

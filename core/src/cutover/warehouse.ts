@@ -21,6 +21,12 @@ export const pgDumpSchema: DumpSchema = async (url, schema) =>
   (await run("pg_dump", ["--schema-only", "--no-owner", "--no-privileges", "--schema", schema, url], { maxBuffer: 64 * 1024 * 1024 })).stdout;
 
 const BATCH = 2_000;
+/** The one report row of a legacy install with no warehouse: both warehouse steps read nothing and say why. */
+const NO_WAREHOUSE = { kind: "warehouse", ref: "legacy warehouse", why: "legacy has no warehouse Postgres (its warehouse app was never deployed): there are no warehouse rows to carry" };
+async function noWarehouse(ctx: StepCtx): Promise<Counts> {
+  await ctx.owner.tx((tx) => listed(tx, ctx.ws, ctx.stage, NO_WAREHOUSE));
+  return { legacy: 0, imported: 0, dropped: {} };
+}
 // One text form on both sides, so a row hashes the same in the legacy and the new database.
 const SESSION = { timezone: "UTC", datestyle: "ISO", intervalstyle: "postgres", extra_float_digits: "1", bytea_output: "hex" };
 // Legacy rows the new tables cannot hold: a pass's start marker (`status = 'running'`); its finished row is carried.
@@ -209,12 +215,14 @@ async function restoreForeignKeys(owner: Store, ws: WorkspaceId) {
 
 /** `pre`: copies `src_*` rows up to the legacy `seq` watermark and every keyed `app_*` row, while legacy runs. */
 export async function warehousePre(ctx: StepCtx, dump: DumpSchema): Promise<Counts> {
-  const wh = readOnlyPg(ctx.src.warehouseUrl, SESSION);
+  const url = ctx.src.warehouseUrl;
+  if (url === null) return noWarehouse(ctx);
+  const wh = readOnlyPg(url, SESSION);
   try {
     const mark = await watermark(wh);
     const tables = await legacyTables(wh);
     const apps = [...new Set(tables.filter((t) => APP.test(t.schema)).map((t) => t.schema))];
-    await ensureAppSchemas(ctx.owner, ctx.ws, ctx.src.warehouseUrl, apps, dump);
+    await ensureAppSchemas(ctx.owner, ctx.ws, url, apps, dump);
     await deferForeignKeys(ctx.owner, ctx.ws, apps);
     let legacy = 0;
     for (const t of tables) {
@@ -344,11 +352,13 @@ async function refreshViews(owner: Store, wh: ReadOnlyPg) {
 
 /** `tail`, on the quiesced warehouse: every carried table made equal to legacy, the app keys restored, the sequences set. */
 export async function warehouseTail(ctx: StepCtx, dump: DumpSchema): Promise<Counts> {
-  const wh = readOnlyPg(ctx.src.warehouseUrl, SESSION);
+  const url = ctx.src.warehouseUrl;
+  if (url === null) return noWarehouse(ctx);
+  const wh = readOnlyPg(url, SESSION);
   try {
     const tables = await legacyTables(wh);
     const apps = [...new Set(tables.filter((t) => APP.test(t.schema)).map((t) => t.schema))];
-    await ensureAppSchemas(ctx.owner, ctx.ws, ctx.src.warehouseUrl, apps, dump);
+    await ensureAppSchemas(ctx.owner, ctx.ws, url, apps, dump);
     await deferForeignKeys(ctx.owner, ctx.ws, apps);
     const claimed = ctx.modules?.warehouse() ?? {};
     // The source schemas the new core's modules serve, by schema: their legacy tables are those modules' data.
@@ -395,9 +405,11 @@ export async function warehouseTail(ctx: StepCtx, dump: DumpSchema): Promise<Cou
 
 /**
  * Verification's warehouse check (Task 8): every carried table whose rows differ from legacy over the shared columns,
- * and every legacy `app_*` table the new core lacks (a `src_*` one the new manifests dropped is listed at `tail`).
+ * and every legacy `app_*` table the new core lacks (a `src_*` one the new manifests dropped is listed at `tail`). A legacy
+ * install with no warehouse has nothing to compare.
  */
-export async function warehouseDiff(owner: Store, ws: WorkspaceId, warehouseUrl: string): Promise<Diff[]> {
+export async function warehouseDiff(owner: Store, ws: WorkspaceId, warehouseUrl: string | null): Promise<Diff[]> {
+  if (warehouseUrl === null) return [];
   const wh = readOnlyPg(warehouseUrl, SESSION);
   try {
     const out: Diff[] = [];
