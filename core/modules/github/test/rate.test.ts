@@ -2,6 +2,7 @@ import type { FetchResult, HostApi, HttpRequest, HttpResponse } from "@aidenhq/c
 import { expect, test } from "bun:test";
 import { client as toolClient, GITHUB } from "../src/client.ts";
 import { codehostReads } from "../src/codehost.ts";
+import { client } from "../src/api.ts";
 import { Rates } from "../src/rate.ts";
 import { githubSource } from "../src/source.ts";
 import { config, fakeGithub } from "./fake-github.ts";
@@ -110,4 +111,26 @@ test("an exhausted GraphQL or search budget holds that resource only: the owner'
   rates.note("/user", false, { headers: { ...budget(0), "x-ratelimit-resource": "core" } });
   expect(String(await gh.get("/user").catch((e: unknown) => e))).toMatch(/rate_limited/);
   expect(sent).toHaveLength(1);
+});
+
+test("a retried read sees the budget the failed attempt reported, never the count from before it", async () => {
+  const rates = new Rates();
+  const NOW = Date.parse("2026-12-07T10:00:00Z");
+  const RESET_S = NOW / 1000 + 60;
+  // The first attempt fails at GitHub's edge but its answer already spent the window down to the bulk floor.
+  let calls = 0;
+  const http = async () =>
+    ++calls === 1
+      ? { status: 502, headers: { "x-ratelimit-limit": "30", "x-ratelimit-remaining": "15", "x-ratelimit-reset": String(RESET_S), "x-ratelimit-resource": "search" }, body: "{}" }
+      : { status: 200, headers: { "x-ratelimit-remaining": "14", "x-ratelimit-limit": "30", "x-ratelimit-reset": String(RESET_S), "x-ratelimit-resource": "search" }, body: JSON.stringify({ items: [] }) };
+  const gh = client({ http, now: () => NOW }, rates, "bulk");
+  let searched = 0;
+  const before = () => {
+    // 15 of 30 is the bulk floor: the retry must not be sent.
+    if (!gh.free("/search/commits")) throw new Error("no budget");
+    searched += 1;
+  };
+  expect(String(await gh.read("/search/commits", undefined, before).catch((e: unknown) => e))).toMatch(/no budget/);
+  expect(calls).toBe(1);
+  expect(searched).toBe(1);
 });

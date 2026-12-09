@@ -13,6 +13,10 @@ const EVERY_MS = 7 * 24 * 3_600_000;
 const BUDGET_MS = 2 * 60_000;
 // GitHub's search API allows about 30 reads a minute; a pass stops at that count and resumes at its cursor.
 const SEARCH_PER_MINUTE = 30;
+// A search the pass may not send: the local cap or the shared search budget is spent. The pass keeps the people it finished
+// and ends at its place (the next pass, on the scope's cadence, resumes there), so a retry never pushes the account past the
+// budget and the account's other scopes are not paced for it.
+class NoSearch extends Error {}
 // Commit search rejects a query of qualifiers alone (422), so the message text is an OR of common words.
 const COMMIT_TEXT = "(fix OR add OR update OR merge OR docs OR feat)";
 // A person GitHub won't show or search (renamed, deleted, blocked, refused to this sign-in, unsearchable login) is skipped; a
@@ -37,6 +41,13 @@ export async function emailsFetch(org: string, r: Read, people: NoEmail, deadlin
   let done = after;
   let searches = 0;
   let limited: RateLimited | undefined;
+  // Out of the shared search budget ahead of a search: the page ends at its place, like the local cap.
+  let outOfBudget = false;
+  // Counted before every attempt the client sends, so a retry the client makes on a 5xx spends a search too.
+  const spend = () => {
+    if (searches >= SEARCH_PER_MINUTE || !r.gh.free("/search/commits")) throw new NoSearch();
+    searches += 1;
+  };
   try {
     for (const { user_id, handle } of rows) {
       // Out of time or out of searches: the people left stay due for the next pass, from this round's place.
@@ -50,8 +61,7 @@ export async function emailsFetch(org: string, r: Read, people: NoEmail, deadlin
       }
       let email = realEmail(dig(u.body, "email"));
       if (!email) {
-        searches += 1;
-        const s = await r.gh.read(`/search/commits?q=${encodeURIComponent(`${COMMIT_TEXT} author:${handle} user:${org}`)}&sort=author-date&order=desc&per_page=10`);
+        const s = await r.gh.read(`/search/commits?q=${encodeURIComponent(`${COMMIT_TEXT} author:${handle} user:${org}`)}&sort=author-date&order=desc&per_page=10`, undefined, spend);
         if (s.status >= 500) throw new Error(`GitHub commit search for ${handle}: ${s.status}`);
         // GitHub drops an author: it can't resolve and lists everyone's commits, so only this person's own count.
         for (const c of skipped(s.status) ? [] : list(dig(s.body, "items")))
@@ -61,13 +71,16 @@ export async function emailsFetch(org: string, r: Read, people: NoEmail, deadlin
       done = user_id;
     }
   } catch (err) {
+    // Out of the shared search budget ahead of a search: keep the people found and end at this place, as the local cap does.
+    if (err instanceof NoSearch) outOfBudget = true;
     // The people found so far are kept and the round resumes after them once the limit passes: a pass that threw them all
     // away would hit the same limit at the same place every time, backing off to hourly without ever getting past it.
-    if (!(err instanceof RateLimited) || done === after) throw err;
-    limited = err;
+    else if (!(err instanceof RateLimited) || done === after) throw err;
+    else limited = err;
   }
-  // A round that ran out of time, filled a batch or spent its searches resumes at its place; only an exhausted list ends it.
-  const token = limited || Date.now() >= deadline || rows.length === EMAILS_BATCH || searches >= SEARCH_PER_MINUTE ? `after:${done}` : `done:${at}`;
+  // A round that ran out of time, filled a batch or spent its searches ends at its place; only a list read to its end ends it.
+  const token =
+    limited || outOfBudget || Date.now() >= deadline || rows.length === EMAILS_BATCH || searches >= SEARCH_PER_MINUTE ? `after:${done}` : `done:${at}`;
   // A limited pass is not done: the runner sleeps the wait and walks on from the saved place, instead of treating the round as
   // finished and starting the next pass at the normal cadence.
   return { page: { items, next: { kind: "token", token }, done: !limited, ...(limited ? { retryAfterMs: limited.retryAfterMs ?? LIMITED_WAIT_MS } : {}) } };

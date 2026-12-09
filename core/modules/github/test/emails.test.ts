@@ -1,5 +1,6 @@
 import { expect, test } from "bun:test";
 import { githubSource } from "../src/source.ts";
+import { Rates } from "../src/rate.ts";
 import { config, fakeGithub } from "./fake-github.ts";
 
 // People's emails (legacy syncEmails): the profile's address, else this person's own latest commit's; a round ends and waits a week.
@@ -89,4 +90,62 @@ test("the emails scope spends at most GitHub's per-minute search budget in a pas
   if (!("page" in rest)) throw new Error(JSON.stringify(rest));
   expect(searches).toBe(35);
   expect(rest.page.next).toEqual({ kind: "token", ...cursor("done:2026-12-01T12:15:00.000Z") });
+});
+
+test("a commit search the client retries spends the pass's searches too and is left for the next pass", async () => {
+  const gh = fakeGithub();
+  const now = Date.parse("2026-12-01T12:00:00Z");
+  // 30 people with no public email: the 30th search is the last the pass may send, and its first attempt fails at GitHub's edge.
+  const people = Array.from({ length: 30 }, (_, i) => ({ user_id: String(i + 1), handle: `u${i + 1}` }));
+  // Every search sent, so the retry the client would make counts as the attempt it is.
+  let searches = 0;
+  const http = async (req: Parameters<typeof gh.http>[0]) => {
+    if (new URL(req.url).pathname === "/search/commits") searches += 1;
+    return gh.http(req);
+  };
+  const source = githubSource({ http, now: () => now, config: { ...config({ orgs: ["Acme"] }), noEmail: async (after) => people.filter((p) => Number(p.user_id) > Number(after)) } });
+  for (const p of people) gh.set(`/users/${p.handle}`, { id: Number(p.user_id), email: null });
+  gh.serve("/search/commits", (u) => ({ items: [{ author: { login: u.searchParams.get("q")?.match(/author:(\S+)/)?.[1] ?? "" }, commit: { author: { email: "found@example.test" } } }] }));
+  // The 30th person's search is sent, fails 502, and the retry the client would make is refused: the cap counts attempts.
+  let failed = false;
+  gh.failures.push((req) => {
+    if (failed || new URL(req.url).pathname !== "/search/commits" || !decodeURIComponent(req.url).includes("author:u30")) return undefined;
+    failed = true;
+    return { status: 502, headers: {}, body: "{}" };
+  });
+  const r = await source.fetch("emails:acme", cursor(""), "live", {});
+  if (!("page" in r)) throw new Error(JSON.stringify(r));
+  expect(searches).toBe(30);
+  // The people before it are kept; u30 is unfinished and the round resumes there.
+  expect(r.page.items.map((i) => ("row" in i ? i.row?.user_id : null))).toEqual(people.slice(0, 29).map((p) => p.user_id));
+  expect(r.page.next).toEqual({ kind: "token", ...cursor("after:29") });
+});
+
+test("the emails scope stops before a search the shared budget cannot serve, keeping the people it found", async () => {
+  const gh = fakeGithub();
+  const now = Date.parse("2026-12-01T12:00:00Z");
+  const reset = (now + 45_000) / 1000;
+  const rates = new Rates();
+  // Another scope has already spent down the owner's search window to 16: the bulk walk may send one more, then it rests.
+  rates.note("/search/commits", false, { headers: { "x-ratelimit-limit": "30", "x-ratelimit-remaining": "16", "x-ratelimit-reset": String(reset), "x-ratelimit-resource": "search" } });
+  const http = async (req: Parameters<typeof gh.http>[0]) => {
+    const r = await gh.http(req);
+    return new URL(req.url).pathname.startsWith("/search/") ? { ...r, headers: { ...r.headers, "x-ratelimit-limit": "30", "x-ratelimit-remaining": "15", "x-ratelimit-reset": String(reset), "x-ratelimit-resource": "search" } } : r;
+  };
+  const people = Array.from({ length: 5 }, (_, i) => ({ user_id: String(i + 1), handle: `u${i + 1}` }));
+  const source = githubSource({ http, now: () => now, rates, config: { ...config({ orgs: ["Acme"] }), noEmail: async (after) => people.filter((p) => Number(p.user_id) > Number(after)) } });
+  for (const p of people) gh.set(`/users/${p.handle}`, { id: Number(p.user_id), email: null });
+  let searches = 0;
+  gh.serve("/search/commits", (u) => {
+    searches += 1;
+    return { items: [{ author: { login: u.searchParams.get("q")?.match(/author:(\S+)/)?.[1] ?? "" }, commit: { author: { email: "found@example.test" } } }] };
+  });
+  const r = await source.fetch("emails:acme", cursor(""), "live", {});
+  if (!("page" in r)) throw new Error(JSON.stringify(r));
+  expect(searches).toBe(1);
+  expect(r.page.items.map((i) => ("row" in i ? i.row?.user_id : null))).toEqual(["1"]);
+  // The pass ends at its place, like the local cap: no account-wide wait, the next pass on the scope's cadence resumes there.
+  expect(r.page.next).toEqual({ kind: "token", ...cursor("after:1") });
+  expect(r.page.done).toBe(true);
+  expect(r.page.retryAfterMs).toBeUndefined();
 });

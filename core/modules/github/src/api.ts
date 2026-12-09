@@ -134,6 +134,9 @@ export async function readAgain(send: () => Promise<HttpResponse>): Promise<Http
     if (!EDGE_FAILURE.has(r.status) || attempt >= READ_ATTEMPTS) return r;
   }
 }
+// A read's caller may refuse an outbound attempt before it is sent (a search that would spend budget past its cap): the
+// throw ends the read and leaves the request unsent. `readAgain` runs it for every attempt, retries included.
+export type Attempt = () => void;
 
 type Answer = { status: number; body: unknown; headers: Record<string, string>; etag: string };
 
@@ -169,14 +172,21 @@ export function client(deps: Pick<Deps, "http" | "now">, rates: Rates, tier: Tie
     if (limited) throw limited;
     return { status: r.status, body, headers: r.headers, etag: r.headers["etag"] ?? "" };
   };
-  const send = (req: HttpRequest, path: string, graphql: boolean): Promise<HttpResponse> => {
+  const send = (req: HttpRequest, path: string, graphql: boolean, before?: Attempt): Promise<HttpResponse> => {
     const key = rates.keyOf(path, graphql);
     if (key) touched.add(key);
     // Once a page has begun it is read to its end (a page thrown away would be read again); it pauses after.
     const resetAt = sent || !key ? undefined : rates.heldTo(key, tier, deps.now());
     if (resetAt !== undefined) throw new Yield(resetAt);
     sent = true;
-    return readAgain(() => deps.http(req));
+    return readAgain(async () => {
+      before?.();
+      const r = await deps.http(req);
+      // Every attempt tells the budget it spent, the failed ones included: a retry must see what GitHub just said, not the
+      // count from before the failure.
+      rates.note(path, graphql, r);
+      return r;
+    });
   };
   // A REST or GraphQL read GitHub answered with an authorization refusal only is a typed need, so the kernel backs its scope
   // off instead of retrying every pass; every other failure stays the ordinary error the walk already raises.
@@ -186,10 +196,21 @@ export function client(deps: Pick<Deps, "http" | "now">, rates: Rates, tier: Tie
     if (need) throw new NeedsAuthorization(need);
     return r;
   };
-  const read = async (path: string, etag?: string): Promise<Answer> => done(await send({ url: `${API}${path}`, credential: true, headers: { ...REST_HEADERS, ...(etag ? { "if-none-match": etag } : {}) } }, path, false), path, false);
+  const read = async (path: string, etag?: string, before?: Attempt): Promise<Answer> =>
+    done(await send({ url: `${API}${path}`, credential: true, headers: { ...REST_HEADERS, ...(etag ? { "if-none-match": etag } : {}) } }, path, false, before), path, false);
   return {
     // A read of the REST API whatever GitHub answers (a rate limit apart): for a caller that decides what a 403 or 404 means.
+    // `before` runs ahead of every outbound attempt, retries included, and may throw to leave it unsent.
     read,
+    // Whether the shared record says the budget a request to `path` spends has room for one more now: a walk reads this
+    // before a request whose refusal would throw away its page, so it can stop at its place instead. The budget counts as
+    // touched, so `pause` names its reset as the wait.
+    free: (path: string, graphql = false): boolean => {
+      const key = rates.keyOf(path, graphql);
+      if (!key) return true;
+      touched.add(key);
+      return rates.heldTo(key, tier, deps.now()) === undefined;
+    },
     // A conditional read of the REST API: 304 and 410 are answers, any other failure throws.
     async get(path: string, etag?: string): Promise<Answer> {
       const r = authorized(await read(path, etag), path);
