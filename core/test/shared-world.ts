@@ -80,15 +80,18 @@ async function boot<W extends World, A extends unknown[]>(key: string, make: (..
     await pool.query(`create table ${schema}.t${i} as select ${columns[i]} from ${t}`);
   }
   // Identity and serial counters of these tables go back too (a truncate would restart them): a journey counts its ids from where a
-  // fresh world does. Counters of tables not restored (a journal) stay where they are.
-  const seqs: { name: string; last: string; called: boolean }[] = [];
+  // fresh world does. A module schema's standalone counters too; those of tables not restored (a journal) stay where they are.
+  const names = new Set((await pool.query("select format('%I.%I', schemaname, sequencename) as s from pg_sequences where schemaname like 'mod\\_%' or schemaname like 'src\\_%'")).rows.map((r) => String(r.s)));
   for (const t of tables) {
     const own = await pool.query("select distinct pg_get_serial_sequence($1, attname) as s from pg_attribute where attrelid = $1::regclass and attnum > 0 and not attisdropped", [t]);
     for (const r of own.rows) {
-      if (!r.s) continue;
-      const v = (await pool.query(`select last_value, is_called from ${String(r.s)}`)).rows[0];
-      seqs.push({ name: String(r.s), last: String(v?.last_value), called: Boolean(v?.is_called) });
+      if (r.s) names.add(String(r.s));
     }
+  }
+  const seqs: { name: string; last: string; called: boolean }[] = [];
+  for (const name of names) {
+    const v = (await pool.query(`select last_value, is_called from ${name}`)).rows[0];
+    seqs.push({ name, last: String(v?.last_value), called: Boolean(v?.is_called) });
   }
   // Rows are replaced with the foreign keys and triggers switched off (a restore is not a write the system would see), by
   // row deletes, not truncate: a worker still finishing the last test's write must not deadlock on a table lock.

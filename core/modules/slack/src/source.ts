@@ -450,8 +450,10 @@ export async function webhook(push: Push, envelope: { type: string; payload: unk
     const e = await withContext(push.read, team, toSourceEvent(p, owner.user, route), str(ev.channel), str(ev.ts));
     const w = eventWrite(p, { team, domain: "" });
     if (!w) return { account, scope: channel, items: e ? [{ at: reactionAt(ev) ?? at, events: [e] }] : [] };
-    // Without the workspace address the permalink is Slack's bare form, which resolves for the signed-in owner.
-    return { account, scope: channel, items: [{ at: tsDate(String(w.row.ts)) ?? at, table: "message", row: w.row, ...(w.tombstone ? { tombstone: true as const } : {}), ...(e && !w.tombstone ? { events: [e] } : {}) }] };
+    // Without the workspace address the permalink is Slack's bare form, which resolves for the signed-in owner. A live
+    // edit or deletion is news at its own time, not at the edited or deleted message's original timestamp.
+    const when = w.tombstone ? at : (str(w.row.edited_at) ?? tsDate(String(w.row.ts)) ?? at);
+    return { account, scope: channel, items: [{ at: when, table: "message", row: w.row, ...(w.tombstone ? { tombstone: true as const } : {}), ...(e && !w.tombstone ? { events: [e] } : {}) }] };
   }
 
   const trigger = str(p.trigger_id);

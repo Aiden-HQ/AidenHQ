@@ -57,6 +57,7 @@ const RESULT = {
   counts: { pending: 3, outbox: 1 },
   cursors: [{ source: "mail", account: "a@x.test", scope: "inbox", cursor: { kind: "token", token: "h1" }, liveSince: "2026-11-01T00:00:00Z", everyMs: 60_000, historyDays: 7, retire: "keep" }],
   dropped: [{ table: "counts", why: "derived tallies" }],
+  notes: ["an input the cutover did not stage"],
   obligations: [{ legacyRef: "p1", key: "pending:p1", state: "pending.queued", file: INTAKE }, { legacyRef: "o1", key: "outbox:o1", state: "outbox", file: INTAKE }],
 };
 
@@ -81,6 +82,8 @@ describe("cutover module imports", () => {
     expect([scope.state, scope.live]).toEqual(["live", { kind: "token", token: "h1" }]);
     expect((await s.w.q("select disposition, legacy_state, store from cutover.obligations where key like 'import:module:intake:%' order by key")).map((r) => [r.disposition, r.legacy_state, r.store])).toEqual([["module", "outbox", INTAKE], ["module", "pending.queued", INTAKE]]);
     expect((await s.w.q("select why from cutover.report where kind = 'module-table'"))[0].why).toBe("dropped: derived tallies");
+    // A note is listed apart, so it never reads as a dropped table.
+    expect((await s.w.q("select why from cutover.report where kind = 'module-note'"))[0].why).toBe("an input the cutover did not stage");
   });
 
   test("legacy state imports and re-imports idempotently", async () => {
