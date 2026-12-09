@@ -380,17 +380,19 @@ jobs:
       # Secret scan over the commits a PR or push adds (this job already has the full history). The pinned gitleaks binary
       # (checksummed; release more than 7 days old), no action wrapper, so no licence key and it works on forks. Fake secrets in
       # tests are allowlisted by exact value in .gitleaks.toml, read from the base so a PR cannot allowlist its own findings.
+      # The base is the PR merge commit's first parent (main now), never the payload's base.sha, which stays at main's tip
+      # when the PR opened and would scan main's own commits since as if the PR added them; a push keeps its `before`.
       - name: Secret scan (gitleaks)
         if: ${{ !cancelled() && (github.event_name == 'pull_request' || github.ref == 'refs/heads/main') }}
         env:
           GITLEAKS_VERSION: 8.30.1 # released 2026-03-21
           GITLEAKS_SHA256: 551f6fc83ea457d62a0d98237cbad105af8d557003051f41f3e7ca7b3f2470eb # gitleaks_8.30.1_linux_x64.tar.gz
-          PR_BASE: ${{ github.event.pull_request.base.sha }}
           DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           curl -sSfL -o "$RUNNER_TEMP/gl.tgz" "https://github.com/gitleaks/gitleaks/releases/download/v${GITLEAKS_VERSION}/gitleaks_${GITLEAKS_VERSION}_linux_x64.tar.gz"
           echo "${GITLEAKS_SHA256}  $RUNNER_TEMP/gl.tgz" | sha256sum -c -
           tar xzf "$RUNNER_TEMP/gl.tgz" -C "$RUNNER_TEMP" gitleaks
+          [ "$GITHUB_EVENT_NAME" = pull_request ] && PR_BASE=$(git rev-parse HEAD^1)
           base="${PR_BASE:-$PUSH_BEFORE}"
           # a new branch (all-zero before) or a force push (before no longer exists) scans default branch..head
           if [ -z "$base" ] || [ "$base" = 0000000000000000000000000000000000000000 ] || ! git cat-file -e "$base^{commit}" 2>/dev/null; then
