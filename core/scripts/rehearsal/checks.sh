@@ -134,7 +134,7 @@ addresses() {
 # A cloudflare legacy keeps its tunnel and hostnames. A rehearsal VM has no live tunnel (no credentials Cloudflare would accept), so
 # this reads what the cutover wrote and asks Caddy directly, by Host header, on its tunnel-side port.
 cloudflare_addresses() {
-  local U_DIR=/var/lib/aidenhq/updater yml cfg lid dom board admin origin h ip code
+  local U_DIR=/var/lib/aidenhq/updater yml cfg lid dom emode board admin origin h ip code
   yml="/home/$U/aidenhq/config/cloudflared.yml"; cfg=/opt/aidenhq/cloudflared/config.yml
   [ -r "$yml" ] || { info "addresses: legacy's $yml is gone, so its routes are not compared"; return; }
   # The same tunnel: its credentials are in the core's vault. This holds on a rehearsal VM too, where no live tunnel exists.
@@ -142,11 +142,12 @@ cloudflare_addresses() {
   [ -n "$lid" ] && [ "$(jq -r .TunnelID /var/lib/aidenhq/secrets/cloudflared_credentials.json 2>/dev/null)" = "$lid" ] && pass "addresses: the core holds legacy's tunnel credentials ($lid)" || bad "addresses: the core's vault does not hold legacy's tunnel $lid"
   # A rehearsal VM has no tunnel Cloudflare would accept, so the route can't verify and the cutover leaves the board on local (and
   # the owner is told): what is left to check is the record. On the real host the core is on cloudflare, and Caddy's names are asked.
-  if [ "$(jq -r .mode "$U_DIR/exposure.json" 2>/dev/null)" != cloudflare ]; then
-    info "addresses: the core is on $(jq -r .mode "$U_DIR/exposure.json" 2>/dev/null || echo unknown): no live tunnel here, so the routes and names are not asked"
-    return
-  fi
-  pass "addresses: the core is on legacy's cloudflare exposure"
+  emode="$(jq -er .mode "$U_DIR/exposure.json" 2>/dev/null)" || { bad "addresses: the core's exposure.json is missing or unreadable"; return; }
+  case "$emode" in
+    cloudflare) pass "addresses: the core is on legacy's cloudflare exposure" ;;
+    local) info "addresses: the core is on local (the rehearsal VM has no live tunnel): the routes and names are not asked"; return ;;
+    *) bad "addresses: legacy was on cloudflare, the core is on $emode"; return ;;
+  esac
   grep -q "^tunnel: $lid\$" "$cfg" 2>/dev/null && pass "addresses: cloudflared runs legacy's tunnel" || bad "addresses: $cfg does not name legacy's tunnel $lid"
   # Every name legacy's tunnel routed is still routed (a wildcard, an app in another zone, the board's and the sign-in listener's names).
   names() { sed -n 's/^ *- hostname: *"\{0,1\}\([^"]*\)"\{0,1\}$/\1/p' "$1"; }

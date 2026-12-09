@@ -113,14 +113,14 @@ const Ingress = z.object({ tunnel: z.string().optional(), ingress: z.array(z.obj
 const BOARD_SERVICE = "http://127.0.0.1:3121";
 const ADMIN_SERVICE = "http://127.0.0.1:3120";
 
-/** The tunnel's routes from legacy's compiled cloudflared config. The zone is the last wildcard (`*.<domain>`, legacy's doors); an
- * install without one has no domain, which the core's cloudflare mode needs, so it fails here and the owner reruns the installer. */
-export function legacyTunnel(yaml: string): LegacyTunnel {
+/** The tunnel's routes from legacy's compiled cloudflared config. The zone is `base`, the doors' base of legacy's gate config (its
+ * `domain`), whose `*.<domain>` rule must be there; an install without a domain has none, which the core's cloudflare mode needs, so
+ * it fails here and the owner reruns the installer. */
+export function legacyTunnel(yaml: string, base: string | undefined): LegacyTunnel {
   const parsed = Ingress.parse(Bun.YAML.parse(yaml));
   const rules = parsed.ingress.flatMap((r) => (r.hostname ? [{ host: r.hostname, service: r.service }] : []));
-  // `*.<host>` of an exact rule is that app's pull request previews, never the zone.
-  const wild = rules.filter((r) => r.host.startsWith("*.") && !rules.some((o) => o.host === r.host.slice(2))).at(-1)?.host.slice(2);
-  if (!wild) throw new Error("legacy's tunnel has no domain (no *.<domain> rule): run the installer with --exposure cloudflare --domain <domain>");
+  const wild = base && rules.some((r) => r.host === `*.${base}`) ? base : undefined;
+  if (!wild) throw new Error("legacy's tunnel has no domain: run the installer with --exposure cloudflare --domain <domain>");
   const board = rules.find((r) => r.service === BOARD_SERVICE)?.host;
   if (!board) throw new Error("legacy's tunnel routes no board hostname");
   const admin = rules.find((r) => r.service === ADMIN_SERVICE)?.host;
@@ -139,7 +139,7 @@ type CarryDeps = {
   /** The Exposure for a mode on this host (wire.ts resolve, which applies a kept record itself). */
   resolve(mode: string, domain?: string): Promise<Exposure>;
   /** Legacy's tunnel: its compiled config, and (read only when the core's vault has none) its credentials. */
-  tunnel(): Promise<{ yaml: string; credentials(): Promise<string> }>;
+  tunnel(): Promise<{ yaml: string; base: string | undefined; credentials(): Promise<string> }>;
   /** The core's vault: the tunnel's credentials go in once, in place. */
   vault: { get(name: string): string | undefined; put(name: string, value: string): void };
   kept: { read(): Kept | null; write(k: Kept): void };
@@ -186,7 +186,7 @@ export async function carryExposure(d: CarryDeps): Promise<string[]> {
  */
 async function carryTunnel(d: CarryDeps): Promise<string[]> {
   const legacy = await d.tunnel();
-  const t = legacyTunnel(legacy.yaml);
+  const t = legacyTunnel(legacy.yaml, legacy.base);
   const held = d.vault.get(TUNNEL_CREDENTIALS);
   if (held === undefined) d.vault.put(TUNNEL_CREDENTIALS, await legacy.credentials());
   else if (t.tunnel && tunnelId(held) !== t.tunnel) throw new Error(`the core's vault holds credentials for another tunnel (${tunnelId(held) ?? "unreadable"}) than legacy's (${t.tunnel}): keep one, and run the installer with --exposure cloudflare --domain ${t.domain}`);

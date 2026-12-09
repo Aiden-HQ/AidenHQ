@@ -683,8 +683,7 @@ addresses it had, so nothing registered elsewhere breaks:
    site takes over).
 7. The route check after the switch proves the board and its sign-in callbacks at the kept origin. Each redirect is
    probed too; a miss is a note, not a failed route.
-8. A cloudflare install carries its tunnel: the cutover reads legacy's compiled `config/cloudflared.yml` (the zone is its
-   `*.<domain>` rule; the board and sign-in hostnames are the rules that went to the board and the admin listener) and puts
+8. A cloudflare install carries its tunnel: the cutover reads legacy's compiled `config/cloudflared.yml` (the zone is the doors' base of legacy's compiled `config/gate.json`; the board and sign-in hostnames are the rules that went to the board and the admin listener) and puts
    legacy's `cloudflared_credentials.json` in the core's vault, once. Legacy's cloudflared is stopped by then, so the tunnel
    has one connector. The standard names (`board.<domain>`, `signin.<domain>`) need nothing more. An install with its own
    `board_hostname` or `admin_hostname` records them in `kept.json`, and they come back with every later resolve. An install

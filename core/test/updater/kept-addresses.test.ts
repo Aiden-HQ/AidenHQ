@@ -112,7 +112,7 @@ function carry(o: { current?: Exposure; mode?: string | null; kept?: Kept | null
     current: o.current ?? ({ mode: "local", lan: false } as Exposure),
     addresses: async () => (log.push("addresses"), o.addresses ?? OLD_LAYOUT),
     resolve: async (mode: string, domain?: string) => (mode === "public" ? pub : mode === "cloudflare" ? { mode: "cloudflare" as const, domain: domain ?? "" } : ts),
-    tunnel: async () => ({ yaml: o.tunnel ?? "", credentials: async () => (log.push("credentials"), '{"TunnelID":"x"}') }),
+    tunnel: async () => ({ yaml: o.tunnel ?? "", base: D, credentials: async () => (log.push("credentials"), '{"TunnelID":"x"}') }),
     vault: { get: (n: string) => vault.get(n), put: (n: string, v: string) => void (vault.set(n, v), log.push(`vault ${n}`)) },
     kept: { read: () => record, write: (k: Kept) => void ((record = k), log.push("keep")) },
     retire: async (pick: (r: Served) => boolean) => void log.push(`retire ${RULES.filter(pick).map((r) => `${r.port}${r.path}`).join(",")}`),
@@ -211,11 +211,11 @@ const customTunnel = standardTunnel("  - hostname: shop.other.net\n    service: 
 const cf = (o: Partial<Extract<Exposure, { mode: "cloudflare" }>> = {}): Exposure => ({ mode: "cloudflare", domain: D, ...o });
 
 test("legacy's tunnel is read from its compiled config: the zone, the board, the sign-in listener and every name that went to the gate", () => {
-  expect(legacyTunnel(standardTunnel())).toEqual({ tunnel: TUNNEL, domain: D, board: `board.${D}`, admin: `signin.${D}`, hosts: [`apps.${D}`, `door.${D}`] });
-  expect(legacyTunnel(customTunnel)).toEqual({ tunnel: TUNNEL, domain: D, board: `portal.${D}`, admin: "login.other.net", hosts: [`apps.${D}`, `door.${D}`, "shop.other.net", "*.shop.other.net"] });
+  expect(legacyTunnel(standardTunnel(), D)).toEqual({ tunnel: TUNNEL, domain: D, board: `board.${D}`, admin: `signin.${D}`, hosts: [`apps.${D}`, `door.${D}`] });
+  expect(legacyTunnel(customTunnel, D)).toEqual({ tunnel: TUNNEL, domain: D, board: `portal.${D}`, admin: "login.other.net", hosts: [`apps.${D}`, `door.${D}`, "shop.other.net", "*.shop.other.net"] });
   // No zone (an install from before `domain`): the core's cloudflare mode needs one, so this is told, never guessed.
-  expect(() => legacyTunnel(standardTunnel().replace(`  - hostname: "*.${D}"\n    service: unix:/run/gate.sock\n`, ""))).toThrow(/no domain/);
-  expect(() => legacyTunnel(standardTunnel().replace("http://127.0.0.1:3121", "http://127.0.0.1:9"))).toThrow(/no board hostname/);
+  expect(() => legacyTunnel(standardTunnel().replace(`  - hostname: "*.${D}"\n    service: unix:/run/gate.sock\n`, ""), D)).toThrow(/no domain/);
+  expect(() => legacyTunnel(standardTunnel().replace("http://127.0.0.1:3121", "http://127.0.0.1:9"), D)).toThrow(/no board hostname/);
 });
 
 test("a standard cloudflare install carries by its domain and credentials alone: same tunnel, same names, no kept record", async () => {
@@ -279,7 +279,9 @@ test("what the carry refuses is told before anything is switched", async () => {
   expect(taken.switched).toEqual([]);
   // Preview wildcards (`*.<shared app's host>`) are not the zone: an install without one has no domain.
   const previewsOnly = standardTunnel().replace(`  - hostname: "*.${D}"\n    service: unix:/run/gate.sock\n`, "  - hostname: shop.other.net\n    service: unix:/run/gate.sock\n  - hostname: \"*.shop.other.net\"\n    service: unix:/run/gate.sock\n");
-  expect(() => legacyTunnel(previewsOnly)).toThrow(/no domain/);
+  expect(() => legacyTunnel(previewsOnly, undefined)).toThrow(/no domain/);
+  // The board at the zone's apex is a valid layout (the zone's own wildcard stays the zone).
+  expect(legacyTunnel(standardTunnel().replace("board.example.com", "example.com"), D)).toMatchObject({ domain: D, board: D });
 });
 
 test("a cloudflare route that fails keeps the board on local and says how to repair it; a legacy tunnel without a zone fails before anything is written", async () => {

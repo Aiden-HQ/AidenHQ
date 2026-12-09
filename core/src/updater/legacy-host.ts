@@ -57,7 +57,7 @@ export interface LegacyHost {
   /** Legacy's addresses: the board's and the admin listener's origins from its `.env`, and the host's `tailscale serve` rules. */
   addresses(): Promise<LegacyAddresses>;
   /** Legacy's tunnel (cloudflare exposure): its compiled `config/cloudflared.yml`, and its credentials from the vault (read as the checkout's owner). */
-  tunnel(): Promise<{ yaml: string; credentials(): Promise<string> }>;
+  tunnel(): Promise<{ yaml: string; base: string | undefined; credentials(): Promise<string> }>;
   /** After the commit point, legacy's `tailscale serve` rules that `pick` names (where the core's Caddy takes over) turned off; others stay. */
   retireServe(pick: (r: Served) => boolean): Promise<void>;
   /** Legacy's vault as a tar archive written to `file`, read as the checkout's owner (never root: the vault path is in its `.env`). */
@@ -501,8 +501,11 @@ export function legacyHost(o: LegacyHostOpts): LegacyHost {
     async tunnel() {
       const file = join(root, "config", "cloudflared.yml");
       if (!existsSync(file)) throw new Error("legacy's config/cloudflared.yml is missing");
+      // The zone is the doors' base in legacy's compiled gate config (its `domain` setting).
+      const gate = z.object({ doors: z.object({ base: z.string() }).loose().optional() }).loose().catch({}).parse(readJsonFile(join(root, "config", "gate.json")));
       return {
         yaml: readFileSync(file, "utf8"),
+        base: gate.doors?.base,
         // The credentials are the tunnel's secret: read as the checkout's owner and handed on, never logged.
         credentials: async () => (await asUser(["cat", join(await vaultDir(), "cloudflared_credentials.json")], "reading legacy's cloudflared credentials")).out,
       };
