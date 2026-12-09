@@ -51,7 +51,6 @@ settings:
     pattern: ^[a-z0-9][a-z0-9-]{0,31}$
     writers:
       - owner
-    apply: host
   servers_timezone:
     title: Servers' clock
     doc: The timezone the quiet windows and due times are read in, as an IANA name (Europe/London, Asia/Dubai). Set it to your own.
@@ -59,7 +58,6 @@ settings:
     default: UTC
     writers:
       - owner
-    apply: host
   server_maintenance_review:
     title: Approve each maintenance run
     doc: "none: runs go ahead on their schedule through fixed steps (the default). owner: you approve every patch and reboot before it runs."

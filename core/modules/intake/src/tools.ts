@@ -265,16 +265,17 @@ async function day0(a: Record<string, unknown>, ctx: HostApi) {
 }
 
 async function status(q: Query) {
-  const s = (await q("select count(*)::int as pending, min(at) as oldest from items where state = 'queued'")).rows[0];
+  // `deciding`: queued items a run holds right now (claimed in the last 30 minutes), the legacy page's "being decided".
+  const s = (await q("select count(*)::int as pending, count(*) filter (where claim is not null and claim_at >= now() - interval '30 minutes')::int as deciding, min(at) filter (where claim is null or claim_at < now() - interval '30 minutes') as oldest from items where state = 'queued'")).rows[0];
   const today = (await q("select action, count(*)::int as n from processed where at >= date_trunc('day', now()) group by action")).rows;
   const rejected = (await q("select key, target, reason, at from rejections order by at desc limit 10")).rows.map((r) => ({ key: String(r.key), target: String(r.target), reason: String(r.reason), at: new Date(ms(r.at)).toISOString() }));
   // The waiting items the page lists: who, where and when, never their text.
-  const oldest = (await q("select ev, at from items where state = 'queued' order by seq limit 10")).rows.map((r) => {
+  const oldest = (await q("select ev, at from items where state = 'queued' and (claim is null or claim_at < now() - interval '30 minutes') order by seq limit 10")).rows.map((r) => {
     const e = isMap(r.ev) ? r.ev : {};
     const data = isMap(e.data) ? e.data : {};
     return { connection: e.connection, author: e.author, author_name: e.author_name, resource_name: data.resource_name, url: e.url, at: new Date(ms(r.at)).toISOString() };
   });
-  return { rejected, pending: Number(s?.pending ?? 0), oldest_at: s?.oldest ? new Date(ms(s.oldest)).toISOString() : null, oldest_items: oldest, today: Object.fromEntries(today.map((r) => [String(r.action), Number(r.n)])) };
+  return { rejected, pending: Number(s?.pending ?? 0), deciding: Number(s?.deciding ?? 0), oldest_at: s?.oldest ? new Date(ms(s.oldest)).toISOString() : null, oldest_items: oldest, today: Object.fromEntries(today.map((r) => [String(r.action), Number(r.n)])) };
 }
 
 async function rules(ctx: HostApi) {
