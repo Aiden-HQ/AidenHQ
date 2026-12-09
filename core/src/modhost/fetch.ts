@@ -155,6 +155,20 @@ const cacheRepo = (url: string, owned: boolean, f: FetchOpts) => join(f.cacheDir
 // The bare cache repository of `url` for a fetch of this trust; one cut off mid-init has no HEAD and is initialised again.
 async function bareRepo(url: string, owned: boolean, f: FetchOpts): Promise<string> {
   const repo = cacheRepo(url, owned, f);
+  // A cache fetched before the trust split lives at `git/<short>.git`. It may hold the owner's objects, so it moves to
+  // the owned side only: a public fetch still never reads it.
+  if (owned && !existsSync(join(repo, "HEAD"))) {
+    const legacy = join(f.cacheDir, "git", `${short(url)}.git`);
+    if (existsSync(join(legacy, "HEAD"))) {
+      mkdirSync(join(repo, ".."), { recursive: true });
+      rmSync(repo, { recursive: true, force: true });
+      try {
+        renameSync(legacy, repo);
+      } catch {
+        // Another writer moved it first, or the move failed: initialise below.
+      }
+    }
+  }
   if (!existsSync(join(repo, "HEAD"))) {
     mkdirSync(repo, { recursive: true });
     await (f.run ?? spawnRun)(["git", "init", "-q", "--bare", repo], { timeoutMs: 30_000, env: gitEnv() });
@@ -284,8 +298,10 @@ const named = (dir: string, name: string): string | undefined => {
   return m.name === name ? undefined : `its manifest names ${typeof m.name === "string" ? plainText(m.name, 63) : "no module"}, not ${name}`;
 };
 
-// A third-party module's folder: one per repository, folder and commit, so a pin never reads another source's tree.
-const thirdPartyDir = (root: string, name: string, w: Where) => join(root, "third-party", name, `${w.sha}-${short(`${w.url}\0${w.path}`)}`);
+// A third-party module's folder: one per repository, folder and commit, and per trust, so a pin never reads another source's
+// tree and an unowned source never reuses a tree an owned fetch installed. An owned tree keeps the older path, so an install
+// that already has one keeps loading it; unowned trees live apart under `.public` (a name no module can take).
+const thirdPartyDir = (root: string, name: string, w: Where) => join(root, "third-party", ...(w.owned === true ? [] : [".public"]), name, `${w.sha}-${short(`${w.url}\0${w.path}`)}`);
 
 /** A third-party module at its pin, in `<root>/third-party/<name>/<sha>-<source>/`, its manifest naming it `name`. */
 export async function fetchThirdParty(f: FetchOpts, root: string, name: string, w: Where): Promise<{ dir: string } | Refused> {
@@ -492,16 +508,20 @@ export async function pinnedRoots(store: Store, ws: WorkspaceId, o: { root: stri
         return { name, tier: "local", dir: join(at, "module") };
       }
       if (tier !== "third-party") return { refused: `${name} is ${tier}: a marketplace pin is a third-party module's` };
+      // The marketplace only says whether that repository is the owner's own (its credentials and local paths); without
+      // it, the pin recovers as any public source does.
+      const m = o.marketplaces.find((x) => x.name === s.marketplace);
+      const owned = Boolean(m?.at.owned && s.url === m.at.url);
+      // With no marketplace left, no source is trying to read the tree: an installed one keeps loading. A marketplace
+      // that now lists the source as unowned must not read a tree an owned fetch installed.
+      const installed = m === undefined || owned;
       // Exactly the repository, folder and commit the owner approved, never where the marketplace lists the module now.
-      let dir = thirdPartyDir(o.root, name, { url: s.url, path: s.path, sha: s.sha });
+      let dir = thirdPartyDir(o.root, name, { url: s.url, path: s.path, sha: s.sha, ...(installed ? { owned: true } : {}) });
       if (!existsSync(dir)) {
-        // The marketplace only says whether that repository is the owner's own (its credentials and local paths); without
-        // it, the pin recovers as any public source does.
-        const m = o.marketplaces.find((x) => x.name === s.marketplace);
         let w: Where;
         try {
           const path = s.path === "" ? "" : relPath(s.path, name);
-          w = m?.at.owned && s.url === m.at.url ? { url: s.url, path, sha: s.sha, owned: true } : { ...sourceOf({ source: "url", url: s.url, sha: s.sha }, name), path };
+          w = owned ? { url: s.url, path, sha: s.sha, owned: true } : { ...sourceOf({ source: "url", url: s.url, sha: s.sha }, name), path };
         } catch (e) {
           return { refused: errText(e) };
         }

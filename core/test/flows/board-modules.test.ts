@@ -1,4 +1,5 @@
 import { afterEach, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { z } from "zod";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -535,7 +536,7 @@ test("a fetchLocal of an owned instance repository carries the credential", asyn
   expect(seen.flat().some((a) => a.includes("owner-token"))).toBe(false);
 });
 
-test("an unowned source never reads objects a credentialed fetch cached", async () => {
+test("an unowned source never reads a credentialed fetch's cache or installed tree", async () => {
   const w = await modulesWorld();
   const repo = fakeRepo();
   const sha = repo.commit({ "manifest.yaml": manifest("probe"), "copy/manifest.yaml": manifest("copy") });
@@ -549,10 +550,37 @@ test("an unowned source never reads objects a credentialed fetch cached", async 
   };
   const f: FetchOpts = { ...w.fetch, credential: async () => "owner-token", run: served };
   expect(await fetchThirdParty(f, w.root, "probe", { url, path: "", sha, owned: true })).toMatchObject({ dir: expect.any(String) });
+  const owned = join(w.root, "third-party", "probe");
+  expect(existsSync(owned)).toBe(true);
 
-  // The same URL at the same sha from a source nobody named the owner: refused, never served out of the owned cache.
+  // The same name, folder, URL and sha from a source nobody named the owner: refused, never served out of the owned tree.
+  expect(await fetchThirdParty(f, w.root, "probe", { url, path: "", sha })).toMatchObject({ refused: expect.any(String) });
+  expect(existsSync(join(w.root, "third-party", ".public", "probe"))).toBe(false);
+  expect(existsSync(owned)).toBe(true);
+
+  // A different folder at the same URL and sha is fetched too, never read out of the owned cache.
   expect(await fetchThirdParty(f, w.root, "copy", { url, path: "copy", sha })).toMatchObject({ refused: expect.any(String) });
-  expect(existsSync(join(w.root, "third-party", "copy"))).toBe(false);
+  expect(existsSync(join(w.root, "third-party", ".public", "copy"))).toBe(false);
+});
+
+test("an owned fetch reuses the git cache an install made before the trust split", async () => {
+  const w = await modulesWorld();
+  const repo = fakeRepo();
+  const sha = repo.commit({ "manifest.yaml": manifest("probe") });
+  const url = "https://github.com/acme/legacy-cache";
+  const key = createHash("sha256").update(url).digest("hex").slice(0, 16);
+  const legacy = join(w.fetch.cacheDir, "git", `${key}.git`);
+  mkdirSync(dirname(legacy), { recursive: true });
+  sh(dirname(legacy), "git", "clone", "-q", "--bare", repo.dir, legacy);
+  const offline: Run = async (argv, o) => {
+    if (argv.includes("fetch")) throw new Error("offline");
+    const p = Bun.spawnSync(argv, { env: o.env, stdin: "ignore" });
+    if (p.exitCode !== 0) throw new Error(p.stderr.toString());
+    return Buffer.from(p.stdout);
+  };
+  expect(await fetchThirdParty({ ...w.fetch, run: offline }, w.root, "probe", { url, path: "", sha, owned: true })).toMatchObject({ dir: expect.any(String) });
+  expect(existsSync(legacy)).toBe(false);
+  expect(existsSync(join(w.fetch.cacheDir, "git", "owned", `${key}.git`))).toBe(true);
 });
 
 test("an agent turning on an installed third-party module waits for the owner, before the host has loaded it", async () => {
