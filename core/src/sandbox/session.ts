@@ -2,7 +2,7 @@ import { z } from "zod";
 import { ComputerYaml, declaredEvidence, SessionResult, CodeSessionSpec } from "../../launcher/protocol.ts";
 import { append } from "../events/index.ts";
 import { effectKey } from "../engine/index.ts";
-import { SandboxId, refuse, type Actor, type AttemptRef, type Refusal, type TaskId, type WorkspaceId } from "../kinds/index.ts";
+import { SandboxId, inputSchema, refuse, type Actor, type AttemptRef, type Refusal, type TaskId, type WorkspaceId } from "../kinds/index.ts";
 import { AgentModels, CLAUDE_PICKS, OPENROUTER_PICKS } from "../models/index.ts";
 import { authorize, closeEnvelope, envelopeUsd, holds, reserveEnvelope, type LimitsOf, type TrueUp } from "../policy/index.ts";
 import type { Store, Tx } from "../store/index.ts";
@@ -215,7 +215,7 @@ const BOX_PUBLISH_SCHEMA = {
 // The coding tool is granted, never a write; `push` is the one write; `push_reviewed` is the same push when it holds a
 // part the AI reviewer reads (a default-branch push in the agents org, a `.github/` change).
 const CODE_TOOLS = [
-  { tool: "code_session", access: "read", fenced: true, description: DESCRIPTION, schema: (() => { const { $schema: _drop, ...s } = z.toJSONSchema(CodeSessionArgs); return s; })() },
+  { tool: "code_session", access: "read", fenced: true, description: DESCRIPTION, schema: inputSchema(CodeSessionArgs) },
   { tool: "push", access: "write", fenced: true, description: "Push a finished session's head onto its branch: plainly, never forced, under the publish rules. A push that needs review says so: call code.push_reviewed then.", schema: PUSH_SCHEMA },
   {
     tool: "propose_module",

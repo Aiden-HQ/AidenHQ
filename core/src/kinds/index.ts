@@ -1,5 +1,14 @@
 import { z } from "zod";
 
+/**
+ * The JSON Schema a tool publishes for its input, generated from its zod type so a union (a discriminated `kind`) lists each
+ * variant's properties: a hand-written `{ type: "object" }` leaves strict MCP clients nothing to keep and they send `{}`.
+ */
+export function inputSchema(schema: z.ZodType): Record<string, unknown> {
+  const { $schema: _drop, ...rest } = z.toJSONSchema(schema);
+  return rest;
+}
+
 export const WorkspaceId = z.uuid().brand<"WorkspaceId">();
 export const AgentId = z.uuid().brand<"AgentId">();
 export const TaskId = z.uuid().brand<"TaskId">();
