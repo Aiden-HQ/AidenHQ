@@ -58,6 +58,12 @@ test("a secret-map connection left needs_connect is connected by the next load w
   h.vault.put("secrets/mapped/app_keys", JSON.stringify({ aria: { bot_token: "xoxb-aria-0123456789-0123456789" } }));
   await reload();
   expect(await status()).toBe("connected");
+  // A first entry saved on the page (the board then calls `settingsChanged`) connects it without a load.
+  h.vault.put("secrets/mapped/app_keys", "{}");
+  await h.q("update core.connections set status = 'needs_connect' where name = 'mapped_app'");
+  h.host.secretMaps.put("mapped", "app_keys", "aria", { bot_token: "xoxb-aria-0123456789-0123456789" });
+  await h.host.settingsChanged();
+  expect(await status()).toBe("connected");
   // An owner's disconnect can't empty a map (its entries are removed on its own page), so none can be undone by a load.
   expect(await h.host.signin.disconnect("mapped_app", "aria")).toMatchObject({ kind: "refused", code: "no_signin" });
   expect(await status()).toBe("connected");
