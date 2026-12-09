@@ -849,3 +849,19 @@ test("a detached card is found on the self-task that waits for it, and Home link
   const needs = z.object({ needs: z.object({ rows: z.array(z.object({ kind: z.string(), task: z.object({ id: z.string() }).nullable() }).loose()) }) }).parse((await x.call("GET", "/api/home")).body).needs.rows;
   expect(needs.filter((r) => r.kind === "approval").map((r) => r.task?.id)).toEqual([d.task_id]);
 });
+
+test("a module's internal identity is not a Board assignee and takes no task", async () => {
+  const x = await open();
+  const status = await x.agent("status");
+  await x.q("update core.agents set internal = true where id = $1", [status]);
+  const board = z.object({ assignees: z.array(z.object({ key: z.string() })) }).parse((await x.call("GET", "/api/board")).body);
+  expect(board.assignees.map((a) => a.key)).not.toContain(status);
+  expect((await x.call("POST", "/api/tasks", { input: { title: "scan follow-up", assignee: status } })).status).not.toBe(200);
+  const owner = z.object({ id: z.string() }).parse((await x.call("POST", "/api/tasks", { input: { title: "owner task", assignee: "me" } })).body);
+  expect((await x.call("POST", "/api/tasks/:id/assign", { params: { id: owner.id }, input: { to: status } })).status).not.toBe(200);
+  // A chat with it is refused too: it has no work loop to answer.
+  expect((await x.call("POST", "/api/chats", { input: { agent: status, text: "scan follow-up" } })).status).not.toBe(200);
+  // A normal agent still takes work.
+  const worker = await x.agent("worker");
+  expect((await x.call("POST", "/api/tasks", { input: { title: "work", assignee: worker } })).status).toBe(200);
+});

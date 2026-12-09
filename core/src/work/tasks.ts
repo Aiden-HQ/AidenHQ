@@ -513,7 +513,7 @@ export const onMainTimeline = (c: Conversation): boolean => c.thread === undefin
 export async function chatTask(w: W, agent: AgentId, by: Actor, conversation?: Conversation): Promise<TaskId | undefined> {
   if (conversation && !onMainTimeline(conversation)) return threadChat(w, agent, by, conversation);
   // Only the first message locks the agent's row (to make one chat); later ones take only the task's lock, as runs do.
-  const row = (lock: string) => w.tx.query(`select name, chat_task from core.agents where workspace_id = $1 and id = $2 and enabled ${lock}`, [w.ws, agent]);
+  const row = (lock: string) => w.tx.query(`select name, chat_task from core.agents where workspace_id = $1 and id = $2 and enabled and not internal ${lock}`, [w.ws, agent]);
   let { rows } = await row("");
   if (rows[0] && !rows[0].chat_task) {
     // The event head first, as every pending transition takes it. The row is locked without its key, so an attempt's insert (a foreign key share on it) never waits on this lock.
@@ -533,7 +533,7 @@ export async function chatTask(w: W, agent: AgentId, by: Actor, conversation?: C
 async function threadChat(w: W, agent: AgentId, by: Actor, conversation: Conversation): Promise<TaskId | undefined> {
   const found = await findConversationChat(w, agent, conversation, "for no key update");
   if (found) return found;
-  const { rows } = await w.tx.query("select name from core.agents where workspace_id = $1 and id = $2 and enabled", [w.ws, agent]);
+  const { rows } = await w.tx.query("select name from core.agents where workspace_id = $1 and id = $2 and enabled and not internal", [w.ws, agent]);
   if (!rows[0]) return undefined;
   return createTask(w, { title: `Chat with ${z.string().parse(rows[0].name)}`, assignee: { agent }, by, authority: await authorityFor(w, by), hold: true, chat: agent, conversation });
 }
@@ -559,7 +559,7 @@ export async function conversationChat(w: W, agent: AgentId, by: Actor, conversa
   if (onMainTimeline(conversation)) return chatTask(w, agent, by);
   const found = await findConversationChat(w, agent, conversation, "for no key update");
   if (found) return found;
-  const { rows } = await w.tx.query("select name from core.agents where workspace_id = $1 and id = $2 and enabled", [w.ws, agent]);
+  const { rows } = await w.tx.query("select name from core.agents where workspace_id = $1 and id = $2 and enabled and not internal", [w.ws, agent]);
   if (!rows[0]) return undefined;
   return createTask(w, { title: title ?? `Chat with ${z.string().parse(rows[0].name)}`, assignee: { agent }, by, authority: await authorityFor(w, by), hold: true, chat: agent, conversation, ...(input ? { input } : {}) });
 }

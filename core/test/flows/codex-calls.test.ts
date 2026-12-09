@@ -235,3 +235,26 @@ test("a raw call with a run's token reaches only the tools its attempt holds: an
   expect(scoped.isError).toBe(true);
   expect(sent).toEqual([]);
 }, 30_000);
+
+test("a connection that needs connecting offers no tools, and its tools are back on the next read after it reconnects", async () => {
+  w = await loopWorld({ manualBoxes: true });
+  const l = w;
+  const { ac, caller, onBox } = await waiting(l);
+  await onBox();
+  const offered = async () => (await ac.tools(caller()))?.map((t) => t.name) ?? [];
+  await l.q("insert into core.modules (workspace_id, name, tier, digest, state) values ($1, 'gh', 'official', 'd', 'loaded')", [l.ws]);
+  await l.q("insert into core.connections (workspace_id, name, module, transport, status) values ($1, 'gh', 'gh', '{\"kind\":\"http\"}', 'connected')", [l.ws]);
+  expect(await offered()).toContain("gh__pr_read");
+
+  // Signed out: the run's attempt reads its context again and the connection's tools are gone, the core's own stay.
+  await l.q("update core.connections set status = 'needs_connect' where workspace_id = $1 and name = 'gh'", [l.ws]);
+  const away = await offered();
+  expect(away).not.toContain("gh__pr_read");
+  expect(away).not.toContain("gh__pr_comment");
+  expect(away).toContain("core__task_handoff");
+  expect((await ac.call(caller(), "gh__pr_read", { q: "x" })).text).toContain("unknown_tool");
+
+  // Reconnected: the persisted context is the same, and the next read offers them again.
+  await l.q("update core.connections set status = 'connected' where workspace_id = $1 and name = 'gh'", [l.ws]);
+  expect(await offered()).toContain("gh__pr_read");
+}, 30_000);

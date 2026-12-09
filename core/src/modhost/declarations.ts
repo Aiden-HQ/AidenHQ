@@ -146,6 +146,8 @@ export async function loadDeclarations(c: Load, m: LoadedModule, o: DeclOpts): P
       [ws, key, a.name, a.model ?? "role:default", a.effort ?? null, [...new Set([...heldSkills(a.skills, skills), ...extraOf(key)])], m.name, a.description ?? ""],
     );
     const id = AgentId.parse(Row.parse(up.rows[0] ?? refuse(`agent ${key} belongs to another module`)).id);
+    // `internal` is the module's own routing declaration, not an owner-editable subject: it never takes a task.
+    await tx.query("update core.agents set internal = $3 where workspace_id = $1 and id = $2", [ws, id, a.internal === true]);
     const seeds: [Extract<Subject, { kind: "agent" }>["field"], unknown][] = [
       ["name", a.name],
       ["models", a.models ?? {}],
@@ -667,10 +669,21 @@ export async function seedGrants(l: Load, seed: Seed, publishing?: LoadedModule)
     z.object({ agent_id: AgentId, connection: z.string(), tools: z.array(z.string()) }).parse(r),
   );
   const before = new Map(seeded.map((s) => [`${s.agent_id}\0${s.connection}`, s.tools]));
+  // What seeding a grant would find already so (the same seeded value, nobody's save over it, the grants as listed) is not
+  // written again: every module's publish seeds every module agent, so a load of sixty modules would write each one sixty times.
+  const same = (a: unknown, b: string[]) => Array.isArray(a) && a.length === b.length && a.every((t, i) => t === b[i]);
+  const seededRevs = new Map((await tx.query("select subject_key, seeded, overridden from core.subject_revs where workspace_id = $1 and subject_key like 'grant:%'", [ws])).rows.map((r) => [String(r.subject_key), r]));
+  const heldNow = new Map<string, string[]>();
+  for (const r of (await tx.query("select agent_id, connection, tool from core.grants where workspace_id = $1", [ws])).rows) {
+    const k = `${String(r.agent_id)}\0${String(r.connection)}`;
+    heldNow.set(k, [...(heldNow.get(k) ?? []), String(r.tool)]);
+  }
   for (const [k, list] of desired) {
     // Seeded every load, so a default recorded before settings kept defaults is recorded now (seeding never bumps a revision).
     const [agent = "", connection = ""] = k.split("\0");
-    const kept = (await seed(tx, ws, { kind: "grant", agent: AgentId.parse(agent), connection }, list)) === "kept";
+    const rev = seededRevs.get(`grant:${agent.toLowerCase()}:${connection}`);
+    const settled = rev?.overridden === false && same(rev.seeded, list) && same(heldNow.get(k)?.sort(), list);
+    const kept = !settled && (await seed(tx, ws, { kind: "grant", agent: AgentId.parse(agent), connection }, list)) === "kept";
     if (kept) await restoreUnseen(tx, ws, AgentId.parse(agent), connection, list);
     if (JSON.stringify(before.get(k)) === JSON.stringify(list)) continue;
     await tx.query("insert into core.grant_seeds (workspace_id, agent_id, connection, tools) values ($1, $2, $3, $4) on conflict (workspace_id, agent_id, connection) do update set tools = excluded.tools", [ws, agent, connection, list]);
