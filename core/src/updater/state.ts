@@ -56,7 +56,7 @@ function writeAtomic(fs: Fs, path: string, text: string) {
 }
 
 /** `info`: something the owner may read but nothing needs them (nothing changed, it moved, it finished); absent = an alert, which needs an action or reports a fault. */
-const Alert = z.object({ id: z.string(), text: z.string(), at: z.string(), kind: z.enum(["alert", "info"]).optional(), acked: z.boolean().optional() });
+const Alert = z.object({ id: z.string(), text: z.string(), at: z.string(), kind: z.enum(["alert", "info", "event"]).optional(), acked: z.boolean().optional() });
 export type Alert = z.infer<typeof Alert>;
 const Alerts = z.array(Alert);
 
@@ -87,7 +87,7 @@ export interface StateStore {
   write(s: UpdaterState): Promise<void>;
   alerts(): Promise<Alert[]>;
   /** Records an alert for the owner; an id already recorded is not added again, so a resumed step never tells twice. */
-  alert(id: string, text: string, kind?: "alert" | "info"): Promise<void>;
+  alert(id: string, text: string, kind?: "alert" | "info" | "event"): Promise<void>;
   /** The owner has been told: these alerts stop appearing as new in status (they stay in the file, so a resumed step never tells twice). */
   ack(ids: string[]): Promise<void>;
   /** The night's retry records, keyed by release, `retries.json` beside state.json. */
@@ -124,7 +124,7 @@ export function fileStore(dir: string, fs: Fs = nodeFs, now: () => Date = () => 
     alert: (id, text, kind) => exclusive(async () => {
       const list = await alerts();
       if (list.some((a) => a.id === id)) return;
-      list.push({ id, text, at: now().toISOString(), ...(kind === "info" ? { kind } : {}) });
+      list.push({ id, text, at: now().toISOString(), ...(kind === "info" || kind === "event" ? { kind } : {}) });
       writeAtomic(fs, alertsPath, `${JSON.stringify(list, null, 2)}\n`);
     }),
     retries,

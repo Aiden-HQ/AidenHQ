@@ -187,7 +187,8 @@ It is idempotent. The Engineer runs it for you after you approve a change.
   (apt would otherwise refuse the whole `-y` transaction), so they keep their version and the rest of the kernel update still
   lands. Each step
   runs whatever the ones before it did and a failure fails the unit; a failed list refresh skips that day's install. It never
-  reboots: `Automatic-Reboot` stays `"false"`, and the operator reboots when `/var/run/reboot-required` appears, as before.
+  reboots: `Automatic-Reboot` stays `"false"` (unattended-upgrades reboots at a fixed time with no look at running jobs), and the
+  updater's idle reboot (below) does it when `/var/run/reboot-required` appears.
   A migrated host keeps both units (the new core has no kernel update of its own).
 - **The public firewall** (root-owned `aidenhq-public-fw` and `aidenhq-public-fw.path`, from `ops/vm/setup.sh`): apply never reinstalls root units. A public host that predates the module-door flag keeps 8447 open until the installer is rerun (https://get.aidenhq.ai, as for any upgrade) or `sudo bash ops/vm/setup.sh` runs; apply prints a notice while the path unit is missing.
 - **After changing kernel code:** apply-config restarts `aidenhq-kernel` (SIGTERM; `KillMode=process`): the kernel stops following its jobs (offsets saved in `data/kernel/kernel.db`) and exits; the next kernel adopts every job whose shell is still that run (pid and its `.exit` file name) and reports one that died while no kernel ran as lost, which the kernel resumes in the same session.
@@ -242,6 +243,19 @@ It is idempotent. The Engineer runs it for you after you approve a change.
   pending and valid issues never do). A second constant, `TRIAGE_ADMISSION_PER_AUTHOR_DAY` (20), bounds the runs still unanswered, because spam takes no GitHub action and so would never be rejected; an accepted report settles on its fix label or needs-decision. Past a cap, the issue is held and triaged the look a slot frees (the daily run has it after a day). A fix that a label leads to still passes the Engineer's gates, the AI reviewer and the merge checks.
 
 - Monitoring (module `monitoring`): Prometheus, Alertmanager and Grafana; every alert becomes a Fleet Ops incident. Setup, alerts and access: [docs/design/monitoring.md](design/monitoring.md).
+
+### Idle reboot
+
+A package that needs a reboot (a kernel, libc) leaves `/var/run/reboot-required`; the updater's health loop (`core/src/updater/reboot.ts`)
+then reboots the host itself, with no owner step and no owner notice (owner, 2026-12-09). It acts once a minute only when the
+updater lock is free (no update or apply running), the clock in the owner's `timezone` is in 03:00-05:00, and the kernel's
+`GET /v1/busy` (probe key: agent attempts that are not parked, live sandboxes) says nothing runs. A reboot that stays blocked
+for 24 h (the flag's age) goes at the next window anyway: the updater first calls the kernel's `POST /v1/drain` (its SIGTERM
+drain's `pause`: no new work starts), gives what runs 2 minutes, then reboots; steps still running resume from the journal as after
+any restart. It writes a `host.reboot` event (kernel event log; the fleet's log, never the owner) and an updater log line
+(`journalctl -u aidenhq-updater`). After the reboot the vault unit, Docker (containers are `restart: unless-stopped`; nothing is
+stopped by hand) and the updater unit come back by themselves, as `core/scripts/rehearsal/checks.sh after-reboot` checks.
+Unattended-upgrades' own `Automatic-Reboot` stays off: it reboots at a fixed time with no idle check.
 
 ## Backups
 

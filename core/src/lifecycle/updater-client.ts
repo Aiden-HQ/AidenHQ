@@ -9,7 +9,7 @@ import type { FleetHost } from "../runtime/index.ts";
 import { reviewUpdate, type OwnerNotice, type RefusedUpdate, type Refusals, type UpdateReviewer } from "./review.ts";
 
 const Available = z.object({ release: z.string(), kernel: z.string(), manifest_sha256: z.string(), upgrade: z.enum(["auto", "manual"]), notes: z.array(z.string()), manifest: z.record(z.string(), z.unknown()) });
-const Alert = z.object({ id: z.string(), text: z.string(), at: z.string(), kind: z.enum(["alert", "info"]).default("alert") });
+const Alert = z.object({ id: z.string(), text: z.string(), at: z.string(), kind: z.enum(["alert", "info", "event"]).default("alert") });
 const UpdaterStatus = z.object({
   running: z.string().nullable(),
   running_kernel: z.string().nullable(),
@@ -140,7 +140,7 @@ type UpdateLoopDeps = {
   review: UpdateReviewer;
   owner: OwnerNotice;
   /** An updater alert, told to the fleet's operator (the `host.alert` event the monitoring module files a task from); answers whether a subscriber will file it. */
-  host: { alert(id: string, text: string, core: boolean): Promise<boolean> };
+  host: { alert(id: string, text: string, core: boolean): Promise<boolean>; rebooted(id: string, text: string): Promise<void> };
   /** A release that is running, settled and healthy, told to the fleet as the `deploy.settled` event (once per release: a repeat is a no-op). */
   deployed(e: Deployed): Promise<void>;
   /** The kernel's own check of a healthy release in its first day (problems.ts): it runs beside the loop, never in its way. */
@@ -178,6 +178,12 @@ export function createUpdateLoop(d: UpdateLoopDeps) {
 
   async function alerts(s: UpdaterStatus) {
     for (const a of s.alerts) {
+      // The host's own idle reboot: the fleet's log, never the owner.
+      if (a.kind === "event") {
+        await d.host.rebooted(a.id, a.text);
+        await d.client.ack([a.id]);
+        continue;
+      }
       // Told once (the notice id is the alert's), then acknowledged so the updater stops listing it.
       // What the fleet can act on (a stopped service, a disk the prune could not free, a model a release broke) is first the fleet's
       // operator's task, which acts or files the product bug and brings the owner only what is theirs (the owner gate). The owner

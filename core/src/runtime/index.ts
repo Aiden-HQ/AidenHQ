@@ -39,7 +39,7 @@ export { linkedStateFrom } from "./linked-state.ts";
 export type { FleetHost } from "./fleet-ops.ts";
 export { hostSources, workerSourceCalls, type DeclHost } from "./sources.ts";
 export { routineDue } from "./routine-due.ts";
-export { catalogsLoaded, configuredModels, mountCanary, startCanary } from "./canary.ts";
+export { catalogsLoaded, configuredModels, mountBusy, mountCanary, mountDrain, startCanary } from "./canary.ts";
 
 // The parts built on the core's own store and billing (the agent loop): its body, reviewer and failure reply.
 type LoopParts = { body: AttemptBody; review?: ReviewHook; failedReply?(tx: Tx, ref: AttemptRef): Promise<string | undefined>; agentCalls?(attempt: (ref: AttemptRef, item: string, sandbox: string) => Promise<AttemptCtx | undefined>): AgentCalls; agentInbox?: AgentInbox; agentStream?(ref: AttemptRef, delta: string): void };

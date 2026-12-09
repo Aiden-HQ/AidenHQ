@@ -154,6 +154,11 @@ export async function fileHostAlert(store: Store, ws: WorkspaceId, a: { id: stri
   await store.tx((tx) => append(tx, ws, { source: "core", sourceId: `host.alert:${a.id}`, kind: "host.alert", actor: { kind: "system" }, body: { id: a.id, text: a.text, severity: a.severity, at: a.at.toISOString() } }));
 }
 
+/** The `host.reboot` event: the updater rebooted the host by itself (its source id is the alert's). The fleet reads it; the owner is not told. */
+export async function fileHostReboot(store: Store, ws: WorkspaceId, a: { id: string; text: string; at: Date }): Promise<void> {
+  await store.tx((tx) => append(tx, ws, { source: "core", sourceId: `host.reboot:${a.id}`, kind: "host.reboot", actor: { kind: "system" }, body: { id: a.id, text: a.text, at: a.at.toISOString() } }));
+}
+
 /** The `deploy.settled` event: a release is running and healthy. Its source id is the release, so every poll and restart after the first is a no-op. */
 export async function fileDeploySettled(store: Store, ws: WorkspaceId, e: { release: string; product: string; previous: string | null; at: Date; repo: string }): Promise<void> {
   await store.tx((tx) => append(tx, ws, { source: "core", sourceId: `deploy.settled:${e.release}`, kind: "deploy.settled", actor: { kind: "system" }, body: { release: e.release, product: e.product, previous: e.previous, at: e.at.toISOString(), repo: e.repo } }));

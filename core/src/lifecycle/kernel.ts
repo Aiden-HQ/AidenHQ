@@ -11,7 +11,7 @@ import { adapterClient, detectSandbox, fileVault, isolatedRunner, markSignedOut,
 import { keyCheck, providerReadiness, providerSignin } from "../board/index.ts";
 import { activeFromSettings, createChatGPT, EMBEDDING_MODEL, createClaude, createModels, createOpenRouter, launcherClaudeBox, PROVIDER_CONNECTIONS } from "../models/index.ts";
 import type { SettingsView } from "../settings/index.ts";
-import { catalogsLoaded, configuredModels, hostSources, mountCanary, startCanary, startCore } from "../runtime/index.ts";
+import { catalogsLoaded, configuredModels, hostSources, mountBusy, mountCanary, mountDrain, startCanary, startCore } from "../runtime/index.ts";
 import { codePart, computersOpts, installApps, listedRepos, provisionInstanceRepo, repoSettings, launcherApps, launcherClient, launcherJobs, reviewTargetsFrom, runCanary } from "../code/index.ts";
 import { MIGRATION_FILE, migrate, openStore, type Store } from "../store/index.ts";
 import { controlSocket, cutoverPart, hostCredentials, hostImports, kernelRunDir, serveCutover } from "../cutover/index.ts";
@@ -241,6 +241,8 @@ export async function runKernel(env: Env): Promise<void> {
   // the updater's health loop reads what failed and tells the owner once.
   let canary: ReturnType<typeof startCanary> | undefined;
   mountCanary(core.http, { probeKey: env.AIDENHQ_PROBE_KEY, report: () => canary?.report() });
+  mountBusy(core.http, { probeKey: env.AIDENHQ_PROBE_KEY, store: core.store, ws });
+  mountDrain(core.http, { probeKey: env.AIDENHQ_PROBE_KEY, pause: () => core.pause() });
   const gateway = core.gateway;
   if (gateway) {
     const log = (m: string, f?: Record<string, unknown>) => console.error(`kernel: ${m}`, f ?? "");

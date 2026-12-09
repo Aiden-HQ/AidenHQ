@@ -3,7 +3,7 @@
 import { createHash } from "node:crypto";
 import { existsSync } from "node:fs";
 import { dirname } from "node:path";
-import { append, fileDeploySettled, fileHostAlert, recordNotice } from "../events/index.ts";
+import { append, fileDeploySettled, fileHostAlert, fileHostReboot, recordNotice } from "../events/index.ts";
 import type { WorkspaceId } from "../kinds/index.ts";
 import { loadPrompts, PROMPTS_DIR } from "../loop/index.ts";
 import { modelCall, type Models } from "../models/index.ts";
@@ -46,6 +46,10 @@ export function ownerNotice(store: Store, ws: WorkspaceId, kind: "alert" | "info
 function hostAlert(store: Store, ws: WorkspaceId, now: () => Date) {
   return {
     /** Answers whether a module subscribes to it (monitoring on): with none, nobody files the task and the owner is told instead. */
+    /** The host rebooted itself when idle: an event the fleet reads, never a notice to the owner. */
+    async rebooted(id: string, text: string): Promise<void> {
+      await fileHostReboot(store, ws, { id, text, at: now() });
+    },
     async alert(id: string, text: string, core: boolean): Promise<boolean> {
       await fileHostAlert(store, ws, { id, text, severity: core ? "critical" : "warning", at: now() });
       return store.tx(async (tx) => {

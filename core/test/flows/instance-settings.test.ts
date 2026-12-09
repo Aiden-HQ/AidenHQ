@@ -75,7 +75,7 @@ function loop(p: ReturnType<typeof pair>, o: { deployed?: Deployed[]; auto?: boo
     client: p.client,
     review: async (t) => (reviewed.push(t), o.verdict === "reject" ? { decision: "reject", reason: "posts the vault" } : { decision: "approve", reason: "clean", ...(o.failOpen ? { failOpen: true } : {}) }),
     owner: { once: async (id, text, kind) => void told.push(`${id}|${text}${kind === "info" ? "|info" : ""}`) },
-    host: { alert: async (id, text) => (told.push(`host:${id}|${text}`), o.filed ?? true) },
+    host: { alert: async (id, text) => (told.push(`host:${id}|${text}`), o.filed ?? true), rebooted: async (id, text) => void told.push(`reboot:${id}|${text}`) },
     deployed: async (e) => void o.deployed?.push(e),
     refusals: {
       has: async (sha) => seen.has(sha),
@@ -169,6 +169,15 @@ test("a stopped core service's alert reaches the owner and the operator's event,
   expect((await p.store.alerts()).every((a) => a.acked)).toBe(true);
 });
 
+test("the host's idle reboot is the fleet's event and never the owner's notice, even with nobody to file it", async () => {
+  const p = pair({ available: null });
+  await p.store.alert("reboot:1", "The host rebooted itself.", "event");
+  const x = loop(p, { filed: false });
+  await x.l.tick();
+  expect(x.told).toEqual(["reboot:reboot:1|The host rebooted itself."]);
+  expect((await p.client.state()).alerts).toEqual([]);
+});
+
 test("a disk or model alert goes to the fleet's operator once, and to the owner only when nobody files it", async () => {
   const p = pair({ available: null });
   await p.store.alert("disk:2026-12-09T08", "The disk is nearly full");
@@ -231,7 +240,7 @@ test("auto-update turned off while the review runs: nothing is started", async (
     client: p.client,
     review: async () => ((auto = false), { decision: "approve", reason: "clean" }),
     owner: { once: async () => {} },
-    host: { alert: async () => true },
+    host: { alert: async () => true, rebooted: async () => undefined },
     deployed: async () => {},
     refusals: { has: async () => false, add: async () => {}, latest: async () => undefined },
     autoUpdate: () => auto,

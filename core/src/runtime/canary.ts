@@ -58,6 +58,28 @@ export function startCanary(d: { run(): Promise<CanaryReport>; log(msg: string, 
   return { report: () => report };
 }
 
+/** `GET /v1/busy`: how much work is running now (agent attempts that are not parked, and live sandboxes), for the updater's idle reboot (the probe key). */
+export function mountBusy(http: Http, o: { probeKey: string | undefined; store: Store; ws: WorkspaceId }): void {
+  http.route("GET", "/v1/busy", async (req) => {
+    if (!probeAuthorized(req, o.probeKey)) return new Response("not found", { status: 404 });
+    const { rows } = await o.store.pool.query(
+      "select (select count(*) from core.attempts where workspace_id = $1 and state = 'running' and waiting is null)::int as attempts, (select count(*) from core.sandboxes where workspace_id = $1 and state in ('launching', 'running', 'stopping'))::int as sandboxes",
+      [o.ws],
+    );
+    const r = z.object({ attempts: z.number(), sandboxes: z.number() }).parse(rows[0]);
+    return Response.json({ busy: r.attempts + r.sandboxes, ...r }, { headers: { "cache-control": "no-store" } });
+  });
+}
+
+/** `POST /v1/drain`: the kernel stops starting new work (what runs goes on), for the updater's reboot of a host that stayed busy (the probe key). */
+export function mountDrain(http: Http, o: { probeKey: string | undefined; pause(): void }): void {
+  http.route("POST", "/v1/drain", (req) => {
+    if (!probeAuthorized(req, o.probeKey)) return new Response("not found", { status: 404 });
+    o.pause();
+    return Response.json({ draining: true });
+  });
+}
+
 /** `GET /v1/canary`: the report, for the updater alone (the probe key), 404 until the canary has run. */
 export function mountCanary(http: Http, o: { probeKey: string | undefined; report(): CanaryReport | undefined }): void {
   http.route("GET", "/v1/canary", (req) => {

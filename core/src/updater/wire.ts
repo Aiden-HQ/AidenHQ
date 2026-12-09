@@ -13,6 +13,7 @@ import { applyConfig, configStore } from "./config.ts";
 import { ancestorSshSession, applyExposure, applyRoutes, chooseDefault, exposureStore, sshTunnel, switchExposure, syncFirewall, type ExposureOps, type HostFacts } from "./exposure.ts";
 import { publicIPv4Problem } from "./caddy.ts";
 import { CanaryReport, composeServices, createHealth, publicPing } from "./health.ts";
+import { createReboot, flagSince } from "./reboot.ts";
 import { textfileDir, writeAtomic, writeHostMetrics } from "./host-metrics.ts";
 import { CommandFailed, dockerHost, exec, writeWhole } from "./host.ts";
 import type { InstallDeps } from "./install.ts";
@@ -284,7 +285,41 @@ export function wire(o: { paths?: Paths; source?: ReleaseSource; say?(line: stri
     },
   };
 
+  const probeKey = () => envValue(join(paths.opt, "kernel.env"), "AIDENHQ_PROBE_KEY");
+  const kernelCall = (path: string, method: "GET" | "POST") => fetch(`http://127.0.0.1:3121${path}`, { method, redirect: "manual", signal: AbortSignal.timeout(10_000), headers: probeKey() ? { "x-aidenhq-probe": probeKey() ?? "" } : {} });
+  const reboot = createReboot({
+    store,
+    now: () => Date.now(),
+    zone: () => cfg.read().timezone,
+    needed: () => flagSince(),
+    busy: async () => {
+      const r = await kernelCall("/v1/busy", "GET").catch(() => undefined);
+      return r?.status === 200 ? z.object({ busy: z.number() }).parse(await r.json()).busy : undefined;
+    },
+    drain: async () => {
+      const r = await kernelCall("/v1/drain", "POST");
+      if (r.status !== 200) throw new Error(`the kernel answered ${r.status}`);
+    },
+    // An update or an apply holds the lock for its whole run: the reboot never starts under one, and nothing starts under it.
+    locked: async (fn) => {
+      try {
+        await withLock(dir, fn);
+        return "ran";
+      } catch (e) {
+        if (e instanceof Busy) return "busy";
+        throw e;
+      }
+    },
+    reboot: async () => {
+      const r = await exec(["systemctl", "reboot"]);
+      if (r.code !== 0) throw new Error((r.err || r.out).trim().slice(0, 300));
+    },
+    resume: () => apiDeps.restart("kernel"),
+    log: (m) => console.error(`updater: ${m}`),
+  });
+
   const health = createHealth({
+    reboot: () => reboot.step(),
     store,
     now: () => Date.now(),
     disk: apiDeps.disk,

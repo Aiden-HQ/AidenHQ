@@ -38,6 +38,8 @@ export type HealthDeps = {
   services?(): Promise<{ name: string; running: boolean; core: boolean }[]>;
   /** The kernel's model canary for the release it runs (a minimal request per configured model): the models whose endpoint refused it. Undefined until it has run or when it cannot be read. */
   canary?(): Promise<z.infer<typeof CanaryReport> | undefined>;
+  /** The host's idle reboot (reboot.ts `createReboot().step`): a failure is logged, never fatal. */
+  reboot?(): Promise<unknown>;
 };
 
 export function createHealth(d: HealthDeps) {
@@ -105,6 +107,7 @@ export function createHealth(d: HealthDeps) {
         const release = canary?.release ?? "";
         await once(`model:${release}:${p.route}:${p.model}`, `After updating to ${release}, the model ${p.model} refuses requests on its ${p.route} route (HTTP ${p.status}): ${p.error}. Agents set to it fail until it is fixed: choose another model in Settings, or update again once a fix is out.`);
       }
+      await d.reboot?.().catch((e: unknown) => console.error("updater: the idle reboot check failed", e));
       const url = await d.deadman();
       if (url && t - deadmanAt >= DEADMAN_MS && (await d.ready())) {
         deadmanAt = t;

@@ -54,7 +54,7 @@ WantedBy=multi-user.target
 `;
 
 // Kernel packages from the distro's -updates pocket, daily, and the kernels they supersede pruned (kernel-updates.sh, a copy of
-// legacy's ops/vm one, says why a timer and not unattended-upgrades). Reboots stay manual.
+// legacy's ops/vm one, says why a timer and not unattended-upgrades). The reboot itself is the updater's (reboot.ts: when idle, in the quiet window).
 const KERNEL_UPDATES_SERVICE = (script: string) => `[Unit]
 Description=AidenHQ kernel updates: installed linux* packages from the distro's -updates pocket, then prune superseded kernels
 Wants=network-online.target
@@ -187,7 +187,8 @@ export function hostSetup(o: { run: Exec; paths?: Paths; log(line: string): void
     },
 
     /** Security updates install by themselves (unattended-upgrades; the held pins stay held) and kernels from -updates through
-     * the daily timer; the host never reboots on its own: the owner reboots when /var/run/reboot-required exists. */
+     * the daily timer; unattended-upgrades never reboots (it cannot see the
+     * kernel's running jobs): the updater reboots when /var/run/reboot-required exists and the host is idle (reboot.ts). */
     async autoUpdates(distro: string, codename: string): Promise<void> {
       const apt = join(roots.etc, "apt");
       mkdirSync(join(apt, "apt.conf.d"), { recursive: true });
