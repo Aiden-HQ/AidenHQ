@@ -3,7 +3,7 @@
 // platform. Nothing runs: `start` answers a healthy generation at a made-up address.
 import { join } from "node:path";
 import type { AppPort, AppStatus } from "../launcher/protocol.ts";
-import type { AppImages } from "../src/runtime/index.ts";
+import type { AppImages } from "../src/apps/index.ts";
 import type { hostWorld } from "../test/modhost-world.ts";
 
 export const APPS_LOCAL = join(import.meta.dir, "../test/fixtures/modules/apps-run/local");

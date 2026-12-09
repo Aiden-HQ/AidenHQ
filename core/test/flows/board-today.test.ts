@@ -3,7 +3,7 @@ import { cpSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { UserId } from "../../src/kinds/index.ts";
-import { todayPort } from "../../src/runtime/index.ts";
+import { todayPort } from "../../src/board/index.ts";
 import { hostWorld, type HostWorld } from "../modhost-world.ts";
 
 // Home's Today card: the module that declares `board.reads` `calendar_today` (google does) supplies the owner's day; an open

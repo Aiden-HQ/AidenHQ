@@ -5,7 +5,7 @@ import { McpServer } from "@modelcontextprotocol/sdk/server/mcp.js";
 import type { CallToolResult } from "@modelcontextprotocol/sdk/types.js";
 import { WebStandardStreamableHTTPServerTransport } from "@modelcontextprotocol/sdk/server/webStandardStreamableHttp.js";
 import { z } from "zod";
-import { PROVIDER_CONNECTIONS } from "./connections.ts";
+import { PROVIDER_CONNECTIONS } from "../models/index.ts";
 import { AgentState, Bucket, DecisionState, Explanation, Lane, NotifyTestResult as NotifyTestOut, Priority, SettingsSave, Teammates as TeammatesOut, WriteState } from "./contract.ts";
 import { type Actor, errText, type Refusal, refuse, type UserId, type WorkspaceId } from "../kinds/index.ts";
 import { FENCE_CLOSE, FENCE_OPEN } from "../loop/index.ts";

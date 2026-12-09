@@ -6,7 +6,10 @@ import type { AgentRuns } from "../src/sandbox/index.ts";
 import type { createLoop, HostPorts } from "../src/loop/index.ts";
 import { loadConfig } from "../src/config/index.ts";
 import { AgentId, TaskId, WorkspaceId, type Actor, type Authority, type UserId } from "../src/kinds/index.ts";
-import { startCore, type Billing, type BoardOpts, type FleetHost } from "../src/runtime/index.ts";
+import { startCore, type Billing, type FleetHost } from "../src/runtime/index.ts";
+import { appsPart } from "../src/apps/index.ts";
+import { boardPart, type BoardOpts } from "../src/board/index.ts";
+import { cutoverPart } from "../src/cutover/index.ts";
 import type { Store, Tx } from "../src/store/index.ts";
 import type { AttemptRef } from "../src/kinds/index.ts";
 import type { Limits } from "../src/policy/index.ts";
@@ -81,6 +84,7 @@ export async function world(o: WorldOpts = {}) {
     });
   }
   const core = await startCore(loadConfig({ DATABASE_URL: db.url }), {
+    parts: { board: boardPart, apps: appsPart, cutover: cutoverPart },
     body,
     secret: () => "test-secret-0123456789-0123456789-0123456789",
     now,

@@ -1,6 +1,6 @@
 import { expect, test } from "bun:test";
 import { refuse } from "../../src/kinds/index.ts";
-import { publishAppCode, type OwnerWrite } from "../../src/runtime/index.ts";
+import { publishAppCode, type OwnerWrite } from "../../src/board/index.ts";
 import { ownerTickets, type AppCode } from "../../src/sandbox/index.ts";
 
 // The owner's own writes for an app's code, with the writes themselves faked: what is asked, in what order, and what is never asked.

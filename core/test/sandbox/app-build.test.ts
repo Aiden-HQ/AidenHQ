@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import type { WorkspaceId } from "../../src/kinds/index.ts";
 import { HostRefused } from "../../src/modhost/index.ts";
-import { appImages, launcherBuilds, runOf, type AppImage, type AppSource } from "../../src/runtime/index.ts";
+import { appImages, launcherBuilds, runOf, type AppImage, type AppSource } from "../../src/apps/index.ts";
 import { codeHostFor, gitCache, launcherApps, localCodeHost } from "../../src/sandbox/index.ts";
 import { until } from "../until.ts";
 

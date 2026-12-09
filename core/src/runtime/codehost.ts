@@ -275,3 +275,6 @@ export function bindCreateCheckFn(host: ModuleHost, instanceRepo: (() => string 
     (m) => m.manifest.provides?.includes("publish_facts") === true,
   );
 }
+
+/** `codehost.deploy_branches`: the auto-deploying apps' branches a code host announces pushes of (none without the apps). */
+export const bindDeployBranches = (host: ModuleHost, list: () => Promise<{ repo: string; branch: string }[]>) => host.registerHostFn("codehost.deploy_branches", z.strictObject({}), list, (m) => m.tier !== "third-party");

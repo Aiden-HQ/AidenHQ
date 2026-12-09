@@ -128,7 +128,7 @@ export function startHostApply(store: Store, ports: SettingsPorts, updater: Upda
     );
     const board = new Set(typeof out.domain === "string" ? [`board.${out.domain}`] : []);
     const appHosts = [...new Set([...hosts.rows.map((r) => String(r.host)), ...(mine.success ? [mine.data.host] : [])])].filter((h) => !board.has(h) && DNS_NAME.test(h)).sort();
-    // Pull request previews answer at pr-<n>.<host> of each shared app (runtime/app-previews.ts): one wildcard rule per app.
+    // Pull request previews answer at pr-<n>.<host> of each shared app (apps/app-previews.ts): one wildcard rule per app.
     const previews = out.app_previews === true ? hosts.rows.map((r) => String(r.host)).filter((h) => DNS_NAME.test(h)).map((h) => `*.${h}`).sort() : [];
     // An enabled module the registry doesn't hold (loading, or refused) is unknown, not off: the updater keeps what it runs of it.
     const loaded = new Set(ports.modules(ws).map((m) => m.name));
