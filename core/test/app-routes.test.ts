@@ -20,6 +20,7 @@ test("each pull request write asks the App for the permissions GitHub requires o
   expect(need("PUT", "/repos/acme/api/pulls/7/merge-async/abc")).toEqual({ pull_requests: "write" });
   expect(need("PUT", "/repos/acme/api/pulls/7/update-branch")).toEqual({ contents: "write", pull_requests: "write" });
   expect(need("PATCH", "/repos/acme/api/pulls/7")).toEqual({ pull_requests: "write" });
+  expect(need("POST", "/repos/acme/api/pulls")).toEqual({ pull_requests: "write", contents: "write" });
 });
 
 test("pr_merge's verifier reaches the async merge API only for a stack ask, at the head, with the queue action and nothing else", () => {
