@@ -1,6 +1,6 @@
 import type { SessionSpec } from "../../launcher/protocol.ts";
 import { killGroup } from "./proc.ts";
-import { saveSession, startProcess, type Harness, type HarnessOpts, type HarnessResult } from "./harness.ts";
+import { forgetSession, saveSession, startProcess, type Harness, type HarnessOpts, type HarnessResult } from "./harness.ts";
 import { clip, withArg } from "./steps.ts";
 
 // Off on OpenRouter: ChatGPT connectors, the desktop's browser and computer, OpenAI's image tool, memories, hooks and plugins
@@ -29,6 +29,9 @@ export function codexArgv(spec: SessionSpec): string[] {
 
 // The items that are work done in the box: a command, a file change, a web search.
 const WORK_ITEMS = new Set(["commandExecution", "fileChange", "webSearch"]);
+// Codex refuses a tool its thread's cached catalog lacks with this line. Such a call never reaches the kernel's MCP, so the repeat
+// guard cannot see it: the run ends instead of trying again, and the next run starts a fresh thread (never the incomplete catalog).
+const MISSING_TOOL = /does not exist in this conversation/;
 type Turn = { id?: string; status?: string; error?: { message?: string } | null };
 type Item = { type?: string; text?: string; command?: string; server?: string; tool?: string; arguments?: unknown; query?: string; changes?: { path?: string }[]; content?: { text?: string }[] };
 type Message = { id?: number; method?: string; result?: unknown; error?: { message?: string }; params?: { turn?: Turn; error?: unknown; item?: Item; delta?: unknown } };
@@ -76,6 +79,14 @@ export const codex: Harness = {
     const calls = new Map<number, { ok: (v: unknown) => void; no: (e: Error) => void }>();
     let turnDone: (t: Turn) => void = () => {};
     const turn = new Promise<Turn>((r) => (turnDone = r));
+    let gone: string | null = null;
+    let missing: string | null = null;
+    // Every call is answered, rejected when the app-server exits or breaks its pipe: the runner always reaches result.json.
+    const lost = (why: string) => {
+      gone ??= why;
+      for (const c of calls.values()) c.no(new Error(why));
+      calls.clear();
+    };
     const proc = startProcess(codexArgv(spec), {
       ...o,
       cwd: o.workdir,
@@ -85,6 +96,14 @@ export const codex: Harness = {
         try {
           m = JSON.parse(line);
         } catch {
+          return;
+        }
+        if (!missing && MISSING_TOOL.test(line)) {
+          const e = m.params?.error;
+          missing = (typeof e === "object" && e !== null && "message" in e && typeof e.message === "string" ? e.message : line).slice(0, 500);
+          forgetSession(o.stateDir);
+          turnDone({ status: "failed", error: { message: missing } });
+          lost(missing);
           return;
         }
         if (m.method === "item/started" && WORK_ITEMS.has(m.params?.item?.type ?? "")) steps++;
@@ -107,13 +126,6 @@ export const codex: Harness = {
         else if (m.method === "item/agentMessage/delta" && typeof m.params?.delta === "string" && m.params.delta) o.delta?.(m.params.delta);
       },
     });
-    // Every call is answered, rejected when the app-server exits or breaks its pipe: the runner always reaches result.json.
-    let gone: string | null = null;
-    const lost = (why: string) => {
-      gone ??= why;
-      for (const c of calls.values()) c.no(new Error(why));
-      calls.clear();
-    };
     proc.child.stdin?.on("error", (e) => lost(`codex app-server pipe: ${e.message}`));
     proc.child.on("error", (e) => lost(`codex app-server failed to start: ${e.message}`));
     void proc.exited.then((code) => lost(`codex app-server exited (${code})`));
@@ -139,6 +151,7 @@ export const codex: Harness = {
       // A comment that arrives while the turn runs steers it (legacy engine-codex): a refused steer (the turn just ended) waits for the next run.
       void steering(id);
       const result = await Promise.race([turn, end]);
+      if (missing) return { exit: "failed", final: missing, session: null };
       if ("exited" in result) {
         if (proc.timedOut()) return { exit: "timeout", final: said, session };
         return { exit: "failed", final: failure || `codex app-server exited (${result.exited})`, session };
@@ -147,6 +160,7 @@ export const codex: Harness = {
       return { exit: "failed", final: result.error?.message || failure || `the turn ended ${result.status}`, session };
     } catch (e) {
       if (proc.timedOut()) return { exit: "timeout", final: said, session };
+      if (missing) return { exit: "failed", final: missing, session: null };
       return { exit: "failed", final: e instanceof Error ? e.message : String(e), session };
     } finally {
       polling.abort();

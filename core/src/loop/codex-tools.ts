@@ -72,6 +72,8 @@ export const listedTools = (tools: readonly ToolView[]): ToolView[] => {
   const direct = tools.filter((t) => !t.tail);
   return direct.length < tools.length ? [...direct, ...TAIL_TOOLS] : direct;
 };
+/** The MCP tool names a run registers: what its harness lists under the trust it serves. */
+export const catalogTools = (tools: readonly ToolView[], untrusted: boolean): string[] => listedTools(codexTools(tools, untrusted)).map((t) => t.name);
 const asMcp = (t: ToolView): AgentTool => ({ name: t.name, description: t.description, inputSchema: t.parameters, ack: t.connection === "core" && t.access !== "read" });
 
 export type CodexCallsDeps = EnvDeps & {

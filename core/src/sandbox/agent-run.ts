@@ -36,6 +36,8 @@ export type AgentRunAsk = {
   notes: string[];
   // The tools the run's attempt is offered (its grants within its scope; `core`: the core's own): a thread resumes only under the set it began with.
   tools: { name: string; core: boolean }[];
+  // The MCP tool names the harness lists, as the catalog: `all` for a trusted task and `core` for an untrusted one.
+  catalog: { all: string[]; core: string[] };
   // Codex's own web search: the run is offered the `web` tools (its agent's `web_search`, its recipe's scope).
   web: boolean;
   agentName: string;
@@ -105,11 +107,18 @@ export const agentVolume = (ws: string, agent: string, task: string) => `ws-${cr
 
 const Thread = z.object({ spec: z.unknown(), provider: z.string(), harness_session: z.string().nullable(), volume: z.string().nullable(), result: z.unknown().nullable() });
 const Frozen = z.looseObject({ handbook: z.string(), fresh: z.boolean() });
-const ToolSet = z.looseObject({ toolSet: z.string().optional() });
+const ToolCatalog = z.object({ hash: z.string(), count: z.number().int() }).strict();
+const ThreadSpec = z.looseObject({ toolSet: z.string().optional(), toolCatalog: ToolCatalog.optional() });
 
 /** What the model is offered, as one digest of the tool names: an untrusted task is offered only the core's. */
 const toolSetOf = (tools: AgentRunAsk["tools"], untrusted: boolean): string =>
   createHash("sha256").update(JSON.stringify([...new Set(tools.filter((t) => t.core || !untrusted).map((t) => t.name))].sort())).digest("hex");
+
+/** The catalog a run registers, as a digest of the MCP tool names and how many: an untrusted task is served only the core's. */
+const catalogOf = (catalog: AgentRunAsk["catalog"], untrusted: boolean): z.infer<typeof ToolCatalog> => {
+  const names = [...new Set(untrusted ? catalog.core : catalog.all)].sort();
+  return { hash: createHash("sha256").update(JSON.stringify(names)).digest("hex"), count: names.length };
+};
 const Billed = z.looseObject({ plan: z.object({ billedUsd: z.number().optional() }).optional() });
 
 /**
@@ -118,7 +127,7 @@ const Billed = z.looseObject({ plan: z.object({ billedUsd: z.number().optional()
  * last box left no thread starts fresh. Read in the launch transaction. `billedUsd`: on the Claude plan, what Claude Code already
  * reported for the thread this run resumes (its running total), which this run's cost is counted above.
  */
-async function threadOf(tx: Tx, a: Pick<AttemptCtx, "ws" | "agent" | "task">, provider: string, handbook: string, toolSet: string): Promise<{ fresh: boolean; handbook: string; billedUsd: number }> {
+async function threadOf(tx: Tx, a: Pick<AttemptCtx, "ws" | "agent" | "task">, provider: string, handbook: string, toolSet: string, catalog: z.infer<typeof ToolCatalog>): Promise<{ fresh: boolean; handbook: string; billedUsd: number }> {
   const { rows } = await tx.query(
     `select spec, provider, volume, result, result->>'harnessSession' as harness_session from core.sandboxes
      where workspace_id = $1 and agent_id = $2 and task_id = $3 and kind = 'session' and spec->>'mode' = 'agent'
@@ -133,12 +142,17 @@ async function threadOf(tx: Tx, a: Pick<AttemptCtx, "ws" | "agent" | "task">, pr
   // A thread remembers the tools it was offered, and its model keeps calling them. One resumed under a different set (a narrower
   // recipe scope, a grant added or withdrawn) starts afresh, so what it sees is what the run can do. A run from before this
   // record has no set and starts afresh once.
-  if (ToolSet.safeParse(last.spec).data?.toolSet !== toolSet) return fresh;
+  if (ThreadSpec.safeParse(last.spec).data?.toolSet !== toolSet) return fresh;
   // The runs since the thread began, the one that began it included.
   const began = runs.findIndex((r) => Frozen.safeParse(r.spec).data?.fresh === true);
   if (began < 0 || began + 1 >= THREAD_RUNS) return fresh;
   const frozen = Frozen.safeParse(runs[began]?.spec).data?.handbook;
   if (frozen === undefined) return fresh;
+  // A thread keeps the MCP catalog its harness registered at its first turn, whatever a later run would list: a different catalog
+  // (a grant added or withdrawn, a connection back from the down, a different split) is a fresh thread. A thread from before this
+  // record has none and starts afresh once, as one from before `toolSet` does.
+  const recorded = ThreadSpec.safeParse(runs[began]?.spec).data?.toolCatalog;
+  if (!recorded || recorded.hash !== catalog.hash || recorded.count !== catalog.count) return fresh;
   const billedUsd = SessionResult.partial().safeParse(last.result).data?.costUsd ?? Billed.safeParse(last.spec).data?.plan?.billedUsd ?? 0;
   return { fresh: false, handbook: frozen, billedUsd };
 }
@@ -212,7 +226,8 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; boxUrl: string; n
         const env = await reserveEnvelope(tx, { workItem: a.item, attempt: refOf(a), ...(ask.since ? { since: ask.since } : {}) }, step, envelopeUsd, limits);
         if ("kind" in env) return env;
         const toolSet = toolSetOf(ask.tools, untrusted);
-        const thread = await threadOf(tx, a, ask.provider, ask.handbook, toolSet);
+        const toolCatalog = catalogOf(ask.catalog, untrusted);
+        const thread = await threadOf(tx, a, ask.provider, ask.handbook, toolSet, toolCatalog);
         // Claude Code is held to what the envelope could reserve (less than its size near a limit): the CLI's spend is never
         // more than the hold it settles against.
         const held = plan ? z.number().parse((await tx.query("select reserved_usd::float8 as usd from core.spend where workspace_id = $1 and id = $2", [a.ws, env.id])).rows[0]?.usd) : 0;
@@ -222,7 +237,7 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; boxUrl: string; n
         const spec = AgentSessionSpec.parse({
           mode: "agent", sandbox: id, agent: ask.agentName, harness: plan ? "claude" : "codex", model: ask.model, effort: ask.effort, models: [...new Set([ask.model, ...(untrusted ? [] : review)])], skills: ask.skills,
           // An untrusted task's box brings no repo its text names (ADR 0022: its code reaches nothing beyond what it holds).
-          repos: untrusted ? [] : ask.repos, notes: untrusted ? [] : ask.notes, web: ask.web && !untrusted, handbook: thread.handbook, fresh: thread.fresh, toolSet, prompt: ask.prompt, fullPrompt: ask.fullPrompt, deadlineAt: deadline.toISOString(), kernelUrl: d.boxUrl,
+          repos: untrusted ? [] : ask.repos, notes: untrusted ? [] : ask.notes, web: ask.web && !untrusted, handbook: thread.handbook, fresh: thread.fresh, toolSet, toolCatalog, prompt: ask.prompt, fullPrompt: ask.fullPrompt, deadlineAt: deadline.toISOString(), kernelUrl: d.boxUrl,
           ...(plan ? { plan: { budgetUsd: Math.max(0.01, Math.min(envelopeUsd, held)), ...(!thread.fresh && thread.billedUsd > 0 ? { billedUsd: thread.billedUsd } : {}) } } : {}),
         });
         await tx.query(

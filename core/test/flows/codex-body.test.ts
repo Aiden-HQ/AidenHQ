@@ -60,7 +60,7 @@ async function codexWorld(o: { local?: string[]; sandbox?: Partial<NonNullable<P
   return w;
 }
 
-const Spec = z.looseObject({ mode: z.literal("agent"), harness: z.string(), plan: z.unknown().optional(), web: z.boolean(), prompt: z.string(), fullPrompt: z.string(), handbook: z.string(), fresh: z.boolean(), toolSet: z.string().optional(), model: z.string(), repos: z.array(z.string()), notes: z.array(z.string()) });
+const Spec = z.looseObject({ mode: z.literal("agent"), harness: z.string(), plan: z.unknown().optional(), web: z.boolean(), prompt: z.string(), fullPrompt: z.string(), handbook: z.string(), fresh: z.boolean(), toolSet: z.string().optional(), toolCatalog: z.object({ hash: z.string(), count: z.number() }).optional(), model: z.string(), repos: z.array(z.string()), notes: z.array(z.string()) });
 // The newest agent box on a task, once its attempt waits on it.
 async function box(l: LoopWorld, task: TaskId, n: number) {
   await until(`box ${n} waits`, async () => {
@@ -138,6 +138,34 @@ test("a thread resumes only under the tool set it began with: a grant that chang
   // The thread it began is the one the next run resumes.
   await l.tx((x) => comment(x, task, { body: "Last", by: l.owner }));
   expect((await box(l, task, 4)).spec.fresh).toBe(false);
+}, 30_000);
+
+test("a thread resumes only under the catalog it registered: a run that would serve another starts fresh", async () => {
+  const l = await codexWorld();
+  const agent = await l.agent("aiden");
+  await l.tool(agent, "web", "search");
+  const task = await l.task(agent, { title: "Grade", body: "Grade it." });
+  const first = await box(l, task, 1);
+  expect(first.spec.fresh).toBe(true);
+  expect(first.spec.toolCatalog).toMatchObject({ hash: expect.stringMatching(/^[0-9a-f]{64}$/), count: expect.any(Number) });
+  await ends(l, first, { exit: "done", final: "Graded.", harnessSession: "g-1" });
+  await l.settled(task);
+
+  // The thread's first turn registered a shorter catalog than the run carries (its MCP served one before a tool's grant was read):
+  // every later run's tool set is the same, so only the catalog the harness registered can tell the thread is incomplete.
+  const registered = { hash: "0".repeat(64), count: 1 };
+  await l.q("update core.sandboxes set spec = jsonb_set(spec, '{toolCatalog}', $2::jsonb) where id = $1", [first.id, JSON.stringify(registered)]);
+  await l.tx((x) => comment(x, task, { body: "Again", by: l.owner }));
+  const second = await box(l, task, 2);
+  expect(second.spec.toolSet).toBe(first.spec.toolSet);
+  expect(second.spec.fresh).toBe(true);
+  expect(second.spec.toolCatalog).not.toEqual(registered);
+  await ends(l, second, { exit: "done", final: "NO_REPLY", harnessSession: "g-2" });
+  await l.settled(task, 2);
+
+  // The fresh thread's own catalog is the one the next run resumes under.
+  await l.tx((x) => comment(x, task, { body: "Last", by: l.owner }));
+  expect((await box(l, task, 3)).spec.fresh).toBe(false);
 }, 30_000);
 
 test("a close a call asked for closes the task at the finish, and a timed-out box says so", async () => {
