@@ -90,7 +90,7 @@ export function filingGate(d: { store: Store; named: NamedDeps }): FilingGate {
         if (AGENT_REPO.test(repo) && (await repoScope(repo, d.named))) repos.push({ repo, listed: await d.named.securityPrs(repo) });
       }
       const off = repos.length ? await d.store.tx((tx) => securityPrsOff(tx, from, repos, d.named)) : [];
-      return off.length ? { off: off.sort(), words: securityPrsWords(off) } : undefined;
+      return off.length ? { off: off.sort(), words: securityPrsWords(off, repos) } : undefined;
     } catch (e) {
       console.error("tasks: the push policy for a filing is not read", String(e).slice(0, 200));
       return undefined;

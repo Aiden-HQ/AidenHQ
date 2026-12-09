@@ -99,8 +99,17 @@ export async function publishScopeRefusal(tx: Tx, ws: WorkspaceId, task: TaskId,
   if (securityPrsOpen(repo, listed, scope.agentsOrgs())) return undefined;
   const scoped = await scopedWork(tx, ws, task, scope);
   if (scoped !== true) return scoped || undefined;
-  return refuse("security_prs_off", `Security fix PRs are off for ${repo} (its Maintainer setting "Security fixes open PRs" is off, or it isn't a maintained repo). Report the verified finding to the owner privately instead, with no branch or PR`);
+  return listed === undefined
+    ? refuse("repo_not_maintained", `Security fix PRs are off for ${repo}: ${closedBecause(repo, listed)}. Report the verified finding to the owner privately instead, with no branch or PR`)
+    : refuse("security_prs_off", `Security fix PRs are off for ${repo}: ${closedBecause(repo, listed)}. Report the verified finding to the owner privately instead, with no branch or PR`);
 }
+
+// Which of the two it is, so nobody acts on the wrong one: the owner's setting says no (or couldn't be read just now), or the
+// repo is in no Maintainer entry at all, so no setting covers it.
+const closedBecause = (repo: string, listed: boolean | undefined) =>
+  listed === undefined
+    ? `${repo} is not one of the Maintainer's repositories, so no "Security fixes open PRs" setting covers it`
+    : `its Maintainer setting "Security fixes open PRs" is off (or the Maintainer couldn't be asked just now)`;
 
 /** The repos of `repos` whose security fix PRs are off, when `task` (or an ancestor) is security-scoped work; none otherwise. */
 export async function securityPrsOff(tx: Tx, at: { ws: WorkspaceId; task: TaskId }, repos: { repo: string; listed: boolean | undefined }[], scope: Pick<PushScope, "agentsOrgs" | "holderTools">): Promise<string[]> {
@@ -108,8 +117,8 @@ export async function securityPrsOff(tx: Tx, at: { ws: WorkspaceId; task: TaskId
   return off.length && (await scopedWork(tx, at.ws, at.task, scope)) === true ? off : [];
 }
 
-export const securityPrsWords = (off: string[]): string =>
-  `Security fix PRs are off for ${off.join(", ")} (its Maintainer setting "Security fixes open PRs" is off, or it isn't a maintained repo). For ${off.length === 1 ? "that repository" : "those repositories"}, report the verified finding to the owner privately instead, with no GitHub issue, comment, branch or PR; work in any other repository named by the task goes ahead as usual`;
+export const securityPrsWords = (off: string[], repos: { repo: string; listed: boolean | undefined }[]): string =>
+  `Security fix PRs are off for ${off.map((repo) => `${repo} (${closedBecause(repo, repos.find((r) => r.repo === repo)?.listed)})`).join("; ")}. For ${off.length === 1 ? "that repository" : "those repositories"}, report the verified finding to the owner privately instead, with no GitHub issue, comment, branch or PR; work in any other repository named by the task goes ahead as usual`;
 
 /**
  * Legacy's "Before you build" words for the repos a task names (security-prs.ts `refusal`): why a push or PR on any of them is
@@ -117,7 +126,7 @@ export const securityPrsWords = (off: string[]): string =>
  */
 export async function securityPrsNote(tx: Tx, at: { ws: WorkspaceId; task: TaskId }, repos: { repo: string; listed: boolean | undefined }[], scope: Pick<PushScope, "agentsOrgs" | "holderTools">): Promise<string | undefined> {
   const off = await securityPrsOff(tx, at, repos, scope);
-  return off.length ? securityPrsWords(off) : undefined;
+  return off.length ? securityPrsWords(off, repos) : undefined;
 }
 
 // Whether work on `task` is scoped: it, or an ancestor, was created or is held by an agent granted a holder tool. A chain too

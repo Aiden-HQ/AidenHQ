@@ -73,7 +73,7 @@ export async function velocityFetch(repo: string, read: Read, tuning: Tuning = {
     const set = done ? { ...o.set } : patch;
     const del = done ? (mode === "history" ? ["hist", "phase", "details_gap", "prs_gap", "rows_p", "rows_c"] : ["top"]) : [];
     const keep = Object.keys(set).length || del.length ? { ...(Object.keys(set).length ? { set } : {}), ...(del.length ? { del } : {}) } : undefined;
-    return { page: { items, ...(next ? { next } : {}), done, ...(keep ? { state: keep } : {}), ...(pause === undefined ? {} : { retryAfterMs: pause }) } };
+    return { page: { items, ...(next ? { next } : {}), done, ...(keep ? { state: keep } : {}), ...(pause === undefined ? {} : { yieldMs: pause }) } };
   };
 
   if (phase === "w" || phase === "j") {

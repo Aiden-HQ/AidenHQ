@@ -1,6 +1,6 @@
 import { createParser } from "eventsource-parser";
 import { z } from "zod";
-import { GENERATION, OPENROUTER, OPENROUTER_WEB_SEARCH_TOKENS, OPENROUTER_WEB_SEARCH_USD, servedBy, ZDR_ROUTING, type CatalogModel, type Classified, type Provider } from "../models/index.ts";
+import { GENERATION, refusalStatus, refusedInBand, OPENROUTER, OPENROUTER_WEB_SEARCH_TOKENS, OPENROUTER_WEB_SEARCH_USD, servedBy, ZDR_ROUTING, type CatalogModel, type Classified, type Provider } from "../models/index.ts";
 import { chargeChild, releaseChild, settleChild, stampChild, type LimitsOf, type SpendRef, type TrueUp } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
 import { isMap } from "../kinds/index.ts";
@@ -66,13 +66,23 @@ const num = (v: unknown) => (typeof v === "number" && Number.isFinite(v) && v >=
 // What one answer billed, read as it passes: the generation id from its envelope, the usage from its final event (or
 // the whole JSON body), across the Responses, Chat and Messages shapes.
 type Usage = { input: number; cached: number; output: number; cost?: number };
+// What the box's token reads as in a model's input: every string of the decoded body is masked, however its JSON spelt it.
+const TOKEN_MASK = "[this computer's AidenHQ token]";
+const masked = (v: unknown, token: string): unknown =>
+  typeof v === "string" ? v.replaceAll(token, TOKEN_MASK) : Array.isArray(v) ? v.map((x) => masked(x, token)) : isMap(v) ? Object.fromEntries(Object.entries(v).map(([k, x]) => [masked(k, token), masked(x, token)])) : v;
+// An event carrying output, in the Responses, Chat and Messages shapes.
+const OUTPUT = /"(delta|item|content_block)"\s*:/;
 // `onFailed`: a stream's failure event (`error`, `response.failed`), which a 200 may carry for a plan limit.
 function usageTap(sse: boolean, onGeneration: (id: string) => Promise<void>, onFailed?: (data: string) => Promise<void>) {
   let gen: string | undefined;
   let usage: Usage | undefined;
   let anthropic: Record<string, unknown> | undefined;
   let body = "";
-  let ended: Promise<{ gen: string | undefined; usage: Usage | undefined }> | undefined;
+  // Output came (a delta, an item, a content block); the vendor refused the call in its stream before any did.
+  let produced = false;
+  let refused = false;
+  const unbilled = () => refused && !produced;
+  let ended: Promise<{ gen: string | undefined; usage: Usage | undefined; unbilled: boolean }> | undefined;
   const pending: string[] = [];
   const parser = createParser({ onEvent: (e) => void pending.push(e.data) });
   const dec = new TextDecoder();
@@ -89,8 +99,9 @@ function usageTap(sse: boolean, onGeneration: (id: string) => Promise<void>, onF
   };
   // `whole`: the answer's whole JSON body (a call without `stream`), whose usage is top-level whatever its shape.
   const take = async (data: string, whole = false) => {
-    if (onFailed && !whole && (data.includes('"response.failed"') || data.includes('"type":"error"') || data.includes('"type": "error"'))) await onFailed(data);
-    if (!data.includes('"id"') && !data.includes('"usage"')) return;
+    if (!whole && OUTPUT.test(data)) produced = true;
+    const failure = !whole && data.includes('"error"');
+    if (!failure && !data.includes('"id"') && !data.includes('"usage"')) return;
     let j: unknown;
     try {
       j = JSON.parse(data);
@@ -98,6 +109,10 @@ function usageTap(sse: boolean, onGeneration: (id: string) => Promise<void>, onF
       return;
     }
     if (!isMap(j)) return;
+    if (failure && (j["type"] === "error" || j["type"] === "response.failed")) {
+      refused ||= !produced && refusedInBand(data);
+      if (onFailed) await onFailed(data);
+    }
     const inner = isMap(j["response"]) ? j["response"] : isMap(j["message"]) ? j["message"] : undefined;
     for (const id of [j["id"], inner?.["id"]]) {
       if (!gen && typeof id === "string" && GENERATION.test(id)) {
@@ -122,12 +137,12 @@ function usageTap(sse: boolean, onGeneration: (id: string) => Promise<void>, onF
       parser.feed(text);
       while (pending.length) await take(pending.shift() ?? "");
     },
-    // A stream's final usage has arrived (the answer's billing is known before its last event goes on).
-    reported: () => usage !== undefined,
-    end(): Promise<{ gen: string | undefined; usage: Usage | undefined }> {
+    // A stream's final usage has arrived, or the vendor refused it (the answer's billing is known before its last event goes on).
+    reported: () => usage !== undefined || unbilled(),
+    end(): Promise<{ gen: string | undefined; usage: Usage | undefined; unbilled: boolean }> {
       return (ended ??= (async () => {
         if (!sse) await take(body + dec.decode(), true);
-        return { gen, usage };
+        return { gen, usage, unbilled: unbilled() };
       })());
     },
   };
@@ -180,14 +195,17 @@ function prepare(route: ModelRoute, raw: string, parsed: Record<string, unknown>
 export type Pause = { kind: "quota" | "auth"; resetAt?: string; message: string };
 // `affinity`: one stable name for the caller (its agent, a check's module): OpenRouter keeps it on one upstream host, whose
 // prompt cache then serves its next run (legacy's `x-session-id`).
-export async function forwardModel(call: { env: SpendRef; models: readonly string[] | null; route: ModelRoute; req: Request; web?: boolean; provider?: BoxProvider; affinity?: string; paused?(p: Pause): Promise<void> }, d: GatewayDeps): Promise<Response> {
+// `token`: the box's own credential, which reaches the box's shell (its `aidenhq` and `gh` commands call the kernel with it):
+// wherever it shows up in what the model is sent (a command that printed the environment, a file read), it goes up masked,
+// so the model never holds it to repeat, store or work around its tools with.
+export async function forwardModel(call: { env: SpendRef; models: readonly string[] | null; route: ModelRoute; req: Request; token: string; web?: boolean; provider?: BoxProvider; affinity?: string; paused?(p: Pause): Promise<void> }, d: GatewayDeps): Promise<Response> {
   const { env, models, route, req } = call;
   let provider = call.provider ?? "openrouter";
   if (provider !== "openrouter" && route !== "responses") return error(400, "unsupported", `the ${provider} provider serves the Responses API only`);
   const raw = await req.text();
   let parsed: unknown;
   try {
-    parsed = JSON.parse(raw);
+    parsed = call.token ? masked(JSON.parse(raw), call.token) : JSON.parse(raw);
   } catch {
     return error(400, "bad_request", "the body is not JSON");
   }
@@ -312,8 +330,9 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
       const tap = usageTap(false, stamp);
       await tap.feed(new TextEncoder().encode(text));
       await tap.end();
-      // Only a whole refusal naming no generation proves nothing ran; a body cut off keeps the hold for the reconciler.
-      if (!generation && whole && res.status >= 400) await releaseChild(d.store, c);
+      // Only a whole error answer naming no generation, or a whole refusal (a 4xx other than a timeout) whatever it named,
+      // proves nothing ran; a body cut off keeps the hold for the reconciler.
+      if (whole && res.status >= 400 && (!generation || refusalStatus(res.status))) await releaseChild(d.store, c);
       const why = res.ok ? undefined : await pausedBy(res.status, text);
       if (why) return { res: error(400, why.kind === "quota" ? "provider_paused" : "provider_signed_out", `model calls are paused: ${why.message}`), generation: none };
       return { res: new Response(text, { status: res.ok ? 502 : res.status, headers: { "content-type": res.headers.get("content-type") ?? "application/json" } }), generation: none };
@@ -324,13 +343,16 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
     // A failure inside the stream (a 200) pauses the run as a refusal does; the event itself goes on, ending the turn.
     const tap = usageTap(streamed, stamp, async (data) => void (await pausedBy(200, data)));
     const finish = async () => {
-      const { usage } = await tap.end();
+      const { usage, unbilled } = await tap.end();
       if (usage) {
         const p = d.price(model, provider);
         const cost = usage.cost ?? (typeof p === "string" ? undefined : (usage.input * p.in + usage.cached * p.cachedIn + usage.output * p.out) / 1e6);
         await settleChild(d.store, c, { ...(cost === undefined ? {} : { costUsd: cost }), ...(generation ? { generationId: generation } : {}), tokens: { input: usage.input, cached: usage.cached, output: usage.output } });
         return;
       }
+      // The vendor refusing in the stream before any output (an upstream's rate limit) ran nothing: it cost nothing, though a
+      // generation id was already named.
+      if (unbilled) return void (await releaseChild(d.store, c));
       // Cut off before its usage: OpenRouter's record of the generation says what it cost; without one the reconciler
       // trues it up when the envelope closes.
       const cost = generation && d.trueUp ? await d.trueUp(generation).catch(() => undefined) : undefined;

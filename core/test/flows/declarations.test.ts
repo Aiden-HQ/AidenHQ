@@ -3,7 +3,7 @@ import { cpSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from "nod
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { AgentId, AttemptId, TaskId } from "../../src/kinds/index.ts";
-import { type LoadedModule, type ModuleDirs } from "../../src/modhost/index.ts";
+import { fetchLocal, type LoadedModule, type ModuleDirs } from "../../src/modhost/index.ts";
 import { append } from "../../src/events/index.ts";
 import { installCodeTools } from "../../src/sandbox/index.ts";
 import { subjectKey, type Subject } from "../../src/settings/index.ts";
@@ -443,6 +443,66 @@ test("a local module's agent_skills reach another module's agent, and go when th
   const m = h.host.registry.modules.get("library") ?? fail("library did not load");
   expect(await h.host.publish({ ...m, manifest: { ...m.manifest, agent_skills: undefined } })).toEqual({ ok: true });
   expect((await h.q("select skills from core.agents where key = 'kit-bot'"))[0]?.skills).toEqual(["kit.kit-howto"]);
+}, 120_000);
+
+test("re-pinning a local module to a commit this install never placed changes the skills it adds to another module's agent", async () => {
+  const scratch = mkdtempSync(join(tmpdir(), "ahq-repin-"));
+  const repoDir = join(scratch, "instance");
+  mkdirSync(repoDir, { recursive: true });
+  const git = (...args: string[]) => {
+    const p = Bun.spawnSync(["git", "-C", repoDir, "-c", "user.name=t", "-c", "user.email=t@x.test", "-c", "commit.gpgsign=false", ...args], { env: { PATH: process.env.PATH ?? "", HOME: scratch, GIT_CONFIG_NOSYSTEM: "1" } });
+    if (p.exitCode !== 0) throw new Error(`git ${args.join(" ")}: ${p.stderr.toString()}`);
+    return p.stdout.toString().trim();
+  };
+  git("init", "-q", "-b", "main");
+  const commit = (listed: boolean, note = "") => {
+    const base = "modules/library";
+    mkdirSync(join(repoDir, base, "skills/owner-taste"), { recursive: true });
+    writeFileSync(join(repoDir, base, "manifest.yaml"), `protocol: 2\nname: library\ntitle: Library\ndescription: The agents' own skills.\n${listed ? "agent_skills:\n  kit-bot: [library.owner-taste]\n" : ""}`);
+    writeFileSync(join(repoDir, base, "skills/owner-taste/SKILL.md"), `---\nname: owner-taste\ndescription: What the owner likes.\n---\nPrefer calm colours.${note}\n`);
+    git("add", "-A");
+    git("commit", "-q", "--allow-empty", "-m", "library");
+    return git("rev-parse", "HEAD");
+  };
+  const pins = join(scratch, "pins");
+  const fetch = { cacheDir: join(scratch, "cache") };
+  // False while the instance repository can't be reached or isn't known yet.
+  let known = true;
+  const pinAt = async (sha: string) => {
+    // The digest the owner approved, from a fetch of its own: the host then has to fetch the commit itself.
+    const got = await fetchLocal(fetch, join(scratch, `approve-${sha.slice(0, 8)}`), { url: repoDir }, "library", sha);
+    if ("refused" in got) throw new Error(got.refused);
+    const cur = (await h?.core.settings.read(h.ws, [{ kind: "module", module: "library" }]))?.[0];
+    await h?.core.settings.ownerSave(h.ws, h.ownerId, [{ subject: { kind: "module", module: "library" }, value: { on: true, source: { repo: "acme/instance", path: "modules/library", sha, digest: got.digest } }, base: cur?.rev ?? 0 }], "board");
+    await h?.host.converge();
+  };
+  const skills = async () => (await (h ?? fail("no world")).q("select skills from core.agents where key = 'kit-bot'"))[0]?.skills;
+  // The library starts from a folder of the install that adds nothing; every later revision is a pin to a commit never placed here.
+  const folder = join(scratch, "local");
+  mkdirSync(join(folder, "library"), { recursive: true });
+  writeFileSync(join(folder, "library", "manifest.yaml"), "protocol: 2\nname: library\ntitle: Library\ndescription: The agents' own skills.\n");
+  h = await hostWorld({ dirs: { official: root({ kit }), local: folder }, pins: { root: pins, fetch, instance: (repo) => (known && repo === "acme/instance" ? { url: repoDir } : undefined) } });
+  expect(await skills()).toEqual(["kit.kit-howto"]);
+  await pinAt(commit(true));
+  expect(await skills()).toEqual(["kit.kit-howto", "library.owner-taste"]);
+  // The next commit drops the entry; kit never republishes.
+  await pinAt(commit(false));
+  expect(await skills()).toEqual(["kit.kit-howto"]);
+  // A pin naming another repository is not fetched: the module keeps its running revision.
+  const other = commit(true);
+  const cur = (await h.core.settings.read(h.ws, [{ kind: "module", module: "library" }]))[0];
+  const digest = (await h.q("select source from core.modules where name = 'library'"))[0]?.source?.digest;
+  await h.core.settings.ownerSave(h.ws, h.ownerId, [{ subject: { kind: "module", module: "library" }, value: { on: true, source: { repo: "evil/other", path: "modules/library", sha: other, digest } }, base: cur?.rev ?? 0 }], "board");
+  await h.host.converge();
+  expect(await skills()).toEqual(["kit.kit-howto"]);
+  // A pin whose repository can't be had yet is tried again by the next pass, with no new change to wake it.
+  known = false;
+  await pinAt(commit(true, " Later."));
+  expect(await skills()).toEqual(["kit.kit-howto"]);
+  expect((await h.host.converge()).retry).toBe(true);
+  known = true;
+  expect(await h.host.converge()).toEqual({ changed: ["library"], retry: false });
+  expect(await skills()).toEqual(["kit.kit-howto", "library.owner-taste"]);
 }, 120_000);
 
 test("every agent searches and reads the web unless its declaration turns it off", async () => {
