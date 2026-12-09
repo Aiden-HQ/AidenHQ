@@ -60,7 +60,7 @@ async function codexWorld(o: { local?: string[]; sandbox?: Partial<NonNullable<P
   return w;
 }
 
-const Spec = z.looseObject({ mode: z.literal("agent"), harness: z.string(), plan: z.unknown().optional(), web: z.boolean(), prompt: z.string(), fullPrompt: z.string(), handbook: z.string(), fresh: z.boolean(), model: z.string(), repos: z.array(z.string()), notes: z.array(z.string()) });
+const Spec = z.looseObject({ mode: z.literal("agent"), harness: z.string(), plan: z.unknown().optional(), web: z.boolean(), prompt: z.string(), fullPrompt: z.string(), handbook: z.string(), fresh: z.boolean(), toolSet: z.string().optional(), model: z.string(), repos: z.array(z.string()), notes: z.array(z.string()) });
 // The newest agent box on a task, once its attempt waits on it.
 async function box(l: LoopWorld, task: TaskId, n: number) {
   await until(`box ${n} waits`, async () => {
@@ -106,6 +106,38 @@ test("a run is a Codex turn in a box: launched with the legacy prompt, its final
   await ends(l, second, { exit: "done", final: "NO_REPLY", harnessSession: "thread-1" });
   await l.settled(task, 2);
   expect((await l.comments(task)).map((c) => c.body)).not.toContain("NO_REPLY");
+}, 30_000);
+
+test("a thread resumes only under the tool set it began with: a grant that changed between runs starts a fresh thread", async () => {
+  const l = await codexWorld();
+  const agent = await l.agent("aiden");
+  await l.tool(agent, "web", "search");
+  const task = await l.task(agent, { title: "Grade", body: "Grade it." });
+  const first = await box(l, task, 1);
+  expect(first.spec.toolSet).toMatch(/^[0-9a-f]{64}$/);
+  await ends(l, first, { exit: "done", final: "Graded.", harnessSession: "g-1" });
+  await l.settled(task);
+
+  // The same tools: the thread resumes.
+  await l.tx((x) => comment(x, task, { body: "Again", by: l.owner }));
+  const same = await box(l, task, 2);
+  expect(same.spec.fresh).toBe(false);
+  expect(same.spec.toolSet).toBe(first.spec.toolSet);
+  await ends(l, same, { exit: "done", final: "NO_REPLY", harnessSession: "g-1" });
+  await l.settled(task, 2);
+
+  // Another tool granted: the model's thread remembers the old set, so the next run starts a thread of its own.
+  await l.tool(agent, "gh", "pr_read", { access: "read" });
+  await l.tx((x) => comment(x, task, { body: "And again", by: l.owner }));
+  const changed = await box(l, task, 3);
+  expect(changed.spec.fresh).toBe(true);
+  expect(changed.spec.toolSet).not.toBe(first.spec.toolSet);
+  await ends(l, changed, { exit: "done", final: "NO_REPLY", harnessSession: "g-2" });
+  await l.settled(task, 3);
+
+  // The thread it began is the one the next run resumes.
+  await l.tx((x) => comment(x, task, { body: "Last", by: l.owner }));
+  expect((await box(l, task, 4)).spec.fresh).toBe(false);
 }, 30_000);
 
 test("a close a call asked for closes the task at the finish, and a timed-out box says so", async () => {
