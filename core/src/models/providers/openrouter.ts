@@ -19,6 +19,7 @@ export const OPENROUTER_PICKS: Picks = {
   default: { model: "~deepseek/deepseek-flash-latest", effort: "high" },
   checker: { model: "~openai/gpt-luna-latest", effort: "" },
   advisor: { model: "amazon/ergo-1.0", effort: "medium" },
+  vision: { model: "~openai/gpt-sol-latest", effort: "medium" },
   chat: { model: "~z-ai/glm-flash-latest", effort: "high" },
 };
 

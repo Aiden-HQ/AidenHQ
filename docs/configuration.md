@@ -444,13 +444,13 @@ is the same as an empty list.
 
 Agents run on the instance's model provider (OpenRouter by default, `modules/models-openrouter`). An agent without its own
 `model:` runs the provider's default; a model may also be a role (`role:default`, `role:checker`, `role:advisor`,
-`role:chat`). On OpenRouter the defaults are (an instance can override them):
+`role:vision`, `role:chat`). On OpenRouter the defaults are (an instance can override them):
 
 | Role | Default model |
 |---|---|
 | Aiden, the Agent Architect and most agents | `~deepseek/deepseek-flash-latest` (high effort) |
 | UI/UX Designer (mockups) | `~deepseek/deepseek-flash-latest` at high effort |
-| UI Reviewer (screenshot reviews of UI PRs) | `role:advisor` (`~openai/gpt-sol-latest`) at medium effort |
+| UI Reviewer (screenshot reviews of UI PRs) | `role:vision` (`~openai/gpt-sol-latest`) at medium effort |
 | Red Teamer (fewer refusals on offensive security work) | `~z-ai/glm-flash-latest` (high effort) |
 | Advisor (`advisor_ask`, and `aidenhq advise` for Engineers: a second opinion at a decision point) | `~openai/gpt-sol-latest` (the core: `amazon/ergo-1.0` at medium, ADR 0030) |
 | Engineers (coding jobs in agent computers) | `~deepseek/deepseek-flash-latest`, with a picker of others in `modules/engineering/module.yaml` |
