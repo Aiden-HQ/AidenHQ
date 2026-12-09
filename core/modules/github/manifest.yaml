@@ -60,6 +60,8 @@ connections:
       routes:
         - { path: "/repos/[^/]+/[^/]+/pulls/\\d+/merge", permission: contents }
         - { path: "/repos/[^/]+/[^/]+/pulls/\\d+/update-branch", permission: [contents, pull_requests] }
+        # Opening a pull request: GitHub refuses a token that cannot read the repository's refs (422 "not all refs are readable"), so a POST asks contents too (a read of the list needs only pull_requests) rides along (legacy's App token held every permission).
+        - { path: "/repos/[^/]+/[^/]+/pulls", methods: [POST], permission: [pull_requests, contents] }
         # Not the async merge API: GitHub refuses an App there ("Enqueuer is not authorized to merge"), so the owner's sign-in sends it.
         - { path: "/repos/[^/]+/[^/]+/pulls(?:/(?!\\d+/merge-async$).*)?", permission: pull_requests }
         - { path: "/repos/[^/]+/[^/]+/(?:issues|labels|milestones)(?:/.*)?", permission: issues }
@@ -208,9 +210,9 @@ connections:
       - status: [422]
         error: expected head sha|There are no new commits|merge conflict
         doc: https://docs.github.com/en/rest/pulls/pulls#update-a-pull-request-branch
-      # A PR GitHub won't create (no commits between the branches, or one already open) creates nothing.
+      # A PR GitHub won't create (no commits between the branches, one already open, or a head it can't read) creates nothing.
       - status: [422]
-        error: No commits between|A pull request already exists
+        error: No commits between|A pull request already exists|not all refs are readable
         doc: https://docs.github.com/en/rest/pulls/pulls#create-a-pull-request
       # A review GitHub won't create because a line comment is off the diff ("Path could not be resolved", "Line could not be
       # resolved") creates nothing: the review is refused whole.

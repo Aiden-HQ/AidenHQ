@@ -12,6 +12,7 @@ import type { TaskWaits } from "../writes/index.ts";
 import { routeTo } from "./teams.ts";
 import { pendingStep, taskStep, type Assignee, type Filer, type PendingEvent, type PendingState, type Requester, type TaskEffect, type TaskEvent, type TaskState, type WaitOn } from "./decide.ts";
 import { requesterOf } from "./requester.ts";
+import { issueRefs } from "@aidenhq/core-sdk";
 
 export const ATTEMPT_CONTRACT = 1;
 export type WorkDeps = {
@@ -629,9 +630,11 @@ export async function createTask(
      on conflict do nothing`,
     [w.ws, id, b.by.kind === "agent" ? b.by.attempt : null, b.parent ?? null],
   );
-  for (const m of new Set(b.markers ?? [])) await w.tx.query("insert into core.task_markers (workspace_id, marker, task_id) values ($1, $2, $3) on conflict do nothing", [w.ws, m, id]);
+  // A task that names a GitHub issue tracks it: `issue:<owner/name>#<n>` lets a module find every task on that issue.
+  const markers = [...new Set([...(b.markers ?? []), ...issueRefs(`${b.title}\n${b.body ?? ""}`).map((r) => `issue:${r}`)])];
+  for (const m of markers) await w.tx.query("insert into core.task_markers (workspace_id, marker, task_id) values ($1, $2, $3) on conflict do nothing", [w.ws, m, id]);
   // The number people see and the markers a source conversation finds the task by, for subscribers that map them.
-  await emit(w, "task.created", { actor: b.by, task: id, body: { number: z.coerce.number().parse(rows[0]?.number), markers: [...new Set(b.markers ?? [])] } });
+  await emit(w, "task.created", { actor: b.by, task: id, body: { number: z.coerce.number().parse(rows[0]?.number), markers } });
   if (routed?.decision) await notice(w, id, { body: routed.decision, by: b.by, effectKey: `routed:${id}` });
   if ((routed?.placed || routed?.blocked) && "agent" in assignee) await w.tx.query("insert into core.team_routes (workspace_id, task_id, member, blocked) values ($1, $2, $3, $4)", [w.ws, id, assignee.agent, routed.blocked === true]);
   // No member can take it: it stays on the address, quiet, and whoever asked is told (legacy parked it blocked).

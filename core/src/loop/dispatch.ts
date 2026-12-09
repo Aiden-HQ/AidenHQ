@@ -3,6 +3,7 @@ import type { AttemptCtx } from "../work/index.ts";
 import type { CodeSession } from "../sandbox/index.ts";
 import type { ToolResult } from "../writes/index.ts";
 import { cap, fence } from "./fence.ts";
+import { fitResult, fitText } from "./fit.ts";
 import { suspends, type ToolView } from "./render.ts";
 import { coreToolOf, runCore, type Status, type ToolEnv } from "./tools.ts";
 import { runWeb, WEB } from "./web.ts";
@@ -83,7 +84,7 @@ export type DispatchDeps = {
 export function resultText(r: ToolResult, tool: Pick<ToolView, "connection" | "tool" | "fenced">): string {
   switch (r.kind) {
     case "ok": {
-      const text = cap(typeof r.result === "string" ? r.result : JSON.stringify(r.result ?? null), TOOL_RESULT_MAX);
+      const text = fitResult(r.result, TOOL_RESULT_MAX);
       return tool.fenced ? fence(text, `${tool.connection}.${tool.tool}`) : text;
     }
     case "refused":
@@ -111,7 +112,7 @@ export async function runCall(env: ToolEnv, d: DispatchDeps, c: { name: string; 
   if (tool.connection === "core" && coreToolOf(tool.tool)) {
     const r = await d.beating(() => runCore(env, name, tool.tool, args));
     return {
-      output: tool.fenced && !r.error ? fence(cap(r.text, TOOL_RESULT_MAX), `core.${tool.tool}`) : r.text,
+      output: tool.fenced && !r.error ? fence(fitText(r.text, TOOL_RESULT_MAX), `core.${tool.tool}`) : r.text,
       moved: !r.error,
       ...(r.close ? { close: r.close, ...(r.note !== undefined ? { closeNote: r.note } : {}) } : {}),
       ...(r.reply ? { reply: r.reply } : {}),
@@ -122,7 +123,7 @@ export async function runCall(env: ToolEnv, d: DispatchDeps, c: { name: string; 
   if (tool.connection === WEB) {
     const r = await d.beating(() => runWeb(env, name, tool.tool, args));
     // An error can carry what the remote side said too, so it is fenced like the answer.
-    return { output: fence(cap(r.text, TOOL_RESULT_MAX), `${WEB}.${tool.tool}`), moved: !r.error };
+    return { output: fence(fitText(r.text, TOOL_RESULT_MAX), `${WEB}.${tool.tool}`), moved: !r.error };
   }
   if (suspends(tool) && d.code) {
     const code = d.code;
