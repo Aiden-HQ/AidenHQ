@@ -253,8 +253,9 @@ export function codePush(d: PushDeps): { prepare(ref: AttemptRef | undefined, c:
     // them) are still reviewed. Only paths the branch itself changed count: a merge of the default branch brings in changes
     // nobody on this branch wrote, which neither review nor size should carry.
     const earlier = remoteBefore ? (await git.publishes(repo, remoteBefore, [await git.mergeBase(repo, remoteBefore, defaultBranch)], 0)).files.filter((f) => !own.files.includes(f)) : [];
-    const back = remoteBefore && earlier.length && !own.cut ? await git.publishes(repo, head, [remoteBefore], DIFF_MAX - own.diff.length, earlier) : undefined;
-    const changes = back ? { files: [...own.files, ...back.files], diff: own.diff + back.diff, cut: back.cut } : own;
+    // The paths always count for the publish rules; only the patch text is capped.
+    const back = remoteBefore && earlier.length ? await git.publishes(repo, head, [remoteBefore], Math.max(0, DIFF_MAX - own.diff.length), earlier) : undefined;
+    const changes = back ? { files: [...own.files, ...back.files], diff: own.diff + back.diff, cut: own.cut || back.cut } : own;
     const instanceRepo = d.scope.instanceRepo(), productRepo = d.scope.productRepo();
     const state = {
       agentsOrgs: d.scope.agentsOrgs(),
