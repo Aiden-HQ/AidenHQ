@@ -1117,6 +1117,36 @@ test("a comment on a held task files no wake and nothing starts before the hold'
   assert.deepEqual(w.wakes.claim("dispatch").map((x) => [x.task, x.agent, x.cause.startsWith("hold:")]), [["t1", AGENT, true]]);
 });
 
+test("a timer scheduled inside a hold window waits for the release; one due after it starts", async () => {
+  const w = world();
+  w.issue("t1", { status: "in_progress" });
+  await w.wakes.poll();
+  // idle.ts placed the hold: its row and its release wake, due at `until`.
+  const at = w.tick();
+  const until = at + 3_600_000;
+  w.db.prepare("CREATE TABLE IF NOT EXISTS wait_holds (task TEXT PRIMARY KEY, agent TEXT NOT NULL, until INTEGER NOT NULL, at INTEGER NOT NULL)").run();
+  w.db.prepare("INSERT INTO wait_holds (task, agent, until, at) VALUES ('t1', ?, ?, ?)").run(AGENT, until, at);
+  w.wakes.open({ key: `hold:t1:${until}:1`, task: "t1", agent: AGENT, cause: "hold: retest", at: until });
+  // The held agent's holder schedules a check inside the hold, and one after it.
+  assert.deepEqual(await w.wakes.schedule("dispatch", { task: "t1", at: at + 1_800_000, id: "check", cause: "check" }), { key: "wake_at:dispatch.check" });
+  assert.deepEqual(await w.wakes.schedule("dispatch", { task: "t1", at: until + 1_800_000, id: "later", cause: "later" }), { key: "wake_at:dispatch.later" });
+  w.tick(1_800_000);
+  assert.deepEqual(w.wakes.claim("dispatch"), [], "the timer can't start the held task inside its window");
+  // At `until` the hold's own wake starts the release run, not the timer.
+  w.tick(1_800_000);
+  const [release] = w.wakes.claim("dispatch");
+  assert.equal(release.key.startsWith("hold:"), true);
+  // Once the hold's row goes, the timer that came due inside the window is claimable.
+  w.db.prepare("UPDATE wakes SET state = 'done', until = NULL WHERE key = ?").run(release.key);
+  w.db.prepare("DELETE FROM wait_holds WHERE task = 't1'").run();
+  const [inside] = w.wakes.claim("dispatch");
+  assert.equal(inside.key, "wake_at:dispatch.check");
+  // A timer after `until` is due on its own time.
+  w.db.prepare("UPDATE wakes SET state = 'done', until = NULL WHERE key = ?").run(inside.key);
+  w.tick(1_800_000);
+  assert.deepEqual(w.wakes.claim("dispatch").map((x) => x.key), ["wake_at:dispatch.later"]);
+});
+
 test("reassigning a held task re-points its hold wake to the new holder, so the release starts their run", async () => {
   const w = world();
   w.issue("t1", { status: "todo" });

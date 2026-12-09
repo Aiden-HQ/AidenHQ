@@ -296,13 +296,18 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
     return "resolved";
   }
   type OpenWait = { key: string; task: string; agent: string; cause: string };
+  /** The task's newest recorded wait (`work.waiting` on `wait:<task>`): its event and words, however its wake is keyed. */
+  const waitFact = (task: string) => {
+    const f = q("SELECT seq, at, data FROM facts WHERE subject = ? AND type = 'work.waiting' ORDER BY seq DESC LIMIT 1").get(`wait:${task}`) as { seq: number; at: string; data: string } | undefined; // as: a facts row, read by the columns the fact log declares
+    if (!f) return undefined;
+    let data: { reason?: unknown; on?: unknown } = {};
+    try { data = JSON.parse(f.data) as typeof data; } catch { /* ignore: a wait with no readable words: its time still stands */ } // as: the JSON the wait recorded
+    return { seq: f.seq, at: f.at, reason: String(data.reason ?? ""), on: data.on };
+  };
   const waitOf = (task: string) => {
     const w = q("SELECT key, task, agent, cause FROM wakes WHERE task = ? AND state = 'open' AND key LIKE 'wait:%' AND until IS NOT NULL ORDER BY at DESC LIMIT 1").get(task) as OpenWait | undefined;
-    const f = w && (q("SELECT seq, at, data FROM facts WHERE subject = ? AND type = 'work.waiting' ORDER BY seq DESC LIMIT 1").get(`wait:${task}`) as { seq: number; at: string; data: string } | undefined);
-    if (!w || !f) return undefined;
-    let data: { reason?: unknown; on?: unknown } = {};
-    try { data = JSON.parse(f.data) as typeof data; } catch { /* ignore: a wait with no readable words: its time still stands */ }
-    return { w, seq: f.seq, at: f.at, reason: String(data.reason ?? ""), on: data.on };
+    const f = w && waitFact(task);
+    return f ? { w, ...f } : undefined;
   };
   /** Whether a recorded wait (`work.waiting` on `wait:<task>`) has no `work.resumed` yet, whether or not its wake is still open. */
   const waitingRecorded = (task: string) => {
@@ -357,14 +362,18 @@ export function createIdle({ db, facts, state, wakes, owner, team = () => false,
     const g = q("SELECT json_extract(data, '$.generation') AS g FROM facts WHERE type = 'deploy.applied' AND version = 'good' AND seq > ? AND json_extract(data, '$.product') LIKE ? ORDER BY seq LIMIT 1").get(since, `${on.sha}%`) as { g: unknown } | undefined;
     return g ? `generation ${String(g.g)} is deployed at ${on.sha}` : undefined;
   }
-  /** Each wait still to come whose `on` names something that has happened since it was recorded is made due (happened). */
+  /** Each wait still to come whose `on` names something that has happened since it was recorded is made due (happened). A
+   * hold ends on its event the same way: its own release wake is brought due rather than replaced, so its row still ends it. */
   function early() {
-    for (const { task } of q("SELECT DISTINCT task FROM wakes WHERE state = 'open' AND key LIKE 'wait:%' AND until IS NOT NULL").all() as { task: string }[]) {
+    for (const w of q("SELECT key, task, agent, cause FROM wakes WHERE state = 'open' AND (key LIKE 'wait:%' OR key LIKE 'hold:%') AND until IS NOT NULL").all() as OpenWait[]) { // as: wakes rows, read by the columns the DDL declares
       try {
-        const x = waitOf(task);
-        const why = x?.reason === "agent_wait" && x.on && typeof x.on === "object" ? happened(task, x.on as WaitOn, x.seq, x.at) : undefined;
-        if (x && why) due(x.w, why);
-      } catch (e) { log("task wait early end failed", { task, err: (e as Error).message }); }
+        const f = waitFact(w.task);
+        const why = f?.reason === "agent_wait" && f.on && typeof f.on === "object" ? happened(w.task, f.on as WaitOn, f.seq, f.at) : undefined; // as: `on` was written by wait() as this shape
+        if (!why) continue;
+        if (!w.key.startsWith("hold:")) { due(w, why); continue; }
+        const n = q("UPDATE wakes SET until = ? WHERE key = ? AND state = 'open'").run(now(), w.key);
+        if (n.changes) log("task hold due", { task: w.task, why });
+      } catch (e) { log("task wait early end failed", { task: w.task, err: (e as Error).message }); } // as: a thrown error
     }
   }
   /** One reconcile pass over every task with a park row or an armed wait, each in its own try. Waits whose event happened are made due first. */

@@ -65,9 +65,20 @@ export type RouteSnapshot = { weights: Weights; candidates: Candidate[] };
  * first) is applied by the caller: it changes which task goes first, never which rows are startable.
  */
 export function startableWakes(db: DatabaseSync, t: number): (Wake & { claimed: number })[] {
-  return db.prepare(`SELECT *, state = 'claimed' AS claimed FROM wakes
+  // A hold parks its task until its release: no other wake due inside that window may start the held agent early. A timer
+  // after the release is kept, as idle.ts's park keeps one. A kernel still starting has no hold table yet.
+  const holds = new Map<string, number>();
+  try {
+    for (const h of db.prepare("SELECT task, until FROM wait_holds").all() as { task: string; until: number }[]) holds.set(h.task, h.until); // as: wait_holds rows, read by the DDL idle.ts declares
+  } catch { /* ignore: the hold table isn't made yet (a kernel still starting) */ }
+  return (db.prepare(`SELECT *, state = 'claimed' AS claimed FROM wakes
       WHERE (state = 'open' AND (until IS NULL OR until <= ?)) OR (state = 'claimed' AND job IS NULL AND until <= ?)
-      ORDER BY state = 'claimed', at, key`).all(t, t) as unknown as (Wake & { claimed: number })[];
+      ORDER BY state = 'claimed', at, key`).all(t, t) as unknown as (Wake & { claimed: number })[]) // as: wakes rows, read by the columns the DDL declares
+    .filter((w) => {
+      if (w.key.startsWith("hold:")) return true;
+      const until = holds.get(w.task);
+      return until === undefined || (w.until !== null && w.until > until);
+    });
 }
 /** The tasks whose starter a dispatcher is holding right now (claimed, no job, still leased): a later wake of theirs waits for it. */
 export function leasedTasks(db: DatabaseSync, t: number): Set<string> {

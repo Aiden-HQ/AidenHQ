@@ -692,6 +692,24 @@ test("a hold parks another agent's task and its own wake restores it: a timer du
   assert.equal(w.db.prepare("SELECT COUNT(*) AS n FROM wait_holds WHERE task = 't4'").get().n, 0, "a closed task keeps no hold");
 });
 
+test("a hold that waits on an event is released when the event fires, before its fallback until", async (t) => {
+  const w = world(t);
+  w.issues.t4 = { id: "t4", identifier: "T4", status: "todo", assigneeAgentId: AGENT, companyId: "co" };
+  // An event hold has no `until` of its own: it falls back to a day out.
+  assert.equal((await w.idle.wait({ agent: "boss", key: "steward", task: "t0", roles: ["kernel.fleet-settle"] }, { reason: "retest waits on the fix", on: { ref: "acme/widgets#12", until: "merged" }, task: "t4" })).waiting, true);
+  assert.equal(w.issues.t4.status, "backlog");
+  await w.idle.settle();
+  assert.deepEqual(w.wakes.claim("dispatch").filter((x) => x.task === "t4"), [], "the event has not happened: not due");
+  w.tick(MIN);
+  w.add("pr.merged", "pr:acme/widgets#12", null, { sha: "f".repeat(40), head: "f".repeat(40) }, "module:github");
+  // The event ends the hold: its own release wake is due now, not a day out.
+  await w.idle.settle();
+  assert.deepEqual(w.wakes.claim("dispatch").filter((x) => x.task === "t4").map((x) => x.cause.startsWith("hold:")), [true]);
+  assert.deepEqual(await w.idle.settle(), { parked: [], resumed: ["t4"], resolved: [] });
+  assert.equal(w.issues.t4.status, "in_progress");
+  assert.equal(w.db.prepare("SELECT COUNT(*) AS n FROM wait_holds WHERE task = 't4'").get().n, 0, "the hold is over");
+});
+
 test("a hold whose release run already ended is over: settle does not re-park the task, and a row whose park failed is still settled", async (t) => {
   const w = world(t);
   const until = new Date(w.now() + 20 * MIN).toISOString();
