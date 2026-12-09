@@ -69,6 +69,19 @@ export const LEGACY_DEFAULTS: Record<string, unknown> = { primer_mode: "self-hos
 /** Legacy settings the new core declares under another name: the product repo is the github module's own (legacy's `@product`
  * runner grant and the product-bug destination alike). */
 const SETTING_RENAMES: Record<string, string> = { product_repo: "github_product_repo" };
+/** Legacy settings whose value changed shape in the new core: each converts legacy's value, and a value that is not legacy's shape
+ * passes through unchanged (the setting's own check then refuses it, listed in the report). The github module's `maintainer_repos`
+ * was a bare list of entries in legacy and is `{ repos: [...] }` now; the module's validate hook checks every entry on save. */
+const SETTING_SHAPES: Record<string, (v: unknown) => unknown> = {
+  maintainer_repos: (v) => (Array.isArray(v) ? { repos: v.map(legacyRepoEntry) } : v),
+};
+/** The forms legacy's parser read as the default or as text, which the new one refuses: a null `actions` or cap, a non-string `fix_label` (legacy took `String(value)`). */
+function legacyRepoEntry(e: unknown): unknown {
+  if (!e || typeof e !== "object" || Array.isArray(e)) return e;
+  // as: a legacy entry is a plain YAML mapping, checked above; its fields are only moved, never read as a type
+  const { actions, triage_cap_per_author_day: cap, fix_label: label, ...rest } = e as Record<string, unknown>;
+  return { ...rest, ...(actions == null ? {} : { actions }), ...(cap == null ? {} : { triage_cap_per_author_day: cap }), ...(label === undefined ? {} : { fix_label: String(label) }) };
+}
 /** Legacy `settings.edge` fields the new core keeps as settings of its own, each as that setting's value. */
 const EDGE_SETTINGS: Record<string, [string, (v: unknown) => unknown]> = {
   identity: ["app_identity", (v) => v],
@@ -254,7 +267,7 @@ export async function settingsFinal(ctx: StepCtx): Promise<Counts> {
       continue;
     }
     // Lists under a pattern hold text; legacy installs stored unquoted numeric chat ids there.
-    const was = HOST_CARRIED[key]?.(value) ?? value;
+    const was = HOST_CARRIED[key]?.(value) ?? SETTING_SHAPES[key]?.(value) ?? value;
     const carried = catalog.decl(key)?.decl.pattern !== undefined && Array.isArray(was) ? was.map((x) => (Number.isInteger(x) ? BigInt(x).toString() : x)) : was;
     const r = await saveIfDiffers(ctx, { kind: "setting", key }, carried);
     if (r === "saved") counts.imported++;
