@@ -56,8 +56,14 @@ const SETTING_RENAMES: Record<string, string> = { product_repo: "github_product_
  * passes through unchanged (the setting's own check then refuses it, listed in the report). The github module's `maintainer_repos`
  * was a bare list of entries in legacy and is `{ repos: [...] }` now; the module's validate hook checks every entry on save. */
 const SETTING_SHAPES: Record<string, (v: unknown) => unknown> = {
-  maintainer_repos: (v) => (Array.isArray(v) ? { repos: v } : v),
+  maintainer_repos: (v) => (Array.isArray(v) ? { repos: v.map(legacyRepoEntry) } : v),
 };
+/** The forms legacy's parser read as the default or as text, which the new one refuses: a null `actions` or cap, a numeric `fix_label`. */
+function legacyRepoEntry(e: unknown): unknown {
+  if (!e || typeof e !== "object" || Array.isArray(e)) return e;
+  const { actions, triage_cap_per_author_day: cap, fix_label: label, ...rest } = e as Record<string, unknown>;
+  return { ...rest, ...(actions == null ? {} : { actions }), ...(cap == null ? {} : { triage_cap_per_author_day: cap }), ...(label === undefined ? {} : { fix_label: typeof label === "number" ? String(label) : label }) };
+}
 /** Legacy `settings.edge` fields the new core keeps as settings of its own, each as that setting's value. */
 const EDGE_SETTINGS: Record<string, [string, (v: unknown) => unknown]> = {
   identity: ["app_identity", (v) => v],

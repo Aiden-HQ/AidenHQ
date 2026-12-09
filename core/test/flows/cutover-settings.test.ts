@@ -91,11 +91,11 @@ test("a numeric chat id a legacy list held unquoted is carried as text", async (
 });
 
 test("legacy's bare maintainer_repos list is carried as the github module's { repos } object", async () => {
-  const entries = [{ repo: "Aiden-HQ/AidenHQ", security_prs: true, triage: "new+backlog", actions: { duplicate: "close", invalid: "label", fixed: "label" }, no_reply_days: 1 }, "Aiden-HQ/other"];
+  const entries = [{ repo: "acme/api", security_prs: true, triage: "new+backlog", actions: { duplicate: "close", invalid: "label", fixed: "label" }, no_reply_days: 1 }, "acme/web", { repo: "acme/docs", actions: null, triage_cap_per_author_day: null, fix_label: 7 }];
   const kit = moduleFacts("gh", { settings: { maintainer_repos: { title: "Repos", type: "object", default: { repos: [] } } } });
   const x = await open({ modulesFacts: [kit], modules: [{ name: "gh", enabled: true }], instance: `settings:\n  maintainer_repos: ${JSON.stringify(entries)}\n` });
   const report = await x.run();
-  expect(await x.w.value("maintainer_repos")).toEqual({ repos: entries });
+  expect(await x.w.value("maintainer_repos")).toEqual({ repos: [entries[0], entries[1], { repo: "acme/docs", fix_label: "7" }] });
   expect(report.listed.map((l) => l.ref)).not.toContain("maintainer_repos");
 });
 
