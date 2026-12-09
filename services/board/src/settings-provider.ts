@@ -11,7 +11,7 @@ export type ModelProviderView = {
   /** A model is connected for real (the kernel's model step finished), apart from `state`, which stays "ready" until a plan limit or lost sign-in. */
   ready?: boolean;
   /** The provider's suggested model for each role (the kernel's model step), marked "Suggested" in the pickers. */
-  suggested?: Partial<Record<"default" | "checker" | "advisor", string>>;
+  suggested?: Partial<Record<"default" | "checker" | "advisor", { model: string; effort: string }>>;
   /** Whether an embedding model is reachable (the active provider's, or another ready one). False: task search is keyword-only. */
   embeddings?: boolean;
   /** ready, quota (the plan's limit), auth (the sign-in is gone), or switching. */

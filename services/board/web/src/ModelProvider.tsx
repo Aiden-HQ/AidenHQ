@@ -63,7 +63,11 @@ export function ModelProviderPage({ session, onSignIn }: { session: Session | nu
     }
     setBusy(false);
   };
-  const recommendedFor = (role: Role) => [...new Set([v?.suggested?.[role], picks[role]].filter((x): x is string => Boolean(x)))];
+  const recommendedFor = (role: Role) => [...new Set([v?.suggested?.[role]?.model, picks[role]].filter((x): x is string => Boolean(x)))];
+  const suggestedFor = (role: Role) => {
+    const model = v?.suggested?.[role]?.model;
+    return model ? [model] : [];
+  };
   return (
     <Page title="Model provider" sub="Everything runs on one provider at a time: agents, Aiden's chat, reviewers and graders.">
       {err && <Banner tone="danger">{err}</Banner>}
@@ -110,7 +114,7 @@ export function ModelProviderPage({ session, onSignIn }: { session: Session | nu
               {ROLES.map((r) => (
                 <div key={r.key} className="ui-field">
                   <span className="ui-field-label">{r.label}</span>
-                  <ModelPicker label={r.label} value={picks[r.key]} catalog={catalog} recommended={recommendedFor(r.key)} suggested={v?.suggested?.[r.key] ? [v.suggested[r.key]!] : []} accepts={{ tools: true }} disabled={!owner || !connected || switching || busy} onOpen={refreshCatalog} onChange={(m) => (setNote(""), setDraft({ ...draft, [r.key]: m }))} />
+                  <ModelPicker label={r.label} value={picks[r.key]} catalog={catalog} recommended={recommendedFor(r.key)} suggested={suggestedFor(r.key)} accepts={{ tools: true }} disabled={!owner || !connected || switching || busy} onOpen={refreshCatalog} onChange={(m) => (setNote(""), setDraft({ ...draft, [r.key]: m }))} />
                   <span className="ui-field-help">{r.help}</span>
                 </div>
               ))}
