@@ -25,6 +25,8 @@ test("external reply carries no owner authority", () => {
   expect(authorityOf({ kind: "user", user: UserId.parse(randomUUID()) }, ctx)).toBe("external");
   expect(authorityOf({ kind: "user", user: ownerId }, ctx)).toBe("owner");
   expect(isOwnerPrincipal(agent("delegated-owner"), ctx)).toBe(false);
+  // The kernel's own actions carry no owner authority.
+  expect(authorityOf({ kind: "system" }, ctx)).toBe("external");
 });
 
 test("mixed batch runs with the lowest authority", () => {
@@ -88,6 +90,8 @@ const base: PolicyInput = {
 test("an owner-only tool needs owner authority, whatever the caller claims", async () => {
   expect(check({ ...base, authority: "external" })).toMatchObject({ kind: "refused", code: "needs_owner_authority" });
   expect(check({ ...base, authority: "owner" })).toEqual({ kind: "allow", review: "none" });
+  // A disabled agent acts with no authority at all, even on the owner's own request.
+  expect(check({ ...base, enabled: false })).toMatchObject({ kind: "refused", code: "stale_authority" });
   const db = await withDb();
   try {
     // The attempt's stored authority is what holds: the caller's copy can never raise it.
