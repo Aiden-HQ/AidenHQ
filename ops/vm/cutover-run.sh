@@ -100,6 +100,7 @@ if [ "$phase" = good ]; then
   systemctl disable --no-reload aidenhq-cutover.path aidenhq-cutover.service >/dev/null 2>&1 || true
   systemctl stop --no-block aidenhq-cutover.path >/dev/null 2>&1 || true
   rm -f /etc/systemd/system/aidenhq-cutover.path /etc/systemd/system/aidenhq-cutover.service /usr/local/sbin/aidenhq-cutover
-  rm -f -- "$request" "$request.tmp"
+  # As the instance user: the request sits in a directory that user controls.
+  runuser -u "$user" -- rm -f -- "$request" "$request.tmp" || true
 fi
 [ "$code" = 0 ] || exit 1
