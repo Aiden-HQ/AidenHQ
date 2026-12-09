@@ -3,12 +3,12 @@ import { mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { z } from "zod";
-import { WorkspaceId, type TaskId } from "../../src/kinds/index.ts";
+import { SandboxId, WorkspaceId, type TaskId } from "../../src/kinds/index.ts";
 import { codexOutcome, madeNoCall, madeNoChange } from "../../src/loop/index.ts";
 import type { ProviderId } from "../../src/models/index.ts";
 import { answer } from "../fake-openrouter.ts";
 import { codeHostFor, launcherClient, localCodeHost, markUntrusted, mentionedRepos, reclaimVolumes } from "../../src/sandbox/index.ts";
-import { comment, createTask, resumeWait, startChat } from "../../src/work/index.ts";
+import { comment, createTask, itemOwner, resumeWait, startChat } from "../../src/work/index.ts";
 import { loopWorld, type LoopWorld } from "../loop-world.ts";
 import { until } from "../until.ts";
 
@@ -67,8 +67,14 @@ async function box(l: LoopWorld, task: TaskId, n: number) {
     const rows = await l.q("select s.id from core.sandboxes s join core.attempts a on a.task_id = s.task_id and a.waiting->>'name' = s.wait where s.task_id = $1 and s.spec->>'mode' = 'agent'", [task]);
     return rows.length >= 1 && (await l.q("select count(*)::int as n from core.sandboxes where task_id = $1", [task]))[0]?.n === n;
   });
-  const r = (await l.q("select id, wait, spec, volume from core.sandboxes where task_id = $1 order by created_at desc limit 1", [task]))[0];
-  return { id: String(r?.id), wait: String(r?.wait), spec: Spec.parse(r?.spec), volume: String(r?.volume) };
+  const r = (await l.q("select id, wait, gen, spec, volume, work_item from core.sandboxes where task_id = $1 order by created_at desc limit 1", [task]))[0];
+  const id = String(r?.id);
+  const item = String(r?.work_item);
+  // The box's Codex asks its MCP which tools to register at the thread's first turn: a real box makes that request, so the flow does too.
+  const calls = l.core.agentCalls;
+  const owner = await l.core.store.tx((tx) => itemOwner(tx, WorkspaceId.parse(l.ws), item));
+  if (calls && owner.ref) await calls.tools({ ws: WorkspaceId.parse(l.ws), sandbox: SandboxId.parse(id), gen: Number(r?.gen), kind: "session", ref: owner.ref, item, untrusted: false, envelope: null });
+  return { id, wait: String(r?.wait), spec: Spec.parse((await l.q("select spec from core.sandboxes where id = $1", [id]))[0]?.spec), volume: String(r?.volume) };
 }
 // The box ends as the runner reports it; a run that says nothing of its calls made one.
 async function ends(l: LoopWorld, b: { id: string; wait: string }, result: Record<string, unknown>, runState: Record<string, unknown> = { calls: 1 }) {

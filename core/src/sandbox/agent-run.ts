@@ -7,6 +7,7 @@ import { closeEnvelope, envelopeUsd, holds, reserveEnvelope, type LimitsOf, type
 import type { Store, Tx } from "../store/index.ts";
 import type { AttemptCtx } from "../work/index.ts";
 import { whyText } from "./decide.ts";
+import { catalogDigest } from "./catalog.ts";
 import { repoScope, type CodeHost } from "./codehost.ts";
 import { securityPrsNote, securityPrsOff, securityPrsWords, type PushScope } from "./push.ts";
 import { sandboxIdOf } from "./session.ts";
@@ -114,11 +115,8 @@ const ThreadSpec = z.looseObject({ toolSet: z.string().optional(), toolCatalog: 
 const toolSetOf = (tools: AgentRunAsk["tools"], untrusted: boolean): string =>
   createHash("sha256").update(JSON.stringify([...new Set(tools.filter((t) => t.core || !untrusted).map((t) => t.name))].sort())).digest("hex");
 
-/** The catalog a run registers, as a digest of the MCP tool names and how many: an untrusted task is served only the core's. */
-const catalogOf = (catalog: AgentRunAsk["catalog"], untrusted: boolean): z.infer<typeof ToolCatalog> => {
-  const names = [...new Set(untrusted ? catalog.core : catalog.all)].sort();
-  return { hash: createHash("sha256").update(JSON.stringify(names)).digest("hex"), count: names.length };
-};
+/** The catalog a run would serve now (an untrusted task is served only the core's), to compare with the one its thread registered. */
+const catalogOf = (catalog: AgentRunAsk["catalog"], untrusted: boolean): z.infer<typeof ToolCatalog> => catalogDigest(untrusted ? catalog.core : catalog.all);
 const Billed = z.looseObject({ plan: z.object({ billedUsd: z.number().optional() }).optional() });
 
 /**
@@ -237,7 +235,7 @@ export function agentRuns(d: { store: Store; limits: LimitsOf; boxUrl: string; n
         const spec = AgentSessionSpec.parse({
           mode: "agent", sandbox: id, agent: ask.agentName, harness: plan ? "claude" : "codex", model: ask.model, effort: ask.effort, models: [...new Set([ask.model, ...(untrusted ? [] : review)])], skills: ask.skills,
           // An untrusted task's box brings no repo its text names (ADR 0022: its code reaches nothing beyond what it holds).
-          repos: untrusted ? [] : ask.repos, notes: untrusted ? [] : ask.notes, web: ask.web && !untrusted, handbook: thread.handbook, fresh: thread.fresh, toolSet, toolCatalog, prompt: ask.prompt, fullPrompt: ask.fullPrompt, deadlineAt: deadline.toISOString(), kernelUrl: d.boxUrl,
+          repos: untrusted ? [] : ask.repos, notes: untrusted ? [] : ask.notes, web: ask.web && !untrusted, handbook: thread.handbook, fresh: thread.fresh, toolSet, prompt: ask.prompt, fullPrompt: ask.fullPrompt, deadlineAt: deadline.toISOString(), kernelUrl: d.boxUrl,
           ...(plan ? { plan: { budgetUsd: Math.max(0.01, Math.min(envelopeUsd, held)), ...(!thread.fresh && thread.billedUsd > 0 ? { billedUsd: thread.billedUsd } : {}) } } : {}),
         });
         await tx.query(

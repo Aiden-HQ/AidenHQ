@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from "node:crypto";
 import { z } from "zod";
 import { errText, inputValidator, modelToolName, type AttemptRef } from "../kinds/index.ts";
-import type { AgentCalls, AgentTool } from "../sandbox/index.ts";
+import { catalogDigest, type AgentCalls, type AgentTool } from "../sandbox/index.ts";
 import { OwnerCall, questionRoute, subjectOf, type AttemptCtx } from "../work/index.ts";
 import { readContext } from "./context.ts";
 import { callKind, runCall } from "./dispatch.ts";
@@ -100,7 +100,19 @@ export function codexCalls(d: CodexCallsDeps): AgentCalls {
   return {
     async tools(caller) {
       const got = await offered(caller);
-      return got && listedTools(got.tools).map(asMcp);
+      if (!got) return undefined;
+      const listed = listedTools(got.tools);
+      // What Codex registers for the thread is the catalog this request serves. Keep the first one a fresh box serves, so a resume
+      // compares against what the harness listed, never a launch-time intention a connection's status or a mark can change after it.
+      const catalog = catalogDigest(listed.map((t) => t.name));
+      await store.tx((tx) =>
+        tx.query(
+          `update core.sandboxes set spec = jsonb_set(spec, '{toolCatalog}', $4::jsonb, true)
+           where workspace_id = $1 and id = $2 and gen = $3 and spec->>'fresh' = 'true' and not (spec ? 'toolCatalog')`,
+          [caller.ws, caller.sandbox, caller.gen, JSON.stringify(catalog)],
+        ),
+      );
+      return listed.map(asMcp);
     },
     async offers(caller, name) {
       return (await offered(caller))?.tools.some((t) => t.name === name) === true;

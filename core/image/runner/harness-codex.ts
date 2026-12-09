@@ -33,9 +33,18 @@ const WORK_ITEMS = new Set(["commandExecution", "fileChange", "webSearch"]);
 // guard cannot see it: the run ends instead of trying again, and the next run starts a fresh thread (never the incomplete catalog).
 const MISSING_TOOL = /does not exist in this conversation/;
 type Turn = { id?: string; status?: string; error?: { message?: string } | null };
-type Item = { type?: string; text?: string; command?: string; server?: string; tool?: string; arguments?: unknown; query?: string; changes?: { path?: string }[]; content?: { text?: string }[] };
+type Item = { type?: string; text?: string; command?: string; server?: string; tool?: string; arguments?: unknown; query?: string; changes?: { path?: string }[]; content?: { text?: string }[]; error?: unknown };
 type Message = { id?: number; method?: string; result?: unknown; error?: { message?: string }; params?: { turn?: Turn; error?: unknown; item?: Item; delta?: unknown } };
 const sleep = (ms: number, signal: AbortSignal) => new Promise<void>((ok) => (signal.aborted ? ok() : (signal.addEventListener("abort", () => ok(), { once: true }), void setTimeout(ok, ms))));
+/** The message of Codex's refusal in an error field: a tool absent from the thread's catalog is never text the run merely read. */
+const missingTool = (m: Message): string | undefined => {
+  const errors = [m.error, m.params?.error, m.params?.turn?.error, m.params?.item?.error];
+  for (const e of errors) {
+    const said = typeof e === "string" ? e : typeof e === "object" && e !== null && "message" in e && typeof e.message === "string" ? e.message : undefined;
+    if (said !== undefined && MISSING_TOOL.test(said)) return said.slice(0, 500);
+  }
+  return undefined;
+};
 
 export const codex: Harness = {
   name: "codex",
@@ -98,9 +107,9 @@ export const codex: Harness = {
         } catch {
           return;
         }
-        if (!missing && MISSING_TOOL.test(line)) {
-          const e = m.params?.error;
-          missing = (typeof e === "object" && e !== null && "message" in e && typeof e.message === "string" ? e.message : line).slice(0, 500);
+        const refused = missingTool(m);
+        if (!missing && refused !== undefined) {
+          missing = refused;
           forgetSession(o.stateDir);
           turnDone({ status: "failed", error: { message: missing } });
           lost(missing);
