@@ -395,7 +395,7 @@ same `verdict()`, by one writer (`mirror()`), one verdict per commit:
 | reviewed, no important finding open | success "Reviewed" (with "partial coverage" when a reviewer didn't read it all) |
 | a tier with no mandatory reviewer (`not_required`) | success "No review needed" |
 | important findings open | failure, with the count and how to answer them |
-| a mandatory review failed past its retries (`failed`), wasn't posted (`not_posted`), hit the spend limit (`spend_limit`) or was skipped (`not_reviewed`) | failure naming the action: `aiden review`, or raise the limit |
+| a mandatory review failed (`failed`), wasn't posted (`not_posted`), hit the spend limit (`spend_limit`) or was skipped (`not_reviewed`) | failure naming the cause; a failed or unposted review runs again by itself (`aiden review` runs it now), the spend limit needs raising |
 | backlog: open when the repo was first watched, never asked for (`backlog`) | failure: comment `aiden review` (explicit, never a silent expected check) |
 | classifying, queued, running or being posted | nothing (expected) |
 | shown green, its verdict no longer final (a review asked again, a stricter tier, another PR at the commit) | pending "Being reviewed again" until the new verdict |
@@ -463,8 +463,12 @@ A combo marked `mandatory` gates its repo's merges (the two compiled lists are u
   or answered). While a head's mandatory review is still being posted the verdict waits on the post, also while a post refused by
   something other than a decision (a rate limit, a restart, a failed call) is filed again 2, 4, 8, 16, then every 32 minutes while
   the PR is open; one refused for good (rejected, or out of tries) fails the head as not posted, its findings never gating, until a
-  mandatory review lands after it (`aiden review`). A failed mandatory run holds the head the same way; one by a reviewer the tier
-  no longer names holds nothing. A module's own write (the post, filed on the PR's review task) runs even when that task has
+  mandatory review lands after it. A failed mandatory run holds the head the same way; one by a reviewer the tier no longer names
+  holds nothing. Neither is a dead end: the module's minute tick runs the gate's failed or unposted mandatory reviews again at the
+  PR's current head, as `aiden review` would (the first failure at once, then 5 minutes doubling to an hour, for as long as the PR
+  is open), and queues any opening review the PR is owed without waiting for its next event. An opening review whose post GitHub
+  refused because the head moved was never seen: it counts as never had, so the current head gets the opening review whole
+  (core `rubric.ts` `waitsOn`, `subscriber.ts` `owed` and `heal`). A module's own write (the post, filed on the PR's review task) runs even when that task has
   closed meanwhile: the kernel's closed-task rule ends an agent's leftover request only.
 - **Findings.** A finding stays open (`findings.outcome` null) until a mandatory run's recheck confirms it fixed, it is answered
   on its thread, or the owner dismisses it on the board. Old and new findings gate alike. Every new head's first mandatory run gets
@@ -490,7 +494,7 @@ A combo marked `mandatory` gates its repo's merges (the two compiled lists are u
 - **Verdict.** `GET /v1/verdict?repo=&pr=&head=` (only the github module's own token, which the service checks with the kernel's
   `/v1/whoami`: no shared secret): `pass` once each mandatory reviewer that reviewed the head has a run there that is done
   (whole, partial or carried), and no gating finding is open; else `wait` with each reason and how it unblocks (not started, the
-  PR moved, queued or running, skipped, failed past its retries, not posted, spend limit, findings open). A mandatory review that
+  PR moved, queued or running, skipped, failed, not posted, spend limit, findings open). A mandatory review that
   can't run blocks until it is reviewed (owner, 2026-12-01). The status above is its final form.
 - **Merge gate.** The head's `aidenhq/review` status (above, Readers): a repo not on the gated list never needs it, so an install
   without code review merges as before. With the check required in the repo's ruleset, the owner's own merges on GitHub wait for
