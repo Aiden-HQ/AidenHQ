@@ -233,7 +233,7 @@ test("child done reaches the requester", async () => {
   const aiden = await w.agent("aiden");
   const b = await w.agent("b");
   w.replyAs(aiden, { events: calls(fnCall("c1", "core__task_create", JSON.stringify({ title: "look it up", body: "Find the answer.", assignee: { agent: "b" } }))) }, { events: answer("Filed it.") }, { events: answer("B says 42.") });
-  w.replyAs(b, { events: calls(fnCall("b1", "core__task_get", "{}")) }, { events: answer("The answer is 42.") });
+  w.replyAs(b, { events: calls(fnCall("b1", "core__task_close", JSON.stringify({ status: "done" }))) }, { events: answer("The answer is 42.") });
   const mine = await w.task(aiden, { title: "standing" });
   await w.settled(mine);
   const child = await childOf(w, mine);
