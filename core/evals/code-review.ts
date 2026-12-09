@@ -105,9 +105,15 @@ async function codeReviewEval(o: { from: string; to: string; settings: { code_re
       writeFileSync(path, JSON.stringify(answer));
       const r = await h.host.workers.invoke("code-review", "subscriber:code-review.on_pull_request", { events: batch.map((e) => ({ position: e.position, kind: e.kind, body: e.body })) }, 60_000, {});
       if (!("ok" in r)) throw new Error(`delivery ${batch[0]?.position}: ${r.why}`);
-      // The handler only records what is due: the work pass it asks for (`code-review.due`) classifies and queues, with this batch's files.
-      const pass = await h.host.workers.invoke("code-review", "subscriber:code-review.on_post_outcome", { events: [{ position: `due:${batch[0]?.position ?? ""}`, kind: "code-review.due", body: {} }] }, 60_000, {});
-      if (!("ok" in pass)) throw new Error(`work pass after ${batch[0]?.position}: ${pass.why}`);
+      // The handler only records what is due: the work passes it asks for (`code-review.due`) classify and queue with this batch's
+      // files, until nothing is due (a pass stops at its room or effect budget).
+      for (let i = 0; ; i++) {
+        const due = Number((await h.db.owner.pool.query(`select count(*)::int as n from "mod_code_review".due`)).rows[0]?.n);
+        if (!due) break;
+        if (i === 20) throw new Error(`work passes after ${batch[0]?.position} left ${due} PRs due`);
+        const pass = await h.host.workers.invoke("code-review", "subscriber:code-review.on_post_outcome", { events: [{ position: `due:${batch[0]?.position ?? ""}:${i}`, kind: "code-review.due", body: {} }] }, 60_000, {});
+        if (!("ok" in pass)) throw new Error(`work pass after ${batch[0]?.position}: ${pass.why}`);
+      }
       // The started reviews' checks never run here, so their envelopes would hold spend until the install limit refuses every read.
       await h.core.store.pool.query("update core.spend set reserved_usd = 0 where status = 'reserved'");
       for (const e of batch) {
