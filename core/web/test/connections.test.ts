@@ -30,7 +30,7 @@ class FakeEventSource {
 
 const tile = (name: string, view: object, more: object = {}) => ({
   name, module: name, title: name[0]!.toUpperCase() + name.slice(1), kind: "connection", view, account: null, lines: null, accounts: null,
-  connectedAt: null, lastOkAt: null, signin: { id: name, mode: "redirect", offer: false }, setup: null, bulkIngest: false, ...more,
+  connectedAt: null, lastOkAt: null, signin: { id: name, mode: "redirect", offer: false }, setup: null, bulkIngest: false, usedBy: [], ...more,
 });
 const github = tile("github", { state: "needs_reconnect", label: "Needs reconnecting", why: "The sign-in stopped working.", action: { kind: "reconnect", label: "Reconnect" } }, { lastOkAt: "2026-12-01T00:00:00Z" });
 const notion = tile("notion", { state: "connected", label: "Connected" }, { account: "alex@acme.test" });
@@ -406,4 +406,56 @@ describe("the pairing step of a setup flow", () => {
     }
   });
 
+});
+
+describe("Connect dialog: paste way, device code", () => {
+  it("restarts the sign-in on the paste way with the same account, and the return address names the connection", async () => {
+    stubGlobal("open", () => null);
+    const { el, calls } = await mount(createElement(ConnectButton, { c: { id: "linear", label: "Linear", account: "work" } }), {
+      "POST /api/connections/linear/connect": () => ({ url: "https://linear.example/authorize" }),
+    });
+    await act(async () => button(el, "Connect").click());
+    await settle();
+    expect(calls[0]!.body).toMatchObject({ returnTo: "/#/connections?connected=linear", account: "work" });
+    await act(async () => button(document.body, "Use the paste way").click());
+    await settle();
+    const starts = calls.filter((c) => c.path === "/api/connections/linear/connect");
+    expect(starts.length).toBe(2);
+    expect(starts[1]!.body).toMatchObject({ paste: true, account: "work" });
+  });
+
+  it("shows a device code with Copy and cancels the unfinished code on close", async () => {
+    stubGlobal("open", () => null);
+    const { el, calls } = await mount(createElement(ConnectButton, { c: { id: "chatty", label: "Chatty" } }), {
+      "POST /api/connections/chatty/connect": () => ({ device: { code: "CODE-1", verifyUrl: "https://chatty.example/device" } }),
+      "POST /api/connections/chatty/test": () => ({ state: "pending" }),
+      "POST /api/connections/chatty/pair/cancel": () => ({ ok: true }),
+    });
+    await act(async () => button(el, "Connect").click());
+    await settle();
+    expect(document.body.textContent).toContain("CODE-1");
+    expect(button(document.body, "Copy")).toBeDefined();
+    await act(async () => button(document.body, "Close").click());
+    await settle();
+    expect(calls.some((c) => c.path === "/api/connections/chatty/pair/cancel")).toBe(true);
+  });
+});
+
+describe("Connections door: facts and banners", () => {
+  it("a tile says how many agents use it and how many lines need fixing, and a landed sign-in's tab says it can close", async () => {
+    history.replaceState(null, "", "#/connections?connected=notion");
+    const used = { ...notion, usedBy: [{ agent: { key: "a", name: "A" }, writes: false }, { agent: { key: "b", name: "B" }, writes: true }], lines: [{ label: "Calendar", value: "x", state: "warn" }] };
+    const { el } = await mount(createElement(ConnectionsView, { onSignIn: () => {} }), { "GET /api/connections": () => ({ ...list, tiles: [used] }) });
+    history.replaceState(null, "", "#/");
+    expect(el.textContent).toContain("2 agents");
+    expect(el.textContent).toContain("1 to fix");
+    expect(el.textContent).toContain("Notion is connected. You can close this tab.");
+  });
+
+  it("an owner-added connection that is signed in with no tools offers Add its tools", async () => {
+    const def = { name: "notes", label: "Notes", kind: "mcp", url: "https://notes.example/mcp", auth: { mode: "oauth" }, tools: [], reviewAll: false, revision: 1 };
+    const added = { ...tile("notes", { state: "connected", label: "Connected" }), module: "added", def };
+    const { el } = await mount(createElement(ConnectionsView, { onSignIn: () => {} }), { "GET /api/connections": () => ({ ...list, tiles: [], added: [added] }), "GET /api/connections/added/notes/access": () => ({ agents: [] }), "POST /api/connections/added/notes/refresh": () => ({ tools: [] }) });
+    expect(button(el, "Add its tools")).toBeDefined();
+  });
 });
