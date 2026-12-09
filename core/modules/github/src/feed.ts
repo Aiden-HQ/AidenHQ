@@ -81,7 +81,7 @@ type Pass = { state: RepoState; events: FeedEvent[]; first: boolean; loss?: stri
 // `queue`: where approval-carry is on, a key that changes with its settings (null where it is off): the default branch's merge queue is read, and a change of the key
 // is announced as a resync, so the module judges the repo's open PRs again (a switch to enforce on a quiet repo needs no event of its own). A repo it is off for
 // forgets its groups, so turning it on announces what is queued then.
-export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefined, t: number, queue: string | null = null): Promise<Pass> {
+export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefined, t: number, queue: string | null = null, appLogin: () => Promise<string | undefined> = async () => undefined): Promise<Pass> {
   const first = saved === undefined;
   // A working copy: nothing is kept unless the whole pass succeeds.
   const rs: RepoState = saved ? structuredClone(saved) : emptyState(t);
@@ -171,7 +171,8 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
     return true;
   };
 
-  // Who an author is: agent when the text carries our footer, else owner when GitHub says the author belongs to the repo
+  // Who an author is: agent when the text carries our footer or its author is the install's own App (its bot login, which the
+  // sign-in's `/user` never names), else owner when GitHub says the author belongs to the repo
   // (its association, the sign-in itself, or write access), else outside. Legacy also matched objects in its own task
   // records and the App's bot login; a source has neither.
   async function self(): Promise<string> {
@@ -197,8 +198,9 @@ export async function feedPass(gh: Gh, repo: string, saved: RepoState | undefine
     if (MEMBERS.has(association.toUpperCase())) return true;
     return who !== "" && (await canWrite(who));
   }
+  let app: Promise<string | undefined> | undefined;
   async function kindOf(who: string, association: string, body: unknown): Promise<Kind> {
-    if (hasFooter(str(body))) return "agent";
+    if (hasFooter(str(body)) || (who !== "" && who.toLowerCase() === (await (app ??= appLogin()))?.toLowerCase())) return "agent";
     return (await isMember(who, association)) ? "owner" : "outside";
   }
 

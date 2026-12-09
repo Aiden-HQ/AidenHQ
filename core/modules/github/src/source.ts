@@ -119,7 +119,7 @@ export function githubSource(deps: Deps, tuning: Tuning = {}) {
     // A feed has no history: its first read is its baseline.
     if (r.mode === "history") return { page: { items: [], done: true } };
     const queue = (await deps.config.queued?.())?.[name.toLowerCase()] ?? null;
-    const pass = await feedPass(r.gh, name, parseState(r.state["feed"]), t, queue);
+    const pass = await feedPass(r.gh, name, parseState(r.state["feed"]), t, queue, deps.appLogin);
     // The time of the read, with its milliseconds: an event is news only when it is not before the scope started.
     const at = new Date(t).toISOString();
     const lost = pass.loss ? { lost: { from: isoZ(pass.state.base), to: isoZ(t) } } : {};
