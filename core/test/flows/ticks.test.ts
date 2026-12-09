@@ -1,4 +1,4 @@
-import { afterEach, expect, test } from "bun:test";
+import { afterAll, beforeAll, expect, test } from "bun:test";
 import { mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -10,10 +10,13 @@ import { until } from "../until.ts";
 // A module's `ticks:`: the scheduler posts `<module>.tick` once per slot (keyed by tick and slot, so a second scheduler or a
 // pass after a restart posts nothing more), with no agent and no task, and it reaches only that module's own subscriber.
 
-let h: Awaited<ReturnType<typeof hostWorld>> | undefined;
-afterEach(async () => {
-  await h?.close();
-  h = undefined;
+// One boot serves both tests: the module set holds the zoneless tick too, and the first test reads only its own module's rows.
+let x: Awaited<ReturnType<typeof hostWorld>>;
+beforeAll(async () => {
+  x = await hostWorld({ moduleTicks: true, dirs: { official: modules(true) }, livenessMs: 10_000 });
+}, 120_000);
+afterAll(async () => {
+  await x?.close();
 });
 
 const YEARLY = "0 3 1 1 *";
@@ -40,17 +43,15 @@ function modules(clock = false): string {
 }
 
 test("a tick is posted once per slot, with no agent, and reaches only its own module's subscriber", async () => {
-  h = await hostWorld({ moduleTicks: true, dirs: { official: modules() }, livenessMs: 10_000 });
-  const x = h;
-  expect(await x.q("select module, name, cron, tz from core.module_ticks")).toEqual([{ module: "beater", name: "beat", cron: YEARLY, tz: "UTC" }]);
+  expect(await x.q("select module, name, cron, tz from core.module_ticks where module = 'beater'")).toEqual([{ module: "beater", name: "beat", cron: YEARLY, tz: "UTC" }]);
   const ticks = async () => x.q("select source, source_id, kind, body from events.log where kind = 'beater.tick'");
   // Due now: the running scheduler posts the latest due slot once and moves on to the next.
-  await x.q("update core.module_ticks set next_at = $1", [SLOT]);
+  await x.q("update core.module_ticks set next_at = $1 where module = 'beater'", [SLOT]);
   await until("the tick", async () => ((await ticks()).length ? true : undefined), 30_000);
   expect(await ticks()).toEqual([{ source: "beater", source_id: `tick:beat:${SLOT}`, kind: "beater.tick", body: { name: "beat", slot: SLOT } }]);
-  expect(new Date(String((await x.q("select next_at from core.module_ticks"))[0]?.next_at)).getTime()).toBeGreaterThan(Date.now());
+  expect(new Date(String((await x.q("select next_at from core.module_ticks where module = 'beater'"))[0]?.next_at)).getTime()).toBeGreaterThan(Date.now());
   // A pass that finds the same slot due again (a restart before the cursor moved, a second scheduler) posts nothing more.
-  await x.q("update core.module_ticks set next_at = $1", [SLOT]);
+  await x.q("update core.module_ticks set next_at = $1 where module = 'beater'", [SLOT]);
   const again = startScheduler(x.core.store, { engine: x.core.engine, now: () => new Date(Date.parse(SLOT) + 60_000), attests: () => false });
   await again.ticks();
   await again.close();
@@ -65,8 +66,6 @@ test("a tick is posted once per slot, with no agent, and reaches only its own mo
 }, 120_000);
 
 test("a tick naming no zone moves with the install's timezone", async () => {
-  h = await hostWorld({ dirs: { official: modules(true) }, livenessMs: 10_000 });
-  const x = h;
   const tick = async (name: string) => (await x.q("select tz, next_at from core.module_ticks where name = $1", [name]))[0];
   const before = await tick("daily");
   await x.q("insert into core.settings (workspace_id, key, value) values ($1, 'timezone', to_jsonb($2::text)) on conflict (workspace_id, key) do update set value = excluded.value", [x.ws, "Pacific/Kiritimati"]);
