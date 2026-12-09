@@ -11,7 +11,7 @@
 //   tick       the daily duties (quiet PRs, the branch sweep) and the PRs waiting on time (duties.ts).
 import type { HostApi } from "@aidenhq/core-sdk";
 import { randomUUID } from "node:crypto";
-import { deliverOnce, z } from "@aidenhq/core-sdk";
+import { deliverEach, z } from "@aidenhq/core-sdk";
 import { repairConflict } from "./repair.ts";
 import { APPROVE, ASSIGN, carryVerify, carryWhy, DISMISS, forkReviewBegan, FORK_REVIEW, isMember, MERGE, NOTE, readFacts, RERUN, RESOLVE_THREAD, RETARGET, RETITLE, UPDATE_BRANCH, workflowRun, type Facts } from "./codehost.ts";
 import { parseEvent, prsOf, type Ev } from "./events.ts";
@@ -682,13 +682,8 @@ export async function handle(handler: string, input: unknown, ctx: HostApi, extr
       for (const k of keys) seen.add(k);
     }
   }
-  return ctx.db.tx(async ({ query: q }) => {
-    const all: Effect[] = [];
-    for (const e of events) {
-      // A replay returns what the first delivery owed, except Ship's own writes once it is paused: the kill switch holds them.
-      const stored = (effects: unknown) => Stored.parse(effects).filter((x) => !(cfg.paused && x.kind === "call"));
-      all.push(...(await deliverOnce(q, e.position, stored, () => fn(q, ctx, e.raw, cfg, laterOf.get(e.position)))));
-    }
-    return all;
-  });
+  // A replay returns what the first delivery owed, except Ship's own writes once it is paused: the kill switch holds them.
+  const stored = (effects: unknown) => Stored.parse(effects).filter((x) => !(cfg.paused && x.kind === "call"));
+  // Each event commits on its own; a batch past the event budget hands the rest back to the kernel (deliverEach).
+  return deliverEach(ctx, events, stored, (e, { query: q }) => fn(q, ctx, e.raw, cfg, laterOf.get(e.position)));
 }
