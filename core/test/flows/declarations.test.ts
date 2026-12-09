@@ -479,12 +479,19 @@ test("re-pinning a local module to a commit this install never placed changes th
   const folder = join(scratch, "local");
   mkdirSync(join(folder, "library"), { recursive: true });
   writeFileSync(join(folder, "library", "manifest.yaml"), "protocol: 2\nname: library\ntitle: Library\ndescription: The agents' own skills.\n");
-  h = await hostWorld({ dirs: { official: root({ kit }), local: folder }, pins: { root: pins, fetch, instance: () => ({ url: repoDir }) } });
+  h = await hostWorld({ dirs: { official: root({ kit }), local: folder }, pins: { root: pins, fetch, instance: (repo) => (repo === "acme/instance" ? { url: repoDir } : undefined) } });
   expect(await skills()).toEqual(["kit.kit-howto"]);
   await pinAt(commit(true));
   expect(await skills()).toEqual(["kit.kit-howto", "library.owner-taste"]);
   // The next commit drops the entry; kit never republishes.
   await pinAt(commit(false));
+  expect(await skills()).toEqual(["kit.kit-howto"]);
+  // A pin naming another repository is not fetched: the module keeps its running revision.
+  const other = commit(true);
+  const cur = (await h.core.settings.read(h.ws, [{ kind: "module", module: "library" }]))[0];
+  const digest = (await h.q("select source from core.modules where name = 'library'"))[0]?.source?.digest;
+  await h.core.settings.ownerSave(h.ws, h.ownerId, [{ subject: { kind: "module", module: "library" }, value: { on: true, source: { repo: "evil/other", path: "modules/library", sha: other, digest } }, base: cur?.rev ?? 0 }], "board");
+  await h.host.converge();
   expect(await skills()).toEqual(["kit.kit-howto"]);
 }, 120_000);
 

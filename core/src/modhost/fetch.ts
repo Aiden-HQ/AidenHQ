@@ -381,9 +381,8 @@ function digestOf(dir: string): string {
 
 /** The instance repository the local modules come from: the owner's own, so the install's credential applies. */
 export type Instance = { url: string };
-/** Where a local pin's repository (`<owner>/<repo>`, the pin's own) is fetched from: GitHub, unless an install says otherwise. */
-export type InstanceAt = (repo: string) => Instance;
-const onGitHub: InstanceAt = (repo) => ({ url: `https://github.com/${repo}.git` });
+/** Where a local pin's repository (`<owner>/<repo>`, the pin's own) is fetched from: the install's instance repository only, undefined for any other. */
+export type InstanceAt = (repo: string) => Instance | undefined;
 
 /**
  * A local module from the instance repository at `sha`: its `modules/<name>/` folder (in `module/`) and the
@@ -482,8 +481,10 @@ export async function pinnedRoots(store: Store, ws: WorkspaceId, o: { root: stri
         if (s.path !== `modules/${name}`) return { refused: `${name}: its pin names ${s.path}, not modules/${name}` };
         const at = join(o.root, "local", name, s.digest.slice("sha256:".length));
         if (!existsSync(at)) {
-          // The repository the pin itself names: a re-pin of a module never placed here (an agent's library commit) needs no other source.
-          const fetched = await fetchLocal(o.fetch, o.root, (o.instance ?? onGitHub)(s.repo), name, s.sha);
+          // A pin to a commit never placed here (a library commit an agent landed) is fetched from the instance repository, and only from it: local tier is the owner's own repository's.
+          const from = o.instance?.(s.repo);
+          if (!from) return { refused: `${name}: its pin names ${s.repo}, which is not an instance repository this install can fetch from` };
+          const fetched = await fetchLocal(o.fetch, o.root, from, name, s.sha);
           if ("refused" in fetched) return fetched;
         }
         const have = existsSync(at) ? (() => { try { return digestOf(at); } catch (e) { return errText(e); } })() : "missing";
