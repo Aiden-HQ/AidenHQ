@@ -57,7 +57,7 @@ export async function onFinding(input: unknown, ctx: HostApi): Promise<Effect[]>
         if (fix?.kind === "retired" && !(await query("select 1 from passes limit 1")).rowCount) {
           await query("select pg_advisory_xact_lock(hashtext('security.seq'))");
           await query(
-            "update findings set verdict='not-affected', verdict_reason=$2, verdict_by='security', verdict_at=now(), at_severity=severity, at_fixed_version=fixed_version, at_fix_state=fix_state, at_present=present, seq=nextval('seq'), changed_at=now() where finding_id=$1 and verdict is null",
+            "update findings set verdict='not-affected', verdict_reason=$2, verdict_by='security', verdict_at=now(), at_severity=severity, at_fixed_version=fixed_version, at_fix_state=fix_state, at_present=present, at_kev=kev, at_kev_added=kev_added, seq=nextval('seq'), changed_at=now() where finding_id=$1 and verdict is null",
             [id, `not deployed: ${fix.why}`],
           );
           return [];

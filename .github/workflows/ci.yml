@@ -109,7 +109,7 @@ jobs:
   # core's flow tests (package.json's `test` roots) on real Postgres 18 (core/compose.dev.yaml, the one image pin). Every leg
   # computes the same file list (select.ts core) and runs its share (`--shard=k/N`, balanced by the committed core/test/timings.json,
   # so every leg deals the same way), four files at a time, each on its own database cloned from the migrated template
-  # (core/test/harness.ts). Postgres and the apt packages start first, in the background, so they overlap the install.
+  # (core/test/harness.ts). Postgres and poppler start in the background, so they overlap the install.
   # Runs PR code with no token or secret, like `suites`. Each leg measures its files (`--update-timings`) and the `timings` job
   # publishes the merged file as the `core-timings` artifact: copy main's over core/test/timings.json to rebalance the legs.
   # Legs: 24 on a pull request (a wide selection spreads thin; a narrow one leaves legs empty, which end in seconds), 16 on main (every file); the count is written in `name`, `matrix` and `LEGS`.
@@ -128,26 +128,6 @@ jobs:
       LEGS: ${{ github.event_name == 'pull_request' && 24 || 16 }}
       DATABASE_URL: postgres://postgres:postgres@127.0.0.1:54318/postgres
     steps:
-      # The apt packages install in the background from the first second (they need nothing from the tree, and this step has no
-      # token); the test step waits. The module sandbox tests fail, never skip, on Linux without bubblewrap; hosted Ubuntu restricts
-      # unprivileged user namespaces through AppArmor, so bwrap gets a profile that lets it create them.
-      - run: |
-          bwrap_setup() {
-            # The runner image's package lists are usually fresh enough to install from. On a few runners `apt-get update` fetches
-            # only packages.microsoft.com: the image's Ubuntu source (`mirror+file:` over /etc/apt/apt-mirrors.txt) yields nothing, so
-            # retrying the same update can't help. A failed install shows that state and moves the Ubuntu source to the archive
-            # itself, then refreshes the lists, up to 3 tries.
-            for i in 1 2 3; do
-              sudo apt-get install -y -qq --no-install-recommends bubblewrap poppler-utils && break
-              [ "$i" -lt 3 ] || return 1
-              echo "install failed (try $i): $(ls /var/lib/apt/lists | wc -l) list files; apt-mirrors.txt:"; cat /etc/apt/apt-mirrors.txt || true
-              sudo sed -i 's|mirror+file:/etc/apt/apt-mirrors.txt|http://archive.ubuntu.com/ubuntu/|' /etc/apt/sources.list.d/ubuntu.sources || true
-              sudo apt-get update || true; sleep $((i * 5))
-            done &&
-              printf 'abi <abi/4.0>,\ninclude <tunables/global>\nprofile bwrap /usr/bin/bwrap flags=(unconfined) {\n  userns,\n}\n' | sudo tee /etc/apparmor.d/bwrap &&
-              sudo apparmor_parser -r /etc/apparmor.d/bwrap
-          }
-          { if bwrap_setup; then s=0; else s=1; fi; echo $s > "$RUNNER_TEMP/apt.st"; mv "$RUNNER_TEMP/apt.st" "$RUNNER_TEMP/apt.done"; } > "$RUNNER_TEMP/apt.log" 2>&1 &
       # The checkout, in shell: actions/checkout is a Node action whose start-up costs ~4 s around a 1 s fetch, and it is the first
       # thing every leg waits for. The same depth-2 fetch of the tested commit (a PR's merge commit and both parents, as base.sh
       # reads them), the token on that one command line only and nothing persisted (the images job's base fetch does the same).
@@ -159,6 +139,19 @@ jobs:
           git remote add origin "$GITHUB_SERVER_URL/$GITHUB_REPOSITORY"
           git -c "http.extraheader=Authorization: Basic $(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)" fetch -q --no-tags --depth=2 origin "$GITHUB_SHA"
           git checkout -q --detach FETCH_HEAD
+      # poppler-utils (`pdftotext`, which a flow test runs for real) installs from cached .deb files: no apt index on the hot path
+      # (.github/ci/poppler.sh; bubblewrap and nft are on the runner image). It runs in the background; the test step waits.
+      - id: debs
+        run: |
+          . /etc/os-release
+          echo "key=poppler-debs-$VERSION_CODENAME-$(uname -m)-${{ hashFiles('.github/ci/poppler.sh') }}" >> "$GITHUB_OUTPUT"
+      - id: debs-cache
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/poppler-debs
+          key: ${{ steps.debs.outputs.key }}
+      - run: |
+          { if bash .github/ci/poppler.sh ~/poppler-debs "${{ steps.debs-cache.outputs.cache-hit }}"; then s=0; else s=1; fi; echo $s > "$RUNNER_TEMP/apt.st"; mv "$RUNNER_TEMP/apt.st" "$RUNNER_TEMP/apt.done"; } > "$RUNNER_TEMP/apt.log" 2>&1 &
       # Postgres pulls and starts in the background from the first second the tree exists, before the scope is known (a leg with
       # nothing to run ends at once and abandons it); the test step waits for it and for the apt packages.
       - run: |
@@ -203,8 +196,8 @@ jobs:
             until [ -f "$RUNNER_TEMP/$w.done" ]; do sleep 0.5; done
             [ "$(cat "$RUNNER_TEMP/$w.done")" = 0 ] || { cat "$RUNNER_TEMP/$w.log"; exit 1; }
           done
-          # A retried install passed, but its mirror diagnostics are the only clue to the intermittent failure: show them.
-          if grep -q '^install failed' "$RUNNER_TEMP/apt.log"; then cat "$RUNNER_TEMP/apt.log"; fi
+          # A cached-package warning or a cold-cache download shows its log; a clean install has none.
+          [ -s "$RUNNER_TEMP/apt.log" ] && cat "$RUNNER_TEMP/apt.log"
           cd core
           # Every leg deals from the committed timings and measures its own share into a copy (--update-timings writes the first
           # --timings file: this shard's files only), for the `timings` job.
@@ -222,6 +215,11 @@ jobs:
         with:
           path: ${{ steps.bun.outputs.paths }}
           key: ${{ steps.bun.outputs.key }}
+      - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.leg == 1 && steps.files.outputs.run && steps.debs-cache.outputs.cache-hit != 'true'
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/poppler-debs
+          key: ${{ steps.debs.outputs.key }}
       - if: github.event_name == 'push' && github.ref == 'refs/heads/main' && matrix.leg == 1 && steps.pw.outcome == 'success' && steps.pw.outputs.cache-hit != 'true'
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:

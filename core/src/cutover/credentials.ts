@@ -3,7 +3,7 @@ import { join } from "node:path";
 import { isDeepStrictEqual } from "node:util";
 import type { Connection, Manifest } from "@aidenhq/core-sdk";
 import { z } from "zod";
-import { callbackOrigin, canRefresh, connectionDir, hasSettingRef, pasteableSecrets, SIGNIN_LOOPBACK, StoredToken } from "../modhost/index.ts";
+import { callbackOrigin, canRefresh, connectionDir, hasSettingRef, LEGACY_SIGNED_OUT, legacySignedOut, pasteableSecrets, SIGNIN_LOOPBACK, StoredToken } from "../modhost/index.ts";
 import { ADAPTER_ACCOUNT, BUILTIN_ACCOUNT, CARRIED_ACCOUNT } from "./connections.ts";
 import { KIND, listed } from "./idmap.ts";
 import { withSqlite } from "./legacy.ts";
@@ -537,22 +537,7 @@ async function seedRedirects(ctx: StepCtx, port: CredentialsPort, kept: Found[])
 /** The import report's words for a carried key whose connection lacks a setting it reads, or does not read it yet. */
 const NO_VALUE = "legacy kept no value for the setting";
 const NOT_READ = "the connection does not read the setting";
-/** The import report's words for a sign-in legacy itself had signed out (its row: kind `connection`, ref `<connection>/<account>`). */
-const LEGACY_SIGNED_OUT = "legacy itself had it signed out";
-/**
- * The `<connection>/<account>` refs the import named as signed out in legacy, still holding the sign-in it carried: probing them only
- * asks the vendor what legacy knew. An account the owner connected again since (its sign-in saved after the report named it) is not one.
- */
-export async function legacySignedOut(db: Pick<Tx, "query">, ws: StepCtx["ws"]): Promise<Set<string>> {
-  const { rows } = await db.query(
-    `select r.ref from cutover.report r where r.workspace_id = $1 and r.kind = 'connection' and starts_with(r.why, $2)
-       and not exists (select 1 from core.connection_accounts a where a.workspace_id = r.workspace_id and a.connection || '/' || a.account = r.ref and a.connected_at > r.at)`,
-    [ws, LEGACY_SIGNED_OUT],
-  );
-  return new Set(rows.map((r) => String(r.ref)));
-}
-
-const Stored = StoredToken.pick({ access_token: true, expires_at: true, endpoint: true, resource: true, tenant: true, auth: true });
+const Stored = StoredToken.pick({ access_token: true, expires_at: true, endpoint: true, resource: true, tenant: true, auth: true, borrowers: true });
 /** A carried token due within this long is not probed: the probe's own read would refresh it, and a vendor that rotates would sign legacy out. */
 const PROBE_AHEAD_MS = 10 * 60_000;
 /** One carried sign-in as the kernel holds it: what is wrong with it, and its probe (`ok`, `skipped`, or why it failed). */
@@ -589,8 +574,7 @@ export async function carriedStates(d: { store: StepCtx["store"]; ws: StepCtx["w
       out.push(state(raw ? "its token does not parse" : "no token in the vault", "skipped"));
       continue;
     }
-    const b = d.port.binding(connection);
-    if (stored.endpoint !== b.endpoint || stored.resource !== b.resource || stored.tenant !== b.tenant || stored.auth !== b.auth) {
+    if (!boundTo(d.port.binding(connection), stored, d.port.folded(connection))) {
       out.push(state("its token is not bound to the connection's destination", "skipped"));
       continue;
     }
@@ -609,10 +593,18 @@ export async function carriedStates(d: { store: StepCtx["store"]; ws: StepCtx["w
   return out;
 }
 
+/** Whether a saved token still names the connection's current binding: the current shape, or the folded one the runtime restamps on read. */
+function boundTo(b: Binding, stored: z.infer<typeof Stored>, folded: Binding | undefined): boolean {
+  if (stored.endpoint !== b.endpoint || stored.resource !== b.resource || stored.auth !== b.auth) return false;
+  if (b.borrowers === undefined) return stored.tenant === b.tenant && stored.borrowers === undefined;
+  if (stored.borrowers !== undefined) return stored.tenant === b.tenant && stored.borrowers === b.borrowers;
+  return folded !== undefined && stored.tenant === folded.tenant;
+}
+
 /** The module host as the credentials step uses it. */
 export function hostCredentials(host: {
   registry: { modules: Map<string, { manifest: Manifest; tier: string }>; ownerOf(connection: string): { manifest: Manifest; tier: string } | undefined };
-  credentials: { put(connection: string, account: string, token: StoredToken): Promise<boolean>; binding(connection: string): Binding; destination(connection: string): Binding };
+  credentials: { put(connection: string, account: string, token: StoredToken): Promise<boolean>; binding(connection: string): Binding; folded(connection: string): Binding | undefined; destination(connection: string): Binding };
   saveSecret(module: string, name: string, value: string): Promise<{ ok: true } | { kind: "refused"; why: string }>;
   readOwner(c: { connection: string; tool: string; args: unknown }): Promise<{ kind: string; error?: string; why?: string; code?: string }>;
 }): CredentialsPort {
@@ -624,6 +616,7 @@ export function hostCredentials(host: {
     official: () => new Map([...host.registry.modules].filter(([, m]) => official(m)).map(([name, m]) => [name, m.manifest])),
     decl: (connection) => host.registry.ownerOf(connection)?.manifest.connections?.[connection],
     binding: (connection) => host.credentials.binding(connection),
+    folded: (connection) => host.credentials.folded(connection),
     destination: (connection) => host.credentials.destination(connection),
     put: (connection, account, token) => host.credentials.put(connection, account, token),
     saveSecret: (module, name, value) => host.saveSecret(module, name, value),
