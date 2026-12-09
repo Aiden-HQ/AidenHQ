@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { createParser } from "eventsource-parser";
 import { z } from "zod";
 import { GENERATION, refusalStatus, refusedInBand, OPENROUTER, OPENROUTER_WEB_SEARCH_TOKENS, OPENROUTER_WEB_SEARCH_USD, servedBy, ZDR_ROUTING, type CatalogModel, type Classified, type Provider } from "../models/index.ts";
-import { chargeChild, releaseChild, settleChild, stampChild, type LimitsOf, type SpendRef, type TrueUp } from "../policy/index.ts";
+import { chargeChild, leaveUnpriced, releaseChild, settleChild, stampChild, type LimitsOf, type SpendRef, type TrueUp } from "../policy/index.ts";
 import type { Store } from "../store/index.ts";
 import { append, recordNotice } from "../events/index.ts";
 import { isMap, TOOL_SEARCH_LIMIT, type WorkspaceId } from "../kinds/index.ts";
@@ -417,8 +417,9 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
       await tap.feed(new TextEncoder().encode(text));
       await tap.end();
       // Only a whole error answer naming no generation, or a whole refusal (a 4xx other than a timeout) whatever it named,
-      // proves nothing ran; a body cut off keeps the hold for the reconciler.
+      // proves nothing ran; any other is over but unpriced, left for the reconciler.
       if (whole && res.status >= 400 && (!generation || refusalStatus(res.status))) await releaseChild(d.store, c);
+      else await leaveUnpriced(d.store, c);
       const why = res.ok ? undefined : await pausedBy(res.status, text);
       if (why) return { res: error(400, why.kind === "quota" ? "provider_paused" : "provider_signed_out", `model calls are paused: ${why.message}`), generation: none };
       return { res: new Response(text, { status: res.ok ? 502 : res.status, headers: { "content-type": res.headers.get("content-type") ?? "application/json" } }), generation: none };
@@ -439,10 +440,11 @@ export async function forwardModel(call: { env: SpendRef; models: readonly strin
       // The vendor refusing in the stream before any output (an upstream's rate limit) ran nothing: it cost nothing, though a
       // generation id was already named.
       if (unbilled) return void (await releaseChild(d.store, c));
-      // Cut off before its usage: OpenRouter's record of the generation says what it cost; without one the reconciler
-      // trues it up when the envelope closes.
+      // Cut off before its usage: OpenRouter's record of the generation says what it cost.
       const cost = generation && d.trueUp ? await d.trueUp(generation).catch(() => undefined) : undefined;
       if (generation && cost !== undefined) await settleChild(d.store, c, { costUsd: cost, generationId: generation, tokens: {} });
+      // The call is over and nothing priced it: it stops holding its worst case, and the reconciler prices it later.
+      else await leaveUnpriced(d.store, c);
     };
     const reader = res.body.getReader();
     // One upstream read: the idle timer, the tap (the generation is stamped before the chunk that named it goes on), and
